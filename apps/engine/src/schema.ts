@@ -2,11 +2,63 @@ import type { TurnEvent } from '@vecdo/protocol'
 import { sql } from 'drizzle-orm'
 import { index, integer, primaryKey, sqliteTable, text, uniqueIndex } from 'drizzle-orm/sqlite-core'
 
-export const chats = sqliteTable('chat', {
+const FAMILIES = ['claude', 'codex', 'echo'] as const
+
+export const accounts = sqliteTable('account', {
   id: text().primaryKey(),
-  title: text().notNull(),
+  family: text({ enum: FAMILIES }).notNull(),
+  label: text().notNull(),
+  home: text(),
   createdAt: integer('created_at').notNull(),
 })
+
+export const projects = sqliteTable('project', {
+  id: text().primaryKey(),
+  name: text().notNull(),
+  path: text().notNull().unique(),
+  createdAt: integer('created_at').notNull(),
+})
+
+export const workspaces = sqliteTable(
+  'workspace',
+  {
+    id: text().primaryKey(),
+    projectId: text('project_id')
+      .notNull()
+      .references(() => projects.id),
+    name: text().notNull(),
+    branch: text().notNull(),
+    path: text().notNull().unique(),
+    createdAt: integer('created_at').notNull(),
+  },
+  (t) => [index('workspace_project').on(t.projectId)],
+)
+
+export const chats = sqliteTable(
+  'chat',
+  {
+    id: text().primaryKey(),
+    workspaceId: text('workspace_id')
+      .notNull()
+      .references(() => workspaces.id),
+    title: text().notNull(),
+    createdAt: integer('created_at').notNull(),
+  },
+  (t) => [index('chat_workspace').on(t.workspaceId)],
+)
+
+/** The conversation the CLI keeps itself. Accounts of one family can continue each other's. */
+export const nativeSessions = sqliteTable(
+  'native_session',
+  {
+    chatId: text('chat_id')
+      .notNull()
+      .references(() => chats.id),
+    family: text({ enum: FAMILIES }).notNull(),
+    sessionId: text('session_id').notNull(),
+  },
+  (t) => [primaryKey({ columns: [t.chatId, t.family] })],
+)
 
 export const turns = sqliteTable(
   'turn',
@@ -15,7 +67,9 @@ export const turns = sqliteTable(
     chatId: text('chat_id')
       .notNull()
       .references(() => chats.id),
-    accountId: text('account_id').notNull(),
+    accountId: text('account_id')
+      .notNull()
+      .references(() => accounts.id),
     model: text().notNull(),
     text: text().notNull(),
     status: text({ enum: ['running', 'finished', 'failed', 'stopped'] }).notNull(),

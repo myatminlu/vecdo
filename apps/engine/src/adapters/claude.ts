@@ -1,0 +1,239 @@
+import { execFile } from 'node:child_process'
+import { randomUUID } from 'node:crypto'
+import { existsSync, lstatSync, mkdirSync, realpathSync, symlinkSync } from 'node:fs'
+import { homedir } from 'node:os'
+import { dirname, join, relative } from 'node:path'
+import type { Account, AccountStatus, AgentEvent, ToolKind } from '@vecdo/protocol'
+import type { AgentAdapter, AgentRun, TurnInput } from '../adapter.ts'
+import { AgentProcess, cleanEnv, findCli } from '../agent-process.ts'
+import type { Guard } from '../guard.ts'
+import { TextBlocks } from './text.ts'
+
+interface Options {
+  guard: Guard
+  /** Where the conversations are kept, so that every account can continue them. */
+  historyDir: string
+  /** The CLI to start. Found automatically when empty. */
+  command?: string[]
+}
+
+const STOP_GRACE_MS = 5_000
+
+export class ClaudeAdapter implements AgentAdapter {
+  readonly #options: Options
+
+  constructor(options: Options) {
+    this.#options = options
+  }
+
+  run(input: TurnInput): AgentRun {
+    let process: AgentProcess | undefined
+    const start = () => {
+      const history = shareHistory(this.#options.historyDir, input)
+      const sessionId = input.session?.id ?? randomUUID()
+      const known = existsSync(join(history, `${sessionId}.jsonl`))
+      const command = [
+        ...this.#command(),
+        '-p',
+        ...[
+          '--input-format',
+          'stream-json',
+          '--output-format',
+          'stream-json',
+          '--verbose',
+          '--include-partial-messages',
+        ],
+        ...['--model', input.model],
+        ...[known ? '--resume' : '--session-id', sessionId],
+        // The guard protects the files. Nobody is there to answer questions of the CLI yet.
+        ...['--permission-mode', 'bypassPermissions', '--permission-prompts', 'none'],
+        // Every account has to behave the same, so its own settings and servers are left out.
+        ...['--setting-sources', 'project', '--strict-mcp-config'],
+      ]
+      const writable = [input.cwd, ...input.writable, history, claudeHome(input.account)]
+      // The default login also has files next to its folder, and Claude replaces them all the time.
+      if (!input.account.home) writable.push(join(homedir(), '.claude.json*'))
+      process = new AgentProcess(this.#options.guard(command, writable), { cwd: input.cwd, env: env(input.account) })
+      process.send({
+        type: 'user',
+        session_id: '',
+        parent_tool_use_id: null,
+        message: { role: 'user', content: input.text },
+      })
+      return process
+    }
+    return {
+      events: follow(start, input),
+      stop() {
+        process?.send({ type: 'control_request', request_id: randomUUID(), request: { subtype: 'interrupt' } })
+        setTimeout(() => process?.kill(), STOP_GRACE_MS).unref()
+      },
+    }
+  }
+
+  async status(account: Account): Promise<AccountStatus> {
+    const [file = '', ...args] = [...this.#command(), 'auth', 'status']
+    // The exit code is not 0 when nobody is signed in, but the answer is still complete.
+    const output = await new Promise<string>((resolve) =>
+      execFile(file, args, { env: env(account), timeout: 20_000 }, (_error, stdout) => resolve(stdout)),
+    )
+    const answer = JSON.parse(output) as { loggedIn: boolean; email?: string | null; subscriptionType?: string | null }
+    return { signedIn: answer.loggedIn, email: answer.email ?? null, plan: answer.subscriptionType ?? null }
+  }
+
+  #command(): string[] {
+    return this.#options.command ?? [findCli('claude')]
+  }
+}
+
+async function* follow(start: () => AgentProcess, input: TurnInput): AsyncGenerator<AgentEvent> {
+  const process = start()
+  const parse = claudeParser(input.cwd, input.session?.id ?? null)
+  for await (const line of process.lines) {
+    if (!line.includes('"type":"stream_event"')) input.log(line) // the full text follows in one piece
+    for (const event of parse(line)) {
+      if (event.type === 'turn.finished' || event.type === 'turn.failed') {
+        // The conversation has to be completely on disk before another turn can continue it.
+        await process.finish()
+        yield event
+        return
+      }
+      yield event
+    }
+  }
+  throw new Error(process.stderr.trim() || 'Claude ended without a result')
+}
+
+/** Translates the output of `claude --output-format stream-json`. */
+export function claudeParser(cwd: string, knownSession: string | null): (line: string) => AgentEvent[] {
+  const blocks = new TextBlocks()
+  let session = knownSession
+  let failure: AgentEvent | undefined
+
+  return (line) => {
+    // biome-ignore lint/suspicious/noExplicitAny: the format belongs to the CLI and changes between versions
+    let message: any
+    try {
+      message = JSON.parse(line)
+    } catch {
+      return [] // not part of the protocol, for example a warning
+    }
+    // Agents that Claude starts itself report in the same stream. Only their result matters here.
+    if (message.parent_tool_use_id) return []
+
+    switch (message.type) {
+      case 'system':
+        if (message.subtype !== 'init' || message.session_id === session) return []
+        session = message.session_id
+        return [{ type: 'session.started', nativeSessionId: message.session_id }]
+
+      case 'stream_event': {
+        const { event } = message
+        if (event.type === 'content_block_start' && event.content_block.type === 'text') blocks.start()
+        if (event.type === 'content_block_delta' && event.delta.type === 'text_delta')
+          return blocks.delta(event.delta.text)
+        return []
+      }
+
+      case 'assistant':
+        if (message.error) {
+          const text = message.message.content.find((c: { type: string }) => c.type === 'text')?.text
+          failure = { type: 'turn.failed', reason: FAILURES[message.error] ?? 'other', message: text ?? message.error }
+          return []
+        }
+        return message.message.content
+          .filter((c: { type: string }) => c.type === 'tool_use')
+          .map((c: { id: string; name: string; input: Record<string, unknown> }) => ({
+            type: 'tool.started',
+            id: c.id,
+            ...describeTool(c.name, c.input, cwd),
+          }))
+
+      case 'user':
+        if (!Array.isArray(message.message.content)) return []
+        return message.message.content
+          .filter((c: { type: string }) => c.type === 'tool_result')
+          .map((c: { tool_use_id: string; is_error?: boolean }) => ({
+            type: 'tool.finished',
+            id: c.tool_use_id,
+            ok: !c.is_error,
+          }))
+
+      case 'result':
+        // "subtype" is "success" even when the account has reached its limit.
+        if (!message.is_error) return [{ type: 'turn.finished' }]
+        return [
+          failure ?? {
+            type: 'turn.failed',
+            reason: 'other',
+            message: String(message.result ?? message.errors ?? 'Unknown error'),
+          },
+        ]
+    }
+    return []
+  }
+}
+
+const FAILURES: Record<string, Extract<AgentEvent, { type: 'turn.failed' }>['reason']> = {
+  rate_limit: 'limit',
+  billing_error: 'limit',
+  authentication_failed: 'auth',
+  oauth_org_not_allowed: 'auth',
+  account_on_hold: 'auth',
+  model_not_found: 'model_unavailable',
+}
+
+const KINDS: Record<string, ToolKind> = {
+  Bash: 'command',
+  Read: 'read',
+  Edit: 'edit',
+  Write: 'edit',
+  NotebookEdit: 'edit',
+  Glob: 'search',
+  Grep: 'search',
+  WebFetch: 'web',
+  WebSearch: 'web',
+}
+
+function describeTool(name: string, input: Record<string, unknown>, cwd: string): { kind: ToolKind; title: string } {
+  const file = input.file_path ?? input.notebook_path
+  const title = file
+    ? relative(cwd, String(file))
+    : (input.command ?? input.pattern ?? input.url ?? input.query ?? name)
+  return { kind: KINDS[name] ?? 'other', title: String(title) }
+}
+
+function claudeHome(account: Account): string {
+  return account.home ?? join(homedir(), '.claude')
+}
+
+function env(account: Account): Record<string, string | undefined> {
+  return cleanEnv({
+    // Naming the default folder would make the CLI look for a different login.
+    ...(account.home ? { CLAUDE_CONFIG_DIR: account.home } : {}),
+    // Each account would remember other things about the same project.
+    CLAUDE_CODE_DISABLE_AUTO_MEMORY: '1',
+    DISABLE_AUTOUPDATER: '1',
+  })
+}
+
+/**
+ * Claude keeps conversations in the folder of the account, below a name made from the working folder. That name
+ * becomes a link to one folder for all accounts. The working folder belongs to us, so nothing else uses the name.
+ */
+function shareHistory(historyDir: string, { account, cwd }: TurnInput): string {
+  const name = cwd.replace(/[^a-zA-Z0-9]/g, '-')
+  if (name.length > 200) throw new Error(`The path of the workspace is too long: ${cwd}`) // Claude shortens it then
+  const shared = join(historyDir, 'claude', name)
+  mkdirSync(shared, { recursive: true, mode: 0o700 })
+  const link = join(claudeHome(account), 'projects', name)
+  mkdirSync(dirname(link), { recursive: true, mode: 0o700 })
+  const there = lstatSync(link, { throwIfNoEntry: false })
+  if (!there) symlinkSync(shared, link)
+  else if (realpathSync(link) !== realpathSync(shared)) {
+    throw new Error(
+      `${account.label} already has conversations for this folder in ${link}. Move them away to continue.`,
+    )
+  }
+  return shared
+}

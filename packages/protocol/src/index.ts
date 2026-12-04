@@ -7,19 +7,24 @@ export const PROTOCOL_VERSION = 1
 
 // Clients create the ids, so a request that is repeated after a lost connection is not done twice.
 const Id = z.uuid()
+const Name = z.string().trim().min(1).max(200)
 
 // ---- Events ----
+
+export const ToolKind = z.enum(['command', 'read', 'edit', 'search', 'web', 'other'])
+export type ToolKind = z.infer<typeof ToolKind>
 
 /** What an agent can report during a turn, the same for every agent family. */
 export const AgentEvent = z.discriminatedUnion('type', [
   z.object({ type: z.literal('session.started'), nativeSessionId: z.string() }),
   z.object({ type: z.literal('text.delta'), text: z.string() }),
-  z.object({ type: z.literal('tool.started'), id: z.string(), kind: z.string(), title: z.string() }),
+  z.object({ type: z.literal('tool.started'), id: z.string(), kind: ToolKind, title: z.string() }),
   z.object({ type: z.literal('tool.finished'), id: z.string(), ok: z.boolean() }),
   z.object({ type: z.literal('turn.finished') }),
   z.object({
     type: z.literal('turn.failed'),
-    reason: z.enum(['auth', 'model_unavailable', 'crashed', 'other']),
+    // "limit" means the account has used up its plan for now.
+    reason: z.enum(['limit', 'auth', 'model_unavailable', 'crashed', 'other']),
     message: z.string(),
   }),
 ])
@@ -28,7 +33,7 @@ export type AgentEvent = z.infer<typeof AgentEvent>
 /** Agent events plus the ones only the engine writes. */
 export const TurnEvent = z.discriminatedUnion('type', [
   ...AgentEvent.options,
-  z.object({ type: z.literal('turn.started'), accountId: z.string(), model: z.string(), text: z.string() }),
+  z.object({ type: z.literal('turn.started'), accountId: Id, model: z.string(), text: z.string() }),
   // "engine" means the engine was shut down or crashed while the turn was running.
   z.object({ type: z.literal('turn.stopped'), by: z.enum(['user', 'engine']) }),
 ])
@@ -46,13 +51,49 @@ export type ChatEvent = z.infer<typeof ChatEvent>
 
 // ---- Objects ----
 
-export const Chat = z.object({ id: Id, title: z.string(), createdAt: z.int() })
+/** Which agent an account belongs to. "echo" only repeats the message, for tests and UI work. */
+export const Family = z.enum(['claude', 'codex', 'echo'])
+export type Family = z.infer<typeof Family>
+
+export const Account = z.object({
+  id: Id,
+  family: Family,
+  label: z.string(),
+  /** The folder where the CLI keeps this login. `null` is the CLI's own default folder. */
+  home: z.string().nullable(),
+  createdAt: z.int(),
+})
+export type Account = z.infer<typeof Account>
+
+export const AccountStatus = z.object({
+  signedIn: z.boolean(),
+  email: z.string().nullable(),
+  plan: z.string().nullable(),
+})
+export type AccountStatus = z.infer<typeof AccountStatus>
+
+/** A git repository on this computer. */
+export const Project = z.object({ id: Id, name: z.string(), path: z.string(), createdAt: z.int() })
+export type Project = z.infer<typeof Project>
+
+/** A folder with its own branch of a project, so that tasks do not touch each other's files. */
+export const Workspace = z.object({
+  id: Id,
+  projectId: Id,
+  name: z.string(),
+  branch: z.string(),
+  path: z.string(),
+  createdAt: z.int(),
+})
+export type Workspace = z.infer<typeof Workspace>
+
+export const Chat = z.object({ id: Id, workspaceId: Id, title: z.string(), createdAt: z.int() })
 export type Chat = z.infer<typeof Chat>
 
 export const Turn = z.object({
   id: Id,
   chatId: Id,
-  accountId: z.string(),
+  accountId: Id,
   model: z.string(),
   text: z.string(),
   status: z.enum(['running', 'finished', 'failed', 'stopped']),
@@ -73,12 +114,24 @@ export const methods = {
     params: z.object({ protocol: z.int(), token: z.string() }),
     result: z.object({ protocol: z.int() }),
   },
-  'chat.create': { params: z.object({ id: Id, title: z.string().min(1).max(200) }), result: Chat },
-  'chat.list': { params: z.object({}), result: z.array(Chat) },
+  'account.add': {
+    params: z.object({ id: Id, family: Family, label: Name, home: z.string().nullable() }),
+    result: Account,
+  },
+  'account.list': { params: z.object({}), result: z.array(Account) },
+  /** Asks the CLI, so it takes a moment. */
+  'account.status': { params: z.object({ id: Id }), result: AccountStatus },
+  'project.add': { params: z.object({ id: Id, path: z.string() }), result: Project },
+  'project.list': { params: z.object({}), result: z.array(Project) },
+  /** Makes a new branch and folder from the commit the project is on now. */
+  'workspace.create': { params: z.object({ id: Id, projectId: Id, name: Name }), result: Workspace },
+  'workspace.list': { params: z.object({ projectId: Id }), result: z.array(Workspace) },
+  'chat.create': { params: z.object({ id: Id, workspaceId: Id, title: Name }), result: Chat },
+  'chat.list': { params: z.object({ workspaceId: Id }), result: z.array(Chat) },
   /** Sends every event after `afterSeq`, then keeps sending new ones. */
   'chat.watch': { params: z.object({ chatId: Id, afterSeq: z.int().min(0) }), result: z.object({}) },
   'turn.start': {
-    params: z.object({ id: Id, chatId: Id, accountId: z.string(), model: z.string(), text: z.string().min(1) }),
+    params: z.object({ id: Id, chatId: Id, accountId: Id, model: z.string().min(1), text: z.string().min(1) }),
     result: Turn,
   },
   'turn.stop': { params: z.object({ id: Id }), result: Turn },

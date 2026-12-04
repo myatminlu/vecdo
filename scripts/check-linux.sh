@@ -9,7 +9,7 @@ pnpm_version=$(node -p "require('./package.json').packageManager.split('@')[1]")
 git ls-files -co --exclude-standard |
   while IFS= read -r file; do if [ -e "$file" ]; then printf '%s\n' "$file"; fi; done |
   COPYFILE_DISABLE=1 tar --format=ustar -cf - -T - | # both options keep macOS file attributes out
-  docker run --rm -i -e CI=1 "node:$(cat .node-version)-slim" sh -euc "
+  docker run --rm -i -e CI=1 "node:$(cat .node-version)" sh -euc "
     mkdir /app && cd /app && tar -xf -
     npm install --global --silent pnpm@$pnpm_version
     pnpm install --frozen-lockfile
