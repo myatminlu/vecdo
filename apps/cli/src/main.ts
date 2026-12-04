@@ -3,8 +3,9 @@ import { resolve } from 'node:path'
 import { parseArgs } from 'node:util'
 import type { EngineClient } from '@vecdo/client'
 import { type Account, type Chat, Family, percentLeft, type Workspace } from '@vecdo/protocol'
+import { parseAnswer } from './answer.ts'
 import { stopEngine, useEngine } from './engine.ts'
-import { bold, dim, follow, printAccounts } from './print.ts'
+import { bold, dim, follow, printAccounts, printDecision } from './print.ts'
 
 const HELP = `
 ${bold('vecdo')}: run coding agents on all your accounts
@@ -21,6 +22,9 @@ ${bold('vecdo')}: run coding agents on all your accounts
   vecdo say <task> "message"              continue a task
   vecdo watch <task>                      show a task from the start
   vecdo stop <task>
+  vecdo undo <task>                       put the files back to before the last message
+  vecdo decisions                         what agents wait for, in all tasks
+  vecdo answer <task> <answer>            a number, or your own words
   vecdo quit                              stop the engine and everything that runs
 
 Options
@@ -99,7 +103,7 @@ const commands: Record<string, (client: EngineClient, args: string[]) => Promise
   async watch(client, [name]) {
     const { chat, workspace } = await findTask(client, name)
     detachOnInterrupt(workspace)
-    await follow(client, chat.id, 0, await client.request('account.list', {}))
+    await follow(client, chat.id, 0, await client.request('account.list', {}), taskName(workspace))
     printPlace(workspace)
   },
 
@@ -110,12 +114,50 @@ const commands: Record<string, (client: EngineClient, args: string[]) => Promise
     console.log(`Stopped ${taskName(workspace)}.`)
   },
 
+  async undo(client, [name]) {
+    const { chat, workspace } = await findTask(client, name)
+    if (!chat.lastTurn) throw new Error(`Nothing was done in ${taskName(workspace)} yet.`)
+    await client.request('turn.undo', { id: chat.lastTurn.id })
+    console.log(`The files are as they were before: ${chat.lastTurn.text.split('\n')[0]}`)
+  },
+
+  async decisions(client) {
+    const [waiting, chats, workspaces] = await Promise.all([
+      client.request('decision.list', { status: 'waiting' }),
+      client.request('chat.list', {}),
+      client.request('workspace.list', {}),
+    ])
+    if (waiting.length === 0) return console.log('Nobody waits for you.')
+    for (const decision of waiting) {
+      const chat = chats.find((c) => c.id === decision.chatId)
+      const workspace = workspaces.find((w) => w.id === chat?.workspaceId)
+      console.log(`\n${dim(workspace ? taskName(workspace) : 'unknown task')}\n${bold(decision.title)}`)
+      printDecision(decision)
+    }
+    console.log(dim('\nAnswer with: vecdo answer <task> <number or your own words>'))
+  },
+
+  async answer(client, [name, ...words]) {
+    const { chat, workspace } = await findTask(client, name)
+    const waiting = await client.request('decision.list', { status: 'waiting' })
+    const decision = waiting.find((d) => d.chatId === chat.id)
+    if (!decision) throw new Error(`${taskName(workspace)} does not wait for an answer.`)
+    if (words.length === 0) {
+      console.log(bold(decision.title))
+      return printDecision(decision)
+    }
+    const answer = parseAnswer(decision, words.join(' '))
+    await client.request('decision.answer', { id: decision.id, answer })
+    console.log(`${decision.title} ${bold(answer)}`)
+  },
+
   async tasks(client) {
-    const [projects, workspaces, chats, accounts] = await Promise.all([
+    const [projects, workspaces, chats, accounts, waiting] = await Promise.all([
       client.request('project.list', {}),
       client.request('workspace.list', {}),
       client.request('chat.list', {}),
       client.request('account.list', {}),
+      client.request('decision.list', { status: 'waiting' }),
     ])
     if (chats.length === 0) return console.log('No tasks yet. Start one: vecdo new "Fix the login"')
     for (const project of projects) {
@@ -123,10 +165,12 @@ const commands: Record<string, (client: EngineClient, args: string[]) => Promise
       if (inProject.length) console.log(`\n${bold(project.name)} ${dim(project.path)}`)
       const width = Math.max(...inProject.map((w) => taskName(w).length))
       for (const workspace of inProject) {
-        const turn = chats.findLast((c) => c.workspaceId === workspace.id)?.lastTurn
+        const chat = chats.findLast((c) => c.workspaceId === workspace.id)
+        const turn = chat?.lastTurn
+        const status = waiting.some((d) => d.chatId === chat?.id) ? 'waiting' : (turn?.status ?? 'empty')
         const account = accounts.find((a) => a.id === turn?.accountId)
         const who = account ? `${account.family} ${account.label}` : ''
-        console.log(`  ${taskName(workspace).padEnd(width)}  ${(turn?.status ?? 'empty').padEnd(8)}  ${dim(who)}`)
+        console.log(`  ${taskName(workspace).padEnd(width)}  ${status.padEnd(8)}  ${dim(who)}`)
       }
     }
   },
@@ -208,7 +252,7 @@ async function run(
   detachOnInterrupt(workspace)
   const { lastSeq } = chat
   await client.request('turn.start', { id: randomUUID(), chatId: chat.id, ...turn })
-  if (!(await follow(client, chat.id, lastSeq, accounts))) process.exitCode = 1
+  if (!(await follow(client, chat.id, lastSeq, accounts, taskName(workspace)))) process.exitCode = 1
   printPlace(workspace)
 }
 

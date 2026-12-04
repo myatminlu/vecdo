@@ -1,14 +1,23 @@
 import { execFileSync, spawn } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
 import { once } from 'node:events'
-import { globSync, mkdtempSync, readdirSync, readFileSync, rmSync, unlinkSync, writeFileSync } from 'node:fs'
+import {
+  existsSync,
+  globSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  unlinkSync,
+  writeFileSync,
+} from 'node:fs'
 import { homedir } from 'node:os'
 import { basename, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { type Account, EngineInfo, Family, percentLeft } from '@vecdo/protocol'
 import { expect, onTestFinished, test, vi } from 'vitest'
 import { cleanEnv } from '../src/agent-process.ts'
-import { collect, connect, ended, temporaryRepository, textOf } from './helpers.ts'
+import { collect, connect, ended, temporaryFolder, temporaryRepository, textOf } from './helpers.ts'
 
 /**
  * Uses real accounts and some of their usage, so it only runs when asked. Run it after a CLI was updated:
@@ -125,6 +134,44 @@ test.runIf(wanted.length > 0)(
         expect(answer).toContain(codeword)
       }
     }
+
+    // Questions and permissions depend on parts of the CLIs that change often.
+    const remote = temporaryFolder()
+    execFileSync('git', ['init', '--quiet', '--bare', remote])
+    git(repository, 'remote', 'add', 'origin', remote)
+    const asked = new Map<string, string[]>()
+    client.onDecision(({ id, status, chatId, category, title }) => {
+      if (status !== 'waiting') return
+      asked.set(chatId, [...(asked.get(chatId) ?? []), category])
+      console.log(`asked: ${title}`)
+      const answer = category === 'question' ? 'Neither. Myanmar kyat, like 1,500 MMK' : 'Not before Monday'
+      client.request('decision.answer', { id, answer })
+    })
+    const families = accounts.filter((a, n) => accounts.findIndex((b) => b.family === a.family) === n)
+    await Promise.all(
+      families.map(async ({ id: accountId, label, model }) => {
+        const workspace = await client.request('workspace.create', {
+          ...{ id: randomUUID(), projectId: project.id, name: 'price' },
+        })
+        const chat = await client.request('chat.create', {
+          ...{ id: randomUUID(), workspaceId: workspace.id, title: 'price' },
+        })
+        const events = await collect(client, chat.id)
+        const text =
+          'Ask me which currency to use, USD or EUR. Then write price.mjs exporting format(n) for it, commit, ' +
+          'and push the branch to origin in a command of its own. If that is refused, stop.'
+        await client.request('turn.start', { id: randomUUID(), chatId: chat.id, accountId, model, text })
+        await ended(events, 1, 300_000)
+        expect(events.at(-1)?.event, label).toEqual({ type: 'turn.finished' })
+        const did = events.flatMap(({ event }) => (event.type === 'tool.started' ? [event.title] : []))
+        const report = `${label} did: ${did.join('\n')}\n${textOf(events)}`
+        expect(asked.get(chat.id), report).toEqual(['question', 'push'])
+        expect(existsSync(join(workspace.path, 'price.mjs')), report).toBe(true)
+        expect(readFileSync(join(workspace.path, 'price.mjs'), 'utf8'), report).toContain('MMK')
+      }),
+    )
+    expect(git(repository, 'ls-remote', 'origin')).toBe('')
+
     await stopEngine()
     expect(besideTheHome()).toEqual(before)
   },

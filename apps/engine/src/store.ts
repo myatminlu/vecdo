@@ -4,6 +4,7 @@ import {
   type AccountInfo,
   type Chat,
   type ChatEvent,
+  type Decision,
   type Params,
   type Project,
   RequestError,
@@ -16,7 +17,7 @@ import Database from 'better-sqlite3'
 import { and, asc, desc, eq, gt, max } from 'drizzle-orm'
 import { drizzle } from 'drizzle-orm/better-sqlite3'
 import { migrate } from 'drizzle-orm/better-sqlite3/migrator'
-import { accounts, chats, events, nativeSessions, projects, settings, turns, workspaces } from './schema.ts'
+import { accounts, chats, decisions, events, nativeSessions, projects, settings, turns, workspaces } from './schema.ts'
 
 const MIGRATIONS = fileURLToPath(new URL('../drizzle', import.meta.url))
 
@@ -31,6 +32,7 @@ export class Store {
   readonly #sqlite: Database.Database
   readonly #db: ReturnType<typeof drizzle>
   readonly #listeners = new Set<(event: ChatEvent) => void>()
+  readonly #decisionListeners = new Set<(decision: Decision) => void>()
 
   constructor(file: string) {
     this.#sqlite = new Database(file, { timeout: 500 })
@@ -64,6 +66,10 @@ export class Store {
 
   onEvent(listener: (event: ChatEvent) => void): void {
     this.#listeners.add(listener)
+  }
+
+  onDecision(listener: (decision: Decision) => void): void {
+    this.#decisionListeners.add(listener)
   }
 
   getSettings(): Settings {
@@ -176,18 +182,26 @@ export class Store {
       .map((chat) => this.#withActivity(chat))
   }
 
+  /** Whether the files were put back after the last thing the agent knows about. */
+  wasUndone(chatId: string): boolean {
+    const last = this.#db
+      .select()
+      .from(events)
+      .where(eq(events.chatId, chatId))
+      .orderBy(desc(events.seq))
+      .limit(1)
+      .get()
+    return last?.event.type === 'turn.undone'
+  }
+
   /** The CLI conversation of a chat and the account that used it last. */
   findSession(chatId: string): { id: string; account: Account } | undefined {
-    const session = this.#db.select().from(nativeSessions).where(eq(nativeSessions.chatId, chatId)).get()
-    if (!session) return undefined
-    const last = this.#db
-      .select({ account: accounts })
-      .from(turns)
-      .innerJoin(accounts, eq(turns.accountId, accounts.id))
-      .where(and(eq(turns.chatId, chatId), eq(accounts.family, session.family)))
-      .orderBy(desc(turns.createdAt))
+    return this.#db
+      .select({ id: nativeSessions.sessionId, account: accounts })
+      .from(nativeSessions)
+      .innerJoin(accounts, eq(nativeSessions.accountId, accounts.id))
+      .where(eq(nativeSessions.chatId, chatId))
       .get()
-    return last && { id: session.sessionId, account: last.account }
   }
 
   findTurn(id: string): Turn | undefined {
@@ -213,23 +227,79 @@ export class Store {
 
   /** Adds an event to the log. An event that ends the turn also sets its status. */
   append(turn: Pick<Turn, 'id' | 'chatId' | 'accountId'>, event: TurnEvent): void {
+    const dropped: string[] = []
     const record = this.#db.transaction((tx) => {
       const status = END_STATUS[event.type]
-      if (status) tx.update(turns).set({ status, endedAt: Date.now() }).where(eq(turns.id, turn.id)).run()
+      if (status) {
+        tx.update(turns).set({ status, endedAt: Date.now() }).where(eq(turns.id, turn.id)).run()
+        const open = and(eq(decisions.turnId, turn.id), eq(decisions.status, 'waiting'))
+        for (const { id } of tx.select({ id: decisions.id }).from(decisions).where(open).all()) dropped.push(id)
+        tx.update(decisions).set({ status: 'dropped' }).where(open).run()
+      }
       if (event.type === 'account.switched') {
         tx.update(turns).set({ accountId: event.to }).where(eq(turns.id, turn.id)).run()
       }
       if (event.type === 'session.started') {
-        const sessionId = event.nativeSessionId
-        const { family } = this.getAccount(turn.accountId)
+        const now = tx.select({ accountId: turns.accountId }).from(turns).where(eq(turns.id, turn.id)).get()
+        const { id: accountId, family } = this.getAccount(now?.accountId ?? turn.accountId)
+        const session = { sessionId: event.nativeSessionId, accountId }
         tx.insert(nativeSessions)
-          .values({ chatId: turn.chatId, family, sessionId })
-          .onConflictDoUpdate({ target: [nativeSessions.chatId, nativeSessions.family], set: { sessionId } })
+          .values({ chatId: turn.chatId, family, ...session })
+          .onConflictDoUpdate({ target: [nativeSessions.chatId, nativeSessions.family], set: session })
           .run()
       }
       return this.#insertEvent(tx, turn, event)
     })
     this.#publish(record)
+    for (const id of dropped) this.#publishDecision(id)
+  }
+
+  addDecision(
+    turn: Turn,
+    decision: Pick<Decision, 'id' | 'category' | 'title' | 'detail' | 'options' | 'multiple'>,
+  ): void {
+    const row = { ...decision, chatId: turn.chatId, turnId: turn.id, status: 'waiting' as const, createdAt: Date.now() }
+    this.#db.insert(decisions).values(row).run()
+    this.append(turn, { type: 'decision.asked', decisionId: decision.id, title: decision.title })
+    this.#publishDecision(decision.id)
+  }
+
+  getDecision(id: string): Decision {
+    return found('decision', id, this.#db.select().from(decisions).where(eq(decisions.id, id)).get())
+  }
+
+  listDecisions(filter: { status?: Decision['status'] | undefined; chatId?: string }): Decision[] {
+    return this.#db
+      .select()
+      .from(decisions)
+      .where(
+        and(
+          filter.status ? eq(decisions.status, filter.status) : undefined,
+          filter.chatId ? eq(decisions.chatId, filter.chatId) : undefined,
+        ),
+      )
+      .orderBy(asc(decisions.createdAt))
+      .all()
+  }
+
+  /** Returns whether the answer counts. It does not when another client was faster or the turn has ended. */
+  answerDecision(id: string, answer: string): boolean {
+    const { changes } = this.#db
+      .update(decisions)
+      .set({ status: 'answered', answer, answeredAt: Date.now() })
+      .where(and(eq(decisions.id, id), eq(decisions.status, 'waiting')))
+      .run()
+    if (changes === 0) return false
+    const { turnId } = this.getDecision(id)
+    const turn = found('turn', turnId, this.findTurn(turnId))
+    this.append(turn, { type: 'decision.answered', decisionId: id, answer })
+    this.#publishDecision(id)
+    return true
+  }
+
+  #publishDecision(id: string): void {
+    const decision = this.getDecision(id)
+    for (const listener of this.#decisionListeners) listener(decision)
   }
 
   readEvents(chatId: string, afterSeq: number, limit: number): ChatEvent[] {

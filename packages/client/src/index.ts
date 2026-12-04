@@ -1,5 +1,6 @@
 import {
   type ChatEvent,
+  type Decision,
   type Method,
   methods,
   type Params,
@@ -18,6 +19,7 @@ export class EngineClient {
   readonly #socket: WebSocket
   readonly #pending = new Map<number, Pending>()
   readonly #listeners = new Map<string, (event: ChatEvent) => void>()
+  readonly #decisionListeners = new Set<(decision: Decision) => void>()
   #nextId = 1
 
   static async connect({ url, token }: { url: string; token: string }): Promise<EngineClient> {
@@ -75,6 +77,11 @@ export class EngineClient {
     await this.request('chat.watch', { chatId, afterSeq })
   }
 
+  /** Calls `listener` for every decision of any chat that is asked, answered or dropped from now on. */
+  onDecision(listener: (decision: Decision) => void): void {
+    this.#decisionListeners.add(listener)
+  }
+
   close(): void {
     this.#socket.close()
   }
@@ -83,6 +90,10 @@ export class EngineClient {
     const message = ServerMessage.parse(JSON.parse(data))
     if (message.type === 'event') {
       this.#listeners.get(message.event.chatId)?.(message.event)
+      return
+    }
+    if (message.type === 'decision') {
+      for (const listener of this.#decisionListeners) listener(message.decision)
       return
     }
     const pending = this.#pending.get(message.id)

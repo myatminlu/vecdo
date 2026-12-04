@@ -3,7 +3,7 @@ import { existsSync, lstatSync, mkdirSync, realpathSync, symlinkSync } from 'nod
 import { homedir, tmpdir } from 'node:os'
 import { dirname, join, relative } from 'node:path'
 import type { Account, AccountInfo, AgentEvent, LimitWindow, ToolKind } from '@vecdo/protocol'
-import type { AgentAdapter, AgentRun, TurnInput } from '../adapter.ts'
+import { type AgentAdapter, type AgentRun, INSTRUCTIONS, type TurnInput } from '../adapter.ts'
 import { AgentProcess, cleanEnv, findCli, runLogin } from '../agent-process.ts'
 import type { Guard } from '../guard.ts'
 import { TextBlocks } from './text.ts'
@@ -45,8 +45,11 @@ export class ClaudeAdapter implements AgentAdapter {
         ],
         ...['--model', input.model],
         ...[known ? '--resume' : '--session-id', sessionId],
-        // The guard protects the files. Nobody is there to answer questions of the CLI yet.
-        ...['--permission-mode', 'bypassPermissions', '--permission-prompts', 'none'],
+        // The guard protects the files, so everything is allowed. Only commands come to us first, even when the
+        // project or the account allows them.
+        ...['--permission-mode', 'bypassPermissions', '--permission-prompt-tool', 'stdio'],
+        ...['--settings', JSON.stringify({ permissions: { ask: ['Bash'] } })],
+        ...['--append-system-prompt', INSTRUCTIONS],
         // Every account has to behave the same, so its own settings and servers are left out.
         ...['--setting-sources', 'project', '--strict-mcp-config'],
       ]
@@ -108,9 +111,17 @@ export class ClaudeAdapter implements AgentAdapter {
 
 async function* follow(start: () => AgentProcess, input: TurnInput): AsyncGenerator<AgentEvent> {
   const process = start()
-  const parse = claudeParser(input.cwd, input.session?.id ?? null)
+  const parse = claudeParser(input.cwd)
   for await (const line of process.lines) {
     if (!line.includes('"type":"stream_event"')) input.log(line) // the full text follows in one piece
+    const request = requestIn(line)
+    if (request) {
+      answerRequest(request, input).then(
+        (response) => process.send({ type: 'control_response', response }),
+        () => {}, // the turn is being stopped, Claude hears that in another way
+      )
+      continue
+    }
     for (const event of parse(line)) {
       if (event.type === 'turn.finished' || event.type === 'turn.failed') {
         // The conversation has to be completely on disk before another turn can continue it.
@@ -124,10 +135,54 @@ async function* follow(start: () => AgentProcess, input: TurnInput): AsyncGenera
   throw new Error(process.stderr.trim() || 'Claude ended without a result')
 }
 
+interface ControlRequest {
+  request_id: string
+  request: { subtype: string; tool_name: string; input: Record<string, unknown> }
+}
+
+function requestIn(line: string): ControlRequest | null {
+  if (!line.includes('"control_request"')) return null
+  const message = JSON.parse(line)
+  return message.type === 'control_request' ? message : null
+}
+
+/** Claude wants to use a tool that needs an answer first. */
+async function answerRequest({ request_id, request }: ControlRequest, { ask, permit }: TurnInput) {
+  if (request.subtype !== 'can_use_tool') {
+    return { subtype: 'error', request_id, error: `Not supported by this client: ${request.subtype}` }
+  }
+  const { tool_name, input } = request
+  let response: object = { behavior: 'allow', updatedInput: input }
+  if (tool_name === 'AskUserQuestion') {
+    const answers: Record<string, string> = {}
+    await Promise.all(
+      (input.questions as ClaudeQuestion[]).map(async ({ question, options, multiSelect }) => {
+        answers[question] = await ask({
+          title: question,
+          detail: null,
+          options: options.map(({ label, description }) => ({ label, description: description ?? null })),
+          multiple: multiSelect ?? false,
+        })
+      }),
+    )
+    response = { behavior: 'allow', updatedInput: { ...input, answers } }
+  } else if (typeof input.command === 'string') {
+    const permission = await permit(input.command)
+    if (!permission.allowed) response = { behavior: 'deny', message: permission.message }
+  }
+  return { subtype: 'success', request_id, response }
+}
+
+interface ClaudeQuestion {
+  question: string
+  options: { label: string; description?: string }[]
+  multiSelect?: boolean
+}
+
 /** Translates the output of `claude --output-format stream-json`. */
-export function claudeParser(cwd: string, knownSession: string | null): (line: string) => AgentEvent[] {
+export function claudeParser(cwd: string): (line: string) => AgentEvent[] {
   const blocks = new TextBlocks()
-  let session = knownSession
+  let session: string | undefined
   let failure: AgentEvent | undefined
 
   return (line) => {

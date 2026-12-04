@@ -9,9 +9,10 @@ import {
   type Turn,
   type TurnEvent,
 } from '@vecdo/protocol'
-import type { AgentAdapter, AgentRun, TurnInput } from './adapter.ts'
+import type { AgentAdapter, AgentRun, Question, TurnInput } from './adapter.ts'
+import type { Decisions } from './decisions.ts'
 import type { Store } from './store.ts'
-import { gitCommonDir } from './workspaces.ts'
+import { gitCommonDir, type Workspaces } from './workspaces.ts'
 
 export type Adapters = Record<Family, AgentAdapter>
 
@@ -22,6 +23,8 @@ type Failure = Extract<TurnEvent, { type: 'turn.failed' }>
 /** Failures that another account may not have. */
 const UNUSABLE = new Set<Failure['reason']>(['limit', 'auth', 'model_unavailable'])
 
+const UNDONE = '(The user has undone your last changes. The files are as they were before, so look at them again.)\n\n'
+
 const GO_ON =
   'You were cut off because the usage limit of the account was reached, and now continue with another account. ' +
   'Go on exactly where you stopped. If a command was running, first check whether it finished.'
@@ -29,13 +32,17 @@ const GO_ON =
 /** Runs turns and writes what the agents report to the store. */
 export class Runner {
   readonly #store: Store
+  readonly #workspaces: Workspaces
+  readonly #decisions: Decisions
   readonly #adapters: Adapters
   readonly #logDir: string
   readonly #running = new Map<string, Running>()
   #closing = false
 
-  constructor(store: Store, adapters: Adapters, logDir: string) {
+  constructor(store: Store, workspaces: Workspaces, decisions: Decisions, adapters: Adapters, logDir: string) {
     this.#store = store
+    this.#workspaces = workspaces
+    this.#decisions = decisions
     this.#adapters = adapters
     this.#logDir = logDir
   }
@@ -68,17 +75,24 @@ export class Runner {
     const { path: cwd } = this.#store.getWorkspace(workspaceId)
     const writable = [gitCommonDir(cwd)]
     const session = this.#findSession(params.chatId, account)
+    const text = (this.#store.wasUndone(params.chatId) ? UNDONE : '') + params.text
 
     const turn = this.#store.startTurn(params)
     const log = createWriteStream(join(this.#logDir, `${turn.id}.jsonl`), { mode: 0o600 })
     log.on('error', (error) => console.error(`The log of turn ${turn.id} is incomplete`, error))
-    const input = { model: params.model, cwd, writable, log: (line: string) => void log.write(`${line}\n`) }
+    const input = {
+      ...{ model: params.model, cwd, writable },
+      log: (line: string) => void log.write(`${line}\n`),
+      ask: (question: Question) => this.#decisions.ask(turn, question),
+      permit: (command: string, folder?: string) => this.#decisions.permit(turn, command, cwd, folder),
+    }
     const running: Running = { run: null, stoppedBy: null, done: Promise.resolve() }
     this.#running.set(turn.id, running)
-    running.done = this.#work(turn, running, { ...input, account, session, text: params.text })
+    running.done = this.#work(turn, running, { ...input, account, session, text })
       .catch((error) => console.error(`Turn ${turn.id} could not be recorded`, error))
       .finally(() => {
         this.#running.delete(turn.id)
+        this.#decisions.cancel(turn.id) // the agent ended without waiting for the answer
         log.end()
       })
     return turn
@@ -97,6 +111,7 @@ export class Runner {
     const running = this.#running.get(turnId)
     if (running) {
       running.stoppedBy ??= by
+      this.#decisions.cancel(turnId)
       running.run?.stop()
       await running.done
     }
@@ -110,8 +125,24 @@ export class Runner {
     await Promise.all([...this.#running.keys()].map((id) => this.stop(id, 'engine')))
   }
 
+  /** Puts the files back to what they were before the turn. */
+  async undo(turnId: string): Promise<Turn> {
+    const turn = this.#store.findTurn(turnId)
+    if (!turn) throw new RequestError('not_found', `No turn ${turnId}`)
+    const chat = this.#store.getChat(turn.chatId)
+    if (chat.lastTurn?.status === 'running') throw new RequestError('busy', 'Stop the task first')
+    await this.#workspaces.undo(chat.workspaceId, turnId)
+    this.#store.append(turn, { type: 'turn.undone' })
+    return turn
+  }
+
   /** Every turn gets exactly one end event, whatever the agents do. */
   async #work(turn: Turn, running: Running, input: TurnInput): Promise<void> {
+    const { workspaceId } = this.#store.getChat(turn.chatId)
+    await this.#workspaces.save(workspaceId, turn.id).catch((error) => {
+      this.#store.append(turn, { type: 'notice', text: `This turn cannot be undone: ${(error as Error).message}` })
+    })
+    if (running.stoppedBy) return this.#store.append(turn, { type: 'turn.stopped', by: running.stoppedBy })
     const tried = new Set<string>()
     let worked = false
     let limit: Failure | undefined
@@ -135,7 +166,7 @@ export class Runner {
       const session = this.#store.findSession(turn.chatId) ?? null
       this.#store.append(turn, { type: 'account.switched', from: account.id, to: next.id })
       // When nothing was done yet, the agent may not even have kept the message.
-      input = { ...input, account: next, session, text: worked ? GO_ON : turn.text }
+      input = { ...input, account: next, session, text: worked ? GO_ON : input.text }
     }
   }
 
@@ -150,7 +181,7 @@ export class Runner {
           end = event
           break
         }
-        if (event.type !== 'session.started') worked = true
+        if (event.type !== 'session.started' && event.type !== 'notice') worked = true
         this.#store.append(turn, event)
       }
     } catch (error) {

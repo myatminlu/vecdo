@@ -16,10 +16,13 @@ export type ToolKind = z.infer<typeof ToolKind>
 
 /** What an agent can report during a turn, the same for every agent family. */
 export const AgentEvent = z.discriminatedUnion('type', [
+  // The account has taken up the conversation, a new one or one that another account has started.
   z.object({ type: z.literal('session.started'), nativeSessionId: z.string() }),
   z.object({ type: z.literal('text.delta'), text: z.string() }),
   z.object({ type: z.literal('tool.started'), id: z.string(), kind: ToolKind, title: z.string() }),
   z.object({ type: z.literal('tool.finished'), id: z.string(), ok: z.boolean() }),
+  // Something the user should know, while the work goes on.
+  z.object({ type: z.literal('notice'), text: z.string() }),
   z.object({ type: z.literal('turn.finished') }),
   z.object({
     type: z.literal('turn.failed'),
@@ -38,6 +41,10 @@ export const TurnEvent = z.discriminatedUnion('type', [
   z.object({ type: z.literal('turn.stopped'), by: z.enum(['user', 'engine']) }),
   // The first account reached its limit, the second one goes on with the same turn.
   z.object({ type: z.literal('account.switched'), from: Id, to: Id }),
+  /** The files are again what they were before the turn. */
+  z.object({ type: z.literal('turn.undone') }),
+  z.object({ type: z.literal('decision.asked'), decisionId: Id, title: z.string() }),
+  z.object({ type: z.literal('decision.answered'), decisionId: Id, answer: z.string() }),
 ])
 export type TurnEvent = z.infer<typeof TurnEvent>
 
@@ -50,6 +57,39 @@ export const ChatEvent = z.object({
   event: TurnEvent,
 })
 export type ChatEvent = z.infer<typeof ChatEvent>
+
+// ---- Decisions ----
+
+/** `question`: the agent wants to know something. The others: it wants to do something that cannot be undone. */
+export const DecisionCategory = z.enum(['question', 'push', 'publish', 'deploy', 'data', 'history'])
+export type DecisionCategory = z.infer<typeof DecisionCategory>
+
+export const DecisionOption = z.object({ label: z.string(), description: z.string().nullable() })
+export type DecisionOption = z.infer<typeof DecisionOption>
+
+export const Decision = z.object({
+  id: Id,
+  chatId: Id,
+  turnId: Id,
+  category: DecisionCategory,
+  /** The question, or what the agent wants to do. */
+  title: z.string(),
+  /** For a permission the whole command. */
+  detail: z.string().nullable(),
+  /** Suggestions. The user can always write something else. */
+  options: z.array(DecisionOption),
+  /** Several options can be chosen. The answer names them with commas between them. */
+  multiple: z.boolean(),
+  /** `dropped`: the turn ended before anyone answered. */
+  status: z.enum(['waiting', 'answered', 'dropped']),
+  answer: z.string().nullable(),
+  createdAt: z.int(),
+  answeredAt: z.int().nullable(),
+})
+export type Decision = z.infer<typeof Decision>
+
+/** The options of a permission. Every other answer means no, and the agent is told what it says. */
+export const PERMISSION = { once: 'Allow', forTask: 'Allow for this task', no: "Don't allow" } as const
 
 // ---- Objects ----
 
@@ -186,6 +226,12 @@ export const methods = {
     result: Turn,
   },
   'turn.stop': { params: z.object({ id: Id }), result: Turn },
+  /** Puts the branch and the files of the workspace back to what they were before the turn. */
+  'turn.undo': { params: z.object({ id: Id }), result: Turn },
+  /** All chats, oldest first. Without `status` also the old ones. */
+  'decision.list': { params: z.object({ status: Decision.shape.status.optional() }), result: z.array(Decision) },
+  /** Every client may answer. The first answer counts. */
+  'decision.answer': { params: z.object({ id: Id, answer: z.string().trim().min(1) }), result: Decision },
 } as const
 
 export type Method = keyof typeof methods
@@ -204,6 +250,8 @@ export const ServerMessage = z.discriminatedUnion('type', [
   z.object({ type: z.literal('result'), id: z.int(), result: z.unknown() }),
   z.object({ type: z.literal('error'), id: z.int(), code: ErrorCode, message: z.string() }),
   z.object({ type: z.literal('event'), event: ChatEvent }),
+  /** A new or changed decision of any chat, for every client. */
+  z.object({ type: z.literal('decision'), decision: Decision }),
 ])
 export type ServerMessage = z.infer<typeof ServerMessage>
 

@@ -2,7 +2,7 @@ import { copyFileSync, globSync, mkdirSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { dirname, join, relative } from 'node:path'
 import type { Account, AccountInfo, AgentEvent, LimitWindow, ToolKind } from '@vecdo/protocol'
-import type { AgentAdapter, AgentRun, TurnInput } from '../adapter.ts'
+import { type AgentAdapter, type AgentRun, INSTRUCTIONS, type TurnInput } from '../adapter.ts'
 import { AgentProcess, cleanEnv, findCli, runLogin } from '../agent-process.ts'
 import type { Guard } from '../guard.ts'
 import { TextBlocks } from './text.ts'
@@ -28,7 +28,7 @@ export class CodexAdapter implements AgentAdapter {
 
   run(input: TurnInput): AgentRun {
     let server: AppServer | undefined
-    let interrupt = () => {}
+    let interrupt: (() => void) | undefined
     const start = () => {
       const command = this.#options.guard(this.#command(), [input.cwd, ...input.writable, codexHome(input.account)])
       server = new AppServer(command, input.cwd, input.account)
@@ -39,7 +39,8 @@ export class CodexAdapter implements AgentAdapter {
         interrupt = stop
       }),
       stop() {
-        interrupt()
+        if (!interrupt) server?.process.kill() // it has not heard the message yet
+        interrupt?.()
         setTimeout(() => server?.process.kill(), STOP_GRACE_MS).unref()
       },
     }
@@ -74,7 +75,8 @@ export class CodexAdapter implements AgentAdapter {
   }
 
   #command(): string[] {
-    return [...this.#cli(), 'app-server']
+    // Without the feature the agent has no tool to ask the user something.
+    return [...this.#cli(), 'app-server', '-c', 'features.default_mode_request_user_input=true']
   }
 }
 
@@ -93,10 +95,12 @@ async function* follow(
     wake()
   }
   let ended = false
+  let thread: Thread | undefined
+  server.onRequest = (message) => answerRequest(message, input, (text) => thread?.steer(text).catch(() => {}))
   const listening = server
     .listen((line, message) => {
       if (!message.method?.endsWith('/delta')) input.log(line) // the full text follows in one piece
-      push(parse(message))
+      if (thread?.handle(message) !== 'goes on') push(parse(message))
     })
     .finally(() => {
       ended = true
@@ -113,19 +117,20 @@ async function* follow(
     const options = {
       cwd: input.cwd,
       model: input.model,
+      developerInstructions: INSTRUCTIONS,
       // The guard protects the files. Its sandbox and the one of Codex cannot be used together.
-      approvalPolicy: 'never',
       sandbox: 'danger-full-access',
+      // Codex asks us before commands. With the other policies it does not, when there is no sandbox of its own.
+      approvalPolicy: 'untrusted',
     }
-    const { thread } = sessionId
+    const answer = sessionId
       ? await server.call('thread/resume', { threadId: sessionId, ...options })
       : await server.call('thread/start', options)
-    if (!sessionId) push([{ type: 'session.started', nativeSessionId: thread.id }])
-    const { turn } = await server.call('turn/start', {
-      threadId: thread.id,
-      input: [{ type: 'text', text: input.text }],
-    })
-    onInterrupt(() => void server.call('turn/interrupt', { threadId: thread.id, turnId: turn.id }).catch(() => {}))
+    if (input.session && !sessionId)
+      push([{ type: 'notice', text: 'The earlier conversation was not found, so the agent does not know it.' }])
+    thread = new Thread(server, answer.thread.id, input, (event) => push([event]))
+    onInterrupt(() => thread?.interrupt())
+    await thread.say(input.text)
   }
   let problem: unknown
   begin().catch((error) => {
@@ -147,9 +152,111 @@ async function* follow(
   }
 }
 
+/**
+ * The turns of Codex that belong to one turn of ours. Codex can ask something and go on without the answer. When it has
+ * nothing left to do before the answer comes, its turn ends, and the answer starts the next one.
+ */
+class Thread {
+  readonly #server: AppServer
+  readonly #id: string
+  readonly #input: TurnInput
+  readonly #tell: (event: AgentEvent) => void
+  #started = false
+  #turnId: string | null = null
+  #openQuestions = 0
+
+  constructor(server: AppServer, id: string, input: TurnInput, tell: (event: AgentEvent) => void) {
+    this.#server = server
+    this.#id = id
+    this.#input = input
+    this.#tell = tell
+  }
+
+  /** Follows what Codex reports. Says when the end of its turn is not the end of ours. */
+  handle({ method, params }: Json): 'goes on' | undefined {
+    if (method === 'turn/started') {
+      // From now on this account has the newest version of the conversation.
+      if (!this.#started) this.#tell({ type: 'session.started', nativeSessionId: this.#id })
+      this.#started = true
+      this.#turnId = params.turn.id
+    }
+    if (method === 'item/completed') for (const question of params.item.questions ?? []) this.#ask(question)
+    if (method !== 'turn/completed') return undefined
+    if (params.turn.id !== this.#turnId) return 'goes on' // an answer has already started the next one
+    this.#turnId = null
+    return params.turn.status === 'completed' && this.#openQuestions > 0 ? 'goes on' : undefined
+  }
+
+  /** Gives the agent a message while it works. Fails when it has just ended. */
+  async steer(text: string): Promise<void> {
+    if (!this.#turnId) throw new Error('No turn is running')
+    const input = [{ type: 'text', text }]
+    await this.#server.call('turn/steer', { threadId: this.#id, expectedTurnId: this.#turnId, input })
+  }
+
+  async say(text: string): Promise<void> {
+    await this.#server.call('turn/start', { threadId: this.#id, input: [{ type: 'text', text }] })
+  }
+
+  interrupt(): void {
+    if (this.#turnId) {
+      this.#server.call('turn/interrupt', { threadId: this.#id, turnId: this.#turnId }).catch(() => {})
+    } else this.#tell({ type: 'turn.failed', reason: 'other', message: 'Interrupted' })
+  }
+
+  async #ask({ title, options }: { title: string; options?: string[] }): Promise<void> {
+    this.#openQuestions++
+    try {
+      const choices = (options ?? []).map((label) => ({ label, description: null }))
+      const answer = await this.#input.ask({ title, detail: null, options: choices, multiple: false })
+      const text = `The answer to your question "${title}": ${answer}`
+      const inTime = await this.steer(text).then(
+        () => true,
+        () => false,
+      )
+      if (!inTime) await this.say(text)
+      this.#openQuestions--
+      // Codex used the answer and ended before we heard that it has arrived.
+      if (inTime && !this.#turnId && this.#openQuestions === 0) this.#tell({ type: 'turn.finished' })
+    } catch {
+      // The turn is being stopped, or Codex has ended. Both are noticed elsewhere.
+    }
+  }
+}
+
+/** Codex wants to run a command, change files or ask the user something. */
+async function answerRequest(
+  { method, params }: Json,
+  { ask, permit }: TurnInput,
+  steer: (text: string) => void,
+): Promise<Json> {
+  switch (method) {
+    case 'item/fileChange/requestApproval':
+      return { decision: 'accept' }
+    case 'item/commandExecution/requestApproval': {
+      const permission = await permit(params.command ?? '', params.cwd ?? undefined)
+      if (permission.allowed) return { decision: 'accept' }
+      steer(permission.message) // the answer itself has no place for the reason
+      return { decision: 'decline' }
+    }
+    case 'item/tool/requestUserInput': {
+      const answers = params.questions.map(async (q: Json) => {
+        const options = (q.options ?? []).map((o: Json) => ({ label: o.label, description: o.description ?? null }))
+        return [q.id, { answers: [await ask({ title: q.question, detail: null, options, multiple: false })] }]
+      })
+      return { answers: Object.fromEntries(await Promise.all(answers)) }
+    }
+  }
+  throw new Error(`Not supported by this client: ${method}`)
+}
+
 /** `codex app-server`, which speaks JSON-RPC in lines. */
 class AppServer {
   readonly process: AgentProcess
+  /** Answers what Codex asks. */
+  onRequest = async (message: Json): Promise<Json> => {
+    throw new Error(`Not supported by this client: ${message.method}`)
+  }
   readonly #waiting = new Map<number, { resolve: (result: Json) => void; reject: (error: Error) => void }>()
   #nextId = 1
 
@@ -166,8 +273,12 @@ class AppServer {
         continue // not part of the protocol, for example a warning
       }
       if (message.method && message.id !== undefined) {
-        // Codex asks the user something. Nobody can answer yet, and without an answer it would wait forever.
-        this.process.send({ id: message.id, error: { code: -32601, message: 'Not supported by this client' } })
+        // Without an answer Codex would wait forever.
+        const { id } = message
+        this.onRequest(message).then(
+          (result) => this.process.send({ id, result }),
+          (error) => this.process.send({ id, error: { code: -32601, message: error.message } }),
+        )
       } else if (message.method) {
         onNotification(line, message)
       } else {
@@ -191,7 +302,10 @@ class AppServer {
   }
 
   async initialize(): Promise<void> {
-    await this.call('initialize', { clientInfo: { name: 'vecdo', title: 'Vecdo', version: '0.0.0' } })
+    await this.call('initialize', {
+      clientInfo: { name: 'vecdo', title: 'Vecdo', version: '0.0.0' },
+      capabilities: { experimentalApi: true }, // for the questions to the user
+    })
     this.process.send({ method: 'initialized' })
   }
 

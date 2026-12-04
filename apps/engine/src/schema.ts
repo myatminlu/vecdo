@@ -1,4 +1,4 @@
-import type { AccountInfo, TurnEvent } from '@vecdo/protocol'
+import type { AccountInfo, DecisionOption, TurnEvent } from '@vecdo/protocol'
 import { sql } from 'drizzle-orm'
 import { index, integer, primaryKey, sqliteTable, text, uniqueIndex } from 'drizzle-orm/sqlite-core'
 
@@ -64,6 +64,8 @@ export const nativeSessions = sqliteTable(
       .references(() => chats.id),
     family: text({ enum: FAMILIES }).notNull(),
     sessionId: text('session_id').notNull(),
+    /** Who has the newest version of it. */
+    accountId: text('account_id').references(() => accounts.id),
   },
   (t) => [primaryKey({ columns: [t.chatId, t.family] })],
 )
@@ -89,6 +91,29 @@ export const turns = sqliteTable(
     // Two turns at once would write to the same agent session.
     uniqueIndex('turn_one_running_per_chat').on(t.chatId).where(sql`${t.status} = 'running'`),
   ],
+)
+
+export const decisions = sqliteTable(
+  'decision',
+  {
+    id: text().primaryKey(),
+    chatId: text('chat_id')
+      .notNull()
+      .references(() => chats.id),
+    turnId: text('turn_id')
+      .notNull()
+      .references(() => turns.id),
+    category: text({ enum: ['question', 'push', 'publish', 'deploy', 'data', 'history'] }).notNull(),
+    title: text().notNull(),
+    detail: text(),
+    options: text({ mode: 'json' }).$type<DecisionOption[]>().notNull(),
+    multiple: integer({ mode: 'boolean' }).notNull(),
+    status: text({ enum: ['waiting', 'answered', 'dropped'] }).notNull(),
+    answer: text(),
+    createdAt: integer('created_at').notNull(),
+    answeredAt: integer('answered_at'),
+  },
+  (t) => [index('decision_status').on(t.status), index('decision_chat').on(t.chatId)],
 )
 
 /** The work log. Rows are only ever added. */

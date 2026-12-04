@@ -1,8 +1,9 @@
 import { randomUUID } from 'node:crypto'
-import { existsSync, mkdirSync, readFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import type { Family, TurnEvent } from '@vecdo/protocol'
+import type { EngineClient } from '@vecdo/client'
+import type { ChatEvent, Decision, Family, TurnEvent } from '@vecdo/protocol'
 import { expect, onTestFinished, test, vi } from 'vitest'
 import { ClaudeAdapter, claudeInfo, claudeParser } from '../src/adapters/claude.ts'
 import { CodexAdapter, codexParser } from '../src/adapters/codex.ts'
@@ -46,10 +47,11 @@ test.each(['claude', 'codex'] as const)('%s: a second account continues the conv
   const [one, two] = [await account(family, 'one'), await account(family, 'two')]
   const first = await say(one, 'a')
   expect(first.text).toBe('a')
-  expect(first.events.filter((e) => e.event.type === 'session.started')).toHaveLength(1)
+  const session = (events: ChatEvent[]) => events.filter(({ event }) => event.type === 'session.started')
+  expect(session(first.events)).toHaveLength(1)
   const second = await say(two, 'b')
   expect(second.text).toBe('a|b')
-  expect(second.events.filter((e) => e.event.type === 'session.started')).toHaveLength(0)
+  expect(session(second.events).map((e) => e.event)).toEqual(session(first.events).map((e) => e.event))
   expect((await say(one, 'c')).text).toBe('a|b|c')
 })
 
@@ -76,6 +78,45 @@ test.each(['claude', 'codex'] as const)('%s: a turn can be stopped, and the chat
   expect(Date.now() - before).toBeLessThan(3_000) // it listened, so it was not killed
   await ended(events, 2)
   expect(events.at(-1)?.event).toEqual({ type: 'turn.stopped', by: 'user' })
+})
+
+test.each(['claude', 'codex'] as const)(
+  '%s: a stop at any moment of the start works and loses nothing',
+  async (family) => {
+    const { client, account, chat, events, say } = await setup()
+    const accounts = [await account(family, 'one'), await account(family, 'two')] as const
+    let all = (await say(accounts[0], 'a')).text
+    let turns = 1
+    for (const [n, delay] of [0, 50, 100, 150, 200, 300].entries()) {
+      // Every time the other account has to take over the conversation first.
+      const accountId = accounts[n % 2 ? 0 : 1]
+      const turn = { chatId: chat.id, accountId, model: 'any' }
+      const id = randomUUID()
+      await client.request('turn.start', { ...turn, id, text: 'wait' })
+      await new Promise((resolve) => setTimeout(resolve, delay))
+      const before = Date.now()
+      expect((await client.request('turn.stop', { id })).status, `after ${delay} ms`).toBe('stopped')
+      expect(Date.now() - before, `after ${delay} ms`).toBeLessThan(3_000)
+      await ended(events, ++turns)
+
+      const from = events.length
+      await client.request('turn.start', { ...turn, id: randomUUID(), text: 'b' })
+      await ended(events, ++turns)
+      all += '|b'
+      expect(textOf(events.slice(from)), `after ${delay} ms`).toBe(all)
+    }
+  },
+  60_000,
+)
+
+test('codex: the user hears about it when the conversation is gone', async () => {
+  const { folder, account, say } = await setup()
+  const one = await account('codex', 'one')
+  await say(one, 'a')
+  rmSync(join(folder, 'codex-one/sessions'), { recursive: true })
+  const { text, events } = await say(one, 'b')
+  expect(text).toBe('b')
+  expect(events.map((e) => e.event)).toContainEqual({ type: 'notice', text: expect.stringContaining('not found') })
 })
 
 test('an agent that does not react to a stop is killed together with what it started', async () => {
@@ -115,12 +156,131 @@ test('what the CLI said is kept word for word', async () => {
   expect(log).toContain('"error":"rate_limit"')
 })
 
-test('codex: a question of the agent does not block the turn', async () => {
+test('codex: changing files is allowed, and requests we do not know are refused instead of left open', async () => {
   const { account, say } = await setup()
-  expect((await say(await account('codex', 'one'), 'question')).end).toMatchObject({
-    type: 'turn.failed',
-    message: 'No answer: Not supported by this client',
+  const id = await account('codex', 'one')
+  expect((await say(id, 'change files')).text).toBe('accept')
+  expect((await say(id, 'something new')).text).toBe('Not supported by this client: item/new/request')
+})
+
+// ---- Decisions of the user ----
+
+/** Answers the next decisions, and returns what was asked. */
+const answering = (client: EngineClient, ...answers: string[]) => {
+  const asked: Decision[] = []
+  client.onDecision(({ id, status }) => {
+    const answer = status === 'waiting' ? answers[asked.length] : undefined
+    if (answer === undefined) return
+    client.request('decision.list', { status: 'waiting' }).then((all) => {
+      const decision = all.find((d) => d.id === id)
+      if (decision) asked.push(decision)
+      client.request('decision.answer', { id, answer })
+    })
   })
+  return asked
+}
+
+test.each(['claude', 'codex'] as const)('%s: a question is answered in the words of the user', async (family) => {
+  const { client, account, say } = await setup()
+  const id = await account(family, 'one')
+  client.onDecision(({ id, status, title }) => {
+    if (status !== 'waiting') return
+    client.request('decision.answer', { id, answer: title === 'Which days?' ? 'Mon, Tue' : 'Neither, use kyat' })
+  })
+  const { text, events, end } = await say(id, 'question')
+  expect(end).toEqual({ type: 'turn.finished' })
+  if (family === 'claude')
+    expect(JSON.parse(text)).toEqual({ 'Which currency?': 'Neither, use kyat', 'Which days?': 'Mon, Tue' })
+  else expect(JSON.parse(text)).toEqual({ currency: { answers: ['Neither, use kyat'] } })
+  const [first] = await client.request('decision.list', {})
+  expect(first).toMatchObject({ category: 'question', title: 'Which currency?', status: 'answered' })
+  expect(first?.options).toEqual([
+    { label: 'USD', description: 'Dollars' },
+    { label: 'EUR', description: null },
+  ])
+  expect(events.map((e) => e.event.type)).toEqual(expect.arrayContaining(['decision.asked', 'decision.answered']))
+})
+
+test.each([
+  ['question while working', 'while working: '],
+  ['question and then nothing left to do', 'new turn: '],
+])('codex: the answer to a "%s" reaches the agent', async (request, how) => {
+  const { client, account, say } = await setup()
+  const asked = answering(client, 'Kyat')
+  const { text, events, end } = await say(await account('codex', 'one'), request)
+  expect(end).toEqual({ type: 'turn.finished' })
+  expect(text).toContain(`${how}The answer to your question "Which currency?": Kyat`)
+  expect(asked[0]?.options.map((o) => o.label)).toEqual(['USD', 'EUR'])
+  expect(events.filter((e) => e.event.type === 'turn.finished')).toHaveLength(1)
+})
+
+test('codex: a turn that only waits for an answer can be stopped', async () => {
+  const { client, account, chat } = await setup()
+  const accountId = await account('codex', 'one')
+  const turn = { id: randomUUID(), chatId: chat.id, accountId, model: 'any' }
+  await client.request('turn.start', { ...turn, text: 'question and then nothing left to do' })
+  await vi.waitFor(async () => expect(await client.request('decision.list', { status: 'waiting' })).toHaveLength(1))
+  const before = Date.now()
+  expect((await client.request('turn.stop', { id: turn.id })).status).toBe('stopped')
+  expect(Date.now() - before).toBeLessThan(3_000)
+})
+
+test.each(['claude', 'codex'] as const)('%s: only commands that matter wait for the user', async (family) => {
+  const { client, account, say } = await setup()
+  const id = await account(family, 'one')
+  const asked = answering(client, 'Allow', 'Not before Monday', "Don't allow")
+  expect((await say(id, 'run npm test && rm -rf dist')).text).toBe('it ran')
+  expect(asked).toHaveLength(0)
+  expect((await say(id, 'run git push')).text).toBe('it ran')
+  expect(asked[0]).toMatchObject({ category: 'push', title: 'Push to the server?', detail: 'git push' })
+  const refused = (await say(id, 'run git push')).text
+  expect(refused).toContain('The user did not allow this. They said: Not before Monday')
+  expect(refused).not.toContain('Nothing of this command has run')
+  const together = (await say(id, 'run git commit -m Price && git push')).text
+  expect(together).toContain('Nothing of this command has run. Run its other parts without it.')
+})
+
+test('codex: a command is judged in the folder it runs in', async () => {
+  const { client, account, say } = await setup()
+  const asked = answering(client, "Don't allow")
+  const folder = temporaryFolder()
+  writeFileSync(join(folder, 'package.json'), JSON.stringify({ scripts: { up: 'vercel --prod' } }))
+  const id = await account('codex', 'one')
+  expect((await say(id, 'run npm run up')).text).toBe('it ran')
+  expect((await say(id, `run in ${folder}: npm run up`)).text).toContain('did not allow')
+  expect(asked[0]).toMatchObject({ category: 'deploy', detail: 'npm run up' })
+})
+
+test('a permission for the task is not asked again, and does not count for something else', async () => {
+  const { client, account, say } = await setup()
+  const id = await account('claude', 'one')
+  const asked = answering(client, 'Allow for this task', "Don't allow")
+  expect((await say(id, 'run git push')).text).toBe('it ran')
+  expect((await say(id, 'run git push origin HEAD')).text).toBe('it ran')
+  expect(asked).toHaveLength(1)
+  expect((await say(id, 'run git push --force')).text).toContain('did not allow')
+  expect(asked).toHaveLength(2)
+})
+
+test('a decision is open until the task ends, and can be answered once', async () => {
+  const { client, account, chat } = await setup()
+  const accountId = await account('claude', 'one')
+  const turn = { id: randomUUID(), chatId: chat.id, accountId, model: 'any', text: 'run git push' }
+  await client.request('turn.start', turn)
+  const waiting = () => client.request('decision.list', { status: 'waiting' })
+  const [decision] = await vi.waitFor(async () => {
+    const all = await waiting()
+    expect(all).toHaveLength(1)
+    return all
+  })
+  expect(decision).toMatchObject({ chatId: chat.id, turnId: turn.id, answer: null })
+  const id = decision?.id ?? ''
+  const seen: string[] = []
+  client.onDecision((d) => seen.push(d.status))
+  expect((await client.request('turn.stop', { id: turn.id })).status).toBe('stopped')
+  expect(await waiting()).toEqual([])
+  expect(seen).toEqual(['dropped'])
+  await expect(client.request('decision.answer', { id, answer: 'Allow' })).rejects.toThrow('no longer waits')
 })
 
 test.each([
@@ -190,6 +350,10 @@ test.each(['claude', 'codex'] as const)(
     expect([first, other]).toContain(switches(events)[0])
     const [after] = await client.request('chat.list', {})
     expect(after).toMatchObject({ id: chat.id, lastTurn: { status: 'finished', accountId: switches(events)[0] } })
+    // Both that one and the others know everything afterwards.
+    expect((await say(switches(events)[0] ?? '', 'c')).text).toBe('a|b|c')
+    expect((await say(first, 'd')).text).toBe('a|b|c|d')
+    expect((await say(other, 'e')).text).toBe('a|b|c|d|e')
   },
 )
 
@@ -257,7 +421,7 @@ const textDelta = (text: string, parent: string | null = null) =>
   stream({ type: 'content_block_delta', index: 0, delta: { type: 'text_delta', text } }, parent)
 
 test('claude: tools, text and the end of a turn', () => {
-  const events = parseAll(claudeParser('/work', null), [
+  const events = parseAll(claudeParser('/work'), [
     { type: 'system', subtype: 'init', session_id: 's1', model: 'claude-haiku-5-5' },
     { type: 'system', subtype: 'status', status: 'requesting' },
     textStart,
@@ -297,16 +461,16 @@ test.each([
   ['model_not_found', "There's an issue with the selected model (claude-nope-9).", 'model_unavailable'],
   ['server_error', 'Overloaded', 'other'],
 ])('claude: the error %s', (error, message, reason) => {
-  const events = parseAll(claudeParser('/work', 's1'), [
+  const events = parseAll(claudeParser('/work'), [
     { type: 'system', subtype: 'init', session_id: 's1' },
     assistant({ type: 'text', text: message }, error),
     { type: 'result', subtype: 'success', is_error: true, result: message },
   ])
-  expect(events).toEqual([{ type: 'turn.failed', reason, message }])
+  expect(events.slice(1)).toEqual([{ type: 'turn.failed', reason, message }])
 })
 
 test('claude: lines that are not JSON are skipped', () => {
-  expect(claudeParser('/work', null)('[claude-code:unrecognized_model] {"model":')).toEqual([])
+  expect(claudeParser('/work')('[claude-code:unrecognized_model] {"model":')).toEqual([])
 })
 
 test('codex: tools, text and the end of a turn', () => {
