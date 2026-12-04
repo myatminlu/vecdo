@@ -1,0 +1,6 @@
+packages:
+  - apps/*
+  - packages/*
+allowBuilds:
+  # Ships ready-made binaries for macOS, Linux and Windows.
+  better-sqlite3: false

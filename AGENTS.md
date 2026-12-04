@@ -1,0 +1,15 @@
+# Vecdo
+
+Read `README.md` for the layout. Run `pnpm check` before you say something is done.
+
+## Rules
+- Clients never touch a CLI, the database or agent files. They only talk to the engine through `packages/protocol`.
+- `apps/engine` must not import Electron, and has to run on Linux too.
+- `packages/*` use web APIs only, because they also run on a phone.
+- An event is stored before it is sent. `seq` has no gaps inside a chat.
+- Clients create the ids. Repeating a request must not repeat the work.
+- The app never reads or stores Claude, ChatGPT or Google login tokens. Sign-in happens in the official CLIs.
+- Everything specific to one CLI stays in its adapter in `apps/engine/src/adapters`.
+
+## Database
+Change `apps/engine/src/schema.ts`, then run `pnpm --filter @vecdo/engine db:generate --name <what>`. Never edit a migration that is on `main`.

@@ -1,0 +1,6 @@
+{
+  // Shared by desktop, mobile and engine, so no Node types here.
+  "extends": "../tsconfig.base.json",
+  "compilerOptions": { "lib": ["ES2024", "DOM"], "types": [] },
+  "include": ["*/src"]
+}

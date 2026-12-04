@@ -1,0 +1,155 @@
+import { createHash, timingSafeEqual } from 'node:crypto'
+import { once } from 'node:events'
+import type { AddressInfo } from 'node:net'
+import {
+  type ChatEvent,
+  ClientMessage,
+  type Method,
+  methods,
+  type Params,
+  PROTOCOL_VERSION,
+  RequestError,
+  type Result,
+  type ServerMessage,
+} from '@vecdo/protocol'
+import { type WebSocket, WebSocketServer } from 'ws'
+import type { Runner } from './runner.ts'
+import type { Store } from './store.ts'
+
+const HELLO_TIMEOUT_MS = 5_000
+const MAX_MESSAGE_BYTES = 8 * 1024 * 1024
+/** A client that falls this far behind is cut off. It connects again and continues from its last event. */
+const MAX_UNSENT_BYTES = 16 * 1024 * 1024
+const PAGE = 500
+
+type Handlers = { [M in Method]: (params: Params<M>) => Result<M> | Promise<Result<M>> }
+
+export interface Server {
+  url: string
+  close(): Promise<void>
+}
+
+/** Listens on this computer only. Every connection has to present the token first. */
+export async function startServer(store: Store, runner: Runner, token: string): Promise<Server> {
+  const wss = new WebSocketServer({ host: '127.0.0.1', port: 0, maxPayload: MAX_MESSAGE_BYTES })
+  await once(wss, 'listening')
+  const connections = new Set<Connection>()
+  store.onEvent((event) => {
+    for (const connection of connections) connection.publish(event)
+  })
+  wss.on('connection', (socket) => {
+    const connection = new Connection(socket, store, runner, token)
+    connections.add(connection)
+    socket.on('close', () => connections.delete(connection))
+  })
+  return {
+    url: `ws://127.0.0.1:${(wss.address() as AddressInfo).port}`,
+    async close() {
+      const closed = once(wss, 'close')
+      wss.close()
+      for (const socket of wss.clients) socket.terminate()
+      await closed
+    },
+  }
+}
+
+class Connection {
+  readonly #socket: WebSocket
+  readonly #store: Store
+  readonly #handlers: Handlers
+  readonly #live = new Set<string>()
+  #trusted = false
+
+  constructor(socket: WebSocket, store: Store, runner: Runner, token: string) {
+    this.#socket = socket
+    this.#store = store
+    this.#handlers = {
+      hello: (params) => {
+        if (!sameSecret(params.token, token)) throw new RequestError('unauthorized', 'Wrong token')
+        if (params.protocol !== PROTOCOL_VERSION) {
+          throw new RequestError(
+            'protocol_mismatch',
+            `The engine speaks protocol ${PROTOCOL_VERSION}, the app ${params.protocol}. Update the older one.`,
+          )
+        }
+        this.#trusted = true
+        clearTimeout(timer)
+        return { protocol: PROTOCOL_VERSION }
+      },
+      'chat.create': (params) => store.createChat(params),
+      'chat.list': () => store.listChats(),
+      'chat.watch': (params) => this.#watch(params),
+      'turn.start': (params) => runner.start(params),
+      'turn.stop': ({ id }) => runner.stop(id, 'user'),
+    }
+    const timer = setTimeout(() => socket.terminate(), HELLO_TIMEOUT_MS)
+    socket.on('close', () => clearTimeout(timer))
+    socket.on('error', () => socket.terminate())
+    socket.on('message', (data) => this.#receive(String(data)))
+  }
+
+  publish(event: ChatEvent): void {
+    if (this.#live.has(event.chatId)) this.#send({ type: 'event', event })
+  }
+
+  async #receive(data: string): Promise<void> {
+    let message: ClientMessage
+    try {
+      message = ClientMessage.parse(JSON.parse(data))
+    } catch {
+      this.#socket.close(1008, 'Not a valid message')
+      return
+    }
+    const { id, method, params } = message
+    try {
+      if (!this.#trusted && method !== 'hello') throw new RequestError('unauthorized', 'Say hello first')
+      if (!Object.hasOwn(methods, method)) throw new RequestError('invalid', `Unknown method ${method}`)
+      const parsed = methods[method as Method].params.safeParse(params)
+      if (!parsed.success) throw new RequestError('invalid', parsed.error.message)
+      const handler = this.#handlers[method as Method] as (params: unknown) => unknown
+      this.#send({ type: 'result', id, result: await handler(parsed.data) })
+    } catch (error) {
+      const known = error instanceof RequestError
+      if (!known) console.error(`${method} failed`, error)
+      const reply = known
+        ? { code: error.code, message: error.message }
+        : { code: 'internal' as const, message: 'Internal error' }
+      this.#send({ type: 'error', id, ...reply })
+      if (!this.#trusted) this.#socket.close(1008, reply.code)
+    }
+  }
+
+  async #watch({ chatId, afterSeq }: Params<'chat.watch'>): Promise<Result<'chat.watch'>> {
+    this.#store.getChat(chatId)
+    this.#live.delete(chatId)
+    let seq = afterSeq
+    for (;;) {
+      const page = this.#store.readEvents(chatId, seq, PAGE)
+      const last = page.at(-1)
+      if (!last) {
+        // No event can be added between the empty read above and this line, so none is missed or sent twice.
+        this.#live.add(chatId)
+        return {}
+      }
+      seq = last.seq
+      for (const event of page.slice(0, -1)) this.#send({ type: 'event', event })
+      await this.#sendAndFlush({ type: 'event', event: last })
+      if (this.#socket.readyState !== this.#socket.OPEN) return {}
+    }
+  }
+
+  #send(message: ServerMessage): void {
+    if (this.#socket.bufferedAmount > MAX_UNSENT_BYTES) this.#socket.terminate()
+    else this.#socket.send(JSON.stringify(message))
+  }
+
+  /** Waits for a slow client, so a long history does not fill the memory. */
+  #sendAndFlush(message: ServerMessage): Promise<void> {
+    return new Promise((resolve) => this.#socket.send(JSON.stringify(message), () => resolve()))
+  }
+}
+
+function sameSecret(a: string, b: string): boolean {
+  const hash = (value: string) => createHash('sha256').update(value).digest()
+  return timingSafeEqual(hash(a), hash(b))
+}
