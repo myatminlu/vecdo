@@ -1,8 +1,14 @@
-import type { TurnEvent } from '@vecdo/protocol'
+import type { AccountInfo, TurnEvent } from '@vecdo/protocol'
 import { sql } from 'drizzle-orm'
 import { index, integer, primaryKey, sqliteTable, text, uniqueIndex } from 'drizzle-orm/sqlite-core'
 
 const FAMILIES = ['claude', 'codex', 'echo'] as const
+
+/** One row per setting that was changed. */
+export const settings = sqliteTable('setting', {
+  key: text().primaryKey(),
+  value: text({ mode: 'json' }).notNull(),
+})
 
 export const accounts = sqliteTable('account', {
   id: text().primaryKey(),
@@ -10,6 +16,8 @@ export const accounts = sqliteTable('account', {
   label: text().notNull(),
   home: text(),
   createdAt: integer('created_at').notNull(),
+  info: text({ mode: 'json' }).$type<AccountInfo>(),
+  checkedAt: integer('checked_at'),
 })
 
 export const projects = sqliteTable('project', {

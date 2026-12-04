@@ -4,7 +4,11 @@ import type { AgentAdapter } from '../adapter.ts'
 /** Repeats the message word by word. For tests and UI work without using an account. */
 export function echoAdapter({ delayMs = 50 } = {}): AgentAdapter {
   return {
-    status: async () => ({ signedIn: true, email: null, plan: null }),
+    check: async () => ({
+      ...{ signedIn: true, email: null, plan: null, limits: [] },
+      models: [{ id: 'echo', name: 'Echo', isDefault: true }],
+    }),
+    login: async () => {},
     run({ text }) {
       const abort = new AbortController()
       return {

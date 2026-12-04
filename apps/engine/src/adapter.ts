@@ -1,4 +1,4 @@
-import type { Account, AccountStatus, AgentEvent } from '@vecdo/protocol'
+import type { Account, AccountInfo, AgentEvent } from '@vecdo/protocol'
 
 export interface TurnInput {
   account: Account
@@ -24,5 +24,8 @@ export interface AgentRun {
 /** Everything specific to one CLI stays behind this interface. */
 export interface AgentAdapter {
   run(input: TurnInput): AgentRun
-  status(account: Account): Promise<AccountStatus>
+  /** Asks the CLI about the login. Must not use anything of the plan. */
+  check(account: Account): Promise<AccountInfo>
+  /** Runs the sign-in of the CLI, which opens the browser. Ends when the user is done. */
+  login(account: Account): Promise<void>
 }

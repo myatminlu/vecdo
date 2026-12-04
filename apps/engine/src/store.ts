@@ -1,11 +1,13 @@
 import { fileURLToPath } from 'node:url'
 import {
   type Account,
+  type AccountInfo,
   type Chat,
   type ChatEvent,
   type Params,
   type Project,
   RequestError,
+  Settings,
   type Turn,
   type TurnEvent,
   type Workspace,
@@ -14,7 +16,7 @@ import Database from 'better-sqlite3'
 import { and, asc, desc, eq, gt, max } from 'drizzle-orm'
 import { drizzle } from 'drizzle-orm/better-sqlite3'
 import { migrate } from 'drizzle-orm/better-sqlite3/migrator'
-import { accounts, chats, events, nativeSessions, projects, turns, workspaces } from './schema.ts'
+import { accounts, chats, events, nativeSessions, projects, settings, turns, workspaces } from './schema.ts'
 
 const MIGRATIONS = fileURLToPath(new URL('../drizzle', import.meta.url))
 
@@ -64,7 +66,25 @@ export class Store {
     this.#listeners.add(listener)
   }
 
-  addAccount({ id, family, label, home }: Params<'account.add'>): Account {
+  getSettings(): Settings {
+    const changed = this.#db.select().from(settings).all()
+    // Going around a limit by itself may break the terms of a provider, so the user has to turn it on.
+    return Settings.parse({ autoSwitch: false, ...Object.fromEntries(changed.map((row) => [row.key, row.value])) })
+  }
+
+  changeSettings(changes: Params<'settings.set'>): Settings {
+    for (const [key, value] of Object.entries(changes)) {
+      if (value === undefined) continue
+      this.#db
+        .insert(settings)
+        .values({ key, value })
+        .onConflictDoUpdate({ target: settings.key, set: { value } })
+        .run()
+    }
+    return this.getSettings()
+  }
+
+  addAccount({ id, family, label, home }: Pick<Account, 'id' | 'family' | 'label' | 'home'>): Account {
     const twin = this.listAccounts().find((a) => a.id !== id && a.family === family && a.home === home)
     if (twin) throw new RequestError('invalid', `This login was already added as "${twin.label}"`)
     this.#db.insert(accounts).values({ id, family, label, home, createdAt: Date.now() }).onConflictDoNothing().run()
@@ -73,6 +93,11 @@ export class Store {
 
   getAccount(id: string): Account {
     return found('account', id, this.#db.select().from(accounts).where(eq(accounts.id, id)).get())
+  }
+
+  saveAccountInfo(id: string, info: AccountInfo): Account {
+    this.#db.update(accounts).set({ info, checkedAt: Date.now() }).where(eq(accounts.id, id)).run()
+    return this.getAccount(id)
   }
 
   listAccounts(): Account[] {
@@ -111,11 +136,11 @@ export class Store {
     return found('workspace', id, this.findWorkspace(id))
   }
 
-  listWorkspaces(projectId: string): Workspace[] {
+  listWorkspaces(projectId?: string): Workspace[] {
     return this.#db
       .select()
       .from(workspaces)
-      .where(eq(workspaces.projectId, projectId))
+      .where(projectId ? eq(workspaces.projectId, projectId) : undefined)
       .orderBy(asc(workspaces.createdAt))
       .all()
   }
@@ -127,11 +152,28 @@ export class Store {
   }
 
   getChat(id: string): Chat {
-    return found('chat', id, this.#db.select().from(chats).where(eq(chats.id, id)).get())
+    return this.#withActivity(found('chat', id, this.#db.select().from(chats).where(eq(chats.id, id)).get()))
   }
 
-  listChats(workspaceId: string): Chat[] {
-    return this.#db.select().from(chats).where(eq(chats.workspaceId, workspaceId)).orderBy(asc(chats.createdAt)).all()
+  #withActivity(chat: typeof chats.$inferSelect): Chat {
+    const ofChat = eq(turns.chatId, chat.id)
+    const lastTurn = this.#db.select().from(turns).where(ofChat).orderBy(desc(turns.createdAt)).limit(1).get()
+    const last = this.#db
+      .select({ seq: max(events.seq) })
+      .from(events)
+      .where(eq(events.chatId, chat.id))
+      .get()
+    return { ...chat, lastTurn: lastTurn ?? null, lastSeq: last?.seq ?? 0 }
+  }
+
+  listChats(workspaceId?: string): Chat[] {
+    return this.#db
+      .select()
+      .from(chats)
+      .where(workspaceId ? eq(chats.workspaceId, workspaceId) : undefined)
+      .orderBy(asc(chats.createdAt))
+      .all()
+      .map((chat) => this.#withActivity(chat))
   }
 
   /** The CLI conversation of a chat and the account that used it last. */
@@ -174,6 +216,9 @@ export class Store {
     const record = this.#db.transaction((tx) => {
       const status = END_STATUS[event.type]
       if (status) tx.update(turns).set({ status, endedAt: Date.now() }).where(eq(turns.id, turn.id)).run()
+      if (event.type === 'account.switched') {
+        tx.update(turns).set({ accountId: event.to }).where(eq(turns.id, turn.id)).run()
+      }
       if (event.type === 'session.started') {
         const sessionId = event.nativeSessionId
         const { family } = this.getAccount(turn.accountId)

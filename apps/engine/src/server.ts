@@ -2,6 +2,7 @@ import { createHash, timingSafeEqual } from 'node:crypto'
 import { once } from 'node:events'
 import type { AddressInfo } from 'node:net'
 import {
+  type Account,
   type ChatEvent,
   ClientMessage,
   type Method,
@@ -29,6 +30,7 @@ interface Parts {
   store: Store
   runner: Runner
   workspaces: Workspaces
+  addAccount(params: Params<'account.add'>): Account
 }
 
 export interface Server {
@@ -67,7 +69,7 @@ class Connection {
   readonly #live = new Set<string>()
   #trusted = false
 
-  constructor(socket: WebSocket, { store, runner, workspaces }: Parts, token: string) {
+  constructor(socket: WebSocket, { store, runner, workspaces, addAccount }: Parts, token: string) {
     this.#socket = socket
     this.#store = store
     this.#handlers = {
@@ -83,9 +85,12 @@ class Connection {
         clearTimeout(timer)
         return { protocol: PROTOCOL_VERSION }
       },
-      'account.add': (params) => store.addAccount(params),
+      'settings.get': () => store.getSettings(),
+      'settings.set': (params) => store.changeSettings(params),
+      'account.add': (params) => addAccount(params),
       'account.list': () => store.listAccounts(),
-      'account.status': ({ id }) => runner.accountStatus(id),
+      'account.check': ({ id }) => runner.check(id),
+      'account.login': ({ id }) => runner.login(id),
       'project.add': (params) => workspaces.addProject(params),
       'project.list': () => store.listProjects(),
       'workspace.create': (params) => workspaces.create(params),

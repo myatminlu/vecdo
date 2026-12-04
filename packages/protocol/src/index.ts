@@ -36,6 +36,8 @@ export const TurnEvent = z.discriminatedUnion('type', [
   z.object({ type: z.literal('turn.started'), accountId: Id, model: z.string(), text: z.string() }),
   // "engine" means the engine was shut down or crashed while the turn was running.
   z.object({ type: z.literal('turn.stopped'), by: z.enum(['user', 'engine']) }),
+  // The first account reached its limit, the second one goes on with the same turn.
+  z.object({ type: z.literal('account.switched'), from: Id, to: Id }),
 ])
 export type TurnEvent = z.infer<typeof TurnEvent>
 
@@ -55,6 +57,29 @@ export type ChatEvent = z.infer<typeof ChatEvent>
 export const Family = z.enum(['claude', 'codex', 'echo'])
 export type Family = z.infer<typeof Family>
 
+/** How much of a plan is used in one period. */
+export const LimitWindow = z.object({
+  period: z.enum(['session', 'week', 'month', 'other']),
+  /** Counts only this model, like "Fable". `null` counts everything. */
+  model: z.string().nullable(),
+  usedPercent: z.number().min(0),
+  resetsAt: z.int().nullable(),
+})
+export type LimitWindow = z.infer<typeof LimitWindow>
+
+export const Model = z.object({ id: z.string(), name: z.string(), isDefault: z.boolean() })
+export type Model = z.infer<typeof Model>
+
+/** What the CLI says about a login. */
+export const AccountInfo = z.object({
+  signedIn: z.boolean(),
+  email: z.string().nullable(),
+  plan: z.string().nullable(),
+  models: z.array(Model),
+  limits: z.array(LimitWindow),
+})
+export type AccountInfo = z.infer<typeof AccountInfo>
+
 export const Account = z.object({
   id: Id,
   family: Family,
@@ -62,15 +87,26 @@ export const Account = z.object({
   /** The folder where the CLI keeps this login. `null` is the CLI's own default folder. */
   home: z.string().nullable(),
   createdAt: z.int(),
+  /** The answer of the last check, `null` before the first one. */
+  info: AccountInfo.nullable(),
+  checkedAt: z.int().nullable(),
 })
 export type Account = z.infer<typeof Account>
 
-export const AccountStatus = z.object({
-  signedIn: z.boolean(),
-  email: z.string().nullable(),
-  plan: z.string().nullable(),
+/** What is left for a model, from 0 to 100. The fullest period decides. */
+export function percentLeft(limits: LimitWindow[], model: string | null, now = Date.now()): number {
+  const used = limits
+    .filter((w) => w.model === null || model?.toLowerCase().includes(w.model.toLowerCase()))
+    .filter((w) => w.resetsAt === null || w.resetsAt > now)
+    .map((w) => w.usedPercent)
+  return Math.max(0, 100 - Math.max(0, ...used))
+}
+
+export const Settings = z.object({
+  /** When an account reaches its limit, go on with the account of the same family that has the most left. */
+  autoSwitch: z.boolean(),
 })
-export type AccountStatus = z.infer<typeof AccountStatus>
+export type Settings = z.infer<typeof Settings>
 
 /** A git repository on this computer. */
 export const Project = z.object({ id: Id, name: z.string(), path: z.string(), createdAt: z.int() })
@@ -87,9 +123,6 @@ export const Workspace = z.object({
 })
 export type Workspace = z.infer<typeof Workspace>
 
-export const Chat = z.object({ id: Id, workspaceId: Id, title: z.string(), createdAt: z.int() })
-export type Chat = z.infer<typeof Chat>
-
 export const Turn = z.object({
   id: Id,
   chatId: Id,
@@ -101,6 +134,17 @@ export const Turn = z.object({
   endedAt: z.int().nullable(),
 })
 export type Turn = z.infer<typeof Turn>
+
+export const Chat = z.object({
+  id: Id,
+  workspaceId: Id,
+  title: z.string(),
+  createdAt: z.int(),
+  lastTurn: Turn.nullable(),
+  /** The number of the newest event, 0 in an empty chat. */
+  lastSeq: z.int(),
+})
+export type Chat = z.infer<typeof Chat>
 
 /** Written by the engine to `engine.json` in its data folder. Readable by the owner only. */
 export const EngineInfo = z.object({ url: z.string(), token: z.string(), pid: z.int() })
@@ -114,20 +158,27 @@ export const methods = {
     params: z.object({ protocol: z.int(), token: z.string() }),
     result: z.object({ protocol: z.int() }),
   },
+  'settings.get': { params: z.object({}), result: Settings },
+  'settings.set': { params: Settings.partial(), result: Settings },
+  /** Without `home` the account gets a new folder and has to sign in. */
   'account.add': {
-    params: z.object({ id: Id, family: Family, label: Name, home: z.string().nullable() }),
+    params: z.object({ id: Id, family: Family, label: Name, home: z.string().nullable().optional() }),
     result: Account,
   },
   'account.list': { params: z.object({}), result: z.array(Account) },
-  /** Asks the CLI, so it takes a moment. */
-  'account.status': { params: z.object({ id: Id }), result: AccountStatus },
+  /** Asks the CLI for the plan, the models and the limits. Takes a moment, but uses nothing of the plan. */
+  'account.check': { params: z.object({ id: Id }), result: Account },
+  /** Opens the sign-in page of the CLI in the browser and answers when the user is done. */
+  'account.login': { params: z.object({ id: Id }), result: Account },
   'project.add': { params: z.object({ id: Id, path: z.string() }), result: Project },
   'project.list': { params: z.object({}), result: z.array(Project) },
   /** Makes a new branch and folder from the commit the project is on now. */
   'workspace.create': { params: z.object({ id: Id, projectId: Id, name: Name }), result: Workspace },
-  'workspace.list': { params: z.object({ projectId: Id }), result: z.array(Workspace) },
+  /** Without `projectId` the workspaces of all projects. */
+  'workspace.list': { params: z.object({ projectId: Id.optional() }), result: z.array(Workspace) },
   'chat.create': { params: z.object({ id: Id, workspaceId: Id, title: Name }), result: Chat },
-  'chat.list': { params: z.object({ workspaceId: Id }), result: z.array(Chat) },
+  /** Without `workspaceId` the chats of all projects. */
+  'chat.list': { params: z.object({ workspaceId: Id.optional() }), result: z.array(Chat) },
   /** Sends every event after `afterSeq`, then keeps sending new ones. */
   'chat.watch': { params: z.object({ chatId: Id, afterSeq: z.int().min(0) }), result: z.object({}) },
   'turn.start': {

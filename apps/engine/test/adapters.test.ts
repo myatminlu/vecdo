@@ -2,9 +2,9 @@ import { randomUUID } from 'node:crypto'
 import { existsSync, mkdirSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import type { Family } from '@vecdo/protocol'
+import type { Family, TurnEvent } from '@vecdo/protocol'
 import { expect, onTestFinished, test, vi } from 'vitest'
-import { ClaudeAdapter, claudeParser } from '../src/adapters/claude.ts'
+import { ClaudeAdapter, claudeInfo, claudeParser } from '../src/adapters/claude.ts'
 import { CodexAdapter, codexParser } from '../src/adapters/codex.ts'
 import { echoAdapter } from '../src/adapters/echo.ts'
 import { startEngine } from '../src/engine.ts'
@@ -124,15 +124,116 @@ test('codex: a question of the agent does not block the turn', async () => {
 })
 
 test.each([
-  ['claude', 'max'],
-  ['codex', 'plus'],
-] as const)('%s: the status of an account comes from the CLI', async (family, plan) => {
+  ['claude', 'Max', ['opus', 'haiku'], [{ period: 'week', model: null, usedPercent: 40, resetsAt: 4070908800000 }]],
+  [
+    'codex',
+    'Plus',
+    ['gpt-6.2-sol'],
+    [
+      { period: 'session', model: null, usedPercent: 0, resetsAt: 4e12 },
+      { period: 'week', model: null, usedPercent: 55, resetsAt: 4e12 },
+    ],
+  ],
+] as const)('%s: plan, models and limits come from the CLI', async (family, plan, models, limits) => {
+  const { client, account } = await setup()
+  const id = await account(family, 'used-40')
+  expect((await client.request('account.list', {}))[0]).toMatchObject({ info: null, checkedAt: null })
+  const { info } = await client.request('account.check', { id })
+  expect(info).toMatchObject({ signedIn: true, email: 'someone@example.com', plan, limits })
+  expect(info?.models.map((m) => m.id)).toEqual(models)
+  expect(info?.models.filter((m) => m.isDefault)).toHaveLength(1)
+  expect((await client.request('account.list', {}))[0]?.info).toEqual(info) // kept for the next time
+})
+
+test.each(['claude', 'codex'] as const)('%s: signing in happens in the CLI', async (family) => {
   const { client, account, say } = await setup()
-  const [inside, outside] = [await account(family, 'one'), await account(family, 'signed-out')]
-  const status = (id: string) => client.request('account.status', { id })
-  expect(await status(inside)).toEqual({ signedIn: true, email: 'someone@example.com', plan })
-  expect(await status(outside)).toEqual({ signedIn: false, email: null, plan: null })
-  if (family === 'codex') expect((await say(outside, 'a')).end).toMatchObject({ type: 'turn.failed', reason: 'auth' })
+  const id = await account(family, 'is-signed-out')
+  expect((await client.request('account.check', { id })).info?.signedIn).toBe(false)
+  if (family === 'codex') expect((await say(id, 'a')).end).toMatchObject({ type: 'turn.failed', reason: 'auth' })
+  expect((await client.request('account.login', { id })).info?.signedIn).toBe(true)
+})
+
+test('a sign-in that was not finished is an error', async () => {
+  const { client, account } = await setup()
+  const id = await account('claude', 'changed-their-mind-signed-out')
+  await expect(client.request('account.login', { id })).rejects.toThrow('still not signed in')
+})
+
+test('an account without a folder gets its own', async () => {
+  const { folder, client } = await setup()
+  const id = randomUUID()
+  const added = await client.request('account.add', { id, family: 'claude', label: 'New' })
+  expect(added.home).toBe(join(folder, 'data/accounts', id))
+  expect(existsSync(added.home ?? '')).toBe(true)
+})
+
+// ---- Going on with another account at the limit ----
+
+const switches = (events: { event: TurnEvent }[]) =>
+  events.flatMap(({ event }) => (event.type === 'account.switched' ? [event.to] : []))
+
+test.each(['claude', 'codex'] as const)(
+  '%s: at the limit, the same turn goes on with another account',
+  async (family) => {
+    const { client, account, chat, say } = await setup()
+    await client.request('settings.set', { autoSwitch: true })
+    const [first, limited, other] = [
+      await account(family, 'first'),
+      await account(family, 'is-limited'),
+      await account(family, 'other'),
+    ]
+    await say(first, 'a')
+    const { events, end, text } = await say(limited, 'b')
+    expect(end).toEqual({ type: 'turn.finished' })
+    expect(switches(events)).toHaveLength(1)
+    expect(text).toBe('a|b') // with the context, and with the message that was refused
+    expect([first, other]).toContain(switches(events)[0])
+    const [after] = await client.request('chat.list', {})
+    expect(after).toMatchObject({ id: chat.id, lastTurn: { status: 'finished', accountId: switches(events)[0] } })
+  },
+)
+
+test.each(['claude', 'codex'] as const)('%s: work that was cut off is continued, not repeated', async (family) => {
+  const { client, account, say } = await setup()
+  await client.request('settings.set', { autoSwitch: true })
+  const first = await account(family, 'first')
+  await account(family, 'other')
+  const { text, end } = await say(first, 'half the work')
+  expect(end).toEqual({ type: 'turn.finished' })
+  expect(text).toContain('half done|You were cut off because the usage limit of the account was reached')
+  expect(text).not.toContain('half the work')
+})
+
+test('the account with the most left is used', async () => {
+  const { client, account, say } = await setup()
+  await client.request('settings.set', { autoSwitch: true })
+  const limited = await account('claude', 'is-limited')
+  await account('claude', 'used-80')
+  const best = await account('claude', 'used-10')
+  await account('claude', 'used-30')
+  expect(switches((await say(limited, 'a')).events)).toEqual([best])
+})
+
+test('without permission nothing is switched', async () => {
+  const { client, account, say } = await setup()
+  expect(await client.request('settings.get', {})).toEqual({ autoSwitch: false })
+  const limited = await account('claude', 'is-limited')
+  await account('claude', 'other')
+  const { events, end } = await say(limited, 'a')
+  expect(switches(events)).toEqual([])
+  expect(end).toMatchObject({ type: 'turn.failed', reason: 'limit' })
+})
+
+test('accounts that are empty, signed out or of another family are not used', async () => {
+  const { client, account, say } = await setup()
+  await client.request('settings.set', { autoSwitch: true })
+  const limited = await account('claude', 'is-limited')
+  await account('claude', 'also-limited')
+  await account('claude', 'is-signed-out')
+  await account('codex', 'other')
+  const { events, end } = await say(limited, 'a')
+  expect(switches(events)).toEqual([])
+  expect(end).toMatchObject({ type: 'turn.failed', reason: 'limit' })
 })
 
 // The messages below are shortened copies of what the real CLIs sent (claude 2.1.336, codex 0.174.0).
@@ -254,5 +355,25 @@ test.each([
   const turn = { status: 'failed', error: { message: 'It failed', codexErrorInfo } }
   expect(codexParser('/work')({ method: 'turn/completed', params: { turn } })).toEqual([
     { type: 'turn.failed', reason, message: 'It failed' },
+  ])
+})
+
+test('claude: a limit for one model is told apart from the general one', () => {
+  const resets_at = '2026-12-10T22:00:00+00:00'
+  const limits = [
+    { kind: 'weekly_all', group: 'weekly', percent: 1, percent_precise: 0.6, resets_at, scope: null },
+    {
+      ...{ kind: 'weekly_scoped', group: 'weekly', percent: 2, percent_precise: 1.2, resets_at },
+      scope: { model: { id: null, display_name: 'Fable' }, surface: null },
+    },
+  ]
+  const info = claudeInfo(
+    { account: { email: 'a@example.com', subscriptionType: 'Claude Ultra' }, models: [] },
+    { rate_limits: { limits } },
+  )
+  expect(info).toMatchObject({ signedIn: true, plan: 'Ultra' })
+  expect(info.limits).toEqual([
+    { period: 'week', model: null, usedPercent: 0.6, resetsAt: Date.parse(resets_at) },
+    { period: 'week', model: 'Fable', usedPercent: 1.2, resetsAt: Date.parse(resets_at) },
   ])
 })

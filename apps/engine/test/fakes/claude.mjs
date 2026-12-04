@@ -1,4 +1,5 @@
-// Behaves like the parts of the Claude CLI that the engine uses. The message decides what happens.
+// Behaves like the parts of the Claude CLI that the engine uses. The message and the name of the login folder decide
+// what happens.
 import { spawn } from 'node:child_process'
 import { appendFileSync, existsSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
@@ -7,11 +8,29 @@ import { createInterface } from 'node:readline'
 const home = process.env.CLAUDE_CONFIG_DIR
 const args = process.argv.slice(2)
 const say = (message) => console.log(JSON.stringify(message))
+const limited = home.endsWith('-limited')
+const signedIn = !home.endsWith('-signed-out') || existsSync(join(home, 'signed-in'))
 
-if (args[0] === 'auth') {
-  const loggedIn = !home.endsWith('signed-out')
-  say({ loggedIn, email: loggedIn ? 'someone@example.com' : null, subscriptionType: loggedIn ? 'max' : null })
-  process.exit(loggedIn ? 0 : 1)
+if (args[0] === 'auth' && args[1] === 'login') {
+  console.log('Opening browser to sign in…')
+  if (!home.includes('changed-their-mind')) writeFileSync(join(home, 'signed-in'), '')
+  process.exit(0)
+}
+
+const answers = {
+  initialize: () => ({
+    account: signedIn ? { email: 'someone@example.com', subscriptionType: 'Claude Max' } : { tokenSource: 'none' },
+    models: [
+      { value: 'default', resolvedModel: 'claude-opus-5-5', displayName: 'Default (recommended)' },
+      { value: 'opus', resolvedModel: 'claude-opus-5-5', displayName: 'Opus 5.5' },
+      { value: 'haiku', resolvedModel: 'claude-haiku-5-5', displayName: 'Haiku 5.5' },
+    ],
+  }),
+  get_usage: () => {
+    const percent = limited ? 100 : Number(/-(\d+)$/.exec(home)?.[1] ?? 0)
+    const limit = { kind: 'weekly_all', group: 'weekly', percent, resets_at: '2099-01-01T00:00:00+00:00', scope: null }
+    return { rate_limits: signedIn ? { limits: [limit] } : null }
+  },
 }
 
 const option = (name) => (args.includes(name) ? args[args.indexOf(name) + 1] : undefined)
@@ -44,7 +63,9 @@ const text = (value) => {
 for await (const line of createInterface({ input: process.stdin })) {
   const message = JSON.parse(line)
   if (message.type === 'control_request') {
-    end('interrupted', true)
+    const { subtype } = message.request
+    if (subtype === 'interrupt') end('interrupted', true)
+    else say({ type: 'control_response', response: { request_id: message.request_id, response: answers[subtype]() } })
     continue
   }
   const request = message.message.content
@@ -61,7 +82,11 @@ for await (const line of createInterface({ input: process.stdin })) {
     process.on('SIGTERM', () => {})
     for await (const _ of createInterface({ input: process.stdin }));
     await new Promise((resolve) => setTimeout(resolve, 1_000_000))
-  } else if (request === 'limit') {
+  } else if (request === 'limit' || limited || request === 'half the work') {
+    if (request === 'half the work') {
+      appendFileSync(transcript, 'half done\n')
+      text('half done')
+    }
     say({
       type: 'assistant',
       parent_tool_use_id: null,

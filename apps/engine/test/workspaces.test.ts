@@ -50,8 +50,12 @@ test('a repeated request returns the same workspace', async () => {
   expect(second).toEqual(first)
 })
 
-test('names in other scripts work', async () => {
+test('long names become a few whole words, names in other scripts work', async () => {
   const { create } = await setup()
+  expect(await create('Write price.mjs exporting format(n) for kyat')).toMatchObject({
+    branch: 'vecdo/write-price-mjs',
+  })
+  expect(await create('x'.repeat(100))).toMatchObject({ branch: `vecdo/${'x'.repeat(24)}` })
   expect(await create('ဝင်ရောက်မှု ပြင်ရန်')).toMatchObject({ name: 'ဝင်ရောက်မှု ပြင်ရန်', branch: 'vecdo/task' })
 })
 
@@ -79,7 +83,9 @@ test('a moved project gives a clear error', async () => {
 
 test('the same login cannot be added twice', async () => {
   const { client } = await setup()
-  await addAccount(client, 'claude', 'Mine', '/somewhere')
-  await expect(addAccount(client, 'claude', 'Again', '/somewhere')).rejects.toThrow('already added as "Mine"')
-  await addAccount(client, 'codex', 'Other agent', '/somewhere')
+  const home = temporaryFolder()
+  await addAccount(client, 'claude', 'Mine', home)
+  await expect(addAccount(client, 'claude', 'Again', home)).rejects.toThrow('already added as "Mine"')
+  await addAccount(client, 'codex', 'Other agent', home)
+  await expect(addAccount(client, 'claude', 'Typo', join(home, 'missing'))).rejects.toMatchObject({ code: 'not_found' })
 })
