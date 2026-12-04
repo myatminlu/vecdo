@@ -1,9 +1,9 @@
 import { randomUUID } from 'node:crypto'
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import type { EngineClient } from '@vecdo/client'
-import type { Decision, Family, TurnEvent } from '@vecdo/protocol'
+import type { ChatEvent, Decision, Family, TurnEvent } from '@vecdo/protocol'
 import { expect, onTestFinished, test, vi } from 'vitest'
 import { ClaudeAdapter, claudeInfo, claudeParser } from '../src/adapters/claude.ts'
 import { CodexAdapter, codexParser } from '../src/adapters/codex.ts'
@@ -47,10 +47,11 @@ test.each(['claude', 'codex'] as const)('%s: a second account continues the conv
   const [one, two] = [await account(family, 'one'), await account(family, 'two')]
   const first = await say(one, 'a')
   expect(first.text).toBe('a')
-  expect(first.events.filter((e) => e.event.type === 'session.started')).toHaveLength(1)
+  const session = (events: ChatEvent[]) => events.filter(({ event }) => event.type === 'session.started')
+  expect(session(first.events)).toHaveLength(1)
   const second = await say(two, 'b')
   expect(second.text).toBe('a|b')
-  expect(second.events.filter((e) => e.event.type === 'session.started')).toHaveLength(0)
+  expect(session(second.events).map((e) => e.event)).toEqual(session(first.events).map((e) => e.event))
   expect((await say(one, 'c')).text).toBe('a|b|c')
 })
 
@@ -77,6 +78,45 @@ test.each(['claude', 'codex'] as const)('%s: a turn can be stopped, and the chat
   expect(Date.now() - before).toBeLessThan(3_000) // it listened, so it was not killed
   await ended(events, 2)
   expect(events.at(-1)?.event).toEqual({ type: 'turn.stopped', by: 'user' })
+})
+
+test.each(['claude', 'codex'] as const)(
+  '%s: a stop at any moment of the start works and loses nothing',
+  async (family) => {
+    const { client, account, chat, events, say } = await setup()
+    const accounts = [await account(family, 'one'), await account(family, 'two')] as const
+    let all = (await say(accounts[0], 'a')).text
+    let turns = 1
+    for (const [n, delay] of [0, 50, 100, 150, 200, 300].entries()) {
+      // Every time the other account has to take over the conversation first.
+      const accountId = accounts[n % 2 ? 0 : 1]
+      const turn = { chatId: chat.id, accountId, model: 'any' }
+      const id = randomUUID()
+      await client.request('turn.start', { ...turn, id, text: 'wait' })
+      await new Promise((resolve) => setTimeout(resolve, delay))
+      const before = Date.now()
+      expect((await client.request('turn.stop', { id })).status, `after ${delay} ms`).toBe('stopped')
+      expect(Date.now() - before, `after ${delay} ms`).toBeLessThan(3_000)
+      await ended(events, ++turns)
+
+      const from = events.length
+      await client.request('turn.start', { ...turn, id: randomUUID(), text: 'b' })
+      await ended(events, ++turns)
+      all += '|b'
+      expect(textOf(events.slice(from)), `after ${delay} ms`).toBe(all)
+    }
+  },
+  60_000,
+)
+
+test('codex: the user hears about it when the conversation is gone', async () => {
+  const { folder, account, say } = await setup()
+  const one = await account('codex', 'one')
+  await say(one, 'a')
+  rmSync(join(folder, 'codex-one/sessions'), { recursive: true })
+  const { text, events } = await say(one, 'b')
+  expect(text).toBe('b')
+  expect(events.map((e) => e.event)).toContainEqual({ type: 'notice', text: expect.stringContaining('not found') })
 })
 
 test('an agent that does not react to a stop is killed together with what it started', async () => {
@@ -310,6 +350,10 @@ test.each(['claude', 'codex'] as const)(
     expect([first, other]).toContain(switches(events)[0])
     const [after] = await client.request('chat.list', {})
     expect(after).toMatchObject({ id: chat.id, lastTurn: { status: 'finished', accountId: switches(events)[0] } })
+    // Both that one and the others know everything afterwards.
+    expect((await say(switches(events)[0] ?? '', 'c')).text).toBe('a|b|c')
+    expect((await say(first, 'd')).text).toBe('a|b|c|d')
+    expect((await say(other, 'e')).text).toBe('a|b|c|d|e')
   },
 )
 
@@ -377,7 +421,7 @@ const textDelta = (text: string, parent: string | null = null) =>
   stream({ type: 'content_block_delta', index: 0, delta: { type: 'text_delta', text } }, parent)
 
 test('claude: tools, text and the end of a turn', () => {
-  const events = parseAll(claudeParser('/work', null), [
+  const events = parseAll(claudeParser('/work'), [
     { type: 'system', subtype: 'init', session_id: 's1', model: 'claude-haiku-5-5' },
     { type: 'system', subtype: 'status', status: 'requesting' },
     textStart,
@@ -417,16 +461,16 @@ test.each([
   ['model_not_found', "There's an issue with the selected model (claude-nope-9).", 'model_unavailable'],
   ['server_error', 'Overloaded', 'other'],
 ])('claude: the error %s', (error, message, reason) => {
-  const events = parseAll(claudeParser('/work', 's1'), [
+  const events = parseAll(claudeParser('/work'), [
     { type: 'system', subtype: 'init', session_id: 's1' },
     assistant({ type: 'text', text: message }, error),
     { type: 'result', subtype: 'success', is_error: true, result: message },
   ])
-  expect(events).toEqual([{ type: 'turn.failed', reason, message }])
+  expect(events.slice(1)).toEqual([{ type: 'turn.failed', reason, message }])
 })
 
 test('claude: lines that are not JSON are skipped', () => {
-  expect(claudeParser('/work', null)('[claude-code:unrecognized_model] {"model":')).toEqual([])
+  expect(claudeParser('/work')('[claude-code:unrecognized_model] {"model":')).toEqual([])
 })
 
 test('codex: tools, text and the end of a turn', () => {

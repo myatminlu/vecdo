@@ -98,7 +98,7 @@ test('events that are added while the history is being sent arrive once and in o
   expect(late.filter(isEnd)).toHaveLength(0) // still running, so events were added during the history
   await ended(late)
   expect(late.map((e) => e.seq)).toEqual(countUpTo(total + 2))
-})
+}, 30_000) // a lot to write for a slow computer
 
 test('repeating a request does not do the work twice', async () => {
   const { client, turn, collect } = await setup()

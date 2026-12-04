@@ -111,7 +111,7 @@ export class ClaudeAdapter implements AgentAdapter {
 
 async function* follow(start: () => AgentProcess, input: TurnInput): AsyncGenerator<AgentEvent> {
   const process = start()
-  const parse = claudeParser(input.cwd, input.session?.id ?? null)
+  const parse = claudeParser(input.cwd)
   for await (const line of process.lines) {
     if (!line.includes('"type":"stream_event"')) input.log(line) // the full text follows in one piece
     const request = requestIn(line)
@@ -180,9 +180,9 @@ interface ClaudeQuestion {
 }
 
 /** Translates the output of `claude --output-format stream-json`. */
-export function claudeParser(cwd: string, knownSession: string | null): (line: string) => AgentEvent[] {
+export function claudeParser(cwd: string): (line: string) => AgentEvent[] {
   const blocks = new TextBlocks()
-  let session = knownSession
+  let session: string | undefined
   let failure: AgentEvent | undefined
 
   return (line) => {

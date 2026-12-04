@@ -181,7 +181,7 @@ export class Runner {
           end = event
           break
         }
-        if (event.type !== 'session.started') worked = true
+        if (event.type !== 'session.started' && event.type !== 'notice') worked = true
         this.#store.append(turn, event)
       }
     } catch (error) {

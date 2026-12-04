@@ -64,6 +64,8 @@ export const nativeSessions = sqliteTable(
       .references(() => chats.id),
     family: text({ enum: FAMILIES }).notNull(),
     sessionId: text('session_id').notNull(),
+    /** Who has the newest version of it. */
+    accountId: text('account_id').references(() => accounts.id),
   },
   (t) => [primaryKey({ columns: [t.chatId, t.family] })],
 )

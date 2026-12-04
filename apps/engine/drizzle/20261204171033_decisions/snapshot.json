@@ -1,7 +1,7 @@
 {
   "version": "7",
   "dialect": "sqlite",
-  "id": "c516f991-0fdd-40b6-8988-2438b3df8be6",
+  "id": "1dc056ab-49f8-40ba-a939-1a51a01ec80e",
   "prevIds": [
     "436185c0-7e69-4074-87e2-2efea684a8a5"
   ],
@@ -347,6 +347,16 @@
       "name": "session_id",
       "type": "text",
       "notNull": true,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "entityType": "columns"
+    },
+    {
+      "table": "native_session",
+      "name": "account_id",
+      "type": "text",
+      "notNull": false,
       "autoincrement": false,
       "default": null,
       "generated": null,
@@ -718,6 +728,21 @@
         "chat_id"
       ],
       "tableTo": "chat",
+      "columnsTo": [
+        "id"
+      ],
+      "onUpdate": "NO ACTION",
+      "onDelete": "NO ACTION",
+      "nameExplicit": false,
+      "entityType": "fks"
+    },
+    {
+      "table": "native_session",
+      "name": "fk_native_session_account_id_account_id_fk",
+      "columns": [
+        "account_id"
+      ],
+      "tableTo": "account",
       "columnsTo": [
         "id"
       ],

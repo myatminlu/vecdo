@@ -16,10 +16,13 @@ export type ToolKind = z.infer<typeof ToolKind>
 
 /** What an agent can report during a turn, the same for every agent family. */
 export const AgentEvent = z.discriminatedUnion('type', [
+  // The account has taken up the conversation, a new one or one that another account has started.
   z.object({ type: z.literal('session.started'), nativeSessionId: z.string() }),
   z.object({ type: z.literal('text.delta'), text: z.string() }),
   z.object({ type: z.literal('tool.started'), id: z.string(), kind: ToolKind, title: z.string() }),
   z.object({ type: z.literal('tool.finished'), id: z.string(), ok: z.boolean() }),
+  // Something the user should know, while the work goes on.
+  z.object({ type: z.literal('notice'), text: z.string() }),
   z.object({ type: z.literal('turn.finished') }),
   z.object({
     type: z.literal('turn.failed'),
@@ -38,8 +41,6 @@ export const TurnEvent = z.discriminatedUnion('type', [
   z.object({ type: z.literal('turn.stopped'), by: z.enum(['user', 'engine']) }),
   // The first account reached its limit, the second one goes on with the same turn.
   z.object({ type: z.literal('account.switched'), from: Id, to: Id }),
-  /** Something the user should know, while the work goes on. */
-  z.object({ type: z.literal('notice'), text: z.string() }),
   /** The files are again what they were before the turn. */
   z.object({ type: z.literal('turn.undone') }),
   z.object({ type: z.literal('decision.asked'), decisionId: Id, title: z.string() }),

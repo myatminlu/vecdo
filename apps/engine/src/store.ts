@@ -196,16 +196,12 @@ export class Store {
 
   /** The CLI conversation of a chat and the account that used it last. */
   findSession(chatId: string): { id: string; account: Account } | undefined {
-    const session = this.#db.select().from(nativeSessions).where(eq(nativeSessions.chatId, chatId)).get()
-    if (!session) return undefined
-    const last = this.#db
-      .select({ account: accounts })
-      .from(turns)
-      .innerJoin(accounts, eq(turns.accountId, accounts.id))
-      .where(and(eq(turns.chatId, chatId), eq(accounts.family, session.family)))
-      .orderBy(desc(turns.createdAt))
+    return this.#db
+      .select({ id: nativeSessions.sessionId, account: accounts })
+      .from(nativeSessions)
+      .innerJoin(accounts, eq(nativeSessions.accountId, accounts.id))
+      .where(eq(nativeSessions.chatId, chatId))
       .get()
-    return last && { id: session.sessionId, account: last.account }
   }
 
   findTurn(id: string): Turn | undefined {
@@ -244,11 +240,12 @@ export class Store {
         tx.update(turns).set({ accountId: event.to }).where(eq(turns.id, turn.id)).run()
       }
       if (event.type === 'session.started') {
-        const sessionId = event.nativeSessionId
-        const { family } = this.getAccount(turn.accountId)
+        const now = tx.select({ accountId: turns.accountId }).from(turns).where(eq(turns.id, turn.id)).get()
+        const { id: accountId, family } = this.getAccount(now?.accountId ?? turn.accountId)
+        const session = { sessionId: event.nativeSessionId, accountId }
         tx.insert(nativeSessions)
-          .values({ chatId: turn.chatId, family, sessionId })
-          .onConflictDoUpdate({ target: [nativeSessions.chatId, nativeSessions.family], set: { sessionId } })
+          .values({ chatId: turn.chatId, family, ...session })
+          .onConflictDoUpdate({ target: [nativeSessions.chatId, nativeSessions.family], set: session })
           .run()
       }
       return this.#insertEvent(tx, turn, event)
