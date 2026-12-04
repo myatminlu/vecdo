@@ -1,0 +1,93 @@
+import {
+  type ChatEvent,
+  type Method,
+  methods,
+  type Params,
+  PROTOCOL_VERSION,
+  RequestError,
+  type Result,
+  ServerMessage,
+} from '@vecdo/protocol'
+
+type Pending = { resolve: (result: unknown) => void; reject: (error: Error) => void }
+
+/** One connection to an engine. Uses only web APIs, so it also runs in a browser window and on a phone. */
+export class EngineClient {
+  /** Resolves when the connection ends, for any reason. */
+  readonly closed: Promise<void>
+  readonly #socket: WebSocket
+  readonly #pending = new Map<number, Pending>()
+  readonly #listeners = new Map<string, (event: ChatEvent) => void>()
+  #nextId = 1
+
+  static async connect({ url, token }: { url: string; token: string }): Promise<EngineClient> {
+    const socket = new WebSocket(url)
+    const client = new EngineClient(socket)
+    await new Promise<void>((resolve, reject) => {
+      socket.addEventListener('open', () => resolve(), { once: true })
+      client.closed.then(() => reject(new Error(`Cannot connect to the engine at ${url}`)))
+    })
+    try {
+      await client.request('hello', { protocol: PROTOCOL_VERSION, token })
+    } catch (error) {
+      client.close()
+      throw error
+    }
+    return client
+  }
+
+  private constructor(socket: WebSocket) {
+    this.#socket = socket
+    socket.addEventListener('message', (message) => this.#receive(String(message.data)))
+    this.closed = new Promise((resolve) => {
+      socket.addEventListener('close', () => {
+        for (const { reject } of this.#pending.values()) reject(new Error('The connection to the engine was closed'))
+        this.#pending.clear()
+        resolve()
+      })
+    })
+  }
+
+  request<M extends Method>(method: M, params: Params<M>): Promise<Result<M>> {
+    if (this.#socket.readyState !== WebSocket.OPEN) {
+      return Promise.reject(new Error('The connection to the engine is not open'))
+    }
+    const id = this.#nextId++
+    return new Promise((resolve, reject) => {
+      this.#pending.set(id, {
+        resolve: (result) => {
+          const parsed = methods[method].result.safeParse(result)
+          if (parsed.success) resolve(parsed.data as Result<M>)
+          else reject(new Error(`Unexpected answer to ${method}: ${parsed.error.message}`))
+        },
+        reject,
+      })
+      this.#socket.send(JSON.stringify({ id, method, params }))
+    })
+  }
+
+  /**
+   * Calls `listener` for every event of a chat after `afterSeq`, old and new, in order.
+   * To continue after a lost connection, connect again and pass the last `seq` you handled.
+   */
+  async watch(chatId: string, afterSeq: number, listener: (event: ChatEvent) => void): Promise<void> {
+    this.#listeners.set(chatId, listener)
+    await this.request('chat.watch', { chatId, afterSeq })
+  }
+
+  close(): void {
+    this.#socket.close()
+  }
+
+  #receive(data: string): void {
+    const message = ServerMessage.parse(JSON.parse(data))
+    if (message.type === 'event') {
+      this.#listeners.get(message.event.chatId)?.(message.event)
+      return
+    }
+    const pending = this.#pending.get(message.id)
+    this.#pending.delete(message.id)
+    if (message.type === 'result') pending?.resolve(message.result)
+    else pending?.reject(new RequestError(message.code, message.message))
+  }
+}

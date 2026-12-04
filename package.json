@@ -1,0 +1,24 @@
+{
+  "name": "vecdo",
+  "private": true,
+  "type": "module",
+  "packageManager": "pnpm@11.13.1",
+  "engines": {
+    "node": ">=26"
+  },
+  "scripts": {
+    "dev": "VECDO_HOME=.data VECDO_ECHO=1 node apps/engine/src/main.ts",
+    "lint": "biome check .",
+    "format": "biome check --write .",
+    "typecheck": "tsc -p packages && tsc -p apps/engine",
+    "test": "vitest run",
+    "check": "pnpm lint && pnpm typecheck && pnpm test",
+    "check:linux": "scripts/check-linux.sh",
+    "check:all": "pnpm check && pnpm check:linux"
+  },
+  "devDependencies": {
+    "@biomejs/biome": "2.6.10",
+    "typescript": "7.0.2",
+    "vitest": "5.1.2"
+  }
+}

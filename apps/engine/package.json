@@ -1,0 +1,22 @@
+{
+  "name": "@vecdo/engine",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "db:generate": "drizzle-kit generate"
+  },
+  "dependencies": {
+    "@vecdo/protocol": "workspace:*",
+    "better-sqlite3": "13.2.0",
+    "drizzle-orm": "1.0.0-rc.6",
+    "ws": "8.23.1"
+  },
+  "devDependencies": {
+    "@types/better-sqlite3": "9.6.0",
+    "@types/node": "26.6.11",
+    "@types/ws": "8.18.2",
+    "@vecdo/client": "workspace:*",
+    "drizzle-kit": "1.0.0-rc.6"
+  }
+}
