@@ -5,6 +5,7 @@ import type { Account, AccountInfo, AgentEvent, LimitWindow, ToolKind } from '@v
 import { type AgentAdapter, type AgentRun, CONVERSATION_LOST, type TurnInput } from '../adapter.ts'
 import { AgentProcess, cleanEnv, findCli, runLogin } from '../agent-process.ts'
 import type { Guard } from '../guard.ts'
+import { withoutShell, withoutWay } from '../shell.ts'
 import { TextBlocks } from './text.ts'
 
 interface Options {
@@ -381,7 +382,7 @@ function failureReason(error: Json): Extract<AgentEvent, { type: 'turn.failed' }
 function describeItem(item: Json, cwd: string): { kind: ToolKind; title: string } | null {
   switch (item.type) {
     case 'commandExecution':
-      return { kind: 'command', title: item.commandActions?.[0]?.command ?? item.command }
+      return { kind: 'command', title: withoutWay(withoutShell(item.command), cwd) }
     case 'fileChange':
       return { kind: 'edit', title: item.changes.map((c: { path: string }) => relative(cwd, c.path)).join(', ') }
     case 'webSearch':

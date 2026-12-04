@@ -3,7 +3,7 @@ import { mkdirSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { expect, test } from 'vitest'
 import { concernOf } from '../src/policy.ts'
-import { callsIn } from '../src/shell.ts'
+import { callsIn, withoutShell, withoutWay } from '../src/shell.ts'
 import { temporaryFolder, temporaryRepository } from './helpers.ts'
 
 test.each([
@@ -168,4 +168,13 @@ test('the shell reader keeps quoted text together and finds nested calls', () =>
     { words: ['last'] },
   ])
   expect(callsIn(`broken "quote && git push`)).toHaveLength(1) // does not hang or throw
+})
+
+test('commands are shown without what every command has in front', () => {
+  expect(withoutShell(`/bin/zsh -lc 'npm test && npm run "build it"'`)).toBe('npm test && npm run "build it"')
+  expect(withoutShell('sh -c "a"; b')).toBe('sh -c "a"; b')
+  expect(withoutWay('cd /work/shop && npm test', '/work/shop')).toBe('npm test')
+  expect(withoutWay('cd "/work/my shop"; npm test\nnpm run build', '/work/my shop')).toBe('npm test\nnpm run build')
+  expect(withoutWay('cd /work/shop-2 && npm test', '/work/shop')).toBe('cd /work/shop-2 && npm test')
+  expect(withoutWay('cd /work/shop', '/work/shop')).toBe('cd /work/shop')
 })

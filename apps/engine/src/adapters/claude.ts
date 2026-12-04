@@ -6,6 +6,7 @@ import type { Account, AccountInfo, AgentEvent, LimitWindow, ToolKind } from '@v
 import { type AgentAdapter, type AgentRun, CONVERSATION_LOST, type TurnInput } from '../adapter.ts'
 import { AgentProcess, cleanEnv, findCli, runLogin } from '../agent-process.ts'
 import type { Guard } from '../guard.ts'
+import { withoutWay } from '../shell.ts'
 import { TextBlocks } from './text.ts'
 
 interface Options {
@@ -16,6 +17,7 @@ interface Options {
   command?: string[]
 }
 
+const QUESTION_TOOL = 'AskUserQuestion'
 const STOP_GRACE_MS = 5_000
 const CHECK_TIMEOUT_MS = 20_000
 
@@ -157,7 +159,7 @@ async function answerRequest({ request_id, request }: ControlRequest, { ask, per
   }
   const { tool_name, input } = request
   let response: object = { behavior: 'allow', updatedInput: input }
-  if (tool_name === 'AskUserQuestion') {
+  if (tool_name === QUESTION_TOOL) {
     const answers: Record<string, string> = {}
     await Promise.all(
       (input.questions as ClaudeQuestion[]).map(async ({ question, options, multiSelect }) => {
@@ -186,6 +188,7 @@ interface ClaudeQuestion {
 /** Translates the output of `claude --output-format stream-json`. */
 export function claudeParser(cwd: string): (line: string) => AgentEvent[] {
   const blocks = new TextBlocks()
+  const questions = new Set<string>()
   let session: string | undefined
   let failure: AgentEvent | undefined
 
@@ -222,16 +225,20 @@ export function claudeParser(cwd: string): (line: string) => AgentEvent[] {
         }
         return message.message.content
           .filter((c: { type: string }) => c.type === 'tool_use')
-          .map((c: { id: string; name: string; input: Record<string, unknown> }) => ({
-            type: 'tool.started',
-            id: c.id,
-            ...describeTool(c.name, c.input, cwd),
-          }))
+          .flatMap((c: { id: string; name: string; input: Record<string, unknown> }) => {
+            // The user sees the question itself.
+            if (c.name === QUESTION_TOOL) questions.add(c.id)
+            return c.name === QUESTION_TOOL
+              ? []
+              : [{ type: 'tool.started', id: c.id, ...describeTool(c.name, c.input, cwd) }]
+          })
 
       case 'user':
         if (!Array.isArray(message.message.content)) return []
         return message.message.content
-          .filter((c: { type: string }) => c.type === 'tool_result')
+          .filter(
+            (c: { type: string; tool_use_id: string }) => c.type === 'tool_result' && !questions.has(c.tool_use_id),
+          )
           .map((c: { tool_use_id: string; is_error?: boolean }) => ({
             type: 'tool.finished',
             id: c.tool_use_id,
@@ -302,10 +309,10 @@ const KINDS: Record<string, ToolKind> = {
 
 function describeTool(name: string, input: Record<string, unknown>, cwd: string): { kind: ToolKind; title: string } {
   const file = input.file_path ?? input.notebook_path
-  const title = file
-    ? relative(cwd, String(file))
-    : (input.command ?? input.pattern ?? input.url ?? input.query ?? name)
-  return { kind: KINDS[name] ?? 'other', title: String(title) }
+  const kind = KINDS[name] ?? 'other'
+  if (file) return { kind, title: relative(cwd, String(file)) }
+  if (typeof input.command === 'string') return { kind, title: withoutWay(input.command, cwd) }
+  return { kind, title: String(input.pattern ?? input.url ?? input.query ?? name) }
 }
 
 function claudeHome(account: Account): string {

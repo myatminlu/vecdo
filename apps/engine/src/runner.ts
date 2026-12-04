@@ -165,7 +165,9 @@ export class Runner {
     const end = running.stoppedBy ?? (await this.#agents(turn, running, ready))
     this.#learn(turn, workspaceId)
     this.#store.append(turn, typeof end === 'string' ? { type: 'turn.stopped', by: end } : end)
-    await this.#context.refresh(workspaceId)
+    await this.#context.refresh(workspaceId).catch((error) => {
+      console.error(`The notes of ${workspaceId} could not be brought up to date`, error)
+    })
   }
 
   /** Moves what the agent wrote down for later tasks to the memory of the project. */

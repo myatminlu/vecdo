@@ -1,0 +1,290 @@
+import { execFileSync } from 'node:child_process'
+import { randomUUID } from 'node:crypto'
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { EngineClient } from '@vecdo/client'
+import type { Family } from '@vecdo/protocol'
+import { expect, onTestFinished, test, vi } from 'vitest'
+import { echoAdapter } from '../../engine/src/adapters/echo.ts'
+import { startEngine } from '../../engine/src/engine.ts'
+import { openApp } from '../src/ui/app.ts'
+import { FakeTerminal } from './screen.ts'
+
+vi.setConfig({ testTimeout: 60_000 })
+
+const ENTER = '\r'
+const ESC = '\x1b'
+const DOWN = '\x1b[B'
+const CTRL_C = '\x03'
+
+/** An engine with two accounts that repeat what they hear, and a repository. */
+async function setup({ delayMs = 0, accounts = ['Parrot', 'Magpie'] } = {}) {
+  const folder = realpathSync(mkdtempSync(join(tmpdir(), 'vecdo-ui-')))
+  const repository = join(folder, 'shop')
+  const git = (...args: string[]) => execFileSync('git', ['-C', repository, ...args])
+  mkdirSync(repository)
+  git('init', '--quiet', '--initial-branch=main')
+  writeFileSync(join(repository, 'README.md'), 'x')
+  git('add', '-A')
+  git('-c', 'user.name=T', '-c', 'user.email=t@example.com', 'commit', '--quiet', '-m', 'First')
+
+  const echo = echoAdapter({ delayMs })
+  const start = () => startEngine(join(folder, 'data'), { echo, claude: echo, codex: echo })
+  const engines = [await start()]
+  onTestFinished(async () => {
+    for (const engine of engines) await engine.close()
+    rmSync(folder, { recursive: true, force: true, maxRetries: 5 })
+  })
+  const connect = async () => {
+    const client = await EngineClient.connect(engines.at(-1) ?? { url: '', token: '' })
+    onTestFinished(() => client.close())
+    return client
+  }
+  const restart = async () => {
+    await engines.at(-1)?.close()
+    engines.push(await start())
+  }
+  const add = async (family: Family, label: string) =>
+    (await connect()).request('account.add', { id: randomUUID(), family, label })
+  for (const label of accounts) await add('echo', label)
+
+  /** Opens the screen. `sees` waits until the text is there. */
+  const open = async ({ in: at = repository, columns = 90, edit = async (text: string) => text } = {}) => {
+    const terminal = new FakeTerminal(columns, 40)
+    const left = openApp(await connect(), { terminal, folder: at, edit })
+    left.catch(() => {}) // the test looks at it itself when it matters
+    const sees = (text: string | RegExp) =>
+      vi.waitFor(async () => expect(await terminal.text()).toMatch(text), { timeout: 5_000, interval: 20 })
+    const send = async (text: string) => {
+      terminal.type(text)
+      // The list of commands opens a moment later, and takes the first enter.
+      if (text.startsWith('/')) await new Promise((resolve) => setTimeout(resolve, 100))
+      terminal.type(ENTER)
+    }
+    await sees(/Vecdo.*─\n❯ /s)
+    return { terminal, sees, send, left, text: (all = false) => terminal.text(all) }
+  }
+  return { folder, repository, open, connect, restart, add }
+}
+
+test('a task from the first word to the last', async () => {
+  const { open } = await setup()
+  const { terminal, sees, send, left, text } = await open()
+  await sees(/Accounts: 2 Echo/)
+  await sees(/❯ What should be done\?/)
+  await sees(/Echo Parrot · Echo +new task/)
+  await send('Login ကို ပြင်ပေးပါ')
+  await sees(/── login ─+\n\n ❯ Login ကို ပြင်ပေးပါ +\n +Echo Parrot, echo\s+Login ကို ပြင်ပေးပါ\s+Done in \ds/)
+  await sees(/❯ What next\?/)
+  expect(terminal.title).toBe('Vecdo · login')
+  await send('and the logout')
+  await sees(/ ❯ and the logout\s+and the logout\s+Done/) // the same account is not named again
+  expect(await text()).toMatch(/Echo Parrot · Echo +login/)
+  terminal.type('half a thought')
+  terminal.type(CTRL_C)
+  await sees('What next?')
+  terminal.type(CTRL_C)
+  await sees('Press ctrl+c again to leave')
+  terminal.type(CTRL_C)
+  await left
+})
+
+test('questions are answered with the arrows, a number or own words', async () => {
+  const { open } = await setup()
+  const { terminal, sees, send } = await open()
+  await send('ask Which colour? | Red | Blue')
+  await sees(/Which colour\?\s+❯ 1 {2}Red\s+2 {2}Blue/)
+  await sees('Choose above, or answer in your own words')
+  terminal.type(DOWN)
+  await sees(/ 1 {2}Red\s+❯ 2 {2}Blue/)
+  terminal.type(ENTER)
+  terminal.type(ENTER)
+  await sees(/\? Which colour\?\s+Blue\s+You said: Blue\s+Done/) // the second enter did nothing
+
+  await send('ask Which size? | Small | Large')
+  await sees('❯ 1  Small')
+  await send('1')
+  await sees('You said: Small')
+
+  await send('run git push')
+  await sees(/Push to the server\?\s+git push\s+❯ 1 {2}Allow/)
+  await send('after lunch')
+  await sees('They said: after lunch')
+})
+
+test('what waits in another task can be found and answered', async () => {
+  const { open } = await setup()
+  const other = await open()
+  await other.send('ask Which day? | Monday | Friday')
+  await other.sees('❯ 1  Monday')
+  const { sees, send } = await open()
+  await sees(/1 waiting for you · \/decisions/)
+  await send('/decisions')
+  await sees(/Waiting for you .*\n→ ask-which-day-monday +Which day\?/)
+  await send('')
+  await sees(/── ask-which-day-monday ─/)
+  await sees('❯ 1  Monday')
+  await send('2')
+  await sees('You said: Friday')
+  await other.sees('You said: Friday')
+})
+
+test('what is written while the agent works is sent afterwards', async () => {
+  const { open } = await setup({ delayMs: 80 })
+  const { terminal, sees, send } = await open()
+  await send('one two three four five six seven eight')
+  await sees('esc to stop')
+  await send('nine')
+  await sees('next: nine')
+  await sees(/❯ nine\s+nine\s+Done/)
+
+  await send('a b c d e f g h i j k l m n o p q r s t u v')
+  await sees('esc to stop')
+  await send('not any more')
+  await sees('next: not any more')
+  terminal.type(ESC)
+  await sees('Stopped after')
+  await sees(/─\n❯ not any more/) // back in the prompt, the user decides
+})
+
+test('a queued message reaches its task, also when another one is open', async () => {
+  const { open, connect } = await setup({ delayMs: 60 })
+  const { sees, send } = await open()
+  await send('first one two three four five six seven eight nine ten')
+  await sees('esc to stop')
+  await send('queued for the first')
+  await send('/new')
+  await sees('What should be done?')
+  await send('second')
+  await sees(/── second ─/)
+  const client = await connect()
+  await vi.waitFor(
+    async () => {
+      const texts = (await client.request('chat.list', {})).map((chat) => chat.lastTurn?.text)
+      expect(texts).toEqual(['queued for the first', 'second'])
+    },
+    { timeout: 5_000 },
+  )
+})
+
+test('another account, another model and another task are chosen from lists', async () => {
+  const { open, add } = await setup()
+  await add('claude', 'Claude 1')
+  const { terminal, sees, send, text } = await open()
+  await sees('Echo Parrot · Echo')
+  await send('first')
+  await sees('Done in')
+  await send('/account')
+  await sees(/→ Echo Parrot .*\n +Echo Magpie .*\n +Claude 1 .*\n +At a limit, switch +off/)
+  terminal.type('mag')
+  await sees(/filter: mag *\n→ Echo Magpie[^\n]*\n─/)
+  terminal.type(ENTER)
+  await send('second')
+  await sees(/❯ second\s+Echo Magpie, echo/)
+
+  await send('/account')
+  await sees('→ Echo Magpie')
+  terminal.type('claude')
+  terminal.type(ENTER)
+  await sees('cannot move from Echo to Claude yet')
+  await sees(/Claude 1 · Echo +new task/)
+  await send('third')
+  await sees(/── third ─.*Done in/s)
+
+  await send('/tasks')
+  await sees(/→ third +finished · shop · Claude 1\n +first +finished · shop · Echo Magpie/)
+  terminal.type(ESC)
+  await sees('What next?')
+  await send('/tasks')
+  await sees('→ third')
+  terminal.type(DOWN)
+  terminal.type(ENTER)
+  await sees(/── first ─+\s+❯ first\s+Echo Parrot, echo\s+first\s+Done in \ds\s+❯ second/)
+  expect(await text()).toMatch(/Echo Magpie · Echo +first/)
+
+  await send('/model')
+  await sees(/Models of Echo Magpie .*\n→ Echo +echo · default/)
+  terminal.type(ESC)
+  await send('/nonsense')
+  await sees('There is no /nonsense')
+})
+
+test('in a folder that is no repository, the user chooses one', async () => {
+  const { folder, open } = await setup()
+  const lost = await open({ in: folder })
+  await lost.send('fix it')
+  await lost.sees('not a git repository')
+  await lost.sees(/─\n❯ fix it/)
+  const first = await open()
+  await first.send('first')
+  await first.sees('Done in')
+
+  const { terminal, sees, send } = await open({ in: folder })
+  await send('fix it')
+  await sees(/Where should the work be done\?.*\n→ shop/)
+  terminal.type(ENTER)
+  await sees(/── fix-it ─+\s+❯ fix it\s+Echo Parrot/)
+})
+
+test('work that was cut off is offered, and rules can be changed', async () => {
+  const { open, restart } = await setup()
+  const first = await open()
+  await first.send('ask Which day? | Monday')
+  await first.sees('❯ 1  Monday')
+  await restart()
+  await expect(first.left).rejects.toThrow('The engine was stopped')
+
+  const { terminal, sees, send } = await open({ edit: async (text) => `${text}Use tabs.` })
+  await sees(/1 cut off · \/continue/)
+  await send('/continue')
+  await sees(/── ask-which-day-monday ─/)
+  await sees(/Go on where you stopped\..*Done in/s)
+  await send('/rules')
+  await sees('Saved the rules for shop.')
+  await send('/notes')
+  await sees('brief.md')
+  await send('/undo')
+  await sees('Undone.')
+  terminal.type('?')
+  await sees(/shift\+enter +new line/)
+})
+
+test.each([12, 30, 49, 200])('a terminal that is %i columns wide works', async (columns) => {
+  const { open } = await setup()
+  const { terminal, sees, send, text } = await open({ columns })
+  await send('ask Which of the many colours should the button have? | Red like a tomato in summer | Blue')
+  await sees(/❯ 1 .*\n +2 /)
+  await send('2')
+  await sees('Done')
+  await send('/account')
+  await sees('→')
+  terminal.type(ESC)
+  terminal.resize(80, 20)
+  await sees(/Echo Parrot · Echo/)
+  expect(await text(true)).toContain('You said')
+})
+
+test.each([40, 57, 71, 90])('long Burmese text stays in its lines, %i columns', async (columns) => {
+  const { open } = await setup()
+  const { terminal, sees, text } = await open({ columns })
+  const words = 'ငါ့ကို အရင်မေးပါ။ တော့ ဘာ့ သော့ ကန့်သတ်ချက်မရှိ၊ ပေါင်းသုံးလို့ရမလဲ ဣန္ဒြေ ဝတ္ထု မြန်မာဘာသာ ကြွေးကျန် '
+  terminal.type(words.repeat(3).trim())
+  await sees('ကြွေးကျန်')
+  terminal.type(ENTER)
+  await sees('Done')
+  // A line that the terminal finds too long breaks, and then old lines stay on the screen.
+  const all = await text(true)
+  expect(all.match(/for commands/g)).toHaveLength(1)
+  expect(all.match(/What should be done/g)).toBeNull()
+  expect(all.replace(/\s+/g, ' ')).toContain(words.repeat(3).trim())
+})
+
+test('without accounts the screen says what to do', async () => {
+  const { open } = await setup({ accounts: [] })
+  const { sees, send } = await open()
+  await sees('No accounts yet')
+  await sees('vecdo accounts add claude "Main" --default')
+  await send('hello')
+  await sees('No account is signed in')
+})

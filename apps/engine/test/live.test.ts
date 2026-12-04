@@ -14,7 +14,7 @@ import {
 import { homedir } from 'node:os'
 import { basename, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { type Account, EngineInfo, Family, percentLeft } from '@vecdo/protocol'
+import { type Account, CONTINUE, EngineInfo, Family, percentLeft } from '@vecdo/protocol'
 import { expect, onTestFinished, test, vi } from 'vitest'
 import { cleanEnv } from '../src/agent-process.ts'
 import { collect, connect, ended, temporaryFolder, temporaryRepository, textOf } from './helpers.ts'
@@ -47,21 +47,28 @@ test.runIf(wanted.length > 0)(
       forget(dataDir)
       rmSync(dataDir, { recursive: true, force: true })
     })
-    const engine = spawn(process.execPath, [fileURLToPath(new URL('../src/main.ts', import.meta.url))], {
-      env: { ...process.env, VECDO_HOME: dataDir },
-      stdio: 'inherit',
-    })
-    const stopEngine = async () => {
-      if (engine.exitCode !== null) return
-      engine.kill('SIGTERM')
-      await once(engine, 'exit')
+    const launch = async () => {
+      const engine = spawn(process.execPath, [fileURLToPath(new URL('../src/main.ts', import.meta.url))], {
+        env: { ...process.env, VECDO_HOME: dataDir },
+        stdio: 'inherit',
+      })
+      const stop = async (signal: NodeJS.Signals = 'SIGTERM') => {
+        if (engine.exitCode !== null || engine.signalCode !== null) return
+        engine.kill(signal)
+        await once(engine, 'exit')
+      }
+      onTestFinished(() => stop())
+      const info = await vi.waitFor(
+        () => {
+          const written = EngineInfo.parse(JSON.parse(readFileSync(join(dataDir, 'engine.json'), 'utf8')))
+          expect(written.pid).toBe(engine.pid)
+          return written
+        },
+        { timeout: 10_000 },
+      )
+      return { client: await connect(info), stop }
     }
-    onTestFinished(stopEngine)
-    const info = await vi.waitFor(
-      () => EngineInfo.parse(JSON.parse(readFileSync(join(dataDir, 'engine.json'), 'utf8'))),
-      { timeout: 10_000 },
-    )
-    const client = await connect(info)
+    const { client, stop } = await launch()
 
     const accounts: (Account & { model: string })[] = []
     for (const [n, { family, home, model }] of wanted.entries()) {
@@ -172,7 +179,44 @@ test.runIf(wanted.length > 0)(
     )
     expect(git(repository, 'ls-remote', 'origin')).toBe('')
 
-    await stopEngine()
+    // Work goes on after the engine was killed, and nothing is done twice.
+    writeFileSync(join(repository, 'step.sh'), '#!/bin/sh\nsleep 5\necho "step $1" >> steps.log\n', { mode: 0o755 })
+    git(repository, 'add', '--all')
+    git(repository, 'commit', '--quiet', '-m', 'Add step.sh')
+    const cut = await Promise.all(
+      families.map(async ({ id: accountId, label, model }) => {
+        const ids = { id: randomUUID(), projectId: project.id }
+        const { id: workspaceId, path } = await client.request('workspace.create', { ...ids, name: 'steps' })
+        const chat = await client.request('chat.create', { id: randomUUID(), workspaceId, title: 'steps' })
+        const turn = { chatId: chat.id, accountId, model }
+        const text =
+          'This task has 4 steps. For each N from 1 to 4, in this order: run ./step.sh N in a command of its own, then ' +
+          'write part-N.md with one sentence, then commit both.'
+        await client.request('turn.start', { ...turn, id: randomUUID(), text })
+        return { label, path, turn }
+      }),
+    )
+    const stepsOf = (path: string) => {
+      const log = join(path, 'steps.log')
+      return existsSync(log) ? readFileSync(log, 'utf8').trim().split('\n') : []
+    }
+    for (const { path } of cut)
+      await vi.waitFor(() => expect(stepsOf(path).length).toBeGreaterThan(0), { timeout: 120_000, interval: 200 })
+    await stop('SIGKILL')
+    console.log(`killed after ${cut.map(({ label, path }) => `${label}: ${stepsOf(path).join(', ')}`).join(' | ')}`)
+    const again = await launch()
+    await Promise.all(
+      cut.map(async ({ label, path, turn }) => {
+        const events = await collect(again.client, turn.chatId)
+        await again.client.request('turn.start', { ...turn, id: randomUUID(), text: CONTINUE })
+        await ended(events, 2, 300_000)
+        expect(events.at(-1)?.event, label).toEqual({ type: 'turn.finished' })
+        expect(stepsOf(path), label).toEqual(['step 1', 'step 2', 'step 3', 'step 4'])
+        expect(git(path, 'status', '--porcelain'), label).toBe('')
+      }),
+    )
+
+    await again.stop()
     expect(besideTheHome()).toEqual(before)
   },
   900_000,

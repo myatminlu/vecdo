@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto'
 import { type Decision, PERMISSION, RequestError, type Turn } from '@vecdo/protocol'
 import type { Permission, Question } from './adapter.ts'
 import { concernOf } from './policy.ts'
-import { callsIn } from './shell.ts'
+import { callsIn, withoutShell } from './shell.ts'
 import type { Store } from './store.ts'
 
 /** Questions of agents that wait for the user. */
@@ -70,11 +70,4 @@ export class Decisions {
       this.#store.addDecision(turn, { id, ...decision })
     })
   }
-}
-
-/** Codex wraps every command in a shell. The user wants to see the command. */
-function withoutShell(command: string): string {
-  const [call, ...others] = callsIn(command)
-  const [shell = '', option = '', inner] = call?.words ?? []
-  return others.length === 0 && /\/(ba|z)?sh$/.test(shell) && /^-l?c$/.test(option) && inner ? inner : command
 }

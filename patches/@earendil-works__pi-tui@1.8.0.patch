@@ -1,0 +1,14 @@
+diff --git a/dist/utils.js b/dist/utils.js
+index 20a0ec9b9a25b2f1a252503d3b8a85473c449ed4..2fb0d4942800719ef74f49d58eb8bc60cddc71eb 100644
+--- a/dist/utils.js
++++ b/dist/utils.js
+@@ -232,7 +232,8 @@ function clusterWidth(segment) {
+     }
+     // Zero-width clusters
+     if (zeroWidthRegex.test(segment)) {
+-        return 0;
++        // Burmese vowels with a tone mark, like U+102C U+1037, are a cluster without a base character.
++        return [...segment].filter((char) => terminalSpacingMarkRegex.test(char)).length;
+     }
+     // Emoji check with pre-filter
+     if (couldBeEmoji(segment) && rgiEmojiRegex.test(segment)) {

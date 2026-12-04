@@ -445,6 +445,8 @@ test('claude: tools, text and the end of a turn', () => {
       message: { content: [{ type: 'tool_result', tool_use_id: 't2', is_error: true, content: 'Exit code 1' }] },
     },
     textDelta('from an agent that Claude started', 't3'),
+    assistant({ type: 'tool_use', id: 't4', name: 'AskUserQuestion', input: {} }), // the user sees the question itself
+    { type: 'user', parent_tool_use_id: null, message: { content: [{ type: 'tool_result', tool_use_id: 't4' }] } },
     textStart,
     textDelta('Done.'),
     { type: 'rate_limit_event', rate_limit_info: { status: 'allowed' } },

@@ -7,11 +7,13 @@
     "vecdo": "bin/vecdo.js"
   },
   "dependencies": {
+    "@earendil-works/pi-tui": "1.8.0",
     "@vecdo/client": "workspace:*",
     "@vecdo/engine": "workspace:*",
     "@vecdo/protocol": "workspace:*"
   },
   "devDependencies": {
-    "@types/node": "26.6.11"
+    "@types/node": "26.6.11",
+    "@xterm/headless": "6.0.0"
   }
 }

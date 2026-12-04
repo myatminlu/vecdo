@@ -131,3 +131,17 @@ function substitutionsIn(text: string): string[] {
   }
   return found
 }
+
+/** Codex wraps every command in a shell. The user wants to see the command. */
+export function withoutShell(command: string): string {
+  const [call, ...others] = callsIn(command)
+  const [shell = '', option = '', inner] = call?.words ?? []
+  return others.length === 0 && /\/(ba|z)?sh$/.test(shell) && /^-l?c$/.test(option) && inner ? inner : command
+}
+
+/** The command without the way to the workspace, where it starts anyway. */
+export function withoutWay(command: string, workspace: string): string {
+  const start = [`cd ${workspace}`, `cd "${workspace}"`, `cd '${workspace}'`].find((way) => command.startsWith(way))
+  const rest = start && /^\s*(?:&&|;|\n)\s*(.+)$/s.exec(command.slice(start.length))
+  return rest ? (rest[1] ?? command) : command
+}

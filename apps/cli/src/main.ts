@@ -2,14 +2,18 @@ import { randomUUID } from 'node:crypto'
 import { resolve } from 'node:path'
 import { parseArgs } from 'node:util'
 import type { EngineClient } from '@vecdo/client'
-import { type Account, type Chat, CONTINUE, Family, percentLeft, type Workspace } from '@vecdo/protocol'
+import { type Account, type Chat, CONTINUE, Family, type Workspace } from '@vecdo/protocol'
 import { parseAnswer } from './answer.ts'
 import { editText } from './edit.ts'
 import { stopEngine, useEngine } from './engine.ts'
 import { bold, dim, follow, printAccounts, printDecision } from './print.ts'
+import { accountWithMostLeft, createTask, defaultModel, findTask, listTasks, projectAt, taskName } from './tasks.ts'
+import { openApp } from './ui/app.ts'
 
 const HELP = `
 ${bold('vecdo')}: run coding agents on all your accounts
+
+  vecdo                                   open the interactive screen
 
   vecdo accounts                          what is left on every account
   vecdo accounts add claude "Work"        add an account and sign in with the browser
@@ -89,14 +93,12 @@ const commands: Record<string, (client: EngineClient, args: string[]) => Promise
     const text = words.join(' ').trim()
     if (!text) throw new Error('Say what to do: vecdo new "Fix the login"')
     const accounts = await client.request('account.list', {})
-    const project = await projectHere(client)
+    const project = await projectAt(client, options.project ?? '.')
     const account = options.account
       ? pickAccount(accounts, options.account)
       : await accountWithMostLeft(client, accounts)
     const model = options.model ?? (await defaultModel(client, account))
-    const name = text.split('\n')[0]?.slice(0, 60).trim() ?? text
-    const workspace = await client.request('workspace.create', { id: randomUUID(), projectId: project.id, name })
-    const chat = await client.request('chat.create', { id: randomUUID(), workspaceId: workspace.id, title: name })
+    const { chat, workspace } = await createTask(client, project, text)
     console.log(`Task ${bold(taskName(workspace))} in ${project.name}`)
     await run(client, accounts, chat, workspace, { accountId: account.id, model, text })
   },
@@ -116,11 +118,7 @@ const commands: Record<string, (client: EngineClient, args: string[]) => Promise
       const turn = { ...(await sameAgain(client, accounts, chat)), text: CONTINUE }
       return run(client, accounts, chat, workspace, turn)
     }
-    const workspaces = await client.request('workspace.list', {})
-    const cutOff = (await client.request('chat.list', {})).flatMap((chat) => {
-      const workspace = workspaces.find((w) => w.id === chat.workspaceId)
-      return workspace && chat.lastTurn?.status === 'interrupted' ? [{ chat, workspace }] : []
-    })
+    const cutOff = (await listTasks(client)).filter(({ chat }) => chat.lastTurn?.status === 'interrupted')
     if (cutOff.length === 0) return console.log('Nothing was cut off. To go on with a task: vecdo continue <task>')
     for (const { chat, workspace } of cutOff) {
       const turn = { ...(await sameAgain(client, accounts, chat)), text: CONTINUE }
@@ -132,7 +130,7 @@ const commands: Record<string, (client: EngineClient, args: string[]) => Promise
   async edit(client, [what = '']) {
     if (!['rules', 'style', 'memory'].includes(what)) throw new Error('You can edit: rules, style, memory')
     const forAll = what === 'style' || (what === 'rules' && options.all)
-    const project = forAll ? null : await projectHere(client)
+    const project = forAll ? null : await projectAt(client, options.project ?? '.')
     const scope = project ? { projectId: project.id } : {}
     const name = `${what}.md`
     const before = (await client.request('context.read', scope)).find((file) => file.name === name)?.text ?? ''
@@ -145,7 +143,7 @@ const commands: Record<string, (client: EngineClient, args: string[]) => Promise
   async notes(client, [name]) {
     const scope = name
       ? { workspaceId: (await findTask(client, name)).workspace.id }
-      : { projectId: (await projectHere(client)).id }
+      : { projectId: (await projectAt(client, options.project ?? '.')).id }
     const files = await client.request('context.read', scope)
     for (const { name, text } of files.filter(({ text }) => text.trim())) {
       console.log(`\n${dim(`--- ${name}`)}\n${text.trim()}`)
@@ -279,24 +277,6 @@ function pickAccount(accounts: Account[], wanted = ''): Account {
   throw new Error(`There is no account "${wanted}". You have: ${names || 'none yet'}`)
 }
 
-/** Stays with the agent of the first account, because agents differ more than accounts. */
-async function accountWithMostLeft(client: EngineClient, accounts: Account[]): Promise<Account> {
-  const family = accounts[0]?.family
-  const same = accounts.filter((a) => a.family === family)
-  const checked = await Promise.all(same.map((a) => client.request('account.check', { id: a.id }).catch(() => a)))
-  const left = (a: Account) => percentLeft(a.info?.limits ?? [], a.info?.models.find((m) => m.isDefault)?.id ?? null)
-  const [best] = checked.filter((a) => a.info?.signedIn).sort((a, b) => left(b) - left(a))
-  if (!best) throw new Error('No account is signed in. See: vecdo accounts')
-  return best
-}
-
-async function defaultModel(client: EngineClient, account: Account): Promise<string> {
-  const { info } = account.info ? account : await client.request('account.check', { id: account.id })
-  const model = info?.models.find((m) => m.isDefault)?.id
-  if (!model) throw new Error(`${account.label} is not signed in. Use: vecdo accounts login "${account.label}"`)
-  return model
-}
-
 /** The account and the model of the last message, or those of the options. */
 async function sameAgain(client: EngineClient, accounts: Account[], { lastTurn }: Chat) {
   const account = options.account
@@ -305,10 +285,6 @@ async function sameAgain(client: EngineClient, accounts: Account[], { lastTurn }
   const model = options.model ?? lastTurn?.model ?? (await defaultModel(client, account))
   return { accountId: account.id, model }
 }
-
-/** The repository in the current folder. Adding it again changes nothing. */
-const projectHere = (client: EngineClient) =>
-  client.request('project.add', { id: randomUUID(), path: resolve(options.project ?? '.') })
 
 async function run(
   client: EngineClient,
@@ -333,39 +309,23 @@ function detachOnInterrupt(workspace: Workspace): void {
   })
 }
 
-const taskName = (workspace: Workspace) => workspace.branch.replace(/^vecdo\//, '')
-
 const printPlace = (workspace: Workspace) =>
   console.log(
     dim(`Folder ${workspace.path}\nBranch ${workspace.branch}   Go on: vecdo say ${taskName(workspace)} "..."`),
   )
 
-async function findTask(client: EngineClient, name?: string): Promise<{ chat: Chat; workspace: Workspace }> {
-  if (!name) throw new Error('Which task? See: vecdo tasks')
-  const [projects, workspaces] = await Promise.all([
-    client.request('project.list', {}),
-    client.request('workspace.list', {}),
-  ])
-  const full = (w: Workspace) => `${projects.find((p) => p.id === w.projectId)?.name}/${taskName(w)}`
-  const matches = workspaces.filter((w) => taskName(w) === name || full(w) === name)
-  const [workspace] = matches
-  if (!workspace) throw new Error(`There is no task "${name}". See: vecdo tasks`)
-  if (matches.length > 1) throw new Error(`Which one do you mean: ${matches.map(full).join(', ')}?`)
-  const chat = (await client.request('chat.list', { workspaceId: workspace.id })).at(-1)
-  if (!chat) throw new Error(`The task "${name}" was not started completely. Start it again: vecdo new "..."`)
-  return { chat, workspace }
-}
-
 async function main([name, ...args]: string[]): Promise<void> {
-  if (options.help || name === undefined) return console.log(HELP)
+  const isInteractive = process.stdin.isTTY && process.stdout.isTTY
+  if (options.help || (name === undefined && !isInteractive)) return console.log(HELP)
   if (name === 'quit') {
     return console.log((await stopEngine()) ? 'The engine is stopped.' : 'The engine was not running.')
   }
-  const command = Object.hasOwn(commands, name) ? commands[name] : undefined
-  if (!command) throw new Error(`Unknown command "${name}". See: vecdo --help`)
+  const command = name && Object.hasOwn(commands, name) ? commands[name] : undefined
+  if (name && !command) throw new Error(`Unknown command "${name}". See: vecdo --help`)
   const client = await useEngine()
   try {
-    await command(client, args)
+    if (command) await command(client, args)
+    else await openApp(client, { folder: options.project ?? process.cwd() })
   } finally {
     client.close()
   }
