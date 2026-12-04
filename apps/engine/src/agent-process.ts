@@ -6,6 +6,7 @@ import { createInterface } from 'node:readline'
 import { RequestError } from '@vecdo/protocol'
 
 const KILL_AFTER_MS = 3_000
+const LOGIN_TIMEOUT_MS = 5 * 60_000
 const STDERR_TAIL = 2_000
 
 /**
@@ -69,6 +70,15 @@ export class AgentProcess {
       process.kill(-this.#child.pid, signal)
     } catch {} // the whole group has ended
   }
+}
+
+/** Runs the sign-in command of a CLI. It opens the browser and ends when the user is done there. */
+export async function runLogin(command: string[], env: Record<string, string | undefined>): Promise<void> {
+  const login = new AgentProcess(command, { cwd: homedir(), env })
+  const timer = setTimeout(() => login.kill(), LOGIN_TIMEOUT_MS)
+  for await (const _ of login.lines); // the address of the page, in case the browser did not open
+  await login.finish()
+  clearTimeout(timer)
 }
 
 /** The environment without variables that would change the account or the behavior of a CLI. */

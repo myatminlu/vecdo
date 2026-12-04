@@ -1,9 +1,9 @@
 import { copyFileSync, globSync, mkdirSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { dirname, join, relative } from 'node:path'
-import type { Account, AccountStatus, AgentEvent, ToolKind } from '@vecdo/protocol'
+import type { Account, AccountInfo, AgentEvent, LimitWindow, ToolKind } from '@vecdo/protocol'
 import type { AgentAdapter, AgentRun, TurnInput } from '../adapter.ts'
-import { AgentProcess, cleanEnv, findCli } from '../agent-process.ts'
+import { AgentProcess, cleanEnv, findCli, runLogin } from '../agent-process.ts'
 import type { Guard } from '../guard.ts'
 import { TextBlocks } from './text.ts'
 
@@ -14,6 +14,7 @@ interface Options {
 }
 
 const STOP_GRACE_MS = 5_000
+const CHECK_TIMEOUT_MS = 20_000
 
 // biome-ignore lint/suspicious/noExplicitAny: the format belongs to the CLI and changes between versions
 type Json = any
@@ -44,20 +45,36 @@ export class CodexAdapter implements AgentAdapter {
     }
   }
 
-  async status(account: Account): Promise<AccountStatus> {
+  async check(account: Account): Promise<AccountInfo> {
     const server = new AppServer(this.#command(), homedir(), account)
+    const timer = setTimeout(() => server.process.kill(), CHECK_TIMEOUT_MS)
     const listening = server.listen(() => {})
     try {
       await server.initialize()
-      return await server.account()
+      const login = await server.account()
+      if (!login) return { signedIn: false, email: null, plan: null, models: [], limits: [] }
+      const [models, usage] = await Promise.all([
+        server.call('model/list', {}),
+        server.call('account/rateLimits/read', {}).catch(() => null), // an API key has no limits
+      ])
+      return codexInfo(login, models, usage)
     } finally {
+      clearTimeout(timer)
       await server.process.finish(2_000)
       await listening
     }
   }
 
+  async login(account: Account): Promise<void> {
+    await runLogin([...this.#cli(), 'login'], env(account))
+  }
+
+  #cli(): string[] {
+    return this.#options.command ?? [findCli('codex')]
+  }
+
   #command(): string[] {
-    return [...(this.#options.command ?? [findCli('codex')]), 'app-server']
+    return [...this.#cli(), 'app-server']
   }
 }
 
@@ -88,7 +105,7 @@ async function* follow(
 
   const begin = async () => {
     await server.initialize()
-    if (!(await server.account()).signedIn) {
+    if (!(await server.account())) {
       // Without a login Codex would try again and again for half a minute.
       push([{ type: 'turn.failed', reason: 'auth', message: `${input.account.label} is not signed in to Codex` }])
       return
@@ -137,10 +154,7 @@ class AppServer {
   #nextId = 1
 
   constructor(command: string[], cwd: string, account: Account) {
-    this.process = new AgentProcess(command, {
-      cwd,
-      env: cleanEnv(account.home ? { CODEX_HOME: account.home } : {}),
-    })
+    this.process = new AgentProcess(command, { cwd, env: env(account) })
   }
 
   async listen(onNotification: (line: string, message: Json) => void): Promise<void> {
@@ -181,10 +195,33 @@ class AppServer {
     this.process.send({ method: 'initialized' })
   }
 
-  async account(): Promise<AccountStatus> {
-    const { account } = await this.call('account/read', { refreshToken: false })
-    return { signedIn: account !== null, email: account?.email ?? null, plan: account?.planType ?? null }
+  /** `null` when nobody is signed in. */
+  async account(): Promise<Json> {
+    return (await this.call('account/read', { refreshToken: false })).account
   }
+}
+
+/** Translates the answers about the login, the models and the limits. */
+export function codexInfo(login: Json, models: Json, usage: Json): AccountInfo {
+  const { primary, secondary } = usage?.rateLimits ?? {}
+  return {
+    signedIn: true,
+    email: login.email ?? null,
+    plan: login.planType ? login.planType[0].toUpperCase() + login.planType.slice(1) : null,
+    models: models.data.map((m: Json) => ({ id: m.model, name: m.displayName, isDefault: m.isDefault })),
+    limits: [primary, secondary].filter(Boolean).map((w: Json) => ({
+      period: periodOf(w.windowDurationMins),
+      model: null,
+      usedPercent: w.usedPercent,
+      resetsAt: w.resetsAt ? w.resetsAt * 1_000 : null,
+    })),
+  }
+}
+
+function periodOf(minutes: number | null): LimitWindow['period'] {
+  if (!minutes) return 'other'
+  const days = minutes / 60 / 24
+  return days <= 1 ? 'session' : days <= 7 ? 'week' : 'month'
 }
 
 /** Translates the notifications of `codex app-server`. */
@@ -237,6 +274,10 @@ function describeItem(item: Json, cwd: string): { kind: ToolKind; title: string 
       return { kind: 'other', title: `${item.server}: ${item.tool}` }
   }
   return null
+}
+
+function env(account: Account): Record<string, string | undefined> {
+  return cleanEnv(account.home ? { CODEX_HOME: account.home } : {})
 }
 
 function codexHome(account: Account): string {

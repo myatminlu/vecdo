@@ -2,14 +2,29 @@
 
 A local-first desktop app that runs many coding agents at once, on several accounts, and moves work between accounts without losing it.
 
-**Status:** early development. The engine runs Claude Code and Codex on several accounts at the same time, each task in its own git worktree, and another account of the same kind can continue a chat with its full context. There is no app to click on yet.
+**Status:** early development, macOS only. Claude Code and Codex work on several accounts at the same time, each task in its own git worktree. When an account reaches its limit, another one of the same kind goes on with the full context. There is a terminal command, but no app to click on yet.
 
-## Development
+## Try it
 
-Needs Node 26 and pnpm.
+Needs Node 26, pnpm, and the CLIs you want to use (`claude`, `codex`).
 
 ```bash
 pnpm install
+ln -s "$PWD/apps/cli/bin/vecdo.js" ~/.local/bin/vecdo   # any folder in your PATH
+
+vecdo accounts add claude "Main" --default   # the login you already have
+vecdo accounts add claude "Second"           # another one, opens the browser
+vecdo accounts                               # what is left on each
+
+cd your-repository
+vecdo new "Fix the login error"
+```
+
+`vecdo --help` shows the rest. Going on with another account at a limit is off until you run `vecdo auto-switch on`. Read what your provider says about that first: the terms of OpenAI forbid going around limits, and an account could be blocked.
+
+## Development
+
+```bash
 pnpm check      # lint, types, tests
 pnpm check:all  # the same here and in a Linux container, needs Docker
 pnpm dev        # the engine, with its data in .data/
@@ -22,6 +37,7 @@ pnpm dev        # the engine, with its data in .data/
 | Folder | What it is |
 |---|---|
 | `apps/engine` | Runs the agents and stores everything. Plain Node, no Electron. |
+| `apps/cli` | The `vecdo` command. Starts the engine when it is not running. |
 | `packages/protocol` | Messages between the engine and its clients, as Zod schemas. |
 | `packages/client` | Connects to an engine. Web APIs only, for desktop and mobile. |
 

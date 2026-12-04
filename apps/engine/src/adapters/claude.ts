@@ -1,11 +1,10 @@
-import { execFile } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
 import { existsSync, lstatSync, mkdirSync, realpathSync, symlinkSync } from 'node:fs'
-import { homedir } from 'node:os'
+import { homedir, tmpdir } from 'node:os'
 import { dirname, join, relative } from 'node:path'
-import type { Account, AccountStatus, AgentEvent, ToolKind } from '@vecdo/protocol'
+import type { Account, AccountInfo, AgentEvent, LimitWindow, ToolKind } from '@vecdo/protocol'
 import type { AgentAdapter, AgentRun, TurnInput } from '../adapter.ts'
-import { AgentProcess, cleanEnv, findCli } from '../agent-process.ts'
+import { AgentProcess, cleanEnv, findCli, runLogin } from '../agent-process.ts'
 import type { Guard } from '../guard.ts'
 import { TextBlocks } from './text.ts'
 
@@ -18,6 +17,7 @@ interface Options {
 }
 
 const STOP_GRACE_MS = 5_000
+const CHECK_TIMEOUT_MS = 20_000
 
 export class ClaudeAdapter implements AgentAdapter {
   readonly #options: Options
@@ -71,14 +71,34 @@ export class ClaudeAdapter implements AgentAdapter {
     }
   }
 
-  async status(account: Account): Promise<AccountStatus> {
-    const [file = '', ...args] = [...this.#command(), 'auth', 'status']
-    // The exit code is not 0 when nobody is signed in, but the answer is still complete.
-    const output = await new Promise<string>((resolve) =>
-      execFile(file, args, { env: env(account), timeout: 20_000 }, (_error, stdout) => resolve(stdout)),
-    )
-    const answer = JSON.parse(output) as { loggedIn: boolean; email?: string | null; subscriptionType?: string | null }
-    return { signedIn: answer.loggedIn, email: answer.email ?? null, plan: answer.subscriptionType ?? null }
+  async check(account: Account): Promise<AccountInfo> {
+    const command = [
+      ...this.#command(),
+      '-p',
+      ...['--input-format', 'stream-json', '--output-format', 'stream-json', '--verbose'],
+      ...['--no-session-persistence', '--setting-sources', 'project', '--strict-mcp-config'],
+    ]
+    const process = new AgentProcess(command, { cwd: tmpdir(), env: env(account) })
+    const timer = setTimeout(() => process.kill(), CHECK_TIMEOUT_MS)
+    // biome-ignore lint/suspicious/noExplicitAny: the format belongs to the CLI and changes between versions
+    const answers = new Map<string, any>()
+    const questions = ['initialize', 'get_usage']
+    for (const subtype of questions)
+      process.send({ type: 'control_request', request_id: subtype, request: { subtype } })
+    for await (const line of process.lines) {
+      if (!line.startsWith('{')) continue
+      const message = JSON.parse(line)
+      if (message.type !== 'control_response') continue
+      answers.set(message.response.request_id, message.response.response)
+      if (answers.size === questions.length) await process.finish(2_000)
+    }
+    clearTimeout(timer)
+    if (!answers.get('initialize')) throw new Error(process.stderr.trim() || 'Claude did not answer')
+    return claudeInfo(answers.get('initialize'), answers.get('get_usage'))
+  }
+
+  async login(account: Account): Promise<void> {
+    await runLogin([...this.#command(), 'auth', 'login'], env(account))
   }
 
   #command(): string[] {
@@ -171,6 +191,32 @@ export function claudeParser(cwd: string, knownSession: string | null): (line: s
         ]
     }
     return []
+  }
+}
+
+const PERIODS: Record<string, LimitWindow['period']> = { session: 'session', weekly: 'week' }
+
+/** Translates the answers to the questions "initialize" and "get_usage". */
+// biome-ignore lint/suspicious/noExplicitAny: the format belongs to the CLI and changes between versions
+export function claudeInfo({ account, models }: any, usage: any): AccountInfo {
+  // biome-ignore lint/suspicious/noExplicitAny: see above
+  type Json = any
+  const standard = models.find((m: Json) => m.value === 'default')?.resolvedModel
+  return {
+    signedIn: Boolean(account) && account.tokenSource !== 'none',
+    email: account?.email ?? null,
+    plan: account?.subscriptionType?.replace(/^Claude /, '') ?? null,
+    models: models
+      .filter((m: Json) => m.value !== 'default')
+      .map((m: Json) => ({ id: m.value, name: m.displayName, isDefault: m.resolvedModel === standard })),
+    limits: (usage?.rate_limits?.limits ?? [])
+      .filter((l: Json) => !l.scope?.surface) // limits of other apps, not of the CLI
+      .map((l: Json) => ({
+        period: PERIODS[l.group] ?? 'other',
+        model: l.scope?.model?.display_name ?? null,
+        usedPercent: l.percent_precise ?? l.percent,
+        resetsAt: l.resets_at ? Date.parse(l.resets_at) : null,
+      })),
   }
 }
 

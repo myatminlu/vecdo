@@ -1,7 +1,7 @@
 import { randomBytes } from 'node:crypto'
-import { mkdirSync, renameSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
-import type { EngineInfo } from '@vecdo/protocol'
+import { type Account, type EngineInfo, type Params, RequestError } from '@vecdo/protocol'
 import { type Adapters, Runner } from './runner.ts'
 import { startServer } from './server.ts'
 import { Store } from './store.ts'
@@ -18,8 +18,14 @@ export async function startEngine(dataDir: string, adapters: Adapters): Promise<
   const store = new Store(join(dataDir, 'data.db'))
   const runner = new Runner(store, adapters, logDir)
   const workspaces = new Workspaces(store, join(dataDir, 'workspaces'))
+  const addAccount = ({ home, ...account }: Params<'account.add'>): Account => {
+    if (home && !existsSync(home)) throw new RequestError('not_found', `No folder ${home}`)
+    const folder = home === undefined ? join(dataDir, 'accounts', account.id) : home
+    if (home === undefined) mkdirSync(join(dataDir, 'accounts', account.id), { recursive: true, mode: 0o700 })
+    return store.addAccount({ ...account, home: folder })
+  }
   const token = randomBytes(32).toString('base64url')
-  const server = await startServer({ store, runner, workspaces }, token)
+  const server = await startServer({ store, runner, workspaces, addAccount }, token)
   const info: EngineInfo = { url: server.url, token, pid: process.pid }
 
   // Apps on this computer read this file to find the engine. Replaced in one step, so nobody reads half of it.

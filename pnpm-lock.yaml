@@ -18,6 +18,22 @@ importers:
         specifier: 5.1.2
         version: 5.1.2(@types/node@26.6.11)(vite@8.4.1(@types/node@26.6.11))
 
+  apps/cli:
+    dependencies:
+      '@vecdo/client':
+        specifier: workspace:*
+        version: link:../../packages/client
+      '@vecdo/engine':
+        specifier: workspace:*
+        version: link:../engine
+      '@vecdo/protocol':
+        specifier: workspace:*
+        version: link:../../packages/protocol
+    devDependencies:
+      '@types/node':
+        specifier: 26.6.11
+        version: 26.6.11
+
   apps/engine:
     dependencies:
       '@vecdo/protocol':

@@ -52,7 +52,9 @@ test('history survives a killed engine, and the cut-off turn is marked', async (
 
   const second = launch(dataDir)
   client = await connect(dataDir, second.child)
-  expect(await client.request('chat.list', { workspaceId: workspace.id })).toEqual([chat])
+  expect(await client.request('chat.list', { workspaceId: workspace.id })).toMatchObject([
+    { id: chat.id, lastTurn: { status: 'stopped' } },
+  ])
   const seenBefore = events.length
   await client.watch(chatId, seenBefore, (event) => events.push(event))
   expect(events.at(-1)?.event).toEqual({ type: 'turn.stopped', by: 'engine' })

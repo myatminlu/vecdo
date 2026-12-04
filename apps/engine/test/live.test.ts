@@ -5,7 +5,7 @@ import { globSync, mkdtempSync, readdirSync, readFileSync, rmSync, unlinkSync, w
 import { homedir } from 'node:os'
 import { basename, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { type Account, EngineInfo, Family } from '@vecdo/protocol'
+import { type Account, EngineInfo, Family, percentLeft } from '@vecdo/protocol'
 import { expect, onTestFinished, test, vi } from 'vitest'
 import { cleanEnv } from '../src/agent-process.ts'
 import { collect, connect, ended, temporaryRepository, textOf } from './helpers.ts'
@@ -58,9 +58,9 @@ test.runIf(wanted.length > 0)(
     for (const [n, { family, home, model }] of wanted.entries()) {
       const params = { id: randomUUID(), family: Family.parse(family), label: `${family} ${n + 1}`, home }
       const account = await client.request('account.add', params)
-      const status = await client.request('account.status', { id: account.id })
-      console.log(`${account.label}: signed in ${status.signedIn}, plan ${status.plan}`)
-      expect(status.signedIn).toBe(true)
+      const { info } = await client.request('account.check', { id: account.id })
+      console.log(`${account.label}: plan ${info?.plan}, ${percentLeft(info?.limits ?? [], model)}% left for ${model}`)
+      expect(info?.signedIn).toBe(true)
       accounts.push({ ...account, model })
     }
 

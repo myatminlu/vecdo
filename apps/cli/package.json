@@ -1,0 +1,17 @@
+{
+  "name": "@vecdo/cli",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "bin": {
+    "vecdo": "bin/vecdo.js"
+  },
+  "dependencies": {
+    "@vecdo/client": "workspace:*",
+    "@vecdo/engine": "workspace:*",
+    "@vecdo/protocol": "workspace:*"
+  },
+  "devDependencies": {
+    "@types/node": "26.6.11"
+  }
+}

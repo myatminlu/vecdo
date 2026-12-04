@@ -8,6 +8,8 @@ import type { Store } from './store.ts'
 
 const exec = promisify(execFile)
 
+const SLUG_LENGTH = 24
+
 async function git(cwd: string, ...args: string[]): Promise<string> {
   try {
     return (await exec('git', ['-C', cwd, ...args])).stdout.trim()
@@ -61,14 +63,15 @@ export class Workspaces {
   }
 }
 
-/** A short name that is safe in paths and branches. Names in other scripts become the fallback. */
+/** A short name of whole words that is safe in paths and branches. Names in other scripts become the fallback. */
 function slug(name: string, fallback: string): string {
-  const latin = name
-    .toLowerCase()
-    .replace(/[^a-z0-9]+/g, '-')
-    .slice(0, 40)
-    .replace(/^-+|-+$/g, '')
-  return latin || fallback
+  const words = name.toLowerCase().match(/[a-z0-9]+/g) ?? []
+  let short = words[0]?.slice(0, SLUG_LENGTH) ?? fallback
+  for (const word of words.slice(1)) {
+    if (short.length + 1 + word.length > SLUG_LENGTH) break
+    short += `-${word}`
+  }
+  return short
 }
 
 /** The repository folder that holds the commits of a worktree. Agents need to write there to commit. */
