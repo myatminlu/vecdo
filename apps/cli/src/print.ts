@@ -1,6 +1,14 @@
 import { styleText } from 'node:util'
 import type { EngineClient } from '@vecdo/client'
-import { type Account, type ChatEvent, type LimitWindow, percentLeft, type TurnEvent } from '@vecdo/protocol'
+import {
+  type Account,
+  type ChatEvent,
+  type Decision,
+  type LimitWindow,
+  percentLeft,
+  type TurnEvent,
+} from '@vecdo/protocol'
+import { readAnswer } from './answer.ts'
 
 export const dim = (text: string) => styleText('dim', text)
 export const bold = (text: string) => styleText('bold', text)
@@ -82,6 +90,19 @@ export class Transcript {
       case 'account.switched':
         this.#line(warn(`${this.#name(event.from)} reached its limit. ${this.#name(event.to)} goes on.\n`))
         break
+      case 'decision.asked':
+        this.#line(warn('\nWaiting for you'))
+        console.log(bold(event.title))
+        break
+      case 'decision.answered':
+        this.#line(dim(`Answer: ${event.answer}\n`))
+        break
+      case 'notice':
+        this.#line(dim(event.text))
+        break
+      case 'turn.undone':
+        this.#line(dim('\nUndone. The files are as they were before.'))
+        break
       case 'turn.finished':
       case 'turn.failed':
       case 'turn.stopped':
@@ -110,30 +131,64 @@ function describeEnd(event: Extract<TurnEvent, { type: 'turn.finished' | 'turn.f
   return warn(event.by === 'user' ? 'Stopped.' : 'Cut off, because the engine was stopped.')
 }
 
+export function printDecision({ detail, options, multiple }: Decision): void {
+  if (detail) console.log(dim(detail))
+  for (const [n, { label, description }] of options.entries()) {
+    console.log(`  ${n + 1}  ${label}${description ? dim(`  ${description}`) : ''}`)
+  }
+  if (multiple) console.log(dim('  Several are possible, like 1,3'))
+}
+
 /** Prints a chat from `afterSeq` on until the turn that is running ends. Returns whether it finished well. */
 export async function follow(
   client: EngineClient,
   chatId: string,
   afterSeq: number,
   accounts: Account[],
+  taskName: string,
 ): Promise<boolean> {
   const transcript = new Transcript(accounts)
+  const open = new Map<string, AbortController>()
   let running = false
   let good = true
   let finish = () => {}
   const finished = new Promise<void>((resolve) => (finish = resolve))
   let caughtUp = false
-  await client.watch(chatId, afterSeq, (event) => {
-    transcript.show(event)
-    const { type } = event.event
-    if (type === 'turn.started') running = true
-    if (type === 'turn.finished' || type === 'turn.failed' || type === 'turn.stopped') {
+
+  /** Asks here, until somebody has answered here or anywhere else. */
+  const askHere = async (id: string) => {
+    const abort = new AbortController()
+    open.set(id, abort)
+    const decision = (await client.request('decision.list', { status: 'waiting' })).find((d) => d.id === id)
+    if (!decision) return
+    printDecision(decision)
+    if (!process.stdin.isTTY)
+      return console.log(dim(`Answer with: vecdo answer ${taskName} <number or your own words>`))
+    const answer = await readAnswer(decision, abort.signal)
+    if (answer) await client.request('decision.answer', { id, answer }).catch(() => {}) // somebody was faster
+  }
+
+  await client.watch(chatId, afterSeq, ({ event, ...rest }) => {
+    transcript.show({ event, ...rest })
+    if (event.type === 'turn.started') running = true
+    if (event.type === 'decision.asked') {
+      if (caughtUp) askHere(event.decisionId)
+      else open.set(event.decisionId, new AbortController())
+    }
+    if (event.type === 'decision.answered') {
+      open.get(event.decisionId)?.abort()
+      open.delete(event.decisionId)
+    }
+    if (event.type === 'turn.finished' || event.type === 'turn.failed' || event.type === 'turn.stopped') {
+      for (const abort of open.values()) abort.abort()
+      open.clear()
       running = false
-      good = type === 'turn.finished'
+      good = event.type === 'turn.finished'
       if (caughtUp) finish()
     }
   })
   caughtUp = true
+  for (const id of [...open.keys()]) askHere(id)
   if (running) {
     const lost = client.closed.then(() => Promise.reject(new Error('The engine was stopped')))
     await Promise.race([finished, lost])

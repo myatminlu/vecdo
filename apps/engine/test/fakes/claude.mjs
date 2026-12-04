@@ -60,8 +60,20 @@ const text = (value) => {
   })
 }
 
+const asked = new Map()
+const askUs = (tool_name, input) =>
+  new Promise((resolve) => {
+    const request_id = `r${asked.size}`
+    asked.set(request_id, resolve)
+    say({ type: 'control_request', request_id, request: { subtype: 'can_use_tool', tool_name, input } })
+  })
+
 for await (const line of createInterface({ input: process.stdin })) {
   const message = JSON.parse(line)
+  if (message.type === 'control_response') {
+    asked.get(message.response.request_id)(message.response.response)
+    continue
+  }
   if (message.type === 'control_request') {
     const { subtype } = message.request
     if (subtype === 'interrupt') end('interrupted', true)
@@ -70,7 +82,22 @@ for await (const line of createInterface({ input: process.stdin })) {
   }
   const request = message.message.content
   say({ type: 'system', subtype: 'init', session_id: session, model: option('--model') })
-  if (request === 'environment') {
+  if (request === 'question') {
+    const options = [{ label: 'USD', description: 'Dollars' }, { label: 'EUR' }]
+    const questions = [
+      { question: 'Which currency?', header: 'Currency', options },
+      { question: 'Which days?', options: [{ label: 'Mon' }, { label: 'Tue' }], multiSelect: true },
+    ]
+    askUs('AskUserQuestion', { questions }).then(({ updatedInput }) => {
+      text(JSON.stringify(updatedInput.answers))
+      end('ok')
+    })
+  } else if (request.startsWith('run ')) {
+    askUs('Bash', { command: request.slice(4) }).then(({ behavior, message: reason }) => {
+      text(behavior === 'allow' ? 'it ran' : reason)
+      end('ok')
+    })
+  } else if (request === 'environment') {
     text(JSON.stringify(Object.keys(process.env).filter((name) => /CLAUDE|ANTHROPIC|OPENAI|CODEX|VECDO/.test(name))))
     end('ok')
   } else if (request === 'wait') {

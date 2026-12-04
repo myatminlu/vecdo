@@ -1,0 +1,372 @@
+import { readFileSync, realpathSync, statSync } from 'node:fs'
+import { homedir } from 'node:os'
+import { basename, resolve, sep } from 'node:path'
+import type { DecisionCategory } from '@vecdo/protocol'
+import { type Call, callsIn } from './shell.ts'
+
+/** Why the user is asked before a command runs. */
+export interface Concern {
+  category: Exclude<DecisionCategory, 'question'>
+  title: string
+}
+
+/** Scripts call scripts. Deeper than this is not followed. */
+const MAX_DEPTH = 4
+
+/**
+ * Looks for things that cannot be undone or leave this computer: pushing, publishing, deploying, deleting data or git
+ * history. Everything else an agent does in its workspace needs no permission.
+ *
+ * Agents are told to ask as well. This catches what they forget, it does not stop someone who hides a command.
+ * `folder` is where the command starts, when that is not the workspace itself.
+ */
+export function concernOf(command: string, workspace: string, folder = workspace, depth = 0): Concern | null {
+  if (depth > MAX_DEPTH) return null
+  const calls = callsIn(command)
+  let at: Place = { workspace, folder }
+  for (const call of calls) {
+    const concern = concernOfCall(call, at, depth)
+    if (concern) return concern
+    const [program, target] = call.words
+    if ((program === 'cd' || program === 'pushd') && target) at = inFolder(at, target)
+  }
+  // SQL can come from anywhere in the line, for example through a pipe.
+  return calls.some(({ words }) => words.some((w) => DATABASE_CLIENTS.has(basename(w)))) && DESTROYS_DATA.test(command)
+    ? { category: 'data', title: 'Delete database data?' }
+    : null
+}
+
+interface Place {
+  workspace: string
+  folder: string
+}
+
+/** Where a command is after `cd target`. An unknown target, like a variable, changes nothing. */
+function inFolder(at: Place, target: string): Place {
+  const path = target.replace(/^(~|\$HOME|\$\{HOME\})(?=\/|$)/, homedir())
+  return /^-|\$/.test(path) ? at : { ...at, folder: resolve(at.folder, path) }
+}
+
+const SHELL_WORDS = new Set(['if', 'then', 'else', 'elif', 'do', 'while', 'until', '!', '{', 'time', 'function'])
+const WRAPPERS = new Set([
+  'sudo',
+  'env',
+  'command',
+  'exec',
+  'nohup',
+  'nice',
+  'timeout',
+  'xargs',
+  'caffeinate',
+  'npx',
+  'bunx',
+])
+const RUNNERS = new Set([
+  'npm exec',
+  'pnpm exec',
+  'pnpm dlx',
+  'yarn exec',
+  'yarn dlx',
+  'bun x',
+  'bundle exec',
+  'uv run',
+  'poetry run',
+])
+const SHELLS = new Set(['sh', 'bash', 'zsh', 'dash', 'fish'])
+const DATABASE_CLIENTS = new Set(['psql', 'mysql', 'mariadb', 'sqlite3', 'mongosh', 'redis-cli', 'duckdb', 'sqlcmd'])
+const DESTROYS_DATA =
+  /\b(drop\s+(table|database|schema|view|column|type|role|user)\b|truncate\s+["\w]|delete\s+from\b|flushall|flushdb|dropDatabase|deleteMany)|\.drop\(/i
+
+function concernOfCall({ words, stdin }: Call, at: Place, depth: number): Concern | null {
+  let rest = words
+  // What stands in front of the program that really runs.
+  for (;;) {
+    const [first = '', second = ''] = rest
+    if (SHELL_WORDS.has(first) || /^\w+=/.test(first)) rest = rest.slice(1)
+    else if (WRAPPERS.has(basename(first))) {
+      rest = rest.slice(1)
+      while (/^(-.*|\w+=.*|\d+[smh]?)$/.test(rest[0] ?? '')) rest = rest.slice(1)
+    } else if (RUNNERS.has(`${first} ${second}`)) {
+      rest = rest.slice(2)
+      while (rest[0]?.startsWith('-')) rest = rest.slice(1)
+    } else break
+  }
+  const [path = '', ...args] = rest
+  const program = basename(path)
+
+  if (SHELLS.has(program)) {
+    const option = args.findIndex((arg) => /^-\w*c\w*$/.test(arg))
+    const inner =
+      option >= 0
+        ? args[option + 1]
+        : stdin ||
+          read(
+            args.find((arg) => !arg.startsWith('-')),
+            at.folder,
+          )
+    return inner ? concernOf(inner, at.workspace, at.folder, depth + 1) : null
+  }
+  if (program === 'eval') return concernOf(args.join(' '), at.workspace, at.folder, depth + 1)
+  if (/^\.{0,2}\//.test(path) && /\.(ba|z)?sh$/.test(path)) {
+    return concernOf(read(path, at.folder) ?? '', at.workspace, at.folder, depth + 1)
+  }
+  if (['npm', 'pnpm', 'yarn', 'bun'].includes(program)) return concernOfPackage(program, args, at, depth)
+
+  return RULES[program]?.(args, at) ?? null
+}
+
+/** `npm run something`, where what counts is the command behind it. */
+function concernOfPackage(program: string, args: string[], at: Place, depth: number): Concern | null {
+  if (args.includes('--dry-run') || args.includes('--help')) return null
+  const folders = ['-C', '--dir', '--prefix', '--cwd']
+  const packages = ['-F', '--filter', '--workspace', ...(program === 'npm' ? ['-w'] : [])]
+  let place = at
+  let words: string[] = []
+  for (let i = 0; i < args.length; i++) {
+    const [option = '', value] = args[i]?.split('=', 2) ?? []
+    if (!option.startsWith('-')) words.push(option)
+    if (folders.includes(option)) place = inFolder(place, value ?? args[i + 1] ?? '')
+    if (value === undefined && [...folders, ...packages].includes(option)) i++
+  }
+  if (words[0] === 'workspace') words = words.slice(2) // of yarn
+  const name = words[words[0] === 'run' || words[0] === 'run-script' ? 1 : 0] ?? ''
+  let scripts: Record<string, string> = {}
+  try {
+    scripts = JSON.parse(read('package.json', place.folder) ?? '{}').scripts ?? {}
+  } catch {
+    // Not valid right now, the agent may be editing it.
+  }
+  const script = Object.hasOwn(scripts, name) && scripts[name]
+  if (script) return concernOf(script, place.workspace, place.folder, depth + 1)
+  return registry(words, place) ?? byName([name], place)
+}
+
+function read(file: string | undefined, cwd: string): string | null {
+  try {
+    const path = resolve(cwd, file ?? '')
+    const stat = statSync(path)
+    return stat.isFile() && stat.size < 200_000 ? readFileSync(path, 'utf8') : null
+  } catch {
+    return null
+  }
+}
+
+type Rule = (args: string[], at: Place) => Concern | null
+
+const push = (title: string): Concern => ({ category: 'push', title })
+const publish = (title: string): Concern => ({ category: 'publish', title })
+const deploy = (title: string): Concern => ({ category: 'deploy', title })
+const data = (title: string): Concern => ({ category: 'data', title })
+const history = (title: string): Concern => ({ category: 'history', title })
+
+/** Asks for everything except the words that only look. */
+const unless = (concern: Concern, ...harmless: string[]): Rule => {
+  const words = new Set([...harmless, 'help', 'version', 'login', 'logout', 'whoami', 'auth'])
+  return (args) => {
+    if (args.some((arg) => ['--help', '-h', '--version', '-v', '--dry-run'].includes(arg))) return null
+    const verbs = args.filter((arg) => !arg.startsWith('-'))
+    return verbs.length > 0 && verbs.slice(0, 2).some((verb) => words.has(verb)) ? null : concern
+  }
+}
+
+/** Asks when the arguments start with one of the given words, like "compose down". */
+const when = (...cases: [RegExp, Concern][]): Rule => {
+  return (args) => {
+    if (args.includes('--dry-run') || args.includes('--help')) return null
+    const line = args.join(' ')
+    return cases.find(([pattern]) => pattern.test(line))?.[1] ?? null
+  }
+}
+
+/**
+ * Whether a folder is in the checkout that the workspace was made from. That one belongs to the user, and is usually on
+ * the main branch.
+ */
+function isOfUser({ workspace, folder }: Place): boolean {
+  const checkout = /^gitdir: (.+)\/\.git\/worktrees\//.exec(read('.git', workspace) ?? '')?.[1]
+  const isInside = (parent: string) => `${real(folder)}${sep}`.startsWith(`${real(parent)}${sep}`)
+  return checkout !== undefined && isInside(checkout) && !isInside(workspace)
+}
+
+function real(path: string): string {
+  try {
+    return realpathSync(path)
+  } catch {
+    return path
+  }
+}
+
+const CHANGES_CHECKOUT = new Set(
+  'am apply checkout cherry-pick clean commit merge mv pull rebase reset restore revert rm stash switch'.split(' '),
+)
+
+const git: Rule = (all, start) => {
+  let args = all
+  let at = start
+  while (args[0]?.startsWith('-')) {
+    if (args[0] === '-C' || args[0] === '--work-tree') at = inFolder(at, args[1] ?? '')
+    args = args.slice(['-C', '-c', '--git-dir', '--work-tree'].includes(args[0]) ? 2 : 1)
+  }
+  const [command = '', ...rest] = args
+  const has = (...options: string[]) => rest.some((arg) => options.includes(arg))
+  if (CHANGES_CHECKOUT.has(command) && isOfUser(at)) return history('Change your own checkout of the project?')
+  switch (command) {
+    case 'fetch':
+      return rest.some((arg) => /:(refs\/heads\/)?(main|master)$/.test(arg)) ? history('Change the main branch?') : null
+    case 'push': {
+      if (has('--dry-run', '-n')) return null
+      if (has('--delete', '-d') || rest.some((arg) => /^:./.test(arg))) return data('Delete a branch on the server?')
+      const forced = rest.some((arg) => /^(-f|--force.*|--mirror|\+.+)$/.test(arg))
+      // Not the same category, so that a standing permission to push does not cover it.
+      return forced ? data('Push and overwrite what is on the server?') : push('Push to the server?')
+    }
+    case 'switch':
+    case 'checkout':
+      return has('main', 'master') && !has('--', '-b', '-B', '-c', '-C')
+        ? history('Work directly on the main branch?')
+        : null
+    case 'branch':
+      return has('-D', '-M', '-f', '--force') ? history('Delete or move a branch?') : null
+    case 'update-ref':
+    case 'filter-branch':
+    case 'filter-repo':
+      return history('Rewrite the git history?')
+    case 'reflog':
+      return has('expire', 'delete') ? history('Delete the git history that is needed to undo?') : null
+    case 'gc':
+      return rest.some((arg) => arg.startsWith('--prune'))
+        ? history('Delete the git history that is needed to undo?')
+        : null
+    case 'stash':
+      return has('drop', 'clear') ? history('Delete stashed changes?') : null
+    case 'worktree':
+      return has('remove', 'prune') ? history('Delete a worktree?') : null
+  }
+  return null
+}
+
+const gh: Rule = (args, at) => {
+  const [group = '', verb = ''] = args.filter((arg) => !arg.startsWith('-'))
+  if (group === 'api') {
+    const writes = args.some((arg) => /^(-f|-F|--field|--raw-field|--input)/.test(arg))
+    const method = /(?:-X|--method)[ =]?(\w+)/.exec(args.join(' '))?.[1]?.toUpperCase()
+    return (method ?? (writes ? 'POST' : 'GET')) === 'GET' ? null : push('Change something on GitHub?')
+  }
+  if (group === 'pr' && verb === 'create') return push('Open a pull request?')
+  if (group === 'pr' && verb === 'merge') return push('Merge the pull request?')
+  if (group === 'release' && verb === 'create') return publish('Publish a release?')
+  if (group === 'repo' && verb === 'delete') return data('Delete the repository on GitHub?')
+  const looks = ['view', 'list', 'status', 'diff', 'checks', 'watch', 'download', 'clone', 'checkout', 'browse']
+  return unless(
+    push('Change something on GitHub?'),
+    ...looks,
+    'search',
+    'config',
+    'alias',
+    'extension',
+    'completion',
+  )(args, at)
+}
+
+const registry = when([/^(npm )?(publish|unpublish|deprecate)\b/, publish('Publish a package?')])
+/** For tasks that are defined where this does not look. */
+const byName = when([
+  /(^|[\s:#])((deploy|publish|release)(:\S*)?|deploy[-_]\S*)(\s|$)/,
+  deploy('Run this? By its name it deploys or publishes.'),
+])
+const containers = when(
+  [/^push\b/, publish('Publish an image?')],
+  [/^(volume (rm|prune)|system prune)\b/, data('Delete Docker data?')],
+  [/^compose\b.* down\b.*( -v| --volumes)\b/, data('Delete Docker data?')],
+)
+const cloud: Rule = (args) => {
+  const reads =
+    /^(list|ls|describe|get|show|help|version|info|lookup|wait|tail|filter|sts|configure|config|sso|auth|login)/
+  const verbs = args.filter((arg) => !arg.startsWith('-') && !arg.includes('/')).slice(0, 4)
+  return verbs.length === 0 || verbs.some((verb) => reads.test(verb)) ? null : deploy('Change something in the cloud?')
+}
+const otherComputer: Rule = () => deploy('Run this on another computer?')
+const copy: Rule = (args) =>
+  args.some((arg) => /^[\w.@-]+:/.test(arg)) ? deploy('Copy files to or from another computer?') : null
+const sql = data('Delete database data?')
+const site = deploy('Deploy?')
+
+const RULES: Record<string, Rule> = {
+  git,
+  gh,
+  make: byName,
+  just: byName,
+  task: byName,
+  turbo: byName,
+  nx: byName,
+  cargo: when([/^(publish|yank)\b/, publish('Publish a package?')]),
+  gem: when([/^(push|yank)\b/, publish('Publish a package?')]),
+  twine: when([/^upload\b/, publish('Publish a package?')]),
+  uv: when([/^publish\b/, publish('Publish a package?')]),
+  poetry: when([/^publish\b/, publish('Publish a package?')]),
+  dart: when([/^pub publish\b/, publish('Publish a package?')]),
+  flutter: when([/^pub publish\b/, publish('Publish a package?')]),
+  pod: when([/^trunk push\b/, publish('Publish a package?')]),
+  vsce: when([/^publish\b/, publish('Publish the extension?')]),
+  eas: when([/^(submit|update)\b/, publish('Send the app to users?')]),
+  fastlane: () => publish('Run fastlane? It can send the app to users.'),
+  docker: containers,
+  podman: containers,
+  vercel: unless(
+    site,
+    'ls',
+    'list',
+    'logs',
+    'inspect',
+    'env',
+    'dev',
+    'build',
+    'link',
+    'pull',
+    'git',
+    'teams',
+    'switch',
+  ),
+  netlify: when([/^(deploy|sites:delete|env:(set|unset))\b/, site]),
+  wrangler: when([/^(deploy|publish|delete|rollback)\b/, site], [/^d1 .*--remote\b/, sql], [/^secret\b/, site]),
+  firebase: when([/^(deploy|hosting:disable|firestore:delete|database:remove)\b/, site]),
+  fly: unless(site, 'status', 'logs', 'apps', 'list', 'info', 'proxy'),
+  flyctl: unless(site, 'status', 'logs', 'apps', 'list', 'info', 'proxy'),
+  railway: when([/^(up|down|redeploy|delete)\b/, site]),
+  heroku: when([/^(container:release|pg:reset|apps:destroy|releases:rollback|run)\b/, site]),
+  supabase: when([/^db (reset|push)\b/, sql], [/^(functions deploy|secrets set|projects delete)\b/, site]),
+  serverless: when([/^(deploy|remove)\b/, site]),
+  sls: when([/^(deploy|remove)\b/, site]),
+  sst: when([/^(deploy|remove)\b/, site]),
+  cdk: when([/^(deploy|destroy)\b/, site]),
+  terraform: when([/^(apply|destroy|import|state (rm|push))\b/, deploy('Change the servers?')]),
+  tofu: when([/^(apply|destroy|import|state (rm|push))\b/, deploy('Change the servers?')]),
+  pulumi: when([/^(up|update|destroy)\b/, deploy('Change the servers?')]),
+  'ansible-playbook': () => deploy('Change the servers?'),
+  kubectl: when([
+    /^(apply|delete|create|replace|patch|scale|rollout (restart|undo)|drain|edit|set|exec)\b/,
+    deploy('Change the cluster?'),
+  ]),
+  helm: when(
+    [/^(install|upgrade|uninstall|rollback)\b/, deploy('Change the cluster?')],
+    [/^push\b/, publish('Publish a chart?')],
+  ),
+  aws: cloud,
+  gcloud: cloud,
+  az: cloud,
+  ssh: otherComputer,
+  scp: copy,
+  rsync: copy,
+  dropdb: () => sql,
+  prisma: when(
+    [/^migrate reset\b|--accept-data-loss\b|--force-reset\b/, sql],
+    [/^migrate deploy\b/, data('Change the database?')],
+  ),
+  'drizzle-kit': when([/^(drop|push\b.* --force)\b/, sql]),
+  sequelize: when([/^db:(drop|migrate:undo:all)\b/, sql]),
+  knex: when([/^migrate:rollback\b/, sql]),
+  rails: when([/^db:(drop|reset|migrate:reset|schema:load)\b/, sql]),
+  rake: when([/^db:(drop|reset|migrate:reset|schema:load)\b/, sql]),
+  artisan: when([/^(migrate:(fresh|reset|refresh)|db:wipe)\b/, sql]),
+  php: (args, at) => (basename(args[0] ?? '') === 'artisan' ? (RULES.artisan?.(args.slice(1), at) ?? null) : null),
+}

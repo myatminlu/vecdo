@@ -8,8 +8,9 @@ import { createInterface } from 'node:readline'
 const home = process.env.CODEX_HOME
 const say = (message) => console.log(JSON.stringify(message))
 const rollout = (id) => globSync(join(home, `sessions/*/*/*/rollout-*-${id}.jsonl`))[0]
+let turn = 0
 const complete = (status, error = null) =>
-  say({ method: 'turn/completed', params: { turn: { id: 'turn', status, error } } })
+  say({ method: 'turn/completed', params: { turn: { id: `turn${turn}`, status, error } } })
 
 const limited = home.endsWith('-limited')
 const signedIn = !home.endsWith('-signed-out') || existsSync(join(home, 'signed-in'))
@@ -19,7 +20,20 @@ if (process.argv[2] === 'login') {
   process.exit(0)
 }
 
+const asked = new Map()
+const askUs = (method, params, then) => {
+  asked.set('q1', then)
+  say({ id: 'q1', method, params })
+}
+const steered = []
+let onSteer
+
 const methods = {
+  'turn/steer': ({ input }) => {
+    steered.push(input[0].text)
+    onSteer?.()
+    return {}
+  },
   'model/list': () => ({ data: [{ model: 'gpt-6.2-sol', displayName: 'GPT-6.2-Sol', isDefault: true }] }),
   'account/rateLimits/read': () => ({
     rateLimits: {
@@ -44,8 +58,42 @@ const methods = {
   },
   'turn/start': ({ threadId, input }) => {
     const request = input[0].text
+    turn++
+    say({ method: 'turn/started', params: { turn: { id: `turn${turn}` } } })
     setImmediate(() => {
-      if (request === 'question') say({ id: 'q1', method: 'item/tool/requestUserInput', params: {} })
+      const answerWith = (text) => {
+        say({ method: 'item/agentMessage/delta', params: { itemId: 'm0', delta: text } })
+        complete('completed')
+      }
+      const askLater = () => {
+        const questions = [{ title: 'Which currency?', options: ['USD', 'EUR'] }]
+        say({
+          method: 'item/completed',
+          params: { item: { type: 'agentMessage', id: 'm1', text: 'Which?', questions } },
+        })
+      }
+      if (request === 'question and then nothing left to do') {
+        askLater()
+        complete('completed')
+      } else if (request.startsWith('The answer to your question')) answerWith(`new turn: ${request}`)
+      else if (request === 'question while working') {
+        onSteer = () => answerWith(`while working: ${steered.join()}`)
+        askLater()
+      } else if (request === 'question') {
+        const options = [{ label: 'USD', description: 'Dollars' }, { label: 'EUR' }]
+        askUs(
+          'item/tool/requestUserInput',
+          { questions: [{ id: 'currency', question: 'Which currency?', options }] },
+          (a) => answerWith(JSON.stringify(a.answers)),
+        )
+      } else if (request.startsWith('run ')) {
+        const [, cwd = null, command] = /^run (?:in (\S+): )?(.*)$/s.exec(request)
+        askUs('item/commandExecution/requestApproval', { command, cwd }, ({ decision }) =>
+          // What is said about a refusal comes as another message.
+          setTimeout(() => answerWith(decision === 'accept' ? 'it ran' : `${decision}: ${steered.join()}`), 100),
+        )
+      } else if (request === 'change files') askUs('item/fileChange/requestApproval', {}, (a) => answerWith(a.decision))
+      else if (request === 'something new') askUs('item/new/request', {}, (_, error) => answerWith(error.message))
       else if (request === 'half the work') {
         appendFileSync(rollout(threadId), 'half done\n')
         say({ method: 'item/agentMessage/delta', params: { itemId: 'm0', delta: 'half done' } })
@@ -60,7 +108,7 @@ const methods = {
         complete('completed')
       }
     })
-    return { turn: { id: 'turn' } }
+    return { turn: { id: `turn${turn}` } }
   },
   'turn/interrupt': () => {
     setImmediate(() => complete('interrupted'))
@@ -69,8 +117,8 @@ const methods = {
 }
 
 for await (const line of createInterface({ input: process.stdin })) {
-  const { id, method, params, error } = JSON.parse(line)
-  if (error) complete('failed', { message: `No answer: ${error.message}` })
+  const { id, method, params, result, error } = JSON.parse(line)
+  if (!method) asked.get(id)(result, error)
   if (!method || id === undefined) continue
   try {
     say({ id, result: methods[method](params) })

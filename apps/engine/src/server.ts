@@ -5,6 +5,7 @@ import {
   type Account,
   type ChatEvent,
   ClientMessage,
+  type Decision,
   type Method,
   methods,
   type Params,
@@ -14,6 +15,7 @@ import {
   type ServerMessage,
 } from '@vecdo/protocol'
 import { type WebSocket, WebSocketServer } from 'ws'
+import type { Decisions } from './decisions.ts'
 import type { Runner } from './runner.ts'
 import type { Store } from './store.ts'
 import type { Workspaces } from './workspaces.ts'
@@ -28,6 +30,7 @@ type Handlers = { [M in Method]: (params: Params<M>) => Result<M> | Promise<Resu
 
 interface Parts {
   store: Store
+  decisions: Decisions
   runner: Runner
   workspaces: Workspaces
   addAccount(params: Params<'account.add'>): Account
@@ -45,6 +48,9 @@ export async function startServer(engine: Parts, token: string): Promise<Server>
   const connections = new Set<Connection>()
   engine.store.onEvent((event) => {
     for (const connection of connections) connection.publish(event)
+  })
+  engine.store.onDecision((decision) => {
+    for (const connection of connections) connection.publishDecision(decision)
   })
   wss.on('connection', (socket) => {
     const connection = new Connection(socket, engine, token)
@@ -69,7 +75,7 @@ class Connection {
   readonly #live = new Set<string>()
   #trusted = false
 
-  constructor(socket: WebSocket, { store, runner, workspaces, addAccount }: Parts, token: string) {
+  constructor(socket: WebSocket, { store, decisions, runner, workspaces, addAccount }: Parts, token: string) {
     this.#socket = socket
     this.#store = store
     this.#handlers = {
@@ -100,6 +106,9 @@ class Connection {
       'chat.watch': (params) => this.#watch(params),
       'turn.start': (params) => runner.start(params),
       'turn.stop': ({ id }) => runner.stop(id, 'user'),
+      'turn.undo': ({ id }) => runner.undo(id),
+      'decision.list': (params) => store.listDecisions(params),
+      'decision.answer': ({ id, answer }) => decisions.answer(id, answer),
     }
     const timer = setTimeout(() => socket.terminate(), HELLO_TIMEOUT_MS)
     socket.on('close', () => clearTimeout(timer))
@@ -109,6 +118,10 @@ class Connection {
 
   publish(event: ChatEvent): void {
     if (this.#live.has(event.chatId)) this.#send({ type: 'event', event })
+  }
+
+  publishDecision(decision: Decision): void {
+    if (this.#trusted) this.#send({ type: 'decision', decision })
   }
 
   async #receive(data: string): Promise<void> {

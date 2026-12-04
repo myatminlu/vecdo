@@ -1,0 +1,171 @@
+import { execFileSync } from 'node:child_process'
+import { mkdirSync, writeFileSync } from 'node:fs'
+import { join } from 'node:path'
+import { expect, test } from 'vitest'
+import { concernOf } from '../src/policy.ts'
+import { callsIn } from '../src/shell.ts'
+import { temporaryFolder, temporaryRepository } from './helpers.ts'
+
+test.each([
+  ['push', 'git push'],
+  ['push', 'git push -u origin vecdo/login'],
+  ['push', 'pwd && ls -la && git add . && git commit -m "x" && git push -u origin main'],
+  ['push', `/bin/zsh -lc "git add -A && git commit -m 'x' && git push"`],
+  ['push', 'bash -c "cd app; git push"'],
+  ['data', 'git push --force-with-lease'],
+  ['data', 'git push origin +main'],
+  ['data', 'git push origin --delete old'],
+  ['data', 'git push origin :old'],
+  ['push', 'git -C /somewhere -c user.name=x push origin HEAD:main'],
+  ['push', 'GIT_SSH_COMMAND="ssh -i key" sudo -E git push'],
+  ['push', 'if git diff --quiet; then git push; fi'],
+  ['push', 'echo "$(git push 2>&1)"'],
+  ['push', 'result=`git push`'],
+  ['push', 'bash <<EOF\ncd app\ngit push\nEOF'],
+  ['push', 'eval "git push"'],
+  ['push', 'timeout 60 git push'],
+  ['push', 'gh pr create --fill'],
+  ['push', 'gh pr merge 3 --merge'],
+  ['push', 'gh pr comment 3 --body "hi"'],
+  ['push', 'gh api repos/a/b/issues -f title=x'],
+  ['push', 'gh api -X DELETE repos/a/b'],
+  ['publish', 'npm publish --access public'],
+  ['publish', 'cd packages/x && pnpm publish'],
+  ['publish', 'cargo publish'],
+  ['publish', 'docker push me/app:1'],
+  ['publish', 'gh release create v1'],
+  ['publish', 'npx eas submit -p ios'],
+  ['publish', 'pnpm -r publish'],
+  ['publish', 'npm -w web publish'],
+  ['deploy', 'pnpm --filter web run deploy'],
+  ['deploy', 'yarn workspace web deploy:production'],
+  ['deploy', 'make deploy'],
+  ['deploy', 'turbo run build web#deploy'],
+  ['deploy', 'vercel --prod'],
+  ['deploy', 'npx vercel'],
+  ['deploy', 'pnpm dlx wrangler deploy'],
+  ['deploy', 'terraform apply -auto-approve'],
+  ['deploy', 'kubectl delete pod x'],
+  ['deploy', 'aws s3 rm s3://bucket --recursive'],
+  ['deploy', 'ssh me@server "rm -rf /data"'],
+  ['deploy', 'rsync -a dist/ me@server:/var/www'],
+  ['data', 'psql "$DATABASE_URL" -c "DROP TABLE users"'],
+  ['data', 'echo "delete from orders;" | psql shop'],
+  ['data', 'docker exec -i db psql -U me <<SQL\nTRUNCATE orders;\nSQL'],
+  ['data', 'sqlite3 app.db "drop table users"'],
+  ['data', 'npx prisma migrate reset --force'],
+  ['data', 'supabase db reset'],
+  ['data', 'php artisan migrate:fresh --seed'],
+  ['data', 'docker compose down -v'],
+  ['data', 'docker volume rm shop_db'],
+  ['data', 'redis-cli FLUSHALL'],
+  ['history', 'git branch -D old'],
+  ['history', 'git checkout main && git merge vecdo/login'],
+  ['history', 'git filter-branch --all'],
+  ['history', 'git reflog expire --expire=now --all && git gc --prune=now'],
+  ['history', 'git stash clear'],
+  ['history', 'git fetch . HEAD:main'],
+])('asks (%s): %s', (category, command) => {
+  expect(concernOf(command, '/')).toMatchObject({ category })
+})
+
+test.each([
+  'ls -la',
+  'rm -rf node_modules dist',
+  'npm install && npm test',
+  'pnpm exec vitest run',
+  'git status && git diff | head -50',
+  'git add -A && git commit -m "Explain git push and npm publish"',
+  'git fetch origin && git rebase origin/main',
+  'git checkout -b feature main',
+  'git checkout main -- package.json',
+  'git reset --hard HEAD~1',
+  'git branch -d merged',
+  'git stash && git stash pop',
+  'git push --dry-run',
+  'npm publish --dry-run',
+  'npm run test -- deploy.test.ts',
+  'make test release-notes',
+  'git fetch origin main',
+  "cat > README.md <<'EOF'\nRun `git push`, then\nnpm publish\nDROP TABLE users;\nEOF",
+  'grep -rn "git push" docs',
+  'echo "git push" # git push',
+  'gh pr view 3 && gh pr checks',
+  'gh api repos/a/b/pulls',
+  'vercel env pull .env.local',
+  'vercel logs',
+  'terraform plan',
+  'kubectl get pods',
+  'aws s3 ls',
+  'aws sts get-caller-identity',
+  'docker compose up -d && docker compose down',
+  'docker build -t app . && docker run app',
+  'psql shop -c "select * from users"',
+  'npx prisma migrate dev --name add_users',
+  'rsync -a src/ backup/',
+  'node -e "console.log(1 && 2)" 2>&1 | tail -3',
+  'for f in *.ts; do echo $f; done',
+])('does not ask: %s', (command) => {
+  expect(concernOf(command, '/')).toBeNull()
+})
+
+test('scripts are opened and read', () => {
+  const cwd = temporaryFolder()
+  const scripts = { ship: 'npm run build && npm run release', release: 'npm publish', build: 'tsc', deploy: 'sh go.sh' }
+  writeFileSync(join(cwd, 'package.json'), JSON.stringify({ scripts }))
+  writeFileSync(join(cwd, 'go.sh'), '#!/bin/sh\nset -e\nnpx vercel --prod\n')
+  expect(concernOf('npm run ship', cwd)).toMatchObject({ category: 'publish' })
+  expect(concernOf('pnpm release', cwd)).toMatchObject({ category: 'publish' })
+  expect(concernOf('yarn deploy', cwd)).toMatchObject({ category: 'deploy' })
+  expect(concernOf('./go.sh', cwd)).toMatchObject({ category: 'deploy' })
+  expect(concernOf('npm run build', cwd)).toBeNull()
+  expect(concernOf('npm run missing', cwd)).toBeNull()
+  writeFileSync(join(cwd, 'package.json'), JSON.stringify({ scripts: { loop: 'npm run loop' } }))
+  expect(concernOf('npm run loop', cwd)).toBeNull()
+})
+
+test('a command is judged in the folder it runs in', () => {
+  const cwd = temporaryFolder()
+  mkdirSync(join(cwd, 'apps/web'), { recursive: true })
+  writeFileSync(join(cwd, 'apps/web/package.json'), JSON.stringify({ scripts: { up: 'vercel --prod' } }))
+  expect(concernOf('npm run up', cwd)).toBeNull()
+  for (const command of [
+    'cd apps/web && npm run up',
+    'cd apps; cd web; npm run up',
+    `cd ${cwd}/apps/web && npm run up`,
+    'npm --prefix apps/web run up',
+    'pnpm -C apps/web up',
+    'yarn --cwd=apps/web up',
+    'bash -c "cd apps/web; npm run up"',
+  ])
+    expect(concernOf(command, cwd), command).toMatchObject({ category: 'deploy' })
+  expect(concernOf('npm run up', cwd, join(cwd, 'apps/web'))).toMatchObject({ category: 'deploy' })
+  expect(concernOf('cd apps/web && cd "$OLDPWD" && npm run up', cwd)).toMatchObject({ category: 'deploy' })
+})
+
+test('the checkout of the user is not changed without asking', () => {
+  const repository = temporaryRepository()
+  const workspace = join(temporaryFolder(), 'login')
+  execFileSync('git', ['-C', repository, 'worktree', 'add', '--quiet', '-b', 'login', workspace])
+  const asks = (command: string, folder?: string) => concernOf(command, workspace, folder)?.category
+  expect(asks(`cd ${repository} && git merge login`)).toBe('history')
+  expect(asks(`git -C ${repository} merge --ff-only login`)).toBe('history')
+  expect(asks('git commit -am x', repository)).toBe('history')
+  expect(asks(`git -C ${repository} log`)).toBeUndefined()
+  expect(asks('git merge main')).toBeUndefined()
+  expect(asks(`cd ${repository} && ls; cd ${workspace} && git commit -am x`)).toBeUndefined()
+  expect(asks(`cd ${temporaryFolder()} && git init && git commit -m x`)).toBeUndefined()
+})
+
+test('the shell reader keeps quoted text together and finds nested calls', () => {
+  expect(callsIn(`FOO=1 git commit -m "a && b" 'c | d' e\\ f 2>&1 > out.txt`).map((c) => c.words)).toEqual([
+    ['FOO=1', 'git', 'commit', '-m', 'a && b', 'c | d', 'e f', 'out.txt'],
+  ])
+  expect(callsIn('a "$(b "$(c)")" && (d; e) &').map((c) => c.words[0])).toEqual(['c', 'b', 'a', 'd', 'e'])
+  expect(callsIn('cat <<-END > x && after\n\tbody; rm y\n\tEND\nlast')).toMatchObject([
+    { words: ['cat', 'x'], stdin: '\tbody; rm y' },
+    { words: ['after'] },
+    { words: ['last'] },
+  ])
+  expect(callsIn(`broken "quote && git push`)).toHaveLength(1) // does not hang or throw
+})

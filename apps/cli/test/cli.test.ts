@@ -3,7 +3,8 @@ import { existsSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileS
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { expect, onTestFinished, test } from 'vitest'
+import { expect, onTestFinished, test, vi } from 'vitest'
+import { parseAnswer } from '../src/answer.ts'
 
 const VECDO = fileURLToPath(new URL('../bin/vecdo.js', import.meta.url))
 
@@ -60,6 +61,50 @@ test('a task from the first command to the last', async () => {
   expect((await vecdo('tasks')).output).toContain('fix-the-login') // starts the engine again
   expect(readFileSync(join(home, 'engine.log'), 'utf8')).toContain('is listening')
 }, 60_000)
+
+test('a task waits for the user and goes on after the answer', async () => {
+  const { vecdo } = setup()
+  await vecdo('accounts', 'add', 'echo', 'Parrot', '--default')
+  expect((await vecdo('decisions')).output).toContain('Nobody waits for you')
+  const task = vecdo('new', 'ask Which colour? | Red | Blue')
+  const waiting = async () => {
+    const { output } = await vecdo('decisions')
+    expect(output).toContain('Which colour?\n  1  Red\n  2  Blue')
+  }
+  await vi.waitFor(waiting, { timeout: 15_000, interval: 300 })
+  expect((await vecdo('tasks')).output).toMatch(/ask-which-colour-red +waiting/)
+  expect((await vecdo('answer', 'ask-which-colour-red', '2')).output).toContain('Which colour? Blue')
+  const { output } = await task
+  expect(output).toContain('Waiting for you\nWhich colour?\n  1  Red')
+  expect(output).toContain('Answer with: vecdo answer ask-which-colour-red')
+  expect(output).toContain('Answer: Blue')
+  expect(output).toContain('You said: Blue\n\nDone.')
+
+  const push = vecdo('say', 'ask-which-colour-red', 'run git push')
+  const asksToPush = async () =>
+    expect((await vecdo('decisions')).output).toContain('Push to the server?\ngit push\n  1  Allow')
+  await vi.waitFor(asksToPush, { timeout: 15_000, interval: 300 })
+  await vecdo('answer', 'ask-which-colour-red', 'after', 'lunch')
+  expect((await push).output).toContain('The user did not allow this. They said: after lunch')
+  expect((await vecdo('answer', 'ask-which-colour-red', '1')).output).toContain('does not wait for an answer')
+
+  // Stopping the engine does not wait for an answer either.
+  const left = vecdo('say', 'ask-which-colour-red', 'run git push')
+  await vi.waitFor(asksToPush, { timeout: 15_000, interval: 300 })
+  expect((await vecdo('quit')).output).toContain('The engine is stopped')
+  expect((await left).code).toBe(1)
+  expect((await vecdo('decisions')).output).toContain('Nobody waits for you')
+}, 60_000)
+
+test('a typed answer is a number, several numbers or own words', () => {
+  const options = ['Red', 'Blue', 'Green'].map((label) => ({ label, description: null }))
+  expect(parseAnswer({ options, multiple: false }, ' 2 ')).toBe('Blue')
+  expect(parseAnswer({ options, multiple: true }, '1, 3')).toBe('Red, Green')
+  expect(parseAnswer({ options, multiple: false }, '1, 3')).toBe('1, 3')
+  expect(parseAnswer({ options, multiple: false }, '7')).toBe('7')
+  expect(parseAnswer({ options, multiple: false }, '2 colours, red first')).toBe('2 colours, red first')
+  expect(parseAnswer({ options: [], multiple: false }, 'အပြာရောင်')).toBe('အပြာရောင်')
+})
 
 test('mistakes are explained in one line', async () => {
   const { vecdo } = setup()

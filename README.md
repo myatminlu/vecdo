@@ -2,7 +2,7 @@
 
 A local-first desktop app that runs many coding agents at once, on several accounts, and moves work between accounts without losing it.
 
-**Status:** early development, macOS only. Claude Code and Codex work on several accounts at the same time, each task in its own git worktree. When an account reaches its limit, another one of the same kind goes on with the full context. There is a terminal command, but no app to click on yet.
+**Status:** early development, macOS only. Claude Code and Codex work on several accounts at the same time, each task in its own git worktree. When an account reaches its limit, another one of the same kind goes on with the full context. Agents ask before they push, publish, deploy or delete data, and every message can be undone. There is a terminal command, but no app to click on yet.
 
 ## Try it
 
@@ -18,6 +18,9 @@ vecdo accounts                               # what is left on each
 
 cd your-repository
 vecdo new "Fix the login error"
+vecdo decisions                              # what agents wait for, in all tasks
+vecdo answer fix-the-login-error 2           # a number, or your own words
+vecdo undo fix-the-login-error               # the files as they were before the last message
 ```
 
 `vecdo --help` shows the rest. Going on with another account at a limit is off until you run `vecdo auto-switch on`. Read what your provider says about that first: the terms of OpenAI forbid going around limits, and an account could be blocked.
@@ -45,4 +48,8 @@ The engine listens on this computer only. It writes its address and a one-time t
 
 ## What agents may do
 
-Agents work without asking. On macOS a system sandbox keeps them from changing or deleting existing files outside their workspace, the commits of the project, caches and temporary folders. It does not protect databases, remote services or the git history of the project. Other systems are not supported yet, so the engine does not start real agents there.
+Agents work without asking in their own workspace, which is a git worktree with its own branch. Three things protect the rest:
+
+- **A system sandbox** keeps them from changing or deleting existing files outside their workspace, the commits of the project, caches and temporary folders. It only exists for macOS so far, so the engine does not start real agents on other systems.
+- **Questions before commands that matter.** Pushing, publishing, deploying, deleting database data, deleting git history and changing your own checkout wait for your answer. The rules are in `apps/engine/src/policy.ts`. They read the command, the scripts behind `npm run` and shell files. They catch what an agent does openly, not a command that is hidden in a program, so do not give agents passwords of production systems.
+- **A copy before every message.** The files and all branches are saved in `~/vecdo/backups`, outside the project. `vecdo undo` puts the files of a task back. Ignored files, like `node_modules` or `.env`, are not part of it.

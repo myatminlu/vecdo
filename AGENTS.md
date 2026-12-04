@@ -12,6 +12,7 @@ Read `README.md` for the layout. Run `pnpm check` before you say something is do
 - Plans, models and limits come from the official CLIs too. Nothing is sent to a provider in another way.
 - Going on with another account at a limit stays off until the user turns it on. Another family, another model or an API key is never chosen without asking.
 - Agents always start through the data guard in `apps/engine/src/guard.ts`. There is no switch to run without it.
+- An adapter calls `permit` before every command an agent runs, and `ask` for every question. The user can always answer in their own words.
 - Everything specific to one CLI stays in its adapter in `apps/engine/src/adapters`.
 
 ## Database

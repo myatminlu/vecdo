@@ -4,6 +4,7 @@ import { mkdir } from 'node:fs/promises'
 import { basename, join, resolve } from 'node:path'
 import { promisify } from 'node:util'
 import { type Params, type Project, RequestError, type Workspace } from '@vecdo/protocol'
+import type { Backups } from './backups.ts'
 import type { Store } from './store.ts'
 
 const exec = promisify(execFile)
@@ -22,10 +23,12 @@ async function git(cwd: string, ...args: string[]): Promise<string> {
 export class Workspaces {
   readonly #store: Store
   readonly #root: string
+  readonly #backups: Backups
   readonly #queue = new Map<string, Promise<unknown>>()
 
-  constructor(store: Store, root: string) {
+  constructor(store: Store, backups: Backups, root: string) {
     this.#store = store
+    this.#backups = backups
     this.#root = root
   }
 
@@ -36,12 +39,33 @@ export class Workspaces {
     return this.#store.addProject({ id, name: basename(top), path: top })
   }
 
-  /** One at a time per project, because git locks the repository. */
   create(params: Params<'workspace.create'>): Promise<Workspace> {
-    const before = this.#queue.get(params.projectId) ?? Promise.resolve()
-    const made = before.catch(() => {}).then(() => this.#create(params))
-    this.#queue.set(params.projectId, made)
-    return made
+    return this.#alone(params.projectId, () => this.#create(params))
+  }
+
+  /** Keeps what the workspace looks like before a turn. */
+  save(workspaceId: string, turnId: string): Promise<void> {
+    const workspace = this.#store.getWorkspace(workspaceId)
+    const project = this.#store.getProject(workspace.projectId)
+    return this.#alone(project.id, () => this.#backups.save(project, workspace, turnId))
+  }
+
+  /** Goes back to what it looked like before the turn. The current state is kept as well. */
+  undo(workspaceId: string, turnId: string): Promise<void> {
+    const workspace = this.#store.getWorkspace(workspaceId)
+    const project = this.#store.getProject(workspace.projectId)
+    return this.#alone(project.id, async () => {
+      await this.#backups.save(project, workspace, `undo-${turnId}`)
+      await this.#backups.restore(project, workspace, turnId)
+    })
+  }
+
+  /** One at a time per project, because git locks the repository. */
+  #alone<T>(projectId: string, work: () => Promise<T>): Promise<T> {
+    const before = this.#queue.get(projectId) ?? Promise.resolve()
+    const result = before.catch(() => {}).then(work)
+    this.#queue.set(projectId, result)
+    return result
   }
 
   async #create({ id, projectId, name }: Params<'workspace.create'>): Promise<Workspace> {
