@@ -21,10 +21,12 @@ import { accounts, chats, decisions, events, nativeSessions, projects, settings,
 
 const MIGRATIONS = fileURLToPath(new URL('../drizzle', import.meta.url))
 
-const END_STATUS: Partial<Record<TurnEvent['type'], Turn['status']>> = {
-  'turn.finished': 'finished',
-  'turn.failed': 'failed',
-  'turn.stopped': 'stopped',
+/** The status of a turn after this event, when the event ends it. */
+function endStatus(event: TurnEvent): Turn['status'] | undefined {
+  if (event.type === 'turn.finished') return 'finished'
+  if (event.type === 'turn.failed') return 'failed'
+  if (event.type === 'turn.stopped') return event.by === 'user' ? 'stopped' : 'interrupted'
+  return undefined
 }
 
 /** All engine data. An event is on disk before anyone hears about it. */
@@ -208,9 +210,28 @@ export class Store {
     return this.#db.select().from(turns).where(eq(turns.id, id)).get()
   }
 
+  /** The turns of all chats in a workspace, oldest first. */
+  listTurns(workspaceId: string): Turn[] {
+    return this.#db
+      .select({ turn: turns })
+      .from(turns)
+      .innerJoin(chats, eq(turns.chatId, chats.id))
+      .where(eq(chats.workspaceId, workspaceId))
+      .orderBy(asc(turns.createdAt))
+      .all()
+      .map(({ turn }) => turn)
+  }
+
+  setHead(turnId: string, head: string): void {
+    this.#db.update(turns).set({ head }).where(eq(turns.id, turnId)).run()
+  }
+
   startTurn({ id, chatId, accountId, model, text }: Params<'turn.start'>): Turn {
     this.getChat(chatId)
-    const turn: Turn = { id, chatId, accountId, model, text, status: 'running', createdAt: Date.now(), endedAt: null }
+    const turn: Turn = {
+      ...{ id, chatId, accountId, model, text, status: 'running', createdAt: Date.now() },
+      ...{ endedAt: null, head: null, result: null },
+    }
     const record = this.#db.transaction((tx) => {
       const running = tx
         .select({ id: turns.id })
@@ -229,9 +250,10 @@ export class Store {
   append(turn: Pick<Turn, 'id' | 'chatId' | 'accountId'>, event: TurnEvent): void {
     const dropped: string[] = []
     const record = this.#db.transaction((tx) => {
-      const status = END_STATUS[event.type]
+      const status = endStatus(event)
       if (status) {
-        tx.update(turns).set({ status, endedAt: Date.now() }).where(eq(turns.id, turn.id)).run()
+        const result = lastWords(this.readTurn(turn.id))
+        tx.update(turns).set({ status, endedAt: Date.now(), result }).where(eq(turns.id, turn.id)).run()
         const open = and(eq(decisions.turnId, turn.id), eq(decisions.status, 'waiting'))
         for (const { id } of tx.select({ id: decisions.id }).from(decisions).where(open).all()) dropped.push(id)
         tx.update(decisions).set({ status: 'dropped' }).where(open).run()
@@ -282,6 +304,19 @@ export class Store {
       .all()
   }
 
+  /** The answered decisions in all tasks of a project, oldest first. */
+  listProjectDecisions(projectId: string): (Decision & { workspaceId: string; task: string })[] {
+    return this.#db
+      .select({ decision: decisions, workspace: workspaces })
+      .from(decisions)
+      .innerJoin(chats, eq(decisions.chatId, chats.id))
+      .innerJoin(workspaces, eq(chats.workspaceId, workspaces.id))
+      .where(and(eq(workspaces.projectId, projectId), eq(decisions.status, 'answered')))
+      .orderBy(asc(decisions.createdAt))
+      .all()
+      .map(({ decision, workspace }) => ({ ...decision, workspaceId: workspace.id, task: workspace.name }))
+  }
+
   /** Returns whether the answer counts. It does not when another client was faster or the turn has ended. */
   answerDecision(id: string, answer: string): boolean {
     const { changes } = this.#db
@@ -312,6 +347,15 @@ export class Store {
       .all()
   }
 
+  /** The events of one turn. */
+  readTurn(turnId: string): TurnEvent[] {
+    const ofTurn = this.#db.select({ event: events.event }).from(events).where(eq(events.turnId, turnId))
+    return ofTurn
+      .orderBy(asc(events.seq))
+      .all()
+      .map(({ event }) => event)
+  }
+
   #insertEvent(
     tx: Pick<ReturnType<typeof drizzle>, 'select' | 'insert'>,
     turn: Pick<Turn, 'id' | 'chatId'>,
@@ -330,6 +374,16 @@ export class Store {
   #publish(event: ChatEvent): void {
     for (const listener of this.#listeners) listener(event)
   }
+}
+
+/** What the agent said after the last thing it did. */
+function lastWords(events: TurnEvent[]): string | null {
+  const words: string[] = []
+  for (const event of events.toReversed()) {
+    if (event.type === 'text.delta') words.push(event.text)
+    else if (event.type === 'tool.started' && words.some((word) => word.trim())) break
+  }
+  return words.reverse().join('').trim() || null
 }
 
 function found<T>(what: string, id: string, row: T | undefined): T {

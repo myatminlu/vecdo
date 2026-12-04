@@ -15,6 +15,7 @@ import {
   type ServerMessage,
 } from '@vecdo/protocol'
 import { type WebSocket, WebSocketServer } from 'ws'
+import type { Context } from './context.ts'
 import type { Decisions } from './decisions.ts'
 import type { Runner } from './runner.ts'
 import type { Store } from './store.ts'
@@ -30,6 +31,7 @@ type Handlers = { [M in Method]: (params: Params<M>) => Result<M> | Promise<Resu
 
 interface Parts {
   store: Store
+  context: Context
   decisions: Decisions
   runner: Runner
   workspaces: Workspaces
@@ -75,7 +77,8 @@ class Connection {
   readonly #live = new Set<string>()
   #trusted = false
 
-  constructor(socket: WebSocket, { store, decisions, runner, workspaces, addAccount }: Parts, token: string) {
+  constructor(socket: WebSocket, engine: Parts, token: string) {
+    const { store, context, decisions, runner, workspaces, addAccount } = engine
     this.#socket = socket
     this.#store = store
     this.#handlers = {
@@ -107,6 +110,8 @@ class Connection {
       'turn.start': (params) => runner.start(params),
       'turn.stop': ({ id }) => runner.stop(id, 'user'),
       'turn.undo': ({ id }) => runner.undo(id),
+      'context.read': (params) => context.read(params),
+      'context.write': (params) => context.write(params),
       'decision.list': (params) => store.listDecisions(params),
       'decision.answer': ({ id, answer }) => decisions.answer(id, answer),
     }

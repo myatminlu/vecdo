@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto'
-import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import type { EngineClient } from '@vecdo/client'
@@ -109,15 +109,21 @@ test.each(['claude', 'codex'] as const)(
   60_000,
 )
 
-test('codex: the user hears about it when the conversation is gone', async () => {
-  const { folder, account, say } = await setup()
-  const one = await account('codex', 'one')
-  await say(one, 'a')
-  rmSync(join(folder, 'codex-one/sessions'), { recursive: true })
-  const { text, events } = await say(one, 'b')
-  expect(text).toBe('b')
-  expect(events.map((e) => e.event)).toContainEqual({ type: 'notice', text: expect.stringContaining('not found') })
-})
+test.each([
+  ['claude', 'data/history'],
+  ['codex', 'codex-one/sessions'],
+] as const)(
+  '%s: when the conversation is gone, the agent reads the notes and the user hears about it',
+  async (family, history) => {
+    const { folder, account, say } = await setup()
+    const one = await account(family, 'one')
+    await say(one, 'a')
+    rmSync(join(folder, history), { recursive: true })
+    const { text, events } = await say(one, 'b')
+    expect(text).toMatch(/^\(You do not have the earlier conversation .*brief\.md.*\|b$/s)
+    expect(events.map((e) => e.event)).toContainEqual({ type: 'notice', text: expect.stringContaining('not found') })
+  },
+)
 
 test('an agent that does not react to a stop is killed together with what it started', async () => {
   const { folder, client, account, chat } = await setup()
@@ -140,13 +146,15 @@ test('agents do not see variables that would change the account', async () => {
   expect(names.sort()).toEqual(['CLAUDE_CODE_DISABLE_AUTO_MEMORY', 'CLAUDE_CONFIG_DIR'])
 })
 
-test('the guard opens the workspace, the commits of the project and the account, nothing else', async () => {
+test('the guard opens the workspace, the commits of the project, the notes of the task and the account, nothing else', async () => {
   const { folder, guard, account, workspace, project, say } = await setup()
   await say(await account('claude', 'one'), 'a')
   await say(await account('claude', 'two'), 'b')
   const [, writable] = guard.mock.lastCall ?? []
   const history = join(folder, 'data/history/claude', workspace.path.replace(/[^a-zA-Z0-9]/g, '-'))
-  expect(writable).toEqual([workspace.path, join(project.path, '.git'), history, join(folder, 'claude-two')])
+  const notes = realpathSync(join(workspace.path, '.context/task'))
+  expect(notes).toContain(join(folder, 'data/context'))
+  expect(writable).toEqual([workspace.path, join(project.path, '.git'), notes, history, join(folder, 'claude-two')])
 })
 
 test('what the CLI said is kept word for word', async () => {

@@ -81,6 +81,7 @@ for await (const line of createInterface({ input: process.stdin })) {
     continue
   }
   const request = message.message.content
+  appendFileSync(transcript, '') // the real one keeps every message
   say({ type: 'system', subtype: 'init', session_id: session, model: option('--model') })
   if (request === 'question') {
     const options = [{ label: 'USD', description: 'Dollars' }, { label: 'EUR' }]

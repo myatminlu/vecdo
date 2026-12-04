@@ -1,0 +1,322 @@
+import { execFileSync } from 'node:child_process'
+import { randomUUID } from 'node:crypto'
+import { existsSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
+import { join } from 'node:path'
+import type { EngineClient } from '@vecdo/client'
+import { type AgentEvent, CONTINUE, type TurnEvent } from '@vecdo/protocol'
+import { expect, onTestFinished, test } from 'vitest'
+import type { AgentAdapter, TurnInput } from '../src/adapter.ts'
+import { echoAdapter } from '../src/adapters/echo.ts'
+import { startEngine } from '../src/engine.ts'
+import { addAccount, collect, connect, ended, temporaryFolder, temporaryRepository } from './helpers.ts'
+
+type Script = (input: TurnInput, stopped: Promise<void>) => AsyncGenerator<AgentEvent>
+
+const git = (cwd: string, ...args: string[]) =>
+  execFileSync('git', ['-C', cwd, ...args], { stdio: 'pipe' })
+    .toString()
+    .trim()
+
+async function* says(text: string): AsyncGenerator<AgentEvent> {
+  yield { type: 'text.delta', text }
+  yield { type: 'turn.finished' }
+}
+
+/** An engine whose agent does what the test says, and what that agent was given. */
+async function setup({ silenceMs = 60_000, repository = temporaryRepository() } = {}) {
+  const dataDir = join(temporaryFolder(), 'data')
+  const inputs: TurnInput[] = []
+  const agent: { script: Script } = { script: () => says('ok') }
+  const adapter: AgentAdapter = {
+    ...echoAdapter(),
+    run(input) {
+      inputs.push(input)
+      let stop = () => {}
+      const stopped = new Promise<void>((resolve) => (stop = resolve))
+      return { events: agent.script(input, stopped), stop }
+    },
+  }
+  const start = async () => {
+    const engine = await startEngine(dataDir, { echo: adapter, claude: adapter, codex: adapter }, { silenceMs })
+    onTestFinished(() => engine.close())
+    return { engine, client: await connect(engine) }
+  }
+  const { engine, client } = await start()
+  const accountId = await addAccount(client, 'echo')
+  const project = await client.request('project.add', { id: randomUUID(), path: repository })
+
+  /** A task in its own workspace. `say` waits for the end of the turn. */
+  const task = async (name: string, from = client) => {
+    const ids = { projectId: project.id, id: randomUUID() }
+    const workspace = await from.request('workspace.create', { ...ids, name })
+    const chat = await from.request('chat.create', { id: randomUUID(), workspaceId: workspace.id, title: name })
+    return { workspace, chat, say: await speaker(from, chat.id) }
+  }
+  const speaker = async (from: EngineClient, chatId: string) => {
+    const events = await collect(from, chatId)
+    return async (text: string, script: Script = () => says('ok')) => {
+      agent.script = script
+      const [seen, turns] = [events.length, events.filter((e) => e.event.type === 'turn.started').length]
+      const id = randomUUID()
+      await from.request('turn.start', { id, chatId, accountId, model: 'any', text })
+      await ended(events, turns + 1)
+      const input = inputs.at(-1)
+      if (!input) throw new Error('The agent was not started')
+      return { id, input, events: events.slice(seen).map((e) => e.event) }
+    }
+  }
+  const notes = async (params: { projectId?: string; workspaceId?: string }) =>
+    Object.fromEntries((await client.request('context.read', params)).map(({ name, text }) => [name, text]))
+  return { engine, start, dataDir, client, accountId, project, inputs, agent, task, speaker, notes }
+}
+
+const noticesIn = (events: TurnEvent[]) => events.flatMap((event) => (event.type === 'notice' ? [event.text] : []))
+
+test('the notes are in the workspace, and never in a commit', async () => {
+  const { task, project } = await setup()
+  const first = await task('Login')
+  const { input } = await first.say('Fix the login')
+  for (const path of [
+    'project/memory.md',
+    'project/decisions.md',
+    'project/tasks.md',
+    'task/brief.md',
+    'task/progress.md',
+  ]) {
+    expect(existsSync(join(first.workspace.path, '.context', path)), path).toBe(true)
+    expect(input.instructions).toContain(`.context/${path}`)
+  }
+  const second = await task('Logout')
+  await second.say('Fix the logout')
+  git(first.workspace.path, 'add', '--all')
+  expect(git(first.workspace.path, 'status', '--porcelain')).toBe('')
+  expect(git(second.workspace.path, 'status', '--porcelain')).toBe('')
+  const exclude = readFileSync(join(project.path, '.git/info/exclude'), 'utf8')
+  expect(exclude.match(/\.context\/task/g)).toHaveLength(1)
+  // Both see the same project, but not each other's task.
+  const real = (w: { path: string }, name: string) => realpathSync(join(w.path, '.context', name))
+  expect(real(first.workspace, 'project')).toBe(real(second.workspace, 'project'))
+  expect(real(first.workspace, 'task')).not.toBe(real(second.workspace, 'task'))
+})
+
+test('a project that uses the place of the notes itself keeps it', async () => {
+  const repository = temporaryRepository()
+  mkdirSync(join(repository, '.context/task'), { recursive: true })
+  writeFileSync(join(repository, '.context/task/own.md'), 'mine')
+  git(repository, 'add', '--all')
+  git(repository, 'commit', '--quiet', '-m', 'Own notes')
+  const { task, dataDir } = await setup({ repository })
+  const { workspace, say } = await task('Login')
+  const { input } = await say('Fix the login')
+  expect(readFileSync(join(workspace.path, '.context/task/own.md'), 'utf8')).toBe('mine')
+  const path = /- (\/.+)\/brief\.md/.exec(input.instructions)?.[1] ?? ''
+  expect(path).toContain(join(dataDir, 'context'))
+  expect(readFileSync(join(path, 'brief.md'), 'utf8')).toContain('Fix the login')
+})
+
+test('the notes tell what was asked, done and decided', async () => {
+  const { client, task, project, notes } = await setup()
+  const { workspace, say } = await task('Price')
+  client.onDecision(({ id, status, category }) => {
+    const answer = category === 'question' ? 'Kyat' : "Don't allow"
+    if (status === 'waiting') client.request('decision.answer', { id, answer })
+  })
+  await say('Show the price', async function* ({ cwd, ask, permit }) {
+    yield { type: 'text.delta', text: 'I look around first.' }
+    yield { type: 'tool.started', id: '1', kind: 'command', title: 'npm test' }
+    yield { type: 'tool.finished', id: '1', ok: false }
+    yield { type: 'tool.started', id: '2', kind: 'command', title: 'npm run build' }
+    const currency = await ask({ title: 'Which currency?', detail: null, options: [], multiple: false })
+    await permit('git push')
+    writeFileSync(join(cwd, 'price.txt'), currency)
+    git(cwd, 'add', '--all')
+    git(cwd, 'commit', '--quiet', '-m', 'Add the price')
+    writeFileSync(join(cwd, 'rest.txt'), 'x')
+    yield* says('The price is there.')
+  })
+  await say('Now the tax')
+  await say(CONTINUE)
+
+  const { 'brief.md': brief, 'progress.md': progress } = await notes({ workspaceId: workspace.id })
+  expect(brief).toMatch(/Show the price.*answer to "Which currency\?"\nKyat.*Now the tax/s)
+  expect(brief).not.toContain(CONTINUE)
+  const [, first = '', second = ''] = progress?.split(/^## \d+\. /m) ?? []
+  expect(first).toContain('echo any, finished')
+  expect(first).toMatch(/Commits:\n- [0-9a-f]{7,} Add the price\n/)
+  expect(first).toContain('- failed: npm test\n- not finished: npm run build')
+  expect(first).toContain('Result:\nThe price is there.')
+  expect(first).not.toContain('I look around')
+  expect(second).not.toContain('Commits')
+  expect(progress).toContain('Changed and not committed:\n- ?? rest.txt')
+
+  const other = await task('Tax')
+  await other.say('Show the tax')
+  const { 'decisions.md': decisions, 'tasks.md': tasks } = await notes({ projectId: project.id })
+  expect(decisions).toMatch(/Price: \*\*Which currency\?\*\* Kyat/)
+  expect(decisions).not.toContain('Push') // permissions are not decisions about the project
+  expect(tasks).toMatch(/`vecdo\/price`, finished, .*: Show the price\n {2}Result: ok\n\n?- `vecdo\/tax`/)
+})
+
+test('undone work is marked, and its commits are gone', async () => {
+  const { client, task, notes } = await setup()
+  const { workspace, say } = await task('Price')
+  const { id } = await say('Add it', async function* ({ cwd }) {
+    git(cwd, 'commit', '--quiet', '--allow-empty', '-m', 'Wrong idea')
+    yield* says('Added.')
+  })
+  expect((await notes({ workspaceId: workspace.id }))['progress.md']).toContain('Wrong idea')
+  await client.request('turn.undo', { id })
+  const { 'progress.md': progress } = await notes({ workspaceId: workspace.id })
+  expect(progress).toContain('undone by the user')
+  expect(progress).not.toContain('Wrong idea')
+})
+
+test('what agents learn is there for later tasks, also when they work at the same time', async () => {
+  const { task, project, client, notes } = await setup()
+  const learns = (text: string): Script =>
+    async function* ({ cwd }) {
+      writeFileSync(join(cwd, '.context/task/learned.md'), text)
+      yield* says('ok')
+    }
+  const [one, two] = [await task('One'), await task('Two')]
+  const { events } = await one.say(
+    'a',
+    learns('# Learned\n- Tests need Docker.\n  Start it first.\n- The port is 3001.\n'),
+  )
+  expect(noticesIn(events)).toEqual([
+    'Remembered for this project:\n- Tests need Docker. Start it first.\n- The port is 3001.',
+  ])
+  expect(noticesIn((await two.say('b', learns('- The port is 3001.\n* Use pnpm.'))).events)).toEqual([
+    'Remembered for this project:\n- Use pnpm.',
+  ])
+  expect(noticesIn((await two.say('c')).events)).toEqual([])
+  const memory = (await notes({ projectId: project.id }))['memory.md'] ?? ''
+  expect(memory.match(/^- .*/gm)).toEqual([
+    expect.stringMatching(/^- Tests need Docker\. Start it first\. \(one, \d{4}-\d\d-\d\d\)$/),
+    expect.stringMatching(/^- The port is 3001\. \(one, /),
+    expect.stringMatching(/^- Use pnpm\. \(two, /),
+  ])
+
+  // The user can correct it, and it does not grow without end.
+  await client.request('context.write', { projectId: project.id, name: 'memory.md', text: 'x'.repeat(29_990) })
+  const full = await two.say('d', learns('- One more thing that does not fit.'))
+  expect(noticesIn(full.events)).toEqual([expect.stringContaining('is full')])
+  await client.request('context.write', { projectId: project.id, name: 'memory.md', text: '' })
+  expect(noticesIn((await two.say('e')).events)).toEqual([expect.stringContaining('does not fit')])
+})
+
+test('agents get the rules, and hear about it once when they change', async () => {
+  const { client, task, project, notes } = await setup()
+  const write = (name: string, text: string, projectId?: string) =>
+    client.request('context.write', { name, text, ...(projectId ? { projectId } : {}) })
+  await write('rules.md', 'Never mention robots.')
+  await write('style.md', 'Answer in Burmese.')
+  await write('rules.md', 'Use tabs.', project.id)
+  const { say } = await task('Login')
+  const first = await say('a')
+  expect(first.input.text).toBe('a')
+  for (const rule of ['Never mention robots.', 'Answer in Burmese.', 'Use tabs.'])
+    expect(first.input.instructions).toContain(rule)
+  expect((await say('b')).input.text).toBe('b')
+
+  await new Promise((resolve) => setTimeout(resolve, 20))
+  await write('rules.md', 'Use spaces.', project.id)
+  const changed = await say('c')
+  expect(changed.input.text).toMatch(/^\(The user has changed the rules\. .*robots.*Use spaces\..*Burmese.*\)\n\nc$/s)
+  expect(changed.input.text).not.toContain('tabs')
+  expect((await say('d')).input.text).toBe('d')
+
+  expect(await notes({})).toEqual({ 'rules.md': 'Never mention robots.', 'style.md': 'Answer in Burmese.' })
+  await expect(write('tasks.md', 'x', project.id)).rejects.toMatchObject({ code: 'invalid' })
+  await expect(write('../../engine.json', 'x')).rejects.toMatchObject({ code: 'invalid' })
+})
+
+test('after the engine was shut down, the agent hears what may be half done', async () => {
+  const { engine, start, task, speaker } = await setup()
+  const { chat, say } = await task('Login')
+  await say('a')
+  const migrating = Promise.withResolvers<void>()
+  const work = say('b', async function* (_, stopped) {
+    yield { type: 'tool.started', id: '1', kind: 'command', title: 'npm test' }
+    yield { type: 'tool.finished', id: '1', ok: true }
+    yield { type: 'tool.started', id: '2', kind: 'command', title: 'npm run migrate' }
+    migrating.resolve()
+    await stopped
+  })
+  work.catch(() => {}) // its connection ends
+  await migrating.promise
+  await engine.close()
+
+  const again = await start()
+  const [after] = await again.client.request('chat.list', {})
+  expect(after?.lastTurn?.status).toBe('interrupted')
+  const goOn = await speaker(again.client, chat.id)
+  const { input } = await goOn(CONTINUE)
+  expect(input.text).toMatch(/^\(Your last turn was cut off because the computer or Vecdo was shut down\./)
+  expect(input.text).toContain('- npm run migrate')
+  expect(input.text).not.toContain('- npm test')
+  expect(input.text.endsWith(CONTINUE)).toBe(true)
+  expect((await goOn('c')).input.text).toBe('c')
+})
+
+test('an agent that hangs is started again and goes on', async () => {
+  const { task, inputs } = await setup({ silenceMs: 300 })
+  const { say } = await task('Login')
+  let starts = 0
+  const { events } = await say('a', async function* (_, stopped) {
+    if (++starts === 2) return yield* says('ok')
+    yield { type: 'tool.started', id: '1', kind: 'read', title: 'README.md' }
+    await stopped
+    yield { type: 'turn.failed', reason: 'other', message: 'Interrupted' }
+  })
+  expect(events.at(-1)).toEqual({ type: 'turn.finished' })
+  expect(noticesIn(events)).toEqual([expect.stringContaining('started again')])
+  expect(inputs.map(({ text }) => text)).toEqual(['a', expect.stringMatching(/^You were cut off.*- README\.md/s)])
+
+  starts = 10
+  const { events: hopeless } = await say('b', async function* (_, stopped) {
+    starts++
+    yield { type: 'text.delta', text: 'Hm' }
+    await stopped
+  })
+  expect(starts).toBe(13)
+  expect(hopeless.at(-1)).toMatchObject({ type: 'turn.failed', message: expect.stringContaining('several times') })
+})
+
+test('a running command and an open question are no reason to start again', async () => {
+  const { client, task, inputs } = await setup({ silenceMs: 150 })
+  const { say } = await task('Login')
+  const pause = () => new Promise((resolve) => setTimeout(resolve, 500))
+  client.onDecision(({ id, status }) => {
+    if (status === 'waiting') pause().then(() => client.request('decision.answer', { id, answer: 'Red' }))
+  })
+  const { events } = await say('a', async function* ({ ask, log }) {
+    yield { type: 'tool.started', id: '1', kind: 'command', title: 'npm run build' }
+    await pause()
+    yield { type: 'tool.finished', id: '1', ok: true }
+    yield* says(await ask({ title: 'Which colour?', detail: null, options: [], multiple: false }))
+    log('never read')
+  })
+  expect(events.at(-1)).toEqual({ type: 'turn.finished' })
+  expect(noticesIn(events)).toEqual([])
+  // Output of the CLI that is no event counts as a sign of life.
+  await say('b', async function* ({ log }) {
+    for (let n = 0; n < 10; n++) {
+      await new Promise((resolve) => setTimeout(resolve, 50))
+      log('thinking')
+    }
+    yield* says('ok')
+  })
+  expect(inputs).toHaveLength(2)
+})
+
+test('the work goes on when the notes cannot be written', async () => {
+  const { dataDir, task } = await setup()
+  rmSync(join(dataDir, 'context'), { recursive: true, force: true })
+  writeFileSync(join(dataDir, 'context'), 'not a folder')
+  const { say } = await task('Login')
+  const { events, input } = await say('a')
+  expect(events.at(-1)).toEqual({ type: 'turn.finished' })
+  expect(noticesIn(events)[0]).toContain('could not be written')
+  expect(input.instructions).not.toContain('brief.md')
+})

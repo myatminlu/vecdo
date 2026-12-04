@@ -2,8 +2,9 @@ import { randomUUID } from 'node:crypto'
 import { resolve } from 'node:path'
 import { parseArgs } from 'node:util'
 import type { EngineClient } from '@vecdo/client'
-import { type Account, type Chat, Family, percentLeft, type Workspace } from '@vecdo/protocol'
+import { type Account, type Chat, CONTINUE, Family, percentLeft, type Workspace } from '@vecdo/protocol'
 import { parseAnswer } from './answer.ts'
+import { editText } from './edit.ts'
 import { stopEngine, useEngine } from './engine.ts'
 import { bold, dim, follow, printAccounts, printDecision } from './print.ts'
 
@@ -20,11 +21,21 @@ ${bold('vecdo')}: run coding agents on all your accounts
   vecdo new "what to do"                  start a task in the repository you are in
   vecdo tasks                             all tasks
   vecdo say <task> "message"              continue a task
+  vecdo continue                          go on with everything that was cut off
+  vecdo continue <task>
   vecdo watch <task>                      show a task from the start
   vecdo stop <task>
   vecdo undo <task>                       put the files back to before the last message
   vecdo decisions                         what agents wait for, in all tasks
   vecdo answer <task> <answer>            a number, or your own words
+
+  vecdo edit rules                        what agents have to follow in this repository
+  vecdo edit rules --all                  the same for all projects
+  vecdo edit style                        how agents talk to you, for all projects
+  vecdo edit memory                       what agents have learned about this repository
+  vecdo notes                             all that agents know about this repository
+  vecdo notes <task>                      what was asked and done in a task
+
   vecdo quit                              stop the engine and everything that runs
 
 Options
@@ -33,6 +44,7 @@ Options
   -p, --project <path>   the repository of a new task, instead of the current folder
       --default          for "accounts add": the login you already have in the terminal
       --home <folder>    for "accounts add": a login folder you already have
+      --all              for "edit rules": all projects
 `
 
 const OPTIONS = {
@@ -41,6 +53,7 @@ const OPTIONS = {
   project: { type: 'string', short: 'p' },
   default: { type: 'boolean' },
   home: { type: 'string' },
+  all: { type: 'boolean' },
   help: { type: 'boolean', short: 'h' },
 } as const
 
@@ -76,7 +89,7 @@ const commands: Record<string, (client: EngineClient, args: string[]) => Promise
     const text = words.join(' ').trim()
     if (!text) throw new Error('Say what to do: vecdo new "Fix the login"')
     const accounts = await client.request('account.list', {})
-    const project = await client.request('project.add', { id: randomUUID(), path: resolve(options.project ?? '.') })
+    const project = await projectHere(client)
     const account = options.account
       ? pickAccount(accounts, options.account)
       : await accountWithMostLeft(client, accounts)
@@ -93,11 +106,50 @@ const commands: Record<string, (client: EngineClient, args: string[]) => Promise
     const { chat, workspace } = await findTask(client, name)
     if (!text) throw new Error(`Say something: vecdo say ${taskName(workspace)} "Also add a test"`)
     const accounts = await client.request('account.list', {})
-    const account = options.account
-      ? pickAccount(accounts, options.account)
-      : (accounts.find((a) => a.id === chat.lastTurn?.accountId) ?? (await accountWithMostLeft(client, accounts)))
-    const model = options.model ?? chat.lastTurn?.model ?? (await defaultModel(client, account))
-    await run(client, accounts, chat, workspace, { accountId: account.id, model, text })
+    await run(client, accounts, chat, workspace, { ...(await sameAgain(client, accounts, chat)), text })
+  },
+
+  async continue(client, [name]) {
+    const accounts = await client.request('account.list', {})
+    if (name) {
+      const { chat, workspace } = await findTask(client, name)
+      const turn = { ...(await sameAgain(client, accounts, chat)), text: CONTINUE }
+      return run(client, accounts, chat, workspace, turn)
+    }
+    const workspaces = await client.request('workspace.list', {})
+    const cutOff = (await client.request('chat.list', {})).flatMap((chat) => {
+      const workspace = workspaces.find((w) => w.id === chat.workspaceId)
+      return workspace && chat.lastTurn?.status === 'interrupted' ? [{ chat, workspace }] : []
+    })
+    if (cutOff.length === 0) return console.log('Nothing was cut off. To go on with a task: vecdo continue <task>')
+    for (const { chat, workspace } of cutOff) {
+      const turn = { ...(await sameAgain(client, accounts, chat)), text: CONTINUE }
+      await client.request('turn.start', { id: randomUUID(), chatId: chat.id, ...turn })
+      console.log(`${bold(taskName(workspace))} goes on. ${dim(`See it: vecdo watch ${taskName(workspace)}`)}`)
+    }
+  },
+
+  async edit(client, [what = '']) {
+    if (!['rules', 'style', 'memory'].includes(what)) throw new Error('You can edit: rules, style, memory')
+    const forAll = what === 'style' || (what === 'rules' && options.all)
+    const project = forAll ? null : await projectHere(client)
+    const scope = project ? { projectId: project.id } : {}
+    const name = `${what}.md`
+    const before = (await client.request('context.read', scope)).find((file) => file.name === name)?.text ?? ''
+    const text = await editText(before, name)
+    if (text === before) return console.log('Nothing changed.')
+    await client.request('context.write', { ...scope, name, text })
+    console.log(`Saved the ${what} for ${project?.name ?? 'all projects'}. Agents get it with the next message.`)
+  },
+
+  async notes(client, [name]) {
+    const scope = name
+      ? { workspaceId: (await findTask(client, name)).workspace.id }
+      : { projectId: (await projectHere(client)).id }
+    const files = await client.request('context.read', scope)
+    for (const { name, text } of files.filter(({ text }) => text.trim())) {
+      console.log(`\n${dim(`--- ${name}`)}\n${text.trim()}`)
+    }
   },
 
   async watch(client, [name]) {
@@ -170,8 +222,11 @@ const commands: Record<string, (client: EngineClient, args: string[]) => Promise
         const status = waiting.some((d) => d.chatId === chat?.id) ? 'waiting' : (turn?.status ?? 'empty')
         const account = accounts.find((a) => a.id === turn?.accountId)
         const who = account ? `${account.family} ${account.label}` : ''
-        console.log(`  ${taskName(workspace).padEnd(width)}  ${status.padEnd(8)}  ${dim(who)}`)
+        console.log(`  ${taskName(workspace).padEnd(width)}  ${status.padEnd(11)}  ${dim(who)}`)
       }
+    }
+    if (chats.some((chat) => chat.lastTurn?.status === 'interrupted')) {
+      console.log(dim('\nGo on with what was interrupted: vecdo continue'))
     }
   },
 }
@@ -241,6 +296,19 @@ async function defaultModel(client: EngineClient, account: Account): Promise<str
   if (!model) throw new Error(`${account.label} is not signed in. Use: vecdo accounts login "${account.label}"`)
   return model
 }
+
+/** The account and the model of the last message, or those of the options. */
+async function sameAgain(client: EngineClient, accounts: Account[], { lastTurn }: Chat) {
+  const account = options.account
+    ? pickAccount(accounts, options.account)
+    : (accounts.find((a) => a.id === lastTurn?.accountId) ?? (await accountWithMostLeft(client, accounts)))
+  const model = options.model ?? lastTurn?.model ?? (await defaultModel(client, account))
+  return { accountId: account.id, model }
+}
+
+/** The repository in the current folder. Adding it again changes nothing. */
+const projectHere = (client: EngineClient) =>
+  client.request('project.add', { id: randomUUID(), path: resolve(options.project ?? '.') })
 
 async function run(
   client: EngineClient,

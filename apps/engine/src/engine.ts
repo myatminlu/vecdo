@@ -3,6 +3,7 @@ import { existsSync, mkdirSync, renameSync, rmSync, writeFileSync } from 'node:f
 import { join } from 'node:path'
 import { type Account, type EngineInfo, type Params, RequestError } from '@vecdo/protocol'
 import { Backups } from './backups.ts'
+import { Context } from './context.ts'
 import { Decisions } from './decisions.ts'
 import { type Adapters, Runner } from './runner.ts'
 import { startServer } from './server.ts'
@@ -14,14 +15,19 @@ export interface Engine extends EngineInfo {
 }
 
 /** Starts an engine that keeps everything it stores in `dataDir`. */
-export async function startEngine(dataDir: string, adapters: Adapters): Promise<Engine> {
+export async function startEngine(
+  dataDir: string,
+  adapters: Adapters,
+  options: { silenceMs?: number } = {},
+): Promise<Engine> {
   const logDir = join(dataDir, 'logs')
   mkdirSync(logDir, { recursive: true, mode: 0o700 })
   const store = new Store(join(dataDir, 'data.db'))
   const decisions = new Decisions(store)
   const backups = new Backups(join(dataDir, 'backups'))
   const workspaces = new Workspaces(store, backups, join(dataDir, 'workspaces'))
-  const runner = new Runner(store, workspaces, decisions, adapters, logDir)
+  const context = new Context(store, join(dataDir, 'context'))
+  const runner = new Runner({ store, workspaces, context, decisions, adapters, logDir, ...options })
   const addAccount = ({ home, ...account }: Params<'account.add'>): Account => {
     if (home && !existsSync(home)) throw new RequestError('not_found', `No folder ${home}`)
     const folder = home === undefined ? join(dataDir, 'accounts', account.id) : home
@@ -29,7 +35,7 @@ export async function startEngine(dataDir: string, adapters: Adapters): Promise<
     return store.addAccount({ ...account, home: folder })
   }
   const token = randomBytes(32).toString('base64url')
-  const server = await startServer({ store, decisions, runner, workspaces, addAccount }, token)
+  const server = await startServer({ store, context, decisions, runner, workspaces, addAccount }, token)
   const info: EngineInfo = { url: server.url, token, pid: process.pid }
 
   // Apps on this computer read this file to find the engine. Replaced in one step, so nobody reads half of it.

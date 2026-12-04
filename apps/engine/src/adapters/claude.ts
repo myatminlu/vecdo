@@ -3,7 +3,7 @@ import { existsSync, lstatSync, mkdirSync, realpathSync, symlinkSync } from 'nod
 import { homedir, tmpdir } from 'node:os'
 import { dirname, join, relative } from 'node:path'
 import type { Account, AccountInfo, AgentEvent, LimitWindow, ToolKind } from '@vecdo/protocol'
-import { type AgentAdapter, type AgentRun, INSTRUCTIONS, type TurnInput } from '../adapter.ts'
+import { type AgentAdapter, type AgentRun, CONVERSATION_LOST, type TurnInput } from '../adapter.ts'
 import { AgentProcess, cleanEnv, findCli, runLogin } from '../agent-process.ts'
 import type { Guard } from '../guard.ts'
 import { TextBlocks } from './text.ts'
@@ -49,7 +49,7 @@ export class ClaudeAdapter implements AgentAdapter {
         // project or the account allows them.
         ...['--permission-mode', 'bypassPermissions', '--permission-prompt-tool', 'stdio'],
         ...['--settings', JSON.stringify({ permissions: { ask: ['Bash'] } })],
-        ...['--append-system-prompt', INSTRUCTIONS],
+        ...['--append-system-prompt', input.instructions],
         // Every account has to behave the same, so its own settings and servers are left out.
         ...['--setting-sources', 'project', '--strict-mcp-config'],
       ]
@@ -61,9 +61,9 @@ export class ClaudeAdapter implements AgentAdapter {
         type: 'user',
         session_id: '',
         parent_tool_use_id: null,
-        message: { role: 'user', content: input.text },
+        message: { role: 'user', content: known ? input.text : input.withoutConversation + input.text },
       })
-      return process
+      return { process, isLost: input.session !== null && !known }
     }
     return {
       events: follow(start, input),
@@ -109,8 +109,12 @@ export class ClaudeAdapter implements AgentAdapter {
   }
 }
 
-async function* follow(start: () => AgentProcess, input: TurnInput): AsyncGenerator<AgentEvent> {
-  const process = start()
+async function* follow(
+  start: () => { process: AgentProcess; isLost: boolean },
+  input: TurnInput,
+): AsyncGenerator<AgentEvent> {
+  const { process, isLost } = start()
+  if (isLost) yield { type: 'notice', text: CONVERSATION_LOST }
   const parse = claudeParser(input.cwd)
   for await (const line of process.lines) {
     if (!line.includes('"type":"stream_event"')) input.log(line) // the full text follows in one piece

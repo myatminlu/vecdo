@@ -82,9 +82,11 @@ export const turns = sqliteTable(
       .references(() => accounts.id),
     model: text().notNull(),
     text: text().notNull(),
-    status: text({ enum: ['running', 'finished', 'failed', 'stopped'] }).notNull(),
+    status: text({ enum: ['running', 'finished', 'failed', 'stopped', 'interrupted'] }).notNull(),
     createdAt: integer('created_at').notNull(),
     endedAt: integer('ended_at'),
+    head: text(),
+    result: text(),
   },
   (t) => [
     index('turn_chat').on(t.chatId),
@@ -130,5 +132,5 @@ export const events = sqliteTable(
     at: integer().notNull(),
     event: text({ mode: 'json' }).$type<TurnEvent>().notNull(),
   },
-  (t) => [primaryKey({ columns: [t.chatId, t.seq] })],
+  (t) => [primaryKey({ columns: [t.chatId, t.seq] }), index('event_turn').on(t.turnId)],
 )

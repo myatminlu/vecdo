@@ -169,9 +169,14 @@ export const Turn = z.object({
   accountId: Id,
   model: z.string(),
   text: z.string(),
-  status: z.enum(['running', 'finished', 'failed', 'stopped']),
+  /** `stopped` by the user, `interrupted` by the end of the engine or the computer. */
+  status: z.enum(['running', 'finished', 'failed', 'stopped', 'interrupted']),
   createdAt: z.int(),
   endedAt: z.int().nullable(),
+  /** The commit the workspace was on before the turn. */
+  head: z.string().nullable(),
+  /** The last thing the agent said. */
+  result: z.string().nullable(),
 })
 export type Turn = z.infer<typeof Turn>
 
@@ -185,6 +190,18 @@ export const Chat = z.object({
   lastSeq: z.int(),
 })
 export type Chat = z.infer<typeof Chat>
+
+/** The message of "continue". The engine adds what it knows about the interruption. */
+export const CONTINUE = 'Go on where you stopped. First look at what is done already, and do not repeat it.'
+
+/** A text that agents get or keep besides the conversation. */
+export const ContextFile = z.object({
+  name: z.string(),
+  text: z.string(),
+  /** Whether it can be changed with `context.write`. The others are written by the engine or by agents. */
+  editable: z.boolean(),
+})
+export type ContextFile = z.infer<typeof ContextFile>
 
 /** Written by the engine to `engine.json` in its data folder. Readable by the owner only. */
 export const EngineInfo = z.object({ url: z.string(), token: z.string(), pid: z.int() })
@@ -228,6 +245,16 @@ export const methods = {
   'turn.stop': { params: z.object({ id: Id }), result: Turn },
   /** Puts the branch and the files of the workspace back to what they were before the turn. */
   'turn.undo': { params: z.object({ id: Id }), result: Turn },
+  /** The files of a project or a task. Without both, those that count for all projects. */
+  'context.read': {
+    params: z.object({ projectId: Id.optional(), workspaceId: Id.optional() }),
+    result: z.array(ContextFile),
+  },
+  /** Changes a file of a project, or one that counts for all projects. */
+  'context.write': {
+    params: z.object({ projectId: Id.optional(), name: z.string(), text: z.string().max(50_000) }),
+    result: ContextFile,
+  },
   /** All chats, oldest first. Without `status` also the old ones. */
   'decision.list': { params: z.object({ status: Decision.shape.status.optional() }), result: z.array(Decision) },
   /** Every client may answer. The first answer counts. */

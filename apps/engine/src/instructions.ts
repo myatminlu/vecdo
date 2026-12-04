@@ -1,0 +1,106 @@
+import type { Turn, TurnEvent } from '@vecdo/protocol'
+
+// What the engine says to agents. It is together in one file, because these texts refer to each other.
+
+const WORK = `You work on your own in a separate git worktree with its own branch. Files, commands, packages and commits in it need no permission, so never ask for that.
+
+The rules of the repository are in AGENTS.md, and sometimes in CLAUDE.md. Both count for you, whichever agent you are. Your CLI may have shown you only one of them, so read the other one before you change something.
+
+Decide small things yourself. Use your question tool when the request can mean different things with clearly different results, or when a choice is hard to change later. Ask early, give 2 to 4 options and recommend one. The user may also write their own answer.
+
+The user is asked automatically before a command pushes, publishes, deploys, deletes data or deletes git history. Keep such a command separate from others, so that the rest is not held up. When the user does not allow it, do not try to reach the same in another way. Say in your final answer what is left to do.`
+
+/** The folders with the notes, as the agent sees them. */
+export interface Notes {
+  project: string
+  task: string
+}
+
+export interface Rules {
+  all: string
+  project: string
+  style: string
+}
+
+/** Everything an agent is told before the conversation. Each adapter passes it on in the way of its CLI. */
+export function instructions(notes: Notes | null, rules: Rules): string {
+  return [WORK, notes && aboutNotes(notes), RULES, ...sections(rules)].filter(Boolean).join('\n\n')
+}
+
+// Without this, Codex follows the instructions it was started with more than a later message.
+const RULES = `# Rules of the user
+The user can change these rules at any time. A message then starts with "(The user has changed the rules." What it says replaces all the rules below and everything that was done by the old ones.`
+
+const aboutNotes = ({ project, task }: Notes) => `# Notes
+Vecdo keeps notes, so that work goes on after an interruption, on another account or with another agent. They are not part of the repository, so never commit them.
+
+Read these before you change or decide something in a new task:
+- ${project}/memory.md: what earlier tasks learned about this project.
+- ${project}/decisions.md: what the user has decided. It counts for you as well, so do not ask again.
+- ${project}/tasks.md: all tasks with their branches and results. Do not build what exists already.
+
+Read these when the beginning of the conversation is missing or only summarised, and then go on from there:
+- ${task}/brief.md: what the user asked for in this task.
+- ${task}/progress.md: what was done, with commits, commands and results.
+- ${task}/plan.md and ${task}/todo.md, if they exist.
+
+Write these yourself:
+- ${task}/plan.md and ${task}/todo.md, for work with more than a few steps. The plan says how and why. The list has one line per step, "- [ ] step" or "- [x] step". Check a step off as soon as it is done and checked, not at the end, and add what you find on the way.
+- ${task}/learned.md, for what later tasks have to know and cannot see in the repository, like a trap or how to run something. One fact per line, starting with "- ", no secrets. Vecdo moves it to memory.md.`
+
+const sections = ({ all, project, style }: Rules) => [
+  all && `## For all projects\n${all}`,
+  project && `## For this project\n${project}`,
+  style && `## How to talk to the user\n${style}`,
+]
+
+// ---- What stands in front of a message ----
+
+const note = (text: string) => `(${text})\n\n`
+
+export const UNDONE = note(
+  'The user has undone your last changes. The files and commits are as they were before, so look at them again, and correct your todo list.',
+)
+
+/** When the CLI no longer has the conversation. */
+export const withoutConversation = ({ task }: Notes) =>
+  note(
+    `You do not have the earlier conversation of this task. Read ${task}/brief.md and ${task}/progress.md first, and ${task}/plan.md and ${task}/todo.md if they exist. Then go on from there, and do not repeat what is done.`,
+  )
+
+/** The CLIs keep the instructions of the first message, so a later change has to be said. */
+export const rulesChanged = (rules: Rules) =>
+  note(
+    sections(rules).some(Boolean)
+      ? `The user has changed the rules. They replace all earlier ones:\n\n${sections(rules).filter(Boolean).join('\n\n')}\n`
+      : 'The user has changed the rules. There are none any more, so the earlier ones do not count.',
+  )
+
+/** How the last turn ended, when it did not end by itself. */
+export function cutOff({ status }: Turn, events: TurnEvent[]): string {
+  if (status === 'finished' || status === 'running') return ''
+  const unknown = unknownResults(events)
+  if (status === 'stopped' && !unknown) return '' // the CLIs notice a stop themselves
+  const end = events.at(-1)
+  const why = {
+    stopped: 'by the user',
+    interrupted: 'because the computer or Vecdo was shut down',
+    failed: `by an error: ${end?.type === 'turn.failed' ? end.message : 'unknown'}`,
+  }[status]
+  return note(`Your last turn was cut off ${why}.${unknown}`)
+}
+
+/** For a turn that goes on by itself. */
+export const goOn = (why: string, events: TurnEvent[]) =>
+  `You were cut off because ${why}. Go on exactly where you stopped.${unknownResults(events)}`
+
+function unknownResults(events: TurnEvent[]): string {
+  const titles = unfinishedTools(events).map(({ title }) => `\n- ${title.slice(0, 500)}`)
+  if (titles.length === 0) return ''
+  return ` This had started, and nobody knows whether it finished. Check what it did before you repeat it:${titles.join('')}\n`
+}
+
+export function unfinishedTools(events: TurnEvent[]) {
+  const done = new Set(events.flatMap((event) => (event.type === 'tool.finished' ? [event.id] : [])))
+  return events.filter((event) => event.type === 'tool.started').filter(({ id }) => !done.has(id))
+}
