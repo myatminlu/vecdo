@@ -1,35 +1,77 @@
-import { type Params, RequestError, type Turn, type TurnEvent } from '@vecdo/protocol'
+import { createWriteStream } from 'node:fs'
+import { join } from 'node:path'
+import {
+  type Account,
+  type AccountStatus,
+  type Family,
+  type Params,
+  RequestError,
+  type Turn,
+  type TurnEvent,
+} from '@vecdo/protocol'
 import type { AgentAdapter, AgentRun } from './adapter.ts'
 import type { Store } from './store.ts'
+import { gitCommonDir } from './workspaces.ts'
+
+export type Adapters = Record<Family, AgentAdapter>
 
 type Running = { run: AgentRun; stoppedBy: 'user' | 'engine' | null; done: Promise<void> }
 
 /** Runs turns and writes what the agents report to the store. */
 export class Runner {
   readonly #store: Store
-  readonly #accounts: ReadonlyMap<string, AgentAdapter>
+  readonly #adapters: Adapters
+  readonly #logDir: string
   readonly #running = new Map<string, Running>()
   #closing = false
 
-  constructor(store: Store, accounts: ReadonlyMap<string, AgentAdapter>) {
+  constructor(store: Store, adapters: Adapters, logDir: string) {
     this.#store = store
-    this.#accounts = accounts
+    this.#adapters = adapters
+    this.#logDir = logDir
+  }
+
+  accountStatus(id: string): Promise<AccountStatus> {
+    const account = this.#store.getAccount(id)
+    return this.#adapters[account.family].status(account)
   }
 
   start(params: Params<'turn.start'>): Turn {
     const existing = this.#store.findTurn(params.id)
     if (existing) return existing
     if (this.#closing) throw new RequestError('busy', 'The engine is shutting down')
-    const adapter = this.#accounts.get(params.accountId)
-    if (!adapter) throw new RequestError('not_found', `No account ${params.accountId}`)
+    const account = this.#store.getAccount(params.accountId)
+    const { workspaceId } = this.#store.getChat(params.chatId)
+    const { path: cwd } = this.#store.getWorkspace(workspaceId)
+    const writable = [gitCommonDir(cwd)]
+    const session = this.#findSession(params.chatId, account)
+
     const turn = this.#store.startTurn(params)
-    const run = adapter.run({ model: params.model, text: params.text })
+    const log = createWriteStream(join(this.#logDir, `${turn.id}.jsonl`), { mode: 0o600 })
+    log.on('error', (error) => console.error(`The log of turn ${turn.id} is incomplete`, error))
+    const { model, text } = params
+    const run = this.#adapters[account.family].run({
+      ...{ account, model, text, cwd, writable, session },
+      log: (line) => log.write(`${line}\n`),
+    })
     const running: Running = { run, stoppedBy: null, done: Promise.resolve() }
     this.#running.set(turn.id, running)
     running.done = this.#follow(turn, running)
       .catch((error) => console.error(`Turn ${turn.id} could not be recorded`, error))
-      .finally(() => this.#running.delete(turn.id))
+      .finally(() => {
+        this.#running.delete(turn.id)
+        log.end()
+      })
     return turn
+  }
+
+  #findSession(chatId: string, account: Account) {
+    const session = this.#store.findSession(chatId)
+    if (!session) return null
+    if (session.account.family !== account.family) {
+      throw new RequestError('invalid', 'A chat cannot move to another kind of agent yet, it would lose its context')
+    }
+    return session
   }
 
   async stop(turnId: string, by: 'user' | 'engine'): Promise<Turn> {

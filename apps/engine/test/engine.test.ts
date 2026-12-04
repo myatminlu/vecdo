@@ -1,62 +1,60 @@
 import { randomUUID } from 'node:crypto'
-import { mkdtempSync, rmSync, statSync } from 'node:fs'
-import { tmpdir } from 'node:os'
+import { statSync } from 'node:fs'
 import { join } from 'node:path'
 import { setImmediate as immediate, setTimeout as sleep } from 'node:timers/promises'
 import { EngineClient } from '@vecdo/client'
-import { type AgentEvent, type ChatEvent, PROTOCOL_VERSION } from '@vecdo/protocol'
+import { type AgentEvent, PROTOCOL_VERSION } from '@vecdo/protocol'
 import { expect, onTestFinished, test, vi } from 'vitest'
 import type { AgentAdapter } from '../src/adapter.ts'
 import { echoAdapter } from '../src/adapters/echo.ts'
 import { startEngine } from '../src/engine.ts'
+import {
+  addAccount,
+  collect as collectFrom,
+  connect as connectTo,
+  ended,
+  isEnd,
+  newChat,
+  temporaryFolder,
+} from './helpers.ts'
 
 /** An agent that reports what the generator yields and ignores requests to stop. */
 const scripted = (events: () => AsyncGenerator<AgentEvent>): AgentAdapter => ({
+  ...echoAdapter(),
   run: () => ({ events: events(), stop: () => {} }),
 })
 
-async function setup(accounts: Record<string, AgentAdapter> = {}) {
-  const dataDir = mkdtempSync(join(tmpdir(), 'vecdo-'))
-  const engine = await startEngine(dataDir, new Map(Object.entries({ echo: echoAdapter({ delayMs: 0 }), ...accounts })))
-  onTestFinished(async () => {
-    await engine.close()
-    rmSync(dataDir, { recursive: true })
-  })
-  const connect = async () => {
-    const client = await EngineClient.connect(engine)
-    onTestFinished(() => client.close())
-    return client
-  }
-  const client = await connect()
-  const chat = await client.request('chat.create', { id: randomUUID(), title: 'Test' })
-  const turn = (text: string, accountId = 'echo') => ({
+/** The `claude` account of these tests runs `other`, so that two kinds of agents can be compared. */
+async function setup(other: AgentAdapter = echoAdapter()) {
+  const dataDir = join(temporaryFolder(), 'data')
+  const echo = echoAdapter({ delayMs: 0 })
+  const engine = await startEngine(dataDir, { echo, claude: other, codex: echo })
+  onTestFinished(() => engine.close())
+  const client = await connectTo(engine)
+  const accounts = { echo: await addAccount(client, 'echo'), other: await addAccount(client, 'claude') }
+  const { chat } = await newChat(client)
+  const turn = (text: string, account: keyof typeof accounts = 'echo') => ({
     id: randomUUID(),
     chatId: chat.id,
-    accountId,
+    accountId: accounts[account],
     model: 'any',
     text,
   })
-  const collect = async (from = client, afterSeq = 0) => {
-    const events: ChatEvent[] = []
-    await from.watch(chat.id, afterSeq, (event) => events.push(event))
-    return events
-  }
-  return { engine, dataDir, client, connect, chat, turn, collect }
+  const connect = () => connectTo(engine)
+  const collect = (from = client, afterSeq = 0) => collectFrom(from, chat.id, afterSeq)
+  return { engine, dataDir, client, connect, accounts, chat, turn, collect }
 }
 
-const isEnd = (e: ChatEvent) => ['turn.finished', 'turn.failed', 'turn.stopped'].includes(e.event.type)
-const ended = (events: ChatEvent[], turns = 1) =>
-  vi.waitFor(() => expect(events.filter(isEnd)).toHaveLength(turns), { timeout: 10_000 })
 const countUpTo = (n: number) => Array.from({ length: n }, (_, i) => i + 1)
 
 test('a client starts a turn and gets its events in order', async () => {
-  const { client, turn, collect } = await setup()
+  const { client, accounts, turn, collect } = await setup()
   const events = await collect()
   const started = await client.request('turn.start', turn('one two three'))
   expect(started.status).toBe('running')
   await ended(events)
   expect(events.map((e) => e.event)).toEqual([
-    { type: 'turn.started', accountId: 'echo', model: 'any', text: 'one two three' },
+    { type: 'turn.started', accountId: accounts.echo, model: 'any', text: 'one two three' },
     { type: 'text.delta', text: 'one ' },
     { type: 'text.delta', text: 'two ' },
     { type: 'text.delta', text: 'three' },
@@ -83,17 +81,17 @@ test('a client that connects again gets exactly what it missed', async () => {
 test('events that are added while the history is being sent arrive once and in order', async () => {
   const total = 3_000
   const text = 'x'.repeat(4_096) // large enough to fill the network buffers, so that the engine has to wait
-  const { client, connect, turn, collect } = await setup({
-    fast: scripted(async function* () {
+  const { client, connect, turn, collect } = await setup(
+    scripted(async function* () {
       for (let n = 0; n < total; n++) {
         await immediate()
         yield { type: 'text.delta', text }
       }
       yield { type: 'turn.finished' }
     }),
-  })
+  )
   const first = await collect()
-  await client.request('turn.start', turn('go', 'fast'))
+  await client.request('turn.start', turn('go', 'other'))
   await vi.waitFor(() => expect(first.length).toBeGreaterThan(1_500), { timeout: 10_000, interval: 1 })
 
   const late = await collect(await connect())
@@ -114,20 +112,20 @@ test('repeating a request does not do the work twice', async () => {
 })
 
 test('a chat runs one turn at a time, other chats are not blocked', async () => {
-  const { client, turn } = await setup({ slow: echoAdapter({ delayMs: 60_000 }) })
-  const running = turn('a', 'slow')
+  const { client, chat, turn } = await setup(echoAdapter({ delayMs: 60_000 }))
+  const running = turn('a', 'other')
   await client.request('turn.start', running)
   await expect(client.request('turn.start', turn('b'))).rejects.toMatchObject({ code: 'busy' })
-  const other = await client.request('chat.create', { id: randomUUID(), title: 'Other' })
+  const other = await client.request('chat.create', { ...chat, id: randomUUID(), title: 'Other' })
   expect((await client.request('turn.start', { ...turn('c'), chatId: other.id })).status).toBe('running')
   await client.request('turn.stop', { id: running.id })
   expect((await client.request('turn.start', turn('d'))).status).toBe('running')
 })
 
 test('a stopped turn ends as stopped by the user', async () => {
-  const { client, turn, collect } = await setup({ slow: echoAdapter({ delayMs: 60_000 }) })
+  const { client, turn, collect } = await setup(echoAdapter({ delayMs: 60_000 }))
   const events = await collect()
-  const params = turn('never said', 'slow')
+  const params = turn('never said', 'other')
   await client.request('turn.start', params)
   expect((await client.request('turn.stop', { id: params.id })).status).toBe('stopped')
   await ended(events)
@@ -138,14 +136,14 @@ test.each([
   ['throws', () => Promise.reject(new Error('boom')), 'boom'],
   ['ends without a result', () => Promise.resolve(), 'The agent ended without a result'],
 ])('an agent that %s fails the turn and keeps the engine running', async (_name, ending, message) => {
-  const { client, turn, collect } = await setup({
-    broken: scripted(async function* () {
+  const { client, turn, collect } = await setup(
+    scripted(async function* () {
       yield { type: 'text.delta', text: 'half' }
       await ending()
     }),
-  })
+  )
   const events = await collect()
-  await client.request('turn.start', turn('x', 'broken'))
+  await client.request('turn.start', turn('x', 'other'))
   await ended(events)
   expect(events.at(-1)?.event).toEqual({ type: 'turn.failed', reason: 'crashed', message })
   expect((await client.request('turn.start', turn('still works'))).status).toBe('running')
@@ -153,7 +151,9 @@ test.each([
 
 test('requests with bad input are refused', async () => {
   const { client, chat, turn } = await setup()
-  await expect(client.request('turn.start', turn('x', 'nobody'))).rejects.toMatchObject({ code: 'not_found' })
+  await expect(client.request('turn.start', { ...turn('x'), accountId: randomUUID() })).rejects.toMatchObject({
+    code: 'not_found',
+  })
   await expect(client.request('chat.watch', { chatId: randomUUID(), afterSeq: 0 })).rejects.toMatchObject({
     code: 'not_found',
   })

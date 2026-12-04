@@ -1,10 +1,20 @@
 import { fileURLToPath } from 'node:url'
-import { type Chat, type ChatEvent, type Params, RequestError, type Turn, type TurnEvent } from '@vecdo/protocol'
+import {
+  type Account,
+  type Chat,
+  type ChatEvent,
+  type Params,
+  type Project,
+  RequestError,
+  type Turn,
+  type TurnEvent,
+  type Workspace,
+} from '@vecdo/protocol'
 import Database from 'better-sqlite3'
-import { and, asc, eq, gt, max } from 'drizzle-orm'
+import { and, asc, desc, eq, gt, max } from 'drizzle-orm'
 import { drizzle } from 'drizzle-orm/better-sqlite3'
 import { migrate } from 'drizzle-orm/better-sqlite3/migrator'
-import { chats, events, turns } from './schema.ts'
+import { accounts, chats, events, nativeSessions, projects, turns, workspaces } from './schema.ts'
 
 const MIGRATIONS = fileURLToPath(new URL('../drizzle', import.meta.url))
 
@@ -35,9 +45,11 @@ export class Store {
       throw error
     }
     this.#sqlite.pragma('synchronous = NORMAL')
-    this.#sqlite.pragma('foreign_keys = ON')
     this.#db = drizzle({ client: this.#sqlite })
+    // Migrations may replace tables that others refer to, so the references are only checked afterwards.
+    this.#sqlite.pragma('foreign_keys = OFF')
     migrate(this.#db, { migrationsFolder: MIGRATIONS })
+    this.#sqlite.pragma('foreign_keys = ON')
     // No turn can be running yet, so these belong to an engine that died.
     for (const turn of this.#db.select().from(turns).where(eq(turns.status, 'running')).all()) {
       this.append(turn, { type: 'turn.stopped', by: 'engine' })
@@ -52,19 +64,88 @@ export class Store {
     this.#listeners.add(listener)
   }
 
-  createChat({ id, title }: Params<'chat.create'>): Chat {
-    this.#db.insert(chats).values({ id, title, createdAt: Date.now() }).onConflictDoNothing().run()
+  addAccount({ id, family, label, home }: Params<'account.add'>): Account {
+    const twin = this.listAccounts().find((a) => a.id !== id && a.family === family && a.home === home)
+    if (twin) throw new RequestError('invalid', `This login was already added as "${twin.label}"`)
+    this.#db.insert(accounts).values({ id, family, label, home, createdAt: Date.now() }).onConflictDoNothing().run()
+    return this.getAccount(id)
+  }
+
+  getAccount(id: string): Account {
+    return found('account', id, this.#db.select().from(accounts).where(eq(accounts.id, id)).get())
+  }
+
+  listAccounts(): Account[] {
+    return this.#db.select().from(accounts).orderBy(asc(accounts.createdAt)).all()
+  }
+
+  /** Adding the same folder again returns the project it already is. */
+  addProject(project: Omit<Project, 'createdAt'>): Project {
+    this.#db
+      .insert(projects)
+      .values({ ...project, createdAt: Date.now() })
+      .onConflictDoNothing()
+      .run()
+    return found('project', project.path, this.#db.select().from(projects).where(eq(projects.path, project.path)).get())
+  }
+
+  getProject(id: string): Project {
+    return found('project', id, this.#db.select().from(projects).where(eq(projects.id, id)).get())
+  }
+
+  listProjects(): Project[] {
+    return this.#db.select().from(projects).orderBy(asc(projects.createdAt)).all()
+  }
+
+  addWorkspace(workspace: Omit<Workspace, 'createdAt'>): Workspace {
+    const row = { ...workspace, createdAt: Date.now() }
+    this.#db.insert(workspaces).values(row).run()
+    return row
+  }
+
+  findWorkspace(id: string): Workspace | undefined {
+    return this.#db.select().from(workspaces).where(eq(workspaces.id, id)).get()
+  }
+
+  getWorkspace(id: string): Workspace {
+    return found('workspace', id, this.findWorkspace(id))
+  }
+
+  listWorkspaces(projectId: string): Workspace[] {
+    return this.#db
+      .select()
+      .from(workspaces)
+      .where(eq(workspaces.projectId, projectId))
+      .orderBy(asc(workspaces.createdAt))
+      .all()
+  }
+
+  createChat({ id, workspaceId, title }: Params<'chat.create'>): Chat {
+    this.getWorkspace(workspaceId)
+    this.#db.insert(chats).values({ id, workspaceId, title, createdAt: Date.now() }).onConflictDoNothing().run()
     return this.getChat(id)
   }
 
   getChat(id: string): Chat {
-    const chat = this.#db.select().from(chats).where(eq(chats.id, id)).get()
-    if (!chat) throw new RequestError('not_found', `No chat ${id}`)
-    return chat
+    return found('chat', id, this.#db.select().from(chats).where(eq(chats.id, id)).get())
   }
 
-  listChats(): Chat[] {
-    return this.#db.select().from(chats).orderBy(asc(chats.createdAt)).all()
+  listChats(workspaceId: string): Chat[] {
+    return this.#db.select().from(chats).where(eq(chats.workspaceId, workspaceId)).orderBy(asc(chats.createdAt)).all()
+  }
+
+  /** The CLI conversation of a chat and the account that used it last. */
+  findSession(chatId: string): { id: string; account: Account } | undefined {
+    const session = this.#db.select().from(nativeSessions).where(eq(nativeSessions.chatId, chatId)).get()
+    if (!session) return undefined
+    const last = this.#db
+      .select({ account: accounts })
+      .from(turns)
+      .innerJoin(accounts, eq(turns.accountId, accounts.id))
+      .where(and(eq(turns.chatId, chatId), eq(accounts.family, session.family)))
+      .orderBy(desc(turns.createdAt))
+      .get()
+    return last && { id: session.sessionId, account: last.account }
   }
 
   findTurn(id: string): Turn | undefined {
@@ -89,10 +170,18 @@ export class Store {
   }
 
   /** Adds an event to the log. An event that ends the turn also sets its status. */
-  append(turn: Pick<Turn, 'id' | 'chatId'>, event: TurnEvent): void {
+  append(turn: Pick<Turn, 'id' | 'chatId' | 'accountId'>, event: TurnEvent): void {
     const record = this.#db.transaction((tx) => {
       const status = END_STATUS[event.type]
       if (status) tx.update(turns).set({ status, endedAt: Date.now() }).where(eq(turns.id, turn.id)).run()
+      if (event.type === 'session.started') {
+        const sessionId = event.nativeSessionId
+        const { family } = this.getAccount(turn.accountId)
+        tx.insert(nativeSessions)
+          .values({ chatId: turn.chatId, family, sessionId })
+          .onConflictDoUpdate({ target: [nativeSessions.chatId, nativeSessions.family], set: { sessionId } })
+          .run()
+      }
       return this.#insertEvent(tx, turn, event)
     })
     this.#publish(record)
@@ -126,4 +215,9 @@ export class Store {
   #publish(event: ChatEvent): void {
     for (const listener of this.#listeners) listener(event)
   }
+}
+
+function found<T>(what: string, id: string, row: T | undefined): T {
+  if (!row) throw new RequestError('not_found', `No ${what} ${id}`)
+  return row
 }

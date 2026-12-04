@@ -9,6 +9,7 @@ Read `README.md` for the layout. Run `pnpm check` before you say something is do
 - An event is stored before it is sent. `seq` has no gaps inside a chat.
 - Clients create the ids. Repeating a request must not repeat the work.
 - The app never reads or stores Claude, ChatGPT or Google login tokens. Sign-in happens in the official CLIs.
+- Agents always start through the data guard in `apps/engine/src/guard.ts`. There is no switch to run without it.
 - Everything specific to one CLI stays in its adapter in `apps/engine/src/adapters`.
 
 ## Database

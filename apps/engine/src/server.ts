@@ -15,6 +15,7 @@ import {
 import { type WebSocket, WebSocketServer } from 'ws'
 import type { Runner } from './runner.ts'
 import type { Store } from './store.ts'
+import type { Workspaces } from './workspaces.ts'
 
 const HELLO_TIMEOUT_MS = 5_000
 const MAX_MESSAGE_BYTES = 8 * 1024 * 1024
@@ -24,21 +25,27 @@ const PAGE = 500
 
 type Handlers = { [M in Method]: (params: Params<M>) => Result<M> | Promise<Result<M>> }
 
+interface Parts {
+  store: Store
+  runner: Runner
+  workspaces: Workspaces
+}
+
 export interface Server {
   url: string
   close(): Promise<void>
 }
 
 /** Listens on this computer only. Every connection has to present the token first. */
-export async function startServer(store: Store, runner: Runner, token: string): Promise<Server> {
+export async function startServer(engine: Parts, token: string): Promise<Server> {
   const wss = new WebSocketServer({ host: '127.0.0.1', port: 0, maxPayload: MAX_MESSAGE_BYTES })
   await once(wss, 'listening')
   const connections = new Set<Connection>()
-  store.onEvent((event) => {
+  engine.store.onEvent((event) => {
     for (const connection of connections) connection.publish(event)
   })
   wss.on('connection', (socket) => {
-    const connection = new Connection(socket, store, runner, token)
+    const connection = new Connection(socket, engine, token)
     connections.add(connection)
     socket.on('close', () => connections.delete(connection))
   })
@@ -60,7 +67,7 @@ class Connection {
   readonly #live = new Set<string>()
   #trusted = false
 
-  constructor(socket: WebSocket, store: Store, runner: Runner, token: string) {
+  constructor(socket: WebSocket, { store, runner, workspaces }: Parts, token: string) {
     this.#socket = socket
     this.#store = store
     this.#handlers = {
@@ -76,8 +83,15 @@ class Connection {
         clearTimeout(timer)
         return { protocol: PROTOCOL_VERSION }
       },
+      'account.add': (params) => store.addAccount(params),
+      'account.list': () => store.listAccounts(),
+      'account.status': ({ id }) => runner.accountStatus(id),
+      'project.add': (params) => workspaces.addProject(params),
+      'project.list': () => store.listProjects(),
+      'workspace.create': (params) => workspaces.create(params),
+      'workspace.list': ({ projectId }) => store.listWorkspaces(projectId),
       'chat.create': (params) => store.createChat(params),
-      'chat.list': () => store.listChats(),
+      'chat.list': ({ workspaceId }) => store.listChats(workspaceId),
       'chat.watch': (params) => this.#watch(params),
       'turn.start': (params) => runner.start(params),
       'turn.stop': ({ id }) => runner.stop(id, 'user'),
