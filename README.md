@@ -2,11 +2,11 @@
 
 A local-first desktop app that runs many coding agents at once, on several accounts, and moves work between accounts without losing it.
 
-**Status:** early development, macOS only. Claude Code and Codex work on several accounts at the same time, each task in its own git worktree. When an account reaches its limit, another one of the same kind goes on with the full context. A task can also move from Claude Code to Codex and back, then the other agent goes on from the notes of the task. Agents ask before they push, publish, deploy or delete data, and every message can be undone. Work that was cut off goes on where it stopped. All of it can be used in the terminal, there is no app to click on yet.
+**Status:** early development, macOS only. Claude Code and Codex work on several accounts at the same time, and Antigravity on one, each task in its own git worktree. When an account reaches its limit, another one of the same kind goes on with the full context. A task can also move between the three agents, then the other one goes on from the notes of the task. Agents ask before they push, publish, deploy or delete data, and every message can be undone. Work that was cut off goes on where it stopped. All of it can be used in the terminal, there is no app to click on yet.
 
 ## Try it
 
-Needs Node 26, pnpm, and the CLIs you want to use (`claude`, `codex`).
+Needs Node 26, pnpm, and the CLIs you want to use (`claude`, `codex`, `agy`).
 
 ```bash
 pnpm install
@@ -14,6 +14,7 @@ ln -s "$PWD/apps/cli/bin/vecdo.js" ~/.local/bin/vecdo   # any folder in your PAT
 
 vecdo accounts add claude "Main" --default   # the login you already have
 vecdo accounts add claude "Second"           # another one, opens the browser
+vecdo accounts add antigravity "Google"      # the login of the Antigravity CLI, there is only one
 vecdo accounts                               # what is left on each
 
 cd your-repository
@@ -53,6 +54,8 @@ Agents work without asking in their own workspace, which is a git worktree with 
 - **Questions before commands that matter.** Pushing, publishing, deploying, deleting database data, deleting git history and changing your own checkout wait for your answer. The rules are in `apps/engine/src/policy.ts`. They read the command, the scripts behind `npm run` and shell files. They catch what an agent does openly, not a command that is hidden in a program, so do not give agents passwords of production systems.
 - **A copy before every message.** The files and all branches are saved in `~/vecdo/backups`, outside the project. `vecdo undo` puts the files of a task back. Ignored files, like `node_modules` or `.env`, are not part of it.
 
+Antigravity can pay with AI credits when the plan is used up. Vecdo turns that off for its tasks, whatever is set in the Antigravity app.
+
 ## What agents know
 
 Every task has notes in `.context`, next to the code but never in a commit. They are files, so that work goes on on another account, after a crash, or when the conversation is gone.
@@ -67,4 +70,4 @@ Every task has notes in `.context`, next to the code but never in a commit. They
 | `task/conversation.md` | Vecdo | Everything that was said, for an agent that was not there. |
 | `task/plan.md`, `task/todo.md` | the agent | How it works on this task, and what is left. |
 
-Your own rules count for every agent: `/rules` for this project, `/rules all` for all, `/style` for how agents talk to you. The `AGENTS.md` and `CLAUDE.md` of a repository count as well, for Claude Code and for Codex. Everything is in `~/vecdo/context`.
+Your own rules count for every agent: `/rules` for this project, `/rules all` for all, `/style` for how agents talk to you. The `AGENTS.md` and `CLAUDE.md` of a repository count as well, for every agent. Everything is in `~/vecdo/context`.

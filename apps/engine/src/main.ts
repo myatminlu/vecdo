@@ -1,5 +1,6 @@
 import { join } from 'node:path'
 import { APP } from '@vecdo/protocol'
+import { AntigravityAdapter } from './adapters/antigravity.ts'
 import { ClaudeAdapter } from './adapters/claude.ts'
 import { CodexAdapter } from './adapters/codex.ts'
 import { echoAdapter } from './adapters/echo.ts'
@@ -11,6 +12,7 @@ const guard = hostGuard()
 const engine = await startEngine(dataDir, {
   claude: new ClaudeAdapter({ guard, historyDir: join(dataDir, 'history') }),
   codex: new CodexAdapter({ guard }),
+  antigravity: new AntigravityAdapter({ guard, rootDir: join(dataDir, 'antigravity') }),
   echo: echoAdapter(),
 })
 console.log(`${APP.name} engine is listening on ${engine.url}, data in ${dataDir}`)

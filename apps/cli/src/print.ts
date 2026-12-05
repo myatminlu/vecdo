@@ -47,9 +47,10 @@ export function describeLimit(window: LimitWindow) {
 
 export function printAccounts(accounts: Account[], notes: Map<string, string>): void {
   const width = Math.max(...accounts.map((a) => a.label.length))
+  const familyWidth = Math.max(...accounts.map((a) => a.family.length))
   for (const account of accounts) {
     const { id, family, label, info } = account
-    const name = `${family.padEnd(7)} ${bold(label.padEnd(width))}`
+    const name = `${family.padEnd(familyWidth)}  ${bold(label.padEnd(width))}`
     const note = notes.get(id)
     if (note) console.log(`${name}  ${warn(note)}`)
     else if (!info?.signedIn) console.log(`${name}  ${warn('not signed in')}`)

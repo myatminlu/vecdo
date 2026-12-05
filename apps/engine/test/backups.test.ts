@@ -29,7 +29,7 @@ async function setup() {
       })(),
     }),
   }
-  const engine = await startEngine(dataDir, { echo: agent, claude: agent, codex: agent })
+  const engine = await startEngine(dataDir, { echo: agent, claude: agent, codex: agent, antigravity: agent })
   onTestFinished(() => engine.close())
   const client = await connect(engine)
   const accountId = await addAccount(client, 'echo')

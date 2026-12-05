@@ -3,8 +3,9 @@ import { homedir } from 'node:os'
 import { dirname, join, relative } from 'node:path'
 import type { Account, AccountInfo, AgentEvent, LimitWindow, ToolKind } from '@vecdo/protocol'
 import { type AgentAdapter, type AgentRun, CONVERSATION_LOST, type TurnInput } from '../adapter.ts'
-import { AgentProcess, cleanEnv, findCli, runLogin } from '../agent-process.ts'
+import { cleanEnv, findCli, runLogin } from '../agent-process.ts'
 import type { Guard } from '../guard.ts'
+import { type Json, RpcProcess } from '../rpc-process.ts'
 import { withoutShell, withoutWay } from '../shell.ts'
 import { TextBlocks } from './text.ts'
 
@@ -16,9 +17,6 @@ interface Options {
 
 const STOP_GRACE_MS = 5_000
 const CHECK_TIMEOUT_MS = 20_000
-
-// biome-ignore lint/suspicious/noExplicitAny: the format belongs to the CLI and changes between versions
-type Json = any
 
 export class CodexAdapter implements AgentAdapter {
   readonly #options: Options
@@ -253,55 +251,10 @@ async function answerRequest(
   throw new Error(`Not supported by this client: ${method}`)
 }
 
-/** `codex app-server`, which speaks JSON-RPC in lines. */
-class AppServer {
-  readonly process: AgentProcess
-  /** Answers what Codex asks. */
-  onRequest = async (message: Json): Promise<Json> => {
-    throw new Error(`Not supported by this client: ${message.method}`)
-  }
-  readonly #waiting = new Map<number, { resolve: (result: Json) => void; reject: (error: Error) => void }>()
-  #nextId = 1
-
+/** `codex app-server` */
+class AppServer extends RpcProcess {
   constructor(command: string[], cwd: string, account: Account) {
-    this.process = new AgentProcess(command, { cwd, env: env(account) })
-  }
-
-  async listen(onNotification: (line: string, message: Json) => void): Promise<void> {
-    for await (const line of this.process.lines) {
-      let message: Json
-      try {
-        message = JSON.parse(line)
-      } catch {
-        continue // not part of the protocol, for example a warning
-      }
-      if (message.method && message.id !== undefined) {
-        // Without an answer Codex would wait forever.
-        const { id } = message
-        this.onRequest(message).then(
-          (result) => this.process.send({ id, result }),
-          (error) => this.process.send({ id, error: { code: -32601, message: error.message } }),
-        )
-      } else if (message.method) {
-        onNotification(line, message)
-      } else {
-        const waiting = this.#waiting.get(message.id)
-        this.#waiting.delete(message.id)
-        if (message.error) waiting?.reject(new Error(message.error.message))
-        else waiting?.resolve(message.result)
-      }
-    }
-    const error = new Error(this.process.stderr.trim() || 'Codex ended')
-    for (const { reject } of this.#waiting.values()) reject(error)
-    this.#waiting.clear()
-  }
-
-  call(method: string, params: Json): Promise<Json> {
-    const id = this.#nextId++
-    return new Promise((resolve, reject) => {
-      this.#waiting.set(id, { resolve, reject })
-      this.process.send({ id, method, params })
-    })
+    super(command, { cwd, env: env(account) })
   }
 
   async initialize(): Promise<void> {
@@ -309,7 +262,7 @@ class AppServer {
       clientInfo: { name: 'vecdo', title: 'Vecdo', version: '0.0.0' },
       capabilities: { experimentalApi: true }, // for the questions to the user
     })
-    this.process.send({ method: 'initialized' })
+    this.notify('initialized')
   }
 
   /** `null` when nobody is signed in. */

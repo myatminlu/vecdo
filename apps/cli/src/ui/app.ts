@@ -158,7 +158,8 @@ class App {
     if (this.#accounts.length === 0) {
       this.#transcript.say(
         'Leave with ctrl+d and add the login you already use in the terminal:\n\n' +
-          'vecdo accounts add claude "Main" --default\nvecdo accounts add codex "Main" --default',
+          'vecdo accounts add claude "Main" --default\nvecdo accounts add codex "Main" --default\n' +
+          'vecdo accounts add antigravity "Google"',
       )
       return
     }
@@ -571,7 +572,9 @@ class App {
     const { autoSwitch } = await this.#client.request('settings.get', {})
     await Promise.race([this.#checked, sleep(LOOK_MS)])
     const items = this.#accounts.map(({ id, info }) => {
-      const limits = (info?.limits ?? []).filter(({ model }) => model === null).map(describeLimit)
+      const all = info?.limits ?? []
+      const general = all.filter(({ model }) => model === null)
+      const limits = (general.length > 0 ? general : all).map(describeLimit)
       const left = limits.map(({ text, resets }) => `${text}${resets && `, ${resets}`}`).join(' · ')
       const description = !info ? 'did not answer' : info.signedIn ? left || 'no limits reported' : 'not signed in'
       return { value: id, label: this.#nameOf(id), description }

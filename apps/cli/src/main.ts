@@ -18,6 +18,7 @@ ${bold('vecdo')}: run coding agents on all your accounts
   vecdo accounts                          what is left on every account
   vecdo accounts add claude "Work"        add an account and sign in with the browser
   vecdo accounts add codex "Work"
+  vecdo accounts add antigravity "Google" there is one login for this computer
   vecdo accounts login <account>          sign in again
   vecdo auto-switch on                    at a limit, go on with the account that has the most left
   vecdo auto-switch off
@@ -256,15 +257,18 @@ async function addAccount(client: EngineClient, [agent, label]: string[]): Promi
   const home = options.default ? { home: null } : options.home ? { home: resolve(options.home) } : {}
   const account = await client.request('account.add', { id: randomUUID(), family: family.data, label, ...home })
   const { info } = await client.request('account.check', { id: account.id })
-  if (info?.signedIn) console.log(`Added ${account.family} ${label}, signed in as ${info.email ?? 'unknown'}.`)
+  if (info?.signedIn) console.log(`Added ${account.family} ${label}, signed in${as(info.email)}.`)
   else await signIn(client, account)
 }
+
+/** Not every CLI says who is signed in. */
+const as = (email?: string | null) => (email ? ` as ${email}` : '')
 
 async function signIn(client: EngineClient, account: Account): Promise<void> {
   console.log(`Your browser opens the sign-in page for ${bold(`${account.family} ${account.label}`)}.`)
   console.log(dim('Sign in there with the right account. If another one is open, sign out of the website first.'))
   const { info } = await client.request('account.login', { id: account.id })
-  console.log(`Signed in as ${info?.email ?? 'unknown'}.`)
+  console.log(`Signed in${as(info?.email)}.`)
 }
 
 function pickAccount(accounts: Account[], wanted = ''): Account {

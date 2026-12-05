@@ -1,7 +1,7 @@
 import { randomBytes } from 'node:crypto'
 import { existsSync, mkdirSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { type Account, type EngineInfo, type Params, RequestError } from '@vecdo/protocol'
+import { type Account, type EngineInfo, FAMILY_NAMES, type Params, RequestError } from '@vecdo/protocol'
 import { Backups } from './backups.ts'
 import { Context } from './context.ts'
 import { Decisions } from './decisions.ts'
@@ -29,6 +29,12 @@ export async function startEngine(
   const context = new Context(store, join(dataDir, 'context'))
   const runner = new Runner({ store, workspaces, context, decisions, adapters, logDir, ...options })
   const addAccount = ({ home, ...account }: Params<'account.add'>): Account => {
+    if (adapters[account.family].hasOneLogin) {
+      const other = store.listAccounts().find((a) => a.family === account.family && a.id !== account.id)
+      if (!other) return store.addAccount({ ...account, home: null })
+      const name = FAMILY_NAMES[account.family]
+      throw new RequestError('invalid', `${name} has one login for this computer, and that is "${other.label}" already`)
+    }
     if (home && !existsSync(home)) throw new RequestError('not_found', `No folder ${home}`)
     const folder = home === undefined ? join(dataDir, 'accounts', account.id) : home
     if (home === undefined) mkdirSync(join(dataDir, 'accounts', account.id), { recursive: true, mode: 0o700 })

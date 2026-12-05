@@ -28,7 +28,7 @@ const scripted = (events: () => AsyncGenerator<AgentEvent>): AgentAdapter => ({
 async function setup(other: AgentAdapter = echoAdapter()) {
   const dataDir = join(temporaryFolder(), 'data')
   const echo = echoAdapter({ delayMs: 0 })
-  const engine = await startEngine(dataDir, { echo, claude: other, codex: echo })
+  const engine = await startEngine(dataDir, { echo, claude: other, codex: echo, antigravity: echo })
   onTestFinished(() => engine.close())
   const client = await connectTo(engine)
   const accounts = { echo: await addAccount(client, 'echo'), other: await addAccount(client, 'claude') }

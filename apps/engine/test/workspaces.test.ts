@@ -10,7 +10,7 @@ import { addAccount, connect, temporaryFolder, temporaryRepository } from './hel
 async function setup() {
   const dataDir = join(temporaryFolder(), 'data')
   const echo = echoAdapter({ delayMs: 0 })
-  const engine = await startEngine(dataDir, { echo, claude: echo, codex: echo })
+  const engine = await startEngine(dataDir, { echo, claude: echo, codex: echo, antigravity: echo })
   onTestFinished(() => engine.close())
   const client = await connect(engine)
   const repository = temporaryRepository()
