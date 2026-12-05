@@ -4,7 +4,6 @@ import { once } from 'node:events'
 import { homedir } from 'node:os'
 import { setTimeout as sleep } from 'node:timers/promises'
 import {
-  CombinedAutocompleteProvider,
   Container,
   isKeyRelease,
   matchesKey,
@@ -46,7 +45,7 @@ import {
   taskName,
   usualAccounts,
 } from '../tasks.ts'
-import { ends, header, Lines, Picker, Prompt } from './parts.ts'
+import { ends, header, Lines, Picker, Prompt, Suggestions } from './parts.ts'
 import { amber, blue, bold, green, quiet, red, strongAmber, strongBlue } from './theme.ts'
 import { duration, Transcript } from './transcript.ts'
 
@@ -167,17 +166,13 @@ class App {
       return this.#task ? 'What next?' : 'What should be done?'
     })
     this.#prompt.onSubmit = (text) => this.#submit(text)
-    const commands = this.#commands.flatMap(({ name, aliases = [], argument, description, complete }) => {
+    const commands = this.#commands.map(({ name, aliases, argument, description, complete }) => {
       // Suggestions that cannot be found, also when the engine is gone, are no suggestions. Nobody waits for the error.
       const getArgumentCompletions =
         complete && (async (prefix: string) => (await Promise.resolve(complete(prefix)).catch(() => null)) ?? null)
-      const named = (alias: string, text: string) => ({ name: alias, description: text, getArgumentCompletions })
-      return [
-        { ...named(name, description), argumentHint: argument },
-        ...aliases.map((alias) => named(alias, `same as /${name}`)),
-      ]
+      return { name, description, argumentHint: argument, getArgumentCompletions, aliases }
     })
-    this.#prompt.setAutocompleteProvider(new CombinedAutocompleteProvider(commands, this.#folder))
+    this.#prompt.setAutocompleteProvider(new Suggestions(commands, this.#folder))
     this.#slot.addChild(this.#prompt)
   }
 
@@ -685,8 +680,8 @@ class App {
       ['ctrl+d', 'leave'],
     ]
     const commands = this.#commands.map(({ name, aliases = [], argument = '', description }) => [
-      [`/${name}`, ...aliases.map((alias) => `/${alias}`)].join(' ') + (argument && ` ${argument}`),
-      description,
+      `/${name}${argument && ` ${argument}`}`,
+      aliases.length > 0 ? `${description} (also ${aliases.join(', ')})` : description,
     ])
     const width = Math.max(...[...keys, ...commands].map(([key = '']) => key.length)) + 2
     const rows = [...keys, ...commands].map(([key = '', what]) => `${key.padEnd(width)}${quiet(what ?? '')}`)

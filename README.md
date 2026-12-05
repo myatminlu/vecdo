@@ -26,7 +26,7 @@ Write what should be done and press enter. Type `/` for the commands, `?` for th
 
 | Command | What it does |
 |---|---|
-| `/tasks`, `/new` | open another task, start one |
+| `/tasks`, `/new` | open another task (also with `/resume`), start one |
 | `/account`, `/model`, `/effort` | choose with a list, or name it: `/model opus`, `/effort high` |
 | `/status`, `/diff` | where the task is, and what it has changed, also what is not committed |
 | `/stop`, `/retry`, `/continue`, `/undo` | stop the agent, send the last message again, go on after an interruption, put the files back |
@@ -34,7 +34,7 @@ Write what should be done and press enter. Type `/` for the commands, `?` for th
 | `/copy`, `/clear` | copy the last answer, clear the screen (also ctrl+l) |
 | `/rules`, `/style`, `/memory`, `/notes` | what agents follow and know |
 | `/skills`, `/mcp` | the skills and the MCP servers every agent gets |
-| `/exit`, `/quit` | leave. The tasks keep running |
+| `/exit` | leave, also with `/quit`. The tasks keep running |
 
 ↑ brings back earlier messages, tab completes names.
 

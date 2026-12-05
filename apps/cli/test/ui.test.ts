@@ -414,10 +414,20 @@ test('an API key is shown with its budget and is never used without being chosen
   await sees('API key, $8.50 left')
 })
 
-test('/exit and /quit both leave, and the task keeps running', async () => {
+test('/exit is one command that "quit" finds too, and the task keeps running', async () => {
   const { open, connect } = await setup({ delayMs: 200 })
+  const first = await open()
+  first.terminal.type('/')
+  await first.sees(/→ tasks +\[task\] — open another task \(also resume\)/)
+  first.terminal.type('qu')
+  await first.sees(/→ exit +leave, tasks keep running \(also quit\)/)
+  expect(await first.text()).not.toMatch(/^ +(→ +)?quit /m) // not a command of its own
+  first.terminal.type('\x15') // clear the line
+  first.terminal.type('x') // a word closes the list
+  await vi.waitFor(async () => expect(await first.text()).not.toContain('→ exit'))
+  first.terminal.type('\x7f')
   for (const command of ['/exit', '/quit']) {
-    const { sees, send, left } = await open()
+    const { sees, send, left } = command === '/exit' ? first : await open()
     await send(`long ${command} one two three four five six seven eight nine ten`)
     await sees('esc to stop')
     await send(command)
@@ -425,6 +435,10 @@ test('/exit and /quit both leave, and the task keeps running', async () => {
   }
   const chats = await (await connect()).request('chat.list', {})
   expect(chats.map((chat) => chat.lastTurn?.status)).toEqual(['running', 'running'])
+  // Another word for a command completes its argument like the command itself.
+  const { terminal, sees } = await open()
+  terminal.type('/resume long-q')
+  await sees(/→ long-quit-one-two-three +running/)
 })
 
 test('the effort is chosen with a list or a word, shown, and sent with the message', async () => {
