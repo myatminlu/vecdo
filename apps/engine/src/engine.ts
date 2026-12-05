@@ -6,6 +6,7 @@ import { type Account, type EngineInfo, FAMILY_NAMES, type Params, RequestError 
 import { Backups } from './backups.ts'
 import { Context } from './context.ts'
 import { Decisions } from './decisions.ts'
+import { type Guard, hostGuard } from './guard.ts'
 import { Hub } from './hub.ts'
 import { McpServers } from './mcp-servers.ts'
 import { type Adapters, Runner } from './runner.ts'
@@ -26,13 +27,21 @@ interface Options {
   userSkills?: string | null
   /** Opens a page in the browser, for the sign-in of an MCP server. */
   openBrowser?: (url: string) => Promise<void>
+  /** The data guard for the checks of projects. The adapters have it as well. */
+  guard?: Guard
 }
 
 /** Starts an engine that keeps everything it stores in `dataDir`. */
 export async function startEngine(
   dataDir: string,
   adapters: Adapters,
-  { secrets = hostSecrets(), userSkills = null, openBrowser = openInBrowser, ...options }: Options = {},
+  {
+    secrets = hostSecrets(),
+    userSkills = null,
+    openBrowser = openInBrowser,
+    guard = hostGuard(),
+    ...options
+  }: Options = {},
 ): Promise<Engine> {
   const logDir = join(dataDir, 'logs')
   mkdirSync(logDir, { recursive: true, mode: 0o700 })
@@ -55,6 +64,7 @@ export async function startEngine(
     secrets,
     skills,
     hub,
+    guard,
     logDir,
     ...options,
   })

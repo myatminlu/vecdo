@@ -1,4 +1,4 @@
-import type { Turn, TurnEvent } from '@vecdo/protocol'
+import type { Check, Turn, TurnEvent } from '@vecdo/protocol'
 
 // What the engine says to agents. It is together in one file, because these texts refer to each other.
 
@@ -30,9 +30,15 @@ export interface Rules {
 }
 
 /** Everything an agent is told before the conversation. Each adapter passes it on in the way of its CLI. */
-export function instructions(notes: Notes | null, rules: Rules): string {
-  return [WORK, notes && aboutNotes(notes), RULES, ...sections(rules)].filter(Boolean).join('\n\n')
+export function instructions(notes: Notes | null, rules: Rules, checks: Check[] = []): string {
+  return [WORK, aboutChecks(checks), notes && aboutNotes(notes), RULES, ...sections(rules)].filter(Boolean).join('\n\n')
 }
+
+const aboutChecks = (checks: Check[]) =>
+  checks.length > 0 &&
+  `# Checks
+When you have changed something, Vecdo runs these commands in your workspace and gives you what fails. Run them yourself before you end:
+${checks.map(({ command }) => `- \`${command}\``).join('\n')}`
 
 // Without this, Codex follows the instructions it was started with more than a later message.
 const RULES = `# Rules of the user
@@ -104,6 +110,30 @@ export function cutOff(whose: 'Your' | 'The', { status }: Turn, events: TurnEven
   }[status]
   return note(`${whose} last turn was cut off ${why}.${unknown}`)
 }
+
+// ---- The checks of the quality gate ----
+
+const OUTPUT_LINES = 80
+
+/** For the agent, after it ended and the checks failed. `words` is what the user said about it. */
+export function checksFailed(failed: (Check & { output: string })[], words: string): string {
+  const reports = failed.map(({ name, command, output }) => {
+    const lines = output.split('\n')
+    const end = lines.slice(-OUTPUT_LINES).join('\n')
+    return `## ${name}: \`${command}\`\n${lines.length > OUTPUT_LINES ? '…\n' : ''}${end || '(no output)'}`
+  })
+  return `The checks of the project failed after your work. Vecdo ran them itself:
+
+${reports.join('\n\n')}
+
+Find the cause and fix it. Do not weaken, skip or remove a check to make it pass. When a check itself is wrong, say why in your answer. Run the failing check yourself before you end.${words ? `\n\nThe user says: ${words}` : ''}`
+}
+
+/** The question to the user after the agent has tried several times. */
+export const checksStillFail = (tries: number, names: string) =>
+  `The checks still fail after ${tries} tries to fix them: ${names}. What now?`
+export const CHECKS_AGAIN = 'Try again'
+export const CHECKS_STOP = 'Stop and leave it as it is'
 
 /** For a turn that goes on by itself. */
 export const goOn = (why: string, events: TurnEvent[]) =>

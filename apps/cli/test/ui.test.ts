@@ -43,7 +43,8 @@ async function setup({ delayMs = 0, accounts = ['Parrot', 'Magpie'], claude = ec
   const userSkills = join(folder, 'skills')
   mkdirSync(join(userSkills, 'review'), { recursive: true })
   writeFileSync(join(userSkills, 'review/SKILL.md'), '---\nname: review\ndescription: Reviews a change.\n---\n')
-  const options = { secrets, userSkills }
+  // Checks run without the data guard here, because it only exists on macOS.
+  const options = { secrets, userSkills, guard: (command: string[]) => command }
   const start = () => startEngine(join(folder, 'data'), { echo, claude, codex: echo, antigravity: echo }, options)
   const engines = [await start()]
   onTestFinished(async () => {
@@ -336,7 +337,7 @@ test('work that was cut off is offered, and rules can be changed', async () => {
   await restart()
   await expect(first.left).rejects.toThrow('The engine was stopped')
 
-  const { terminal, sees, send } = await open({ edit: async (text) => `${text}Use tabs.` })
+  const { terminal, sees, send, text } = await open({ edit: async (words) => `${words}Use tabs.` })
   await sees(/1 cut off · \/continue/)
   await send('/continue')
   await sees(/── ask-which-day-monday ─/)
@@ -348,7 +349,8 @@ test('work that was cut off is offered, and rules can be changed', async () => {
   await send('/undo')
   await sees('Undone.')
   terminal.type('?')
-  await sees(/shift\+enter +new line/)
+  await sees(/\/exit +leave, tasks keep running \(also quit\)/)
+  expect(await text(true)).toMatch(/shift\+enter +new line/) // the help is longer than the screen
 })
 
 test.each([12, 30, 49, 200])('a terminal that is %i columns wide works', async (columns) => {
@@ -563,6 +565,39 @@ test('accounts, models and tasks can be named after the command, with suggestion
   await sees(/At a limit +go on with the account of the same agent/)
   await send('/budget 5')
   await sees('Only API keys have a budget.')
+})
+
+test('the checks that the engine runs itself are shown as they happen', async () => {
+  // Writes a bug, and fixes it when the checks report it.
+  const writer: AgentAdapter = {
+    ...echoAdapter(),
+    run({ text, cwd }) {
+      writeFileSync(join(cwd, 'code.txt'), text.startsWith('The checks of the project failed') ? 'fixed' : 'one bug')
+      return {
+        stop() {},
+        events: (async function* () {
+          yield { type: 'text.delta' as const, text: 'Written.' }
+          yield { type: 'turn.finished' as const }
+        })(),
+      }
+    },
+  }
+  const { open, add, connect } = await setup({ accounts: [], claude: writer })
+  await add('claude', 'Writer')
+  const client = await connect()
+  const [project] = await client.request('project.list', {})
+  const noBugs = `node -e "if (require('fs').readFileSync('code.txt', 'utf8').includes('bug')) { console.error('code.txt has a bug'); process.exit(1) }"`
+  const { sees, send } = await open()
+  await send('/checks')
+  await sees('No checks were found in this project.')
+  const { id: projectId } = project ?? (await client.request('project.list', {}))[0] ?? { id: '' }
+  await client.request('checks.set', { projectId, checks: [{ name: 'test', command: noBugs }] })
+  await send('Write the code')
+  await sees(/◆ Check test: node .*\n +└ failed · [\d.]+ s\n +code\.txt has a bug\n/s)
+  await sees('A check failed (test), so the agent fixes it.')
+  await sees(/└ passed · [\d.]+ s\n\n +Done in/s)
+  await send('/checks')
+  await sees(/Set by you\. They run after an agent has changed something, .*\n +test: node -e/s)
 })
 
 test('/skills and /mcp show what every agent gets', async () => {

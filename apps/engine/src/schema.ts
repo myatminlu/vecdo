@@ -1,4 +1,4 @@
-import type { AccountInfo, DecisionOption, TurnEvent } from '@vecdo/protocol'
+import type { AccountInfo, Check, DecisionOption, TurnEvent } from '@vecdo/protocol'
 import { sql } from 'drizzle-orm'
 import { index, integer, primaryKey, real, sqliteTable, text, uniqueIndex } from 'drizzle-orm/sqlite-core'
 
@@ -29,6 +29,8 @@ export const projects = sqliteTable('project', {
   name: text().notNull(),
   path: text().notNull().unique(),
   createdAt: integer('created_at').notNull(),
+  /** What the user has set. `null`: found in the project. */
+  checks: text({ mode: 'json' }).$type<Check[]>(),
 })
 
 export const workspaces = sqliteTable(

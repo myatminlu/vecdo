@@ -13,7 +13,7 @@ import {
 } from 'node:fs'
 import { basename, dirname, join, resolve } from 'node:path'
 import { promisify } from 'node:util'
-import { type ContextFile, type Params, type Project, RequestError, type Turn } from '@vecdo/protocol'
+import { type Check, type ContextFile, type Params, type Project, RequestError, type Turn } from '@vecdo/protocol'
 import { instructions, type Notes, type Rules } from './instructions.ts'
 import { brief, conversation, decisionLog, progress, taskList } from './reports.ts'
 import type { Store } from './store.ts'
@@ -47,11 +47,14 @@ export class Context {
   }
 
   /** Brings the notes of a task up to date. Agents may only change those in `writable`. */
-  async prepare(workspaceId: string): Promise<{ instructions: string; notes: Notes; writable: string[] }> {
+  async prepare(
+    workspaceId: string,
+    checks: Check[] = [],
+  ): Promise<{ instructions: string; notes: Notes; writable: string[] }> {
     const { workspace, project, folders } = this.#find(workspaceId)
     await this.refresh(workspaceId)
     const notes = await link(workspace.path, folders)
-    return { instructions: instructions(notes, this.#rules(project)), notes, writable: [folders.task] }
+    return { instructions: instructions(notes, this.#rules(project), checks), notes, writable: [folders.task] }
   }
 
   /** Writes the notes that are made from the work log. */

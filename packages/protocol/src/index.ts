@@ -46,8 +46,9 @@ export const AgentEvent = z.discriminatedUnion('type', [
   z.object({ type: z.literal('turn.finished') }),
   z.object({
     type: z.literal('turn.failed'),
-    // "limit" means the account has used up its plan for now.
-    reason: z.enum(['limit', 'auth', 'model_unavailable', 'crashed', 'other']),
+    // "limit" means the account has used up its plan for now. "checks": the checks of the project still fail, and the
+    // user has decided to stop.
+    reason: z.enum(['limit', 'auth', 'model_unavailable', 'crashed', 'checks', 'other']),
     message: z.string(),
   }),
 ])
@@ -71,6 +72,16 @@ export const TurnEvent = z.discriminatedUnion('type', [
   z.object({ type: z.literal('turn.undone') }),
   z.object({ type: z.literal('decision.asked'), decisionId: Id, title: z.string() }),
   z.object({ type: z.literal('decision.answered'), decisionId: Id, answer: z.string() }),
+  // The engine runs a check of the project itself, after the agent has changed something.
+  z.object({ type: z.literal('check.started'), name: z.string(), command: z.string() }),
+  z.object({
+    type: z.literal('check.finished'),
+    name: z.string(),
+    ok: z.boolean(),
+    seconds: z.number(),
+    /** The end of what it printed, when it failed. */
+    output: z.string(),
+  }),
 ])
 export type TurnEvent = z.infer<typeof TurnEvent>
 
@@ -317,6 +328,17 @@ export const McpServer = z.object({
 })
 export type McpServer = z.infer<typeof McpServer>
 
+/** A command that tells whether the work is good, like the tests. Run by the engine, not by the agent. */
+export const Check = z.object({
+  name: z.string().trim().min(1).max(100),
+  command: z.string().trim().min(1).max(2_000),
+})
+export type Check = z.infer<typeof Check>
+
+/** The checks of a project. `automatic`: found in the project, because the user has set none. */
+export const ProjectChecks = z.object({ checks: z.array(Check), automatic: z.boolean() })
+export type ProjectChecks = z.infer<typeof ProjectChecks>
+
 /** Written by the engine to `engine.json` in its data folder. Readable by the owner only. */
 export const EngineInfo = z.object({ url: z.string(), token: z.string(), pid: z.int() })
 export type EngineInfo = z.infer<typeof EngineInfo>
@@ -397,6 +419,13 @@ export const methods = {
   'context.write': {
     params: z.object({ projectId: Id.optional(), name: z.string(), text: z.string().max(50_000) }),
     result: ContextFile,
+  },
+  /** The checks that run after an agent has changed something in a task of the project. */
+  'checks.get': { params: z.object({ projectId: Id }), result: ProjectChecks },
+  /** `null` finds them in the project again, an empty list runs none. */
+  'checks.set': {
+    params: z.object({ projectId: Id, checks: z.array(Check).max(20).nullable() }),
+    result: ProjectChecks,
   },
   /** The skills of the user, and with `projectId` also those of the project. A project skill wins over one of the same name. */
   'skill.list': { params: z.object({ projectId: Id.optional() }), result: z.array(Skill) },

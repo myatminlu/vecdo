@@ -120,6 +120,8 @@ class Connection {
       'turn.undo': ({ id }) => runner.undo(id),
       'context.read': (params) => context.read(params),
       'context.write': (params) => context.write(params),
+      'checks.get': ({ projectId }) => runner.checks(projectId),
+      'checks.set': ({ projectId, checks }) => runner.setChecks(projectId, checks),
       'skill.list': ({ projectId }) => skills.list(projectId ? store.getProject(projectId).path : null),
       'mcp.list': () => mcp.list(),
       'mcp.add': (params) => mcp.add(params),

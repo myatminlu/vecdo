@@ -1,6 +1,6 @@
 import { Container, Markdown, Spacer, Text } from '@earendil-works/pi-tui'
 import { type ChatEvent, EFFORT_NAMES, type Effort, type TurnEvent } from '@vecdo/protocol'
-import { dollars, VERBS } from '../print.ts'
+import { dollars, lastLines, VERBS } from '../print.ts'
 import { Lines, spokenText } from './parts.ts'
 import { amber, blue, bold, green, markdownTheme, quiet, red } from './theme.ts'
 
@@ -104,6 +104,21 @@ export class Transcript extends Container {
       case 'notice':
         this.say(event.text)
         break
+      case 'check.started':
+        this.#lastTool = `check ${event.name}`
+        this.#tool(`  ${blue('◆')} ${quiet(`Check ${event.name}: ${event.command}`)}`)
+        break
+      case 'check.finished': {
+        // Right below it when nothing came in between, otherwise with the name.
+        const name = this.#lastTool === `check ${event.name}` ? '' : ` ${event.name}`
+        const took = `${event.seconds} s`
+        if (event.ok) this.#tool(`  ${green('└ passed')}${quiet(`${name} · ${took}`)}`)
+        else {
+          this.#tool(`  ${red('└ failed')}${quiet(`${name} · ${took}`)}`)
+          this.#tool(quiet(lastLines(event.output, 12)))
+        }
+        break
+      }
       case 'turn.undone':
         this.say('Undone. The files are as they were before the last message.')
         break

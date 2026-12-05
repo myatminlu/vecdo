@@ -2,7 +2,7 @@
 
 A local-first desktop app that runs many coding agents at once, on several accounts, and moves work between accounts without losing it.
 
-**Status:** early development, macOS only. Claude Code and Codex work on several accounts at the same time, and Antigravity on one, each task in its own git worktree. When an account reaches its limit, another one of the same kind goes on with the full context. A task can also move between the three agents, then the other one goes on from the notes of the task. Every agent on every account sees the same skills and the same MCP tools. Agents ask before they push, publish, deploy or delete data, and every message can be undone. Work that was cut off goes on where it stopped. All of it can be used in the terminal, there is no app to click on yet.
+**Status:** early development, macOS only. Claude Code and Codex work on several accounts at the same time, and Antigravity on one, each task in its own git worktree. When an account reaches its limit, another one of the same kind goes on with the full context. A task can also move between the three agents, then the other one goes on from the notes of the task. Every agent on every account sees the same skills and the same MCP tools. After an agent has changed something, Vecdo runs the tests and other checks of the project itself and gives the agent what fails. Agents ask before they push, publish, deploy or delete data, and every message can be undone. Work that was cut off goes on where it stopped. All of it can be used in the terminal, there is no app to click on yet.
 
 ## Try it
 
@@ -33,12 +33,26 @@ Write what should be done and press enter. Type `/` for the commands, `?` for th
 | `/decisions` | what agents wait for in all tasks |
 | `/copy`, `/clear` | copy the last answer, clear the screen (also ctrl+l) |
 | `/rules`, `/style`, `/memory`, `/notes` | what agents follow and know |
+| `/checks` | what Vecdo runs itself after an agent has changed something |
 | `/skills`, `/mcp` | the skills and the MCP servers every agent gets |
 | `/exit` | leave, also with `/quit`. The tasks keep running |
 
 ↑ brings back earlier messages, tab completes names.
 
 The same works without the screen, for scripts: `vecdo new "Fix the login error" -e high`, `vecdo tasks`, `vecdo answer <task> <answer>`, `vecdo diff <task>`, `vecdo continue`. `vecdo --help` shows all. Going on with another account at a limit is off until you run `vecdo auto-switch on`. Read what your provider says about that first: the terms of OpenAI forbid going around limits, and an account could be blocked.
+
+## Checks
+
+An agent saying that the tests pass is not enough. After a message in which an agent has changed something, Vecdo runs the checks of the project itself, in the data guard, and shows each result in the chat. What fails goes back to the agent, with the end of the output. After three tries you decide whether it goes on, also in your own words.
+
+The checks are found in the project: the script `check` of `package.json`, or else `lint`, `typecheck`, `test` and `build`, run with the package manager of its lock file, and `cargo test`, `go vet` and `go test`, or `make check`. Missing packages are installed first. Agents are told the commands, so that they run them themselves before they end.
+
+```bash
+vecdo checks                          # what runs for the repository you are in
+vecdo checks set "pnpm check"         # your own, one or more commands
+vecdo checks off                      # none
+vecdo checks auto                     # found in the project again
+```
 
 ## Skills and MCP servers
 

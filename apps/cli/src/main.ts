@@ -9,6 +9,7 @@ import { stopEngine, useEngine } from './engine.ts'
 import {
   bold,
   describeBudget,
+  describeChecks,
   describeServers,
   describeSkills,
   dim,
@@ -54,6 +55,11 @@ ${bold('vecdo')}: run coding agents on all your accounts
   vecdo edit memory                       what agents have learned about this repository
   vecdo notes                             all that agents know about this repository
   vecdo notes <task>                      what was asked and done in a task
+
+  vecdo checks                            the checks Vecdo runs itself after an agent has changed something
+  vecdo checks set "<command>" ...        your own checks for this repository, like: vecdo checks set "pnpm check"
+  vecdo checks auto                       find them in the repository again
+  vecdo checks off                        run none
 
   vecdo skills                            the skills every agent sees, from ~/.agents/skills and the repository
   vecdo mcp                               the MCP servers whose tools every agent gets
@@ -192,6 +198,17 @@ const commands: Record<string, (client: EngineClient, args: string[]) => Promise
     for (const { name, text } of files.filter(({ text }) => text.trim())) {
       console.log(`\n${dim(`--- ${name}`)}\n${text.trim()}`)
     }
+  },
+
+  async checks(client, [action, ...commands]) {
+    const { id: projectId } = await projectAt(client, options.project ?? '.')
+    if (action === 'set' && commands.length === 0) throw new Error('Say what to run: vecdo checks set "npm test"')
+    const checks = { set: commands.map((command) => ({ name: command, command })), auto: null, off: [] }
+    if (action && !Object.hasOwn(checks, action)) throw new Error(`Unknown: checks ${action}`)
+    const result = action
+      ? await client.request('checks.set', { projectId, checks: checks[action as keyof typeof checks] })
+      : await client.request('checks.get', { projectId })
+    for (const line of describeChecks(result)) console.log(line)
   },
 
   async skills(client) {
