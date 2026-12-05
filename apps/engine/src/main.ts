@@ -21,6 +21,7 @@ const engine = await startEngine(dataDir, adapters, {
   userSkills: join(homedir(), '.agents', 'skills'),
   guard,
   defaultLogins: true,
+  titles: true,
 })
 console.log(`${APP.name} engine is listening on ${engine.url}, data in ${dataDir}`)
 
