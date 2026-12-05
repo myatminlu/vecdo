@@ -97,7 +97,7 @@ test('claude: the chats of a login, without the agents it started and the comman
   write('a/subagents/e.jsonl', [{ type: 'user', cwd: '/work', message: { content: 'deeper' } }])
   const account = {
     ...{ id: randomUUID(), family: 'claude' as const, label: 'x', home, kind: 'login' as const, budget: null },
-    ...{ spent: 0, createdAt: 0, info: null, checkedAt: null },
+    ...{ spent: 0, createdAt: 0, info: null, checkedAt: null, removedAt: null },
   }
   const chats = await adapter.chats(account)
   expect(chats.map(({ sessionId, title, cwd, file }) => [sessionId, title, cwd, file]).sort()).toEqual([

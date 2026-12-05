@@ -35,6 +35,8 @@ const TOOL_TIMEOUT_SECONDS = 24 * 60 * 60
 
 export class CodexAdapter implements AgentAdapter {
   readonly #options: Options
+  /** The program the user has chosen, `null` to look for it. */
+  #chosen: string | null = null
 
   constructor(options: Options) {
     this.#options = options
@@ -92,7 +94,11 @@ export class CodexAdapter implements AgentAdapter {
   }
 
   detect() {
-    return detectCli('codex')
+    return detectCli('codex', this.#chosen)
+  }
+
+  useCli(path: string | null): void {
+    this.#chosen = path
   }
 
   /**
@@ -140,7 +146,7 @@ export class CodexAdapter implements AgentAdapter {
   }
 
   #cli(): string[] {
-    return this.#options.command ?? [findCli('codex')]
+    return this.#options.command ?? [findCli('codex', this.#chosen)]
   }
 
   #command(more: string[] = []): string[] {

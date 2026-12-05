@@ -50,6 +50,7 @@ async function setup({
   const echo = echoAdapter({ delayMs })
   const secrets = {
     save: async () => {},
+    remove: async () => {},
     command: () => 'echo key',
     saveText: async () => {},
     readText: async () => null,

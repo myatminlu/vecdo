@@ -192,7 +192,9 @@ test('what a reviewer makes is removed, because it may only look', async () => {
 test('reviews are on at first, and only a login can review', async () => {
   const worker = agent(() => ({ say: 'Done.' }))
   const { client, reviewerId } = await setup(worker)
-  expect(await client.request('settings.get', {})).toEqual({ autoSwitch: false, review: true, reviewer: null })
+  expect(await client.request('settings.get', {})).toEqual({
+    ...{ autoSwitch: false, review: true, reviewer: null, cliPaths: {} },
+  })
   const key = await client.request('account.add', {
     ...{ id: randomUUID(), family: 'claude', label: 'Key' },
     key: { secret: 'sk-ant-api03-good', budget: 5 },

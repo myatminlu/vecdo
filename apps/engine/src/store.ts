@@ -1,3 +1,5 @@
+import { accessSync, constants } from 'node:fs'
+import { isAbsolute } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import {
   type Account,
@@ -19,7 +21,7 @@ import {
   type Workspace,
 } from '@vecdo/protocol'
 import Database from 'better-sqlite3'
-import { and, asc, desc, eq, gt, gte, type like, max, or, sql, sum } from 'drizzle-orm'
+import { and, asc, desc, eq, gt, gte, isNull, type like, max, or, sql, sum } from 'drizzle-orm'
 import { drizzle } from 'drizzle-orm/better-sqlite3'
 import { migrate } from 'drizzle-orm/better-sqlite3/migrator'
 import {
@@ -130,16 +132,24 @@ export class Store {
   getSettings(): Settings {
     const changed = this.#db.select().from(settings).all()
     // Going around a limit by itself may break the terms of a provider, so the user has to turn it on.
-    const defaults = { autoSwitch: false, review: true, reviewer: null }
+    const defaults = { autoSwitch: false, review: true, reviewer: null, cliPaths: {} }
     return Settings.parse({ ...defaults, ...Object.fromEntries(changed.map((row) => [row.key, row.value])) })
   }
 
   changeSettings(changes: Params<'settings.set'>): Settings {
-    const { reviewer } = changes
+    const { reviewer, cliPaths = {} } = changes
     if (reviewer) {
-      const account = this.getAccount(reviewer.accountId)
+      const account = this.usableAccount(reviewer.accountId)
       // A key would be charged for a review the user did not choose to pay for in each task.
       if (account.kind === 'key') throw new RequestError('invalid', `"${account.label}" is an API key. Choose a login.`)
+    }
+    for (const [family, path] of Object.entries(cliPaths)) {
+      if (!isAbsolute(path)) throw new RequestError('invalid', `Give the whole path of the program for ${family}`)
+      try {
+        accessSync(path, constants.X_OK)
+      } catch {
+        throw new RequestError('not_found', `There is no program at ${path}`)
+      }
     }
     for (const [key, value] of Object.entries(changes)) {
       if (value === undefined) continue
@@ -179,6 +189,13 @@ export class Store {
     return this.#withSpent(found('account', id, this.#db.select().from(accounts).where(eq(accounts.id, id)).get()))
   }
 
+  /** An account that can still be used, not one that was removed. */
+  usableAccount(id: string): Account {
+    const account = this.getAccount(id)
+    if (account.removedAt) throw new RequestError('invalid', `"${account.label}" was removed`)
+    return account
+  }
+
   #withSpent(account: typeof accounts.$inferSelect): Account {
     if (account.kind === 'login') return { ...account, spent: 0 }
     const now = new Date()
@@ -201,9 +218,27 @@ export class Store {
     this.#accountChanged(id)
   }
 
-  listAccounts(): Account[] {
-    const rows = this.#db.select().from(accounts).orderBy(asc(accounts.createdAt)).all()
+  /** Those that were removed only with `removed`. */
+  listAccounts({ removed = false } = {}): Account[] {
+    const rows = this.#db
+      .select()
+      .from(accounts)
+      .where(removed ? undefined : isNull(accounts.removedAt))
+      .orderBy(asc(accounts.createdAt))
+      .all()
     return rows.map((account) => this.#withSpent(account))
+  }
+
+  renameAccount(id: string, label: string): Account {
+    this.usableAccount(id)
+    this.#db.update(accounts).set({ label }).where(eq(accounts.id, id)).run()
+    return this.#accountChanged(id)
+  }
+
+  /** Only marks it, because turns, costs and decisions keep referring to it. */
+  removeAccount(id: string): void {
+    this.#db.update(accounts).set({ removedAt: Date.now() }).where(eq(accounts.id, id)).run()
+    this.#changed({ kind: 'removed', what: 'account', id })
   }
 
   /** Adding the same folder again returns the project it already is. */

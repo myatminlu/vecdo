@@ -117,7 +117,7 @@ export class Runner {
 
   /** Asks the CLI about the account and keeps the answer. */
   async check(id: string): Promise<Account> {
-    const account = this.#store.getAccount(id)
+    const account = this.#store.usableAccount(id)
     try {
       const keyCommand = account.kind === 'key' ? this.#secrets.command(id) : null
       return this.#store.saveAccountInfo(id, await this.#adapters[account.family].check(account, keyCommand))
@@ -128,7 +128,7 @@ export class Runner {
   }
 
   async login(id: string): Promise<Account> {
-    const account = this.#store.getAccount(id)
+    const account = this.#store.usableAccount(id)
     if (account.kind === 'key')
       throw new RequestError('invalid', `"${account.label}" uses an API key, it has no sign-in`)
     await this.#adapters[account.family].login(account)
@@ -141,7 +141,7 @@ export class Runner {
     const existing = this.#store.findTurn(params.id)
     if (existing) return existing
     if (this.#closing) throw new RequestError('busy', 'The engine is shutting down')
-    const account = this.#store.getAccount(params.accountId)
+    const account = this.#store.usableAccount(params.accountId)
     const known = account.info?.models.find((m) => m.id === params.model)
     if (params.effort && known && !known.efforts.includes(params.effort)) {
       throw new RequestError('invalid', `${known.name} has no effort "${params.effort}"`)

@@ -52,6 +52,8 @@ const TOOL_TIMEOUT_MS = 24 * 60 * 60_000
 export class ClaudeAdapter implements AgentAdapter {
   readonly keyPattern = /^sk-ant-(?!admin)[\w-]+$/
   readonly #options: Options
+  /** The program the user has chosen, `null` to look for it. */
+  #chosen: string | null = null
 
   constructor(options: Options) {
     this.#options = options
@@ -151,7 +153,11 @@ export class ClaudeAdapter implements AgentAdapter {
   }
 
   detect() {
-    return detectCli('claude')
+    return detectCli('claude', this.#chosen)
+  }
+
+  useCli(path: string | null): void {
+    this.#chosen = path
   }
 
   /** The conversations in the folder of the login. Each is a file of its own, below a name made from its folder. */
@@ -179,7 +185,7 @@ export class ClaudeAdapter implements AgentAdapter {
   }
 
   #command(): string[] {
-    return this.#options.command ?? [findCli('claude')]
+    return this.#options.command ?? [findCli('claude', this.#chosen)]
   }
 }
 

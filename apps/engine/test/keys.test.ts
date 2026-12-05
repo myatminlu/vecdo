@@ -19,6 +19,7 @@ async function setup() {
   const kept = new Map<string, string>()
   const secrets: Secrets = {
     save: async (id, secret) => void kept.set(id, secret),
+    remove: async (id) => void kept.delete(id),
     command: (id) => `echo ${kept.get(id)}`,
     saveText: async () => {},
     readText: async () => null,

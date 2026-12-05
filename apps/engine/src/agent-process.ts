@@ -89,11 +89,14 @@ export function cleanEnv(extra: Record<string, string>): Record<string, string |
   return { ...Object.fromEntries(inherited), ...extra }
 }
 
-/** Where a CLI is and the version it says, `null` when it is not installed. */
-export async function detectCli(name: string): Promise<{ path: string; version: string | null } | null> {
+/** Where a CLI is and the version it says, `null` when it is not installed or the chosen program is gone. */
+export async function detectCli(
+  name: string,
+  chosen: string | null = null,
+): Promise<{ path: string; version: string | null } | null> {
   let path: string
   try {
-    path = findCli(name)
+    path = findCli(name, chosen)
   } catch {
     return null
   }
@@ -103,8 +106,19 @@ export async function detectCli(name: string): Promise<{ path: string; version: 
   return { path, version: /\d+\.\d+\.\d+[\w.-]*/.exec(said)?.[0] ?? null }
 }
 
-/** Finds an installed CLI, also when the app was not started from a terminal and `PATH` is short. */
-export function findCli(name: string): string {
+/**
+ * Finds an installed CLI, also when the app was not started from a terminal and `PATH` is short. A program that the user
+ * has chosen is used as it is. When it is gone, nothing else is used in its place.
+ */
+export function findCli(name: string, chosen: string | null = null): string {
+  if (chosen) {
+    try {
+      accessSync(chosen, constants.X_OK)
+      return chosen
+    } catch {
+      throw new RequestError('not_found', `The program chosen for ${name} is not at ${chosen} any more`)
+    }
+  }
   const folders = [
     ...(process.env.PATH ?? '').split(delimiter),
     join(homedir(), '.local/bin'),
