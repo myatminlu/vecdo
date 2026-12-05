@@ -1,4 +1,4 @@
-import type { AccountInfo, Check, DecisionOption, TurnEvent } from '@vecdo/protocol'
+import type { AccountInfo, Check, DecisionOption, FoundChat, TurnEvent } from '@vecdo/protocol'
 import { sql } from 'drizzle-orm'
 import { index, integer, primaryKey, real, sqliteTable, text, uniqueIndex } from 'drizzle-orm/sqlite-core'
 
@@ -58,6 +58,8 @@ export const chats = sqliteTable(
       .references(() => workspaces.id),
     title: text().notNull(),
     createdAt: integer('created_at').notNull(),
+    /** The chat of a CLI that this one continues. Its first turn takes over that conversation. */
+    continues: text({ mode: 'json' }).$type<FoundChat>(),
   },
   (t) => [index('chat_workspace').on(t.workspaceId)],
 )

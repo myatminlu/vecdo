@@ -34,12 +34,27 @@ Write what should be done and press enter. Type `/` for the commands, `?` for th
 | `/copy`, `/clear` | copy the last answer, clear the screen (also ctrl+l) |
 | `/rules`, `/style`, `/memory`, `/notes` | what agents follow and know |
 | `/checks`, `/review` | what Vecdo runs itself after an agent has changed something, and the review in a clean session |
+| `/import`, `/chats` | bring in a repository that has chats of Claude Code or Codex, and go on with one of its chats |
 | `/skills`, `/mcp` | the skills and the MCP servers every agent gets |
 | `/exit` | leave, also with `/quit`. The tasks keep running |
 
 ↑ brings back earlier messages, tab completes names.
 
 The same works without the screen, for scripts: `vecdo new "Fix the login error" -e high`, `vecdo tasks`, `vecdo answer <task> <answer>`, `vecdo diff <task>`, `vecdo continue`. `vecdo --help` shows all. Going on with another account at a limit is off until you run `vecdo auto-switch on`. Read what your provider says about that first: the terms of OpenAI forbid going around limits, and an account could be blocked.
+
+## Work from before Vecdo
+
+The chats you had with Claude Code and Codex come along. The first time, the screen offers them by itself.
+
+```bash
+vecdo agents                          # the CLIs on this computer, and whether they are signed in
+vecdo import                          # the repositories with chats, one line each with its worktrees
+vecdo import shop-web shop-api        # add them, or all with --all
+vecdo chats                           # the chats in the repository you are in
+vecdo chats open 3                    # go on with one of them as a task
+```
+
+A chat goes on in a folder and branch of its own, like every task, and the agent has the whole conversation. The chat itself stays where it is, Vecdo only reads it. Its login has to be an account of Vecdo, `vecdo accounts add claude "Main" --default` for the one you already have. Chats of Antigravity do not come along yet.
 
 ## Checks
 

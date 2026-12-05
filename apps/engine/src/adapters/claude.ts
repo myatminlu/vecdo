@@ -1,7 +1,21 @@
 import { createHash, randomUUID } from 'node:crypto'
-import { existsSync, lstatSync, mkdirSync, readlinkSync, realpathSync, rmSync, symlinkSync } from 'node:fs'
+import {
+  closeSync,
+  copyFileSync,
+  existsSync,
+  globSync,
+  lstatSync,
+  mkdirSync,
+  openSync,
+  readlinkSync,
+  readSync,
+  realpathSync,
+  rmSync,
+  statSync,
+  symlinkSync,
+} from 'node:fs'
 import { homedir, tmpdir } from 'node:os'
-import { dirname, join, relative } from 'node:path'
+import { basename, dirname, join, relative } from 'node:path'
 import {
   type Account,
   type AccountInfo,
@@ -10,8 +24,8 @@ import {
   type LimitWindow,
   type ToolKind,
 } from '@vecdo/protocol'
-import { type AgentAdapter, type AgentRun, CONVERSATION_LOST, type TurnInput } from '../adapter.ts'
-import { AgentProcess, cleanEnv, findCli, runLogin } from '../agent-process.ts'
+import { type AgentAdapter, type AgentRun, type CliChat, CONVERSATION_LOST, type TurnInput } from '../adapter.ts'
+import { AgentProcess, cleanEnv, detectCli, findCli, runLogin } from '../agent-process.ts'
 import type { Guard } from '../guard.ts'
 import { HUB_NAME, toolTitle } from '../hub.ts'
 import { withoutWay } from '../shell.ts'
@@ -136,12 +150,89 @@ export class ClaudeAdapter implements AgentAdapter {
     await runLogin([...this.#command(), 'auth', 'login'], env(account))
   }
 
+  detect() {
+    return detectCli('claude')
+  }
+
+  /** The conversations in the folder of the login. Each is a file of its own, below a name made from its folder. */
+  async chats(account: Account): Promise<CliChat[]> {
+    const root = join(claudeHome(account), 'projects')
+    if (!existsSync(root)) return []
+    // Only the top: agents that Claude starts itself keep theirs in folders below.
+    const files = globSync('*/*.jsonl', { cwd: root }).filter((file) => !basename(file).startsWith('agent-'))
+    return files.flatMap((file) => {
+      const path = join(root, file)
+      const about = readStart(path)
+      if (!about.cwd || about.isSidechain) return []
+      const title = about.title || 'Without a title'
+      const chat = { sessionId: basename(file, '.jsonl'), title, cwd: about.cwd, updatedAt: statSync(path).mtimeMs }
+      return [{ ...chat, file: path }]
+    })
+  }
+
+  /** Claude finds a conversation below the name of the folder it works in, which is shared by all accounts. */
+  adopt(chat: CliChat, cwd: string): void {
+    if (!chat.file) throw new Error('This conversation has no file')
+    const shared = join(this.#options.historyDir, 'claude', cwd.replace(/[^a-zA-Z0-9]/g, '-'))
+    mkdirSync(shared, { recursive: true, mode: 0o700 })
+    copyFileSync(chat.file, join(shared, `${chat.sessionId}.jsonl`))
+  }
+
   #command(): string[] {
     return this.#options.command ?? [findCli('claude')]
   }
 }
 
 const COST_SO_FAR = { type: 'control_request', request_id: 'cost', request: { subtype: 'get_usage' } }
+
+/** The start of a conversation is enough for its folder and title, and the files can be large. */
+const START_BYTES = 128 * 1024
+const TITLE_LENGTH = 100
+
+/** The folder, the title and whether it belongs to an agent that Claude started, from the start of a conversation. */
+function readStart(file: string): { cwd: string | null; title: string; isSidechain: boolean } {
+  const buffer = Buffer.alloc(START_BYTES)
+  const handle = openSync(file, 'r')
+  let length = 0
+  try {
+    length = readSync(handle, buffer, 0, START_BYTES, 0)
+  } finally {
+    closeSync(handle)
+  }
+  let cwd: string | null = null
+  let isSidechain = false
+  let title = ''
+  let asked = ''
+  // The last line may be cut.
+  for (const line of buffer.subarray(0, length).toString().split('\n').slice(0, -1)) {
+    // biome-ignore lint/suspicious/noExplicitAny: the format belongs to the CLI and changes between versions
+    let entry: any
+    try {
+      entry = JSON.parse(line)
+    } catch {
+      continue
+    }
+    if (typeof entry.cwd === 'string' && !cwd) {
+      cwd = entry.cwd
+      isSidechain = entry.isSidechain === true
+    }
+    if (entry.type === 'ai-title' && typeof entry.aiTitle === 'string') title ||= entry.aiTitle
+    if (entry.type === 'summary' && typeof entry.summary === 'string') title ||= entry.summary
+    if (entry.type === 'user' && !asked && !entry.isMeta) asked = textOf(entry.message?.content)
+  }
+  return { cwd, isSidechain, title: oneLine(title || asked).slice(0, TITLE_LENGTH) }
+}
+
+/** What the user wrote, without what Claude adds itself, like commands in angle brackets. */
+function textOf(content: unknown): string {
+  const parts = typeof content === 'string' ? [content] : Array.isArray(content) ? content : []
+  const text = parts
+    .map((part) => (typeof part === 'string' ? part : part?.type === 'text' ? String(part.text ?? '') : ''))
+    .join(' ')
+  return text.trim().startsWith('<') ? '' : text
+}
+
+const oneLine = (text: string) => text.replace(/\s+/g, ' ').trim()
 
 /**
  * The settings of a repository could send the login or the key to another server. These win over them. Other

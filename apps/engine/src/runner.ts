@@ -25,6 +25,7 @@ import {
   CHECKS_STOP,
   checksFailed,
   checksStillFail,
+  continuedHere,
   cutOff,
   goOn,
   instructions,
@@ -148,7 +149,11 @@ export class Runner {
     const { workspaceId } = this.#store.getChat(params.chatId)
     const { path: cwd } = this.#store.getWorkspace(workspaceId)
     const writable = [gitCommonDir(cwd)]
-    const session = this.#store.findSession(params.chatId, account.family) ?? null
+    // A chat that continues one of a CLI takes over that conversation, until it has one of its own.
+    const session =
+      this.#store.findSession(params.chatId, account.family) ??
+      this.#store.continued(params.chatId, account.family) ??
+      null
     const text = this.#before(params.chatId, session) + params.text
 
     const turn = this.#store.startTurn(params)
@@ -195,8 +200,11 @@ export class Runner {
 
   /** What happened since the agent was last here, to be said in front of the next message. */
   #before(chatId: string, session: Session | null): string {
-    const { lastTurn, workspaceId } = this.#store.getChat(chatId)
-    if (!lastTurn) return ''
+    const { lastTurn, workspaceId, continues } = this.#store.getChat(chatId)
+    if (!lastTurn) {
+      // The agent of a chat of a CLI still thinks it works in the folder of that chat.
+      return continues && session ? continuedHere(continues.path, this.#store.getWorkspace(workspaceId)) : ''
+    }
     const turns = this.#store.listTurns(workspaceId)
     const known = turns.findIndex(({ id }) => id === session?.turnId)
     const isBehind = turns.slice(known + 1).some((turn) => turn.chatId === chatId && !this.#isOf(session, turn))
@@ -302,6 +310,12 @@ export class Runner {
     const earlier = this.#store
       .listTurns(workspaceId)
       .filter(({ chatId, id }) => chatId === turn.chatId && id !== turn.id)
+    const { continues } = this.#store.getChat(turn.chatId)
+    if (continues && earlier.length === 0) {
+      const day = new Date(continues.updatedAt).toISOString().slice(0, 10)
+      const name = FAMILY_NAMES[continues.family]
+      this.#notice(turn, `Continues the ${name} chat "${continues.title}" of ${day}, from ${continues.path}.`)
+    }
     const { family } = input.account
     if (!input.session && earlier.some(({ accountId }) => this.#store.getAccount(accountId).family !== family)) {
       const name = FAMILY_NAMES[family]

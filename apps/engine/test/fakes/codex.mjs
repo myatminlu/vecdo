@@ -65,6 +65,20 @@ const methods = {
     writeFileSync(join(folder, `rollout-2026-01-02T03-04-05-${id}.jsonl`), '')
     return { thread: { id } }
   },
+  // The threads the test has written, a page at a time like the real one.
+  'thread/list': ({ limit = 25, cursor, sourceKinds }) => {
+    const file = join(home, 'threads.json')
+    // Like the real one: without kinds it leaves out "codex exec".
+    const kinds = sourceKinds ?? ['cli', 'vscode']
+    // A version that does not know all the kinds of today.
+    if (sourceKinds && existsSync(join(home, 'older-version'))) throw new Error('Invalid request: unknown variant')
+    const all = (existsSync(file) ? JSON.parse(readFileSync(file, 'utf8')) : []).filter((thread) =>
+      kinds.includes(thread.source ?? 'cli'),
+    )
+    const from = Number(cursor ?? 0)
+    const next = from + limit < all.length ? String(from + limit) : null
+    return { data: all.slice(from, from + limit), nextCursor: next }
+  },
   'thread/resume': ({ threadId }) => {
     if (!rollout(threadId)) throw new Error(`no rollout found for thread id ${threadId}`)
     return { thread: { id: threadId } }

@@ -1,4 +1,4 @@
-import { type ChildProcessWithoutNullStreams, spawn } from 'node:child_process'
+import { type ChildProcessWithoutNullStreams, execFile, spawn } from 'node:child_process'
 import { accessSync, constants } from 'node:fs'
 import { homedir } from 'node:os'
 import { delimiter, join } from 'node:path'
@@ -87,6 +87,20 @@ export function cleanEnv(extra: Record<string, string>): Record<string, string |
     ([name]) => !/^(CLAUDE|ANTHROPIC|CODEX|OPENAI|VECDO_)/.test(name),
   )
   return { ...Object.fromEntries(inherited), ...extra }
+}
+
+/** Where a CLI is and the version it says, `null` when it is not installed. */
+export async function detectCli(name: string): Promise<{ path: string; version: string | null } | null> {
+  let path: string
+  try {
+    path = findCli(name)
+  } catch {
+    return null
+  }
+  const said = await new Promise<string>((resolve) =>
+    execFile(path, ['--version'], { timeout: 15_000, env: cleanEnv({}) }, (_, stdout) => resolve(String(stdout ?? ''))),
+  )
+  return { path, version: /\d+\.\d+\.\d+[\w.-]*/.exec(said)?.[0] ?? null }
 }
 
 /** Finds an installed CLI, also when the app was not started from a terminal and `PATH` is short. */

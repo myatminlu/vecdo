@@ -2,8 +2,12 @@ import { styleText } from 'node:util'
 import type { EngineClient } from '@vecdo/client'
 import {
   type Account,
+  type Agent,
   type ChatEvent,
   type Decision,
+  FAMILY_NAMES,
+  type FoundChat,
+  type FoundProject,
   type LimitWindow,
   type McpServer,
   type ProjectChecks,
@@ -122,6 +126,58 @@ export function describeServers(servers: McpServer[]): string[] {
           : (error ?? status)
     return [`${name}  ${state}`, `  ${short(command?.join(' ') ?? url ?? '', 100)}`]
   })
+}
+
+/** Like "2h", "3d", "5w" or "2mo", as long ago as `at`. */
+export function ago(at: number, now = Date.now()): string {
+  const minutes = Math.max(0, Math.round((now - at) / 60_000))
+  if (minutes < 60) return `${minutes}m`
+  const hours = Math.round(minutes / 60)
+  if (hours < 24) return `${hours}h`
+  const days = Math.round(hours / 24)
+  if (days < 14) return `${days}d`
+  return days < 60 ? `${Math.round(days / 7)}w` : `${Math.round(days / 30)}mo`
+}
+
+const home = (path: string) => (process.env.HOME ? path.replace(process.env.HOME, '~') : path)
+
+/** The CLIs on this computer and their own logins. Plain lines, for the terminal and the screen. */
+export function describeAgents(agents: Agent[]): string[] {
+  return agents.map(({ family, path, version, defaultLogin }) => {
+    const name = FAMILY_NAMES[family].padEnd(12)
+    if (!path) return `${name}not installed`
+    const login = !defaultLogin
+      ? 'did not answer'
+      : defaultLogin.signedIn
+        ? `signed in${defaultLogin.plan ? `, ${defaultLogin.plan}` : ''}${defaultLogin.email ? ` (${defaultLogin.email})` : ''}`
+        : 'not signed in'
+    return `${name}${login} · ${version ?? 'unknown version'} · ${home(path)}`
+  })
+}
+
+/** The repositories with chats of the CLIs. Plain lines, for the terminal and the screen. */
+export function describeFound(projects: FoundProject[]): string[] {
+  if (projects.length === 0) return ['No repositories with chats of Claude Code or Codex were found.']
+  const width = Math.min(30, Math.max(...projects.map(({ name }) => name.length)))
+  const rows = projects.map(({ name, path, worktrees, families, chats, lastUsedAt, projectId }) => {
+    const where = `${home(path)}${worktrees ? ` and ${worktrees} ${worktrees === 1 ? 'worktree' : 'worktrees'}` : ''}`
+    const agents = families.map((family) => FAMILY_NAMES[family]).join(', ')
+    const count = `${chats} ${chats === 1 ? 'chat' : 'chats'}`
+    return `  ${name.padEnd(width)}  ${count.padStart(9)}  ${ago(lastUsedAt).padStart(4)}  ${agents} · ${where}${projectId ? ' · added' : ''}`
+  })
+  const open = projects.filter(({ projectId }) => !projectId).length
+  const have = projects.length === 1 ? 'repository has' : 'repositories have'
+  return [`${projects.length} ${have} chats, ${open} ${open === 1 ? 'is' : 'are'} not added yet:`, ...rows]
+}
+
+/** The chats of the CLIs in a project, numbered. Plain lines, for the terminal and the screen. */
+export function describeFoundChats(chats: FoundChat[]): string[] {
+  if (chats.length === 0) return ['There are no chats of Claude Code or Codex in this project.']
+  const width = String(chats.length).length
+  return chats.map(
+    ({ family, title, updatedAt }, n) =>
+      `  ${String(n + 1).padStart(width)}  ${ago(updatedAt).padStart(4)}  ${FAMILY_NAMES[family].padEnd(11)}  ${title}`,
+  )
 }
 
 /** Whether changes are reviewed, and by whom. For the terminal and the screen. */

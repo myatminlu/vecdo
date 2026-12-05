@@ -385,6 +385,61 @@ test.runIf(new Set(wanted.map(({ family }) => family)).size > 1)(
   1_500_000,
 )
 
+test.runIf(wanted.some(({ family }) => family === 'claude' || family === 'codex'))(
+  'real chats of the CLIs go on in Vecdo, in a folder of their own',
+  async () => {
+    const dataDir = mkdtempSync(join(homedir(), 'vecdo-live-'))
+    const repository = temporaryRepository()
+    const families = wanted
+      .filter(({ family }) => family === 'claude' || family === 'codex')
+      .filter((a, n, all) => all.findIndex((b) => b.family === a.family) === n)
+    const made: (() => void)[] = []
+    onTestFinished(() => {
+      for (const remove of made) remove()
+      forget(dataDir)
+      rmSync(dataDir, { recursive: true, force: true })
+    })
+    const { client } = await launchEngine(dataDir)
+    await client.request('settings.set', { review: false })
+    const project = await client.request('project.add', { id: randomUUID(), path: repository })
+    for (const { family, home, model } of families) {
+      const word = family === 'claude' ? 'TANGERINE-5' : 'PLUM-7'
+      const prompt = `Remember the word ${word}. Answer only: ok`
+      // A chat of the CLI itself, outside of Vecdo, like the ones from before Vecdo.
+      if (family === 'claude') {
+        const env = cleanEnv(home ? { CLAUDE_CONFIG_DIR: home } : {})
+        execFileSync('claude', ['-p', prompt, '--model', model], { cwd: repository, env, stdio: 'pipe' })
+        const folder = join(home ?? join(homedir(), '.claude'), 'projects', repository.replace(/[^a-zA-Z0-9]/g, '-'))
+        made.push(() => rmSync(folder, { recursive: true, force: true }))
+      } else {
+        const env = cleanEnv(home ? { CODEX_HOME: home } : {})
+        execFileSync('codex', ['exec', '--model', model, prompt], { cwd: repository, env, stdio: 'pipe' })
+      }
+      const params = { id: randomUUID(), family: Family.parse(family), label: family, home }
+      const account = await client.request('account.add', params)
+      const chats = await client.request('import.chats', { projectId: project.id })
+      const chat = chats.find((c) => c.family === family)
+      expect(chat, JSON.stringify(chats)).toBeDefined()
+      if (!chat) continue
+      if (family === 'codex') {
+        const env = cleanEnv(home ? { CODEX_HOME: home } : {})
+        made.push(() => execFileSync('codex', ['delete', '--force', chat.sessionId], { env, stdio: 'ignore' }))
+      }
+      const ids = { chatId: randomUUID(), workspaceId: randomUUID(), projectId: project.id }
+      await client.request('import.open', { ...ids, family: chat.family, sessionId: chat.sessionId })
+      const events = await collect(client, ids.chatId)
+      const text = 'Which word did I ask you to remember? Answer with the word only.'
+      await client.request('turn.start', { id: randomUUID(), chatId: ids.chatId, accountId: account.id, model, text })
+      await ended(events, 1, 300_000)
+      const report = `${family} (${chat.title}): ${textOf(events)}`
+      console.log(report)
+      expect(events.at(-1)?.event, report).toEqual({ type: 'turn.finished' })
+      expect(textOf(events), report).toContain(word)
+    }
+  },
+  600_000,
+)
+
 /** The real engine in its own process, as `vecdo` starts it. */
 async function launchEngine(dataDir: string) {
   const engine = spawn(process.execPath, [fileURLToPath(new URL('../src/main.ts', import.meta.url))], {

@@ -2,14 +2,17 @@ import { randomUUID } from 'node:crypto'
 import { resolve } from 'node:path'
 import { parseArgs } from 'node:util'
 import type { EngineClient } from '@vecdo/client'
-import { type Account, type Chat, CONTINUE, Effort, Family, type Workspace } from '@vecdo/protocol'
+import { type Account, type Chat, CONTINUE, Effort, Family, type FoundProject, type Workspace } from '@vecdo/protocol'
 import { parseAnswer, readSecret } from './answer.ts'
 import { editText } from './edit.ts'
 import { stopEngine, useEngine } from './engine.ts'
 import {
   bold,
+  describeAgents,
   describeBudget,
   describeChecks,
+  describeFound,
+  describeFoundChats,
   describeReview,
   describeServers,
   describeSkills,
@@ -37,6 +40,12 @@ ${bold('vecdo')}: run coding agents on all your accounts
   vecdo accounts login <account>          sign in again
   vecdo auto-switch on                    at a limit, go on with the account that has the most left
   vecdo auto-switch off
+
+  vecdo agents                            the CLIs on this computer, and whether they are signed in
+  vecdo import                            the repositories that have chats of Claude Code and Codex
+  vecdo import <name> ...                 add them, also with --all
+  vecdo chats                             the chats of Claude Code and Codex in this repository, numbered
+  vecdo chats open <number>               go on with one of them as a task. The chat itself stays where it is
 
   vecdo new "what to do"                  start a task in the repository you are in
   vecdo tasks                             all tasks
@@ -86,7 +95,7 @@ Options
       --home <folder>    for "accounts add": a login folder you already have
       --key              for "accounts add": use an API key instead of a login
       --budget <dollars> for "accounts add --key": what may be spent with it in a month
-      --all              for "edit rules": all projects
+      --all              for "edit rules": all projects. For "import": all repositories
       --url <address>    for "mcp add": the address of the server
       --header <header>  for "mcp add": like "Authorization: Bearer ..." (more than once for several)
 `
@@ -205,6 +214,51 @@ const commands: Record<string, (client: EngineClient, args: string[]) => Promise
     for (const { name, text } of files.filter(({ text }) => text.trim())) {
       console.log(`\n${dim(`--- ${name}`)}\n${text.trim()}`)
     }
+  },
+
+  async agents(client) {
+    for (const line of describeAgents(await client.request('agent.list', {}))) console.log(line)
+    console.log(dim('Add a login that is signed in: vecdo accounts add <agent> "Main" --default'))
+  },
+
+  async import(client, names) {
+    const found = await client.request('import.scan', {})
+    if (!options.all && names.length === 0) {
+      for (const line of describeFound(found)) console.log(line)
+      if (found.some(({ projectId }) => !projectId))
+        console.log(dim('\nAdd them: vecdo import <name> ..., or all: vecdo import --all'))
+      return
+    }
+    const wanted = options.all
+      ? found.filter(({ projectId }) => !projectId)
+      : names.map((name) => pickFound(found, name))
+    for (const { name, path, chats } of wanted) {
+      await client.request('project.add', { id: randomUUID(), path })
+      console.log(
+        `Added ${bold(name)}, ${chats} ${chats === 1 ? 'chat' : 'chats'}. ${dim(`See them: vecdo chats -p ${path}`)}`,
+      )
+    }
+  },
+
+  async chats(client, [action, which]) {
+    const project = await projectAt(client, options.project ?? '.')
+    const chats = await client.request('import.chats', { projectId: project.id })
+    if (!action) {
+      for (const line of describeFoundChats(chats)) console.log(line)
+      if (chats.length > 0) console.log(dim('\nGo on with one as a task: vecdo chats open <number>'))
+      return
+    }
+    if (action !== 'open') throw new Error(`Unknown: chats ${action}`)
+    const chat = chats[Number(which) - 1] ?? chats.find(({ sessionId }) => which && sessionId.startsWith(which))
+    if (!chat) throw new Error(`There is no chat "${which ?? ''}". See them: vecdo chats`)
+    const ids = { chatId: randomUUID(), workspaceId: randomUUID(), projectId: project.id }
+    const { workspace } = await client.request('import.open', {
+      ...ids,
+      family: chat.family,
+      sessionId: chat.sessionId,
+    })
+    console.log(`Task ${bold(taskName(workspace))} goes on with "${chat.title}".`)
+    console.log(dim(`Its own folder: ${workspace.path}\nGo on: vecdo say ${taskName(workspace)} "..."`))
   },
 
   async review(client, [action, name, model]) {
@@ -352,6 +406,15 @@ const commands: Record<string, (client: EngineClient, args: string[]) => Promise
       console.log(dim('\nGo on with what was interrupted: vecdo continue'))
     }
   },
+}
+
+/** A repository by its name, or by its folder when two have the same name. */
+function pickFound(found: FoundProject[], name: string): FoundProject {
+  const matches = found.filter((project) => project.name === name || project.path === resolve(name))
+  if (matches.length === 1 && matches[0]) return matches[0]
+  if (matches.length > 1)
+    throw new Error(`Several are called ${name}. Say the folder: ${matches.map(({ path }) => path).join(', ')}`)
+  throw new Error(`No repository with chats is called "${name}". See them: vecdo import`)
 }
 
 async function addServer(client: EngineClient, name = '', command: string[]): Promise<void> {

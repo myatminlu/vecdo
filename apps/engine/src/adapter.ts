@@ -47,8 +47,25 @@ export interface AgentRun {
   stop(): void
 }
 
+/** A chat that a CLI keeps itself, in the folder of a login. */
+export interface CliChat {
+  sessionId: string
+  title: string
+  /** The folder it was started in. */
+  cwd: string
+  updatedAt: number
+  /** Where the CLI keeps it, when it is a file. */
+  file: string | null
+}
+
 /** Everything specific to one CLI stays behind this interface. */
 export interface AgentAdapter {
+  /** Where the CLI is installed, and its version. `null` when it is not installed. */
+  detect?(): Promise<{ path: string; version: string | null } | null>
+  /** The chats the CLI keeps for a login, as far as it shows them. Only reads. */
+  chats?(account: Account): Promise<CliChat[]>
+  /** Gets a chat of the CLI ready to be continued by a turn in `cwd`. The chat itself stays where it is. */
+  adopt?(chat: CliChat, cwd: string): void
   /** What an API key for this CLI looks like, when it can use one. It then reports `cost` events. */
   readonly keyPattern?: RegExp
   /** The CLI keeps one login for the whole computer, so there can only be one account. */

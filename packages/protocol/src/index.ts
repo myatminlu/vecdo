@@ -273,6 +273,20 @@ export const Turn = z.object({
 })
 export type Turn = z.infer<typeof Turn>
 
+/** A chat that a CLI keeps itself, found on this computer. It stays where it is, Vecdo only reads it. */
+export const FoundChat = z.object({
+  family: Family,
+  /** The id of the conversation in the CLI. */
+  sessionId: z.string(),
+  title: z.string(),
+  /** The folder it was started in. */
+  path: z.string(),
+  updatedAt: z.int(),
+  /** The account it belongs to. `null` when its login is not added to Vecdo yet. */
+  accountId: Id.nullable(),
+})
+export type FoundChat = z.infer<typeof FoundChat>
+
 export const Chat = z.object({
   id: Id,
   workspaceId: Id,
@@ -281,8 +295,35 @@ export const Chat = z.object({
   lastTurn: Turn.nullable(),
   /** The number of the newest event, 0 in an empty chat. */
   lastSeq: z.int(),
+  /** The chat of a CLI that this one continues. */
+  continues: FoundChat.pick({ family: true, title: true, path: true, updatedAt: true }).nullable(),
 })
 export type Chat = z.infer<typeof Chat>
+
+/** A CLI on this computer, and the login it has without Vecdo. */
+export const Agent = z.object({
+  family: Family,
+  /** `null` when it is not installed. */
+  path: z.string().nullable(),
+  version: z.string().nullable(),
+  /** The login in the CLI's own folder. `null` when it is not installed or could not be asked. */
+  defaultLogin: AccountInfo.pick({ signedIn: true, email: true, plan: true }).nullable(),
+})
+export type Agent = z.infer<typeof Agent>
+
+/** A git repository with chats of the CLIs. Its worktrees belong to it. */
+export const FoundProject = z.object({
+  name: z.string(),
+  path: z.string(),
+  /** Other worktrees of it that have chats. */
+  worktrees: z.int(),
+  families: z.array(Family),
+  chats: z.int(),
+  lastUsedAt: z.int(),
+  /** `null` when it is not added to Vecdo yet. */
+  projectId: Id.nullable(),
+})
+export type FoundProject = z.infer<typeof FoundProject>
 
 /** The message of "continue". The engine adds what it knows about the interruption. */
 export const CONTINUE = 'Go on where you stopped. First look at what is done already, and do not repeat it.'
@@ -434,6 +475,26 @@ export const methods = {
   'context.write': {
     params: z.object({ projectId: Id.optional(), name: z.string(), text: z.string().max(50_000) }),
     result: ContextFile,
+  },
+  /** The CLIs on this computer, with the login each one has in its own folder. Asks each CLI, so it takes a moment. */
+  'agent.list': { params: z.object({}), result: z.array(Agent) },
+  /** The git repositories that have chats of Claude Code or Codex, the most recent first. */
+  'import.scan': { params: z.object({}), result: z.array(FoundProject) },
+  /** The chats of the CLIs in a project and its worktrees, the newest first. */
+  'import.chats': { params: z.object({ projectId: Id }), result: z.array(FoundChat) },
+  /**
+   * Continues a chat of a CLI as a task: a workspace of its own, and a chat whose first turn goes on with the
+   * conversation. The chat of the CLI stays where it is.
+   */
+  'import.open': {
+    params: z.object({
+      chatId: Id,
+      workspaceId: Id,
+      projectId: Id,
+      family: Family,
+      sessionId: z.string().min(1),
+    }),
+    result: z.object({ chat: Chat, workspace: Workspace }),
   },
   /** The checks that run after an agent has changed something in a task of the project. */
   'checks.get': { params: z.object({ projectId: Id }), result: ProjectChecks },

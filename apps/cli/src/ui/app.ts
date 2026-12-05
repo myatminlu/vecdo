@@ -33,6 +33,7 @@ import {
 import { parseAnswer } from '../answer.ts'
 import { editText } from '../edit.ts'
 import {
+  ago,
   describeBudget,
   describeChecks,
   describeLimit,
@@ -247,6 +248,18 @@ class App {
       count('interrupted') > 0 && `${amber(`${count('interrupted')} cut off`)}${quiet(' · /continue')}`,
     ].filter(Boolean)
     if (lines.length) this.#transcript.say(lines.join(quiet('   ')), (text) => text)
+    // The first time: the work of before Vecdo.
+    if ((await this.#client.request('project.list', {})).length === 0) void this.#offerImport()
+  }
+
+  async #offerImport(): Promise<void> {
+    const found = await this.#client.request('import.scan', {}).catch(() => [])
+    if (found.length === 0) return
+    const chats = found.reduce((sum, { chats }) => sum + chats, 0)
+    const [have, them] = found.length === 1 ? ['repository has', 'it'] : ['repositories have', 'them']
+    const of = `${chats} ${chats === 1 ? 'chat' : 'chats'} of Claude Code and Codex`
+    this.#transcript.say(`${found.length} ${have} ${of}. Bring ${them} in: /import`)
+    this.#tui.requestRender()
   }
 
   #status(width: number): string[] {
@@ -649,6 +662,16 @@ class App {
       complete: () => [{ value: 'all', label: 'all', description: 'for all projects' }],
     },
     { name: 'style', description: 'how agents talk to you', run: () => this.#change('style', true) },
+    {
+      name: 'import',
+      description: 'bring in a repository that has chats of Claude Code or Codex',
+      run: () => this.#import(),
+    },
+    {
+      name: 'chats',
+      description: 'go on with a chat of Claude Code or Codex in this project',
+      run: () => this.#oldChats(),
+    },
     {
       name: 'review',
       argument: '[on|off]',
@@ -1054,6 +1077,42 @@ class App {
       if (text.trim()) this.#transcript.markdown(`\`${name}\`\n\n${text.trim()}`)
     }
     this.#tui.requestRender()
+  }
+
+  async #import(): Promise<void> {
+    this.#transcript.say('Looking for the chats of Claude Code and Codex…')
+    this.#tui.requestRender()
+    const found = (await this.#client.request('import.scan', {})).filter(({ projectId }) => !projectId)
+    if (found.length === 0) return this.#transcript.say('All repositories with chats are added already.')
+    const items = found.map(({ name, path, chats, lastUsedAt, families }) => ({
+      value: path,
+      label: name,
+      description: `${chats} ${chats === 1 ? 'chat' : 'chats'} · ${ago(lastUsedAt)} · ${families.map((f) => FAMILY_NAMES[f]).join(', ')} · ${path.replace(homedir(), '~')}`,
+    }))
+    const path = await this.#pick('Bring in a repository', items)
+    if (!path) return
+    const project = await this.#client.request('project.add', { id: randomUUID(), path })
+    this.#transcript.say(`Added ${project.name}. Go on with one of its chats there: cd ${path} and /chats`)
+  }
+
+  /** The chats of Claude Code and Codex in the project of the open task or the folder. */
+  async #oldChats(): Promise<void> {
+    const projectId = this.#task?.workspace.projectId ?? (await this.#findProject())?.id
+    if (!projectId) return
+    const chats = await this.#client.request('import.chats', { projectId })
+    if (chats.length === 0) return this.#transcript.say('There are no chats of Claude Code or Codex in this project.')
+    const items = chats.map(({ family, sessionId, title, updatedAt }) => ({
+      value: `${family} ${sessionId}`,
+      label: title,
+      description: `${ago(updatedAt)} · ${FAMILY_NAMES[family]}`,
+    }))
+    const chosen = await this.#pick('Go on with a chat. It stays where it is, the task gets its own folder.', items)
+    const chat = chats.find(({ family, sessionId }) => `${family} ${sessionId}` === chosen)
+    if (!chat) return
+    const ids = { chatId: randomUUID(), workspaceId: randomUUID(), projectId }
+    const task = await this.#client.request('import.open', { ...ids, family: chat.family, sessionId: chat.sessionId })
+    await this.#open(task)
+    this.#transcript.say('Write what comes next. The agent has the conversation.')
   }
 
   async #review(value: string): Promise<void> {

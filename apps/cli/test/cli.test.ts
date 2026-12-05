@@ -240,3 +240,27 @@ test('who reviews a change', async () => {
   expect((await vecdo('review', 'by', 'Nobody')).output).toContain('There is no account "Nobody"')
   expect((await vecdo('review', 'sometimes')).output).toContain('Say "vecdo review on"')
 }, 60_000)
+
+test('repositories with chats of Claude Code are brought in, and their chats are listed', async () => {
+  const { folder, repository, vecdo } = setup()
+  // A chat of Claude Code in its own folder, below the home folder of this test.
+  const chats = join(folder, '.claude/projects', repository.replace(/[^a-zA-Z0-9]/g, '-'))
+  mkdirSync(chats, { recursive: true })
+  const lines = [
+    { type: 'ai-title', aiTitle: 'Fix the login', sessionId: 's1' },
+    { type: 'user', cwd: repository, sessionId: 's1', message: { role: 'user', content: 'Fix it' } },
+  ]
+  writeFileSync(join(chats, 's1.jsonl'), `${lines.map((line) => JSON.stringify(line)).join('\n')}\n`)
+  expect((await vecdo('import')).output).toMatch(
+    /^1 repository has chats, 1 is not added yet:\n {2}shop +1 chat +\d+m {2}Claude · ~\/shop\n/,
+  )
+  expect((await vecdo('import', 'shop')).output).toContain('Added shop, 1 chat.')
+  expect((await vecdo('import')).output).toMatch(/0 are not added yet:\n.*· ~\/shop · added\n/s)
+  expect((await vecdo('import', 'nothing')).output).toContain('No repository with chats is called "nothing"')
+  expect((await vecdo('chats')).output).toMatch(/^ {2}1 +\d+m {2}Claude +Fix the login\n/)
+  // Its login is not an account of Vecdo in this test.
+  expect((await vecdo('chats', 'open', '1')).output).toContain(
+    'First add the login of Claude that has this chat: vecdo accounts add claude "Main" --default',
+  )
+  expect((await vecdo('chats', 'open', '9')).output).toContain('There is no chat "9"')
+}, 60_000)
