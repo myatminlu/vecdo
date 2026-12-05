@@ -9,8 +9,8 @@ import {
   type LimitWindow,
   type ToolKind,
 } from '@vecdo/protocol'
-import { type AgentAdapter, type AgentRun, CONVERSATION_LOST, type TurnInput } from '../adapter.ts'
-import { cleanEnv, findCli, runLogin } from '../agent-process.ts'
+import { type AgentAdapter, type AgentRun, type CliChat, CONVERSATION_LOST, type TurnInput } from '../adapter.ts'
+import { cleanEnv, detectCli, findCli, runLogin } from '../agent-process.ts'
 import type { Guard } from '../guard.ts'
 import { HUB_NAME, toolTitle } from '../hub.ts'
 import { type Json, RpcProcess } from '../rpc-process.ts'
@@ -26,6 +26,10 @@ interface Options {
 const STOP_GRACE_MS = 5_000
 const CHECK_TIMEOUT_MS = 20_000
 const TOKEN_VARIABLE = 'VECDO_HUB_TOKEN'
+const THREADS = 2_000
+const TITLE_LENGTH = 100
+/** The kinds of threads that the user had, not those of agents that Codex started itself. Seen with 0.174. */
+const OWN_THREADS = ['cli', 'vscode', 'exec', 'appServer', 'unknown']
 /** A tool of the hub can wait for the user. */
 const TOOL_TIMEOUT_SECONDS = 24 * 60 * 60
 
@@ -85,6 +89,54 @@ export class CodexAdapter implements AgentAdapter {
 
   async login(account: Account): Promise<void> {
     await runLogin([...this.#cli(), 'login'], env(account))
+  }
+
+  detect() {
+    return detectCli('codex')
+  }
+
+  /**
+   * The threads Codex keeps for the login, as it lists them itself. Not those of agents it started, and not threads that
+   * were never kept. Codex continues a thread by its id, so there is nothing to get ready for that.
+   */
+  async chats(account: Account): Promise<CliChat[]> {
+    const server = new AppServer(this.#command(), homedir(), account)
+    const timer = setTimeout(() => server.process.kill(), CHECK_TIMEOUT_MS)
+    const listening = server.listen(() => {})
+    try {
+      await server.initialize()
+      const threads: Json[] = []
+      let cursor: string | null = null
+      // Without the kinds Codex leaves out threads of "codex exec" and of other apps. A version that does not know one
+      // of them refuses the question, and then its own choice has to do.
+      let kinds: { sourceKinds?: string[] } = { sourceKinds: OWN_THREADS }
+      do {
+        const ask = { limit: 100, ...kinds, ...(cursor ? { cursor } : {}) }
+        const page: Json = await server.call('thread/list', ask).catch((error) => {
+          if (!kinds.sourceKinds) throw error
+          kinds = {}
+          return { data: [], nextCursor: cursor ?? '' }
+        })
+        threads.push(...(page.data ?? []))
+        cursor = page.nextCursor ?? null
+      } while (cursor !== null && threads.length < THREADS)
+      return threads
+        .filter((thread) => !thread.ephemeral && !thread.parentThreadId && typeof thread.cwd === 'string')
+        .map((thread) => ({
+          sessionId: thread.id,
+          title: String(thread.name || thread.preview || 'Without a title')
+            .replace(/\s+/g, ' ')
+            .trim()
+            .slice(0, TITLE_LENGTH),
+          cwd: thread.cwd,
+          updatedAt: (thread.updatedAt ?? thread.createdAt ?? 0) * 1_000,
+          file: typeof thread.path === 'string' ? thread.path : null,
+        }))
+    } finally {
+      clearTimeout(timer)
+      await server.process.finish(2_000)
+      await listening
+    }
   }
 
   #cli(): string[] {

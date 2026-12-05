@@ -83,6 +83,12 @@ export const withoutConversation = ({ task }: Notes) =>
     `You do not have the earlier conversation of this task. Another agent may have worked on it. Read ${task}/brief.md, ${task}/progress.md and the end of ${task}/conversation.md first, and ${task}/plan.md and ${task}/todo.md if they exist. Then go on from there as if it had been you, and do not repeat what is done.`,
   )
 
+/** The first turn of a chat that continues one of a CLI, which was in another folder. */
+export const continuedHere = (from: string, workspace: { path: string; branch: string }) =>
+  note(
+    `This conversation started in ${from}. You go on in a separate git worktree, ${workspace.path}, on its own branch ${workspace.branch}, made from the commit the project is on now. What was not committed in ${from} is not here, so look at the files again. Work only in this folder.`,
+  )
+
 /** When other agents have worked after the last turn of this one. `turn` is the number of that turn in the notes. */
 export const wentOnWithoutYou = (turn: number) =>
   note(

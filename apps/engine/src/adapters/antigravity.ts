@@ -5,7 +5,7 @@ import { join, relative } from 'node:path'
 import { promisify } from 'node:util'
 import type { Account, AccountInfo, AgentEvent, LimitWindow, ToolKind } from '@vecdo/protocol'
 import { type AgentAdapter, type AgentRun, CONVERSATION_LOST, type TurnInput } from '../adapter.ts'
-import { cleanEnv, findCli } from '../agent-process.ts'
+import { cleanEnv, detectCli, findCli } from '../agent-process.ts'
 import type { Guard } from '../guard.ts'
 import { HUB_NAME } from '../hub.ts'
 import { type Json, RpcError, RpcProcess } from '../rpc-process.ts'
@@ -105,6 +105,10 @@ export class AntigravityAdapter implements AgentAdapter {
       if (/unexpected argument "usage"/.test(said)) throw new Error('It is too old. Update it with: agy update')
       throw new Error(said.trim())
     }
+  }
+
+  detect() {
+    return detectCli('agy')
   }
 
   async login(_: Account): Promise<void> {

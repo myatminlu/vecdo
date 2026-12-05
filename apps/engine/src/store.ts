@@ -7,6 +7,7 @@ import {
   type Check,
   type Decision,
   type Family,
+  type FoundChat,
   type Params,
   type Project,
   RequestError,
@@ -231,17 +232,31 @@ export class Store {
       .all()
   }
 
-  createChat({ id, workspaceId, title }: Params<'chat.create'>): Chat {
+  createChat({ id, workspaceId, title }: Params<'chat.create'>, continues: FoundChat | null = null): Chat {
     this.getWorkspace(workspaceId)
-    this.#db.insert(chats).values({ id, workspaceId, title, createdAt: Date.now() }).onConflictDoNothing().run()
+    const row = { id, workspaceId, title, createdAt: Date.now(), continues }
+    this.#db.insert(chats).values(row).onConflictDoNothing().run()
     return this.getChat(id)
   }
 
-  getChat(id: string): Chat {
-    return this.#withActivity(found('chat', id, this.#db.select().from(chats).where(eq(chats.id, id)).get()))
+  findChat(id: string): Chat | undefined {
+    const row = this.#db.select().from(chats).where(eq(chats.id, id)).get()
+    return row && this.#withActivity(row)
   }
 
-  #withActivity(chat: typeof chats.$inferSelect): Chat {
+  getChat(id: string): Chat {
+    return found('chat', id, this.findChat(id))
+  }
+
+  /** The conversation of a CLI that a chat continues, as long as it has none of its own for this family. */
+  continued(chatId: string, family: Family): { id: string; account: Account; turnId: string } | undefined {
+    const row = this.#db.select({ continues: chats.continues }).from(chats).where(eq(chats.id, chatId)).get()
+    const from = row?.continues
+    if (!from || from.family !== family || !from.accountId) return undefined
+    return { id: from.sessionId, account: this.getAccount(from.accountId), turnId: '' }
+  }
+
+  #withActivity({ continues, ...chat }: typeof chats.$inferSelect): Chat {
     const ofChat = eq(turns.chatId, chat.id)
     const lastTurn = this.#db.select().from(turns).where(ofChat).orderBy(desc(turns.createdAt)).limit(1).get()
     const last = this.#db
@@ -249,7 +264,11 @@ export class Store {
       .from(events)
       .where(eq(events.chatId, chat.id))
       .get()
-    return { ...chat, lastTurn: lastTurn ?? null, lastSeq: last?.seq ?? 0 }
+    const about = continues && {
+      ...{ family: continues.family, title: continues.title },
+      ...{ path: continues.path, updatedAt: continues.updatedAt },
+    }
+    return { ...chat, lastTurn: lastTurn ?? null, lastSeq: last?.seq ?? 0, continues: about }
   }
 
   listChats(workspaceId?: string): Chat[] {

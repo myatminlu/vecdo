@@ -8,6 +8,7 @@ import { Context } from './context.ts'
 import { Decisions } from './decisions.ts'
 import { type Guard, hostGuard } from './guard.ts'
 import { Hub } from './hub.ts'
+import { Importer } from './importer.ts'
 import { McpServers } from './mcp-servers.ts'
 import { type Adapters, Runner } from './runner.ts'
 import { hostSecrets, type Secrets } from './secrets.ts'
@@ -29,6 +30,8 @@ interface Options {
   openBrowser?: (url: string) => Promise<void>
   /** The data guard for the checks of projects. The adapters have it as well. */
   guard?: Guard
+  /** Also look for chats in the CLIs' own folders, for logins that are not accounts yet. Not in tests. */
+  defaultLogins?: boolean
 }
 
 /** Starts an engine that keeps everything it stores in `dataDir`. */
@@ -40,6 +43,7 @@ export async function startEngine(
     userSkills = null,
     openBrowser = openInBrowser,
     guard = hostGuard(),
+    defaultLogins = false,
     ...options
   }: Options = {},
 ): Promise<Engine> {
@@ -100,7 +104,8 @@ export async function startEngine(
     return store.addAccount({ ...account, home: folder })
   }
   const token = randomBytes(32).toString('base64url')
-  const parts = { store, context, decisions, runner, workspaces, skills, mcp, addAccount, changeAccount }
+  const importer = new Importer({ store, workspaces, adapters, dataDir, defaultLogins })
+  const parts = { store, context, decisions, runner, workspaces, skills, mcp, importer, addAccount, changeAccount }
   const server = await startServer(parts, token)
   const info: EngineInfo = { url: server.url, token, pid: process.pid }
 
