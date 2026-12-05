@@ -92,13 +92,13 @@ test('events that are added while the history is being sent arrive once and in o
   )
   const first = await collect()
   await client.request('turn.start', turn('go', 'other'))
-  await vi.waitFor(() => expect(first.length).toBeGreaterThan(1_500), { timeout: 10_000, interval: 1 })
+  await vi.waitFor(() => expect(first.length).toBeGreaterThan(1_500), { timeout: 30_000, interval: 1 })
 
   const late = await collect(await connect())
   expect(late.filter(isEnd)).toHaveLength(0) // still running, so events were added during the history
-  await ended(late)
+  await ended(late, 1, 60_000)
   expect(late.map((e) => e.seq)).toEqual(countUpTo(total + 2))
-}, 30_000) // a lot to write for a slow computer
+}, 90_000) // a lot to write for a slow computer
 
 test('repeating a request does not do the work twice', async () => {
   const { client, turn, collect } = await setup()

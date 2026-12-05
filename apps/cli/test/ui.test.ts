@@ -6,6 +6,7 @@ import { join } from 'node:path'
 import { EngineClient } from '@vecdo/client'
 import type { Family } from '@vecdo/protocol'
 import { expect, onTestFinished, test, vi } from 'vitest'
+import type { AgentAdapter } from '../../engine/src/adapter.ts'
 import { echoAdapter } from '../../engine/src/adapters/echo.ts'
 import { startEngine } from '../../engine/src/engine.ts'
 import { openApp } from '../src/ui/app.ts'
@@ -19,7 +20,7 @@ const DOWN = '\x1b[B'
 const CTRL_C = '\x03'
 
 /** An engine with two accounts that repeat what they hear, and a repository. */
-async function setup({ delayMs = 0, accounts = ['Parrot', 'Magpie'] } = {}) {
+async function setup({ delayMs = 0, accounts = ['Parrot', 'Magpie'], claude = echoAdapter({ delayMs }) } = {}) {
   const folder = realpathSync(mkdtempSync(join(tmpdir(), 'vecdo-ui-')))
   const repository = join(folder, 'shop')
   const git = (...args: string[]) => execFileSync('git', ['-C', repository, ...args])
@@ -30,7 +31,7 @@ async function setup({ delayMs = 0, accounts = ['Parrot', 'Magpie'] } = {}) {
   git('-c', 'user.name=T', '-c', 'user.email=t@example.com', 'commit', '--quiet', '-m', 'First')
 
   const echo = echoAdapter({ delayMs })
-  const start = () => startEngine(join(folder, 'data'), { echo, claude: echo, codex: echo })
+  const start = () => startEngine(join(folder, 'data'), { echo, claude, codex: echo })
   const engines = [await start()]
   onTestFinished(async () => {
     for (const engine of engines) await engine.close()
@@ -55,7 +56,7 @@ async function setup({ delayMs = 0, accounts = ['Parrot', 'Magpie'] } = {}) {
     const left = openApp(await connect(), { terminal, folder: at, edit })
     left.catch(() => {}) // the test looks at it itself when it matters
     const sees = (text: string | RegExp) =>
-      vi.waitFor(async () => expect(await terminal.text()).toMatch(text), { timeout: 5_000, interval: 20 })
+      vi.waitFor(async () => expect(await terminal.text()).toMatch(text), { timeout: 20_000, interval: 20 })
     const send = async (text: string) => {
       terminal.type(text)
       // The list of commands opens a moment later, and takes the first enter.
@@ -166,6 +167,85 @@ test('a queued message reaches its task, also when another one is open', async (
     },
     { timeout: 5_000 },
   )
+})
+
+test('what is written after choosing another account goes to that one, also while the agent works', async () => {
+  const { open } = await setup({ delayMs: 80 })
+  const { terminal, sees, send } = await open()
+  await sees('Echo Parrot · Echo')
+  await send('one two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen')
+  await sees('esc to stop')
+  await send('/account')
+  await sees('→ Echo Parrot')
+  terminal.type('mag')
+  terminal.type(ENTER)
+  await sees(/Echo Magpie · Echo/)
+  await send('next one')
+  await sees('next: next one')
+  await sees(/❯ next one\s+Echo Magpie, echo\s+next one\s+Done/)
+})
+
+test('a task keeps its account after a switch at a limit, and its unsent messages after a failure', async () => {
+  const echo = echoAdapter({ delayMs: 80 })
+  const claude: AgentAdapter = {
+    ...echo,
+    run: (input) =>
+      input.account.label === 'Empty' || input.text.includes('fail')
+        ? {
+            stop: () => {},
+            events: (async function* () {
+              if (input.text.includes('fail')) await new Promise((resolve) => setTimeout(resolve, 1_500))
+              yield { type: 'turn.failed' as const, reason: 'limit' as const, message: 'Limit reached' }
+            })(),
+          }
+        : echo.run(input),
+  }
+  const { open, add, connect } = await setup({ accounts: [], claude })
+  for (const label of ['Empty', 'Full', 'Third']) await add('claude', label)
+  await (await connect()).request('settings.set', { autoSwitch: true })
+  const { terminal, sees, send } = await open()
+  await send('/account')
+  await sees(/→ Claude Empty/)
+  terminal.type('empty')
+  terminal.type(ENTER)
+  await sees(/Claude Empty · Echo/)
+  await send('first')
+  await sees(/Claude Empty reached its limit\. Claude (Full|Third) goes on\..*Done in/s)
+  await send('/account')
+  await sees('At a limit, switch')
+  terminal.type('third')
+  terminal.type(ENTER)
+  await send('second')
+  await sees(/❯ second.*Done in/s)
+
+  await send('/new other')
+  await sees(/── other ─.*Done in/s)
+  await send('/tasks')
+  await sees('→ other')
+  terminal.type(DOWN)
+  terminal.type(ENTER)
+  await sees(/Claude Third · Echo +first/) // not the one of the switch before
+
+  await send('/new please fail')
+  await sees(/── please-fail ─.*esc to stop/s)
+  await send('and then this')
+  await sees('next: and then this')
+  await send('/tasks')
+  await sees('→ please-fail')
+  terminal.type('first')
+  terminal.type(ENTER)
+  await sees(/── first ─/)
+  const client = await connect()
+  const failed = async () => {
+    const chats = await client.request('chat.list', {})
+    expect(chats.map((chat) => chat.lastTurn?.status)).toContain('failed')
+  }
+  await vi.waitFor(failed, { timeout: 20_000, interval: 100 }) // with every account
+  await send('/tasks')
+  await sees(/please-fail +failed/)
+  terminal.type('please')
+  terminal.type(ENTER)
+  await sees(/── please-fail ─.*─\n❯ and then this/s)
 })
 
 test('another account, another model and another task are chosen from lists', async () => {

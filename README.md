@@ -28,7 +28,7 @@ The same works without the screen, for scripts: `vecdo new "Fix the login error"
 
 ```bash
 pnpm check      # lint, types, tests
-pnpm check:all  # the same here and in a Linux container, needs Docker
+pnpm check:all  # the same here and in a slow Linux container, like the computers of GitHub, needs Docker
 pnpm dev        # the engine, with its data in .data/
 ```
 

@@ -85,6 +85,8 @@ class App {
   #doing = ''
   /** By chat: what was written while the agent works, to be sent afterwards. */
   readonly #queues = new Map<string, string[]>()
+  /** By chat: the account and model for its next message, as the status line shows them while it is open. */
+  readonly #choices = new Map<string, { accountId: string; model: string }>()
   #waiting: Decision[] = []
   #highlighted = 0
   /** While a list is open. */
@@ -344,7 +346,10 @@ class App {
     this.#tui.terminal.setTitle(`${APP.name} · ${taskName(task.workspace)}`)
     const { lastTurn } = task.chat
     this.#worker = this.#accounts.find((a) => a.id === lastTurn?.accountId)
-    if (lastTurn && this.#worker) this.#use(this.#worker, lastTurn.model)
+    // An account that was chosen here and not used was meant for something else, like a new task.
+    const choice = (this.#queued.length > 0 && this.#choices.get(task.chat.id)) || lastTurn
+    const account = this.#accounts.find((a) => a.id === choice?.accountId)
+    this.#use(account ?? this.#account, account && choice ? choice.model : this.#model)
 
     let history: ChatEvent[] | null = []
     await this.#client.watch(task.chat.id, 0, (record) => {
@@ -356,6 +361,7 @@ class App {
     if (from > 0) this.#transcript.say(`Earlier messages: vecdo watch ${taskName(task.workspace)}`)
     for (const record of history.slice(from)) this.#add(record)
     history = null
+    if (!this.#turn) this.#takeBack() // it failed while another task was open
   }
 
   /** Something new in a task that was opened here. It may not be the open one any more. */
@@ -363,16 +369,24 @@ class App {
     const { chatId, turnId, event } = record
     const isOpen = chatId === this.#task?.chat.id
     if (isOpen) this.#add(record)
+    const choice = this.#choices.get(chatId)
+    if (event.type === 'account.switched' && choice?.accountId === event.from) {
+      this.#choices.set(chatId, { ...choice, accountId: event.to })
+      if (isOpen) this.#use(this.#accounts.find((a) => a.id === event.to) ?? null, choice.model)
+    }
     if (event.type === 'turn.finished') this.#sendNext(chatId, turnId)
     if (!isOpen) return
-    if (event.type === 'turn.failed' || event.type === 'turn.stopped') {
-      // The user decides what happens with the messages that were not sent.
-      const texts = [...this.#queued, this.#prompt.getText()].filter(Boolean)
-      this.#queues.delete(chatId)
-      this.#prompt.setText(texts.join('\n'))
-    }
+    if (event.type === 'turn.failed' || event.type === 'turn.stopped') this.#takeBack()
     if (!this.#turn && this.#account) this.#check(this.#account.id)
     this.#tui.requestRender()
+  }
+
+  /** Puts messages that were not sent back into the prompt, where the user decides what happens with them. */
+  #takeBack(): void {
+    const texts = this.#queued
+    if (!this.#task || texts.length === 0) return
+    this.#queues.delete(this.#task.chat.id)
+    this.#prompt.setText([...texts, this.#prompt.getText()].filter(Boolean).join('\n'))
   }
 
   #add(record: ChatEvent): void {
@@ -385,13 +399,12 @@ class App {
     }
     if (event.type === 'tool.started' && event.kind === 'command')
       this.#doing = `Running ${event.title.split('\n')[0]?.slice(0, 60)}`
-    if (event.type === 'account.switched') this.#use(this.#accounts.find((a) => a.id === event.to) ?? null, this.#model)
     if (event.type === 'turn.finished' || event.type === 'turn.failed' || event.type === 'turn.stopped')
       this.#turn = null
     this.#animate()
   }
 
-  /** Goes on with what was written in the meantime, with the same account and model. */
+  /** Goes on with what was written in the meantime, with the account and model that are chosen for this task now. */
   async #sendNext(chatId: string, turnId: string): Promise<void> {
     const [text, ...rest] = this.#queues.get(chatId) ?? []
     if (!text) return
@@ -399,7 +412,7 @@ class App {
     try {
       const chat = (await this.#client.request('chat.list', {})).find(({ id }) => id === chatId)
       if (chat?.lastTurn?.id !== turnId) throw new Error('Somebody else has gone on with this task.')
-      const { accountId, model } = chat.lastTurn
+      const { accountId, model } = this.#choices.get(chatId) ?? chat.lastTurn
       await this.#client.request('turn.start', { id: randomUUID(), chatId, accountId, model, text })
     } catch (error) {
       this.#complain(new Error(`Not sent: ${text}\n${(error as Error).message}`))
@@ -443,6 +456,7 @@ class App {
   #use(account: Account | null, model: string | null): void {
     this.#account = account
     this.#model = model
+    if (this.#task && account && model) this.#choices.set(this.#task.chat.id, { accountId: account.id, model })
   }
 
   /** What is left changes with every message. */
@@ -603,7 +617,7 @@ class App {
       items,
       this.#model ?? '',
     )
-    if (id) this.#model = id
+    if (id) this.#use(this.#account, id)
     this.#tui.requestRender()
   }
 

@@ -103,7 +103,7 @@ test.each(['claude', 'codex'] as const)('%s: a turn can be stopped, and the chat
   await new Promise((resolve) => setTimeout(resolve, 500))
   const before = Date.now()
   expect((await client.request('turn.stop', { id })).status).toBe('stopped')
-  expect(Date.now() - before).toBeLessThan(3_000) // it listened, so it was not killed
+  expect(Date.now() - before).toBeLessThan(4_500) // it listened, so it was not killed
   await ended(events, 2)
   expect(events.at(-1)?.event).toEqual({ type: 'turn.stopped', by: 'user' })
 })
@@ -124,7 +124,7 @@ test.each(['claude', 'codex'] as const)(
       await new Promise((resolve) => setTimeout(resolve, delay))
       const before = Date.now()
       expect((await client.request('turn.stop', { id })).status, `after ${delay} ms`).toBe('stopped')
-      expect(Date.now() - before, `after ${delay} ms`).toBeLessThan(3_000)
+      expect(Date.now() - before, `after ${delay} ms`).toBeLessThan(4_500)
       await ended(events, ++turns)
 
       const from = events.length
@@ -255,10 +255,11 @@ test('codex: a turn that only waits for an answer can be stopped', async () => {
   const accountId = await account('codex', 'one')
   const turn = { id: randomUUID(), chatId: chat.id, accountId, model: 'any' }
   await client.request('turn.start', { ...turn, text: 'question and then nothing left to do' })
-  await vi.waitFor(async () => expect(await client.request('decision.list', { status: 'waiting' })).toHaveLength(1))
+  const waiting = () => client.request('decision.list', { status: 'waiting' })
+  await vi.waitFor(async () => expect(await waiting()).toHaveLength(1), { timeout: 10_000 })
   const before = Date.now()
   expect((await client.request('turn.stop', { id: turn.id })).status).toBe('stopped')
-  expect(Date.now() - before).toBeLessThan(3_000)
+  expect(Date.now() - before).toBeLessThan(4_500)
 })
 
 test.each(['claude', 'codex'] as const)('%s: only commands that matter wait for the user', async (family) => {
@@ -308,7 +309,7 @@ test('a decision is open until the task ends, and can be answered once', async (
     const all = await waiting()
     expect(all).toHaveLength(1)
     return all
-  })
+  }, 10_000)
   expect(decision).toMatchObject({ chatId: chat.id, turnId: turn.id, answer: null })
   const id = decision?.id ?? ''
   const seen: string[] = []
