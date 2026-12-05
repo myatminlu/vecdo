@@ -44,6 +44,7 @@ interface Parts {
   importer: Importer
   addAccount(params: Params<'account.add'>): Promise<Account>
   changeAccount(params: Params<'account.change'>): Promise<Account>
+  removeAccount(params: Params<'account.remove'>): Promise<Result<'account.remove'>>
 }
 
 export interface Server {
@@ -93,7 +94,8 @@ class Connection {
   #watching = false
 
   constructor(socket: WebSocket, engine: Parts, token: string) {
-    const { store, context, decisions, runner, workspaces, skills, mcp, importer, addAccount, changeAccount } = engine
+    const { store, context, decisions, runner, workspaces, skills, mcp, importer } = engine
+    const { addAccount, changeAccount, removeAccount } = engine
     this.#socket = socket
     this.#store = store
     this.#handlers = {
@@ -117,7 +119,9 @@ class Connection {
       'settings.set': (params) => store.changeSettings(params),
       'account.add': (params) => addAccount(params),
       'account.change': (params) => changeAccount(params),
-      'account.list': () => store.listAccounts(),
+      'account.list': ({ removed }) => store.listAccounts({ removed }),
+      'account.rename': ({ id, label }) => store.renameAccount(id, label),
+      'account.remove': (params) => removeAccount(params),
       'account.check': ({ id }) => runner.check(id),
       'account.login': ({ id }) => runner.login(id),
       'project.add': (params) => workspaces.addProject(params),

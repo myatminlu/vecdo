@@ -52,6 +52,8 @@ const SETTINGS = {
 export class AntigravityAdapter implements AgentAdapter {
   readonly hasOneLogin = true
   readonly #options: Options
+  /** The program the user has chosen, `null` to look for it. */
+  #chosen: string | null = null
 
   constructor(options: Options) {
     this.#options = options
@@ -108,7 +110,11 @@ export class AntigravityAdapter implements AgentAdapter {
   }
 
   detect() {
-    return detectCli('agy')
+    return detectCli('agy', this.#chosen)
+  }
+
+  useCli(path: string | null): void {
+    this.#chosen = path
   }
 
   async login(_: Account): Promise<void> {
@@ -126,7 +132,7 @@ export class AntigravityAdapter implements AgentAdapter {
   }
 
   #cli(): string[] {
-    return this.#options.command ?? [findCli('agy')]
+    return this.#options.command ?? [findCli('agy', this.#chosen)]
   }
 }
 

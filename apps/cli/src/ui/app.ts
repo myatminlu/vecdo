@@ -139,6 +139,8 @@ class App {
   readonly #left = Promise.withResolvers<void>()
 
   #accounts: Account[] = []
+  /** Accounts that were removed, for their names in old chats. */
+  #removed: Account[] = []
   #account: Account | null = null
   #model: string | null = null
   #effort: Effort | null = null
@@ -198,7 +200,9 @@ class App {
     tui.setFocus(this.#prompt)
     tui.addInputListener((data) => (this.#key(data) ? { consume: true } : undefined))
     this.#client.onDecision((decision) => this.#decided(decision))
-    this.#accounts = await this.#client.request('account.list', {})
+    const everyone = await this.#client.request('account.list', { removed: true })
+    this.#accounts = everyone.filter(({ removedAt }) => removedAt === null)
+    this.#removed = everyone.filter(({ removedAt }) => removedAt !== null)
     this.#waiting = await this.#client.request('decision.list', { status: 'waiting' })
     this.#ready = this.#chooseAccount()
     tui.start()
@@ -323,7 +327,7 @@ class App {
   }
 
   #nameOf(accountId: string): string {
-    const account = this.#accounts.find((a) => a.id === accountId)
+    const account = [...this.#accounts, ...this.#removed].find((a) => a.id === accountId)
     if (!account) return 'An account'
     const family = FAMILY_NAMES[account.family]
     return account.label.toLowerCase().startsWith(family.toLowerCase()) ? account.label : `${family} ${account.label}`

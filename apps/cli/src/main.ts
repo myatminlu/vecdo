@@ -38,10 +38,14 @@ ${bold('vecdo')}: run coding agents on all your accounts
   vecdo accounts budget <account> 30      change what may be spent with a key in a month
   vecdo accounts key <account>            replace the key
   vecdo accounts login <account>          sign in again
+  vecdo accounts rename <account> "New"   give it another name
+  vecdo accounts remove <account>         remove it from Vecdo. Old chats keep its name, its login folder stays
   vecdo auto-switch on                    at a limit, go on with the account that has the most left
   vecdo auto-switch off
 
   vecdo agents                            the CLIs on this computer, and whether they are signed in
+  vecdo agents use <agent> <program>      use this program for an agent, like: vecdo agents use claude ~/bin/claude
+  vecdo agents use <agent> auto           let Vecdo find it again
   vecdo import                            the repositories that have chats of Claude Code and Codex
   vecdo import <name> ...                 add them, also with --all
   vecdo chats                             the chats of Claude Code and Codex in this repository, numbered
@@ -141,6 +145,21 @@ const commands: Record<string, (client: EngineClient, args: string[]) => Promise
       await client.request('account.change', { id, secret: await readSecret(`New API key for ${label}: `) })
       return console.log(`Saved the new key of ${label} in the keychain.`)
     }
+    if (action === 'rename') {
+      const { id, label } = await pick()
+      const name = rest[1]?.trim()
+      if (!name) throw new Error(`Say the new name: vecdo accounts rename ${label} "New name"`)
+      const renamed = await client.request('account.rename', { id, label: name })
+      return console.log(`${label} is called ${renamed.label} now.`)
+    }
+    if (action === 'remove') {
+      const account = await pick()
+      await client.request('account.remove', { id: account.id })
+      console.log(`Removed ${account.family} ${account.label} from Vecdo. Its old chats still name it.`)
+      if (account.kind === 'key') return console.log(dim('Its key was removed from the keychain of this computer.'))
+      const folder = account.home ?? `the folder of ${account.family} itself`
+      return console.log(dim(`Its login stays in ${folder}, so its chats can go on with another account.`))
+    }
     if (action) throw new Error(`Unknown: accounts ${action}`)
     await showAccounts(client)
   },
@@ -216,8 +235,14 @@ const commands: Record<string, (client: EngineClient, args: string[]) => Promise
     }
   },
 
-  async agents(client) {
-    for (const line of describeAgents(await client.request('agent.list', {}))) console.log(line)
+  async agents(client, [action, agent, program]) {
+    if (action === 'use') return useProgram(client, agent, program)
+    if (action) throw new Error(`Unknown: agents ${action}`)
+    const [agents, { cliPaths }] = await Promise.all([
+      client.request('agent.list', {}),
+      client.request('settings.get', {}),
+    ])
+    for (const line of describeAgents(agents, cliPaths)) console.log(line)
     console.log(dim('Add a login that is signed in: vecdo accounts add <agent> "Main" --default'))
   },
 
@@ -332,7 +357,8 @@ const commands: Record<string, (client: EngineClient, args: string[]) => Promise
   async watch(client, [name]) {
     const { chat, workspace } = await findTask(client, name)
     detachOnInterrupt(workspace)
-    await follow(client, chat.id, 0, await client.request('account.list', {}), taskName(workspace))
+    // Also the names of accounts that were removed since.
+    await follow(client, chat.id, 0, await client.request('account.list', { removed: true }), taskName(workspace))
     printPlace(workspace)
   },
 
@@ -454,6 +480,19 @@ async function showAccounts(client: EngineClient): Promise<void> {
   printAccounts(checked, notes)
   const { autoSwitch } = await client.request('settings.get', {})
   console.log(dim(`\nSwitching by itself at a limit is ${autoSwitch ? 'on' : 'off'}.`))
+}
+
+/** The program of an agent that the user has chosen, or none, so that Vecdo looks for it again. */
+async function useProgram(client: EngineClient, agent = '', program = ''): Promise<void> {
+  const family = Family.safeParse(agent)
+  if (!family.success || family.data === 'echo' || !program)
+    throw new Error('Say which agent and which program: vecdo agents use claude ~/bin/claude, or auto to find it again')
+  const { cliPaths } = await client.request('settings.get', {})
+  const { [family.data]: _before, ...others } = cliPaths
+  const chosen = program === 'auto' ? others : { ...others, [family.data]: resolve(program) }
+  await client.request('settings.set', { cliPaths: chosen })
+  const found = (await client.request('agent.list', {})).filter((a) => a.family === family.data)
+  for (const line of describeAgents(found, chosen)) console.log(line)
 }
 
 async function addAccount(client: EngineClient, [agent, label]: string[]): Promise<void> {

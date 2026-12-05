@@ -142,16 +142,18 @@ export function ago(at: number, now = Date.now()): string {
 const home = (path: string) => (process.env.HOME ? path.replace(process.env.HOME, '~') : path)
 
 /** The CLIs on this computer and their own logins. Plain lines, for the terminal and the screen. */
-export function describeAgents(agents: Agent[]): string[] {
+/** `chosen`: the programs the user has chosen instead of those Vecdo finds. */
+export function describeAgents(agents: Agent[], chosen: Settings['cliPaths'] = {}): string[] {
   return agents.map(({ family, path, version, defaultLogin }) => {
     const name = FAMILY_NAMES[family].padEnd(12)
-    if (!path) return `${name}not installed`
+    const program = chosen[family]
+    if (!path) return `${name}${program ? `not at ${home(program)}, the program you chose` : 'not installed'}`
     const login = !defaultLogin
       ? 'did not answer'
       : defaultLogin.signedIn
         ? `signed in${defaultLogin.plan ? `, ${defaultLogin.plan}` : ''}${defaultLogin.email ? ` (${defaultLogin.email})` : ''}`
         : 'not signed in'
-    return `${name}${login} · ${version ?? 'unknown version'} · ${home(path)}`
+    return `${name}${login} · ${version ?? 'unknown version'} · ${home(path)}${program ? ', chosen by you' : ''}`
   })
 }
 

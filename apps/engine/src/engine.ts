@@ -2,7 +2,16 @@ import { execFile } from 'node:child_process'
 import { randomBytes } from 'node:crypto'
 import { existsSync, mkdirSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { type Account, type EngineInfo, FAMILY_NAMES, type Params, RequestError } from '@vecdo/protocol'
+import {
+  type Account,
+  type EngineInfo,
+  FAMILY_NAMES,
+  Family,
+  type Params,
+  RequestError,
+  type Result,
+  type Settings,
+} from '@vecdo/protocol'
 import { Backups } from './backups.ts'
 import { Context } from './context.ts'
 import { Decisions } from './decisions.ts'
@@ -50,6 +59,14 @@ export async function startEngine(
   const logDir = join(dataDir, 'logs')
   mkdirSync(logDir, { recursive: true, mode: 0o700 })
   const store = new Store(join(dataDir, 'data.db'))
+  // The programs the user has chosen for the agents, now and whenever they change.
+  const useClis = ({ cliPaths }: Settings) => {
+    for (const family of Family.options) adapters[family].useCli?.(cliPaths[family] ?? null)
+  }
+  useClis(store.getSettings())
+  store.onChange((change) => {
+    if (change.kind === 'settings') useClis(change.settings)
+  })
   const decisions = new Decisions(store)
   const backups = new Backups(join(dataDir, 'backups'))
   const workspaces = new Workspaces(store, backups, join(dataDir, 'workspaces'))
@@ -79,7 +96,7 @@ export async function startEngine(
     await secrets.save(id, secret)
   }
   const changeAccount = async ({ id, budget, secret }: Params<'account.change'>): Promise<Account> => {
-    const account = store.getAccount(id)
+    const account = store.usableAccount(id)
     if (account.kind !== 'key') throw new RequestError('invalid', `"${account.label}" is a login and has no budget`)
     if (secret) await saveKey(account, secret)
     if (budget) store.setBudget(id, budget)
@@ -103,9 +120,32 @@ export async function startEngine(
     if (home === undefined) mkdirSync(join(dataDir, 'accounts', account.id), { recursive: true, mode: 0o700 })
     return store.addAccount({ ...account, home: folder })
   }
+  /** Keeps its folder: chats it had may go on with another account, which takes over the conversation from there. */
+  const removeAccount = async ({ id }: Params<'account.remove'>): Promise<Result<'account.remove'>> => {
+    const account = store.getAccount(id)
+    if (account.removedAt) return {}
+    const busy = store
+      .listChats()
+      .filter(({ status, lastTurn }) => (status === 'running' || status === 'waiting') && lastTurn?.accountId === id)
+    if (busy.length > 0) {
+      const tasks = busy.length === 1 ? 'a task' : `${busy.length} tasks`
+      throw new RequestError(
+        'busy',
+        `${account.label} works on ${tasks} now. Stop ${busy.length === 1 ? 'it' : 'them'} first.`,
+      )
+    }
+    // Before anything waits, so that no turn can start with it in between.
+    store.removeAccount(id)
+    if (store.getSettings().reviewer?.accountId === id) store.changeSettings({ reviewer: null })
+    if (account.kind === 'key') await secrets.remove(id)
+    return {}
+  }
   const token = randomBytes(32).toString('base64url')
   const importer = new Importer({ store, workspaces, adapters, dataDir, defaultLogins })
-  const parts = { store, context, decisions, runner, workspaces, skills, mcp, importer, addAccount, changeAccount }
+  const parts = {
+    ...{ store, context, decisions, runner, workspaces, skills, mcp, importer },
+    ...{ addAccount, changeAccount, removeAccount },
+  }
   const server = await startServer(parts, token)
   const info: EngineInfo = { url: server.url, token, pid: process.pid }
 

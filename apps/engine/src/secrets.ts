@@ -8,6 +8,8 @@ const exec = promisify(execFile)
 /** Keeps API keys and the logins of MCP servers outside the database and the files of the engine. */
 export interface Secrets {
   save(id: string, secret: string): Promise<void>
+  /** Forgets a secret that `save` has kept. Nothing happens when there is none. */
+  remove(id: string): Promise<void>
   /** A shell command that prints the secret. CLIs run it themselves, so that it is never in their environment. */
   command(id: string): string
   /** Any text of any length, for the engine itself. `null` removes it. */
@@ -42,6 +44,7 @@ async function save(id: string, secret: string): Promise<void> {
 
 const macKeychain: Secrets = {
   save,
+  remove,
   command: (id) => `${SECURITY} find-generic-password -s ${SERVICE} -a ${id} -w`,
 
   // In pieces of letters and digits, which `security -i` takes without problems.
@@ -76,6 +79,7 @@ export function hostSecrets(): Secrets {
   }
   return {
     save: async () => refuse(),
+    remove: async () => {}, // nothing can have been kept
     command: refuse,
     // Nothing can have been kept, so there is nothing to remove.
     saveText: async (_, text) => (text === null ? undefined : refuse()),

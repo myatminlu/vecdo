@@ -241,6 +241,20 @@ test('who reviews a change', async () => {
   expect((await vecdo('review', 'sometimes')).output).toContain('Say "vecdo review on"')
 }, 60_000)
 
+test('an account gets another name and is removed, and an old task still names it', async () => {
+  const { vecdo } = setup()
+  await vecdo('accounts', 'add', 'echo', 'Parrot', '--default')
+  await vecdo('new', 'Fix the login')
+  expect((await vecdo('accounts', 'rename', 'Parrot', 'Magpie')).output).toBe('Parrot is called Magpie now.\n')
+  expect((await vecdo('accounts', 'rename', 'Magpie')).output).toContain('Say the new name')
+  const removed = (await vecdo('accounts', 'remove', 'Magpie')).output
+  expect(removed).toContain('Removed echo Magpie from Vecdo. Its old chats still name it.')
+  expect(removed).toContain('Its login stays in the folder of echo itself')
+  expect((await vecdo('accounts')).output).toContain('No accounts yet')
+  expect((await vecdo('watch', 'fix-the-login')).output).toContain('> Fix the login\necho Magpie, echo')
+  expect((await vecdo('say', 'fix-the-login', 'More')).output).toContain('No account is signed in')
+}, 60_000)
+
 test('repositories with chats of Claude Code are brought in, and their chats are listed', async () => {
   const { folder, repository, vecdo } = setup()
   // A chat of Claude Code in its own folder, below the home folder of this test.

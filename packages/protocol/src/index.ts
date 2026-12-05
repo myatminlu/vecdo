@@ -202,6 +202,8 @@ export const Account = z.object({
   /** The answer of the last check, `null` before the first one. */
   info: AccountInfo.nullable(),
   checkedAt: z.int().nullable(),
+  /** When it was removed from Vecdo. Its old turns still name it, so it stays findable by its id. */
+  removedAt: z.int().nullable(),
 })
 export type Account = z.infer<typeof Account>
 
@@ -224,6 +226,8 @@ export const Settings = z.object({
    * is only used when the user has chosen it.
    */
   reviewer: z.object({ accountId: Id, model: z.string().min(1) }).nullable(),
+  /** The program of an agent that the user has chosen, instead of the one Vecdo finds. */
+  cliPaths: z.partialRecord(Family, z.string().min(1)),
 })
 export type Settings = z.infer<typeof Settings>
 
@@ -291,7 +295,8 @@ export type FoundChat = z.infer<typeof FoundChat>
 
 /**
  * What a chat is doing. `new`: nothing was asked in it yet. `waiting`: its turn runs, but waits for a decision of the user.
- * Otherwise the status of its last turn.
+ * Otherwise the status of its last turn. An account works on the chats that are `running` or `waiting` with its id in
+ * `lastTurn`.
  */
 export const ChatStatus = z.enum(['new', 'running', 'waiting', 'finished', 'failed', 'stopped', 'interrupted'])
 export type ChatStatus = z.infer<typeof ChatStatus>
@@ -457,7 +462,14 @@ export const methods = {
     params: z.object({ id: Id, budget: Budget.optional(), secret: Secret.optional() }),
     result: Account,
   },
-  'account.list': { params: z.object({}), result: z.array(Account) },
+  /** The accounts, in the order they were added. With `removed` also those that were removed, for names in old chats. */
+  'account.list': { params: z.object({ removed: z.boolean().optional() }), result: z.array(Account) },
+  'account.rename': { params: z.object({ id: Id, label: Name }), result: Account },
+  /**
+   * Removes an account from Vecdo, while it works on no task. Its old turns keep it and its login folder stays where it
+   * is, so a chat it had can go on with another account. The key of an API key is removed from the keychain.
+   */
+  'account.remove': { params: z.object({ id: Id }), result: z.object({}) },
   /** Asks the CLI for the plan, the models and the limits. Takes a moment, but uses nothing of the plan. */
   'account.check': { params: z.object({ id: Id }), result: Account },
   /** Opens the sign-in page of the CLI in the browser and answers when the user is done. */

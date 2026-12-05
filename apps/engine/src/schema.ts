@@ -22,6 +22,8 @@ export const accounts = sqliteTable('account', {
   createdAt: integer('created_at').notNull(),
   info: text({ mode: 'json' }).$type<AccountInfo>(),
   checkedAt: integer('checked_at'),
+  /** Turns, costs and decisions keep referring to a removed account. */
+  removedAt: integer('removed_at'),
 })
 
 export const projects = sqliteTable('project', {
