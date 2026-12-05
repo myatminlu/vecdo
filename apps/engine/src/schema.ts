@@ -64,6 +64,8 @@ export const chats = sqliteTable(
     createdAt: integer('created_at').notNull(),
     /** The chat of a CLI that this one continues. Its first turn takes over that conversation. */
     continues: text({ mode: 'json' }).$type<FoundChat>(),
+    /** The newest `context.updated` of the chat. */
+    context: text({ mode: 'json' }).$type<{ usedTokens: number; windowTokens: number | null; at: number }>(),
   },
   (t) => [index('chat_workspace').on(t.workspaceId)],
 )

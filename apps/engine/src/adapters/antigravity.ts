@@ -4,7 +4,7 @@ import { homedir } from 'node:os'
 import { join, relative } from 'node:path'
 import { promisify } from 'node:util'
 import type { Account, AccountInfo, AgentEvent, LimitWindow, ToolKind } from '@vecdo/protocol'
-import { type AgentAdapter, type AgentRun, CONVERSATION_LOST, type TurnInput } from '../adapter.ts'
+import { type AgentAdapter, type AgentRun, CONVERSATION_LOST, contextUpdated, type TurnInput } from '../adapter.ts'
 import { cleanEnv, detectCli, findCli } from '../agent-process.ts'
 import type { Guard } from '../guard.ts'
 import { HUB_NAME } from '../hub.ts'
@@ -332,6 +332,8 @@ export class AntigravityParser {
       }
       case 'tool_call_update':
         return this.#finish(update)
+      case 'usage_update':
+        return contextUpdated(update.used, update.size)
     }
     return []
   }

@@ -43,6 +43,12 @@ export const AgentEvent = z.discriminatedUnion('type', [
   z.object({ type: z.literal('cost'), usd: z.number().positive() }),
   // Something the user should know, while the work goes on.
   z.object({ type: z.literal('notice'), text: z.string() }),
+  // How full the context window of the model is now. `windowTokens` is `null` when the CLI does not say its size.
+  z.object({
+    type: z.literal('context.updated'),
+    usedTokens: z.int().min(0),
+    windowTokens: z.int().positive().nullable(),
+  }),
   z.object({ type: z.literal('turn.finished') }),
   z.object({
     type: z.literal('turn.failed'),
@@ -419,6 +425,8 @@ export const Chat = z.object({
   waitingFor: z.object({ decisionId: Id, title: z.string(), category: DecisionCategory }).nullable(),
   /** When a turn last started or ended, or a decision was asked or answered. For "2m ago" in a list. */
   updatedAt: z.int(),
+  /** The newest `context.updated` of the chat, so that a list or a late client does not read the whole chat. */
+  context: z.object({ usedTokens: z.int(), windowTokens: z.int().nullable(), at: z.int() }).nullable(),
   /** The chat of a CLI that this one continues. */
   continues: FoundChat.pick({ family: true, title: true, path: true, updatedAt: true }).nullable(),
 })

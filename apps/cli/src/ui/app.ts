@@ -39,6 +39,7 @@ import {
   describeApplied,
   describeBudget,
   describeChecks,
+  describeContext,
   describeLimit,
   describeReview,
   describeServers,
@@ -961,6 +962,7 @@ class App {
       if (project) rows.push(['Project', `${project.name} · ${project.path.replace(homedir(), '~')}`])
       const { files } = await this.#client.request('workspace.changes', { id: workspace.id })
       rows.push(['Changed', files.length ? `${files.length} files, ${lineCount(files)} · /diff` : 'nothing yet'])
+      if (chat?.context) rows.push(['Context', describeContext(chat.context)])
     } else rows.push(['Task', 'none open, the next message starts one'])
     const account = this.#account
     if (account) {

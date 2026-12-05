@@ -62,11 +62,12 @@ type NewAccount = Pick<Account, 'id' | 'family' | 'label' | 'home'> & {
 /** Agents ask before they push, merge, deploy or publish, until the user turns it off. */
 const ASK_BEFORE = { push: true, publish: true }
 
-/** Events after which a chat looks different in a list: another status, another decision, another account. */
+/** Events after which a chat looks different: another status, decision, account or fullness of the context window. */
 const CHANGES_CHAT = new Set<TurnEvent['type']>([
   'decision.asked',
   'decision.answered',
   'account.switched',
+  'context.updated',
   'turn.finished',
   'turn.failed',
   'turn.stopped',
@@ -501,6 +502,10 @@ export class Store {
         const cost = { accountId: current(), turnId: turn.id, at: Date.now(), usd: event.usd }
         tx.insert(costs).values(cost).run()
         charged = cost.accountId
+      }
+      if (event.type === 'context.updated') {
+        const context = { usedTokens: event.usedTokens, windowTokens: event.windowTokens, at: Date.now() }
+        tx.update(chats).set({ context }).where(eq(chats.id, turn.chatId)).run()
       }
       if (event.type === 'session.started') {
         const { id: accountId, family } = this.getAccount(current())

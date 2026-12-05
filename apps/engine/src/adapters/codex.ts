@@ -9,7 +9,14 @@ import {
   type LimitWindow,
   type ToolKind,
 } from '@vecdo/protocol'
-import { type AgentAdapter, type AgentRun, type CliChat, CONVERSATION_LOST, type TurnInput } from '../adapter.ts'
+import {
+  type AgentAdapter,
+  type AgentRun,
+  type CliChat,
+  CONVERSATION_LOST,
+  contextUpdated,
+  type TurnInput,
+} from '../adapter.ts'
 import { cleanEnv, detectCli, findCli, runLogin } from '../agent-process.ts'
 import type { Guard } from '../guard.ts'
 import { HUB_NAME, toolTitle } from '../hub.ts'
@@ -428,6 +435,11 @@ export function codexParser(cwd: string): (message: Json) => AgentEvent[] {
       case 'item/completed':
         if (!describeItem(params.item, cwd)) return []
         return [{ type: 'tool.finished', id: params.item.id, ok: !['failed', 'declined'].includes(params.item.status) }]
+      case 'thread/tokenUsage/updated': {
+        // "last" is the request that was just made, so it is what the window holds now. "total" counts every request.
+        const { last, modelContextWindow } = params.tokenUsage ?? {}
+        return contextUpdated(last?.totalTokens, modelContextWindow)
+      }
       case 'turn/completed': {
         const { status, error } = params.turn
         if (status === 'completed') return [{ type: 'turn.finished' }]

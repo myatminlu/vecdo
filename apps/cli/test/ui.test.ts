@@ -531,6 +531,27 @@ test('/status and /diff show what the task has changed, also what is not committ
   expect((await text()).match(/\+\+\+ b\/README\.md/g)).toHaveLength(1) // only in the first, whole diff
 })
 
+test('/status says how full the context window of the task is', async () => {
+  const counting: AgentAdapter = {
+    ...echoAdapter(),
+    run: () => ({
+      stop() {},
+      events: (async function* () {
+        yield { type: 'text.delta' as const, text: 'Counted.' }
+        yield { type: 'context.updated' as const, usedTokens: 180_000, windowTokens: 1_000_000 }
+        yield { type: 'turn.finished' as const }
+      })(),
+    }),
+  }
+  const { open, add } = await setup({ accounts: [], claude: counting })
+  await add('claude', 'Counter')
+  const { sees, send } = await open({ columns: 120 })
+  await send('count')
+  await sees('Done in')
+  await send('/status')
+  await sees(/Context +180k of 1M used, 82% left/)
+})
+
 test('suggestions that cannot be found are no suggestions, and the screen goes on', async () => {
   const { open, connect } = await setup()
   const { terminal, sees, send } = await open()
