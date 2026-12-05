@@ -46,8 +46,11 @@ export class Backups {
     this.#root = root
   }
 
-  /** Keeps all branches, and the files of the workspace as they are now, also the ones that were never committed. */
-  async save(project: Project, workspace: Workspace, name: string): Promise<void> {
+  /**
+   * Keeps all branches, and the files of the workspace as they are now, also the ones that were never committed. Returns
+   * the tree of the files.
+   */
+  async save(project: Project, workspace: Workspace, name: string): Promise<string> {
     const backup = await this.#repository(project)
     const { path } = workspace
     const tree = await currentTree(path, join(this.#root, `${workspace.id}.index`))
@@ -55,6 +58,7 @@ export class Backups {
     // The hooks of the project are for real pushes.
     const branches = '+refs/heads/*:refs/heads/*'
     await git(path, ['push', '--quiet', '--no-verify', backup, `+${commit}:${refOf(workspace, name)}`, branches])
+    return tree
   }
 
   /** Puts the branch and the files of the workspace back to what `save` has kept under this name. */

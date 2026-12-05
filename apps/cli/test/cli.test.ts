@@ -210,3 +210,20 @@ test('the skills and the MCP servers that every agent gets', async () => {
   expect((await vecdo('mcp', 'remove', 'notes')).output).toContain('Removed notes.')
   expect((await vecdo('mcp', 'remove', 'notes')).output).toContain('There is no MCP server "notes"')
 }, 60_000)
+
+test('the checks of a repository, found or set', async () => {
+  const { repository, vecdo } = setup()
+  expect((await vecdo('checks')).output).toBe(
+    'No checks were found in this project. Set them, like: vecdo checks set "npm test"\n',
+  )
+  writeFileSync(join(repository, 'package.json'), JSON.stringify({ scripts: { test: 'node -e 1' } }))
+  const intro = 'They run after an agent has changed something, and what fails goes back to the agent:'
+  expect((await vecdo('checks')).output).toBe(`Found in the project. ${intro}\n  test: npm run test\n`)
+  expect((await vecdo('checks', 'set', 'pnpm check', 'pnpm build')).output).toBe(
+    `Set by you. ${intro}\n  pnpm check\n  pnpm build\n`,
+  )
+  expect((await vecdo('checks', 'off')).output).toContain('No checks run for this project.')
+  expect((await vecdo('checks', 'auto')).output).toContain('  test: npm run test')
+  expect((await vecdo('checks', 'set')).output).toContain('Say what to run')
+  expect((await vecdo('checks', 'sometimes')).output).toContain('Unknown: checks sometimes')
+}, 60_000)

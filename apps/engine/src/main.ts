@@ -17,7 +17,7 @@ const adapters = {
   echo: echoAdapter(),
 }
 // The same folder that Codex reads itself, and that `npx skills` fills.
-const engine = await startEngine(dataDir, adapters, { userSkills: join(homedir(), '.agents', 'skills') })
+const engine = await startEngine(dataDir, adapters, { userSkills: join(homedir(), '.agents', 'skills'), guard })
 console.log(`${APP.name} engine is listening on ${engine.url}, data in ${dataDir}`)
 
 let closing = false

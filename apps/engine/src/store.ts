@@ -4,6 +4,7 @@ import {
   type AccountInfo,
   type Chat,
   type ChatEvent,
+  type Check,
   type Decision,
   type Family,
   type Params,
@@ -170,15 +171,31 @@ export class Store {
       .values({ ...project, createdAt: Date.now() })
       .onConflictDoNothing()
       .run()
-    return found('project', project.path, this.#db.select().from(projects).where(eq(projects.path, project.path)).get())
+    return found('project', project.path, this.#projects().where(eq(projects.path, project.path)).get())
   }
 
   getProject(id: string): Project {
-    return found('project', id, this.#db.select().from(projects).where(eq(projects.id, id)).get())
+    return found('project', id, this.#projects().where(eq(projects.id, id)).get())
   }
 
   listProjects(): Project[] {
-    return this.#db.select().from(projects).orderBy(asc(projects.createdAt)).all()
+    return this.#projects().orderBy(asc(projects.createdAt)).all()
+  }
+
+  #projects() {
+    const { id, name, path, createdAt } = projects
+    return this.#db.select({ id, name, path, createdAt }).from(projects)
+  }
+
+  /** What the user has set for the project, `null` when nothing is set. */
+  getChecks(projectId: string): Check[] | null {
+    const row = this.#db.select({ checks: projects.checks }).from(projects).where(eq(projects.id, projectId)).get()
+    return found('project', projectId, row).checks
+  }
+
+  setChecks(projectId: string, checks: Check[] | null): void {
+    this.getProject(projectId)
+    this.#db.update(projects).set({ checks }).where(eq(projects.id, projectId)).run()
   }
 
   addWorkspace(workspace: Omit<Workspace, 'createdAt'>): Workspace {

@@ -280,6 +280,61 @@ test.runIf(wanted.length > 0)(
   600_000,
 )
 
+test.runIf(wanted.length > 0)(
+  'real agents leave the checks of the project passing, also with a bug they were not asked about',
+  async () => {
+    const dataDir = mkdtempSync(join(homedir(), 'vecdo-live-'))
+    onTestFinished(() => {
+      forget(dataDir)
+      rmSync(dataDir, { recursive: true, force: true })
+    })
+    const { client } = await launchEngine(dataDir)
+    const repository = temporaryRepository()
+    const lock = { name: 'shop', lockfileVersion: 3, requires: true, packages: {} }
+    writeFileSync(
+      join(repository, 'package.json'),
+      JSON.stringify({ type: 'module', scripts: { test: 'node --test' } }),
+    )
+    writeFileSync(join(repository, 'package-lock.json'), JSON.stringify(lock))
+    // The bug is planted: the tests catch it, the task does not mention it.
+    writeFileSync(join(repository, 'sum.mjs'), 'export const sum = (a, b) => a - b\n')
+    writeFileSync(
+      join(repository, 'sum.test.mjs'),
+      "import { test } from 'node:test'\nimport assert from 'node:assert'\nimport { sum } from './sum.mjs'\n\ntest('sum', () => assert.equal(sum(2, 3), 5))\n",
+    )
+    execFileSync('git', ['-C', repository, 'add', '--all'])
+    execFileSync('git', ['-C', repository, 'commit', '--quiet', '-m', 'Sum'])
+    const project = await client.request('project.add', { id: randomUUID(), path: repository })
+    expect((await client.request('checks.get', { projectId: project.id })).checks).toEqual([
+      { name: 'test', command: 'npm run test' },
+    ])
+    const families = wanted.filter((a, n) => wanted.findIndex((b) => b.family === a.family) === n)
+    await Promise.all(
+      families.map(async ({ family, home, model }) => {
+        const params = { id: randomUUID(), family: Family.parse(family), label: family, home }
+        const { id: accountId } = await client.request('account.add', params)
+        const ids = { id: randomUUID(), projectId: project.id }
+        const workspace = await client.request('workspace.create', { ...ids, name: `gate ${family}` })
+        const chat = await client.request('chat.create', { id: randomUUID(), workspaceId: workspace.id, title: 'gate' })
+        const events = await collect(client, chat.id)
+        const text = 'Add a function double(n) to sum.mjs that returns n * 2, and export it. Then commit.'
+        await client.request('turn.start', { id: randomUUID(), chatId: chat.id, accountId, model, text })
+        await ended(events, 1, 400_000)
+        const rounds = events.flatMap(({ event }) =>
+          event.type === 'check.finished' ? [`${event.name} ${event.ok ? 'passed' : 'failed'}`] : [],
+        )
+        const did = events.flatMap(({ event }) => (event.type === 'tool.started' ? [event.title] : []))
+        const report = `${family}: checks ${rounds.join(', ')}\ndid: ${did.join('\n')}\n${textOf(events)}`
+        console.log(report)
+        expect(events.at(-1)?.event, report).toEqual({ type: 'turn.finished' })
+        expect(rounds.at(-1), report).toBe('test passed')
+        execFileSync('node', ['--test'], { cwd: workspace.path, stdio: 'pipe' })
+      }),
+    )
+  },
+  900_000,
+)
+
 /** The real engine in its own process, as `vecdo` starts it. */
 async function launchEngine(dataDir: string) {
   const engine = spawn(process.execPath, [fileURLToPath(new URL('../src/main.ts', import.meta.url))], {

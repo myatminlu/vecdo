@@ -38,6 +38,7 @@ export function progress(turns: DoneTurn[], now: { branch: string; changed: stri
       `Asked: ${cut(oneLine(turn.text), 300)}`,
       list('Commits', commits),
       detailed && list('Commands', commandsIn(events)),
+      list('Checks run by Vecdo', checksIn(events)),
       turn.result && `Result:\n${cut(turn.result, detailed ? 2_000 : 400)}`,
     ]
       .filter(Boolean)
@@ -79,6 +80,7 @@ function saidIn(events: TurnEvent[]): string[] {
     if (event.type === 'tool.started') add('tools', `- ${event.kind}: ${cut(oneLine(event.title), 200)}`, '\n')
     if (event.type === 'decision.asked') add('other', `**Question to the user:** ${event.title}`)
     if (event.type === 'decision.answered') add('other', `**User:** ${event.answer}`)
+    if (event.type === 'check.finished') add('other', `**Check ${event.name}:** ${event.ok ? 'passed' : 'failed'}`)
     if (event.type === 'turn.failed') add('other', `Failed: ${event.message}`)
   }
   return parts.map(({ text }) => text.trim()).filter(Boolean)
@@ -92,6 +94,13 @@ function commandsIn(events: TurnEvent[]): string[] {
     .filter(({ kind }) => kind === 'command')
     .slice(-COMMANDS)
     .map(({ id, title }) => `${results.get(id) ?? 'not finished'}: ${cut(oneLine(title), 200)}`)
+}
+
+/** The checks of the quality gate, the last round of each. */
+function checksIn(events: TurnEvent[]): string[] {
+  const last = new Map<string, boolean>()
+  for (const event of events) if (event.type === 'check.finished') last.set(event.name, event.ok)
+  return [...last].map(([name, ok]) => `${name}: ${ok ? 'passed' : 'failed'}`)
 }
 
 /** What the user has decided in any task of the project. */

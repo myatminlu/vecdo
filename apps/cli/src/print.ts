@@ -6,6 +6,7 @@ import {
   type Decision,
   type LimitWindow,
   type McpServer,
+  type ProjectChecks,
   percentLeft,
   type Skill,
   type TurnEvent,
@@ -122,6 +123,28 @@ export function describeServers(servers: McpServer[]): string[] {
   })
 }
 
+/** The checks of a project, and where they come from. Plain lines, for the terminal and the screen. */
+export function describeChecks({ checks, automatic }: ProjectChecks): string[] {
+  if (checks.length === 0) {
+    return automatic
+      ? ['No checks were found in this project. Set them, like: vecdo checks set "npm test"']
+      : ['No checks run for this project. To find them again: vecdo checks auto']
+  }
+  const from = automatic ? 'Found in the project' : 'Set by you'
+  return [
+    `${from}. They run after an agent has changed something, and what fails goes back to the agent:`,
+    ...checks.map(({ name, command }) => (name === command ? `  ${command}` : `  ${name}: ${command}`)),
+  ]
+}
+
+/** The end of the output of a check, indented. */
+export const lastLines = (output: string, count: number) =>
+  output
+    .split('\n')
+    .slice(-count)
+    .map((line) => `    ${line}`)
+    .join('\n')
+
 export const VERBS = { command: 'Run', read: 'Read', edit: 'Edit', search: 'Search', web: 'Open', other: 'Use' }
 
 /** Shows what an agent does, as it happens. */
@@ -171,6 +194,13 @@ export class Transcript {
         break
       case 'notice':
         this.#line(dim(event.text))
+        break
+      case 'check.started':
+        this.#line(dim(`  Check ${event.name}: ${event.command}`))
+        break
+      case 'check.finished':
+        if (event.ok) this.#line(dim(`  ${event.name} passed (${event.seconds} s)`))
+        else this.#line(`${warn(`  ${event.name} failed (${event.seconds} s)`)}\n${dim(lastLines(event.output, 12))}`)
         break
       case 'turn.undone':
         this.#line(dim('\nUndone. The files are as they were before.'))

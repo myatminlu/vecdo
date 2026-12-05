@@ -3,19 +3,27 @@ import { createWriteStream } from 'node:fs'
 import { join } from 'node:path'
 import {
   type Account,
+  type Check,
   FAMILY_NAMES,
   type Family,
   type Params,
+  type ProjectChecks,
   percentLeft,
   RequestError,
   type Turn,
   type TurnEvent,
 } from '@vecdo/protocol'
 import type { AgentAdapter, AgentRun, Permission, Question, TurnInput } from './adapter.ts'
+import { type CheckResult, detectChecks, runCheck, setupFor } from './checks.ts'
 import type { Context } from './context.ts'
 import type { Decisions } from './decisions.ts'
+import type { Guard } from './guard.ts'
 import type { Hub } from './hub.ts'
 import {
+  CHECKS_AGAIN,
+  CHECKS_STOP,
+  checksFailed,
+  checksStillFail,
   cutOff,
   goOn,
   instructions,
@@ -31,7 +39,13 @@ import { gitCommonDir, type Workspaces } from './workspaces.ts'
 
 export type Adapters = Record<Family, AgentAdapter>
 
-type Running = { run: AgentRun | null; stoppedBy: 'user' | 'engine' | null; done: Promise<void> }
+type Running = {
+  run: AgentRun | null
+  stoppedBy: 'user' | 'engine' | null
+  done: Promise<void>
+  /** Ends the check that runs now. */
+  check: AbortController | null
+}
 
 type Session = NonNullable<TurnInput['session']> & { turnId: string }
 
@@ -43,6 +57,8 @@ const UNUSABLE = new Set<Failure['reason']>(['limit', 'auth', 'model_unavailable
 /** An agent that says nothing for this long hangs. Running commands and open questions do not count. */
 const SILENCE_MS = 10 * 60_000
 const RESTARTS = 2
+/** Tries of the agent to make the checks pass, before the user is asked. */
+const FIXES = 3
 
 /** Runs turns and writes what the agents report to the store. */
 export class Runner {
@@ -54,6 +70,7 @@ export class Runner {
   readonly #secrets: Secrets
   readonly #skills: Skills
   readonly #hub: Hub
+  readonly #guard: Guard
   readonly #logDir: string
   readonly #silenceMs: number
   readonly #running = new Map<string, Running>()
@@ -68,6 +85,8 @@ export class Runner {
     secrets: Secrets
     skills: Skills
     hub: Hub
+    /** For the checks, because an agent may have changed what they run. */
+    guard: Guard
     logDir: string
     silenceMs?: number | undefined
   }) {
@@ -79,6 +98,7 @@ export class Runner {
     this.#secrets = parts.secrets
     this.#skills = parts.skills
     this.#hub = parts.hub
+    this.#guard = parts.guard
     this.#logDir = parts.logDir
     this.#silenceMs = parts.silenceMs ?? SILENCE_MS
   }
@@ -132,7 +152,7 @@ export class Runner {
       ask: (question: Question) => this.#decisions.ask(turn, question),
       permit: (command: string, folder?: string) => this.#decisions.permit(turn, command, cwd, folder),
     }
-    const running: Running = { run: null, stoppedBy: null, done: Promise.resolve() }
+    const running: Running = { run: null, stoppedBy: null, done: Promise.resolve(), check: null }
     this.#running.set(turn.id, running)
     running.done = this.#work(turn, running, { ...input, account, session, text })
       .catch((error) => console.error(`Turn ${turn.id} could not be recorded`, error))
@@ -143,6 +163,23 @@ export class Runner {
         log.end()
       })
     return turn
+  }
+
+  /** The checks the user has set for a project, or those found in it. */
+  checks(projectId: string): ProjectChecks {
+    const set = this.#store.getChecks(projectId)
+    return { checks: set ?? detectChecks(this.#store.getProject(projectId).path), automatic: set === null }
+  }
+
+  setChecks(projectId: string, checks: Check[] | null): ProjectChecks {
+    this.#store.setChecks(projectId, checks)
+    return this.checks(projectId)
+  }
+
+  /** The checks for a workspace. Those found are looked for in its own files, which the task may have changed. */
+  #checksIn(workspaceId: string): Check[] {
+    const { projectId, path } = this.#store.getWorkspace(workspaceId)
+    return this.#store.getChecks(projectId) ?? detectChecks(path)
   }
 
   /** What happened since the agent was last here, to be said in front of the next message. */
@@ -170,6 +207,7 @@ export class Runner {
       running.stoppedBy ??= by
       this.#decisions.cancel(turnId)
       running.run?.stop()
+      running.check?.abort()
       await running.done
     }
     const turn = this.#store.findTurn(turnId)
@@ -196,8 +234,14 @@ export class Runner {
   /** Every turn gets exactly one end event, whatever the agents do. */
   async #work(turn: Turn, running: Running, input: TurnInput): Promise<void> {
     const { workspaceId } = this.#store.getChat(turn.chatId)
-    const ready = await this.#prepare(turn, workspaceId, input)
-    const end = running.stoppedBy ?? (await this.#agents(turn, running, ready))
+    const checks = this.#checksIn(workspaceId)
+    const { input: ready, tree } = await this.#prepare(turn, workspaceId, input, checks)
+    let end = running.stoppedBy ?? (await this.#agents(turn, running, ready))
+    // A new project often gets its tests in this turn. Otherwise those of the start count, which the agent cannot weaken.
+    const gate = checks.length > 0 ? checks : this.#checksIn(workspaceId)
+    if (typeof end !== 'string' && end.type === 'turn.finished' && gate.length > 0) {
+      end = await this.#gate(turn, running, ready, { workspaceId, checks: gate, tree })
+    }
     // Nothing of an ended turn may still use a tool.
     if (input.hub) this.#hub.close(input.hub.token)
     this.#learn(turn, workspaceId)
@@ -223,17 +267,24 @@ export class Runner {
   }
 
   /** Keeps a copy of the files and gets the notes ready. The work goes on when one of them fails. */
-  async #prepare(turn: Turn, workspaceId: string, input: TurnInput): Promise<TurnInput> {
+  async #prepare(
+    turn: Turn,
+    workspaceId: string,
+    input: TurnInput,
+    checks: Check[],
+  ): Promise<{ input: TurnInput; tree: string | null }> {
     await this.#workspaces.head(workspaceId).then(
       (head) => this.#store.setHead(turn.id, head),
       () => {}, // the next step has the same problem and reports it
     )
-    const context = await this.#context.prepare(workspaceId).catch((error) => {
+    const context = await this.#context.prepare(workspaceId, checks).catch((error) => {
       this.#notice(turn, `The notes for the agent could not be written: ${(error as Error).message}`)
-      return { instructions: instructions(null, { all: '', project: '', style: '' }), notes: null, writable: [] }
+      const none = { all: '', project: '', style: '' }
+      return { instructions: instructions(null, none, checks), notes: null, writable: [] }
     })
-    await this.#workspaces.save(workspaceId, turn.id).catch((error) => {
+    const tree = await this.#workspaces.save(workspaceId, turn.id).catch((error) => {
       this.#notice(turn, `This turn cannot be undone: ${(error as Error).message}`)
+      return null
     })
     const earlier = this.#store
       .listTurns(workspaceId)
@@ -246,12 +297,92 @@ export class Runner {
         `${name} does not have the conversation itself. It goes on from the notes, the files and the branch.`,
       )
     }
-    return {
+    const ready = {
       ...input,
       instructions: context.instructions,
       withoutConversation: context.notes && earlier.length > 0 ? withoutConversation(context.notes) : '',
       writable: [...input.writable, ...context.writable],
     }
+    return { input: ready, tree }
+  }
+
+  /**
+   * The quality gate: after an agent has changed something, the engine runs the checks itself, and gives the agent what
+   * fails. After a few tries the user decides whether it goes on.
+   */
+  async #gate(
+    turn: Turn,
+    running: Running,
+    input: TurnInput,
+    { workspaceId, checks, tree }: { workspaceId: string; checks: Check[]; tree: string | null },
+  ): Promise<TurnEvent | 'user' | 'engine'> {
+    const finished: TurnEvent = { type: 'turn.finished' }
+    const changed = await this.#workspaces.tree(workspaceId).then(
+      (now) => now !== tree,
+      () => true, // better once too often
+    )
+    if (!changed) return finished
+    let words = ''
+    for (let fixes = 0; ; fixes++) {
+      const failed = await this.#check(turn, running, input.cwd, checks, fixes === 0)
+      if (running.stoppedBy) return running.stoppedBy
+      if (failed === null || failed.length === 0) return finished
+      const names = failed.map(({ name }) => name).join(', ')
+      if (fixes > 0 && fixes % FIXES === 0) {
+        const options = [CHECKS_AGAIN, CHECKS_STOP].map((label) => ({ label, description: null }))
+        const question = { title: checksStillFail(fixes, names), detail: null, options, multiple: false }
+        const answer = await this.#decisions.ask(turn, question).catch(() => null)
+        if (answer === null || running.stoppedBy) return running.stoppedBy ?? 'user'
+        if (answer === CHECKS_STOP)
+          return { type: 'turn.failed', reason: 'checks', message: `These checks fail: ${names}` }
+        words = answer === CHECKS_AGAIN ? '' : answer
+      }
+      const [some, them] = failed.length === 1 ? ['A check', 'it'] : ['Checks', 'them']
+      this.#notice(turn, `${some} failed (${names}), so the agent fixes ${them}.`)
+      // At a limit, another account may have taken over.
+      const account = this.#store.getAccount(this.#store.findTurn(turn.id)?.accountId ?? input.account.id)
+      const session = this.#store.findSession(turn.chatId, account.family) ?? null
+      const end = await this.#agents(turn, running, { ...input, account, session, text: checksFailed(failed, words) })
+      if (typeof end === 'string' || end.type !== 'turn.finished') return end
+      words = ''
+    }
+  }
+
+  /**
+   * Runs the checks one after the other, the first time after installing what is missing. `null` when they cannot run on
+   * this computer.
+   */
+  async #check(
+    turn: Turn,
+    running: Running,
+    cwd: string,
+    checks: Check[],
+    isFirst: boolean,
+  ): Promise<(Check & CheckResult)[] | null> {
+    const failed: (Check & CheckResult)[] = []
+    const setup = isFirst ? setupFor(cwd) : null
+    for (const check of setup ? [setup, ...checks] : checks) {
+      this.#store.append(turn, { type: 'check.started', name: check.name, command: check.command })
+      running.check = new AbortController()
+      let result: CheckResult
+      try {
+        result = await runCheck(check.command, cwd, this.#guard, [cwd, gitCommonDir(cwd)], running.check.signal)
+      } catch (error) {
+        // Like on a computer without the data guard.
+        const output = (error as Error).message
+        this.#store.append(turn, { type: 'check.finished', name: check.name, ok: false, seconds: 0, output })
+        this.#notice(turn, `The checks cannot run here: ${output}`)
+        return null
+      } finally {
+        running.check = null
+      }
+      const { ok, seconds, output } = result
+      this.#store.append(turn, { type: 'check.finished', name: check.name, ok, seconds, output: ok ? '' : output })
+      if (running.stoppedBy) return failed
+      if (!ok) failed.push({ ...check, ...result })
+      if (!ok && check === setup) return failed // without the packages the others fail as well
+    }
+    return failed
   }
 
   /** Lets one account after the other work, until the turn has an end. */

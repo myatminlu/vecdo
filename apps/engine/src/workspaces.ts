@@ -49,11 +49,18 @@ export class Workspaces {
     return git(this.#store.getWorkspace(workspaceId).path, 'rev-parse', 'HEAD')
   }
 
-  /** Keeps what the workspace looks like before a turn. */
-  save(workspaceId: string, turnId: string): Promise<void> {
+  /** Keeps what the workspace looks like before a turn. Returns the tree of its files. */
+  save(workspaceId: string, turnId: string): Promise<string> {
     const workspace = this.#store.getWorkspace(workspaceId)
     const project = this.#store.getProject(workspace.projectId)
     return this.#alone(project.id, () => this.#backups.save(project, workspace, turnId))
+  }
+
+  /** The files of the workspace as a git tree, also those that are not committed. The same files give the same tree. */
+  tree(workspaceId: string): Promise<string> {
+    const workspace = this.#store.getWorkspace(workspaceId)
+    const index = join(this.#root, `.${workspace.id}.index`)
+    return this.#alone(workspace.projectId, () => currentTree(workspace.path, index))
   }
 
   /** Goes back to what it looked like before the turn. The current state is kept as well. */
@@ -91,9 +98,7 @@ export class Workspaces {
     const { path } = workspace
     // Workspaces of older versions did not keep where they started.
     const base = workspace.base ?? (await git(path, 'merge-base', 'HEAD', await git(project.path, 'rev-parse', 'HEAD')))
-    const index = join(this.#root, `.${workspace.id}.index`)
-    const tree = await this.#alone(project.id, () => currentTree(path, index))
-    return work(path, base, tree)
+    return work(path, base, await this.tree(id))
   }
 
   /** One at a time per project, because git locks the repository. */

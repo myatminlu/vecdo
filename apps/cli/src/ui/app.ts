@@ -32,7 +32,7 @@ import {
 } from '@vecdo/protocol'
 import { parseAnswer } from '../answer.ts'
 import { editText } from '../edit.ts'
-import { describeBudget, describeLimit, describeServers, describeSkills, dollars } from '../print.ts'
+import { describeBudget, describeChecks, describeLimit, describeServers, describeSkills, dollars } from '../print.ts'
 import {
   createTask,
   defaultModel,
@@ -507,6 +507,7 @@ class App {
     }
     if (event.type === 'tool.started' && event.kind === 'command')
       this.#doing = `Running ${event.title.split('\n')[0]?.slice(0, 60)}`
+    if (event.type === 'check.started') this.#doing = `Checking ${event.name}`
     if (event.type === 'turn.finished' || event.type === 'turn.failed' || event.type === 'turn.stopped')
       this.#turn = null
     this.#animate()
@@ -640,6 +641,11 @@ class App {
       complete: () => [{ value: 'all', label: 'all', description: 'for all projects' }],
     },
     { name: 'style', description: 'how agents talk to you', run: () => this.#change('style', true) },
+    {
+      name: 'checks',
+      description: 'what Vecdo runs itself after a change, like the tests',
+      run: () => this.#checks(),
+    },
     { name: 'skills', description: 'the skills every agent sees', run: () => this.#skills() },
     { name: 'mcp', description: 'the MCP servers whose tools every agent gets', run: () => this.#servers() },
     {
@@ -1030,6 +1036,13 @@ class App {
       if (text.trim()) this.#transcript.markdown(`\`${name}\`\n\n${text.trim()}`)
     }
     this.#tui.requestRender()
+  }
+
+  async #checks(): Promise<void> {
+    const projectId = this.#task?.workspace.projectId ?? (await this.#findProject())?.id
+    if (!projectId) return
+    const checks = await this.#client.request('checks.get', { projectId })
+    this.#transcript.say([...describeChecks(checks), 'Change them with: vecdo checks set "<command>"'].join('\n'))
   }
 
   async #skills(): Promise<void> {
