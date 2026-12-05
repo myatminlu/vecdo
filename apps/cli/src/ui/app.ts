@@ -1,4 +1,6 @@
+import { spawn } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
+import { once } from 'node:events'
 import { homedir } from 'node:os'
 import { setTimeout as sleep } from 'node:timers/promises'
 import {
@@ -21,7 +23,10 @@ import {
   type ChatEvent,
   CONTINUE,
   type Decision,
+  EFFORT_NAMES,
+  Effort,
   FAMILY_NAMES,
+  type FileChange,
   type Project,
   type Turn,
   type Workspace,
@@ -42,7 +47,7 @@ import {
   usualAccounts,
 } from '../tasks.ts'
 import { ends, header, Lines, Picker, Prompt } from './parts.ts'
-import { amber, blue, bold, quiet, red, strongAmber, strongBlue } from './theme.ts'
+import { amber, blue, bold, green, quiet, red, strongAmber, strongBlue } from './theme.ts'
 import { duration, Transcript } from './transcript.ts'
 
 const FRAMES = ['⠋', '⠙', '⠹', '⠸', '⠼', '⠴', '⠦', '⠧', '⠇', '⠏']
@@ -57,6 +62,8 @@ interface Options {
   /** The folder that new tasks belong to. */
   folder?: string
   edit?: (before: string, name: string) => Promise<string>
+  /** Puts text on the clipboard. */
+  copy?: (text: string) => Promise<void>
 }
 
 /** The interactive screen. Ends when the user leaves it, tasks go on without it. */
@@ -67,14 +74,55 @@ export async function openApp(client: EngineClient, options: Options = {}): Prom
 
 interface Command {
   name: string
+  /** Other names that do the same. */
+  aliases?: string[]
+  /** Like "[on|off]", shown in the list. */
+  argument?: string
   description: string
   run(argument: string): Promise<unknown> | unknown
+  /** Suggestions for the argument, while it is typed. */
+  complete?(prefix: string): SelectItem[] | Promise<SelectItem[]>
+}
+
+/** Patches longer than this are not shown whole. */
+const SHORT_PATCH = 150
+/** A very long patch is cut on the screen. */
+const LONG_PATCH = 600
+const CLEAR = '\x1b[2J\x1b[H\x1b[3J'
+
+/** For the prompt the name is put in, not the id. */
+const byName = (items: SelectItem[]) => items.map((item) => ({ ...item, value: item.label }))
+
+const lineCount = (files: FileChange[]) => {
+  const sum = (key: 'added' | 'removed') => files.reduce((total, file) => total + (file[key] ?? 0), 0)
+  return `+${sum('added')} −${sum('removed')}`
+}
+
+/** The clipboard of macOS, or of the terminal itself through OSC 52. */
+async function copyText(text: string, terminal: Terminal): Promise<void> {
+  if (process.platform === 'darwin') {
+    const copy = spawn('pbcopy', [], { stdio: ['pipe', 'ignore', 'ignore'] })
+    copy.stdin.end(text)
+    const [code] = await once(copy, 'close')
+    if (code === 0) return
+  }
+  terminal.write(`\x1b]52;c;${Buffer.from(text).toString('base64')}\x07`)
+}
+
+/** Whether words are like a name: the same, or the start of the name or of one of its words. */
+const fits = (words: string, ...names: string[]) => {
+  const wanted = words.trim().toLowerCase()
+  return names.some((name) => {
+    const lower = name.toLowerCase()
+    return lower.startsWith(wanted) || lower.split(/[\s/·-]+/).some((word) => word.startsWith(wanted))
+  })
 }
 
 class App {
   readonly #client: EngineClient
   readonly #folder: string
   readonly #edit: (before: string, name: string) => Promise<string>
+  readonly #copy: (text: string) => Promise<void>
   readonly #tui: TUI
   readonly #transcript = new Transcript((id) => this.#nameOf(id))
   readonly #slot = new Container()
@@ -84,6 +132,9 @@ class App {
   #accounts: Account[] = []
   #account: Account | null = null
   #model: string | null = null
+  #effort: Effort | null = null
+  /** The last message of the open task, for /retry. */
+  #lastText: string | null = null
   /** Resolves when it is known which account to use. */
   #ready: Promise<void> = Promise.resolve()
   /** Resolves when all accounts have answered. */
@@ -97,7 +148,7 @@ class App {
   /** By chat: what was written while the agent works, to be sent afterwards. */
   readonly #queues = new Map<string, string[]>()
   /** By chat: the account and model for its next message, as the status line shows them while it is open. */
-  readonly #choices = new Map<string, { accountId: string; model: string }>()
+  readonly #choices = new Map<string, { accountId: string; model: string; effort: Effort | null }>()
   #waiting: Decision[] = []
   #highlighted = 0
   /** While a list is open. */
@@ -105,17 +156,25 @@ class App {
   #leaveUntil = 0
   #timer: NodeJS.Timeout | undefined
 
-  constructor(client: EngineClient, { terminal, folder, edit }: Options) {
+  constructor(client: EngineClient, { terminal, folder, edit, copy }: Options) {
     this.#client = client
     this.#folder = folder ?? process.cwd()
     this.#edit = edit ?? editText
     this.#tui = new TuiMainScreen(terminal ?? new ProcessTerminal())
+    this.#copy = copy ?? ((text) => copyText(text, this.#tui.terminal))
     this.#prompt = new Prompt(this.#tui, () => {
       if (this.#decision) return 'Choose above, or answer in your own words'
       return this.#task ? 'What next?' : 'What should be done?'
     })
     this.#prompt.onSubmit = (text) => this.#submit(text)
-    const commands = this.#commands.map(({ name, description }) => ({ name, description }))
+    const commands = this.#commands.flatMap(({ name, aliases = [], argument, description, complete }) => {
+      const getArgumentCompletions = complete && (async (prefix: string) => (await complete(prefix)) ?? null)
+      const named = (alias: string, text: string) => ({ name: alias, description: text, getArgumentCompletions })
+      return [
+        { ...named(name, description), argumentHint: argument },
+        ...aliases.map((alias) => named(alias, `same as /${name}`)),
+      ]
+    })
     this.#prompt.setAutocompleteProvider(new CombinedAutocompleteProvider(commands, this.#folder))
     this.#slot.addChild(this.#prompt)
   }
@@ -213,7 +272,7 @@ class App {
   #footer(width: number): string[] {
     const account = this.#account
     const who = account
-      ? [this.#nameOf(account.id), this.#modelName(), this.#leftOf(account)].filter(Boolean)
+      ? [this.#nameOf(account.id), this.#modelName(), this.#effortName(), this.#leftOf(account)].filter(Boolean)
       : [usualAccounts(this.#accounts).length ? 'looking for the account with the most left' : 'no account chosen']
     const others = this.#waiting.filter((d) => d.chatId !== this.#task?.chat.id).length
     const task = this.#task ? taskName(this.#task.workspace) : 'new task'
@@ -251,6 +310,16 @@ class App {
     return account.label.toLowerCase().startsWith(family.toLowerCase()) ? account.label : `${family} ${account.label}`
   }
 
+  #effortName(): string {
+    return this.#effort ? EFFORT_NAMES[this.#effort].toLowerCase() : ''
+  }
+
+  /** The levels the model lets choose, `null` while the account has not said which models it has. */
+  #levels(account = this.#account, model = this.#model): Effort[] | null {
+    const known = account?.info?.models.find((m) => m.id === model)
+    return known ? known.efforts : null
+  }
+
   #modelName(): string {
     return this.#account?.info?.models.find((m) => m.id === this.#model)?.name ?? this.#model ?? ''
   }
@@ -286,6 +355,10 @@ class App {
       this.#client.request('turn.stop', { id: this.#turn.id }).catch((error) => this.#complain(error))
       return true
     }
+    if (matchesKey(data, 'ctrl+l')) {
+      this.#clear()
+      return true
+    }
     if (data === '?' && isEmpty) {
       this.#help()
       return true
@@ -306,9 +379,13 @@ class App {
     if (!text) return
     this.#prompt.addToHistory(text)
     const [, name, argument = ''] = /^\/([a-z-]+)(?:\s+(.*))?$/s.exec(text) ?? []
-    const command = name && this.#commands.find((c) => c.name === name)
-    if (command) Promise.resolve(command.run(argument.trim())).catch((error) => this.#complain(error))
-    else if (name) this.#complain(new Error(`There is no /${name}. Type / to see all.`))
+    const command = name && this.#commands.find((c) => c.name === name || c.aliases?.includes(name))
+    if (command) {
+      // What a command says is drawn when it is done, also when it said something and returned early.
+      Promise.resolve(command.run(argument.trim()))
+        .catch((error) => this.#complain(error))
+        .finally(() => this.#tui.requestRender())
+    } else if (name) this.#complain(new Error(`There is no /${name}. Type / to see all.`))
     else if (this.#decision) this.#answer(this.#decision, text)
     else if (this.#turn && this.#task) this.#queues.set(this.#task.chat.id, [...this.#queued, text])
     else this.#send(text)
@@ -332,7 +409,14 @@ class App {
         await this.#open(await createTask(this.#client, project, text))
       }
       const chatId = this.#task?.chat.id ?? ''
-      const turn = { id: randomUUID(), chatId, accountId: this.#account.id, model: this.#model, text }
+      const turn = {
+        id: randomUUID(),
+        chatId,
+        accountId: this.#account.id,
+        model: this.#model,
+        effort: this.#effort,
+        text,
+      }
       await this.#client.request('turn.start', turn)
     } catch (error) {
       this.#complain(error)
@@ -370,13 +454,18 @@ class App {
     // An account that was chosen here and not used was meant for something else, like a new task.
     const choice = (this.#queued.length > 0 && this.#choices.get(task.chat.id)) || lastTurn
     const account = this.#accounts.find((a) => a.id === choice?.accountId)
-    this.#use(account ?? this.#account, account && choice ? choice.model : this.#model)
+    if (account && choice) this.#use(account, choice.model, choice.effort)
+    else this.#use(this.#account, this.#model)
+    this.#lastText = null
 
     let history: ChatEvent[] | null = []
     await this.#client.watch(task.chat.id, 0, (record) => {
       if (history) history.push(record)
       else this.#receive(record)
     })
+    // Up and down bring back what was asked before.
+    for (const { event } of history)
+      if (event.type === 'turn.started' && event.text !== CONTINUE) this.#prompt.addToHistory(event.text)
     const starts = history.flatMap((e, n) => (e.event.type === 'turn.started' ? [n] : []))
     const from = starts.at(-TURNS_SHOWN) ?? 0
     if (from > 0) this.#transcript.say(`Earlier messages: vecdo watch ${taskName(task.workspace)}`)
@@ -393,7 +482,7 @@ class App {
     const choice = this.#choices.get(chatId)
     if (event.type === 'account.switched' && choice?.accountId === event.from) {
       this.#choices.set(chatId, { ...choice, accountId: event.to })
-      if (isOpen) this.#use(this.#accounts.find((a) => a.id === event.to) ?? null, choice.model)
+      if (isOpen) this.#use(this.#accounts.find((a) => a.id === event.to) ?? null, choice.model, choice.effort)
     }
     if (event.type === 'turn.finished') this.#sendNext(chatId, turnId)
     if (!isOpen) return
@@ -416,6 +505,7 @@ class App {
     this.#doing = ''
     if (event.type === 'turn.started') {
       this.#turn = { id: turnId, createdAt: at }
+      this.#lastText = event.text
       this.#worker = this.#accounts.find((a) => a.id === event.accountId)
     }
     if (event.type === 'tool.started' && event.kind === 'command')
@@ -433,8 +523,8 @@ class App {
     try {
       const chat = (await this.#client.request('chat.list', {})).find(({ id }) => id === chatId)
       if (chat?.lastTurn?.id !== turnId) throw new Error('Somebody else has gone on with this task.')
-      const { accountId, model } = this.#choices.get(chatId) ?? chat.lastTurn
-      await this.#client.request('turn.start', { id: randomUUID(), chatId, accountId, model, text })
+      const { accountId, model, effort } = this.#choices.get(chatId) ?? chat.lastTurn
+      await this.#client.request('turn.start', { id: randomUUID(), chatId, accountId, model, effort, text })
     } catch (error) {
       this.#complain(new Error(`Not sent: ${text}\n${(error as Error).message}`))
     }
@@ -475,10 +565,15 @@ class App {
     this.#tui.requestRender()
   }
 
-  #use(account: Account | null, model: string | null): void {
+  /** The effort stays when the model has it too. */
+  #use(account: Account | null, model: string | null, effort: Effort | null = this.#effort): void {
     this.#account = account
     this.#model = model
-    if (this.#task && account && model) this.#choices.set(this.#task.chat.id, { accountId: account.id, model })
+    const levels = this.#levels(account, model)
+    this.#effort = effort && (levels === null || levels.includes(effort)) ? effort : null
+    if (this.#task && account && model) {
+      this.#choices.set(this.#task.chat.id, { accountId: account.id, model, effort: this.#effort })
+    }
   }
 
   /** What is left changes with every message. */
@@ -493,18 +588,59 @@ class App {
   // ---- Commands ----
 
   readonly #commands: Command[] = [
-    { name: 'tasks', description: 'open another task', run: () => this.#pickTask() },
-    { name: 'new', description: 'start another task', run: (text) => this.#newTask(text) },
+    {
+      name: 'tasks',
+      aliases: ['resume'],
+      argument: '[task]',
+      description: 'open another task',
+      run: (name) => this.#pickTask(name),
+      complete: async (prefix) =>
+        byName((await this.#taskItems()).filter(({ label }) => !prefix || fits(prefix, label))),
+    },
+    { name: 'new', argument: '[what to do]', description: 'start another task', run: (text) => this.#newTask(text) },
     { name: 'decisions', description: 'what waits for you, in all tasks', run: () => this.#pickDecision() },
-    { name: 'account', description: 'use another account, or see what is left', run: () => this.#pickAccount() },
-    { name: 'model', description: 'use another model', run: () => this.#pickModel() },
+    {
+      name: 'account',
+      argument: '[account]',
+      description: 'use another account, or see what is left',
+      run: (name) => this.#pickAccount(name),
+      complete: (prefix) => byName(this.#accountItems().filter(({ label }) => !prefix || fits(prefix, label))),
+    },
+    {
+      name: 'model',
+      argument: '[model]',
+      description: 'use another model',
+      run: (name) => this.#pickModel(name),
+      complete: (prefix) => this.#modelItems().filter(({ value, label }) => !prefix || fits(prefix, value, label)),
+    },
+    {
+      name: 'effort',
+      argument: '[level]',
+      description: 'how much the model thinks: more is better, and uses up the plan faster',
+      run: (level) => this.#pickEffort(level),
+      complete: (prefix) => this.#effortItems().filter(({ value, label }) => !prefix || fits(prefix, value, label)),
+    },
+    { name: 'status', description: 'task, folder, account, model and what is left', run: () => this.#showStatus() },
+    {
+      name: 'diff',
+      argument: '[file]',
+      description: 'what the task has changed, also what is not committed',
+      run: (file) => this.#diff(file),
+      complete: async (prefix) => (await this.#changedFiles()).filter(({ value }) => value.includes(prefix)),
+    },
+    { name: 'stop', description: 'stop the agent, like esc', run: () => this.#stop() },
+    { name: 'retry', description: 'send the last message again', run: () => this.#retry() },
     { name: 'continue', description: 'go on with what was cut off', run: () => this.#continue() },
     { name: 'undo', description: 'put the files back to before the last message', run: () => this.#undo() },
+    { name: 'copy', description: 'copy the last answer', run: () => this.#copyAnswer() },
+    { name: 'clear', description: 'clear the screen, like ctrl+l. The task stays', run: () => this.#clear() },
     { name: 'notes', description: 'what agents know about the project or the task', run: () => this.#notes() },
     {
       name: 'rules',
+      argument: '[all]',
       description: 'what agents have to follow here, "/rules all" for all projects',
       run: (all) => this.#change('rules', all === 'all'),
+      complete: () => [{ value: 'all', label: 'all', description: 'for all projects' }],
     },
     { name: 'style', description: 'how agents talk to you', run: () => this.#change('style', true) },
     {
@@ -512,8 +648,24 @@ class App {
       description: 'what agents have learned about this project',
       run: () => this.#change('memory', false),
     },
+    {
+      name: 'auto-switch',
+      argument: '[on|off]',
+      description: 'at a limit, go on with the account of the same agent that has the most left',
+      run: (value) => this.#autoSwitch(value),
+      complete: () => [
+        { value: 'on', label: 'on', description: 'go on with another account' },
+        { value: 'off', label: 'off', description: 'stop and wait for you' },
+      ],
+    },
+    {
+      name: 'budget',
+      argument: '<dollars>',
+      description: 'what may be spent with this API key in a month',
+      run: (dollars) => this.#budget(dollars),
+    },
     { name: 'help', description: 'keys and commands', run: () => this.#help() },
-    { name: 'quit', description: 'leave, tasks keep running', run: () => this.#left.resolve() },
+    { name: 'exit', aliases: ['quit'], description: 'leave, tasks keep running', run: () => this.#left.resolve() },
   ]
 
   #help(): void {
@@ -521,11 +673,19 @@ class App {
       ['enter', 'send'],
       ['shift+enter', 'new line'],
       ['esc', 'stop the agent'],
-      ['ctrl+c', 'clear the line, twice to leave'],
+      ['↑ ↓', 'earlier messages'],
+      ['tab', 'complete a command, a file or a name'],
       ['@', 'name a file'],
+      ['ctrl+l', 'clear the screen'],
+      ['ctrl+c', 'clear the line, twice to leave'],
+      ['ctrl+d', 'leave'],
     ]
-    const commands = this.#commands.map(({ name, description }) => [`/${name}`, description])
-    const rows = [...keys, ...commands].map(([key = '', what]) => `${key.padEnd(14)}${quiet(what ?? '')}`)
+    const commands = this.#commands.map(({ name, aliases = [], argument = '', description }) => [
+      [`/${name}`, ...aliases.map((alias) => `/${alias}`)].join(' ') + (argument && ` ${argument}`),
+      description,
+    ])
+    const width = Math.max(...[...keys, ...commands].map(([key = '']) => key.length)) + 2
+    const rows = [...keys, ...commands].map(([key = '', what]) => `${key.padEnd(width)}${quiet(what ?? '')}`)
     this.#transcript.say(rows.join('\n'), (text) => text)
     this.#tui.requestRender()
   }
@@ -550,22 +710,45 @@ class App {
     this.#tui.requestRender()
   }
 
-  async #pickTask(): Promise<void> {
+  /** All tasks, the newest first. */
+  async #taskItems(): Promise<SelectItem[]> {
     const [tasks, projects] = await Promise.all([listTasks(this.#client), this.#client.request('project.list', {})])
-    if (tasks.length === 0) return this.#transcript.say('No tasks yet.')
     const projectOf = ({ projectId }: Workspace) => projects.find((p) => p.id === projectId)?.name ?? ''
     const newest = tasks.toSorted((a, b) => (b.chat.lastTurn?.createdAt ?? 0) - (a.chat.lastTurn?.createdAt ?? 0))
-    const items = newest.map(({ chat, workspace }) => {
+    return newest.map(({ chat, workspace }) => {
       const status = this.#waiting.some((d) => d.chatId === chat.id)
         ? 'waiting for you'
         : (chat.lastTurn?.status ?? 'empty')
       const who = chat.lastTurn ? this.#nameOf(chat.lastTurn.accountId) : ''
-      return { value: chat.id, label: taskName(workspace), description: `${status} · ${projectOf(workspace)} · ${who}` }
+      return {
+        value: chat.id,
+        label: taskName(workspace),
+        description: `${status} · ${projectOf(workspace)} · ${who}`,
+      }
     })
-    const id = await this.#pick('Tasks', items, this.#task?.chat.id)
-    const task = tasks.find(({ chat }) => chat.id === id)
+  }
+
+  async #pickTask(name: string): Promise<void> {
+    const items = await this.#taskItems()
+    if (items.length === 0) return this.#transcript.say('No tasks yet.')
+    const chosen = name
+      ? this.#one(name, items, 'task', 'tasks')
+      : await this.#pick('Tasks', items, this.#task?.chat.id)
+    const task = (await listTasks(this.#client)).find(({ chat }) => chat.id === chosen)
     if (task) await this.#open(task)
     this.#tui.requestRender()
+  }
+
+  /** The value of the one item that fits the words, or a mistake that says why there is none. */
+  #one(words: string, items: SelectItem[], what: string, command = what): string {
+    const exact = items.filter(({ value, label }) =>
+      [value, label].some((name) => name.toLowerCase() === words.toLowerCase()),
+    )
+    const near = exact.length > 0 ? exact : items.filter(({ value, label }) => fits(words, value, label))
+    const [first] = near
+    if (near.length === 1 && first) return first.value
+    if (near.length > 1) throw new Error(`Which ${what} do you mean: ${near.map(({ label }) => label).join(', ')}?`)
+    throw new Error(`There is no ${what} "${words}". Choose one from the list: /${command}`)
   }
 
   async #pickDecision(): Promise<void> {
@@ -589,10 +772,8 @@ class App {
     if (text) await this.#send(text)
   }
 
-  async #pickAccount(): Promise<void> {
-    const { autoSwitch } = await this.#client.request('settings.get', {})
-    await Promise.race([this.#checked, sleep(LOOK_MS)])
-    const items = this.#accounts.map((account) => {
+  #accountItems(): SelectItem[] {
+    return this.#accounts.map((account) => {
       const { id, info } = account
       if (account.kind === 'key') {
         const description = `API key, costs money · ${describeBudget(account).text}`
@@ -605,18 +786,21 @@ class App {
       const description = !info ? 'did not answer' : info.signedIn ? left || 'no limits reported' : 'not signed in'
       return { value: id, label: this.#nameOf(id), description }
     })
-    const onOff = autoSwitch ? 'on' : 'off'
-    const hint = `${onOff} · go on with the one that has the most left`
-    items.push({ value: 'switch', label: 'At a limit, switch', description: hint })
-    const id = await this.#pick('Accounts', items, this.#account?.id)
-    if (id === 'switch') {
-      await this.#client.request('settings.set', { autoSwitch: !autoSwitch })
-      this.#transcript.say(
-        autoSwitch
-          ? 'At a limit, tasks stop and wait for you.'
-          : 'At a limit, tasks go on with the account of the same agent that has the most left. The terms of OpenAI forbid going around limits, and those of Anthropic are not clear about it. An account could be blocked.',
-      )
+  }
+
+  async #pickAccount(name: string): Promise<void> {
+    const { autoSwitch } = await this.#client.request('settings.get', {})
+    if (!name) await Promise.race([this.#checked, sleep(LOOK_MS)])
+    const items = this.#accountItems()
+    const switching = {
+      value: 'switch',
+      label: 'At a limit, switch',
+      description: `${autoSwitch ? 'on' : 'off'} · go on with the one that has the most left`,
     }
+    const id = name
+      ? this.#one(name, items, 'account')
+      : await this.#pick('Accounts', [...items, switching], this.#account?.id)
+    if (id === 'switch') await this.#autoSwitch(autoSwitch ? 'off' : 'on')
     const account = this.#accounts.find((a) => a.id === id)
     if (!account) return
     const sameFamily = account.family === this.#account?.family
@@ -633,20 +817,183 @@ class App {
     this.#tui.requestRender()
   }
 
-  async #pickModel(): Promise<void> {
+  #modelItems(): SelectItem[] {
+    return (this.#account?.info?.models ?? []).map(({ id, name, isDefault, efforts }) => {
+      const levels = efforts.length ? `effort ${efforts.join(', ')}` : ''
+      return { value: id, label: name, description: [id, isDefault && 'default', levels].filter(Boolean).join(' · ') }
+    })
+  }
+
+  async #pickModel(name: string): Promise<void> {
     await this.#ready
-    const models = this.#account?.info?.models ?? []
-    if (models.length === 0) return this.#transcript.say('The account does not say which models it has.')
-    const items = models.map(({ id, name, isDefault }) => ({
-      ...{ value: id, label: name },
-      description: isDefault ? `${id} · default` : id,
-    }))
-    const id = await this.#pick(
-      `Models of ${this.#account ? this.#nameOf(this.#account.id) : ''}`,
-      items,
-      this.#model ?? '',
-    )
+    const items = this.#modelItems()
+    if (items.length === 0) return this.#transcript.say('The account does not say which models it has.')
+    const title = `Models of ${this.#account ? this.#nameOf(this.#account.id) : ''}`
+    const id = name ? this.#one(name, items, 'model') : await this.#pick(title, items, this.#model ?? '')
     if (id) this.#use(this.#account, id)
+    this.#tui.requestRender()
+  }
+
+  #effortItems(): SelectItem[] {
+    const known = this.#account?.info?.models.find((m) => m.id === this.#model)
+    const levels = known?.efforts ?? []
+    if (levels.length === 0) return []
+    const standard = known?.defaultEffort ? ` (${EFFORT_NAMES[known.defaultEffort].toLowerCase()})` : ''
+    return [
+      { value: 'default', label: 'Default', description: `what the CLI chooses${standard}` },
+      ...levels.map((level) => ({
+        value: level,
+        label: EFFORT_NAMES[level],
+        description: level === this.#effort ? 'now' : '',
+      })),
+    ]
+  }
+
+  async #pickEffort(words: string): Promise<void> {
+    await this.#ready
+    const items = this.#effortItems()
+    if (items.length === 0) {
+      const part = this.#account?.family === 'antigravity' ? ' For Antigravity it is part of the model: /model' : ''
+      return this.#transcript.say(`${this.#modelName() || 'This model'} has no choice of effort.${part}`)
+    }
+    const level = words
+      ? this.#one(words, items, 'effort')
+      : await this.#pick('Effort, more is better and uses up the plan faster', items, this.#effort ?? 'default')
+    if (!level) return
+    this.#use(this.#account, this.#model, level === 'default' ? null : Effort.parse(level))
+    this.#transcript.say(`Effort: ${this.#effortName() || 'what the CLI chooses'}, from the next message on.`)
+    this.#tui.requestRender()
+  }
+
+  async #showStatus(): Promise<void> {
+    const task = this.#task
+    const { autoSwitch } = await this.#client.request('settings.get', {})
+    const rows: [string, string][] = []
+    if (task) {
+      const { workspace } = task
+      const project = (await this.#client.request('project.list', {})).find((p) => p.id === workspace.projectId)
+      const [chat] = (await this.#client.request('chat.list', { workspaceId: workspace.id })).slice(-1)
+      rows.push(['Task', `${taskName(workspace)} · ${this.#turn ? 'running' : (chat?.lastTurn?.status ?? 'empty')}`])
+      rows.push(['Branch', workspace.branch])
+      rows.push(['Folder', workspace.path.replace(homedir(), '~')])
+      if (project) rows.push(['Project', `${project.name} · ${project.path.replace(homedir(), '~')}`])
+      const { files } = await this.#client.request('workspace.changes', { id: workspace.id })
+      rows.push(['Changed', files.length ? `${files.length} files, ${lineCount(files)} · /diff` : 'nothing yet'])
+    } else rows.push(['Task', 'none open, the next message starts one'])
+    const account = this.#account
+    if (account) {
+      const left = this.#leftOf(account) || 'no limits reported'
+      rows.push(['Account', `${this.#nameOf(account.id)} · ${left}`])
+      rows.push([
+        'Model',
+        [this.#modelName(), this.#effortName() && `effort ${this.#effortName()}`].filter(Boolean).join(' · '),
+      ])
+    }
+    rows.push([
+      'At a limit',
+      autoSwitch ? 'go on with the account of the same agent that has the most left' : 'stop and wait for you',
+    ])
+    const others = this.#waiting.filter((d) => d.chatId !== task?.chat.id).length
+    if (others) rows.push(['Waiting', `${others} in other tasks · /decisions`])
+    const width = Math.max(...rows.map(([name]) => name.length)) + 2
+    this.#transcript.say(rows.map(([name, value]) => `${quiet(name.padEnd(width))}${value}`).join('\n'), (text) => text)
+    this.#tui.requestRender()
+  }
+
+  async #changedFiles(): Promise<SelectItem[]> {
+    if (!this.#task) return []
+    const { files } = await this.#client.request('workspace.changes', { id: this.#task.workspace.id })
+    return files.map(({ path, status }) => ({ value: path, label: path, description: status }))
+  }
+
+  async #diff(file: string): Promise<void> {
+    const task = this.#task
+    if (!task) return this.#transcript.say('Open a task first: /tasks')
+    const id = task.workspace.id
+    const { files } = await this.#client.request('workspace.changes', { id })
+    if (files.length === 0) return this.#transcript.say('Nothing has changed yet.')
+    if (file) {
+      const path = this.#one(
+        file,
+        files.map(({ path }) => ({ value: path, label: path })),
+        'file',
+        'diff',
+      )
+      return this.#showPatch(id, path, Infinity)
+    }
+    const letters = { added: green('A'), modified: blue('M'), deleted: red('D'), renamed: blue('R') }
+    const rows = files.map(({ path, from, status, added, removed }) => {
+      const lines = added === null ? quiet('not text') : `${green(`+${added}`)} ${red(`−${removed}`)}`
+      return `${letters[status]}  ${from ? `${from} → ` : ''}${path}  ${lines}`
+    })
+    this.#transcript.say([`${files.length} files, ${lineCount(files)}`, ...rows].join('\n'), (text) => text)
+    await this.#showPatch(id, undefined, SHORT_PATCH)
+  }
+
+  /** The patch, when it is not longer than `most` lines. */
+  async #showPatch(id: string, path: string | undefined, most: number): Promise<void> {
+    const { patch, isCut } = await this.#client.request('workspace.diff', { id, ...(path ? { path } : {}) })
+    const rows = patch.split('\n')
+    if (rows.length > most) return this.#transcript.say('Too long to show here. One file: /diff <file>')
+    this.#transcript.patch(rows.slice(0, LONG_PATCH).join('\n'))
+    if (isCut || rows.length > LONG_PATCH)
+      this.#transcript.say(`The rest is in the folder: git diff ${this.#task?.workspace.base ?? ''}`)
+    this.#tui.requestRender()
+  }
+
+  #stop(): void {
+    if (!this.#turn) {
+      this.#transcript.say('Nothing is running.')
+      return
+    }
+    this.#client.request('turn.stop', { id: this.#turn.id }).catch((error) => this.#complain(error))
+  }
+
+  async #retry(): Promise<void> {
+    if (this.#turn) return this.#transcript.say('It is still running.')
+    if (!this.#task || !this.#lastText) return this.#transcript.say('There is nothing to send again.')
+    await this.#send(this.#lastText)
+  }
+
+  async #copyAnswer(): Promise<void> {
+    if (!this.#task) return this.#transcript.say('Open a task first: /tasks')
+    const [chat] = (await this.#client.request('chat.list', { workspaceId: this.#task.workspace.id })).slice(-1)
+    const answer = chat?.lastTurn?.result
+    if (!answer) return this.#transcript.say('There is no answer to copy yet.')
+    await this.#copy(answer)
+    this.#transcript.say('Copied the last answer.')
+    this.#tui.requestRender()
+  }
+
+  #clear(): void {
+    this.#transcript.reset()
+    if (this.#task) this.#transcript.rule(taskName(this.#task.workspace))
+    this.#tui.terminal.write(CLEAR)
+    this.#tui.requestRender(true)
+  }
+
+  async #autoSwitch(value: string): Promise<void> {
+    const { autoSwitch } = await this.#client.request('settings.get', {})
+    if (value && value !== 'on' && value !== 'off') throw new Error('Say "/auto-switch on" or "/auto-switch off"')
+    const on = value ? value === 'on' : !autoSwitch
+    await this.#client.request('settings.set', { autoSwitch: on })
+    this.#transcript.say(
+      on
+        ? 'At a limit, tasks go on with the account of the same agent that has the most left. The terms of OpenAI forbid going around limits, and those of Anthropic are not clear about it. An account could be blocked.'
+        : 'At a limit, tasks stop and wait for you.',
+    )
+    this.#tui.requestRender()
+  }
+
+  async #budget(words: string): Promise<void> {
+    const account = this.#account
+    if (account?.kind !== 'key') return this.#transcript.say('Only API keys have a budget. Choose one with /account')
+    const budget = Number(words.replace(/^\$/, ''))
+    if (!(budget > 0)) throw new Error('Say how many US dollars may be spent in a month, like: /budget 20')
+    const changed = await this.#client.request('account.change', { id: account.id, budget })
+    this.#accounts = this.#accounts.map((a) => (a.id === changed.id ? changed : a))
+    this.#account = changed
+    this.#transcript.say(`${this.#nameOf(changed.id)}: ${describeBudget(changed).text}.`)
     this.#tui.requestRender()
   }
 
@@ -659,8 +1006,9 @@ class App {
     const [first] = cutOff
     for (const { chat } of cutOff) {
       if (!chat.lastTurn) continue
-      const { accountId, model } = chat.lastTurn
-      await this.#client.request('turn.start', { id: randomUUID(), chatId: chat.id, accountId, model, text: CONTINUE })
+      const { accountId, model, effort } = chat.lastTurn
+      const turn = { id: randomUUID(), chatId: chat.id, accountId, model, effort, text: CONTINUE }
+      await this.#client.request('turn.start', turn)
     }
     if (cutOff.length === 1 && first) return this.#open(first)
     this.#transcript.say(

@@ -106,6 +106,8 @@ class Connection {
       'project.list': () => store.listProjects(),
       'workspace.create': (params) => workspaces.create(params),
       'workspace.list': ({ projectId }) => store.listWorkspaces(projectId),
+      'workspace.changes': ({ id }) => workspaces.changes(id),
+      'workspace.diff': ({ id, path }) => workspaces.diff(id, path),
       'chat.create': (params) => store.createChat(params),
       'chat.list': ({ workspaceId }) => store.listChats(workspaceId),
       'chat.watch': (params) => this.#watch(params),

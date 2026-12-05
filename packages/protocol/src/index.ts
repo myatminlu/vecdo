@@ -13,6 +13,22 @@ const Budget = z.number().positive().max(100_000)
 
 // ---- Events ----
 
+/** How much a model thinks. More is better, and uses up a plan faster. */
+export const Effort = z.enum(['low', 'medium', 'high', 'xhigh', 'max'])
+export type Effort = z.infer<typeof Effort>
+
+/** The levels among words that a CLI reports, in its order. Unknown words are left out. */
+export const efforts = (words: unknown): Effort[] =>
+  Array.isArray(words) ? words.filter((word): word is Effort => Effort.safeParse(word).success) : []
+
+export const EFFORT_NAMES: Record<Effort, string> = {
+  low: 'Low',
+  medium: 'Medium',
+  high: 'High',
+  xhigh: 'Extra high',
+  max: 'Max',
+}
+
 export const ToolKind = z.enum(['command', 'read', 'edit', 'search', 'web', 'other'])
 export type ToolKind = z.infer<typeof ToolKind>
 
@@ -40,7 +56,13 @@ export type AgentEvent = z.infer<typeof AgentEvent>
 /** Agent events plus the ones only the engine writes. */
 export const TurnEvent = z.discriminatedUnion('type', [
   ...AgentEvent.options,
-  z.object({ type: z.literal('turn.started'), accountId: Id, model: z.string(), text: z.string() }),
+  z.object({
+    type: z.literal('turn.started'),
+    accountId: Id,
+    model: z.string(),
+    effort: Effort.nullable().optional(),
+    text: z.string(),
+  }),
   // "engine" means the engine was shut down or crashed while the turn was running.
   z.object({ type: z.literal('turn.stopped'), by: z.enum(['user', 'engine']) }),
   // The first account reached its limit, the second one goes on with the same turn.
@@ -119,7 +141,15 @@ export const LimitWindow = z.object({
 })
 export type LimitWindow = z.infer<typeof LimitWindow>
 
-export const Model = z.object({ id: z.string(), name: z.string(), isDefault: z.boolean() })
+export const Model = z.object({
+  id: z.string(),
+  name: z.string(),
+  isDefault: z.boolean(),
+  /** What the CLI lets choose for this model. Empty when there is no choice. */
+  efforts: z.array(Effort).default([]),
+  /** `null` when the CLI does not say. */
+  defaultEffort: Effort.nullable().default(null),
+})
 export type Model = z.infer<typeof Model>
 
 /** What the CLI says about a login. */
@@ -177,15 +207,31 @@ export const Workspace = z.object({
   name: z.string(),
   branch: z.string(),
   path: z.string(),
+  /** The commit it started from. `null` for workspaces of older versions. */
+  base: z.string().nullable(),
   createdAt: z.int(),
 })
 export type Workspace = z.infer<typeof Workspace>
+
+/** A file that a task has changed, compared with the commit it started from. */
+export const FileChange = z.object({
+  path: z.string(),
+  status: z.enum(['added', 'modified', 'deleted', 'renamed']),
+  /** The path before, for a renamed file. */
+  from: z.string().nullable(),
+  /** Lines, `null` for a file that is not text. */
+  added: z.int().nullable(),
+  removed: z.int().nullable(),
+})
+export type FileChange = z.infer<typeof FileChange>
 
 export const Turn = z.object({
   id: Id,
   chatId: Id,
   accountId: Id,
   model: z.string(),
+  /** `null` when the CLI decided. */
+  effort: Effort.nullable(),
   text: z.string(),
   /** `stopped` by the user, `interrupted` by the end of the engine or the computer. */
   status: z.enum(['running', 'finished', 'failed', 'stopped', 'interrupted']),
@@ -262,13 +308,31 @@ export const methods = {
   'workspace.create': { params: z.object({ id: Id, projectId: Id, name: Name }), result: Workspace },
   /** Without `projectId` the workspaces of all projects. */
   'workspace.list': { params: z.object({ projectId: Id.optional() }), result: z.array(Workspace) },
+  /** What the task has changed, also what is not committed yet. */
+  'workspace.changes': {
+    params: z.object({ id: Id }),
+    result: z.object({ base: z.string(), files: z.array(FileChange) }),
+  },
+  /** The changes as a patch, of one file or of all. A very long one is cut. */
+  'workspace.diff': {
+    params: z.object({ id: Id, path: z.string().optional() }),
+    result: z.object({ patch: z.string(), isCut: z.boolean() }),
+  },
   'chat.create': { params: z.object({ id: Id, workspaceId: Id, title: Name }), result: Chat },
   /** Without `workspaceId` the chats of all projects. */
   'chat.list': { params: z.object({ workspaceId: Id.optional() }), result: z.array(Chat) },
   /** Sends every event after `afterSeq`, then keeps sending new ones. */
   'chat.watch': { params: z.object({ chatId: Id, afterSeq: z.int().min(0) }), result: z.object({}) },
   'turn.start': {
-    params: z.object({ id: Id, chatId: Id, accountId: Id, model: z.string().min(1), text: z.string().min(1) }),
+    params: z.object({
+      id: Id,
+      chatId: Id,
+      accountId: Id,
+      model: z.string().min(1),
+      /** Without it the CLI decides. */
+      effort: Effort.nullable().optional(),
+      text: z.string().min(1),
+    }),
     result: Turn,
   },
   'turn.stop': { params: z.object({ id: Id }), result: Turn },

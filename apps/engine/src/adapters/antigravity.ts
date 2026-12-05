@@ -344,8 +344,9 @@ const PERIODS: Record<string, LimitWindow['period']> = { '5h': 'session', weekly
 
 /** Translates what `agy models` and `agy usage --json` print. */
 export function antigravityInfo(modelList: string, usage: Json): AccountInfo {
+  // The effort is part of the model, like "gemini-4-neon-high".
   const models = [...modelList.matchAll(/^([\w.-]+)\t(.+)$/gm)].map(([, id = '', name = ''], n) => ({
-    ...{ id, name, isDefault: n === 0 },
+    ...{ id, name, isDefault: n === 0, efforts: [], defaultEffort: null },
   }))
   const limits = (usage.command?.data?.groups ?? []).flatMap((group: Json) => {
     // Like "Claude and GPT models". A limit counts for the models with these words in their name.

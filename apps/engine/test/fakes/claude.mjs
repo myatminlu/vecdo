@@ -31,7 +31,13 @@ const answers = {
         : { tokenSource: 'none' },
     models: [
       { value: 'default', resolvedModel: 'claude-opus-5-5', displayName: 'Default (recommended)' },
-      { value: 'opus', resolvedModel: 'claude-opus-5-5', displayName: 'Opus 5.5' },
+      {
+        value: 'opus',
+        resolvedModel: 'claude-opus-5-5',
+        displayName: 'Opus 5.5',
+        supportsEffort: true,
+        supportedEffortLevels: ['low', 'medium', 'high', 'xhigh', 'max', 'ultra'],
+      },
       { value: 'haiku', resolvedModel: 'claude-haiku-5-5', displayName: 'Haiku 5.5' },
     ],
   }),
@@ -125,6 +131,9 @@ for await (const line of createInterface({ input: process.stdin })) {
   } else if (request.startsWith('spend ')) {
     const [, usd, steps] = request.split(' ').map(Number)
     spend(usd, steps)
+  } else if (request === 'effort') {
+    text(option('--effort') ?? 'none')
+    end('ok')
   } else if (request === 'environment') {
     text(JSON.stringify(Object.keys(process.env).filter((name) => /CLAUDE|ANTHROPIC|OPENAI|CODEX|VECDO/.test(name))))
     end('ok')

@@ -1,7 +1,14 @@
 import { copyFileSync, globSync, mkdirSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { dirname, join, relative } from 'node:path'
-import type { Account, AccountInfo, AgentEvent, LimitWindow, ToolKind } from '@vecdo/protocol'
+import {
+  type Account,
+  type AccountInfo,
+  type AgentEvent,
+  efforts,
+  type LimitWindow,
+  type ToolKind,
+} from '@vecdo/protocol'
 import { type AgentAdapter, type AgentRun, CONVERSATION_LOST, type TurnInput } from '../adapter.ts'
 import { cleanEnv, findCli, runLogin } from '../agent-process.ts'
 import type { Guard } from '../guard.ts'
@@ -196,7 +203,11 @@ class Thread {
   }
 
   async say(text: string): Promise<void> {
-    await this.#server.call('turn/start', { threadId: this.#id, input: [{ type: 'text', text }] })
+    const input = [{ type: 'text', text }]
+    // Codex keeps an effort for the turns after it, so the default is sent when there is none.
+    const { account, model } = this.#input
+    const effort = this.#input.effort ?? account.info?.models.find((m) => m.id === model)?.defaultEffort
+    await this.#server.call('turn/start', { threadId: this.#id, input, ...(effort ? { effort } : {}) })
   }
 
   interrupt(): void {
@@ -278,7 +289,11 @@ export function codexInfo(login: Json, models: Json, usage: Json): AccountInfo {
     signedIn: true,
     email: login.email ?? null,
     plan: login.planType ? login.planType[0].toUpperCase() + login.planType.slice(1) : null,
-    models: models.data.map((m: Json) => ({ id: m.model, name: m.displayName, isDefault: m.isDefault })),
+    models: models.data.map((m: Json) => ({
+      ...{ id: m.model, name: m.displayName, isDefault: m.isDefault },
+      efforts: efforts(m.supportedReasoningEfforts?.map((e: Json) => e.reasoningEffort)),
+      defaultEffort: efforts([m.defaultReasoningEffort])[0] ?? null,
+    })),
     limits: [primary, secondary].filter(Boolean).map((w: Json) => ({
       period: periodOf(w.windowDurationMins),
       model: null,

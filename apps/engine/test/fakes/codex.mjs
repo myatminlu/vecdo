@@ -38,7 +38,14 @@ const methods = {
     onSteer?.()
     return {}
   },
-  'model/list': () => ({ data: [{ model: 'gpt-6.2-sol', displayName: 'GPT-6.2-Sol', isDefault: true }] }),
+  'model/list': () => ({
+    data: [
+      {
+        ...{ model: 'gpt-6.2-sol', displayName: 'GPT-6.2-Sol', isDefault: true, defaultReasoningEffort: 'medium' },
+        supportedReasoningEfforts: ['low', 'medium', 'xhigh'].map((reasoningEffort) => ({ reasoningEffort })),
+      },
+    ],
+  }),
   'account/rateLimits/read': () => ({
     rateLimits: {
       primary: { usedPercent: 0, windowDurationMins: 300, resetsAt: 4_000_000_000 },
@@ -60,7 +67,7 @@ const methods = {
     if (!rollout(threadId)) throw new Error(`no rollout found for thread id ${threadId}`)
     return { thread: { id: threadId } }
   },
-  'turn/start': ({ threadId, input }) => {
+  'turn/start': ({ threadId, input, effort }) => {
     const request = input[0].text
     turn++
     isActive = true
@@ -103,6 +110,7 @@ const methods = {
           setTimeout(() => answerWith(decision === 'accept' ? 'it ran' : `${decision}: ${steered.join()}`), 100),
         )
       } else if (request === 'change files') askUs('item/fileChange/requestApproval', {}, (a) => answerWith(a.decision))
+      else if (request === 'effort') answerWith(effort ?? 'none')
       else if (request === 'something new') askUs('item/new/request', {}, (_, error) => answerWith(error.message))
       else if (request === 'half the work') {
         appendFileSync(rollout(threadId), 'half done\n')

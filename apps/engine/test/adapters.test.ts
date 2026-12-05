@@ -3,7 +3,7 @@ import { existsSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSyn
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import type { EngineClient } from '@vecdo/client'
-import { type ChatEvent, type Decision, type Family, percentLeft, type TurnEvent } from '@vecdo/protocol'
+import { type ChatEvent, type Decision, type Effort, type Family, percentLeft, type TurnEvent } from '@vecdo/protocol'
 import { expect, onTestFinished, test, vi } from 'vitest'
 import { AntigravityAdapter } from '../src/adapters/antigravity.ts'
 import { ClaudeAdapter, claudeInfo, claudeParser } from '../src/adapters/claude.ts'
@@ -355,6 +355,36 @@ test.each([
   expect(info?.models.filter((m) => m.isDefault)).toHaveLength(1)
   expect((await client.request('account.list', {}))[0]?.info).toEqual(info) // kept for the next time
 })
+
+test.each([
+  ['claude', 'opus', ['low', 'medium', 'high', 'xhigh', 'max'], null, 'none'],
+  ['codex', 'gpt-6.2-sol', ['low', 'medium', 'xhigh'], 'medium', 'medium'],
+] as const)(
+  '%s: the effort levels come from the CLI, and the chosen one is used',
+  async (family, model, levels, standard, without) => {
+    const { client, account, chat, events } = await setup()
+    const accountId = await account(family, 'one')
+    const { info } = await client.request('account.check', { id: accountId })
+    // Words the engine does not know, like "ultra", are left out.
+    expect(info?.models.find((m) => m.id === model)).toMatchObject({ efforts: levels, defaultEffort: standard })
+    let turns = 0
+    const say = async (effort: Effort | null) => {
+      const id = randomUUID()
+      await client.request('turn.start', { id, chatId: chat.id, accountId, model, effort, text: 'effort' })
+      await ended(events, ++turns)
+      return { text: textOf(events.slice(events.findLastIndex((e) => e.event.type === 'turn.started'))), id }
+    }
+    const chosen = await say('xhigh')
+    expect(chosen.text).toBe('xhigh')
+    expect(events.find((e) => e.turnId === chosen.id)?.event).toMatchObject({ type: 'turn.started', effort: 'xhigh' })
+    expect((await say(null)).text).toBe(without) // Codex would keep the last one otherwise
+    const [last] = (await client.request('chat.list', {})).map((c) => c.lastTurn)
+    expect(last?.effort).toBeNull()
+    const turn = { id: randomUUID(), chatId: chat.id, accountId, model, effort: 'high' as const, text: 'a' }
+    if (!levels.includes('high' as never))
+      await expect(client.request('turn.start', turn)).rejects.toThrow('has no effort "high"')
+  },
+)
 
 test.each(['claude', 'codex'] as const)('%s: signing in happens in the CLI', async (family) => {
   const { client, account, say } = await setup()

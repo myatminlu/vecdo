@@ -276,10 +276,10 @@ export class Store {
     this.#db.update(turns).set({ head }).where(eq(turns.id, turnId)).run()
   }
 
-  startTurn({ id, chatId, accountId, model, text }: Params<'turn.start'>): Turn {
+  startTurn({ id, chatId, accountId, model, effort = null, text }: Params<'turn.start'>): Turn {
     this.getChat(chatId)
     const turn: Turn = {
-      ...{ id, chatId, accountId, model, text, status: 'running', createdAt: Date.now() },
+      ...{ id, chatId, accountId, model, effort, text, status: 'running', createdAt: Date.now() },
       ...{ endedAt: null, head: null, result: null },
     }
     const record = this.#db.transaction((tx) => {
@@ -290,7 +290,7 @@ export class Store {
         .get()
       if (running) throw new RequestError('busy', 'This chat already has a running turn')
       tx.insert(turns).values(turn).run()
-      return this.#insertEvent(tx, turn, { type: 'turn.started', accountId, model, text })
+      return this.#insertEvent(tx, turn, { type: 'turn.started', accountId, model, effort, text })
     })
     this.#publish(record)
     return turn

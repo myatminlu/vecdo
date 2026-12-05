@@ -9,7 +9,7 @@ export function echoAdapter({ delayMs = 50 } = {}): AgentAdapter {
   return {
     check: async () => ({
       ...{ signedIn: true, email: null, plan: null, limits: [] },
-      models: [{ id: 'echo', name: 'Echo', isDefault: true }],
+      models: [{ id: 'echo', name: 'Echo', isDefault: true, efforts: ['low', 'high'], defaultEffort: null }],
     }),
     login: async () => {},
     run({ text: message, ask, permit }) {

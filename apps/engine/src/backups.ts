@@ -20,6 +20,22 @@ async function git(cwd: string, args: string[], env: Record<string, string> = {}
 }
 
 /**
+ * The files of a worktree as they are now, also those that were never committed, as a git tree. `index` is a place for
+ * a file of its own, so that the index of the worktree stays as it is.
+ */
+export async function currentTree(path: string, index: string): Promise<string> {
+  const current = resolve(path, await git(path, ['rev-parse', '--git-path', 'index']))
+  if (existsSync(current)) await copyFile(current, index) // only the changed files have to be read again
+  try {
+    const own = { ...US, GIT_INDEX_FILE: index }
+    await git(path, ['add', '--all'], own)
+    return await git(path, ['write-tree'], own)
+  } finally {
+    rmSync(index, { force: true })
+  }
+}
+
+/**
  * Copies of the git history and of the files before every turn. They are kept outside the project, in a folder that the
  * data guard closes for agents, so an agent that breaks the repository cannot break them as well.
  */
@@ -34,20 +50,11 @@ export class Backups {
   async save(project: Project, workspace: Workspace, name: string): Promise<void> {
     const backup = await this.#repository(project)
     const { path } = workspace
-    const index = join(this.#root, `${workspace.id}.index`)
-    const current = resolve(path, await git(path, ['rev-parse', '--git-path', 'index']))
-    if (existsSync(current)) await copyFile(current, index) // only the changed files have to be read again
-    try {
-      const own = { ...US, GIT_INDEX_FILE: index }
-      await git(path, ['add', '--all'], own)
-      const tree = await git(path, ['write-tree'], own)
-      const commit = await git(path, ['commit-tree', tree, '-p', 'HEAD', '-m', `Before ${name}`], own)
-      // The hooks of the project are for real pushes.
-      const branches = '+refs/heads/*:refs/heads/*'
-      await git(path, ['push', '--quiet', '--no-verify', backup, `+${commit}:${refOf(workspace, name)}`, branches])
-    } finally {
-      rmSync(index, { force: true })
-    }
+    const tree = await currentTree(path, join(this.#root, `${workspace.id}.index`))
+    const commit = await git(path, ['commit-tree', tree, '-p', 'HEAD', '-m', `Before ${name}`], US)
+    // The hooks of the project are for real pushes.
+    const branches = '+refs/heads/*:refs/heads/*'
+    await git(path, ['push', '--quiet', '--no-verify', backup, `+${commit}:${refOf(workspace, name)}`, branches])
   }
 
   /** Puts the branch and the files of the workspace back to what `save` has kept under this name. */
