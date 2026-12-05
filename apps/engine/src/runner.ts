@@ -7,9 +7,9 @@ import {
   CONTINUE,
   FAMILY_NAMES,
   type Family,
+  nextAccount,
   type Params,
   type ProjectChecks,
-  percentLeft,
   RequestError,
   type Turn,
   type TurnEvent,
@@ -71,6 +71,10 @@ const DOCUMENTATION = /(^|\/)(docs?\/.*|[^/]+\.(md|mdx|markdown|rst|adoc)|(LICEN
 const REVIEW_PATCH = 60_000
 const REVIEW_MS = 20 * 60_000
 const NO_QUESTIONS = 'Do not ask. Decide yourself and say in your answer what you assumed.'
+/** How often what is left of an account that works is checked. */
+const CHECK_EVERY_MS = 5 * 60_000
+/** A check that is younger is fresh enough after a turn. */
+const CHECKED_LATELY_MS = 60_000
 
 /** Runs turns and writes what the agents report to the store. */
 export class Runner {
@@ -86,6 +90,8 @@ export class Runner {
   readonly #logDir: string
   readonly #silenceMs: number
   readonly #running = new Map<string, Running>()
+  /** Checks that run now, so that an account is asked only once at a time. */
+  readonly #checking = new Map<string, Promise<Account>>()
   #closing = false
 
   constructor(parts: {
@@ -116,7 +122,15 @@ export class Runner {
   }
 
   /** Asks the CLI about the account and keeps the answer. */
-  async check(id: string): Promise<Account> {
+  check(id: string): Promise<Account> {
+    const running = this.#checking.get(id)
+    if (running) return running
+    const work = this.#checkNow(id).finally(() => this.#checking.delete(id))
+    this.#checking.set(id, work)
+    return work
+  }
+
+  async #checkNow(id: string): Promise<Account> {
     const account = this.#store.usableAccount(id)
     try {
       const keyCommand = account.kind === 'key' ? this.#secrets.command(id) : null
@@ -238,6 +252,19 @@ export class Runner {
   async close(): Promise<void> {
     this.#closing = true
     await Promise.all([...this.#running.keys()].map((id) => this.stop(id, 'engine')))
+    await Promise.allSettled([...this.#checking.values()])
+  }
+
+  /**
+   * What is left of the account that works on a turn now, when it was not checked a moment ago. After a failure always,
+   * because it may be a limit. Asking uses nothing of the plan.
+   */
+  #checkWorker(turn: Turn): void {
+    if (this.#closing) return
+    const now = this.#store.findTurn(turn.id)
+    const { id, checkedAt } = this.#store.getAccount(now?.accountId ?? turn.accountId)
+    if (now?.status !== 'failed' && checkedAt !== null && Date.now() - checkedAt < CHECKED_LATELY_MS) return
+    this.check(id).catch(() => {}) // an account that cannot be checked now is checked again later
   }
 
   /** Puts the files back to what they were before the turn. */
@@ -253,6 +280,18 @@ export class Runner {
 
   /** Every turn gets exactly one end event, whatever the agents do. */
   async #work(turn: Turn, running: Running, input: TurnInput): Promise<void> {
+    // Clients show what is left without asking all the time.
+    const fresh = setInterval(() => this.#checkWorker(turn), CHECK_EVERY_MS)
+    fresh.unref()
+    try {
+      await this.#workOn(turn, running, input)
+    } finally {
+      clearInterval(fresh)
+    }
+    this.#checkWorker(turn)
+  }
+
+  async #workOn(turn: Turn, running: Running, input: TurnInput): Promise<void> {
     const { workspaceId } = this.#store.getChat(turn.chatId)
     const checks = this.#checksIn(workspaceId)
     const { input: ready, tree } = await this.#prepare(turn, workspaceId, input, checks)
@@ -642,23 +681,15 @@ export class Runner {
     }
   }
 
-  /** The account of the same family with the most left for the model, or nothing. Never an API key. */
+  /** The account that goes on at a limit, by the one rule of `nextAccount`, with what is left now. */
   async #nextAccount({ account, model }: TurnInput, tried: Set<string>): Promise<Account | null> {
     if (!this.#store.getSettings().autoSwitch) return null
     const others = this.#store
       .listAccounts()
       .filter((a) => a.kind === 'login' && a.family === account.family && !tried.has(a.id))
-    const checked = await Promise.all(others.map(({ id }) => this.check(id).catch(() => null)))
-    // A model that the first account does not list either is one the CLI knows under another name.
-    const own = this.#store.getAccount(account.id).info ?? (await this.check(account.id).catch(() => null))?.info
-    const listed = own?.models.some((m) => m.id === model) ?? false
-    return (
-      checked
-        .flatMap((a) => (a?.info?.signedIn ? [{ account: a, info: a.info }] : []))
-        .filter(({ info }) => !listed || info.models.some((m) => m.id === model))
-        .map(({ account, info }) => ({ account, left: percentLeft(info.limits, model) }))
-        .filter(({ left }) => left > 0)
-        .sort((a, b) => b.left - a.left)[0]?.account ?? null
-    )
+    await Promise.all(others.map(({ id }) => this.check(id).catch(() => null)))
+    const from = this.#store.getAccount(account.id)
+    const own = from.info ? from : ((await this.check(account.id).catch(() => null)) ?? from)
+    return nextAccount(this.#store.listAccounts(), own, model, tried)
   }
 }

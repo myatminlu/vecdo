@@ -7,8 +7,10 @@ import {
   type Chat,
   CONTINUE,
   Effort,
+  FAMILY_NAMES,
   Family,
   type FoundProject,
+  newTaskModel,
   PERMISSION,
   type Workspace,
 } from '@vecdo/protocol'
@@ -65,6 +67,9 @@ ${bold('vecdo')}: run coding agents on all your accounts
   vecdo auto-switch off
 
   vecdo agents                            the CLIs on this computer, and whether they are signed in
+  vecdo models                            the models of each agent, and the one new tasks start with
+  vecdo models <agent> <model> [effort]   start new tasks with this model, like: vecdo models claude opus high
+  vecdo models <agent> auto               start them with the default model of the CLI again
   vecdo agents use <agent> <program>      use this program for an agent, like: vecdo agents use claude ~/bin/claude
   vecdo agents use <agent> auto           let Vecdo find it again
   vecdo import                            the repositories that have chats of Claude Code and Codex
@@ -212,8 +217,9 @@ const commands: Record<string, (client: EngineClient, args: string[]) => Promise
       ? { account: pickAccount(accounts, options.account), model: null, effort: null }
       : await startingChoice(client, accounts)
     const { account } = start
-    const model = options.model ?? start.model ?? (await defaultModel(client, account))
-    const effort = options.effort ? readEffort() : model === start.model ? start.effort : null
+    const choice = start.model ? { model: start.model, effort: start.effort } : await defaultModel(client, account)
+    const model = options.model ?? choice.model
+    const effort = options.effort ? readEffort() : model === choice.model ? choice.effort : null
     const { chat, workspace } = await createTask(client, project, text)
     console.log(`Task ${bold(taskName(workspace))} in ${project.name}`)
     await run(client, accounts, chat, workspace, { accountId: account.id, model, effort, text })
@@ -264,6 +270,53 @@ const commands: Record<string, (client: EngineClient, args: string[]) => Promise
     for (const { name, text } of files.filter(({ text }) => text.trim())) {
       console.log(`\n${dim(`--- ${name}`)}\n${text.trim()}`)
     }
+  },
+
+  async models(client, [agent, model, effort]) {
+    const [settings, accounts] = await Promise.all([
+      client.request('settings.get', {}),
+      client.request('account.list', {}),
+    ])
+    // What a login of each agent offers. A key may offer other models, but it is never used without a choice.
+    const offers = async (family: Family) => {
+      const login = accounts.find((a) => a.family === family && a.kind === 'login')
+      if (!login) return null
+      return login.info ? login : await client.request('account.check', { id: login.id }).catch(() => login)
+    }
+    if (!agent) {
+      const families = [...new Set(accounts.filter((a) => a.kind === 'login').map(({ family }) => family))]
+      if (families.length === 0) return console.log('No logins yet. See: vecdo accounts')
+      for (const family of families) {
+        const account = await offers(family)
+        const choice = account && newTaskModel(account, settings.defaults)
+        const models = account?.info?.models ?? []
+        const own = settings.defaults[family] ? ', set by you' : ''
+        console.log(bold(FAMILY_NAMES[family]))
+        for (const { id, name } of models) {
+          const mark = choice?.model === id ? `  ← new tasks${choice.effort ? `, ${choice.effort}` : ''}${own}` : ''
+          console.log(`  ${name} ${dim(id)}${mark}`)
+        }
+      }
+      return console.log(dim('\nChoose the model for new tasks: vecdo models <agent> <model> [effort]'))
+    }
+    const family = Family.safeParse(agent)
+    if (!family.success || !model) throw new Error('Say which agent and model: vecdo models claude opus, or auto')
+    const name = FAMILY_NAMES[family.data]
+    const { [family.data]: _before, ...others } = settings.defaults
+    if (model === 'auto') {
+      await client.request('settings.set', { defaults: others })
+      return console.log(`New tasks of ${name} start with the default model of its CLI.`)
+    }
+    const level = effort === undefined ? null : Effort.safeParse(effort.toLowerCase())
+    if (level && !level.success) throw new Error(`The effort is one of: ${Effort.options.join(', ')}`)
+    const account = await offers(family.data)
+    const known = account?.info?.models ?? []
+    if (known.length > 0 && !known.some((m) => m.id === model)) {
+      throw new Error(`${name} has no model "${model}". It has: ${known.map(({ id }) => id).join(', ')}`)
+    }
+    const chosen = { model, effort: level?.data ?? null }
+    await client.request('settings.set', { defaults: { ...others, [family.data]: chosen } })
+    console.log(`New tasks of ${name} start with ${model}${chosen.effort ? `, effort ${chosen.effort}` : ''}.`)
   },
 
   async agents(client, [action, agent, program]) {
@@ -323,7 +376,7 @@ const commands: Record<string, (client: EngineClient, args: string[]) => Promise
     else if (action === 'by') {
       const accounts = await client.request('account.list', {})
       const account = pickAccount(accounts, name)
-      const reviewer = { accountId: account.id, model: model ?? (await defaultModel(client, account)) }
+      const reviewer = { accountId: account.id, model: model ?? (await defaultModel(client, account)).model }
       await client.request('settings.set', { reviewer })
     } else if (action) throw new Error('Say "vecdo review on", "off", "by <account> [model]" or "by same".')
     const settings = await client.request('settings.get', {})
@@ -629,9 +682,11 @@ async function sameAgain(client: EngineClient, accounts: Account[], { lastTurn }
     : (accounts.find((a) => a.id === lastTurn?.accountId) ?? (await accountWithMostLeft(client, accounts)))
   const before = accounts.find((a) => a.id === lastTurn?.accountId)
   const isSameAgent = before?.family === account.family
-  const model = options.model ?? (isSameAgent && lastTurn ? lastTurn.model : await defaultModel(client, account))
-  // The effort of the last message stays as long as the model is the same.
-  const effort = options.effort ? readEffort() : model === lastTurn?.model && isSameAgent ? lastTurn.effort : null
+  // The model and effort of the last message stay with the same agent, another agent starts with its own.
+  const usual =
+    isSameAgent && lastTurn ? { model: lastTurn.model, effort: lastTurn.effort } : await defaultModel(client, account)
+  const model = options.model ?? usual.model
+  const effort = options.effort ? readEffort() : model === usual.model ? usual.effort : null
   return { accountId: account.id, model, effort }
 }
 

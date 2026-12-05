@@ -5,6 +5,8 @@ import {
   type Account,
   type Chat,
   type Effort,
+  loginsByLeft,
+  newTaskModel,
   type Project,
   percentLeft,
   type Settings,
@@ -79,8 +81,11 @@ export async function accountWithMostLeft(client: EngineClient, accounts: Accoun
 
 export const ONLY_KEYS = 'There are only API keys, and they cost money. Say which one to use.'
 
+/** The login with the most left for the default model, by the same rule as going on at a limit. */
 export function mostLeft(accounts: Account[]): Account {
-  const [best] = accounts.filter((a) => a.info?.signedIn).sort((a, b) => leftOf(b) - leftOf(a))
+  const [first] = accounts
+  const model = first?.info?.models.find((m) => m.isDefault)?.id ?? null
+  const [best] = first ? loginsByLeft(accounts, first.family, model) : []
   if (!best) throw new Error('No account is signed in. See: vecdo accounts')
   return best
 }
@@ -93,10 +98,18 @@ export interface Start {
 }
 
 /**
- * The login, model and effort of the last message, while that login is signed in and has something left. Else the login
- * of the same agent with the most left, and else the usual one. Reads only what the accounts say already.
+ * The login of the last message, while it is signed in and has something left, else the login of the same agent with the
+ * most left, and else the usual one. Its model and effort are the "Model for new tasks" of its agent, else those of the
+ * last message. Reads only what the accounts say already.
  */
-export function startWith(accounts: Account[], lastUsed: Settings['lastUsed']): Start {
+export function startWith(accounts: Account[], settings: Pick<Settings, 'lastUsed' | 'defaults'>): Start {
+  const start = startingLogin(accounts, settings.lastUsed)
+  const chosen = settings.defaults[start.account.family]
+  if (chosen && start.account.info?.models.some((m) => m.id === chosen.model)) return { ...start, ...chosen }
+  return start
+}
+
+function startingLogin(accounts: Account[], lastUsed: Settings['lastUsed']): Start {
   const logins = accounts.filter((a) => a.kind === 'login')
   const [last] = Object.values(lastUsed)
     .flatMap((use) => (use && logins.some((a) => a.id === use.accountId) ? [use] : []))
@@ -118,7 +131,7 @@ export function startWith(accounts: Account[], lastUsed: Settings['lastUsed']): 
 
 /** `startWith`, after asking the CLIs about the logins it may choose from. */
 export async function startingChoice(client: EngineClient, accounts: Account[]): Promise<Start> {
-  const { lastUsed } = await client.request('settings.get', {})
+  const { lastUsed, defaults } = await client.request('settings.get', {})
   const families = new Set([
     ...usualAccounts(accounts).map(({ family }) => family),
     ...Object.values(lastUsed).flatMap((use) => accounts.find((a) => a.id === use?.accountId)?.family ?? []),
@@ -128,12 +141,19 @@ export async function startingChoice(client: EngineClient, accounts: Account[]):
       a.kind === 'login' && families.has(a.family) ? client.request('account.check', { id: a.id }).catch(() => a) : a,
     ),
   )
-  return startWith(checked, lastUsed)
+  return startWith(checked, { lastUsed, defaults })
 }
 
-export async function defaultModel(client: EngineClient, account: Account): Promise<string> {
-  const { info } = account.info ? account : await client.request('account.check', { id: account.id })
-  const model = info?.models.find((m) => m.isDefault)?.id
-  if (!model) throw new Error(`${account.label} is not signed in. Use: vecdo accounts login "${account.label}"`)
-  return model
+/** The model and effort a new task of the account starts with, by the one rule of `newTaskModel`. */
+export async function defaultModel(
+  client: EngineClient,
+  account: Account,
+): Promise<{ model: string; effort: Effort | null }> {
+  const [checked, { defaults }] = await Promise.all([
+    account.info ? account : client.request('account.check', { id: account.id }),
+    client.request('settings.get', {}),
+  ])
+  const choice = newTaskModel(checked, defaults)
+  if (!choice) throw new Error(`${account.label} is not signed in. Use: vecdo accounts login "${account.label}"`)
+  return choice
 }

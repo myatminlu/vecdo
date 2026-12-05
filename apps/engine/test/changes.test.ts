@@ -96,8 +96,8 @@ test('a chat that waits for a decision says what for, and the decision says who 
 
   await client.request('decision.answer', { id: decision?.id ?? '', answer: 'Teal' })
   await until(() => expect(chatsIn(changes).at(-1)?.status).toBe('finished'))
-  // A decision comes before the chat that names it.
-  expect(heard).toEqual([
+  // A decision comes before the chat that names it. The account is checked again after the turn, at some point.
+  expect(heard.filter((kind) => kind !== 'account')).toEqual([
     'chat running',
     'settings', // the last used login
     'decision waiting',
@@ -206,4 +206,20 @@ test('decisions of older versions get the account that their turn ended with', (
   const store = new Store(file)
   onTestFinished(() => store.close())
   expect(store.listDecisions({})).toMatchObject([{ id: decision, accountId: account }])
+})
+
+test('what is left of an account is checked again after it has worked', async () => {
+  const { client, changes } = await setup()
+  const accountId = await addAccount(client, 'echo')
+  const { chat } = await newChat(client)
+  const events = await collect(client, chat.id)
+  changes.length = 0
+  await client.request('turn.start', { id: randomUUID(), chatId: chat.id, accountId, model: 'echo', text: 'Hi' })
+  await ended(events)
+  const checked = await until(() => {
+    const found = changes.flatMap((c) => (c.kind === 'account' && c.account.checkedAt !== null ? [c.account] : []))
+    if (found.length === 0) throw new Error('Not checked yet')
+    return found
+  })
+  expect(checked[0]).toMatchObject({ id: accountId, info: { signedIn: true } })
 })

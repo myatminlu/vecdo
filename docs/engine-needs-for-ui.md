@@ -4,7 +4,7 @@ The screens of the app are drawn in the Figma file "VECDO Code" (file key `L5dbe
 
 Written on 2026-12-05 against `main` at `d00a51b` (pull request 7, Antigravity). Brought up to date on 2026-12-05 against `main` at `636d808` (pull request 13): each part says whether it is **done**, **partly done** or still **to build**, and the decisions of the owner from that day are in it. The same state is in the system design (`.context/artifacts/system-design/` of the bujumbura workspace, tab "ထပ်ဖြည့်ရန်") and in `.context/plan.md` there. Check the code again before you start, it may have moved on.
 
-**Built and open as pull requests on 2026-12-05, after the owner said to start** (each passes `pnpm check:all`; merging waits for the owner): #15 part 5 and `Decision.accountId`, #16 part 7 without "Use Chrome" and AI credits, #17 part 8, #18 folders without git (part 11) and the last used login (part 4). They build on each other, so they are merged in this order.
+**Built and merged on 2026-12-05, after the owner said to start:** #15 part 5 and `Decision.accountId`, #16 part 7 without "Use Chrome" and AI credits, #17 part 8, #18 folders without git (part 11) and the last used login (part 4), #19 a test that waited too briefly. Next, in its own pull request: parts 3 and 4.
 
 **Order proposed to the owner** (the owner said to start): 1. live updates and chat status (part 5, with `Decision.accountId`), 2. accounts: remove, rename, "Working on", CLI paths (part 7), 3. the Decision Box: "Always allowed" and the switches (part 8), 4. folders and branches, folders without git (part 11, after the owner chooses A or B), 5. the limits popover and the model menu (parts 3 and 4), 6. the context window (part 2), 7. the rest of the tool panel (part 9), 8. the rest of API keys, chat titles (parts 6 and 10). Then the desktop app, screen by screen. No code is written for any of this until the owner says to start.
 
@@ -98,7 +98,7 @@ The parts are in the order the screens need them. Each part says what the screen
 
 ### 3. The limits popover
 
-**To build.**
+**Built** (pull request after #19): `LimitWindow.minutes` from every adapter (Claude 300 and 10,080, Codex `windowDurationMins`, Antigravity 5h, weekly and the calendar month before the reset), `runsOutAt(window, now)` with the average speed of the whole period (the engine keeps no earlier checks), and one rule for "Then" and for the menu of "Used up": `loginsByLeft(accounts, family, model)` and `nextAccount(accounts, from, model, tried)` in `packages/protocol`, which the runner and the CLI use as well. No `account.next` request: a client has the accounts with their limits already, and knows `Settings.autoSwitch` and whether an account is a key. The engine checks the account a turn ended on (at most once a minute, always after a failure) and every five minutes while it works, so limits stay fresh, and clients hear it through `engine.watch`.
 
 **Screens:** "2d Limits and context", and the three variants of "Menu / Limits":
 
@@ -123,7 +123,7 @@ All numbers say what is left, never what is used. The usage button sits right be
 
 ### 4. The model menu
 
-**To build**, except the last used account: `Settings.lastUsed` in #18 keeps for each family the login, model, effort and time of the last message (only logins, a key is chosen anew each time). That is `lastAccount` below, with the model and effort as well.
+**Built:** `Settings.lastUsed` in #18 (for each family the login, model, effort and time of the last message, only logins; that is `lastAccount` below, with the model and effort as well), and in the pull request after #19 `Settings.modelOrder` (keys made by `modelKey`, like `claude:opus`), `Settings.defaults` for "Model for new tasks", and one rule for the model of a new task, `newTaskModel(account, defaults)` in `packages/protocol`, which the CLI uses instead of its own (`vecdo models`). A new task starts with the last used login, and with the "Model for new tasks" of its agent when the account offers it, else with the model of the last message.
 
 **Screens:** "Menu / Models" on screens 2, 2b ("Moving a model"), 2c ("Searching models and accounts") and 6b. One list with the models of all signed-in families (for example Opus 5.5, Fable 5.2, Sonnet 5.5, GPT-6.2 Sol, Antigravity default, Haiku 5.5). Each row has a drag handle, the effort and a shortcut (⌃⌘2, ⌃⌘3 …). The row "Account" opens "Menu / Accounts" (accounts by family with what is left, API keys with the dollars left, "Add account"). The row "Effort" opens "Menu / Effort". One search finds both models and accounts.
 

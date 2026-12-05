@@ -12,6 +12,7 @@ import {
   type McpServer,
   type ProjectChecks,
   percentLeft,
+  runsOutAt,
   type Settings,
   type Skill,
   type TurnEvent,
@@ -31,7 +32,11 @@ const PERIODS: Record<LimitWindow['period'], string> = {
 
 /** Like "resets 09:00", "resets Fri 05:00" or "resets 3 Jan". */
 function resets(at: number | null): string {
-  if (at === null) return ''
+  return at === null ? '' : `resets ${when(at)}`
+}
+
+/** Like "09:00", "Fri 05:00" or "3 Jan". */
+function when(at: number): string {
   const minute = Math.round(at / 60_000) * 60_000 // the CLIs report 08:59:59.9 for 09:00
   const days = (minute - Date.now()) / 86_400_000
   const time: Intl.DateTimeFormatOptions = { hour: '2-digit', minute: '2-digit', hour12: false }
@@ -41,16 +46,17 @@ function resets(at: number | null): string {
       : days < 7
         ? { weekday: 'short' as const, ...time }
         : { day: 'numeric' as const, month: 'short' as const }
-  return `resets ${new Intl.DateTimeFormat('en-GB', options).format(minute)}`
+  return new Intl.DateTimeFormat('en-GB', options).format(minute)
 }
 
-/** Like "99% left this week" and "resets Fri 05:00". */
+/** Like "99% left this week", "resets Fri 05:00", and "runs out 15:30" when that is before it resets. */
 export function describeLimit(window: LimitWindow) {
   const left = Math.round(percentLeft([{ ...window, model: null }], null))
   const text = [`${left}% left`, PERIODS[window.period], window.model && `for ${window.model}`]
     .filter(Boolean)
     .join(' ')
-  return { left, text, resets: resets(window.resetsAt) }
+  const out = left > 0 ? runsOutAt(window) : null
+  return { left, text, resets: resets(window.resetsAt), runsOut: out === null ? '' : `runs out ${when(out)}` }
 }
 
 export const dollars = (usd: number) => `$${usd.toFixed(2)}`
@@ -79,8 +85,8 @@ export function printAccounts(accounts: Account[], notes: Map<string, string>): 
     } else if (!info?.signedIn) console.log(`${name}  ${warn('not signed in')}`)
     else {
       const limits = info.limits.map((window) => {
-        const { left, text, resets } = describeLimit(window)
-        return `${left <= 10 ? warn(text) : text} ${dim(resets)}`
+        const { left, text, resets, runsOut } = describeLimit(window)
+        return `${left <= 10 ? warn(text) : text} ${dim([runsOut, resets].filter(Boolean).join(', '))}`
       })
       console.log(`${name}  ${dim((info.plan ?? '').padEnd(6))} ${limits.join(dim(', ')) || 'no limits reported'}`)
     }

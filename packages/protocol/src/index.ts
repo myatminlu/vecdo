@@ -189,6 +189,8 @@ export const LimitWindow = z.object({
   model: z.string().nullable(),
   usedPercent: z.number().min(0),
   resetsAt: z.int().nullable(),
+  /** How long the period is, like 300 for five hours. `null` when the CLI does not say. */
+  minutes: z.int().positive().nullable().default(null),
 })
 export type LimitWindow = z.infer<typeof LimitWindow>
 
@@ -243,6 +245,62 @@ export function percentLeft(limits: LimitWindow[], model: string | null, now = D
   return Math.max(0, 100 - Math.max(0, ...used))
 }
 
+/**
+ * When a period will be used up, at the speed of its use since it began: the average of the whole period, because the
+ * engine keeps no earlier checks. `null`: it lasts until it resets, or its length is not known.
+ */
+export function runsOutAt({ usedPercent, resetsAt, minutes }: LimitWindow, now = Date.now()): number | null {
+  if (resetsAt === null || minutes === null || resetsAt <= now) return null
+  if (usedPercent >= 100) return now
+  const passed = now - (resetsAt - minutes * 60_000)
+  if (passed <= 0 || usedPercent <= 0) return null
+  const at = now + ((100 - usedPercent) * passed) / usedPercent
+  return at < resetsAt ? Math.round(at) : null
+}
+
+/**
+ * The logins of a family that are signed in and can be used, the one with the most left for the model first. Those with
+ * as much left keep their order, which is the order of the accounts page. Never an API key, because it costs money.
+ */
+export function loginsByLeft(accounts: Account[], family: Family, model: string | null, now = Date.now()): Account[] {
+  return accounts
+    .filter((a) => a.kind === 'login' && a.family === family && a.removedAt === null && a.info?.signedIn)
+    .map((account) => ({ account, left: percentLeft(account.info?.limits ?? [], model, now) }))
+    .sort((a, b) => b.left - a.left)
+    .map(({ account }) => account)
+}
+
+/**
+ * The account that goes on with a model when `from` reaches its limit, by the one rule of Vecdo: the login of the same
+ * family with the most left, that has something left and was not tried yet. Never another family, never an API key.
+ * Whether it goes on by itself is up to `Settings.autoSwitch`; without it the task stops and asks.
+ */
+export function nextAccount(accounts: Account[], from: Account, model: string, tried = new Set([from.id])) {
+  // A model that the first account does not list either is one the CLI knows under another name.
+  const listed = from.info?.models.some((m) => m.id === model) ?? false
+  return (
+    loginsByLeft(accounts, from.family, model)
+      .filter((a) => !tried.has(a.id))
+      .filter((a) => !listed || a.info?.models.some((m) => m.id === model))
+      .find((a) => percentLeft(a.info?.limits ?? [], model) > 0) ?? null
+  )
+}
+
+/** How a model is named in `Settings.modelOrder`, like "claude:opus". */
+export const modelKey = (family: Family, model: string) => `${family}:${model}`
+
+/**
+ * The model and effort that a new task of the account starts with: the one the user has set for its agent while the
+ * account offers it, else the default model of the CLI. `null` while the account has not said which models it has.
+ */
+export function newTaskModel(account: Account, defaults: Settings['defaults']) {
+  const models = account.info?.models ?? []
+  const chosen = defaults[account.family]
+  if (chosen && models.some((m) => m.id === chosen.model)) return chosen
+  const standard = models.find((m) => m.isDefault) ?? models[0]
+  return standard ? { model: standard.id, effort: null } : null
+}
+
 export const Settings = z.object({
   /** When an account reaches its limit, go on with the account of the same family that has the most left. */
   autoSwitch: z.boolean(),
@@ -268,6 +326,10 @@ export const Settings = z.object({
     Family,
     z.object({ accountId: Id, model: z.string(), effort: Effort.nullable(), at: z.int() }),
   ),
+  /** The order of the model menu, by `modelKey`. It gives the shortcuts, and never makes Vecdo choose a model. */
+  modelOrder: z.array(z.string().min(1).max(200)).max(500),
+  /** "Model for new tasks" of each agent. Without one, the default model of the CLI. */
+  defaults: z.partialRecord(Family, z.object({ model: z.string().min(1).max(200), effort: Effort.nullable() })),
 })
 export type Settings = z.infer<typeof Settings>
 

@@ -145,6 +145,8 @@ export class Store {
       cliPaths: {},
       askBefore: ASK_BEFORE,
       lastUsed: {},
+      modelOrder: [],
+      defaults: {},
     }
     return Settings.parse({ ...defaults, ...Object.fromEntries(changed.map((row) => [row.key, row.value])) })
   }
@@ -221,9 +223,11 @@ export class Store {
     return { ...account, spent: total?.usd ?? 0 }
   }
 
+  /** A check that ends after the account was removed changes nothing, so it does not come back. */
   saveAccountInfo(id: string, info: AccountInfo): Account {
-    this.#db.update(accounts).set({ info, checkedAt: Date.now() }).where(eq(accounts.id, id)).run()
-    return this.#accountChanged(id)
+    const usable = and(eq(accounts.id, id), isNull(accounts.removedAt))
+    const { changes } = this.#db.update(accounts).set({ info, checkedAt: Date.now() }).where(usable).run()
+    return changes > 0 ? this.#accountChanged(id) : this.getAccount(id)
   }
 
   setBudget(id: string, budget: number): void {

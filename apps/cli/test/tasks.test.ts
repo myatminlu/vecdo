@@ -11,27 +11,50 @@ function login(label: string, left: number, family: Family = 'claude'): Account 
     info: {
       ...{ signedIn: true, email: null, plan: null },
       models: [{ id: 'opus', name: 'Opus', isDefault: true, efforts: ['high'], defaultEffort: null }],
-      limits: [{ period: 'session', model: null, usedPercent: 100 - left, resetsAt: null }],
+      limits: [{ period: 'session', model: null, usedPercent: 100 - left, resetsAt: null, minutes: 300 }],
     },
   }
 }
 
 const use = (account: Account, at: number) => ({ accountId: account.id, model: 'opus', effort: 'high' as const, at })
+const none = { lastUsed: {}, defaults: {} }
 
 test('a client starts with the login of the last message, not with the one that has the most left', () => {
   const [first, second, third] = [login('Claude 1', 40), login('Claude 2', 88), login('Claude 3', 97)]
   const accounts = [first, second, third]
-  expect(startWith(accounts, {})).toEqual({ account: third, model: null, effort: null })
-  expect(startWith(accounts, { claude: use(second, 1) })).toEqual({ account: second, model: 'opus', effort: 'high' })
+  expect(startWith(accounts, none)).toEqual({ account: third, model: null, effort: null })
+  expect(startWith(accounts, { lastUsed: { claude: use(second, 1) }, defaults: {} })).toEqual({
+    account: second,
+    model: 'opus',
+    effort: 'high',
+  })
 })
 
 test('at its limit, the login of the same agent with the most left goes on, and an older agent counts less', () => {
   const [used, other] = [login('Claude 1', 0), login('Claude 2', 60)]
   const codex = login('Codex', 70, 'codex')
-  expect(startWith([used, other, codex], { claude: use(used, 2) })).toMatchObject({ account: other, model: 'opus' })
-  expect(startWith([used, other, codex], { claude: use(other, 1), codex: use(codex, 2) })).toMatchObject({
+  expect(startWith([used, other, codex], { lastUsed: { claude: use(used, 2) }, defaults: {} })).toMatchObject({
+    account: other,
+    model: 'opus',
+  })
+  expect(
+    startWith([used, other, codex], { lastUsed: { claude: use(other, 1), codex: use(codex, 2) }, defaults: {} }),
+  ).toMatchObject({
     account: codex,
   })
   // A login that is gone does not count.
-  expect(startWith([other], { claude: use(used, 2) })).toEqual({ account: other, model: null, effort: null })
+  expect(startWith([other], { lastUsed: { claude: use(used, 2) }, defaults: {} })).toEqual({
+    account: other,
+    model: null,
+    effort: null,
+  })
+})
+
+test('the model for new tasks of an agent wins over the model of the last message', () => {
+  const second = login('Claude 2', 88)
+  const settings = { lastUsed: { claude: use(second, 1) }, defaults: { claude: { model: 'opus', effort: null } } }
+  expect(startWith([second], settings)).toEqual({ account: second, model: 'opus', effort: null })
+  // A model that the account does not offer is no choice.
+  const unknown = { ...settings, defaults: { claude: { model: 'haiku', effort: null } } }
+  expect(startWith([second], unknown)).toEqual({ account: second, model: 'opus', effort: 'high' })
 })
