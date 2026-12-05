@@ -154,6 +154,11 @@ class Connection {
       },
       'decision.list': (params) => store.listDecisions(params),
       'decision.answer': ({ id, answer }) => decisions.answer(id, answer),
+      'allowed.list': ({ projectId }) => store.listAllowed(projectId),
+      'allowed.remove': ({ id }) => {
+        store.removeAllowed(id)
+        return {}
+      },
     }
     const timer = setTimeout(() => socket.terminate(), HELLO_TIMEOUT_MS)
     socket.on('close', () => clearTimeout(timer))

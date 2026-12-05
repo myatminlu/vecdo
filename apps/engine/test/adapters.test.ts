@@ -401,12 +401,15 @@ test('codex: a command is judged in the folder it runs in', async () => {
 test('a permission for the task is not asked again, and does not count for something else', async () => {
   const { client, account, say } = await setup()
   const id = await account('claude', 'one')
-  const asked = answering(client, 'Allow for this task', "Don't allow")
+  const asked = answering(client, 'Allow for this task', "Don't allow", "Don't allow")
   expect((await say(id, 'run git push')).text).toBe('it ran')
   expect((await say(id, 'run git push origin HEAD')).text).toBe('it ran')
   expect(asked).toHaveLength(1)
+  // The same question, not everything of its kind: merging is not pushing.
+  expect((await say(id, 'run gh pr merge 3')).text).toContain('did not allow')
+  expect(asked[1]).toMatchObject({ category: 'push', title: 'Merge the pull request?' })
   expect((await say(id, 'run git push --force')).text).toContain('did not allow')
-  expect(asked).toHaveLength(2)
+  expect(asked).toHaveLength(3)
 })
 
 test('a decision is open until the task ends, and can be answered once', async () => {

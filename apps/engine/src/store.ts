@@ -4,6 +4,7 @@ import { fileURLToPath } from 'node:url'
 import {
   type Account,
   type AccountInfo,
+  type Allowed,
   type Change,
   type Chat,
   type ChatEvent,
@@ -26,6 +27,7 @@ import { drizzle } from 'drizzle-orm/better-sqlite3'
 import { migrate } from 'drizzle-orm/better-sqlite3/migrator'
 import {
   accounts,
+  allowedCommands,
   chats,
   costs,
   decisions,
@@ -55,6 +57,9 @@ type NewAccount = Pick<Account, 'id' | 'family' | 'label' | 'home'> & {
   /** Only for an API key. */
   budget?: number | undefined
 }
+
+/** Agents ask before they push, merge, deploy or publish, until the user turns it off. */
+const ASK_BEFORE = { push: true, publish: true }
 
 /** Events after which a chat looks different in a list: another status, another decision, another account. */
 const CHANGES_CHAT = new Set<TurnEvent['type']>([
@@ -132,7 +137,7 @@ export class Store {
   getSettings(): Settings {
     const changed = this.#db.select().from(settings).all()
     // Going around a limit by itself may break the terms of a provider, so the user has to turn it on.
-    const defaults = { autoSwitch: false, review: true, reviewer: null, cliPaths: {} }
+    const defaults = { autoSwitch: false, review: true, reviewer: null, cliPaths: {}, askBefore: ASK_BEFORE }
     return Settings.parse({ ...defaults, ...Object.fromEntries(changed.map((row) => [row.key, row.value])) })
   }
 
@@ -567,6 +572,54 @@ export class Store {
     this.#publishDecision(id)
     this.append(turn, { type: 'decision.answered', decisionId: id, answer })
     return true
+  }
+
+  /** The project that a chat works in. */
+  projectOf(chatId: string): string {
+    const row = this.#db
+      .select({ projectId: workspaces.projectId })
+      .from(chats)
+      .innerJoin(workspaces, eq(chats.workspaceId, workspaces.id))
+      .where(eq(chats.id, chatId))
+      .get()
+    return found('chat', chatId, row).projectId
+  }
+
+  addAllowed(allowed: Omit<Allowed, 'createdAt'>): Allowed {
+    const row = { ...allowed, createdAt: Date.now() }
+    this.#db.insert(allowedCommands).values(row).run()
+    this.#changed({ kind: 'allowed', allowed: row })
+    return row
+  }
+
+  /** Exactly the same command, or for a tool the same tool. */
+  findAllowed(projectId: string, { category, title, detail }: Pick<Allowed, 'category' | 'title' | 'detail'>) {
+    return this.#db
+      .select()
+      .from(allowedCommands)
+      .where(
+        and(
+          eq(allowedCommands.projectId, projectId),
+          eq(allowedCommands.category, category),
+          detail === null ? eq(allowedCommands.title, title) : eq(allowedCommands.detail, detail),
+        ),
+      )
+      .get()
+  }
+
+  listAllowed(projectId?: string): Allowed[] {
+    return this.#db
+      .select()
+      .from(allowedCommands)
+      .where(projectId ? eq(allowedCommands.projectId, projectId) : undefined)
+      .orderBy(asc(allowedCommands.createdAt))
+      .all()
+  }
+
+  /** Removing it again changes nothing, like every repeated request. */
+  removeAllowed(id: string): void {
+    const { changes } = this.#db.delete(allowedCommands).where(eq(allowedCommands.id, id)).run()
+    if (changes > 0) this.#changed({ kind: 'removed', what: 'allowed', id })
   }
 
   addMcpServer(server: Omit<StoredMcpServer, 'createdAt'>): StoredMcpServer {

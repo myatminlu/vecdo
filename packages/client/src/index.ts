@@ -85,7 +85,8 @@ export class EngineClient {
   }
 
   /**
-   * Calls `listener` for every change of the settings, accounts, projects, workspaces, chats and MCP servers from now on.
+   * Calls `listener` for every change of the settings, accounts, projects, workspaces, chats, MCP servers and commands
+   * that are always allowed, from now on.
    * Read the lists after this has resolved; a change that comes after a list is newer than the list.
    */
   async watchEngine(listener: (change: Change) => void): Promise<void> {

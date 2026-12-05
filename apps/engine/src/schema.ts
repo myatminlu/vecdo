@@ -148,6 +148,25 @@ export const decisions = sqliteTable(
   (t) => [index('decision_status').on(t.status), index('decision_chat').on(t.chatId)],
 )
 
+/** Commands the user has allowed for good in one project. A command must be exactly the same, a tool the same tool. */
+export const allowedCommands = sqliteTable(
+  'allowed_command',
+  {
+    id: text().primaryKey(),
+    projectId: text('project_id')
+      .notNull()
+      .references(() => projects.id),
+    category: text({ enum: ['question', 'push', 'publish', 'deploy', 'data', 'history', 'secret', 'tool'] }).notNull(),
+    title: text().notNull(),
+    detail: text(),
+    decisionId: text('decision_id')
+      .notNull()
+      .references(() => decisions.id),
+    createdAt: integer('created_at').notNull(),
+  },
+  (t) => [index('allowed_command_project').on(t.projectId)],
+)
+
 /** Servers with tools for all agents. Secrets for them are in the keychain, not here. */
 export const mcpServers = sqliteTable('mcp_server', {
   id: text().primaryKey(),

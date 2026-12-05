@@ -20,20 +20,25 @@ const MAX_DEPTH = 4
  * Agents are told to ask as well. This catches what they forget, it does not stop someone who hides a command.
  * `folder` is where the command starts, when that is not the workspace itself.
  */
-export function concernOf(command: string, workspace: string, folder = workspace, depth = 0): Concern | null {
-  if (depth > MAX_DEPTH) return null
+export function concernOf(command: string, workspace: string, folder = workspace): Concern | null {
+  return concernsOf(command, workspace, folder)[0] ?? null
+}
+
+/** Every concern of a command line, in the order of its parts, so that none hides behind another. */
+export function concernsOf(command: string, workspace: string, folder = workspace, depth = 0): Concern[] {
+  if (depth > MAX_DEPTH) return []
   const calls = callsIn(command)
+  const found: Concern[] = []
   let at: Place = { workspace, folder }
   for (const call of calls) {
-    const concern = concernOfCall(call, at, depth)
-    if (concern) return concern
+    found.push(...concernsOfCall(call, at, depth))
     const [program, target] = call.words
     if ((program === 'cd' || program === 'pushd') && target) at = inFolder(at, target)
   }
   // SQL can come from anywhere in the line, for example through a pipe.
-  return calls.some(({ words }) => words.some((w) => DATABASE_CLIENTS.has(basename(w)))) && DESTROYS_DATA.test(command)
-    ? { category: 'data', title: 'Delete database data?' }
-    : null
+  if (calls.some(({ words }) => words.some((w) => DATABASE_CLIENTS.has(basename(w)))) && DESTROYS_DATA.test(command))
+    found.push({ category: 'data', title: 'Delete database data?' })
+  return found
 }
 
 interface Place {
@@ -77,7 +82,7 @@ const DATABASE_CLIENTS = new Set(['psql', 'mysql', 'mariadb', 'sqlite3', 'mongos
 const DESTROYS_DATA =
   /\b(drop\s+(table|database|schema|view|column|type|role|user)\b|truncate\s+["\w]|delete\s+from\b|flushall|flushdb|dropDatabase|deleteMany)|\.drop\(/i
 
-function concernOfCall({ words, stdin }: Call, at: Place, depth: number): Concern | null {
+function concernsOfCall({ words, stdin }: Call, at: Place, depth: number): Concern[] {
   let rest = words
   // What stands in front of the program that really runs.
   for (;;) {
@@ -104,20 +109,21 @@ function concernOfCall({ words, stdin }: Call, at: Place, depth: number): Concer
             args.find((arg) => !arg.startsWith('-')),
             at.folder,
           )
-    return inner ? concernOf(inner, at.workspace, at.folder, depth + 1) : null
+    return inner ? concernsOf(inner, at.workspace, at.folder, depth + 1) : []
   }
-  if (program === 'eval') return concernOf(args.join(' '), at.workspace, at.folder, depth + 1)
+  if (program === 'eval') return concernsOf(args.join(' '), at.workspace, at.folder, depth + 1)
   if (/^\.{0,2}\//.test(path) && /\.(ba|z)?sh$/.test(path)) {
-    return concernOf(read(path, at.folder) ?? '', at.workspace, at.folder, depth + 1)
+    return concernsOf(read(path, at.folder) ?? '', at.workspace, at.folder, depth + 1)
   }
-  if (['npm', 'pnpm', 'yarn', 'bun'].includes(program)) return concernOfPackage(program, args, at, depth)
+  if (['npm', 'pnpm', 'yarn', 'bun'].includes(program)) return concernsOfPackage(program, args, at, depth)
 
-  return RULES[program]?.(args, at) ?? null
+  const concern = RULES[program]?.(args, at)
+  return concern ? [concern] : []
 }
 
 /** `npm run something`, where what counts is the command behind it. */
-function concernOfPackage(program: string, args: string[], at: Place, depth: number): Concern | null {
-  if (args.includes('--dry-run') || args.includes('--help')) return null
+function concernsOfPackage(program: string, args: string[], at: Place, depth: number): Concern[] {
+  if (args.includes('--dry-run') || args.includes('--help')) return []
   const folders = ['-C', '--dir', '--prefix', '--cwd']
   const packages = ['-F', '--filter', '--workspace', ...(program === 'npm' ? ['-w'] : [])]
   let place = at
@@ -137,8 +143,9 @@ function concernOfPackage(program: string, args: string[], at: Place, depth: num
     // Not valid right now, the agent may be editing it.
   }
   const script = Object.hasOwn(scripts, name) && scripts[name]
-  if (script) return concernOf(script, place.workspace, place.folder, depth + 1)
-  return registry(words, place) ?? byName([name], place)
+  if (script) return concernsOf(script, place.workspace, place.folder, depth + 1)
+  const concern = registry(words, place) ?? byName([name], place)
+  return concern ? [concern] : []
 }
 
 function read(file: string | undefined, cwd: string): string | null {
