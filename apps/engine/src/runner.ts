@@ -121,10 +121,21 @@ export class Runner {
     this.#silenceMs = parts.silenceMs ?? SILENCE_MS
   }
 
-  /** Asks the CLI about the account and keeps the answer. */
+  /**
+   * Asks the CLI about the account and keeps the answer. The answer is from a check that starts after this call, because
+   * the account may have just changed, like by a sign-in. So a check that runs already is waited for first.
+   */
   check(id: string): Promise<Account> {
     const running = this.#checking.get(id)
+    // The one that runs is gone from the list when it has ended, so a check in the list then started after this call.
+    return running ? running.catch(() => {}).then(() => this.#join(id)) : this.#join(id)
+  }
+
+  /** A check that runs already, else a new one. Enough to show what is left. Calls at the same time share one check. */
+  #join(id: string): Promise<Account> {
+    const running = this.#checking.get(id)
     if (running) return running
+    if (this.#closing) return Promise.reject(new RequestError('busy', 'The engine is shutting down'))
     const work = this.#checkNow(id).finally(() => this.#checking.delete(id))
     this.#checking.set(id, work)
     return work
@@ -263,8 +274,11 @@ export class Runner {
     if (this.#closing) return
     const now = this.#store.findTurn(turn.id)
     const { id, checkedAt } = this.#store.getAccount(now?.accountId ?? turn.accountId)
-    if (now?.status !== 'failed' && checkedAt !== null && Date.now() - checkedAt < CHECKED_LATELY_MS) return
-    this.check(id).catch(() => {}) // an account that cannot be checked now is checked again later
+    const failed = now?.status === 'failed'
+    if (!failed && checkedAt !== null && Date.now() - checkedAt < CHECKED_LATELY_MS) return
+    // A check that started before the failure may not know about the limit yet.
+    const checked = failed ? this.check(id) : this.#join(id)
+    checked.catch(() => {}) // an account that cannot be checked now is checked again later
   }
 
   /** Puts the files back to what they were before the turn. */
@@ -687,9 +701,9 @@ export class Runner {
     const others = this.#store
       .listAccounts()
       .filter((a) => a.kind === 'login' && a.family === account.family && !tried.has(a.id))
-    await Promise.all(others.map(({ id }) => this.check(id).catch(() => null)))
+    await Promise.all(others.map(({ id }) => this.#join(id).catch(() => null)))
     const from = this.#store.getAccount(account.id)
-    const own = from.info ? from : ((await this.check(account.id).catch(() => null)) ?? from)
+    const own = from.info ? from : ((await this.#join(account.id).catch(() => null)) ?? from)
     return nextAccount(this.#store.listAccounts(), own, model, tried)
   }
 }

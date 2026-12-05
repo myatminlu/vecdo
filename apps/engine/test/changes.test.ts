@@ -223,3 +223,32 @@ test('what is left of an account is checked again after it has worked', async ()
   })
   expect(checked[0]).toMatchObject({ id: accountId, info: { signedIn: true } })
 })
+
+test('a sign-in is known from a check after it, not from one that started before', async () => {
+  let signedIn = false
+  const answers: (() => void)[] = []
+  const echo = echoAdapter({ delayMs: 0 })
+  const slow: AgentAdapter = {
+    ...echo,
+    async check(account, key) {
+      const known = signedIn // what the CLI knows when it is asked
+      await new Promise<void>((resolve) => answers.push(resolve))
+      return { ...(await echo.check(account, key)), signedIn: known }
+    },
+    async login() {
+      signedIn = true
+    },
+  }
+  const { client } = await setup(slow)
+  const id = await addAccount(client, 'claude', 'Slow', temporaryFolder())
+  const before = client.request('account.check', { id })
+  await until(() => expect(answers).toHaveLength(1))
+  const login = client.request('account.login', { id })
+  await until(() => expect(signedIn).toBe(true))
+  answers[0]?.()
+  expect((await before).info?.signedIn).toBe(false)
+  // The CLI is asked again only after the first check has ended, so one account is checked once at a time.
+  await until(() => expect(answers).toHaveLength(2))
+  answers[1]?.()
+  expect((await login).info?.signedIn).toBe(true)
+})
