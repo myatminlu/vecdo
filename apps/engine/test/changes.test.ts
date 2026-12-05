@@ -96,8 +96,8 @@ test('a chat that waits for a decision says what for, and the decision says who 
 
   await client.request('decision.answer', { id: decision?.id ?? '', answer: 'Teal' })
   await until(() => expect(chatsIn(changes).at(-1)?.status).toBe('finished'))
-  // A decision comes before the chat that names it.
-  expect(heard).toEqual([
+  // A decision comes before the chat that names it. The account is checked again after the turn, at some point.
+  expect(heard.filter((kind) => kind !== 'account')).toEqual([
     'chat running',
     'settings', // the last used login
     'decision waiting',
@@ -206,4 +206,49 @@ test('decisions of older versions get the account that their turn ended with', (
   const store = new Store(file)
   onTestFinished(() => store.close())
   expect(store.listDecisions({})).toMatchObject([{ id: decision, accountId: account }])
+})
+
+test('what is left of an account is checked again after it has worked', async () => {
+  const { client, changes } = await setup()
+  const accountId = await addAccount(client, 'echo')
+  const { chat } = await newChat(client)
+  const events = await collect(client, chat.id)
+  changes.length = 0
+  await client.request('turn.start', { id: randomUUID(), chatId: chat.id, accountId, model: 'echo', text: 'Hi' })
+  await ended(events)
+  const checked = await until(() => {
+    const found = changes.flatMap((c) => (c.kind === 'account' && c.account.checkedAt !== null ? [c.account] : []))
+    if (found.length === 0) throw new Error('Not checked yet')
+    return found
+  })
+  expect(checked[0]).toMatchObject({ id: accountId, info: { signedIn: true } })
+})
+
+test('a sign-in is known from a check after it, not from one that started before', async () => {
+  let signedIn = false
+  const answers: (() => void)[] = []
+  const echo = echoAdapter({ delayMs: 0 })
+  const slow: AgentAdapter = {
+    ...echo,
+    async check(account, key) {
+      const known = signedIn // what the CLI knows when it is asked
+      await new Promise<void>((resolve) => answers.push(resolve))
+      return { ...(await echo.check(account, key)), signedIn: known }
+    },
+    async login() {
+      signedIn = true
+    },
+  }
+  const { client } = await setup(slow)
+  const id = await addAccount(client, 'claude', 'Slow', temporaryFolder())
+  const before = client.request('account.check', { id })
+  await until(() => expect(answers).toHaveLength(1))
+  const login = client.request('account.login', { id })
+  await until(() => expect(signedIn).toBe(true))
+  answers[0]?.()
+  expect((await before).info?.signedIn).toBe(false)
+  // The CLI is asked again only after the first check has ended, so one account is checked once at a time.
+  await until(() => expect(answers).toHaveLength(2))
+  answers[1]?.()
+  expect((await login).info?.signedIn).toBe(true)
 })

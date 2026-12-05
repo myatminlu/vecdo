@@ -434,14 +434,19 @@ test('a decision is open until the task ends, and can be answered once', async (
 })
 
 test.each([
-  ['claude', 'Max', ['opus', 'haiku'], [{ period: 'week', model: null, usedPercent: 40, resetsAt: 4070908800000 }]],
+  [
+    'claude',
+    'Max',
+    ['opus', 'haiku'],
+    [{ period: 'week', model: null, usedPercent: 40, resetsAt: 4070908800000, minutes: 10_080 }],
+  ],
   [
     'codex',
     'Plus',
     ['gpt-6.2-sol'],
     [
-      { period: 'session', model: null, usedPercent: 0, resetsAt: 4e12 },
-      { period: 'week', model: null, usedPercent: 55, resetsAt: 4e12 },
+      { period: 'session', model: null, usedPercent: 0, resetsAt: 4e12, minutes: 300 },
+      { period: 'week', model: null, usedPercent: 55, resetsAt: 4e12, minutes: 10_080 },
     ],
   ],
 ] as const)('%s: plan, models and limits come from the CLI', async (family, plan, models, limits) => {
@@ -744,8 +749,8 @@ test('claude: a limit for one model is told apart from the general one', () => {
   )
   expect(info).toMatchObject({ signedIn: true, plan: 'Ultra' })
   expect(info.limits).toEqual([
-    { period: 'week', model: null, usedPercent: 0.6, resetsAt: Date.parse(resets_at) },
-    { period: 'week', model: 'Fable', usedPercent: 1.2, resetsAt: Date.parse(resets_at) },
+    { period: 'week', model: null, usedPercent: 0.6, resetsAt: Date.parse(resets_at), minutes: 10_080 },
+    { period: 'week', model: 'Fable', usedPercent: 1.2, resetsAt: Date.parse(resets_at), minutes: 10_080 },
   ])
 })
 
@@ -815,9 +820,9 @@ test('antigravity: models and limits come from the CLI, and there is one login',
   })
   const resetsAt = Date.parse('2099-01-01T00:00:00Z')
   expect(info?.limits).toEqual([
-    { period: 'week', model: 'Gemini', usedPercent: 75, resetsAt },
-    { period: 'session', model: 'Gemini', usedPercent: 0, resetsAt },
-    { period: 'week', model: 'Claude', usedPercent: 100, resetsAt }, // there is no GPT model
+    { period: 'week', model: 'Gemini', usedPercent: 75, resetsAt, minutes: 10_080 },
+    { period: 'session', model: 'Gemini', usedPercent: 0, resetsAt, minutes: 300 },
+    { period: 'week', model: 'Claude', usedPercent: 100, resetsAt, minutes: 10_080 }, // there is no GPT model
   ])
   expect(percentLeft(info?.limits ?? [], 'gemini-4-neon-high')).toBe(25)
   expect(percentLeft(info?.limits ?? [], 'claude-opus-5-5-low')).toBe(0)

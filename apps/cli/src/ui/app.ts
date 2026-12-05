@@ -27,6 +27,7 @@ import {
   Effort,
   FAMILY_NAMES,
   type FileChange,
+  modelKey,
   type Project,
   type Turn,
   type Workspace,
@@ -142,6 +143,8 @@ class App {
   #accounts: Account[] = []
   /** Accounts that were removed, for their names in old chats. */
   #removed: Account[] = []
+  /** The order of the models that the user has given, by `modelKey`. */
+  #modelOrder: string[] = []
   #account: Account | null = null
   #model: string | null = null
   #effort: Effort | null = null
@@ -586,7 +589,9 @@ class App {
     const checks = this.#accounts.map(({ id }) => ({ id, done: this.#check(id) }))
     this.#checked = Promise.all(checks.map(({ done }) => done))
     try {
-      const { lastUsed } = await this.#client.request('settings.get', {})
+      const settings = await this.#client.request('settings.get', {})
+      const { lastUsed } = settings
+      this.#modelOrder = settings.modelOrder
       // Only the agents it may choose from have to answer first.
       const families = new Set([
         ...usualAccounts(this.#accounts).map(({ family }) => family),
@@ -597,8 +602,9 @@ class App {
       // The user may have opened a task or chosen an account in the meantime.
       if (this.#account) return
       if (usualAccounts(this.#accounts).length === 0) throw new Error(`${ONLY_KEYS} /account`)
-      const start = startWith(this.#accounts, lastUsed)
-      this.#use(start.account, start.model ?? (await defaultModel(this.#client, start.account)), start.effort)
+      const start = startWith(this.#accounts, settings)
+      const choice = start.model ? start : await defaultModel(this.#client, start.account)
+      this.#use(start.account, choice.model, choice.effort)
     } catch (error) {
       this.#complain(error)
     }
@@ -870,7 +876,10 @@ class App {
     const account = this.#accounts.find((a) => a.id === id)
     if (!account) return
     const sameFamily = account.family === this.#account?.family
-    const model = sameFamily && this.#model ? this.#model : await defaultModel(this.#client, account)
+    const choice =
+      sameFamily && this.#model
+        ? { model: this.#model, effort: this.#effort }
+        : await defaultModel(this.#client, account)
     const before = this.#task && this.#worker
     if (before && before.family !== account.family) {
       this.#transcript.say(
@@ -878,13 +887,20 @@ class App {
           `You can go back to ${this.#nameOf(before.id)} at any time.`,
       )
     }
-    this.#use(account, model)
+    this.#use(account, choice.model, choice.effort)
     this.#check(account.id)
     this.#tui.requestRender()
   }
 
+  /** In the order the user has given the models, those without a place after them. */
   #modelItems(): SelectItem[] {
-    return (this.#account?.info?.models ?? []).map(({ id, name, isDefault, efforts }) => {
+    const family = this.#account?.family
+    const place = (id: string) => {
+      const at = family ? this.#modelOrder.indexOf(modelKey(family, id)) : -1
+      return at === -1 ? Number.MAX_SAFE_INTEGER : at
+    }
+    const models = (this.#account?.info?.models ?? []).toSorted((a, b) => place(a.id) - place(b.id))
+    return models.map(({ id, name, isDefault, efforts }) => {
       const levels = efforts.length ? `effort ${efforts.join(', ')}` : ''
       return { value: id, label: name, description: [id, isDefault && 'default', levels].filter(Boolean).join(' · ') }
     })

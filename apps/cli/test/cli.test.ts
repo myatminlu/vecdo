@@ -257,6 +257,21 @@ test('a folder without git works like a repository, and apply puts a task into i
   expect((await vecdo('apply', 'in-the-repository')).output).toContain('shop is a repository: merge the branch')
 }, 60_000)
 
+test('the model that new tasks start with', async () => {
+  const { vecdo } = setup()
+  await vecdo('accounts', 'add', 'echo', 'Parrot', '--default')
+  expect((await vecdo('models')).output).toMatch(/Echo\n {2}Echo echo {2}← new tasks\n/)
+  expect((await vecdo('models', 'echo', 'echo', 'high')).output).toContain(
+    'New tasks of Echo start with echo, effort high.',
+  )
+  expect((await vecdo('models')).output).toContain('← new tasks, high, set by you')
+  expect((await vecdo('models', 'echo', 'other')).output).toContain('Echo has no model "other". It has: echo')
+  expect((await vecdo('models', 'echo', 'echo', 'extreme')).output).toContain('The effort is one of')
+  const started = await vecdo('new', 'Hello')
+  expect(started.output).toContain('echo Parrot, echo, high')
+  expect((await vecdo('models', 'echo', 'auto')).output).toContain('the default model of its CLI')
+}, 60_000)
+
 test('when agents ask, and what is always allowed', async () => {
   const { vecdo } = setup()
   await vecdo('accounts', 'add', 'echo', 'Parrot', '--default')

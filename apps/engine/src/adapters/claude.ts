@@ -463,6 +463,8 @@ export function claudeParser(cwd: string): (line: string) => AgentEvent[] {
 const LOGIN_PROBLEM = /Failed to refresh OAuth token|not logged in|please run \/login|claude auth login/i
 
 const PERIODS: Record<string, LimitWindow['period']> = { session: 'session', weekly: 'week' }
+/** The CLI does not say how long its periods are. */
+const MINUTES: Record<string, number> = { session: 5 * 60, weekly: 7 * 24 * 60 }
 
 /** Translates the answers to the questions "initialize" and "get_usage". */
 // biome-ignore lint/suspicious/noExplicitAny: the format belongs to the CLI and changes between versions
@@ -488,6 +490,7 @@ export function claudeInfo({ account, models }: any, usage: any): AccountInfo {
         model: l.scope?.model?.display_name ?? null,
         usedPercent: l.percent_precise ?? l.percent,
         resetsAt: l.resets_at ? Date.parse(l.resets_at) : null,
+        minutes: MINUTES[l.group] ?? null,
       })),
   }
 }

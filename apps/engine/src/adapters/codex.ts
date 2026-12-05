@@ -402,6 +402,7 @@ export function codexInfo(login: Json, models: Json, usage: Json): AccountInfo {
       model: null,
       usedPercent: w.usedPercent,
       resetsAt: w.resetsAt ? w.resetsAt * 1_000 : null,
+      minutes: w.windowDurationMins ?? null,
     })),
   }
 }

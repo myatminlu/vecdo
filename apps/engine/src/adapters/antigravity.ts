@@ -367,6 +367,16 @@ const ENDS: Record<string, string> = {
 
 const PERIODS: Record<string, LimitWindow['period']> = { '5h': 'session', weekly: 'week', monthly: 'month' }
 
+/** How long a period is. A month is the calendar month before it resets. */
+function minutesOf(window: string, resetsAt: number | null): number | null {
+  if (window === '5h') return 5 * 60
+  if (window === 'weekly') return 7 * 24 * 60
+  if (window !== 'monthly' || resetsAt === null) return null
+  const start = new Date(resetsAt)
+  start.setMonth(start.getMonth() - 1)
+  return Math.round((resetsAt - start.getTime()) / 60_000)
+}
+
 /** Translates what `agy models` and `agy usage --json` print. */
 export function antigravityInfo(modelList: string, usage: Json): AccountInfo {
   // The effort is part of the model, like "gemini-4-neon-high".
@@ -380,12 +390,16 @@ export function antigravityInfo(modelList: string, usage: Json): AccountInfo {
     return used.flatMap((model) =>
       group.buckets
         .filter((bucket: Json) => !bucket.disabled)
-        .map((bucket: Json) => ({
-          period: PERIODS[bucket.window] ?? 'other',
-          model,
-          usedPercent: 100 - bucket.remaining_fraction * 100,
-          resetsAt: bucket.reset_time ? Date.parse(bucket.reset_time) : null,
-        })),
+        .map((bucket: Json) => {
+          const resetsAt = bucket.reset_time ? Date.parse(bucket.reset_time) : null
+          return {
+            period: PERIODS[bucket.window] ?? 'other',
+            model,
+            usedPercent: 100 - bucket.remaining_fraction * 100,
+            resetsAt,
+            minutes: minutesOf(bucket.window, resetsAt),
+          }
+        }),
     )
   })
   return { signedIn: true, email: null, plan: null, models, limits }
