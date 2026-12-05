@@ -167,7 +167,7 @@ test('mistakes are explained in one line', async () => {
     [['nonsense'], 'Unknown command "nonsense"'],
     [['new'], 'Say what to do'],
     [['new', 'x', '-a', 'Nobody'], 'There is no account "Nobody". You have: echo/Parrot'],
-    [['new', 'x', '-p', tmpdir()], 'not a git repository'],
+    [['new', 'x', '-p', tmpdir()], 'holds the data of Vecdo'], // a folder without git, but with the data inside
     [['say', 'missing', 'x'], 'There is no task "missing"'],
     [['accounts', 'add', 'copilot', 'X'], 'Say which agent and a name'],
     [['auto-switch', 'maybe'], 'auto-switch on'],
@@ -239,6 +239,22 @@ test('who reviews a change', async () => {
   expect((await vecdo('review', 'on')).output).toBe(`The agent that did the work ${rest}`)
   expect((await vecdo('review', 'by', 'Nobody')).output).toContain('There is no account "Nobody"')
   expect((await vecdo('review', 'sometimes')).output).toContain('Say "vecdo review on"')
+}, 60_000)
+
+test('a folder without git works like a repository, and apply puts a task into it', async () => {
+  const { folder, vecdo } = setup()
+  const plain = join(folder, 'notes')
+  mkdirSync(plain)
+  writeFileSync(join(plain, 'ideas.md'), 'Ideas\n')
+  await vecdo('accounts', 'add', 'echo', 'Parrot', '--default')
+  const started = await vecdo('new', 'Hello', '-p', plain)
+  expect(started.output).toContain('Task hello in notes')
+  expect(started.output).toContain('Hello\n\nDone.')
+  expect((await vecdo('tasks')).output).toContain(`notes ${plain}, no git`)
+  expect((await vecdo('apply', 'hello')).output).toContain('~/notes has all changes of this task already.')
+  expect(existsSync(join(plain, '.git'))).toBe(false)
+  await vecdo('new', 'In the repository')
+  expect((await vecdo('apply', 'in-the-repository')).output).toContain('shop is a repository: merge the branch')
 }, 60_000)
 
 test('when agents ask, and what is always allowed', async () => {

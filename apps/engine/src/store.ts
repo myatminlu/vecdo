@@ -11,6 +11,7 @@ import {
   type ChatStatus,
   type Check,
   type Decision,
+  type Effort,
   type Family,
   type FoundChat,
   type Params,
@@ -137,7 +138,14 @@ export class Store {
   getSettings(): Settings {
     const changed = this.#db.select().from(settings).all()
     // Going around a limit by itself may break the terms of a provider, so the user has to turn it on.
-    const defaults = { autoSwitch: false, review: true, reviewer: null, cliPaths: {}, askBefore: ASK_BEFORE }
+    const defaults = {
+      autoSwitch: false,
+      review: true,
+      reviewer: null,
+      cliPaths: {},
+      askBefore: ASK_BEFORE,
+      lastUsed: {},
+    }
     return Settings.parse({ ...defaults, ...Object.fromEntries(changed.map((row) => [row.key, row.value])) })
   }
 
@@ -223,6 +231,13 @@ export class Store {
     this.#accountChanged(id)
   }
 
+  /** A login started a turn: it is the last used of its agent now, with this model and effort. */
+  noteUse({ id: accountId, family, kind }: Account, model: string, effort: Effort | null): void {
+    if (kind !== 'login') return
+    const { lastUsed } = this.getSettings()
+    this.changeSettings({ lastUsed: { ...lastUsed, [family]: { accountId, model, effort, at: Date.now() } } })
+  }
+
   /** Those that were removed only with `removed`. */
   listAccounts({ removed = false } = {}): Account[] {
     const rows = this.#db
@@ -267,8 +282,8 @@ export class Store {
   }
 
   #projects() {
-    const { id, name, path, createdAt } = projects
-    return this.#db.select({ id, name, path, createdAt }).from(projects)
+    const { id, name, path, git, createdAt } = projects
+    return this.#db.select({ id, name, path, git, createdAt }).from(projects)
   }
 
   /** What the user has set for the project, `null` when nothing is set. */

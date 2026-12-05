@@ -157,6 +157,7 @@ export class Runner {
     const text = this.#before(params.chatId, session) + params.text
 
     const turn = this.#store.startTurn(params)
+    this.#store.noteUse(account, params.model, params.effort ?? null)
     const log = createWriteStream(join(this.#logDir, `${turn.id}.jsonl`), { mode: 0o600 })
     log.on('error', (error) => console.error(`The log of turn ${turn.id} is incomplete`, error))
     const token = this.#hub.open(turn)
@@ -301,7 +302,12 @@ export class Runner {
     const context = await this.#context.prepare(workspaceId, checks).catch((error) => {
       this.#notice(turn, `The notes for the agent could not be written: ${(error as Error).message}`)
       const none = { all: '', project: '', style: '' }
-      return { instructions: instructions(null, none, checks), notes: null, writable: [] }
+      const project = this.#store.getProject(this.#store.getWorkspace(workspaceId).projectId)
+      return {
+        instructions: instructions(null, none, checks, project.git ? null : project.path),
+        notes: null,
+        writable: [],
+      }
     })
     const tree = await this.#workspaces.save(workspaceId, turn.id).catch((error) => {
       this.#notice(turn, `This turn cannot be undone: ${(error as Error).message}`)

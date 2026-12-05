@@ -18,6 +18,7 @@ import { stopEngine, useEngine } from './engine.ts'
 import {
   bold,
   describeAgents,
+  describeApplied,
   describeAsking,
   describeBudget,
   describeChecks,
@@ -28,10 +29,20 @@ import {
   describeSkills,
   dim,
   follow,
+  home,
   printAccounts,
   printDecision,
 } from './print.ts'
-import { accountWithMostLeft, createTask, defaultModel, findTask, listTasks, projectAt, taskName } from './tasks.ts'
+import {
+  accountWithMostLeft,
+  createTask,
+  defaultModel,
+  findTask,
+  listTasks,
+  projectAt,
+  startingChoice,
+  taskName,
+} from './tasks.ts'
 import { openApp } from './ui/app.ts'
 
 const HELP = `
@@ -70,6 +81,7 @@ ${bold('vecdo')}: run coding agents on all your accounts
   vecdo diff <task> [file]                what the task has changed, also what is not committed
   vecdo stop <task>
   vecdo undo <task>                       put the files back to before the last message
+  vecdo apply <task>                      put the changes of a task into its folder without git
   vecdo decisions                         what agents wait for, in all tasks
   vecdo answer <task> <answer>            a number, or your own words
   vecdo ask                               when agents ask you first
@@ -117,6 +129,7 @@ Options
       --all              for "edit rules": all projects. For "import": all repositories
       --url <address>    for "mcp add": the address of the server
       --header <header>  for "mcp add": like "Authorization: Bearer ..." (more than once for several)
+      --keep <version>   for "apply": task or folder, for the files that were changed in the folder as well
 `
 
 const OPTIONS = {
@@ -131,6 +144,7 @@ const OPTIONS = {
   budget: { type: 'string' },
   url: { type: 'string' },
   header: { type: 'string', multiple: true },
+  keep: { type: 'string' },
   help: { type: 'boolean', short: 'h' },
 } as const
 
@@ -193,11 +207,13 @@ const commands: Record<string, (client: EngineClient, args: string[]) => Promise
     if (!text) throw new Error('Say what to do: vecdo new "Fix the login"')
     const accounts = await client.request('account.list', {})
     const project = await projectAt(client, options.project ?? '.')
-    const account = options.account
-      ? pickAccount(accounts, options.account)
-      : await accountWithMostLeft(client, accounts)
-    const model = options.model ?? (await defaultModel(client, account))
-    const effort = readEffort()
+    // Without a choice, the login, model and effort of the last message again.
+    const start = options.account
+      ? { account: pickAccount(accounts, options.account), model: null, effort: null }
+      : await startingChoice(client, accounts)
+    const { account } = start
+    const model = options.model ?? start.model ?? (await defaultModel(client, account))
+    const effort = options.effort ? readEffort() : model === start.model ? start.effort : null
     const { chat, workspace } = await createTask(client, project, text)
     console.log(`Task ${bold(taskName(workspace))} in ${project.name}`)
     await run(client, accounts, chat, workspace, { accountId: account.id, model, effort, text })
@@ -391,6 +407,27 @@ const commands: Record<string, (client: EngineClient, args: string[]) => Promise
     console.log(`The files are as they were before: ${chat.lastTurn.text.split('\n')[0]}`)
   },
 
+  async apply(client, [name]) {
+    const { workspace } = await findTask(client, name)
+    const keep = options.keep
+    if (keep !== undefined && keep !== 'task' && keep !== 'folder')
+      throw new Error('Say "--keep task" or "--keep folder".')
+    const first = await client.request('workspace.apply', { id: workspace.id })
+    const result =
+      first.conflicts.length > 0 && keep
+        ? await client.request('workspace.apply', {
+            id: workspace.id,
+            keep: Object.fromEntries(first.conflicts.map((path) => [path, keep])),
+          })
+        : first
+    if (result.conflicts.length > 0) {
+      console.log(`Changed in the folder as well, so nothing was put into it yet: ${result.conflicts.join(', ')}`)
+      return console.log(dim(`Choose: vecdo apply ${taskName(workspace)} --keep task, or --keep folder`))
+    }
+    const project = (await client.request('project.list', {})).find(({ id }) => id === workspace.projectId)
+    console.log(describeApplied(result, home(project?.path ?? '')))
+  },
+
   async decisions(client) {
     const [waiting, chats, workspaces] = await Promise.all([
       client.request('decision.list', { status: 'waiting' }),
@@ -459,7 +496,8 @@ const commands: Record<string, (client: EngineClient, args: string[]) => Promise
     if (chats.length === 0) return console.log('No tasks yet. Start one: vecdo new "Fix the login"')
     for (const project of projects) {
       const inProject = workspaces.filter((w) => w.projectId === project.id)
-      if (inProject.length) console.log(`\n${bold(project.name)} ${dim(project.path)}`)
+      if (inProject.length)
+        console.log(`\n${bold(project.name)} ${dim(`${project.path}${project.git ? '' : ', no git'}`)}`)
       const width = Math.max(...inProject.map((w) => taskName(w).length))
       for (const workspace of inProject) {
         const chat = chats.findLast((c) => c.workspaceId === workspace.id)

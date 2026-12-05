@@ -35,6 +35,7 @@ import { parseAnswer } from '../answer.ts'
 import { editText } from '../edit.ts'
 import {
   ago,
+  describeApplied,
   describeBudget,
   describeChecks,
   describeLimit,
@@ -48,9 +49,9 @@ import {
   defaultModel,
   leftOf,
   listTasks,
-  mostLeft,
   ONLY_KEYS,
   projectAt,
+  startWith,
   type Task,
   taskName,
   usualAccounts,
@@ -447,16 +448,24 @@ class App {
     }
   }
 
-  /** The repository of the folder, or one that the user chooses. */
+  /** The repository or the folder of the work, or one that the user chooses when this folder cannot be one. */
   async #findProject(): Promise<Project | null> {
     if (this.#project) return this.#project
     try {
       this.#project = await projectAt(this.#client, this.#folder)
+      if (!this.#project.git) {
+        const where = this.#project.path.replace(homedir(), '~')
+        this.#transcript.say(
+          `${where} has no git, and Vecdo adds none. Each task works in a copy, and /apply puts its changes into the folder.`,
+        )
+      }
     } catch (error) {
       const projects = await this.#client.request('project.list', {})
       if (projects.length === 0) throw error
+      // The title of a list has to fit on one line.
+      this.#transcript.say((error as Error).message)
       const items = projects.map(({ id, name, path }) => ({ value: id, label: name, description: path }))
-      const id = await this.#pick('This folder is not a repository. Where should the work be done?', items)
+      const id = await this.#pick('Where should the work be done?', items)
       this.#project = projects.find((project) => project.id === id) ?? null
     }
     return this.#project
@@ -571,18 +580,25 @@ class App {
   // ---- Accounts ----
 
   /** Asks all CLIs what is left, and takes the best account of the same agent as the first one. */
+  /** The login, model and effort of the last message again, while that login has something left. */
   async #chooseAccount(): Promise<void> {
     if (this.#accounts.length === 0) return
-    const usual = usualAccounts(this.#accounts).map(({ id }) => id)
     const checks = this.#accounts.map(({ id }) => ({ id, done: this.#check(id) }))
     this.#checked = Promise.all(checks.map(({ done }) => done))
-    await Promise.all(checks.filter(({ id }) => usual.includes(id)).map(({ done }) => done))
     try {
+      const { lastUsed } = await this.#client.request('settings.get', {})
+      // Only the agents it may choose from have to answer first.
+      const families = new Set([
+        ...usualAccounts(this.#accounts).map(({ family }) => family),
+        ...Object.values(lastUsed).flatMap((use) => this.#accounts.find((a) => a.id === use?.accountId)?.family ?? []),
+      ])
+      const needed = this.#accounts.filter((a) => a.kind === 'login' && families.has(a.family)).map(({ id }) => id)
+      await Promise.all(checks.filter(({ id }) => needed.includes(id)).map(({ done }) => done))
       // The user may have opened a task or chosen an account in the meantime.
       if (this.#account) return
-      if (usual.length === 0) throw new Error(`${ONLY_KEYS} /account`)
-      const best = mostLeft(this.#accounts.filter(({ id }) => usual.includes(id)))
-      this.#use(best, await defaultModel(this.#client, best))
+      if (usualAccounts(this.#accounts).length === 0) throw new Error(`${ONLY_KEYS} /account`)
+      const start = startWith(this.#accounts, lastUsed)
+      this.#use(start.account, start.model ?? (await defaultModel(this.#client, start.account)), start.effort)
     } catch (error) {
       this.#complain(error)
     }
@@ -656,6 +672,7 @@ class App {
     { name: 'retry', description: 'send the last message again', run: () => this.#retry() },
     { name: 'continue', description: 'go on with what was cut off', run: () => this.#continue() },
     { name: 'undo', description: 'put the files back to before the last message', run: () => this.#undo() },
+    { name: 'apply', description: 'put the changes of the task into its folder without git', run: () => this.#apply() },
     { name: 'copy', description: 'copy the last answer', run: () => this.#copyAnswer() },
     { name: 'clear', description: 'clear the screen, like ctrl+l. The task stays', run: () => this.#clear() },
     { name: 'notes', description: 'what agents know about the project or the task', run: () => this.#notes() },
@@ -1071,6 +1088,28 @@ class App {
     const [chat] = (await this.#client.request('chat.list', { workspaceId: this.#task.workspace.id })).slice(-1)
     if (!chat?.lastTurn) return this.#transcript.say('There is nothing to undo.')
     await this.#client.request('turn.undo', { id: chat.lastTurn.id })
+  }
+
+  /** A task of a folder without git works in a copy. This puts what it changed into the folder. */
+  async #apply(): Promise<void> {
+    if (!this.#task) return this.#transcript.say('Open a task first: /tasks')
+    const { workspace } = this.#task
+    const put = (keep?: Record<string, 'folder' | 'task'>) =>
+      this.#client.request('workspace.apply', { id: workspace.id, ...(keep ? { keep } : {}) })
+    let result = await put()
+    if (result.conflicts.length > 0) {
+      const files = result.conflicts.join(', ')
+      const items = [
+        { value: 'task', label: "Take the task's", description: 'the version of the task' },
+        { value: 'folder', label: "Keep the folder's", description: 'the version that is in the folder now' },
+      ]
+      this.#transcript.say(`Changed in the folder as well: ${files}`)
+      const choice = await this.#pick('Which version of them stays?', items)
+      if (choice !== 'task' && choice !== 'folder') return this.#transcript.say('Nothing was put into the folder.')
+      result = await put(Object.fromEntries(result.conflicts.map((path) => [path, choice])))
+    }
+    const project = (await this.#client.request('project.list', {})).find(({ id }) => id === workspace.projectId)
+    this.#transcript.say(describeApplied(result, (project?.path ?? '').replace(homedir(), '~')))
   }
 
   async #notes(): Promise<void> {

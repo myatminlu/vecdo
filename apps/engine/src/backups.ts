@@ -7,7 +7,8 @@ import { type Project, RequestError, type Workspace } from '@vecdo/protocol'
 
 const exec = promisify(execFile)
 
-const US = {
+/** Commits that Vecdo makes for itself, never in a repository of the user. */
+export const US = {
   GIT_AUTHOR_NAME: 'Vecdo',
   GIT_AUTHOR_EMAIL: 'vecdo@localhost',
   GIT_COMMITTER_NAME: 'Vecdo',
@@ -48,10 +49,10 @@ export class Backups {
 
   /**
    * Keeps all branches, and the files of the workspace as they are now, also the ones that were never committed. Returns
-   * the tree of the files.
+   * the tree of the files. `source` is the repository with the commits, for a folder without git the one Vecdo keeps.
    */
-  async save(project: Project, workspace: Workspace, name: string): Promise<string> {
-    const backup = await this.#repository(project)
+  async save(project: Project, source: string, workspace: Workspace, name: string): Promise<string> {
+    const backup = await this.#repository(project, source)
     const { path } = workspace
     const tree = await currentTree(path, join(this.#root, `${workspace.id}.index`))
     const commit = await git(path, ['commit-tree', tree, '-p', 'HEAD', '-m', `Before ${name}`], US)
@@ -62,9 +63,9 @@ export class Backups {
   }
 
   /** Puts the branch and the files of the workspace back to what `save` has kept under this name. */
-  async restore(project: Project, workspace: Workspace, name: string): Promise<void> {
+  async restore(project: Project, source: string, workspace: Workspace, name: string): Promise<void> {
     const { path } = workspace
-    const backup = await this.#repository(project)
+    const backup = await this.#repository(project, source)
     try {
       await git(path, ['fetch', '--quiet', '--no-tags', backup, refOf(workspace, name)])
     } catch {
@@ -77,14 +78,14 @@ export class Backups {
     await git(path, ['reset', '--quiet', '--mixed', `${commit}^`]) // what was not committed then is not committed now
   }
 
-  async #repository(project: Project): Promise<string> {
+  async #repository(project: Project, source: string): Promise<string> {
     const backup = join(this.#root, `${project.id}.git`)
     if (existsSync(backup)) return backup
     await mkdir(this.#root, { recursive: true, mode: 0o700 })
     const unfinished = `${backup}.new`
     rmSync(unfinished, { recursive: true, force: true })
     // On the same disk this makes links to the existing files, which takes no space and little time.
-    await git(project.path, ['clone', '--quiet', '--bare', '--local', project.path, unfinished])
+    await git(source, ['clone', '--quiet', '--bare', '--local', source, unfinished])
     // A branch that is moved or rewritten keeps its old commits.
     await git(unfinished, ['config', 'core.logAllRefUpdates', 'always'])
     await git(unfinished, ['config', 'gc.reflogExpire', 'never'])
