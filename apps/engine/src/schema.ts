@@ -3,6 +3,7 @@ import { sql } from 'drizzle-orm'
 import { index, integer, primaryKey, real, sqliteTable, text, uniqueIndex } from 'drizzle-orm/sqlite-core'
 
 const FAMILIES = ['claude', 'codex', 'antigravity', 'echo'] as const
+const CATEGORIES = ['question', 'push', 'publish', 'deploy', 'data', 'history', 'secret', 'tool', 'spend'] as const
 
 /** One row per setting that was changed. */
 export const settings = sqliteTable('setting', {
@@ -145,7 +146,7 @@ export const decisions = sqliteTable(
       .references(() => turns.id),
     /** The account that asks. Filled in for older rows by the migration, from their turn. */
     accountId: text('account_id').references(() => accounts.id),
-    category: text({ enum: ['question', 'push', 'publish', 'deploy', 'data', 'history', 'secret', 'tool'] }).notNull(),
+    category: text({ enum: CATEGORIES }).notNull(),
     title: text().notNull(),
     detail: text(),
     options: text({ mode: 'json' }).$type<DecisionOption[]>().notNull(),
@@ -166,7 +167,7 @@ export const allowedCommands = sqliteTable(
     projectId: text('project_id')
       .notNull()
       .references(() => projects.id),
-    category: text({ enum: ['question', 'push', 'publish', 'deploy', 'data', 'history', 'secret', 'tool'] }).notNull(),
+    category: text({ enum: CATEGORIES }).notNull(),
     title: text().notNull(),
     detail: text(),
     decisionId: text('decision_id')
@@ -175,6 +176,24 @@ export const allowedCommands = sqliteTable(
     createdAt: integer('created_at').notNull(),
   },
   (t) => [index('allowed_command_project').on(t.projectId)],
+)
+
+/** What the user has allowed a task to spend with an API key, one row per answer. Rows are only ever added. */
+export const keyAllowances = sqliteTable(
+  'key_allowance',
+  {
+    /** The decision that asked. */
+    id: text().primaryKey(),
+    chatId: text('chat_id')
+      .notNull()
+      .references(() => chats.id),
+    accountId: text('account_id')
+      .notNull()
+      .references(() => accounts.id),
+    usd: real().notNull(),
+    createdAt: integer('created_at').notNull(),
+  },
+  (t) => [index('key_allowance_chat').on(t.chatId, t.accountId)],
 )
 
 /** Servers with tools for all agents. Secrets for them are in the keychain, not here. */
