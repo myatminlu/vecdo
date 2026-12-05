@@ -24,6 +24,7 @@ import { hostSecrets, type Secrets } from './secrets.ts'
 import { startServer } from './server.ts'
 import { Skills } from './skills.ts'
 import { Store } from './store.ts'
+import { Terminals } from './terminals.ts'
 import { Workspaces } from './workspaces.ts'
 
 export interface Engine extends EngineInfo {
@@ -41,6 +42,8 @@ interface Options {
   guard?: Guard
   /** Also look for chats in the CLIs' own folders, for logins that are not accounts yet. Not in tests. */
   defaultLogins?: boolean
+  /** The shell of the terminals of the tool panel, and how long one stays without a client. The user's own by default. */
+  terminals?: { shell?: string[]; aloneMs?: number }
 }
 
 /** The last 4 letters of an API key, which the screens show. Never more of it leaves the keychain. */
@@ -148,8 +151,9 @@ export async function startEngine(
   }
   const token = randomBytes(32).toString('base64url')
   const importer = new Importer({ store, workspaces, adapters, dataDir, defaultLogins })
+  const terminals = new Terminals(store, options.terminals)
   const parts = {
-    ...{ store, context, decisions, runner, workspaces, skills, mcp, importer },
+    ...{ store, context, decisions, runner, workspaces, skills, mcp, importer, terminals },
     ...{ addAccount, changeAccount, removeAccount },
   }
   const server = await startServer(parts, token)
@@ -164,6 +168,7 @@ export async function startEngine(
     ...info,
     async close() {
       rmSync(file, { force: true })
+      terminals.closeAll()
       await runner.close()
       await server.close()
       await mcp.close()

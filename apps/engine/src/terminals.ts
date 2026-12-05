@@ -1,0 +1,166 @@
+import { existsSync } from 'node:fs'
+import { userInfo } from 'node:os'
+import { basename } from 'node:path'
+import { type Params, RequestError } from '@vecdo/protocol'
+import { type IPty, spawn } from 'node-pty'
+import { cleanEnv } from './agent-process.ts'
+import type { Store } from './store.ts'
+
+/** What a terminal has shown lately, for a client that opens it again. Not stored. */
+const KEPT = 100_000
+/** Output that comes at once is sent together. */
+const GATHER_MS = 5
+/** A client that has this much unsent output makes the shell wait, like a slow terminal does. */
+const BEHIND_BYTES = 1024 * 1024
+const CATCH_UP_MS = 50
+/** A terminal that no client has open ends after this, so a lost connection can come back to it. */
+const ALONE_MS = 10 * 60_000
+
+/** A client that has terminals open. */
+export interface Viewer {
+  output(id: string, data: string): void
+  exited(id: string, exitCode: number | null): void
+  /** Output it has not sent yet, in bytes. */
+  behind(): number
+}
+
+interface Terminal {
+  pty: IPty
+  workspaceId: string
+  recent: string
+  unsent: string
+  viewers: Set<Viewer>
+  gathering: NodeJS.Timeout | null
+  waiting: NodeJS.Timeout | null
+  alone: NodeJS.Timeout | null
+}
+
+/** The shell of the user, as a login shell, which reads the profile of the user like a terminal app does. */
+export function userShell(): string[] {
+  const shell = process.env.SHELL || userInfo().shell || '/bin/sh'
+  return ['bash', 'zsh', 'fish', 'sh', 'ksh', 'dash', 'tcsh', 'csh'].includes(basename(shell)) ? [shell, '-l'] : [shell]
+}
+
+/**
+ * Shells of the user in the folders of tasks, for the terminal of the tool panel. The user types, not an agent, so
+ * nothing here goes through the data guard or `permit`. Only clients that have opened a terminal get its output.
+ */
+export class Terminals {
+  readonly #store: Store
+  readonly #shell: string[]
+  readonly #aloneMs: number
+  readonly #open = new Map<string, Terminal>()
+
+  constructor(store: Store, { shell = userShell(), aloneMs = ALONE_MS } = {}) {
+    this.#store = store
+    this.#shell = shell
+    this.#aloneMs = aloneMs
+  }
+
+  /** Opening it again, also from another client, gives the same shell and what it has shown lately. */
+  open({ id, workspaceId, cols, rows }: Params<'terminal.open'>, viewer: Viewer): { output: string } {
+    const { path } = this.#store.getWorkspace(workspaceId)
+    const known = this.#open.get(id)
+    if (known && known.workspaceId !== workspaceId) {
+      throw new RequestError('invalid', `Terminal ${id} belongs to another task`)
+    }
+    const terminal = known ?? this.#start(id, workspaceId, path, cols, rows)
+    terminal.viewers.add(viewer)
+    if (terminal.alone) clearTimeout(terminal.alone)
+    terminal.alone = null
+    if (known) known.pty.resize(cols, rows)
+    return { output: terminal.recent }
+  }
+
+  write(id: string, data: string): void {
+    this.#get(id).pty.write(data)
+  }
+
+  resize(id: string, cols: number, rows: number): void {
+    this.#get(id).pty.resize(cols, rows)
+  }
+
+  /** Ends the shell. Clients hear `terminal.exited`. Closing one that has ended already does nothing. */
+  close(id: string): void {
+    this.#open.get(id)?.pty.kill()
+  }
+
+  /** A client has gone. Its terminals keep running for a while, so that it can open them again. */
+  leave(viewer: Viewer): void {
+    for (const [id, terminal] of this.#open) {
+      if (!terminal.viewers.delete(viewer) || terminal.viewers.size > 0) continue
+      terminal.alone = setTimeout(() => this.close(id), this.#aloneMs)
+      terminal.alone.unref()
+    }
+  }
+
+  /** When the engine stops. */
+  closeAll(): void {
+    for (const id of this.#open.keys()) this.close(id)
+  }
+
+  #get(id: string): Terminal {
+    const terminal = this.#open.get(id)
+    if (!terminal) throw new RequestError('not_found', `No open terminal ${id}`)
+    return terminal
+  }
+
+  #start(id: string, workspaceId: string, cwd: string, cols: number, rows: number): Terminal {
+    if (!existsSync(cwd)) throw new RequestError('not_found', `The folder of this task is gone: ${cwd}`)
+    const [file = '/bin/sh', ...args] = this.#shell
+    const pty = spawn(file, args, { name: 'xterm-256color', cols, rows, cwd, env: environment() })
+    const terminal: Terminal = {
+      ...{ pty, workspaceId, recent: '', unsent: '', viewers: new Set<Viewer>() },
+      ...{ gathering: null, waiting: null, alone: null },
+    }
+    this.#open.set(id, terminal)
+    pty.onData((data) => {
+      terminal.recent = keepEnd(terminal.recent + data)
+      terminal.unsent += data
+      terminal.gathering ??= setTimeout(() => this.#flush(id, terminal), GATHER_MS)
+    })
+    pty.onExit(({ exitCode, signal }) => {
+      this.#flush(id, terminal)
+      for (const timer of [terminal.gathering, terminal.waiting, terminal.alone]) if (timer) clearTimeout(timer)
+      this.#open.delete(id)
+      for (const viewer of terminal.viewers) viewer.exited(id, signal ? null : exitCode)
+    })
+    return terminal
+  }
+
+  #flush(id: string, terminal: Terminal): void {
+    if (terminal.gathering) clearTimeout(terminal.gathering)
+    terminal.gathering = null
+    if (!terminal.unsent) return
+    for (const viewer of terminal.viewers) viewer.output(id, terminal.unsent)
+    terminal.unsent = ''
+    // The shell waits until slow clients have caught up, instead of filling the memory.
+    if (terminal.waiting || ![...terminal.viewers].some((viewer) => viewer.behind() > BEHIND_BYTES)) return
+    terminal.pty.pause()
+    terminal.waiting = setInterval(() => {
+      if ([...terminal.viewers].some((viewer) => viewer.behind() > BEHIND_BYTES)) return
+      if (terminal.waiting) clearInterval(terminal.waiting)
+      terminal.waiting = null
+      terminal.pty.resume()
+    }, CATCH_UP_MS)
+  }
+}
+
+/** The end of the output, from the beginning of a line, so that it does not start in the middle of a sequence. */
+function keepEnd(output: string): string {
+  if (output.length <= KEPT) return output
+  const end = output.slice(-KEPT)
+  const line = end.indexOf('\n')
+  return line >= 0 ? end.slice(line + 1) : end
+}
+
+/** Without the settings of the engine and the agents. A login shell reads those of the user again. */
+function environment(): Record<string, string> {
+  const extra: Record<string, string> = { TERM: 'xterm-256color', COLORTERM: 'truecolor', TERM_PROGRAM: 'Vecdo' }
+  // Apps that macOS starts have no language, and without UTF-8 the shell breaks letters like Burmese ones.
+  if (!(process.env.LANG || process.env.LC_ALL || process.env.LC_CTYPE)) {
+    extra.LANG = process.platform === 'darwin' ? 'en_US.UTF-8' : 'C.UTF-8'
+  }
+  const env = cleanEnv(extra)
+  return Object.fromEntries(Object.entries(env).filter((entry): entry is [string, string] => entry[1] !== undefined))
+}
