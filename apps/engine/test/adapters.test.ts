@@ -55,10 +55,38 @@ test.each(['claude', 'codex'] as const)('%s: a second account continues the conv
   expect((await say(one, 'c')).text).toBe('a|b|c')
 })
 
-test('a chat with a conversation does not move to another kind of agent', async () => {
+test.each([
+  ['claude', 'codex'],
+  ['codex', 'claude'],
+] as const)('a chat moves from %s to %s and back', async (first, second) => {
+  const { account, workspace, say } = await setup()
+  const [here, there] = [await account(first, 'one'), await account(second, 'one')]
+  const notices = (events: ChatEvent[]) => events.filter(({ event }) => event.type === 'notice')
+  await say(here, 'a')
+  const moved = await say(there, 'b')
+  // The new one gets no conversation, but is told where it is.
+  expect(moved.text).toMatch(/^\(You do not have the earlier conversation of this task\..*conversation\.md.*\|b$/s)
+  expect(notices(moved.events)).toHaveLength(1)
+  const conversation = readFileSync(join(workspace.path, '.context/task/conversation.md'), 'utf8')
+  expect(conversation).toMatch(new RegExp(`## 1\\. .*, ${first} any, finished\n\n\\*\\*User:\\*\\* a\n\na\n`))
+  // With its own conversation, only once.
+  const again = await say(there, 'c')
+  expect(again.text.slice(moved.text.length)).toBe('|c')
+  expect(notices(again.events)).toHaveLength(0)
+
+  const back = await say(here, 'd')
+  expect(back.text).toMatch(/^a\|\(Another agent has worked on this task after your last turn\. .*"## 1\."[^|]*\|\|d$/)
+  expect(notices(back.events)).toHaveLength(0)
+  expect((await say(here, 'e')).text).toBe(`${back.text}|e`)
+  const last = (await say(there, 'f')).text
+  expect(last.slice(again.text.length)).toMatch(/^\|\(Another agent .*"## 3\."[^|]*\|\|f$/)
+})
+
+test('a second account of the new agent gets its conversation, not the one of the old agent', async () => {
   const { account, say } = await setup()
   await say(await account('claude', 'one'), 'a')
-  await expect(say(await account('codex', 'one'), 'b')).rejects.toMatchObject({ code: 'invalid' })
+  const { text } = await say(await account('codex', 'one'), 'b')
+  expect((await say(await account('codex', 'two'), 'c')).text).toBe(`${text}|c`)
 })
 
 test.each(['claude', 'codex'] as const)('%s: a reached limit is reported as such', async (family) => {

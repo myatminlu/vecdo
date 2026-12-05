@@ -3,6 +3,7 @@ import { createWriteStream } from 'node:fs'
 import { join } from 'node:path'
 import {
   type Account,
+  FAMILY_NAMES,
   type Family,
   type Params,
   percentLeft,
@@ -13,13 +14,23 @@ import {
 import type { AgentAdapter, AgentRun, Permission, Question, TurnInput } from './adapter.ts'
 import type { Context } from './context.ts'
 import type { Decisions } from './decisions.ts'
-import { cutOff, goOn, instructions, rulesChanged, UNDONE, withoutConversation } from './instructions.ts'
+import {
+  cutOff,
+  goOn,
+  instructions,
+  rulesChanged,
+  UNDONE,
+  wentOnWithoutYou,
+  withoutConversation,
+} from './instructions.ts'
 import type { Store } from './store.ts'
 import { gitCommonDir, type Workspaces } from './workspaces.ts'
 
 export type Adapters = Record<Family, AgentAdapter>
 
 type Running = { run: AgentRun | null; stoppedBy: 'user' | 'engine' | null; done: Promise<void> }
+
+type Session = NonNullable<TurnInput['session']> & { turnId: string }
 
 type Failure = Extract<TurnEvent, { type: 'turn.failed' }>
 
@@ -87,8 +98,8 @@ export class Runner {
     const { workspaceId } = this.#store.getChat(params.chatId)
     const { path: cwd } = this.#store.getWorkspace(workspaceId)
     const writable = [gitCommonDir(cwd)]
-    const session = this.#findSession(params.chatId, account)
-    const text = this.#before(params.chatId) + params.text
+    const session = this.#store.findSession(params.chatId, account.family) ?? null
+    const text = this.#before(params.chatId, session) + params.text
 
     const turn = this.#store.startTurn(params)
     const log = createWriteStream(join(this.#logDir, `${turn.id}.jsonl`), { mode: 0o600 })
@@ -112,21 +123,22 @@ export class Runner {
   }
 
   /** What happened since the agent was last here, to be said in front of the next message. */
-  #before(chatId: string): string {
+  #before(chatId: string, session: Session | null): string {
     const { lastTurn, workspaceId } = this.#store.getChat(chatId)
     if (!lastTurn) return ''
-    const rules = this.#context.rulesChangedSince(workspaceId, lastTurn.createdAt)
-    const end = this.#store.wasUndone(chatId) ? UNDONE : cutOff(lastTurn, this.#store.readTurn(lastTurn.id))
-    return end + (rules ? rulesChanged(rules) : '')
+    const turns = this.#store.listTurns(workspaceId)
+    const known = turns.findIndex(({ id }) => id === session?.turnId)
+    const isBehind = turns.slice(known + 1).some((turn) => turn.chatId === chatId && !this.#isOf(session, turn))
+    const rules = session && this.#context.rulesChangedSince(workspaceId, turns[known]?.createdAt ?? 0)
+    const end = this.#store.wasUndone(chatId)
+      ? UNDONE
+      : cutOff(isBehind ? 'The' : 'Your', lastTurn, this.#store.readTurn(lastTurn.id))
+    return (session && isBehind ? wentOnWithoutYou(known + 1) : '') + end + (rules ? rulesChanged(rules) : '')
   }
 
-  #findSession(chatId: string, account: Account) {
-    const session = this.#store.findSession(chatId)
-    if (!session) return null
-    if (session.account.family !== account.family) {
-      throw new RequestError('invalid', 'A chat cannot move to another kind of agent yet, it would lose its context')
-    }
-    return session
+  /** Whether the turn was done by the kind of agent that has this conversation. */
+  #isOf(session: Session | null, { accountId }: Turn): boolean {
+    return session?.account.family === this.#store.getAccount(accountId).family
   }
 
   async stop(turnId: string, by: 'user' | 'engine'): Promise<Turn> {
@@ -198,11 +210,21 @@ export class Runner {
     await this.#workspaces.save(workspaceId, turn.id).catch((error) => {
       this.#notice(turn, `This turn cannot be undone: ${(error as Error).message}`)
     })
-    const isFirst = this.#store.listTurns(workspaceId).filter(({ chatId }) => chatId === turn.chatId).length === 1
+    const earlier = this.#store
+      .listTurns(workspaceId)
+      .filter(({ chatId, id }) => chatId === turn.chatId && id !== turn.id)
+    const { family } = input.account
+    if (!input.session && earlier.some(({ accountId }) => this.#store.getAccount(accountId).family !== family)) {
+      const name = FAMILY_NAMES[family]
+      this.#notice(
+        turn,
+        `${name} does not have the conversation itself. It goes on from the notes, the files and the branch.`,
+      )
+    }
     return {
       ...input,
       instructions: context.instructions,
-      withoutConversation: context.notes && !isFirst ? withoutConversation(context.notes) : '',
+      withoutConversation: context.notes && earlier.length > 0 ? withoutConversation(context.notes) : '',
       writable: [...input.writable, ...context.writable],
     }
   }
@@ -249,7 +271,7 @@ export class Runner {
 
   /** The same turn once more. When nothing was done yet, the agent may not even have kept the message. */
   #again(turn: Turn, input: TurnInput, worked: boolean, why: string): TurnInput {
-    const session = this.#store.findSession(turn.chatId) ?? null
+    const session = this.#store.findSession(turn.chatId, input.account.family) ?? null
     return { ...input, session, text: worked ? goOn(why, this.#store.readTurn(turn.id)) : input.text }
   }
 

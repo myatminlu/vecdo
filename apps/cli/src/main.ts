@@ -282,7 +282,9 @@ async function sameAgain(client: EngineClient, accounts: Account[], { lastTurn }
   const account = options.account
     ? pickAccount(accounts, options.account)
     : (accounts.find((a) => a.id === lastTurn?.accountId) ?? (await accountWithMostLeft(client, accounts)))
-  const model = options.model ?? lastTurn?.model ?? (await defaultModel(client, account))
+  const before = accounts.find((a) => a.id === lastTurn?.accountId)
+  const isSameAgent = before?.family === account.family
+  const model = options.model ?? (isSameAgent && lastTurn ? lastTurn.model : await defaultModel(client, account))
   return { accountId: account.id, model }
 }
 

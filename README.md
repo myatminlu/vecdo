@@ -2,7 +2,7 @@
 
 A local-first desktop app that runs many coding agents at once, on several accounts, and moves work between accounts without losing it.
 
-**Status:** early development, macOS only. Claude Code and Codex work on several accounts at the same time, each task in its own git worktree. When an account reaches its limit, another one of the same kind goes on with the full context. Agents ask before they push, publish, deploy or delete data, and every message can be undone. Work that was cut off goes on where it stopped. All of it can be used in the terminal, there is no app to click on yet.
+**Status:** early development, macOS only. Claude Code and Codex work on several accounts at the same time, each task in its own git worktree. When an account reaches its limit, another one of the same kind goes on with the full context. A task can also move from Claude Code to Codex and back, then the other agent goes on from the notes of the task. Agents ask before they push, publish, deploy or delete data, and every message can be undone. Work that was cut off goes on where it stopped. All of it can be used in the terminal, there is no app to click on yet.
 
 ## Try it
 
@@ -64,6 +64,7 @@ Every task has notes in `.context`, next to the code but never in a commit. They
 | `project/tasks.md` | Vecdo | All tasks with their branches and results. |
 | `task/brief.md` | Vecdo | What you asked for in this task. |
 | `task/progress.md` | Vecdo | What was done, with commits, commands and results. |
+| `task/conversation.md` | Vecdo | Everything that was said, for an agent that was not there. |
 | `task/plan.md`, `task/todo.md` | the agent | How it works on this task, and what is left. |
 
 Your own rules count for every agent: `/rules` for this project, `/rules all` for all, `/style` for how agents talk to you. The `AGENTS.md` and `CLAUDE.md` of a repository count as well, for Claude Code and for Codex. Everything is in `~/vecdo/context`.

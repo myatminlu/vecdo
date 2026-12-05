@@ -4,6 +4,7 @@ import { CONTINUE } from '@vecdo/protocol'
 // The notes that the engine writes from its work log. They are made anew every time, so they are never out of date.
 
 const LONG = 6_000
+const CONVERSATION = 80_000
 const DETAILED_TURNS = 5
 const COMMANDS = 20
 
@@ -44,6 +45,43 @@ export function progress(turns: DoneTurn[], now: { branch: string; changed: stri
   })
   const files = list('Changed and not committed', now.changed) || 'Everything is committed.'
   return page('What was done in this task', 'Newest last.', [...parts, `## Now\nBranch ${now.branch}\n${files}`])
+}
+
+/** Everything that was said in a task, for an agent that was not there. When it gets long, the beginning is left out. */
+export function conversation(turns: DoneTurn[]): string {
+  const parts: string[] = []
+  let space = CONVERSATION
+  for (const [n, { turn, who, events }] of [...turns.entries()].reverse()) {
+    const undone = events.some((event) => event.type === 'turn.undone')
+    const title = `## ${n + 1}. ${time(turn.createdAt)}, ${who}, ${undone ? 'undone by the user' : turn.status}`
+    const text = [`**User:** ${cut(turn.text, LONG)}`, ...saidIn(events)].join('\n\n')
+    const isCut = text.length > space
+    if (isCut && space < LONG) break
+    parts.unshift(`${title}\n\n${isCut ? `… ${text.slice(-space)}` : text}`)
+    space -= text.length
+    if (isCut) break
+  }
+  const hint =
+    parts.length < turns.length || space < 0 ? ' The beginning is left out, brief.md and progress.md have it.' : ''
+  return page('What was said in this task', `Newest last.${hint}`, parts)
+}
+
+/** The words of the agent, what it did, and what it asked. */
+function saidIn(events: TurnEvent[]): string[] {
+  const parts: { kind: string; text: string }[] = []
+  const add = (kind: 'text' | 'tools' | 'other', text: string, between = '') => {
+    const last = parts.at(-1)
+    if (last && last.kind === kind && kind !== 'other') last.text += between + text
+    else parts.push({ kind, text })
+  }
+  for (const event of events) {
+    if (event.type === 'text.delta') add('text', event.text)
+    if (event.type === 'tool.started') add('tools', `- ${event.kind}: ${cut(oneLine(event.title), 200)}`, '\n')
+    if (event.type === 'decision.asked') add('other', `**Question to the user:** ${event.title}`)
+    if (event.type === 'decision.answered') add('other', `**User:** ${event.answer}`)
+    if (event.type === 'turn.failed') add('other', `Failed: ${event.message}`)
+  }
+  return parts.map(({ text }) => text.trim()).filter(Boolean)
 }
 
 /** The last commands with what became of them. A turn can have hundreds. */

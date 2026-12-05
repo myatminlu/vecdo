@@ -103,8 +103,10 @@ export class Transcript extends Container {
   #end(event: Extract<TurnEvent, { type: 'turn.finished' | 'turn.failed' | 'turn.stopped' }>, at: number): void {
     const took = duration(at - this.#startedAt)
     if (event.type === 'turn.finished') this.say(`Done in ${took}`)
-    else if (event.type === 'turn.failed') this.say(`Failed: ${event.message}`, red)
-    else if (event.by === 'user') this.say(`Stopped after ${took}`, amber)
+    else if (event.type === 'turn.failed') {
+      this.say(`Failed: ${event.message}`, red)
+      if (event.reason === 'limit') this.say('Choose another account or agent with /account, then /continue')
+    } else if (event.by === 'user') this.say(`Stopped after ${took}`, amber)
     else this.say('Cut off, because the engine was stopped. To go on: /continue', amber)
   }
 

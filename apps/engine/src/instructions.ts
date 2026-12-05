@@ -42,6 +42,7 @@ Read these before you change or decide something in a new task:
 Read these when the beginning of the conversation is missing or only summarised, and then go on from there:
 - ${task}/brief.md: what the user asked for in this task.
 - ${task}/progress.md: what was done, with commits, commands and results.
+- ${task}/conversation.md: everything that was said. It can be long, so begin at the end.
 - ${task}/plan.md and ${task}/todo.md, if they exist.
 
 Write these yourself:
@@ -59,13 +60,19 @@ const sections = ({ all, project, style }: Rules) => [
 const note = (text: string) => `(${text})\n\n`
 
 export const UNDONE = note(
-  'The user has undone your last changes. The files and commits are as they were before, so look at them again, and correct your todo list.',
+  'The user has undone the last changes. The files and commits are as they were before, so look at them again, and correct the todo list.',
 )
 
-/** When the CLI no longer has the conversation. */
+/** When another agent has worked until now, or the CLI no longer has the conversation. */
 export const withoutConversation = ({ task }: Notes) =>
   note(
-    `You do not have the earlier conversation of this task. Read ${task}/brief.md and ${task}/progress.md first, and ${task}/plan.md and ${task}/todo.md if they exist. Then go on from there, and do not repeat what is done.`,
+    `You do not have the earlier conversation of this task. Another agent may have worked on it. Read ${task}/brief.md, ${task}/progress.md and the end of ${task}/conversation.md first, and ${task}/plan.md and ${task}/todo.md if they exist. Then go on from there as if it had been you, and do not repeat what is done.`,
+  )
+
+/** When other agents have worked after the last turn of this one. `turn` is the number of that turn in the notes. */
+export const wentOnWithoutYou = (turn: number) =>
+  note(
+    `Another agent has worked on this task after your last turn. Read conversation.md in the notes of the task from "## ${turn}." on. Your last turn begins there, or before the beginning of the file when that is cut. It also says what the user has undone. The files and commits are no longer as you know them, so look at them again. Then go on as if it had all been you, and do not repeat what is done.`,
   )
 
 /** The CLIs keep the instructions of the first message, so a later change has to be said. */
@@ -77,7 +84,7 @@ export const rulesChanged = (rules: Rules) =>
   )
 
 /** How the last turn ended, when it did not end by itself. */
-export function cutOff({ status }: Turn, events: TurnEvent[]): string {
+export function cutOff(whose: 'Your' | 'The', { status }: Turn, events: TurnEvent[]): string {
   if (status === 'finished' || status === 'running') return ''
   const unknown = unknownResults(events)
   if (status === 'stopped' && !unknown) return '' // the CLIs notice a stop themselves
@@ -87,7 +94,7 @@ export function cutOff({ status }: Turn, events: TurnEvent[]): string {
     interrupted: 'because the computer or Vecdo was shut down',
     failed: `by an error: ${end?.type === 'turn.failed' ? end.message : 'unknown'}`,
   }[status]
-  return note(`Your last turn was cut off ${why}.${unknown}`)
+  return note(`${whose} last turn was cut off ${why}.${unknown}`)
 }
 
 /** For a turn that goes on by itself. */

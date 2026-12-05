@@ -15,7 +15,7 @@ import { basename, dirname, join, resolve } from 'node:path'
 import { promisify } from 'node:util'
 import { type ContextFile, type Params, type Project, RequestError, type Turn } from '@vecdo/protocol'
 import { instructions, type Notes, type Rules } from './instructions.ts'
-import { brief, decisionLog, progress, taskList } from './reports.ts'
+import { brief, conversation, decisionLog, progress, taskList } from './reports.ts'
 import type { Store } from './store.ts'
 import { slug } from './workspaces.ts'
 
@@ -26,6 +26,7 @@ const FACT_LENGTH = 500
 /** Asking git about every turn would take too long in a task that goes on for weeks. */
 const TURNS_WITH_COMMITS = 30
 
+/** What the user can look at. `conversation.md` is only for agents, the user has the chat itself. */
 const FILES = {
   all: { editable: ['rules.md', 'style.md'], others: [] },
   project: { editable: ['rules.md', 'memory.md'], others: ['decisions.md', 'tasks.md'] },
@@ -62,16 +63,18 @@ export class Context {
     const decisions = this.#store.listProjectDecisions(project.id).filter((d) => d.workspaceId === workspaceId)
     replace(join(folders.task, 'brief.md'), brief(turns, decisions))
 
-    const done = turns.map(async (turn, n) => {
+    const reading = turns.map(async (turn, n) => {
       const { family } = this.#store.getAccount(turn.accountId)
       const next = turns.slice(n + 1).find(({ head }) => head)?.head ?? 'HEAD'
       const recent = n >= turns.length - TURNS_WITH_COMMITS
       const commits = recent && turn.head !== next ? await commitsBetween(workspace.path, turn.head, next) : []
       return { turn, who: `${family} ${turn.model}`, events: this.#store.readTurn(turn.id), commits }
     })
+    const done = await Promise.all(reading)
+    replace(join(folders.task, 'conversation.md'), conversation(done))
     const changed = await git(workspace.path, 'status', '--porcelain').catch(() => '')
     const now = { branch: workspace.branch, changed: changed.split('\n').filter(Boolean).slice(0, 50) }
-    replace(join(folders.task, 'progress.md'), progress(await Promise.all(done), now))
+    replace(join(folders.task, 'progress.md'), progress(done, now))
   }
 
   #refreshProject(project: Project): void {
@@ -94,7 +97,8 @@ export class Context {
       join(this.#root, 'style.md'),
       join(this.#folderOf(project), 'rules.md'),
     ]
-    const changed = files.some((file) => (statSync(file, { throwIfNoEntry: false })?.mtimeMs ?? 0) > at)
+    // Whole milliseconds, like the times of turns. A file written in the same one was there for the turn.
+    const changed = files.some((file) => Math.floor(statSync(file, { throwIfNoEntry: false })?.mtimeMs ?? 0) > at)
     return changed ? this.#rules(project) : null
   }
 

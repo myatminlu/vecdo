@@ -21,7 +21,7 @@ import {
   type ChatEvent,
   CONTINUE,
   type Decision,
-  type Family,
+  FAMILY_NAMES,
   type Project,
   type Turn,
   type Workspace,
@@ -34,7 +34,6 @@ import { ends, header, Lines, Picker, Prompt } from './parts.ts'
 import { amber, blue, bold, quiet, red, strongAmber, strongBlue } from './theme.ts'
 import { duration, Transcript } from './transcript.ts'
 
-const FAMILIES: Record<Family, string> = { claude: 'Claude', codex: 'Codex', echo: 'Echo' }
 const FRAMES = ['⠋', '⠙', '⠹', '⠸', '⠼', '⠴', '⠦', '⠧', '⠇', '⠏']
 const LEAVE_MS = 2_000
 /** How long a list waits for accounts that have not answered yet. */
@@ -144,7 +143,7 @@ class App {
 
   #about(): string[] {
     const families = Map.groupBy(this.#accounts, ({ family }) => family)
-    const counts = [...families].map(([family, all]) => `${all.length} ${FAMILIES[family]}`).join(', ')
+    const counts = [...families].map(([family, all]) => `${all.length} ${FAMILY_NAMES[family]}`).join(', ')
     return [
       bold(APP.name),
       quiet(this.#accounts.length ? `Accounts: ${counts}` : 'No accounts yet'),
@@ -225,7 +224,7 @@ class App {
   #nameOf(accountId: string): string {
     const account = this.#accounts.find((a) => a.id === accountId)
     if (!account) return 'An account'
-    const family = FAMILIES[account.family]
+    const family = FAMILY_NAMES[account.family]
     return account.label.toLowerCase().startsWith(family.toLowerCase()) ? account.label : `${family} ${account.label}`
   }
 
@@ -579,12 +578,12 @@ class App {
     if (!account) return
     const sameFamily = account.family === this.#account?.family
     const model = sameFamily && this.#model ? this.#model : await defaultModel(this.#client, account)
-    const family = this.#task && this.#worker?.family
-    if (family && family !== account.family) {
+    const before = this.#task && this.#worker
+    if (before && before.family !== account.family) {
       this.#transcript.say(
-        `A task cannot move from ${FAMILIES[family]} to ${FAMILIES[account.family]} yet, so this is for a new one.`,
+        `${this.#nameOf(account.id)} takes over this task with your next message. ` +
+          `You can go back to ${this.#nameOf(before.id)} at any time.`,
       )
-      await this.#newTask('')
     }
     this.#use(account, model)
     this.#check(account.id)
