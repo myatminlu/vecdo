@@ -1,4 +1,4 @@
-import type { Check, Turn, TurnEvent } from '@vecdo/protocol'
+import type { About, Check, Turn, TurnEvent } from '@vecdo/protocol'
 
 // What the engine says to agents. It is together in one file, because these texts refer to each other.
 
@@ -99,6 +99,14 @@ export const wentOnWithoutYou = (turn: number) =>
   note(
     `Another agent has worked on this task after your last turn. Read conversation.md in the notes of the task from "## ${turn}." on. Your last turn begins there, or before the beginning of the file when that is cut. It also says what the user has undone. The files and commits are no longer as you know them, so look at them again. Then go on as if it had all been you, and do not repeat what is done.`,
   )
+
+/** Which lines of a file a message is about, like "lines 5 to 8 of src/page.tsx". */
+export const aboutLines = ({ path, from, to }: About) =>
+  from === to ? `line ${from} of ${path}` : `lines ${from} to ${to} of ${path}`
+
+/** What the user wrote about lines of a file, as the agent gets it. */
+export const askedAbout = ({ text, about }: Pick<Turn, 'text' | 'about'>) =>
+  about ? `The user has selected ${aboutLines(about)}, numbered as the file is now, and writes:\n\n${text}` : text
 
 /** The CLIs keep the instructions of the first message, so a later change has to be said. */
 export const rulesChanged = (rules: Rules) =>

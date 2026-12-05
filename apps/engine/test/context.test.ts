@@ -8,6 +8,7 @@ import { expect, onTestFinished, test, vi } from 'vitest'
 import type { AgentAdapter, TurnInput } from '../src/adapter.ts'
 import { echoAdapter } from '../src/adapters/echo.ts'
 import { startEngine } from '../src/engine.ts'
+import { askedAbout } from '../src/instructions.ts'
 import { addAccount, collect, connect, ended, temporaryFolder, temporaryRepository } from './helpers.ts'
 
 type Script = (input: TurnInput, stopped: Promise<void>) => AsyncGenerator<AgentEvent>
@@ -165,6 +166,45 @@ test('the notes tell what was asked, done and decided', async () => {
   expect(decisions).toMatch(/Price: \*\*Which currency\?\*\* Kyat/)
   expect(decisions).not.toContain('Push') // permissions are not decisions about the project
   expect(tasks).toMatch(/`vecdo\/price`, finished, .*: Show the price\n {2}Result: ok\n\n?- `vecdo\/tax`/)
+})
+
+test('a question about lines of a file names them for the agent, in the chat and in the notes', async () => {
+  const { client, task, inputs, notes, accountId } = await setup()
+  const { workspace, chat, say } = await task('Ask')
+  await say('Look at the page first')
+  const events = await collect(client, chat.id)
+  const about = { path: 'src/page.tsx', from: 5, to: 8 }
+  const text = 'Why is this slow?'
+  const start = (place: object) =>
+    client.request('turn.start', {
+      id: randomUUID(),
+      chatId: chat.id,
+      accountId,
+      model: 'any',
+      text,
+      about: place as never,
+    })
+  await start(about)
+  await ended(events, 2)
+  const asked = `The user has selected lines 5 to 8 of src/page.tsx, numbered as the file is now, and writes:\n\n${text}`
+  expect(inputs.at(-1)?.text).toContain(asked)
+  const started = events.flatMap(({ event }) => (event.type === 'turn.started' ? [event] : []))
+  expect(started[0]).not.toHaveProperty('about')
+  expect(started[1]).toMatchObject({ text, about })
+  const [listed] = await client.request('chat.list', { workspaceId: workspace.id })
+  expect(listed?.lastTurn).toMatchObject({ text, about })
+  // The notes say it for an agent that comes later.
+  const reference = `(About lines 5 to 8 of src/page.tsx) ${text}`
+  const { 'brief.md': brief, 'progress.md': progress } = await notes({ workspaceId: workspace.id })
+  expect(brief).toContain(reference)
+  expect(progress).toContain(`Asked: ${reference}`)
+  const conversation = readFileSync(join(workspace.path, '.context/task/conversation.md'), 'utf8')
+  expect(conversation).toContain(`**User:** ${reference}`)
+  expect(askedAbout({ text: 'And this?', about: { path: 'a.ts', from: 3, to: 3 } })).toBe(
+    'The user has selected line 3 of a.ts, numbered as the file is now, and writes:\n\nAnd this?',
+  )
+  await expect(start({ path: 'src/page.tsx', from: 8, to: 5 })).rejects.toThrow('The first line comes before the last')
+  await expect(start({ path: '../secret.txt', from: 1, to: 1 })).rejects.toThrow('A path inside the task')
 })
 
 test('another agent finds the whole conversation, and the first one what it missed', async () => {

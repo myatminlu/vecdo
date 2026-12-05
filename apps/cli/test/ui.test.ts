@@ -552,6 +552,23 @@ test('/status says how full the context window of the task is', async () => {
   await sees(/Context +180k of 1M used, 82% left/)
 })
 
+test('a message about lines of a file shows them above it, also when the app sent it', async () => {
+  const { open, connect } = await setup()
+  const { sees, send } = await open()
+  await send('make changes')
+  await sees('Done in')
+  const client = await connect()
+  const [chat] = await client.request('chat.list', {})
+  const about = { path: 'src/page.tsx', from: 5, to: 8 }
+  const turn = { id: randomUUID(), chatId: chat?.id ?? '', accountId: chat?.lastTurn?.accountId ?? '', model: 'echo' }
+  await client.request('turn.start', { ...turn, text: 'Why is this slow?', about })
+  const sent = /src\/page\.tsx 5–8\s+❯ Why is this slow\?/
+  await sees(new RegExp(`${sent.source}[\\s\\S]*Done in`))
+  // Sent again with the same lines.
+  await send('/retry')
+  await sees(new RegExp(`(${sent.source}[\\s\\S]*){2}Done in`))
+})
+
 test('suggestions that cannot be found are no suggestions, and the screen goes on', async () => {
   const { open, connect } = await setup()
   const { terminal, sees, send } = await open()

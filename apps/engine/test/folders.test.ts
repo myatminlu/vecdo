@@ -121,6 +121,24 @@ test('a folder without git is a project whose tasks work in copies, and never ge
   })
 })
 
+test('the files of a task of a folder without git leave out what its history leaves out', async () => {
+  const { client, task } = await setup()
+  const project = await client.request('project.add', { id: randomUUID(), path: plainFolder() })
+  const { workspace, say } = await task(project.id)
+  await say('february.md=February; notes/ideas.txt=More ideas')
+  // Packages that the task installs itself.
+  mkdirSync(join(workspace.path, 'node_modules', 'pkg'), { recursive: true })
+  writeFileSync(join(workspace.path, 'node_modules', 'pkg', 'index.js'), 'big\n')
+  expect(await client.request('workspace.files', { id: workspace.id })).toEqual([
+    { name: 'notes', kind: 'folder', changed: true },
+    { name: 'february.md', kind: 'file', changed: true },
+    { name: 'january.md', kind: 'file', changed: false },
+  ])
+  const read = (path: string) => client.request('workspace.read', { id: workspace.id, path })
+  expect(await read('notes/ideas.txt')).toEqual({ text: 'More ideas', isCut: false })
+  await expect(read('node_modules/pkg/index.js')).rejects.toThrow('The task has no file')
+})
+
 test('a file that the folder changed as well is only written when the user says which one stays', async () => {
   const { client, task } = await setup()
   const folder = plainFolder()

@@ -4,7 +4,7 @@ The screens of the app are drawn in the Figma file "VECDO Code" (file key `L5dbe
 
 Written on 2026-12-05 against `main` at `d00a51b` (pull request 7, Antigravity). Brought up to date on 2026-12-05 against `main` at `636d808` (pull request 13): each part says whether it is **done**, **partly done** or still **to build**, and the decisions of the owner from that day are in it. The same state is in the system design (`.context/artifacts/system-design/` of the bujumbura workspace, tab "ထပ်ဖြည့်ရန်") and in `.context/plan.md` there. Check the code again before you start, it may have moved on.
 
-**Built and merged on 2026-12-05, after the owner said to start:** #15 part 5 and `Decision.accountId`, #16 part 7 without "Use Chrome" and AI credits, #17 part 8, #18 folders without git (part 11) and the last used login (part 4), #19 a test that waited too briefly. Built after them: #20 parts 3 and 4, and part 2 in the pull request after #20. Next: part 9, the rest of the tool panel, for whose terminal the owner chooses a library first.
+**Built and merged on 2026-12-05, after the owner said to start:** #15 part 5 and `Decision.accountId`, #16 part 7 without "Use Chrome" and AI credits, #17 part 8, #18 folders without git (part 11) and the last used login (part 4), #19 a test that waited too briefly. Built after them: #20 parts 3 and 4, part 2 in the pull request after #20, and part 9 without the terminal in the one after that. The terminal waits for the owner's choice of a library.
 
 **Order proposed to the owner** (the owner said to start): 1. live updates and chat status (part 5, with `Decision.accountId`), 2. accounts: remove, rename, "Working on", CLI paths (part 7), 3. the Decision Box: "Always allowed" and the switches (part 8), 4. folders and branches, folders without git (part 11, after the owner chooses A or B), 5. the limits popover and the model menu (parts 3 and 4), 6. the context window (part 2), 7. the rest of the tool panel (part 9), 8. the rest of API keys, chat titles (parts 6 and 10). Then the desktop app, screen by screen. No code is written for any of this until the owner says to start.
 
@@ -198,7 +198,12 @@ A decision shows who asks ("Claude Work"), the chat and the project ("Upgrade Ne
 
 ### 9. The tool panel: changes, files, terminal
 
-**Partly done:** `Workspace.base`, `workspace.changes` and `workspace.diff` in pull request 9, and the checks the engine runs itself in pull request 11 (`check.started { name, command }`, `check.finished`, `checks.get`, `checks.set`, found in the scripts of the project or set by the user). Still to build: `about` for questions about lines, `workspace.files`, `workspace.read` and the terminal.
+**Partly done:** `Workspace.base`, `workspace.changes` and `workspace.diff` in pull request 9, and the checks the engine runs itself in pull request 11 (`check.started { name, command }`, `check.finished`, `checks.get`, `checks.set`, found in the scripts of the project or set by the user). In the pull request after the one of part 2:
+
+- `about { path, from, to }` for `turn.start`, kept by the `turn.started` event and by `Turn.about`. The agent gets "The user has selected lines 5 to 8 of src/page.tsx, numbered as the file is now, and writes: …" (`askedAbout` in `instructions.ts`), and `brief.md`, `progress.md` and `conversation.md` say "(About lines 5 to 8 of src/page.tsx)" before the message. The path has to be inside the task, and the first line comes before the last. The terminal shows "src/page.tsx 5–8" above the message, and `/retry` keeps it.
+- `workspace.files { id, path? } → [{ name, kind, changed }]`, folders first, and `workspace.read { id, path } → { text, isCut }`. Both read the same tree of the task as `workspace.changes`, so what `.gitignore` leaves out (like `.env`), `.git` and anything outside of the task cannot be listed or read, also when a client asks for it by name. For a folder without git, what its history leaves out (like `node_modules`) is not there either. `text` is `null` for a file that is not text and for a link, and a file over 400 KB is cut after its last whole line.
+
+Still to build: the terminal, after the owner has chosen its library.
 
 **Screens:** "8 Review changes", "8b Asking about lines", "8c Terminal in the panel", "8d Files in the panel" and "8e Opening a tool". The owner chose this layout and confirmed the screens on 2026-12-05 (option A of three, like the panel of Claude Code):
 
