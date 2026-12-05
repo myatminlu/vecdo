@@ -23,6 +23,7 @@ import type { McpServers } from './mcp-servers.ts'
 import type { Runner } from './runner.ts'
 import type { Skills } from './skills.ts'
 import type { Store } from './store.ts'
+import type { Terminals, Viewer } from './terminals.ts'
 import type { Workspaces } from './workspaces.ts'
 
 const HELLO_TIMEOUT_MS = 5_000
@@ -42,6 +43,7 @@ interface Parts {
   skills: Skills
   mcp: McpServers
   importer: Importer
+  terminals: Terminals
   addAccount(params: Params<'account.add'>): Promise<Account>
   changeAccount(params: Params<'account.change'>): Promise<Account>
   removeAccount(params: Params<'account.remove'>): Promise<Result<'account.remove'>>
@@ -71,7 +73,10 @@ export async function startServer(engine: Parts, token: string): Promise<Server>
   wss.on('connection', (socket) => {
     const connection = new Connection(socket, engine, token)
     connections.add(connection)
-    socket.on('close', () => connections.delete(connection))
+    socket.on('close', () => {
+      connections.delete(connection)
+      engine.terminals.leave(connection)
+    })
   })
   return {
     url: `ws://127.0.0.1:${(wss.address() as AddressInfo).port}`,
@@ -84,7 +89,7 @@ export async function startServer(engine: Parts, token: string): Promise<Server>
   }
 }
 
-class Connection {
+class Connection implements Viewer {
   readonly #socket: WebSocket
   readonly #store: Store
   readonly #handlers: Handlers
@@ -94,7 +99,7 @@ class Connection {
   #watching = false
 
   constructor(socket: WebSocket, engine: Parts, token: string) {
-    const { store, context, decisions, runner, workspaces, skills, mcp, importer } = engine
+    const { store, context, decisions, runner, workspaces, skills, mcp, importer, terminals } = engine
     const { addAccount, changeAccount, removeAccount } = engine
     this.#socket = socket
     this.#store = store
@@ -133,6 +138,19 @@ class Connection {
       'workspace.files': ({ id, path }) => workspaces.files(id, path),
       'workspace.read': ({ id, path }) => workspaces.read(id, path),
       'workspace.apply': ({ id, keep }) => workspaces.apply(id, keep),
+      'terminal.open': (params) => terminals.open(params, this),
+      'terminal.write': ({ id, data }) => {
+        terminals.write(id, data)
+        return {}
+      },
+      'terminal.resize': ({ id, cols, rows }) => {
+        terminals.resize(id, cols, rows)
+        return {}
+      },
+      'terminal.close': ({ id }) => {
+        terminals.close(id)
+        return {}
+      },
       'chat.create': (params) => store.createChat(params),
       'chat.list': ({ workspaceId }) => store.listChats(workspaceId),
       'chat.rename': ({ id, title }) => store.renameChat(id, title),
@@ -180,6 +198,18 @@ class Connection {
 
   publishChange(change: Change): void {
     if (this.#watching) this.#send({ type: 'change', change })
+  }
+
+  output(id: string, data: string): void {
+    this.#send({ type: 'terminal.output', id, data })
+  }
+
+  exited(id: string, exitCode: number | null): void {
+    this.#send({ type: 'terminal.exited', id, exitCode })
+  }
+
+  behind(): number {
+    return this.#socket.bufferedAmount
   }
 
   async #receive(data: string): Promise<void> {

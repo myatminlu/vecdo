@@ -12,6 +12,8 @@ import {
 } from '@vecdo/protocol'
 
 type Pending = { resolve: (result: unknown) => void; reject: (error: Error) => void }
+/** What a terminal shows, and the end of its shell. */
+export type TerminalMessage = Extract<ServerMessage, { type: 'terminal.output' | 'terminal.exited' }>
 
 /** One connection to an engine. Uses only web APIs, so it also runs in a browser window and on a phone. */
 export class EngineClient {
@@ -22,6 +24,7 @@ export class EngineClient {
   readonly #listeners = new Map<string, (event: ChatEvent) => void>()
   readonly #decisionListeners = new Set<(decision: Decision) => void>()
   readonly #changeListeners = new Set<(change: Change) => void>()
+  readonly #terminalListeners = new Set<(message: TerminalMessage) => void>()
   #nextId = 1
 
   static async connect({ url, token }: { url: string; token: string }): Promise<EngineClient> {
@@ -94,6 +97,11 @@ export class EngineClient {
     await this.request('engine.watch', {})
   }
 
+  /** Calls `listener` with the output and the end of the terminals that this connection has opened. */
+  onTerminal(listener: (message: TerminalMessage) => void): void {
+    this.#terminalListeners.add(listener)
+  }
+
   close(): void {
     this.#socket.close()
   }
@@ -110,6 +118,10 @@ export class EngineClient {
     }
     if (message.type === 'change') {
       for (const listener of this.#changeListeners) listener(message.change)
+      return
+    }
+    if (message.type === 'terminal.output' || message.type === 'terminal.exited') {
+      for (const listener of this.#terminalListeners) listener(message)
       return
     }
     const pending = this.#pending.get(message.id)
