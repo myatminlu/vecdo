@@ -6,6 +6,7 @@ import { Backups } from './backups.ts'
 import { Context } from './context.ts'
 import { Decisions } from './decisions.ts'
 import { type Adapters, Runner } from './runner.ts'
+import { hostSecrets, type Secrets } from './secrets.ts'
 import { startServer } from './server.ts'
 import { Store } from './store.ts'
 import { Workspaces } from './workspaces.ts'
@@ -18,7 +19,7 @@ export interface Engine extends EngineInfo {
 export async function startEngine(
   dataDir: string,
   adapters: Adapters,
-  options: { silenceMs?: number } = {},
+  { secrets = hostSecrets(), ...options }: { silenceMs?: number; secrets?: Secrets } = {},
 ): Promise<Engine> {
   const logDir = join(dataDir, 'logs')
   mkdirSync(logDir, { recursive: true, mode: 0o700 })
@@ -27,8 +28,27 @@ export async function startEngine(
   const backups = new Backups(join(dataDir, 'backups'))
   const workspaces = new Workspaces(store, backups, join(dataDir, 'workspaces'))
   const context = new Context(store, join(dataDir, 'context'))
-  const runner = new Runner({ store, workspaces, context, decisions, adapters, logDir, ...options })
-  const addAccount = ({ home, ...account }: Params<'account.add'>): Account => {
+  const runner = new Runner({ store, workspaces, context, decisions, adapters, secrets, logDir, ...options })
+  const saveKey = async ({ id, family }: Pick<Account, 'id' | 'family'>, secret: string) => {
+    const pattern = adapters[family].keyPattern
+    if (!pattern) throw new RequestError('invalid', `${FAMILY_NAMES[family]} cannot use an API key here yet`)
+    if (!pattern.test(secret)) throw new RequestError('invalid', `This is not an API key for ${FAMILY_NAMES[family]}`)
+    await secrets.save(id, secret)
+  }
+  const changeAccount = async ({ id, budget, secret }: Params<'account.change'>): Promise<Account> => {
+    const account = store.getAccount(id)
+    if (account.kind !== 'key') throw new RequestError('invalid', `"${account.label}" is a login and has no budget`)
+    if (secret) await saveKey(account, secret)
+    if (budget) store.setBudget(id, budget)
+    return store.getAccount(id)
+  }
+  const addAccount = async ({ home, key, ...account }: Params<'account.add'>): Promise<Account> => {
+    if (key) {
+      await saveKey(account, key.secret)
+      const folder = join(dataDir, 'accounts', account.id)
+      mkdirSync(folder, { recursive: true, mode: 0o700 })
+      return store.addAccount({ ...account, home: folder, budget: key.budget })
+    }
     if (adapters[account.family].hasOneLogin) {
       const other = store.listAccounts().find((a) => a.family === account.family && a.id !== account.id)
       if (!other) return store.addAccount({ ...account, home: null })
@@ -41,7 +61,7 @@ export async function startEngine(
     return store.addAccount({ ...account, home: folder })
   }
   const token = randomBytes(32).toString('base64url')
-  const server = await startServer({ store, context, decisions, runner, workspaces, addAccount }, token)
+  const server = await startServer({ store, context, decisions, runner, workspaces, addAccount, changeAccount }, token)
   const info: EngineInfo = { url: server.url, token, pid: process.pid }
 
   // Apps on this computer read this file to find the engine. Replaced in one step, so nobody reads half of it.

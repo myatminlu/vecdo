@@ -54,11 +54,22 @@ export async function findTask(client: EngineClient, name?: string): Promise<Tas
 export const leftOf = ({ info }: Account, model = info?.models.find((m) => m.isDefault)?.id ?? null) =>
   percentLeft(info?.limits ?? [], model)
 
-/** Stays with the agent of the first account, because agents differ more than accounts. */
+/**
+ * The accounts to choose from when the user does not say one. Never an API key, because it costs money. Stays with the
+ * agent of the first account, because agents differ more than accounts.
+ */
+export function usualAccounts(accounts: Account[]): Account[] {
+  const logins = accounts.filter((a) => a.kind === 'login')
+  return logins.filter((a) => a.family === logins[0]?.family)
+}
+
 export async function accountWithMostLeft(client: EngineClient, accounts: Account[]): Promise<Account> {
-  const same = accounts.filter((a) => a.family === accounts[0]?.family)
+  const same = usualAccounts(accounts)
+  if (same.length === 0 && accounts.length > 0) throw new Error(ONLY_KEYS)
   return mostLeft(await Promise.all(same.map((a) => client.request('account.check', { id: a.id }).catch(() => a))))
 }
+
+export const ONLY_KEYS = 'There are only API keys, and they cost money. Say which one to use.'
 
 export function mostLeft(accounts: Account[]): Account {
   const [best] = accounts.filter((a) => a.info?.signedIn).sort((a, b) => leftOf(b) - leftOf(a))

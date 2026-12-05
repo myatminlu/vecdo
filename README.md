@@ -15,6 +15,7 @@ ln -s "$PWD/apps/cli/bin/vecdo.js" ~/.local/bin/vecdo   # any folder in your PAT
 vecdo accounts add claude "Main" --default   # the login you already have
 vecdo accounts add claude "Second"           # another one, opens the browser
 vecdo accounts add antigravity "Google"      # the login of the Antigravity CLI, there is only one
+vecdo accounts add claude "Key" --key --budget 20   # an API key with 20 US dollars a month
 vecdo accounts                               # what is left on each
 
 cd your-repository
@@ -55,6 +56,10 @@ Agents work without asking in their own workspace, which is a git worktree with 
 - **A copy before every message.** The files and all branches are saved in `~/vecdo/backups`, outside the project. `vecdo undo` puts the files of a task back. Ignored files, like `node_modules` or `.env`, are not part of it.
 
 Antigravity can pay with AI credits when the plan is used up. Vecdo turns that off for its tasks, whatever is set in the Antigravity app.
+
+An API key costs money with every message, so Vecdo never picks one by itself, also not at a limit. The key is kept in the keychain of macOS, and the CLI reads it from there, so it is not in the environment of what the agent runs. All tasks together stop when the budget of the month is used up. What was spent is the estimate of the CLI, so set a spend limit in the Claude Console as well.
+
+The settings of a repository count for the agents, as in the CLIs themselves, so only add repositories you trust. One of these settings could send a login or a key to another server; Vecdo stops that for Claude Code.
 
 ## What agents know
 

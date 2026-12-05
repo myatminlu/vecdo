@@ -8,6 +8,8 @@ export const PROTOCOL_VERSION = 1
 // Clients create the ids, so a request that is repeated after a lost connection is not done twice.
 const Id = z.uuid()
 const Name = z.string().trim().min(1).max(200)
+const Secret = z.string().trim().min(1).max(500)
+const Budget = z.number().positive().max(100_000)
 
 // ---- Events ----
 
@@ -21,6 +23,8 @@ export const AgentEvent = z.discriminatedUnion('type', [
   z.object({ type: z.literal('text.delta'), text: z.string() }),
   z.object({ type: z.literal('tool.started'), id: z.string(), kind: ToolKind, title: z.string() }),
   z.object({ type: z.literal('tool.finished'), id: z.string(), ok: z.boolean() }),
+  // What an API key was charged since the last event of this kind, in US dollars. The CLI estimates it.
+  z.object({ type: z.literal('cost'), usd: z.number().positive() }),
   // Something the user should know, while the work goes on.
   z.object({ type: z.literal('notice'), text: z.string() }),
   z.object({ type: z.literal('turn.finished') }),
@@ -61,7 +65,7 @@ export type ChatEvent = z.infer<typeof ChatEvent>
 // ---- Decisions ----
 
 /** `question`: the agent wants to know something. The others: it wants to do something that cannot be undone. */
-export const DecisionCategory = z.enum(['question', 'push', 'publish', 'deploy', 'data', 'history'])
+export const DecisionCategory = z.enum(['question', 'push', 'publish', 'deploy', 'data', 'history', 'secret'])
 export type DecisionCategory = z.infer<typeof DecisionCategory>
 
 export const DecisionOption = z.object({ label: z.string(), description: z.string().nullable() })
@@ -134,6 +138,12 @@ export const Account = z.object({
   label: z.string(),
   /** The folder where the CLI keeps this login. `null` is the CLI's own default folder. */
   home: z.string().nullable(),
+  /** A login uses a plan. A key costs money for every message, so it is never used without being chosen. */
+  kind: z.enum(['login', 'key']),
+  /** What may be spent with a key in a calendar month, in US dollars. */
+  budget: z.number().nullable(),
+  /** What was spent with it in this month. */
+  spent: z.number(),
   createdAt: z.int(),
   /** The answer of the last check, `null` before the first one. */
   info: AccountInfo.nullable(),
@@ -225,9 +235,20 @@ export const methods = {
   },
   'settings.get': { params: z.object({}), result: Settings },
   'settings.set': { params: Settings.partial(), result: Settings },
-  /** Without `home` the account gets a new folder and has to sign in. */
+  /** Without `home` the account gets a new folder and has to sign in. With `key` it uses an API key instead. */
   'account.add': {
-    params: z.object({ id: Id, family: Family, label: Name, home: z.string().nullable().optional() }),
+    params: z.object({
+      id: Id,
+      family: Family,
+      label: Name,
+      home: z.string().nullable().optional(),
+      key: z.object({ secret: Secret, budget: Budget }).optional(),
+    }),
+    result: Account,
+  },
+  /** Changes the monthly budget of an API key, or replaces the key. */
+  'account.change': {
+    params: z.object({ id: Id, budget: Budget.optional(), secret: Secret.optional() }),
     result: Account,
   },
   'account.list': { params: z.object({}), result: z.array(Account) },

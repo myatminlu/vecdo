@@ -31,7 +31,8 @@ async function setup({ delayMs = 0, accounts = ['Parrot', 'Magpie'], claude = ec
   git('-c', 'user.name=T', '-c', 'user.email=t@example.com', 'commit', '--quiet', '-m', 'First')
 
   const echo = echoAdapter({ delayMs })
-  const start = () => startEngine(join(folder, 'data'), { echo, claude, codex: echo, antigravity: echo })
+  const secrets = { save: async () => {}, command: () => 'echo key' }
+  const start = () => startEngine(join(folder, 'data'), { echo, claude, codex: echo, antigravity: echo }, { secrets })
   const engines = [await start()]
   onTestFinished(async () => {
     for (const engine of engines) await engine.close()
@@ -364,6 +365,39 @@ test.each([40, 57, 71, 90])('long Burmese text stays in its lines, %i columns', 
   expect(all.match(/for commands/g)).toHaveLength(1)
   expect(all.match(/What should be done/g)).toBeNull()
   expect(all.replace(/\s+/g, ' ')).toContain(words.repeat(3).trim())
+})
+
+test('an API key is shown with its budget and is never used without being chosen', async () => {
+  const echo = echoAdapter({ delayMs: 0 })
+  const claude: AgentAdapter = {
+    ...echo,
+    keyPattern: /^sk-/,
+    run: (input) => ({
+      stop: () => {},
+      events: (async function* () {
+        yield { type: 'cost' as const, usd: 1.5 }
+        yield* echo.run(input).events
+      })(),
+    }),
+  }
+  const { open, connect, add } = await setup({ accounts: [], claude })
+  const key = { secret: 'sk-1', budget: 10 }
+  await (await connect()).request('account.add', { id: randomUUID(), family: 'claude', label: 'Company', key })
+  const alone = await open()
+  await alone.sees('There are only API keys, and they cost money.')
+  await alone.sees('no account chosen')
+
+  await add('claude', 'Plan')
+  const { terminal, sees, send } = await open()
+  await sees('Claude Plan · Echo')
+  await send('/account')
+  await sees(/Claude Company +API key, costs money · \$10\.00 of \$10\.00 left this month/)
+  terminal.type('comp')
+  terminal.type(ENTER)
+  await sees('Claude Company · Echo · API key, $10.00 left')
+  await send('hello')
+  await sees(/Done in \ds · \$1\.50/)
+  await sees('API key, $8.50 left')
 })
 
 test('without accounts the screen says what to do', async () => {

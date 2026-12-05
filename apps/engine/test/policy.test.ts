@@ -64,6 +64,7 @@ test.each([
   ['history', 'git filter-branch --all'],
   ['history', 'git reflog expire --expire=now --all && git gc --prune=now'],
   ['history', 'git stash clear'],
+  ['secret', '/usr/bin/security find-generic-password -s Vecdo -w'],
   ['history', 'git fetch . HEAD:main'],
 ])('asks (%s): %s', (category, command) => {
   expect(concernOf(command, '/')).toMatchObject({ category })

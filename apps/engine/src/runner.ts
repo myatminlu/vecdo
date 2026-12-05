@@ -23,6 +23,7 @@ import {
   wentOnWithoutYou,
   withoutConversation,
 } from './instructions.ts'
+import type { Secrets } from './secrets.ts'
 import type { Store } from './store.ts'
 import { gitCommonDir, type Workspaces } from './workspaces.ts'
 
@@ -48,6 +49,7 @@ export class Runner {
   readonly #context: Context
   readonly #decisions: Decisions
   readonly #adapters: Adapters
+  readonly #secrets: Secrets
   readonly #logDir: string
   readonly #silenceMs: number
   readonly #running = new Map<string, Running>()
@@ -59,6 +61,7 @@ export class Runner {
     context: Context
     decisions: Decisions
     adapters: Adapters
+    secrets: Secrets
     logDir: string
     silenceMs?: number | undefined
   }) {
@@ -67,6 +70,7 @@ export class Runner {
     this.#context = parts.context
     this.#decisions = parts.decisions
     this.#adapters = parts.adapters
+    this.#secrets = parts.secrets
     this.#logDir = parts.logDir
     this.#silenceMs = parts.silenceMs ?? SILENCE_MS
   }
@@ -75,7 +79,8 @@ export class Runner {
   async check(id: string): Promise<Account> {
     const account = this.#store.getAccount(id)
     try {
-      return this.#store.saveAccountInfo(id, await this.#adapters[account.family].check(account))
+      const keyCommand = account.kind === 'key' ? this.#secrets.command(id) : null
+      return this.#store.saveAccountInfo(id, await this.#adapters[account.family].check(account, keyCommand))
     } catch (error) {
       if (error instanceof RequestError) throw error
       throw new RequestError('internal', `${account.label} could not be checked: ${(error as Error).message}`)
@@ -84,6 +89,8 @@ export class Runner {
 
   async login(id: string): Promise<Account> {
     const account = this.#store.getAccount(id)
+    if (account.kind === 'key')
+      throw new RequestError('invalid', `"${account.label}" uses an API key, it has no sign-in`)
     await this.#adapters[account.family].login(account)
     const checked = await this.check(id)
     if (!checked.info?.signedIn) throw new RequestError('unauthorized', `${account.label} is still not signed in`)
@@ -105,7 +112,7 @@ export class Runner {
     const log = createWriteStream(join(this.#logDir, `${turn.id}.jsonl`), { mode: 0o600 })
     log.on('error', (error) => console.error(`The log of turn ${turn.id} is incomplete`, error))
     const input = {
-      ...{ model: params.model, cwd, writable, instructions: '', withoutConversation: '' },
+      ...{ model: params.model, cwd, writable, key: null, instructions: '', withoutConversation: '' },
       log: (line: string) => void log.write(`${line}\n`),
       ask: (question: Question) => this.#decisions.ask(turn, question),
       permit: (command: string, folder?: string) => this.#decisions.permit(turn, command, cwd, folder),
@@ -280,6 +287,10 @@ export class Runner {
     let end: TurnEvent = { type: 'turn.failed', reason: 'crashed', message: 'The agent ended without a result' }
     let worked = false
     let hung = false
+    const overBudget = this.#overBudget(input.account.id)
+    if (overBudget) return { end: overBudget, worked, hung }
+    const { id, kind, budget, spent } = this.#store.getAccount(input.account.id)
+    const key = kind === 'key' ? { command: this.#secrets.command(id), left: (budget ?? 0) - spent } : null
     const busy = new Set<string>()
     const timer = setTimeout(() => {
       if (busy.size > 0) return void timer.refresh()
@@ -298,6 +309,7 @@ export class Runner {
     try {
       running.run = this.#adapters[input.account.family].run({
         ...input,
+        key,
         log: (line) => {
           timer.refresh()
           input.log(line)
@@ -313,21 +325,37 @@ export class Runner {
         }
         if (event.type === 'tool.started' && (event.kind === 'command' || event.kind === 'other')) busy.add(event.id)
         if (event.type === 'tool.finished') busy.delete(event.id)
-        if (event.type !== 'session.started' && event.type !== 'notice') worked = true
+        if (!['session.started', 'notice', 'cost'].includes(event.type)) worked = true
         this.#store.append(turn, event)
+        // Other tasks spend from the same budget.
+        if (event.type === 'cost' && this.#overBudget(id)) running.run?.stop()
       }
     } catch (error) {
       end = { type: 'turn.failed', reason: 'crashed', message: error instanceof Error ? error.message : String(error) }
     }
     clearTimeout(timer)
     running.run = null
+    if (end.type === 'turn.failed') end = this.#overBudget(id) ?? end
     return { end, worked, hung }
   }
 
-  /** The account of the same family with the most left for the model, or nothing. */
+  /** The failure of a turn whose API key has nothing left for this month. */
+  #overBudget(accountId: string): Failure | null {
+    const { kind, label, budget, spent } = this.#store.getAccount(accountId)
+    if (kind !== 'key' || spent < (budget ?? 0)) return null
+    return {
+      type: 'turn.failed',
+      reason: 'limit',
+      message: `The budget of "${label}" for this month is used up ($${budget})`,
+    }
+  }
+
+  /** The account of the same family with the most left for the model, or nothing. Never an API key. */
   async #nextAccount({ account, model }: TurnInput, tried: Set<string>): Promise<Account | null> {
     if (!this.#store.getSettings().autoSwitch) return null
-    const others = this.#store.listAccounts().filter((a) => a.family === account.family && !tried.has(a.id))
+    const others = this.#store
+      .listAccounts()
+      .filter((a) => a.kind === 'login' && a.family === account.family && !tried.has(a.id))
     const checked = await Promise.all(others.map(({ id }) => this.check(id).catch(() => null)))
     // A model that the first account does not list either is one the CLI knows under another name.
     const own = this.#store.getAccount(account.id).info ?? (await this.check(account.id).catch(() => null))?.info

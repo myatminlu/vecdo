@@ -3,10 +3,10 @@ import { resolve } from 'node:path'
 import { parseArgs } from 'node:util'
 import type { EngineClient } from '@vecdo/client'
 import { type Account, type Chat, CONTINUE, Family, type Workspace } from '@vecdo/protocol'
-import { parseAnswer } from './answer.ts'
+import { parseAnswer, readSecret } from './answer.ts'
 import { editText } from './edit.ts'
 import { stopEngine, useEngine } from './engine.ts'
-import { bold, dim, follow, printAccounts, printDecision } from './print.ts'
+import { bold, describeBudget, dim, follow, printAccounts, printDecision } from './print.ts'
 import { accountWithMostLeft, createTask, defaultModel, findTask, listTasks, projectAt, taskName } from './tasks.ts'
 import { openApp } from './ui/app.ts'
 
@@ -19,6 +19,10 @@ ${bold('vecdo')}: run coding agents on all your accounts
   vecdo accounts add claude "Work"        add an account and sign in with the browser
   vecdo accounts add codex "Work"
   vecdo accounts add antigravity "Google" there is one login for this computer
+  vecdo accounts add claude "Key" --key --budget 20
+                                          an API key, with US dollars per month. Never used unless you choose it
+  vecdo accounts budget <account> 30      change what may be spent with a key in a month
+  vecdo accounts key <account>            replace the key
   vecdo accounts login <account>          sign in again
   vecdo auto-switch on                    at a limit, go on with the account that has the most left
   vecdo auto-switch off
@@ -49,6 +53,8 @@ Options
   -p, --project <path>   the repository of a new task, instead of the current folder
       --default          for "accounts add": the login you already have in the terminal
       --home <folder>    for "accounts add": a login folder you already have
+      --key              for "accounts add": use an API key instead of a login
+      --budget <dollars> for "accounts add --key": what may be spent with it in a month
       --all              for "edit rules": all projects
 `
 
@@ -59,6 +65,8 @@ const OPTIONS = {
   default: { type: 'boolean' },
   home: { type: 'string' },
   all: { type: 'boolean' },
+  key: { type: 'boolean' },
+  budget: { type: 'string' },
   help: { type: 'boolean', short: 'h' },
 } as const
 
@@ -76,7 +84,18 @@ function readArguments() {
 const commands: Record<string, (client: EngineClient, args: string[]) => Promise<void>> = {
   async accounts(client, [action, ...rest]) {
     if (action === 'add') return addAccount(client, rest)
-    if (action === 'login') return signIn(client, pickAccount(await client.request('account.list', {}), rest[0]))
+    const pick = async () => pickAccount(await client.request('account.list', {}), rest[0])
+    if (action === 'login') return signIn(client, await pick())
+    if (action === 'budget') {
+      const { id } = await pick()
+      const changed = await client.request('account.change', { id, budget: readBudget(rest[1]) })
+      return console.log(`${changed.label}: ${describeBudget(changed).text}.`)
+    }
+    if (action === 'key') {
+      const { id, label } = await pick()
+      await client.request('account.change', { id, secret: await readSecret(`New API key for ${label}: `) })
+      return console.log(`Saved the new key of ${label} in the keychain.`)
+    }
     if (action) throw new Error(`Unknown: accounts ${action}`)
     await showAccounts(client)
   },
@@ -254,11 +273,27 @@ async function showAccounts(client: EngineClient): Promise<void> {
 async function addAccount(client: EngineClient, [agent, label]: string[]): Promise<void> {
   const family = Family.safeParse(agent)
   if (!family.success || !label) throw new Error('Say which agent and a name: vecdo accounts add claude "Work"')
+  if (options.key) return addKey(client, family.data, label)
   const home = options.default ? { home: null } : options.home ? { home: resolve(options.home) } : {}
   const account = await client.request('account.add', { id: randomUUID(), family: family.data, label, ...home })
   const { info } = await client.request('account.check', { id: account.id })
   if (info?.signedIn) console.log(`Added ${account.family} ${label}, signed in${as(info.email)}.`)
   else await signIn(client, account)
+}
+
+async function addKey(client: EngineClient, family: Family, label: string): Promise<void> {
+  const budget = readBudget(options.budget)
+  const secret = await readSecret('API key (it is not shown): ')
+  const account = await client.request('account.add', { id: randomUUID(), family, label, key: { secret, budget } })
+  console.log(`Added ${family} ${label}. ${describeBudget(account).text}.`)
+  console.log(dim('The key is in the keychain of this computer. Vecdo only uses it for tasks where you choose it.'))
+  console.log(dim('What was spent is an estimate, so set a spend limit in the console of the provider as well.'))
+}
+
+function readBudget(text = ''): number {
+  const budget = Number(text.replace(/^\$/, ''))
+  if (!(budget > 0)) throw new Error('Say how many US dollars may be spent with the key in a month, like: --budget 20')
+  return budget
 }
 
 /** Not every CLI says who is signed in. */

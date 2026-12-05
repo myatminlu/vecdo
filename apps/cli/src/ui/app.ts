@@ -28,8 +28,19 @@ import {
 } from '@vecdo/protocol'
 import { parseAnswer } from '../answer.ts'
 import { editText } from '../edit.ts'
-import { describeLimit } from '../print.ts'
-import { createTask, defaultModel, leftOf, listTasks, mostLeft, projectAt, type Task, taskName } from '../tasks.ts'
+import { describeBudget, describeLimit, dollars } from '../print.ts'
+import {
+  createTask,
+  defaultModel,
+  leftOf,
+  listTasks,
+  mostLeft,
+  ONLY_KEYS,
+  projectAt,
+  type Task,
+  taskName,
+  usualAccounts,
+} from '../tasks.ts'
 import { ends, header, Lines, Picker, Prompt } from './parts.ts'
 import { amber, blue, bold, quiet, red, strongAmber, strongBlue } from './theme.ts'
 import { duration, Transcript } from './transcript.ts'
@@ -201,11 +212,9 @@ class App {
 
   #footer(width: number): string[] {
     const account = this.#account
-    const left = account ? Math.round(leftOf(account, this.#model)) : 0
-    const leftText = account?.info?.limits.length ? `${left}% left` : ''
     const who = account
-      ? [this.#nameOf(account.id), this.#modelName(), left <= 10 ? amber(leftText) : leftText].filter(Boolean)
-      : ['looking for the account with the most left']
+      ? [this.#nameOf(account.id), this.#modelName(), this.#leftOf(account)].filter(Boolean)
+      : [usualAccounts(this.#accounts).length ? 'looking for the account with the most left' : 'no account chosen']
     const others = this.#waiting.filter((d) => d.chatId !== this.#task?.chat.id).length
     const task = this.#task ? taskName(this.#task.workspace) : 'new task'
     const right = others ? amber(`${others} waiting · /decisions`) : quiet('? for help')
@@ -213,6 +222,17 @@ class App {
       ends(`  ${quiet(who.join(' · '))}`, `${quiet(task)}  `, width),
       ends(quiet('  / for commands'), `${right}  `, width),
     ]
+  }
+
+  #leftOf(account: Account): string {
+    if (account.kind === 'key') {
+      const { left, isLow } = describeBudget(account)
+      const text = `API key, ${dollars(left)} left`
+      return isLow ? amber(text) : text
+    }
+    if (!account.info?.limits.length) return ''
+    const left = Math.round(leftOf(account, this.#model))
+    return left <= 10 ? amber(`${left}% left`) : `${left}% left`
   }
 
   get #queued(): string[] {
@@ -439,14 +459,15 @@ class App {
   /** Asks all CLIs what is left, and takes the best account of the same agent as the first one. */
   async #chooseAccount(): Promise<void> {
     if (this.#accounts.length === 0) return
-    const family = this.#accounts[0]?.family
-    const checks = this.#accounts.map((account) => ({ family: account.family, done: this.#check(account.id) }))
+    const usual = usualAccounts(this.#accounts).map(({ id }) => id)
+    const checks = this.#accounts.map(({ id }) => ({ id, done: this.#check(id) }))
     this.#checked = Promise.all(checks.map(({ done }) => done))
-    await Promise.all(checks.filter((check) => check.family === family).map(({ done }) => done))
+    await Promise.all(checks.filter(({ id }) => usual.includes(id)).map(({ done }) => done))
     try {
       // The user may have opened a task or chosen an account in the meantime.
       if (this.#account) return
-      const best = mostLeft(this.#accounts.filter((account) => account.family === family))
+      if (usual.length === 0) throw new Error(`${ONLY_KEYS} /account`)
+      const best = mostLeft(this.#accounts.filter(({ id }) => usual.includes(id)))
       this.#use(best, await defaultModel(this.#client, best))
     } catch (error) {
       this.#complain(error)
@@ -571,7 +592,12 @@ class App {
   async #pickAccount(): Promise<void> {
     const { autoSwitch } = await this.#client.request('settings.get', {})
     await Promise.race([this.#checked, sleep(LOOK_MS)])
-    const items = this.#accounts.map(({ id, info }) => {
+    const items = this.#accounts.map((account) => {
+      const { id, info } = account
+      if (account.kind === 'key') {
+        const description = `API key, costs money · ${describeBudget(account).text}`
+        return { value: id, label: this.#nameOf(id), description }
+      }
       const all = info?.limits ?? []
       const general = all.filter(({ model }) => model === null)
       const limits = (general.length > 0 ? general : all).map(describeLimit)

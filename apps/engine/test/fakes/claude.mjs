@@ -1,6 +1,6 @@
 // Behaves like the parts of the Claude CLI that the engine uses. The message and the name of the login folder decide
 // what happens.
-import { spawn } from 'node:child_process'
+import { execSync, spawn } from 'node:child_process'
 import { appendFileSync, existsSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { createInterface } from 'node:readline'
@@ -17,9 +17,18 @@ if (args[0] === 'auth' && args[1] === 'login') {
   process.exit(0)
 }
 
+// An API key comes from a command in the settings. The cost belongs to the conversation, also in the next process.
+const settings = JSON.parse(args.includes('--settings') ? args[args.indexOf('--settings') + 1] : '{}')
+const key = settings.apiKeyHelper && execSync(settings.apiKeyHelper).toString().trim()
+const bill = () => (existsSync(`${transcript}.cost`) ? Number(readFileSync(`${transcript}.cost`, 'utf8')) : 0)
+
 const answers = {
   initialize: () => ({
-    account: signedIn ? { email: 'someone@example.com', subscriptionType: 'Claude Max' } : { tokenSource: 'none' },
+    account: key
+      ? { tokenSource: 'apiKeyHelper' }
+      : signedIn
+        ? { email: 'someone@example.com', subscriptionType: 'Claude Max' }
+        : { tokenSource: 'none' },
     models: [
       { value: 'default', resolvedModel: 'claude-opus-5-5', displayName: 'Default (recommended)' },
       { value: 'opus', resolvedModel: 'claude-opus-5-5', displayName: 'Opus 5.5' },
@@ -29,7 +38,7 @@ const answers = {
   get_usage: () => {
     const percent = limited ? 100 : Number(/-(\d+)$/.exec(home)?.[1] ?? 0)
     const limit = { kind: 'weekly_all', group: 'weekly', percent, resets_at: '2099-01-01T00:00:00+00:00', scope: null }
-    return { rate_limits: signedIn ? { limits: [limit] } : null }
+    return { session: { total_cost_usd: bill() }, rate_limits: signedIn && !key ? { limits: [limit] } : null }
   },
 }
 
@@ -46,7 +55,7 @@ if (option('--session-id') && existsSync(transcript)) {
 }
 
 const end = (result, is_error = false) =>
-  say({ type: 'result', subtype: 'success', is_error, result, session_id: session })
+  say({ type: 'result', subtype: 'success', is_error, result, session_id: session, total_cost_usd: bill() })
 const text = (value) => {
   say({
     type: 'stream_event',
@@ -68,6 +77,17 @@ const askUs = (tool_name, input) =>
     say({ type: 'control_request', request_id, request: { subtype: 'can_use_tool', tool_name, input } })
   })
 
+/** Every step is one answer of the model, and all but the last one use a tool. */
+async function spend(usd, steps) {
+  for (let step = 1; step <= steps; step++) {
+    writeFileSync(`${transcript}.cost`, String(bill() + usd))
+    text(`step ${step} `)
+    if (step < steps) say({ type: 'user', parent_tool_use_id: null, message: { content: [] } })
+    await new Promise((resolve) => setTimeout(resolve, 150))
+  }
+  end('ok')
+}
+
 for await (const line of createInterface({ input: process.stdin })) {
   const message = JSON.parse(line)
   if (message.type === 'control_response') {
@@ -76,8 +96,10 @@ for await (const line of createInterface({ input: process.stdin })) {
   }
   if (message.type === 'control_request') {
     const { subtype } = message.request
-    if (subtype === 'interrupt') end('interrupted', true)
-    else say({ type: 'control_response', response: { request_id: message.request_id, response: answers[subtype]() } })
+    if (subtype === 'interrupt') {
+      end('interrupted', true)
+      process.exit(0)
+    } else say({ type: 'control_response', response: { request_id: message.request_id, response: answers[subtype]() } })
     continue
   }
   const request = message.message.content
@@ -98,6 +120,11 @@ for await (const line of createInterface({ input: process.stdin })) {
       text(behavior === 'allow' ? 'it ran' : reason)
       end('ok')
     })
+  } else if (key === 'sk-ant-wrong') {
+    say({ type: 'system', subtype: 'api_retry', attempt: 3, error_status: 401, error: 'authentication_failed' })
+  } else if (request.startsWith('spend ')) {
+    const [, usd, steps] = request.split(' ').map(Number)
+    spend(usd, steps)
   } else if (request === 'environment') {
     text(JSON.stringify(Object.keys(process.env).filter((name) => /CLAUDE|ANTHROPIC|OPENAI|CODEX|VECDO/.test(name))))
     end('ok')

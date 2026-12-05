@@ -355,6 +355,10 @@ const RULES: Record<string, Rule> = {
   gcloud: cloud,
   az: cloud,
   ssh: otherComputer,
+  security: when([
+    /^(find-(generic|internet)-password|dump-keychain|export)\b/,
+    { category: 'secret', title: 'Read a password from the keychain?' },
+  ]),
   scp: copy,
   rsync: copy,
   dropdb: () => sql,
