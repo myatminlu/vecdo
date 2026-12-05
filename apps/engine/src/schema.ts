@@ -19,6 +19,8 @@ export const accounts = sqliteTable('account', {
     .notNull()
     .default('login'),
   budget: real(),
+  /** The last 4 letters of an API key. The key itself is in the keychain. */
+  keyHint: text('key_hint'),
   createdAt: integer('created_at').notNull(),
   info: text({ mode: 'json' }).$type<AccountInfo>(),
   checkedAt: integer('checked_at'),

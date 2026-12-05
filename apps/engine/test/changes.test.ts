@@ -208,6 +208,22 @@ test('decisions of older versions get the account that their turn ended with', (
   expect(store.listDecisions({})).toMatchObject([{ id: decision, accountId: account }])
 })
 
+test('a chat gets another title, and watching clients hear it', async () => {
+  const { client, changes } = await setup()
+  const { chat, workspace } = await newChat(client)
+  changes.length = 0
+  const renamed = await client.request('chat.rename', { id: chat.id, title: '  Upgrade Next.js ' })
+  expect(renamed).toMatchObject({ id: chat.id, title: 'Upgrade Next.js', status: 'new' })
+  await until(() => expect(changes).toEqual([{ kind: 'chat', chat: renamed }]))
+  expect(await client.request('chat.list', {})).toEqual([renamed])
+  // The task keeps its branch and folder.
+  expect(await client.request('workspace.list', {})).toEqual([workspace])
+  await expect(client.request('chat.rename', { id: chat.id, title: '  ' })).rejects.toMatchObject({ code: 'invalid' })
+  await expect(client.request('chat.rename', { id: randomUUID(), title: 'Nothing' })).rejects.toMatchObject({
+    code: 'not_found',
+  })
+})
+
 test('what is left of an account is checked again after it has worked', async () => {
   const { client, changes } = await setup()
   const accountId = await addAccount(client, 'echo')

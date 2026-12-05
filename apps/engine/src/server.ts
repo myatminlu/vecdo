@@ -135,6 +135,7 @@ class Connection {
       'workspace.apply': ({ id, keep }) => workspaces.apply(id, keep),
       'chat.create': (params) => store.createChat(params),
       'chat.list': ({ workspaceId }) => store.listChats(workspaceId),
+      'chat.rename': ({ id, title }) => store.renameChat(id, title),
       'chat.watch': (params) => this.#watch(params),
       'turn.start': (params) => runner.start(params),
       'turn.stop': ({ id }) => runner.stop(id, 'user'),

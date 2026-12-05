@@ -43,6 +43,9 @@ interface Options {
   defaultLogins?: boolean
 }
 
+/** The last 4 letters of an API key, which the screens show. Never more of it leaves the keychain. */
+const hintOf = (secret: string) => secret.slice(-4)
+
 /** Starts an engine that keeps everything it stores in `dataDir`. */
 export async function startEngine(
   dataDir: string,
@@ -98,7 +101,10 @@ export async function startEngine(
   const changeAccount = async ({ id, budget, secret }: Params<'account.change'>): Promise<Account> => {
     const account = store.usableAccount(id)
     if (account.kind !== 'key') throw new RequestError('invalid', `"${account.label}" is a login and has no budget`)
-    if (secret) await saveKey(account, secret)
+    if (secret) {
+      await saveKey(account, secret)
+      store.setKeyHint(id, hintOf(secret))
+    }
     if (budget) store.setBudget(id, budget)
     return store.getAccount(id)
   }
@@ -107,7 +113,7 @@ export async function startEngine(
       await saveKey(account, key.secret)
       const folder = join(dataDir, 'accounts', account.id)
       mkdirSync(folder, { recursive: true, mode: 0o700 })
-      return store.addAccount({ ...account, home: folder, budget: key.budget })
+      return store.addAccount({ ...account, home: folder, budget: key.budget, keyHint: hintOf(key.secret) })
     }
     if (adapters[account.family].hasOneLogin) {
       const other = store.listAccounts().find((a) => a.family === account.family && a.id !== account.id)
