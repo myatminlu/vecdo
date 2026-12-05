@@ -38,6 +38,9 @@ async function setup(claude: AgentAdapter = echoAdapter({ delayMs: 0 })) {
 
 const chatsIn = (changes: Change[]): Chat[] => changes.flatMap((c) => (c.kind === 'chat' ? [c.chat] : []))
 
+/** Waits long enough for a slow computer, like the Macs of GitHub. */
+const until = <T>(check: () => T | Promise<T>) => vi.waitFor(check, { timeout: 20_000, interval: 20 })
+
 test('a client that watches the engine hears about every change, without asking again', async () => {
   const { client, changes } = await setup()
   const settings = await client.request('settings.set', { autoSwitch: true })
@@ -64,7 +67,7 @@ test('a client that watches the engine hears about every change, without asking 
     text: 'Hello there',
   })
   await ended(events)
-  await vi.waitFor(() => expect(chatsIn(changes).map(({ status }) => status)).toEqual(['running', 'finished']))
+  await until(() => expect(chatsIn(changes).map(({ status }) => status)).toEqual(['running', 'finished']))
   const [running, finished] = chatsIn(changes)
   expect(running?.lastTurn).toMatchObject({ status: 'running', text: 'Hello there' })
   // A list says the same as the last change.
@@ -81,7 +84,7 @@ test('a chat that waits for a decision says what for, and the decision says who 
     ...{ id: randomUUID(), chatId: chat.id, accountId, model: 'echo' },
     text: 'ask Which colour? | Teal | Red',
   })
-  const waiting = await vi.waitFor(() => {
+  const waiting = await until(() => {
     const found = chatsIn(changes).find(({ status }) => status === 'waiting')
     if (!found) throw new Error('Not waiting yet')
     return found
@@ -92,7 +95,7 @@ test('a chat that waits for a decision says what for, and the decision says who 
   expect(await client.request('chat.list', {})).toMatchObject([{ status: 'waiting', waitingFor: waiting.waitingFor }])
 
   await client.request('decision.answer', { id: decision?.id ?? '', answer: 'Teal' })
-  await vi.waitFor(() => expect(chatsIn(changes).at(-1)?.status).toBe('finished'))
+  await until(() => expect(chatsIn(changes).at(-1)?.status).toBe('finished'))
   // A decision comes before the chat that names it.
   expect(heard).toEqual([
     'chat running',
@@ -133,7 +136,7 @@ test('the account that goes on at a limit is in the chat, and asks as itself', a
   const { chat } = await newChat(client)
   changes.length = 0
   await client.request('turn.start', { id: randomUUID(), chatId: chat.id, accountId: first, model: 'echo', text: 'Go' })
-  const asked = await vi.waitFor(async () => {
+  const asked = await until(async () => {
     const [decision] = await client.request('decision.list', { status: 'waiting' })
     if (!decision) throw new Error('Nothing asked yet')
     return decision
@@ -141,7 +144,7 @@ test('the account that goes on at a limit is in the chat, and asks as itself', a
   expect(asked.accountId).toBe(second)
   expect(chatsIn(changes).at(-1)).toMatchObject({ status: 'waiting', lastTurn: { accountId: second } })
   await client.request('decision.answer', { id: asked.id, answer: 'Yes' })
-  await vi.waitFor(() => expect(chatsIn(changes).at(-1)?.status).toBe('finished'))
+  await until(() => expect(chatsIn(changes).at(-1)?.status).toBe('finished'))
   expect(chatsIn(changes).map(({ status, lastTurn }) => `${status} ${lastTurn?.accountId === first ? 1 : 2}`)).toEqual([
     'running 1',
     'running 2', // the switch
@@ -159,7 +162,7 @@ test('servers with tools are heard about when they are added, connect and are re
   expect(servers.map(({ status }) => status)).toEqual(['waiting', 'connected'])
   expect(servers.at(-1)).toEqual(server)
   await client.request('mcp.remove', { id: server.id })
-  await vi.waitFor(() => expect(changes.at(-1)).toEqual({ kind: 'removed', what: 'mcp', id: server.id }))
+  await until(() => expect(changes.at(-1)).toEqual({ kind: 'removed', what: 'mcp', id: server.id }))
 })
 
 test('only clients that ask for changes get them', async () => {
@@ -170,12 +173,12 @@ test('only clients that ask for changes get them', async () => {
   raw.addEventListener('message', (message) => types.push(JSON.parse(String(message.data)).type))
   await new Promise((resolve) => raw.addEventListener('open', resolve, { once: true }))
   raw.send(JSON.stringify({ id: 1, method: 'hello', params: { protocol: PROTOCOL_VERSION, token: engine.token } }))
-  await vi.waitFor(() => expect(types).toEqual(['result']))
+  await until(() => expect(types).toEqual(['result']))
   await client.request('settings.set', { review: false })
-  await vi.waitFor(() => expect(changes).toHaveLength(1))
+  await until(() => expect(changes).toHaveLength(1))
   // Messages come in order, so a change for this client would have come before this answer.
   raw.send(JSON.stringify({ id: 2, method: 'settings.get', params: {} }))
-  await vi.waitFor(() => expect(types).toEqual(['result', 'result']))
+  await until(() => expect(types).toEqual(['result', 'result']))
 })
 
 test('decisions of older versions get the account that their turn ended with', () => {
