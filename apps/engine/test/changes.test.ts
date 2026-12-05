@@ -1,0 +1,205 @@
+import { randomUUID } from 'node:crypto'
+import { cpSync, readdirSync } from 'node:fs'
+import { join } from 'node:path'
+import { fileURLToPath } from 'node:url'
+import { type AgentEvent, type Change, type Chat, PROTOCOL_VERSION } from '@vecdo/protocol'
+import Database from 'better-sqlite3'
+import { drizzle } from 'drizzle-orm/better-sqlite3'
+import { migrate } from 'drizzle-orm/better-sqlite3/migrator'
+import { expect, onTestFinished, test, vi } from 'vitest'
+import type { AgentAdapter } from '../src/adapter.ts'
+import { echoAdapter } from '../src/adapters/echo.ts'
+import { startEngine } from '../src/engine.ts'
+import { Store } from '../src/store.ts'
+import { addAccount, collect, connect, ended, memorySecrets, newChat, temporaryFolder } from './helpers.ts'
+
+const NOTES = [process.execPath, fileURLToPath(new URL('fakes/notes-mcp.mjs', import.meta.url)), 'stdio']
+const MIGRATIONS = fileURLToPath(new URL('../drizzle', import.meta.url))
+
+/** An engine, and a client that watches it. `heard` has the changes and decisions in the order they came. */
+async function setup(claude: AgentAdapter = echoAdapter({ delayMs: 0 })) {
+  const echo = echoAdapter({ delayMs: 0 })
+  const engine = await startEngine(
+    join(temporaryFolder(), 'data'),
+    { echo, claude, codex: echo, antigravity: echo },
+    { secrets: memorySecrets() },
+  )
+  onTestFinished(() => engine.close())
+  const client = await connect(engine)
+  const changes: Change[] = []
+  const heard: string[] = []
+  client.onDecision((decision) => heard.push(`decision ${decision.status}`))
+  await client.watchEngine((change) => {
+    changes.push(change)
+    heard.push(change.kind === 'chat' ? `chat ${change.chat.status}` : change.kind)
+  })
+  return { engine, client, changes, heard }
+}
+
+const chatsIn = (changes: Change[]): Chat[] => changes.flatMap((c) => (c.kind === 'chat' ? [c.chat] : []))
+
+test('a client that watches the engine hears about every change, without asking again', async () => {
+  const { client, changes } = await setup()
+  const settings = await client.request('settings.set', { autoSwitch: true })
+  const accountId = await addAccount(client, 'echo', 'Parrot')
+  const checked = await client.request('account.check', { id: accountId })
+  const { project, workspace, chat } = await newChat(client)
+  expect(changes).toEqual([
+    { kind: 'settings', settings },
+    { kind: 'account', account: expect.objectContaining({ id: accountId, label: 'Parrot', info: null }) },
+    { kind: 'account', account: checked },
+    { kind: 'project', project },
+    { kind: 'workspace', workspace },
+    { kind: 'chat', chat },
+  ])
+  expect(chat).toMatchObject({ status: 'new', waitingFor: null, updatedAt: chat.createdAt })
+
+  changes.length = 0
+  const events = await collect(client, chat.id)
+  await client.request('turn.start', {
+    id: randomUUID(),
+    chatId: chat.id,
+    accountId,
+    model: 'echo',
+    text: 'Hello there',
+  })
+  await ended(events)
+  await vi.waitFor(() => expect(chatsIn(changes).map(({ status }) => status)).toEqual(['running', 'finished']))
+  const [running, finished] = chatsIn(changes)
+  expect(running?.lastTurn).toMatchObject({ status: 'running', text: 'Hello there' })
+  // A list says the same as the last change.
+  expect(await client.request('chat.list', {})).toEqual([finished])
+  expect(finished?.updatedAt).toBe(finished?.lastTurn?.endedAt)
+})
+
+test('a chat that waits for a decision says what for, and the decision says who asks', async () => {
+  const { client, changes, heard } = await setup()
+  const accountId = await addAccount(client, 'echo')
+  const { chat } = await newChat(client)
+  heard.length = 0
+  await client.request('turn.start', {
+    ...{ id: randomUUID(), chatId: chat.id, accountId, model: 'echo' },
+    text: 'ask Which colour? | Teal | Red',
+  })
+  const waiting = await vi.waitFor(() => {
+    const found = chatsIn(changes).find(({ status }) => status === 'waiting')
+    if (!found) throw new Error('Not waiting yet')
+    return found
+  })
+  const [decision] = await client.request('decision.list', { status: 'waiting' })
+  expect(decision).toMatchObject({ accountId, category: 'question', title: 'Which colour?' })
+  expect(waiting.waitingFor).toEqual({ decisionId: decision?.id, title: 'Which colour?', category: 'question' })
+  expect(await client.request('chat.list', {})).toMatchObject([{ status: 'waiting', waitingFor: waiting.waitingFor }])
+
+  await client.request('decision.answer', { id: decision?.id ?? '', answer: 'Teal' })
+  await vi.waitFor(() => expect(chatsIn(changes).at(-1)?.status).toBe('finished'))
+  // A decision comes before the chat that names it.
+  expect(heard).toEqual([
+    'chat running',
+    'decision waiting',
+    'chat waiting',
+    'decision answered',
+    'chat running',
+    'chat finished',
+  ])
+  const done = chatsIn(changes).at(-1)
+  expect(done?.waitingFor).toBeNull()
+  expect(done?.updatedAt).toBe(done?.lastTurn?.endedAt)
+})
+
+test('the account that goes on at a limit is in the chat, and asks as itself', async () => {
+  const limited: AgentAdapter = {
+    ...echoAdapter(),
+    run(input) {
+      return {
+        stop() {},
+        events: (async function* (): AsyncGenerator<AgentEvent> {
+          if (input.account.label === 'First') {
+            yield { type: 'turn.failed', reason: 'limit', message: 'You have hit your limit' }
+            return
+          }
+          const answer = await input.ask({ title: 'Go on?', detail: null, options: [], multiple: false })
+          yield { type: 'text.delta', text: answer }
+          yield { type: 'turn.finished' }
+        })(),
+      }
+    },
+  }
+  const { client, changes } = await setup(limited)
+  await client.request('settings.set', { autoSwitch: true })
+  const first = await addAccount(client, 'claude', 'First', temporaryFolder())
+  const second = await addAccount(client, 'claude', 'Second', temporaryFolder())
+  const { chat } = await newChat(client)
+  changes.length = 0
+  await client.request('turn.start', { id: randomUUID(), chatId: chat.id, accountId: first, model: 'echo', text: 'Go' })
+  const asked = await vi.waitFor(async () => {
+    const [decision] = await client.request('decision.list', { status: 'waiting' })
+    if (!decision) throw new Error('Nothing asked yet')
+    return decision
+  })
+  expect(asked.accountId).toBe(second)
+  expect(chatsIn(changes).at(-1)).toMatchObject({ status: 'waiting', lastTurn: { accountId: second } })
+  await client.request('decision.answer', { id: asked.id, answer: 'Yes' })
+  await vi.waitFor(() => expect(chatsIn(changes).at(-1)?.status).toBe('finished'))
+  expect(chatsIn(changes).map(({ status, lastTurn }) => `${status} ${lastTurn?.accountId === first ? 1 : 2}`)).toEqual([
+    'running 1',
+    'running 2', // the switch
+    'waiting 2',
+    'running 2',
+    'finished 2',
+  ])
+})
+
+test('servers with tools are heard about when they are added, connect and are removed', async () => {
+  const { client, changes } = await setup()
+  const server = await client.request('mcp.add', { id: randomUUID(), name: 'notes', command: NOTES })
+  expect(server.status).toBe('connected')
+  const servers = changes.flatMap((c) => (c.kind === 'mcp' ? [c.server] : []))
+  expect(servers.map(({ status }) => status)).toEqual(['waiting', 'connected'])
+  expect(servers.at(-1)).toEqual(server)
+  await client.request('mcp.remove', { id: server.id })
+  await vi.waitFor(() => expect(changes.at(-1)).toEqual({ kind: 'removed', what: 'mcp', id: server.id }))
+})
+
+test('only clients that ask for changes get them', async () => {
+  const { engine, client, changes } = await setup()
+  const raw = new WebSocket(engine.url)
+  onTestFinished(() => raw.close())
+  const types: string[] = []
+  raw.addEventListener('message', (message) => types.push(JSON.parse(String(message.data)).type))
+  await new Promise((resolve) => raw.addEventListener('open', resolve, { once: true }))
+  raw.send(JSON.stringify({ id: 1, method: 'hello', params: { protocol: PROTOCOL_VERSION, token: engine.token } }))
+  await vi.waitFor(() => expect(types).toEqual(['result']))
+  await client.request('settings.set', { review: false })
+  await vi.waitFor(() => expect(changes).toHaveLength(1))
+  // Messages come in order, so a change for this client would have come before this answer.
+  raw.send(JSON.stringify({ id: 2, method: 'settings.get', params: {} }))
+  await vi.waitFor(() => expect(types).toEqual(['result', 'result']))
+})
+
+test('decisions of older versions get the account that their turn ended with', () => {
+  const folder = temporaryFolder()
+  const older = join(folder, 'migrations')
+  for (const name of readdirSync(MIGRATIONS).filter((name) => !name.endsWith('_decision_account'))) {
+    cpSync(join(MIGRATIONS, name), join(older, name), { recursive: true })
+  }
+  const file = join(folder, 'data.db')
+  const sqlite = new Database(file)
+  migrate(drizzle({ client: sqlite }), { migrationsFolder: older })
+  const [account, project, workspace, chat, turn, decision] = Array.from({ length: 6 }, () => randomUUID())
+  sqlite.exec(`
+    INSERT INTO account (id, family, label, created_at) VALUES ('${account}', 'claude', 'Old', 1);
+    INSERT INTO project (id, name, path, created_at) VALUES ('${project}', 'shop', '/shop', 1);
+    INSERT INTO workspace (id, project_id, name, branch, path, created_at)
+      VALUES ('${workspace}', '${project}', 'old', 'vecdo/old', '/old', 1);
+    INSERT INTO chat (id, workspace_id, title, created_at) VALUES ('${chat}', '${workspace}', 'Old', 1);
+    INSERT INTO turn (id, chat_id, account_id, model, text, status, created_at)
+      VALUES ('${turn}', '${chat}', '${account}', 'm', 'Push it', 'finished', 1);
+    INSERT INTO decision (id, chat_id, turn_id, category, title, options, multiple, status, created_at)
+      VALUES ('${decision}', '${chat}', '${turn}', 'push', 'Push?', '[]', 0, 'dropped', 1);
+  `)
+  sqlite.close()
+  const store = new Store(file)
+  onTestFinished(() => store.close())
+  expect(store.listDecisions({})).toMatchObject([{ id: decision, accountId: account }])
+})

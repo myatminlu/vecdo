@@ -2,8 +2,10 @@ import { fileURLToPath } from 'node:url'
 import {
   type Account,
   type AccountInfo,
+  type Change,
   type Chat,
   type ChatEvent,
+  type ChatStatus,
   type Check,
   type Decision,
   type Family,
@@ -52,6 +54,16 @@ type NewAccount = Pick<Account, 'id' | 'family' | 'label' | 'home'> & {
   budget?: number | undefined
 }
 
+/** Events after which a chat looks different in a list: another status, another decision, another account. */
+const CHANGES_CHAT = new Set<TurnEvent['type']>([
+  'decision.asked',
+  'decision.answered',
+  'account.switched',
+  'turn.finished',
+  'turn.failed',
+  'turn.stopped',
+])
+
 /** The status of a turn after this event, when the event ends it. */
 function endStatus(event: TurnEvent): Turn['status'] | undefined {
   if (event.type === 'turn.finished') return 'finished'
@@ -66,6 +78,7 @@ export class Store {
   readonly #db: ReturnType<typeof drizzle>
   readonly #listeners = new Set<(event: ChatEvent) => void>()
   readonly #decisionListeners = new Set<(decision: Decision) => void>()
+  readonly #changeListeners = new Set<(change: Change) => void>()
 
   constructor(file: string) {
     this.#sqlite = new Database(file, { timeout: 500 })
@@ -105,6 +118,15 @@ export class Store {
     this.#decisionListeners.add(listener)
   }
 
+  /** The settings, accounts, projects, workspaces and chats, each time one of them has changed. */
+  onChange(listener: (change: Change) => void): void {
+    this.#changeListeners.add(listener)
+  }
+
+  #changed(change: Change): void {
+    for (const listener of this.#changeListeners) listener(change)
+  }
+
   getSettings(): Settings {
     const changed = this.#db.select().from(settings).all()
     // Going around a limit by itself may break the terms of a provider, so the user has to turn it on.
@@ -130,7 +152,9 @@ export class Store {
           .onConflictDoUpdate({ target: settings.key, set: { value } })
           .run()
     }
-    return this.getSettings()
+    const now = this.getSettings()
+    this.#changed({ kind: 'settings', settings: now })
+    return now
   }
 
   addAccount({ id, family, label, home, budget }: NewAccount): Account {
@@ -142,7 +166,13 @@ export class Store {
       .values({ id, family, label, home, kind, budget: budget ?? null, createdAt: Date.now() })
       .onConflictDoNothing()
       .run()
-    return this.getAccount(id)
+    return this.#accountChanged(id)
+  }
+
+  #accountChanged(id: string): Account {
+    const account = this.getAccount(id)
+    this.#changed({ kind: 'account', account })
+    return account
   }
 
   getAccount(id: string): Account {
@@ -163,11 +193,12 @@ export class Store {
 
   saveAccountInfo(id: string, info: AccountInfo): Account {
     this.#db.update(accounts).set({ info, checkedAt: Date.now() }).where(eq(accounts.id, id)).run()
-    return this.getAccount(id)
+    return this.#accountChanged(id)
   }
 
   setBudget(id: string, budget: number): void {
     this.#db.update(accounts).set({ budget }).where(eq(accounts.id, id)).run()
+    this.#accountChanged(id)
   }
 
   listAccounts(): Account[] {
@@ -182,7 +213,9 @@ export class Store {
       .values({ ...project, createdAt: Date.now() })
       .onConflictDoNothing()
       .run()
-    return found('project', project.path, this.#projects().where(eq(projects.path, project.path)).get())
+    const added = found('project', project.path, this.#projects().where(eq(projects.path, project.path)).get())
+    this.#changed({ kind: 'project', project: added })
+    return added
   }
 
   getProject(id: string): Project {
@@ -212,6 +245,7 @@ export class Store {
   addWorkspace(workspace: Omit<Workspace, 'createdAt'>): Workspace {
     const row = { ...workspace, createdAt: Date.now() }
     this.#db.insert(workspaces).values(row).run()
+    this.#changed({ kind: 'workspace', workspace: row })
     return row
   }
 
@@ -236,7 +270,13 @@ export class Store {
     this.getWorkspace(workspaceId)
     const row = { id, workspaceId, title, createdAt: Date.now(), continues }
     this.#db.insert(chats).values(row).onConflictDoNothing().run()
-    return this.getChat(id)
+    return this.#chatChanged(id)
+  }
+
+  #chatChanged(id: string): Chat {
+    const chat = this.getChat(id)
+    this.#changed({ kind: 'chat', chat })
+    return chat
   }
 
   findChat(id: string): Chat | undefined {
@@ -258,17 +298,40 @@ export class Store {
 
   #withActivity({ continues, ...chat }: typeof chats.$inferSelect): Chat {
     const ofChat = eq(turns.chatId, chat.id)
-    const lastTurn = this.#db.select().from(turns).where(ofChat).orderBy(desc(turns.createdAt)).limit(1).get()
+    const lastTurn = this.#db.select().from(turns).where(ofChat).orderBy(desc(turns.createdAt)).limit(1).get() ?? null
     const last = this.#db
       .select({ seq: max(events.seq) })
       .from(events)
       .where(eq(events.chatId, chat.id))
       .get()
+    // Only the running turn can wait. A turn that ends drops what it waited for.
+    const { id: decisionId, title, category } = decisions
+    const waiting = this.#db
+      .select({ decisionId, title, category })
+      .from(decisions)
+      .where(and(eq(decisions.chatId, chat.id), eq(decisions.status, 'waiting')))
+      .orderBy(asc(decisions.createdAt))
+      .limit(1)
+      .get()
+    const asked = this.#db
+      .select({ at: max(decisions.createdAt), answeredAt: max(decisions.answeredAt) })
+      .from(decisions)
+      .where(eq(decisions.chatId, chat.id))
+      .get()
+    const status: ChatStatus = !lastTurn
+      ? 'new'
+      : lastTurn.status === 'running' && waiting
+        ? 'waiting'
+        : lastTurn.status
+    const times = [chat.createdAt, lastTurn?.createdAt, lastTurn?.endedAt, asked?.at, asked?.answeredAt]
     const about = continues && {
       ...{ family: continues.family, title: continues.title },
       ...{ path: continues.path, updatedAt: continues.updatedAt },
     }
-    return { ...chat, lastTurn: lastTurn ?? null, lastSeq: last?.seq ?? 0, continues: about }
+    return {
+      ...{ ...chat, lastTurn, lastSeq: last?.seq ?? 0, status, waitingFor: waiting ?? null },
+      ...{ updatedAt: Math.max(...times.map((time) => time ?? 0)), continues: about },
+    }
   }
 
   listChats(workspaceId?: string): Chat[] {
@@ -351,12 +414,14 @@ export class Store {
       return this.#insertEvent(tx, turn, { type: 'turn.started', accountId, model, effort, text })
     })
     this.#publish(record)
+    this.#chatChanged(chatId)
     return turn
   }
 
   /** Adds an event to the log. An event that ends the turn also sets its status. */
   append(turn: Pick<Turn, 'id' | 'chatId' | 'accountId'>, event: TurnEvent): void {
     const dropped: string[] = []
+    let charged: string | null = null
     const record = this.#db.transaction((tx) => {
       const status = endStatus(event)
       if (status) {
@@ -376,6 +441,7 @@ export class Store {
       if (event.type === 'cost') {
         const cost = { accountId: current(), turnId: turn.id, at: Date.now(), usd: event.usd }
         tx.insert(costs).values(cost).run()
+        charged = cost.accountId
       }
       if (event.type === 'session.started') {
         const { id: accountId, family } = this.getAccount(current())
@@ -389,20 +455,28 @@ export class Store {
     })
     this.#publish(record)
     for (const id of dropped) this.#publishDecision(id)
+    if (charged) this.#accountChanged(charged)
+    if (CHANGES_CHAT.has(event.type)) this.#chatChanged(turn.chatId)
   }
 
+  /** Clients hear about the decision before anything that names it. */
   addDecision(
-    turn: Turn,
+    turn: Pick<Turn, 'id' | 'chatId' | 'accountId'>,
     decision: Pick<Decision, 'id' | 'category' | 'title' | 'detail' | 'options' | 'multiple'>,
   ): void {
-    const row = { ...decision, chatId: turn.chatId, turnId: turn.id, status: 'waiting' as const, createdAt: Date.now() }
-    this.#db.insert(decisions).values(row).run()
-    this.append(turn, { type: 'decision.asked', decisionId: decision.id, title: decision.title })
+    // At a limit, another account may have gone on with the turn.
+    const accountId = this.findTurn(turn.id)?.accountId ?? turn.accountId
+    const row = { ...decision, chatId: turn.chatId, turnId: turn.id, accountId, status: 'waiting' as const }
+    this.#db
+      .insert(decisions)
+      .values({ ...row, createdAt: Date.now() })
+      .run()
     this.#publishDecision(decision.id)
+    this.append(turn, { type: 'decision.asked', decisionId: decision.id, title: decision.title })
   }
 
   getDecision(id: string): Decision {
-    return found('decision', id, this.#db.select().from(decisions).where(eq(decisions.id, id)).get())
+    return this.#withAccount(found('decision', id, this.#db.select().from(decisions).where(eq(decisions.id, id)).get()))
   }
 
   listDecisions(filter: { status?: Decision['status'] | undefined; chatId?: string }): Decision[] {
@@ -417,6 +491,15 @@ export class Store {
       )
       .orderBy(asc(decisions.createdAt))
       .all()
+      .map((row) => this.#withAccount(row))
+  }
+
+  /** The migration has given every older decision an account, so the turn is only a net. */
+  #withAccount({ accountId, ...decision }: typeof decisions.$inferSelect): Decision {
+    return {
+      ...decision,
+      accountId: accountId ?? found('turn', decision.turnId, this.findTurn(decision.turnId)).accountId,
+    }
   }
 
   /** The answered decisions in all tasks of a project, oldest first. */
@@ -429,7 +512,11 @@ export class Store {
       .where(and(eq(workspaces.projectId, projectId), eq(decisions.status, 'answered')))
       .orderBy(asc(decisions.createdAt))
       .all()
-      .map(({ decision, workspace }) => ({ ...decision, workspaceId: workspace.id, task: workspace.name }))
+      .map(({ decision, workspace }) => ({
+        ...this.#withAccount(decision),
+        workspaceId: workspace.id,
+        task: workspace.name,
+      }))
   }
 
   /** Returns whether the answer counts. It does not when another client was faster or the turn has ended. */
@@ -442,8 +529,8 @@ export class Store {
     if (changes === 0) return false
     const { turnId } = this.getDecision(id)
     const turn = found('turn', turnId, this.findTurn(turnId))
-    this.append(turn, { type: 'decision.answered', decisionId: id, answer })
     this.#publishDecision(id)
+    this.append(turn, { type: 'decision.answered', decisionId: id, answer })
     return true
   }
 

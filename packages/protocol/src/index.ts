@@ -119,6 +119,8 @@ export const Decision = z.object({
   id: Id,
   chatId: Id,
   turnId: Id,
+  /** The account that asks. A turn can go on with another account at a limit. */
+  accountId: Id,
   category: DecisionCategory,
   /** The question, or what the agent wants to do. */
   title: z.string(),
@@ -287,6 +289,13 @@ export const FoundChat = z.object({
 })
 export type FoundChat = z.infer<typeof FoundChat>
 
+/**
+ * What a chat is doing. `new`: nothing was asked in it yet. `waiting`: its turn runs, but waits for a decision of the user.
+ * Otherwise the status of its last turn.
+ */
+export const ChatStatus = z.enum(['new', 'running', 'waiting', 'finished', 'failed', 'stopped', 'interrupted'])
+export type ChatStatus = z.infer<typeof ChatStatus>
+
 export const Chat = z.object({
   id: Id,
   workspaceId: Id,
@@ -295,6 +304,11 @@ export const Chat = z.object({
   lastTurn: Turn.nullable(),
   /** The number of the newest event, 0 in an empty chat. */
   lastSeq: z.int(),
+  status: ChatStatus,
+  /** The oldest decision that its turn waits for. */
+  waitingFor: z.object({ decisionId: Id, title: z.string(), category: DecisionCategory }).nullable(),
+  /** When a turn last started or ended, or a decision was asked or answered. For "2m ago" in a list. */
+  updatedAt: z.int(),
   /** The chat of a CLI that this one continues. */
   continues: FoundChat.pick({ family: true, title: true, path: true, updatedAt: true }).nullable(),
 })
@@ -399,6 +413,18 @@ export type ProjectChecks = z.infer<typeof ProjectChecks>
 export const EngineInfo = z.object({ url: z.string(), token: z.string(), pid: z.int() })
 export type EngineInfo = z.infer<typeof EngineInfo>
 
+/** Something that `engine.watch` tells about. Always the whole object as it is now, so a client can just replace it. */
+export const Change = z.discriminatedUnion('kind', [
+  z.object({ kind: z.literal('settings'), settings: Settings }),
+  z.object({ kind: z.literal('account'), account: Account }),
+  z.object({ kind: z.literal('project'), project: Project }),
+  z.object({ kind: z.literal('workspace'), workspace: Workspace }),
+  z.object({ kind: z.literal('chat'), chat: Chat }),
+  z.object({ kind: z.literal('mcp'), server: McpServer }),
+  z.object({ kind: z.literal('removed'), what: z.enum(['account', 'mcp']), id: Id }),
+])
+export type Change = z.infer<typeof Change>
+
 // ---- Requests ----
 
 export const methods = {
@@ -407,6 +433,12 @@ export const methods = {
     params: z.object({ protocol: z.int(), token: z.string() }),
     result: z.object({ protocol: z.int() }),
   },
+  /**
+   * From now on sends every change of the settings, accounts, projects, workspaces, chats and MCP servers as a `change`
+   * message, so that lists stay up to date without asking again. Send this first and read the lists after it: a change
+   * that comes after a list is newer than the list. Decisions come as `decision` messages to every client anyway.
+   */
+  'engine.watch': { params: z.object({}), result: z.object({}) },
   'settings.get': { params: z.object({}), result: Settings },
   'settings.set': { params: Settings.partial(), result: Settings },
   /** Without `home` the account gets a new folder and has to sign in. With `key` it uses an API key instead. */
@@ -549,6 +581,8 @@ export const ServerMessage = z.discriminatedUnion('type', [
   z.object({ type: z.literal('event'), event: ChatEvent }),
   /** A new or changed decision of any chat, for every client. */
   z.object({ type: z.literal('decision'), decision: Decision }),
+  /** For a client that has sent `engine.watch`. */
+  z.object({ type: z.literal('change'), change: Change }),
 ])
 export type ServerMessage = z.infer<typeof ServerMessage>
 
