@@ -135,6 +135,52 @@ export const checksStillFail = (tries: number, names: string) =>
 export const CHECKS_AGAIN = 'Try again'
 export const CHECKS_STOP = 'Stop and leave it as it is'
 
+// ---- The review ----
+
+/** What a reviewer is told, instead of the instructions for the work. */
+export const REVIEW_INSTRUCTIONS = `You review a change that another agent has made in this git worktree. You are in a clean session: you know only what you are told here and what you read yourself.
+
+You may only look. Do not change, create or delete files, and do not commit. Run only commands that change nothing, like git diff, git log or the tests. When something needs a decision, decide yourself and say what you assumed.`
+
+/** The request for a review. `asked` is what the user asked for. */
+export function reviewRequest(asked: string, change: { patch: string; isCut: boolean; from: string; to: string }) {
+  const whole = change.isCut ? ` It is cut here, the whole: git diff ${change.from} ${change.to}` : ''
+  return `The user asked for this:
+${asked}
+
+This is what the agent has changed in this turn.${whole}
+\`\`\`diff
+${change.patch}
+\`\`\`
+
+Look at the change in the whole repository, not only at these lines. Find real problems: bugs, cases that are missed, security holes, what does not do what was asked, tests that do not test what they claim, and leftovers. Leave out matters of taste.
+
+Answer in exactly this form. The first line is "VERDICT: OK" or "VERDICT: CHANGES". After CHANGES, one problem per line, each starting with "- ", the most important first, each with its file and line.`
+}
+
+/** For the agent that did the work, when the review found problems. */
+export const reviewFound = (findings: string) =>
+  `A reviewer in a clean session has looked at your change and found these problems:
+
+${findings}
+
+Fix the real ones. When you think one is not a problem, say why in your answer. Run the checks again before you end.`
+
+/** The verdict and the problems in the answer of a reviewer. Without a verdict, problems are what it lists. */
+export function readReview(answer: string): { ok: boolean; findings: string } {
+  const verdict = /VERDICT:\s*(OK|CHANGES)/i.exec(answer)?.[1]?.toUpperCase()
+  const findings = answer
+    .split('\n')
+    .map((line) => line.trim())
+    .filter((line) => /^[-*] \S/.test(line))
+    .map((line) => `- ${line.slice(2).trim()}`)
+    .join('\n')
+  if (verdict === 'OK') return { ok: true, findings: '' }
+  if (verdict === 'CHANGES')
+    return { ok: false, findings: findings || answer.replace(/VERDICT:\s*CHANGES/i, '').trim() }
+  return { ok: findings === '', findings }
+}
+
 /** For a turn that goes on by itself. */
 export const goOn = (why: string, events: TurnEvent[]) =>
   `You were cut off because ${why}. Go on exactly where you stopped.${unknownResults(events)}`

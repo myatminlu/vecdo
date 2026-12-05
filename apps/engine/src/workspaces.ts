@@ -73,6 +73,27 @@ export class Workspaces {
     })
   }
 
+  /** The files that differ between two trees of the workspace. */
+  async changedBetween(workspaceId: string, from: string, to: string): Promise<string[]> {
+    const { path } = this.#store.getWorkspace(workspaceId)
+    const names = await git(path, 'diff', '--name-only', '-z', '-M', from, to)
+    return names.split('\0').filter(Boolean)
+  }
+
+  /** The patch between two trees of the workspace. A very long one is cut. */
+  async patchBetween(workspaceId: string, from: string, to: string, length: number) {
+    const { path } = this.#store.getWorkspace(workspaceId)
+    const patch = await git(path, 'diff', '-M', from, to)
+    return { patch: patch.slice(0, length), isCut: patch.length > length }
+  }
+
+  /** Files that git does not know, with their paths in the workspace. */
+  async untracked(workspaceId: string): Promise<string[]> {
+    const { path } = this.#store.getWorkspace(workspaceId)
+    const files = await git(path, 'ls-files', '--others', '--exclude-standard', '-z')
+    return files.split('\0').filter(Boolean)
+  }
+
   /** What the task has changed since it started, also what is not committed yet. */
   changes(id: string): Promise<{ base: string; files: FileChange[] }> {
     return this.#compare(id, async (path, base, tree) => {

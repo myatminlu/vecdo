@@ -81,6 +81,9 @@ function saidIn(events: TurnEvent[]): string[] {
     if (event.type === 'decision.asked') add('other', `**Question to the user:** ${event.title}`)
     if (event.type === 'decision.answered') add('other', `**User:** ${event.answer}`)
     if (event.type === 'check.finished') add('other', `**Check ${event.name}:** ${event.ok ? 'passed' : 'failed'}`)
+    if (event.type === 'review.finished') {
+      add('other', `**Review in a clean session:** ${event.ok ? 'no problems' : `problems:\n${event.findings}`}`)
+    }
     if (event.type === 'turn.failed') add('other', `Failed: ${event.message}`)
   }
   return parts.map(({ text }) => text.trim()).filter(Boolean)

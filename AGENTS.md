@@ -18,6 +18,7 @@ Read `README.md` for the layout. Run `pnpm check` before you say something is do
 - Everything specific to one CLI stays in its adapter in `apps/engine/src/adapters`.
 - Agents get MCP tools only through the hub in `apps/engine/src/hub.ts`, never from the settings of a CLI or an account. A tool that may change or delete something asks the user first.
 - Whether work is good comes from the checks the engine runs itself (`apps/engine/src/checks.ts`), in the data guard, never from what an agent claims.
+- A reviewer runs in a clean session with `readOnly`, so the guard keeps the workspace closed. Only its answer is part of the chat.
 
 ## Database
 Change `apps/engine/src/schema.ts`, then run `pnpm --filter @vecdo/engine db:generate --name <what>`. Never edit a migration that is on `main`.

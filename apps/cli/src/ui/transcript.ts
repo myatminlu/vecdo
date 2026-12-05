@@ -104,6 +104,21 @@ export class Transcript extends Container {
       case 'notice':
         this.say(event.text)
         break
+      case 'review.started':
+        this.#lastTool = 'review'
+        this.#tool(
+          `  ${blue('◆')} ${quiet(`Review by ${this.#accountName(event.accountId)}, ${event.model}, in a clean session`)}`,
+        )
+        break
+      case 'review.finished': {
+        const name = this.#lastTool === 'review' ? '' : ' review'
+        if (event.ok) this.#tool(`  ${green('└ no problems')}${quiet(name)}`)
+        else {
+          this.#tool(`  ${amber('└ problems')}${quiet(name)}`)
+          this.#tool(quiet(lastLines(event.findings, 20)))
+        }
+        break
+      }
       case 'check.started':
         this.#lastTool = `check ${event.name}`
         this.#tool(`  ${blue('◆')} ${quiet(`Check ${event.name}: ${event.command}`)}`)

@@ -1,7 +1,7 @@
 // Behaves like the parts of the Claude CLI that the engine uses. The message and the name of the login folder decide
 // what happens.
 import { execSync, spawn } from 'node:child_process'
-import { appendFileSync, existsSync, readFileSync, writeFileSync } from 'node:fs'
+import { appendFileSync, existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { createInterface } from 'node:readline'
 import { hubTools, skillsIn } from './agent-tools.mjs'
@@ -43,6 +43,8 @@ const answers = {
     ],
   }),
   get_usage: () => {
+    // Outside the data guard the CLI can save a renewed login, unless the login is gone.
+    if (!existsSync(join(home, 'stays-expired'))) rmSync(join(home, 'token-expired'), { force: true })
     const percent = limited ? 100 : Number(/-(\d+)$/.exec(home)?.[1] ?? 0)
     const limit = { kind: 'weekly_all', group: 'weekly', percent, resets_at: '2099-01-01T00:00:00+00:00', scope: null }
     return { session: { total_cost_usd: bill() }, rate_limits: signedIn && !key ? { limits: [limit] } : null }
@@ -111,6 +113,14 @@ for await (const line of createInterface({ input: process.stdin })) {
   }
   const request = message.message.content
   appendFileSync(transcript, '') // the real one keeps every message
+  if (existsSync(join(home, 'token-expired'))) {
+    // In the data guard, as seen with Claude Code 2.1.337.
+    const why = "Failed to refresh OAuth token: can't save to the Keychain. If locked, run `security unlock-keychain`."
+    const content = [{ type: 'text', text: why }]
+    say({ type: 'assistant', parent_tool_use_id: null, error: 'invalid_request', message: { content } })
+    end(why, true)
+    continue
+  }
   say({ type: 'system', subtype: 'init', session_id: session, model: option('--model') })
   if (request === 'question') {
     const options = [{ label: 'USD', description: 'Dollars' }, { label: 'EUR' }]
@@ -134,6 +144,10 @@ for await (const line of createInterface({ input: process.stdin })) {
     spend(usd, steps)
   } else if (request === 'effort') {
     text(option('--effort') ?? 'none')
+    end('ok')
+  } else if (request.startsWith('write ')) {
+    writeFileSync(join(process.cwd(), request.slice(6)), 'written\n')
+    text('wrote')
     end('ok')
   } else if (request === 'hub') {
     // Like the real one: only the servers of --mcp-config, with ${VARIABLES} from the environment.

@@ -24,6 +24,8 @@ export interface TurnInput {
   cwd: string
   /** Other folders it has to write to, like the one with the commits. */
   writable: string[]
+  /** It may only look, like a reviewer: the guard keeps `cwd` closed. Its CLI's own folders stay open. */
+  readOnly: boolean
   /** The folders with skills. Each adapter shows them to its CLI in its own way. */
   skills: SkillFolders
   /** The MCP server of the engine, with the key for this turn. The key has to stay out of the arguments of a command. */

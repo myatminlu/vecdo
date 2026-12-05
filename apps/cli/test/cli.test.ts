@@ -227,3 +227,16 @@ test('the checks of a repository, found or set', async () => {
   expect((await vecdo('checks', 'set')).output).toContain('Say what to run')
   expect((await vecdo('checks', 'sometimes')).output).toContain('Unknown: checks sometimes')
 }, 60_000)
+
+test('who reviews a change', async () => {
+  const { vecdo } = setup()
+  await vecdo('accounts', 'add', 'echo', 'Parrot', '--default')
+  const rest = 'reviews every change that is more than documentation, in a clean session, after the checks.\n'
+  expect((await vecdo('review')).output).toBe(`The agent that did the work ${rest}`)
+  expect((await vecdo('review', 'by', 'Parrot')).output).toBe(`echo Parrot (echo) ${rest}`)
+  expect((await vecdo('review', 'by', 'same')).output).toBe(`The agent that did the work ${rest}`)
+  expect((await vecdo('review', 'off')).output).toBe('Changes are not reviewed. Turn it on with: vecdo review on\n')
+  expect((await vecdo('review', 'on')).output).toBe(`The agent that did the work ${rest}`)
+  expect((await vecdo('review', 'by', 'Nobody')).output).toContain('There is no account "Nobody"')
+  expect((await vecdo('review', 'sometimes')).output).toContain('Say "vecdo review on"')
+}, 60_000)

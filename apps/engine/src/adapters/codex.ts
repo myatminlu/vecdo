@@ -45,7 +45,7 @@ export class CodexAdapter implements AgentAdapter {
         ...withoutOwnSkills(input.account),
         ...(input.hub ? [hubSetting(input.hub.url)] : []),
       ]
-      const writable = [input.cwd, ...input.writable, codexHome(input.account)]
+      const writable = [...(input.readOnly ? [] : [input.cwd]), ...input.writable, codexHome(input.account)]
       const command = this.#options.guard(this.#command(settings), writable)
       const hub: Record<string, string> = input.hub ? { [TOKEN_VARIABLE]: input.hub.token } : {}
       server = new AppServer(command, input.cwd, input.account, hub)

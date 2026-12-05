@@ -10,6 +10,7 @@ import {
   bold,
   describeBudget,
   describeChecks,
+  describeReview,
   describeServers,
   describeSkills,
   dim,
@@ -55,6 +56,12 @@ ${bold('vecdo')}: run coding agents on all your accounts
   vecdo edit memory                       what agents have learned about this repository
   vecdo notes                             all that agents know about this repository
   vecdo notes <task>                      what was asked and done in a task
+
+  vecdo review                            who reviews a change in a clean session, after the checks
+  vecdo review on                         review every change that is more than documentation (the default)
+  vecdo review off
+  vecdo review by <account> [model]       another agent reviews, which finds more, like: vecdo review by codex/Work
+  vecdo review by same                    the agent that did the work reviews
 
   vecdo checks                            the checks Vecdo runs itself after an agent has changed something
   vecdo checks set "<command>" ...        your own checks for this repository, like: vecdo checks set "pnpm check"
@@ -198,6 +205,19 @@ const commands: Record<string, (client: EngineClient, args: string[]) => Promise
     for (const { name, text } of files.filter(({ text }) => text.trim())) {
       console.log(`\n${dim(`--- ${name}`)}\n${text.trim()}`)
     }
+  },
+
+  async review(client, [action, name, model]) {
+    if (action === 'on' || action === 'off') await client.request('settings.set', { review: action === 'on' })
+    else if (action === 'by' && name === 'same') await client.request('settings.set', { reviewer: null })
+    else if (action === 'by') {
+      const accounts = await client.request('account.list', {})
+      const account = pickAccount(accounts, name)
+      const reviewer = { accountId: account.id, model: model ?? (await defaultModel(client, account)) }
+      await client.request('settings.set', { reviewer })
+    } else if (action) throw new Error('Say "vecdo review on", "off", "by <account> [model]" or "by same".')
+    const settings = await client.request('settings.get', {})
+    console.log(describeReview(settings, await client.request('account.list', {})))
   },
 
   async checks(client, [action, ...commands]) {

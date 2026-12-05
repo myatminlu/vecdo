@@ -8,6 +8,7 @@ import {
   type McpServer,
   type ProjectChecks,
   percentLeft,
+  type Settings,
   type Skill,
   type TurnEvent,
 } from '@vecdo/protocol'
@@ -123,6 +124,15 @@ export function describeServers(servers: McpServer[]): string[] {
   })
 }
 
+/** Whether changes are reviewed, and by whom. For the terminal and the screen. */
+export function describeReview({ review, reviewer }: Settings, accounts: Account[]): string {
+  if (!review) return 'Changes are not reviewed. Turn it on with: vecdo review on'
+  const account = accounts.find(({ id }) => id === reviewer?.accountId)
+  const who =
+    account && reviewer ? `${account.family} ${account.label} (${reviewer.model})` : 'The agent that did the work'
+  return `${who} reviews every change that is more than documentation, in a clean session, after the checks.`
+}
+
 /** The checks of a project, and where they come from. Plain lines, for the terminal and the screen. */
 export function describeChecks({ checks, automatic }: ProjectChecks): string[] {
   if (checks.length === 0) {
@@ -194,6 +204,13 @@ export class Transcript {
         break
       case 'notice':
         this.#line(dim(event.text))
+        break
+      case 'review.started':
+        this.#line(dim(`  Review by ${this.#name(event.accountId)}, ${event.model}, in a clean session`))
+        break
+      case 'review.finished':
+        if (event.ok) this.#line(dim('  The review found no problems.'))
+        else this.#line(`${warn('  The review found problems:')}\n${dim(lastLines(event.findings, 20))}`)
         break
       case 'check.started':
         this.#line(dim(`  Check ${event.name}: ${event.command}`))
