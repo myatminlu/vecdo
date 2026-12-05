@@ -9,8 +9,11 @@ const home = process.env.CODEX_HOME
 const say = (message) => console.log(JSON.stringify(message))
 const rollout = (id) => globSync(join(home, `sessions/*/*/*/rollout-*-${id}.jsonl`))[0]
 let turn = 0
-const complete = (status, error = null) =>
+let isActive = false
+const complete = (status, error = null) => {
+  isActive = false
   say({ method: 'turn/completed', params: { turn: { id: `turn${turn}`, status, error } } })
+}
 
 const limited = home.endsWith('-limited')
 const signedIn = !home.endsWith('-signed-out') || existsSync(join(home, 'signed-in'))
@@ -30,6 +33,7 @@ let onSteer
 
 const methods = {
   'turn/steer': ({ input }) => {
+    if (!isActive) throw new Error('no active turn to steer')
     steered.push(input[0].text)
     onSteer?.()
     return {}
@@ -59,6 +63,7 @@ const methods = {
   'turn/start': ({ threadId, input }) => {
     const request = input[0].text
     turn++
+    isActive = true
     say({ method: 'turn/started', params: { turn: { id: `turn${turn}` } } })
     setImmediate(() => {
       const answerWith = (text) => {
@@ -75,6 +80,11 @@ const methods = {
       if (request === 'question and then nothing left to do') {
         askLater()
         complete('completed')
+      } else if (request === 'question, and the end is heard late') {
+        askLater()
+        isActive = false
+        const id = `turn${turn}`
+        setTimeout(() => say({ method: 'turn/completed', params: { turn: { id, status: 'completed' } } }), 150)
       } else if (request.startsWith('The answer to your question')) answerWith(`new turn: ${request}`)
       else if (request === 'question while working') {
         onSteer = () => answerWith(`while working: ${steered.join()}`)

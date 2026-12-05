@@ -240,6 +240,7 @@ test.each(['claude', 'codex'] as const)('%s: a question is answered in the words
 test.each([
   ['question while working', 'while working: '],
   ['question and then nothing left to do', 'new turn: '],
+  ['question, and the end is heard late', 'new turn: '],
 ])('codex: the answer to a "%s" reaches the agent', async (request, how) => {
   const { client, account, say } = await setup()
   const asked = answering(client, 'Kyat')
