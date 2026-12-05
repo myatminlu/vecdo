@@ -32,9 +32,12 @@ import {
   instructions,
   REVIEW_INSTRUCTIONS,
   readReview,
+  readTitle,
   reviewFound,
   reviewRequest,
   rulesChanged,
+  TITLE_INSTRUCTIONS,
+  titleRequest,
   UNDONE,
   wentOnWithoutYou,
   withoutConversation,
@@ -72,6 +75,8 @@ const DOCUMENTATION = /(^|\/)(docs?\/.*|[^/]+\.(md|mdx|markdown|rst|adoc)|(LICEN
 const REVIEW_PATCH = 60_000
 const REVIEW_MS = 20 * 60_000
 const NO_QUESTIONS = 'Do not ask. Decide yourself and say in your answer what you assumed.'
+/** How long the agent of a chat may take for its title. */
+const TITLE_MS = 2 * 60_000
 /** How often what is left of an account that works is checked. */
 const CHECK_EVERY_MS = 5 * 60_000
 /** A check that is younger is fresh enough after a turn. */
@@ -93,6 +98,9 @@ export class Runner {
   readonly #running = new Map<string, Running>()
   /** Checks that run now, so that an account is asked only once at a time. */
   readonly #checking = new Map<string, Promise<Account>>()
+  readonly #titles: boolean
+  /** Agents that write the title of a chat now. */
+  readonly #titling = new Set<{ run: AgentRun | null; done: Promise<void> }>()
   #closing = false
 
   constructor(parts: {
@@ -108,6 +116,8 @@ export class Runner {
     guard: Guard
     logDir: string
     silenceMs?: number | undefined
+    /** Whether the agent of a chat writes its first title. Off in tests, whose agents are pretended. */
+    titles?: boolean | undefined
   }) {
     this.#store = parts.store
     this.#workspaces = parts.workspaces
@@ -120,6 +130,7 @@ export class Runner {
     this.#guard = parts.guard
     this.#logDir = parts.logDir
     this.#silenceMs = parts.silenceMs ?? SILENCE_MS
+    this.#titles = parts.titles ?? false
   }
 
   /**
@@ -263,8 +274,9 @@ export class Runner {
 
   async close(): Promise<void> {
     this.#closing = true
+    for (const title of this.#titling) title.run?.stop()
     await Promise.all([...this.#running.keys()].map((id) => this.stop(id, 'engine')))
-    await Promise.allSettled([...this.#checking.values()])
+    await Promise.allSettled([...this.#checking.values(), ...[...this.#titling].map(({ done }) => done)])
   }
 
   /**
@@ -304,6 +316,60 @@ export class Runner {
       clearInterval(fresh)
     }
     this.#checkWorker(turn)
+    this.#title(turn, input)
+  }
+
+  /**
+   * The first short title of a chat, which its agent writes after the first answer, as the owner decided: with the same
+   * account and model, in a clean session that may only answer. Never with a key, which costs money, and never after the
+   * user or the agent has given the chat a title.
+   */
+  #title(turn: Turn, input: TurnInput): void {
+    if (!this.#titles || this.#closing || !this.#store.untitled(turn.chatId)) return
+    const ended = this.#store.findTurn(turn.id)
+    if (ended?.status !== 'finished') return
+    const account = this.#store.getAccount(ended.accountId)
+    if (account.kind === 'key' || account.removedAt) return
+    const low = account.info?.models.find((m) => m.id === ended.model)?.efforts.includes('low')
+    const title: { run: AgentRun | null; done: Promise<void> } = { run: null, done: Promise.resolve() }
+    const ask = async () => {
+      const text = await this.#answer(title, {
+        ...input,
+        ...{ account, model: ended.model, effort: low ? 'low' : null, key: null, session: null },
+        ...{ writable: [], readOnly: true, hub: null, log: () => {} },
+        ...{ instructions: TITLE_INSTRUCTIONS, withoutConversation: '' },
+        text: titleRequest(this.#asked(ended), ended.result),
+        ask: async () => NO_QUESTIONS,
+        permit: async () => ({ allowed: false, message: 'Only answer with the title.' }),
+      })
+      const words = text === null ? null : readTitle(text)
+      // The user may have given it a title meanwhile.
+      if (words && this.#store.untitled(turn.chatId)) this.#store.renameChat(turn.chatId, words)
+    }
+    title.done = ask()
+      .catch((error) => console.error(`The title of chat ${turn.chatId} could not be written`, error))
+      .finally(() => this.#titling.delete(title))
+    this.#titling.add(title)
+  }
+
+  /** Runs an agent that only answers, and gives its words. `null` when it did not finish in time. */
+  async #answer(job: { run: AgentRun | null }, input: TurnInput): Promise<string | null> {
+    let text = ''
+    const timer = setTimeout(() => job.run?.stop(), TITLE_MS)
+    try {
+      job.run = this.#adapters[input.account.family].run(input)
+      for await (const event of job.run.events) {
+        if (event.type === 'text.delta') text += event.text
+        if (event.type === 'turn.finished') return text
+        if (event.type === 'turn.failed') return null
+      }
+      return null
+    } catch {
+      return null
+    } finally {
+      clearTimeout(timer)
+      job.run = null
+    }
   }
 
   async #workOn(turn: Turn, running: Running, input: TurnInput): Promise<void> {

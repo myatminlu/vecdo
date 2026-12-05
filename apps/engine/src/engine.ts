@@ -44,6 +44,8 @@ interface Options {
   defaultLogins?: boolean
   /** The shell of the terminals of the tool panel, and how long one stays without a client. The user's own by default. */
   terminals?: { shell?: string[]; aloneMs?: number }
+  /** Whether the agent of a chat writes its first title after its first answer. Not in tests, whose agents are pretended. */
+  titles?: boolean
 }
 
 /** The last 4 letters of an API key, which the screens show. Never more of it leaves the keychain. */
