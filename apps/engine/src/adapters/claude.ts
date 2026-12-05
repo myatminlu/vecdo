@@ -319,8 +319,10 @@ export function claudeParser(cwd: string): (line: string) => AgentEvent[] {
 
       case 'assistant':
         if (message.error) {
-          const text = message.message.content.find((c: { type: string }) => c.type === 'text')?.text
-          failure = { type: 'turn.failed', reason: FAILURES[message.error] ?? 'other', message: text ?? message.error }
+          const text: string = message.message.content.find((c: { type: string }) => c.type === 'text')?.text ?? ''
+          // A login whose token could not be renewed comes as "invalid_request", seen with 2.1.337.
+          const reason = FAILURES[message.error] ?? (LOGIN_PROBLEM.test(text) ? 'auth' : 'other')
+          failure = { type: 'turn.failed', reason, message: text || message.error }
           return []
         }
         return message.message.content
@@ -345,23 +347,23 @@ export function claudeParser(cwd: string): (line: string) => AgentEvent[] {
             ok: !c.is_error,
           }))
 
-      case 'result':
+      case 'result': {
         // "subtype" is "success" even when the account has reached its limit.
         if (!message.is_error) return [{ type: 'turn.finished' }]
         if (message.subtype === 'error_max_budget_usd') {
           return [{ type: 'turn.failed', reason: 'limit', message: 'The budget for this month is used up' }]
         }
-        return [
-          failure ?? {
-            type: 'turn.failed',
-            reason: 'other',
-            message: String(message.result ?? message.errors ?? 'Unknown error'),
-          },
-        ]
+        if (failure) return [failure]
+        const said = String(message.result ?? message.errors ?? 'Unknown error')
+        // Like a login whose token could not be renewed, because the data guard keeps the keychain closed.
+        return [{ type: 'turn.failed', reason: LOGIN_PROBLEM.test(said) ? 'auth' : 'other', message: said }]
+      }
     }
     return []
   }
 }
+
+const LOGIN_PROBLEM = /Failed to refresh OAuth token|not logged in|please run \/login|claude auth login/i
 
 const PERIODS: Record<string, LimitWindow['period']> = { session: 'session', weekly: 'week' }
 

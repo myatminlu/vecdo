@@ -272,6 +272,25 @@ test.each(['claude', 'codex', 'antigravity'] as const)(
   },
 )
 
+test('claude: a login that cannot be renewed in the data guard is renewed outside of it, and the turn goes on', async () => {
+  const { account, folder, say } = await setup()
+  const id = await account('claude', 'one')
+  writeFileSync(join(folder, 'claude-one/token-expired'), '')
+  const { events, text } = await say(id, 'a')
+  expect(events.at(-1)?.event).toEqual({ type: 'turn.finished' })
+  expect(events.find(({ event }) => event.type === 'notice')?.event).toEqual({
+    type: 'notice',
+    text: 'The login of one had to be renewed. The agent goes on.',
+  })
+  expect(text).toBe('a')
+  // Once per turn, so that a login that is gone ends the turn.
+  writeFileSync(join(folder, 'claude-one/token-expired'), '')
+  writeFileSync(join(folder, 'claude-one/stays-expired'), '')
+  const again = await say(id, 'b')
+  expect(again.events.filter(({ event }) => event.type === 'notice')).toHaveLength(1)
+  expect(again.end).toMatchObject({ type: 'turn.failed', reason: 'auth' })
+})
+
 test('what the CLI said is kept word for word', async () => {
   const { folder, account, say } = await setup()
   const { id } = await say(await account('claude', 'one'), 'limit')

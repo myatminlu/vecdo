@@ -501,6 +501,7 @@ export class Runner {
     let worked = false
     let restarts = 0
     let limit: Failure | undefined
+    const renewed = new Set<string>()
     for (;;) {
       const { account } = input
       tried.add(account.id)
@@ -521,6 +522,19 @@ export class Runner {
         this.#notice(turn, `The agent said nothing for ${minutes}, so it was started again.`)
         input = this.#again(turn, input, worked, 'you did not react any more')
         continue
+      }
+
+      // A CLI cannot save a renewed login in the data guard, which keeps the keychain closed. Asking the CLI about the
+      // account outside of it renews the login, once per account and turn.
+      if (end.type === 'turn.failed' && end.reason === 'auth' && account.kind === 'login' && !renewed.has(account.id)) {
+        renewed.add(account.id)
+        const checked = await this.check(account.id).catch(() => null)
+        if (running.stoppedBy) return running.stoppedBy
+        if (checked?.info?.signedIn) {
+          this.#notice(turn, `The login of ${account.label} had to be renewed. The agent goes on.`)
+          input = this.#again(turn, { ...input, account: checked }, worked, 'the login had to be renewed')
+          continue
+        }
       }
 
       const unusable = end.type === 'turn.failed' && UNUSABLE.has(end.reason)
