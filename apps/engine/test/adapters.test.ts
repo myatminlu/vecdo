@@ -5,7 +5,7 @@ import { fileURLToPath } from 'node:url'
 import type { EngineClient } from '@vecdo/client'
 import { type ChatEvent, type Decision, type Effort, type Family, percentLeft, type TurnEvent } from '@vecdo/protocol'
 import { expect, onTestFinished, test, vi } from 'vitest'
-import { AntigravityAdapter } from '../src/adapters/antigravity.ts'
+import { AntigravityAdapter, AntigravityParser } from '../src/adapters/antigravity.ts'
 import { ClaudeAdapter, claudeInfo, claudeParser } from '../src/adapters/claude.ts'
 import { CodexAdapter, codexParser } from '../src/adapters/codex.ts'
 import { echoAdapter } from '../src/adapters/echo.ts'
@@ -838,4 +838,90 @@ test('antigravity: only its own folder is open, and no API key reaches it', asyn
   const own = join(folder, 'data/antigravity', workspace.path.replace(/[^a-zA-Z0-9]/g, '-'))
   const notes = realpathSync(join(workspace.path, '.context/task'))
   expect(writable).toEqual([workspace.path, join(project.path, '.git'), notes, own])
+})
+
+test('codex: how full the context window is comes with every request', () => {
+  const last = {
+    inputTokens: 900,
+    cachedInputTokens: 800,
+    outputTokens: 100,
+    reasoningOutputTokens: 40,
+    totalTokens: 1000,
+  }
+  const tokenUsage = { last, total: { ...last, totalTokens: 5000 }, modelContextWindow: 272_000 }
+  const update = { method: 'thread/tokenUsage/updated', params: { threadId: 't', turnId: 'u', tokenUsage } }
+  // "total" counts every request of the conversation, "last" is what the window holds now.
+  expect(codexParser('/work')(update)).toEqual([{ type: 'context.updated', usedTokens: 1000, windowTokens: 272_000 }])
+})
+
+test('claude: how full the context window is comes with the result, from the last request', () => {
+  const parse = claudeParser('/work')
+  const said = (model: string, usage: object) =>
+    JSON.stringify({ type: 'assistant', message: { model, content: [], usage } })
+  parse(said('claude-sonnet-5-5', { input_tokens: 5, cache_read_input_tokens: 1_000, output_tokens: 10 }))
+  const tokens = {
+    input_tokens: 2,
+    cache_creation_input_tokens: 1_982,
+    cache_read_input_tokens: 34_775,
+    output_tokens: 4,
+  }
+  parse(said('claude-sonnet-5-5', tokens))
+  // Made by the CLI itself, without a request.
+  parse(said('<synthetic>', { input_tokens: 0, output_tokens: 0 }))
+  // A subagent may use a model with a larger window. The window is the one of the model of the last request.
+  const modelUsage = {
+    'claude-sonnet-5-5': { contextWindow: 200_000 },
+    'claude-opus-5-5': { contextWindow: 1_000_000 },
+  }
+  expect(parse(JSON.stringify({ type: 'result', is_error: false, modelUsage }))).toEqual([
+    { type: 'context.updated', usedTokens: 36_763, windowTokens: 200_000 },
+    { type: 'turn.finished' },
+  ])
+  // When the CLI names the model in another way, the largest window is the one of the conversation.
+  const other = claudeParser('/work')
+  other(said('claude-opus-5-5-20261101', tokens))
+  expect(other(JSON.stringify({ type: 'result', is_error: false, modelUsage }))[0]).toEqual({
+    type: 'context.updated',
+    usedTokens: 36_763,
+    windowTokens: 1_000_000,
+  })
+  // Without a request there is nothing to say.
+  expect(claudeParser('/work')(JSON.stringify({ type: 'result', is_error: false }))).toEqual([
+    { type: 'turn.finished' },
+  ])
+})
+
+test('antigravity: how full the context window is comes as an update of the session', () => {
+  const parser = new AntigravityParser('/work')
+  expect(parser.parse({ sessionUpdate: 'usage_update', used: 52_000, size: 1_048_576 })).toEqual([
+    { type: 'context.updated', usedTokens: 52_000, windowTokens: 1_048_576 },
+  ])
+  expect(parser.parse({ sessionUpdate: 'usage_update', used: 52_000 })).toEqual([
+    { type: 'context.updated', usedTokens: 52_000, windowTokens: null },
+  ])
+})
+
+test('numbers of a context window that are no numbers of tokens are left out', () => {
+  // Clients check every event and every chat, so one wrong number would stop them.
+  const antigravity = new AntigravityParser('/work')
+  expect(antigravity.parse({ sessionUpdate: 'usage_update', size: 1_048_576 })).toEqual([])
+  expect(antigravity.parse({ sessionUpdate: 'usage_update', used: '52000', size: 1_048_576 })).toEqual([])
+  expect(antigravity.parse({ sessionUpdate: 'usage_update', used: 52_000, size: -1 })).toEqual([
+    { type: 'context.updated', usedTokens: 52_000, windowTokens: null },
+  ])
+  const tokenUsage = (last: object | undefined) => ({
+    method: 'thread/tokenUsage/updated',
+    params: { tokenUsage: { last } },
+  })
+  expect(codexParser('/work')(tokenUsage({ inputTokens: 900 }))).toEqual([])
+  expect(codexParser('/work')(tokenUsage({ totalTokens: 12.5 }))).toEqual([])
+  expect(codexParser('/work')(tokenUsage({ totalTokens: 1_000 }))).toEqual([
+    { type: 'context.updated', usedTokens: 1_000, windowTokens: null },
+  ])
+  const claude = claudeParser('/work')
+  claude(JSON.stringify({ type: 'assistant', message: { model: 'm', content: [], usage: { input_tokens: 7 } } }))
+  expect(claude(JSON.stringify({ type: 'result', is_error: false, modelUsage: { m: null } }))).toEqual([
+    { type: 'context.updated', usedTokens: 7, windowTokens: null },
+    { type: 'turn.finished' },
+  ])
 })

@@ -8,6 +8,16 @@ export type Permission = { allowed: true } | { allowed: false; message: string }
 export const CONVERSATION_LOST =
   'The earlier conversation was not found. The agent goes on from the notes of this task.'
 
+/**
+ * How full the context window is, from the numbers of a CLI. Nothing when they are no numbers of tokens, like after a
+ * change of its format, because clients check every event and every chat.
+ */
+export function contextUpdated(used: unknown, size: unknown): AgentEvent[] {
+  if (!Number.isSafeInteger(used) || (used as number) < 0) return []
+  const windowTokens = Number.isSafeInteger(size) && (size as number) > 0 ? (size as number) : null
+  return [{ type: 'context.updated', usedTokens: used as number, windowTokens }]
+}
+
 export interface TurnInput {
   account: Account
   model: string

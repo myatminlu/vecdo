@@ -24,7 +24,14 @@ import {
   type LimitWindow,
   type ToolKind,
 } from '@vecdo/protocol'
-import { type AgentAdapter, type AgentRun, type CliChat, CONVERSATION_LOST, type TurnInput } from '../adapter.ts'
+import {
+  type AgentAdapter,
+  type AgentRun,
+  type CliChat,
+  CONVERSATION_LOST,
+  contextUpdated,
+  type TurnInput,
+} from '../adapter.ts'
 import { AgentProcess, cleanEnv, detectCli, findCli, runLogin } from '../agent-process.ts'
 import type { Guard } from '../guard.ts'
 import { HUB_NAME, toolTitle } from '../hub.ts'
@@ -388,6 +395,9 @@ export function claudeParser(cwd: string): (line: string) => AgentEvent[] {
   const questions = new Set<string>()
   let session: string | undefined
   let failure: AgentEvent | undefined
+  /** The last request of the turn: what it sent and got back is what the context window holds now. */
+  // biome-ignore lint/suspicious/noExplicitAny: the format belongs to the CLI and changes between versions
+  let last: { usage: any; model: string } | undefined
 
   return (line) => {
     // biome-ignore lint/suspicious/noExplicitAny: the format belongs to the CLI and changes between versions
@@ -422,6 +432,10 @@ export function claudeParser(cwd: string): (line: string) => AgentEvent[] {
           failure = { type: 'turn.failed', reason, message: text || message.error }
           return []
         }
+        // The CLI makes some messages itself, without asking a model.
+        if (message.message.usage && message.message.model !== '<synthetic>') {
+          last = { usage: message.message.usage, model: message.message.model }
+        }
         return message.message.content
           .filter((c: { type: string }) => c.type === 'tool_use')
           .flatMap((c: { id: string; name: string; input: Record<string, unknown> }) => {
@@ -445,15 +459,16 @@ export function claudeParser(cwd: string): (line: string) => AgentEvent[] {
           }))
 
       case 'result': {
+        const context = contextOf(last, message.modelUsage)
         // "subtype" is "success" even when the account has reached its limit.
-        if (!message.is_error) return [{ type: 'turn.finished' }]
+        if (!message.is_error) return [...context, { type: 'turn.finished' }]
         if (message.subtype === 'error_max_budget_usd') {
-          return [{ type: 'turn.failed', reason: 'limit', message: 'The budget for this month is used up' }]
+          return [...context, { type: 'turn.failed', reason: 'limit', message: 'The budget for this month is used up' }]
         }
-        if (failure) return [failure]
+        if (failure) return [...context, failure]
         const said = String(message.result ?? message.errors ?? 'Unknown error')
         // Like a login whose token could not be renewed, because the data guard keeps the keychain closed.
-        return [{ type: 'turn.failed', reason: LOGIN_PROBLEM.test(said) ? 'auth' : 'other', message: said }]
+        return [...context, { type: 'turn.failed', reason: LOGIN_PROBLEM.test(said) ? 'auth' : 'other', message: said }]
       }
     }
     return []
@@ -461,6 +476,21 @@ export function claudeParser(cwd: string): (line: string) => AgentEvent[] {
 }
 
 const LOGIN_PROBLEM = /Failed to refresh OAuth token|not logged in|please run \/login|claude auth login/i
+
+/**
+ * How full the context window is after a turn: what the last request sent, also from the cache, and got back. The size
+ * of the window comes with the result, for each model of the turn. When the name of the model is not among them, the
+ * largest window is the one of the conversation, because smaller models only help.
+ */
+// biome-ignore lint/suspicious/noExplicitAny: the format belongs to the CLI and changes between versions
+function contextOf(last: { usage: any; model: string } | undefined, modelUsage: any): AgentEvent[] {
+  if (!last) return []
+  const parts = ['input_tokens', 'cache_creation_input_tokens', 'cache_read_input_tokens', 'output_tokens']
+  const usedTokens = parts.reduce((sum, part) => sum + (Number(last.usage[part]) || 0), 0)
+  const windows: Record<string, { contextWindow?: number } | null> = modelUsage ?? {}
+  const largest = Math.max(0, ...Object.values(windows).map((m) => Number(m?.contextWindow) || 0))
+  return contextUpdated(usedTokens, Number(windows[last.model]?.contextWindow) || largest)
+}
 
 const PERIODS: Record<string, LimitWindow['period']> = { session: 'session', weekly: 'week' }
 /** The CLI does not say how long its periods are. */

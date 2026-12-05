@@ -252,3 +252,31 @@ test('a sign-in is known from a check after it, not from one that started before
   answers[1]?.()
   expect((await login).info?.signedIn).toBe(true)
 })
+
+test('a chat keeps how full its context window is, for a client that comes late', async () => {
+  const counting: AgentAdapter = {
+    ...echoAdapter(),
+    run: () => ({
+      stop() {},
+      events: (async function* (): AsyncGenerator<AgentEvent> {
+        yield { type: 'context.updated', usedTokens: 1_200, windowTokens: 200_000 }
+        yield { type: 'text.delta', text: 'Done.' }
+        yield { type: 'context.updated', usedTokens: 1_800, windowTokens: 200_000 }
+        yield { type: 'turn.finished' }
+      })(),
+    }),
+  }
+  const { client, changes } = await setup(counting)
+  const accountId = await addAccount(client, 'claude', 'Counter', temporaryFolder())
+  const { chat } = await newChat(client)
+  expect(chat.context).toBeNull()
+  const events = await collect(client, chat.id)
+  await client.request('turn.start', { id: randomUUID(), chatId: chat.id, accountId, model: 'm', text: 'Count' })
+  await ended(events)
+  expect(events.filter(({ event }) => event.type === 'context.updated')).toHaveLength(2)
+  // A client that watches hears the new numbers at once, also in the middle of a turn.
+  const used = () => chatsIn(changes).map(({ context }) => context?.usedTokens ?? null)
+  await until(() => expect(used()).toEqual([null, null, 1_200, 1_800, 1_800]))
+  const [late] = await client.request('chat.list', {})
+  expect(late?.context).toEqual({ usedTokens: 1_800, windowTokens: 200_000, at: expect.any(Number) })
+})

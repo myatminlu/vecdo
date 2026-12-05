@@ -670,7 +670,7 @@ export class Runner {
         }
         if (event.type === 'tool.started' && (event.kind === 'command' || event.kind === 'other')) busy.add(event.id)
         if (event.type === 'tool.finished') busy.delete(event.id)
-        if (!['session.started', 'notice', 'cost'].includes(event.type)) worked = true
+        if (!['session.started', 'notice', 'cost', 'context.updated'].includes(event.type)) worked = true
         this.#store.append(turn, event)
         // Other tasks spend from the same budget.
         if (event.type === 'cost' && this.#overBudget(id)) running.run?.stop()

@@ -188,6 +188,15 @@ export function describeFoundChats(chats: FoundChat[]): string[] {
   )
 }
 
+/** How full the context window of a chat is, like "180k of 1M used, 82% left". */
+export function describeContext({ usedTokens, windowTokens }: { usedTokens: number; windowTokens: number | null }) {
+  const tokens = (n: number) =>
+    n >= 1_000_000 ? `${Number((n / 1_000_000).toFixed(1))}M` : n >= 1_000 ? `${Math.round(n / 1_000)}k` : String(n)
+  if (!windowTokens) return `${tokens(usedTokens)} used`
+  const left = Math.max(0, Math.round(100 - (usedTokens / windowTokens) * 100))
+  return `${tokens(usedTokens)} of ${tokens(windowTokens)} used, ${left}% left`
+}
+
 /** What putting the changes of a task into its folder did. For the terminal and the screen. */
 export function describeApplied(
   { written, removed }: { written: string[]; removed: string[] },

@@ -4,7 +4,7 @@ The screens of the app are drawn in the Figma file "VECDO Code" (file key `L5dbe
 
 Written on 2026-12-05 against `main` at `d00a51b` (pull request 7, Antigravity). Brought up to date on 2026-12-05 against `main` at `636d808` (pull request 13): each part says whether it is **done**, **partly done** or still **to build**, and the decisions of the owner from that day are in it. The same state is in the system design (`.context/artifacts/system-design/` of the bujumbura workspace, tab "ထပ်ဖြည့်ရန်") and in `.context/plan.md` there. Check the code again before you start, it may have moved on.
 
-**Built and merged on 2026-12-05, after the owner said to start:** #15 part 5 and `Decision.accountId`, #16 part 7 without "Use Chrome" and AI credits, #17 part 8, #18 folders without git (part 11) and the last used login (part 4), #19 a test that waited too briefly. Next, in its own pull request: parts 3 and 4.
+**Built and merged on 2026-12-05, after the owner said to start:** #15 part 5 and `Decision.accountId`, #16 part 7 without "Use Chrome" and AI credits, #17 part 8, #18 folders without git (part 11) and the last used login (part 4), #19 a test that waited too briefly. Built after them: #20 parts 3 and 4, and part 2 in the pull request after #20. Next: part 9, the rest of the tool panel, for whose terminal the owner chooses a library first.
 
 **Order proposed to the owner** (the owner said to start): 1. live updates and chat status (part 5, with `Decision.accountId`), 2. accounts: remove, rename, "Working on", CLI paths (part 7), 3. the Decision Box: "Always allowed" and the switches (part 8), 4. folders and branches, folders without git (part 11, after the owner chooses A or B), 5. the limits popover and the model menu (parts 3 and 4), 6. the context window (part 2), 7. the rest of the tool panel (part 9), 8. the rest of API keys, chat titles (parts 6 and 10). Then the desktop app, screen by screen. No code is written for any of this until the owner says to start.
 
@@ -78,7 +78,11 @@ The parts are in the order the screens need them. Each part says what the screen
 
 ### 2. Context window of a chat
 
-**To build.**
+**Built** (pull request after #20): the event `context.updated { usedTokens, windowTokens }` and `Chat.context { usedTokens, windowTokens, at }`, as written below. Clients that watch get a chat change with every new number, also in the middle of a turn. The events of a reviewer are not part of the chat, so its clean session does not change the numbers. `context.compacted` is not built, because no screen draws it yet. In the terminal, `/status` has a row "Context", like "180k of 1M used, 82% left". What each CLI gives:
+
+- Codex: `thread/tokenUsage/updated` after every request, with `last.totalTokens` of `modelContextWindow`. These are the two numbers that the Codex screen uses too (`last_token_usage` and `model_context_window` in `codex-rs/tui`). Its percentage first takes 12,000 tokens off both, which it always has, so it can read a few points higher than "used of window" here.
+- Claude Code: at the end of a turn, what the last request of the main agent sent and got back (input, cache creation, cache read and output tokens), of the `contextWindow` of its model in `modelUsage` of the `result` (the largest one when the name is not there). Subagents, and messages that the CLI makes itself (`<synthetic>`), do not count. `get_context_usage` is not needed for it.
+- Antigravity: `usage_update { used, size }`.
 
 **Screens:** the top part of the popover "Menu / Limits" on screen "2d Limits and context": "This conversation · Context · 82% left · 180k of 1M used · Summarized when full".
 
@@ -87,12 +91,6 @@ The parts are in the order the screens need them. Each part says what the screen
 - A new agent event `context.updated { usedTokens: int, windowTokens: int | null }`. It is stored and numbered like every other event.
 - `Chat` gets `context: { usedTokens, windowTokens, at } | null`, the newest one, so the sidebar and the button do not have to read the whole chat.
 - If you add an event for "the CLI summarized the conversation", call it `context.compacted`, so the chat can show a quiet line. It is not drawn yet.
-
-**Per CLI** (all three give the numbers, checked on 2026-12-05):
-
-- Codex: the notification `thread/tokenUsage/updated` with `tokenUsage.last`, `tokenUsage.total` and `tokenUsage.modelContextWindow`. The adapter drops it today (see the test at `apps/engine/test/adapters.test.ts` around line 548). Which number Codex itself shows as "context left" is not checked. Compare with the Codex terminal screen before you choose.
-- Claude Code: the control request `get_context_usage` with `detail: 'summary'` exists in 2.1.337. The shape of its answer is not known yet. The `result` message also has `modelUsage` with a `contextWindow`. Ask after each turn, the same way `check` asks `get_usage`.
-- Antigravity: ACP sends `session/update` with `usage_update { used, size }`. The fake in `apps/engine/test/fakes/antigravity.mjs` already sends it, the adapter drops it.
 
 **Done when:** after a turn the chat has a `context.updated` event from each CLI, and a client that starts watching late still sees the newest numbers through `Chat.context`.
 
@@ -266,8 +264,7 @@ These screens are drawn, but need larger parts of the engine that are not planne
 
 ## Not checked yet
 
-- The answers of Claude Code's `get_context_usage` and the effort fields of its `initialize`. The names were found in the CLI, the answers were not looked at.
-- Which Codex token number matches the "context left" that Codex shows itself.
+- The effort fields of Claude Code's `initialize`, and the answer of its `get_context_usage`, which the context window does not need. The names were found in the CLI, the answers were not looked at.
 - Whether `agy acp` can change the effort within a session, and whether Antigravity says which levels a model has.
 - How Codex uses a browser ("Use a browser" on screen 11).
 - The cost fields in Claude Code's `result` message when it runs with an API key.
