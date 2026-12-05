@@ -241,6 +241,18 @@ test('who reviews a change', async () => {
   expect((await vecdo('review', 'sometimes')).output).toContain('Say "vecdo review on"')
 }, 60_000)
 
+test('when agents ask, and what is always allowed', async () => {
+  const { vecdo } = setup()
+  await vecdo('accounts', 'add', 'echo', 'Parrot', '--default')
+  expect((await vecdo('ask')).output).toContain('They ask before pushing, merging or deploying.')
+  expect((await vecdo('ask', 'push', 'off')).output).toContain('They do not ask before pushing, merging or deploying.')
+  expect((await vecdo('ask', 'sometimes')).output).toContain('Say "vecdo ask push off"')
+  expect((await vecdo('allowed')).output).toContain('Nothing is always allowed in shop.')
+  const ran = await vecdo('new', 'run git push')
+  expect(ran.output).toContain('I would run it now: git push')
+  expect((await vecdo('allowed', 'remove', '1')).output).toContain('Say the number of one')
+}, 60_000)
+
 test('an account gets another name and is removed, and an old task still names it', async () => {
   const { vecdo } = setup()
   await vecdo('accounts', 'add', 'echo', 'Parrot', '--default')

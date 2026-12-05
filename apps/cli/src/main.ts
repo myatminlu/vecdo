@@ -2,13 +2,23 @@ import { randomUUID } from 'node:crypto'
 import { resolve } from 'node:path'
 import { parseArgs } from 'node:util'
 import type { EngineClient } from '@vecdo/client'
-import { type Account, type Chat, CONTINUE, Effort, Family, type FoundProject, type Workspace } from '@vecdo/protocol'
+import {
+  type Account,
+  type Chat,
+  CONTINUE,
+  Effort,
+  Family,
+  type FoundProject,
+  PERMISSION,
+  type Workspace,
+} from '@vecdo/protocol'
 import { parseAnswer, readSecret } from './answer.ts'
 import { editText } from './edit.ts'
 import { stopEngine, useEngine } from './engine.ts'
 import {
   bold,
   describeAgents,
+  describeAsking,
   describeBudget,
   describeChecks,
   describeFound,
@@ -62,6 +72,11 @@ ${bold('vecdo')}: run coding agents on all your accounts
   vecdo undo <task>                       put the files back to before the last message
   vecdo decisions                         what agents wait for, in all tasks
   vecdo answer <task> <answer>            a number, or your own words
+  vecdo ask                               when agents ask you first
+  vecdo ask push off                      let them push, merge and deploy without asking. On again: vecdo ask push on
+  vecdo ask publish off                   let them publish without asking
+  vecdo allowed                           the commands that are always allowed in this repository
+  vecdo allowed remove <number>           ask about one of them again
 
   vecdo edit rules                        what agents have to follow in this repository
   vecdo edit rules --all                  the same for all projects
@@ -404,6 +419,34 @@ const commands: Record<string, (client: EngineClient, args: string[]) => Promise
     const answer = parseAnswer(decision, words.join(' '))
     await client.request('decision.answer', { id: decision.id, answer })
     console.log(`${decision.title} ${bold(answer)}`)
+  },
+
+  async ask(client, [what, value]) {
+    const { askBefore } = await client.request('settings.get', {})
+    if (what === undefined) return console.log(describeAsking(askBefore))
+    if ((what !== 'push' && what !== 'publish') || (value !== 'on' && value !== 'off'))
+      throw new Error('Say "vecdo ask push off" or "vecdo ask publish on".')
+    const changed = await client.request('settings.set', { askBefore: { ...askBefore, [what]: value === 'on' } })
+    console.log(describeAsking(changed.askBefore))
+  },
+
+  async allowed(client, [action, which]) {
+    const project = await projectAt(client, options.project ?? '.')
+    const all = await client.request('allowed.list', { projectId: project.id })
+    if (action === 'remove') {
+      const chosen = all[Number(which) - 1]
+      if (!chosen) throw new Error(`Say the number of one: vecdo allowed remove 1`)
+      await client.request('allowed.remove', { id: chosen.id })
+      return console.log(`${chosen.detail ?? chosen.title} is asked again from now on.`)
+    }
+    if (action) throw new Error(`Unknown: allowed ${action}`)
+    if (all.length === 0) {
+      console.log(`Nothing is always allowed in ${project.name}.`)
+      return console.log(dim(`Answer "${PERMISSION.always}" to a question, and that one command is.`))
+    }
+    console.log(`Always allowed in ${project.name}, only exactly like this:`)
+    for (const [n, { title, detail }] of all.entries()) console.log(`  ${n + 1}. ${detail ?? title}  ${dim(title)}`)
+    console.log(dim('Ask about one again: vecdo allowed remove <number>'))
   },
 
   async tasks(client) {

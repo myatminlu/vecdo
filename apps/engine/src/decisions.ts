@@ -1,9 +1,12 @@
 import { randomUUID } from 'node:crypto'
 import { type Decision, PERMISSION, RequestError, type Turn } from '@vecdo/protocol'
 import type { Permission, Question } from './adapter.ts'
-import { concernOf } from './policy.ts'
+import { type Concern, concernsOf } from './policy.ts'
 import { callsIn, withoutShell } from './shell.ts'
 import type { Store } from './store.ts'
+
+/** Never allowed for good, because they can lose data. */
+const ALWAYS_ASKED = new Set<Decision['category']>(['data', 'history'])
 
 /** Questions of agents that wait for the user. */
 export class Decisions {
@@ -31,14 +34,18 @@ export class Decisions {
     return this.#wait(turn, { category: 'question', ...question })
   }
 
-  /** Lets a command pass, or asks when it cannot be undone or leaves this computer. */
+  /**
+   * Lets a command pass, or asks when it cannot be undone or leaves this computer. What the user has turned off in
+   * "When to ask" passes, but only when nothing else in the same line needs a question.
+   */
   async permit(turn: Turn, command: string, workspace: string, folder?: string): Promise<Permission> {
-    const concern = concernOf(command, workspace, folder)
+    const [concern] = concernsOf(command, workspace, folder).filter((concern) => this.#asks(concern))
     if (!concern) return { allowed: true }
     const detail = withoutShell(command)
     // A refusal holds up the whole line, also the harmless parts that the agent still needs.
     const others = callsIn(detail).length > 1 ? ' Nothing of this command has run. Run its other parts without it.' : ''
-    const isSame = (earlier: Decision) => earlier.category === concern.category
+    // The same question, not everything of its kind: allowing a push does not allow merging a pull request.
+    const isSame = (earlier: Decision) => earlier.category === concern.category && earlier.title === concern.title
     return this.#allow(turn, { ...concern, detail }, isSame, others)
   }
 
@@ -48,7 +55,15 @@ export class Decisions {
     return this.#allow(turn, { category: 'tool', title, detail }, isSame, '')
   }
 
-  /** Asks, unless the user has allowed the same thing for the whole task before. */
+  /** Whether the user wants to be asked about this. Deleting and spending money are always asked. */
+  #asks({ category }: Concern): boolean {
+    const { askBefore } = this.#store.getSettings()
+    if (category === 'push' || category === 'deploy') return askBefore.push
+    if (category === 'publish') return askBefore.publish
+    return true
+  }
+
+  /** Asks, unless the user has allowed the same before: for the whole task, or for good in this project. */
   async #allow(
     turn: Turn,
     decision: Pick<Decision, 'category' | 'title' | 'detail'>,
@@ -57,8 +72,25 @@ export class Decisions {
   ): Promise<Permission> {
     const before = this.#store.listDecisions({ status: 'answered', chatId: turn.chatId })
     if (before.some((d) => isSame(d) && d.answer === PERMISSION.forTask)) return { allowed: true }
-    const options = Object.values(PERMISSION).map((label) => ({ label, description: null }))
-    const answer = await this.#wait(turn, { ...decision, options, multiple: false })
+    const { category, title } = decision
+    const projectId = this.#store.projectOf(turn.chatId)
+    // For a tool, the tool counts. Its arguments differ every time.
+    const detail = category === 'tool' ? null : decision.detail
+    if (this.#store.findAllowed(projectId, { category, title, detail })) {
+      const text = `It is always allowed in this project, so nobody was asked: ${detail ?? title}`
+      this.#store.append(turn, { type: 'notice', text })
+      return { allowed: true }
+    }
+    const canAlways = !ALWAYS_ASKED.has(category)
+    const options = Object.values(PERMISSION)
+      .filter((label) => canAlways || label !== PERMISSION.always)
+      .map((label) => ({ label, description: null }))
+    const id = randomUUID()
+    const answer = await this.#wait(turn, { ...decision, options, multiple: false }, id)
+    if (answer === PERMISSION.always && canAlways) {
+      this.#store.addAllowed({ id: randomUUID(), projectId, category, title, detail, decisionId: id })
+      return { allowed: true }
+    }
     if (answer === PERMISSION.once || answer === PERMISSION.forTask) return { allowed: true }
     const words = answer === PERMISSION.no ? '' : ` They said: ${answer}`
     return {
@@ -80,8 +112,7 @@ export class Decisions {
     return this.#store.getDecision(id)
   }
 
-  #wait(turn: Turn, decision: Pick<Decision, 'category'> & Question): Promise<string> {
-    const id = randomUUID()
+  #wait(turn: Turn, decision: Pick<Decision, 'category'> & Question, id = randomUUID()): Promise<string> {
     return new Promise((resolve, reject) => {
       this.#waiting.set(id, { turnId: turn.id, resolve, reject })
       this.#store.addDecision(turn, { id, ...decision })

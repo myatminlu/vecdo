@@ -182,6 +182,20 @@ export function describeFoundChats(chats: FoundChat[]): string[] {
   )
 }
 
+/** When agents ask the user first. For the terminal and the screen. */
+export function describeAsking(askBefore: Settings['askBefore']): string {
+  const line = (on: boolean, what: string, key: string) =>
+    on
+      ? `They ask before ${what}. ${dim(`Turn it off: vecdo ask ${key} off`)}`
+      : `They do not ask before ${what}. ${dim(`Turn it on: vecdo ask ${key} on`)}`
+  return [
+    'Agents always ask before they delete files, data or git history, spend money, read a password from the keychain,',
+    'or use a tool that may change something.',
+    line(askBefore.push, 'pushing, merging or deploying', 'push'),
+    line(askBefore.publish, 'publishing', 'publish'),
+  ].join('\n')
+}
+
 /** Whether changes are reviewed, and by whom. For the terminal and the screen. */
 export function describeReview({ review, reviewer }: Settings, accounts: Account[]): string {
   if (!review) return 'Changes are not reviewed. Turn it on with: vecdo review on'

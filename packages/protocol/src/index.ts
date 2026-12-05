@@ -138,8 +138,35 @@ export const Decision = z.object({
 })
 export type Decision = z.infer<typeof Decision>
 
-/** The options of a permission. Every other answer means no, and the agent is told what it says. */
-export const PERMISSION = { once: 'Allow', forTask: 'Allow for this task', no: "Don't allow" } as const
+/**
+ * The options of a permission. Every other answer means no, and the agent is told what it says. `forTask` counts for the
+ * same question in the same task, like every push but not a merge. `always` counts only for exactly the same command in
+ * the same project, and is never offered for deleting data or git history.
+ */
+export const PERMISSION = {
+  once: 'Allow',
+  forTask: 'Allow for this task',
+  always: 'Always allow in this project',
+  no: "Don't allow",
+} as const
+
+/**
+ * A command that the user has allowed for good in one project, with the answer "Always allow in this project". Only
+ * exactly the same command passes without asking; for a tool of an MCP server, the same tool.
+ */
+export const Allowed = z.object({
+  id: Id,
+  projectId: Id,
+  category: DecisionCategory,
+  /** The question it answers, like "Push to the server?". */
+  title: z.string(),
+  /** The whole command. `null` for a tool, whose arguments differ every time. */
+  detail: z.string().nullable(),
+  /** The decision whose answer made it. */
+  decisionId: Id,
+  createdAt: z.int(),
+})
+export type Allowed = z.infer<typeof Allowed>
 
 // ---- Objects ----
 
@@ -228,6 +255,11 @@ export const Settings = z.object({
   reviewer: z.object({ accountId: Id, model: z.string().min(1) }).nullable(),
   /** The program of an agent that the user has chosen, instead of the one Vecdo finds. */
   cliPaths: z.partialRecord(Family, z.string().min(1)),
+  /**
+   * Whether agents ask before `push`ing, merging or deploying, and before they `publish` something. Deleting files, data
+   * or git history and spending money are always asked.
+   */
+  askBefore: z.object({ push: z.boolean(), publish: z.boolean() }),
 })
 export type Settings = z.infer<typeof Settings>
 
@@ -426,7 +458,8 @@ export const Change = z.discriminatedUnion('kind', [
   z.object({ kind: z.literal('workspace'), workspace: Workspace }),
   z.object({ kind: z.literal('chat'), chat: Chat }),
   z.object({ kind: z.literal('mcp'), server: McpServer }),
-  z.object({ kind: z.literal('removed'), what: z.enum(['account', 'mcp']), id: Id }),
+  z.object({ kind: z.literal('allowed'), allowed: Allowed }),
+  z.object({ kind: z.literal('removed'), what: z.enum(['account', 'mcp', 'allowed']), id: Id }),
 ])
 export type Change = z.infer<typeof Change>
 
@@ -439,9 +472,10 @@ export const methods = {
     result: z.object({ protocol: z.int() }),
   },
   /**
-   * From now on sends every change of the settings, accounts, projects, workspaces, chats and MCP servers as a `change`
-   * message, so that lists stay up to date without asking again. Send this first and read the lists after it: a change
-   * that comes after a list is newer than the list. Decisions come as `decision` messages to every client anyway.
+   * From now on sends every change of the settings, accounts, projects, workspaces, chats, MCP servers and commands that
+   * are always allowed as a `change` message, so that lists stay up to date without asking again. Send this first and
+   * read the lists after it: a change that comes after a list is newer than the list. Decisions come as `decision`
+   * messages to every client anyway.
    */
   'engine.watch': { params: z.object({}), result: z.object({}) },
   'settings.get': { params: z.object({}), result: Settings },
@@ -573,6 +607,10 @@ export const methods = {
   'decision.list': { params: z.object({ status: Decision.shape.status.optional() }), result: z.array(Decision) },
   /** Every client may answer. The first answer counts. */
   'decision.answer': { params: z.object({ id: Id, answer: z.string().trim().min(1) }), result: Decision },
+  /** The commands that are always allowed, in one project or in all. The oldest first. */
+  'allowed.list': { params: z.object({ projectId: Id.optional() }), result: z.array(Allowed) },
+  /** The command is asked again from now on. */
+  'allowed.remove': { params: z.object({ id: Id }), result: z.object({}) },
 } as const
 
 export type Method = keyof typeof methods
