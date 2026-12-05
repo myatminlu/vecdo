@@ -4,7 +4,9 @@ The screens of the app are drawn in the Figma file "VECDO Code" (file key `L5dbe
 
 Written on 2026-12-05 against `main` at `d00a51b` (pull request 7, Antigravity). Brought up to date on 2026-12-05 against `main` at `636d808` (pull request 13): each part says whether it is **done**, **partly done** or still **to build**, and the decisions of the owner from that day are in it. The same state is in the system design (`.context/artifacts/system-design/` of the bujumbura workspace, tab "ထပ်ဖြည့်ရန်") and in `.context/plan.md` there. Check the code again before you start, it may have moved on.
 
-**Order proposed to the owner** (not confirmed): 1. live updates and chat status (part 5, with `Decision.accountId`), 2. accounts: remove, rename, "Working on", CLI paths (part 7), 3. the Decision Box: "Always allowed" and the switches (part 8), 4. folders and branches, folders without git (part 11, after the owner chooses A or B), 5. the limits popover and the model menu (parts 3 and 4), 6. the context window (part 2), 7. the rest of the tool panel (part 9), 8. the rest of API keys, chat titles (parts 6 and 10). Then the desktop app, screen by screen. No code is written for any of this until the owner says to start.
+**Built and open as pull requests on 2026-12-05, after the owner said to start** (each passes `pnpm check:all`; merging waits for the owner): #15 part 5 and `Decision.accountId`, #16 part 7 without "Use Chrome" and AI credits, #17 part 8, #18 folders without git (part 11) and the last used login (part 4). They build on each other, so they are merged in this order.
+
+**Order proposed to the owner** (the owner said to start): 1. live updates and chat status (part 5, with `Decision.accountId`), 2. accounts: remove, rename, "Working on", CLI paths (part 7), 3. the Decision Box: "Always allowed" and the switches (part 8), 4. folders and branches, folders without git (part 11, after the owner chooses A or B), 5. the limits popover and the model menu (parts 3 and 4), 6. the context window (part 2), 7. the rest of the tool panel (part 9), 8. the rest of API keys, chat titles (parts 6 and 10). Then the desktop app, screen by screen. No code is written for any of this until the owner says to start.
 
 ## Rules that still count
 
@@ -121,7 +123,7 @@ All numbers say what is left, never what is used. The usage button sits right be
 
 ### 4. The model menu
 
-**To build.**
+**To build**, except the last used account: `Settings.lastUsed` in #18 keeps for each family the login, model, effort and time of the last message (only logins, a key is chosen anew each time). That is `lastAccount` below, with the model and effort as well.
 
 **Screens:** "Menu / Models" on screens 2, 2b ("Moving a model"), 2c ("Searching models and accounts") and 6b. One list with the models of all signed-in families (for example Opus 5.5, Fable 5.2, Sonnet 5.5, GPT-6.2 Sol, Antigravity default, Haiku 5.5). Each row has a drag handle, the effort and a shortcut (⌃⌘2, ⌃⌘3 …). The row "Account" opens "Menu / Accounts" (accounts by family with what is left, API keys with the dollars left, "Add account"). The row "Effort" opens "Menu / Effort". One search finds both models and accounts.
 
@@ -135,7 +137,7 @@ All numbers say what is left, never what is used. The usage button sits right be
 
 ### 5. Changes that clients hear about by themselves
 
-**To build.** Proposed as the first part, because the sidebar of every screen needs it, the Decision Box block too (part 8).
+**Built in #15.** `engine.watch {}`, then `change` messages with the whole object: `settings`, `account`, `project`, `workspace`, `chat`, `mcp`, `allowed` (#17) and `removed { what, id }`. Decisions come as `decision` messages to every client as before, now before the events and chats that name them. `Chat.status` uses the names of a turn plus two: `new`, `running`, `waiting`, `finished`, `failed`, `stopped`, `interrupted` (not `working` and `done` as first written below), and `waitingFor` and `updatedAt` are as written.
 
 **Screens:** the sidebar on every screen (component set "Shared sidebar components"): "Accounts 9", "Skills and tools 12", "Decision Box 4", the list "Open" with each chat, what it waits for ("Push and open a pull request", "Which dark background?", "Spend about $4") and how long ago ("2m"), and "Projects" with the number of chats.
 
@@ -162,7 +164,7 @@ Today only one chat can be watched (`chat.watch`). A sidebar would have to ask a
 
 ### 7. Accounts and agents
 
-**Partly done:** `agent.list` in pull request 13, as `{ family, path, version, defaultLogin }` (`path: null` means not installed, `defaultLogin: { signedIn, email, plan } | null`). Still to build: `account.remove`, `account.rename`, "Working on", `Settings.cliPaths`, "Use Chrome", and how AI credits are kept from being used.
+**Partly done:** `agent.list` in pull request 13, as `{ family, path, version, defaultLogin }` (`path: null` means not installed, `defaultLogin: { signedIn, email, plan } | null`). Built in #16: `account.rename`, `account.remove` (refused while it works; only marked as `removedAt`, `account.list { removed: true }` for names in old chats; its login folder stays so that its chats can go on with another account; a key leaves the keychain), `Settings.cliPaths` (a whole path to a program, used for runs, checks, sign-ins and `agent.list`). "Working on" needs no field: the chats that are `running` or `waiting` with the account in `lastTurn`. Still to build: "Use Chrome", and how AI credits are kept from being used.
 
 **Screens:** "4 Accounts" ("Working on: 2 tasks"), "10 Settings, Agents", "11 Settings, Codex", "12 Settings, Antigravity", "5 Add account", "9 First launch".
 
@@ -187,14 +189,14 @@ Today only one chat can be watched (`chat.watch`). A sidebar would have to ask a
 
 A decision shows who asks ("Claude Work"), the chat and the project ("Upgrade Next.js in shop-web"). Answered ones show "Allowed", "Not allowed" or "Answered 'MMK'" and the time. The first launch screen and the settings tab "When to ask" have switches: "Deletes files or data: always on", "Pushes, merges or deploys", "Publishes something", "Spends money". Everything else runs without asking.
 
-**To build.** What is there: questions and permissions with "Allow", "Allow for this task" and "Don't allow" (`PERMISSION`), the categories `question`, `push`, `publish`, `deploy`, `data`, `history`, `secret` and `tool`, `decision.list` and `decision.answer`, and the own words of the user as an answer.
+**Built in #15 and #17.** `Decision.accountId` (#15). In #17: the fourth answer `PERMISSION.always` ("Always allow in this project"), stored commands named `allowed` instead of `rule` (rules are the coding rules of the user in Vecdo), so `allowed.list { projectId? }` and `allowed.remove { id }`, a `notice` in the chat when a stored command lets something run, `Settings.askBefore { push, publish }`, a policy that finds every concern of a line (`concernsOf`) so that a switch only lets through what it covers, and the narrowed "Allow for this task" (the owner said ok on 2026-12-05). Below is how it was planned; the names above are the real ones.
 
 **Protocol and engine:**
 
 - `Decision` gets `accountId`, so the box does not have to read the turn.
 - **The owner decided (2026-12-05): "Always allowed" is this one command in this project.** A permission gets a fourth answer for it. It stores a rule `{ projectId, category, command }` with the whole command as the user saw it (`detail`, without the shell around it), and later only exactly the same command in the same project runs without asking; another branch, another option or another file asks again. For a tool of an MCP server the rule is that one tool in this project, because its arguments differ every time. `rule.list` and `rule.remove` serve the tab "Always allowed". `apps/engine/src/decisions.ts` reads the rules before it asks. A rule can never be made for the categories `data` and `history`, so that answer is not offered there.
 - The switches of "When to ask" as settings that `policy.ts` reads: "Pushes, merges or deploys" and "Publishes something" can be turned off. Deleting files, data or git history and spending money are always asked (`AGENTS.md`: nothing that costs money is used without asking), so "Deletes files or data" and "Spends money" have no off switch. "Spends money" must look like "Deletes files or data" (always on), as the API key and AI credit rows of screens 12 and 13 do ("Always on"). Where the first launch screen or "When to ask" draws it as a switch that can be turned off, the screen has to change.
-- **Proposed to the owner, not decided:** "Allow for this task" lets every later command of the same category pass in that task (`decisions.ts`, `isSame` compares the category). So allowing "Push to the server?" also lets "Merge the pull request?" pass without asking, because both are `push`. It should compare the question (category and title) instead.
+- **The owner said ok (2026-12-05), built in #17:** "Allow for this task" compares the question (category and title), not only the category, so allowing "Push to the server?" no longer lets "Merge the pull request?" pass.
 
 ### 9. The tool panel: changes, files, terminal
 
@@ -236,9 +238,9 @@ These screens are drawn, but need larger parts of the engine that are not planne
 
 **Screens:** the line under the composer on "6 New conversation" and "6b" ("shop-web", "New branch from main"), "6d Choosing a folder" ("Menu / Folders"), "6e Choosing a branch" ("Menu / Branches") and "6g Folder without git" ("Monthly reports · No git · Vecdo keeps the history"). A repository has the icon Icon/Repository, a folder without git has Icon/Folder, also in the sidebar. The owner confirmed these screens on 2026-12-05.
 
-**To build.**
+**Folders without git built in #18**, with way A, which the owner chose on 2026-12-05: `Project.git`, `project.add { create }`, the history in `~/vecdo/folders/<projectId>.git` (not `~/vecdo/history`, which Claude's shared conversations use), a worktree for each task from the folder as it is then, `workspace.apply { id, keep }`, agents told that they work in a copy, `vecdo apply` and `/apply`. The home folder, the root, Vecdo's data and folders that hold it cannot be projects. Still to build: `Project.branch`, `usedAt`, `project.branches`, `workspace.create { from, branch }`, "Connect git", and undoing an apply (the folder is kept in the history before and after, so it can be added).
 
-**What the engine does now:** `project.add` only takes a git repository that has a commit (`apps/engine/src/workspaces.ts`). `workspace.create` always makes a new branch in a folder of its own, from the commit the project is on now. Changes, undo and backups use git.
+**What the engine did before #18:** `project.add` only took a git repository that has a commit (`apps/engine/src/workspaces.ts`). `workspace.create` always makes a new branch in a folder of its own, from the commit the project is on now. Changes, undo and backups use git.
 
 **The owner decided (2026-12-05):** the user does not choose where a task works. In a repository every task keeps getting a folder and branch of its own, as now, so that tasks running at the same time never touch each other's files. There is no "This checkout" choice and no button for it.
 
@@ -258,8 +260,8 @@ These screens are drawn, but need larger parts of the engine that are not planne
 - `project.add` takes a folder that is not a git repository. The screen shows no branch button.
 - Vecdo keeps the history of such a folder outside it, in a git directory under `~/vecdo` (for example `~/vecdo/history/<projectId>.git`), used with `--git-dir` and `--work-tree`. Nothing is written into the folder itself. Changes, the diff, undo and backups then work as they do for a repository. Leave out what a `.gitignore` in the folder leaves out, and large folders like `node_modules`.
 - Agents still start only through the guard, and `permit` and `ask` work as for any task.
-- **Two tasks in the same folder at the same time: waiting for the owner.** If both changed the folder itself, they would write over each other's files, and the checks and undo of one would see the other. Two ways were put to the owner on 2026-12-05:
-  - **A, recommended: every task gets a copy of its own.** When a task starts, Vecdo saves the folder as it is now in its history and makes a worktree of that under `~/vecdo/workspaces`, as for a repository, with a branch that only the history has. The agent works in the copy, and the guard keeps the real folder closed. Checks, review and undo belong to that task alone. The changes go into the folder only when the user says so ("Put into the folder", like a merge): only the files the task changed are written, compared three ways (the folder when the task started, the copy, the folder now); a file that changed on both sides is shown both ways and the user decides. The folder is saved in the history before, so this can be undone too. Good: tasks run at the same time, the engine has one way for every project, an agent never touches the user's real files, and nothing is written into the folder. Not so good: the user sees the changes in the folder only after "Put into the folder" (until then in Changes and Files).
+- **Two tasks in the same folder at the same time: the owner chose A (2026-12-05), built in #18.** If both changed the folder itself, they would write over each other's files, and the checks and undo of one would see the other. Two ways were put to the owner on 2026-12-05:
+  - **A, recommended: every task gets a copy of its own.** When a task starts, Vecdo saves the folder as it is now in its history and makes a worktree of that under `~/vecdo/workspaces`, as for a repository, with a branch that only the history has. The agent works in the copy, and the guard keeps the existing files of the real folder from being changed or deleted (it may create new files anywhere, by its design). Checks, review and undo belong to that task alone. The changes go into the folder only when the user says so ("Put into the folder", like a merge): only the files the task changed are written, compared three ways (the folder when the task started, the copy, the folder now); a file that changed on both sides is shown both ways and the user decides. The folder is saved in the history before, so this can be undone too. Good: tasks run at the same time, the engine has one way for every project, an agent cannot change the user's existing files, and Vecdo writes nothing into the folder. Not so good: the user sees the changes in the folder only after "Put into the folder" (until then in Changes and Files).
   - **B, simpler: one task at a time.** A task works in the folder itself. While a turn of another task of the same folder runs, the next message waits in a queue and the chat says so. Undo turns back only the files of that turn, and asks when a later turn changed them too. The notes are given with their real paths, because nothing may be linked into the folder. Good: simple, and the changes are in the folder at once. Not so good: no tasks at the same time, the agent changes the user's real files directly, and the engine has a second way next to the worktrees.
 
 ## Not checked yet
