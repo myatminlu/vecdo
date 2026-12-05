@@ -139,7 +139,7 @@ export function ago(at: number, now = Date.now()): string {
   return days < 60 ? `${Math.round(days / 7)}w` : `${Math.round(days / 30)}mo`
 }
 
-const home = (path: string) => (process.env.HOME ? path.replace(process.env.HOME, '~') : path)
+export const home = (path: string) => (process.env.HOME ? path.replace(process.env.HOME, '~') : path)
 
 /** The CLIs on this computer and their own logins. Plain lines, for the terminal and the screen. */
 /** `chosen`: the programs the user has chosen instead of those Vecdo finds. */
@@ -180,6 +180,19 @@ export function describeFoundChats(chats: FoundChat[]): string[] {
     ({ family, title, updatedAt }, n) =>
       `  ${String(n + 1).padStart(width)}  ${ago(updatedAt).padStart(4)}  ${FAMILY_NAMES[family].padEnd(11)}  ${title}`,
   )
+}
+
+/** What putting the changes of a task into its folder did. For the terminal and the screen. */
+export function describeApplied(
+  { written, removed }: { written: string[]; removed: string[] },
+  folder: string,
+): string {
+  if (written.length + removed.length === 0) return `${folder} has all changes of this task already.`
+  const lines = [
+    written.length > 0 && `Put into ${folder}: ${written.join(', ')}`,
+    removed.length > 0 && `Removed from ${folder}: ${removed.join(', ')}`,
+  ]
+  return [...lines.filter(Boolean), dim('What the folder was before is kept in the history of Vecdo.')].join('\n')
 }
 
 /** When agents ask the user first. For the terminal and the screen. */

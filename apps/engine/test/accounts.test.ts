@@ -138,3 +138,29 @@ test('the adapters hear about the chosen programs at the start and whenever they
   await client.request('settings.set', { cliPaths: {} }) // find it again
   expect(useCli.mock.calls).toEqual([[null], [program], [null]])
 })
+
+test('the login, model and effort of the last message are kept for each agent, a key is not', async () => {
+  const { client } = await setup()
+  const login = await addAccount(client, 'echo', 'Parrot', temporaryFolder())
+  const key = await client.request('account.add', {
+    ...{ id: randomUUID(), family: 'claude', label: 'Key' },
+    key: { secret: 'sk-ant-api03-good', budget: 5 },
+  })
+  const { chat } = await newChat(client)
+  const events = await collect(client, chat.id)
+  const say = async (accountId: string, effort: 'low' | null) => {
+    await client.request('turn.start', {
+      id: randomUUID(),
+      chatId: chat.id,
+      accountId,
+      model: 'echo',
+      effort,
+      text: 'Hi',
+    })
+    await ended(events, events.filter(({ event }) => event.type === 'turn.started').length)
+  }
+  await say(login, 'low')
+  await say(key.id, null)
+  const { lastUsed } = await client.request('settings.get', {})
+  expect(lastUsed).toEqual({ echo: { accountId: login, model: 'echo', effort: 'low', at: expect.any(Number) } })
+})

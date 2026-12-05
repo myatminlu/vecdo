@@ -96,6 +96,7 @@ test('a chat that waits for a decision says what for, and the decision says who 
   // A decision comes before the chat that names it.
   expect(heard).toEqual([
     'chat running',
+    'settings', // the last used login
     'decision waiting',
     'chat waiting',
     'decision answered',

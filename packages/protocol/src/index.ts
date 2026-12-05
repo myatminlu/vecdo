@@ -260,11 +260,22 @@ export const Settings = z.object({
    * or git history and spending money are always asked.
    */
   askBefore: z.object({ push: z.boolean(), publish: z.boolean() }),
+  /**
+   * For each agent the login, model and effort of the last message, so that a client starts with them again. Only
+   * logins: a key costs money, so it is chosen anew each time. The engine keeps it.
+   */
+  lastUsed: z.partialRecord(
+    Family,
+    z.object({ accountId: Id, model: z.string(), effort: Effort.nullable(), at: z.int() }),
+  ),
 })
 export type Settings = z.infer<typeof Settings>
 
-/** A git repository on this computer. */
-export const Project = z.object({ id: Id, name: z.string(), path: z.string(), createdAt: z.int() })
+/**
+ * A folder on this computer that tasks work on: a git repository, or a folder without git (`git: false`). Vecdo keeps the
+ * history of such a folder outside it, and its tasks work in copies until their changes are put into the folder.
+ */
+export const Project = z.object({ id: Id, name: z.string(), path: z.string(), git: z.boolean(), createdAt: z.int() })
 export type Project = z.infer<typeof Project>
 
 /** A folder with its own branch of a project, so that tasks do not touch each other's files. */
@@ -508,7 +519,11 @@ export const methods = {
   'account.check': { params: z.object({ id: Id }), result: Account },
   /** Opens the sign-in page of the CLI in the browser and answers when the user is done. */
   'account.login': { params: z.object({ id: Id }), result: Account },
-  'project.add': { params: z.object({ id: Id, path: z.string() }), result: Project },
+  /**
+   * A git repository, or a folder without git, which never gets git by itself. With `create` the folder is made first.
+   * Adding the same folder again returns the project it already is.
+   */
+  'project.add': { params: z.object({ id: Id, path: z.string(), create: z.boolean().optional() }), result: Project },
   'project.list': { params: z.object({}), result: z.array(Project) },
   /** Makes a new branch and folder from the commit the project is on now. */
   'workspace.create': { params: z.object({ id: Id, projectId: Id, name: Name }), result: Workspace },
@@ -523,6 +538,15 @@ export const methods = {
   'workspace.diff': {
     params: z.object({ id: Id, path: z.string().optional() }),
     result: z.object({ patch: z.string(), isCut: z.boolean() }),
+  },
+  /**
+   * Puts what a task of a folder without git has changed into the folder: only the files it changed. A file that was
+   * changed in the folder too is a conflict, and nothing is written while one is open: `keep` says for each which version
+   * stays. The folder is kept in Vecdo's history before, and putting the same in again changes nothing.
+   */
+  'workspace.apply': {
+    params: z.object({ id: Id, keep: z.record(z.string(), z.enum(['folder', 'task'])).optional() }),
+    result: z.object({ written: z.array(z.string()), removed: z.array(z.string()), conflicts: z.array(z.string()) }),
   },
   'chat.create': { params: z.object({ id: Id, workspaceId: Id, title: Name }), result: Chat },
   /** Without `workspaceId` the chats of all projects. */

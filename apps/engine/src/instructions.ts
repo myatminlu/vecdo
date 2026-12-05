@@ -30,9 +30,14 @@ export interface Rules {
 }
 
 /** Everything an agent is told before the conversation. Each adapter passes it on in the way of its CLI. */
-export function instructions(notes: Notes | null, rules: Rules, checks: Check[] = []): string {
-  return [WORK, aboutChecks(checks), notes && aboutNotes(notes), RULES, ...sections(rules)].filter(Boolean).join('\n\n')
+/** `folder`: the folder of the user, when it has no git and the agent works in a copy of it. */
+export function instructions(notes: Notes | null, rules: Rules, checks: Check[] = [], folder: string | null = null) {
+  const parts = [WORK, folder && aboutFolder(folder), aboutChecks(checks), notes && aboutNotes(notes), RULES]
+  return [...parts, ...sections(rules)].filter(Boolean).join('\n\n')
 }
+
+const aboutFolder = (folder: string) => `# A folder without git
+The folder of the user, ${folder}, has no git. You work in a copy of it, which Vecdo keeps with a git of its own: commit as usual, there is nothing to push. Change only the copy. The user puts your changes into ${folder} when they are happy with them.`
 
 const aboutChecks = (checks: Check[]) =>
   checks.length > 0 &&

@@ -64,14 +64,17 @@ test('long names become a few whole words, names in other scripts work', async (
   expect(await create('ဝင်ရောက်မှု ပြင်ရန်')).toMatchObject({ name: 'ဝင်ရောက်မှု ပြင်ရန်', branch: 'vecdo/task' })
 })
 
-test('only a repository with a commit can be a project, and it is added once', async () => {
+test('a repository with a commit is a project, a folder without git too, and each is added once', async () => {
   const { client, repository, project } = await setup()
   const add = (path: string) => client.request('project.add', { id: randomUUID(), path })
   expect(await add(repository)).toEqual(project)
   await expect(add(join(repository, 'missing'))).rejects.toMatchObject({ code: 'not_found' })
+  const plain = temporaryFolder()
+  const folder = await add(plain)
+  expect(folder).toMatchObject({ path: plain, git: false })
+  expect(await add(plain)).toEqual(folder)
   const empty = temporaryFolder()
-  await expect(add(empty)).rejects.toMatchObject({ code: 'invalid' })
-  git(empty, 'init', '--quiet')
+  git(empty, 'init', '--quiet') // a branch cannot start from a repository without commits
   await expect(add(empty)).rejects.toMatchObject({ code: 'invalid' })
 })
 

@@ -1,0 +1,1 @@
+ALTER TABLE `project` ADD `git` integer DEFAULT true NOT NULL;

@@ -69,7 +69,7 @@ export async function startEngine(
   })
   const decisions = new Decisions(store)
   const backups = new Backups(join(dataDir, 'backups'))
-  const workspaces = new Workspaces(store, backups, join(dataDir, 'workspaces'))
+  const workspaces = new Workspaces(store, backups, join(dataDir, 'workspaces'), join(dataDir, 'folders'), dataDir)
   const context = new Context(store, join(dataDir, 'context'))
   const skills = new Skills(userSkills)
   const mcp = new McpServers({ store, secrets, openBrowser, callbackUrl: () => hub.callbackUrl })

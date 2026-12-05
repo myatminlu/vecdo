@@ -54,7 +54,8 @@ export class Context {
     const { workspace, project, folders } = this.#find(workspaceId)
     await this.refresh(workspaceId)
     const notes = await link(workspace.path, folders)
-    return { instructions: instructions(notes, this.#rules(project), checks), notes, writable: [folders.task] }
+    const folder = project.git ? null : project.path
+    return { instructions: instructions(notes, this.#rules(project), checks, folder), notes, writable: [folders.task] }
   }
 
   /** Writes the notes that are made from the work log. */

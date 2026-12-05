@@ -23,6 +23,15 @@ const UP = '\x1b[A'
 const TAB = '\t'
 const CTRL_C = '\x03'
 
+/** The words of a text, also when the screen breaks the line between them. */
+const wrapped = (text: string) =>
+  new RegExp(
+    text
+      .split(' ')
+      .map((word) => word.replace(/[.*+?^${}()|[\]\\/]/g, '\\$&'))
+      .join('\\s+'),
+  )
+
 /** An engine with two accounts that repeat what they hear, and a repository. */
 /** The stand-in for the Claude CLI of the engine tests, with folders of its own. */
 function fakeClaude(): ClaudeAdapter {
@@ -327,11 +336,11 @@ test('another account, another model and another task are chosen from lists', as
   await sees('There is no /nonsense')
 })
 
-test('in a folder that is no repository, the user chooses one', async () => {
+test('in a folder that cannot be a project, the user chooses one', async () => {
   const { folder, open } = await setup()
-  const lost = await open({ in: folder })
+  const lost = await open({ in: folder }) // it holds the data of Vecdo
   await lost.send('fix it')
-  await lost.sees('not a git repository')
+  await lost.sees(wrapped('holds the data of Vecdo'))
   await lost.sees(/─\n❯ fix it/)
   const first = await open()
   await first.send('first')
@@ -342,6 +351,19 @@ test('in a folder that is no repository, the user chooses one', async () => {
   await sees(/Where should the work be done\?.*\n→ shop/)
   terminal.type(ENTER)
   await sees(/── fix-it ─+\s+❯ fix it\s+Echo Parrot/)
+})
+
+test('a folder without git works in copies, and /apply puts the changes of a task into it', async () => {
+  const { folder, open } = await setup()
+  const plain = join(folder, 'notes')
+  mkdirSync(plain)
+  writeFileSync(join(plain, 'ideas.md'), 'Ideas\n')
+  const { sees, send } = await open({ in: plain })
+  await send('Hello')
+  await sees(wrapped('notes has no git, and Vecdo adds none. Each task works in a copy, and /apply puts its changes'))
+  await sees('Done in')
+  await send('/apply')
+  await sees(wrapped('has all changes of this task already.'))
 })
 
 test('work that was cut off is offered, and rules can be changed', async () => {

@@ -1,7 +1,15 @@
 import { randomUUID } from 'node:crypto'
 import { resolve } from 'node:path'
 import type { EngineClient } from '@vecdo/client'
-import { type Account, type Chat, type Project, percentLeft, type Workspace } from '@vecdo/protocol'
+import {
+  type Account,
+  type Chat,
+  type Effort,
+  type Project,
+  percentLeft,
+  type Settings,
+  type Workspace,
+} from '@vecdo/protocol'
 
 // What the commands and the interactive screen have in common.
 
@@ -13,7 +21,7 @@ export interface Task {
 
 export const taskName = (workspace: Workspace) => workspace.branch.replace(/^vecdo\//, '')
 
-/** The repository of a folder. Adding it again changes nothing. */
+/** The repository of a folder, or the folder itself when it has no git. Adding it again changes nothing. */
 export const projectAt = (client: EngineClient, folder: string): Promise<Project> =>
   client.request('project.add', { id: randomUUID(), path: resolve(folder) })
 
@@ -75,6 +83,52 @@ export function mostLeft(accounts: Account[]): Account {
   const [best] = accounts.filter((a) => a.info?.signedIn).sort((a, b) => leftOf(b) - leftOf(a))
   if (!best) throw new Error('No account is signed in. See: vecdo accounts')
   return best
+}
+
+/** What a client starts with: a login, and its model and effort when they are known. */
+export interface Start {
+  account: Account
+  model: string | null
+  effort: Effort | null
+}
+
+/**
+ * The login, model and effort of the last message, while that login is signed in and has something left. Else the login
+ * of the same agent with the most left, and else the usual one. Reads only what the accounts say already.
+ */
+export function startWith(accounts: Account[], lastUsed: Settings['lastUsed']): Start {
+  const logins = accounts.filter((a) => a.kind === 'login')
+  const [last] = Object.values(lastUsed)
+    .flatMap((use) => (use && logins.some((a) => a.id === use.accountId) ? [use] : []))
+    .sort((a, b) => b.at - a.at)
+  const before = last && logins.find((a) => a.id === last.accountId)
+  if (last && before) {
+    const left = (account: Account) => (account.info?.signedIn ? leftOf(account, last.model) : 0)
+    if (left(before) > 0) return { account: before, model: last.model, effort: last.effort }
+    const [best] = logins.filter((a) => a.family === before.family).sort((a, b) => left(b) - left(a))
+    if (best && left(best) > 0) {
+      const has = best.info?.models.some((m) => m.id === last.model) ?? false
+      return { account: best, model: has ? last.model : null, effort: has ? last.effort : null }
+    }
+  }
+  const usual = usualAccounts(accounts)
+  if (usual.length === 0 && accounts.length > 0) throw new Error(ONLY_KEYS)
+  return { account: mostLeft(usual), model: null, effort: null }
+}
+
+/** `startWith`, after asking the CLIs about the logins it may choose from. */
+export async function startingChoice(client: EngineClient, accounts: Account[]): Promise<Start> {
+  const { lastUsed } = await client.request('settings.get', {})
+  const families = new Set([
+    ...usualAccounts(accounts).map(({ family }) => family),
+    ...Object.values(lastUsed).flatMap((use) => accounts.find((a) => a.id === use?.accountId)?.family ?? []),
+  ])
+  const checked = await Promise.all(
+    accounts.map((a) =>
+      a.kind === 'login' && families.has(a.family) ? client.request('account.check', { id: a.id }).catch(() => a) : a,
+    ),
+  )
+  return startWith(checked, lastUsed)
 }
 
 export async function defaultModel(client: EngineClient, account: Account): Promise<string> {
