@@ -132,7 +132,18 @@ export type ChatEvent = z.infer<typeof ChatEvent>
  * `question`: the agent wants to know something. `tool`: it wants to use a tool of an MCP server that may change or
  * delete something. The others: it wants to run a command that cannot be undone.
  */
-export const DecisionCategory = z.enum(['question', 'push', 'publish', 'deploy', 'data', 'history', 'secret', 'tool'])
+/** `spend`: how much a task may spend with an API key. */
+export const DecisionCategory = z.enum([
+  'question',
+  'push',
+  'publish',
+  'deploy',
+  'data',
+  'history',
+  'secret',
+  'tool',
+  'spend',
+])
 export type DecisionCategory = z.infer<typeof DecisionCategory>
 
 export const DecisionOption = z.object({ label: z.string(), description: z.string().nullable() })

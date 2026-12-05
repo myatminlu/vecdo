@@ -33,6 +33,7 @@ import {
   costs,
   decisions,
   events,
+  keyAllowances,
   mcpServers,
   nativeSessions,
   projects,
@@ -239,6 +240,31 @@ export class Store {
     const usable = and(eq(accounts.id, id), isNull(accounts.removedAt))
     const { changes } = this.#db.update(accounts).set({ info, checkedAt: Date.now() }).where(usable).run()
     return changes > 0 ? this.#accountChanged(id) : this.getAccount(id)
+  }
+
+  /** What the user has allowed a task to spend with a key, in US dollars, and what it has spent with it. */
+  taskSpending(chatId: string, accountId: string): { allowed: number; spent: number } {
+    const allowed = this.#db
+      .select({ usd: sum(keyAllowances.usd) })
+      .from(keyAllowances)
+      .where(and(eq(keyAllowances.chatId, chatId), eq(keyAllowances.accountId, accountId)))
+      .get()
+    const spent = this.#db
+      .select({ usd: sum(costs.usd) })
+      .from(costs)
+      .innerJoin(turns, eq(costs.turnId, turns.id))
+      .where(and(eq(turns.chatId, chatId), eq(costs.accountId, accountId)))
+      .get()
+    return { allowed: Number(allowed?.usd ?? 0), spent: Number(spent?.usd ?? 0) }
+  }
+
+  /** The answer to a `spend` decision: the task may spend this much more with the key. */
+  allowSpending({ id, chatId, accountId, usd }: { id: string; chatId: string; accountId: string; usd: number }): void {
+    this.#db
+      .insert(keyAllowances)
+      .values({ id, chatId, accountId, usd, createdAt: Date.now() })
+      .onConflictDoNothing()
+      .run()
   }
 
   setBudget(id: string, budget: number): void {

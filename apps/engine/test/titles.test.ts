@@ -39,6 +39,11 @@ async function setup() {
   )
   onTestFinished(() => engine.close())
   const client = await connect(engine)
+  // A task with a key asks how much it may spend.
+  client.onDecision(({ id, status, category }) => {
+    if (status === 'waiting' && category === 'spend')
+      void client.request('decision.answer', { id, answer: 'Spend up to $5' })
+  })
   const changes: Change[] = []
   await client.watchEngine((change) => changes.push(change))
   const login = await addAccount(client, 'claude', 'Login', temporaryFolder())
