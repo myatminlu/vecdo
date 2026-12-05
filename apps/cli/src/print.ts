@@ -45,6 +45,18 @@ export function describeLimit(window: LimitWindow) {
   return { left, text, resets: resets(window.resetsAt) }
 }
 
+export const dollars = (usd: number) => `$${usd.toFixed(2)}`
+
+/** Like "$19.20 of $20.00 left this month". */
+export function describeBudget({ budget, spent }: Account) {
+  const left = Math.max(0, (budget ?? 0) - spent)
+  return {
+    left,
+    isLow: left <= (budget ?? 0) / 10,
+    text: `${dollars(left)} of ${dollars(budget ?? 0)} left this month`,
+  }
+}
+
 export function printAccounts(accounts: Account[], notes: Map<string, string>): void {
   const width = Math.max(...accounts.map((a) => a.label.length))
   const familyWidth = Math.max(...accounts.map((a) => a.family.length))
@@ -53,7 +65,10 @@ export function printAccounts(accounts: Account[], notes: Map<string, string>): 
     const name = `${family.padEnd(familyWidth)}  ${bold(label.padEnd(width))}`
     const note = notes.get(id)
     if (note) console.log(`${name}  ${warn(note)}`)
-    else if (!info?.signedIn) console.log(`${name}  ${warn('not signed in')}`)
+    else if (account.kind === 'key') {
+      const { text, isLow } = describeBudget(account)
+      console.log(`${name}  ${dim('API key')} ${isLow ? warn(text) : text}`)
+    } else if (!info?.signedIn) console.log(`${name}  ${warn('not signed in')}`)
     else {
       const limits = info.limits.map((window) => {
         const { left, text, resets } = describeLimit(window)
@@ -70,6 +85,7 @@ export const VERBS = { command: 'Run', read: 'Read', edit: 'Edit', search: 'Sear
 export class Transcript {
   readonly #accounts: Map<string, Account>
   #midLine = false
+  #cost = 0
   readonly #titles = new Map<string, string>()
 
   constructor(accounts: Account[]) {
@@ -78,7 +94,11 @@ export class Transcript {
 
   show({ event }: ChatEvent): void {
     switch (event.type) {
+      case 'cost':
+        this.#cost += event.usd
+        break
       case 'turn.started':
+        this.#cost = 0
         this.#line(`\n${bold(`> ${event.text}`)}\n${dim(`${this.#name(event.accountId)}, ${event.model}`)}\n`)
         break
       case 'text.delta':
@@ -113,7 +133,7 @@ export class Transcript {
       case 'turn.finished':
       case 'turn.failed':
       case 'turn.stopped':
-        this.#line(`\n${describeEnd(event)}`)
+        this.#line(`\n${describeEnd(event, this.#cost)}`)
     }
   }
 
@@ -129,15 +149,19 @@ export class Transcript {
   }
 }
 
-function describeEnd(event: Extract<TurnEvent, { type: 'turn.finished' | 'turn.failed' | 'turn.stopped' }>): string {
-  if (event.type === 'turn.finished') return styleText('green', 'Done.')
+function describeEnd(
+  event: Extract<TurnEvent, { type: 'turn.finished' | 'turn.failed' | 'turn.stopped' }>,
+  cost: number,
+): string {
+  const spent = cost ? dim(` It cost ${dollars(cost)}.`) : ''
+  if (event.type === 'turn.finished') return styleText('green', 'Done.') + spent
   if (event.type === 'turn.failed') {
     const hint = dim(
       '\nGo on with another account or agent: vecdo continue <task> -a <account>\nOr let Vecdo change between accounts of the same agent by itself: vecdo auto-switch on',
     )
-    return styleText('red', `Failed: ${event.message}`) + (event.reason === 'limit' ? hint : '')
+    return styleText('red', `Failed: ${event.message}`) + spent + (event.reason === 'limit' ? hint : '')
   }
-  return warn(event.by === 'user' ? 'Stopped.' : 'Cut off, because the engine was stopped.')
+  return warn(event.by === 'user' ? 'Stopped.' : 'Cut off, because the engine was stopped.') + spent
 }
 
 export function printDecision({ detail, options, multiple }: Decision): void {

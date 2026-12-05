@@ -22,6 +22,7 @@ const STOP_GRACE_MS = 5_000
 const CHECK_TIMEOUT_MS = 20_000
 
 export class ClaudeAdapter implements AgentAdapter {
+  readonly keyPattern = /^sk-ant-(?!admin)[\w-]+$/
   readonly #options: Options
 
   constructor(options: Options) {
@@ -50,7 +51,12 @@ export class ClaudeAdapter implements AgentAdapter {
         // The guard protects the files, so everything is allowed. Only commands come to us first, even when the
         // project or the account allows them.
         ...['--permission-mode', 'bypassPermissions', '--permission-prompt-tool', 'stdio'],
-        ...['--settings', JSON.stringify({ permissions: { ask: ['Bash'] } })],
+        ...[
+          '--settings',
+          JSON.stringify({ ...SAFE, permissions: { ask: ['Bash'] }, ...keySetting(input.key?.command) }),
+        ],
+        // A second net. The engine counts what all tasks spend and stops them earlier.
+        ...(input.key ? ['--max-budget-usd', String(input.key.left)] : []),
         ...['--append-system-prompt', input.instructions],
         // Every account has to behave the same, so its own settings and servers are left out.
         ...['--setting-sources', 'project', '--strict-mcp-config'],
@@ -59,6 +65,7 @@ export class ClaudeAdapter implements AgentAdapter {
       // The default login also has files next to its folder, and Claude replaces them all the time.
       if (!input.account.home) writable.push(join(homedir(), '.claude.json*'))
       process = new AgentProcess(this.#options.guard(command, writable), { cwd: input.cwd, env: env(input.account) })
+      if (input.key) process.send(COST_SO_FAR) // a conversation also counts what it has cost before
       process.send({
         type: 'user',
         session_id: '',
@@ -76,12 +83,13 @@ export class ClaudeAdapter implements AgentAdapter {
     }
   }
 
-  async check(account: Account): Promise<AccountInfo> {
+  async check(account: Account, keyCommand: string | null): Promise<AccountInfo> {
     const command = [
       ...this.#command(),
       '-p',
       ...['--input-format', 'stream-json', '--output-format', 'stream-json', '--verbose'],
       ...['--no-session-persistence', '--setting-sources', 'project', '--strict-mcp-config'],
+      ...['--settings', JSON.stringify({ ...SAFE, ...keySetting(keyCommand) })],
     ]
     const process = new AgentProcess(command, { cwd: tmpdir(), env: env(account) })
     const timer = setTimeout(() => process.kill(), CHECK_TIMEOUT_MS)
@@ -111,6 +119,17 @@ export class ClaudeAdapter implements AgentAdapter {
   }
 }
 
+const COST_SO_FAR = { type: 'control_request', request_id: 'cost', request: { subtype: 'get_usage' } }
+
+/**
+ * The settings of a repository could send the login or the key to another server. These win over them. Other
+ * settings of the repository still count, so only trusted repositories belong in Vecdo, as in Claude Code itself.
+ */
+const SAFE = { env: { ANTHROPIC_BASE_URL: 'https://api.anthropic.com' } }
+
+/** The CLI runs the command itself, so the key is not in the environment of what the agent starts. */
+const keySetting = (command?: string | null) => (command ? { apiKeyHelper: command } : {})
+
 async function* follow(
   start: () => { process: AgentProcess; isLost: boolean },
   input: TurnInput,
@@ -118,6 +137,7 @@ async function* follow(
   const { process, isLost } = start()
   if (isLost) yield { type: 'notice', text: CONVERSATION_LOST }
   const parse = claudeParser(input.cwd)
+  const costs = input.key && new CostMeter()
   for await (const line of process.lines) {
     if (!line.includes('"type":"stream_event"')) input.log(line) // the full text follows in one piece
     const request = requestIn(line)
@@ -127,6 +147,16 @@ async function* follow(
         () => {}, // the turn is being stopped, Claude hears that in another way
       )
       continue
+    }
+    if (costs) {
+      yield* costs.read(line)
+      // After every answer of the model that used a tool.
+      if (line.startsWith('{"type":"user"')) process.send(COST_SO_FAR)
+      if (isRefusedKey(line)) {
+        process.kill()
+        yield { type: 'turn.failed', reason: 'auth', message: `The API key "${input.account.label}" was not accepted` }
+        return
+      }
     }
     for (const event of parse(line)) {
       if (event.type === 'turn.finished' || event.type === 'turn.failed') {
@@ -139,6 +169,27 @@ async function* follow(
     }
   }
   throw new Error(process.stderr.trim() || 'Claude ended without a result')
+}
+
+/** Turns the running total of the CLI into what was added each time. */
+class CostMeter {
+  #total: number | null = null
+
+  read(line: string): AgentEvent[] {
+    if (!line.includes('"total_cost_usd"')) return []
+    const message = JSON.parse(line)
+    const total =
+      message.type === 'result' ? message.total_cost_usd : message.response?.response?.session?.total_cost_usd
+    if (typeof total !== 'number') return []
+    const usd = this.#total === null ? 0 : total - this.#total
+    this.#total = total
+    return usd > 0 ? [{ type: 'cost', usd }] : []
+  }
+}
+
+/** Claude tries for minutes with a key that is wrong. */
+function isRefusedKey(line: string): boolean {
+  return line.includes('"subtype":"api_retry"') && JSON.parse(line).error === 'authentication_failed'
 }
 
 interface ControlRequest {
@@ -248,6 +299,9 @@ export function claudeParser(cwd: string): (line: string) => AgentEvent[] {
       case 'result':
         // "subtype" is "success" even when the account has reached its limit.
         if (!message.is_error) return [{ type: 'turn.finished' }]
+        if (message.subtype === 'error_max_budget_usd') {
+          return [{ type: 'turn.failed', reason: 'limit', message: 'The budget for this month is used up' }]
+        }
         return [
           failure ?? {
             type: 'turn.failed',

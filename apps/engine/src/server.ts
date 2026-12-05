@@ -35,7 +35,8 @@ interface Parts {
   decisions: Decisions
   runner: Runner
   workspaces: Workspaces
-  addAccount(params: Params<'account.add'>): Account
+  addAccount(params: Params<'account.add'>): Promise<Account>
+  changeAccount(params: Params<'account.change'>): Promise<Account>
 }
 
 export interface Server {
@@ -78,7 +79,7 @@ class Connection {
   #trusted = false
 
   constructor(socket: WebSocket, engine: Parts, token: string) {
-    const { store, context, decisions, runner, workspaces, addAccount } = engine
+    const { store, context, decisions, runner, workspaces, addAccount, changeAccount } = engine
     this.#socket = socket
     this.#store = store
     this.#handlers = {
@@ -97,6 +98,7 @@ class Connection {
       'settings.get': () => store.getSettings(),
       'settings.set': (params) => store.changeSettings(params),
       'account.add': (params) => addAccount(params),
+      'account.change': (params) => changeAccount(params),
       'account.list': () => store.listAccounts(),
       'account.check': ({ id }) => runner.check(id),
       'account.login': ({ id }) => runner.login(id),

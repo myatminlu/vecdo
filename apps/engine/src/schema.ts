@@ -1,6 +1,6 @@
 import type { AccountInfo, DecisionOption, TurnEvent } from '@vecdo/protocol'
 import { sql } from 'drizzle-orm'
-import { index, integer, primaryKey, sqliteTable, text, uniqueIndex } from 'drizzle-orm/sqlite-core'
+import { index, integer, primaryKey, real, sqliteTable, text, uniqueIndex } from 'drizzle-orm/sqlite-core'
 
 const FAMILIES = ['claude', 'codex', 'antigravity', 'echo'] as const
 
@@ -15,6 +15,10 @@ export const accounts = sqliteTable('account', {
   family: text({ enum: FAMILIES }).notNull(),
   label: text().notNull(),
   home: text(),
+  kind: text({ enum: ['login', 'key'] })
+    .notNull()
+    .default('login'),
+  budget: real(),
   createdAt: integer('created_at').notNull(),
   info: text({ mode: 'json' }).$type<AccountInfo>(),
   checkedAt: integer('checked_at'),
@@ -95,6 +99,22 @@ export const turns = sqliteTable(
   ],
 )
 
+/** What API keys were charged. Rows are only ever added. */
+export const costs = sqliteTable(
+  'cost',
+  {
+    accountId: text('account_id')
+      .notNull()
+      .references(() => accounts.id),
+    turnId: text('turn_id')
+      .notNull()
+      .references(() => turns.id),
+    at: integer().notNull(),
+    usd: real().notNull(),
+  },
+  (t) => [index('cost_account').on(t.accountId, t.at)],
+)
+
 export const decisions = sqliteTable(
   'decision',
   {
@@ -105,7 +125,7 @@ export const decisions = sqliteTable(
     turnId: text('turn_id')
       .notNull()
       .references(() => turns.id),
-    category: text({ enum: ['question', 'push', 'publish', 'deploy', 'data', 'history'] }).notNull(),
+    category: text({ enum: ['question', 'push', 'publish', 'deploy', 'data', 'history', 'secret'] }).notNull(),
     title: text().notNull(),
     detail: text(),
     options: text({ mode: 'json' }).$type<DecisionOption[]>().notNull(),

@@ -1,6 +1,6 @@
 import { Container, Markdown, Spacer, Text } from '@earendil-works/pi-tui'
 import type { ChatEvent, TurnEvent } from '@vecdo/protocol'
-import { VERBS } from '../print.ts'
+import { dollars, VERBS } from '../print.ts'
 import { Lines, spokenText } from './parts.ts'
 import { amber, blue, bold, markdownTheme, quiet, red } from './theme.ts'
 
@@ -17,6 +17,7 @@ export class Transcript extends Container {
   #lastTool = ''
   #who = ''
   #startedAt = 0
+  #cost = 0
 
   constructor(accountName: (id: string) => string) {
     super()
@@ -37,6 +38,7 @@ export class Transcript extends Container {
     switch (event.type) {
       case 'turn.started': {
         this.#startedAt = at
+        this.#cost = 0
         this.#add(spokenText(event.text))
         this.#changeWho(event.accountId, event.model)
         break
@@ -66,6 +68,9 @@ export class Transcript extends Container {
         break
       case 'account.switched':
         this.say(`${this.#accountName(event.from)} reached its limit. ${this.#accountName(event.to)} goes on.`, amber)
+        break
+      case 'cost':
+        this.#cost += event.usd
         break
       case 'decision.asked':
         this.#questions.set(event.decisionId, event.title)
@@ -101,7 +106,7 @@ export class Transcript extends Container {
   }
 
   #end(event: Extract<TurnEvent, { type: 'turn.finished' | 'turn.failed' | 'turn.stopped' }>, at: number): void {
-    const took = duration(at - this.#startedAt)
+    const took = duration(at - this.#startedAt) + (this.#cost ? ` · ${dollars(this.#cost)}` : '')
     if (event.type === 'turn.finished') this.say(`Done in ${took}`)
     else if (event.type === 'turn.failed') {
       this.say(`Failed: ${event.message}`, red)

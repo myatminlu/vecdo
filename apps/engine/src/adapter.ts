@@ -10,6 +10,8 @@ export const CONVERSATION_LOST =
 export interface TurnInput {
   account: Account
   model: string
+  /** For an account with an API key: the shell command that prints it, and what may still be spent in US dollars. */
+  key: { command: string; left: number } | null
   /** What the agent is told before the conversation. Not every CLI notices when it changes later. */
   instructions: string
   text: string
@@ -38,11 +40,13 @@ export interface AgentRun {
 
 /** Everything specific to one CLI stays behind this interface. */
 export interface AgentAdapter {
+  /** What an API key for this CLI looks like, when it can use one. It then reports `cost` events. */
+  readonly keyPattern?: RegExp
   /** The CLI keeps one login for the whole computer, so there can only be one account. */
   readonly hasOneLogin?: boolean
   run(input: TurnInput): AgentRun
   /** Asks the CLI about the login. Must not use anything of the plan. */
-  check(account: Account): Promise<AccountInfo>
+  check(account: Account, keyCommand: string | null): Promise<AccountInfo>
   /** Runs the sign-in of the CLI, which opens the browser. Ends when the user is done. */
   login(account: Account): Promise<void>
 }

@@ -15,12 +15,28 @@ import {
   type Workspace,
 } from '@vecdo/protocol'
 import Database from 'better-sqlite3'
-import { and, asc, desc, eq, gt, max, sql } from 'drizzle-orm'
+import { and, asc, desc, eq, gt, gte, max, sql, sum } from 'drizzle-orm'
 import { drizzle } from 'drizzle-orm/better-sqlite3'
 import { migrate } from 'drizzle-orm/better-sqlite3/migrator'
-import { accounts, chats, decisions, events, nativeSessions, projects, settings, turns, workspaces } from './schema.ts'
+import {
+  accounts,
+  chats,
+  costs,
+  decisions,
+  events,
+  nativeSessions,
+  projects,
+  settings,
+  turns,
+  workspaces,
+} from './schema.ts'
 
 const MIGRATIONS = fileURLToPath(new URL('../drizzle', import.meta.url))
+
+type NewAccount = Pick<Account, 'id' | 'family' | 'label' | 'home'> & {
+  /** Only for an API key. */
+  budget?: number | undefined
+}
 
 /** The status of a turn after this event, when the event ends it. */
 function endStatus(event: TurnEvent): Turn['status'] | undefined {
@@ -93,15 +109,32 @@ export class Store {
     return this.getSettings()
   }
 
-  addAccount({ id, family, label, home }: Pick<Account, 'id' | 'family' | 'label' | 'home'>): Account {
+  addAccount({ id, family, label, home, budget }: NewAccount): Account {
     const twin = this.listAccounts().find((a) => a.id !== id && a.family === family && a.home === home)
     if (twin) throw new RequestError('invalid', `This login was already added as "${twin.label}"`)
-    this.#db.insert(accounts).values({ id, family, label, home, createdAt: Date.now() }).onConflictDoNothing().run()
+    const kind = budget === undefined ? 'login' : 'key'
+    this.#db
+      .insert(accounts)
+      .values({ id, family, label, home, kind, budget: budget ?? null, createdAt: Date.now() })
+      .onConflictDoNothing()
+      .run()
     return this.getAccount(id)
   }
 
   getAccount(id: string): Account {
-    return found('account', id, this.#db.select().from(accounts).where(eq(accounts.id, id)).get())
+    return this.#withSpent(found('account', id, this.#db.select().from(accounts).where(eq(accounts.id, id)).get()))
+  }
+
+  #withSpent(account: typeof accounts.$inferSelect): Account {
+    if (account.kind === 'login') return { ...account, spent: 0 }
+    const now = new Date()
+    const month = new Date(now.getFullYear(), now.getMonth()).getTime()
+    const total = this.#db
+      .select({ usd: sum(costs.usd).mapWith(Number) })
+      .from(costs)
+      .where(and(eq(costs.accountId, account.id), gte(costs.at, month)))
+      .get()
+    return { ...account, spent: total?.usd ?? 0 }
   }
 
   saveAccountInfo(id: string, info: AccountInfo): Account {
@@ -109,8 +142,13 @@ export class Store {
     return this.getAccount(id)
   }
 
+  setBudget(id: string, budget: number): void {
+    this.#db.update(accounts).set({ budget }).where(eq(accounts.id, id)).run()
+  }
+
   listAccounts(): Account[] {
-    return this.#db.select().from(accounts).orderBy(asc(accounts.createdAt)).all()
+    const rows = this.#db.select().from(accounts).orderBy(asc(accounts.createdAt)).all()
+    return rows.map((account) => this.#withSpent(account))
   }
 
   /** Adding the same folder again returns the project it already is. */
@@ -203,12 +241,11 @@ export class Store {
    */
   findSession(chatId: string, family: Family): { id: string; account: Account; turnId: string } | undefined {
     const session = this.#db
-      .select({ id: nativeSessions.sessionId, account: accounts })
+      .select({ id: nativeSessions.sessionId, accountId: nativeSessions.accountId })
       .from(nativeSessions)
-      .innerJoin(accounts, eq(nativeSessions.accountId, accounts.id))
       .where(and(eq(nativeSessions.chatId, chatId), eq(nativeSessions.family, family)))
       .get()
-    if (!session) return undefined
+    if (!session?.accountId) return undefined
     const taken = this.#db
       .select({ turnId: events.turnId })
       .from(events)
@@ -216,7 +253,7 @@ export class Store {
       .orderBy(desc(events.seq))
       .limit(1)
       .get()
-    return taken && { ...session, ...taken }
+    return taken && { id: session.id, account: this.getAccount(session.accountId), ...taken }
   }
 
   findTurn(id: string): Turn | undefined {
@@ -274,9 +311,16 @@ export class Store {
       if (event.type === 'account.switched') {
         tx.update(turns).set({ accountId: event.to }).where(eq(turns.id, turn.id)).run()
       }
+      // Another one than at the beginning, when the turn was switched at a limit.
+      const current = () =>
+        tx.select({ accountId: turns.accountId }).from(turns).where(eq(turns.id, turn.id)).get()?.accountId ??
+        turn.accountId
+      if (event.type === 'cost') {
+        const cost = { accountId: current(), turnId: turn.id, at: Date.now(), usd: event.usd }
+        tx.insert(costs).values(cost).run()
+      }
       if (event.type === 'session.started') {
-        const now = tx.select({ accountId: turns.accountId }).from(turns).where(eq(turns.id, turn.id)).get()
-        const { id: accountId, family } = this.getAccount(now?.accountId ?? turn.accountId)
+        const { id: accountId, family } = this.getAccount(current())
         const session = { sessionId: event.nativeSessionId, accountId }
         tx.insert(nativeSessions)
           .values({ chatId: turn.chatId, family, ...session })
