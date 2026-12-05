@@ -168,7 +168,9 @@ class App {
     })
     this.#prompt.onSubmit = (text) => this.#submit(text)
     const commands = this.#commands.flatMap(({ name, aliases = [], argument, description, complete }) => {
-      const getArgumentCompletions = complete && (async (prefix: string) => (await complete(prefix)) ?? null)
+      // Suggestions that cannot be found, also when the engine is gone, are no suggestions. Nobody waits for the error.
+      const getArgumentCompletions =
+        complete && (async (prefix: string) => (await Promise.resolve(complete(prefix)).catch(() => null)) ?? null)
       const named = (alias: string, text: string) => ({ name: alias, description: text, getArgumentCompletions })
       return [
         { ...named(name, description), argumentHint: argument },

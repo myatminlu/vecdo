@@ -468,6 +468,21 @@ test('/status and /diff show what the task has changed, also what is not committ
   expect((await text()).match(/\+\+\+ b\/README\.md/g)).toHaveLength(1) // only in the first, whole diff
 })
 
+test('suggestions that cannot be found are no suggestions, and the screen goes on', async () => {
+  const { open, connect } = await setup()
+  const { terminal, sees, send } = await open()
+  await send('make changes')
+  await sees('Done in')
+  const [workspace] = await (await connect()).request('workspace.list', {})
+  rmSync(workspace?.path ?? '', { recursive: true, force: true })
+  terminal.type('/diff ') // asks the engine for the changed files, which fails without the folder
+  await new Promise((resolve) => setTimeout(resolve, 500))
+  terminal.type(ENTER)
+  await sees('Internal error') // from /diff itself, which is shown
+  await send('/help')
+  await sees('ctrl+l')
+})
+
 test('stop, retry, copy, clear and the earlier messages', async () => {
   const { open, copied } = await setup({ delayMs: 60 })
   const { terminal, sees, send, text } = await open()
