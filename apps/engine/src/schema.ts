@@ -131,6 +131,8 @@ export const decisions = sqliteTable(
     turnId: text('turn_id')
       .notNull()
       .references(() => turns.id),
+    /** The account that asks. Filled in for older rows by the migration, from their turn. */
+    accountId: text('account_id').references(() => accounts.id),
     category: text({ enum: ['question', 'push', 'publish', 'deploy', 'data', 'history', 'secret', 'tool'] }).notNull(),
     title: text().notNull(),
     detail: text(),

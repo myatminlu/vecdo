@@ -1,4 +1,5 @@
 import {
+  type Change,
   type ChatEvent,
   type Decision,
   type Method,
@@ -20,6 +21,7 @@ export class EngineClient {
   readonly #pending = new Map<number, Pending>()
   readonly #listeners = new Map<string, (event: ChatEvent) => void>()
   readonly #decisionListeners = new Set<(decision: Decision) => void>()
+  readonly #changeListeners = new Set<(change: Change) => void>()
   #nextId = 1
 
   static async connect({ url, token }: { url: string; token: string }): Promise<EngineClient> {
@@ -82,6 +84,15 @@ export class EngineClient {
     this.#decisionListeners.add(listener)
   }
 
+  /**
+   * Calls `listener` for every change of the settings, accounts, projects, workspaces, chats and MCP servers from now on.
+   * Read the lists after this has resolved; a change that comes after a list is newer than the list.
+   */
+  async watchEngine(listener: (change: Change) => void): Promise<void> {
+    this.#changeListeners.add(listener)
+    await this.request('engine.watch', {})
+  }
+
   close(): void {
     this.#socket.close()
   }
@@ -94,6 +105,10 @@ export class EngineClient {
     }
     if (message.type === 'decision') {
       for (const listener of this.#decisionListeners) listener(message.decision)
+      return
+    }
+    if (message.type === 'change') {
+      for (const listener of this.#changeListeners) listener(message.change)
       return
     }
     const pending = this.#pending.get(message.id)

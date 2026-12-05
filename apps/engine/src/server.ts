@@ -3,6 +3,7 @@ import { once } from 'node:events'
 import type { AddressInfo } from 'node:net'
 import {
   type Account,
+  type Change,
   type ChatEvent,
   ClientMessage,
   type Decision,
@@ -61,6 +62,11 @@ export async function startServer(engine: Parts, token: string): Promise<Server>
   engine.store.onDecision((decision) => {
     for (const connection of connections) connection.publishDecision(decision)
   })
+  const publishChange = (change: Change) => {
+    for (const connection of connections) connection.publishChange(change)
+  }
+  engine.store.onChange(publishChange)
+  engine.mcp.onChange(publishChange)
   wss.on('connection', (socket) => {
     const connection = new Connection(socket, engine, token)
     connections.add(connection)
@@ -83,6 +89,8 @@ class Connection {
   readonly #handlers: Handlers
   readonly #live = new Set<string>()
   #trusted = false
+  /** Whether the client wants to hear about every change. */
+  #watching = false
 
   constructor(socket: WebSocket, engine: Parts, token: string) {
     const { store, context, decisions, runner, workspaces, skills, mcp, importer, addAccount, changeAccount } = engine
@@ -100,6 +108,10 @@ class Connection {
         this.#trusted = true
         clearTimeout(timer)
         return { protocol: PROTOCOL_VERSION }
+      },
+      'engine.watch': () => {
+        this.#watching = true
+        return {}
       },
       'settings.get': () => store.getSettings(),
       'settings.set': (params) => store.changeSettings(params),
@@ -151,6 +163,10 @@ class Connection {
 
   publishDecision(decision: Decision): void {
     if (this.#trusted) this.#send({ type: 'decision', decision })
+  }
+
+  publishChange(change: Change): void {
+    if (this.#watching) this.#send({ type: 'change', change })
   }
 
   async #receive(data: string): Promise<void> {

@@ -381,12 +381,11 @@ const commands: Record<string, (client: EngineClient, args: string[]) => Promise
   },
 
   async tasks(client) {
-    const [projects, workspaces, chats, accounts, waiting] = await Promise.all([
+    const [projects, workspaces, chats, accounts] = await Promise.all([
       client.request('project.list', {}),
       client.request('workspace.list', {}),
       client.request('chat.list', {}),
       client.request('account.list', {}),
-      client.request('decision.list', { status: 'waiting' }),
     ])
     if (chats.length === 0) return console.log('No tasks yet. Start one: vecdo new "Fix the login"')
     for (const project of projects) {
@@ -396,7 +395,7 @@ const commands: Record<string, (client: EngineClient, args: string[]) => Promise
       for (const workspace of inProject) {
         const chat = chats.findLast((c) => c.workspaceId === workspace.id)
         const turn = chat?.lastTurn
-        const status = waiting.some((d) => d.chatId === chat?.id) ? 'waiting' : (turn?.status ?? 'empty')
+        const status = chat?.status ?? 'new'
         const account = accounts.find((a) => a.id === turn?.accountId)
         const who = account ? `${account.family} ${account.label}` : ''
         console.log(`  ${taskName(workspace).padEnd(width)}  ${status.padEnd(11)}  ${dim(who)}`)

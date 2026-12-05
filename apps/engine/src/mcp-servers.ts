@@ -13,7 +13,7 @@ import {
   UnauthorizedError,
 } from '@modelcontextprotocol/client'
 import { StdioClientTransport } from '@modelcontextprotocol/client/stdio'
-import { type McpServer, type Params, RequestError } from '@vecdo/protocol'
+import { type Change, type McpServer, type Params, RequestError } from '@vecdo/protocol'
 import { cleanEnv } from './agent-process.ts'
 import type { Secrets } from './secrets.ts'
 import type { Store, StoredMcpServer } from './store.ts'
@@ -71,11 +71,25 @@ export class McpServers {
   readonly #live = new Map<string, Live>()
   /** Sign-ins that wait for the browser, by their `state`. */
   readonly #logins = new Map<string, { resolve(code: string): void; reject(error: Error): void }>()
+  readonly #changeListeners = new Set<(change: Change) => void>()
   /** Goes up when a server is added or removed. */
   version = 0
 
   constructor(options: Options) {
     this.#options = options
+  }
+
+  /** A server was added or removed, or what the engine knows about it has changed: its status, error or tools. */
+  onChange(listener: (change: Change) => void): void {
+    this.#changeListeners.add(listener)
+  }
+
+  #changed(id: string): void {
+    const server = this.#options.store.listMcpServers().find((s) => s.id === id)
+    const change: Change = server
+      ? { kind: 'mcp', server: this.#describe(server) }
+      : { kind: 'removed', what: 'mcp', id }
+    for (const listener of this.#changeListeners) listener(change)
   }
 
   list(): McpServer[] {
@@ -103,6 +117,7 @@ export class McpServers {
       headers: Object.keys(headers),
     })
     this.version++
+    this.#changed(server.id)
     await this.#connect(server).catch(() => {}) // the description says what went wrong
     return this.#describe(server)
   }
@@ -113,6 +128,7 @@ export class McpServers {
     this.#live.delete(server.id)
     this.#options.store.removeMcpServer(server.id)
     this.version++
+    this.#changed(server.id)
     if (server.headers.length > 0) await this.#options.secrets.saveText(secretOf(id, 'headers'), null)
     if (server.url) await this.#options.secrets.saveText(secretOf(id, 'login'), null)
   }
@@ -234,6 +250,11 @@ export class McpServers {
 
   async #attempt(server: StoredMcpServer, live: Live): Promise<void> {
     live.triedAt = Date.now()
+    const before = this.#looks(server)
+    // Listing the tools again usually changes nothing, which is not worth telling.
+    const tell = () => {
+      if (this.#live.get(server.id) === live && this.#looks(server) !== before) this.#changed(server.id)
+    }
     try {
       if (!live.client) {
         const client = new Client({ name: 'Vecdo', version: '0.0.0' })
@@ -241,6 +262,7 @@ export class McpServers {
           if (live.client !== client) return
           live.client = null
           live.status = 'waiting' // connects again when it is needed
+          if (this.#live.get(server.id) === live) this.#changed(server.id)
         }
         await withTimeout(client.connect(await this.#transport(server, live)), CONNECT_TIMEOUT_MS, () => client.close())
         // Removed in the meantime. Its program must not keep running.
@@ -249,6 +271,7 @@ export class McpServers {
       }
       live.tools = await listAll(live.client)
       Object.assign(live, { status: 'connected', error: null, listedAt: Date.now() })
+      tell()
     } catch (error) {
       await this.#disconnect(server.id)
       const refused = error instanceof UnauthorizedError || error instanceof LoginNeeded
@@ -263,8 +286,15 @@ export class McpServers {
             : short(error, live.stderr),
         tools: [],
       })
+      tell()
       throw error
     }
+  }
+
+  /** What a client sees of a server, to tell whether it has changed. */
+  #looks(server: StoredMcpServer): string {
+    const { status, error, tools } = this.#describe(server)
+    return JSON.stringify([status, error, tools])
   }
 
   async #transport(server: StoredMcpServer, live: Live) {

@@ -20,6 +20,7 @@ import {
   type Account,
   APP,
   type ChatEvent,
+  type ChatStatus,
   CONTINUE,
   type Decision,
   EFFORT_NAMES,
@@ -240,8 +241,8 @@ class App {
       return
     }
     const tasks = await listTasks(this.#client)
-    const count = (status: Turn['status']) => tasks.filter(({ chat }) => chat.lastTurn?.status === status).length
-    const open = count('running') - this.#waiting.length
+    const count = (status: ChatStatus) => tasks.filter(({ chat }) => chat.status === status).length
+    const open = count('running')
     const lines = [
       this.#waiting.length > 0 && `${amber(`${this.#waiting.length} waiting for you`)}${quiet(' · /decisions')}`,
       open > 0 && `${blue(`${open} running`)}${quiet(' · /tasks')}`,
@@ -762,9 +763,7 @@ class App {
     const projectOf = ({ projectId }: Workspace) => projects.find((p) => p.id === projectId)?.name ?? ''
     const newest = tasks.toSorted((a, b) => (b.chat.lastTurn?.createdAt ?? 0) - (a.chat.lastTurn?.createdAt ?? 0))
     return newest.map(({ chat, workspace }) => {
-      const status = this.#waiting.some((d) => d.chatId === chat.id)
-        ? 'waiting for you'
-        : (chat.lastTurn?.status ?? 'empty')
+      const status = chat.status === 'waiting' ? 'waiting for you' : chat.status
       const who = chat.lastTurn ? this.#nameOf(chat.lastTurn.accountId) : ''
       return {
         value: chat.id,
@@ -919,7 +918,7 @@ class App {
       const { workspace } = task
       const project = (await this.#client.request('project.list', {})).find((p) => p.id === workspace.projectId)
       const [chat] = (await this.#client.request('chat.list', { workspaceId: workspace.id })).slice(-1)
-      rows.push(['Task', `${taskName(workspace)} · ${this.#turn ? 'running' : (chat?.lastTurn?.status ?? 'empty')}`])
+      rows.push(['Task', `${taskName(workspace)} · ${chat?.status ?? 'new'}`])
       rows.push(['Branch', workspace.branch])
       rows.push(['Folder', workspace.path.replace(homedir(), '~')])
       if (project) rows.push(['Project', `${project.name} · ${project.path.replace(homedir(), '~')}`])
