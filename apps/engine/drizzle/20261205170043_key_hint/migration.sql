@@ -1,0 +1,1 @@
+ALTER TABLE `account` ADD `key_hint` text;

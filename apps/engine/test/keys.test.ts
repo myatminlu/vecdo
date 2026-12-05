@@ -71,7 +71,7 @@ const filesIn = (folder: string): string[] =>
 test('a key is only in the keychain, and the agent gets a command that reads it', async () => {
   const { dataDir, client, guard, kept, addKey, task } = await setup()
   const account = await addKey(20)
-  expect(account).toMatchObject({ kind: 'key', budget: 20, spent: 0, label: 'Key' })
+  expect(account).toMatchObject({ kind: 'key', budget: 20, spent: 0, label: 'Key', keyHint: '_1-2' })
   expect(kept.get(account.id)).toBe(GOOD)
   expect(JSON.stringify(account)).not.toContain(GOOD)
   expect((await client.request('account.check', { id: account.id })).info).toMatchObject({
@@ -103,11 +103,13 @@ test('wrong keys are refused, and only keys have a budget', async () => {
 
   const { id } = await addKey(20)
   expect(await client.request('account.change', { id, budget: 35.5 })).toMatchObject({ budget: 35.5 })
-  await client.request('account.change', { id, secret: 'sk-ant-second' })
+  // Only the end of the new key is shown.
+  expect(await client.request('account.change', { id, secret: 'sk-ant-second' })).toMatchObject({ keyHint: 'cond' })
   expect(kept.get(id)).toBe('sk-ant-second')
   await expect(client.request('account.login', { id })).rejects.toThrow('it has no sign-in')
   const other = await login('one')
   await expect(client.request('account.change', { id: other, budget: 5 })).rejects.toThrow('has no budget')
+  expect((await client.request('account.list', {})).find((a) => a.id === other)?.keyHint).toBeNull()
 })
 
 test('what a turn costs is counted once, also when the conversation goes on', async () => {

@@ -444,7 +444,7 @@ test('an API key is shown with its budget and is never used without being chosen
   const { terminal, sees, send } = await open()
   await sees('Claude Plan · Echo')
   await send('/account')
-  await sees(/Claude Company +API key, costs money · \$10\.00 of \$10\.00 left this month/)
+  await sees(/Claude Company +API key …sk-1, costs money · \$10\.00 of \$10\.00 left this month/)
   terminal.type('comp')
   terminal.type(ENTER)
   await sees('Claude Company · Echo · API key, $10.00 left')

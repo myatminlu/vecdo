@@ -72,6 +72,9 @@ export function describeBudget({ budget, spent }: Account) {
   }
 }
 
+/** "API key …7Qx2", short enough for the pickers. "API key" for one of an older version, which did not keep its end. */
+export const describeKey = ({ keyHint }: Account) => (keyHint ? `API key …${keyHint}` : 'API key')
+
 export function printAccounts(accounts: Account[], notes: Map<string, string>): void {
   const width = Math.max(...accounts.map((a) => a.label.length))
   const familyWidth = Math.max(...accounts.map((a) => a.family.length))
@@ -82,7 +85,7 @@ export function printAccounts(accounts: Account[], notes: Map<string, string>): 
     if (note) console.log(`${name}  ${warn(note)}`)
     else if (account.kind === 'key') {
       const { text, isLow } = describeBudget(account)
-      console.log(`${name}  ${dim('API key')} ${isLow ? warn(text) : text}`)
+      console.log(`${name}  ${dim(describeKey(account))} ${isLow ? warn(text) : text}`)
     } else if (!info?.signedIn) console.log(`${name}  ${warn('not signed in')}`)
     else {
       const limits = info.limits.map((window) => {

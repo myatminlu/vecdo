@@ -208,7 +208,7 @@ async function repositoryOf(folder: string): Promise<{ root: string; top: string
 function defaultLogin(family: Family): Account {
   return {
     ...{ id: '', family, label: FAMILY_NAMES[family], home: null, kind: 'login', budget: null },
-    ...{ spent: 0, createdAt: 0, info: null, checkedAt: null, removedAt: null },
+    ...{ spent: 0, keyHint: null, createdAt: 0, info: null, checkedAt: null, removedAt: null },
   }
 }
 
