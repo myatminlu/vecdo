@@ -586,7 +586,7 @@ test('the checks that the engine runs itself are shown as they happen', async ()
   await add('claude', 'Writer')
   const client = await connect()
   const [project] = await client.request('project.list', {})
-  const noBugs = `node -e "if (require('fs').readFileSync('code.txt', 'utf8').includes('bug')) { console.error('code.txt has a bug'); process.exit(1) }"`
+  const noBugs = `node -e "if (require('fs').readFileSync('code.txt', 'utf8').includes('bug')) { console.error('code.txt has a bug'); process.exitCode = 1 }"`
   const { sees, send } = await open()
   await send('/checks')
   await sees('No checks were found in this project.')

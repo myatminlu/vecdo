@@ -33,11 +33,14 @@ async function setup({ secrets = memorySecrets(), folder = temporaryFolder() } =
       const from = events.length
       await client.request('turn.start', { id: randomUUID(), chatId: chat.id, accountId, model: 'echo', text })
       if (answer) {
-        const asked = await vi.waitFor(async () => {
-          const [decision] = await client.request('decision.list', { status: 'waiting' })
-          if (!decision) throw new Error('Nothing asked yet')
-          return decision
-        })
+        const asked = await vi.waitFor(
+          async () => {
+            const [decision] = await client.request('decision.list', { status: 'waiting' })
+            if (!decision) throw new Error('Nothing asked yet')
+            return decision
+          },
+          { timeout: 20_000, interval: 50 },
+        )
         await client.request('decision.answer', { id: asked.id, answer })
       }
       await ended(events, ++turns)
@@ -154,11 +157,14 @@ test('a server with a sign-in: once in the browser, then for every agent and aft
   await first.engine.close()
 
   const second = await setup({ secrets, folder })
-  const again = await vi.waitFor(async () => {
-    const [server] = await second.client.request('mcp.list', {})
-    expect(server?.status).toBe('connected')
-    return server
-  })
+  const again = await vi.waitFor(
+    async () => {
+      const [server] = await second.client.request('mcp.list', {})
+      expect(server?.status).toBe('connected')
+      return server
+    },
+    { timeout: 20_000, interval: 50 },
+  )
   expect(again?.tools).toHaveLength(3)
   expect(notes.stats).toMatchObject({ registrations: 1, logins: 1 }) // no second sign-in
   expect(second.openBrowser).not.toHaveBeenCalled()

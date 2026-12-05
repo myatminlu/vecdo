@@ -9,6 +9,8 @@ import type { Guard } from './guard.ts'
 const OUTPUT_LENGTH = 6_000
 const TIMEOUT_MS = 20 * 60_000
 const KILL_AFTER_MS = 3_000
+/** How long the rest of the output may take after the check has ended. */
+const AFTER_EXIT_MS = 1_000
 
 /** `npm init` writes this as the test of a project that has none. */
 const NO_TEST = /no test specified/
@@ -106,14 +108,22 @@ export function runCheck(
   signal.addEventListener('abort', onAbort, { once: true })
   if (signal.aborted) onAbort()
   return new Promise((resolve) => {
+    let ended = false
     const end = (ok: boolean, more = '') => {
+      if (ended) return
+      ended = true
       clearTimeout(timer)
       signal.removeEventListener('abort', onAbort)
       const seconds = Math.round((Date.now() - started) / 100) / 10
       resolve({ ok, seconds, output: `${output}${more}${why}`.trim().slice(-OUTPUT_LENGTH) })
     }
     child.on('error', (error) => end(false, `\n${error.message}`))
-    child.on('close', (code) => end(code === 0 && !why))
+    child.on('exit', (code) => {
+      // What it left running, like a server, would keep the output open, and is not wanted anyway.
+      kill()
+      setTimeout(() => end(code === 0 && !why), AFTER_EXIT_MS).unref()
+      child.on('close', () => end(code === 0 && !why))
+    })
   })
 }
 

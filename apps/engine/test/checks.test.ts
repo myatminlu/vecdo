@@ -68,22 +68,33 @@ test('a check runs in the guard, keeps the end of what it printed, and ends when
   const run = (command: string, signal = new AbortController().signal) => runCheck(command, root, guard, [root], signal)
   expect(await run('echo fine')).toMatchObject({ ok: true, output: 'fine' })
   expect(guard).toHaveBeenCalledWith(['/bin/sh', '-c', 'echo fine'], [root])
-  const failed = await run(`node -e "for (let n = 0; n < 2000; n++) console.log('line ' + n); process.exit(3)"`)
+  // With exitCode, not exit(), which can end the process before all is written.
+  const failed = await run(`node -e "for (let n = 0; n < 2000; n++) console.log('line ' + n); process.exitCode = 3"`)
   expect(failed.ok).toBe(false)
   expect(failed.output.length).toBeLessThanOrEqual(6_000)
-  expect(failed.output.endsWith('line 1999')).toBe(true)
+  expect(failed.output).toMatch(/\nline 1999$/)
   expect(await run('echo $CI $NO_COLOR')).toMatchObject({ output: '1 1' }) // tools run once and without colours
+
+  // A check that leaves something running ends with its own process, and what it left is ended too.
+  const leaves = await run('sleep 300 & echo $! > left.pid; echo started')
+  expect(leaves).toMatchObject({ ok: true, output: 'started' })
+  expect(leaves.seconds).toBeLessThan(10)
+  await vi.waitFor(() => expect(isAlive(Number(readFileSync(join(root, 'left.pid'), 'utf8')))).toBe(false), {
+    timeout: 10_000,
+  })
 
   const stop = new AbortController()
   const waiting = run(
     `node -e "require('fs').writeFileSync('pid', String(process.pid)); setTimeout(() => {}, 60000)"`,
     stop.signal,
   )
-  await vi.waitFor(() => expect(readFileSync(join(root, 'pid'), 'utf8')).not.toBe(''))
+  await vi.waitFor(() => expect(readFileSync(join(root, 'pid'), 'utf8')).not.toBe(''), { timeout: 10_000 })
   stop.abort()
   const stopped = await waiting
   expect(stopped).toMatchObject({ ok: false, output: 'Stopped.' })
-  await vi.waitFor(() => expect(isAlive(Number(readFileSync(join(root, 'pid'), 'utf8')))).toBe(false))
+  await vi.waitFor(() => expect(isAlive(Number(readFileSync(join(root, 'pid'), 'utf8')))).toBe(false), {
+    timeout: 10_000,
+  })
 })
 
 /** An agent that writes the files that `plan` gives it for each message. It keeps what it was told. */
@@ -112,7 +123,7 @@ function writer(plan: (text: string) => Record<string, string> | null) {
 }
 
 /** A check that fails while code.txt has a bug, and says so. */
-const NO_BUGS = `node -e "const t = require('fs').readFileSync('code.txt', 'utf8'); if (t.includes('bug')) { console.error('code.txt has a bug: ' + t); process.exit(1) }"`
+const NO_BUGS = `node -e "const t = require('fs').readFileSync('code.txt', 'utf8'); if (t.includes('bug')) { console.error('code.txt has a bug: ' + t); process.exitCode = 1 }"`
 
 async function setup(plan: (text: string) => Record<string, string> | null) {
   const { adapter, told } = writer(plan)
@@ -166,11 +177,15 @@ test('after three tries the user decides, also in their own words', async () => 
   await client.request('checks.set', { projectId: project.id, checks: [{ name: 'test', command: NO_BUGS }] })
   await start()
   const answer = async (words: string) => {
-    const asked = await vi.waitFor(async () => {
-      const [decision] = await client.request('decision.list', { status: 'waiting' })
-      if (!decision) throw new Error('Nothing asked yet')
-      return decision
-    })
+    // Seven runs of a check come first, which takes a while on a slow computer.
+    const asked = await vi.waitFor(
+      async () => {
+        const [decision] = await client.request('decision.list', { status: 'waiting' })
+        if (!decision) throw new Error('Nothing asked yet')
+        return decision
+      },
+      { timeout: 30_000, interval: 50 },
+    )
     expect(asked.title).toMatch(/^The checks still fail after \d+ tries to fix them: test\. What now\?$/)
     expect(asked.options.map(({ label }) => label)).toEqual([CHECKS_AGAIN, CHECKS_STOP])
     await client.request('decision.answer', { id: asked.id, answer: words })
@@ -197,7 +212,7 @@ test('nothing is checked when nothing has changed, or when the user has turned t
 })
 
 test('a new project gets its checks in the first turn, and the packages are installed first', async () => {
-  const pass = 'process.exit(0)'
+  const pass = 'process.exitCode = 0'
   const { events, start, told } = await setup(
     (text): Record<string, string> =>
       text.startsWith('The checks')
@@ -205,7 +220,7 @@ test('a new project gets its checks in the first turn, and the packages are inst
         : {
             'package.json': JSON.stringify({ scripts: { test: 'node test.js' } }),
             'package-lock.json': JSON.stringify({ name: 'new', lockfileVersion: 3, requires: true, packages: {} }),
-            'test.js': 'console.log("2 tests, 1 failed"); process.exit(1)',
+            'test.js': 'console.log("2 tests, 1 failed"); process.exitCode = 1',
           },
   )
   await start()
@@ -227,7 +242,7 @@ test('a stop during a check ends the check and the turn', async () => {
   await ended(events)
   expect(events.at(-1)?.event).toEqual({ type: 'turn.stopped', by: 'user' })
   expect(events.find(({ event }) => event.type === 'check.finished')?.event).toMatchObject({ ok: false })
-  await vi.waitFor(() => expect(isAlive(Number(readFileSync(pidFile, 'utf8')))).toBe(false))
+  await vi.waitFor(() => expect(isAlive(Number(readFileSync(pidFile, 'utf8')))).toBe(false), { timeout: 10_000 })
 })
 
 test('clients see the checks of a project, found or set', async () => {
