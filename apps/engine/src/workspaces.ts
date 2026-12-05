@@ -43,6 +43,11 @@ export class Workspaces {
     return this.#alone(params.projectId, () => this.#create(params))
   }
 
+  /** The commit a workspace is on. */
+  head(workspaceId: string): Promise<string> {
+    return git(this.#store.getWorkspace(workspaceId).path, 'rev-parse', 'HEAD')
+  }
+
   /** Keeps what the workspace looks like before a turn. */
   save(workspaceId: string, turnId: string): Promise<void> {
     const workspace = this.#store.getWorkspace(workspaceId)
@@ -88,7 +93,7 @@ export class Workspaces {
 }
 
 /** A short name of whole words that is safe in paths and branches. Names in other scripts become the fallback. */
-function slug(name: string, fallback: string): string {
+export function slug(name: string, fallback: string): string {
   const words = name.toLowerCase().match(/[a-z0-9]+/g) ?? []
   let short = words[0]?.slice(0, SLUG_LENGTH) ?? fallback
   for (const word of words.slice(1)) {

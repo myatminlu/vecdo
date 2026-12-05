@@ -3,17 +3,18 @@ import type { Account, AccountInfo, AgentEvent, Decision } from '@vecdo/protocol
 export type Question = Pick<Decision, 'title' | 'detail' | 'options' | 'multiple'>
 export type Permission = { allowed: true } | { allowed: false; message: string }
 
-/** Tells every agent how to work with the user. Each adapter passes it on in the way of its CLI. */
-export const INSTRUCTIONS = `You work on your own in a separate git worktree with its own branch. Files, commands, packages and commits in it need no permission, so never ask for that.
-
-Decide small things yourself. Use your question tool when the request can mean different things with clearly different results, or when a choice is hard to change later. Ask early, give 2 to 4 options and recommend one. The user may also write their own answer.
-
-The user is asked automatically before a command pushes, publishes, deploys, deletes data or deletes git history. Keep such a command separate from others, so that the rest is not held up. When the user does not allow it, do not try to reach the same in another way. Say in your final answer what is left to do.`
+/** The notice for a conversation that the CLI no longer has. */
+export const CONVERSATION_LOST =
+  'The earlier conversation was not found. The agent goes on from the notes of this task.'
 
 export interface TurnInput {
   account: Account
   model: string
+  /** What the agent is told before the conversation. Not every CLI notices when it changes later. */
+  instructions: string
   text: string
+  /** Has to stand in front of the text when the CLI starts a new conversation. Empty for the first message. */
+  withoutConversation: string
   /** The folder the agent works in. */
   cwd: string
   /** Other folders it has to write to, like the one with the commits. */

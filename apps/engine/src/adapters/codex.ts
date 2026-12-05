@@ -2,9 +2,10 @@ import { copyFileSync, globSync, mkdirSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { dirname, join, relative } from 'node:path'
 import type { Account, AccountInfo, AgentEvent, LimitWindow, ToolKind } from '@vecdo/protocol'
-import { type AgentAdapter, type AgentRun, INSTRUCTIONS, type TurnInput } from '../adapter.ts'
+import { type AgentAdapter, type AgentRun, CONVERSATION_LOST, type TurnInput } from '../adapter.ts'
 import { AgentProcess, cleanEnv, findCli, runLogin } from '../agent-process.ts'
 import type { Guard } from '../guard.ts'
+import { withoutShell, withoutWay } from '../shell.ts'
 import { TextBlocks } from './text.ts'
 
 interface Options {
@@ -75,8 +76,11 @@ export class CodexAdapter implements AgentAdapter {
   }
 
   #command(): string[] {
-    // Without the feature the agent has no tool to ask the user something.
-    return [...this.#cli(), 'app-server', '-c', 'features.default_mode_request_user_input=true']
+    const settings = [
+      'features.default_mode_request_user_input=true', // without it the agent has no tool to ask the user something
+      'project_doc_fallback_filenames=["CLAUDE.md"]', // for projects without an AGENTS.md
+    ]
+    return [...this.#cli(), 'app-server', ...settings.flatMap((setting) => ['-c', setting])]
   }
 }
 
@@ -117,7 +121,7 @@ async function* follow(
     const options = {
       cwd: input.cwd,
       model: input.model,
-      developerInstructions: INSTRUCTIONS,
+      developerInstructions: input.instructions,
       // The guard protects the files. Its sandbox and the one of Codex cannot be used together.
       sandbox: 'danger-full-access',
       // Codex asks us before commands. With the other policies it does not, when there is no sandbox of its own.
@@ -126,11 +130,10 @@ async function* follow(
     const answer = sessionId
       ? await server.call('thread/resume', { threadId: sessionId, ...options })
       : await server.call('thread/start', options)
-    if (input.session && !sessionId)
-      push([{ type: 'notice', text: 'The earlier conversation was not found, so the agent does not know it.' }])
+    if (input.session && !sessionId) push([{ type: 'notice', text: CONVERSATION_LOST }])
     thread = new Thread(server, answer.thread.id, input, (event) => push([event]))
     onInterrupt(() => thread?.interrupt())
-    await thread.say(input.text)
+    await thread.say(sessionId ? input.text : input.withoutConversation + input.text)
   }
   let problem: unknown
   begin().catch((error) => {
@@ -379,7 +382,7 @@ function failureReason(error: Json): Extract<AgentEvent, { type: 'turn.failed' }
 function describeItem(item: Json, cwd: string): { kind: ToolKind; title: string } | null {
   switch (item.type) {
     case 'commandExecution':
-      return { kind: 'command', title: item.commandActions?.[0]?.command ?? item.command }
+      return { kind: 'command', title: withoutWay(withoutShell(item.command), cwd) }
     case 'fileChange':
       return { kind: 'edit', title: item.changes.map((c: { path: string }) => relative(cwd, c.path)).join(', ') }
     case 'webSearch':

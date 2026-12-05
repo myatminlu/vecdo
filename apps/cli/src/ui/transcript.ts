@@ -1,0 +1,127 @@
+import { Container, Markdown, Spacer, Text } from '@earendil-works/pi-tui'
+import type { ChatEvent, TurnEvent } from '@vecdo/protocol'
+import { VERBS } from '../print.ts'
+import { Lines, spokenText } from './parts.ts'
+import { amber, blue, bold, markdownTheme, quiet, red } from './theme.ts'
+
+/**
+ * What was said and done. New things are only added at the end, because what has left the screen belongs to the
+ * terminal and cannot be changed there without drawing everything again.
+ */
+export class Transcript extends Container {
+  readonly #accountName: (id: string) => string
+  #text: { component: Markdown; text: string } | null = null
+  #last: 'tool' | 'other' = 'other'
+  readonly #tools = new Map<string, string>()
+  readonly #questions = new Map<string, string>()
+  #lastTool = ''
+  #who = ''
+  #startedAt = 0
+
+  constructor(accountName: (id: string) => string) {
+    super()
+    this.#accountName = accountName
+  }
+
+  /** Something the screen itself has to say. */
+  say(text: string, paint: (text: string) => string = quiet): void {
+    this.#add(new Text(paint(text), 2, 0))
+  }
+
+  markdown(text: string): void {
+    this.#add(new Markdown(text, 2, 0, markdownTheme))
+  }
+
+  show({ event, at }: Pick<ChatEvent, 'event' | 'at'>): void {
+    if (event.type !== 'text.delta') this.#text = null
+    switch (event.type) {
+      case 'turn.started': {
+        this.#startedAt = at
+        this.#add(spokenText(event.text))
+        this.#changeWho(event.accountId, event.model)
+        break
+      }
+      case 'text.delta':
+        if (this.#text) {
+          this.#text.text += event.text
+          this.#text.component.setText(this.#text.text)
+        } else if (event.text.trim()) {
+          this.#text = { component: new Markdown(event.text, 2, 0, markdownTheme), text: event.text }
+          this.#add(this.#text.component)
+        }
+        break
+      case 'tool.started': {
+        const title = `${VERBS[event.kind]} ${event.title.split('\n')[0]}`
+        this.#tools.set(event.id, title)
+        this.#lastTool = event.id
+        this.#tool(`  ${blue('●')} ${quiet(title)}`)
+        break
+      }
+      case 'tool.finished':
+        // Right below it when nothing came in between, otherwise with the name.
+        if (!event.ok) {
+          const name = event.id === this.#lastTool ? '' : ` ${this.#tools.get(event.id) ?? ''}`
+          this.#tool(`  ${red('└ failed')}${quiet(name)}`)
+        }
+        break
+      case 'account.switched':
+        this.say(`${this.#accountName(event.from)} reached its limit. ${this.#accountName(event.to)} goes on.`, amber)
+        break
+      case 'decision.asked':
+        this.#questions.set(event.decisionId, event.title)
+        break
+      case 'decision.answered':
+        this.#add(
+          new Text(`${amber('?')} ${this.#questions.get(event.decisionId) ?? ''}\n  ${bold(event.answer)}`, 2, 0),
+        )
+        break
+      case 'notice':
+        this.say(event.text)
+        break
+      case 'turn.undone':
+        this.say('Undone. The files are as they were before the last message.')
+        break
+      case 'turn.finished':
+      case 'turn.failed':
+      case 'turn.stopped':
+        this.#end(event, at)
+    }
+  }
+
+  /** Where a new or another task begins. */
+  rule(text: string): void {
+    this.#who = ''
+    this.#add(new Lines((width) => [quiet(`── ${text} ${'─'.repeat(Math.max(0, width - text.length - 4))}`)]))
+  }
+
+  #changeWho(accountId: string, model: string): void {
+    const who = `${this.#accountName(accountId)}, ${model}`
+    if (who !== this.#who) this.addChild(new Text(quiet(who), 3, 0))
+    this.#who = who
+  }
+
+  #end(event: Extract<TurnEvent, { type: 'turn.finished' | 'turn.failed' | 'turn.stopped' }>, at: number): void {
+    const took = duration(at - this.#startedAt)
+    if (event.type === 'turn.finished') this.say(`Done in ${took}`)
+    else if (event.type === 'turn.failed') this.say(`Failed: ${event.message}`, red)
+    else if (event.by === 'user') this.say(`Stopped after ${took}`, amber)
+    else this.say('Cut off, because the engine was stopped. To go on: /continue', amber)
+  }
+
+  #tool(text: string): void {
+    if (this.#last !== 'tool') this.addChild(new Spacer(1))
+    this.addChild(new Lines(() => [text]))
+    this.#last = 'tool'
+  }
+
+  #add(component: Text | Markdown | Lines): void {
+    this.addChild(new Spacer(1))
+    this.addChild(component)
+    this.#last = 'other'
+  }
+}
+
+export function duration(ms: number): string {
+  const seconds = Math.max(0, Math.round(ms / 1_000))
+  return seconds < 60 ? `${seconds}s` : `${Math.floor(seconds / 60)}m ${seconds % 60}s`
+}

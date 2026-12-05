@@ -1,0 +1,238 @@
+import { execFile } from 'node:child_process'
+import {
+  appendFileSync,
+  lstatSync,
+  mkdirSync,
+  readFileSync,
+  readlinkSync,
+  renameSync,
+  rmSync,
+  statSync,
+  symlinkSync,
+  writeFileSync,
+} from 'node:fs'
+import { basename, dirname, join, resolve } from 'node:path'
+import { promisify } from 'node:util'
+import { type ContextFile, type Params, type Project, RequestError, type Turn } from '@vecdo/protocol'
+import { instructions, type Notes, type Rules } from './instructions.ts'
+import { brief, decisionLog, progress, taskList } from './reports.ts'
+import type { Store } from './store.ts'
+import { slug } from './workspaces.ts'
+
+const exec = promisify(execFile)
+
+const MEMORY_BYTES = 30_000
+const FACT_LENGTH = 500
+/** Asking git about every turn would take too long in a task that goes on for weeks. */
+const TURNS_WITH_COMMITS = 30
+
+const FILES = {
+  all: { editable: ['rules.md', 'style.md'], others: [] },
+  project: { editable: ['rules.md', 'memory.md'], others: ['decisions.md', 'tasks.md'] },
+  task: { editable: [], others: ['brief.md', 'progress.md', 'plan.md', 'todo.md'] },
+}
+
+/**
+ * What agents know besides the conversation: rules of the user, and notes about the project and the task. They are
+ * files outside the repository, so that they survive every account, agent and workspace, and any agent can read them.
+ */
+export class Context {
+  readonly #store: Store
+  readonly #root: string
+
+  constructor(store: Store, root: string) {
+    this.#store = store
+    this.#root = root
+  }
+
+  /** Brings the notes of a task up to date. Agents may only change those in `writable`. */
+  async prepare(workspaceId: string): Promise<{ instructions: string; notes: Notes; writable: string[] }> {
+    const { workspace, project, folders } = this.#find(workspaceId)
+    await this.refresh(workspaceId)
+    const notes = await link(workspace.path, folders)
+    return { instructions: instructions(notes, this.#rules(project)), notes, writable: [folders.task] }
+  }
+
+  /** Writes the notes that are made from the work log. */
+  async refresh(workspaceId: string): Promise<void> {
+    const { workspace, project, folders } = this.#find(workspaceId)
+    mkdirSync(folders.task, { recursive: true, mode: 0o700 })
+    this.#refreshProject(project)
+    const turns = this.#store.listTurns(workspaceId)
+    const decisions = this.#store.listProjectDecisions(project.id).filter((d) => d.workspaceId === workspaceId)
+    replace(join(folders.task, 'brief.md'), brief(turns, decisions))
+
+    const done = turns.map(async (turn, n) => {
+      const { family } = this.#store.getAccount(turn.accountId)
+      const next = turns.slice(n + 1).find(({ head }) => head)?.head ?? 'HEAD'
+      const recent = n >= turns.length - TURNS_WITH_COMMITS
+      const commits = recent && turn.head !== next ? await commitsBetween(workspace.path, turn.head, next) : []
+      return { turn, who: `${family} ${turn.model}`, events: this.#store.readTurn(turn.id), commits }
+    })
+    const changed = await git(workspace.path, 'status', '--porcelain').catch(() => '')
+    const now = { branch: workspace.branch, changed: changed.split('\n').filter(Boolean).slice(0, 50) }
+    replace(join(folders.task, 'progress.md'), progress(await Promise.all(done), now))
+  }
+
+  #refreshProject(project: Project): void {
+    const folder = this.#folderOf(project)
+    mkdirSync(folder, { recursive: true, mode: 0o700 })
+    const decisions = this.#store.listProjectDecisions(project.id)
+    replace(join(folder, 'decisions.md'), decisionLog(decisions))
+    const workspaces = this.#store.listWorkspaces(project.id)
+    const tasks = workspaces.map((workspace) => ({ workspace, turns: this.#store.listTurns(workspace.id) }))
+    replace(join(folder, 'tasks.md'), taskList(tasks))
+    if (!read(join(folder, 'memory.md')))
+      replace(join(folder, 'memory.md'), '# What tasks learned about this project\n')
+  }
+
+  /** The rules, when they were changed after this time. */
+  rulesChangedSince(workspaceId: string, at: number): Rules | null {
+    const { project } = this.#find(workspaceId)
+    const files = [
+      join(this.#root, 'rules.md'),
+      join(this.#root, 'style.md'),
+      join(this.#folderOf(project), 'rules.md'),
+    ]
+    const changed = files.some((file) => (statSync(file, { throwIfNoEntry: false })?.mtimeMs ?? 0) > at)
+    return changed ? this.#rules(project) : null
+  }
+
+  /**
+   * Moves what an agent has learned to the memory of the project. Agents do not write there themselves, because several
+   * work at the same time.
+   */
+  learn(workspaceId: string): { facts: string[]; isFull: boolean } {
+    const { workspace, project, folders } = this.#find(workspaceId)
+    const file = join(folders.task, 'learned.md')
+    const memoryFile = join(this.#folderOf(project), 'memory.md')
+    const memory = read(memoryFile)
+    const facts = factsIn(read(file)).filter((fact) => !memory.includes(fact))
+    const day = new Date().toISOString().slice(0, 10)
+    const more = facts.map((fact) => `- ${fact} (${basename(workspace.path)}, ${day})\n`).join('')
+    if (Buffer.byteLength(memory + more) > MEMORY_BYTES) return { facts: [], isFull: true }
+    if (more) replace(memoryFile, `${memory.trimEnd()}\n${more}`)
+    rmSync(file, { force: true })
+    return { facts, isFull: false }
+  }
+
+  async read({ projectId, workspaceId }: Params<'context.read'>): Promise<ContextFile[]> {
+    if (workspaceId) {
+      await this.refresh(workspaceId)
+      return filesIn(this.#find(workspaceId).folders.task, FILES.task)
+    }
+    if (!projectId) return filesIn(this.#root, FILES.all)
+    const project = this.#store.getProject(projectId)
+    this.#refreshProject(project)
+    return filesIn(this.#folderOf(project), FILES.project)
+  }
+
+  write({ projectId, name, text }: Params<'context.write'>): ContextFile {
+    const { editable } = projectId ? FILES.project : FILES.all
+    if (!editable.includes(name)) throw new RequestError('invalid', `Can be changed: ${editable.join(', ')}`)
+    const folder = projectId ? this.#folderOf(this.#store.getProject(projectId)) : this.#root
+    mkdirSync(folder, { recursive: true, mode: 0o700 })
+    replace(join(folder, name), text)
+    return { name, text, editable: true }
+  }
+
+  #find(workspaceId: string) {
+    const workspace = this.#store.getWorkspace(workspaceId)
+    const project = this.#store.getProject(workspace.projectId)
+    const folder = this.#folderOf(project)
+    // With the id, because the name is free again after a task was removed.
+    const task = join(folder, 'tasks', `${basename(workspace.path)}-${workspace.id.slice(0, 8)}`)
+    return { workspace, project, folders: { project: folder, task } }
+  }
+
+  #folderOf({ id, name }: Project): string {
+    return join(this.#root, `${slug(name, 'project')}-${id.slice(0, 8)}`)
+  }
+
+  #rules(project: Project): Rules {
+    return {
+      all: read(join(this.#root, 'rules.md')).trim(),
+      project: read(join(this.#folderOf(project), 'rules.md')).trim(),
+      style: read(join(this.#root, 'style.md')).trim(),
+    }
+  }
+}
+
+/**
+ * Shows the folders inside the workspace, where agents and the user look for them. Returns the paths to use, which are
+ * the real ones when the project has something else in that place.
+ */
+async function link(workspace: string, folders: Notes): Promise<Notes> {
+  const inside: Notes = { project: '.context/project', task: '.context/task' }
+  try {
+    await exclude(workspace, Object.values(inside))
+    const parent = join(workspace, '.context')
+    mkdirSync(parent, { recursive: true })
+    if (lstatSync(parent).isSymbolicLink()) return folders
+    for (const name of ['project', 'task'] as const) {
+      const path = join(workspace, inside[name])
+      if (!lstatSync(path, { throwIfNoEntry: false })) symlinkSync(folders[name], path)
+      else if (readlinkSync(path) !== folders[name]) return folders
+    }
+    return inside
+  } catch {
+    return folders
+  }
+}
+
+/** Keeps the links out of commits, without changing a file of the project. */
+async function exclude(workspace: string, paths: string[]): Promise<void> {
+  const file = resolve(workspace, await git(workspace, 'rev-parse', '--git-path', 'info/exclude'))
+  const lines = read(file).split('\n')
+  const missing = paths.map((path) => `/${path}`).filter((line) => !lines.includes(line))
+  if (missing.length === 0) return
+  mkdirSync(dirname(file), { recursive: true })
+  const newline = lines.at(-1) ? '\n' : ''
+  appendFileSync(file, `${newline}${missing.join('\n')}\n`)
+}
+
+async function commitsBetween(cwd: string, from: Turn['head'], to: string): Promise<string[]> {
+  if (!from) return []
+  const log = await git(cwd, 'log', '--reverse', '--max-count=50', '--format=%h %s', `${from}..${to}`).catch(() => '')
+  return log.split('\n').filter(Boolean)
+}
+
+async function git(cwd: string, ...args: string[]): Promise<string> {
+  // Without the optional locks, so that it does not get in the way of the agent.
+  const { stdout } = await exec('git', ['-C', cwd, '--no-optional-locks', ...args], { maxBuffer: 20_000_000 })
+  return stdout.trimEnd()
+}
+
+/** One fact per line that starts with "- ". Other lines belong to the fact above them. */
+function factsIn(text: string): string[] {
+  const facts: string[] = []
+  for (const line of text.split('\n')) {
+    const words = line.replace(/^\s*[-*]\s+/, '').trim()
+    if (!words || line.startsWith('#')) continue
+    if (/^[-*]\s/.test(line) || facts.length === 0) facts.push(words)
+    else facts.push(`${facts.pop()} ${words}`)
+  }
+  return [...new Set(facts.map((fact) => fact.slice(0, FACT_LENGTH)))]
+}
+
+function filesIn(folder: string, { editable, others }: { editable: string[]; others: string[] }): ContextFile[] {
+  return [...editable, ...others].flatMap((name) => {
+    const text = read(join(folder, name))
+    return text || editable.includes(name) ? [{ name, text, editable: editable.includes(name) }] : []
+  })
+}
+
+function read(file: string): string {
+  try {
+    return readFileSync(file, 'utf8')
+  } catch {
+    return '' // not written yet
+  }
+}
+
+/** In one step, so that an agent never reads half a file. */
+function replace(file: string, text: string): void {
+  if (read(file) === text) return
+  writeFileSync(`${file}.new`, text, { mode: 0o600 })
+  renameSync(`${file}.new`, file)
+}

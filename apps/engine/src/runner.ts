@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto'
 import { createWriteStream } from 'node:fs'
 import { join } from 'node:path'
 import {
@@ -9,8 +10,10 @@ import {
   type Turn,
   type TurnEvent,
 } from '@vecdo/protocol'
-import type { AgentAdapter, AgentRun, Question, TurnInput } from './adapter.ts'
+import type { AgentAdapter, AgentRun, Permission, Question, TurnInput } from './adapter.ts'
+import type { Context } from './context.ts'
 import type { Decisions } from './decisions.ts'
+import { cutOff, goOn, instructions, rulesChanged, UNDONE, withoutConversation } from './instructions.ts'
 import type { Store } from './store.ts'
 import { gitCommonDir, type Workspaces } from './workspaces.ts'
 
@@ -23,28 +26,38 @@ type Failure = Extract<TurnEvent, { type: 'turn.failed' }>
 /** Failures that another account may not have. */
 const UNUSABLE = new Set<Failure['reason']>(['limit', 'auth', 'model_unavailable'])
 
-const UNDONE = '(The user has undone your last changes. The files are as they were before, so look at them again.)\n\n'
-
-const GO_ON =
-  'You were cut off because the usage limit of the account was reached, and now continue with another account. ' +
-  'Go on exactly where you stopped. If a command was running, first check whether it finished.'
+/** An agent that says nothing for this long hangs. Running commands and open questions do not count. */
+const SILENCE_MS = 10 * 60_000
+const RESTARTS = 2
 
 /** Runs turns and writes what the agents report to the store. */
 export class Runner {
   readonly #store: Store
   readonly #workspaces: Workspaces
+  readonly #context: Context
   readonly #decisions: Decisions
   readonly #adapters: Adapters
   readonly #logDir: string
+  readonly #silenceMs: number
   readonly #running = new Map<string, Running>()
   #closing = false
 
-  constructor(store: Store, workspaces: Workspaces, decisions: Decisions, adapters: Adapters, logDir: string) {
-    this.#store = store
-    this.#workspaces = workspaces
-    this.#decisions = decisions
-    this.#adapters = adapters
-    this.#logDir = logDir
+  constructor(parts: {
+    store: Store
+    workspaces: Workspaces
+    context: Context
+    decisions: Decisions
+    adapters: Adapters
+    logDir: string
+    silenceMs?: number | undefined
+  }) {
+    this.#store = parts.store
+    this.#workspaces = parts.workspaces
+    this.#context = parts.context
+    this.#decisions = parts.decisions
+    this.#adapters = parts.adapters
+    this.#logDir = parts.logDir
+    this.#silenceMs = parts.silenceMs ?? SILENCE_MS
   }
 
   /** Asks the CLI about the account and keeps the answer. */
@@ -75,13 +88,13 @@ export class Runner {
     const { path: cwd } = this.#store.getWorkspace(workspaceId)
     const writable = [gitCommonDir(cwd)]
     const session = this.#findSession(params.chatId, account)
-    const text = (this.#store.wasUndone(params.chatId) ? UNDONE : '') + params.text
+    const text = this.#before(params.chatId) + params.text
 
     const turn = this.#store.startTurn(params)
     const log = createWriteStream(join(this.#logDir, `${turn.id}.jsonl`), { mode: 0o600 })
     log.on('error', (error) => console.error(`The log of turn ${turn.id} is incomplete`, error))
     const input = {
-      ...{ model: params.model, cwd, writable },
+      ...{ model: params.model, cwd, writable, instructions: '', withoutConversation: '' },
       log: (line: string) => void log.write(`${line}\n`),
       ask: (question: Question) => this.#decisions.ask(turn, question),
       permit: (command: string, folder?: string) => this.#decisions.permit(turn, command, cwd, folder),
@@ -96,6 +109,15 @@ export class Runner {
         log.end()
       })
     return turn
+  }
+
+  /** What happened since the agent was last here, to be said in front of the next message. */
+  #before(chatId: string): string {
+    const { lastTurn, workspaceId } = this.#store.getChat(chatId)
+    if (!lastTurn) return ''
+    const rules = this.#context.rulesChangedSince(workspaceId, lastTurn.createdAt)
+    const end = this.#store.wasUndone(chatId) ? UNDONE : cutOff(lastTurn, this.#store.readTurn(lastTurn.id))
+    return end + (rules ? rulesChanged(rules) : '')
   }
 
   #findSession(chatId: string, account: Account) {
@@ -139,56 +161,145 @@ export class Runner {
   /** Every turn gets exactly one end event, whatever the agents do. */
   async #work(turn: Turn, running: Running, input: TurnInput): Promise<void> {
     const { workspaceId } = this.#store.getChat(turn.chatId)
-    await this.#workspaces.save(workspaceId, turn.id).catch((error) => {
-      this.#store.append(turn, { type: 'notice', text: `This turn cannot be undone: ${(error as Error).message}` })
+    const ready = await this.#prepare(turn, workspaceId, input)
+    const end = running.stoppedBy ?? (await this.#agents(turn, running, ready))
+    this.#learn(turn, workspaceId)
+    this.#store.append(turn, typeof end === 'string' ? { type: 'turn.stopped', by: end } : end)
+    await this.#context.refresh(workspaceId).catch((error) => {
+      console.error(`The notes of ${workspaceId} could not be brought up to date`, error)
     })
-    if (running.stoppedBy) return this.#store.append(turn, { type: 'turn.stopped', by: running.stoppedBy })
+  }
+
+  /** Moves what the agent wrote down for later tasks to the memory of the project. */
+  #learn(turn: Turn, workspaceId: string): void {
+    try {
+      const { facts, isFull } = this.#context.learn(workspaceId)
+      if (facts.length) this.#notice(turn, `Remembered for this project:\n- ${facts.join('\n- ')}`)
+      if (isFull) this.#notice(turn, 'The memory of this project is full. Shorten it, so that more can be remembered.')
+    } catch (error) {
+      this.#notice(turn, `Nothing could be added to the memory of this project: ${(error as Error).message}`)
+    }
+  }
+
+  #notice(turn: Turn, text: string): void {
+    this.#store.append(turn, { type: 'notice', text })
+  }
+
+  /** Keeps a copy of the files and gets the notes ready. The work goes on when one of them fails. */
+  async #prepare(turn: Turn, workspaceId: string, input: TurnInput): Promise<TurnInput> {
+    await this.#workspaces.head(workspaceId).then(
+      (head) => this.#store.setHead(turn.id, head),
+      () => {}, // the next step has the same problem and reports it
+    )
+    const context = await this.#context.prepare(workspaceId).catch((error) => {
+      this.#notice(turn, `The notes for the agent could not be written: ${(error as Error).message}`)
+      return { instructions: instructions(null, { all: '', project: '', style: '' }), notes: null, writable: [] }
+    })
+    await this.#workspaces.save(workspaceId, turn.id).catch((error) => {
+      this.#notice(turn, `This turn cannot be undone: ${(error as Error).message}`)
+    })
+    const isFirst = this.#store.listTurns(workspaceId).filter(({ chatId }) => chatId === turn.chatId).length === 1
+    return {
+      ...input,
+      instructions: context.instructions,
+      withoutConversation: context.notes && !isFirst ? withoutConversation(context.notes) : '',
+      writable: [...input.writable, ...context.writable],
+    }
+  }
+
+  /** Lets one account after the other work, until the turn has an end. */
+  async #agents(turn: Turn, running: Running, first: TurnInput): Promise<TurnEvent | 'user' | 'engine'> {
     const tried = new Set<string>()
+    let input = first
     let worked = false
+    let restarts = 0
     let limit: Failure | undefined
     for (;;) {
       const { account } = input
       tried.add(account.id)
-      const attempt = await this.#attempt(turn, running, input)
-      const { end } = attempt
+      const { end, hung, ...attempt } = await this.#attempt(turn, running, input)
       worked ||= attempt.worked
+      // A stopped agent often reports a failure. The stop is the real reason.
+      if (running.stoppedBy) return end.type === 'turn.finished' ? end : running.stoppedBy
+
+      if (hung && end.type !== 'turn.finished') {
+        const minutes = `${Math.round(this.#silenceMs / 60_000)} minutes`
+        if (restarts++ === RESTARTS) {
+          return {
+            type: 'turn.failed',
+            reason: 'other',
+            message: `The agent said nothing for ${minutes}, several times`,
+          }
+        }
+        this.#notice(turn, `The agent said nothing for ${minutes}, so it was started again.`)
+        input = this.#again(turn, input, worked, 'you did not react any more')
+        continue
+      }
+
       const unusable = end.type === 'turn.failed' && UNUSABLE.has(end.reason)
       if (end.type === 'turn.failed' && end.reason === 'limit') limit ??= end
-
-      const next = limit && unusable && !running.stoppedBy ? await this.#nextAccount(input, tried) : null
-      if (!next || running.stoppedBy) {
-        // A stopped agent often reports a failure. The stop is the real reason.
-        if (running.stoppedBy && end.type !== 'turn.finished') {
-          this.#store.append(turn, { type: 'turn.stopped', by: running.stoppedBy })
-        } else this.#store.append(turn, unusable && limit ? limit : end)
-        return
-      }
-      const session = this.#store.findSession(turn.chatId) ?? null
+      const next = limit && unusable ? await this.#nextAccount(input, tried) : null
+      if (running.stoppedBy) return running.stoppedBy
+      if (!next) return unusable && limit ? limit : end
       this.#store.append(turn, { type: 'account.switched', from: account.id, to: next.id })
-      // When nothing was done yet, the agent may not even have kept the message.
-      input = { ...input, account: next, session, text: worked ? GO_ON : input.text }
+      const why = 'the usage limit of the account was reached, and now continue with another account'
+      input = this.#again(turn, { ...input, account: next }, worked, why)
     }
+  }
+
+  /** The same turn once more. When nothing was done yet, the agent may not even have kept the message. */
+  #again(turn: Turn, input: TurnInput, worked: boolean, why: string): TurnInput {
+    const session = this.#store.findSession(turn.chatId) ?? null
+    return { ...input, session, text: worked ? goOn(why, this.#store.readTurn(turn.id)) : input.text }
   }
 
   /** One account works on the turn until it ends in one way or another. */
   async #attempt(turn: Turn, running: Running, input: TurnInput) {
     let end: TurnEvent = { type: 'turn.failed', reason: 'crashed', message: 'The agent ended without a result' }
     let worked = false
+    let hung = false
+    const busy = new Set<string>()
+    const timer = setTimeout(() => {
+      if (busy.size > 0) return void timer.refresh()
+      hung = true
+      running.run?.stop()
+    }, this.#silenceMs)
+    /** Commands take as long as they take, and so do answers of the user. */
+    const wait = async <T>(work: Promise<T>): Promise<T> => {
+      const id = randomUUID()
+      busy.add(id)
+      return work.finally(() => {
+        busy.delete(id)
+        timer.refresh()
+      })
+    }
     try {
-      running.run = this.#adapters[input.account.family].run(input)
+      running.run = this.#adapters[input.account.family].run({
+        ...input,
+        log: (line) => {
+          timer.refresh()
+          input.log(line)
+        },
+        ask: (question) => wait(input.ask(question)),
+        permit: (command, folder) => wait<Permission>(input.permit(command, folder)),
+      })
       for await (const event of running.run.events) {
+        timer.refresh()
         if (event.type === 'turn.finished' || event.type === 'turn.failed') {
           end = event
           break
         }
+        if (event.type === 'tool.started' && (event.kind === 'command' || event.kind === 'other')) busy.add(event.id)
+        if (event.type === 'tool.finished') busy.delete(event.id)
         if (event.type !== 'session.started' && event.type !== 'notice') worked = true
         this.#store.append(turn, event)
       }
     } catch (error) {
       end = { type: 'turn.failed', reason: 'crashed', message: error instanceof Error ? error.message : String(error) }
     }
+    clearTimeout(timer)
     running.run = null
-    return { end, worked }
+    return { end, worked, hung }
   }
 
   /** The account of the same family with the most left for the model, or nothing. */

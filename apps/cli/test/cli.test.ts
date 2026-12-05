@@ -17,20 +17,22 @@ function setup() {
   const git = (...args: string[]) => execFileSync('git', ['-C', repository, ...args])
   git('add', '-A')
   git('-c', 'user.name=T', '-c', 'user.email=t@example.com', 'commit', '--quiet', '-m', 'First')
-  const vecdo = (...args: string[]) =>
-    new Promise<{ code: number; output: string }>((resolve) =>
-      execFile(
+  const pipe = (input: string, ...args: string[]) =>
+    new Promise<{ code: number; output: string }>((resolve) => {
+      const child = execFile(
         process.execPath,
         [VECDO, ...args],
         { cwd: repository, env: { ...process.env, VECDO_HOME: home, NO_COLOR: '1' } },
         (error, stdout, stderr) => resolve({ code: Number(error?.code ?? 0), output: stdout + stderr }),
-      ),
-    )
+      )
+      child.stdin?.end(input)
+    })
+  const vecdo = (...args: string[]) => pipe('', ...args)
   onTestFinished(async () => {
     await vecdo('quit')
     rmSync(folder, { recursive: true, force: true, maxRetries: 5 })
   })
-  return { home, repository, vecdo }
+  return { home, repository, vecdo, pipe }
 }
 
 test('a task from the first command to the last', async () => {
@@ -94,6 +96,42 @@ test('a task waits for the user and goes on after the answer', async () => {
   expect((await vecdo('quit')).output).toContain('The engine is stopped')
   expect((await left).code).toBe(1)
   expect((await vecdo('decisions')).output).toContain('Nobody waits for you')
+}, 60_000)
+
+test('work that was cut off goes on with one command', async () => {
+  const { vecdo } = setup()
+  await vecdo('accounts', 'add', 'echo', 'Parrot', '--default')
+  expect((await vecdo('continue')).output).toContain('Nothing was cut off')
+  const cut = [vecdo('new', 'ask One? | Yes'), vecdo('new', 'ask Two? | Yes')]
+  const bothWait = async () => expect((await vecdo('decisions')).output).toMatch(/One\?.*Two\?|Two\?.*One\?/s)
+  await vi.waitFor(bothWait, { timeout: 15_000, interval: 300 })
+  await vecdo('quit')
+  await Promise.all(cut)
+
+  expect((await vecdo('tasks')).output).toMatch(/ask-one-yes +interrupted.*Go on .*: vecdo continue/s)
+  const { output } = await vecdo('continue')
+  expect(output).toContain('ask-one-yes goes on.')
+  expect(output).toContain('ask-two-yes goes on.')
+  const bothDone = async () => expect((await vecdo('tasks')).output.match(/finished/g)).toHaveLength(2)
+  await vi.waitFor(bothDone, { timeout: 15_000, interval: 300 })
+  const again = (await vecdo('continue', 'ask-one-yes')).output
+  expect(again).toContain('> Go on where you stopped.')
+  expect(again).not.toContain('cut off') // only the first time
+}, 60_000)
+
+test('rules and notes', async () => {
+  const { vecdo, pipe } = setup()
+  await vecdo('accounts', 'add', 'echo', 'Parrot', '--default')
+  expect((await pipe('Use tabs.', 'edit', 'rules')).output).toContain('Saved the rules for shop.')
+  expect((await pipe('Use tabs.', 'edit', 'rules')).output).toContain('Nothing changed.')
+  expect((await pipe('Be nice.', 'edit', 'rules', '--all')).output).toContain('Saved the rules for all projects.')
+  expect(await vecdo('edit', 'rules')).toMatchObject({ code: 1, output: expect.stringContaining('is empty') })
+  expect(await vecdo('edit', 'tasks')).toMatchObject({ code: 1, output: expect.stringContaining('You can edit') })
+  await vecdo('new', 'Fix the login')
+  const project = (await vecdo('notes')).output
+  expect(project).toContain('--- rules.md\nUse tabs.')
+  expect(project).toContain('`vecdo/fix-the-login`, finished')
+  expect((await vecdo('notes', 'fix-the-login')).output).toMatch(/--- brief\.md.*Fix the login.*--- progress\.md/s)
 }, 60_000)
 
 test('a typed answer is a number, several numbers or own words', () => {

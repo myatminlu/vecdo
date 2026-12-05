@@ -22,7 +22,7 @@ const PERIODS: Record<LimitWindow['period'], string> = {
 }
 
 /** Like "resets 09:00", "resets Fri 05:00" or "resets 3 Jan". */
-export function resets(at: number | null): string {
+function resets(at: number | null): string {
   if (at === null) return ''
   const minute = Math.round(at / 60_000) * 60_000 // the CLIs report 08:59:59.9 for 09:00
   const days = (minute - Date.now()) / 86_400_000
@@ -36,6 +36,15 @@ export function resets(at: number | null): string {
   return `resets ${new Intl.DateTimeFormat('en-GB', options).format(minute)}`
 }
 
+/** Like "99% left this week" and "resets Fri 05:00". */
+export function describeLimit(window: LimitWindow) {
+  const left = Math.round(percentLeft([{ ...window, model: null }], null))
+  const text = [`${left}% left`, PERIODS[window.period], window.model && `for ${window.model}`]
+    .filter(Boolean)
+    .join(' ')
+  return { left, text, resets: resets(window.resetsAt) }
+}
+
 export function printAccounts(accounts: Account[], notes: Map<string, string>): void {
   const width = Math.max(...accounts.map((a) => a.label.length))
   for (const account of accounts) {
@@ -46,18 +55,15 @@ export function printAccounts(accounts: Account[], notes: Map<string, string>): 
     else if (!info?.signedIn) console.log(`${name}  ${warn('not signed in')}`)
     else {
       const limits = info.limits.map((window) => {
-        const left = Math.round(percentLeft([{ ...window, model: null }], null))
-        const what = [`${left}% left`, PERIODS[window.period], window.model && `for ${window.model}`]
-          .filter(Boolean)
-          .join(' ')
-        return `${left <= 10 ? warn(what) : what} ${dim(resets(window.resetsAt))}`
+        const { left, text, resets } = describeLimit(window)
+        return `${left <= 10 ? warn(text) : text} ${dim(resets)}`
       })
       console.log(`${name}  ${dim((info.plan ?? '').padEnd(6))} ${limits.join(dim(', ')) || 'no limits reported'}`)
     }
   }
 }
 
-const VERBS = { command: 'Run', read: 'Read', edit: 'Edit', search: 'Search', web: 'Open', other: 'Use' }
+export const VERBS = { command: 'Run', read: 'Read', edit: 'Edit', search: 'Search', web: 'Open', other: 'Use' }
 
 /** Shows what an agent does, as it happens. */
 export class Transcript {
