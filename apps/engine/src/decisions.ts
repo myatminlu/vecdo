@@ -35,18 +35,35 @@ export class Decisions {
   async permit(turn: Turn, command: string, workspace: string, folder?: string): Promise<Permission> {
     const concern = concernOf(command, workspace, folder)
     if (!concern) return { allowed: true }
-    const before = this.#store.listDecisions({ status: 'answered', chatId: turn.chatId })
-    if (before.some((d) => d.category === concern.category && d.answer === PERMISSION.forTask)) return { allowed: true }
-    const options = Object.values(PERMISSION).map((label) => ({ label, description: null }))
     const detail = withoutShell(command)
-    const answer = await this.#wait(turn, { ...concern, detail, options, multiple: false })
-    if (answer === PERMISSION.once || answer === PERMISSION.forTask) return { allowed: true }
-    const words = answer === PERMISSION.no ? '' : ` They said: ${answer}`
     // A refusal holds up the whole line, also the harmless parts that the agent still needs.
     const others = callsIn(detail).length > 1 ? ' Nothing of this command has run. Run its other parts without it.' : ''
+    const isSame = (earlier: Decision) => earlier.category === concern.category
+    return this.#allow(turn, { ...concern, detail }, isSame, others)
+  }
+
+  /** Asks before an agent uses a tool of an MCP server that may change or delete something. */
+  allowTool(turn: Turn, title: string, detail: string): Promise<Permission> {
+    const isSame = (earlier: Decision) => earlier.category === 'tool' && earlier.title === title
+    return this.#allow(turn, { category: 'tool', title, detail }, isSame, '')
+  }
+
+  /** Asks, unless the user has allowed the same thing for the whole task before. */
+  async #allow(
+    turn: Turn,
+    decision: Pick<Decision, 'category' | 'title' | 'detail'>,
+    isSame: (earlier: Decision) => boolean,
+    afterRefusal: string,
+  ): Promise<Permission> {
+    const before = this.#store.listDecisions({ status: 'answered', chatId: turn.chatId })
+    if (before.some((d) => isSame(d) && d.answer === PERMISSION.forTask)) return { allowed: true }
+    const options = Object.values(PERMISSION).map((label) => ({ label, description: null }))
+    const answer = await this.#wait(turn, { ...decision, options, multiple: false })
+    if (answer === PERMISSION.once || answer === PERMISSION.forTask) return { allowed: true }
+    const words = answer === PERMISSION.no ? '' : ` They said: ${answer}`
     return {
       allowed: false,
-      message: `The user did not allow this.${words} Do not try to reach the same in another way.${others}`,
+      message: `The user did not allow this.${words} Do not try to reach the same in another way.${afterRefusal}`,
     }
   }
 

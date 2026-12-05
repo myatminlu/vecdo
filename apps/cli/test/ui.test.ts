@@ -3,6 +3,7 @@ import { randomUUID } from 'node:crypto'
 import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { fileURLToPath } from 'node:url'
 import { EngineClient } from '@vecdo/client'
 import type { Family } from '@vecdo/protocol'
 import { expect, onTestFinished, test, vi } from 'vitest'
@@ -33,8 +34,17 @@ async function setup({ delayMs = 0, accounts = ['Parrot', 'Magpie'], claude = ec
   git('-c', 'user.name=T', '-c', 'user.email=t@example.com', 'commit', '--quiet', '-m', 'First')
 
   const echo = echoAdapter({ delayMs })
-  const secrets = { save: async () => {}, command: () => 'echo key' }
-  const start = () => startEngine(join(folder, 'data'), { echo, claude, codex: echo, antigravity: echo }, { secrets })
+  const secrets = {
+    save: async () => {},
+    command: () => 'echo key',
+    saveText: async () => {},
+    readText: async () => null,
+  }
+  const userSkills = join(folder, 'skills')
+  mkdirSync(join(userSkills, 'review'), { recursive: true })
+  writeFileSync(join(userSkills, 'review/SKILL.md'), '---\nname: review\ndescription: Reviews a change.\n---\n')
+  const options = { secrets, userSkills }
+  const start = () => startEngine(join(folder, 'data'), { echo, claude, codex: echo, antigravity: echo }, options)
   const engines = [await start()]
   onTestFinished(async () => {
     for (const engine of engines) await engine.close()
@@ -539,6 +549,20 @@ test('accounts, models and tasks can be named after the command, with suggestion
   await sees(/At a limit +go on with the account of the same agent/)
   await send('/budget 5')
   await sees('Only API keys have a budget.')
+})
+
+test('/skills and /mcp show what every agent gets', async () => {
+  const { open, connect } = await setup()
+  const { sees, send } = await open()
+  await send('/skills')
+  await sees(/For all projects, in ~\/.agents\/skills:\s+review {2}Reviews a change\./)
+  await send('/mcp')
+  await sees('No MCP servers yet. Every agent on every account gets the tools of the ones you add:')
+  const notes = fileURLToPath(new URL('../../engine/test/fakes/notes-mcp.mjs', import.meta.url))
+  const command = [process.execPath, notes, 'stdio']
+  await (await connect()).request('mcp.add', { id: randomUUID(), name: 'notes', command })
+  await send('/mcp')
+  await sees('notes  3 tools, 2 ask you first')
 })
 
 test('without accounts the screen says what to do', async () => {

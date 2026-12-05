@@ -2,6 +2,13 @@ import type { Turn, TurnEvent } from '@vecdo/protocol'
 
 // What the engine says to agents. It is together in one file, because these texts refer to each other.
 
+/** The name of the MCP server of the engine, as agents see it. */
+export const HUB = 'vecdo'
+
+/** The description of the hub's search tool. */
+export const SEARCH_HISTORY =
+  'Searches what the user asked, what agents answered and what the user decided in all tasks of this project, also finished and old ones. Use it before you build something, to find earlier work and decisions. Every word has to be in a result.'
+
 const WORK = `You work on your own in a separate git worktree with its own branch. Files, commands, packages and commits in it need no permission, so never ask for that.
 
 The rules of the repository are in AGENTS.md, and sometimes in CLAUDE.md. Both count for you, whichever agent you are. Your CLI may have shown you only one of them, so read the other one before you change something.
@@ -38,6 +45,7 @@ Read these before you change or decide something in a new task:
 - ${project}/memory.md: what earlier tasks learned about this project.
 - ${project}/decisions.md: what the user has decided. It counts for you as well, so do not ask again.
 - ${project}/tasks.md: all tasks with their branches and results. Do not build what exists already.
+- The tool search_history of the MCP server "${HUB}" finds what was asked, answered and decided in any task.
 
 Read these when the beginning of the conversation is missing or only summarised, and then go on from there:
 - ${task}/brief.md: what the user asked for in this task.

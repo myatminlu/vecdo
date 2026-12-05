@@ -1,3 +1,4 @@
+import { homedir } from 'node:os'
 import { join } from 'node:path'
 import { APP } from '@vecdo/protocol'
 import { AntigravityAdapter } from './adapters/antigravity.ts'
@@ -9,12 +10,14 @@ import { startEngine } from './engine.ts'
 import { hostGuard } from './guard.ts'
 
 const guard = hostGuard()
-const engine = await startEngine(dataDir, {
-  claude: new ClaudeAdapter({ guard, historyDir: join(dataDir, 'history') }),
+const adapters = {
+  claude: new ClaudeAdapter({ guard, historyDir: join(dataDir, 'history'), linkDir: join(dataDir, 'links') }),
   codex: new CodexAdapter({ guard }),
   antigravity: new AntigravityAdapter({ guard, rootDir: join(dataDir, 'antigravity') }),
   echo: echoAdapter(),
-})
+}
+// The same folder that Codex reads itself, and that `npx skills` fills.
+const engine = await startEngine(dataDir, adapters, { userSkills: join(homedir(), '.agents', 'skills') })
 console.log(`${APP.name} engine is listening on ${engine.url}, data in ${dataDir}`)
 
 let closing = false

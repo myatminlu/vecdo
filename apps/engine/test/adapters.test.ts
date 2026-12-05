@@ -10,22 +10,43 @@ import { ClaudeAdapter, claudeInfo, claudeParser } from '../src/adapters/claude.
 import { CodexAdapter, codexParser } from '../src/adapters/codex.ts'
 import { echoAdapter } from '../src/adapters/echo.ts'
 import { startEngine } from '../src/engine.ts'
-import { addAccount, collect, connect, ended, isAlive, newChat, temporaryFolder, textOf } from './helpers.ts'
+import {
+  addAccount,
+  collect,
+  connect,
+  ended,
+  isAlive,
+  memorySecrets,
+  newChat,
+  temporaryFolder,
+  textOf,
+} from './helpers.ts'
 
 const fake = (name: string) => [process.execPath, fileURLToPath(new URL(`fakes/${name}.mjs`, import.meta.url))]
 
-/** An engine with stand-ins for both CLIs and two accounts of each. */
+/** An engine with stand-ins for the CLIs, and a skill of the user. */
 async function setup() {
   const folder = temporaryFolder()
   const guard = vi.fn((command: string[], _writable: string[]) => command)
-  const engine = await startEngine(join(folder, 'data'), {
-    claude: new ClaudeAdapter({ guard, historyDir: join(folder, 'data/history'), command: fake('claude') }),
-    codex: new CodexAdapter({ guard, command: fake('codex') }),
-    antigravity: new AntigravityAdapter({
-      ...{ guard, rootDir: join(folder, 'data/antigravity'), command: fake('antigravity') },
-    }),
-    echo: echoAdapter(),
-  })
+  const userSkills = join(folder, 'skills')
+  mkdirSync(join(userSkills, 'review'), { recursive: true })
+  writeFileSync(join(userSkills, 'review/SKILL.md'), '---\nname: review\ndescription: Reviews.\n---\n')
+  const options = { userSkills, secrets: memorySecrets() }
+  const engine = await startEngine(
+    join(folder, 'data'),
+    {
+      claude: new ClaudeAdapter({
+        ...{ guard, historyDir: join(folder, 'data/history'), linkDir: join(folder, 'data/links') },
+        command: fake('claude'),
+      }),
+      codex: new CodexAdapter({ guard, command: fake('codex') }),
+      antigravity: new AntigravityAdapter({
+        ...{ guard, rootDir: join(folder, 'data/antigravity'), command: fake('antigravity') },
+      }),
+      echo: echoAdapter(),
+    },
+    options,
+  )
   onTestFinished(() => engine.close())
   const client = await connect(engine)
   const account = (family: Family, name: string) => {
@@ -45,6 +66,43 @@ async function setup() {
   }
   return { folder, guard, client, account, chat, workspace, project, events, say }
 }
+
+test.each([
+  ['claude', 'vecdo: search_history notes__read_notes notes__add_note notes__delete_notes'],
+  [
+    'codex',
+    'off: figma,render approval: approve tools: search_history notes__read_notes notes__add_note notes__delete_notes',
+  ],
+  ['antigravity', 'vecdo: search_history notes__read_notes notes__add_note notes__delete_notes'],
+] as const)('%s: only the hub with all servers, and its own servers are off', async (family, tools) => {
+  const { account, client, folder, say } = await setup()
+  const notes = [process.execPath, fileURLToPath(new URL('fakes/notes-mcp.mjs', import.meta.url)), 'stdio']
+  await client.request('mcp.add', { id: randomUUID(), name: 'notes', command: notes })
+  const one = await account(family, 'one')
+  // Servers of its own that another account of the same agent may not have.
+  const own =
+    '[mcp_servers.figma]\ncommand = "figma"\n[mcp_servers.figma.env]\nA = "1"\n\n[mcp_servers.render]\nurl = "x"\n'
+  if (family === 'codex') writeFileSync(join(folder, 'codex-one/config.toml'), own)
+  expect((await say(one, 'hub')).text).toBe(tools)
+})
+
+test('codex: the skills in the folder of the account are off, because the other accounts do not have them', async () => {
+  const { account, folder, say } = await setup()
+  const one = await account('codex', 'one')
+  for (const name of ['own', '.system/built-in']) {
+    mkdirSync(join(folder, 'codex-one/skills', name), { recursive: true })
+    writeFileSync(join(folder, 'codex-one/skills', name, 'SKILL.md'), `---\nname: ${name}\n---\n`)
+  }
+  expect((await say(one, 'skills')).text).toBe('off: own')
+  expect((await say(await account('codex', 'two'), 'skills')).text).toBe('off: ')
+})
+
+test.each(['claude', 'antigravity'] as const)('%s: the skills of the user and of the project', async (family) => {
+  const { account, workspace, say } = await setup()
+  mkdirSync(join(workspace.path, '.agents/skills/release'), { recursive: true })
+  writeFileSync(join(workspace.path, '.agents/skills/release/SKILL.md'), '---\nname: release\n---\n')
+  expect((await say(await account(family, 'one'), 'skills')).text).toBe('release review')
+})
 
 test.each(['claude', 'codex'] as const)('%s: a second account continues the conversation, and back', async (family) => {
   const { account, say } = await setup()
@@ -175,13 +233,14 @@ test('an agent that does not react to a stop is killed together with what it sta
   expect(isAlive(pid)).toBe(false)
 }, 20_000)
 
-test('agents do not see variables that would change the account', async () => {
+test('agents do not see variables that would change the account, only the key for the hub', async () => {
   vi.stubEnv('ANTHROPIC_API_KEY', 'costs money')
   vi.stubEnv('CLAUDE_CODE_OAUTH_TOKEN', 'another login')
+  vi.stubEnv('VECDO_HOME', '/somewhere/else')
   onTestFinished(() => void vi.unstubAllEnvs())
   const { account, say } = await setup()
   const names = JSON.parse((await say(await account('claude', 'one'), 'environment')).text)
-  expect(names.sort()).toEqual(['CLAUDE_CODE_DISABLE_AUTO_MEMORY', 'CLAUDE_CONFIG_DIR'])
+  expect(names.sort()).toEqual(['CLAUDE_CODE_DISABLE_AUTO_MEMORY', 'CLAUDE_CONFIG_DIR', 'VECDO_HUB_TOKEN'])
 })
 
 test('the guard opens the workspace, the commits of the project, the notes of the task and the account, nothing else', async () => {
@@ -535,6 +594,31 @@ test('claude: tools, text and the end of a turn', () => {
     { type: 'tool.finished', id: 't2', ok: false },
     { type: 'text.delta', text: '\n\nDone.' },
     { type: 'turn.finished' },
+  ])
+})
+
+test('claude and codex: tools of MCP servers and skills are named so that people understand them', () => {
+  const parse = claudeParser('/work')
+  const claude = [
+    assistant({ type: 'tool_use', id: 'm1', name: 'mcp__vecdo__notes__read_notes', input: {} }),
+    assistant({ type: 'tool_use', id: 'm2', name: 'mcp__vecdo__search_history', input: { query: 'launch' } }),
+    assistant({ type: 'tool_use', id: 'm3', name: 'mcp__other__do_it', input: {} }),
+    assistant({ type: 'tool_use', id: 's1', name: 'Skill', input: { skill: 'live-check' } }),
+  ].flatMap((message) => parse(JSON.stringify(message)))
+  expect(claude.map((event) => (event.type === 'tool.started' ? event.title : event.type))).toEqual([
+    'notes: read_notes',
+    'vecdo: search_history',
+    'other: do_it',
+    'live-check',
+  ])
+  const item = (server: string, tool: string) => ({ type: 'mcpToolCall', id: tool, server, tool, status: 'inProgress' })
+  const codex = [
+    { method: 'item/started', params: { item: item('vecdo', 'notes__read_notes') } },
+    { method: 'item/started', params: { item: item('vecdo', 'search_history') } },
+  ].flatMap(codexParser('/work'))
+  expect(codex.map((event) => (event.type === 'tool.started' ? event.title : event.type))).toEqual([
+    'notes: read_notes',
+    'vecdo: search_history',
   ])
 })
 

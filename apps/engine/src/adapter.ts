@@ -1,4 +1,5 @@
 import type { Account, AccountInfo, AgentEvent, Decision, Effort } from '@vecdo/protocol'
+import type { SkillFolders } from './skills.ts'
 
 export type Question = Pick<Decision, 'title' | 'detail' | 'options' | 'multiple'>
 export type Permission = { allowed: true } | { allowed: false; message: string }
@@ -23,6 +24,10 @@ export interface TurnInput {
   cwd: string
   /** Other folders it has to write to, like the one with the commits. */
   writable: string[]
+  /** The folders with skills. Each adapter shows them to its CLI in its own way. */
+  skills: SkillFolders
+  /** The MCP server of the engine, with the key for this turn. The key has to stay out of the arguments of a command. */
+  hub: { url: string; token: string } | null
   /** The conversation to continue, and the account that used it last. */
   session: { id: string; account: Account } | null
   /** Asks the user and waits for the answer. Fails when the turn is stopped, like `permit`. */

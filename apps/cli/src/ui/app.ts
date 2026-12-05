@@ -33,7 +33,7 @@ import {
 } from '@vecdo/protocol'
 import { parseAnswer } from '../answer.ts'
 import { editText } from '../edit.ts'
-import { describeBudget, describeLimit, dollars } from '../print.ts'
+import { describeBudget, describeLimit, describeServers, describeSkills, dollars } from '../print.ts'
 import {
   createTask,
   defaultModel,
@@ -645,6 +645,8 @@ class App {
       complete: () => [{ value: 'all', label: 'all', description: 'for all projects' }],
     },
     { name: 'style', description: 'how agents talk to you', run: () => this.#change('style', true) },
+    { name: 'skills', description: 'the skills every agent sees', run: () => this.#skills() },
+    { name: 'mcp', description: 'the MCP servers whose tools every agent gets', run: () => this.#servers() },
     {
       name: 'memory',
       description: 'what agents have learned about this project',
@@ -1033,6 +1035,20 @@ class App {
       if (text.trim()) this.#transcript.markdown(`\`${name}\`\n\n${text.trim()}`)
     }
     this.#tui.requestRender()
+  }
+
+  async #skills(): Promise<void> {
+    // The project of the open task, or the repository of the folder. Without one only those for all projects.
+    const projectId =
+      this.#task?.workspace.projectId ??
+      this.#project?.id ??
+      (await projectAt(this.#client, this.#folder).catch(() => null))?.id
+    const skills = await this.#client.request('skill.list', projectId ? { projectId } : {})
+    this.#transcript.say(describeSkills(skills).join('\n'))
+  }
+
+  async #servers(): Promise<void> {
+    this.#transcript.say(describeServers(await this.#client.request('mcp.list', {})).join('\n'))
   }
 
   async #change(what: 'rules' | 'style' | 'memory', forAll: boolean): Promise<void> {

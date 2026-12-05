@@ -20,10 +20,17 @@ async function setup() {
   const secrets: Secrets = {
     save: async (id, secret) => void kept.set(id, secret),
     command: (id) => `echo ${kept.get(id)}`,
+    saveText: async () => {},
+    readText: async () => null,
   }
   const command = [process.execPath, fileURLToPath(new URL('fakes/claude.mjs', import.meta.url))]
   const guard = vi.fn((words: string[]) => words)
-  const claude = new ClaudeAdapter({ guard, historyDir: join(dataDir, 'history'), command })
+  const claude = new ClaudeAdapter({
+    guard,
+    historyDir: join(dataDir, 'history'),
+    linkDir: join(dataDir, 'links'),
+    command,
+  })
   const echo = echoAdapter({ delayMs: 0 })
   const engine = await startEngine(dataDir, { claude, echo, codex: echo, antigravity: echo }, { secrets })
   onTestFinished(() => engine.close())

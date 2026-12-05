@@ -127,7 +127,7 @@ export const decisions = sqliteTable(
     turnId: text('turn_id')
       .notNull()
       .references(() => turns.id),
-    category: text({ enum: ['question', 'push', 'publish', 'deploy', 'data', 'history', 'secret'] }).notNull(),
+    category: text({ enum: ['question', 'push', 'publish', 'deploy', 'data', 'history', 'secret', 'tool'] }).notNull(),
     title: text().notNull(),
     detail: text(),
     options: text({ mode: 'json' }).$type<DecisionOption[]>().notNull(),
@@ -139,6 +139,17 @@ export const decisions = sqliteTable(
   },
   (t) => [index('decision_status').on(t.status), index('decision_chat').on(t.chatId)],
 )
+
+/** Servers with tools for all agents. Secrets for them are in the keychain, not here. */
+export const mcpServers = sqliteTable('mcp_server', {
+  id: text().primaryKey(),
+  name: text().notNull().unique(),
+  command: text({ mode: 'json' }).$type<string[]>(),
+  url: text(),
+  /** Only the names. */
+  headers: text({ mode: 'json' }).$type<string[]>().notNull(),
+  createdAt: integer('created_at').notNull(),
+})
 
 /** The work log. Rows are only ever added. */
 export const events = sqliteTable(

@@ -1,4 +1,4 @@
-import { copyFileSync, globSync, mkdirSync } from 'node:fs'
+import { copyFileSync, globSync, mkdirSync, readFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { dirname, join, relative } from 'node:path'
 import {
@@ -12,6 +12,7 @@ import {
 import { type AgentAdapter, type AgentRun, CONVERSATION_LOST, type TurnInput } from '../adapter.ts'
 import { cleanEnv, findCli, runLogin } from '../agent-process.ts'
 import type { Guard } from '../guard.ts'
+import { HUB_NAME, toolTitle } from '../hub.ts'
 import { type Json, RpcProcess } from '../rpc-process.ts'
 import { withoutShell, withoutWay } from '../shell.ts'
 import { TextBlocks } from './text.ts'
@@ -24,6 +25,9 @@ interface Options {
 
 const STOP_GRACE_MS = 5_000
 const CHECK_TIMEOUT_MS = 20_000
+const TOKEN_VARIABLE = 'VECDO_HUB_TOKEN'
+/** A tool of the hub can wait for the user. */
+const TOOL_TIMEOUT_SECONDS = 24 * 60 * 60
 
 export class CodexAdapter implements AgentAdapter {
   readonly #options: Options
@@ -36,8 +40,15 @@ export class CodexAdapter implements AgentAdapter {
     let server: AppServer | undefined
     let interrupt: (() => void) | undefined
     const start = () => {
-      const command = this.#options.guard(this.#command(), [input.cwd, ...input.writable, codexHome(input.account)])
-      server = new AppServer(command, input.cwd, input.account)
+      const settings = [
+        ...withoutOwnServers(input.account),
+        ...withoutOwnSkills(input.account),
+        ...(input.hub ? [hubSetting(input.hub.url)] : []),
+      ]
+      const writable = [input.cwd, ...input.writable, codexHome(input.account)]
+      const command = this.#options.guard(this.#command(settings), writable)
+      const hub: Record<string, string> = input.hub ? { [TOKEN_VARIABLE]: input.hub.token } : {}
+      server = new AppServer(command, input.cwd, input.account, hub)
       return server
     }
     return {
@@ -80,13 +91,47 @@ export class CodexAdapter implements AgentAdapter {
     return this.#options.command ?? [findCli('codex')]
   }
 
-  #command(): string[] {
+  #command(more: string[] = []): string[] {
     const settings = [
       'features.default_mode_request_user_input=true', // without it the agent has no tool to ask the user something
       'project_doc_fallback_filenames=["CLAUDE.md"]', // for projects without an AGENTS.md
+      ...more,
     ]
     return [...this.#cli(), 'app-server', ...settings.flatMap((setting) => ['-c', setting])]
   }
+}
+
+/**
+ * The hub asks the user itself before a tool that may change something, so Codex lets all its tools pass. The key comes
+ * from the environment, because other programs can see the arguments.
+ */
+const hubSetting = (url: string) =>
+  `mcp_servers.${HUB_NAME}={url=${JSON.stringify(url)}, bearer_token_env_var="${TOKEN_VARIABLE}", ` +
+  `tool_timeout_sec=${TOOL_TIMEOUT_SECONDS}, default_tools_approval_mode="approve"}`
+
+/** Every account has to behave the same, so the servers in its own settings are switched off. The hub has the tools. */
+function withoutOwnServers(account: Account): string[] {
+  let settings = ''
+  try {
+    settings = readFileSync(join(codexHome(account), 'config.toml'), 'utf8')
+  } catch {
+    return [] // no settings of its own
+  }
+  const names = [...settings.matchAll(/^\s*\[mcp_servers\.([\w-]+)\]/gm)].map(([, name]) => name)
+  return [...new Set(names)].filter((name) => name !== HUB_NAME).map((name) => `mcp_servers.${name}.enabled=false`)
+}
+
+/**
+ * Codex reads the skills of the user and of the repository itself, from the same folders as Vecdo. Those in the folder
+ * of the account are switched off, because the other accounts do not have them.
+ */
+function withoutOwnSkills(account: Account): string[] {
+  const files = globSync('*/SKILL.md', { cwd: join(codexHome(account), 'skills') }).filter(
+    (file) => !file.startsWith('.'),
+  )
+  if (files.length === 0) return []
+  const off = files.map((file) => `{path=${JSON.stringify(join(codexHome(account), 'skills', file))}, enabled=false}`)
+  return [`skills.config=[${off.join(', ')}]`]
 }
 
 async function* follow(
@@ -264,8 +309,8 @@ async function answerRequest(
 
 /** `codex app-server` */
 class AppServer extends RpcProcess {
-  constructor(command: string[], cwd: string, account: Account) {
-    super(command, { cwd, env: env(account) })
+  constructor(command: string[], cwd: string, account: Account, more: Record<string, string> = {}) {
+    super(command, { cwd, env: { ...env(account), ...more } })
   }
 
   async initialize(): Promise<void> {
@@ -356,7 +401,7 @@ function describeItem(item: Json, cwd: string): { kind: ToolKind; title: string 
     case 'webSearch':
       return { kind: 'web', title: item.query }
     case 'mcpToolCall':
-      return { kind: 'other', title: `${item.server}: ${item.tool}` }
+      return { kind: 'other', title: toolTitle(item.server, item.tool) }
   }
   return null
 }

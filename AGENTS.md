@@ -16,6 +16,7 @@ Read `README.md` for the layout. Run `pnpm check` before you say something is do
 - What the engine says to agents is in `apps/engine/src/instructions.ts`. `brief.md`, `progress.md`, `conversation.md`, `decisions.md` and `tasks.md` are made from the database, never from what an agent claims.
 - The interactive screen only adds lines at the end. What has scrolled away cannot be changed in a terminal.
 - Everything specific to one CLI stays in its adapter in `apps/engine/src/adapters`.
+- Agents get MCP tools only through the hub in `apps/engine/src/hub.ts`, never from the settings of a CLI or an account. A tool that may change or delete something asks the user first.
 
 ## Database
 Change `apps/engine/src/schema.ts`, then run `pnpm --filter @vecdo/engine db:generate --name <what>`. Never edit a migration that is on `main`.

@@ -1,5 +1,5 @@
-import { randomUUID } from 'node:crypto'
-import { existsSync, lstatSync, mkdirSync, realpathSync, symlinkSync } from 'node:fs'
+import { createHash, randomUUID } from 'node:crypto'
+import { existsSync, lstatSync, mkdirSync, readlinkSync, realpathSync, rmSync, symlinkSync } from 'node:fs'
 import { homedir, tmpdir } from 'node:os'
 import { dirname, join, relative } from 'node:path'
 import {
@@ -13,13 +13,17 @@ import {
 import { type AgentAdapter, type AgentRun, CONVERSATION_LOST, type TurnInput } from '../adapter.ts'
 import { AgentProcess, cleanEnv, findCli, runLogin } from '../agent-process.ts'
 import type { Guard } from '../guard.ts'
+import { HUB_NAME, toolTitle } from '../hub.ts'
 import { withoutWay } from '../shell.ts'
+import type { SkillFolders } from '../skills.ts'
 import { TextBlocks } from './text.ts'
 
 interface Options {
   guard: Guard
   /** Where the conversations are kept, so that every account can continue them. */
   historyDir: string
+  /** Where the folders are made that show the skills to Claude. */
+  linkDir: string
   /** The CLI to start. Found automatically when empty. */
   command?: string[]
 }
@@ -27,6 +31,9 @@ interface Options {
 const QUESTION_TOOL = 'AskUserQuestion'
 const STOP_GRACE_MS = 5_000
 const CHECK_TIMEOUT_MS = 20_000
+const TOKEN_VARIABLE = 'VECDO_HUB_TOKEN'
+/** A tool of the hub can wait for the user. */
+const TOOL_TIMEOUT_MS = 24 * 60 * 60_000
 
 export class ClaudeAdapter implements AgentAdapter {
   readonly keyPattern = /^sk-ant-(?!admin)[\w-]+$/
@@ -66,13 +73,20 @@ export class ClaudeAdapter implements AgentAdapter {
         // A second net. The engine counts what all tasks spend and stops them earlier.
         ...(input.key ? ['--max-budget-usd', String(input.key.left)] : []),
         ...['--append-system-prompt', input.instructions],
-        // Every account has to behave the same, so its own settings and servers are left out.
+        // Every account has to behave the same, so its own settings, skills and servers are left out. The hub and the
+        // skills of Vecdo take their place.
         ...['--setting-sources', 'project', '--strict-mcp-config'],
+        ...(input.hub ? ['--mcp-config', JSON.stringify(hubConfig(input.hub.url))] : []),
+        ...showSkills(this.#options.linkDir, input.skills).flatMap((folder) => ['--add-dir', folder]),
       ]
       const writable = [input.cwd, ...input.writable, history, claudeHome(input.account)]
       // The default login also has files next to its folder, and Claude replaces them all the time.
       if (!input.account.home) writable.push(join(homedir(), '.claude.json*'))
-      process = new AgentProcess(this.#options.guard(command, writable), { cwd: input.cwd, env: env(input.account) })
+      const hub = input.hub ? { [TOKEN_VARIABLE]: input.hub.token, MCP_TOOL_TIMEOUT: String(TOOL_TIMEOUT_MS) } : {}
+      process = new AgentProcess(this.#options.guard(command, writable), {
+        cwd: input.cwd,
+        env: { ...env(input.account), ...hub },
+      })
       if (input.key) process.send(COST_SO_FAR) // a conversation also counts what it has cost before
       process.send({
         type: 'user',
@@ -134,6 +148,33 @@ const COST_SO_FAR = { type: 'control_request', request_id: 'cost', request: { su
  * settings of the repository still count, so only trusted repositories belong in Vecdo, as in Claude Code itself.
  */
 const SAFE = { env: { ANTHROPIC_BASE_URL: 'https://api.anthropic.com' } }
+
+/** The key comes from the environment, because other programs can see the arguments. */
+const hubConfig = (url: string) => ({
+  mcpServers: { [HUB_NAME]: { type: 'http', url, headers: { Authorization: `Bearer \${${TOKEN_VARIABLE}}` } } },
+})
+
+/**
+ * With only the project settings, Claude reads skills from `.claude/skills` of the repository and of every `--add-dir`
+ * folder. Each folder of skills gets a folder of ours with such a link in it.
+ */
+function showSkills(linkDir: string, { user, project }: SkillFolders): string[] {
+  return [user, project].flatMap((skills) => {
+    if (!skills) return []
+    const folder = join(linkDir, createHash('sha256').update(skills).digest('hex').slice(0, 16))
+    const link = join(folder, '.claude', 'skills')
+    mkdirSync(dirname(link), { recursive: true, mode: 0o700 })
+    const there = lstatSync(link, { throwIfNoEntry: false })
+    if (there?.isSymbolicLink() && readlinkSync(link) === skills) return [folder]
+    if (there) rmSync(link, { recursive: true, force: true })
+    try {
+      symlinkSync(skills, link)
+    } catch (error) {
+      if ((error as { code?: string }).code !== 'EEXIST') throw error // another turn was faster
+    }
+    return [folder]
+  })
+}
 
 /** The CLI runs the command itself, so the key is not in the environment of what the agent starts. */
 const keySetting = (command?: string | null) => (command ? { apiKeyHelper: command } : {})
@@ -374,11 +415,13 @@ const KINDS: Record<string, ToolKind> = {
 }
 
 function describeTool(name: string, input: Record<string, unknown>, cwd: string): { kind: ToolKind; title: string } {
+  const [, server, tool] = /^mcp__(.+?)__(.+)$/.exec(name) ?? []
+  if (server && tool) return { kind: 'other', title: toolTitle(server, tool) }
   const file = input.file_path ?? input.notebook_path
   const kind = KINDS[name] ?? 'other'
   if (file) return { kind, title: relative(cwd, String(file)) }
   if (typeof input.command === 'string') return { kind, title: withoutWay(input.command, cwd) }
-  return { kind, title: String(input.pattern ?? input.url ?? input.query ?? name) }
+  return { kind, title: String(input.pattern ?? input.url ?? input.query ?? input.skill ?? name) }
 }
 
 function claudeHome(account: Account): string {
