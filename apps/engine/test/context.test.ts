@@ -4,7 +4,7 @@ import { existsSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSyn
 import { join } from 'node:path'
 import type { EngineClient } from '@vecdo/client'
 import { type AgentEvent, CONTINUE, type TurnEvent } from '@vecdo/protocol'
-import { expect, onTestFinished, test } from 'vitest'
+import { expect, onTestFinished, test, vi } from 'vitest'
 import type { AgentAdapter, TurnInput } from '../src/adapter.ts'
 import { echoAdapter } from '../src/adapters/echo.ts'
 import { startEngine } from '../src/engine.ts'
@@ -33,7 +33,11 @@ async function setup({ silenceMs = 60_000, repository = temporaryRepository() } 
       inputs.push(input)
       let stop = () => {}
       const stopped = new Promise<void>((resolve) => (stop = resolve))
-      return { events: agent.script(input, stopped), stop }
+      const events = async function* (): AsyncGenerator<AgentEvent> {
+        yield { type: 'session.started', nativeSessionId: input.session?.id ?? randomUUID() }
+        yield* agent.script(input, stopped)
+      }
+      return { events: events(), stop }
     },
   }
   const start = async () => {
@@ -43,6 +47,7 @@ async function setup({ silenceMs = 60_000, repository = temporaryRepository() } 
   }
   const { engine, client } = await start()
   const accountId = await addAccount(client, 'echo')
+  const otherId = await addAccount(client, 'claude')
   const project = await client.request('project.add', { id: randomUUID(), path: repository })
 
   /** A task in its own workspace. `say` waits for the end of the turn. */
@@ -54,11 +59,11 @@ async function setup({ silenceMs = 60_000, repository = temporaryRepository() } 
   }
   const speaker = async (from: EngineClient, chatId: string) => {
     const events = await collect(from, chatId)
-    return async (text: string, script: Script = () => says('ok')) => {
+    return async (text: string, script: Script = () => says('ok'), by = accountId) => {
       agent.script = script
       const [seen, turns] = [events.length, events.filter((e) => e.event.type === 'turn.started').length]
       const id = randomUUID()
-      await from.request('turn.start', { id, chatId, accountId, model: 'any', text })
+      await from.request('turn.start', { id, chatId, accountId: by, model: 'any', text })
       await ended(events, turns + 1)
       const input = inputs.at(-1)
       if (!input) throw new Error('The agent was not started')
@@ -67,7 +72,7 @@ async function setup({ silenceMs = 60_000, repository = temporaryRepository() } 
   }
   const notes = async (params: { projectId?: string; workspaceId?: string }) =>
     Object.fromEntries((await client.request('context.read', params)).map(({ name, text }) => [name, text]))
-  return { engine, start, dataDir, client, accountId, project, inputs, agent, task, speaker, notes }
+  return { engine, start, dataDir, client, accountId, otherId, project, inputs, agent, task, speaker, notes }
 }
 
 const noticesIn = (events: TurnEvent[]) => events.flatMap((event) => (event.type === 'notice' ? [event.text] : []))
@@ -155,6 +160,77 @@ test('the notes tell what was asked, done and decided', async () => {
   expect(decisions).toMatch(/Price: \*\*Which currency\?\*\* Kyat/)
   expect(decisions).not.toContain('Push') // permissions are not decisions about the project
   expect(tasks).toMatch(/`vecdo\/price`, finished, .*: Show the price\n {2}Result: ok\n\n?- `vecdo\/tax`/)
+})
+
+test('another agent finds the whole conversation, and the first one what it missed', async () => {
+  const { client, task, otherId } = await setup()
+  const { workspace, say } = await task('Price')
+  client.onDecision(({ id, status }) => {
+    if (status === 'waiting') client.request('decision.answer', { id, answer: 'Kyat' })
+  })
+  await say('Show the price', async function* ({ ask }) {
+    yield { type: 'text.delta', text: 'I look ' }
+    yield { type: 'text.delta', text: 'around.' }
+    yield { type: 'tool.started', id: '1', kind: 'command', title: 'npm test\nnpm run build' }
+    yield { type: 'tool.started', id: '2', kind: 'read', title: 'price.ts' }
+    await ask({ title: 'Which currency?', detail: null, options: [], multiple: false })
+    yield* says('The code word is TEAL.')
+  })
+  const moved = await say('And the tax', undefined, otherId)
+  expect(moved.input.session).toBeNull()
+  expect(moved.input.withoutConversation).toContain('.context/task/conversation.md')
+  const read = () => readFileSync(join(workspace.path, '.context/task/conversation.md'), 'utf8')
+  expect(read()).toContain(
+    '**User:** Show the price\n\nI look around.\n\n- command: npm test npm run build\n- read: price.ts\n\n' +
+      '**Question to the user:** Which currency?\n\n**User:** Kyat\n\nThe code word is TEAL.\n\n## 2. ',
+  )
+  expect(read()).not.toContain('is left out')
+
+  // It is cut off, and the first one takes over.
+  await say(
+    'Deploy it',
+    async function* () {
+      yield { type: 'tool.started', id: '3', kind: 'command', title: 'npm run migrate' }
+      yield { type: 'turn.failed', reason: 'limit', message: 'Limit reached' }
+    },
+    otherId,
+  )
+  const back = await say(CONTINUE)
+  expect(back.input.session).not.toBeNull()
+  expect(back.input.text).toMatch(
+    /^\(Another agent .*"## 1\.".*\)\n\n\(The last turn was cut off by an error: Limit reached\..*- npm run migrate\n\)\n\n/s,
+  )
+  expect((await say('Next')).input.text).toBe('Next')
+})
+
+test('rules that changed while another agent worked reach the first one', async () => {
+  const { client, task, project, otherId } = await setup()
+  const { say } = await task('Login')
+  await say('a')
+  await new Promise((resolve) => setTimeout(resolve, 20))
+  await client.request('context.write', { projectId: project.id, name: 'rules.md', text: 'Use tabs.' })
+  const moved = await say('b', undefined, otherId)
+  expect(moved.input.instructions).toContain('Use tabs.')
+  expect(moved.input.text).toBe('b') // it has them from the beginning
+  expect((await say('c')).input.text).toMatch(/Another agent.*The user has changed the rules.*Use tabs\./s)
+})
+
+test('a long conversation keeps its end', async () => {
+  const { task } = await setup()
+  const { workspace, say } = await task('Login')
+  const read = () => readFileSync(join(workspace.path, '.context/task/conversation.md'), 'utf8')
+  for (const word of ['first', 'second', 'third']) await say(word, () => says(`${word} ${'x'.repeat(39_000)}`))
+  await say('fourth')
+  // Written again right after the end of the turn.
+  await vi.waitFor(() => expect(read()).toMatch(/fourth\n\nok\n$/), 10_000)
+  expect(read().length).toBeLessThan(90_000)
+  expect(read()).toContain('is left out')
+  expect(read()).not.toContain('**User:** first')
+  expect(read()).toMatch(/## 2\. .*## 3\. .*\*\*User:\*\* third.*## 4\. .*\*\*User:\*\* fourth\n\nok\n$/s)
+  await say('fifth', () => says(`fifth ${'y'.repeat(200_000)} the end`))
+  await vi.waitFor(() => expect(read()).toMatch(/the end\n$/), 10_000)
+  expect(read().length).toBeLessThan(90_000)
+  expect(read()).toMatch(/is left out.*\n\n## 5\. [^\n]*\n\n… y+ the end\n$/s)
 })
 
 test('undone work is marked, and its commits are gone', async () => {

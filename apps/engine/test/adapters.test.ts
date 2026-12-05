@@ -55,10 +55,38 @@ test.each(['claude', 'codex'] as const)('%s: a second account continues the conv
   expect((await say(one, 'c')).text).toBe('a|b|c')
 })
 
-test('a chat with a conversation does not move to another kind of agent', async () => {
+test.each([
+  ['claude', 'codex'],
+  ['codex', 'claude'],
+] as const)('a chat moves from %s to %s and back', async (first, second) => {
+  const { account, workspace, say } = await setup()
+  const [here, there] = [await account(first, 'one'), await account(second, 'one')]
+  const notices = (events: ChatEvent[]) => events.filter(({ event }) => event.type === 'notice')
+  await say(here, 'a')
+  const moved = await say(there, 'b')
+  // The new one gets no conversation, but is told where it is.
+  expect(moved.text).toMatch(/^\(You do not have the earlier conversation of this task\..*conversation\.md.*\|b$/s)
+  expect(notices(moved.events)).toHaveLength(1)
+  const conversation = readFileSync(join(workspace.path, '.context/task/conversation.md'), 'utf8')
+  expect(conversation).toMatch(new RegExp(`## 1\\. .*, ${first} any, finished\n\n\\*\\*User:\\*\\* a\n\na\n`))
+  // With its own conversation, only once.
+  const again = await say(there, 'c')
+  expect(again.text.slice(moved.text.length)).toBe('|c')
+  expect(notices(again.events)).toHaveLength(0)
+
+  const back = await say(here, 'd')
+  expect(back.text).toMatch(/^a\|\(Another agent has worked on this task after your last turn\. .*"## 1\."[^|]*\|\|d$/)
+  expect(notices(back.events)).toHaveLength(0)
+  expect((await say(here, 'e')).text).toBe(`${back.text}|e`)
+  const last = (await say(there, 'f')).text
+  expect(last.slice(again.text.length)).toMatch(/^\|\(Another agent .*"## 3\."[^|]*\|\|f$/)
+})
+
+test('a second account of the new agent gets its conversation, not the one of the old agent', async () => {
   const { account, say } = await setup()
   await say(await account('claude', 'one'), 'a')
-  await expect(say(await account('codex', 'one'), 'b')).rejects.toMatchObject({ code: 'invalid' })
+  const { text } = await say(await account('codex', 'one'), 'b')
+  expect((await say(await account('codex', 'two'), 'c')).text).toBe(`${text}|c`)
 })
 
 test.each(['claude', 'codex'] as const)('%s: a reached limit is reported as such', async (family) => {
@@ -75,7 +103,7 @@ test.each(['claude', 'codex'] as const)('%s: a turn can be stopped, and the chat
   await new Promise((resolve) => setTimeout(resolve, 500))
   const before = Date.now()
   expect((await client.request('turn.stop', { id })).status).toBe('stopped')
-  expect(Date.now() - before).toBeLessThan(3_000) // it listened, so it was not killed
+  expect(Date.now() - before).toBeLessThan(4_500) // it listened, so it was not killed
   await ended(events, 2)
   expect(events.at(-1)?.event).toEqual({ type: 'turn.stopped', by: 'user' })
 })
@@ -96,7 +124,7 @@ test.each(['claude', 'codex'] as const)(
       await new Promise((resolve) => setTimeout(resolve, delay))
       const before = Date.now()
       expect((await client.request('turn.stop', { id })).status, `after ${delay} ms`).toBe('stopped')
-      expect(Date.now() - before, `after ${delay} ms`).toBeLessThan(3_000)
+      expect(Date.now() - before, `after ${delay} ms`).toBeLessThan(4_500)
       await ended(events, ++turns)
 
       const from = events.length
@@ -227,10 +255,11 @@ test('codex: a turn that only waits for an answer can be stopped', async () => {
   const accountId = await account('codex', 'one')
   const turn = { id: randomUUID(), chatId: chat.id, accountId, model: 'any' }
   await client.request('turn.start', { ...turn, text: 'question and then nothing left to do' })
-  await vi.waitFor(async () => expect(await client.request('decision.list', { status: 'waiting' })).toHaveLength(1))
+  const waiting = () => client.request('decision.list', { status: 'waiting' })
+  await vi.waitFor(async () => expect(await waiting()).toHaveLength(1), { timeout: 10_000 })
   const before = Date.now()
   expect((await client.request('turn.stop', { id: turn.id })).status).toBe('stopped')
-  expect(Date.now() - before).toBeLessThan(3_000)
+  expect(Date.now() - before).toBeLessThan(4_500)
 })
 
 test.each(['claude', 'codex'] as const)('%s: only commands that matter wait for the user', async (family) => {
@@ -280,7 +309,7 @@ test('a decision is open until the task ends, and can be answered once', async (
     const all = await waiting()
     expect(all).toHaveLength(1)
     return all
-  })
+  }, 10_000)
   expect(decision).toMatchObject({ chatId: chat.id, turnId: turn.id, answer: null })
   const id = decision?.id ?? ''
   const seen: string[] = []

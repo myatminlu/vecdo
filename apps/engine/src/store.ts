@@ -5,6 +5,7 @@ import {
   type Chat,
   type ChatEvent,
   type Decision,
+  type Family,
   type Params,
   type Project,
   RequestError,
@@ -14,7 +15,7 @@ import {
   type Workspace,
 } from '@vecdo/protocol'
 import Database from 'better-sqlite3'
-import { and, asc, desc, eq, gt, max } from 'drizzle-orm'
+import { and, asc, desc, eq, gt, max, sql } from 'drizzle-orm'
 import { drizzle } from 'drizzle-orm/better-sqlite3'
 import { migrate } from 'drizzle-orm/better-sqlite3/migrator'
 import { accounts, chats, decisions, events, nativeSessions, projects, settings, turns, workspaces } from './schema.ts'
@@ -196,14 +197,26 @@ export class Store {
     return last?.event.type === 'turn.undone'
   }
 
-  /** The CLI conversation of a chat and the account that used it last. */
-  findSession(chatId: string): { id: string; account: Account } | undefined {
-    return this.#db
+  /**
+   * The conversation that the CLI of this family keeps for a chat, the account that used it last, and the last turn
+   * that is in it. Turns of other families are not.
+   */
+  findSession(chatId: string, family: Family): { id: string; account: Account; turnId: string } | undefined {
+    const session = this.#db
       .select({ id: nativeSessions.sessionId, account: accounts })
       .from(nativeSessions)
       .innerJoin(accounts, eq(nativeSessions.accountId, accounts.id))
-      .where(eq(nativeSessions.chatId, chatId))
+      .where(and(eq(nativeSessions.chatId, chatId), eq(nativeSessions.family, family)))
       .get()
+    if (!session) return undefined
+    const taken = this.#db
+      .select({ turnId: events.turnId })
+      .from(events)
+      .where(and(eq(events.chatId, chatId), sql`${events.event} ->> '$.nativeSessionId' = ${session.id}`))
+      .orderBy(desc(events.seq))
+      .limit(1)
+      .get()
+    return taken && { ...session, ...taken }
   }
 
   findTurn(id: string): Turn | undefined {

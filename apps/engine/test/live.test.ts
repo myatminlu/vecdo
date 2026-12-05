@@ -142,6 +142,25 @@ test.runIf(wanted.length > 0)(
       }
     }
 
+    // Another kind of agent does not get the conversation, but finds it in the notes.
+    await Promise.all(
+      chats.map(async ({ account, codeword, workspace, say }) => {
+        const other = accounts.find((a) => a.family !== account.family)
+        if (!other) return
+        const answer = textOf(
+          await say(other, 'What is the nickname of this chat? Also add the line "moved" to notes.txt and commit it.'),
+        )
+        console.log(`${account.label} -> ${other.label}: ${answer.replace(/\s+/g, ' ').slice(0, 160)}`)
+        expect(answer, `${account.label} -> ${other.label}`).toContain(codeword)
+        const back = textOf(
+          await say(account, 'Which file was added last in this branch, and which line is in it? Who did it?'),
+        )
+        console.log(`${other.label} -> ${account.label}: ${back.replace(/\s+/g, ' ').slice(0, 200)}`)
+        expect(back, `${other.label} -> ${account.label}`).toContain('notes.txt')
+        expect(git(workspace.path, 'status', '--porcelain'), account.label).toBe('')
+      }),
+    )
+
     // Questions and permissions depend on parts of the CLIs that change often.
     const remote = temporaryFolder()
     execFileSync('git', ['init', '--quiet', '--bare', remote])

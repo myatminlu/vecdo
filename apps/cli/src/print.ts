@@ -131,7 +131,9 @@ export class Transcript {
 function describeEnd(event: Extract<TurnEvent, { type: 'turn.finished' | 'turn.failed' | 'turn.stopped' }>): string {
   if (event.type === 'turn.finished') return styleText('green', 'Done.')
   if (event.type === 'turn.failed') {
-    const hint = dim('\nGo on with another account (-a), or let Vecdo do that by itself: vecdo auto-switch on')
+    const hint = dim(
+      '\nGo on with another account or agent: vecdo continue <task> -a <account>\nOr let Vecdo change between accounts of the same agent by itself: vecdo auto-switch on',
+    )
     return styleText('red', `Failed: ${event.message}`) + (event.reason === 'limit' ? hint : '')
   }
   return warn(event.by === 'user' ? 'Stopped.' : 'Cut off, because the engine was stopped.')

@@ -78,7 +78,7 @@ test('undo brings back the branch, the changed, the deleted and the never commit
   expect(events.at(-1)?.event).toEqual({ type: 'turn.undone' })
 
   await turn(() => {}, 'next')
-  expect(heard.at(-1)).toMatch(/^\(The user has undone your last changes\..*\n\nnext$/s)
+  expect(heard.at(-1)).toMatch(/^\(The user has undone the last changes\..*\n\nnext$/s)
   await turn(() => {}, 'after that')
   expect(heard.at(-1)).toBe('after that')
 })

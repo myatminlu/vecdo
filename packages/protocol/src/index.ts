@@ -97,6 +97,9 @@ export const PERMISSION = { once: 'Allow', forTask: 'Allow for this task', no: "
 export const Family = z.enum(['claude', 'codex', 'echo'])
 export type Family = z.infer<typeof Family>
 
+/** What the user calls the agents. */
+export const FAMILY_NAMES: Record<Family, string> = { claude: 'Claude', codex: 'Codex', echo: 'Echo' }
+
 /** How much of a plan is used in one period. */
 export const LimitWindow = z.object({
   period: z.enum(['session', 'week', 'month', 'other']),
