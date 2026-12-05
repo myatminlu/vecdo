@@ -1,7 +1,7 @@
 // Behaves like the parts of the Antigravity CLI that the engine uses, as seen with version 1.5.24. The message decides
 // what happens, and FAKE_LOGIN whether somebody is signed in.
 import { randomUUID } from 'node:crypto'
-import { appendFileSync, existsSync, mkdirSync, readFileSync } from 'node:fs'
+import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { createInterface } from 'node:readline'
 import { hubTools, skillsIn } from './agent-tools.mjs'
@@ -94,6 +94,9 @@ async function work(sessionId, request) {
   } else if (request === 'wait') {
     text('waiting')
     return new Promise((resolve) => (endPrompt = () => resolve('cancelled')))
+  } else if (request.startsWith('write ')) {
+    writeFileSync(join(process.cwd(), request.slice(6)), 'written\n')
+    text('wrote')
   } else if (request === 'hub') {
     const config = join(folder, 'config/mcp_config.json')
     const servers = existsSync(config) ? Object.entries(JSON.parse(readFileSync(config, 'utf8')).mcpServers) : []

@@ -32,7 +32,15 @@ import {
 } from '@vecdo/protocol'
 import { parseAnswer } from '../answer.ts'
 import { editText } from '../edit.ts'
-import { describeBudget, describeChecks, describeLimit, describeServers, describeSkills, dollars } from '../print.ts'
+import {
+  describeBudget,
+  describeChecks,
+  describeLimit,
+  describeReview,
+  describeServers,
+  describeSkills,
+  dollars,
+} from '../print.ts'
 import {
   createTask,
   defaultModel,
@@ -642,6 +650,16 @@ class App {
     },
     { name: 'style', description: 'how agents talk to you', run: () => this.#change('style', true) },
     {
+      name: 'review',
+      argument: '[on|off]',
+      description: 'a change is reviewed by an agent in a clean session',
+      run: (value) => this.#review(value),
+      complete: () => [
+        { value: 'on', label: 'on', description: 'review every change that is more than documentation' },
+        { value: 'off', label: 'off', description: 'no reviews' },
+      ],
+    },
+    {
       name: 'checks',
       description: 'what Vecdo runs itself after a change, like the tests',
       run: () => this.#checks(),
@@ -1036,6 +1054,14 @@ class App {
       if (text.trim()) this.#transcript.markdown(`\`${name}\`\n\n${text.trim()}`)
     }
     this.#tui.requestRender()
+  }
+
+  async #review(value: string): Promise<void> {
+    if (value && value !== 'on' && value !== 'off') throw new Error('Say /review on or /review off.')
+    if (value) await this.#client.request('settings.set', { review: value === 'on' })
+    const settings = await this.#client.request('settings.get', {})
+    const hint = 'Another agent finds more: vecdo review by <account>'
+    this.#transcript.say(`${describeReview(settings, this.#accounts)}${settings.review ? `\n${hint}` : ''}`)
   }
 
   async #checks(): Promise<void> {

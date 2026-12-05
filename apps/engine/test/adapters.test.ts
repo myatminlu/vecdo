@@ -254,6 +254,24 @@ test('the guard opens the workspace, the commits of the project, the notes of th
   expect(writable).toEqual([workspace.path, join(project.path, '.git'), notes, history, join(folder, 'claude-two')])
 })
 
+test.each(['claude', 'codex', 'antigravity'] as const)(
+  '%s: a reviewer may only look, the guard keeps the workspace closed',
+  async (family) => {
+    const { account, guard, say, workspace, project } = await setup()
+    const id = await account(family, 'one')
+    guard.mockClear()
+    const { events } = await say(id, 'write new.ts')
+    expect(events.map(({ event }) => event.type)).toContain('review.finished')
+    const opened = guard.mock.calls.map(([, writable]) =>
+      [workspace.path, join(project.path, '.git')].map((folder) => writable.includes(folder)),
+    )
+    expect(opened).toEqual([
+      [true, true], // the agent that did the work
+      [false, false], // the reviewer
+    ])
+  },
+)
+
 test('what the CLI said is kept word for word', async () => {
   const { folder, account, say } = await setup()
   const { id } = await say(await account('claude', 'one'), 'limit')
@@ -520,7 +538,7 @@ test('the account with the most left is used', async () => {
 
 test('without permission nothing is switched', async () => {
   const { client, account, say } = await setup()
-  expect(await client.request('settings.get', {})).toEqual({ autoSwitch: false })
+  expect((await client.request('settings.get', {})).autoSwitch).toBe(false)
   const limited = await account('claude', 'is-limited')
   await account('claude', 'other')
   const { events, end } = await say(limited, 'a')

@@ -72,6 +72,14 @@ export const TurnEvent = z.discriminatedUnion('type', [
   z.object({ type: z.literal('turn.undone') }),
   z.object({ type: z.literal('decision.asked'), decisionId: Id, title: z.string() }),
   z.object({ type: z.literal('decision.answered'), decisionId: Id, answer: z.string() }),
+  // An agent in a clean session reviews what the turn has changed.
+  z.object({ type: z.literal('review.started'), accountId: Id, model: z.string() }),
+  z.object({
+    type: z.literal('review.finished'),
+    ok: z.boolean(),
+    /** The problems it found, one per line. */
+    findings: z.string(),
+  }),
   // The engine runs a check of the project itself, after the agent has changed something.
   z.object({ type: z.literal('check.started'), name: z.string(), command: z.string() }),
   z.object({
@@ -207,6 +215,13 @@ export function percentLeft(limits: LimitWindow[], model: string | null, now = D
 export const Settings = z.object({
   /** When an account reaches its limit, go on with the account of the same family that has the most left. */
   autoSwitch: z.boolean(),
+  /** After a turn that changed more than documentation and passed the checks, an agent in a clean session reviews it. */
+  review: z.boolean(),
+  /**
+   * Who reviews. `null`: the account and the model of the agent that did the work. Another agent reviews better, but it
+   * is only used when the user has chosen it.
+   */
+  reviewer: z.object({ accountId: Id, model: z.string().min(1) }).nullable(),
 })
 export type Settings = z.infer<typeof Settings>
 

@@ -1,9 +1,10 @@
 import { randomUUID } from 'node:crypto'
-import { createWriteStream } from 'node:fs'
+import { createWriteStream, rmSync } from 'node:fs'
 import { join } from 'node:path'
 import {
   type Account,
   type Check,
+  CONTINUE,
   FAMILY_NAMES,
   type Family,
   type Params,
@@ -27,6 +28,10 @@ import {
   cutOff,
   goOn,
   instructions,
+  REVIEW_INSTRUCTIONS,
+  readReview,
+  reviewFound,
+  reviewRequest,
   rulesChanged,
   UNDONE,
   wentOnWithoutYou,
@@ -59,6 +64,12 @@ const SILENCE_MS = 10 * 60_000
 const RESTARTS = 2
 /** Tries of the agent to make the checks pass, before the user is asked. */
 const FIXES = 3
+/** A change of only these files needs no review. Not ".txt", which is also requirements.txt and CMakeLists.txt. */
+const DOCUMENTATION = /(^|\/)(docs?\/.*|[^/]+\.(md|mdx|markdown|rst|adoc)|(LICENSE|CHANGELOG|AUTHORS)[^/]*)$/i
+/** How much of the diff a reviewer is shown. It can run git diff for the rest. */
+const REVIEW_PATCH = 60_000
+const REVIEW_MS = 20 * 60_000
+const NO_QUESTIONS = 'Do not ask. Decide yourself and say in your answer what you assumed.'
 
 /** Runs turns and writes what the agents report to the store. */
 export class Runner {
@@ -145,7 +156,7 @@ export class Runner {
     log.on('error', (error) => console.error(`The log of turn ${turn.id} is incomplete`, error))
     const token = this.#hub.open(turn)
     const input = {
-      ...{ model: params.model, effort: params.effort ?? null, cwd, writable, key: null },
+      ...{ model: params.model, effort: params.effort ?? null, cwd, writable, readOnly: false, key: null },
       ...{ instructions: '', withoutConversation: '', skills: this.#skills.folders(cwd) },
       hub: { url: `${this.#hub.url}/mcp`, token },
       log: (line: string) => void log.write(`${line}\n`),
@@ -239,9 +250,11 @@ export class Runner {
     let end = running.stoppedBy ?? (await this.#agents(turn, running, ready))
     // A new project often gets its tests in this turn. Otherwise those of the start count, which the agent cannot weaken.
     const gate = checks.length > 0 ? checks : this.#checksIn(workspaceId)
+    const place = { workspaceId, checks: gate, tree }
     if (typeof end !== 'string' && end.type === 'turn.finished' && gate.length > 0) {
-      end = await this.#gate(turn, running, ready, { workspaceId, checks: gate, tree })
+      end = await this.#gate(turn, running, ready, place)
     }
+    if (typeof end !== 'string' && end.type === 'turn.finished') end = await this.#reviewed(turn, running, ready, place)
     // Nothing of an ended turn may still use a tool.
     if (input.hub) this.#hub.close(input.hub.token)
     this.#learn(turn, workspaceId)
@@ -346,6 +359,102 @@ export class Runner {
       if (typeof end === 'string' || end.type !== 'turn.finished') return end
       words = ''
     }
+  }
+
+  /**
+   * An agent in a clean session reviews what the turn has changed, when it is more than documentation. What it finds goes
+   * to the agent that did the work, and its fixes have to pass the checks again.
+   */
+  async #reviewed(
+    turn: Turn,
+    running: Running,
+    input: TurnInput,
+    place: { workspaceId: string; checks: Check[]; tree: string | null },
+  ): Promise<TurnEvent | 'user' | 'engine'> {
+    const finished: TurnEvent = { type: 'turn.finished' }
+    const { review, reviewer } = this.#store.getSettings()
+    const { workspaceId, tree } = place
+    if (!review || !tree) return finished
+    const now = await this.#workspaces.tree(workspaceId).catch(() => null)
+    if (!now || now === tree) return finished
+    const files = await this.#workspaces.changedBetween(workspaceId, tree, now)
+    if (files.length === 0) return finished
+    if (files.every((file) => DOCUMENTATION.test(file))) {
+      this.#notice(turn, 'No review, because only documentation was changed.')
+      return finished
+    }
+    // At a limit, another account of the same agent may have taken over.
+    const worker = this.#store.getAccount(this.#store.findTurn(turn.id)?.accountId ?? input.account.id)
+    const account = reviewer ? this.#store.getAccount(reviewer.accountId) : worker
+    const model = reviewer?.model ?? input.model
+    this.#store.append(turn, { type: 'review.started', accountId: account.id, model })
+    const change = await this.#workspaces.patchBetween(workspaceId, tree, now, REVIEW_PATCH)
+    const before = new Set(await this.#workspaces.untracked(workspaceId).catch(() => []))
+    const result = await this.#review(turn, running, {
+      ...input,
+      ...{ account, model, effort: null, session: null, writable: [], readOnly: true },
+      ...{ instructions: REVIEW_INSTRUCTIONS, withoutConversation: '' },
+      text: reviewRequest(this.#asked(turn), { ...change, from: tree, to: now }),
+      ask: async () => NO_QUESTIONS,
+    })
+    await this.#removeNew(turn, workspaceId, before)
+    if (running.stoppedBy) return running.stoppedBy
+    if (result.failed !== null) {
+      this.#notice(turn, `The review was skipped: ${result.failed}`)
+      return finished
+    }
+    const { ok, findings } = readReview(result.text)
+    this.#store.append(turn, { type: 'review.finished', ok, findings })
+    if (ok) return finished
+    this.#notice(turn, 'The review found problems, so the agent looks at them.')
+    const session = this.#store.findSession(turn.chatId, worker.family) ?? null
+    const end = await this.#agents(turn, running, { ...input, account: worker, session, text: reviewFound(findings) })
+    if (typeof end === 'string' || end.type !== 'turn.finished') return end
+    return place.checks.length > 0 ? this.#gate(turn, running, input, place) : finished
+  }
+
+  /** Runs a reviewer until it has answered. Its events are not part of the chat, only its answer is. */
+  async #review(turn: Turn, running: Running, input: TurnInput): Promise<{ text: string; failed: string | null }> {
+    const { id, kind, budget, spent } = input.account
+    const over = this.#overBudget(id)
+    if (over) return { text: '', failed: over.message }
+    const key = kind === 'key' ? { command: this.#secrets.command(id), left: (budget ?? 0) - spent } : null
+    let text = ''
+    let failed: string | null = 'The reviewer ended without a result'
+    const timer = setTimeout(() => running.run?.stop(), REVIEW_MS)
+    try {
+      running.run = this.#adapters[input.account.family].run({ ...input, key })
+      for await (const event of running.run.events) {
+        if (event.type === 'text.delta') text += event.text
+        // A key only reviews its own work, so the cost belongs to the account of the turn.
+        if (event.type === 'cost') this.#store.append(turn, event)
+        if (event.type === 'turn.finished') failed = null
+        if (event.type === 'turn.failed') failed = event.message
+        if (event.type === 'turn.finished' || event.type === 'turn.failed') break
+      }
+    } catch (error) {
+      failed = error instanceof Error ? error.message : String(error)
+    }
+    clearTimeout(timer)
+    running.run = null
+    return { text, failed }
+  }
+
+  /** What the user asked for in the task, for a reviewer. */
+  #asked(turn: Turn): string {
+    const { workspaceId } = this.#store.getChat(turn.chatId)
+    const first = this.#store.listTurns(workspaceId).find(({ chatId }) => chatId === turn.chatId)
+    const texts = [first?.text, turn.text].filter((text): text is string => Boolean(text) && text !== CONTINUE)
+    return [...new Set(texts)].join('\n\nThen the user wrote:\n') || turn.text
+  }
+
+  /** Removes the files that a reviewer has made, although it may only look. */
+  async #removeNew(turn: Turn, workspaceId: string, before: Set<string>): Promise<void> {
+    const made = (await this.#workspaces.untracked(workspaceId).catch(() => [])).filter((file) => !before.has(file))
+    if (made.length === 0) return
+    const { path } = this.#store.getWorkspace(workspaceId)
+    for (const file of made) rmSync(join(path, file), { force: true })
+    this.#notice(turn, `The reviewer made files, although it may only look. They were removed: ${made.join(', ')}`)
   }
 
   /**

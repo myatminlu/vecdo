@@ -585,6 +585,7 @@ test('the checks that the engine runs itself are shown as they happen', async ()
   const { open, add, connect } = await setup({ accounts: [], claude: writer })
   await add('claude', 'Writer')
   const client = await connect()
+  await client.request('settings.set', { review: false })
   const [project] = await client.request('project.list', {})
   const noBugs = `node -e "if (require('fs').readFileSync('code.txt', 'utf8').includes('bug')) { console.error('code.txt has a bug'); process.exitCode = 1 }"`
   const { sees, send } = await open()
@@ -598,6 +599,36 @@ test('the checks that the engine runs itself are shown as they happen', async ()
   await sees(/└ passed · [\d.]+ s\n\n +Done in/s)
   await send('/checks')
   await sees(/Set by you\. They run after an agent has changed something, .*\n +test: node -e/s)
+})
+
+test('a review in a clean session is shown, and /review turns it off', async () => {
+  // Writes code. As a reviewer it finds a problem.
+  const writer: AgentAdapter = {
+    ...echoAdapter(),
+    run({ text, cwd, readOnly }) {
+      if (!readOnly) writeFileSync(join(cwd, 'code.ts'), text.startsWith('A reviewer') ? 'fixed' : 'first')
+      const say = readOnly ? 'VERDICT: CHANGES\n- code.ts:1 is not finished' : 'Written.'
+      return {
+        stop() {},
+        events: (async function* () {
+          yield { type: 'text.delta' as const, text: say }
+          yield { type: 'turn.finished' as const }
+        })(),
+      }
+    },
+  }
+  const { open, add } = await setup({ accounts: [], claude: writer })
+  await add('claude', 'Writer')
+  const { sees, send } = await open()
+  await send('Write the code')
+  await sees(/◆ Review by Claude Writer, echo, in a clean session\s+└ problems\s+- code\.ts:1 is not finished/)
+  await sees(/The review found problems, so the agent looks at them\.\s+Written\.\s+Done in/)
+  await send('/review off')
+  await sees('Changes are not reviewed. Turn it on with: vecdo review on')
+  await send('/review on')
+  await sees(
+    /The agent that did the work reviews every change .*\n +Another agent finds more: vecdo review by <account>/s,
+  )
 })
 
 test('/skills and /mcp show what every agent gets', async () => {

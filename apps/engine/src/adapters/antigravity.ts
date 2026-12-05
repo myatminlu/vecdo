@@ -74,7 +74,8 @@ export class AntigravityAdapter implements AgentAdapter {
       writeOrRemove(join(folder, 'config', 'mcp_config.json'), hub)
       writeOrRemove(join(folder, 'config', 'skills.json'), skills)
       const command = [...this.#cli(), '--settings', JSON.stringify(SETTINGS), 'acp', '--gemini-dir', folder]
-      server = connect(this.#options.guard(command, [input.cwd, ...input.writable, folder]), input.cwd)
+      const writable = [...(input.readOnly ? [] : [input.cwd]), ...input.writable, folder]
+      server = connect(this.#options.guard(command, writable), input.cwd)
       return server
     }
     return {

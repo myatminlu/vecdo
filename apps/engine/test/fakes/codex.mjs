@@ -111,6 +111,9 @@ const methods = {
           // What is said about a refusal comes as another message.
           setTimeout(() => answerWith(decision === 'accept' ? 'it ran' : `${decision}: ${steered.join()}`), 100),
         )
+      } else if (request.startsWith('write ')) {
+        writeFileSync(join(process.cwd(), request.slice(6)), 'written\n')
+        answerWith('wrote')
       } else if (request === 'hub') {
         const hub = settings.find((setting) => setting.startsWith('mcp_servers.vecdo='))
         const off = settings.flatMap(

@@ -2,7 +2,7 @@
 
 A local-first desktop app that runs many coding agents at once, on several accounts, and moves work between accounts without losing it.
 
-**Status:** early development, macOS only. Claude Code and Codex work on several accounts at the same time, and Antigravity on one, each task in its own git worktree. When an account reaches its limit, another one of the same kind goes on with the full context. A task can also move between the three agents, then the other one goes on from the notes of the task. Every agent on every account sees the same skills and the same MCP tools. After an agent has changed something, Vecdo runs the tests and other checks of the project itself and gives the agent what fails. Agents ask before they push, publish, deploy or delete data, and every message can be undone. Work that was cut off goes on where it stopped. All of it can be used in the terminal, there is no app to click on yet.
+**Status:** early development, macOS only. Claude Code and Codex work on several accounts at the same time, and Antigravity on one, each task in its own git worktree. When an account reaches its limit, another one of the same kind goes on with the full context. A task can also move between the three agents, then the other one goes on from the notes of the task. Every agent on every account sees the same skills and the same MCP tools. After an agent has changed something, Vecdo runs the tests and other checks of the project itself and gives the agent what fails, and an agent in a clean session reviews the change. Agents ask before they push, publish, deploy or delete data, and every message can be undone. Work that was cut off goes on where it stopped. All of it can be used in the terminal, there is no app to click on yet.
 
 ## Try it
 
@@ -33,7 +33,7 @@ Write what should be done and press enter. Type `/` for the commands, `?` for th
 | `/decisions` | what agents wait for in all tasks |
 | `/copy`, `/clear` | copy the last answer, clear the screen (also ctrl+l) |
 | `/rules`, `/style`, `/memory`, `/notes` | what agents follow and know |
-| `/checks` | what Vecdo runs itself after an agent has changed something |
+| `/checks`, `/review` | what Vecdo runs itself after an agent has changed something, and the review in a clean session |
 | `/skills`, `/mcp` | the skills and the MCP servers every agent gets |
 | `/exit` | leave, also with `/quit`. The tasks keep running |
 
@@ -52,6 +52,19 @@ vecdo checks                          # what runs for the repository you are in
 vecdo checks set "pnpm check"         # your own, one or more commands
 vecdo checks off                      # none
 vecdo checks auto                     # found in the project again
+```
+
+## Reviews
+
+After the checks pass, an agent in a clean session reviews what the message has changed. It gets what you asked for and the diff, it may only look, and it answers that all is well or with the problems it found. The problems go to the agent that did the work, and its fixes have to pass the checks again. A change of only documentation is not reviewed.
+
+At first the agent that did the work reviews, with the same account and model but without the conversation. Another agent finds more, but Vecdo never chooses one by itself:
+
+```bash
+vecdo review                          # who reviews
+vecdo review by codex/Main            # this account reviews every change
+vecdo review by same                  # the agent that did the work
+vecdo review off                      # no reviews; on again with: vecdo review on
 ```
 
 ## Skills and MCP servers

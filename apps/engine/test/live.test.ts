@@ -50,6 +50,7 @@ test.runIf(wanted.length > 0)(
     })
     const launch = () => launchEngine(dataDir)
     const { client, stop } = await launch()
+    await client.request('settings.set', { review: false }) // the review has a live test of its own
 
     const accounts: (Account & { model: string })[] = []
     for (const [n, { family, home, model }] of wanted.entries()) {
@@ -289,6 +290,7 @@ test.runIf(wanted.length > 0)(
       rmSync(dataDir, { recursive: true, force: true })
     })
     const { client } = await launchEngine(dataDir)
+    await client.request('settings.set', { review: false })
     const repository = temporaryRepository()
     const lock = { name: 'shop', lockfileVersion: 3, requires: true, packages: {} }
     writeFileSync(
@@ -333,6 +335,54 @@ test.runIf(wanted.length > 0)(
     )
   },
   900_000,
+)
+
+test.runIf(new Set(wanted.map(({ family }) => family)).size > 1)(
+  'real agents review each other in a clean session, and the worker answers what they find',
+  async () => {
+    const dataDir = mkdtempSync(join(homedir(), 'vecdo-live-'))
+    onTestFinished(() => {
+      forget(dataDir)
+      rmSync(dataDir, { recursive: true, force: true })
+    })
+    const { client } = await launchEngine(dataDir)
+    const project = await client.request('project.add', { id: randomUUID(), path: temporaryRepository() })
+    const families = wanted.filter((a, n) => wanted.findIndex((b) => b.family === a.family) === n)
+    const accounts = []
+    for (const { family, home, model } of families) {
+      const params = { id: randomUUID(), family: Family.parse(family), label: family, home }
+      accounts.push({ ...(await client.request('account.add', params)), model })
+    }
+    for (const [n, worker] of accounts.entries()) {
+      const reviewer = accounts[(n + 1) % accounts.length] ?? worker
+      await client.request('settings.set', { reviewer: { accountId: reviewer.id, model: reviewer.model } })
+      const ids = { id: randomUUID(), projectId: project.id }
+      const workspace = await client.request('workspace.create', { ...ids, name: `review ${worker.family}` })
+      const chat = await client.request('chat.create', { id: randomUUID(), workspaceId: workspace.id, title: 'review' })
+      const events = await collect(client, chat.id)
+      const text =
+        'Write stats.mjs that exports average(list), the arithmetic mean of a list of numbers. Keep it to a few ' +
+        'lines and write no tests. Then commit.'
+      const params = { id: randomUUID(), chatId: chat.id, accountId: worker.id, model: worker.model, text }
+      await client.request('turn.start', params)
+      await ended(events, 1, 600_000)
+      const said = events.flatMap(({ event }) => {
+        if (event.type === 'review.started') return [`review by ${event.model}`]
+        if (event.type === 'review.finished') return [event.ok ? 'no problems' : `problems:\n${event.findings}`]
+        return event.type === 'notice' ? [event.text] : []
+      })
+      const report = `${worker.family} reviewed by ${reviewer.family}:\n${said.join('\n')}\n${textOf(events)}`
+      console.log(report)
+      expect(events.at(-1)?.event, report).toEqual({ type: 'turn.finished' })
+      expect(said, report).toContain(`review by ${reviewer.model}`)
+      expect(
+        events.some(({ event }) => event.type === 'review.finished'),
+        report,
+      ).toBe(true)
+      expect(said.join(), report).not.toContain('The reviewer made files')
+    }
+  },
+  1_500_000,
 )
 
 /** The real engine in its own process, as `vecdo` starts it. */

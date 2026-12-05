@@ -107,17 +107,27 @@ export class Store {
   getSettings(): Settings {
     const changed = this.#db.select().from(settings).all()
     // Going around a limit by itself may break the terms of a provider, so the user has to turn it on.
-    return Settings.parse({ autoSwitch: false, ...Object.fromEntries(changed.map((row) => [row.key, row.value])) })
+    const defaults = { autoSwitch: false, review: true, reviewer: null }
+    return Settings.parse({ ...defaults, ...Object.fromEntries(changed.map((row) => [row.key, row.value])) })
   }
 
   changeSettings(changes: Params<'settings.set'>): Settings {
+    const { reviewer } = changes
+    if (reviewer) {
+      const account = this.getAccount(reviewer.accountId)
+      // A key would be charged for a review the user did not choose to pay for in each task.
+      if (account.kind === 'key') throw new RequestError('invalid', `"${account.label}" is an API key. Choose a login.`)
+    }
     for (const [key, value] of Object.entries(changes)) {
       if (value === undefined) continue
-      this.#db
-        .insert(settings)
-        .values({ key, value })
-        .onConflictDoUpdate({ target: settings.key, set: { value } })
-        .run()
+      // Gone is the same as the default.
+      if (value === null) this.#db.delete(settings).where(eq(settings.key, key)).run()
+      else
+        this.#db
+          .insert(settings)
+          .values({ key, value })
+          .onConflictDoUpdate({ target: settings.key, set: { value } })
+          .run()
     }
     return this.getSettings()
   }

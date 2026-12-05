@@ -79,7 +79,7 @@ export class ClaudeAdapter implements AgentAdapter {
         ...(input.hub ? ['--mcp-config', JSON.stringify(hubConfig(input.hub.url))] : []),
         ...showSkills(this.#options.linkDir, input.skills).flatMap((folder) => ['--add-dir', folder]),
       ]
-      const writable = [input.cwd, ...input.writable, history, claudeHome(input.account)]
+      const writable = [...(input.readOnly ? [] : [input.cwd]), ...input.writable, history, claudeHome(input.account)]
       // The default login also has files next to its folder, and Claude replaces them all the time.
       if (!input.account.home) writable.push(join(homedir(), '.claude.json*'))
       const hub = input.hub ? { [TOKEN_VARIABLE]: input.hub.token, MCP_TOOL_TIMEOUT: String(TOOL_TIMEOUT_MS) } : {}

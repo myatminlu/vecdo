@@ -135,6 +135,10 @@ for await (const line of createInterface({ input: process.stdin })) {
   } else if (request === 'effort') {
     text(option('--effort') ?? 'none')
     end('ok')
+  } else if (request.startsWith('write ')) {
+    writeFileSync(join(process.cwd(), request.slice(6)), 'written\n')
+    text('wrote')
+    end('ok')
   } else if (request === 'hub') {
     // Like the real one: only the servers of --mcp-config, with ${VARIABLES} from the environment.
     const config = JSON.parse(option('--mcp-config') ?? '{"mcpServers":{}}')

@@ -136,6 +136,7 @@ async function setup(plan: (text: string) => Record<string, string> | null) {
   )
   onTestFinished(() => engine.close())
   const client = await connect(engine)
+  await client.request('settings.set', { review: false }) // reviews are tested on their own
   const accountId = await addAccount(client, 'claude', 'Writer', temporaryFolder())
   const { chat, project, workspace } = await newChat(client)
   const events = await collect(client, chat.id)

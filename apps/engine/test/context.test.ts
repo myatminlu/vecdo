@@ -50,6 +50,7 @@ async function setup({ silenceMs = 60_000, repository = temporaryRepository() } 
     return { engine, client: await connect(engine) }
   }
   const { engine, client } = await start()
+  await client.request('settings.set', { review: false }) // reviews are tested on their own
   const accountId = await addAccount(client, 'echo')
   const otherId = await addAccount(client, 'claude')
   const project = await client.request('project.add', { id: randomUUID(), path: repository })
