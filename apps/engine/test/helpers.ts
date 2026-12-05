@@ -6,6 +6,7 @@ import { join } from 'node:path'
 import { EngineClient } from '@vecdo/client'
 import type { ChatEvent, EngineInfo, Family } from '@vecdo/protocol'
 import { expect, onTestFinished, vi } from 'vitest'
+import type { Secrets } from '../src/secrets.ts'
 
 export function temporaryFolder(): string {
   const folder = realpathSync(mkdtempSync(join(tmpdir(), 'vecdo-')))
@@ -24,6 +25,18 @@ export function temporaryRepository(): string {
   git('add', '-A')
   git('commit', '--quiet', '-m', 'First')
   return folder
+}
+
+/** Secrets in the memory of the test, never in the keychain of this computer. */
+export function memorySecrets(): Secrets & { kept: Map<string, string> } {
+  const kept = new Map<string, string>()
+  return {
+    kept,
+    save: async (id, secret) => void kept.set(id, secret),
+    command: (id) => `echo ${kept.get(id)}`,
+    saveText: async (id, text) => void (text === null ? kept.delete(id) : kept.set(id, text)),
+    readText: async (id) => kept.get(id) ?? null,
+  }
 }
 
 export async function connect(engine: Pick<EngineInfo, 'url' | 'token'>): Promise<EngineClient> {

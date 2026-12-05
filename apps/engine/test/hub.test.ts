@@ -1,0 +1,185 @@
+import { randomUUID } from 'node:crypto'
+import { join } from 'node:path'
+import { fileURLToPath } from 'node:url'
+import { Client, StreamableHTTPClientTransport } from '@modelcontextprotocol/client'
+import { PERMISSION } from '@vecdo/protocol'
+import { expect, onTestFinished, test, vi } from 'vitest'
+import { echoAdapter } from '../src/adapters/echo.ts'
+import { startEngine } from '../src/engine.ts'
+import { addAccount, collect, connect, ended, memorySecrets, newChat, temporaryFolder, textOf } from './helpers.ts'
+import { browser, startNotes } from './notes-server.ts'
+
+const NOTES = [process.execPath, fileURLToPath(new URL('fakes/notes-mcp.mjs', import.meta.url)), 'stdio']
+
+/** An engine with the echo agent, which uses the tools of the hub when it is told to. */
+async function setup({ secrets = memorySecrets(), folder = temporaryFolder() } = {}) {
+  const echo = echoAdapter({ delayMs: 0 })
+  const openBrowser = vi.fn(browser)
+  const engine = await startEngine(
+    join(folder, 'data'),
+    { echo, claude: echo, codex: echo, antigravity: echo },
+    { secrets, openBrowser },
+  )
+  onTestFinished(() => engine.close())
+  const client = await connect(engine)
+  // The same echo account after a restart.
+  const accountId = (await client.request('account.list', {}))[0]?.id ?? (await addAccount(client, 'echo'))
+  /** A new task, and a way to talk in it. */
+  const task = async () => {
+    const { chat, project } = await newChat(client)
+    const events = await collect(client, chat.id)
+    let turns = 0
+    const say = async (text: string, answer?: string) => {
+      const from = events.length
+      await client.request('turn.start', { id: randomUUID(), chatId: chat.id, accountId, model: 'echo', text })
+      if (answer) {
+        const asked = await vi.waitFor(async () => {
+          const [decision] = await client.request('decision.list', { status: 'waiting' })
+          if (!decision) throw new Error('Nothing asked yet')
+          return decision
+        })
+        await client.request('decision.answer', { id: asked.id, answer })
+      }
+      await ended(events, ++turns)
+      return textOf(events.slice(from))
+    }
+    return { chat, project, events, say }
+  }
+  return { engine, client, secrets, folder, openBrowser, task }
+}
+
+test('agents find what was asked and decided in other tasks of the project', async () => {
+  const { client, task } = await setup()
+  const first = await task()
+  await first.say('Build the login page with a magic link')
+  await first.say('ask Which colour for the button? | Teal | Red', 'Teal')
+  const second = await task() // another project
+  await second.say('Something else')
+  // A new task in the first project.
+  const workspace = await client.request('workspace.create', {
+    id: randomUUID(),
+    projectId: first.project.id,
+    name: 'More',
+  })
+  const chat = await client.request('chat.create', { id: randomUUID(), workspaceId: workspace.id, title: 'More' })
+  const events = await collect(client, chat.id)
+  const accountId = (await client.request('account.list', {}))[0]?.id ?? ''
+  const search = async (query: string) => {
+    const from = events.length
+    const text = `tool search_history ${JSON.stringify({ query })}`
+    await client.request('turn.start', { id: randomUUID(), chatId: chat.id, accountId, model: 'echo', text })
+    await ended(events, events.filter(({ event }) => event.type === 'turn.started').length)
+    return textOf(events.slice(from))
+  }
+  const login = await search('login magic')
+  expect(login).toMatch(
+    /^## Test \(branch vecdo\/test, \d{4}-\d\d-\d\d\), answered:\nBuild the login page with a magic link/,
+  )
+  expect(login).toContain('asked:\nBuild the login page with a magic link') // echo repeats it
+  expect(login).not.toContain('search_history') // the search itself
+  expect(await search('colour')).toContain('decided:\nWhich colour for the button? → Teal')
+  expect(await search('something else')).toBe('Nothing with "something else" in this project.')
+})
+
+test('a server that is a program: its tools are named after it, and one that may change something asks first', async () => {
+  const { client, task } = await setup()
+  const added = await client.request('mcp.add', { id: randomUUID(), name: 'notes', command: NOTES })
+  expect(added).toMatchObject({ name: 'notes', status: 'connected', error: null, url: null, headers: [] })
+  expect(added.tools.map(({ name, asks }) => [name, asks])).toEqual([
+    ['notes__read_notes', false],
+    ['notes__add_note', true], // no hint, so it may change something
+    ['notes__delete_notes', true],
+  ])
+  const { say, chat } = await task()
+  expect((await say('tools')).split(' ')).toEqual([
+    'search_history',
+    'notes__read_notes',
+    'notes__add_note',
+    'notes__delete_notes',
+  ])
+  expect(await say('tool notes__read_notes {}')).toBe('The launch colour is teal.')
+  expect(await say('tool notes__delete_notes {}', PERMISSION.no)).toBe(
+    'Failed: The user did not allow this. Do not try to reach the same in another way.',
+  )
+  const [refused] = await client.request('decision.list', { status: 'answered' })
+  expect(refused).toMatchObject({ category: 'tool', title: 'Use delete_notes of notes', detail: '{}' })
+  expect(await say('tool notes__read_notes {}')).toBe('The launch colour is teal.')
+  expect(await say('tool notes__add_note {"text": "Ship on Friday"}', PERMISSION.forTask)).toBe('Done')
+  // Allowed for the task, so no question this time.
+  expect(await say('tool notes__add_note {"text": "Tell the team"}')).toBe('Done')
+  expect(await say('tool notes__read_notes {}')).toBe('The launch colour is teal.\nShip on Friday\nTell the team')
+  const asked = await client.request('decision.list', {})
+  expect(asked.filter((d) => d.chatId === chat.id)).toHaveLength(2)
+  expect(await say('tool notes__nothing {}')).toBe('Failed: There is no tool notes__nothing')
+})
+
+test('a server behind a key: the key is in the keychain, not in the database', async () => {
+  const { client, secrets, task } = await setup()
+  const notes = await startNotes({ header: 'k-123' })
+  const wrong = await client.request('mcp.add', {
+    ...{ id: randomUUID(), name: 'wrong', url: notes.url },
+    headers: { 'x-api-key': 'nope' },
+  })
+  expect(wrong.status).toBe('failed')
+  expect(wrong.error).toBeTruthy()
+  const added = await client.request('mcp.add', {
+    ...{ id: randomUUID(), name: 'remote', url: notes.url },
+    headers: { 'x-api-key': 'k-123' },
+  })
+  expect(added).toMatchObject({ status: 'connected', headers: ['x-api-key'], command: null, url: notes.url })
+  expect([...secrets.kept.values()].join()).toContain('k-123')
+  const { say } = await task()
+  expect(await say('tool remote__read_notes {}')).toBe('The launch colour is teal.')
+  await client.request('mcp.remove', { id: added.id })
+  await client.request('mcp.remove', { id: wrong.id })
+  expect(await client.request('mcp.list', {})).toEqual([])
+  expect(secrets.kept.size).toBe(0)
+  expect(await say('tool remote__read_notes {}')).toBe('Failed: There is no tool remote__read_notes')
+})
+
+test('a server with a sign-in: once in the browser, then for every agent and after a restart', async () => {
+  const folder = temporaryFolder()
+  const secrets = memorySecrets()
+  const first = await setup({ secrets, folder })
+  const notes = await startNotes('oauth')
+  const added = await first.client.request('mcp.add', { id: randomUUID(), name: 'notes', url: notes.url })
+  expect(added).toMatchObject({ status: 'login', error: 'Sign in first: vecdo mcp login notes', tools: [] })
+  expect(first.openBrowser).not.toHaveBeenCalled() // only when the user asks for it
+  const signedIn = await first.client.request('mcp.login', { id: added.id })
+  expect(signedIn).toMatchObject({ status: 'connected', error: null })
+  expect(first.openBrowser).toHaveBeenCalledOnce()
+  expect(notes.stats).toMatchObject({ registrations: 1, logins: 1 })
+  const { say } = await first.task()
+  expect(await say('tool notes__read_notes {}')).toBe('The launch colour is teal.')
+  await first.engine.close()
+
+  const second = await setup({ secrets, folder })
+  const again = await vi.waitFor(async () => {
+    const [server] = await second.client.request('mcp.list', {})
+    expect(server?.status).toBe('connected')
+    return server
+  })
+  expect(again?.tools).toHaveLength(3)
+  expect(notes.stats).toMatchObject({ registrations: 1, logins: 1 }) // no second sign-in
+  expect(second.openBrowser).not.toHaveBeenCalled()
+})
+
+test('only the agents of a running turn can use the hub', async () => {
+  const { task } = await setup()
+  const { say } = await task()
+  const [url = '', token = ''] = (await say('hub')).split(' ')
+  const status = (headers: Record<string, string>) =>
+    fetch(url, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', accept: 'application/json, text/event-stream', ...headers },
+      body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/list', params: {} }),
+    }).then((response) => response.status)
+  expect(await status({})).toBe(403)
+  expect(await status({ authorization: 'Bearer made-up' })).toBe(403)
+  expect(await status({ authorization: `Bearer ${token}` })).toBe(403) // its turn has ended
+  const client = new Client({ name: 'test', version: '0' })
+  const transport = new StreamableHTTPClientTransport(new URL(url), {
+    requestInit: { headers: { authorization: `Bearer ${token}` } },
+  })
+  await expect(client.connect(transport)).rejects.toThrow()
+})

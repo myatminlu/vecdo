@@ -4,6 +4,7 @@ import { execSync, spawn } from 'node:child_process'
 import { appendFileSync, existsSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { createInterface } from 'node:readline'
+import { hubTools, skillsIn } from './agent-tools.mjs'
 
 const home = process.env.CLAUDE_CONFIG_DIR
 const args = process.argv.slice(2)
@@ -133,6 +134,28 @@ for await (const line of createInterface({ input: process.stdin })) {
     spend(usd, steps)
   } else if (request === 'effort') {
     text(option('--effort') ?? 'none')
+    end('ok')
+  } else if (request === 'hub') {
+    // Like the real one: only the servers of --mcp-config, with ${VARIABLES} from the environment.
+    const config = JSON.parse(option('--mcp-config') ?? '{"mcpServers":{}}')
+    const servers = Object.entries(config.mcpServers)
+    const answers = await Promise.all(
+      servers.map(async ([name, { url, headers }]) => {
+        const real = Object.fromEntries(
+          Object.entries(headers).map(([key, value]) => [
+            key,
+            value.replace(/\$\{(\w+)\}/g, (_, v) => process.env[v] ?? ''),
+          ]),
+        )
+        return `${name}: ${await hubTools(url, real)}`
+      }),
+    )
+    text(answers.join('\n') || 'no servers')
+    end('ok')
+  } else if (request === 'skills') {
+    // With only the project settings: .claude/skills of the project and of every --add-dir folder.
+    const added = args.flatMap((arg, n) => (args[n - 1] === '--add-dir' ? [arg] : []))
+    text(skillsIn([process.cwd(), ...added].map((folder) => join(folder, '.claude/skills'))) || 'no skills')
     end('ok')
   } else if (request === 'environment') {
     text(JSON.stringify(Object.keys(process.env).filter((name) => /CLAUDE|ANTHROPIC|OPENAI|CODEX|VECDO/.test(name))))

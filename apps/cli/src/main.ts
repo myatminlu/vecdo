@@ -6,7 +6,16 @@ import { type Account, type Chat, CONTINUE, Effort, Family, type Workspace } fro
 import { parseAnswer, readSecret } from './answer.ts'
 import { editText } from './edit.ts'
 import { stopEngine, useEngine } from './engine.ts'
-import { bold, describeBudget, dim, follow, printAccounts, printDecision } from './print.ts'
+import {
+  bold,
+  describeBudget,
+  describeServers,
+  describeSkills,
+  dim,
+  follow,
+  printAccounts,
+  printDecision,
+} from './print.ts'
 import { accountWithMostLeft, createTask, defaultModel, findTask, listTasks, projectAt, taskName } from './tasks.ts'
 import { openApp } from './ui/app.ts'
 
@@ -46,6 +55,13 @@ ${bold('vecdo')}: run coding agents on all your accounts
   vecdo notes                             all that agents know about this repository
   vecdo notes <task>                      what was asked and done in a task
 
+  vecdo skills                            the skills every agent sees, from ~/.agents/skills and the repository
+  vecdo mcp                               the MCP servers whose tools every agent gets
+  vecdo mcp add <name> -- <command>       a server that is a program, like: vecdo mcp add browser -- npx -y chrome-devtools-mcp@latest
+  vecdo mcp add <name> --url <address>    a server elsewhere. With --header "Name: value" for a key, kept in the keychain
+  vecdo mcp login <name>                  sign in to a server in the browser, once for all agents and accounts
+  vecdo mcp remove <name>
+
   vecdo quit                              stop the engine and everything that runs
 
 Options
@@ -58,6 +74,8 @@ Options
       --key              for "accounts add": use an API key instead of a login
       --budget <dollars> for "accounts add --key": what may be spent with it in a month
       --all              for "edit rules": all projects
+      --url <address>    for "mcp add": the address of the server
+      --header <header>  for "mcp add": like "Authorization: Bearer ..." (more than once for several)
 `
 
 const OPTIONS = {
@@ -70,6 +88,8 @@ const OPTIONS = {
   all: { type: 'boolean' },
   key: { type: 'boolean' },
   budget: { type: 'string' },
+  url: { type: 'string' },
+  header: { type: 'string', multiple: true },
   help: { type: 'boolean', short: 'h' },
 } as const
 
@@ -174,6 +194,38 @@ const commands: Record<string, (client: EngineClient, args: string[]) => Promise
     }
   },
 
+  async skills(client) {
+    // In a folder that is not a repository, only those for all projects.
+    const project = await projectAt(client, options.project ?? '.').catch(() => null)
+    const skills = await client.request('skill.list', project ? { projectId: project.id } : {})
+    for (const line of describeSkills(skills)) console.log(line)
+  },
+
+  async mcp(client, [action, name, ...command]) {
+    if (!action) {
+      for (const line of describeServers(await client.request('mcp.list', {}))) console.log(line)
+      return
+    }
+    if (action === 'add') return addServer(client, name, command)
+    const servers = await client.request('mcp.list', {})
+    const server = servers.find((s) => s.name === name)
+    if (!server) {
+      const names = servers.map((s) => s.name).join(', ')
+      throw new Error(`There is no MCP server "${name ?? ''}". You have: ${names || 'none yet'}`)
+    }
+    if (action === 'remove') {
+      await client.request('mcp.remove', { id: server.id })
+      return console.log(`Removed ${name}. Agents do not get its tools any more.`)
+    }
+    if (action === 'login') {
+      console.log(`Your browser opens the sign-in page of ${bold(server.name)}.`)
+      const signedIn = await client.request('mcp.login', { id: server.id })
+      for (const line of describeServers([signedIn])) console.log(line)
+      return
+    }
+    throw new Error(`Unknown: mcp ${action}`)
+  },
+
   async diff(client, [name, file]) {
     const { workspace } = await findTask(client, name)
     const { files } = await client.request('workspace.changes', { id: workspace.id })
@@ -263,6 +315,25 @@ const commands: Record<string, (client: EngineClient, args: string[]) => Promise
       console.log(dim('\nGo on with what was interrupted: vecdo continue'))
     }
   },
+}
+
+async function addServer(client: EngineClient, name = '', command: string[]): Promise<void> {
+  if (!name) throw new Error('Say a name and what to start: vecdo mcp add <name> -- <command>')
+  if (command.length > 0 && options.url) throw new Error('Give either a command or --url, not both.')
+  if (command.length === 0 && !options.url) {
+    throw new Error(`Say what to start or where it is: vecdo mcp add ${name} -- <command>, or --url <address>`)
+  }
+  const headers = Object.fromEntries(
+    (options.header ?? []).map((header) => {
+      const [, key, value] = /^([\w-]+):\s*(.+)$/.exec(header) ?? []
+      if (!key || !value) throw new Error(`A header looks like "Name: value", not "${header}"`)
+      return [key, value]
+    }),
+  )
+  const way = options.url ? { url: options.url, headers } : { command }
+  const server = await client.request('mcp.add', { id: randomUUID(), name, ...way })
+  for (const line of describeServers([server])) console.log(line)
+  if (server.status === 'connected') console.log(dim('Agents get its tools from their next message on.'))
 }
 
 async function showAccounts(client: EngineClient): Promise<void> {

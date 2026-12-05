@@ -4,7 +4,6 @@ import { once } from 'node:events'
 import { homedir } from 'node:os'
 import { setTimeout as sleep } from 'node:timers/promises'
 import {
-  CombinedAutocompleteProvider,
   Container,
   isKeyRelease,
   matchesKey,
@@ -33,7 +32,7 @@ import {
 } from '@vecdo/protocol'
 import { parseAnswer } from '../answer.ts'
 import { editText } from '../edit.ts'
-import { describeBudget, describeLimit, dollars } from '../print.ts'
+import { describeBudget, describeLimit, describeServers, describeSkills, dollars } from '../print.ts'
 import {
   createTask,
   defaultModel,
@@ -46,7 +45,7 @@ import {
   taskName,
   usualAccounts,
 } from '../tasks.ts'
-import { ends, header, Lines, Picker, Prompt } from './parts.ts'
+import { ends, header, Lines, Picker, Prompt, Suggestions } from './parts.ts'
 import { amber, blue, bold, green, quiet, red, strongAmber, strongBlue } from './theme.ts'
 import { duration, Transcript } from './transcript.ts'
 
@@ -167,17 +166,13 @@ class App {
       return this.#task ? 'What next?' : 'What should be done?'
     })
     this.#prompt.onSubmit = (text) => this.#submit(text)
-    const commands = this.#commands.flatMap(({ name, aliases = [], argument, description, complete }) => {
+    const commands = this.#commands.map(({ name, aliases, argument, description, complete }) => {
       // Suggestions that cannot be found, also when the engine is gone, are no suggestions. Nobody waits for the error.
       const getArgumentCompletions =
         complete && (async (prefix: string) => (await Promise.resolve(complete(prefix)).catch(() => null)) ?? null)
-      const named = (alias: string, text: string) => ({ name: alias, description: text, getArgumentCompletions })
-      return [
-        { ...named(name, description), argumentHint: argument },
-        ...aliases.map((alias) => named(alias, `same as /${name}`)),
-      ]
+      return { name, description, argumentHint: argument, getArgumentCompletions, aliases }
     })
-    this.#prompt.setAutocompleteProvider(new CombinedAutocompleteProvider(commands, this.#folder))
+    this.#prompt.setAutocompleteProvider(new Suggestions(commands, this.#folder))
     this.#slot.addChild(this.#prompt)
   }
 
@@ -645,6 +640,8 @@ class App {
       complete: () => [{ value: 'all', label: 'all', description: 'for all projects' }],
     },
     { name: 'style', description: 'how agents talk to you', run: () => this.#change('style', true) },
+    { name: 'skills', description: 'the skills every agent sees', run: () => this.#skills() },
+    { name: 'mcp', description: 'the MCP servers whose tools every agent gets', run: () => this.#servers() },
     {
       name: 'memory',
       description: 'what agents have learned about this project',
@@ -683,8 +680,8 @@ class App {
       ['ctrl+d', 'leave'],
     ]
     const commands = this.#commands.map(({ name, aliases = [], argument = '', description }) => [
-      [`/${name}`, ...aliases.map((alias) => `/${alias}`)].join(' ') + (argument && ` ${argument}`),
-      description,
+      `/${name}${argument && ` ${argument}`}`,
+      aliases.length > 0 ? `${description} (also ${aliases.join(', ')})` : description,
     ])
     const width = Math.max(...[...keys, ...commands].map(([key = '']) => key.length)) + 2
     const rows = [...keys, ...commands].map(([key = '', what]) => `${key.padEnd(width)}${quiet(what ?? '')}`)
@@ -1033,6 +1030,20 @@ class App {
       if (text.trim()) this.#transcript.markdown(`\`${name}\`\n\n${text.trim()}`)
     }
     this.#tui.requestRender()
+  }
+
+  async #skills(): Promise<void> {
+    // The project of the open task, or the repository of the folder. Without one only those for all projects.
+    const projectId =
+      this.#task?.workspace.projectId ??
+      this.#project?.id ??
+      (await projectAt(this.#client, this.#folder).catch(() => null))?.id
+    const skills = await this.#client.request('skill.list', projectId ? { projectId } : {})
+    this.#transcript.say(describeSkills(skills).join('\n'))
+  }
+
+  async #servers(): Promise<void> {
+    this.#transcript.say(describeServers(await this.#client.request('mcp.list', {})).join('\n'))
   }
 
   async #change(what: 'rules' | 'style' | 'memory', forAll: boolean): Promise<void> {

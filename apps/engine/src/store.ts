@@ -15,7 +15,7 @@ import {
   type Workspace,
 } from '@vecdo/protocol'
 import Database from 'better-sqlite3'
-import { and, asc, desc, eq, gt, gte, max, sql, sum } from 'drizzle-orm'
+import { and, asc, desc, eq, gt, gte, type like, max, or, sql, sum } from 'drizzle-orm'
 import { drizzle } from 'drizzle-orm/better-sqlite3'
 import { migrate } from 'drizzle-orm/better-sqlite3/migrator'
 import {
@@ -24,6 +24,7 @@ import {
   costs,
   decisions,
   events,
+  mcpServers,
   nativeSessions,
   projects,
   settings,
@@ -32,6 +33,17 @@ import {
 } from './schema.ts'
 
 const MIGRATIONS = fileURLToPath(new URL('../drizzle', import.meta.url))
+
+export type StoredMcpServer = typeof mcpServers.$inferSelect
+
+/** Something said or decided in a task, found by `searchHistory`. */
+export interface Found {
+  task: string
+  branch: string
+  at: number
+  what: 'asked' | 'answered' | 'decided'
+  text: string
+}
 
 type NewAccount = Pick<Account, 'id' | 'family' | 'label' | 'home'> & {
   /** Only for an API key. */
@@ -387,6 +399,87 @@ export class Store {
     this.append(turn, { type: 'decision.answered', decisionId: id, answer })
     this.#publishDecision(id)
     return true
+  }
+
+  addMcpServer(server: Omit<StoredMcpServer, 'createdAt'>): StoredMcpServer {
+    const twin = this.listMcpServers().find((s) => s.name === server.name && s.id !== server.id)
+    if (twin) throw new RequestError('invalid', `There is a server "${server.name}" already`)
+    this.#db
+      .insert(mcpServers)
+      .values({ ...server, createdAt: Date.now() })
+      .onConflictDoNothing()
+      .run()
+    return this.getMcpServer(server.id)
+  }
+
+  getMcpServer(id: string): StoredMcpServer {
+    return found('MCP server', id, this.#db.select().from(mcpServers).where(eq(mcpServers.id, id)).get())
+  }
+
+  listMcpServers(): StoredMcpServer[] {
+    return this.#db.select().from(mcpServers).orderBy(asc(mcpServers.createdAt)).all()
+  }
+
+  removeMcpServer(id: string): void {
+    this.#db.delete(mcpServers).where(eq(mcpServers.id, id)).run()
+  }
+
+  /**
+   * What was asked, answered or decided in the tasks of a project, with all the words in it. The newest first, without
+   * the turn that asks.
+   */
+  searchHistory(projectId: string, query: string, limit: number, besides: string): Found[] {
+    const words = query.split(/\s+/).filter(Boolean).slice(0, 10)
+    if (words.length === 0) return []
+    const pattern = (word: string) => `%${word.replace(/[\\%_]/g, '\\$&')}%`
+    const all = (column: Parameters<typeof like>[0]) =>
+      and(...words.map((word) => sql`${column} like ${pattern(word)} escape '\\'`))
+    const ofProject = eq(workspaces.projectId, projectId)
+    const turnRows = this.#db
+      .select({ turn: turns, workspace: workspaces })
+      .from(turns)
+      .innerJoin(chats, eq(turns.chatId, chats.id))
+      .innerJoin(workspaces, eq(chats.workspaceId, workspaces.id))
+      .where(and(ofProject, sql`${turns.id} != ${besides}`, or(all(turns.text), all(turns.result))))
+      .orderBy(desc(turns.createdAt))
+      .limit(limit)
+      .all()
+    const decisionRows = this.#db
+      .select({ decision: decisions, workspace: workspaces })
+      .from(decisions)
+      .innerJoin(chats, eq(decisions.chatId, chats.id))
+      .innerJoin(workspaces, eq(chats.workspaceId, workspaces.id))
+      .where(and(ofProject, eq(decisions.status, 'answered'), or(all(decisions.title), all(decisions.answer))))
+      .orderBy(desc(decisions.createdAt))
+      .limit(limit)
+      .all()
+    const task = ({ name, branch }: typeof workspaces.$inferSelect) => ({ task: name, branch })
+    const hasAll = (text: string | null) => words.every((word) => text?.toLowerCase().includes(word.toLowerCase()))
+    return [
+      ...turnRows.flatMap(({ turn, workspace }) => [
+        ...(hasAll(turn.text)
+          ? [{ ...task(workspace), at: turn.createdAt, what: 'asked' as const, text: turn.text }]
+          : []),
+        ...(hasAll(turn.result)
+          ? [
+              {
+                ...task(workspace),
+                at: turn.endedAt ?? turn.createdAt,
+                what: 'answered' as const,
+                text: turn.result ?? '',
+              },
+            ]
+          : []),
+      ]),
+      ...decisionRows.map(({ decision, workspace }) => ({
+        ...task(workspace),
+        at: decision.answeredAt ?? decision.createdAt,
+        what: 'decided' as const,
+        text: `${decision.title} → ${decision.answer}`,
+      })),
+    ]
+      .sort((a, b) => b.at - a.at)
+      .slice(0, limit)
   }
 
   #publishDecision(id: string): void {

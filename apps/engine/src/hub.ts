@@ -1,0 +1,186 @@
+import { randomBytes } from 'node:crypto'
+import { once } from 'node:events'
+import { createServer, type Server as HttpServer, type IncomingMessage, type ServerResponse } from 'node:http'
+import type { AddressInfo } from 'node:net'
+import { localhostHostValidation, toNodeHandler } from '@modelcontextprotocol/node'
+import { type CallToolResult, createMcpHandler, Server, type Tool } from '@modelcontextprotocol/server'
+import type { Turn } from '@vecdo/protocol'
+import type { Decisions } from './decisions.ts'
+import { HUB, SEARCH_HISTORY } from './instructions.ts'
+import { asks, type McpServers, toolName } from './mcp-servers.ts'
+import type { Store } from './store.ts'
+
+/** The name agents see for the hub. */
+export const HUB_NAME = HUB
+
+/** How a tool is shown, like "notes: read_notes", also when it came through the hub. */
+export function toolTitle(server: string, tool: string): string {
+  const [inner = '', ...rest] = tool.split('__')
+  return server === HUB_NAME && rest.length > 0 ? `${inner}: ${rest.join('__')}` : `${server}: ${tool}`
+}
+
+const DETAIL_LENGTH = 2_000
+const FOUND = 20
+
+/** The engine's own tools. They never ask, because they only read. */
+const OWN: Tool[] = [
+  {
+    name: 'search_history',
+    description: SEARCH_HISTORY,
+    inputSchema: {
+      type: 'object',
+      properties: { query: { type: 'string', description: 'One or more words to look for' } },
+      required: ['query'],
+    },
+    annotations: { readOnlyHint: true, openWorldHint: false },
+  },
+]
+
+interface Caller {
+  turn: Turn
+  projectId: string
+}
+
+/**
+ * One MCP server on this computer for all agents. It has the engine's own tools and those of the servers the user has
+ * added, so every account and every agent has the same ones, and a login is needed only once. A tool that may change or
+ * delete something asks the user first.
+ */
+export class Hub {
+  readonly #store: Store
+  readonly #decisions: Decisions
+  readonly #servers: McpServers
+  readonly #callers = new Map<string, Caller>()
+  /** The names agents see, and what they stand for. */
+  #names = new Map<string, { server: string; tool: Tool }>()
+  #namesOf = -1
+  #http: HttpServer | undefined
+  #url = ''
+
+  constructor(parts: { store: Store; decisions: Decisions; servers: McpServers }) {
+    this.#store = parts.store
+    this.#decisions = parts.decisions
+    this.#servers = parts.servers
+  }
+
+  get url(): string {
+    return this.#url
+  }
+
+  async start(): Promise<void> {
+    const validHost = localhostHostValidation()
+    const mcp = toNodeHandler(
+      createMcpHandler(({ authInfo }) => this.#serverFor(this.#callers.get(authInfo?.token ?? '') ?? null)),
+    )
+    this.#http = createServer((request, response) => {
+      if (!validHost(request, response)) return
+      this.#route(request, response, mcp).catch((error) => {
+        console.error('The hub could not answer', error)
+        if (!response.headersSent) response.writeHead(500).end()
+      })
+    })
+    this.#http.listen(0, '127.0.0.1')
+    await once(this.#http, 'listening')
+    this.#url = `http://127.0.0.1:${(this.#http.address() as AddressInfo).port}`
+  }
+
+  /** Where the browser comes back to after the sign-in of a server. */
+  get callbackUrl(): string {
+    return `${this.#url}/callback`
+  }
+
+  /** A key for the agents of one turn. The turn's tools stop working with `close`. */
+  open(turn: Turn): string {
+    const { workspaceId } = this.#store.getChat(turn.chatId)
+    const { projectId } = this.#store.getWorkspace(workspaceId)
+    const token = randomBytes(24).toString('base64url')
+    this.#callers.set(token, { turn, projectId })
+    return token
+  }
+
+  close(token: string): void {
+    this.#callers.delete(token)
+  }
+
+  async stop(): Promise<void> {
+    if (!this.#http) return
+    const closed = once(this.#http, 'close')
+    this.#http.close()
+    this.#http.closeAllConnections()
+    await closed
+  }
+
+  async #route(
+    request: IncomingMessage,
+    response: ServerResponse,
+    mcp: ReturnType<typeof toNodeHandler>,
+  ): Promise<void> {
+    const url = new URL(request.url ?? '/', this.#url)
+    if (url.pathname === '/callback') {
+      const waited = this.#servers.callback(url.searchParams)
+      response.writeHead(waited ? 200 : 404, { 'content-type': 'text/html; charset=utf-8' })
+      response.end(
+        waited ? '<p>Signed in. You can close this page and go back to Vecdo.</p>' : '<p>Nobody waits for this.</p>',
+      )
+      return
+    }
+    if (url.pathname !== '/mcp') return void response.writeHead(404).end()
+    const token = /^Bearer (.+)$/.exec(request.headers.authorization ?? '')?.[1] ?? ''
+    // Not 401, which would make agents look for a sign-in.
+    if (!this.#callers.has(token)) return void response.writeHead(403).end('This turn has ended')
+    Object.assign(request, { auth: { token, clientId: HUB_NAME, scopes: [] } })
+    await mcp(request, response)
+  }
+
+  #serverFor(caller: Caller | null): Server {
+    const server = new Server({ name: HUB_NAME, version: '0.0.0' }, { capabilities: { tools: {} } })
+    server.setRequestHandler('tools/list', async () => ({ tools: await this.#tools() }))
+    server.setRequestHandler('tools/call', async ({ params }) =>
+      this.#call(caller, params.name, params.arguments ?? {}).catch((error: unknown) =>
+        failure(error instanceof Error ? error.message : String(error)),
+      ),
+    )
+    return server
+  }
+
+  async #tools(): Promise<Tool[]> {
+    this.#namesOf = this.#servers.version
+    const names = new Map<string, { server: string; tool: Tool }>()
+    for (const found of await this.#servers.tools()) names.set(toolName(found.server, found.tool.name), found)
+    this.#names = names
+    return [...OWN, ...[...names].map(([name, { tool }]) => ({ ...tool, name }))]
+  }
+
+  async #call(caller: Caller | null, name: string, args: Record<string, unknown>): Promise<CallToolResult> {
+    if (!caller) return failure('This turn has ended')
+    if (name === 'search_history') return this.#searchHistory(caller, String(args.query ?? ''))
+    if (!this.#names.has(name) || this.#namesOf !== this.#servers.version) await this.#tools()
+    const found = this.#names.get(name)
+    if (!found) return failure(`There is no tool ${name}`)
+    if (asks(found.tool)) {
+      const detail = JSON.stringify(args, null, 2)
+      const permission = await this.#decisions.allowTool(
+        caller.turn,
+        `Use ${found.tool.name} of ${found.server}`,
+        detail.length > DETAIL_LENGTH ? `${detail.slice(0, DETAIL_LENGTH)}…` : detail,
+      )
+      if (!permission.allowed) return failure(permission.message)
+    }
+    return this.#servers.call(found.server, found.tool.name, args)
+  }
+
+  #searchHistory({ projectId, turn }: Caller, query: string): CallToolResult {
+    const found = this.#store.searchHistory(projectId, query, FOUND, turn.id)
+    if (found.length === 0) return text(`Nothing with "${query}" in this project.`)
+    const day = (at: number) => new Date(at).toISOString().slice(0, 10)
+    const lines = found.map(
+      ({ task, branch, at, what, text }) =>
+        `## ${task} (branch ${branch}, ${day(at)}), ${what}:\n${text.slice(0, 1_500)}`,
+    )
+    return text(lines.join('\n\n'))
+  }
+}
+
+const text = (words: string): CallToolResult => ({ content: [{ type: 'text', text: words }] })
+
+const failure = (words: string): CallToolResult => ({ ...text(words), isError: true })

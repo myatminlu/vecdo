@@ -4,8 +4,10 @@ import { randomUUID } from 'node:crypto'
 import { appendFileSync, existsSync, globSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { createInterface } from 'node:readline'
+import { hubTools } from './agent-tools.mjs'
 
 const home = process.env.CODEX_HOME
+const settings = process.argv.flatMap((arg, n, all) => (all[n - 1] === '-c' ? [arg] : []))
 const say = (message) => console.log(JSON.stringify(message))
 const rollout = (id) => globSync(join(home, `sessions/*/*/*/rollout-*-${id}.jsonl`))[0]
 let turn = 0
@@ -108,6 +110,25 @@ const methods = {
         askUs('item/commandExecution/requestApproval', { command, cwd }, ({ decision }) =>
           // What is said about a refusal comes as another message.
           setTimeout(() => answerWith(decision === 'accept' ? 'it ran' : `${decision}: ${steered.join()}`), 100),
+        )
+      } else if (request === 'hub') {
+        const hub = settings.find((setting) => setting.startsWith('mcp_servers.vecdo='))
+        const off = settings.flatMap(
+          (setting) => /^mcp_servers\.([\w-]+)\.enabled=false$/.exec(setting)?.slice(1) ?? [],
+        )
+        if (!hub) answerWith(`off: ${off.join(',')} no hub`)
+        else {
+          const [, url] = /url="([^"]+)"/.exec(hub)
+          const [, variable] = /bearer_token_env_var="(\w+)"/.exec(hub)
+          const approval = /default_tools_approval_mode="(\w+)"/.exec(hub)?.[1]
+          hubTools(url, { Authorization: `Bearer ${process.env[variable]}` }).then((tools) =>
+            answerWith(`off: ${off.join(',')} approval: ${approval} tools: ${tools}`),
+          )
+        }
+      } else if (request === 'skills') {
+        const off = settings.find((setting) => setting.startsWith('skills.config='))
+        answerWith(
+          `off: ${[...(off ?? '').matchAll(/path="([^"]+)", enabled=false/g)].map(([, path]) => path.split('/').at(-2)).join(',')}`,
         )
       } else if (request === 'change files') askUs('item/fileChange/requestApproval', {}, (a) => answerWith(a.decision))
       else if (request === 'effort') answerWith(effort ?? 'none')

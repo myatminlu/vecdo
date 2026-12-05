@@ -86,8 +86,11 @@ export type ChatEvent = z.infer<typeof ChatEvent>
 
 // ---- Decisions ----
 
-/** `question`: the agent wants to know something. The others: it wants to do something that cannot be undone. */
-export const DecisionCategory = z.enum(['question', 'push', 'publish', 'deploy', 'data', 'history', 'secret'])
+/**
+ * `question`: the agent wants to know something. `tool`: it wants to use a tool of an MCP server that may change or
+ * delete something. The others: it wants to run a command that cannot be undone.
+ */
+export const DecisionCategory = z.enum(['question', 'push', 'publish', 'deploy', 'data', 'history', 'secret', 'tool'])
 export type DecisionCategory = z.infer<typeof DecisionCategory>
 
 export const DecisionOption = z.object({ label: z.string(), description: z.string().nullable() })
@@ -267,6 +270,53 @@ export const ContextFile = z.object({
 })
 export type ContextFile = z.infer<typeof ContextFile>
 
+/** Instructions for one kind of work, which agents read when they need them. Every agent sees the same ones. */
+export const Skill = z.object({
+  name: z.string(),
+  description: z.string(),
+  /** `user`: for all projects, in `~/.agents/skills`. `project`: in `.agents/skills` of the repository. */
+  scope: z.enum(['user', 'project']),
+  /** The folder with its `SKILL.md`. */
+  path: z.string(),
+})
+export type Skill = z.infer<typeof Skill>
+
+export const McpTool = z.object({
+  /** As agents see it: the name of the server, two underscores and the name of the tool. */
+  name: z.string(),
+  description: z.string(),
+  /** The user is asked before an agent uses it, because it may change or delete something. */
+  asks: z.boolean(),
+})
+export type McpTool = z.infer<typeof McpTool>
+
+/** Names of MCP servers: small letters, digits and hyphens. */
+export const McpName = z
+  .string()
+  .regex(/^[a-z0-9][a-z0-9-]{0,29}$/, 'Use small letters, digits and hyphens, at most 30')
+  .refine((name) => name !== 'vecdo', 'The name "vecdo" belongs to the tools of Vecdo itself')
+
+/**
+ * A server with tools that the engine connects to once. Every agent on every account gets its tools through the engine,
+ * so a login is needed only once.
+ */
+export const McpServer = z.object({
+  id: Id,
+  name: z.string(),
+  /** A program that the engine starts. */
+  command: z.array(z.string()).nullable(),
+  /** Or the address of a server that runs elsewhere. */
+  url: z.string().nullable(),
+  /** The names of the headers that are sent to it. Their values are in the keychain. */
+  headers: z.array(z.string()),
+  /** `login`: the server wants a sign-in in the browser first. `waiting`: not tried yet, or connecting. */
+  status: z.enum(['connected', 'login', 'failed', 'waiting']),
+  error: z.string().nullable(),
+  tools: z.array(McpTool),
+  createdAt: z.int(),
+})
+export type McpServer = z.infer<typeof McpServer>
+
 /** Written by the engine to `engine.json` in its data folder. Readable by the owner only. */
 export const EngineInfo = z.object({ url: z.string(), token: z.string(), pid: z.int() })
 export type EngineInfo = z.infer<typeof EngineInfo>
@@ -348,6 +398,28 @@ export const methods = {
     params: z.object({ projectId: Id.optional(), name: z.string(), text: z.string().max(50_000) }),
     result: ContextFile,
   },
+  /** The skills of the user, and with `projectId` also those of the project. A project skill wins over one of the same name. */
+  'skill.list': { params: z.object({ projectId: Id.optional() }), result: z.array(Skill) },
+  'mcp.list': { params: z.object({}), result: z.array(McpServer) },
+  /**
+   * Adds a server with a command to start or an address. The values of `headers` are kept in the keychain. Answers when
+   * the engine has tried to connect.
+   */
+  'mcp.add': {
+    params: z
+      .object({
+        id: Id,
+        name: McpName,
+        command: z.array(z.string().min(1)).min(1).optional(),
+        url: z.url({ protocol: /^https?$/ }).optional(),
+        headers: z.record(z.string().regex(/^[\w-]+$/), Secret).optional(),
+      })
+      .refine((p) => Boolean(p.command) !== Boolean(p.url), 'Give either a command or an address'),
+    result: McpServer,
+  },
+  /** Opens the sign-in page of the server in the browser and answers when the user is done. */
+  'mcp.login': { params: z.object({ id: Id }), result: McpServer },
+  'mcp.remove': { params: z.object({ id: Id }), result: z.object({}) },
   /** All chats, oldest first. Without `status` also the old ones. */
   'decision.list': { params: z.object({ status: Decision.shape.status.optional() }), result: z.array(Decision) },
   /** Every client may answer. The first answer counts. */

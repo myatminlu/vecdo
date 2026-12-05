@@ -4,6 +4,7 @@ import { randomUUID } from 'node:crypto'
 import { appendFileSync, existsSync, mkdirSync, readFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { createInterface } from 'node:readline'
+import { hubTools, skillsIn } from './agent-tools.mjs'
 
 const args = process.argv.slice(2)
 const signedIn = process.env.FAKE_LOGIN !== 'signed out'
@@ -93,6 +94,17 @@ async function work(sessionId, request) {
   } else if (request === 'wait') {
     text('waiting')
     return new Promise((resolve) => (endPrompt = () => resolve('cancelled')))
+  } else if (request === 'hub') {
+    const config = join(folder, 'config/mcp_config.json')
+    const servers = existsSync(config) ? Object.entries(JSON.parse(readFileSync(config, 'utf8')).mcpServers) : []
+    const answers = await Promise.all(
+      servers.map(async ([name, { url, headers }]) => `${name}: ${await hubTools(url, headers)}`),
+    )
+    text(answers.join('\n') || 'no servers')
+  } else if (request === 'skills') {
+    const config = join(folder, 'config/skills.json')
+    const entries = existsSync(config) ? JSON.parse(readFileSync(config, 'utf8')).entries.map(({ path }) => path) : []
+    text(skillsIn([join(process.cwd(), '.agents/skills'), join(folder, 'config/skills'), ...entries]) || 'no skills')
   } else if (request === 'settings')
     text(JSON.stringify({ settings, model, rules: readFileSync(join(folder, 'GEMINI.md'), 'utf8') }))
   else if (request === 'environment')

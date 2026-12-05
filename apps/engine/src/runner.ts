@@ -14,6 +14,7 @@ import {
 import type { AgentAdapter, AgentRun, Permission, Question, TurnInput } from './adapter.ts'
 import type { Context } from './context.ts'
 import type { Decisions } from './decisions.ts'
+import type { Hub } from './hub.ts'
 import {
   cutOff,
   goOn,
@@ -24,6 +25,7 @@ import {
   withoutConversation,
 } from './instructions.ts'
 import type { Secrets } from './secrets.ts'
+import type { Skills } from './skills.ts'
 import type { Store } from './store.ts'
 import { gitCommonDir, type Workspaces } from './workspaces.ts'
 
@@ -50,6 +52,8 @@ export class Runner {
   readonly #decisions: Decisions
   readonly #adapters: Adapters
   readonly #secrets: Secrets
+  readonly #skills: Skills
+  readonly #hub: Hub
   readonly #logDir: string
   readonly #silenceMs: number
   readonly #running = new Map<string, Running>()
@@ -62,6 +66,8 @@ export class Runner {
     decisions: Decisions
     adapters: Adapters
     secrets: Secrets
+    skills: Skills
+    hub: Hub
     logDir: string
     silenceMs?: number | undefined
   }) {
@@ -71,6 +77,8 @@ export class Runner {
     this.#decisions = parts.decisions
     this.#adapters = parts.adapters
     this.#secrets = parts.secrets
+    this.#skills = parts.skills
+    this.#hub = parts.hub
     this.#logDir = parts.logDir
     this.#silenceMs = parts.silenceMs ?? SILENCE_MS
   }
@@ -115,9 +123,11 @@ export class Runner {
     const turn = this.#store.startTurn(params)
     const log = createWriteStream(join(this.#logDir, `${turn.id}.jsonl`), { mode: 0o600 })
     log.on('error', (error) => console.error(`The log of turn ${turn.id} is incomplete`, error))
+    const token = this.#hub.open(turn)
     const input = {
       ...{ model: params.model, effort: params.effort ?? null, cwd, writable, key: null },
-      ...{ instructions: '', withoutConversation: '' },
+      ...{ instructions: '', withoutConversation: '', skills: this.#skills.folders(cwd) },
+      hub: { url: `${this.#hub.url}/mcp`, token },
       log: (line: string) => void log.write(`${line}\n`),
       ask: (question: Question) => this.#decisions.ask(turn, question),
       permit: (command: string, folder?: string) => this.#decisions.permit(turn, command, cwd, folder),
@@ -129,6 +139,7 @@ export class Runner {
       .finally(() => {
         this.#running.delete(turn.id)
         this.#decisions.cancel(turn.id) // the agent ended without waiting for the answer
+        this.#hub.close(token)
         log.end()
       })
     return turn
@@ -187,6 +198,8 @@ export class Runner {
     const { workspaceId } = this.#store.getChat(turn.chatId)
     const ready = await this.#prepare(turn, workspaceId, input)
     const end = running.stoppedBy ?? (await this.#agents(turn, running, ready))
+    // Nothing of an ended turn may still use a tool.
+    if (input.hub) this.#hub.close(input.hub.token)
     this.#learn(turn, workspaceId)
     this.#store.append(turn, typeof end === 'string' ? { type: 'turn.stopped', by: end } : end)
     await this.#context.refresh(workspaceId).catch((error) => {

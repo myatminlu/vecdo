@@ -1,4 +1,7 @@
 import {
+  type AutocompleteItem,
+  type AutocompleteSuggestions,
+  CombinedAutocompleteProvider,
   type Component,
   CURSOR_MARKER,
   Editor,
@@ -9,6 +12,7 @@ import {
   renderFakeCursor,
   type SelectItem,
   SelectList,
+  type SlashCommand,
   type TUI,
   truncateToWidth,
   visibleWidth,
@@ -52,6 +56,65 @@ export const header = (lines: () => string[]) =>
     if (width < 50) return ['', ...text.map((row) => ` ${row}`), '']
     return ['', ...LOGO.map((logo, n) => `${logo}   ${text[n] ?? ''}`), '']
   })
+
+/** A command that other words find as well, like "quit" for "/exit". */
+export interface Command extends SlashCommand {
+  aliases?: string[]
+}
+
+/**
+ * Suggestions for commands, files and names. Every command is in the list once, and its other words find it too, so
+ * that "/quit" shows "/exit". A command typed with another word still completes its argument.
+ */
+export class Suggestions extends CombinedAutocompleteProvider {
+  readonly #commands: Command[]
+
+  constructor(commands: Command[], folder: string) {
+    super(
+      commands.map((command) => ({ ...command, description: withOtherWords(command) })),
+      folder,
+    )
+    this.#commands = commands
+  }
+
+  override async getSuggestions(
+    lines: string[],
+    cursorLine: number,
+    cursorCol: number,
+    options: { signal: AbortSignal; force?: boolean },
+  ): Promise<AutocompleteSuggestions | null> {
+    const typed = (lines[cursorLine] ?? '').slice(0, cursorCol)
+    const [, before = '', word, rest] = /^(\s*\/)([\w-]*)( .*)?$/s.exec(typed) ?? []
+    const command = word === undefined ? undefined : this.#commands.find((c) => c.aliases?.includes(word))
+    if (command && rest !== undefined && !options.force) {
+      // The argument of "/resume …" is that of "/tasks …".
+      const line = `${before}${command.name}${(lines[cursorLine] ?? '').slice(before.length + (word?.length ?? 0))}`
+      const changed = lines.map((text, n) => (n === cursorLine ? line : text))
+      const column = cursorCol + command.name.length - (word?.length ?? 0)
+      return super.getSuggestions(changed, cursorLine, column, options)
+    }
+    const found = await super.getSuggestions(lines, cursorLine, cursorCol, options)
+    if (word === undefined || rest !== undefined || options.force) return found
+    const shown = new Set(found?.items.map(({ value }) => value) ?? [])
+    const byOtherWord = fuzzyFilter(
+      this.#commands.filter(({ name, aliases = [] }) => aliases.length > 0 && !shown.has(name)),
+      word,
+      ({ aliases = [] }) => aliases.join(' '),
+    )
+    if (byOtherWord.length === 0) return found
+    const more = byOtherWord.map(
+      (c): AutocompleteItem => ({
+        ...{ value: c.name, label: c.name },
+        description: [c.argumentHint, withOtherWords(c)].filter(Boolean).join(' — '),
+      }),
+    )
+    return { items: [...(found?.items ?? []), ...more], prefix: found?.prefix ?? typed.trimStart() }
+  }
+}
+
+/** What a command does, and the other words that find it. */
+const withOtherWords = ({ description = '', aliases = [] }: Command) =>
+  aliases.length > 0 ? `${description} (also ${aliases.join(', ')})`.trim() : description
 
 /** The box for messages, with a sign in front and a hint while it is empty. */
 export class Prompt extends Editor {

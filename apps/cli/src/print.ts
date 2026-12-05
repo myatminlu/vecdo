@@ -5,7 +5,9 @@ import {
   type ChatEvent,
   type Decision,
   type LimitWindow,
+  type McpServer,
   percentLeft,
+  type Skill,
   type TurnEvent,
 } from '@vecdo/protocol'
 import { readAnswer } from './answer.ts'
@@ -77,6 +79,47 @@ export function printAccounts(accounts: Account[], notes: Map<string, string>): 
       console.log(`${name}  ${dim((info.plan ?? '').padEnd(6))} ${limits.join(dim(', ')) || 'no limits reported'}`)
     }
   }
+}
+
+const short = (text: string, length: number) => (text.length > length ? `${text.slice(0, length - 1)}…` : text)
+
+/** The skills, those for all projects first. Plain lines, for the terminal and the screen. */
+export function describeSkills(skills: Skill[]): string[] {
+  if (skills.length === 0) {
+    return ['No skills yet. Put them in ~/.agents/skills, or in .agents/skills of a repository.']
+  }
+  const width = Math.min(30, Math.max(...skills.map(({ name }) => name.length)))
+  const group = (scope: Skill['scope'], title: string) => {
+    const some = skills.filter((skill) => skill.scope === scope)
+    if (some.length === 0) return []
+    const lines = some.map(({ name, description }) => `  ${name.padEnd(width)}  ${short(description, 80)}`)
+    return [title, ...lines]
+  }
+  return [
+    ...group('user', 'For all projects, in ~/.agents/skills:'),
+    ...group('project', 'For this project, in .agents/skills:'),
+  ]
+}
+
+/** The MCP servers with what their tools do. Plain lines, for the terminal and the screen. */
+export function describeServers(servers: McpServer[]): string[] {
+  if (servers.length === 0) {
+    return [
+      'No MCP servers yet. Every agent on every account gets the tools of the ones you add:',
+      '  vecdo mcp add <name> -- <command> [arguments]',
+      '  vecdo mcp add <name> --url <address> [--header "Name: value"]',
+    ]
+  }
+  return servers.flatMap(({ name, command, url, status, error, tools }) => {
+    const asking = tools.filter((tool) => tool.asks).length
+    const state =
+      status === 'connected'
+        ? `${tools.length} ${tools.length === 1 ? 'tool' : 'tools'}${asking ? `, ${asking} ask you first` : ''}`
+        : status === 'waiting'
+          ? 'connecting'
+          : (error ?? status)
+    return [`${name}  ${state}`, `  ${short(command?.join(' ') ?? url ?? '', 100)}`]
+  })
 }
 
 export const VERBS = { command: 'Run', read: 'Read', edit: 'Edit', search: 'Search', web: 'Open', other: 'Use' }

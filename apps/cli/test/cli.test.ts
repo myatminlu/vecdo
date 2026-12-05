@@ -1,5 +1,5 @@
 import { execFile, execFileSync } from 'node:child_process'
-import { existsSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -22,7 +22,8 @@ function setup() {
       const child = execFile(
         process.execPath,
         [VECDO, ...args],
-        { cwd: repository, env: { ...process.env, VECDO_HOME: home, NO_COLOR: '1' } },
+        // Its own home folder, so that the skills of this computer are not seen.
+        { cwd: repository, env: { ...process.env, HOME: folder, VECDO_HOME: home, NO_COLOR: '1' } },
         (error, stdout, stderr) => resolve({ code: Number(error?.code ?? 0), output: stdout + stderr }),
       )
       child.stdin?.end(input)
@@ -32,7 +33,7 @@ function setup() {
     await vecdo('quit')
     rmSync(folder, { recursive: true, force: true, maxRetries: 5 })
   })
-  return { home, repository, vecdo, pipe }
+  return { folder, home, repository, vecdo, pipe }
 }
 
 test('a task from the first command to the last', async () => {
@@ -178,4 +179,34 @@ test('mistakes are explained in one line', async () => {
     expect(output).not.toContain('    at ') // no stack trace
     expect(code, args.join(' ')).toBe(1)
   }
+}, 60_000)
+
+test('the skills and the MCP servers that every agent gets', async () => {
+  const { folder, repository, vecdo } = setup()
+  expect((await vecdo('skills')).output).toContain('No skills yet. Put them in ~/.agents/skills')
+  const skill = (where: string, name: string) => {
+    mkdirSync(join(where, name), { recursive: true })
+    writeFileSync(join(where, name, 'SKILL.md'), `---\nname: ${name}\ndescription: How to ${name}.\n---\n`)
+  }
+  skill(join(folder, '.agents/skills'), 'review')
+  skill(join(repository, '.agents/skills'), 'release')
+  expect((await vecdo('skills')).output).toBe(
+    'For all projects, in ~/.agents/skills:\n  review   How to review.\nFor this project, in .agents/skills:\n  release  How to release.\n',
+  )
+
+  expect((await vecdo('mcp')).output).toContain('No MCP servers yet.')
+  const notes = fileURLToPath(new URL('../../engine/test/fakes/notes-mcp.mjs', import.meta.url))
+  const added = await vecdo('mcp', 'add', 'notes', '--', process.execPath, notes, 'stdio')
+  expect(added.output).toContain('notes  3 tools, 2 ask you first\n')
+  expect(added.output).toContain('Agents get its tools from their next message on.')
+  expect((await vecdo('mcp')).output).toMatch(/^notes {2}3 tools, 2 ask you first\n {2}\S*node .+\n$/)
+  expect((await vecdo('mcp', 'add', 'notes', '--', 'other')).output).toContain('There is a server "notes" already')
+  expect((await vecdo('mcp', 'add', 'Bad Name', '--', 'x')).output).toContain('Use small letters, digits and hyphens')
+  expect((await vecdo('mcp', 'add', 'nothing')).output).toContain('Say what to start or where it is')
+  expect((await vecdo('mcp', 'add', 'web', '--url', 'https://example.com/mcp', '--header', 'oops')).output).toContain(
+    'A header looks like "Name: value"',
+  )
+  expect((await vecdo('mcp', 'login', 'notes')).output).toContain('notes is a program on this computer')
+  expect((await vecdo('mcp', 'remove', 'notes')).output).toContain('Removed notes.')
+  expect((await vecdo('mcp', 'remove', 'notes')).output).toContain('There is no MCP server "notes"')
 }, 60_000)

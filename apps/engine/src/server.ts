@@ -17,7 +17,9 @@ import {
 import { type WebSocket, WebSocketServer } from 'ws'
 import type { Context } from './context.ts'
 import type { Decisions } from './decisions.ts'
+import type { McpServers } from './mcp-servers.ts'
 import type { Runner } from './runner.ts'
+import type { Skills } from './skills.ts'
 import type { Store } from './store.ts'
 import type { Workspaces } from './workspaces.ts'
 
@@ -35,6 +37,8 @@ interface Parts {
   decisions: Decisions
   runner: Runner
   workspaces: Workspaces
+  skills: Skills
+  mcp: McpServers
   addAccount(params: Params<'account.add'>): Promise<Account>
   changeAccount(params: Params<'account.change'>): Promise<Account>
 }
@@ -79,7 +83,7 @@ class Connection {
   #trusted = false
 
   constructor(socket: WebSocket, engine: Parts, token: string) {
-    const { store, context, decisions, runner, workspaces, addAccount, changeAccount } = engine
+    const { store, context, decisions, runner, workspaces, skills, mcp, addAccount, changeAccount } = engine
     this.#socket = socket
     this.#store = store
     this.#handlers = {
@@ -116,6 +120,14 @@ class Connection {
       'turn.undo': ({ id }) => runner.undo(id),
       'context.read': (params) => context.read(params),
       'context.write': (params) => context.write(params),
+      'skill.list': ({ projectId }) => skills.list(projectId ? store.getProject(projectId).path : null),
+      'mcp.list': () => mcp.list(),
+      'mcp.add': (params) => mcp.add(params),
+      'mcp.login': ({ id }) => mcp.login(id),
+      'mcp.remove': async ({ id }) => {
+        await mcp.remove(id)
+        return {}
+      },
       'decision.list': (params) => store.listDecisions(params),
       'decision.answer': ({ id, answer }) => decisions.answer(id, answer),
     }

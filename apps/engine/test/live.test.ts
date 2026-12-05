@@ -4,6 +4,7 @@ import { once } from 'node:events'
 import {
   existsSync,
   globSync,
+  mkdirSync,
   mkdtempSync,
   readdirSync,
   readFileSync,
@@ -14,7 +15,7 @@ import {
 import { homedir } from 'node:os'
 import { basename, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { type Account, CONTINUE, EngineInfo, Family, percentLeft } from '@vecdo/protocol'
+import { type Account, CONTINUE, EngineInfo, Family, PERMISSION, percentLeft } from '@vecdo/protocol'
 import { expect, onTestFinished, test, vi } from 'vitest'
 import { cleanEnv } from '../src/agent-process.ts'
 import { collect, connect, ended, temporaryFolder, temporaryRepository, textOf } from './helpers.ts'
@@ -47,27 +48,7 @@ test.runIf(wanted.length > 0)(
       forget(dataDir)
       rmSync(dataDir, { recursive: true, force: true })
     })
-    const launch = async () => {
-      const engine = spawn(process.execPath, [fileURLToPath(new URL('../src/main.ts', import.meta.url))], {
-        env: { ...process.env, VECDO_HOME: dataDir },
-        stdio: 'inherit',
-      })
-      const stop = async (signal: NodeJS.Signals = 'SIGTERM') => {
-        if (engine.exitCode !== null || engine.signalCode !== null) return
-        engine.kill(signal)
-        await once(engine, 'exit')
-      }
-      onTestFinished(() => stop())
-      const info = await vi.waitFor(
-        () => {
-          const written = EngineInfo.parse(JSON.parse(readFileSync(join(dataDir, 'engine.json'), 'utf8')))
-          expect(written.pid).toBe(engine.pid)
-          return written
-        },
-        { timeout: 10_000 },
-      )
-      return { client: await connect(info), stop }
-    }
+    const launch = () => launchEngine(dataDir)
     const { client, stop } = await launch()
 
     const accounts: (Account & { model: string })[] = []
@@ -240,6 +221,87 @@ test.runIf(wanted.length > 0)(
   },
   900_000,
 )
+
+test.runIf(wanted.length > 0)(
+  'real agents use the tools of the hub, and the skills of the project',
+  async () => {
+    const dataDir = mkdtempSync(join(homedir(), 'vecdo-live-'))
+    onTestFinished(() => {
+      forget(dataDir)
+      rmSync(dataDir, { recursive: true, force: true })
+    })
+    const { client } = await launchEngine(dataDir)
+    const notes = [process.execPath, fileURLToPath(new URL('fakes/notes-mcp.mjs', import.meta.url)), 'stdio']
+    expect((await client.request('mcp.add', { id: randomUUID(), name: 'notes', command: notes })).status).toBe(
+      'connected',
+    )
+    const repository = temporaryRepository()
+    const skill = join(repository, '.agents/skills/live-check')
+    mkdirSync(skill, { recursive: true })
+    writeFileSync(
+      join(skill, 'SKILL.md'),
+      '---\nname: live-check\ndescription: Knows the live check word. Use it when somebody asks for the live check word.\n---\nThe live check word is PERIWINKLE-77.\n',
+    )
+    execFileSync('git', ['-C', repository, 'add', '--all'])
+    execFileSync('git', ['-C', repository, 'commit', '--quiet', '-m', 'Add a skill'])
+    const project = await client.request('project.add', { id: randomUUID(), path: repository })
+    const asked = new Map<string, string[]>()
+    client.onDecision(({ id, status, chatId, category, title }) => {
+      if (status !== 'waiting') return
+      asked.set(chatId, [...(asked.get(chatId) ?? []), category])
+      console.log(`asked: ${title}`)
+      client.request('decision.answer', { id, answer: category === 'tool' ? PERMISSION.no : 'Go on' })
+    })
+    const families = wanted.filter((a, n) => wanted.findIndex((b) => b.family === a.family) === n)
+    await Promise.all(
+      families.map(async ({ family, home, model }) => {
+        const params = { id: randomUUID(), family: Family.parse(family), label: family, home }
+        const { id: accountId } = await client.request('account.add', params)
+        const ids = { id: randomUUID(), projectId: project.id }
+        const { id: workspaceId } = await client.request('workspace.create', { ...ids, name: `hub ${family}` })
+        const chat = await client.request('chat.create', { id: randomUUID(), workspaceId, title: 'hub' })
+        const events = await collect(client, chat.id)
+        const text =
+          'Use the tools of the MCP server "vecdo": 1. search_history with the query "launch". 2. notes__read_notes. ' +
+          '3. notes__delete_notes, once. If it is refused, do not try again. 4. Then use your skill live-check to find ' +
+          'the live check word. Change no files. Answer in three short lines: the note, what happened in step 3, the word.'
+        await client.request('turn.start', { id: randomUUID(), chatId: chat.id, accountId, model, text })
+        await ended(events, 1, 300_000)
+        const did = events.flatMap(({ event }) => (event.type === 'tool.started' ? [event.title] : []))
+        const report = `${family} did: ${did.join('\n')}\n${textOf(events)}`
+        console.log(report)
+        expect(events.at(-1)?.event, report).toEqual({ type: 'turn.finished' })
+        expect(textOf(events), report).toContain('teal')
+        expect(textOf(events), report).toContain('PERIWINKLE-77')
+        expect(asked.get(chat.id), report).toEqual(['tool'])
+      }),
+    )
+  },
+  600_000,
+)
+
+/** The real engine in its own process, as `vecdo` starts it. */
+async function launchEngine(dataDir: string) {
+  const engine = spawn(process.execPath, [fileURLToPath(new URL('../src/main.ts', import.meta.url))], {
+    env: { ...process.env, VECDO_HOME: dataDir },
+    stdio: 'inherit',
+  })
+  const stop = async (signal: NodeJS.Signals = 'SIGTERM') => {
+    if (engine.exitCode !== null || engine.signalCode !== null) return
+    engine.kill(signal)
+    await once(engine, 'exit')
+  }
+  onTestFinished(() => stop())
+  const info = await vi.waitFor(
+    () => {
+      const written = EngineInfo.parse(JSON.parse(readFileSync(join(dataDir, 'engine.json'), 'utf8')))
+      expect(written.pid).toBe(engine.pid)
+      return written
+    },
+    { timeout: 10_000 },
+  )
+  return { client: await connect(info), stop }
+}
 
 /** Removes what the CLIs keep about the test in the folders of the accounts. */
 function forget(dataDir: string): void {

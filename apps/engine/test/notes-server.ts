@@ -1,0 +1,116 @@
+import { createHash, randomBytes, randomUUID } from 'node:crypto'
+import { once } from 'node:events'
+import { createServer, type IncomingMessage } from 'node:http'
+import type { AddressInfo } from 'node:net'
+import { toNodeHandler } from '@modelcontextprotocol/node'
+import { createMcpHandler } from '@modelcontextprotocol/server'
+import { onTestFinished } from 'vitest'
+// @ts-expect-error a plain JavaScript file without types
+import { notesServer } from './fakes/notes-mcp.mjs'
+
+/**
+ * The notes server over HTTP, behind a key in a header or behind OAuth with registration and PKCE, like most services
+ * with a remote MCP server. Everything is kept in memory.
+ */
+export async function startNotes(login: { header: string } | 'oauth') {
+  const notes = ['The launch colour is teal.']
+  const calls: string[] = []
+  const stats = { registrations: 0, logins: 0, refused: 0 }
+  const clients = new Map<string, { redirect_uris: string[] }>()
+  const codes = new Map<string, string>()
+  const tokens = new Set<string>()
+  const mcp = toNodeHandler(createMcpHandler(() => notesServer(notes, calls)))
+  let base = ''
+
+  const isAllowed = (request: IncomingMessage) =>
+    login === 'oauth'
+      ? tokens.has(request.headers.authorization?.replace(/^Bearer /, '') ?? '')
+      : request.headers['x-api-key'] === login.header
+
+  const http = createServer(async (request, response) => {
+    const url = new URL(request.url ?? '/', base)
+    const json = (status: number, body: object) =>
+      response.writeHead(status, { 'content-type': 'application/json' }).end(JSON.stringify(body))
+    const form = async () => new URLSearchParams(await text(request))
+    if (login !== 'oauth' && url.pathname !== '/mcp') return void response.writeHead(404).end()
+    if (url.pathname.startsWith('/.well-known/oauth-protected-resource')) {
+      return json(200, { resource: `${base}/mcp`, authorization_servers: [base] })
+    }
+    if (url.pathname === '/.well-known/oauth-authorization-server') {
+      return json(200, {
+        issuer: base,
+        ...{ authorization_endpoint: `${base}/authorize`, token_endpoint: `${base}/token` },
+        registration_endpoint: `${base}/register`,
+        response_types_supported: ['code'],
+        grant_types_supported: ['authorization_code', 'refresh_token'],
+        code_challenge_methods_supported: ['S256'],
+        token_endpoint_auth_methods_supported: ['none'],
+      })
+    }
+    if (url.pathname === '/register') {
+      stats.registrations++
+      const client = { ...JSON.parse(await text(request)), client_id: randomUUID() }
+      clients.set(client.client_id, client)
+      return json(201, client)
+    }
+    if (url.pathname === '/authorize') {
+      const redirect = url.searchParams.get('redirect_uri') ?? ''
+      if (!clients.get(url.searchParams.get('client_id') ?? '')?.redirect_uris.includes(redirect)) {
+        return json(400, { error: 'invalid_request' })
+      }
+      stats.logins++
+      const code = randomUUID()
+      codes.set(code, url.searchParams.get('code_challenge') ?? '')
+      const back = new URL(redirect)
+      back.searchParams.set('code', code)
+      back.searchParams.set('state', url.searchParams.get('state') ?? '')
+      return void response.writeHead(302, { location: back.href }).end()
+    }
+    if (url.pathname === '/token') {
+      const params = await form()
+      const verifier = createHash('sha256')
+        .update(params.get('code_verifier') ?? '')
+        .digest('base64url')
+      const isRefresh = params.get('grant_type') === 'refresh_token'
+      if (!isRefresh && codes.get(params.get('code') ?? '') !== verifier) return json(400, { error: 'invalid_grant' })
+      codes.delete(params.get('code') ?? '')
+      const token = randomBytes(16).toString('hex')
+      tokens.add(token)
+      return json(200, { access_token: token, token_type: 'Bearer', expires_in: 3600, refresh_token: randomUUID() })
+    }
+    if (url.pathname !== '/mcp') return void response.writeHead(404).end()
+    if (!isAllowed(request)) {
+      stats.refused++
+      const challenge = `Bearer resource_metadata="${base}/.well-known/oauth-protected-resource/mcp"`
+      return void response
+        .writeHead(401, login === 'oauth' ? { 'www-authenticate': challenge } : {})
+        .end('{"error":"unauthorized"}')
+    }
+    await mcp(request, response)
+  })
+  http.listen(0, '127.0.0.1')
+  await once(http, 'listening')
+  base = `http://127.0.0.1:${(http.address() as AddressInfo).port}`
+  onTestFinished(async () => {
+    http.closeAllConnections()
+    http.close()
+  })
+  return { url: `${base}/mcp`, notes, calls, stats, forgetLogins: () => tokens.clear() }
+}
+
+/** What a browser does with the sign-in page of the server: it follows the redirects back to the engine. */
+export async function browser(url: string): Promise<void> {
+  let next = url
+  for (let hops = 0; hops < 5; hops++) {
+    const response = await fetch(next, { redirect: 'manual' })
+    const location = response.headers.get('location')
+    if (!location) return
+    next = new URL(location, next).href
+  }
+}
+
+async function text(request: IncomingMessage): Promise<string> {
+  const chunks: Buffer[] = []
+  for await (const chunk of request) chunks.push(chunk as Buffer)
+  return Buffer.concat(chunks).toString()
+}

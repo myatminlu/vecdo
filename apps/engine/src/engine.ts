@@ -1,3 +1,4 @@
+import { execFile } from 'node:child_process'
 import { randomBytes } from 'node:crypto'
 import { existsSync, mkdirSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
@@ -5,9 +6,12 @@ import { type Account, type EngineInfo, FAMILY_NAMES, type Params, RequestError 
 import { Backups } from './backups.ts'
 import { Context } from './context.ts'
 import { Decisions } from './decisions.ts'
+import { Hub } from './hub.ts'
+import { McpServers } from './mcp-servers.ts'
 import { type Adapters, Runner } from './runner.ts'
 import { hostSecrets, type Secrets } from './secrets.ts'
 import { startServer } from './server.ts'
+import { Skills } from './skills.ts'
 import { Store } from './store.ts'
 import { Workspaces } from './workspaces.ts'
 
@@ -15,11 +19,20 @@ export interface Engine extends EngineInfo {
   close(): Promise<void>
 }
 
+interface Options {
+  silenceMs?: number
+  secrets?: Secrets
+  /** The folder with the skills of the user for all projects, usually `~/.agents/skills`. */
+  userSkills?: string | null
+  /** Opens a page in the browser, for the sign-in of an MCP server. */
+  openBrowser?: (url: string) => Promise<void>
+}
+
 /** Starts an engine that keeps everything it stores in `dataDir`. */
 export async function startEngine(
   dataDir: string,
   adapters: Adapters,
-  { secrets = hostSecrets(), ...options }: { silenceMs?: number; secrets?: Secrets } = {},
+  { secrets = hostSecrets(), userSkills = null, openBrowser = openInBrowser, ...options }: Options = {},
 ): Promise<Engine> {
   const logDir = join(dataDir, 'logs')
   mkdirSync(logDir, { recursive: true, mode: 0o700 })
@@ -28,7 +41,23 @@ export async function startEngine(
   const backups = new Backups(join(dataDir, 'backups'))
   const workspaces = new Workspaces(store, backups, join(dataDir, 'workspaces'))
   const context = new Context(store, join(dataDir, 'context'))
-  const runner = new Runner({ store, workspaces, context, decisions, adapters, secrets, logDir, ...options })
+  const skills = new Skills(userSkills)
+  const mcp = new McpServers({ store, secrets, openBrowser, callbackUrl: () => hub.callbackUrl })
+  const hub = new Hub({ store, decisions, servers: mcp })
+  await hub.start()
+  mcp.connectAll()
+  const runner = new Runner({
+    store,
+    workspaces,
+    context,
+    decisions,
+    adapters,
+    secrets,
+    skills,
+    hub,
+    logDir,
+    ...options,
+  })
   const saveKey = async ({ id, family }: Pick<Account, 'id' | 'family'>, secret: string) => {
     const pattern = adapters[family].keyPattern
     if (!pattern) throw new RequestError('invalid', `${FAMILY_NAMES[family]} cannot use an API key here yet`)
@@ -61,7 +90,8 @@ export async function startEngine(
     return store.addAccount({ ...account, home: folder })
   }
   const token = randomBytes(32).toString('base64url')
-  const server = await startServer({ store, context, decisions, runner, workspaces, addAccount, changeAccount }, token)
+  const parts = { store, context, decisions, runner, workspaces, skills, mcp, addAccount, changeAccount }
+  const server = await startServer(parts, token)
   const info: EngineInfo = { url: server.url, token, pid: process.pid }
 
   // Apps on this computer read this file to find the engine. Replaced in one step, so nobody reads half of it.
@@ -75,7 +105,17 @@ export async function startEngine(
       rmSync(file, { force: true })
       await runner.close()
       await server.close()
+      await mcp.close()
+      await hub.stop()
       store.close()
     },
   }
+}
+
+/** The browser of the user, on macOS and Linux. */
+async function openInBrowser(url: string): Promise<void> {
+  const command = process.platform === 'darwin' ? 'open' : 'xdg-open'
+  await new Promise<void>((resolve, reject) =>
+    execFile(command, [url], (error) => (error ? reject(new Error(`Open this page to sign in: ${url}`)) : resolve())),
+  )
 }

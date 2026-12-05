@@ -2,7 +2,7 @@
 
 A local-first desktop app that runs many coding agents at once, on several accounts, and moves work between accounts without losing it.
 
-**Status:** early development, macOS only. Claude Code and Codex work on several accounts at the same time, and Antigravity on one, each task in its own git worktree. When an account reaches its limit, another one of the same kind goes on with the full context. A task can also move between the three agents, then the other one goes on from the notes of the task. Agents ask before they push, publish, deploy or delete data, and every message can be undone. Work that was cut off goes on where it stopped. All of it can be used in the terminal, there is no app to click on yet.
+**Status:** early development, macOS only. Claude Code and Codex work on several accounts at the same time, and Antigravity on one, each task in its own git worktree. When an account reaches its limit, another one of the same kind goes on with the full context. A task can also move between the three agents, then the other one goes on from the notes of the task. Every agent on every account sees the same skills and the same MCP tools. Agents ask before they push, publish, deploy or delete data, and every message can be undone. Work that was cut off goes on where it stopped. All of it can be used in the terminal, there is no app to click on yet.
 
 ## Try it
 
@@ -26,18 +26,37 @@ Write what should be done and press enter. Type `/` for the commands, `?` for th
 
 | Command | What it does |
 |---|---|
-| `/tasks`, `/new` | open another task, start one |
+| `/tasks`, `/new` | open another task (also with `/resume`), start one |
 | `/account`, `/model`, `/effort` | choose with a list, or name it: `/model opus`, `/effort high` |
 | `/status`, `/diff` | where the task is, and what it has changed, also what is not committed |
 | `/stop`, `/retry`, `/continue`, `/undo` | stop the agent, send the last message again, go on after an interruption, put the files back |
 | `/decisions` | what agents wait for in all tasks |
 | `/copy`, `/clear` | copy the last answer, clear the screen (also ctrl+l) |
 | `/rules`, `/style`, `/memory`, `/notes` | what agents follow and know |
-| `/exit`, `/quit` | leave. The tasks keep running |
+| `/skills`, `/mcp` | the skills and the MCP servers every agent gets |
+| `/exit` | leave, also with `/quit`. The tasks keep running |
 
 ↑ brings back earlier messages, tab completes names.
 
 The same works without the screen, for scripts: `vecdo new "Fix the login error" -e high`, `vecdo tasks`, `vecdo answer <task> <answer>`, `vecdo diff <task>`, `vecdo continue`. `vecdo --help` shows all. Going on with another account at a limit is off until you run `vecdo auto-switch on`. Read what your provider says about that first: the terms of OpenAI forbid going around limits, and an account could be blocked.
+
+## Skills and MCP servers
+
+Every agent on every account gets the same ones, so a task can move to another account or agent and still has them.
+
+**Skills** are folders with a `SKILL.md`, in the open format of [agentskills.io](https://agentskills.io). Those in `~/.agents/skills` count for all projects, those in `.agents/skills` of a repository for that project. `npx skills add` puts them there too. Codex and Antigravity read these folders themselves, and Vecdo shows them to Claude Code. The skills that only one CLI has in its own folder, like `~/.claude/skills`, are not used, so that every agent works the same. `vecdo skills` lists them.
+
+**MCP servers** are added once, to Vecdo:
+
+```bash
+vecdo mcp add browser -- npx -y chrome-devtools-mcp@latest   # a program on this computer
+vecdo mcp add docs --url https://mcp.example.com/mcp         # a server elsewhere
+vecdo mcp login docs                                         # sign in once in the browser, if it wants that
+vecdo mcp add tasks --url https://example.com/mcp --header "Authorization: Bearer ..."
+vecdo mcp                                                    # all servers and their tools
+```
+
+The engine connects to them and is itself the only MCP server the agents get, called `vecdo`. So every account uses the same login, which is kept in the keychain. The servers in the settings of a CLI are left out. A tool that may change or delete something asks you first, unless its server says it only reads or does not destroy anything; "Allow for this task" stops asking for that tool. The engine adds a tool of its own: `search_history` finds what was asked, answered and decided in all tasks of the project.
 
 ## Development
 
