@@ -62,6 +62,13 @@ export class Prompt extends Editor {
     this.#hint = hint
   }
 
+  /** Enter on a suggestion for an argument runs the command at once, as on a suggestion for its name. */
+  override handleInput(data: string): void {
+    const isArgument = this.isShowingAutocomplete() && /^\/[\w-]+ /.test(this.getText())
+    super.handleInput(data)
+    if (isArgument && matchesKey(data, 'enter') && !this.isShowingAutocomplete()) super.handleInput(data)
+  }
+
   override render(width: number): string[] {
     const rows = super.render(width)
     if (this.getText() === '') {

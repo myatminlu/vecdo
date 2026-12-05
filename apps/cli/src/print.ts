@@ -99,7 +99,9 @@ export class Transcript {
         break
       case 'turn.started':
         this.#cost = 0
-        this.#line(`\n${bold(`> ${event.text}`)}\n${dim(`${this.#name(event.accountId)}, ${event.model}`)}\n`)
+        this.#line(
+          `\n${bold(`> ${event.text}`)}\n${dim([this.#name(event.accountId), event.model, event.effort].filter(Boolean).join(', '))}\n`,
+        )
         break
       case 'text.delta':
         process.stdout.write(event.text)

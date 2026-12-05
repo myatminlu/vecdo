@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto'
 import { resolve } from 'node:path'
 import { parseArgs } from 'node:util'
 import type { EngineClient } from '@vecdo/client'
-import { type Account, type Chat, CONTINUE, Family, type Workspace } from '@vecdo/protocol'
+import { type Account, type Chat, CONTINUE, Effort, Family, type Workspace } from '@vecdo/protocol'
 import { parseAnswer, readSecret } from './answer.ts'
 import { editText } from './edit.ts'
 import { stopEngine, useEngine } from './engine.ts'
@@ -33,6 +33,7 @@ ${bold('vecdo')}: run coding agents on all your accounts
   vecdo continue                          go on with everything that was cut off
   vecdo continue <task>
   vecdo watch <task>                      show a task from the start
+  vecdo diff <task> [file]                what the task has changed, also what is not committed
   vecdo stop <task>
   vecdo undo <task>                       put the files back to before the last message
   vecdo decisions                         what agents wait for, in all tasks
@@ -50,6 +51,7 @@ ${bold('vecdo')}: run coding agents on all your accounts
 Options
   -a, --account <name>   use this account, like "Work" or "codex/Work"
   -m, --model <name>     use this model
+  -e, --effort <level>   low, medium, high, xhigh or max. Without it the CLI decides
   -p, --project <path>   the repository of a new task, instead of the current folder
       --default          for "accounts add": the login you already have in the terminal
       --home <folder>    for "accounts add": a login folder you already have
@@ -61,6 +63,7 @@ Options
 const OPTIONS = {
   account: { type: 'string', short: 'a' },
   model: { type: 'string', short: 'm' },
+  effort: { type: 'string', short: 'e' },
   project: { type: 'string', short: 'p' },
   default: { type: 'boolean' },
   home: { type: 'string' },
@@ -118,9 +121,10 @@ const commands: Record<string, (client: EngineClient, args: string[]) => Promise
       ? pickAccount(accounts, options.account)
       : await accountWithMostLeft(client, accounts)
     const model = options.model ?? (await defaultModel(client, account))
+    const effort = readEffort()
     const { chat, workspace } = await createTask(client, project, text)
     console.log(`Task ${bold(taskName(workspace))} in ${project.name}`)
-    await run(client, accounts, chat, workspace, { accountId: account.id, model, text })
+    await run(client, accounts, chat, workspace, { accountId: account.id, model, effort, text })
   },
 
   async say(client, [name, ...words]) {
@@ -168,6 +172,18 @@ const commands: Record<string, (client: EngineClient, args: string[]) => Promise
     for (const { name, text } of files.filter(({ text }) => text.trim())) {
       console.log(`\n${dim(`--- ${name}`)}\n${text.trim()}`)
     }
+  },
+
+  async diff(client, [name, file]) {
+    const { workspace } = await findTask(client, name)
+    const { files } = await client.request('workspace.changes', { id: workspace.id })
+    if (files.length === 0) return console.log('Nothing has changed yet.')
+    const { patch, isCut } = await client.request('workspace.diff', {
+      id: workspace.id,
+      ...(file ? { path: file } : {}),
+    })
+    console.log(patch)
+    if (isCut) console.log(dim(`\nCut. The rest: git -C ${workspace.path} diff ${workspace.base ?? ''}`))
   },
 
   async watch(client, [name]) {
@@ -324,7 +340,16 @@ async function sameAgain(client: EngineClient, accounts: Account[], { lastTurn }
   const before = accounts.find((a) => a.id === lastTurn?.accountId)
   const isSameAgent = before?.family === account.family
   const model = options.model ?? (isSameAgent && lastTurn ? lastTurn.model : await defaultModel(client, account))
-  return { accountId: account.id, model }
+  // The effort of the last message stays as long as the model is the same.
+  const effort = options.effort ? readEffort() : model === lastTurn?.model && isSameAgent ? lastTurn.effort : null
+  return { accountId: account.id, model, effort }
+}
+
+function readEffort(): Effort | null {
+  if (!options.effort) return null
+  const effort = Effort.safeParse(options.effort.toLowerCase())
+  if (!effort.success) throw new Error(`The effort is one of: ${Effort.options.join(', ')}`)
+  return effort.data
 }
 
 async function run(
@@ -332,7 +357,7 @@ async function run(
   accounts: Account[],
   chat: Chat,
   workspace: Workspace,
-  turn: { accountId: string; model: string; text: string },
+  turn: { accountId: string; model: string; effort: Effort | null; text: string },
 ): Promise<void> {
   detachOnInterrupt(workspace)
   const { lastSeq } = chat

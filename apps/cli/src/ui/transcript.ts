@@ -1,8 +1,8 @@
 import { Container, Markdown, Spacer, Text } from '@earendil-works/pi-tui'
-import type { ChatEvent, TurnEvent } from '@vecdo/protocol'
+import { type ChatEvent, EFFORT_NAMES, type Effort, type TurnEvent } from '@vecdo/protocol'
 import { dollars, VERBS } from '../print.ts'
 import { Lines, spokenText } from './parts.ts'
-import { amber, blue, bold, markdownTheme, quiet, red } from './theme.ts'
+import { amber, blue, bold, green, markdownTheme, quiet, red } from './theme.ts'
 
 /**
  * What was said and done. New things are only added at the end, because what has left the screen belongs to the
@@ -24,6 +24,27 @@ export class Transcript extends Container {
     this.#accountName = accountName
   }
 
+  /** Starts again with nothing, after the screen was cleared. */
+  reset(): void {
+    this.clear()
+    this.#text = null
+    this.#last = 'other'
+    this.#who = ''
+  }
+
+  /** A patch with the usual colours. */
+  patch(text: string): void {
+    const colour = (row: string) => {
+      if (/^(diff --git|\+\+\+|---) /.test(row)) return bold(row)
+      if (row.startsWith('@@')) return blue(row)
+      if (row.startsWith('+')) return green(row)
+      if (row.startsWith('-')) return red(row)
+      return row
+    }
+    const rows = text.split('\n').map(colour)
+    this.#add(new Lines(() => rows.map((row) => `  ${row}`)))
+  }
+
   /** Something the screen itself has to say. */
   say(text: string, paint: (text: string) => string = quiet): void {
     this.#add(new Text(paint(text), 2, 0))
@@ -40,7 +61,7 @@ export class Transcript extends Container {
         this.#startedAt = at
         this.#cost = 0
         this.#add(spokenText(event.text))
-        this.#changeWho(event.accountId, event.model)
+        this.#changeWho(event.accountId, event.model, event.effort)
         break
       }
       case 'text.delta':
@@ -99,8 +120,10 @@ export class Transcript extends Container {
     this.#add(new Lines((width) => [quiet(`── ${text} ${'─'.repeat(Math.max(0, width - text.length - 4))}`)]))
   }
 
-  #changeWho(accountId: string, model: string): void {
-    const who = `${this.#accountName(accountId)}, ${model}`
+  #changeWho(accountId: string, model: string, effort?: Effort | null): void {
+    const who = [this.#accountName(accountId), model, effort && EFFORT_NAMES[effort].toLowerCase()]
+      .filter(Boolean)
+      .join(', ')
     if (who !== this.#who) this.addChild(new Text(quiet(who), 3, 0))
     this.#who = who
   }

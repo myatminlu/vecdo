@@ -41,6 +41,7 @@ export const workspaces = sqliteTable(
     name: text().notNull(),
     branch: text().notNull(),
     path: text().notNull().unique(),
+    base: text(),
     createdAt: integer('created_at').notNull(),
   },
   (t) => [index('workspace_project').on(t.projectId)],
@@ -85,6 +86,7 @@ export const turns = sqliteTable(
       .notNull()
       .references(() => accounts.id),
     model: text().notNull(),
+    effort: text({ enum: ['low', 'medium', 'high', 'xhigh', 'max'] }),
     text: text().notNull(),
     status: text({ enum: ['running', 'finished', 'failed', 'stopped', 'interrupted'] }).notNull(),
     createdAt: integer('created_at').notNull(),

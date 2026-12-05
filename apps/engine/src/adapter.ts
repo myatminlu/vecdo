@@ -1,4 +1,4 @@
-import type { Account, AccountInfo, AgentEvent, Decision } from '@vecdo/protocol'
+import type { Account, AccountInfo, AgentEvent, Decision, Effort } from '@vecdo/protocol'
 
 export type Question = Pick<Decision, 'title' | 'detail' | 'options' | 'multiple'>
 export type Permission = { allowed: true } | { allowed: false; message: string }
@@ -10,6 +10,8 @@ export const CONVERSATION_LOST =
 export interface TurnInput {
   account: Account
   model: string
+  /** `null` when the CLI decides. */
+  effort: Effort | null
   /** For an account with an API key: the shell command that prints it, and what may still be spent in US dollars. */
   key: { command: string; left: number } | null
   /** What the agent is told before the conversation. Not every CLI notices when it changes later. */

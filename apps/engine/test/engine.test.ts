@@ -54,7 +54,7 @@ test('a client starts a turn and gets its events in order', async () => {
   expect(started.status).toBe('running')
   await ended(events)
   expect(events.map((e) => e.event)).toEqual([
-    { type: 'turn.started', accountId: accounts.echo, model: 'any', text: 'one two three' },
+    { type: 'turn.started', accountId: accounts.echo, model: 'any', effort: null, text: 'one two three' },
     { type: 'text.delta', text: 'one ' },
     { type: 'text.delta', text: 'two ' },
     { type: 'text.delta', text: 'three' },

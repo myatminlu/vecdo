@@ -2,7 +2,14 @@ import { randomUUID } from 'node:crypto'
 import { existsSync, lstatSync, mkdirSync, realpathSync, symlinkSync } from 'node:fs'
 import { homedir, tmpdir } from 'node:os'
 import { dirname, join, relative } from 'node:path'
-import type { Account, AccountInfo, AgentEvent, LimitWindow, ToolKind } from '@vecdo/protocol'
+import {
+  type Account,
+  type AccountInfo,
+  type AgentEvent,
+  efforts,
+  type LimitWindow,
+  type ToolKind,
+} from '@vecdo/protocol'
 import { type AgentAdapter, type AgentRun, CONVERSATION_LOST, type TurnInput } from '../adapter.ts'
 import { AgentProcess, cleanEnv, findCli, runLogin } from '../agent-process.ts'
 import type { Guard } from '../guard.ts'
@@ -47,6 +54,7 @@ export class ClaudeAdapter implements AgentAdapter {
           '--include-partial-messages',
         ],
         ...['--model', input.model],
+        ...(input.effort ? ['--effort', input.effort] : []),
         ...[known ? '--resume' : '--session-id', sessionId],
         // The guard protects the files, so everything is allowed. Only commands come to us first, even when the
         // project or the account allows them.
@@ -328,7 +336,11 @@ export function claudeInfo({ account, models }: any, usage: any): AccountInfo {
     plan: account?.subscriptionType?.replace(/^Claude /, '') ?? null,
     models: models
       .filter((m: Json) => m.value !== 'default')
-      .map((m: Json) => ({ id: m.value, name: m.displayName, isDefault: m.resolvedModel === standard })),
+      .map((m: Json) => ({
+        ...{ id: m.value, name: m.displayName, isDefault: m.resolvedModel === standard },
+        efforts: efforts(m.supportedEffortLevels),
+        defaultEffort: null, // the CLI chooses one when there is no flag
+      })),
     limits: (usage?.rate_limits?.limits ?? [])
       .filter((l: Json) => !l.scope?.surface) // limits of other apps, not of the CLI
       .map((l: Json) => ({

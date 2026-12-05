@@ -23,6 +23,7 @@ export const line = colored('#4A4C53')
 export const blue = style({ fg: BLUE })
 export const amber = colored('#F0A33F')
 export const red = colored('#F0716B')
+export const green = colored('#7BC88F')
 export const strongAmber = colored('#F0A33F', { bold: true })
 export const strongBlue = style({ fg: BLUE, bold: true })
 /** With its own text colour, so that it can be read in light terminals too. */

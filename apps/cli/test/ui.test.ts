@@ -17,6 +17,8 @@ vi.setConfig({ testTimeout: 60_000 })
 const ENTER = '\r'
 const ESC = '\x1b'
 const DOWN = '\x1b[B'
+const UP = '\x1b[A'
+const TAB = '\t'
 const CTRL_C = '\x03'
 
 /** An engine with two accounts that repeat what they hear, and a repository. */
@@ -52,9 +54,11 @@ async function setup({ delayMs = 0, accounts = ['Parrot', 'Magpie'], claude = ec
   for (const label of accounts) await add('echo', label)
 
   /** Opens the screen. `sees` waits until the text is there. */
+  const copied: string[] = []
   const open = async ({ in: at = repository, columns = 90, edit = async (text: string) => text } = {}) => {
     const terminal = new FakeTerminal(columns, 40)
-    const left = openApp(await connect(), { terminal, folder: at, edit })
+    const copy = async (text: string) => void copied.push(text)
+    const left = openApp(await connect(), { terminal, folder: at, edit, copy })
     left.catch(() => {}) // the test looks at it itself when it matters
     const sees = (text: string | RegExp) =>
       vi.waitFor(async () => expect(await terminal.text()).toMatch(text), { timeout: 20_000, interval: 20 })
@@ -67,7 +71,7 @@ async function setup({ delayMs = 0, accounts = ['Parrot', 'Magpie'], claude = ec
     await sees(/Vecdo.*─\n❯ /s)
     return { terminal, sees, send, left, text: (all = false) => terminal.text(all) }
   }
-  return { folder, repository, open, connect, restart, add }
+  return { folder, repository, open, connect, restart, add, copied }
 }
 
 test('a task from the first word to the last', async () => {
@@ -398,6 +402,143 @@ test('an API key is shown with its budget and is never used without being chosen
   await send('hello')
   await sees(/Done in \ds · \$1\.50/)
   await sees('API key, $8.50 left')
+})
+
+test('/exit and /quit both leave, and the task keeps running', async () => {
+  const { open, connect } = await setup({ delayMs: 200 })
+  for (const command of ['/exit', '/quit']) {
+    const { sees, send, left } = await open()
+    await send(`long ${command} one two three four five six seven eight nine ten`)
+    await sees('esc to stop')
+    await send(command)
+    await left
+  }
+  const chats = await (await connect()).request('chat.list', {})
+  expect(chats.map((chat) => chat.lastTurn?.status)).toEqual(['running', 'running'])
+})
+
+test('the effort is chosen with a list or a word, shown, and sent with the message', async () => {
+  const { open, connect } = await setup()
+  const { terminal, sees, send } = await open()
+  await sees('Echo Parrot · Echo')
+  await send('/effort')
+  await sees(/Effort, more is better .*\n→ Default +what the CLI chooses\n +Low\n +High/)
+  terminal.type(DOWN)
+  terminal.type(DOWN)
+  terminal.type(ENTER)
+  await sees('Effort: high, from the next message on.')
+  await sees('Echo Parrot · Echo · high')
+  await send('first')
+  await sees(/❯ first\s+Echo Parrot, echo, high/)
+  await send('/effort lo')
+  await sees('Echo Parrot · Echo · low')
+  await send('/effort default')
+  await sees(/Echo Parrot · Echo +first/)
+  await send('/effort extreme')
+  await sees('There is no effort "extreme". Choose one from the list: /effort')
+  await send('second')
+  await sees('Done in')
+  const client = await connect()
+  const chat = (await client.request('chat.list', {}))[0]
+  expect(chat?.lastTurn).toMatchObject({ text: 'second', effort: null })
+})
+
+test('/status and /diff show what the task has changed, also what is not committed', async () => {
+  const { open, connect } = await setup()
+  const { sees, send, text } = await open({ columns: 120 })
+  await send('/diff')
+  await sees('Open a task first: /tasks')
+  await send('make changes')
+  await sees('Done in')
+  await send('/diff')
+  await sees('Nothing has changed yet.')
+  const [workspace] = await (await connect()).request('workspace.list', {})
+  writeFileSync(join(workspace?.path ?? '', 'README.md'), 'x\ny\n')
+  writeFileSync(join(workspace?.path ?? '', 'new.txt'), 'new\n')
+  await send('/status')
+  await sees(
+    /Task +make-changes · finished\s+Branch +vecdo\/make-changes\s.*Changed +2 files, \+3 −1 · \/diff\s+Account +Echo Parrot/s,
+  )
+  await sees(/At a limit +stop and wait for you/)
+  await send('/diff')
+  await sees(/2 files, \+3 −1\s+M {2}README\.md {2}\+2 −1\s+A {2}new\.txt {2}\+1 −0/)
+  await sees(/\+\+\+ b\/new\.txt\s+@@ -0,0 \+1 @@\s+\+new/)
+  await send('/diff new')
+  await sees(/─\n❯ What next\?/)
+  expect((await text()).match(/\+\+\+ b\/README\.md/g)).toHaveLength(1) // only in the first, whole diff
+})
+
+test('suggestions that cannot be found are no suggestions, and the screen goes on', async () => {
+  const { open, connect } = await setup()
+  const { terminal, sees, send } = await open()
+  await send('make changes')
+  await sees('Done in')
+  const [workspace] = await (await connect()).request('workspace.list', {})
+  rmSync(workspace?.path ?? '', { recursive: true, force: true })
+  terminal.type('/diff ') // asks the engine for the changed files, which fails without the folder
+  await new Promise((resolve) => setTimeout(resolve, 500))
+  terminal.type(ENTER)
+  await sees('Internal error') // from /diff itself, which is shown
+  await send('/help')
+  await sees('ctrl+l')
+})
+
+test('stop, retry, copy, clear and the earlier messages', async () => {
+  const { open, copied } = await setup({ delayMs: 60 })
+  const { terminal, sees, send, text } = await open()
+  await send('/stop')
+  await sees('Nothing is running.')
+  await send('/retry')
+  await sees('There is nothing to send again.')
+  await send('one two three four five six seven eight nine ten eleven twelve')
+  await sees('esc to stop')
+  await send('/stop')
+  await sees('Stopped after')
+  await send('/retry')
+  await sees(/Stopped after.*❯ one two three.*Done in/s)
+  await send('/copy')
+  await sees('Copied the last answer.')
+  expect(copied).toEqual(['one two three four five six seven eight nine ten eleven twelve'])
+  terminal.type('\x0c') // ctrl+l
+  await sees(/Vecdo\s+.*── one-two-three-four-five ─+\s+─+\n❯ What next\?/s)
+  expect(await text(true)).not.toContain('Copied the last answer.')
+  await send('/new')
+  await send('/clear')
+  await sees('❯ What should be done?')
+  expect(await text(true)).not.toContain('── one-two-three')
+  await send('/tasks one')
+  await sees(/── one-two-three-four-five ─/)
+  terminal.type(UP) // the messages of the task that was opened last come first
+  await sees(/─\n❯ one two three four five six seven eight nine ten eleven twelve/)
+  terminal.type(UP)
+  await sees(/─\n❯ \/tasks one/)
+})
+
+test('accounts, models and tasks can be named after the command, with suggestions on tab', async () => {
+  const { open, add } = await setup()
+  await add('claude', 'Claude 1')
+  const { terminal, sees, send } = await open()
+  await sees('Echo Parrot · Echo')
+  await send('/account mag')
+  await sees('Echo Magpie · Echo')
+  await send('/account echo') // enter takes the first suggestion
+  await sees('Echo Parrot · Echo')
+  await send('/account nobody')
+  await sees('There is no account "nobody". Choose one from the list: /account')
+  await send('/model echo')
+  await sees('Echo Parrot · Echo')
+  terminal.type('/account cl')
+  await sees(/→ Claude 1 +no limits reported/)
+  terminal.type(TAB)
+  await sees(/─\n❯ \/account Claude 1/)
+  terminal.type(ENTER)
+  await sees('Claude 1 · Echo')
+  await send('/auto-switch on')
+  await sees('At a limit, tasks go on with the account of the same agent that has the most left.')
+  await send('/status')
+  await sees(/At a limit +go on with the account of the same agent/)
+  await send('/budget 5')
+  await sees('Only API keys have a budget.')
 })
 
 test('without accounts the screen says what to do', async () => {

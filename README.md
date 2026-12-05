@@ -22,9 +22,22 @@ cd your-repository
 vecdo                                        # the interactive screen
 ```
 
-Write what should be done and press enter. Type `/` for the commands: other tasks, accounts and models, what waits for you, undo, rules. Leave at any time, the tasks keep running.
+Write what should be done and press enter. Type `/` for the commands, `?` for the keys:
 
-The same works without the screen, for scripts: `vecdo new "Fix the login error"`, `vecdo tasks`, `vecdo answer <task> <answer>`, `vecdo continue`. `vecdo --help` shows all. Going on with another account at a limit is off until you run `vecdo auto-switch on`. Read what your provider says about that first: the terms of OpenAI forbid going around limits, and an account could be blocked.
+| Command | What it does |
+|---|---|
+| `/tasks`, `/new` | open another task, start one |
+| `/account`, `/model`, `/effort` | choose with a list, or name it: `/model opus`, `/effort high` |
+| `/status`, `/diff` | where the task is, and what it has changed, also what is not committed |
+| `/stop`, `/retry`, `/continue`, `/undo` | stop the agent, send the last message again, go on after an interruption, put the files back |
+| `/decisions` | what agents wait for in all tasks |
+| `/copy`, `/clear` | copy the last answer, clear the screen (also ctrl+l) |
+| `/rules`, `/style`, `/memory`, `/notes` | what agents follow and know |
+| `/exit`, `/quit` | leave. The tasks keep running |
+
+↑ brings back earlier messages, tab completes names.
+
+The same works without the screen, for scripts: `vecdo new "Fix the login error" -e high`, `vecdo tasks`, `vecdo answer <task> <answer>`, `vecdo diff <task>`, `vecdo continue`. `vecdo --help` shows all. Going on with another account at a limit is off until you run `vecdo auto-switch on`. Read what your provider says about that first: the terms of OpenAI forbid going around limits, and an account could be blocked.
 
 ## Development
 

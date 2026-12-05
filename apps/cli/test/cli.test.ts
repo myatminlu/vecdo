@@ -134,6 +134,21 @@ test('rules and notes', async () => {
   expect((await vecdo('notes', 'fix-the-login')).output).toMatch(/--- brief\.md.*Fix the login.*--- progress\.md/s)
 }, 60_000)
 
+test('effort and the changes of a task from the command line', async () => {
+  const { vecdo } = setup()
+  await vecdo('accounts', 'add', 'echo', 'Parrot', '--default')
+  const started = await vecdo('new', 'Fix it', '-e', 'high')
+  expect(started.output).toContain('> Fix it\necho Parrot, echo, high')
+  expect((await vecdo('say', 'fix-it', 'more')).output).toContain('echo Parrot, echo, high') // it stays
+  expect((await vecdo('say', 'fix-it', 'more', '-e', 'max')).output).toContain('Echo has no effort "max"')
+  expect((await vecdo('say', 'fix-it', 'more', '-e', 'loud')).output).toContain('The effort is one of: low, medium')
+  expect((await vecdo('diff', 'fix-it')).output).toContain('Nothing has changed yet.')
+  const folder = /Folder (.+)/.exec(started.output)?.[1] ?? ''
+  writeFileSync(join(folder, 'README.md'), 'changed\n')
+  const { output } = await vecdo('diff', 'fix-it')
+  expect(output).toContain('-x\n\\ No newline at end of file\n+changed')
+}, 60_000)
+
 test('a typed answer is a number, several numbers or own words', () => {
   const options = ['Red', 'Blue', 'Green'].map((label) => ({ label, description: null }))
   expect(parseAnswer({ options, multiple: false }, ' 2 ')).toBe('Blue')

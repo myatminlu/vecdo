@@ -102,6 +102,10 @@ export class Runner {
     if (existing) return existing
     if (this.#closing) throw new RequestError('busy', 'The engine is shutting down')
     const account = this.#store.getAccount(params.accountId)
+    const known = account.info?.models.find((m) => m.id === params.model)
+    if (params.effort && known && !known.efforts.includes(params.effort)) {
+      throw new RequestError('invalid', `${known.name} has no effort "${params.effort}"`)
+    }
     const { workspaceId } = this.#store.getChat(params.chatId)
     const { path: cwd } = this.#store.getWorkspace(workspaceId)
     const writable = [gitCommonDir(cwd)]
@@ -112,7 +116,8 @@ export class Runner {
     const log = createWriteStream(join(this.#logDir, `${turn.id}.jsonl`), { mode: 0o600 })
     log.on('error', (error) => console.error(`The log of turn ${turn.id} is incomplete`, error))
     const input = {
-      ...{ model: params.model, cwd, writable, key: null, instructions: '', withoutConversation: '' },
+      ...{ model: params.model, effort: params.effort ?? null, cwd, writable, key: null },
+      ...{ instructions: '', withoutConversation: '' },
       log: (line: string) => void log.write(`${line}\n`),
       ask: (question: Question) => this.#decisions.ask(turn, question),
       permit: (command: string, folder?: string) => this.#decisions.permit(turn, command, cwd, folder),

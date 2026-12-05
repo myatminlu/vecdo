@@ -3,13 +3,14 @@ import { existsSync, readFileSync, realpathSync } from 'node:fs'
 import { mkdir } from 'node:fs/promises'
 import { basename, join, resolve } from 'node:path'
 import { promisify } from 'node:util'
-import { type Params, type Project, RequestError, type Workspace } from '@vecdo/protocol'
-import type { Backups } from './backups.ts'
+import { type FileChange, type Params, type Project, RequestError, type Workspace } from '@vecdo/protocol'
+import { type Backups, currentTree } from './backups.ts'
 import type { Store } from './store.ts'
 
 const exec = promisify(execFile)
 
 const SLUG_LENGTH = 24
+const MAX_PATCH = 400_000
 
 async function git(cwd: string, ...args: string[]): Promise<string> {
   try {
@@ -65,6 +66,36 @@ export class Workspaces {
     })
   }
 
+  /** What the task has changed since it started, also what is not committed yet. */
+  changes(id: string): Promise<{ base: string; files: FileChange[] }> {
+    return this.#compare(id, async (path, base, tree) => {
+      const [statuses, counts] = await Promise.all([
+        git(path, 'diff', '--name-status', '-z', '-M', base, tree),
+        git(path, 'diff', '--numstat', '-z', '-M', base, tree),
+      ])
+      return { base, files: changesIn(statuses, counts) }
+    })
+  }
+
+  /** The changes as a patch, of one file or of all. */
+  diff(id: string, file?: string): Promise<{ patch: string; isCut: boolean }> {
+    return this.#compare(id, async (path, base, tree) => {
+      const patch = await git(path, 'diff', '-M', base, tree, '--', ...(file ? [file] : []))
+      return { patch: patch.slice(0, MAX_PATCH), isCut: patch.length > MAX_PATCH }
+    })
+  }
+
+  async #compare<T>(id: string, work: (path: string, base: string, tree: string) => Promise<T>): Promise<T> {
+    const workspace = this.#store.getWorkspace(id)
+    const project = this.#store.getProject(workspace.projectId)
+    const { path } = workspace
+    // Workspaces of older versions did not keep where they started.
+    const base = workspace.base ?? (await git(path, 'merge-base', 'HEAD', await git(project.path, 'rev-parse', 'HEAD')))
+    const index = join(this.#root, `.${workspace.id}.index`)
+    const tree = await this.#alone(project.id, () => currentTree(path, index))
+    return work(path, base, tree)
+  }
+
   /** One at a time per project, because git locks the repository. */
   #alone<T>(projectId: string, work: () => Promise<T>): Promise<T> {
     const before = this.#queue.get(projectId) ?? Promise.resolve()
@@ -80,14 +111,15 @@ export class Workspaces {
     const folder = join(this.#root, slug(project.name, 'project'))
     await mkdir(folder, { recursive: true })
     const taken = new Set((await git(project.path, 'branch', '--format=%(refname:short)')).split('\n'))
-    const base = slug(name, 'task')
+    const short = slug(name, 'task')
     for (let n = 1; ; n++) {
-      const unique = n === 1 ? base : `${base}-${n}`
+      const unique = n === 1 ? short : `${short}-${n}`
       const branch = `vecdo/${unique}`
       const path = join(realpathSync(folder), unique)
       if (taken.has(branch) || existsSync(path)) continue
       await git(project.path, 'worktree', 'add', '--quiet', '-b', branch, path, 'HEAD')
-      return this.#store.addWorkspace({ id, projectId, name, branch, path })
+      const base = await git(path, 'rev-parse', 'HEAD')
+      return this.#store.addWorkspace({ id, projectId, name, branch, path, base })
     }
   }
 }
@@ -116,4 +148,37 @@ export function gitCommonDir(worktree: string): string {
   } catch (error) {
     throw new RequestError('not_found', `The project of ${worktree} was moved or deleted (${(error as Error).message})`)
   }
+}
+
+const STATUSES: Record<string, FileChange['status']> = { A: 'added', D: 'deleted', R: 'renamed', C: 'added' }
+
+/** Reads what `git diff --name-status -z` and `--numstat -z` print. */
+export function changesIn(statuses: string, counts: string): FileChange[] {
+  const lines = new Map<string, { added: number | null; removed: number | null }>()
+  const words = counts.split('\0')
+  for (let n = 0; n < words.length; n++) {
+    const [, added = '', removed = '', path = ''] = /^(\d+|-)\t(\d+|-)\t(.*)$/s.exec(words[n] ?? '') ?? []
+    if (!added) continue
+    // A renamed file comes with both paths after it.
+    if (!path) n += 2
+    const name = path || words[n] || ''
+    const count = (value: string) => (value === '-' ? null : Number(value))
+    lines.set(name, { added: count(added), removed: count(removed) })
+  }
+  const changes: FileChange[] = []
+  const fields = statuses.split('\0')
+  for (let n = 0; n < fields.length - 1; n++) {
+    const letter = fields[n]?.[0] ?? ''
+    const isRename = letter === 'R' || letter === 'C'
+    const from = isRename ? (fields[++n] ?? null) : null
+    const path = fields[++n] ?? ''
+    const status = STATUSES[letter] ?? 'modified'
+    changes.push({
+      path,
+      status,
+      from: letter === 'R' ? from : null,
+      ...(lines.get(path) ?? { added: null, removed: null }),
+    })
+  }
+  return changes
 }

@@ -2,22 +2,27 @@ import { execFileSync } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
 import { existsSync, renameSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
+import Database from 'better-sqlite3'
 import { expect, onTestFinished, test } from 'vitest'
 import { echoAdapter } from '../src/adapters/echo.ts'
 import { startEngine } from '../src/engine.ts'
 import { addAccount, connect, temporaryFolder, temporaryRepository } from './helpers.ts'
 
+const adapters = () => {
+  const echo = echoAdapter({ delayMs: 0 })
+  return { echo, claude: echo, codex: echo, antigravity: echo }
+}
+
 async function setup() {
   const dataDir = join(temporaryFolder(), 'data')
-  const echo = echoAdapter({ delayMs: 0 })
-  const engine = await startEngine(dataDir, { echo, claude: echo, codex: echo, antigravity: echo })
+  const engine = await startEngine(dataDir, adapters())
   onTestFinished(() => engine.close())
   const client = await connect(engine)
   const repository = temporaryRepository()
   const project = await client.request('project.add', { id: randomUUID(), path: repository })
   const create = (name: string, id: string = randomUUID()) =>
     client.request('workspace.create', { id, projectId: project.id, name })
-  return { dataDir, client, repository, project, create }
+  return { dataDir, client, repository, project, create, engine }
 }
 
 const git = (cwd: string, ...args: string[]) =>
@@ -88,4 +93,60 @@ test('the same login cannot be added twice', async () => {
   await expect(addAccount(client, 'claude', 'Again', home)).rejects.toThrow('already added as "Mine"')
   await addAccount(client, 'codex', 'Other agent', home)
   await expect(addAccount(client, 'claude', 'Typo', join(home, 'missing'))).rejects.toMatchObject({ code: 'not_found' })
+})
+
+test('the changes of a task are compared with where it started, also what is not committed', async () => {
+  const { client, repository, create } = await setup()
+  writeFileSync(join(repository, 'keep.txt'), 'a\nb\nc\n')
+  writeFileSync(join(repository, 'old name.txt'), 'the same text in more than a few words\n'.repeat(5))
+  writeFileSync(join(repository, 'gone.txt'), 'x\n')
+  git(repository, 'add', '--all')
+  git(repository, 'commit', '--quiet', '-m', 'Files')
+  const { id, path, base } = await create('Change')
+  expect(base).toBe(git(repository, 'rev-parse', 'HEAD'))
+  // The main branch goes on meanwhile. That is not a change of the task.
+  writeFileSync(join(repository, 'later.txt'), 'x\n')
+  git(repository, 'add', '--all')
+  git(repository, 'commit', '--quiet', '-m', 'Later')
+
+  writeFileSync(join(path, 'keep.txt'), 'a\nB\nc\nd\n')
+  git(path, 'mv', 'old name.txt', 'new name.txt')
+  git(path, 'rm', '--quiet', 'gone.txt')
+  git(path, '-c', 'user.name=T', '-c', 'user.email=t@example.com', 'commit', '--quiet', '-m', 'Agent')
+  writeFileSync(join(path, 'new.txt'), 'never committed\n')
+  writeFileSync(join(path, 'picture.png'), Buffer.from([0, 1, 2, 0, 255]))
+  const before = git(path, 'status', '--porcelain')
+
+  const { files, base: from } = await client.request('workspace.changes', { id })
+  expect(from).toBe(base)
+  expect(files.toSorted((a, b) => a.path.localeCompare(b.path))).toEqual([
+    { path: 'gone.txt', status: 'deleted', from: null, added: 0, removed: 1 },
+    { path: 'keep.txt', status: 'modified', from: null, added: 2, removed: 1 },
+    { path: 'new name.txt', status: 'renamed', from: 'old name.txt', added: 0, removed: 0 },
+    { path: 'new.txt', status: 'added', from: null, added: 1, removed: 0 },
+    { path: 'picture.png', status: 'added', from: null, added: null, removed: null },
+  ])
+  const { patch, isCut } = await client.request('workspace.diff', { id, path: 'keep.txt' })
+  expect(isCut).toBe(false)
+  expect(patch).toMatch(/-b\n\+B\n c\n\+d$/)
+  expect(patch).not.toContain('new.txt')
+  expect((await client.request('workspace.diff', { id })).patch).toContain('+never committed')
+  expect(git(path, 'status', '--porcelain')).toBe(before) // the index of the agent stays as it was
+})
+
+test('a workspace of an older version finds where it started', async () => {
+  const { dataDir, repository, create, engine } = await setup()
+  const { id, path } = await create('Older')
+  writeFileSync(join(path, 'new.txt'), 'x\n')
+  await engine.close()
+  const database = new Database(join(dataDir, 'data.db'))
+  database.prepare('update workspace set base = null').run()
+  database.close()
+  const again = await startEngine(dataDir, adapters())
+  onTestFinished(() => again.close())
+  const other = await connect(again)
+  expect((await other.request('workspace.list', {}))[0]?.base).toBeNull()
+  const { base, files } = await other.request('workspace.changes', { id })
+  expect(base).toBe(git(repository, 'rev-parse', 'HEAD'))
+  expect(files.map((f) => f.path)).toEqual(['new.txt'])
 })
