@@ -2,7 +2,7 @@ import type { AccountInfo, DecisionOption, TurnEvent } from '@vecdo/protocol'
 import { sql } from 'drizzle-orm'
 import { index, integer, primaryKey, sqliteTable, text, uniqueIndex } from 'drizzle-orm/sqlite-core'
 
-const FAMILIES = ['claude', 'codex', 'echo'] as const
+const FAMILIES = ['claude', 'codex', 'antigravity', 'echo'] as const
 
 /** One row per setting that was changed. */
 export const settings = sqliteTable('setting', {

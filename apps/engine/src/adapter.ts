@@ -38,6 +38,8 @@ export interface AgentRun {
 
 /** Everything specific to one CLI stays behind this interface. */
 export interface AgentAdapter {
+  /** The CLI keeps one login for the whole computer, so there can only be one account. */
+  readonly hasOneLogin?: boolean
   run(input: TurnInput): AgentRun
   /** Asks the CLI about the login. Must not use anything of the plan. */
   check(account: Account): Promise<AccountInfo>

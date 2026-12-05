@@ -31,7 +31,7 @@ async function setup({ delayMs = 0, accounts = ['Parrot', 'Magpie'], claude = ec
   git('-c', 'user.name=T', '-c', 'user.email=t@example.com', 'commit', '--quiet', '-m', 'First')
 
   const echo = echoAdapter({ delayMs })
-  const start = () => startEngine(join(folder, 'data'), { echo, claude, codex: echo })
+  const start = () => startEngine(join(folder, 'data'), { echo, claude, codex: echo, antigravity: echo })
   const engines = [await start()]
   onTestFinished(async () => {
     for (const engine of engines) await engine.close()

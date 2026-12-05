@@ -41,7 +41,11 @@ async function setup({ silenceMs = 60_000, repository = temporaryRepository() } 
     },
   }
   const start = async () => {
-    const engine = await startEngine(dataDir, { echo: adapter, claude: adapter, codex: adapter }, { silenceMs })
+    const engine = await startEngine(
+      dataDir,
+      { echo: adapter, claude: adapter, codex: adapter, antigravity: adapter },
+      { silenceMs },
+    )
     onTestFinished(() => engine.close())
     return { engine, client: await connect(engine) }
   }

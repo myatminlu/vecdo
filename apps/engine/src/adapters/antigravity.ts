@@ -1,0 +1,366 @@
+import { execFile } from 'node:child_process'
+import { existsSync, mkdirSync, writeFileSync } from 'node:fs'
+import { homedir } from 'node:os'
+import { join, relative } from 'node:path'
+import { promisify } from 'node:util'
+import type { Account, AccountInfo, AgentEvent, LimitWindow, ToolKind } from '@vecdo/protocol'
+import { type AgentAdapter, type AgentRun, CONVERSATION_LOST, type TurnInput } from '../adapter.ts'
+import { cleanEnv, findCli } from '../agent-process.ts'
+import type { Guard } from '../guard.ts'
+import { type Json, RpcError, RpcProcess } from '../rpc-process.ts'
+import { withoutWay } from '../shell.ts'
+import { TextBlocks } from './text.ts'
+
+const exec = promisify(execFile)
+
+interface Options {
+  guard: Guard
+  /** Every workspace gets a folder here for the settings and conversations of the CLI. */
+  rootDir: string
+  /** The CLI to start. Found automatically when empty. */
+  command?: string[]
+}
+
+const STOP_GRACE_MS = 5_000
+const CHECK_TIMEOUT_MS = 20_000
+const LOGIN_TIMEOUT_MS = 5 * 60_000
+const QUESTION_TOOL = 'ask_question'
+
+const AUTH_REQUIRED = -32000
+const INVALID_PARAMS = -32602
+
+/** For this session only, the settings of the user stay as they are. */
+const SETTINGS = {
+  // Credits cost money. Without this, the CLI takes over what is set in the Antigravity app.
+  useG1Credits: false,
+  toolPermission: 'request-review',
+  agentMode: '',
+  // The guard protects the files. Its sandbox and the one of the CLI cannot be used together.
+  enableTerminalSandbox: false,
+  allowNonWorkspaceAccess: true,
+  permissions: {
+    allow: ['read_file(*)', 'write_file(*)', 'read_url(*)'],
+    ask: ['command(*)'], // also when the project allows them
+  },
+}
+
+/**
+ * Antigravity through `agy acp`, the way Google offers for other apps. The login is in the keychain of the computer,
+ * so there is only one. Everything else is in a folder of ours.
+ */
+export class AntigravityAdapter implements AgentAdapter {
+  readonly hasOneLogin = true
+  readonly #options: Options
+
+  constructor(options: Options) {
+    this.#options = options
+  }
+
+  run(input: TurnInput): AgentRun {
+    const folder = join(this.#options.rootDir, input.cwd.replace(/[^a-zA-Z0-9]/g, '-'))
+    let server: RpcProcess | undefined
+    let cancel: (() => void) | undefined
+    const start = () => {
+      mkdirSync(folder, { recursive: true, mode: 0o700 })
+      // The CLI reads this with every message, so a change reaches conversations that are already running.
+      writeFileSync(join(folder, 'GEMINI.md'), input.instructions, { mode: 0o600 })
+      const command = [...this.#cli(), '--settings', JSON.stringify(SETTINGS), 'acp', '--gemini-dir', folder]
+      server = connect(this.#options.guard(command, [input.cwd, ...input.writable, folder]), input.cwd)
+      return server
+    }
+    return {
+      events: follow(start, input, folder, (how) => {
+        cancel = how
+      }),
+      stop() {
+        if (!cancel) server?.process.kill() // it has not heard the message yet
+        cancel?.()
+        setTimeout(() => server?.process.kill(), STOP_GRACE_MS).unref()
+      },
+    }
+  }
+
+  async check(_: Account): Promise<AccountInfo> {
+    const [file = '', ...args] = this.#cli()
+    const ask = async (...words: string[]) => {
+      const options = { cwd: homedir(), env: env(), timeout: CHECK_TIMEOUT_MS }
+      return (await exec(file, [...args, ...words], options)).stdout
+    }
+    try {
+      const [models, usage] = await Promise.all([ask('models'), ask('usage', '--json')])
+      return antigravityInfo(models, JSON.parse(usage))
+    } catch (error) {
+      const said = String((error as { stderr?: string }).stderr || error)
+      if (/sign in/i.test(said)) return { signedIn: false, email: null, plan: null, models: [], limits: [] }
+      if (/unexpected argument "usage"/.test(said)) throw new Error('It is too old. Update it with: agy update')
+      throw new Error(said.trim())
+    }
+  }
+
+  async login(_: Account): Promise<void> {
+    const server = connect([...this.#cli(), 'acp'], homedir())
+    const timer = setTimeout(() => server.process.kill(), LOGIN_TIMEOUT_MS)
+    const listening = server.listen(() => {})
+    try {
+      await initialize(server)
+      await server.call('authenticate', { methodId: 'oauth-personal' }) // opens the browser
+    } finally {
+      clearTimeout(timer)
+      await server.process.finish(2_000)
+      await listening
+    }
+  }
+
+  #cli(): string[] {
+    return this.#options.command ?? [findCli('agy')]
+  }
+}
+
+const connect = (command: string[], cwd: string) =>
+  new RpcProcess(command, { cwd, env: env(), header: { jsonrpc: '2.0' } })
+
+const initialize = (server: RpcProcess) =>
+  server.call('initialize', {
+    protocolVersion: 1,
+    clientInfo: { name: 'vecdo', title: 'Vecdo', version: '0.0.0' },
+    clientCapabilities: {
+      fs: { readTextFile: false, writeTextFile: false },
+      terminal: false,
+      elicitation: { form: {} }, // for the questions to the user
+    },
+  })
+
+/** Without variables that would use an API key instead of the login. */
+function env(): Record<string, string | undefined> {
+  return Object.fromEntries(Object.entries(cleanEnv({})).filter(([name]) => !/^(GEMINI|AGY|ANTIGRAVITY)_/.test(name)))
+}
+
+async function* follow(
+  start: () => RpcProcess,
+  input: TurnInput,
+  folder: string,
+  onCancel: (cancel: () => void) => void,
+): AsyncGenerator<AgentEvent> {
+  const server = start()
+  const parser = new AntigravityParser(input.cwd)
+  const refusals: string[] = []
+  const events: AgentEvent[] = []
+  let wake = () => {}
+  const push = (...more: AgentEvent[]) => {
+    events.push(...more)
+    wake()
+  }
+  let ended = false
+  let heard: (() => void) | undefined
+  server.onRequest = (message) => answerRequest(message, input, refusals)
+  const listening = server
+    .listen((line, { method, params }) => {
+      if (!line.includes('_chunk"')) input.log(line)
+      if (method !== 'session/update') return
+      heard?.()
+      push(...parser.parse(params.update))
+    })
+    .finally(() => {
+      ended = true
+      wake()
+    })
+
+  const work = async (): Promise<AgentEvent> => {
+    await initialize(server)
+    const known = input.session && existsSync(conversationFile(folder, input.session.id)) ? input.session.id : null
+    if (input.session && !known) push({ type: 'notice', text: CONVERSATION_LOST })
+    const place = { cwd: input.cwd, mcpServers: [] }
+    if (known) await server.call('session/resume', { ...place, sessionId: known })
+    const sessionId: string = known ?? (await server.call('session/new', place)).sessionId
+    await server.call('session/set_model', { sessionId, modelId: input.model }).catch((error) => {
+      throw error instanceof RpcError && error.code === INVALID_PARAMS ? new UnknownModel(error.message) : error
+    })
+    onCancel(() => server.notify('session/cancel', { sessionId }))
+    heard = () => {
+      heard = undefined
+      push({ type: 'session.started', nativeSessionId: sessionId })
+    }
+    let text = known ? input.text : input.withoutConversation + input.text
+    for (;;) {
+      const { stopReason } = await server.call('session/prompt', { sessionId, prompt: [{ type: 'text', text }] })
+      const end = parser.end(stopReason)
+      // After a refusal the agent ends without a word. What the user said about it is the next message.
+      text = refusals.splice(0).join('\n\n')
+      if (end.type !== 'turn.finished' || !text) return end
+    }
+  }
+  let problem: unknown
+  work().then(push, (error) => {
+    const reason = failureOf(error)
+    if (reason) return push({ type: 'turn.failed', reason, message: error.message })
+    problem = error
+    server.process.kill()
+  })
+
+  for (;;) {
+    const event = events.shift()
+    if (event?.type === 'turn.finished' || event?.type === 'turn.failed') {
+      // The conversation has to be completely on disk before another turn can continue it.
+      await server.process.finish()
+      await listening
+      yield event
+      return
+    }
+    if (event) yield event
+    else if (ended) throw problem ?? new Error(server.process.stderr.trim() || 'Antigravity ended without a result')
+    else await new Promise<void>((resolve) => (wake = resolve))
+  }
+}
+
+class UnknownModel extends Error {}
+
+function failureOf(error: unknown): 'auth' | 'model_unavailable' | 'other' | null {
+  if (error instanceof UnknownModel) return 'model_unavailable'
+  if (!(error instanceof RpcError)) return null
+  return error.code === AUTH_REQUIRED ? 'auth' : 'other'
+}
+
+const conversationFile = (folder: string, id: string) => join(folder, 'antigravity-cli/conversations', `${id}.db`)
+
+/** Antigravity wants to use a tool or ask the user something. */
+async function answerRequest({ method, params }: Json, { ask, permit }: TurnInput, refusals: string[]): Promise<Json> {
+  if (method === 'session/request_permission') {
+    const { kind, title, args } = params.toolCall
+    const choose = (wanted: string) => {
+      const option = params.options.find((o: Json) => o.kind === wanted) ?? params.options[0]
+      return { outcome: { outcome: 'selected', optionId: option.optionId } }
+    }
+    if (kind !== 'execute') return choose('allow_once') // the guard protects the files
+    const permission = await permit(args?.CommandLine ?? title ?? '', args?.Cwd)
+    if (permission.allowed) return choose('allow_once')
+    refusals.push(permission.message)
+    return choose('reject_once')
+  }
+  if (method === 'elicitation/create' && params.mode === 'form') {
+    const properties: [string, Json][] = Object.entries(params.requestedSchema.properties)
+    // Every question has a second field for an answer in own words.
+    const questions = properties.filter(
+      ([name]) => !(name.endsWith('_other') && name.slice(0, -6) in params.requestedSchema.properties),
+    )
+    const answers = questions.map(async ([name, schema]) => {
+      const choices: { const: string; title: string }[] =
+        schema.oneOf ?? schema.items?.anyOf ?? schema.items?.oneOf ?? []
+      const multiple = schema.type === 'array'
+      const options = choices.map(({ title }) => ({ label: title, description: null }))
+      const answer = await ask({ title: schema.title ?? params.message, detail: null, options, multiple })
+      const chosen = (multiple ? answer.split(', ') : [answer]).map(
+        (word) => choices.find((c) => c.title === word)?.const,
+      )
+      if (chosen.every((value) => value !== undefined)) return [name, multiple ? chosen : chosen[0]]
+      return [`${name}_other` in params.requestedSchema.properties ? `${name}_other` : name, answer]
+    })
+    return { action: 'accept', content: Object.fromEntries(await Promise.all(answers)) }
+  }
+  throw new Error(`Not supported by this client: ${method}`)
+}
+
+const KINDS: Record<string, ToolKind> = {
+  execute: 'command',
+  read: 'read',
+  edit: 'edit',
+  delete: 'edit',
+  move: 'edit',
+  search: 'search',
+  fetch: 'web',
+}
+
+/** Translates the updates of a session. */
+export class AntigravityParser {
+  readonly #cwd: string
+  readonly #blocks = new TextBlocks()
+  readonly #running = new Set<string>()
+  /** The CLI reports problems like something the agent says, and then ends as if all was well. */
+  #warning = ''
+
+  constructor(cwd: string) {
+    this.#cwd = cwd
+  }
+
+  parse(update: Json): AgentEvent[] {
+    switch (update.sessionUpdate) {
+      case 'agent_message_chunk': {
+        const before = this.#notTheEnd()
+        const text = update.content?.text ?? ''
+        if (/^\n⚠ /.test(text)) {
+          this.#warning = text
+          return before
+        }
+        return [...before, ...this.#blocks.delta(text)]
+      }
+      case 'tool_call': {
+        if (update.name === QUESTION_TOOL) return [] // the user sees the question itself
+        const { toolCallId: id, kind, title, locations } = update
+        this.#blocks.start()
+        this.#running.add(id)
+        const path = kind !== 'execute' && locations?.[0]?.path
+        const name = path ? relative(this.#cwd, path) : withoutWay(String(title), this.#cwd)
+        return [
+          ...this.#notTheEnd(),
+          { type: 'tool.started', id, kind: KINDS[kind] ?? 'other', title: name },
+          ...this.#finish(update),
+        ]
+      }
+      case 'tool_call_update':
+        return this.#finish(update)
+    }
+    return []
+  }
+
+  #finish({ toolCallId: id, status }: Json): AgentEvent[] {
+    if ((status !== 'completed' && status !== 'failed') || !this.#running.delete(id)) return []
+    return [{ type: 'tool.finished', id, ok: status === 'completed' }]
+  }
+
+  /** Something came after the warning, so it was one of the agent. */
+  #notTheEnd(): AgentEvent[] {
+    const text = this.#warning
+    this.#warning = ''
+    return this.#blocks.delta(text)
+  }
+
+  end(stopReason: string): AgentEvent {
+    this.#blocks.start()
+    const message = this.#warning.replace('⚠', '').trim()
+    this.#warning = ''
+    if (message) return { type: 'turn.failed', reason: /\bquota\b/i.test(message) ? 'limit' : 'other', message }
+    if (stopReason === 'end_turn') return { type: 'turn.finished' }
+    return { type: 'turn.failed', reason: 'other', message: ENDS[stopReason] ?? `It ended with "${stopReason}"` }
+  }
+}
+
+const ENDS: Record<string, string> = {
+  cancelled: 'Interrupted',
+  refusal: 'The model did not want to answer this',
+  max_tokens: 'The answer was too long for the model',
+  max_turn_requests: 'The agent needed too many steps',
+}
+
+const PERIODS: Record<string, LimitWindow['period']> = { '5h': 'session', weekly: 'week', monthly: 'month' }
+
+/** Translates what `agy models` and `agy usage --json` print. */
+export function antigravityInfo(modelList: string, usage: Json): AccountInfo {
+  const models = [...modelList.matchAll(/^([\w.-]+)\t(.+)$/gm)].map(([, id = '', name = ''], n) => ({
+    ...{ id, name, isDefault: n === 0 },
+  }))
+  const limits = (usage.command?.data?.groups ?? []).flatMap((group: Json) => {
+    // Like "Claude and GPT models". A limit counts for the models with these words in their name.
+    const words: string[] = group.name.replace(/ models$/i, '').split(/ and |, /)
+    const used = words.filter((word) => models.some(({ id }) => id.includes(word.toLowerCase())))
+    return used.flatMap((model) =>
+      group.buckets
+        .filter((bucket: Json) => !bucket.disabled)
+        .map((bucket: Json) => ({
+          period: PERIODS[bucket.window] ?? 'other',
+          model,
+          usedPercent: 100 - bucket.remaining_fraction * 100,
+          resetsAt: bucket.reset_time ? Date.parse(bucket.reset_time) : null,
+        })),
+    )
+  })
+  return { signedIn: true, email: null, plan: null, models, limits }
+}

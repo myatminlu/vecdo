@@ -247,7 +247,7 @@ function forget(dataDir: string): void {
     if (family === 'claude') {
       const projects = join(home ?? join(homedir(), '.claude'), 'projects')
       for (const name of readdirSync(projects)) if (name.includes(basename(dataDir))) unlinkSync(join(projects, name))
-    } else {
+    } else if (family === 'codex') {
       const root = join(home ?? join(homedir(), '.codex'), 'sessions')
       const env = cleanEnv(home ? { CODEX_HOME: home } : {})
       for (const file of globSync(join(root, '*/*/*/rollout-*.jsonl')).sort().slice(-200)) {

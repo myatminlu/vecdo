@@ -94,11 +94,16 @@ export const PERMISSION = { once: 'Allow', forTask: 'Allow for this task', no: "
 // ---- Objects ----
 
 /** Which agent an account belongs to. "echo" only repeats the message, for tests and UI work. */
-export const Family = z.enum(['claude', 'codex', 'echo'])
+export const Family = z.enum(['claude', 'codex', 'antigravity', 'echo'])
 export type Family = z.infer<typeof Family>
 
 /** What the user calls the agents. */
-export const FAMILY_NAMES: Record<Family, string> = { claude: 'Claude', codex: 'Codex', echo: 'Echo' }
+export const FAMILY_NAMES: Record<Family, string> = {
+  claude: 'Claude',
+  codex: 'Codex',
+  antigravity: 'Antigravity',
+  echo: 'Echo',
+}
 
 /** How much of a plan is used in one period. */
 export const LimitWindow = z.object({

@@ -10,7 +10,7 @@ Read `README.md` for the layout. Run `pnpm check` before you say something is do
 - Clients create the ids. Repeating a request must not repeat the work.
 - The app never reads or stores Claude, ChatGPT or Google login tokens. Sign-in happens in the official CLIs.
 - Plans, models and limits come from the official CLIs too. Nothing is sent to a provider in another way.
-- Going on with another account at a limit stays off until the user turns it on. Another family, another model or an API key is never chosen without asking.
+- Going on with another account at a limit stays off until the user turns it on. Another family, another model or an API key is never chosen without asking. Nothing that costs money, like the AI credits of Antigravity, is used without asking either.
 - Agents always start through the data guard in `apps/engine/src/guard.ts`. There is no switch to run without it.
 - An adapter calls `permit` before every command an agent runs, and `ask` for every question. The user can always answer in their own words.
 - What the engine says to agents is in `apps/engine/src/instructions.ts`. `brief.md`, `progress.md`, `conversation.md`, `decisions.md` and `tasks.md` are made from the database, never from what an agent claims.

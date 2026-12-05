@@ -3,8 +3,9 @@ import { existsSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSyn
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import type { EngineClient } from '@vecdo/client'
-import type { ChatEvent, Decision, Family, TurnEvent } from '@vecdo/protocol'
+import { type ChatEvent, type Decision, type Family, percentLeft, type TurnEvent } from '@vecdo/protocol'
 import { expect, onTestFinished, test, vi } from 'vitest'
+import { AntigravityAdapter } from '../src/adapters/antigravity.ts'
 import { ClaudeAdapter, claudeInfo, claudeParser } from '../src/adapters/claude.ts'
 import { CodexAdapter, codexParser } from '../src/adapters/codex.ts'
 import { echoAdapter } from '../src/adapters/echo.ts'
@@ -20,6 +21,9 @@ async function setup() {
   const engine = await startEngine(join(folder, 'data'), {
     claude: new ClaudeAdapter({ guard, historyDir: join(folder, 'data/history'), command: fake('claude') }),
     codex: new CodexAdapter({ guard, command: fake('codex') }),
+    antigravity: new AntigravityAdapter({
+      ...{ guard, rootDir: join(folder, 'data/antigravity'), command: fake('antigravity') },
+    }),
     echo: echoAdapter(),
   })
   onTestFinished(() => engine.close())
@@ -58,6 +62,8 @@ test.each(['claude', 'codex'] as const)('%s: a second account continues the conv
 test.each([
   ['claude', 'codex'],
   ['codex', 'claude'],
+  ['claude', 'antigravity'],
+  ['antigravity', 'codex'],
 ] as const)('a chat moves from %s to %s and back', async (first, second) => {
   const { account, workspace, say } = await setup()
   const [here, there] = [await account(first, 'one'), await account(second, 'one')]
@@ -89,24 +95,27 @@ test('a second account of the new agent gets its conversation, not the one of th
   expect((await say(await account('codex', 'two'), 'c')).text).toBe(`${text}|c`)
 })
 
-test.each(['claude', 'codex'] as const)('%s: a reached limit is reported as such', async (family) => {
+test.each(['claude', 'codex', 'antigravity'] as const)('%s: a reached limit is reported as such', async (family) => {
   const { account, say } = await setup()
   expect((await say(await account(family, 'one'), 'limit')).end).toMatchObject({ type: 'turn.failed', reason: 'limit' })
 })
 
-test.each(['claude', 'codex'] as const)('%s: a turn can be stopped, and the chat goes on', async (family) => {
-  const { client, account, chat, events, say } = await setup()
-  const accountId = await account(family, 'one')
-  await say(accountId, 'a')
-  const id = randomUUID()
-  await client.request('turn.start', { id, chatId: chat.id, accountId, model: 'any', text: 'wait' })
-  await new Promise((resolve) => setTimeout(resolve, 500))
-  const before = Date.now()
-  expect((await client.request('turn.stop', { id })).status).toBe('stopped')
-  expect(Date.now() - before).toBeLessThan(4_500) // it listened, so it was not killed
-  await ended(events, 2)
-  expect(events.at(-1)?.event).toEqual({ type: 'turn.stopped', by: 'user' })
-})
+test.each(['claude', 'codex', 'antigravity'] as const)(
+  '%s: a turn can be stopped, and the chat goes on',
+  async (family) => {
+    const { client, account, chat, events, say } = await setup()
+    const accountId = await account(family, 'one')
+    await say(accountId, 'a')
+    const id = randomUUID()
+    await client.request('turn.start', { id, chatId: chat.id, accountId, model: 'any', text: 'wait' })
+    await new Promise((resolve) => setTimeout(resolve, 500))
+    const before = Date.now()
+    expect((await client.request('turn.stop', { id })).status).toBe('stopped')
+    expect(Date.now() - before).toBeLessThan(4_500) // it listened, so it was not killed
+    await ended(events, 2)
+    expect(events.at(-1)?.event).toEqual({ type: 'turn.stopped', by: 'user' })
+  },
+)
 
 test.each(['claude', 'codex'] as const)(
   '%s: a stop at any moment of the start works and loses nothing',
@@ -140,6 +149,7 @@ test.each(['claude', 'codex'] as const)(
 test.each([
   ['claude', 'data/history'],
   ['codex', 'codex-one/sessions'],
+  ['antigravity', 'data/antigravity'],
 ] as const)(
   '%s: when the conversation is gone, the agent reads the notes and the user hears about it',
   async (family, history) => {
@@ -263,20 +273,23 @@ test('codex: a turn that only waits for an answer can be stopped', async () => {
   expect(Date.now() - before).toBeLessThan(4_500)
 })
 
-test.each(['claude', 'codex'] as const)('%s: only commands that matter wait for the user', async (family) => {
-  const { client, account, say } = await setup()
-  const id = await account(family, 'one')
-  const asked = answering(client, 'Allow', 'Not before Monday', "Don't allow")
-  expect((await say(id, 'run npm test && rm -rf dist')).text).toBe('it ran')
-  expect(asked).toHaveLength(0)
-  expect((await say(id, 'run git push')).text).toBe('it ran')
-  expect(asked[0]).toMatchObject({ category: 'push', title: 'Push to the server?', detail: 'git push' })
-  const refused = (await say(id, 'run git push')).text
-  expect(refused).toContain('The user did not allow this. They said: Not before Monday')
-  expect(refused).not.toContain('Nothing of this command has run')
-  const together = (await say(id, 'run git commit -m Price && git push')).text
-  expect(together).toContain('Nothing of this command has run. Run its other parts without it.')
-})
+test.each(['claude', 'codex', 'antigravity'] as const)(
+  '%s: only commands that matter wait for the user',
+  async (family) => {
+    const { client, account, say } = await setup()
+    const id = await account(family, 'one')
+    const asked = answering(client, 'Allow', 'Not before Monday', "Don't allow")
+    expect((await say(id, 'run npm test && rm -rf dist')).text).toBe('it ran')
+    expect(asked).toHaveLength(0)
+    expect((await say(id, 'run git push')).text).toBe('it ran')
+    expect(asked[0]).toMatchObject({ category: 'push', title: 'Push to the server?', detail: 'git push' })
+    const refused = (await say(id, 'run git push')).text
+    expect(refused).toContain('The user did not allow this. They said: Not before Monday')
+    expect(refused).not.toContain('Nothing of this command has run')
+    const together = (await say(id, 'run git commit -m Price && git push')).text
+    expect(together).toContain('Nothing of this command has run. Run its other parts without it.')
+  },
+)
 
 test('codex: a command is judged in the folder it runs in', async () => {
   const { client, account, say } = await setup()
@@ -580,4 +593,90 @@ test('claude: a limit for one model is told apart from the general one', () => {
     { period: 'week', model: null, usedPercent: 0.6, resetsAt: Date.parse(resets_at) },
     { period: 'week', model: 'Fable', usedPercent: 1.2, resetsAt: Date.parse(resets_at) },
   ])
+})
+
+test('antigravity: questions with choices, several choices and own words', async () => {
+  const { client, account, say } = await setup()
+  const id = await account('antigravity', 'one')
+  const answers: Record<string, string> = {
+    'Which currency?': 'Neither, use kyat',
+    'Which days?': 'Mon, Wed',
+    'Which size?': 'L',
+  }
+  client.onDecision(({ id, status, title }) => {
+    if (status === 'waiting') client.request('decision.answer', { id, answer: answers[title] ?? '' })
+  })
+  const { text, events } = await say(id, 'question')
+  expect(JSON.parse(text)).toEqual({ q1_other: 'Neither, use kyat', q2: ['1', '3'], q3: '2' })
+  expect(events.map(({ event }) => event.type)).not.toContain('tool.started') // the user sees the question itself
+})
+
+test('antigravity: instructions are up to date in every turn, credits and its own sandbox are off', async () => {
+  const { client, account, project, say } = await setup()
+  const id = await account('antigravity', 'one')
+  const first = JSON.parse((await say(id, 'settings')).text)
+  expect(first).toMatchObject({
+    settings: { useG1Credits: false, enableTerminalSandbox: false, permissions: { ask: ['command(*)'] } },
+    model: 'any',
+  })
+  expect(first.rules).toContain('.context/task/brief.md')
+  await client.request('context.write', { projectId: project.id, name: 'rules.md', text: 'Use tabs.' })
+  // In front of the message the change is said as well, for the other agents.
+  const { text } = await say(id, 'a')
+  expect(text).toContain('Use tabs.')
+})
+
+test('antigravity: a warning of the agent itself is not the end', async () => {
+  const { account, say } = await setup()
+  const { text, end } = await say(await account('antigravity', 'one'), 'warn')
+  expect(end).toEqual({ type: 'turn.finished' })
+  expect(text).toBe('\n⚠ This is dangerous.\nBut it is done.')
+})
+
+test('antigravity: the failures of the start', async () => {
+  const { client, account, chat, events } = await setup()
+  const accountId = await account('antigravity', 'one')
+  await client.request('turn.start', { id: randomUUID(), chatId: chat.id, accountId, model: 'unknown', text: 'a' })
+  await ended(events, 1)
+  expect(events.at(-1)?.event).toMatchObject({ type: 'turn.failed', reason: 'model_unavailable' })
+  vi.stubEnv('FAKE_LOGIN', 'signed out')
+  onTestFinished(() => void vi.unstubAllEnvs())
+  await client.request('turn.start', { id: randomUUID(), chatId: chat.id, accountId, model: 'any', text: 'b' })
+  await ended(events, 2)
+  expect(events.at(-1)?.event).toMatchObject({ type: 'turn.failed', reason: 'auth' })
+  expect((await client.request('account.check', { id: accountId })).info?.signedIn).toBe(false)
+})
+
+test('antigravity: models and limits come from the CLI, and there is one login', async () => {
+  const { client, account } = await setup()
+  const id = await account('antigravity', 'one')
+  const { info, home } = await client.request('account.check', { id })
+  expect(home).toBeNull()
+  expect(info).toMatchObject({
+    signedIn: true,
+    models: [
+      { id: 'gemini-4-neon-high', name: 'Gemini 4 Neon (High)', isDefault: true },
+      { id: 'claude-opus-5-5-low', name: 'Claude Opus 5.5 (Low)', isDefault: false },
+    ],
+  })
+  const resetsAt = Date.parse('2099-01-01T00:00:00Z')
+  expect(info?.limits).toEqual([
+    { period: 'week', model: 'Gemini', usedPercent: 75, resetsAt },
+    { period: 'session', model: 'Gemini', usedPercent: 0, resetsAt },
+    { period: 'week', model: 'Claude', usedPercent: 100, resetsAt }, // there is no GPT model
+  ])
+  expect(percentLeft(info?.limits ?? [], 'gemini-4-neon-high')).toBe(25)
+  expect(percentLeft(info?.limits ?? [], 'claude-opus-5-5-low')).toBe(0)
+  await expect(account('antigravity', 'two')).rejects.toThrow('Antigravity has one login for this computer')
+})
+
+test('antigravity: only its own folder is open, and no API key reaches it', async () => {
+  vi.stubEnv('GEMINI_API_KEY', 'costs money')
+  onTestFinished(() => void vi.unstubAllEnvs())
+  const { folder, guard, account, workspace, project, say } = await setup()
+  expect((await say(await account('antigravity', 'one'), 'environment')).text).toBe('')
+  const [, writable] = guard.mock.lastCall ?? []
+  const own = join(folder, 'data/antigravity', workspace.path.replace(/[^a-zA-Z0-9]/g, '-'))
+  const notes = realpathSync(join(workspace.path, '.context/task'))
+  expect(writable).toEqual([workspace.path, join(project.path, '.git'), notes, own])
 })
