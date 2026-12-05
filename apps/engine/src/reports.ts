@@ -1,5 +1,6 @@
 import type { Decision, Turn, TurnEvent, Workspace } from '@vecdo/protocol'
 import { CONTINUE } from '@vecdo/protocol'
+import { aboutLines } from './instructions.ts'
 
 // The notes that the engine writes from its work log. They are made anew every time, so they are never out of date.
 
@@ -12,7 +13,7 @@ const COMMANDS = 20
 export function brief(turns: Turn[], decisions: Decision[]): string {
   const messages = turns
     .filter(({ text }) => text !== CONTINUE)
-    .map(({ createdAt, text }) => ({ at: createdAt, text: `## ${time(createdAt)}\n${cut(text, LONG)}` }))
+    .map((turn) => ({ at: turn.createdAt, text: `## ${time(turn.createdAt)}\n${cut(said(turn), LONG)}` }))
   const answers = decisions
     .filter(({ status, category }) => status === 'answered' && category === 'question')
     .map((d) => ({ at: d.createdAt, text: `## ${time(d.createdAt)}, answer to "${oneLine(d.title)}"\n${d.answer}` }))
@@ -35,7 +36,7 @@ export function progress(turns: DoneTurn[], now: { branch: string; changed: stri
     const undone = events.some((event) => event.type === 'turn.undone')
     return [
       `## ${n + 1}. ${time(turn.createdAt)}, ${who}, ${undone ? 'undone by the user' : turn.status}`,
-      `Asked: ${cut(oneLine(turn.text), 300)}`,
+      `Asked: ${cut(oneLine(said(turn)), 300)}`,
       list('Commits', commits),
       detailed && list('Commands', commandsIn(events)),
       list('Checks run by Vecdo', checksIn(events)),
@@ -55,7 +56,7 @@ export function conversation(turns: DoneTurn[]): string {
   for (const [n, { turn, who, events }] of [...turns.entries()].reverse()) {
     const undone = events.some((event) => event.type === 'turn.undone')
     const title = `## ${n + 1}. ${time(turn.createdAt)}, ${who}, ${undone ? 'undone by the user' : turn.status}`
-    const text = [`**User:** ${cut(turn.text, LONG)}`, ...saidIn(events)].join('\n\n')
+    const text = [`**User:** ${cut(said(turn), LONG)}`, ...saidIn(events)].join('\n\n')
     const isCut = text.length > space
     if (isCut && space < LONG) break
     parts.unshift(`${title}\n\n${isCut ? `… ${text.slice(-space)}` : text}`)
@@ -66,6 +67,9 @@ export function conversation(turns: DoneTurn[]): string {
     parts.length < turns.length || space < 0 ? ' The beginning is left out, brief.md and progress.md have it.' : ''
   return page('What was said in this task', `Newest last.${hint}`, parts)
 }
+
+/** What the user wrote, with the lines of a file it is about. */
+const said = ({ text, about }: Pick<Turn, 'text' | 'about'>) => (about ? `(About ${aboutLines(about)}) ${text}` : text)
 
 /** The words of the agent, what it did, and what it asked. */
 function saidIn(events: TurnEvent[]): string[] {

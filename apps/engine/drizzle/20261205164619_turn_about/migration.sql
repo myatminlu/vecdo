@@ -1,0 +1,1 @@
+ALTER TABLE `turn` ADD `about` text;

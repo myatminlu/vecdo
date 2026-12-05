@@ -1,6 +1,7 @@
 import { styleText } from 'node:util'
 import type { EngineClient } from '@vecdo/client'
 import {
+  type About,
   type Account,
   type Agent,
   type ChatEvent,
@@ -188,6 +189,9 @@ export function describeFoundChats(chats: FoundChat[]): string[] {
   )
 }
 
+/** The lines of a file that a message is about, like "src/page.tsx 5–8". */
+export const describeAbout = ({ path, from, to }: About) => `${path} ${from === to ? from : `${from}–${to}`}`
+
 /** How full the context window of a chat is, like "180k of 1M used, 82% left". */
 export function describeContext({ usedTokens, windowTokens }: { usedTokens: number; windowTokens: number | null }) {
   const tokens = (n: number) =>
@@ -276,7 +280,7 @@ export class Transcript {
       case 'turn.started':
         this.#cost = 0
         this.#line(
-          `\n${bold(`> ${event.text}`)}\n${dim([this.#name(event.accountId), event.model, event.effort].filter(Boolean).join(', '))}\n`,
+          `\n${event.about ? `${dim(describeAbout(event.about))}\n` : ''}${bold(`> ${event.text}`)}\n${dim([this.#name(event.accountId), event.model, event.effort].filter(Boolean).join(', '))}\n`,
         )
         break
       case 'text.delta':

@@ -1,6 +1,6 @@
 import { Container, Markdown, Spacer, Text } from '@earendil-works/pi-tui'
 import { type ChatEvent, EFFORT_NAMES, type Effort, type TurnEvent } from '@vecdo/protocol'
-import { dollars, lastLines, VERBS } from '../print.ts'
+import { describeAbout, dollars, lastLines, VERBS } from '../print.ts'
 import { Lines, spokenText } from './parts.ts'
 import { amber, blue, bold, green, markdownTheme, quiet, red } from './theme.ts'
 
@@ -60,6 +60,8 @@ export class Transcript extends Container {
       case 'turn.started': {
         this.#startedAt = at
         this.#cost = 0
+        // Above the message, like in the composer of the app.
+        if (event.about) this.#add(new Text(quiet(describeAbout(event.about)), 3, 0))
         this.#add(spokenText(event.text))
         this.#changeWho(event.accountId, event.model, event.effort)
         break

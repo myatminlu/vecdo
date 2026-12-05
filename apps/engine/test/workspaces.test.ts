@@ -1,6 +1,6 @@
 import { execFileSync } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
-import { existsSync, renameSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, renameSync, symlinkSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import Database from 'better-sqlite3'
 import { expect, onTestFinished, test } from 'vitest'
@@ -135,6 +135,83 @@ test('the changes of a task are compared with where it started, also what is not
   expect(patch).not.toContain('new.txt')
   expect((await client.request('workspace.diff', { id })).patch).toContain('+never committed')
   expect(git(path, 'status', '--porcelain')).toBe(before) // the index of the agent stays as it was
+})
+
+test('the files of a task, one folder at a time, without what git leaves out', async () => {
+  const { client, repository, create } = await setup()
+  mkdirSync(join(repository, 'src/deep'), { recursive: true })
+  writeFileSync(join(repository, 'src/a.ts'), 'a\n')
+  writeFileSync(join(repository, 'src/deep/b.ts'), 'b\n')
+  mkdirSync(join(repository, 'docs'))
+  writeFileSync(join(repository, 'docs/gone.md'), 'gone\n')
+  writeFileSync(join(repository, 'docs/stays.md'), 'stays\n')
+  writeFileSync(join(repository, '.gitignore'), '.env\nbuild/\n')
+  git(repository, 'add', '--all')
+  git(repository, 'commit', '--quiet', '-m', 'Files')
+  const { id, path } = await create('Files')
+  writeFileSync(join(path, '.env'), 'SECRET=1\n')
+  mkdirSync(join(path, 'build'))
+  writeFileSync(join(path, 'build/out.js'), 'x\n')
+  writeFileSync(join(path, 'src/deep/b.ts'), 'changed\n')
+  git(path, 'rm', '--quiet', 'docs/gone.md')
+  writeFileSync(join(path, 'new.txt'), 'never committed\n')
+  const before = git(path, 'status', '--porcelain')
+
+  // Folders first. A folder is changed when something in it is, also a file that is gone.
+  expect(await client.request('workspace.files', { id })).toEqual([
+    { name: 'docs', kind: 'folder', changed: true },
+    { name: 'src', kind: 'folder', changed: true },
+    { name: '.gitignore', kind: 'file', changed: false },
+    { name: 'README.md', kind: 'file', changed: false },
+    { name: 'new.txt', kind: 'file', changed: true },
+  ])
+  expect(await client.request('workspace.files', { id, path: 'src/' })).toEqual([
+    { name: 'deep', kind: 'folder', changed: true },
+    { name: 'a.ts', kind: 'file', changed: false },
+  ])
+  expect(await client.request('workspace.files', { id, path: './docs' })).toEqual([
+    { name: 'stays.md', kind: 'file', changed: false },
+  ])
+  await expect(client.request('workspace.files', { id, path: 'build' })).rejects.toThrow('The task has no folder build')
+  await expect(client.request('workspace.files', { id, path: 'src/a.ts' })).rejects.toThrow('no folder')
+  await expect(client.request('workspace.files', { id, path: '../' })).rejects.toThrow('A path inside the task')
+  expect(git(path, 'status', '--porcelain')).toBe(before) // the index of the agent stays as it was
+})
+
+test('a file of a task is read as it is now, and nothing that git leaves out', async () => {
+  const { client, repository, create } = await setup()
+  writeFileSync(join(repository, '.gitignore'), '.env\n')
+  git(repository, 'add', '--all')
+  git(repository, 'commit', '--quiet', '-m', 'Ignore')
+  const { id, path } = await create('Read')
+  writeFileSync(join(path, 'README.md'), '# Changed, not committed\n')
+  writeFileSync(join(path, '.env'), 'SECRET=1\n')
+  writeFileSync(join(path, 'picture.png'), Buffer.from([137, 80, 78, 71, 0, 1, 2]))
+  writeFileSync(join(path, 'long.txt'), 'ä line of text\n'.repeat(40_000))
+  symlinkSync('README.md', join(path, 'link'))
+
+  expect(await client.request('workspace.read', { id, path: 'README.md' })).toEqual({
+    text: '# Changed, not committed\n',
+    isCut: false,
+  })
+  expect(await client.request('workspace.read', { id, path: 'picture.png' })).toEqual({ text: null, isCut: false })
+  expect(await client.request('workspace.read', { id, path: 'link' })).toEqual({ text: null, isCut: false })
+  // A long file ends with its last whole line.
+  const long = await client.request('workspace.read', { id, path: 'long.txt' })
+  expect(long.isCut).toBe(true)
+  expect(long.text?.length).toBeGreaterThan(300_000)
+  expect(long.text).toMatch(/^(ä line of text\n)+$/)
+  // Secrets that git leaves out, the git folder and files outside of the task cannot be read.
+  for (const hidden of ['.env', '.git/config', 'nothing.txt']) {
+    await expect(client.request('workspace.read', { id, path: hidden })).rejects.toThrow(
+      `The task has no file ${hidden}`,
+    )
+  }
+  await expect(client.request('workspace.read', { id, path: '../../etc/passwd' })).rejects.toThrow(
+    'A path inside the task',
+  )
+  await expect(client.request('workspace.read', { id, path: '/etc/passwd' })).rejects.toThrow('A path inside the task')
+  await expect(client.request('workspace.read', { id, path: '.' })).rejects.toThrow('The task has no file')
 })
 
 test('a workspace of an older version finds where it started', async () => {

@@ -10,6 +10,18 @@ const Id = z.uuid()
 const Name = z.string().trim().min(1).max(200)
 const Secret = z.string().trim().min(1).max(500)
 const Budget = z.number().positive().max(100_000)
+/** A path inside a task, like `src/page.tsx`. Never one outside of it. */
+const TaskPath = z
+  .string()
+  .min(1)
+  .max(1_000)
+  .refine((path) => !path.startsWith('/') && !path.split('/').includes('..'), 'A path inside the task')
+
+/** Lines of a file in a task that a message is about, numbered as the file is now. */
+export const About = z
+  .object({ path: TaskPath, from: z.int().positive(), to: z.int().positive() })
+  .refine(({ from, to }) => from <= to, 'The first line comes before the last')
+export type About = z.infer<typeof About>
 
 // ---- Events ----
 
@@ -69,6 +81,8 @@ export const TurnEvent = z.discriminatedUnion('type', [
     model: z.string(),
     effort: Effort.nullable().optional(),
     text: z.string(),
+    /** So that the chat shows which lines the message is about. */
+    about: About.nullable().optional(),
   }),
   // "engine" means the engine was shut down or crashed while the turn was running.
   z.object({ type: z.literal('turn.stopped'), by: z.enum(['user', 'engine']) }),
@@ -359,6 +373,15 @@ export const Workspace = z.object({
 })
 export type Workspace = z.infer<typeof Workspace>
 
+/** A file or folder in one folder of a task. */
+export const FileEntry = z.object({
+  name: z.string(),
+  kind: z.enum(['file', 'folder']),
+  /** Changed since the task started, like in `workspace.changes`. A folder is changed when something in it is. */
+  changed: z.boolean(),
+})
+export type FileEntry = z.infer<typeof FileEntry>
+
 /** A file that a task has changed, compared with the commit it started from. */
 export const FileChange = z.object({
   path: z.string(),
@@ -379,6 +402,8 @@ export const Turn = z.object({
   /** `null` when the CLI decided. */
   effort: Effort.nullable(),
   text: z.string(),
+  /** The lines of a file that the message is about. */
+  about: About.nullable(),
   /** `stopped` by the user, `interrupted` by the end of the engine or the computer. */
   status: z.enum(['running', 'finished', 'failed', 'stopped', 'interrupted']),
   createdAt: z.int(),
@@ -609,6 +634,16 @@ export const methods = {
     params: z.object({ id: Id, path: z.string().optional() }),
     result: z.object({ patch: z.string(), isCut: z.boolean() }),
   },
+  /** What is in one folder of a task, folders first, without what `.gitignore` leaves out. Without `path` its top. */
+  'workspace.files': { params: z.object({ id: Id, path: TaskPath.optional() }), result: z.array(FileEntry) },
+  /**
+   * The text of one file of a task as it is now, `null` for a file that is not text. A very long one is cut. Only what
+   * `workspace.files` lists can be read.
+   */
+  'workspace.read': {
+    params: z.object({ id: Id, path: TaskPath }),
+    result: z.object({ text: z.string().nullable(), isCut: z.boolean() }),
+  },
   /**
    * Puts what a task of a folder without git has changed into the folder: only the files it changed. A file that was
    * changed in the folder too is a conflict, and nothing is written while one is open: `keep` says for each which version
@@ -632,6 +667,8 @@ export const methods = {
       /** Without it the CLI decides. */
       effort: Effort.nullable().optional(),
       text: z.string().min(1),
+      /** A question about lines of a file. The agent is told which ones, and the chat shows them. */
+      about: About.nullable().optional(),
     }),
     result: Turn,
   },

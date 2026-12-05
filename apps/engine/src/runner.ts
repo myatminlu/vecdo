@@ -21,6 +21,7 @@ import type { Decisions } from './decisions.ts'
 import type { Guard } from './guard.ts'
 import type { Hub } from './hub.ts'
 import {
+  askedAbout,
   CHECKS_AGAIN,
   CHECKS_STOP,
   checksFailed,
@@ -179,7 +180,7 @@ export class Runner {
       this.#store.findSession(params.chatId, account.family) ??
       this.#store.continued(params.chatId, account.family) ??
       null
-    const text = this.#before(params.chatId, session) + params.text
+    const text = this.#before(params.chatId, session) + askedAbout({ text: params.text, about: params.about ?? null })
 
     const turn = this.#store.startTurn(params)
     this.#store.noteUse(account, params.model, params.effort ?? null)
@@ -517,7 +518,7 @@ export class Runner {
   #asked(turn: Turn): string {
     const { workspaceId } = this.#store.getChat(turn.chatId)
     const first = this.#store.listTurns(workspaceId).find(({ chatId }) => chatId === turn.chatId)
-    const texts = [first?.text, turn.text].filter((text): text is string => Boolean(text) && text !== CONTINUE)
+    const texts = [first ?? turn, turn].filter(({ text }) => text && text !== CONTINUE).map(askedAbout)
     return [...new Set(texts)].join('\n\nThen the user wrote:\n') || turn.text
   }
 

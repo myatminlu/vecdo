@@ -1,4 +1,4 @@
-import type { AccountInfo, Check, DecisionOption, FoundChat, TurnEvent } from '@vecdo/protocol'
+import type { About, AccountInfo, Check, DecisionOption, FoundChat, TurnEvent } from '@vecdo/protocol'
 import { sql } from 'drizzle-orm'
 import { index, integer, primaryKey, real, sqliteTable, text, uniqueIndex } from 'drizzle-orm/sqlite-core'
 
@@ -98,6 +98,8 @@ export const turns = sqliteTable(
     model: text().notNull(),
     effort: text({ enum: ['low', 'medium', 'high', 'xhigh', 'max'] }),
     text: text().notNull(),
+    /** The lines of a file that the message is about. */
+    about: text({ mode: 'json' }).$type<About>(),
     status: text({ enum: ['running', 'finished', 'failed', 'stopped', 'interrupted'] }).notNull(),
     createdAt: integer('created_at').notNull(),
     endedAt: integer('ended_at'),

@@ -1,4 +1,4 @@
-import { execFile } from 'node:child_process'
+import { execFile, spawn } from 'node:child_process'
 import {
   chmodSync,
   existsSync,
@@ -12,9 +12,17 @@ import {
 } from 'node:fs'
 import { mkdir } from 'node:fs/promises'
 import { homedir } from 'node:os'
-import { basename, dirname, join, resolve, sep } from 'node:path'
+import { basename, dirname, join, posix, resolve, sep } from 'node:path'
 import { promisify } from 'node:util'
-import { type FileChange, type Params, type Project, RequestError, type Result, type Workspace } from '@vecdo/protocol'
+import {
+  type FileChange,
+  type FileEntry,
+  type Params,
+  type Project,
+  RequestError,
+  type Result,
+  type Workspace,
+} from '@vecdo/protocol'
 import { type Backups, currentTree, US } from './backups.ts'
 import type { Store } from './store.ts'
 
@@ -22,6 +30,10 @@ const exec = promisify(execFile)
 
 const SLUG_LENGTH = 24
 const MAX_PATCH = 400_000
+/** Bytes of a file that `read` gives at most. */
+const MAX_READ = 400_000
+/** Where git looks for a zero byte to tell that a file is not text. */
+const TEXT_CHECK = 8_000
 /** The branch in Vecdo's history of a folder without git that has the folder as it was each time. */
 const FOLDER = 'vecdo/folder'
 /** Left out of the history of a folder without git, like the packages of a project, which a task installs itself. */
@@ -208,6 +220,51 @@ export class Workspaces {
     })
   }
 
+  /** What is in one folder of the task now, from the same tree as `changes`, so what .gitignore leaves out is not there. */
+  files(id: string, folder?: string): Promise<FileEntry[]> {
+    const inside = inTask(folder)
+    return this.#compare(id, async (path, base, tree) => {
+      const [entries, changes] = await Promise.all([
+        listing(path, tree, inside),
+        git(path, 'diff', '--name-only', '-z', '--no-renames', base, tree),
+      ])
+      const changed = changes.split('\0').filter(Boolean)
+      const files = new Set(changed)
+      const listed: FileEntry[] = entries.map(({ name, type }) => {
+        const full = inside ? `${inside}/${name}` : name
+        // A submodule is a folder of its own repository.
+        return type === 'blob'
+          ? { name, kind: 'file', changed: files.has(full) }
+          : { name, kind: 'folder', changed: changed.some((file) => file.startsWith(`${full}/`)) }
+      })
+      return listed.sort((a, b) => Number(b.kind === 'folder') - Number(a.kind === 'folder'))
+    })
+  }
+
+  /**
+   * The text of one file of the task now, from the same tree as `files`. So nothing that .gitignore leaves out, like
+   * `.env`, nothing in `.git` and nothing outside of the task can be read. `null` for a file that is not text.
+   */
+  async read(id: string, file: string): Promise<{ text: string | null; isCut: boolean }> {
+    const inside = inTask(file)
+    const { path } = this.#store.getWorkspace(id)
+    const folder = posix.dirname(inside)
+    const entries = await listing(path, await this.tree(id), folder === '.' ? '' : folder).catch((error) => {
+      if (error instanceof RequestError && error.code === 'not_found') return [] // no such folder, so no such file
+      throw error
+    })
+    const entry = entries.find(({ name }) => name === posix.basename(inside))
+    if (!inside || !entry) throw new RequestError('not_found', `The task has no file ${file}`)
+    if (entry.type !== 'blob') throw new RequestError('invalid', `${file} is a folder`)
+    if (entry.mode === LINK) return { text: null, isCut: false }
+    const { bytes, isCut } = await blobStart(path, entry.sha, MAX_READ)
+    if (bytes.subarray(0, TEXT_CHECK).includes(0)) return { text: null, isCut: false }
+    const text = new TextDecoder().decode(bytes)
+    // A cut file ends with its last whole line, also when the cut was in the middle of a letter.
+    const end = text.lastIndexOf('\n')
+    return { text: isCut && end > 0 ? text.slice(0, end + 1) : text, isCut }
+  }
+
   async #compare<T>(id: string, work: (path: string, base: string, tree: string) => Promise<T>): Promise<T> {
     const workspace = this.#store.getWorkspace(id)
     const project = this.#store.getProject(workspace.projectId)
@@ -282,6 +339,49 @@ export class Workspaces {
     await run(['update-ref', `refs/heads/${FOLDER}`, commit, ...(last ? [last] : [])])
     return commit
   }
+}
+
+/** The mode of a symbolic link in git. */
+const LINK = '120000'
+
+/** A path inside a task without "./" and a slash at the end, "" for its top. Never one outside of it. */
+function inTask(path = ''): string {
+  const normal = posix.normalize(`./${path}`).replace(/\/+$/, '')
+  if (path.startsWith('/') || normal === '..' || normal.startsWith('../')) {
+    throw new RequestError('invalid', `${path} is not in the task`)
+  }
+  return normal === '.' ? '' : normal
+}
+
+/** What is in one folder of a tree. The folder is named as an object, so no pattern of git applies to it. */
+async function listing(cwd: string, tree: string, folder: string) {
+  const raw = await git(cwd, 'ls-tree', '-z', `${tree}:${folder}`).catch(() => {
+    throw new RequestError('not_found', `The task has no folder ${folder}`)
+  })
+  return raw.split('\0').flatMap((entry) => {
+    const [, mode = '', type = '', sha = '', name = ''] = /^(\d+) (\w+) (\w+)\t(.*)$/s.exec(entry) ?? []
+    return name ? [{ mode, type, sha, name }] : []
+  })
+}
+
+/** The beginning of a file in git, at most `max` bytes, and whether there is more. A large file is not read to its end. */
+function blobStart(cwd: string, sha: string, max: number): Promise<{ bytes: Buffer; isCut: boolean }> {
+  return new Promise((done, failed) => {
+    const child = spawn('git', ['-C', cwd, 'cat-file', 'blob', sha], { stdio: ['ignore', 'pipe', 'ignore'] })
+    const chunks: Buffer[] = []
+    let size = 0
+    child.stdout.on('data', (chunk: Buffer) => {
+      if (size > max) return
+      chunks.push(chunk)
+      size += chunk.length
+      if (size > max) child.kill()
+    })
+    child.on('error', failed)
+    child.on('close', (code) => {
+      if (code !== 0 && size <= max) failed(new RequestError('internal', `git could not read ${sha}`))
+      else done({ bytes: Buffer.concat(chunks).subarray(0, max), isCut: size > max })
+    })
+  })
 }
 
 /** The files of a tree, from `git ls-tree -r -z`. */

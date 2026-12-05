@@ -17,6 +17,7 @@ import {
 } from '@earendil-works/pi-tui'
 import type { EngineClient } from '@vecdo/client'
 import {
+  type About,
   type Account,
   APP,
   type ChatEvent,
@@ -150,7 +151,7 @@ class App {
   #model: string | null = null
   #effort: Effort | null = null
   /** The last message of the open task, for /retry. */
-  #lastText: string | null = null
+  #last: { text: string; about: About | null } | null = null
   /** Resolves when it is known which account to use. */
   #ready: Promise<void> = Promise.resolve()
   /** Resolves when all accounts have answered. */
@@ -427,7 +428,7 @@ class App {
     this.#client.request('decision.answer', { id: decision.id, answer }).catch((error) => this.#complain(error))
   }
 
-  async #send(text: string): Promise<void> {
+  async #send(text: string, about: About | null = null): Promise<void> {
     try {
       await this.#ready
       if (!this.#account || !this.#model) throw new Error('No account is signed in. See: vecdo accounts')
@@ -444,6 +445,7 @@ class App {
         model: this.#model,
         effort: this.#effort,
         text,
+        about,
       }
       await this.#client.request('turn.start', turn)
     } catch (error) {
@@ -492,7 +494,7 @@ class App {
     const account = this.#accounts.find((a) => a.id === choice?.accountId)
     if (account && choice) this.#use(account, choice.model, choice.effort)
     else this.#use(this.#account, this.#model)
-    this.#lastText = null
+    this.#last = null
 
     let history: ChatEvent[] | null = []
     await this.#client.watch(task.chat.id, 0, (record) => {
@@ -541,7 +543,7 @@ class App {
     this.#doing = ''
     if (event.type === 'turn.started') {
       this.#turn = { id: turnId, createdAt: at }
-      this.#lastText = event.text
+      this.#last = { text: event.text, about: event.about ?? null }
       this.#worker = this.#accounts.find((a) => a.id === event.accountId)
     }
     if (event.type === 'tool.started' && event.kind === 'command')
@@ -1035,8 +1037,8 @@ class App {
 
   async #retry(): Promise<void> {
     if (this.#turn) return this.#transcript.say('It is still running.')
-    if (!this.#task || !this.#lastText) return this.#transcript.say('There is nothing to send again.')
-    await this.#send(this.#lastText)
+    if (!this.#task || !this.#last) return this.#transcript.say('There is nothing to send again.')
+    await this.#send(this.#last.text, this.#last.about)
   }
 
   async #copyAnswer(): Promise<void> {
