@@ -244,3 +244,9 @@ export function sentAt(at: number, now = Date.now()): string {
   if (date.toDateString() === new Date(now).toDateString()) return timeOfDay(at)
   return `${date.toLocaleDateString('en-US', { month: 'short', day: 'numeric' })}, ${timeOfDay(at)}`
 }
+
+/** The checks of the last turn, for the tool panel: those after the last message of the user. */
+export function lastChecks(blocks: Block[]): CheckStep[] {
+  const start = blocks.findLastIndex((block) => block.type === 'user')
+  return blocks.slice(start + 1).flatMap((block) => (block.type === 'activity' ? block.checks : []))
+}

@@ -58,3 +58,12 @@
   background: transparent;
   -webkit-app-region: no-drag;
 }
+
+/* The panel button while the panel is open: the same icon in text/main. */
+.lit {
+  display: block;
+  width: 16px;
+  height: 16px;
+  background: var(--text-main);
+  mask: url("../assets/icon-panel-right.svg") center / 16px 16px no-repeat;
+}

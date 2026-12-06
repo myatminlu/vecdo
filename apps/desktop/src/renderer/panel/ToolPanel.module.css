@@ -1,0 +1,39 @@
+/* Panel: 340 wide, a line on its left. */
+.panel {
+  flex: none;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  width: 340px;
+  min-height: 0;
+  padding: 10px 12px 12px;
+  border-left: 1px solid var(--line-soft);
+}
+
+.tabs {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+
+/* Review / View tab, Selected */
+.tab {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  height: 28px;
+  padding: 0 10px;
+  border-radius: 8px;
+  background: var(--bg-control);
+}
+
+.tabName {
+  composes: uiMedium main from "../type.module.css";
+  white-space: nowrap;
+}
+
+.gap {
+  flex: none;
+  height: 6px;
+}

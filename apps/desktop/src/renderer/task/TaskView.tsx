@@ -1,19 +1,24 @@
-import { type Account, CONTINUE } from '@vecdo/protocol'
+import { type About, type Account, CONTINUE } from '@vecdo/protocol'
 import { useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { isLow } from '../accounts/plan.ts'
 import dotRunning from '../assets/dot-tab-running.svg'
 import dotWaiting from '../assets/dot-tab-waiting.svg'
+import iconChat from '../assets/icon-chat.svg'
+import iconClose from '../assets/icon-close-12.svg'
+import iconFile from '../assets/icon-file-14.svg'
 import iconPlus from '../assets/icon-plus.svg'
 import { Composer } from '../composer/Composer.tsx'
 import { type Choice, type Picked, pickedOf, resolvePicked, startChoice } from '../composer/choice.ts'
 import { modelLabel, usageLeft } from '../new-conversation/plan.ts'
+import { DiffView } from '../panel/DiffView.tsx'
+import { ToolPanel } from '../panel/ToolPanel.tsx'
 import { Icon, Tile } from '../parts/parts.tsx'
 import type { Task } from '../shell/plan.ts'
 import { type EngineData, type EngineState, useChatEvents } from '../state/engine-state.ts'
 import { Conversation, type NameOf } from './Conversation.tsx'
 import { DecisionCard } from './DecisionCard.tsx'
 import styles from './TaskView.module.css'
-import { isWorking, transcript } from './transcript.ts'
+import { isWorking, lastChecks, transcript } from './transcript.ts'
 
 const messageOf = (error: unknown) => (error instanceof Error ? error.message : String(error))
 
@@ -38,6 +43,7 @@ export function TaskView({
   onClose,
   onNew,
   onAddAccount,
+  panelOpen,
 }: {
   state: EngineState
   data: EngineData
@@ -48,6 +54,8 @@ export function TaskView({
   onClose: (workspaceId: string) => void
   onNew: () => void
   onAddAccount: () => void
+  /** The tool panel is open on the right. */
+  panelOpen: boolean
 }) {
   const { client } = state
   const { chat } = task
@@ -58,6 +66,11 @@ export function TaskView({
   const [shown, setShown] = useState(0)
   const [bounces, setBounces] = useState(0)
   const turnId = useRef<string | null>(null)
+  /** The files opened from the changes as tabs next to Chat, and the one shown; `null` is the chat. */
+  const [files, setFiles] = useState<string[]>([])
+  const [shownFile, setShownFile] = useState<string | null>(null)
+  /** The lines of a file that the next message is about. */
+  const [about, setAbout] = useState<About | null>(null)
   const scroller = useRef<HTMLDivElement>(null)
   const following = useRef(true)
 
@@ -78,6 +91,9 @@ export function TaskView({
   useLayoutEffect(() => {
     following.current = true
     turnId.current = null
+    setFiles([])
+    setShownFile(null)
+    setAbout(null)
     setPicked(null)
     setText('')
     setProblem(null)
@@ -95,9 +111,10 @@ export function TaskView({
     turnId.current ??= crypto.randomUUID()
     await client.request('turn.start', {
       ...{ id: turnId.current, chatId: chat.id, accountId: account.id },
-      ...{ model: next.model, effort: next.effort, text: words },
+      ...{ model: next.model, effort: next.effort, text: words, about },
     })
     turnId.current = null
+    setAbout(null)
   }
 
   /** Sends with the choice of the composer, or with another login picked at 0%, which the choice becomes then. */
@@ -129,6 +146,17 @@ export function TaskView({
   const stop = () => {
     const turn = chat.lastTurn
     if (turn) client.request('turn.stop', { id: turn.id }).catch((error: unknown) => setProblem(messageOf(error)))
+  }
+
+  const openFile = (path: string) => {
+    setFiles((open) => (open.includes(path) ? open : [...open, path]))
+    setShownFile(path)
+  }
+
+  const closeFile = (path: string) => {
+    const rest = files.filter((other) => other !== path)
+    setFiles(rest)
+    if (shownFile === path) setShownFile(rest.at(-1) ?? null)
   }
 
   const goOn =
@@ -169,71 +197,146 @@ export function TaskView({
         </button>
       </div>
 
-      <div
-        ref={scroller}
-        className={styles.scroll}
-        onScroll={(event) => {
-          const box = event.currentTarget
-          following.current = box.scrollHeight - box.scrollTop - box.clientHeight < FOLLOW_PX
-        }}
-      >
-        <Conversation blocks={blocks} nameOf={nameOf} working={isWorking(blocks, chat.lastTurn)} onContinue={goOn} />
-        {readProblem && <p className={styles.problem}>{readProblem}</p>}
-      </div>
+      <div className={styles.body}>
+        <div className={styles.task}>
+          {files.length > 0 && (
+            <div className={styles.views} role="tablist">
+              <button
+                type="button"
+                role="tab"
+                aria-selected={shownFile === null}
+                className={shownFile === null ? styles.viewTabSelected : styles.viewTab}
+                onClick={() => setShownFile(null)}
+              >
+                <Icon src={iconChat} size={14} />
+                <span className={styles.viewTabName}>Chat</span>
+              </button>
+              {files.map((path) => (
+                <span key={path} className={shownFile === path ? styles.viewTabSelected : styles.viewTab}>
+                  <button
+                    type="button"
+                    role="tab"
+                    aria-selected={shownFile === path}
+                    className={styles.viewTabButton}
+                    title={path}
+                    onClick={() => setShownFile(path)}
+                  >
+                    <Icon src={iconFile} size={14} />
+                    <span className={styles.viewTabName}>{path.split('/').at(-1)}</span>
+                  </button>
+                  {shownFile === path && (
+                    <button
+                      type="button"
+                      className={styles.close}
+                      aria-label={`Close ${path}`}
+                      onClick={() => closeFile(path)}
+                    >
+                      <Icon src={iconClose} size={12} />
+                    </button>
+                  )}
+                </span>
+              ))}
+            </div>
+          )}
+          {shownFile !== null && (
+            <DiffView
+              state={state}
+              workspaceId={task.workspace.id}
+              path={shownFile}
+              version={chat.lastSeq}
+              onAsk={(lines) => setAbout(lines)}
+            />
+          )}
+          <div
+            ref={scroller}
+            className={shownFile === null ? styles.scroll : styles.hidden}
+            onScroll={(event) => {
+              const box = event.currentTarget
+              following.current = box.scrollHeight - box.scrollTop - box.clientHeight < FOLLOW_PX
+            }}
+          >
+            <Conversation
+              blocks={blocks}
+              nameOf={nameOf}
+              working={isWorking(blocks, chat.lastTurn)}
+              onContinue={goOn}
+            />
+            {readProblem && <p className={styles.problem}>{readProblem}</p>}
+          </div>
 
-      <div className={styles.dock}>
-        {decision && (
-          <DecisionCard
-            key={decision.id}
-            decision={decision}
-            account={nameOf(decision.accountId).name}
-            task={chat.title}
-            position={at + 1}
-            count={decisions.length}
-            onMove={(step) => setShown((at + step + decisions.length) % decisions.length)}
-            onAnswer={answer}
+          <div className={styles.dock}>
+            {decision && (
+              <DecisionCard
+                key={decision.id}
+                decision={decision}
+                account={nameOf(decision.accountId).name}
+                task={chat.title}
+                position={at + 1}
+                count={decisions.length}
+                onMove={(step) => setShown((at + step + decisions.length) % decisions.length)}
+                onAnswer={answer}
+              />
+            )}
+            <Composer
+              text={text}
+              onText={setText}
+              placeholder={decision ? 'Or say what to do instead' : 'Add a follow-up'}
+              account={next?.account ?? null}
+              model={next ? modelLabel(next.account, next.model, next.effort) : null}
+              left={left}
+              low={next ? isLow(next.account, next.model) : false}
+              running={running && !decision}
+              onSend={() => void send()}
+              onStop={stop}
+              reference={
+                about
+                  ? {
+                      label: `${about.path.split('/').at(-1)} ${about.from}–${about.to}`,
+                      onRemove: () => setAbout(null),
+                    }
+                  : undefined
+              }
+              bounces={bounces}
+              limits={
+                next && data.settings
+                  ? {
+                      model: next.model,
+                      context: chat.context,
+                      accounts: data.accounts,
+                      settings: data.settings,
+                      onSendWith: (other) => void send(other),
+                    }
+                  : undefined
+              }
+              picker={
+                data.settings
+                  ? {
+                      accounts: data.accounts,
+                      settings: data.settings,
+                      choice: next,
+                      onChoose: (choice) => setPicked(pickedOf(choice)),
+                      onAddAccount,
+                      onOrder: (order) =>
+                        void client
+                          .request('settings.set', { modelOrder: order })
+                          .catch((error: unknown) => setProblem(messageOf(error))),
+                    }
+                  : undefined
+              }
+            />
+            {problem && <p className={styles.problem}>{problem}</p>}
+          </div>
+        </div>
+        {panelOpen && (
+          <ToolPanel
+            state={state}
+            workspaceId={task.workspace.id}
+            version={chat.lastSeq}
+            checks={lastChecks(blocks)}
+            opened={shownFile}
+            onOpen={openFile}
           />
         )}
-        <Composer
-          text={text}
-          onText={setText}
-          placeholder={decision ? 'Or say what to do instead' : 'Add a follow-up'}
-          account={next?.account ?? null}
-          model={next ? modelLabel(next.account, next.model, next.effort) : null}
-          left={left}
-          low={next ? isLow(next.account, next.model) : false}
-          running={running && !decision}
-          onSend={() => void send()}
-          onStop={stop}
-          bounces={bounces}
-          limits={
-            next && data.settings
-              ? {
-                  model: next.model,
-                  context: chat.context,
-                  accounts: data.accounts,
-                  settings: data.settings,
-                  onSendWith: (other) => void send(other),
-                }
-              : undefined
-          }
-          picker={
-            data.settings
-              ? {
-                  accounts: data.accounts,
-                  settings: data.settings,
-                  choice: next,
-                  onChoose: (choice) => setPicked(pickedOf(choice)),
-                  onAddAccount,
-                  onOrder: (order) =>
-                    void client
-                      .request('settings.set', { modelOrder: order })
-                      .catch((error: unknown) => setProblem(messageOf(error))),
-                }
-              : undefined
-          }
-        />
-        {problem && <p className={styles.problem}>{problem}</p>}
       </div>
     </div>
   )
