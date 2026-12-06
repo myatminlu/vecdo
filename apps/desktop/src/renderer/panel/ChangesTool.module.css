@@ -1,0 +1,136 @@
+/* Tool=Changes of Panel */
+.tool {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-height: 0;
+  overflow-y: auto;
+}
+
+.summary {
+  display: flex;
+  align-items: center;
+  padding: 6px 8px 0;
+}
+
+.count {
+  composes: ui soft from "../type.module.css";
+  white-space: nowrap;
+}
+
+.space {
+  flex: 1;
+}
+
+/* Changed lines */
+.lines {
+  flex: none;
+  display: flex;
+  gap: 6px;
+  font: 400 12px / 18px var(--font-ui);
+  white-space: nowrap;
+}
+
+.added {
+  color: var(--status-done);
+}
+
+.removed {
+  color: var(--status-danger);
+}
+
+.binary {
+  composes: meta quiet from "../type.module.css";
+  flex: none;
+}
+
+/* Review / File: Default and Selected */
+.file {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  padding: 6px 8px;
+  border: none;
+  border-radius: 8px;
+  background: transparent;
+  text-align: left;
+}
+
+.file:hover {
+  background: color-mix(in srgb, var(--bg-control) 60%, transparent);
+}
+
+.selected,
+.selected:hover {
+  background: var(--bg-control);
+}
+
+.text {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.name {
+  composes: ui soft cut from "../type.module.css";
+}
+
+.nameSelected {
+  composes: ui main cut from "../type.module.css";
+}
+
+.folder {
+  composes: meta quiet cut from "../type.module.css";
+}
+
+.gap {
+  height: 8px;
+}
+
+/* Menu / Section heading */
+.heading {
+  composes: meta quiet from "../type.module.css";
+  height: 30px;
+  padding: 8px 10px 4px;
+}
+
+/* Review / Check */
+.check {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  height: 28px;
+  padding: 0 8px;
+}
+
+.noIcon {
+  flex: none;
+  width: 16px;
+}
+
+.checkName {
+  composes: ui soft cut from "../type.module.css";
+}
+
+.failed {
+  composes: ui cut from "../type.module.css";
+  color: var(--status-danger);
+}
+
+.quiet {
+  composes: meta quiet from "../type.module.css";
+  padding: 6px 8px;
+}
+
+.problem {
+  composes: meta from "../type.module.css";
+  padding: 6px 8px;
+  color: var(--status-danger);
+}
+
+.file:focus-visible {
+  outline: 2px solid var(--line-focus);
+  outline-offset: -2px;
+}

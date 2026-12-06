@@ -6,9 +6,14 @@ import styles from './TitleBar.module.css'
 
 export type TitleBarProps =
   /** A task: its project, its title and its branch. */
-  | { kind: 'task'; projectIcon: string; project: string; title: string; branch: string | null }
-  /** A page of its own, like New conversation. */
-  | { kind: 'page'; icon: string; title: string }
+  (
+    | { kind: 'task'; projectIcon: string; project: string; title: string; branch: string | null }
+    /** A page of its own, like New conversation. */
+    | { kind: 'page'; icon: string; title: string }
+  ) & {
+    /** The tool panel of a task: the panel button opens and closes it, and is lit while it is open. */
+    panel?: { open: boolean; onToggle: () => void }
+  }
 
 /** Title bar of the design: the bar above the panel. The window moves by it, like by the bar of the sidebar. */
 export function TitleBar(props: TitleBarProps) {
@@ -38,9 +43,21 @@ export function TitleBar(props: TitleBarProps) {
         <button type="button" className={styles.action} aria-label="More" title="Comes later">
           <Icon src={iconMore} />
         </button>
-        <button type="button" className={styles.action} aria-label="Tool panel" title="Comes later">
-          <Icon src={iconPanelRight} />
-        </button>
+        {props.panel ? (
+          <button
+            type="button"
+            className={styles.action}
+            aria-label="Tool panel"
+            aria-pressed={props.panel.open}
+            onClick={props.panel.onToggle}
+          >
+            {props.panel.open ? <span className={styles.lit} /> : <Icon src={iconPanelRight} />}
+          </button>
+        ) : (
+          <button type="button" className={styles.action} aria-label="Tool panel" title="Comes later">
+            <Icon src={iconPanelRight} />
+          </button>
+        )}
       </span>
     </header>
   )

@@ -1,0 +1,133 @@
+/* The tab of one changed file: its card is 16 px from the edges of the view. */
+.view {
+  flex: 1;
+  min-height: 0;
+  padding: 16px 16px 56px;
+  overflow-y: auto;
+}
+
+/* Nothing in it scrolls or clips, so that "Ask about these lines" can hang below the last line. */
+.card {
+  display: flex;
+  flex-direction: column;
+  padding-bottom: 8px;
+  border: 1px solid var(--line-card);
+  border-radius: 10px;
+  background: var(--bg-code);
+}
+
+/* Review / File header */
+.header {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  height: 40px;
+  padding: 0 14px;
+  border-radius: 9px 9px 0 0;
+  background: var(--bg-raised);
+}
+
+.path {
+  composes: uiMedium main cut from "../type.module.css";
+  flex: 1;
+}
+
+.gap {
+  flex: none;
+  height: 8px;
+}
+
+.row {
+  position: relative;
+}
+
+/* Diff line: Same, Added and Removed. A selection gets a light wash and the focus line on the left. */
+.same {
+  composes: code from "../type.module.css";
+  position: relative;
+  display: flex;
+  align-items: center;
+  width: 100%;
+  height: 20px;
+  padding: 0 12px 0 0;
+  border: none;
+  border-left: 2px solid transparent;
+  background: transparent;
+  text-align: left;
+  cursor: text;
+}
+
+.added {
+  composes: same;
+  background: var(--diff-added);
+}
+
+.removed {
+  composes: same;
+  background: var(--diff-removed);
+}
+
+.selected {
+  border-left-color: var(--line-focus);
+  box-shadow: inset 0 0 0 100vmax rgb(255 255 255 / 0.08);
+}
+
+.number {
+  flex: none;
+  width: 40px;
+  color: var(--text-quiet);
+  text-align: right;
+}
+
+.marker {
+  flex: none;
+  width: 36px;
+  color: var(--text-quiet);
+  text-align: center;
+}
+
+.added .marker {
+  color: var(--status-done);
+}
+
+.removed .marker {
+  color: var(--status-danger);
+}
+
+/* A long line is cut with "…", like in the design. */
+.text {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  color: var(--text-main);
+  text-overflow: ellipsis;
+  white-space: pre;
+}
+
+.textSame {
+  composes: text;
+  color: var(--text-soft);
+}
+
+/* Ask about these lines: under the selection, at its right. */
+.ask {
+  composes: uiMedium main from "../type.module.css";
+  position: absolute;
+  top: 26px;
+  right: 14px;
+  z-index: 2;
+  display: flex;
+  align-items: center;
+  height: 30px;
+  padding: 0 12px;
+  border: none;
+  border-radius: 8px;
+  background: var(--bg-control);
+  white-space: nowrap;
+}
+
+.note {
+  composes: meta quiet from "../type.module.css";
+  padding: 6px 14px;
+}

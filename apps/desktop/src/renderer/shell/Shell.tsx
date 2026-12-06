@@ -22,6 +22,7 @@ export function Shell({ client }: { client: EngineClient }) {
   const data = useEngineData(state)
   const [route, setRoute] = useState<Route>({ kind: 'new', projectId: null })
   const [tabs, setTabs] = useState<string[]>([])
+  const [panelOpen, setPanelOpen] = useState(false)
   const [problem, setProblem] = useState<string | null>(null)
 
   useEffect(() => {
@@ -40,6 +41,7 @@ export function Shell({ client }: { client: EngineClient }) {
           project: project.name,
           title: task.chat.title,
           branch: task.workspace.copy ? null : task.workspace.branch,
+          panel: { open: panelOpen, onToggle: () => setPanelOpen(!panelOpen) },
         }
       : route.kind === 'accounts'
         ? { kind: 'page', icon: iconUsers, title: 'Accounts' }
@@ -110,6 +112,7 @@ export function Shell({ client }: { client: EngineClient }) {
               onClose={close}
               onNew={() => go({ kind: 'new', projectId: project?.id ?? null })}
               onAddAccount={() => go({ kind: 'accounts', adding: true })}
+              panelOpen={panelOpen}
             />
           )}
           {route.kind === 'task' && !task && data.loaded && <p className={styles.gone}>This task is gone.</p>}

@@ -2,6 +2,8 @@ import { type Account, type Chat, LOW_LEFT, type Settings } from '@vecdo/protoco
 import { type KeyboardEvent, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import iconArrowUp from '../assets/icon-arrow-up.svg'
 import iconChevronDown from '../assets/icon-chevron-down.svg'
+import iconRemove from '../assets/icon-close-12.svg'
+import iconFile from '../assets/icon-file-14.svg'
 import iconPlus from '../assets/icon-plus-14.svg'
 import { Icon, Tile } from '../parts/parts.tsx'
 import styles from './Composer.module.css'
@@ -85,6 +87,8 @@ export interface ComposerProps {
   picker?: Picker
   /** Without it the usage button opens nothing. */
   limits?: Limits
+  /** Reference chip: the lines of a file that the message is about, which can be removed. */
+  reference?: { label: string; onRemove: () => void }
 }
 
 /**
@@ -106,6 +110,7 @@ export function Composer({
   bounces = 0,
   picker,
   limits,
+  reference,
 }: ComposerProps) {
   const input = useRef<HTMLTextAreaElement>(null)
   const low = lowProp ?? (left !== null && left <= LOW_LEFT)
@@ -154,6 +159,15 @@ export function Composer({
   return (
     <div className={styles.composer}>
       <div className={styles.input}>
+        {reference && (
+          <span className={styles.reference}>
+            <Icon src={iconFile} size={14} />
+            <span className={styles.referenceText}>{reference.label}</span>
+            <button type="button" className={styles.removeReference} aria-label="Remove" onClick={reference.onRemove}>
+              <Icon src={iconRemove} size={12} />
+            </button>
+          </span>
+        )}
         <textarea
           ref={input}
           className={styles.message}
