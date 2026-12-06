@@ -1,6 +1,6 @@
 import { execFileSync } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
-import { mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { EngineClient } from '@vecdo/client'
@@ -77,12 +77,26 @@ export const ended = (events: ChatEvent[], turns = 1, timeout = 20_000) =>
 export const textOf = (events: ChatEvent[]) =>
   events.map(({ event }) => (event.type === 'text.delta' ? event.text : '')).join('')
 
-/** Whether a process exists. */
+/**
+ * Whether a process still runs. One that has ended but whose new parent has not collected it yet, a zombie, counts as
+ * ended: it runs nothing, though `kill(pid, 0)` still finds it. Busy machines like those of CI can keep one for a while.
+ */
 export function isAlive(pid: number): boolean {
   try {
     process.kill(pid, 0)
-    return true
   } catch {
     return false
+  }
+  try {
+    if (process.platform === 'linux') {
+      const stat = readFileSync(`/proc/${pid}/stat`, 'utf8')
+      // The state comes after the name, which is in brackets and may contain anything.
+      return stat.slice(stat.lastIndexOf(')') + 2).charAt(0) !== 'Z'
+    }
+    return !execFileSync('ps', ['-o', 'stat=', '-p', String(pid)], { encoding: 'utf8' })
+      .trim()
+      .startsWith('Z')
+  } catch {
+    return false // it ended in between
   }
 }

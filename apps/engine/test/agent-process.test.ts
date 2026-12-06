@@ -42,6 +42,17 @@ test('what an agent leaves running ends with it', async () => {
   await gone(await readPids(folder))
 }, 60_000)
 
+test('a process that has ended but is not collected by its parent yet counts as ended', async () => {
+  const folder = temporaryFolder()
+  // The shell becomes a sleep that never collects the child it started.
+  const parent = spawn('/bin/sh', ['-c', 'sleep 0.1 & echo $! > pid; exec sleep 30'], { cwd: folder, stdio: 'ignore' })
+  onTestFinished(() => void parent.kill('SIGKILL'))
+  const pid = await vi.waitFor(() => Number(readFileSync(join(folder, 'pid'), 'utf8').trim()) || Promise.reject())
+  await vi.waitFor(() => expect(isAlive(pid)).toBe(false), { timeout: 10_000 })
+  // It is still there, as a zombie.
+  expect(() => process.kill(pid, 0)).not.toThrow()
+})
+
 test('a command that does not exist ends with an explanation', async () => {
   const agent = new AgentProcess(['/does/not/exist'], { cwd: temporaryFolder(), env: {} })
   agent.send({ hello: true })
