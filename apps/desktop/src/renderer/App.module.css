@@ -47,3 +47,8 @@
 .messageText {
   composes: meta quiet from "./type.module.css";
 }
+
+.buttons {
+  display: flex;
+  gap: 8px;
+}

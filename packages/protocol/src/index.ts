@@ -773,7 +773,13 @@ export const ProjectChecks = z.object({ checks: z.array(Check), automatic: z.boo
 export type ProjectChecks = z.infer<typeof ProjectChecks>
 
 /** Written by the engine to `engine.json` in its data folder. Readable by the owner only. */
-export const EngineInfo = z.object({ url: z.string(), token: z.string(), pid: z.int() })
+export const EngineInfo = z.object({
+  url: z.string(),
+  token: z.string(),
+  pid: z.int(),
+  /** What tells versions of the engine apart. Missing in engines before it. */
+  code: z.string().optional(),
+})
 export type EngineInfo = z.infer<typeof EngineInfo>
 
 /** Something that `engine.watch` tells about. Always the whole object as it is now, so a client can just replace it. */
@@ -804,6 +810,11 @@ export const methods = {
    * messages to every client anyway.
    */
   'engine.watch': { params: z.object({}), result: z.object({}) },
+  /**
+   * How many turns run now, also those that wait for a decision. Every version answers it the same way, so that a client
+   * of another version can ask whether restarting the engine would stop work.
+   */
+  'engine.status': { params: z.object({}), result: z.object({ running: z.int().min(0) }) },
   'settings.get': { params: z.object({}), result: Settings },
   'settings.set': { params: Settings.partial(), result: Settings },
   /** Without `home` the account gets a new folder and has to sign in. With `key` it uses an API key instead. */

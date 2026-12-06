@@ -5,12 +5,33 @@ import { setTimeout as sleep } from 'node:timers/promises'
 import { fileURLToPath } from 'node:url'
 import { EngineClient } from '@vecdo/client'
 import { EngineInfo, RequestError } from '@vecdo/protocol'
+import { codeOf } from './code.ts'
 import { dataDir } from './data-dir.ts'
 
 // How the clients on this computer, the terminal command and the desktop app, find the engine or start it. Several
 // clients share one engine.
 
 const START_TIMEOUT_MS = 15_000
+/** How long an engine that was told to stop may take for its turns and its database. */
+const STOP_TIMEOUT_MS = 10_000
+
+/**
+ * The engine runs another version of Vecdo, like the one before an update, and restarting it would stop work: `running`
+ * turns, or `null` when it cannot say. It would not understand this client.
+ */
+export class OtherVersion extends Error {
+  readonly running: number | null
+
+  constructor(running: number | null) {
+    const tasks = running === 1 ? '1 task' : `${running} tasks`
+    super(
+      running === null
+        ? 'The engine runs another version of Vecdo. Restart it: vecdo quit'
+        : `The engine runs another version of Vecdo, with ${tasks}. When ${running === 1 ? 'it is' : 'they are'} done: vecdo quit`,
+    )
+    this.running = running
+  }
+}
 
 /** The address and token of the engine, from its file. Also a leftover of one that was killed. */
 export function readInfo(): EngineInfo | null {
@@ -36,10 +57,29 @@ async function connect(): Promise<EngineClient | null> {
 /**
  * Connects to the engine, and starts it first if needed. It keeps running when the client ends. `node` runs it: the
  * engine needs the Node.js of this computer, also when the client runs in Electron, whose own Node differs.
+ *
+ * An engine of another version, like one that still runs after an update, is started again with this version when it
+ * runs no turn, or with `restart`. Else this throws `OtherVersion`, so that no work stops without the user.
  */
-export async function openEngine({ node = process.execPath }: { node?: string } = {}): Promise<EngineClient> {
-  const running = await connect()
-  if (running) return running
+export async function openEngine({
+  node = process.execPath,
+  restart = false,
+}: {
+  node?: string
+  restart?: boolean
+} = {}): Promise<EngineClient> {
+  const running = await connect().catch((error: unknown) => {
+    // One that speaks another protocol cannot even be asked.
+    if (error instanceof RequestError && error.code === 'protocol_mismatch') return 'other' as const
+    throw error
+  })
+  if (running instanceof EngineClient && readInfo()?.code === codeOf()) return running
+  if (running) {
+    const busy = restart ? 0 : running === 'other' ? null : await busyOf(running)
+    if (running instanceof EngineClient) running.close()
+    if (busy !== 0) throw new OtherVersion(busy)
+    await stopEngine()
+  }
 
   mkdirSync(dataDir, { recursive: true, mode: 0o700 })
   const logFile = join(dataDir, 'engine.log')
@@ -64,10 +104,35 @@ export async function openEngine({ node = process.execPath }: { node?: string } 
 /** Stops the engine and with it every running task. Returns whether there was one. */
 export async function stopEngine(): Promise<boolean> {
   const info = readInfo()
-  // Only a connection proves that the number in the file still belongs to the engine.
+  // Only a connection proves that the number in the file still belongs to the engine, also one that refuses this client.
   const client = await connect().catch((error) => error as Error)
   if (!info || !client) return false
   process.kill(info.pid, 'SIGTERM')
   if (client instanceof EngineClient) await client.closed
+  // Until it has ended, so that a new engine does not meet the old one, which takes its file away when it ends.
+  for (const end = Date.now() + STOP_TIMEOUT_MS; Date.now() < end && isAlive(info.pid); ) await sleep(50)
   return true
+}
+
+const isAlive = (pid: number) => {
+  try {
+    process.kill(pid, 0)
+    return true
+  } catch {
+    return false
+  }
+}
+
+/** How many turns an engine of another version runs. `null` when it cannot say. */
+async function busyOf(client: EngineClient): Promise<number | null> {
+  try {
+    return (await client.request('engine.status', {})).running
+  } catch {}
+  // An engine before engine.status. Its chats may not fit this version.
+  try {
+    const chats = await client.request('chat.list', {})
+    return chats.filter(({ status }) => status === 'running' || status === 'waiting').length
+  } catch {
+    return null
+  }
 }

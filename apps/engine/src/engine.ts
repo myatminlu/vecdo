@@ -13,6 +13,7 @@ import {
   type Settings,
 } from '@vecdo/protocol'
 import { Backups } from './backups.ts'
+import { codeOf } from './code.ts'
 import { Context } from './context.ts'
 import { Decisions } from './decisions.ts'
 import { type Guard, hostGuard } from './guard.ts'
@@ -164,7 +165,7 @@ export async function startEngine(
     ...{ addAccount, changeAccount, removeAccount },
   }
   const server = await startServer(parts, token)
-  const info: EngineInfo = { url: server.url, token, pid: process.pid }
+  const info: EngineInfo = { url: server.url, token, pid: process.pid, code: codeOf() }
 
   // Apps on this computer read this file to find the engine. Replaced in one step, so nobody reads half of it.
   const file = join(dataDir, 'engine.json')

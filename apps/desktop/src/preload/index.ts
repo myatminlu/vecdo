@@ -4,7 +4,7 @@ import type { NoteResponse } from '../shared/notes.ts'
 
 // The only things the window gets from the app. It has no Node.js and no Electron of its own.
 const bridge: Bridge = {
-  engine: () => ipcRenderer.invoke('vecdo:engine'),
+  engine: (restart) => ipcRenderer.invoke('vecdo:engine', restart === true),
   pickFolder: () => ipcRenderer.invoke('vecdo:pick-folder'),
   newFolder: () => ipcRenderer.invoke('vecdo:new-folder'),
   pickProgram: (title) => ipcRenderer.invoke('vecdo:pick-program', title),
