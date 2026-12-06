@@ -5,6 +5,7 @@ import {
   type Account,
   type Check,
   CONTINUE,
+  dollars,
   FAMILY_NAMES,
   type Family,
   nextAccount,
@@ -17,7 +18,7 @@ import {
 import type { AgentAdapter, AgentRun, Permission, Question, TurnInput } from './adapter.ts'
 import { type CheckResult, detectChecks, runCheck, setupFor } from './checks.ts'
 import type { Context } from './context.ts'
-import { type Decisions, dollars } from './decisions.ts'
+import type { Decisions } from './decisions.ts'
 import type { Guard } from './guard.ts'
 import type { Hub } from './hub.ts'
 import {

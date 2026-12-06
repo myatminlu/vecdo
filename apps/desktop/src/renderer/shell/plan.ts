@@ -14,6 +14,8 @@ export type Route =
   | { kind: 'task'; workspaceId: string }
   /** `adding`: with Add an account open. */
   | { kind: 'accounts'; adding: boolean }
+  /** What was decided, and what is always allowed. What waits is in the sidebar. */
+  | { kind: 'decisions' }
 
 /** Every task, each with its newest chat. A workspace whose chat is not made yet is no task yet. */
 export function tasksOf(workspaces: Workspace[], chats: Chat[]): Task[] {

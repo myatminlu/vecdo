@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto'
-import { type Decision, PERMISSION, RequestError, type Turn } from '@vecdo/protocol'
+import { amountIn, type Decision, DONT_SPEND, dollars, PERMISSION, RequestError, type Turn } from '@vecdo/protocol'
 import type { Permission, Question } from './adapter.ts'
 import { type Concern, concernsOf } from './policy.ts'
 import { callsIn, withoutShell } from './shell.ts'
@@ -7,19 +7,6 @@ import type { Store } from './store.ts'
 
 /** Never allowed for good, because they can lose data. */
 const ALWAYS_ASKED = new Set<Decision['category']>(['data', 'history'])
-const DONT_SPEND = "Don't spend"
-
-/** "$5", or "$4.50". */
-export const dollars = (usd: number) => `$${Number.isInteger(usd) ? usd : usd.toFixed(2)}`
-
-/** The amount in an answer about spending, also in the user's own words and with Burmese digits. `null`: nothing. */
-export function amountIn(answer: string): number | null {
-  if (answer === DONT_SPEND) return null
-  const digits = answer.replace(/[၀-၉]/g, (digit) => String(digit.charCodeAt(0) - 0x1040))
-  const found = /\d+(?:[.,]\d+)?/.exec(digits)
-  const usd = found ? Math.floor(Number(found[0].replace(',', '.')) * 100) / 100 : 0
-  return usd > 0 ? usd : null
-}
 
 /** Questions of agents that wait for the user. */
 export class Decisions {

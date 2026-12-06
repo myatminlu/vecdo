@@ -1,0 +1,156 @@
+import type { Allowed, Decision } from '@vecdo/protocol'
+import { useEffect, useState } from 'react'
+import iconFolder from '../assets/icon-folder.svg'
+import iconRepository from '../assets/icon-repository.svg'
+import { Icon, Tile } from '../parts/parts.tsx'
+import type { EngineData, EngineState } from '../state/engine-state.ts'
+import { timeOfDay } from '../task/transcript.ts'
+import styles from './DecisionsPage.module.css'
+import { byDay, decidedAt, resultOf } from './plan.ts'
+
+const messageOf = (error: unknown) => (error instanceof Error ? error.message : String(error))
+
+/**
+ * Screen "3 Decision Box": what was decided, by day, and the commands that are always allowed. What waits is in the
+ * sidebar, and is answered in its chat.
+ */
+export function DecisionsPage({
+  state,
+  data,
+  onOpen,
+}: {
+  state: EngineState
+  data: EngineData
+  /** Opens the task of a decision. */
+  onOpen: (workspaceId: string) => void
+}) {
+  const { client } = state
+  const [tab, setTab] = useState<'decided' | 'allowed'>('decided')
+  const [decided, setDecided] = useState<Decision[] | null>(null)
+  const [allowed, setAllowed] = useState<Allowed[] | null>(null)
+  const [problem, setProblem] = useState<string | null>(null)
+  /** Goes up when an always allowed command is removed, so that the list is read again. */
+  const [removed, setRemoved] = useState(0)
+
+  // A decision that is answered or dropped leaves the waiting ones, so the lists are read again then.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: `data.waiting` and `removed` are what make it read again
+  useEffect(() => {
+    let gone = false
+    Promise.all([client.request('decision.list', {}), client.request('allowed.list', {})]).then(
+      ([decisions, commands]) => {
+        if (gone) return
+        setDecided(decisions.filter((decision) => decision.status !== 'waiting'))
+        setAllowed(commands.toReversed())
+        setProblem(null)
+      },
+      (error: unknown) => !gone && setProblem(messageOf(error)),
+    )
+    return () => {
+      gone = true
+    }
+  }, [client, data.waiting, removed])
+
+  const remove = (id: string) =>
+    client.request('allowed.remove', { id }).then(
+      () => setRemoved((count) => count + 1),
+      (error: unknown) => setProblem(messageOf(error)),
+    )
+
+  const workspaceOf = (chatId: string) => data.chats.find((chat) => chat.id === chatId)?.workspaceId
+  const accountOf = (id: string) => data.allAccounts.find((account) => account.id === id)
+  const projectOf = (id: string) => data.projects.find((project) => project.id === id)
+
+  return (
+    <div className={styles.page}>
+      <div className={styles.content}>
+        <h1 className={styles.title}>Decision Box</h1>
+        <p className={styles.intro}>
+          Agents work without asking. They stop only when something could lose data, go public or cost money. A chat
+          that waits moves to the Decision Box in the sidebar, and you answer it in the chat.
+        </p>
+        <div className={styles.filter} role="tablist">
+          <button
+            type="button"
+            role="tab"
+            aria-selected={tab === 'decided'}
+            className={tab === 'decided' ? styles.chipSelected : styles.chip}
+            onClick={() => setTab('decided')}
+          >
+            {decided ? `Decided ${decided.length}` : 'Decided'}
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={tab === 'allowed'}
+            className={tab === 'allowed' ? styles.chipSelected : styles.chip}
+            onClick={() => setTab('allowed')}
+          >
+            {allowed ? `Always allowed ${allowed.length}` : 'Always allowed'}
+          </button>
+        </div>
+        {problem && <p className={styles.problem}>{problem}</p>}
+
+        {tab === 'decided' && decided?.length === 0 && <p className={styles.empty}>Nothing has been decided yet.</p>}
+        {tab === 'decided' &&
+          byDay(decided ?? []).map(({ day, decisions }) => (
+            <section key={day} className={styles.group} aria-label={day}>
+              <div className={styles.heading}>
+                <span className={styles.headingTitle}>{day}</span>
+                <span className={styles.headingNote}>{decisions.length}</span>
+              </div>
+              <div className={styles.gap} />
+              {decisions.map((decision) => {
+                const account = accountOf(decision.accountId)
+                const workspaceId = workspaceOf(decision.chatId)
+                return (
+                  <button
+                    key={decision.id}
+                    type="button"
+                    className={styles.row}
+                    disabled={!workspaceId}
+                    title={decision.detail ?? decision.title}
+                    onClick={() => workspaceId && onOpen(workspaceId)}
+                  >
+                    {account ? (
+                      <Tile name={account.label} family={account.family} />
+                    ) : (
+                      <span className={styles.noTile} />
+                    )}
+                    <span className={styles.what}>{decision.title}</span>
+                    <span className={styles.result}>{resultOf(decision)}</span>
+                    <span className={styles.time}>{timeOfDay(decidedAt(decision))}</span>
+                  </button>
+                )
+              })}
+            </section>
+          ))}
+
+        {tab === 'allowed' && allowed?.length === 0 && (
+          <p className={styles.empty}>
+            Nothing is always allowed. "Always allow in this project" on a permission adds its command here.
+          </p>
+        )}
+        {tab === 'allowed' && allowed && allowed.length > 0 && (
+          <section className={styles.group} aria-label="Always allowed">
+            <div className={styles.gap} />
+            {allowed.map((command) => {
+              const project = projectOf(command.projectId)
+              return (
+                <div key={command.id} className={styles.allowedRow}>
+                  <Icon src={project?.git === false ? iconFolder : iconRepository} />
+                  <span className={command.detail ? styles.command : styles.what} title={command.title}>
+                    {command.detail ?? command.title}
+                  </span>
+                  <span className={styles.result}>{project?.name ?? 'A project that was removed'}</span>
+                  <button type="button" className={styles.remove} onClick={() => void remove(command.id)}>
+                    Remove
+                  </button>
+                </div>
+              )
+            })}
+          </section>
+        )}
+      </div>
+    </div>
+  )
+}

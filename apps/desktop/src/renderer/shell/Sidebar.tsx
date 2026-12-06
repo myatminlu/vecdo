@@ -107,7 +107,7 @@ export function Sidebar({
             <Icon src={iconInbox} size={14} />
             <span className={styles.boxTitle}>Decision Box</span>
             <span className={styles.boxCount}>{waiting.length}</span>
-            <button type="button" className={styles.open} title={LATER}>
+            <button type="button" className={styles.open} onClick={() => onRoute({ kind: 'decisions' })}>
               Open
             </button>
           </div>

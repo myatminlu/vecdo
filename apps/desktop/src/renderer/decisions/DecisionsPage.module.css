@@ -1,0 +1,160 @@
+/* Screen "3 Decision Box": a column 740 wide, 28 px below the top of the panel. */
+.page {
+  flex: 1;
+  min-height: 0;
+  padding: 28px 24px 40px;
+  overflow-y: auto;
+}
+
+.content {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  width: 740px;
+  max-width: 100%;
+  margin: 0 auto;
+}
+
+.title {
+  composes: pageTitle main from "../type.module.css";
+  margin: 0;
+}
+
+.intro {
+  composes: reading quiet from "../type.module.css";
+}
+
+/* Filter: Decided and Always allowed. */
+.filter {
+  display: flex;
+  gap: 6px;
+  padding: 8px 0;
+}
+
+.chip {
+  composes: ui soft from "../type.module.css";
+  flex: none;
+  display: flex;
+  align-items: center;
+  height: 28px;
+  padding: 0 10px;
+  border: 1px solid transparent;
+  border-radius: 14px;
+  background: var(--bg-control);
+  white-space: nowrap;
+}
+
+.chipSelected {
+  composes: chip;
+  border-color: var(--line-focus);
+}
+
+/* The decisions of one day. */
+.group {
+  display: flex;
+  flex-direction: column;
+  padding-top: 14px;
+}
+
+/* Panel heading: the day, and how many on the right. */
+.heading {
+  display: flex;
+  align-items: center;
+  padding: 0 4px 2px;
+}
+
+.headingTitle {
+  composes: uiMedium main from "../type.module.css";
+  flex: 1;
+}
+
+.headingNote {
+  composes: meta quiet from "../type.module.css";
+}
+
+.gap {
+  flex: none;
+  height: 6px;
+}
+
+/* History row: a decision that was made. A click opens its task. */
+.row {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  width: 100%;
+  height: 36px;
+  padding: 0 16px;
+  border: none;
+  border-radius: 8px;
+  background: transparent;
+  text-align: left;
+}
+
+.row:hover:enabled {
+  background: color-mix(in srgb, var(--bg-control) 60%, transparent);
+}
+
+.noTile {
+  flex: none;
+  width: 18px;
+  height: 18px;
+}
+
+.what {
+  composes: ui soft cut from "../type.module.css";
+  flex: 1;
+}
+
+.result {
+  composes: ui quiet from "../type.module.css";
+  flex: none;
+  white-space: nowrap;
+}
+
+.time {
+  composes: ui quiet from "../type.module.css";
+  flex: none;
+  width: 66px;
+  text-align: right;
+  white-space: nowrap;
+}
+
+/* A command that is always allowed, like a History row, with Remove instead of the time. */
+.allowedRow {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  height: 36px;
+  padding: 0 8px 0 16px;
+}
+
+.command {
+  composes: code soft cut from "../type.module.css";
+  flex: 1;
+}
+
+.remove {
+  composes: ui quiet from "../type.module.css";
+  flex: none;
+  height: 28px;
+  padding: 0 8px;
+  border: none;
+  border-radius: var(--radius-small);
+  background: transparent;
+}
+
+.remove:hover {
+  background: var(--bg-control);
+  color: var(--text-main);
+}
+
+.empty {
+  composes: ui quiet from "../type.module.css";
+  padding: 14px 4px 0;
+}
+
+.problem {
+  composes: meta from "../type.module.css";
+  color: var(--status-danger);
+}
