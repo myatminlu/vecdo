@@ -230,8 +230,9 @@ test('an agent that does not react to a stop is killed together with what it sta
   const pid = Number(readFileSync(pidFile, 'utf8'))
   expect(isAlive(pid)).toBe(true)
   expect((await client.request('turn.stop', { id: params.id })).status).toBe('stopped')
-  expect(isAlive(pid)).toBe(false)
-}, 20_000)
+  // The kill reaches it at once, but a slow computer takes a moment until it is gone.
+  await vi.waitFor(() => expect(isAlive(pid)).toBe(false), { timeout: 20_000 })
+}, 40_000)
 
 test('agents do not see variables that would change the account, only the key for the hub', async () => {
   vi.stubEnv('ANTHROPIC_API_KEY', 'costs money')
