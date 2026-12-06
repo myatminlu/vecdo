@@ -16,6 +16,7 @@ import { AgentsPage } from '../settings/AgentsPage.tsx'
 import { GeneralPage, WhenToAskPage } from '../settings/GeneralPages.tsx'
 import type { SettingsPage } from '../settings/plan.ts'
 import { SettingsSidebar } from '../settings/SettingsSidebar.tsx'
+import { SkillsPage } from '../settings/SkillsPage.tsx'
 import { EngineState, useEngineData } from '../state/engine-state.ts'
 import { TaskView } from '../task/TaskView.tsx'
 import { type Route, tasksOf, withoutTab, withTab } from './plan.ts'
@@ -25,7 +26,12 @@ import { TitleBar, type TitleBarProps } from './TitleBar.tsx'
 
 const messageOf = (error: unknown) => (error instanceof Error ? error.message : String(error))
 
-const SETTINGS_TITLES: Record<SettingsPage, string> = { general: 'General', agents: 'Agents', when: 'When to ask' }
+const SETTINGS_TITLES: Record<SettingsPage, string> = {
+  general: 'General',
+  agents: 'Agents',
+  skills: 'Skills and tools',
+  when: 'When to ask',
+}
 
 /** The app after the first launch: the sidebar, and the title bar and the panel of what is open. */
 export function Shell({ client }: { client: EngineClient }) {
@@ -170,6 +176,9 @@ export function Shell({ client }: { client: EngineClient }) {
           )}
           {route.kind === 'settings' && data.loaded && route.page === 'agents' && (
             <AgentsPage state={state} data={data} />
+          )}
+          {route.kind === 'settings' && data.loaded && route.page === 'skills' && (
+            <SkillsPage state={state} data={data} />
           )}
           {route.kind === 'settings' && data.settings && route.page === 'when' && (
             <WhenToAskPage state={state} settings={data.settings} />

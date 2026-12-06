@@ -43,7 +43,7 @@ const GROUPS: { title: string; items: Item[] }[] = [
     title: 'Agents and tools',
     items: [
       { key: 'agents', name: 'Agents', icon: iconAgents, page: 'agents' },
-      { key: 'skills', name: 'Skills and tools', icon: iconSkills, page: null },
+      { key: 'skills', name: 'Skills and tools', icon: iconSkills, page: 'skills' },
       { key: 'when', name: 'When to ask', icon: iconShield, page: 'when' },
     ],
   },
