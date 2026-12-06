@@ -1,51 +1,54 @@
-/* The text styles of the design. */
-.pageTitle {
+/*
+ * The text styles of the design. Each one has no weight of its own (:where), so that a class of a screen that uses it can
+ * change its colour or its font, whatever comes first in the CSS.
+ */
+:where(.pageTitle) {
   font: 600 20px / 28px var(--font-ui);
   letter-spacing: -0.3px;
 }
 
-.reading {
+:where(.reading) {
   font: 400 14px / 22px var(--font-ui);
 }
 
-.ui {
+:where(.ui) {
   font: 400 13px / 20px var(--font-ui);
 }
 
-.uiMedium {
+:where(.uiMedium) {
   font: 500 13px / 20px var(--font-ui);
 }
 
-.uiStrong {
+:where(.uiStrong) {
   font: 600 13px / 20px var(--font-ui);
 }
 
-.meta {
+:where(.meta) {
   font: 400 12px / 18px var(--font-ui);
 }
 
-.code {
+:where(.code) {
   font: 400 12px / 18px var(--font-code);
 }
 
-.tile {
+:where(.tile) {
   font: 600 10px / 12px var(--font-ui);
 }
 
-.main {
+:where(.main) {
   color: var(--text-main);
 }
 
-.soft {
+:where(.soft) {
   color: var(--text-soft);
 }
 
-.quiet {
+:where(.quiet) {
   color: var(--text-quiet);
 }
 
 /* One line, cut with "…" when it does not fit. */
-.cut {
+:where(.cut) {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;

@@ -1,8 +1,10 @@
 import type { EngineClient } from '@vecdo/client'
 import { useEffect, useMemo, useState } from 'react'
+import { AccountsPage } from '../accounts/AccountsPage.tsx'
 import iconFolder from '../assets/icon-folder.svg'
 import iconRepository from '../assets/icon-repository.svg'
 import iconSquarePen from '../assets/icon-square-pen.svg'
+import iconUsers from '../assets/icon-users.svg'
 import { bridge } from '../engine.ts'
 import { NewConversation } from '../new-conversation/NewConversation.tsx'
 import { EngineState, useEngineData } from '../state/engine-state.ts'
@@ -39,7 +41,9 @@ export function Shell({ client }: { client: EngineClient }) {
           title: task.chat.title,
           branch: task.workspace.copy ? null : task.workspace.branch,
         }
-      : { kind: 'page', icon: iconSquarePen, title: 'New conversation' }
+      : route.kind === 'accounts'
+        ? { kind: 'page', icon: iconUsers, title: 'Accounts' }
+        : { kind: 'page', icon: iconSquarePen, title: 'New conversation' }
 
   /** Goes to a place. A task that is opened becomes a tab above the chat. */
   const go = (next: Route) => {
@@ -85,6 +89,15 @@ export function Shell({ client }: { client: EngineClient }) {
               data={data}
               projectId={route.projectId}
               onOpen={(workspaceId) => go({ kind: 'task', workspaceId })}
+              onAddAccount={() => go({ kind: 'accounts', adding: true })}
+            />
+          )}
+          {route.kind === 'accounts' && data.loaded && (
+            <AccountsPage
+              state={state}
+              data={data}
+              adding={route.adding}
+              onAdding={(adding) => setRoute({ kind: 'accounts', adding })}
             />
           )}
           {route.kind === 'task' && task && (
@@ -96,6 +109,7 @@ export function Shell({ client }: { client: EngineClient }) {
               onOpen={(workspaceId) => go({ kind: 'task', workspaceId })}
               onClose={close}
               onNew={() => go({ kind: 'new', projectId: project?.id ?? null })}
+              onAddAccount={() => go({ kind: 'accounts', adding: true })}
             />
           )}
           {route.kind === 'task' && !task && data.loaded && <p className={styles.gone}>This task is gone.</p>}

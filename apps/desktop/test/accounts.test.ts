@@ -1,0 +1,89 @@
+import type { Account, Chat, Family, LimitWindow } from '@vecdo/protocol'
+import { expect, test } from 'vitest'
+import { groupsOf, isLow, lineOf, workingOn } from '../src/renderer/accounts/plan.ts'
+
+const MINUTE = 60_000
+const now = new Date(2026, 11, 6, 15, 0).getTime()
+
+function login(label: string, family: Family, limits: LimitWindow[], extra: Partial<Account> = {}): Account {
+  return {
+    ...{ id: crypto.randomUUID(), family, label, home: null, kind: 'login', budget: null, spent: 0, keyHint: null },
+    ...{ createdAt: 0, checkedAt: 0, removedAt: null },
+    info: {
+      ...{ signedIn: true, email: null, plan: 'Max' },
+      models: [{ id: 'opus', name: 'Opus', isDefault: true, efforts: [], defaultEffort: null }],
+      limits,
+    },
+    ...extra,
+  }
+}
+
+const session = (usedPercent: number, resetsIn = 70): LimitWindow => ({
+  ...{ period: 'session', model: null, usedPercent, resetsAt: now + resetsIn * MINUTE, minutes: 300 },
+})
+const week = (usedPercent: number): LimitWindow => ({
+  ...{ period: 'week', model: null, usedPercent, resetsAt: now + 3 * 24 * 60 * MINUTE, minutes: 10_080 },
+})
+
+const chat = (accountId: string, status: Chat['status']) => ({ status, lastTurn: { accountId } }) as unknown as Chat
+
+test('the page groups the logins by agent, Claude first, and the API keys last', () => {
+  const codex = login('Codex Work', 'codex', [])
+  const claude = login('Claude Work', 'claude', [])
+  const key = login('Main', 'claude', [], { kind: 'key', budget: 50, spent: 19, info: null })
+  expect(groupsOf([codex, key, claude]).map(({ key, accounts }) => [key, accounts.map((a) => a.label)])).toEqual([
+    ['claude', ['Claude Work']],
+    ['codex', ['Codex Work']],
+    ['keys', ['Main']],
+  ])
+  expect(groupsOf([])).toEqual([])
+})
+
+test('a line says what is left now and this week, when it resets, and how many tasks the account works on', () => {
+  // 88% of five hours used in 230 of 300 minutes, the reset in 70: it runs out before, so it is low at 12%.
+  const work = login('Work', 'claude', [session(88), week(46)])
+  const chats = [chat(work.id, 'running'), chat(work.id, 'waiting'), chat(work.id, 'finished')]
+  expect(lineOf(work, chats, now)).toEqual({
+    plan: 'Max plan',
+    bars: 1,
+    left: '12%',
+    low: true,
+    resets: 'resets 4:10 pm',
+    week: '54%',
+    working: '2 tasks',
+    signedIn: true,
+  })
+  const client = login('Client', 'claude', [])
+  expect(lineOf(client, [], now)).toMatchObject({
+    bars: 5,
+    left: '100%',
+    low: false,
+    resets: '',
+    week: '–',
+    working: 'None',
+  })
+  expect(lineOf(login('Out', 'claude', [], { info: null }), [chat('x', 'running')], now)).toMatchObject({
+    plan: 'Not signed in',
+    signedIn: false,
+    working: 'None',
+  })
+  const key = login('Main', 'claude', [], { kind: 'key', budget: 50, spent: 19, info: null })
+  expect(lineOf(key, [chat(key.id, 'running')], now)).toEqual({
+    plan: 'Up to $50 a month',
+    bars: 4,
+    left: '$31',
+    low: false,
+    resets: 'resets 1 January',
+    week: '–',
+    working: '1 task',
+    signedIn: true,
+  })
+  expect(workingOn(work, chats)).toBe(2)
+})
+
+test('what is left is low at 10% or less, or when it runs out before it resets', () => {
+  expect(isLow(login('A', 'claude', [session(95, 5)]), 'opus', now)).toBe(true)
+  expect(isLow(login('B', 'claude', [session(50, 30)]), 'opus', now)).toBe(false)
+  expect(isLow(login('C', 'claude', [session(88)]), 'opus', now)).toBe(true)
+  expect(isLow(login('D', 'claude', [week(20)]), 'opus', now)).toBe(false)
+})
