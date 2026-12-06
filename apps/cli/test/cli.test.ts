@@ -9,6 +9,11 @@ import { parseAnswer } from '../src/answer.ts'
 const VECDO = fileURLToPath(new URL('../bin/vecdo.js', import.meta.url))
 // The tests here get 150 seconds. Each runs many commands one after the other, and every command starts Node.js again,
 // which takes seconds on the slowest Macs of GitHub: a test of 9 seconds on Linux once took 64 there.
+/**
+ * How long a test waits for a task to get somewhere. Two commands, the engine, the agents and git can share a quarter of a
+ * computer in the slow container, where two tasks once took more than 15 seconds to ask their questions.
+ */
+const SLOW_MS = 60_000
 
 function setup() {
   const folder = realpathSync(mkdtempSync(join(tmpdir(), 'vecdo-cli-')))
@@ -76,7 +81,7 @@ test('a task waits for the user and goes on after the answer', async () => {
     const { output } = await vecdo('decisions')
     expect(output).toContain('Which colour?\n  1  Red\n  2  Blue')
   }
-  await vi.waitFor(waiting, { timeout: 15_000, interval: 300 })
+  await vi.waitFor(waiting, { timeout: SLOW_MS, interval: 300 })
   expect((await vecdo('tasks')).output).toMatch(/ask-which-colour-red +waiting/)
   expect((await vecdo('answer', 'ask-which-colour-red', '2')).output).toContain('Which colour? Blue')
   const { output } = await task
@@ -88,14 +93,14 @@ test('a task waits for the user and goes on after the answer', async () => {
   const push = vecdo('say', 'ask-which-colour-red', 'run git push')
   const asksToPush = async () =>
     expect((await vecdo('decisions')).output).toContain('Push to the server?\ngit push\n  1  Allow')
-  await vi.waitFor(asksToPush, { timeout: 15_000, interval: 300 })
+  await vi.waitFor(asksToPush, { timeout: SLOW_MS, interval: 300 })
   await vecdo('answer', 'ask-which-colour-red', 'after', 'lunch')
   expect((await push).output).toContain('The user did not allow this. They said: after lunch')
   expect((await vecdo('answer', 'ask-which-colour-red', '1')).output).toContain('does not wait for an answer')
 
   // Stopping the engine does not wait for an answer either.
   const left = vecdo('say', 'ask-which-colour-red', 'run git push')
-  await vi.waitFor(asksToPush, { timeout: 15_000, interval: 300 })
+  await vi.waitFor(asksToPush, { timeout: SLOW_MS, interval: 300 })
   expect((await vecdo('quit')).output).toContain('The engine is stopped')
   expect((await left).code).toBe(1)
   expect((await vecdo('decisions')).output).toContain('Nobody waits for you')
@@ -107,7 +112,7 @@ test('work that was cut off goes on with one command', async () => {
   expect((await vecdo('continue')).output).toContain('Nothing was cut off')
   const cut = [vecdo('new', 'ask One? | Yes'), vecdo('new', 'ask Two? | Yes')]
   const bothWait = async () => expect((await vecdo('decisions')).output).toMatch(/One\?.*Two\?|Two\?.*One\?/s)
-  await vi.waitFor(bothWait, { timeout: 15_000, interval: 300 })
+  await vi.waitFor(bothWait, { timeout: SLOW_MS, interval: 300 })
   await vecdo('quit')
   await Promise.all(cut)
 
@@ -116,7 +121,7 @@ test('work that was cut off goes on with one command', async () => {
   expect(output).toContain('ask-one-yes goes on.')
   expect(output).toContain('ask-two-yes goes on.')
   const bothDone = async () => expect((await vecdo('tasks')).output.match(/finished/g)).toHaveLength(2)
-  await vi.waitFor(bothDone, { timeout: 15_000, interval: 300 })
+  await vi.waitFor(bothDone, { timeout: SLOW_MS, interval: 300 })
   const again = (await vecdo('continue', 'ask-one-yes')).output
   expect(again).toContain('> Go on where you stopped.')
   expect(again).not.toContain('cut off') // only the first time
