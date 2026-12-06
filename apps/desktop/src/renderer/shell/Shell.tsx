@@ -2,9 +2,11 @@ import type { EngineClient } from '@vecdo/client'
 import { useEffect, useMemo, useState } from 'react'
 import { AccountsPage } from '../accounts/AccountsPage.tsx'
 import iconFolder from '../assets/icon-folder.svg'
+import iconInbox from '../assets/icon-inbox.svg'
 import iconRepository from '../assets/icon-repository.svg'
 import iconSquarePen from '../assets/icon-square-pen.svg'
 import iconUsers from '../assets/icon-users.svg'
+import { DecisionsPage } from '../decisions/DecisionsPage.tsx'
 import { bridge } from '../engine.ts'
 import { NewConversation } from '../new-conversation/NewConversation.tsx'
 import { PANEL_START, type PanelState, shortcutTool, toggleTool } from '../panel/tools.ts'
@@ -62,7 +64,9 @@ export function Shell({ client }: { client: EngineClient }) {
         }
       : route.kind === 'accounts'
         ? { kind: 'page', icon: iconUsers, title: 'Accounts' }
-        : { kind: 'page', icon: iconSquarePen, title: 'New conversation' }
+        : route.kind === 'decisions'
+          ? { kind: 'page', icon: iconInbox, title: 'Decision Box' }
+          : { kind: 'page', icon: iconSquarePen, title: 'New conversation' }
 
   /** Goes to a place. A task that is opened becomes a tab above the chat. */
   const go = (next: Route) => {
@@ -111,6 +115,9 @@ export function Shell({ client }: { client: EngineClient }) {
               adding={route.adding}
               onAdding={(adding) => setRoute({ kind: 'accounts', adding })}
             />
+          )}
+          {route.kind === 'decisions' && data.loaded && (
+            <DecisionsPage state={state} data={data} onOpen={(workspaceId) => go({ kind: 'task', workspaceId })} />
           )}
           {route.kind === 'task' && task && (
             <TaskView

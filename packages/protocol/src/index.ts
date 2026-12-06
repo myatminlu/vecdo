@@ -190,6 +190,21 @@ export const PERMISSION = {
   no: "Don't allow",
 } as const
 
+/** The answer to a `spend` decision that allows nothing. */
+export const DONT_SPEND = "Don't spend"
+
+/** "$5", or "$4.50". */
+export const dollars = (usd: number) => `$${Number.isInteger(usd) ? usd : usd.toFixed(2)}`
+
+/** The amount in an answer about spending, also in the user's own words and with Burmese digits. `null`: nothing. */
+export function amountIn(answer: string): number | null {
+  if (answer === DONT_SPEND) return null
+  const digits = answer.replace(/[၀-၉]/g, (digit) => String(digit.charCodeAt(0) - 0x1040))
+  const found = /\d+(?:[.,]\d+)?/.exec(digits)
+  const usd = found ? Math.floor(Number(found[0].replace(',', '.')) * 100) / 100 : 0
+  return usd > 0 ? usd : null
+}
+
 /**
  * A command that the user has allowed for good in one project, with the answer "Always allow in this project". Only
  * exactly the same command passes without asking; for a tool of an MCP server, the same tool.
