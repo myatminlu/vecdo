@@ -195,7 +195,7 @@ export class McpServers {
   }
 
   /** The tools of all servers. Waits a moment for servers that are still connecting. */
-  async tools(): Promise<{ server: string; trusted: boolean; tool: Tool }[]> {
+  async tools(): Promise<{ server: string; id: string; trusted: boolean; tool: Tool }[]> {
     const servers = this.#options.store.listMcpServers()
     const ready = servers.map(async (server) => {
       const live = this.#liveOf(server.id)
@@ -205,7 +205,12 @@ export class McpServers {
         await Promise.race([this.#connect(server).catch(() => {}), sleep(LIST_WAIT_MS)])
       }
       return this.#liveOf(server.id).status === 'connected'
-        ? this.#liveOf(server.id).tools.map((tool) => ({ server: server.name, trusted: server.trusted, tool }))
+        ? this.#liveOf(server.id).tools.map((tool) => ({
+            server: server.name,
+            id: server.id,
+            trusted: server.trusted,
+            tool,
+          }))
         : []
     })
     return (await Promise.all(ready)).flat()

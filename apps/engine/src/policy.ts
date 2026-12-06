@@ -1,6 +1,6 @@
 import { readFileSync, realpathSync, statSync } from 'node:fs'
 import { homedir } from 'node:os'
-import { basename, resolve, sep } from 'node:path'
+import { basename, join, resolve, sep } from 'node:path'
 import type { DecisionCategory } from '@vecdo/protocol'
 import { type Call, callsIn } from './shell.ts'
 
@@ -8,6 +8,13 @@ import { type Call, callsIn } from './shell.ts'
 export interface Concern {
   category: Exclude<DecisionCategory, 'question'>
   title: string
+  /**
+   * What "Always allow in this project" allows from then on: a kind of action, like `gh pr merge` for every pull request,
+   * or else this command, without the rest of its line.
+   */
+  rule?: string
+  /** The task's own branch or its pull request, which can be undone: asked only when the user wants that. */
+  own?: true
 }
 
 /** Scripts call scripts. Deeper than this is not followed. */
@@ -118,7 +125,7 @@ function concernsOfCall({ words, stdin }: Call, at: Place, depth: number): Conce
   if (['npm', 'pnpm', 'yarn', 'bun'].includes(program)) return concernsOfPackage(program, args, at, depth)
 
   const concern = RULES[program]?.(args, at)
-  return concern ? [concern] : []
+  return concern ? [{ ...concern, rule: concern.rule ?? [program, ...args].join(' ') }] : []
 }
 
 /** `npm run something`, where what counts is the command behind it. */
@@ -145,7 +152,7 @@ function concernsOfPackage(program: string, args: string[], at: Place, depth: nu
   const script = Object.hasOwn(scripts, name) && scripts[name]
   if (script) return concernsOf(script, place.workspace, place.folder, depth + 1)
   const concern = registry(words, place) ?? byName([name], place)
-  return concern ? [concern] : []
+  return concern ? [{ ...concern, rule: concern.rule ?? [program, ...args].join(' ') }] : []
 }
 
 function read(file: string | undefined, cwd: string): string | null {
@@ -225,7 +232,12 @@ const git: Rule = (all, start) => {
       if (has('--delete', '-d') || rest.some((arg) => /^:./.test(arg))) return data('Delete a branch on the server?')
       const forced = rest.some((arg) => /^(-f|--force.*|--mirror|\+.+)$/.test(arg))
       // Not the same category, so that a standing permission to push does not cover it.
-      return forced ? data('Push and overwrite what is on the server?') : push('Push to the server?')
+      if (forced) return data('Push and overwrite what is on the server?')
+      const current = ownBranch(at)
+      const targets = pushTargets(rest, current)
+      if (current && targets?.every((target) => target === current))
+        return { ...push('Push its own branch?'), own: true, rule: 'git push of its own branch' }
+      return { ...push('Push to the server?'), ...(targets ? { rule: `git push to ${targets.join(' ')}` } : {}) }
     }
     case 'switch':
     case 'checkout':
@@ -259,12 +271,19 @@ const gh: Rule = (args, at) => {
     const method = /(?:-X|--method)[ =]?(\w+)/.exec(args.join(' '))?.[1]?.toUpperCase()
     return (method ?? (writes ? 'POST' : 'GET')) === 'GET' ? null : push('Change something on GitHub?')
   }
-  if (group === 'pr' && verb === 'create') return push('Open a pull request?')
-  if (group === 'pr' && verb === 'merge') return push('Merge the pull request?')
-  if (group === 'release' && verb === 'create') return publish('Publish a release?')
+  // Its own pull request can be closed again, like its branch can be deleted.
+  if (group === 'pr' && verb === 'create') return { ...push('Open a pull request?'), own: true, rule: 'gh pr create' }
+  if (group === 'pr' && (verb === 'edit' || verb === 'ready'))
+    return { ...push('Change a pull request?'), own: true, rule: `gh pr ${verb}` }
+  if (group === 'pr' && verb === 'merge')
+    return {
+      ...push('Merge the pull request?'),
+      rule: args.includes('--admin') ? 'gh pr merge --admin' : 'gh pr merge',
+    }
+  if (group === 'release' && verb === 'create') return { ...publish('Publish a release?'), rule: 'gh release create' }
   if (group === 'repo' && verb === 'delete') return data('Delete the repository on GitHub?')
   const looks = ['view', 'list', 'status', 'diff', 'checks', 'watch', 'download', 'clone', 'checkout', 'browse']
-  return unless(
+  const concern = unless(
     push('Change something on GitHub?'),
     ...looks,
     'search',
@@ -273,6 +292,50 @@ const gh: Rule = (args, at) => {
     'extension',
     'completion',
   )(args, at)
+  // Like a comment on any issue or pull request. A call of the API stays this one call.
+  return concern && group && verb ? { ...concern, rule: `gh ${group} ${verb}` } : concern
+}
+
+/** Branches that others work on too. A push to them is never only the task's own business. */
+const SHARED =
+  /^(main|master|trunk|develop|development|dev|staging|stage|production|prod|release|gh-pages)$|^(release|hotfix)\//
+
+/**
+ * The branch that the worktree of the task is on, when the command runs in it and the branch is not one that others
+ * work on too, like main or the default branch of the server.
+ */
+function ownBranch({ workspace, folder }: Place): string | null {
+  if (!`${real(folder)}${sep}`.startsWith(`${real(workspace)}${sep}`)) return null
+  const pointer = /^gitdir: (.+)$/m.exec(read('.git', workspace) ?? '')?.[1]?.trim()
+  const gitDir = pointer ? resolve(workspace, pointer) : join(workspace, '.git')
+  const branch = /^ref: refs\/heads\/(.+)$/m.exec(read('HEAD', gitDir) ?? '')?.[1]?.trim()
+  if (!branch || SHARED.test(branch)) return null
+  const common = resolve(gitDir, read('commondir', gitDir)?.trim() ?? '.')
+  const defaults = /^ref: refs\/remotes\/[^/]+\/(.+)$/m
+    .exec(read('refs/remotes/origin/HEAD', common) ?? '')?.[1]
+    ?.trim()
+  return branch === defaults ? null : branch
+}
+
+/**
+ * The branches a `git push` writes to: those of its refspecs, or the branch it is on without any. `null` when that is
+ * unclear, like for tags or all branches.
+ */
+function pushTargets(args: string[], current: string | null): string[] | null {
+  const words: string[] = []
+  for (let i = 0; i < args.length; i++) {
+    const arg = args[i] ?? ''
+    if (['--all', '--branches', '--tags', '--follow-tags', '--mirror', '--prune'].includes(arg)) return null
+    if (['--repo', '-o', '--push-option', '--receive-pack', '--exec'].includes(arg)) i++
+    else if (!arg.startsWith('-')) words.push(arg)
+  }
+  const refspecs = words.slice(1) // after the remote
+  if (refspecs.length === 0) return current ? [current] : null
+  const targets = refspecs.map((spec) => {
+    const target = spec.includes(':') ? spec.slice(spec.indexOf(':') + 1) : spec
+    return target === 'HEAD' || target === '' ? current : target.replace(/^refs\/heads\//, '')
+  })
+  return targets.every((target): target is string => target !== null && !target.startsWith('refs/')) ? targets : null
 }
 
 const registry = when([/^(npm )?(publish|unpublish|deprecate)\b/, publish('Publish a package?')])

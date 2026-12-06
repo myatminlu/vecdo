@@ -1,8 +1,10 @@
 import type { Account, Chat, McpServer, Settings } from '@vecdo/protocol'
 import { expect, test } from 'vitest'
 import {
+  ANSWER_AFTER,
   accountsOf,
   agentTabs,
+  answerAfterLabel,
   defaultLabel,
   detailsOf,
   effortLabel,
@@ -47,7 +49,8 @@ const account = (fields: Partial<Account>): Account => ({
 })
 
 const settings = (fields: Partial<Settings> = {}): Settings => ({
-  ...{ autoSwitch: false, review: false, reviewer: null, cliPaths: {}, askBefore: { push: true, publish: true } },
+  ...{ autoSwitch: false, review: false, reviewer: null, cliPaths: {} },
+  ...{ askBefore: { push: true, publish: true, branch: false }, answerAfter: null },
   ...{ lastUsed: {}, modelOrder: [], defaults: {} },
   ...fields,
 })
@@ -139,6 +142,11 @@ test('"Who reviews" shows the agent that did the work, or an account and its mod
     ['Main', 1],
     ['Work', 1],
   ])
+})
+
+test('a question waits for the user, or a number of minutes', () => {
+  expect(ANSWER_AFTER.map(answerAfterLabel)).toEqual(['Never', '5 minutes', '15 minutes', '30 minutes', '60 minutes'])
+  expect(answerAfterLabel(1)).toBe('1 minute')
 })
 
 test('a command line splits like in a shell, and a header into its name and value', () => {

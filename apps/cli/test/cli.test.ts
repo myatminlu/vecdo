@@ -90,16 +90,16 @@ test('a task waits for the user and goes on after the answer', async () => {
   expect(output).toContain('Answer: Blue')
   expect(output).toContain('You said: Blue\n\nDone.')
 
-  const push = vecdo('say', 'ask-which-colour-red', 'run git push')
+  const push = vecdo('say', 'ask-which-colour-red', 'run git push origin main')
   const asksToPush = async () =>
-    expect((await vecdo('decisions')).output).toContain('Push to the server?\ngit push\n  1  Allow')
+    expect((await vecdo('decisions')).output).toContain('Push to the server?\ngit push origin main\n  1  Allow')
   await vi.waitFor(asksToPush, { timeout: SLOW_MS, interval: 300 })
   await vecdo('answer', 'ask-which-colour-red', 'after', 'lunch')
   expect((await push).output).toContain('The user did not allow this. They said: after lunch')
   expect((await vecdo('answer', 'ask-which-colour-red', '1')).output).toContain('does not wait for an answer')
 
   // Stopping the engine does not wait for an answer either.
-  const left = vecdo('say', 'ask-which-colour-red', 'run git push')
+  const left = vecdo('say', 'ask-which-colour-red', 'run git push origin main')
   await vi.waitFor(asksToPush, { timeout: SLOW_MS, interval: 300 })
   expect((await vecdo('quit')).output).toContain('The engine is stopped')
   expect((await left).code).toBe(1)
@@ -340,8 +340,14 @@ test('the model that new tasks start with', async () => {
 test('when agents ask, and what is always allowed', async () => {
   const { vecdo } = setup()
   await vecdo('accounts', 'add', 'echo', 'Parrot', '--default')
-  expect((await vecdo('ask')).output).toContain('They ask before pushing, merging or deploying.')
-  expect((await vecdo('ask', 'push', 'off')).output).toContain('They do not ask before pushing, merging or deploying.')
+  const asking = (await vecdo('ask')).output
+  expect(asking).toContain('They ask before pushing to other branches, merging or deploying.')
+  expect(asking).toContain('They do not ask before pushing their own branch or opening its pull request.')
+  expect(asking).toContain('A question waits until you answer.')
+  const off = (await vecdo('ask', 'push', 'off')).output
+  expect(off).toContain('They do not ask before pushing to other branches, merging or deploying.')
+  expect((await vecdo('ask', 'after', '15')).output).toContain('A question waits 15 minutes, then the agent goes on')
+  expect((await vecdo('ask', 'after', 'soon')).output).toContain('Say "vecdo ask after 15", in minutes')
   expect((await vecdo('ask', 'sometimes')).output).toContain('Say "vecdo ask push off"')
   expect((await vecdo('allowed')).output).toContain('Nothing is always allowed in shop.')
   const ran = await vecdo('new', 'run git push')

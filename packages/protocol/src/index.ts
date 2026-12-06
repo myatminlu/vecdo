@@ -152,7 +152,12 @@ export const DecisionCategory = z.enum([
 ])
 export type DecisionCategory = z.infer<typeof DecisionCategory>
 
-export const DecisionOption = z.object({ label: z.string(), description: z.string().nullable() })
+export const DecisionOption = z.object({
+  label: z.string(),
+  description: z.string().nullable(),
+  /** What the agent recommends, or what the engine suggests, like "Always" after the user has allowed it a few times. */
+  recommended: z.boolean().optional(),
+})
 export type DecisionOption = z.infer<typeof DecisionOption>
 
 export const Decision = z.object({
@@ -453,10 +458,16 @@ export const Settings = z.object({
   /** The program of an agent that the user has chosen, instead of the one Vecdo finds. */
   cliPaths: z.partialRecord(Family, z.string().min(1)),
   /**
-   * Whether agents ask before `push`ing, merging or deploying, and before they `publish` something. Deleting files, data
-   * or git history and spending money are always asked.
+   * Whether agents ask before `push`ing to other branches, merging or deploying, before they `publish` something, and
+   * before they push their own `branch` or open a pull request for it, which can be undone and is not asked at first.
+   * Deleting files, data or git history and spending money are always asked.
    */
-  askBefore: z.object({ push: z.boolean(), publish: z.boolean() }),
+  askBefore: z.object({ push: z.boolean(), publish: z.boolean(), branch: z.boolean() }),
+  /**
+   * After how many minutes an unanswered question of an agent is answered with the option it recommends. `null`: never.
+   * Never for a permission.
+   */
+  answerAfter: z.int().min(1).max(1440).nullable(),
   /**
    * For each agent the login, model and effort of the last message, so that a client starts with them again. Only
    * logins: a key costs money, so it is chosen anew each time. The engine keeps it.

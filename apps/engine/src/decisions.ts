@@ -1,5 +1,14 @@
 import { randomUUID } from 'node:crypto'
-import { amountIn, type Decision, DONT_SPEND, dollars, PERMISSION, RequestError, type Turn } from '@vecdo/protocol'
+import {
+  amountIn,
+  type Decision,
+  type DecisionOption,
+  DONT_SPEND,
+  dollars,
+  PERMISSION,
+  RequestError,
+  type Turn,
+} from '@vecdo/protocol'
 import type { Permission, Question } from './adapter.ts'
 import { type Concern, concernsOf } from './policy.ts'
 import { callsIn, withoutShell } from './shell.ts'
@@ -7,31 +16,71 @@ import type { Store } from './store.ts'
 
 /** Never allowed for good, because they can lose data. */
 const ALWAYS_ASKED = new Set<Decision['category']>(['data', 'history'])
+/** After this many answers that allowed the same once, "Always" is suggested. */
+const SUGGEST_AFTER = 2
+/** The answer that trusts an MCP server, so that the tools it marks as only reading stop asking. */
+export const trustLabel = (server: string) => `Trust ${server}`
+
+/** How an agent marks the option it recommends, like Claude Code does. Agents are told to do the same. */
+const RECOMMENDED = /\(recommended\)/i
+
+interface Options {
+  /** How long a minute of the settings lasts. Shorter in tests. */
+  minuteMs?: number
+}
 
 /** Questions of agents that wait for the user. */
 export class Decisions {
   readonly #store: Store
+  readonly #minuteMs: number
   readonly #waiting = new Map<
     string,
-    { turnId: string; resolve: (answer: string) => void; reject: (e: Error) => void }
+    { turnId: string; resolve: (answer: string) => void; reject: (e: Error) => void; timer?: NodeJS.Timeout }
   >()
 
-  constructor(store: Store) {
+  constructor(store: Store, { minuteMs = 60_000 }: Options = {}) {
     this.#store = store
+    this.#minuteMs = minuteMs
   }
 
   /** Ends the waiting of a turn that is being stopped. */
   cancel(turnId: string): void {
     for (const [id, waiting] of this.#waiting) {
       if (waiting.turnId !== turnId) continue
+      clearTimeout(waiting.timer)
       this.#waiting.delete(id)
       waiting.reject(new Error('The turn was stopped'))
     }
   }
 
-  /** Waits until somebody answers, however long that takes. */
+  /**
+   * Waits until somebody answers. When the user wants it, a question that waits too long is answered with the option
+   * the agent recommends, so that the work goes on.
+   */
   ask(turn: Turn, question: Question): Promise<string> {
-    return this.#wait(turn, { category: 'question', ...question })
+    const options = question.options.map((option) =>
+      RECOMMENDED.test(option.label) ? { ...option, recommended: true } : option,
+    )
+    const id = randomUUID()
+    const answered = this.#wait(turn, { category: 'question', ...question, options }, id)
+    const recommended = options.filter((option) => option.recommended).map(({ label }) => label)
+    const minutes = this.#store.getSettings().answerAfter
+    const waiting = this.#waiting.get(id)
+    if (minutes && waiting && recommended.length > 0 && (question.multiple || recommended.length === 1)) {
+      const answer = recommended.join(', ')
+      waiting.timer = setTimeout(() => {
+        try {
+          this.answer(id, answer)
+        } catch {
+          return // answered or stopped in the meantime
+        }
+        const time = minutes === 1 ? '1 minute' : `${minutes} minutes`
+        const text = `Nobody answered in ${time}, so the agent goes on with what it recommended: ${answer}`
+        this.#store.append(turn, { type: 'notice', text })
+      }, minutes * this.#minuteMs)
+      waiting.timer.unref()
+    }
+    return answered
   }
 
   /**
@@ -73,49 +122,96 @@ export class Decisions {
     const others = callsIn(detail).length > 1 ? ' Nothing of this command has run. Run its other parts without it.' : ''
     // The same question, not everything of its kind: allowing a push does not allow merging a pull request.
     const isSame = (earlier: Decision) => earlier.category === concern.category && earlier.title === concern.title
-    return this.#allow(turn, { ...concern, detail }, isSame, others)
+    const { category, title, rule = detail } = concern
+    return this.#allow(turn, { category, title, detail }, rule, isSame, others)
   }
 
-  /** Asks before an agent uses a tool of an MCP server that may change or delete something. */
-  allowTool(turn: Turn, title: string, detail: string): Promise<Permission> {
+  /**
+   * Asks before an agent uses a tool of an MCP server that may change or delete something, or that says it only reads
+   * when the server is not trusted. Then `trust` offers to believe the server from now on.
+   */
+  allowTool(
+    turn: Turn,
+    title: string,
+    detail: string,
+    trust: { server: string; trust: () => void } | null = null,
+  ): Promise<Permission> {
     const isSame = (earlier: Decision) => earlier.category === 'tool' && earlier.title === title
-    return this.#allow(turn, { category: 'tool', title, detail }, isSame, '')
+    const extra = trust && {
+      label: trustLabel(trust.server),
+      description:
+        'Believe what it says about its tools: those it marks as only reading run without asking from now on.',
+      chosen: trust.trust,
+    }
+    return this.#allow(turn, { category: 'tool', title, detail }, null, isSame, '', extra)
   }
 
   /** Whether the user wants to be asked about this. Deleting and spending money are always asked. */
-  #asks({ category }: Concern): boolean {
+  #asks(concern: Concern): boolean {
     const { askBefore } = this.#store.getSettings()
-    if (category === 'push' || category === 'deploy') return askBefore.push
-    if (category === 'publish') return askBefore.publish
+    if (concern.own) return askBefore.branch
+    if (concern.category === 'push' || concern.category === 'deploy') return askBefore.push
+    if (concern.category === 'publish') return askBefore.publish
     return true
   }
 
-  /** Asks, unless the user has allowed the same before: for the whole task, or for good in this project. */
+  /**
+   * Asks, unless the user has allowed the same before: for the whole task, or for good in this project. `rule` is what
+   * "Always" allows from then on, like every `gh pr merge`; `null` for a tool, where the tool counts, since its
+   * arguments differ every time.
+   */
   async #allow(
     turn: Turn,
     decision: Pick<Decision, 'category' | 'title' | 'detail'>,
+    rule: string | null,
     isSame: (earlier: Decision) => boolean,
     afterRefusal: string,
+    extra: { label: string; description: string; chosen: () => void } | null = null,
   ): Promise<Permission> {
     const before = this.#store.listDecisions({ status: 'answered', chatId: turn.chatId })
     if (before.some((d) => isSame(d) && d.answer === PERMISSION.forTask)) return { allowed: true }
     const { category, title } = decision
     const projectId = this.#store.projectOf(turn.chatId)
-    // For a tool, the tool counts. Its arguments differ every time.
-    const detail = category === 'tool' ? null : decision.detail
-    if (this.#store.findAllowed(projectId, { category, title, detail })) {
-      const text = `It is always allowed in this project, so nobody was asked: ${detail ?? title}`
+    // Before, "Always" allowed only exactly the same command. Those rules still count.
+    const allowed =
+      this.#store.findAllowed(projectId, { category, title, detail: rule }) ??
+      (rule !== null && rule !== decision.detail
+        ? this.#store.findAllowed(projectId, { category, title, detail: decision.detail })
+        : undefined)
+    if (allowed) {
+      const text = `It is always allowed in this project, so nobody was asked: ${allowed.detail ?? title}`
       this.#store.append(turn, { type: 'notice', text })
       return { allowed: true }
     }
     const canAlways = !ALWAYS_ASKED.has(category)
-    const options = Object.values(PERMISSION)
+    // Allowed again and again: the user probably wants it for good.
+    const times = this.#store
+      .listDecisions({ status: 'answered' })
+      .filter((d) => isSame(d) && (d.answer === PERMISSION.once || d.answer === PERMISSION.forTask))
+      .filter((d) => this.#store.projectOf(d.chatId) === projectId).length
+    const suggested = canAlways && times >= SUGGEST_AFTER
+    const covers = rule === null ? 'this tool' : rule
+    const options: DecisionOption[] = Object.values(PERMISSION)
       .filter((label) => canAlways || label !== PERMISSION.always)
-      .map((label) => ({ label, description: null }))
+      .map((label) =>
+        label === PERMISSION.always
+          ? {
+              label,
+              description: `${suggested ? `You allowed this ${times} times. ` : ''}Also later in this project: ${covers}`,
+              ...(suggested ? { recommended: true } : {}),
+            }
+          : { label, description: null },
+      )
+    // Before "Don't allow", the last one.
+    if (extra) options.splice(options.length - 1, 0, { label: extra.label, description: extra.description })
     const id = randomUUID()
     const answer = await this.#wait(turn, { ...decision, options, multiple: false }, id)
+    if (extra && answer === extra.label) {
+      extra.chosen()
+      return { allowed: true }
+    }
     if (answer === PERMISSION.always && canAlways) {
-      this.#store.addAllowed({ id: randomUUID(), projectId, category, title, detail, decisionId: id })
+      this.#store.addAllowed({ id: randomUUID(), projectId, category, title, detail: rule, decisionId: id })
       return { allowed: true }
     }
     if (answer === PERMISSION.once || answer === PERMISSION.forTask) return { allowed: true }
@@ -134,7 +230,9 @@ export class Decisions {
         status === 'answered' ? 'This was already answered' : 'This task no longer waits',
       )
     }
-    this.#waiting.get(id)?.resolve(answer)
+    const waiting = this.#waiting.get(id)
+    clearTimeout(waiting?.timer)
+    waiting?.resolve(answer)
     this.#waiting.delete(id)
     return this.#store.getDecision(id)
   }

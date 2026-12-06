@@ -52,7 +52,7 @@ export class Hub {
   readonly #servers: McpServers
   readonly #callers = new Map<string, Caller>()
   /** The names agents see, and what they stand for. */
-  #names = new Map<string, { server: string; trusted: boolean; tool: Tool }>()
+  #names = new Map<string, { server: string; id: string; trusted: boolean; tool: Tool }>()
   #namesOf = -1
   #http: HttpServer | undefined
   #url = ''
@@ -145,7 +145,7 @@ export class Hub {
 
   async #tools(): Promise<Tool[]> {
     this.#namesOf = this.#servers.version
-    const names = new Map<string, { server: string; trusted: boolean; tool: Tool }>()
+    const names = new Map<string, { server: string; id: string; trusted: boolean; tool: Tool }>()
     for (const found of await this.#servers.tools()) names.set(toolName(found.server, found.tool.name), found)
     this.#names = names
     return [...OWN, ...[...names].map(([name, { tool }]) => ({ ...tool, name }))]
@@ -159,10 +159,16 @@ export class Hub {
     if (!found) return failure(`There is no tool ${name}`)
     if (asks(found.tool, found.trusted)) {
       const detail = JSON.stringify(args, null, 2)
+      // The server says this tool only reads. Once trusted, all such tools of it run without asking.
+      const trust =
+        !found.trusted && !asks(found.tool, true)
+          ? { server: found.server, trust: () => void this.#servers.trust(found.id, true) }
+          : null
       const permission = await this.#decisions.allowTool(
         caller.turn,
         `Use ${found.tool.name} of ${found.server}`,
         detail.length > DETAIL_LENGTH ? `${detail.slice(0, DETAIL_LENGTH)}…` : detail,
+        trust,
       )
       if (!permission.allowed) return failure(permission.message)
     }

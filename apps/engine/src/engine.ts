@@ -46,6 +46,8 @@ interface Options {
   terminals?: { shell?: string[]; aloneMs?: number }
   /** Whether the agent of a chat writes its first title after its first answer. Not in tests, whose agents are pretended. */
   titles?: boolean
+  /** How long a minute of the settings lasts, like "Answer questions after". Shorter in tests. */
+  minuteMs?: number
 }
 
 /** The last 4 letters of an API key, which the screens show. Never more of it leaves the keychain. */
@@ -75,7 +77,7 @@ export async function startEngine(
   store.onChange((change) => {
     if (change.kind === 'settings') useClis(change.settings)
   })
-  const decisions = new Decisions(store)
+  const decisions = new Decisions(store, { minuteMs: options.minuteMs })
   const backups = new Backups(join(dataDir, 'backups'))
   const workspaces = new Workspaces(store, backups, join(dataDir, 'workspaces'), join(dataDir, 'folders'), dataDir)
   const context = new Context(store, join(dataDir, 'context'))

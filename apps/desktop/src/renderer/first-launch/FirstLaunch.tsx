@@ -33,7 +33,7 @@ const messageOf = (error: unknown) => (error instanceof Error ? error.message : 
 export function FirstLaunch({ client, onDone }: { client: EngineClient; onDone: () => void }) {
   const [agents, setAgents] = useState<AgentChoice[] | null>(null)
   const [projects, setProjects] = useState<ProjectChoice[] | null>(null)
-  const [askBefore, setAskBefore] = useState<AskBefore>({ push: true, publish: true })
+  const [askBefore, setAskBefore] = useState<AskBefore>({ push: true, publish: true, branch: false })
   const [showAll, setShowAll] = useState(false)
   /** The agent that signs in, or "start". */
   const [busy, setBusy] = useState<string | null>(null)

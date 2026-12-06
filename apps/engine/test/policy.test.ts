@@ -110,6 +110,58 @@ test.each([
   expect(concernOf(command, '/')).toBeNull()
 })
 
+test('its own branch is the one its worktree is on, unless others work on it too', () => {
+  const repository = temporaryRepository()
+  const git = (...args: string[]) => execFileSync('git', ['-C', repository, ...args], { stdio: 'pipe' })
+  const worktree = (branch: string) => {
+    const path = join(temporaryFolder(), 'task')
+    git('worktree', 'add', '--quiet', '-b', branch, path)
+    return path
+  }
+  const task = worktree('feat/T-1-login')
+  const push = (command: string, at = task) => concernOf(command, at)
+  for (const command of ['git push -u origin feat/T-1-login', 'git push', 'git push origin HEAD:feat/T-1-login'])
+    expect(push(command)).toEqual({
+      category: 'push',
+      title: 'Push its own branch?',
+      own: true,
+      rule: 'git push of its own branch',
+    })
+  expect(push('git push origin main')).toEqual({
+    category: 'push',
+    title: 'Push to the server?',
+    rule: 'git push to main',
+  })
+  expect(push('git push origin feat/T-1-login main')?.own).toBeUndefined()
+  expect(push('git push --tags')?.own).toBeUndefined()
+  expect(push('cd /somewhere/else && git push')?.own).toBeUndefined()
+  expect(push('git push', worktree('develop'))?.own).toBeUndefined()
+  // The default branch of the server, whatever its name.
+  git('symbolic-ref', 'refs/remotes/origin/HEAD', 'refs/remotes/origin/feat/T-2')
+  expect(push('git push', worktree('feat/T-2'))?.own).toBeUndefined()
+  // Its pull request, which can be closed again. Merging it is not its own business.
+  expect(push('gh pr create --fill')).toMatchObject({ own: true, rule: 'gh pr create' })
+  expect(push('gh pr edit 1 --body-file /tmp/pr.md')).toMatchObject({ own: true, rule: 'gh pr edit' })
+  expect(push('gh pr merge 1 --squash')).toEqual({
+    category: 'push',
+    title: 'Merge the pull request?',
+    rule: 'gh pr merge',
+  })
+})
+
+test('"Always" allows a kind of action, or else exactly this part of the line', () => {
+  const rule = (command: string) => concernOf(command, '/')?.rule
+  expect(rule('gh pr merge 4 --squash --subject "Four"')).toBe('gh pr merge')
+  expect(rule('gh pr merge 4 --admin')).toBe('gh pr merge --admin')
+  expect(rule('gh pr comment 3 --body "Done"')).toBe('gh pr comment')
+  expect(rule('gh issue create --title Bug')).toBe('gh issue create')
+  expect(rule('gh release create v2')).toBe('gh release create')
+  expect(rule('gh api -X PATCH repos/a/b -f x=1')).toBe('gh api -X PATCH repos/a/b -f x=1')
+  expect(rule('cd app && npm publish --access public 2>&1 | tail -3')).toBe('npm publish --access public')
+  expect(rule('npx vercel --prod')).toBe('vercel --prod')
+  expect(rule('git push origin main dev')).toBe('git push to main dev')
+})
+
 test('scripts are opened and read', () => {
   const cwd = temporaryFolder()
   const scripts = { ship: 'npm run build && npm run release', release: 'npm publish', build: 'tsc', deploy: 'sh go.sh' }

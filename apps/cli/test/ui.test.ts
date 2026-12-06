@@ -148,8 +148,8 @@ test('questions are answered with the arrows, a number or own words', async () =
   await send('1')
   await sees('You said: Small')
 
-  await send('run git push')
-  await sees(/Push to the server\?\s+git push\s+❯ 1 {2}Allow/)
+  await send('run git push origin main')
+  await sees(/Push to the server\?\s+git push origin main\s+❯ 1 {2}Allow/)
   await send('after lunch')
   await sees('They said: after lunch')
 })

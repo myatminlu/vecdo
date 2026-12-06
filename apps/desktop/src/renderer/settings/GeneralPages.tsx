@@ -6,7 +6,7 @@ import { Menu, type MenuSection } from '../parts/Menu.tsx'
 import { Toggle } from '../parts/parts.tsx'
 import type { EngineState } from '../state/engine-state.ts'
 import page from './page.module.css'
-import { reviewerChoices, reviewerLabel } from './plan.ts'
+import { ANSWER_AFTER, answerAfterLabel, reviewerChoices, reviewerLabel } from './plan.ts'
 import { Choice, FixedValue, SettingsHeading, SettingsList, SettingsRow } from './rows.tsx'
 
 const messageOf = (error: unknown) => (error instanceof Error ? error.message : String(error))
@@ -126,6 +126,21 @@ export function GeneralPage({
 export function WhenToAskPage({ state, settings }: { state: EngineState; settings: Settings }) {
   const { problem, change } = useChange(state)
   const ask = settings.askBefore
+  const [choosing, setChoosing] = useState(false)
+  const afterChoice = useRef<HTMLButtonElement>(null)
+  const afterSections: MenuSection[] = [
+    {
+      key: 'after',
+      searched: false,
+      rows: ANSWER_AFTER.map((minutes) => ({
+        key: `${minutes}`,
+        icon: iconAgents,
+        name: answerAfterLabel(minutes),
+        selected: settings.answerAfter === minutes,
+        onPick: () => change({ answerAfter: minutes }),
+      })),
+    },
+  ]
   return (
     <div className={page.page}>
       <div className={page.content}>
@@ -136,12 +151,23 @@ export function WhenToAskPage({ state, settings }: { state: EngineState; setting
         <SettingsHeading title="Ask before" />
         <SettingsList>
           <SettingsRow
-            name="Pushing, merging and deploying"
-            detail="Before an agent pushes a branch, merges it or deploys."
+            name="Pushing its own branch and opening its pull request"
+            detail="It can be deleted or closed again, so this is off at first."
+            control={
+              <Toggle
+                on={ask.branch}
+                label="Ask before pushing its own branch and opening its pull request"
+                onChange={(on) => change({ askBefore: { ...ask, branch: on } })}
+              />
+            }
+          />
+          <SettingsRow
+            name="Pushing other branches, merging and deploying"
+            detail="Before an agent pushes to a branch like main, merges a pull request or deploys."
             control={
               <Toggle
                 on={ask.push}
-                label="Ask before pushing, merging and deploying"
+                label="Ask before pushing other branches, merging and deploying"
                 onChange={(on) => change({ askBefore: { ...ask, push: on } })}
               />
             }
@@ -168,6 +194,30 @@ export function WhenToAskPage({ state, settings }: { state: EngineState; setting
             control={<FixedValue>Always on</FixedValue>}
           />
         </SettingsList>
+        <SettingsHeading title="Questions" />
+        <SettingsList>
+          <SettingsRow
+            name="Go on with what the agent recommends after"
+            detail="When you do not answer a question of an agent in time. Never for a permission."
+            control={
+              <Choice
+                ref={afterChoice}
+                label={answerAfterLabel(settings.answerAfter)}
+                open={choosing}
+                onClick={() => setChoosing(!choosing)}
+              />
+            }
+          />
+        </SettingsList>
+        {choosing && (
+          <Menu
+            anchor={afterChoice}
+            align="right"
+            search="Search"
+            sections={afterSections}
+            onClose={() => setChoosing(false)}
+          />
+        )}
         {problem && <p className={page.problem}>{problem}</p>}
       </div>
     </div>
