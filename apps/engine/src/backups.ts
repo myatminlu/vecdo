@@ -4,6 +4,7 @@ import { copyFile, mkdir } from 'node:fs/promises'
 import { join, resolve } from 'node:path'
 import { promisify } from 'node:util'
 import { type Project, RequestError, type Workspace } from '@vecdo/protocol'
+import { UNGUARDED_GIT } from './guard.ts'
 
 const exec = promisify(execFile)
 
@@ -16,7 +17,7 @@ export const US = {
 }
 
 async function git(cwd: string, args: string[], env: Record<string, string> = {}): Promise<string> {
-  const { stdout } = await exec('git', ['-C', cwd, ...args], { env: { ...process.env, ...env } })
+  const { stdout } = await exec('git', [...UNGUARDED_GIT, '-C', cwd, ...args], { env: { ...process.env, ...env } })
   return stdout.trim()
 }
 

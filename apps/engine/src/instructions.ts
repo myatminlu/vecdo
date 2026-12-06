@@ -9,7 +9,7 @@ export const HUB = 'vecdo'
 export const SEARCH_HISTORY =
   'Searches what the user asked, what agents answered and what the user decided in all tasks of this project, also finished and old ones. Use it before you build something, to find earlier work and decisions. Every word has to be in a result.'
 
-const WORK = `You work on your own in a separate git worktree with its own branch. Files, commands, packages and commits in it need no permission, so never ask for that.
+const WORK = `You work on your own in a separate git worktree with its own branch. Files, commands, packages and commits in it need no permission, so never ask for that. The settings and hooks of git cannot be changed here, like .git/config, .git/hooks and ~/.gitconfig: when one has to change, ask the user to do it.
 
 The rules of the repository are in AGENTS.md, and sometimes in CLAUDE.md. Both count for you, whichever agent you are. Your CLI may have shown you only one of them, so read the other one before you change something.
 

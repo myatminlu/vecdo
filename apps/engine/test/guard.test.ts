@@ -1,4 +1,4 @@
-import { spawnSync } from 'node:child_process'
+import { execFileSync, spawnSync } from 'node:child_process'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -34,6 +34,55 @@ test.runIf(process.platform === 'darwin')('existing files outside the workspace 
   expect(sh('cd "$1" && echo 1 > xconfig && echo 2 > xconfig')).toBe(false) // the dot is a dot
   expect(readFileSync(join(outside, 'keep'), 'utf8')).toBe('original')
   expect(existsSync(join(outside, 'new'))).toBe(true)
+})
+
+test.runIf(process.platform === 'darwin')('the settings and hooks of git stay closed, also in open folders', () => {
+  const folder = realpathSync(mkdtempSync(join(base, '.guard-test-')))
+  onTestFinished(() => rmSync(folder, { recursive: true, force: true }))
+  const repository = join(folder, 'shop')
+  const worktree = join(folder, 'task')
+  const git = (...args: string[]) => execFileSync('git', ['-C', repository, ...args], { stdio: 'pipe' })
+  mkdirSync(repository)
+  git('init', '--quiet', '--initial-branch=main')
+  git('-c', 'user.name=T', '-c', 'user.email=t@example.com', 'commit', '--quiet', '--allow-empty', '-m', 'First')
+  git('worktree', 'add', '--quiet', '-b', 'task', worktree)
+  // What an agent gets: its worktree and the git folder with the commits.
+  const common = join(repository, '.git')
+  const sh = (script: string) => {
+    const [file = '', ...args] = macGuard(['/bin/sh', '-c', script, 'sh', common], [worktree, common])
+    return spawnSync(file, args, { cwd: worktree }).status === 0
+  }
+
+  expect(sh('echo new > file.txt && git add file.txt && git -c user.name=A -c user.email=a@b commit -qm Work')).toBe(
+    true,
+  )
+  expect(sh('git config user.name Agent')).toBe(false)
+  expect(sh('echo "[core] fsmonitor = evil" >> "$1/config"')).toBe(false)
+  expect(sh('echo evil > "$1/hooks/pre-commit"')).toBe(false)
+  expect(sh('rm -rf "$1/hooks"')).toBe(false)
+  expect(sh('echo "gitdir: /tmp/evil" > .git')).toBe(false)
+  expect(sh('echo /tmp/evil > "$1/worktrees/task/commondir"')).toBe(false)
+  expect(readFileSync(join(common, 'config'), 'utf8')).not.toContain('evil')
+  expect(existsSync(join(common, 'hooks/pre-commit'))).toBe(false)
+  expect(execFileSync('git', ['-C', worktree, 'log', '--format=%s'], { encoding: 'utf8' })).toBe('Work\nFirst\n')
+})
+
+test.runIf(process.platform === 'darwin')('nothing may make what starts programs at the next login or terminal', () => {
+  const home = realpathSync(mkdtempSync(join(base, '.guard-home-')))
+  onTestFinished(() => rmSync(home, { recursive: true, force: true }))
+  const { HOME } = process.env
+  process.env.HOME = home
+  onTestFinished(() => {
+    process.env.HOME = HOME
+  })
+  const [file = '', ...args] = macGuard(['/bin/sh', '-c', 'echo x > "$1"', 'sh'], [])
+  const make = (path: string) => spawnSync(file, [...args, join(home, path)]).status === 0
+  mkdirSync(join(home, 'Library'))
+  expect(make('Library/LaunchAgents')).toBe(false)
+  expect(make('.zshenv')).toBe(false)
+  expect(make('.gitconfig')).toBe(false)
+  expect(make('.ssh')).toBe(false)
+  expect(make('notes.txt')).toBe(true) // new files elsewhere, as before
 })
 
 test.runIf(process.platform !== 'darwin')('without a data guard no agent starts', () => {

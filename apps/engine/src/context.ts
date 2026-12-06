@@ -14,6 +14,7 @@ import {
 import { basename, dirname, join, resolve } from 'node:path'
 import { promisify } from 'node:util'
 import { type Check, type ContextFile, type Params, type Project, RequestError, type Turn } from '@vecdo/protocol'
+import { UNGUARDED_GIT } from './guard.ts'
 import { instructions, type Notes, type Rules } from './instructions.ts'
 import { brief, conversation, decisionLog, progress, taskList } from './reports.ts'
 import type { Store } from './store.ts'
@@ -208,7 +209,8 @@ async function commitsBetween(cwd: string, from: Turn['head'], to: string): Prom
 
 async function git(cwd: string, ...args: string[]): Promise<string> {
   // Without the optional locks, so that it does not get in the way of the agent.
-  const { stdout } = await exec('git', ['-C', cwd, '--no-optional-locks', ...args], { maxBuffer: 20_000_000 })
+  const command = [...UNGUARDED_GIT, '-C', cwd, '--no-optional-locks', ...args]
+  const { stdout } = await exec('git', command, { maxBuffer: 20_000_000 })
   return stdout.trimEnd()
 }
 
