@@ -4,5 +4,7 @@ packages:
 allowBuilds:
   # Ships ready-made binaries for macOS, Linux and Windows.
   better-sqlite3: false
+  # The terminal of the tool panel. Ready-made for macOS, Linux and Windows; its script checks that and compiles otherwise.
+  node-pty: true
 patchedDependencies:
   "@earendil-works/pi-tui@1.8.0": patches/@earendil-works__pi-tui@1.8.0.patch

@@ -17,6 +17,9 @@ const TaskPath = z
   .max(1_000)
   .refine((path) => !path.startsWith('/') && !path.split('/').includes('..'), 'A path inside the task')
 
+/** Columns or rows of a terminal. */
+const TerminalSize = z.int().min(2).max(1_000)
+
 /** Lines of a file in a task that a message is about, numbered as the file is now. */
 export const About = z
   .object({ path: TaskPath, from: z.int().positive(), to: z.int().positive() })
@@ -647,6 +650,20 @@ export const methods = {
     result: z.object({ text: z.string().nullable(), isCut: z.boolean() }),
   },
   /**
+   * A shell of the user in the folder of a task, for the terminal of the tool panel. Its output comes as
+   * `terminal.output` to the clients that have opened it, and is not stored. Opening the same `id` again, also after a
+   * lost connection, gives the same shell, and `output` is what it has shown lately.
+   */
+  'terminal.open': {
+    params: z.object({ id: Id, workspaceId: Id, cols: TerminalSize, rows: TerminalSize }),
+    result: z.object({ output: z.string() }),
+  },
+  /** What the user types, keys like ctrl+c as their characters. */
+  'terminal.write': { params: z.object({ id: Id, data: z.string().min(1).max(100_000) }), result: z.object({}) },
+  'terminal.resize': { params: z.object({ id: Id, cols: TerminalSize, rows: TerminalSize }), result: z.object({}) },
+  /** Ends the shell, and clients hear `terminal.exited`. Closing one that has ended does nothing. */
+  'terminal.close': { params: z.object({ id: Id }), result: z.object({}) },
+  /**
    * Puts what a task of a folder without git has changed into the folder: only the files it changed. A file that was
    * changed in the folder too is a conflict, and nothing is written while one is open: `keep` says for each which version
    * stays. The folder is kept in Vecdo's history before, and putting the same in again changes nothing.
@@ -768,6 +785,10 @@ export const ServerMessage = z.discriminatedUnion('type', [
   z.object({ type: z.literal('decision'), decision: Decision }),
   /** For a client that has sent `engine.watch`. */
   z.object({ type: z.literal('change'), change: Change }),
+  /** What a terminal shows, for the clients that have opened it. */
+  z.object({ type: z.literal('terminal.output'), id: Id, data: z.string() }),
+  /** The shell of a terminal has ended. `exitCode` is `null` when a signal ended it, like `terminal.close` does. */
+  z.object({ type: z.literal('terminal.exited'), id: Id, exitCode: z.int().nullable() }),
 ])
 export type ServerMessage = z.infer<typeof ServerMessage>
 
