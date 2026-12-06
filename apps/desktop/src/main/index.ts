@@ -95,6 +95,15 @@ ipcMain.handle('vecdo:new-folder', async (event) => {
   })
   return picked.canceled ? null : (picked.filePath ?? null)
 })
+ipcMain.handle('vecdo:pick-program', async (event, title: unknown) => {
+  const window = BrowserWindow.fromWebContents(event.sender)
+  if (!window) return null
+  const picked = await dialog.showOpenDialog(window, {
+    title: typeof title === 'string' ? title : 'Choose a program',
+    properties: ['openFile', 'showHiddenFiles'],
+  })
+  return picked.canceled ? null : (picked.filePaths[0] ?? null)
+})
 ipcMain.handle('vecdo:open', (_, url: unknown) => openOutside(url))
 
 void app.whenReady().then(createWindow)

@@ -1,6 +1,7 @@
 import type { EngineClient, TerminalMessage } from '@vecdo/client'
 import type {
   Account,
+  Agent,
   Change,
   Chat,
   ChatEvent,
@@ -114,6 +115,7 @@ export class EngineState {
   /** The terminal of each task in this window, so that a task gets its shell back after another task was shown. */
   readonly #terminals = new Map<string, string>()
   readonly #terminalListeners = new Map<string, Set<(message: TerminalMessage) => void>>()
+  #agents: { paths: string; list: Promise<Agent[]> } | null = null
 
   constructor(client: EngineClient) {
     this.client = client
@@ -204,6 +206,19 @@ export class EngineState {
         for (const listener of feed.listeners) listener()
       })
     return feed
+  }
+
+  /** Where each CLI is and its version. Asking takes a while, so it is asked once for each choice of programs. */
+  agents(): Promise<Agent[]> {
+    const paths = JSON.stringify(this.#data.settings?.cliPaths ?? {})
+    if (this.#agents?.paths !== paths) {
+      const list = this.client.request('agent.list', {}).catch((error: unknown) => {
+        this.#agents = null
+        throw error
+      })
+      this.#agents = { paths, list }
+    }
+    return this.#agents.list
   }
 
   /** The id of the terminal of a task in this window. A task gets a new one after its shell has ended or was closed. */

@@ -37,11 +37,14 @@ const MARGIN = 16
  */
 export function Menu({
   anchor,
+  align = 'left',
   search,
   sections,
   onClose,
 }: {
   anchor: RefObject<HTMLElement | null>
+  /** Which edge of the button the menu lines up with. A button at the right of a page opens it to the left. */
+  align?: 'left' | 'right'
   /** The words in the empty search field. */
   search: string
   sections: MenuSection[]
@@ -51,17 +54,19 @@ export function Menu({
   const [words, setWords] = useState('')
   /** The row under the pointer or chosen with the keys. None at first, like in the design; a search picks its first row. */
   const [highlighted, setHighlighted] = useState(-1)
-  const [place, setPlace] = useState<{ top: number; left: number } | null>(null)
+  const [place, setPlace] = useState<{ top: number; left?: number; right?: number } | null>(null)
 
   useLayoutEffect(() => {
     const measure = () => {
       const box = anchor.current?.getBoundingClientRect()
-      if (box) setPlace({ top: box.bottom + GAP, left: box.left })
+      if (!box) return
+      const top = box.bottom + GAP
+      setPlace(align === 'right' ? { top, right: window.innerWidth - box.right } : { top, left: box.left })
     }
     measure()
     window.addEventListener('resize', measure)
     return () => window.removeEventListener('resize', measure)
-  }, [anchor])
+  }, [anchor, align])
 
   useEffect(() => {
     const outside = (event: MouseEvent) => {
@@ -110,7 +115,7 @@ export function Menu({
     <div
       ref={menu}
       className={styles.menu}
-      style={{ top: place.top, left: place.left, maxHeight: window.innerHeight - place.top - MARGIN }}
+      style={{ ...place, maxHeight: window.innerHeight - place.top - MARGIN }}
       role="menu"
       onKeyDown={keys}
     >

@@ -4,12 +4,17 @@ import { AccountsPage } from '../accounts/AccountsPage.tsx'
 import iconFolder from '../assets/icon-folder.svg'
 import iconInbox from '../assets/icon-inbox.svg'
 import iconRepository from '../assets/icon-repository.svg'
+import iconSettings from '../assets/icon-settings.svg'
 import iconSquarePen from '../assets/icon-square-pen.svg'
 import iconUsers from '../assets/icon-users.svg'
 import { DecisionsPage } from '../decisions/DecisionsPage.tsx'
 import { bridge } from '../engine.ts'
 import { NewConversation } from '../new-conversation/NewConversation.tsx'
 import { PANEL_START, type PanelState, shortcutTool, toggleTool } from '../panel/tools.ts'
+import { AgentsPage } from '../settings/AgentsPage.tsx'
+import { GeneralPage, WhenToAskPage } from '../settings/GeneralPages.tsx'
+import type { SettingsPage } from '../settings/plan.ts'
+import { SettingsSidebar } from '../settings/SettingsSidebar.tsx'
 import { EngineState, useEngineData } from '../state/engine-state.ts'
 import { TaskView } from '../task/TaskView.tsx'
 import { type Route, tasksOf, withoutTab, withTab } from './plan.ts'
@@ -19,11 +24,15 @@ import { TitleBar, type TitleBarProps } from './TitleBar.tsx'
 
 const messageOf = (error: unknown) => (error instanceof Error ? error.message : String(error))
 
+const SETTINGS_TITLES: Record<SettingsPage, string> = { general: 'General', agents: 'Agents', when: 'When to ask' }
+
 /** The app after the first launch: the sidebar, and the title bar and the panel of what is open. */
 export function Shell({ client }: { client: EngineClient }) {
   const state = useMemo(() => new EngineState(client), [client])
   const data = useEngineData(state)
   const [route, setRoute] = useState<Route>({ kind: 'new', projectId: null })
+  /** Where "Back to tasks" of Settings goes. */
+  const [beforeSettings, setBeforeSettings] = useState<Route>({ kind: 'new', projectId: null })
   const [tabs, setTabs] = useState<string[]>([])
   const [panel, setPanel] = useState<PanelState>(PANEL_START)
   const [problem, setProblem] = useState<string | null>(null)
@@ -66,10 +75,13 @@ export function Shell({ client }: { client: EngineClient }) {
         ? { kind: 'page', icon: iconUsers, title: 'Accounts' }
         : route.kind === 'decisions'
           ? { kind: 'page', icon: iconInbox, title: 'Decision Box' }
-          : { kind: 'page', icon: iconSquarePen, title: 'New conversation' }
+          : route.kind === 'settings'
+            ? { kind: 'page', icon: iconSettings, parent: 'Settings', title: SETTINGS_TITLES[route.page] }
+            : { kind: 'page', icon: iconSquarePen, title: 'New conversation' }
 
   /** Goes to a place. A task that is opened becomes a tab above the chat. */
   const go = (next: Route) => {
+    if (next.kind === 'settings' && route.kind !== 'settings') setBeforeSettings(route)
     setRoute(next)
     if (next.kind === 'task') setTabs((open) => withTab(open, next.workspaceId))
   }
@@ -94,7 +106,17 @@ export function Shell({ client }: { client: EngineClient }) {
 
   return (
     <div className={styles.shell}>
-      <Sidebar data={data} tasks={tasks} route={route} macOS={mac} onRoute={go} onAddProject={addProject} />
+      {route.kind === 'settings' ? (
+        <SettingsSidebar
+          page={route.page}
+          projects={data.projects}
+          macOS={mac}
+          onPage={(page) => go({ kind: 'settings', page })}
+          onBack={() => go(beforeSettings)}
+        />
+      ) : (
+        <Sidebar data={data} tasks={tasks} route={route} macOS={mac} onRoute={go} onAddProject={addProject} />
+      )}
       <div className={styles.main}>
         <TitleBar {...title} />
         <main className={styles.panel}>
@@ -118,6 +140,15 @@ export function Shell({ client }: { client: EngineClient }) {
           )}
           {route.kind === 'decisions' && data.loaded && (
             <DecisionsPage state={state} data={data} onOpen={(workspaceId) => go({ kind: 'task', workspaceId })} />
+          )}
+          {route.kind === 'settings' && data.settings && route.page === 'general' && (
+            <GeneralPage state={state} settings={data.settings} />
+          )}
+          {route.kind === 'settings' && data.loaded && route.page === 'agents' && (
+            <AgentsPage state={state} data={data} />
+          )}
+          {route.kind === 'settings' && data.settings && route.page === 'when' && (
+            <WhenToAskPage state={state} settings={data.settings} />
           )}
           {route.kind === 'task' && task && (
             <TaskView

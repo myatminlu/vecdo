@@ -11,7 +11,7 @@ import styles from './AddAccount.module.css'
 
 const messageOf = (error: unknown) => (error instanceof Error ? error.message : String(error))
 
-type Kind = 'claude' | 'codex' | 'antigravity' | 'key'
+export type Kind = 'claude' | 'codex' | 'antigravity' | 'key'
 
 const CHOICES: { kind: Kind; name: string; logo: string; size: number }[] = [
   { kind: 'claude', name: AGENT_NAMES.claude, logo: choiceClaude, size: 28 },
@@ -27,9 +27,18 @@ const familyOf = (kind: Kind): Family => (kind === 'key' ? 'claude' : kind)
  * Screen "5 Add account": the agent, the name, and the sign-in page of the CLI in the browser. Vecdo never sees the
  * password. An API key goes to the engine, which keeps it in the keychain of this computer, never in a file.
  */
-export function AddAccount({ state, onClose }: { state: EngineState; onClose: () => void }) {
+export function AddAccount({
+  state,
+  start = 'claude',
+  onClose,
+}: {
+  state: EngineState
+  /** What is chosen at first, like the tab of Settings it was opened from. */
+  start?: Kind
+  onClose: () => void
+}) {
   const { client } = state
-  const [kind, setKind] = useState<Kind>('claude')
+  const [kind, setKind] = useState<Kind>(start)
   const [name, setName] = useState('')
   const [secret, setSecret] = useState('')
   const [budget, setBudget] = useState('20')

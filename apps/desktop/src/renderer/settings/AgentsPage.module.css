@@ -1,0 +1,226 @@
+/* Settings / Provider tabs */
+.tabs {
+  display: flex;
+  gap: 28px;
+  padding-top: 10px;
+  border-bottom: 1px solid var(--line-card);
+}
+
+.tab {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  height: 44px;
+  padding: 0;
+  border: none;
+  border-bottom: 2px solid transparent;
+  background: transparent;
+}
+
+.tabSelected {
+  composes: tab;
+  border-bottom-color: var(--action-fill);
+}
+
+.logo {
+  flex: none;
+  width: 18px;
+  height: 18px;
+}
+
+.tabName {
+  composes: uiMedium quiet from "../type.module.css";
+  white-space: nowrap;
+}
+
+.tabSelected .tabName {
+  color: var(--text-main);
+}
+
+.empty {
+  composes: ui quiet from "../type.module.css";
+  padding: 16px;
+}
+
+/* Settings / Account: 54 high. The open one is raised, with its details under it. */
+.account {
+  display: flex;
+  flex-direction: column;
+}
+
+.accountOpen {
+  composes: account;
+  background: var(--bg-raised);
+}
+
+.accountHead {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  width: 100%;
+  height: 54px;
+  padding: 0 16px;
+  border: none;
+  background: transparent;
+  text-align: left;
+}
+
+.account:not(.accountOpen) .accountHead:hover {
+  background: color-mix(in srgb, var(--bg-raised) 70%, transparent);
+}
+
+.accountText {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.accountName {
+  composes: uiStrong main cut from "../type.module.css";
+}
+
+.accountDetail {
+  composes: meta quiet cut from "../type.module.css";
+}
+
+.status {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 130px;
+  height: 20px;
+}
+
+.statusText {
+  composes: ui soft from "../type.module.css";
+  white-space: nowrap;
+}
+
+/* A login that is not connected: the dot without its green. */
+.dotOff {
+  flex: none;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--text-quiet);
+}
+
+/* Usage left: five bars. */
+.bars {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+}
+
+.bar {
+  width: 3px;
+  height: 10px;
+  border-radius: 1px;
+  background: var(--text-soft);
+}
+
+.barGone {
+  composes: bar;
+  background: var(--line-card);
+}
+
+.plan {
+  composes: ui quiet cut from "../type.module.css";
+  flex: none;
+  width: 90px;
+}
+
+/* Settings / Account details: under the name, up to four facts and the buttons. */
+.details {
+  display: flex;
+  flex-direction: column;
+  padding: 2px 16px 14px 54px;
+}
+
+/* Settings / Detail */
+.detail {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  height: 36px;
+  border-top: 1px solid var(--line-card);
+}
+
+.detailLabel {
+  composes: ui quiet from "../type.module.css";
+  flex: none;
+  width: 150px;
+}
+
+.detailValue {
+  composes: ui main cut from "../type.module.css";
+  flex: 1;
+}
+
+.detailCode {
+  composes: code main cut from "../type.module.css";
+  flex: 1;
+}
+
+.keyInput {
+  composes: code main from "../type.module.css";
+  flex: 1;
+  min-width: 0;
+  height: 28px;
+  padding: 0 10px;
+  border: 1px solid var(--line-card);
+  border-radius: var(--radius-small);
+  outline: none;
+  background: var(--bg-window);
+}
+
+.keyInput:focus {
+  border-color: var(--line-focus);
+}
+
+.buttons {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding-top: 12px;
+  border-top: 1px solid var(--line-card);
+}
+
+.space {
+  flex: 1;
+}
+
+/* Remove account: a button with only red words. */
+.remove {
+  composes: uiMedium from "../type.module.css";
+  flex: none;
+  height: 30px;
+  padding: 0 12px;
+  border: none;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--status-danger);
+  white-space: nowrap;
+}
+
+.remove:disabled {
+  opacity: 0.4;
+}
+
+.remove:hover:enabled {
+  background: color-mix(in srgb, var(--status-danger) 12%, transparent);
+}
+
+/* The version after the path of a CLI is not code. */
+.version {
+  font-family: var(--font-ui);
+}
+
+.programButtons {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}

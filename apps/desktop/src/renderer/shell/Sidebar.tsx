@@ -163,7 +163,11 @@ export function Sidebar({
       </div>
 
       <div className={styles.footer}>
-        <button type="button" className={styles.footerSettings} title={LATER}>
+        <button
+          type="button"
+          className={styles.footerSettings}
+          onClick={() => onRoute({ kind: 'settings', page: 'general' })}
+        >
           <Icon src={iconSettings} />
           <span className={styles.menuName}>Settings</span>
         </button>

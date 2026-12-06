@@ -9,6 +9,8 @@ export interface Task {
 }
 
 /** Where the main part of the window is. */
+import type { SettingsPage } from '../settings/plan.ts'
+
 export type Route =
   | { kind: 'new'; projectId: string | null }
   | { kind: 'task'; workspaceId: string }
@@ -16,6 +18,8 @@ export type Route =
   | { kind: 'accounts'; adding: boolean }
   /** What was decided, and what is always allowed. What waits is in the sidebar. */
   | { kind: 'decisions' }
+  /** A page of Settings, which has a sidebar of its own. */
+  | { kind: 'settings'; page: SettingsPage }
 
 /** Every task, each with its newest chat. A workspace whose chat is not made yet is no task yet. */
 export function tasksOf(workspaces: Workspace[], chats: Chat[]): Task[] {

@@ -1,0 +1,116 @@
+import type { Account, Chat, Settings } from '@vecdo/protocol'
+import { expect, test } from 'vitest'
+import {
+  accountsOf,
+  agentTabs,
+  defaultLabel,
+  detailsOf,
+  effortLabel,
+  headingNote,
+  modelsOf,
+  secondLine,
+  shortPath,
+  statusOf,
+  withoutDefault,
+  workingOn,
+} from '../src/renderer/settings/plan.ts'
+
+const model = (id: string, name: string, isDefault = false) => ({
+  id,
+  name,
+  isDefault,
+  efforts: ['low' as const, 'high' as const],
+  defaultEffort: null,
+})
+
+/** What a check of a signed-in login says. */
+const INFO = {
+  signedIn: true,
+  email: 'work@example.com',
+  plan: 'Max',
+  models: [model('opus', 'Opus 5.5', true)],
+  limits: [],
+} satisfies Account['info']
+
+const account = (fields: Partial<Account>): Account => ({
+  ...{ id: crypto.randomUUID(), family: 'claude', label: 'Work', home: null, kind: 'login', budget: null, spent: 0 },
+  ...{ keyHint: null, createdAt: 0, checkedAt: 0, removedAt: null },
+  info: INFO,
+  ...fields,
+})
+
+const settings = (fields: Partial<Settings> = {}): Settings => ({
+  ...{ autoSwitch: false, review: false, reviewer: null, cliPaths: {}, askBefore: { push: true, publish: true } },
+  ...{ lastUsed: {}, modelOrder: [], defaults: {} },
+  ...fields,
+})
+
+test('the tabs are the agents of the design and the keys; Echo only shows with an account', () => {
+  expect(agentTabs([account({})])).toEqual(['claude', 'codex', 'antigravity', 'keys'])
+  expect(agentTabs([account({ family: 'echo' })])).toEqual(['claude', 'codex', 'antigravity', 'echo', 'keys'])
+  const key = account({ kind: 'key', label: 'Main', budget: 50, keyHint: '7Qx2' })
+  const logins = [account({}), account({ label: 'Off', info: { ...INFO, signedIn: false } }), key]
+  expect(accountsOf(logins, 'claude').map(({ label }) => label)).toEqual(['Work', 'Off'])
+  expect(accountsOf(logins, 'keys')).toEqual([key])
+  expect(headingNote(accountsOf(logins, 'claude'), 'claude')).toBe('1 signed in')
+  expect(headingNote([key], 'keys')).toBe('1 saved')
+})
+
+test('an account says if it is connected, and its email or the end of its key', () => {
+  expect(statusOf(account({}))).toEqual({ text: 'Connected', connected: true })
+  expect(statusOf(account({ info: null }))).toEqual({ text: 'Not checked yet', connected: false })
+  expect(statusOf(account({ info: { ...INFO, signedIn: false } })).text).toBe('Not signed in')
+  expect(secondLine(account({}))).toBe('work@example.com')
+  expect(secondLine(account({ kind: 'key', keyHint: '7Qx2' }))).toBe('Claude API, ends in 7Qx2')
+  expect(secondLine(account({ kind: 'key' }))).toBe('Claude API')
+})
+
+test('the details of an account: how it signs in, its folder, its models and its tasks', () => {
+  const work = account({ home: '/Users/me/vecdo/accounts/claude-work' })
+  const chat = (title: string, status: Chat['status']) =>
+    ({ title, status, lastTurn: { accountId: work.id } }) as unknown as Chat
+  const chats = [
+    chat('Upgrade Next.js', 'running'),
+    chat('Coupon codes at checkout', 'waiting'),
+    chat('Old', 'finished'),
+  ]
+  expect(workingOn(work, chats)).toBe('Upgrade Next.js and Coupon codes at checkout')
+  expect(workingOn(account({}), chats)).toBe('Nothing now')
+  expect(detailsOf(work, chats, { macOS: true, home: '/Users/me' })).toEqual([
+    { label: 'Signs in with', value: 'Claude Code, in your browser' },
+    { label: 'Its own folder', value: '~/vecdo/accounts/claude-work', code: true },
+    { label: 'Models', value: '1 with this plan' },
+    { label: 'Working on', value: 'Upgrade Next.js and Coupon codes at checkout' },
+  ])
+  const key = account({ kind: 'key', budget: 50 })
+  expect(detailsOf(key, [], { macOS: true, home: null }).map(({ value }) => value)).toEqual([
+    'Claude Code',
+    'The Keychain on this Mac',
+    '$50, then the task stops and asks you',
+    'Nothing now',
+  ])
+  expect(shortPath('/Users/me/.local/bin/claude', '/Users/me/')).toBe('~/.local/bin/claude')
+  expect(shortPath('/Users/meg/x', '/Users/me')).toBe('/Users/meg/x')
+  expect(shortPath('/opt/claude', null)).toBe('/opt/claude')
+})
+
+test('"Model for new tasks" shows what is chosen, or that the CLI chooses', () => {
+  const accounts = [
+    account({}),
+    account({
+      info: { ...INFO, models: [model('sonnet', 'Sonnet 5.5'), model('opus', 'Opus 5.5', true)] },
+    }),
+    account({ family: 'codex', info: { ...INFO, models: [model('gpt', 'GPT')] } }),
+  ]
+  expect(modelsOf(accounts, 'claude').map(({ name }) => name)).toEqual(['Opus 5.5', 'Sonnet 5.5'])
+  const models = modelsOf(accounts, 'claude')
+  expect(defaultLabel(settings(), 'claude', models, true)).toBe('Claude default')
+  const chosen = settings({
+    defaults: { claude: { model: 'opus', effort: 'high' }, codex: { model: 'gpt', effort: null } },
+  })
+  expect(defaultLabel(chosen, 'claude', models, true)).toBe('Opus 5.5, high')
+  expect(defaultLabel(chosen, 'claude', models, false)).toBe('Opus 5.5')
+  expect(effortLabel(chosen, 'claude')).toBe('High')
+  expect(effortLabel(chosen, 'codex')).toBe('Model default')
+  expect(withoutDefault(chosen, 'claude')).toEqual({ codex: { model: 'gpt', effort: null } })
+})

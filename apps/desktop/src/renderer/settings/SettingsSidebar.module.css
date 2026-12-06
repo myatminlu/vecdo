@@ -1,0 +1,85 @@
+/* Sidebar / Settings: like the sidebar of the tasks, with 14 between its parts. */
+.sidebar {
+  composes: sidebar from "../shell/Sidebar.module.css";
+  gap: 14px;
+}
+
+/* Back and search */
+.backAndSearch {
+  flex: none;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.back {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  height: 30px;
+  padding: 0 10px;
+  border-radius: 8px;
+}
+
+.backText {
+  composes: ui soft from "../type.module.css";
+  flex: 1;
+}
+
+/* Search field */
+.search {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  height: 32px;
+  padding: 0 10px;
+  border: 1px solid var(--line-card);
+  border-radius: 8px;
+  cursor: text;
+}
+
+.searchInput {
+  composes: ui main from "../type.module.css";
+  flex: 1;
+  min-width: 0;
+  padding: 0;
+  border: none;
+  outline: none;
+  background: transparent;
+}
+
+.searchInput::placeholder {
+  color: var(--text-quiet);
+}
+
+.search:focus-within {
+  border-color: var(--line-focus);
+}
+
+/* The groups scroll when the projects do not fit. */
+.scroll {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  min-height: 0;
+  overflow-y: auto;
+}
+
+.group {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+/* Sidebar / Heading */
+.heading {
+  composes: meta quiet from "../type.module.css";
+  padding: 4px 0 4px 10px;
+}
+
+.nothing {
+  composes: ui quiet from "../type.module.css";
+  padding: 4px 10px;
+}

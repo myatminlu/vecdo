@@ -1,0 +1,111 @@
+import type { Settings } from '@vecdo/protocol'
+import { useState } from 'react'
+import { Toggle } from '../parts/parts.tsx'
+import type { EngineState } from '../state/engine-state.ts'
+import page from './page.module.css'
+import { FixedValue, SettingsHeading, SettingsList, SettingsRow } from './rows.tsx'
+
+const messageOf = (error: unknown) => (error instanceof Error ? error.message : String(error))
+
+/** Changes settings of the engine, and says why when it cannot. */
+function useChange(state: EngineState) {
+  const [problem, setProblem] = useState<string | null>(null)
+  const change = (changes: Partial<Settings>) => {
+    setProblem(null)
+    state.client.request('settings.set', changes).catch((error: unknown) => setProblem(messageOf(error)))
+  }
+  return { problem, change }
+}
+
+/** General: what Vecdo does by itself, which the user turns on. */
+export function GeneralPage({ state, settings }: { state: EngineState; settings: Settings }) {
+  const { problem, change } = useChange(state)
+  return (
+    <div className={page.page}>
+      <div className={page.content}>
+        <h1 className={page.title}>General</h1>
+        <SettingsHeading title="Accounts" />
+        <SettingsList>
+          <SettingsRow
+            name="Go on with another account at a limit"
+            detail="Only with a login of the same agent that has more left. Never with an API key."
+            control={
+              <Toggle
+                on={settings.autoSwitch}
+                label="Go on with another account at a limit"
+                onChange={(on) => change({ autoSwitch: on })}
+              />
+            }
+          />
+        </SettingsList>
+        <SettingsHeading title="Changes" />
+        <SettingsList>
+          <SettingsRow
+            name="Review what a task changed"
+            detail="After the checks pass, an agent in a clean session looks at the changes. It uses a little of a plan."
+            control={
+              <Toggle
+                on={settings.review}
+                label="Review what a task changed"
+                onChange={(on) => change({ review: on })}
+              />
+            }
+          />
+        </SettingsList>
+        {problem && <p className={page.problem}>{problem}</p>}
+      </div>
+    </div>
+  )
+}
+
+/** When to ask: what agents stop for. Losing data and spending money are always asked. */
+export function WhenToAskPage({ state, settings }: { state: EngineState; settings: Settings }) {
+  const { problem, change } = useChange(state)
+  const ask = settings.askBefore
+  return (
+    <div className={page.page}>
+      <div className={page.content}>
+        <h1 className={page.title}>When to ask</h1>
+        <p className={page.intro}>
+          Agents work without asking. They stop only when something could lose data, go public or cost money.
+        </p>
+        <SettingsHeading title="Ask before" />
+        <SettingsList>
+          <SettingsRow
+            name="Pushing, merging and deploying"
+            detail="Before an agent pushes a branch, merges it or deploys."
+            control={
+              <Toggle
+                on={ask.push}
+                label="Ask before pushing, merging and deploying"
+                onChange={(on) => change({ askBefore: { ...ask, push: on } })}
+              />
+            }
+          />
+          <SettingsRow
+            name="Publishing"
+            detail="Before an agent publishes something, like a package."
+            control={
+              <Toggle
+                on={ask.publish}
+                label="Ask before publishing"
+                onChange={(on) => change({ askBefore: { ...ask, publish: on } })}
+              />
+            }
+          />
+          <SettingsRow
+            name="Deleting files, data or git history"
+            detail="It cannot be undone, so it is always asked."
+            control={<FixedValue>Always on</FixedValue>}
+          />
+          <SettingsRow
+            name="Spending money"
+            detail="API keys and AI credits are only used when you allow it."
+            control={<FixedValue>Always on</FixedValue>}
+          />
+        </SettingsList>
+        {problem && <p className={page.problem}>{problem}</p>}
+      </div>
+    </div>
+  )
+}
