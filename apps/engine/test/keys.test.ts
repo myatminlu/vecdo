@@ -98,6 +98,9 @@ test('a key is only in the keychain, and the agent gets a command that reads it'
   const [words = []] = guard.mock.lastCall ?? []
   expect(JSON.parse(words[words.indexOf('--settings') + 1] ?? '')).toEqual({
     env: { ANTHROPIC_BASE_URL: 'https://api.anthropic.com' }, // a repository cannot send it elsewhere
+    // Commits and pull requests are the user's, without the name of Claude Code.
+    attribution: { commit: '', pr: '', sessionUrl: false },
+    includeCoAuthoredBy: false,
     permissions: { ask: ['Bash'] },
     apiKeyHelper: `echo ${GOOD}`,
   })

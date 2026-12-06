@@ -34,7 +34,7 @@ const GROUPS: { title: string; items: Item[] }[] = [
     items: [
       { key: 'general', name: 'General', icon: iconSettings, page: 'general' },
       { key: 'appearance', name: 'Appearance', icon: iconAppearance, page: null },
-      { key: 'keys', name: 'Keyboard shortcuts', icon: iconKeyboard, page: null },
+      { key: 'keys', name: 'Keyboard shortcuts', icon: iconKeyboard, page: 'shortcuts' },
       { key: 'notifications', name: 'Notifications', icon: iconBell, page: 'notifications' },
       { key: 'usage', name: 'Usage', icon: iconChart, page: null },
     ],

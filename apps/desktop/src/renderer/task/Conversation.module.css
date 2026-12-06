@@ -99,39 +99,42 @@
   text-align: right;
 }
 
-/* Message / Activity: Done with a chevron, Running with the spinner. */
+/* Message / Activity: what the agent did, closed to one line, with a chevron that opens its steps. */
 .activityBlock {
   display: flex;
   flex-direction: column;
-  gap: 6px;
+  gap: 8px;
 }
 
-.activity,
-.activityRunning {
+.activity {
   align-self: flex-start;
   display: flex;
   align-items: center;
   gap: 6px;
   max-width: 100%;
-  padding: 0;
+  padding: 2px 0;
   border: none;
   background: transparent;
   text-align: left;
-}
-
-.activityRunning {
-  gap: 8px;
 }
 
 .activityText {
   composes: ui quiet cut from "../type.module.css";
 }
 
-.activityRunning .activityText {
+.activity:hover .activityText {
   color: var(--text-soft);
 }
 
-.activity[aria-expanded="true"] img {
+.chevron {
+  flex: none;
+  display: flex;
+  opacity: 0.6;
+  transition: transform 120ms ease;
+}
+
+.chevronOpen {
+  composes: chevron;
   transform: rotate(90deg);
 }
 
@@ -147,29 +150,97 @@
   }
 }
 
-@media (prefers-reduced-motion: reduce) {
-  .spinner {
-    animation: none;
-  }
-}
-
-/* The steps of an activity that is opened. Not in the design, which draws the line closed. */
+/* The steps of an opened activity: one row each, with whether it worked, and the whole command when a row is opened. */
 .steps {
   display: flex;
   flex-direction: column;
-  gap: 2px;
-  padding-left: 12px;
-  border-left: 1px solid var(--line-card);
+  gap: 1px;
+  padding: 6px;
+  border: 1px solid var(--line-soft);
+  border-radius: 10px;
+  background: color-mix(in srgb, var(--bg-raised) 55%, transparent);
 }
 
-.step {
+.step,
+.checkRow {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  width: 100%;
+  min-width: 0;
+  padding: 5px 8px;
+  border: none;
+  border-radius: 6px;
+  background: transparent;
+  text-align: left;
+}
+
+.step:hover {
+  background: var(--bg-control);
+}
+
+/* A dot: blue while it runs, green when it worked, red when it failed. */
+.markRunning,
+.markDone,
+.markFailed {
+  flex: none;
+  align-self: center;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+}
+
+.markRunning {
+  background: var(--status-running);
+  animation: pulse 1.2s ease-in-out infinite;
+}
+
+.markDone {
+  background: color-mix(in srgb, var(--status-done) 75%, transparent);
+}
+
+.markFailed {
+  background: var(--status-danger);
+}
+
+@keyframes pulse {
+  50% {
+    opacity: 0.35;
+  }
+}
+
+.stepVerb {
   composes: meta quiet from "../type.module.css";
+  flex: none;
+  width: 62px;
+}
+
+.stepText {
+  composes: code soft from "../type.module.css";
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  user-select: text;
+}
+
+.stepWhole {
+  composes: code soft from "../type.module.css";
+  flex: 1;
+  min-width: 0;
+  white-space: pre-wrap;
   overflow-wrap: anywhere;
   user-select: text;
 }
 
-.stepFailed {
-  composes: step;
+.status {
+  composes: meta quiet from "../type.module.css";
+  flex: none;
+}
+
+.statusFailed {
+  composes: status;
   color: var(--status-danger);
 }
 
@@ -182,13 +253,73 @@
 .output {
   composes: code soft from "../type.module.css";
   max-height: 240px;
-  margin: 2px 0 4px;
+  margin: 2px 8px 4px;
   padding: 9px 12px;
   overflow: auto;
   border-radius: 8px;
   background: var(--bg-code);
   white-space: pre-wrap;
   user-select: text;
+}
+
+/* While a turn runs: what the agent does, with a soft shine over it, and the clock of the turn. */
+.working {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 2px 0;
+}
+
+.workingText {
+  composes: ui cut from "../type.module.css";
+  min-width: 0;
+  color: transparent;
+  background:
+    linear-gradient(
+      100deg,
+      var(--text-quiet) 0%,
+      var(--text-quiet) 40%,
+      var(--text-main) 50%,
+      var(--text-quiet) 60%,
+      var(--text-quiet) 100%
+    )
+    0 0 / 300% 100%;
+  background-clip: text;
+  animation: shine 2.4s linear infinite;
+}
+
+.workingWaiting {
+  composes: ui cut from "../type.module.css";
+  color: var(--status-waiting);
+}
+
+@keyframes shine {
+  from {
+    background-position: 100% 0;
+  }
+  to {
+    background-position: 0 0;
+  }
+}
+
+.clock {
+  composes: code quiet from "../type.module.css";
+  flex: none;
+  margin-left: auto;
+  font-variant-numeric: tabular-nums;
+}
+
+.worked {
+  composes: meta quiet from "../type.module.css";
+  margin-top: -4px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .spinner,
+  .markRunning,
+  .workingText {
+    animation: none;
+  }
 }
 
 /* Message / Note */

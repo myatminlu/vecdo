@@ -1,4 +1,4 @@
-import type { About, ChatEvent, ToolKind, Turn } from '@vecdo/protocol'
+import type { About, ChatEvent, ToolKind } from '@vecdo/protocol'
 
 // What the chat of a task shows, from its stored events. No React here, so that tests can check it.
 
@@ -34,6 +34,8 @@ export type Block =
   | { type: 'activity'; key: string; tools: ToolStep[]; checks: CheckStep[]; review: ReviewStep | null }
   /** A question or a permission that is answered, with the answer of the user. */
   | { type: 'answer'; key: string; question: string; answer: string; at: number }
+  /** How long a turn worked, after it finished. */
+  | { type: 'worked'; key: string; ms: number }
   /** Message / Note: a quiet line from Vecdo. */
   | {
       type: 'note'
@@ -60,12 +62,17 @@ export function transcript(events: ChatEvent[]): Block[] {
   }
   const note = (key: string, value: Extract<Block, { type: 'note' }>['note']) =>
     blocks.push({ type: 'note', key, note: value })
+  let startedAt = 0
 
   for (const { seq, at, event } of events) {
     const key = String(seq)
     switch (event.type) {
       case 'turn.started':
+        startedAt = at
         blocks.push({ type: 'user', key, text: event.text, about: event.about ?? null, at })
+        break
+      case 'turn.finished':
+        if (startedAt) blocks.push({ type: 'worked', key, ms: at - startedAt })
         break
       case 'text.delta': {
         const block = last()
@@ -125,7 +132,7 @@ export function transcript(events: ChatEvent[]): Block[] {
         note(key, { kind: 'undone' })
         break
       default:
-        // session.started, cost, context.updated and turn.finished show nowhere in the chat.
+        // session.started, cost and context.updated show nowhere in the chat.
         break
     }
   }
@@ -229,9 +236,43 @@ export function stepLine(tool: ToolStep): string {
   return `${verb} ${tool.title.split('\n')[0]}`
 }
 
-/** Whether the agent still works on the newest block: the last turn runs and nothing came after the activity. */
-export const isWorking = (blocks: Block[], turn: Turn | null) =>
-  turn?.status === 'running' && blocks.at(-1)?.type === 'activity'
+/** The time a turn has worked so far, like "02:15.384", with hours after an hour: "1:02:15.384". */
+export function elapsed(ms: number): string {
+  const total = Math.max(0, Math.floor(ms))
+  const [hours, minutes, seconds, millis] = [
+    Math.floor(total / 3_600_000),
+    Math.floor(total / 60_000) % 60,
+    Math.floor(total / 1000) % 60,
+    total % 1000,
+  ]
+  const pad = (value: number, size = 2) => String(value).padStart(size, '0')
+  const clock = `${pad(minutes)}:${pad(seconds)}.${pad(millis, 3)}`
+  return hours > 0 ? `${hours}:${clock}` : clock
+}
+
+/** How long a turn worked, in words: "45s", "3m 12s", "1h 2m". */
+export function workedFor(ms: number): string {
+  const seconds = Math.max(1, Math.round(ms / 1000))
+  if (seconds < 60) return `${seconds}s`
+  const minutes = Math.floor(seconds / 60)
+  if (minutes < 60) return `${minutes}m ${seconds % 60}s`
+  return `${Math.floor(minutes / 60)}h ${minutes % 60}m`
+}
+
+/**
+ * A command without the folder of the task, which agents put in front of almost every command: "cd <folder>; npm test"
+ * is "npm test", and "<folder>/apps/web" is "apps/web".
+ */
+export function withoutFolder(command: string, folder: string | null): string {
+  if (!folder) return command
+  const quoted = `(?:"${escaped(folder)}"|'${escaped(folder)}'|${escaped(folder)})`
+  return command
+    .replace(new RegExp(`^cd ${quoted}\\s*(?:;|&&)\\s*`), '')
+    .replace(new RegExp(`${quoted}/`, 'g'), '')
+    .replace(new RegExp(`(^|[\\s"'=])${quoted}(?=[\\s"';]|$)`, 'g'), '$1.')
+}
+
+const escaped = (text: string) => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
 
 /** Like "1:20 pm". */
 export const timeOfDay = (at: number) =>

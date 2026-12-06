@@ -6,7 +6,7 @@ import iconPrevious from '../assets/icon-previous.svg'
 import iconShield from '../assets/icon-shield.svg'
 import { Button, Icon } from '../parts/parts.tsx'
 import styles from './DecisionCard.module.css'
-import { lookOf, NOTHING_YET, otherAnswers, SCOPES, scopeNote, startingScope } from './decisions.ts'
+import { commandOf, lookOf, NOTHING_YET, otherAnswers, SCOPES, scopeNote, startingScope } from './decisions.ts'
 
 /**
  * Decision of the design: one request from one agent, above the composer. The user can always answer in their own words
@@ -20,8 +20,11 @@ export function DecisionCard({
   count,
   onMove,
   onAnswer,
+  folder = null,
 }: {
   decision: Decision
+  /** The folder of the task, which the command shows without. */
+  folder?: string | null
   /** The name of the account that asks. */
   account: string
   /** The title of its task. */
@@ -35,6 +38,8 @@ export function DecisionCard({
   const offered = SCOPES.filter((scope) => decision.options.some((option) => option.label === scope.answer))
   const [scope, setScope] = useState<string>(() => startingScope(decision))
   const [picked, setPicked] = useState<string[]>([])
+  const [whole, setWhole] = useState(false)
+  const command = decision.detail === null ? null : commandOf(decision.detail, folder)
 
   const choose = (label: string) => {
     if (!decision.multiple) return onAnswer(label)
@@ -72,7 +77,18 @@ export function DecisionCard({
 
       {look === 'question' || look === 'spend'
         ? decision.detail && <p className={styles.explanation}>{decision.detail}</p>
-        : decision.detail && <pre className={styles.command}>{decision.detail}</pre>}
+        : command && (
+            <div className={styles.commandBox}>
+              <pre className={whole ? styles.commandWhole : styles.command}>
+                {whole || !command.cut ? command.text : command.start}
+              </pre>
+              {command.cut && (
+                <button type="button" className={styles.more} onClick={() => setWhole(!whole)}>
+                  {whole ? 'Show less' : `Show all ${command.lines} lines`}
+                </button>
+              )}
+            </div>
+          )}
 
       {look === 'question' && decision.options.length > 0 && (
         <div className={styles.choices}>

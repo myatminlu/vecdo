@@ -1,5 +1,5 @@
 import { type About, type Account, CONTINUE } from '@vecdo/protocol'
-import { useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { isLow } from '../accounts/plan.ts'
 import dotRunning from '../assets/dot-tab-running.svg'
 import dotWaiting from '../assets/dot-tab-waiting.svg'
@@ -8,6 +8,7 @@ import iconFile from '../assets/icon-file-14.svg'
 import iconPlus from '../assets/icon-plus.svg'
 import { Composer } from '../composer/Composer.tsx'
 import { type Choice, type Picked, pickedOf, resolvePicked, startChoice } from '../composer/choice.ts'
+import { bridge } from '../engine.ts'
 import { modelLabel, usageLeft } from '../new-conversation/plan.ts'
 import { DiffView } from '../panel/DiffView.tsx'
 import { ToolPanel } from '../panel/ToolPanel.tsx'
@@ -15,11 +16,12 @@ import type { PanelState } from '../panel/tools.ts'
 import { Icon, Tile } from '../parts/parts.tsx'
 import { ViewTab } from '../parts/ViewTab.tsx'
 import type { Task } from '../shell/plan.ts'
+import { shortcutOf } from '../shell/shortcuts.ts'
 import { type EngineData, type EngineState, useChatEvents } from '../state/engine-state.ts'
 import { Conversation, type NameOf } from './Conversation.tsx'
 import { DecisionCard } from './DecisionCard.tsx'
 import styles from './TaskView.module.css'
-import { filesVersion, isWorking, lastChecks, transcript } from './transcript.ts'
+import { filesVersion, lastChecks, transcript } from './transcript.ts'
 
 const messageOf = (error: unknown) => (error instanceof Error ? error.message : String(error))
 
@@ -149,10 +151,26 @@ export function TaskView({
       .request('decision.answer', { id: decision.id, answer: words })
       .catch((error: unknown) => setProblem(messageOf(error)))
 
+  // ⌘L writes a message, ⌘. stops the agent.
+  const keys = useRef({ running, stop: () => {} })
+  useEffect(() => {
+    const mac = (bridge?.platform ?? 'darwin') === 'darwin'
+    const press = (event: KeyboardEvent) => {
+      const shortcut = shortcutOf(event, mac)
+      if (shortcut !== 'focus' && (shortcut !== 'stop' || !keys.current.running)) return
+      event.preventDefault()
+      if (shortcut === 'focus') document.querySelector<HTMLTextAreaElement>('textarea[data-composer]')?.focus()
+      else keys.current.stop()
+    }
+    window.addEventListener('keydown', press, true)
+    return () => window.removeEventListener('keydown', press, true)
+  }, [])
+
   const stop = () => {
     const turn = chat.lastTurn
     if (turn) client.request('turn.stop', { id: turn.id }).catch((error: unknown) => setProblem(messageOf(error)))
   }
+  keys.current = { running, stop }
 
   const openFile = (path: string) => {
     setFiles((open) => (open.includes(path) ? open : [...open, path]))
@@ -241,7 +259,12 @@ export function TaskView({
             <Conversation
               blocks={blocks}
               nameOf={nameOf}
-              working={isWorking(blocks, chat.lastTurn)}
+              turn={
+                chat.lastTurn?.status === 'running'
+                  ? { since: chat.lastTurn.createdAt, waiting: decisions.length > 0 }
+                  : null
+              }
+              folder={task.workspace.path}
               onContinue={goOn}
             />
             {readProblem && <p className={styles.problem}>{readProblem}</p>}
@@ -258,6 +281,7 @@ export function TaskView({
                 count={decisions.length}
                 onMove={(step) => setShown((at + step + decisions.length) % decisions.length)}
                 onAnswer={answer}
+                folder={task.workspace.path}
               />
             )}
             <Composer

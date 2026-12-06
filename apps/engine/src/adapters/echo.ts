@@ -21,7 +21,8 @@ function pretended(home: string | null) {
 /**
  * Repeats the message word by word. For tests and UI work without using an account. "ask Which one? | Red | Blue" asks
  * the user, "run git push" behaves like an agent that wants to run that command, "tool search_history {...}" uses a tool
- * of the hub, "tools" names them all and "hub" says its address and key. Its plan and limits are the ones in
+ * of the hub, "tools" names them all and "hub" says its address and key. "work 5" pretends to run 5 commands in its
+ * folder, of which the second fails. Its plan and limits are the ones in
  * `pretend.json` of the folder of the account, when there is one, and else none.
  */
 export function echoAdapter({ delayMs = 50 } = {}): AgentAdapter {
@@ -32,13 +33,29 @@ export function echoAdapter({ delayMs = 50 } = {}): AgentAdapter {
       models: [{ id: 'echo', name: 'Echo', isDefault: true, efforts: ['low', 'high'], defaultEffort: null }],
     }),
     login: async () => {},
-    run({ text: message, ask, permit, hub }) {
+    run({ text: message, ask, permit, hub, cwd }) {
       const abort = new AbortController()
       return {
         stop: () => abort.abort(),
         events: (async function* () {
-          const [, verb, rest = ''] = /^(ask|run|tool|tools|hub)\b ?(.*)$/s.exec(message) ?? []
+          const [, verb, rest = ''] = /^(ask|run|tool|tools|hub|work)\b ?(.*)$/s.exec(message) ?? []
           let text = message
+          if (verb === 'work') {
+            const steps = Math.min(Number(rest) || 3, 50)
+            for (let step = 1; step <= steps; step++) {
+              const id = `work-${step}`
+              const title = step % 4 === 0 ? 'package.json' : `cd ${cwd}; pnpm run step-${step} 2>&1 | tail -3`
+              yield {
+                type: 'tool.started' as const,
+                id,
+                kind: step % 4 === 0 ? ('read' as const) : ('command' as const),
+                title,
+              }
+              await sleep(delayMs * 4, undefined, { signal: abort.signal })
+              yield { type: 'tool.finished' as const, id, ok: step !== 2 }
+            }
+            text = `Ran ${steps} steps.`
+          }
           if (verb === 'ask') {
             const [title = '', ...options] = rest.split('|').map((part) => part.trim())
             const choices = options.map((label) => ({ label, description: null }))

@@ -1,5 +1,5 @@
 import type { Account } from '@vecdo/protocol'
-import { useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import iconAgents from '../assets/icon-agents.svg'
 import iconChevronRight from '../assets/icon-chevron-right-12.svg'
 import iconFile from '../assets/icon-file-14.svg'
@@ -7,7 +7,17 @@ import iconRunning from '../assets/icon-running.svg'
 import { Button, Icon, Tile } from '../parts/parts.tsx'
 import styles from './Conversation.module.css'
 import { Markdown } from './Markdown.tsx'
-import { activityLine, type Block, doingLine, sentAt, stepLine, timeOfDay } from './transcript.ts'
+import {
+  activityLine,
+  type Block,
+  doingLine,
+  elapsed,
+  sentAt,
+  type ToolStep,
+  timeOfDay,
+  withoutFolder,
+  workedFor,
+} from './transcript.ts'
 
 /** The name of an account, also of one that was removed. */
 export type NameOf = (accountId: string) => { name: string; account: Account | null }
@@ -16,13 +26,16 @@ export type NameOf = (accountId: string) => { name: string; account: Account | n
 export function Conversation({
   blocks,
   nameOf,
-  working,
+  turn,
+  folder,
   onContinue,
 }: {
   blocks: Block[]
   nameOf: NameOf
-  /** The agent works on the last block, so its activity shows as running. */
-  working: boolean
+  /** The turn that runs now, since when, and whether it waits for the user. `null` when none runs. */
+  turn: { since: number; waiting: boolean } | null
+  /** The folder of the task, which commands show without. */
+  folder: string | null
   /** Goes on with a turn that was cut off. `null` when the last turn was not. */
   onContinue: (() => void) | null
 }) {
@@ -50,25 +63,32 @@ export function Conversation({
           case 'text':
             return <Markdown key={block.key} text={block.text} />
           case 'activity': {
-            const running = working && block.key === lastKey
-            const name = (id: string) => nameOf(id).name
-            const line = running ? doingLine(block, name) : activityLine(block, name)
+            const line = activityLine(block, (id: string) => nameOf(id).name)
+            const failed = block.tools.some((tool) => tool.ok === false) || block.checks.some((c) => c.ok === false)
             return (
               <div key={block.key} className={styles.activityBlock}>
                 <button
                   type="button"
-                  className={running ? styles.activityRunning : styles.activity}
+                  className={styles.activity}
                   aria-expanded={opened.has(block.key)}
                   onClick={() => toggle(block.key)}
                 >
-                  {running && <img className={styles.spinner} src={iconRunning} width={14} height={14} alt="" />}
+                  {failed && <span className={styles.markFailed} />}
                   <span className={styles.activityText}>{line || 'Working'}</span>
-                  {!running && <Icon src={iconChevronRight} size={12} />}
+                  <span className={opened.has(block.key) ? styles.chevronOpen : styles.chevron}>
+                    <Icon src={iconChevronRight} size={12} />
+                  </span>
                 </button>
-                {opened.has(block.key) && <Steps block={block} nameOf={nameOf} />}
+                {opened.has(block.key) && <Steps block={block} nameOf={nameOf} folder={folder} />}
               </div>
             )
           }
+          case 'worked':
+            return (
+              <p key={block.key} className={styles.worked}>
+                Worked for {workedFor(block.ms)}
+              </p>
+            )
           case 'answer':
             return (
               <div key={block.key} className={styles.answered}>
@@ -108,6 +128,52 @@ export function Conversation({
         }
         return null
       })}
+      {turn && <Working blocks={blocks} turn={turn} folder={folder} nameOf={nameOf} />}
+    </div>
+  )
+}
+
+/**
+ * The line at the end while a turn runs: what the agent does now, with a clock of how long the turn has worked. The
+ * clock counts on every frame without drawing the chat again.
+ */
+function Working({
+  blocks,
+  turn,
+  folder,
+  nameOf,
+}: {
+  blocks: Block[]
+  turn: { since: number; waiting: boolean }
+  folder: string | null
+  nameOf: NameOf
+}) {
+  const clock = useRef<HTMLSpanElement>(null)
+  useEffect(() => {
+    let frame = 0
+    const tick = () => {
+      if (clock.current) clock.current.textContent = elapsed(Date.now() - turn.since)
+      frame = requestAnimationFrame(tick)
+    }
+    tick()
+    return () => cancelAnimationFrame(frame)
+  }, [turn.since])
+  const last = blocks.at(-1)
+  const doing =
+    last?.type === 'activity'
+      ? withoutFolder(
+          doingLine(last, (id) => nameOf(id).name),
+          folder,
+        )
+      : null
+  const label = turn.waiting ? 'Waiting for you' : doing || (last?.type === 'text' ? 'Writing' : 'Thinking')
+  return (
+    <div className={styles.working} aria-live="polite">
+      <img className={styles.spinner} src={iconRunning} width={14} height={14} alt="" />
+      <span className={turn.waiting ? styles.workingWaiting : styles.workingText}>{label}</span>
+      <span ref={clock} className={styles.clock}>
+        {elapsed(Date.now() - turn.since)}
+      </span>
     </div>
   )
 }
@@ -172,32 +238,74 @@ function Note({
   )
 }
 
+const VERBS: Record<ToolStep['kind'], string> = {
+  command: 'Ran',
+  read: 'Read',
+  edit: 'Edited',
+  search: 'Searched',
+  web: 'Opened',
+  other: 'Used',
+}
+
+/** Whether a step runs, worked or failed. */
+const markOf = (ok: boolean | null) => (ok === null ? styles.markRunning : ok ? styles.markDone : styles.markFailed)
+
+/** One step of an activity: whether it worked, what it did, and the whole of it when it is opened. */
+function Step({ tool, folder }: { tool: ToolStep; folder: string | null }) {
+  const [whole, setWhole] = useState(false)
+  const text = withoutFolder(tool.title, folder)
+  return (
+    <button type="button" className={styles.step} aria-expanded={whole} onClick={() => setWhole(!whole)}>
+      <span className={markOf(tool.ok)} />
+      <span className={styles.stepVerb}>{VERBS[tool.kind]}</span>
+      <code className={whole ? styles.stepWhole : styles.stepText} title={whole ? undefined : text}>
+        {whole ? text : text.split('\n')[0]}
+      </code>
+    </button>
+  )
+}
+
 /** What an activity did, step by step, when its line is opened. */
-function Steps({ block, nameOf }: { block: Extract<Block, { type: 'activity' }>; nameOf: NameOf }) {
+function Steps({
+  block,
+  nameOf,
+  folder,
+}: {
+  block: Extract<Block, { type: 'activity' }>
+  nameOf: NameOf
+  folder: string | null
+}) {
   return (
     <div className={styles.steps}>
       {block.tools.map((tool) => (
-        <p key={tool.id} className={tool.ok === false ? styles.stepFailed : styles.step}>
-          {stepLine(tool)}
-          {tool.ok === false && ' · failed'}
-        </p>
+        <Step key={tool.id} tool={tool} folder={folder} />
       ))}
       {block.checks.map((check, index) => (
         // biome-ignore lint/suspicious/noArrayIndexKey: a check can run more than once
         <div key={`${check.name}-${index}`} className={styles.check}>
-          <p className={check.ok === false ? styles.stepFailed : styles.step}>
-            {`Check ${check.name}${check.command ? `: ${check.command}` : ''}`}
-            {check.ok === null ? ' · running' : check.ok ? ' · passed' : ' · failed'}
-          </p>
+          <div className={styles.checkRow}>
+            <span className={markOf(check.ok)} />
+            <span className={styles.stepVerb}>Check</span>
+            <code className={styles.stepText}>
+              {check.command ? `${check.name} · ${withoutFolder(check.command, folder)}` : check.name}
+            </code>
+            <span className={check.ok === false ? styles.statusFailed : styles.status}>
+              {check.ok === null ? 'running' : check.ok ? 'passed' : 'failed'}
+            </span>
+          </div>
           {check.ok === false && check.output && <pre className={styles.output}>{check.output}</pre>}
         </div>
       ))}
       {block.review && (
         <div className={styles.check}>
-          <p className={block.review.ok === false ? styles.stepFailed : styles.step}>
-            {`Review by ${nameOf(block.review.accountId).name} in a clean session`}
-            {block.review.ok === null ? ' · running' : block.review.ok ? ' · no problems' : ' · problems'}
-          </p>
+          <div className={styles.checkRow}>
+            <span className={markOf(block.review.ok)} />
+            <span className={styles.stepVerb}>Review</span>
+            <span className={styles.stepText}>{`${nameOf(block.review.accountId).name}, in a clean session`}</span>
+            <span className={block.review.ok === false ? styles.statusFailed : styles.status}>
+              {block.review.ok === null ? 'running' : block.review.ok ? 'no problems' : 'problems'}
+            </span>
+          </div>
           {block.review.ok === false && block.review.findings && (
             <pre className={styles.output}>{block.review.findings}</pre>
           )}

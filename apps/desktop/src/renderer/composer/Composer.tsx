@@ -170,6 +170,7 @@ export function Composer({
         )}
         <textarea
           ref={input}
+          data-composer
           className={styles.message}
           rows={1}
           value={text}

@@ -2,9 +2,18 @@ import type { ChatEvent, Decision, TurnEvent } from '@vecdo/protocol'
 import { PERMISSION } from '@vecdo/protocol'
 import { expect, test } from 'vitest'
 import { MOST_TABS, withoutTab, withTab } from '../src/renderer/shell/plan.ts'
-import { lookOf, otherAnswers, scopeNote, startingScope } from '../src/renderer/task/decisions.ts'
+import { commandOf, lookOf, otherAnswers, scopeNote, startingScope } from '../src/renderer/task/decisions.ts'
 import { parts } from '../src/renderer/task/markdown.ts'
-import { activityLine, doingLine, isWorking, list, sentAt, transcript } from '../src/renderer/task/transcript.ts'
+import {
+  activityLine,
+  doingLine,
+  elapsed,
+  list,
+  sentAt,
+  transcript,
+  withoutFolder,
+  workedFor,
+} from '../src/renderer/task/transcript.ts'
 
 const chatId = crypto.randomUUID()
 const turnId = crypto.randomUUID()
@@ -42,7 +51,11 @@ test('a chat shows the message, what the agent said and did, the notes of Vecdo 
       { type: 'turn.finished' },
     ),
   )
-  expect(blocks.map((block) => block.type)).toEqual(['user', 'activity', 'text', 'note', 'answer', 'activity'])
+  expect(blocks.map((block) => block.type)).toEqual([
+    ...['user', 'activity', 'text', 'note', 'answer', 'activity'],
+    'worked', // after turn.finished, 18 events later
+  ])
+  expect(blocks.at(-1)).toMatchObject({ ms: 18_000 })
   const [user, tools, text, note, answer, checks] = blocks
   expect(user).toMatchObject({ text: 'Upgrade Next.js', about: null, at: 1_000 })
   expect(text).toMatchObject({ text: 'The build passes again.' })
@@ -86,7 +99,7 @@ test('the line of an activity says what is still going on, and what failed', () 
   expect(list(['a', 'b', 'c'])).toBe('a, b and c')
 })
 
-test('stops, failures and undoing are notes, and the agent works on an activity only while its turn runs', () => {
+test('stops, failures and undoing are notes, and a finished turn says how long it worked', () => {
   const blocks = transcript(
     events(
       { type: 'turn.started', accountId: work, model: 'opus', text: 'Go' },
@@ -102,11 +115,29 @@ test('stops, failures and undoing are notes, and the agent works on an activity 
     'stopped',
     'undone',
   ])
-  const working = transcript(events({ type: 'tool.started', id: 't', kind: 'edit', title: 'a.ts' }))
-  const turn = { status: 'running' } as Parameters<typeof isWorking>[1]
-  expect(isWorking(working, turn)).toBe(true)
-  expect(isWorking(working, { ...turn, status: 'finished' } as typeof turn)).toBe(false)
-  expect(isWorking(blocks, turn)).toBe(false)
+  const finished = transcript(
+    events({ type: 'turn.started', accountId: work, model: 'opus', text: 'Go' }, { type: 'turn.finished' }),
+  )
+  expect(finished.at(-1)).toEqual({ type: 'worked', key: '2', ms: 1_000 }) // the events are a second apart
+})
+
+test('the clock of a turn counts to the millisecond, and commands show without the folder of the task', () => {
+  expect([elapsed(0), elapsed(135_384), elapsed(3_735_384)]).toEqual(['00:00.000', '02:15.384', '1:02:15.384'])
+  expect([workedFor(400), workedFor(45_000), workedFor(192_400), workedFor(3_720_000)]).toEqual([
+    '1s',
+    '45s',
+    '3m 12s',
+    '1h 2m',
+  ])
+  const folder = '/Users/me/vecdo/workspaces/shop/fix-login'
+  expect(withoutFolder(`cd ${folder}; git push -u origin feat/x 2>&1 | tail -3`, folder)).toBe(
+    'git push -u origin feat/x 2>&1 | tail -3',
+  )
+  expect(withoutFolder(`cd "${folder}" && cat ${folder}/apps/web/package.json`, folder)).toBe(
+    'cat apps/web/package.json',
+  )
+  expect(withoutFolder(`ls ${folder}`, folder)).toBe('ls .')
+  expect(withoutFolder('git status', null)).toBe('git status')
 })
 
 const decision = (category: Decision['category'], options: string[]): Decision => ({
@@ -148,6 +179,24 @@ test('"Always in this project" comes first when the engine suggests it, and says
   expect(otherAnswers(asked)).toEqual([])
   const tool = decision('tool', [PERMISSION.once, PERMISSION.forTask, PERMISSION.always, 'Trust notes', PERMISSION.no])
   expect(otherAnswers(tool).map(({ label }) => label)).toEqual(['Trust notes'])
+})
+
+test('a long command of a permission starts with its first lines, without the folder of the task', () => {
+  const folder = '/Users/me/vecdo/workspaces/shop/task'
+  const body = Array.from({ length: 40 }, (_, n) => `line ${n + 1}`).join('\n')
+  const long = commandOf(
+    `cd ${folder}; cat > /tmp/pr.md <<'EOF'\n${body}\nEOF\ngh pr create --body-file /tmp/pr.md`,
+    folder,
+  )
+  expect(long).toMatchObject({ lines: 43, cut: true })
+  expect(long.text.startsWith("cat > /tmp/pr.md <<'EOF'")).toBe(true)
+  expect(long.start).toBe("cat > /tmp/pr.md <<'EOF'\nline 1\nline 2\nline 3\nline 4\nline 5…")
+  expect(commandOf(`cd ${folder} && git push`, folder)).toEqual({
+    text: 'git push',
+    lines: 1,
+    start: 'git push…',
+    cut: false,
+  })
 })
 
 test('Markdown of agents becomes paragraphs, headings, lists, quotes and code', () => {

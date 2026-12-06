@@ -13,7 +13,7 @@ import {
 // What the Settings pages show, without React, so that tests can check them.
 
 /** The pages of Settings that are there. The others of the sidebar come later. */
-export type SettingsPage = 'general' | 'notifications' | 'agents' | 'skills' | 'when'
+export type SettingsPage = 'general' | 'notifications' | 'shortcuts' | 'agents' | 'skills' | 'when'
 
 /** A tab of the Agents page: the logins of one agent, or every API key. */
 export type AgentTab = Family | 'keys'
