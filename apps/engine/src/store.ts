@@ -734,7 +734,7 @@ export class Store {
     if (changes > 0) this.#changed({ kind: 'removed', what: 'allowed', id })
   }
 
-  addMcpServer(server: Omit<StoredMcpServer, 'createdAt'>): StoredMcpServer {
+  addMcpServer(server: Omit<StoredMcpServer, 'createdAt' | 'trusted' | 'folders'>): StoredMcpServer {
     const twin = this.listMcpServers().find((s) => s.name === server.name && s.id !== server.id)
     if (twin) throw new RequestError('invalid', `There is a server "${server.name}" already`)
     this.#db
@@ -751,6 +751,12 @@ export class Store {
 
   listMcpServers(): StoredMcpServer[] {
     return this.#db.select().from(mcpServers).orderBy(asc(mcpServers.createdAt)).all()
+  }
+
+  changeMcpServer(id: string, fields: Partial<Pick<StoredMcpServer, 'trusted' | 'folders'>>): StoredMcpServer {
+    this.getMcpServer(id)
+    this.#db.update(mcpServers).set(fields).where(eq(mcpServers.id, id)).run()
+    return this.getMcpServer(id)
   }
 
   removeMcpServer(id: string): void {

@@ -763,7 +763,7 @@ test('/skills and /mcp show what every agent gets', async () => {
   const command = [process.execPath, notes, 'stdio']
   await (await connect()).request('mcp.add', { id: randomUUID(), name: 'notes', command })
   await send('/mcp')
-  await sees('notes  3 tools, 2 ask you first')
+  await sees('notes  3 tools, all ask you first')
 })
 
 test('without accounts the screen says what to do', async () => {

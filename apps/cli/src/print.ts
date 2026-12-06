@@ -131,15 +131,17 @@ export function describeServers(servers: McpServer[]): string[] {
       '  vecdo mcp add <name> --url <address> [--header "Name: value"]',
     ]
   }
-  return servers.flatMap(({ name, command, url, status, error, tools }) => {
+  return servers.flatMap(({ name, command, url, folders, status, error, tools }) => {
     const asking = tools.filter((tool) => tool.asks).length
+    const askers = asking === tools.length && asking > 1 ? 'all' : `${asking}`
     const state =
       status === 'connected'
-        ? `${tools.length} ${tools.length === 1 ? 'tool' : 'tools'}${asking ? `, ${asking} ask you first` : ''}`
+        ? `${tools.length} ${tools.length === 1 ? 'tool' : 'tools'}${asking ? `, ${askers} ask you first` : ''}`
         : status === 'waiting'
           ? 'connecting'
           : (error ?? status)
-    return [`${name}  ${state}`, `  ${short(command?.join(' ') ?? url ?? '', 100)}`]
+    const where = folders.length > 0 ? [`  may change files in ${folders.map(home).join(', ')}`] : []
+    return [`${name}  ${state}`, `  ${short(command?.join(' ') ?? url ?? '', 100)}`, ...where]
   })
 }
 

@@ -52,7 +52,7 @@ export class Hub {
   readonly #servers: McpServers
   readonly #callers = new Map<string, Caller>()
   /** The names agents see, and what they stand for. */
-  #names = new Map<string, { server: string; tool: Tool }>()
+  #names = new Map<string, { server: string; trusted: boolean; tool: Tool }>()
   #namesOf = -1
   #http: HttpServer | undefined
   #url = ''
@@ -145,7 +145,7 @@ export class Hub {
 
   async #tools(): Promise<Tool[]> {
     this.#namesOf = this.#servers.version
-    const names = new Map<string, { server: string; tool: Tool }>()
+    const names = new Map<string, { server: string; trusted: boolean; tool: Tool }>()
     for (const found of await this.#servers.tools()) names.set(toolName(found.server, found.tool.name), found)
     this.#names = names
     return [...OWN, ...[...names].map(([name, { tool }]) => ({ ...tool, name }))]
@@ -157,7 +157,7 @@ export class Hub {
     if (!this.#names.has(name) || this.#namesOf !== this.#servers.version) await this.#tools()
     const found = this.#names.get(name)
     if (!found) return failure(`There is no tool ${name}`)
-    if (asks(found.tool)) {
+    if (asks(found.tool, found.trusted)) {
       const detail = JSON.stringify(args, null, 2)
       const permission = await this.#decisions.allowTool(
         caller.turn,

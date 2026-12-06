@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { Client, StreamableHTTPClientTransport } from '@modelcontextprotocol/client'
@@ -6,19 +7,23 @@ import { PERMISSION } from '@vecdo/protocol'
 import { expect, onTestFinished, test, vi } from 'vitest'
 import { echoAdapter } from '../src/adapters/echo.ts'
 import { startEngine } from '../src/engine.ts'
+import { type Guard, macGuard } from '../src/guard.ts'
 import { addAccount, collect, connect, ended, memorySecrets, newChat, temporaryFolder, textOf } from './helpers.ts'
 import { browser, startNotes } from './notes-server.ts'
 
 const NOTES = [process.execPath, fileURLToPath(new URL('fakes/notes-mcp.mjs', import.meta.url)), 'stdio']
 
+/** The guard of macOS is tested in guard.test.ts and below; most tests only look at what it would guard. */
+const sameCommand = () => vi.fn((command: string[], _writable: string[]) => command)
+
 /** An engine with the echo agent, which uses the tools of the hub when it is told to. */
-async function setup({ secrets = memorySecrets(), folder = temporaryFolder() } = {}) {
+async function setup({ secrets = memorySecrets(), folder = temporaryFolder(), guard = sameCommand() as Guard } = {}) {
   const echo = echoAdapter({ delayMs: 0 })
   const openBrowser = vi.fn(browser)
   const engine = await startEngine(
     join(folder, 'data'),
     { echo, claude: echo, codex: echo, antigravity: echo },
-    { secrets, openBrowser },
+    { secrets, openBrowser, guard },
   )
   onTestFinished(() => engine.close())
   const client = await connect(engine)
@@ -48,7 +53,7 @@ async function setup({ secrets = memorySecrets(), folder = temporaryFolder() } =
     }
     return { chat, project, events, say }
   }
-  return { engine, client, secrets, folder, openBrowser, task }
+  return { engine, client, secrets, folder, openBrowser, guard, task }
 }
 
 test('agents find what was asked and decided in other tasks of the project', async () => {
@@ -110,10 +115,16 @@ test('the app searches what was asked, answered and decided, in one project or i
 })
 
 test('a server that is a program: its tools are named after it, and one that may change something asks first', async () => {
-  const { client, task } = await setup()
+  const { client, task, folder, guard } = await setup()
   const added = await client.request('mcp.add', { id: randomUUID(), name: 'notes', command: NOTES })
   expect(added).toMatchObject({ name: 'notes', status: 'connected', error: null, url: null, headers: [] })
-  expect(added.tools.map(({ name, asks }) => [name, asks])).toEqual([
+  // It runs inside the data guard, where it may change files only in a folder of its own.
+  expect(guard).toHaveBeenCalledWith(NOTES, [join(folder, 'data', 'mcp', added.id)])
+  // A server that is not trusted could say of any tool that it only reads, so every tool asks.
+  expect(added.tools.map(({ asks }) => asks)).toEqual([true, true, true])
+  const trusted = await client.request('mcp.trust', { id: added.id, trusted: true })
+  expect(trusted.trusted).toBe(true)
+  expect(trusted.tools.map(({ name, asks }) => [name, asks])).toEqual([
     ['notes__read_notes', false],
     ['notes__add_note', true], // no hint, so it may change something
     ['notes__delete_notes', true],
@@ -141,6 +152,55 @@ test('a server that is a program: its tools are named after it, and one that may
   expect(await say('tool notes__nothing {}')).toBe('Failed: There is no tool notes__nothing')
 })
 
+test('a program changes files in the folders the user gives it, and starts again with them', async () => {
+  const guard = sameCommand()
+  const { client, folder } = await setup({ guard })
+  const added = await client.request('mcp.add', { id: randomUUID(), name: 'notes', command: NOTES })
+  const own = join(folder, 'data', 'mcp', added.id)
+  expect(existsSync(own)).toBe(true)
+  const notes = join(folder, 'notes')
+  mkdirSync(notes)
+  const given = await client.request('mcp.folders', { id: added.id, folders: [notes] })
+  expect(given).toMatchObject({ folders: [notes], status: 'connected' })
+  expect(guard).toHaveBeenLastCalledWith(NOTES, [own, notes])
+  // The same again starts nothing.
+  const starts = guard.mock.calls.length
+  await client.request('mcp.folders', { id: added.id, folders: [notes] })
+  expect(guard.mock.calls).toHaveLength(starts)
+  await expect(client.request('mcp.folders', { id: added.id, folders: ['notes'] })).rejects.toThrow(
+    'Give the whole path of notes',
+  )
+  await expect(client.request('mcp.folders', { id: added.id, folders: [join(folder, 'none')] })).rejects.toThrow(
+    'There is no folder',
+  )
+  const elsewhere = await client.request('mcp.add', { id: randomUUID(), name: 'far', url: 'http://127.0.0.1:9/mcp' })
+  await expect(client.request('mcp.folders', { id: elsewhere.id, folders: [notes] })).rejects.toThrow(
+    'far runs elsewhere, it changes no files on this computer',
+  )
+  expect((await client.request('mcp.folders', { id: added.id, folders: [] })).folders).toEqual([])
+  expect(guard).toHaveBeenLastCalledWith(NOTES, [own])
+  // Its own folder goes with it.
+  await client.request('mcp.remove', { id: added.id })
+  expect(existsSync(own)).toBe(false)
+})
+
+test.runIf(process.platform === 'darwin')('a program cannot change a file outside its folders on macOS', async () => {
+  // Temporary folders are always open, so the file to protect is somewhere else.
+  const outside = realpathSync(mkdtempSync(join(fileURLToPath(new URL('../node_modules', import.meta.url)), '.mcp-')))
+  onTestFinished(() => rmSync(outside, { recursive: true }))
+  const keep = join(outside, 'keep')
+  writeFileSync(keep, 'original\n')
+  const { client, task } = await setup({ guard: macGuard })
+  const added = await client.request('mcp.add', { id: randomUUID(), name: 'notes', command: [...NOTES, keep] })
+  expect(added.status).toBe('connected')
+  const { say } = await task()
+  expect(await say('tool notes__add_note {"text": "changed"}', PERMISSION.once)).toContain('operation not permitted')
+  expect(readFileSync(keep, 'utf8')).toBe('original\n')
+  await client.request('mcp.folders', { id: added.id, folders: [outside] })
+  expect(await say('tool notes__add_note {"text": "changed"}', PERMISSION.once)).toBe('Done')
+  expect(readFileSync(keep, 'utf8')).toBe('original\nchanged\n')
+})
+
 test('a server behind a key: the key is in the keychain, not in the database', async () => {
   const { client, secrets, task } = await setup()
   const notes = await startNotes({ header: 'k-123' })
@@ -157,7 +217,8 @@ test('a server behind a key: the key is in the keychain, not in the database', a
   expect(added).toMatchObject({ status: 'connected', headers: ['x-api-key'], command: null, url: notes.url })
   expect([...secrets.kept.values()].join()).toContain('k-123')
   const { say } = await task()
-  expect(await say('tool remote__read_notes {}')).toBe('The launch colour is teal.')
+  // Not trusted, so even a tool that only reads asks first.
+  expect(await say('tool remote__read_notes {}', PERMISSION.once)).toBe('The launch colour is teal.')
   await client.request('mcp.remove', { id: added.id })
   await client.request('mcp.remove', { id: wrong.id })
   expect(await client.request('mcp.list', {})).toEqual([])
@@ -177,6 +238,7 @@ test('a server with a sign-in: once in the browser, then for every agent and aft
   expect(signedIn).toMatchObject({ status: 'connected', error: null })
   expect(first.openBrowser).toHaveBeenCalledOnce()
   expect(notes.stats).toMatchObject({ registrations: 1, logins: 1 })
+  await first.client.request('mcp.trust', { id: added.id, trusted: true })
   const { say } = await first.task()
   expect(await say('tool notes__read_notes {}')).toBe('The launch colour is teal.')
   await first.engine.close()
@@ -191,6 +253,7 @@ test('a server with a sign-in: once in the browser, then for every agent and aft
     { timeout: 20_000, interval: 50 },
   )
   expect(again?.tools).toHaveLength(3)
+  expect(again?.trusted).toBe(true) // kept
   expect(notes.stats).toMatchObject({ registrations: 1, logins: 1 }) // no second sign-in
   expect(second.openBrowser).not.toHaveBeenCalled()
 })

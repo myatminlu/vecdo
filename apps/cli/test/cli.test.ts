@@ -204,9 +204,24 @@ test('the skills and the MCP servers that every agent gets', async () => {
   expect((await vecdo('mcp')).output).toContain('No MCP servers yet.')
   const notes = fileURLToPath(new URL('../../engine/test/fakes/notes-mcp.mjs', import.meta.url))
   const added = await vecdo('mcp', 'add', 'notes', '--', process.execPath, notes, 'stdio')
-  expect(added.output).toContain('notes  3 tools, 2 ask you first\n')
-  expect(added.output).toContain('Agents get its tools from their next message on.')
-  expect((await vecdo('mcp')).output).toMatch(/^notes {2}3 tools, 2 ask you first\n {2}\S*node .+\n$/)
+  // Like an agent, a program only starts in the data guard, which only exists on macOS for now.
+  const macOS = process.platform === 'darwin'
+  if (macOS) {
+    // Not trusted yet, so every tool asks.
+    expect(added.output).toContain('notes  3 tools, all ask you first\n')
+    expect(added.output).toContain('Agents get its tools from their next message on.')
+    expect((await vecdo('mcp')).output).toMatch(/^notes {2}3 tools, all ask you first\n {2}\S*node .+\n$/)
+  } else {
+    expect(added.output).toContain('can only run on macOS for now')
+  }
+  const trusted = await vecdo('mcp', 'trust', 'notes')
+  expect(trusted.output).toContain('Agents use the tools notes marks as only reading without asking.')
+  if (macOS) expect(trusted.output).toContain('notes  3 tools, 2 ask you first\n')
+  mkdirSync(join(folder, 'notes'))
+  const given = await vecdo('mcp', 'folders', 'notes', join(folder, 'notes'))
+  expect(given.output).toContain('\n  may change files in ~/notes\n')
+  expect(given.output).toContain('temporary folders, notes may change files in ~/notes.')
+  expect((await vecdo('mcp', 'folders', 'notes')).output).toContain('notes may change files only in its own folder')
   expect((await vecdo('mcp', 'add', 'notes', '--', 'other')).output).toContain('There is a server "notes" already')
   expect((await vecdo('mcp', 'add', 'Bad Name', '--', 'x')).output).toContain('Use small letters, digits and hyphens')
   expect((await vecdo('mcp', 'add', 'nothing')).output).toContain('Say what to start or where it is')

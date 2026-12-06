@@ -210,6 +210,10 @@ export const mcpServers = sqliteTable('mcp_server', {
   url: text(),
   /** Only the names. */
   headers: text({ mode: 'json' }).$type<string[]>().notNull(),
+  /** The user believes what it says about its tools: those it marks as only reading run without asking. */
+  trusted: integer({ mode: 'boolean' }).notNull().default(false),
+  /** Where a program may change files besides its own folder, caches and temporary folders. Chosen by the user. */
+  folders: text({ mode: 'json' }).$type<string[]>().notNull().default([]),
   createdAt: integer('created_at').notNull(),
 })
 

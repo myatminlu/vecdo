@@ -125,6 +125,8 @@ ${bold('vecdo')}: run coding agents on all your accounts
   vecdo mcp add <name> -- <command>       a server that is a program, like: vecdo mcp add browser -- npx -y chrome-devtools-mcp@latest
   vecdo mcp add <name> --url <address>    a server elsewhere. With --header "Name: value" for a key, kept in the keychain
   vecdo mcp login <name>                  sign in to a server in the browser, once for all agents and accounts
+  vecdo mcp trust <name> [off]            believe what it says about its tools: those it marks as reading run without asking
+  vecdo mcp folders <name> [folder...]    where a program may change files besides its own folder. None: nowhere else
   vecdo mcp remove <name>
 
   vecdo quit                              stop the engine and everything that runs
@@ -466,6 +468,26 @@ const commands: Record<string, (client: EngineClient, args: string[]) => Promise
     if (action === 'remove') {
       await client.request('mcp.remove', { id: server.id })
       return console.log(`Removed ${name}. Agents do not get its tools any more.`)
+    }
+    if (action === 'trust') {
+      const trusted = command[0] !== 'off'
+      const changed = await client.request('mcp.trust', { id: server.id, trusted })
+      for (const line of describeServers([changed])) console.log(line)
+      return console.log(
+        trusted
+          ? `Agents use the tools ${name} marks as only reading without asking.`
+          : `Agents ask before every tool of ${name}.`,
+      )
+    }
+    if (action === 'folders') {
+      const folders = command.map((folder) => resolve(folder))
+      const changed = await client.request('mcp.folders', { id: server.id, folders })
+      for (const line of describeServers([changed])) console.log(line)
+      return console.log(
+        folders.length > 0
+          ? `Besides its own folder, caches and temporary folders, ${name} may change files in ${folders.map(home).join(', ')}.`
+          : `${name} may change files only in its own folder, caches and temporary folders.`,
+      )
     }
     if (action === 'login') {
       console.log(`Your browser opens the sign-in page of ${bold(server.name)}.`)

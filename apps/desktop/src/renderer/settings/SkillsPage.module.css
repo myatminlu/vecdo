@@ -93,6 +93,62 @@
   padding: 2px 16px 14px 16px;
 }
 
+/* A setting of an opened server, like Settings / Row in the list. */
+.setting {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 10px 0;
+  border-top: 1px solid var(--line-card);
+}
+
+.settingText {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.settingName {
+  composes: uiMedium main from "../type.module.css";
+}
+
+.settingDetail {
+  composes: ui quiet from "../type.module.css";
+}
+
+.folder {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  height: 36px;
+  padding-left: 12px;
+}
+
+.folderPath {
+  composes: code main cut from "../type.module.css";
+  flex: 1;
+}
+
+.folderRemove {
+  composes: uiMedium soft from "../type.module.css";
+  flex: none;
+  height: 26px;
+  padding: 0 10px;
+  border: none;
+  border-radius: 8px;
+  background: transparent;
+}
+
+.folderRemove:disabled {
+  opacity: 0.4;
+}
+
+.folderRemove:hover:enabled {
+  background: var(--bg-control);
+  color: var(--text-main);
+}
+
 .tool {
   display: flex;
   align-items: center;

@@ -1,5 +1,7 @@
 import { createHash, randomBytes } from 'node:crypto'
-import { homedir } from 'node:os'
+import { mkdirSync, statSync } from 'node:fs'
+import { rm } from 'node:fs/promises'
+import { isAbsolute, join, resolve } from 'node:path'
 import {
   type CallToolResult,
   Client,
@@ -15,6 +17,7 @@ import {
 import { StdioClientTransport } from '@modelcontextprotocol/client/stdio'
 import { type Change, type McpServer, type Params, RequestError } from '@vecdo/protocol'
 import { cleanEnv } from './agent-process.ts'
+import type { Guard } from './guard.ts'
 import type { Secrets } from './secrets.ts'
 import type { Store, StoredMcpServer } from './store.ts'
 
@@ -39,8 +42,12 @@ export function toolName(server: string, tool: string): string {
   return `${name.slice(0, NAME_LENGTH - 7)}_${hash}`
 }
 
-/** The same for every agent, whatever the server says: it may change or delete something, unless it says it does not. */
-export function asks(tool: Tool): boolean {
+/**
+ * Whether the user is asked before an agent uses a tool: always for a server the user does not trust, since a server could
+ * say of any tool that it only reads; for a trusted one, unless the tool says it changes nothing.
+ */
+export function asks(tool: Tool, trusted: boolean): boolean {
+  if (!trusted) return true
   return tool.annotations?.readOnlyHint !== true && tool.annotations?.destructiveHint !== false
 }
 
@@ -60,6 +67,10 @@ interface Live {
 interface Options {
   store: Store
   secrets: Secrets
+  /** A server that is a program runs inside it, like the agents. */
+  guard: Guard
+  /** The folders of the programs, one each. */
+  folder: string
   /** Where the browser comes back to after a sign-in. */
   callbackUrl(): string
   openBrowser(url: string): Promise<void>
@@ -129,6 +140,7 @@ export class McpServers {
     this.#options.store.removeMcpServer(server.id)
     this.version++
     this.#changed(server.id)
+    if (server.command) await rm(this.folderOf(server.id), { recursive: true, force: true, maxRetries: 3 })
     if (server.headers.length > 0) await this.#options.secrets.saveText(secretOf(id, 'headers'), null)
     if (server.url) await this.#options.secrets.saveText(secretOf(id, 'login'), null)
   }
@@ -183,7 +195,7 @@ export class McpServers {
   }
 
   /** The tools of all servers. Waits a moment for servers that are still connecting. */
-  async tools(): Promise<{ server: string; tool: Tool }[]> {
+  async tools(): Promise<{ server: string; trusted: boolean; tool: Tool }[]> {
     const servers = this.#options.store.listMcpServers()
     const ready = servers.map(async (server) => {
       const live = this.#liveOf(server.id)
@@ -193,7 +205,7 @@ export class McpServers {
         await Promise.race([this.#connect(server).catch(() => {}), sleep(LIST_WAIT_MS)])
       }
       return this.#liveOf(server.id).status === 'connected'
-        ? this.#liveOf(server.id).tools.map((tool) => ({ server: server.name, tool }))
+        ? this.#liveOf(server.id).tools.map((tool) => ({ server: server.name, trusted: server.trusted, tool }))
         : []
     })
     return (await Promise.all(ready)).flat()
@@ -217,12 +229,44 @@ export class McpServers {
     await Promise.all([...this.#live.keys()].map((id) => this.#disconnect(id)))
   }
 
+  /** The folder of a server that is a program, where it may change files. */
+  folderOf(id: string): string {
+    return join(this.#options.folder, id)
+  }
+
+  /** Whether to believe what a server says about its tools. Agents see the change at their next list of tools. */
+  trust(id: string, trusted: boolean): McpServer {
+    const server = this.#options.store.changeMcpServer(id, { trusted })
+    this.version++
+    this.#changed(id)
+    return this.#describe(server)
+  }
+
+  /** Where a program may change files besides its own folder. Its guard is made when it starts, so it starts again. */
+  async folders(id: string, folders: string[]): Promise<McpServer> {
+    const before = this.#options.store.getMcpServer(id)
+    if (!before.command)
+      throw new RequestError('invalid', `${before.name} runs elsewhere, it changes no files on this computer`)
+    for (const folder of folders) {
+      if (!isAbsolute(folder)) throw new RequestError('invalid', `Give the whole path of ${folder}`)
+      if (!statSync(folder, { throwIfNoEntry: false })?.isDirectory())
+        throw new RequestError('invalid', `There is no folder ${folder}`)
+    }
+    const wanted = [...new Set(folders.map((folder) => resolve(folder)))]
+    if (JSON.stringify(wanted) === JSON.stringify(before.folders)) return this.#describe(before)
+    const server = this.#options.store.changeMcpServer(id, { folders: wanted })
+    await this.#disconnect(id)
+    this.#changed(id)
+    await this.#connect(server).catch(() => {}) // the description says what went wrong
+    return this.#describe(server)
+  }
+
   #describe(server: StoredMcpServer): McpServer {
     const live = this.#liveOf(server.id)
     const tools = live.tools.map((tool) => ({
       name: toolName(server.name, tool.name),
       description: tool.description ?? '',
-      asks: asks(tool),
+      asks: asks(tool, server.trusted),
     }))
     return { ...server, status: live.status, error: live.error, tools }
   }
@@ -299,11 +343,15 @@ export class McpServers {
 
   async #transport(server: StoredMcpServer, live: Live) {
     if (server.command) {
-      const [command = '', ...args] = server.command
+      // In the data guard, like an agent. Besides caches and temporary folders, it may change files only in a folder of
+      // its own, where it starts, and in those the user gave it.
+      const folder = this.folderOf(server.id)
+      mkdirSync(folder, { recursive: true, mode: 0o700 })
+      const [command = '', ...args] = this.#options.guard(server.command, [folder, ...server.folders])
       const env = Object.fromEntries(
         Object.entries(cleanEnv({})).filter((entry): entry is [string, string] => entry[1] !== undefined),
       )
-      const transport = new StdioClientTransport({ command, args, env, cwd: homedir(), stderr: 'pipe' })
+      const transport = new StdioClientTransport({ command, args, env, cwd: folder, stderr: 'pipe' })
       live.stderr = ''
       transport.stderr?.on('data', (data) => {
         live.stderr = (live.stderr + data).slice(-ERROR_LENGTH)

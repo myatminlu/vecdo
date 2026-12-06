@@ -53,6 +53,8 @@ const startsWith = (path: string) => `(regex #"^${path.replace(/[.*+?^${}()|[\]\
 export function hostGuard(): Guard {
   if (process.platform === 'darwin') return macGuard
   return () => {
-    throw new Error('Agents can only run on macOS for now, because the data guard needs it')
+    throw new Error(
+      'Agents and the programs of MCP servers can only run on macOS for now, because the data guard needs it',
+    )
   }
 }
