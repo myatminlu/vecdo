@@ -263,18 +263,14 @@ export function stepLine(tool: ToolStep): string {
   return `${verb} ${tool.title.split('\n')[0]}`
 }
 
-/** The time a turn has worked so far, like "02:15.384", with hours after an hour: "1:02:15.384". */
+/** How long a turn works so far, to a tenth of a second: "20.0s", "13m, 20.0s", "1h, 2m, 15.3s". */
 export function elapsed(ms: number): string {
-  const total = Math.max(0, Math.floor(ms))
-  const [hours, minutes, seconds, millis] = [
-    Math.floor(total / 3_600_000),
-    Math.floor(total / 60_000) % 60,
-    Math.floor(total / 1000) % 60,
-    total % 1000,
-  ]
-  const pad = (value: number, size = 2) => String(value).padStart(size, '0')
-  const clock = `${pad(minutes)}:${pad(seconds)}.${pad(millis, 3)}`
-  return hours > 0 ? `${hours}:${clock}` : clock
+  const tenths = Math.floor(Math.max(0, ms) / 100)
+  const hours = Math.floor(tenths / 36_000)
+  const minutes = Math.floor(tenths / 600) % 60
+  const seconds = `${Math.floor(tenths / 10) % 60}.${tenths % 10}s`
+  if (hours > 0) return `${hours}h, ${minutes}m, ${seconds}`
+  return minutes > 0 ? `${minutes}m, ${seconds}` : seconds
 }
 
 /** How long a turn worked, in words: "45s", "3m 12s", "1h 2m". */

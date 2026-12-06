@@ -85,6 +85,10 @@ export function Shell({ client }: { client: EngineClient }) {
   const tasks = tasksOf(data.workspaces, data.chats)
   const task = route.kind === 'task' ? tasks.find(({ workspace }) => workspace.id === route.workspaceId) : undefined
   const project = task && data.projects.find(({ id }) => id === task.workspace.projectId)
+  /** The tabs above the chat: the open tasks of the project of the one shown. Those of other projects are in the sidebar. */
+  const shownTabs = task
+    ? tabs.filter((id) => tasks.find(({ workspace }) => workspace.id === id)?.workspace.projectId === project?.id)
+    : []
   const title: TitleBarProps =
     task && project
       ? {
@@ -120,8 +124,8 @@ export function Shell({ client }: { client: EngineClient }) {
   useNotifications(state, data, go)
 
   // The keys of the app, from anywhere. Writing a message and stopping belong to the task, which handles them.
-  const latest = useRef({ go, route, tabs, project, toggleSidebar })
-  latest.current = { go, route, tabs, project, toggleSidebar }
+  const latest = useRef({ go, route, tabs: shownTabs, project, toggleSidebar })
+  latest.current = { go, route, tabs: shownTabs, project, toggleSidebar }
   useEffect(() => {
     const keys = (event: KeyboardEvent) => {
       const shortcut = shortcutOf(event, mac)
@@ -148,8 +152,8 @@ export function Shell({ client }: { client: EngineClient }) {
   }, [mac])
 
   const close = (workspaceId: string) => {
-    const after = withoutTab(tabs, workspaceId)
-    setTabs(after.tabs)
+    const after = withoutTab(shownTabs, workspaceId)
+    setTabs(tabs.filter((id) => id !== workspaceId))
     if (route.kind === 'task' && route.workspaceId === workspaceId) {
       setRoute(after.next ? { kind: 'task', workspaceId: after.next } : { kind: 'new', projectId: project?.id ?? null })
     }
@@ -241,7 +245,7 @@ export function Shell({ client }: { client: EngineClient }) {
               state={state}
               data={data}
               task={task}
-              tabs={tabs.flatMap((id) => tasks.find(({ workspace }) => workspace.id === id) ?? [])}
+              tabs={shownTabs.flatMap((id) => tasks.find(({ workspace }) => workspace.id === id) ?? [])}
               onOpen={(workspaceId) => go({ kind: 'task', workspaceId })}
               onClose={close}
               onNew={() => go({ kind: 'new', projectId: project?.id ?? null })}

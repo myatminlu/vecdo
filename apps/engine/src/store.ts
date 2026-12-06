@@ -155,6 +155,7 @@ export class Store {
       answerAfter: null,
       lastUsed: {},
       modelOrder: [],
+      menuModels: [],
       defaults: {},
     }
     const stored = Object.fromEntries(changed.map((row) => [row.key, row.value]))

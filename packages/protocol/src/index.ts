@@ -457,6 +457,9 @@ function startingLogin(accounts: Account[], lastUsed: Settings['lastUsed']): Sta
   return account ? { account, model: null, effort: null } : null
 }
 
+/** How many models the user can choose for the model menu. */
+export const MENU_MODELS = 5
+
 export const Settings = z.object({
   /** When an account reaches its limit, go on with the account of the same family that has the most left. */
   autoSwitch: z.boolean(),
@@ -490,6 +493,11 @@ export const Settings = z.object({
   ),
   /** The order of the model menu, by `modelKey`. It gives the shortcuts, and never makes Vecdo choose a model. */
   modelOrder: z.array(z.string().min(1).max(200)).max(500),
+  /**
+   * The models the menu shows, by `modelKey`, in this order, at most 5; the others are under "More models". Empty: all of
+   * them, in `modelOrder`.
+   */
+  menuModels: z.array(z.string().min(1).max(200)).max(MENU_MODELS),
   /** "Model for new tasks" of each agent. Without one, the default model of the CLI. */
   defaults: z.partialRecord(Family, z.object({ model: z.string().min(1).max(200), effort: Effort.nullable() })),
 })

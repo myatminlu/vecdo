@@ -317,7 +317,6 @@
 .clock {
   composes: code quiet from "../type.module.css";
   flex: none;
-  margin-left: auto;
   font-variant-numeric: tabular-nums;
 }
 

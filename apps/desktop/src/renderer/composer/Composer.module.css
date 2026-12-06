@@ -91,7 +91,8 @@
   background: transparent;
 }
 
-.account[aria-expanded="true"] {
+.account[aria-expanded="true"],
+.account:hover {
   background: var(--bg-control);
 }
 
@@ -103,6 +104,12 @@
 
 .model {
   composes: ui soft cut from "../type.module.css";
+}
+
+.effort {
+  composes: ui quiet from "../type.module.css";
+  flex: none;
+  white-space: nowrap;
 }
 
 .noAccount {
@@ -128,7 +135,8 @@
   background: transparent;
 }
 
-.usage[aria-expanded="true"] {
+.usage[aria-expanded="true"],
+.usage:hover {
   background: var(--bg-control);
 }
 

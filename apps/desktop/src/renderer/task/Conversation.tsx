@@ -152,13 +152,11 @@ function Working({
 }) {
   const clock = useRef<HTMLSpanElement>(null)
   useEffect(() => {
-    let frame = 0
     const tick = () => {
       if (clock.current) clock.current.textContent = elapsed(Date.now() - turn.since)
-      frame = requestAnimationFrame(tick)
     }
-    tick()
-    return () => cancelAnimationFrame(frame)
+    const timer = setInterval(tick, 100)
+    return () => clearInterval(timer)
   }, [turn.since])
   const last = blocks.at(-1)
   const doing =
@@ -172,10 +170,10 @@ function Working({
   return (
     <div className={styles.working} aria-live="polite">
       <img className={styles.spinner} src={iconRunning} width={14} height={14} alt="" />
-      <span className={turn.waiting ? styles.workingWaiting : styles.workingText}>{label}</span>
       <span ref={clock} className={styles.clock}>
         {elapsed(Date.now() - turn.since)}
       </span>
+      <span className={turn.waiting ? styles.workingWaiting : styles.workingText}>{label}</span>
     </div>
   )
 }

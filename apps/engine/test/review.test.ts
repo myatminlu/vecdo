@@ -226,7 +226,7 @@ test('reviews are on at first, and only a login can review', async () => {
   expect(await client.request('settings.get', {})).toEqual({
     ...{ autoSwitch: false, review: true, reviewer: null, cliPaths: {} },
     ...{ askBefore: { push: true, publish: true, branch: false }, answerAfter: null },
-    ...{ lastUsed: {}, modelOrder: [], defaults: {} },
+    ...{ lastUsed: {}, modelOrder: [], menuModels: [], defaults: {} },
   })
   const key = await client.request('account.add', {
     ...{ id: randomUUID(), family: 'claude', label: 'Key' },

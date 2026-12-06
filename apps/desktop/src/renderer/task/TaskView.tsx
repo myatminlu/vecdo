@@ -1,4 +1,4 @@
-import { type About, type Account, CONTINUE } from '@vecdo/protocol'
+import { type About, type Account, CONTINUE, EFFORT_NAMES } from '@vecdo/protocol'
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { isLow } from '../accounts/plan.ts'
 import dotRunning from '../assets/dot-tab-running.svg'
@@ -9,7 +9,7 @@ import iconPlus from '../assets/icon-plus.svg'
 import { Composer } from '../composer/Composer.tsx'
 import { type Choice, type Picked, pickedOf, resolvePicked, startChoice } from '../composer/choice.ts'
 import { bridge } from '../engine.ts'
-import { modelLabel, usageLeft } from '../new-conversation/plan.ts'
+import { modelName, usageLeft } from '../new-conversation/plan.ts'
 import { DiffView } from '../panel/DiffView.tsx'
 import { ToolPanel } from '../panel/ToolPanel.tsx'
 import type { PanelState } from '../panel/tools.ts'
@@ -216,8 +216,13 @@ export function TaskView({
             </button>
           )
         })}
-        <span className={styles.space} />
-        <button type="button" className={styles.newTab} aria-label="New conversation" onClick={onNew}>
+        <button
+          type="button"
+          className={styles.newTab}
+          aria-label="New conversation"
+          title="New conversation (⌘N)"
+          onClick={onNew}
+        >
           <Icon src={iconPlus} />
         </button>
       </div>
@@ -292,7 +297,8 @@ export function TaskView({
                 decision ? 'Or say what to do instead' : running ? 'Tell it more while it works' : 'Add a follow-up'
               }
               account={next?.account ?? null}
-              model={next ? modelLabel(next.account, next.model, next.effort) : null}
+              model={next ? modelName(next.account, next.model) : null}
+              effort={next?.effort ? EFFORT_NAMES[next.effort] : null}
               left={left}
               low={next ? isLow(next.account, next.model) : false}
               running={running && !decision}
@@ -326,9 +332,9 @@ export function TaskView({
                       choice: next,
                       onChoose: (choice) => setPicked(pickedOf(choice)),
                       onAddAccount,
-                      onOrder: (order) =>
+                      onOrder: (order, chosen) =>
                         void client
-                          .request('settings.set', { modelOrder: order })
+                          .request('settings.set', chosen ? { menuModels: order } : { modelOrder: order })
                           .catch((error: unknown) => setProblem(messageOf(error))),
                     }
                   : undefined

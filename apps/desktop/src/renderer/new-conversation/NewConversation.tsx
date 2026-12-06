@@ -1,5 +1,5 @@
 import { createTask } from '@vecdo/client'
-import type { Account, Project, ProjectBranch } from '@vecdo/protocol'
+import { type Account, EFFORT_NAMES, type Project, type ProjectBranch } from '@vecdo/protocol'
 import { useEffect, useRef, useState } from 'react'
 import { isLow } from '../accounts/plan.ts'
 import iconBranch from '../assets/icon-branch.svg'
@@ -21,7 +21,7 @@ import {
   defaultProject,
   FROM_CURRENT,
   isPicked,
-  modelLabel,
+  modelName,
   type Place,
   pick,
   placeLabel,
@@ -210,7 +210,8 @@ export function NewConversation({
           onText={setText}
           placeholder="Describe a task"
           account={account}
-          model={account && choice ? modelLabel(account, choice.model, choice.effort) : null}
+          model={account && choice ? modelName(account, choice.model) : null}
+          effort={choice?.effort ? EFFORT_NAMES[choice.effort] : null}
           left={left}
           low={choice ? isLow(choice.account, choice.model) : false}
           onSend={() => void send()}
@@ -234,9 +235,9 @@ export function NewConversation({
                   choice,
                   onChoose: (next) => setPicked(pickedOf(next)),
                   onAddAccount,
-                  onOrder: (order) =>
+                  onOrder: (order, chosen) =>
                     void client
-                      .request('settings.set', { modelOrder: order })
+                      .request('settings.set', chosen ? { menuModels: order } : { modelOrder: order })
                       .catch((error: unknown) => setProblem(messageOf(error))),
                 }
               : undefined

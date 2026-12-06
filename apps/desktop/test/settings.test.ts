@@ -51,7 +51,7 @@ const account = (fields: Partial<Account>): Account => ({
 const settings = (fields: Partial<Settings> = {}): Settings => ({
   ...{ autoSwitch: false, review: false, reviewer: null, cliPaths: {} },
   ...{ askBefore: { push: true, publish: true, branch: false }, answerAfter: null },
-  ...{ lastUsed: {}, modelOrder: [], defaults: {} },
+  ...{ lastUsed: {}, modelOrder: [], menuModels: [], defaults: {} },
   ...fields,
 })
 

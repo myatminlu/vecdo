@@ -1,6 +1,7 @@
-import { type Account, FAMILY_NAMES, type Settings } from '@vecdo/protocol'
+import { type Account, FAMILY_NAMES, MENU_MODELS, type Settings } from '@vecdo/protocol'
 import { useRef, useState } from 'react'
 import iconAgents from '../assets/icon-agents.svg'
+import { modelChoices } from '../composer/choice.ts'
 import { MODEL_LOGOS } from '../composer/ModelMenu.tsx'
 import { Menu, type MenuSection } from '../parts/Menu.tsx'
 import { Toggle } from '../parts/parts.tsx'
@@ -80,6 +81,44 @@ export function GeneralPage({
               />
             }
           />
+        </SettingsList>
+        <SettingsHeading
+          title="Model menu"
+          note={`Up to ${MENU_MODELS} models come first. The others are under More models.`}
+        />
+        <SettingsList label="Model menu">
+          {modelChoices(accounts, settings.modelOrder).map((model) => {
+            const place = settings.menuModels.indexOf(model.key)
+            const full = settings.menuModels.length >= MENU_MODELS
+            const agent = FAMILY_NAMES[model.family]
+            return (
+              <SettingsRow
+                key={model.key}
+                name={model.model.name}
+                detail={
+                  place >= 0
+                    ? `${agent}, number ${place + 1} in the menu`
+                    : full
+                      ? `${agent}. Turn another one off first.`
+                      : agent
+                }
+                control={
+                  <Toggle
+                    on={place >= 0}
+                    label={`${model.model.name} in the menu`}
+                    disabled={place < 0 && full}
+                    onChange={(on) =>
+                      change({
+                        menuModels: on
+                          ? [...settings.menuModels, model.key]
+                          : settings.menuModels.filter((key) => key !== model.key),
+                      })
+                    }
+                  />
+                }
+              />
+            )
+          })}
         </SettingsList>
         <SettingsHeading title="Changes" />
         <SettingsList>

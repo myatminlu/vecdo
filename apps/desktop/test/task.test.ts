@@ -147,8 +147,13 @@ test('a message written while the agent works shows where it was sent, and wheth
   expect(blocks[1]?.type === 'activity' && blocks[1].tools[0]?.ok).toBe(true)
 })
 
-test('the clock of a turn counts to the millisecond, and commands show without the folder of the task', () => {
-  expect([elapsed(0), elapsed(135_384), elapsed(3_735_384)]).toEqual(['00:00.000', '02:15.384', '1:02:15.384'])
+test('the clock of a turn counts to a tenth of a second, and commands show without the folder of the task', () => {
+  expect([elapsed(0), elapsed(20_049), elapsed(800_050), elapsed(3_735_384)]).toEqual([
+    '0.0s',
+    '20.0s',
+    '13m, 20.0s',
+    '1h, 2m, 15.3s',
+  ])
   expect([workedFor(400), workedFor(45_000), workedFor(192_400), workedFor(3_720_000)]).toEqual([
     '1s',
     '45s',
