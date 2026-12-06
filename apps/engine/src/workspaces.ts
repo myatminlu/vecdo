@@ -27,6 +27,7 @@ import {
   type Workspace,
 } from '@vecdo/protocol'
 import { type Backups, currentTree, US } from './backups.ts'
+import { UNGUARDED_GIT } from './guard.ts'
 import type { Store } from './store.ts'
 
 const exec = promisify(execFile)
@@ -46,7 +47,7 @@ const NONE = /^0+$/
 
 async function git(cwd: string, ...args: string[]): Promise<string> {
   try {
-    return (await exec('git', ['-C', cwd, ...args])).stdout.trim()
+    return (await exec('git', [...UNGUARDED_GIT, '-C', cwd, ...args])).stdout.trim()
   } catch (error) {
     throw new RequestError('invalid', (error as { stderr?: string }).stderr?.trim() || String(error))
   }
@@ -460,7 +461,7 @@ export class Workspaces {
     await mkdir(this.#folders, { recursive: true, mode: 0o700 })
     const unfinished = `${history}.new`
     rmSync(unfinished, { recursive: true, force: true })
-    await exec('git', ['init', '--quiet', '--bare', unfinished])
+    await exec('git', [...UNGUARDED_GIT, 'init', '--quiet', '--bare', unfinished])
     const settings: [string, string][] = [
       ['core.logAllRefUpdates', 'always'],
       ['gc.reflogExpire', 'never'],
@@ -478,7 +479,7 @@ export class Workspaces {
     const env = { ...process.env, ...US, GIT_DIR: history, GIT_WORK_TREE: project.path }
     const own = { ...env, GIT_INDEX_FILE: join(history, 'folder.index') }
     const run = async (args: string[], withIndex = false) =>
-      (await exec('git', args, { cwd: project.path, env: withIndex ? own : env })).stdout.trim()
+      (await exec('git', [...UNGUARDED_GIT, ...args], { cwd: project.path, env: withIndex ? own : env })).stdout.trim()
     await run(['add', '--all'], true)
     const tree = await run(['write-tree'], true)
     const last = await run(['rev-parse', '--verify', '--quiet', `refs/heads/${FOLDER}`]).catch(() => null)
@@ -567,7 +568,9 @@ async function listing(cwd: string, tree: string, folder: string) {
 /** The beginning of a file in git, at most `max` bytes, and whether there is more. A large file is not read to its end. */
 function blobStart(cwd: string, sha: string, max: number): Promise<{ bytes: Buffer; isCut: boolean }> {
   return new Promise((done, failed) => {
-    const child = spawn('git', ['-C', cwd, 'cat-file', 'blob', sha], { stdio: ['ignore', 'pipe', 'ignore'] })
+    const child = spawn('git', [...UNGUARDED_GIT, '-C', cwd, 'cat-file', 'blob', sha], {
+      stdio: ['ignore', 'pipe', 'ignore'],
+    })
     const chunks: Buffer[] = []
     let size = 0
     child.stdout.on('data', (chunk: Buffer) => {
@@ -616,7 +619,7 @@ function diffOf(raw: string) {
 
 /** The content of a file in a git folder, as it is, also when it is not text. */
 async function blob(gitDir: string, sha: string): Promise<Buffer> {
-  const { stdout } = await exec('git', ['-C', gitDir, 'cat-file', 'blob', sha], {
+  const { stdout } = await exec('git', [...UNGUARDED_GIT, '-C', gitDir, 'cat-file', 'blob', sha], {
     encoding: 'buffer',
     maxBuffer: 1024 * 1024 * 1024,
   })

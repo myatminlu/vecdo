@@ -1,6 +1,6 @@
 import { execFileSync } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
-import { cpSync, existsSync, mkdirSync, readdirSync, renameSync, symlinkSync, writeFileSync } from 'node:fs'
+import { cpSync, existsSync, mkdirSync, readdirSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import type { Change } from '@vecdo/protocol'
@@ -53,6 +53,35 @@ test('every workspace has its own folder and branch, also when many are made at 
   expect(existsSync(join(made[1]?.path ?? '', 'new.txt'))).toBe(false)
   expect(git(repository, 'status', '--porcelain')).toBe('')
   expect(await client.request('workspace.list', { projectId: project.id })).toHaveLength(6)
+})
+
+test('the git commands of the engine start no hooks and no fsmonitor that an agent could have made', async () => {
+  const { client, repository, create } = await setup()
+  const marks = temporaryFolder()
+  const ran = () => readdirSync(marks).filter((name) => !name.endsWith('.sh'))
+  const script = (name: string) => {
+    const path = join(marks, `${name}.sh`)
+    writeFileSync(path, `#!/bin/sh\ntouch "${join(marks, name)}"\n`, { mode: 0o755 })
+    return path
+  }
+  // Hooks in the files of the repository, like those of husky, and a program that git asks what has changed.
+  mkdirSync(join(repository, '.hooks'))
+  cpSync(script('post-checkout'), join(repository, '.hooks/post-checkout'))
+  git(repository, 'add', '.hooks')
+  git(repository, 'commit', '--quiet', '-m', 'Hooks')
+  git(repository, 'config', 'core.hooksPath', '.hooks')
+  git(repository, 'config', 'core.fsmonitor', script('fsmonitor'))
+  // They work for git as such.
+  git(repository, 'checkout', '--quiet', '-b', 'other')
+  git(repository, 'status')
+  expect(ran().sort()).toEqual(['fsmonitor', 'post-checkout'])
+  for (const name of ran()) rmSync(join(marks, name))
+
+  const workspace = await create('Fix the login')
+  writeFileSync(join(workspace.path, 'new.txt'), 'x')
+  expect((await client.request('workspace.changes', { id: workspace.id })).files).toHaveLength(1)
+  await client.request('workspace.diff', { id: workspace.id })
+  expect(ran()).toEqual([])
 })
 
 test('a repeated request returns the same workspace', async () => {

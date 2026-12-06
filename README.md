@@ -134,7 +134,7 @@ The engine listens on this computer only. It writes its address and a one-time t
 
 Agents work without asking in their own workspace, which is a git worktree with its own branch. Three things protect the rest:
 
-- **A system sandbox** keeps them from changing or deleting existing files outside their workspace, the commits of the project, caches and temporary folders. It only exists for macOS so far, so the engine does not start real agents on other systems.
+- **A system sandbox** keeps them from changing or deleting existing files outside their workspace, the commits of the project, caches and temporary folders. The settings and hooks of git stay closed in it, and so do the places from where a new file would start programs later, like launch agents, the startup files of shells and `~/.ssh`. So nothing an agent writes runs outside the sandbox when you or the engine use git. The git commands of the engine start no hooks at all. The sandbox only exists for macOS so far, so the engine does not start real agents or the programs of MCP servers on other systems.
 - **Questions before commands that matter.** Pushing, publishing, deploying, deleting database data, deleting git history and changing your own checkout wait for your answer. The rules are in `apps/engine/src/policy.ts`. They read the command, the scripts behind `npm run` and shell files. They catch what an agent does openly, not a command that is hidden in a program, so do not give agents passwords of production systems.
 - **A copy before every message.** The files and all branches are saved in `~/vecdo/backups`, outside the project. `vecdo undo` puts the files of a task back. Ignored files, like `node_modules` or `.env`, are not part of it.
 
