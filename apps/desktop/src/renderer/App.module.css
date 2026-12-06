@@ -1,0 +1,49 @@
+/* The window: its bar, and the panel below it, like on every screen of the design. */
+.window {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  padding: 0 8px 8px;
+}
+
+.panel {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  overflow: auto;
+  /* Room for the scroll bar on both sides, so that what is centred stays in the middle when it scrolls. */
+  scrollbar-gutter: stable both-edges;
+  border: 1px solid var(--line-soft);
+  border-radius: 10px;
+  background: var(--bg-panel);
+}
+
+.panel::-webkit-scrollbar {
+  width: 8px;
+}
+
+.panel::-webkit-scrollbar-thumb {
+  border-radius: 4px;
+  background: var(--line-card);
+}
+
+/* A short message in the middle of the panel, while connecting or when something is wrong. */
+.message {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 12px;
+  max-width: 480px;
+  margin: auto;
+  padding: 30px;
+  text-align: center;
+}
+
+.messageTitle {
+  composes: uiMedium main from "./type.module.css";
+}
+
+.messageText {
+  composes: meta quiet from "./type.module.css";
+}

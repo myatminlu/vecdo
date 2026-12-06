@@ -1,0 +1,98 @@
+/* Button: Primary, Secondary and Ghost of the design. */
+.button {
+  composes: uiMedium from "../type.module.css";
+  flex: none;
+  height: 30px;
+  padding: 0 12px;
+  border: none;
+  border-radius: 8px;
+  white-space: nowrap;
+}
+
+.primary {
+  background: var(--action-fill);
+  color: var(--action-text);
+}
+
+.secondary {
+  background: var(--bg-control);
+  color: var(--text-main);
+}
+
+.ghost {
+  background: transparent;
+  color: var(--text-main);
+}
+
+.button:disabled {
+  opacity: 0.4;
+}
+
+/* Check box: a real one, drawn like the design. Off: a frame. On: filled, with a tick. */
+.checkBox {
+  appearance: none;
+  flex: none;
+  width: 18px;
+  height: 18px;
+  margin: 0;
+  border: 1px solid var(--line-focus);
+  border-radius: 5px;
+  background: transparent;
+}
+
+.checkBox:checked {
+  border: none;
+  background: var(--action-fill) url("../assets/icon-check.svg") no-repeat center / 12px 12px;
+}
+
+.checkBox:disabled {
+  opacity: 0.4;
+}
+
+.button:focus-visible,
+.checkBox:focus-visible {
+  outline: 2px solid var(--line-focus);
+  outline-offset: 2px;
+}
+
+/* The letter tile of an account. */
+.tile {
+  composes: tile from "../type.module.css";
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 18px;
+  height: 18px;
+  border-radius: 5px;
+}
+
+/* The top of the window. The buttons of macOS sit in it, so it moves the window. */
+.windowBar {
+  flex: none;
+  display: flex;
+  align-items: center;
+  height: 48px;
+  padding: 0 4px;
+  -webkit-app-region: drag;
+  user-select: none;
+}
+
+.windowBarContent {
+  flex: 1;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  height: 24px;
+  padding: 0 6px;
+}
+
+/* Where macOS draws its three buttons: 12 px each, 8 px apart. */
+.windowButtons {
+  flex: none;
+  width: 52px;
+}
+
+.appName {
+  composes: uiStrong main cut from "../type.module.css";
+  flex: 1;
+}

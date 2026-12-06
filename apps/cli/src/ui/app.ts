@@ -20,6 +20,7 @@ import {
   type About,
   type Account,
   APP,
+  ago,
   type ChatEvent,
   type ChatStatus,
   CONTINUE,
@@ -36,7 +37,6 @@ import {
 import { parseAnswer } from '../answer.ts'
 import { editText } from '../edit.ts'
 import {
-  ago,
   describeApplied,
   describeBudget,
   describeChecks,

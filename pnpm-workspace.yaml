@@ -6,5 +6,8 @@ allowBuilds:
   better-sqlite3: false
   # The terminal of the tool panel. Ready-made for macOS, Linux and Windows; its script checks that and compiles otherwise.
   node-pty: true
+  # The desktop app downloads its Electron the first time it starts (apps/desktop/scripts/electron.mjs), so that
+  # installs, CI and the checks do not download it every time.
+  electron: false
 patchedDependencies:
   "@earendil-works/pi-tui@1.8.0": patches/@earendil-works__pi-tui@1.8.0.patch

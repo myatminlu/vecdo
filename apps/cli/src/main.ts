@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto'
 import { resolve } from 'node:path'
 import { parseArgs } from 'node:util'
 import type { EngineClient } from '@vecdo/client'
+import { openEngine, stopEngine } from '@vecdo/engine/launch'
 import {
   type Account,
   type Chat,
@@ -16,7 +17,6 @@ import {
 } from '@vecdo/protocol'
 import { parseAnswer, readSecret } from './answer.ts'
 import { editText } from './edit.ts'
-import { stopEngine, useEngine } from './engine.ts'
 import {
   bold,
   describeAgents,
@@ -810,7 +810,7 @@ async function main([name, ...args]: string[]): Promise<void> {
   }
   const command = name && Object.hasOwn(commands, name) ? commands[name] : undefined
   if (name && !command) throw new Error(`Unknown command "${name}". See: vecdo --help`)
-  const client = await useEngine()
+  const client = await openEngine()
   try {
     if (command) await command(client, args)
     else await openApp(client, { folder: options.project ?? process.cwd() })

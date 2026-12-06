@@ -2,3 +2,6 @@ node_modules/
 .DS_Store
 .context/
 .data/
+
+# The built desktop app
+apps/desktop/out/

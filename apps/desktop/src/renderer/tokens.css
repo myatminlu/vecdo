@@ -1,0 +1,57 @@
+/* The colours of the variable collection "Vecdo" of the Figma file "VECDO Code", with the same names. */
+:root {
+  --bg-window: #0c0c0e;
+  --bg-panel: #101012;
+  --bg-control: #202024;
+  --bg-code: #0c0c0e;
+  --line-soft: #1d1d21;
+  --line-card: #2a2a30;
+  --line-focus: #5b5b66;
+  --text-main: #ededf0;
+  --text-soft: #b4b4bd;
+  --text-quiet: #8e8e98;
+  --action-fill: #ededf0;
+  --action-text: #0c0c0e;
+  --agent-claude: #e5906e;
+  --agent-claude-tint: #3b2820;
+  --agent-codex: #6bcbae;
+  --agent-codex-tint: #1c342d;
+  --agent-antigravity: #86a8f7;
+  --agent-antigravity-tint: #232c45;
+  --agent-api: #bba7f2;
+  --agent-api-tint: #302a45;
+
+  --font-ui: "Inter", system-ui, sans-serif;
+  --font-code: "Geist Mono", ui-monospace, monospace;
+
+  color-scheme: dark;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+html,
+body,
+#root {
+  height: 100%;
+  margin: 0;
+}
+
+body {
+  background: var(--bg-window);
+  color: var(--text-main);
+  font: 400 13px / 20px var(--font-ui);
+  -webkit-font-smoothing: antialiased;
+  overflow: hidden;
+}
+
+p {
+  margin: 0;
+}
+
+button,
+input {
+  font: inherit;
+  color: inherit;
+}

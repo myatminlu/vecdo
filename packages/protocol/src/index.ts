@@ -222,6 +222,14 @@ export const FAMILY_NAMES: Record<Family, string> = {
   echo: 'Echo',
 }
 
+/** The programs that run the agents, like on the first launch: "Claude Code". */
+export const AGENT_NAMES: Record<Family, string> = {
+  claude: 'Claude Code',
+  codex: 'Codex',
+  antigravity: 'Antigravity',
+  echo: 'Echo',
+}
+
 /** How much of a plan is used in one period. */
 export const LimitWindow = z.object({
   period: z.enum(['session', 'week', 'month', 'other']),
@@ -277,6 +285,17 @@ export const Account = z.object({
   removedAt: z.int().nullable(),
 })
 export type Account = z.infer<typeof Account>
+
+/** Like "2h", "3d", "5w" or "2mo", as long ago as `at`. */
+export function ago(at: number, now = Date.now()): string {
+  const minutes = Math.max(0, Math.round((now - at) / 60_000))
+  if (minutes < 60) return `${minutes}m`
+  const hours = Math.round(minutes / 60)
+  if (hours < 24) return `${hours}h`
+  const days = Math.round(hours / 24)
+  if (days < 14) return `${days}d`
+  return days < 60 ? `${Math.round(days / 7)}w` : `${Math.round(days / 30)}mo`
+}
 
 /** What is left for a model, from 0 to 100. The fullest period decides. */
 export function percentLeft(limits: LimitWindow[], model: string | null, now = Date.now()): number {

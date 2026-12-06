@@ -1,0 +1,287 @@
+/* Screen "9 First launch" of the design. */
+.setUp {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  width: 680px;
+  margin: auto;
+  /* Centred in the panel, which is 30 px above and below in the design. When the window is lower, it scrolls. */
+  padding: 24px 0;
+}
+
+.title {
+  composes: pageTitle main from "../type.module.css";
+}
+
+.intro {
+  composes: reading quiet from "../type.module.css";
+}
+
+/* "Set up / Heading": the name of a list, more about it, and a note at the right. */
+.heading {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding-top: 18px;
+  white-space: nowrap;
+}
+
+.headingLeft {
+  flex: 1;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.headingTitle {
+  composes: uiMedium main from "../type.module.css";
+  flex: none;
+}
+
+.headingDetail,
+.headingNote {
+  composes: meta quiet from "../type.module.css";
+}
+
+.headingDetail {
+  composes: cut from "../type.module.css";
+  flex: 1;
+}
+
+.headingNote {
+  flex: none;
+}
+
+.list {
+  display: flex;
+  flex-direction: column;
+  border: 1px solid var(--line-card);
+  border-radius: 12px;
+  overflow: hidden;
+}
+
+.line {
+  flex: none;
+  height: 1px;
+  background: var(--line-soft);
+}
+
+/* "Set up / Agent". */
+.agent {
+  display: flex;
+  flex-direction: column;
+  height: 50px;
+}
+
+.agentContent {
+  flex: 1;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 0 12px 0 16px;
+  min-height: 0;
+}
+
+.agentText {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.agentName {
+  composes: uiStrong main cut from "../type.module.css";
+}
+
+.agentDetail {
+  composes: meta quiet cut from "../type.module.css";
+}
+
+.nameLabel {
+  composes: meta quiet from "../type.module.css";
+  flex: none;
+}
+
+.accountName {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 130px;
+  height: 30px;
+  padding: 0 10px 0 6px;
+  border: 1px solid var(--line-card);
+  border-radius: 8px;
+  background: var(--bg-code);
+}
+
+.accountName:focus-within {
+  border-color: var(--line-focus);
+}
+
+.accountNameInput {
+  composes: ui main from "../type.module.css";
+  flex: 1;
+  min-width: 0;
+  padding: 0;
+  border: none;
+  outline: none;
+  background: transparent;
+}
+
+/* "Add another account" and "More projects": a row that is a button. */
+.rowButton {
+  composes: ui soft from "../type.module.css";
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  border: none;
+  background: transparent;
+  text-align: left;
+}
+
+.addAccount {
+  composes: rowButton;
+  flex: none;
+  height: 40px;
+  padding: 0 12px 0 16px;
+  border-top: 1px solid var(--line-soft);
+}
+
+.rowButton:focus-visible {
+  outline: 2px solid var(--line-focus);
+  outline-offset: -2px;
+}
+
+/* "Set up / Project". */
+.project {
+  display: flex;
+  flex-direction: column;
+  height: 38px;
+}
+
+.projectContent {
+  flex: 1;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 0 16px;
+  min-height: 0;
+}
+
+.projectName {
+  composes: uiMedium main cut from "../type.module.css";
+  flex: none;
+  width: 96px;
+}
+
+.folder {
+  composes: meta quiet cut from "../type.module.css";
+  flex: 1;
+}
+
+.path {
+  composes: code from "../type.module.css";
+}
+
+.chatsFrom {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 40px;
+  height: 16px;
+}
+
+.chats {
+  composes: meta soft from "../type.module.css";
+  flex: none;
+  width: 56px;
+  text-align: right;
+}
+
+.lastUsed {
+  composes: meta quiet from "../type.module.css";
+  flex: none;
+  width: 32px;
+  text-align: right;
+}
+
+/* A row with a message instead of agents or projects, while they are looked for or when there are none. */
+.projectsNote {
+  composes: ui quiet from "../type.module.css";
+  display: flex;
+  align-items: center;
+  height: 38px;
+  padding: 0 16px;
+}
+
+.more {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  height: 42px;
+  padding: 0 4px 0 17px;
+  border-top: 1px solid var(--line-soft);
+}
+
+.showMore {
+  composes: rowButton;
+  flex: 1;
+  min-width: 0;
+  align-self: stretch;
+  padding: 0;
+}
+
+.chevronUp {
+  transform: rotate(180deg);
+}
+
+/* "Ask me before an agent": two "Check box / Label" in a row. */
+.askList {
+  composes: list;
+  padding: 6px 0;
+}
+
+.askRow {
+  display: flex;
+  padding: 0 16px;
+}
+
+.ask {
+  flex: 1;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  height: 34px;
+  min-width: 0;
+}
+
+.askText {
+  composes: ui main from "../type.module.css";
+  white-space: nowrap;
+}
+
+.alwaysOn {
+  composes: meta quiet from "../type.module.css";
+  white-space: nowrap;
+}
+
+.footer {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding-top: 18px;
+}
+
+.footerNote {
+  composes: meta quiet from "../type.module.css";
+  flex: 1;
+}
+
+.problem {
+  composes: meta main from "../type.module.css";
+  flex: 1;
+}
