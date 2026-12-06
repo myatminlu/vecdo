@@ -303,7 +303,7 @@ export class Store {
   }
 
   /** Adding the same folder again returns the project it already is. */
-  addProject(project: Omit<Project, 'createdAt'>): Project {
+  addProject(project: Omit<Project, 'createdAt' | 'usedAt'>): Project {
     this.#db
       .insert(projects)
       .values({ ...project, createdAt: Date.now() })
@@ -323,8 +323,28 @@ export class Store {
   }
 
   #projects() {
-    const { id, name, path, git, createdAt } = projects
-    return this.#db.select({ id, name, path, git, createdAt }).from(projects)
+    const { id, name, path, git, branch, usedAt, createdAt } = projects
+    return this.#db.select({ id, name, path, git, branch, usedAt, createdAt }).from(projects)
+  }
+
+  /** The branch the folder of a project is on now. Clients hear about it when it is another one. */
+  setProjectBranch(id: string, branch: string | null): Project {
+    const before = this.getProject(id)
+    if (before.branch === branch) return before
+    this.#db.update(projects).set({ branch }).where(eq(projects.id, id)).run()
+    return this.#projectChanged(id)
+  }
+
+  /** A task of the project was made or got a message, for "Recent". */
+  #projectUsed(id: string): void {
+    this.#db.update(projects).set({ usedAt: Date.now() }).where(eq(projects.id, id)).run()
+    this.#projectChanged(id)
+  }
+
+  #projectChanged(id: string): Project {
+    const project = this.getProject(id)
+    this.#changed({ kind: 'project', project })
+    return project
   }
 
   /** What the user has set for the project, `null` when nothing is set. */
@@ -342,6 +362,7 @@ export class Store {
     const row = { ...workspace, createdAt: Date.now() }
     this.#db.insert(workspaces).values(row).run()
     this.#changed({ kind: 'workspace', workspace: row })
+    this.#projectUsed(workspace.projectId)
     return row
   }
 
@@ -524,6 +545,7 @@ export class Store {
     })
     this.#publish(record)
     this.#chatChanged(chatId)
+    this.#projectUsed(this.getWorkspace(this.getChat(chatId).workspaceId).projectId)
     return turn
   }
 

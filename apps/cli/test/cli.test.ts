@@ -257,6 +257,24 @@ test('a folder without git works like a repository, and apply puts a task into i
   expect((await vecdo('apply', 'in-the-repository')).output).toContain('shop is a repository: merge the branch')
 }, 60_000)
 
+test('a task on a new branch from another one, or on one that is there already', async () => {
+  const { repository, vecdo } = setup()
+  execFileSync('git', ['-C', repository, 'branch', 'feature'])
+  execFileSync('git', ['-C', repository, 'branch', 'idle'])
+  await vecdo('accounts', 'add', 'echo', 'Parrot', '--default')
+  expect((await vecdo('new', 'From it', '--from', 'feature')).output).toContain('Task from-it in shop')
+  expect((await vecdo('new', 'Go on', '--branch', 'feature')).output).toContain('Task feature in shop')
+  const branches = (await vecdo('branches')).output
+  expect(branches).toMatch(/ {2}feature +\d+m +the task feature\n/)
+  expect(branches).toMatch(/ {2}main +\d+m +checked out in the repository\n/)
+  expect(branches).toMatch(/ {2}vecdo\/from-it +\d+m +the task from-it\n/)
+  expect(branches).toMatch(/ {2}idle +\d+m\n/) // nobody has it
+  expect(branches).toMatch(/\n\nA task can go on with one that nobody has: vecdo new "what to do" --branch <name>\n$/)
+  const again = await vecdo('new', 'Again', '--branch', 'feature')
+  expect(again.code).toBe(1)
+  expect(again.output).toContain('feature is checked out in the folder of the task "Go on"')
+}, 60_000)
+
 test('the model that new tasks start with', async () => {
   const { vecdo } = setup()
   await vecdo('accounts', 'add', 'echo', 'Parrot', '--default')

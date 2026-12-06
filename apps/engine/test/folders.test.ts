@@ -139,6 +139,18 @@ test('the files of a task of a folder without git leave out what its history lea
   await expect(read('node_modules/pkg/index.js')).rejects.toThrow('The task has no file')
 })
 
+test('a folder without git has no branches', async () => {
+  const { client } = await setup()
+  const project = await client.request('project.add', { id: randomUUID(), path: plainFolder() })
+  expect(project).toMatchObject({ git: false, branch: null })
+  expect(await client.request('project.branches', { projectId: project.id })).toEqual([])
+  for (const place of [{ branch: 'main' }, { from: 'main' }]) {
+    await expect(
+      client.request('workspace.create', { id: randomUUID(), projectId: project.id, name: 'X', ...place }),
+    ).rejects.toThrow('Monthly reports has no git, so it has no branches')
+  }
+})
+
 test('a file that the folder changed as well is only written when the user says which one stays', async () => {
   const { client, task } = await setup()
   const folder = plainFolder()
