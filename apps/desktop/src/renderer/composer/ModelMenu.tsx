@@ -73,6 +73,7 @@ export function ModelMenu({
   choice,
   onChoose,
   onOrder,
+  onAddAccount,
   onClose,
 }: {
   anchor: RefObject<HTMLElement | null>
@@ -81,6 +82,7 @@ export function ModelMenu({
   choice: Choice | null
   onChoose: (choice: Choice) => void
   onOrder: (order: string[]) => void
+  onAddAccount: () => void
   onClose: () => void
 }) {
   const menu = useRef<HTMLDivElement>(null)
@@ -310,6 +312,10 @@ export function ModelMenu({
             model={current}
             selected={choice?.account.id ?? null}
             onPick={chooseAccount}
+            onAdd={() => {
+              onClose()
+              onAddAccount()
+            }}
           />
         </Side>
       )}
@@ -382,11 +388,13 @@ function AccountList({
   model,
   selected,
   onPick,
+  onAdd,
 }: {
   accounts: Account[]
   model: ModelChoice
   selected: string | null
   onPick: (account: Account) => void
+  onAdd: () => void
 }) {
   const { logins, keys } = accountsFor(accounts, model)
   const row = (account: Account, label: string) => {
@@ -422,7 +430,7 @@ function AccountList({
       <div className={styles.divider}>
         <div className={styles.line} />
       </div>
-      <button type="button" className={styles.choice} title="Comes with the Accounts page">
+      <button type="button" className={styles.choice} onClick={onAdd}>
         <span className={styles.name}>Add account</span>
       </button>
     </>

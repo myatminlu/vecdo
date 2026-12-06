@@ -9,7 +9,11 @@ export interface Task {
 }
 
 /** Where the main part of the window is. */
-export type Route = { kind: 'new'; projectId: string | null } | { kind: 'task'; workspaceId: string }
+export type Route =
+  | { kind: 'new'; projectId: string | null }
+  | { kind: 'task'; workspaceId: string }
+  /** `adding`: with Add an account open. */
+  | { kind: 'accounts'; adding: boolean }
 
 /** Every task, each with its newest chat. A workspace whose chat is not made yet is no task yet. */
 export function tasksOf(workspaces: Workspace[], chats: Chat[]): Task[] {

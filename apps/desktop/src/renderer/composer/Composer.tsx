@@ -32,6 +32,8 @@ export interface Picker {
   onChoose: (choice: Choice) => void
   /** The new order of the models, for the settings. */
   onOrder: (order: string[]) => void
+  /** Opens Add an account. */
+  onAddAccount: () => void
 }
 
 /** The radius of the middle of the ring of Limit / Ring, and its width: a circle of 14 with a hole of 9.24. */
@@ -39,7 +41,7 @@ const RING_RADIUS = 5.81
 const RING_WIDTH = 2.38
 
 /** Limit / Ring: what is left of the limit with the least left, from the top and clockwise. Amber when it is low. */
-export function Ring({ left }: { left: number }) {
+export function Ring({ left, low = left <= LOW_LEFT }: { left: number; low?: boolean }) {
   const circle = 2 * Math.PI * RING_RADIUS
   const part = (Math.min(100, Math.max(0, left)) / 100) * circle
   return (
@@ -51,7 +53,7 @@ export function Ring({ left }: { left: number }) {
           cy="7"
           r={RING_RADIUS}
           fill="none"
-          stroke={left <= LOW_LEFT ? 'var(--status-waiting)' : 'var(--text-soft)'}
+          stroke={low ? 'var(--status-waiting)' : 'var(--text-soft)'}
           strokeWidth={RING_WIDTH}
           strokeDasharray={`${part} ${circle}`}
           transform="rotate(-90 7 7)"
@@ -71,6 +73,8 @@ export interface ComposerProps {
   model: string | null
   /** What is left of the account, in percent, `null` while it is not known. */
   left: number | null
+  /** Amber: little is left, or it runs out before it resets. Without it, at most `LOW_LEFT`. */
+  low?: boolean
   /** An agent works, so Send is Stop. */
   running?: boolean
   onSend: () => void
@@ -95,6 +99,7 @@ export function Composer({
   account,
   model,
   left,
+  low: lowProp,
   running = false,
   onSend,
   onStop,
@@ -103,6 +108,7 @@ export function Composer({
   limits,
 }: ComposerProps) {
   const input = useRef<HTMLTextAreaElement>(null)
+  const low = lowProp ?? (left !== null && left <= LOW_LEFT)
   const accountButton = useRef<HTMLButtonElement>(null)
   const usageButton = useRef<HTMLButtonElement>(null)
   const [menuOpen, setMenuOpen] = useState(false)
@@ -190,6 +196,7 @@ export function Composer({
             choice={picker.choice}
             onChoose={picker.onChoose}
             onOrder={picker.onOrder}
+            onAddAccount={picker.onAddAccount}
             onClose={() => {
               setMenuOpen(false)
               input.current?.focus()
@@ -202,12 +209,12 @@ export function Composer({
             key={bounces}
             ref={usageButton}
             type="button"
-            className={`${styles.usage} ${left <= LOW_LEFT ? styles.low : ''} ${bounces > 0 ? styles.bounce : ''}`}
+            className={`${styles.usage} ${low ? styles.low : ''} ${bounces > 0 ? styles.bounce : ''}`}
             aria-label={`${Math.round(left)}% left`}
             aria-expanded={usage !== null}
             onClick={() => limits && setUsage(usage ? null : 'limits')}
           >
-            <Ring left={left} />
+            <Ring left={left} low={low} />
             <span className={styles.percent}>{Math.round(left)}%</span>
           </button>
         )}

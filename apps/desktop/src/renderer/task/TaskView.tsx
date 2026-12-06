@@ -1,5 +1,6 @@
 import { type Account, CONTINUE } from '@vecdo/protocol'
 import { useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { isLow } from '../accounts/plan.ts'
 import dotRunning from '../assets/dot-tab-running.svg'
 import dotWaiting from '../assets/dot-tab-waiting.svg'
 import iconPlus from '../assets/icon-plus.svg'
@@ -36,6 +37,7 @@ export function TaskView({
   onOpen,
   onClose,
   onNew,
+  onAddAccount,
 }: {
   state: EngineState
   data: EngineData
@@ -45,6 +47,7 @@ export function TaskView({
   onOpen: (workspaceId: string) => void
   onClose: (workspaceId: string) => void
   onNew: () => void
+  onAddAccount: () => void
 }) {
   const { client } = state
   const { chat } = task
@@ -198,6 +201,7 @@ export function TaskView({
           account={next?.account ?? null}
           model={next ? modelLabel(next.account, next.model, next.effort) : null}
           left={left}
+          low={next ? isLow(next.account, next.model) : false}
           running={running && !decision}
           onSend={() => void send()}
           onStop={stop}
@@ -220,6 +224,7 @@ export function TaskView({
                   settings: data.settings,
                   choice: next,
                   onChoose: (choice) => setPicked(pickedOf(choice)),
+                  onAddAccount,
                   onOrder: (order) =>
                     void client
                       .request('settings.set', { modelOrder: order })

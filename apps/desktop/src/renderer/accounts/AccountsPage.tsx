@@ -1,0 +1,303 @@
+import { type Account, FAMILY_NAMES } from '@vecdo/protocol'
+import { useEffect, useRef, useState } from 'react'
+import headingAntigravity from '../assets/heading-antigravity.svg'
+import headingClaude from '../assets/heading-claude.svg'
+import headingCodex from '../assets/heading-codex.svg'
+import iconKey from '../assets/icon-key-18.svg'
+import iconMore from '../assets/icon-more.svg'
+import iconSwitch from '../assets/icon-switch.svg'
+import { Button, Icon, Tile, Toggle } from '../parts/parts.tsx'
+import type { EngineData, EngineState } from '../state/engine-state.ts'
+import styles from './AccountsPage.module.css'
+import { AddAccount } from './AddAccount.tsx'
+import { BARS, type Group, groupsOf, lineOf } from './plan.ts'
+
+const messageOf = (error: unknown) => (error instanceof Error ? error.message : String(error))
+
+const HEADING_LOGOS: Record<string, string> = {
+  claude: headingClaude,
+  codex: headingCodex,
+  antigravity: headingAntigravity,
+}
+
+/** Screen "4 Accounts": every account, what each has left, and whether tasks go on with another at a limit. */
+export function AccountsPage({
+  state,
+  data,
+  adding,
+  onAdding,
+}: {
+  state: EngineState
+  data: EngineData
+  /** Add an account is open, like when the menu of accounts in the composer asked for it. */
+  adding: boolean
+  onAdding: (open: boolean) => void
+}) {
+  const { client } = state
+  const [problem, setProblem] = useState<string | null>(null)
+  const groups = groupsOf(data.accounts)
+  const fail = (error: unknown) => setProblem(messageOf(error))
+
+  return (
+    <div className={styles.page}>
+      <div className={styles.content}>
+        <div className={styles.header}>
+          <div className={styles.text}>
+            <h1 className={styles.title}>Accounts</h1>
+            <p className={styles.subtitle}>Every account stays signed in. Any task can use any of them.</p>
+          </div>
+          <Button onClick={() => onAdding(true)}>Add account</Button>
+        </div>
+        <div className={styles.rule}>
+          <Icon src={iconSwitch} />
+          <p className={styles.ruleText}>
+            When an account reaches its limit, its tasks move to the account with the most left from the same agent.
+          </p>
+          <Toggle
+            on={data.settings?.autoSwitch ?? false}
+            label="Go on with another account at a limit"
+            onChange={(on) => client.request('settings.set', { autoSwitch: on }).catch(fail)}
+          />
+        </div>
+        {problem && <p className={styles.problem}>{problem}</p>}
+        {groups.length === 0 && <p className={styles.empty}>No accounts yet. Add one to start a task.</p>}
+        {groups.map((group, index) => (
+          <GroupRows key={group.key} group={group} first={index === 0} state={state} data={data} onProblem={fail} />
+        ))}
+      </div>
+      {adding && <AddAccount state={state} onClose={() => onAdding(false)} />}
+    </div>
+  )
+}
+
+function Heading({ group }: { group: Group }) {
+  return (
+    <span className={styles.heading}>
+      <span className={styles.headingLogo}>
+        {group.key === 'keys' ? (
+          <img src={iconKey} width={14.4} height={14.4} alt="" />
+        ) : (
+          HEADING_LOGOS[group.key] && <img src={HEADING_LOGOS[group.key]} width={18} height={18} alt="" />
+        )}
+      </span>
+      <span className={styles.headingName}>{group.key === 'keys' ? 'API keys' : FAMILY_NAMES[group.key]}</span>
+    </span>
+  )
+}
+
+/** The accounts of one agent, or the API keys. The first group has the names of the columns next to its heading. */
+function GroupRows({
+  group,
+  first,
+  state,
+  data,
+  onProblem,
+}: {
+  group: Group
+  first: boolean
+  state: EngineState
+  data: EngineData
+  onProblem: (error: unknown) => void
+}) {
+  return (
+    <>
+      {first ? (
+        <div className={styles.columns}>
+          <Heading group={group} />
+          <span className={styles.nowColumn}>Left now</span>
+          <span className={styles.weekColumn}>Left this week</span>
+          <span className={styles.workingColumn}>Working on</span>
+          <span className={styles.moreColumn} />
+        </div>
+      ) : (
+        <div className={styles.groupHeading}>
+          <Heading group={group} />
+        </div>
+      )}
+      <div className={styles.list}>
+        {group.accounts.map((account) => (
+          <AccountLine key={account.id} account={account} state={state} data={data} onProblem={onProblem} />
+        ))}
+      </div>
+    </>
+  )
+}
+
+/** Account line, with "…" for what can be done with it. */
+function AccountLine({
+  account,
+  state,
+  data,
+  onProblem,
+}: {
+  account: Account
+  state: EngineState
+  data: EngineData
+  onProblem: (error: unknown) => void
+}) {
+  const { client } = state
+  const line = lineOf(account, data.chats)
+  const [menu, setMenu] = useState(false)
+  const [renaming, setRenaming] = useState(false)
+  const [busy, setBusy] = useState<string | null>(null)
+
+  const run = async (what: string, work: () => Promise<unknown>) => {
+    setMenu(false)
+    setBusy(what)
+    try {
+      await work()
+    } catch (error) {
+      onProblem(error)
+    } finally {
+      setBusy(null)
+    }
+  }
+
+  return (
+    <div className={styles.line}>
+      <Tile name={account.label} family={account.kind === 'key' ? 'echo' : account.family} size="medium" />
+      <div className={styles.names}>
+        {renaming ? (
+          <RenameField
+            label={account.label}
+            onDone={(label) => {
+              setRenaming(false)
+              if (label && label !== account.label) {
+                void run('Renaming…', () => client.request('account.rename', { id: account.id, label }))
+              }
+            }}
+          />
+        ) : (
+          <p className={styles.name}>{account.label}</p>
+        )}
+        <p className={line.signedIn ? styles.plan : styles.planOut}>{busy ?? line.plan}</p>
+      </div>
+      <div className={styles.now}>
+        {line.signedIn ? (
+          <>
+            <span className={styles.level} aria-hidden>
+              {Array.from({ length: BARS }, (_, index) => (
+                <span
+                  // biome-ignore lint/suspicious/noArrayIndexKey: the bars of a level are its places
+                  key={index}
+                  className={index < line.bars ? (line.low ? styles.barLow : styles.bar) : styles.barGone}
+                />
+              ))}
+            </span>
+            <span className={line.low ? styles.leftLow : styles.left}>{line.left}</span>
+            <span className={styles.resets}>{line.resets}</span>
+          </>
+        ) : (
+          <Button
+            look="secondary"
+            onClick={() => run('Signing in…', () => client.request('account.login', { id: account.id }))}
+          >
+            Sign in
+          </Button>
+        )}
+      </div>
+      <span className={styles.week}>{line.week}</span>
+      <span className={line.working === 'None' ? styles.notWorking : styles.working}>{line.working}</span>
+      <span className={styles.moreWrap}>
+        <button
+          type="button"
+          className={styles.more}
+          aria-label={`More for ${account.label}`}
+          onClick={() => setMenu(!menu)}
+        >
+          <Icon src={iconMore} />
+        </button>
+        {menu && (
+          <LineMenu
+            onClose={() => setMenu(false)}
+            items={[
+              { label: 'Rename', run: () => setRenaming(true) },
+              ...(account.kind === 'login'
+                ? [
+                    {
+                      label: 'Ask what is left now',
+                      run: () => void run('Asking…', () => client.request('account.check', { id: account.id })),
+                    },
+                    {
+                      label: 'Sign in again',
+                      run: () => void run('Signing in…', () => client.request('account.login', { id: account.id })),
+                    },
+                  ]
+                : []),
+              {
+                label: line.working === 'None' ? 'Remove' : 'Remove (it works on a task)',
+                danger: true,
+                disabled: line.working !== 'None',
+                run: () => void run('Removing…', () => client.request('account.remove', { id: account.id })),
+              },
+            ]}
+          />
+        )}
+      </span>
+    </div>
+  )
+}
+
+/** The new name of an account, written in its line. Enter keeps it, Escape keeps the old one. */
+function RenameField({ label, onDone }: { label: string; onDone: (label: string | null) => void }) {
+  const [value, setValue] = useState(label)
+  return (
+    <input
+      className={styles.rename}
+      value={value}
+      aria-label="Name of the account"
+      // biome-ignore lint/a11y/noAutofocus: renaming starts in the field
+      autoFocus
+      onChange={(event) => setValue(event.target.value)}
+      onBlur={() => onDone(value.trim() || null)}
+      onKeyDown={(event) => {
+        if (event.key === 'Enter') onDone(value.trim() || null)
+        if (event.key === 'Escape') onDone(null)
+      }}
+    />
+  )
+}
+
+/** The small menu of "…". Removing is asked again in the menu, because the key of an API key leaves the keychain. */
+function LineMenu({
+  items,
+  onClose,
+}: {
+  items: { label: string; run: () => void; danger?: boolean; disabled?: boolean }[]
+  onClose: () => void
+}) {
+  const menu = useRef<HTMLDivElement>(null)
+  const [sure, setSure] = useState<string | null>(null)
+  useEffect(() => {
+    const outside = (event: MouseEvent) => {
+      if (!menu.current?.contains(event.target as Node)) onClose()
+    }
+    const onEscape = (event: KeyboardEvent) => event.key === 'Escape' && onClose()
+    document.addEventListener('mousedown', outside)
+    document.addEventListener('keydown', onEscape)
+    return () => {
+      document.removeEventListener('mousedown', outside)
+      document.removeEventListener('keydown', onEscape)
+    }
+  }, [onClose])
+  return (
+    <div ref={menu} className={styles.lineMenu} role="menu">
+      {items.map((item) => (
+        <button
+          key={item.label}
+          type="button"
+          role="menuitem"
+          className={item.danger ? styles.dangerItem : styles.item}
+          disabled={item.disabled}
+          onClick={() => {
+            if (item.danger && sure !== item.label) return setSure(item.label)
+            item.run()
+            onClose()
+          }}
+        >
+          {item.danger && sure === item.label ? `${item.label}: are you sure?` : item.label}
+        </button>
+      ))}
+    </div>
+  )
+}

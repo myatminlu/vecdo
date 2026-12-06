@@ -60,9 +60,8 @@ p {
   margin: 0;
 }
 
-button,
-input,
-textarea {
+/* No weight of their own, like the text styles, which come after them and win. */
+:where(button, input, textarea) {
   font: inherit;
   color: inherit;
 }

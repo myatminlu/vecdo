@@ -1,0 +1,104 @@
+import { type Account, type Chat, type Family, LOW_LEFT, percentLeft, runsOutAt } from '@vecdo/protocol'
+import { budgetRow, clock } from '../composer/limits.ts'
+
+// What the Accounts page shows, without React, so that tests can check it.
+
+/** Usage left: five bars, one for each 20% that is there. */
+export const BARS = 5
+
+/** The groups of the page: the logins of each agent, then the API keys. */
+export interface Group {
+  key: Family | 'keys'
+  accounts: Account[]
+}
+
+const ORDER: Family[] = ['claude', 'codex', 'antigravity', 'echo']
+
+export function groupsOf(accounts: Account[]): Group[] {
+  const groups: Group[] = ORDER.map((family) => ({
+    key: family,
+    accounts: accounts.filter((a) => a.family === family && a.kind === 'login'),
+  }))
+  groups.push({ key: 'keys', accounts: accounts.filter((a) => a.kind === 'key') })
+  return groups.filter((group) => group.accounts.length > 0)
+}
+
+/**
+ * Whether what is left is low, and so amber: at most `LOW_LEFT`, or a limit that runs out before it resets at the speed
+ * of its use so far, like "12%, runs out 3:30 pm" in the design.
+ */
+export function isLow(account: Account, model: string | null, now = Date.now()): boolean {
+  if (account.kind === 'key') return budgetRow(account, now).low
+  const limits = (account.info?.limits ?? []).filter(
+    (w) => w.model === null || model?.toLowerCase().includes(w.model.toLowerCase()),
+  )
+  return percentLeft(limits, model, now) <= LOW_LEFT || limits.some((w) => runsOutAt(w, now) !== null)
+}
+
+/** Account line: one account with what is left now, this week, and how many tasks it works on. */
+export interface Line {
+  /** Like "Max plan", "Up to $50 a month" or "Not signed in". */
+  plan: string
+  /** How many of the five bars are there. */
+  bars: number
+  /** Like "12%" or "$31". */
+  left: string
+  low: boolean
+  /** Like "resets 4:10 pm" or "resets 1 January". */
+  resets: string
+  /** Like "54%", or "–" when there is no weekly limit. */
+  week: string
+  /** Like "2 tasks" or "None". */
+  working: string
+  signedIn: boolean
+}
+
+/** The model a line is about: the default model of the account, or its first. */
+const modelOf = (account: Account) =>
+  account.info?.models.find((m) => m.isDefault)?.id ?? account.info?.models[0]?.id ?? null
+
+/** An account works on the chats that run or wait for the user with its id in their last turn. */
+export const workingOn = (account: Account, chats: Chat[]) =>
+  chats.filter(
+    ({ status, lastTurn }) => (status === 'running' || status === 'waiting') && lastTurn?.accountId === account.id,
+  ).length
+
+export function lineOf(account: Account, chats: Chat[], now = Date.now()): Line {
+  const count = workingOn(account, chats)
+  const working = count === 0 ? 'None' : count === 1 ? '1 task' : `${count} tasks`
+  if (account.kind === 'key') {
+    const budget = budgetRow(account, now)
+    const percent = account.budget ? (Math.max(0, account.budget - account.spent) / account.budget) * 100 : 0
+    return {
+      plan: `Up to $${account.budget ?? 0} a month`,
+      bars: Math.ceil(percent / (100 / BARS)),
+      left: budget.left,
+      low: budget.low,
+      resets: budget.when.replace('Resets', 'resets'),
+      week: '–',
+      working,
+      signedIn: true,
+    }
+  }
+  if (!account.info?.signedIn) {
+    return { plan: 'Not signed in', bars: 0, left: '', low: true, resets: '', week: '–', working, signedIn: false }
+  }
+  const model = modelOf(account)
+  const limits = account.info.limits
+  const left = percentLeft(limits, model, now)
+  // The limit with the least left says when it resets.
+  const tightest = limits
+    .filter((w) => w.resetsAt !== null && w.resetsAt > now)
+    .toSorted((a, b) => b.usedPercent - a.usedPercent)[0]
+  const week = limits.find((w) => w.period === 'week' && w.model === null)
+  return {
+    plan: account.info.plan ? `${account.info.plan} plan` : '',
+    bars: Math.ceil(left / (100 / BARS)),
+    left: `${Math.round(left)}%`,
+    low: isLow(account, model, now),
+    resets: tightest?.resetsAt ? `resets ${clock(tightest.resetsAt, now)}` : '',
+    week: week ? `${Math.round(Math.max(0, 100 - week.usedPercent))}%` : '–',
+    working,
+    signedIn: true,
+  }
+}

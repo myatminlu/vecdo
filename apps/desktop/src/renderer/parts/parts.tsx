@@ -5,6 +5,8 @@ import logoClaude from '../assets/logo-claude.svg'
 import logoCodex from '../assets/logo-codex.svg'
 import providerClaude from '../assets/provider-claude.svg'
 import providerCodex from '../assets/provider-codex.svg'
+import toggleOff from '../assets/toggle-off.svg'
+import toggleOn from '../assets/toggle-on.svg'
 import styles from './parts.module.css'
 
 // The small parts of the design that every screen uses.
@@ -50,12 +52,28 @@ export function Icon({ src, size = 16 }: { src: string; size?: number }) {
   return <img className={styles.icon} src={src} width={size} height={size} alt="" />
 }
 
+/** Toggle: turns one setting on or off. */
+export function Toggle({ on, label, onChange }: { on: boolean; label: string; onChange: (on: boolean) => void }) {
+  return (
+    <button
+      type="button"
+      role="switch"
+      aria-checked={on}
+      aria-label={label}
+      className={styles.toggle}
+      onClick={() => onChange(!on)}
+    >
+      <img src={on ? toggleOn : toggleOff} width={30} height={18} alt="" />
+    </button>
+  )
+}
+
 /** The letter tile of an account, in the colour of its agent. */
-export function Tile({ name, family }: { name: string; family: Family }) {
+export function Tile({ name, family, size = 'small' }: { name: string; family: Family; size?: 'small' | 'medium' }) {
   const colour = family === 'echo' ? 'api' : family
   return (
     <span
-      className={styles.tile}
+      className={`${styles.tile} ${size === 'medium' ? styles.mediumTile : ''}`}
       style={{ background: `var(--agent-${colour}-tint)`, color: `var(--agent-${colour})` }}
       aria-hidden
     >

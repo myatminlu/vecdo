@@ -61,7 +61,7 @@
   display: block;
 }
 
-/* The letter tile of an account. */
+/* The letter tile of an account: Small, and Medium on the Accounts page. */
 .tile {
   composes: tile from "../type.module.css";
   flex: none;
@@ -101,4 +101,29 @@
 .appName {
   composes: uiStrong main cut from "../type.module.css";
   flex: 1;
+}
+
+/* Toggle */
+.toggle {
+  flex: none;
+  display: block;
+  padding: 0;
+  border: none;
+  border-radius: 9px;
+  background: transparent;
+}
+
+.toggle img {
+  display: block;
+}
+
+.toggle:focus-visible {
+  outline: 2px solid var(--line-focus);
+  outline-offset: 2px;
+}
+
+.mediumTile {
+  width: 26px;
+  height: 26px;
+  border-radius: 7px;
 }

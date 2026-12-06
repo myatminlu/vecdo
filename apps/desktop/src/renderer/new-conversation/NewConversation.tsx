@@ -1,6 +1,7 @@
 import { createTask } from '@vecdo/client'
 import type { Account, Project, ProjectBranch } from '@vecdo/protocol'
 import { useEffect, useRef, useState } from 'react'
+import { isLow } from '../accounts/plan.ts'
 import iconBranch from '../assets/icon-branch.svg'
 import iconChevronDown from '../assets/icon-chevron-down.svg'
 import iconFolder from '../assets/icon-folder.svg'
@@ -47,12 +48,14 @@ export function NewConversation({
   data,
   projectId,
   onOpen,
+  onAddAccount,
 }: {
   state: EngineState
   data: EngineData
   /** The project of the "+" that opened the screen, else the one used last. */
   projectId: string | null
   onOpen: (workspaceId: string) => void
+  onAddAccount: () => void
 }) {
   const { client } = state
   const [chosen, setChosen] = useState(projectId)
@@ -209,6 +212,7 @@ export function NewConversation({
           account={account}
           model={account && choice ? modelLabel(account, choice.model, choice.effort) : null}
           left={left}
+          low={choice ? isLow(choice.account, choice.model) : false}
           onSend={() => void send()}
           bounces={bounces}
           limits={
@@ -229,6 +233,7 @@ export function NewConversation({
                   settings: data.settings,
                   choice,
                   onChoose: (next) => setPicked(pickedOf(next)),
+                  onAddAccount,
                   onOrder: (order) =>
                     void client
                       .request('settings.set', { modelOrder: order })

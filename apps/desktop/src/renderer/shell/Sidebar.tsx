@@ -85,7 +85,11 @@ export function Sidebar({
           <Icon src={iconPlus} />
           <span className={styles.menuName}>New conversation</span>
         </button>
-        <button type="button" className={styles.menuRow} title={LATER}>
+        <button
+          type="button"
+          className={`${styles.menuRow} ${route.kind === 'accounts' ? styles.selected : ''}`}
+          onClick={() => onRoute({ kind: 'accounts', adding: false })}
+        >
           <Icon src={iconUsers} />
           <span className={styles.menuName}>Accounts</span>
           <span className={styles.count}>{data.accounts.length}</span>
