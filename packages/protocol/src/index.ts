@@ -224,7 +224,10 @@ export const Allowed = z.object({
   category: DecisionCategory,
   /** The question it answers, like "Push to the server?". */
   title: z.string(),
-  /** The whole command. `null` for a tool, whose arguments differ every time. */
+  /**
+   * What it allows: a kind of action, like `gh pr merge` for every pull request, or a command. `null` for a tool, whose
+   * arguments differ every time.
+   */
   detail: z.string().nullable(),
   /** The decision whose answer made it. */
   decisionId: Id,
