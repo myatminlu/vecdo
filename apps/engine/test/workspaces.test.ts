@@ -382,3 +382,27 @@ test('projects of older versions get the time of their newest task or message', 
     { id: unused, usedAt: null, branch: null },
   ])
 })
+
+test('tasks of folders without git from older versions are copies', () => {
+  const folder = temporaryFolder()
+  const older = join(folder, 'migrations')
+  for (const name of readdirSync(MIGRATIONS).filter((name) => !name.endsWith('_workspace_copy'))) {
+    cpSync(join(MIGRATIONS, name), join(older, name), { recursive: true })
+  }
+  const file = join(folder, 'data.db')
+  const sqlite = new Database(file)
+  migrate(drizzle({ client: sqlite }), { migrationsFolder: older })
+  const [repository, plain, branched, copied] = Array.from({ length: 4 }, () => randomUUID())
+  sqlite.exec(`
+    INSERT INTO project (id, name, path, git, created_at) VALUES ('${repository}', 'shop', '/shop', 1, 1), ('${plain}', 'notes', '/notes', 0, 2);
+    INSERT INTO workspace (id, project_id, name, branch, path, created_at)
+      VALUES ('${branched}', '${repository}', 'a', 'vecdo/a', '/a', 1), ('${copied}', '${plain}', 'b', 'vecdo/b', '/b', 2);
+  `)
+  sqlite.close()
+  const store = new Store(file)
+  onTestFinished(() => store.close())
+  expect(store.listWorkspaces().map(({ id, copy }) => ({ id, copy }))).toEqual([
+    { id: branched, copy: false },
+    { id: copied, copy: true },
+  ])
+})

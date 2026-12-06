@@ -275,6 +275,31 @@ test('a task on a new branch from another one, or on one that is there already',
   expect(again.output).toContain('feature is checked out in the folder of the task "Go on"')
 }, 60_000)
 
+test('a folder without git gets git when you say so, and apply can be undone', async () => {
+  const { folder, vecdo } = setup()
+  // The name of the user for the first commit, in the home folder of the test.
+  writeFileSync(join(folder, '.gitconfig'), '[user]\n\tname = Test\n\temail = test@example.com\n')
+  const plain = join(folder, 'notes')
+  mkdirSync(plain)
+  writeFileSync(join(plain, 'ideas.md'), 'Ideas\n')
+  await vecdo('accounts', 'add', 'echo', 'Parrot', '--default')
+  const started = await vecdo('new', 'Hello', '-p', plain)
+  writeFileSync(join(/Folder (.+)/.exec(started.output)?.[1] ?? '', 'plan.md'), 'Plan\n')
+  expect((await vecdo('git', 'connect', '-p', plain)).output).toContain(
+    'These tasks have changes that are not in ~/notes yet, so it has no git yet:\n  hello: plan.md',
+  )
+  expect(existsSync(join(plain, '.git'))).toBe(false)
+  expect((await vecdo('apply', 'hello')).output).toContain('Put into ~/notes: plan.md')
+  expect((await vecdo('apply', 'hello', '--undo')).output).toContain('Removed from ~/notes: plan.md')
+  expect(existsSync(join(plain, 'plan.md'))).toBe(false)
+  await vecdo('apply', 'hello')
+  expect((await vecdo('git', 'connect', '-p', plain)).output).toMatch(
+    /~\/notes has git now, on the branch \S+, with a first commit of its files\./,
+  )
+  expect(execFileSync('git', ['-C', plain, 'ls-files'], { encoding: 'utf8' })).toBe('ideas.md\nplan.md\n')
+  expect((await vecdo('git', 'connect', '-p', plain)).output).toContain('~/notes has git already.')
+}, 60_000)
+
 test('the model that new tasks start with', async () => {
   const { vecdo } = setup()
   await vecdo('accounts', 'add', 'echo', 'Parrot', '--default')

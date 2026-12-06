@@ -55,6 +55,8 @@ export const workspaces = sqliteTable(
     branch: text().notNull(),
     path: text().notNull().unique(),
     base: text(),
+    /** A copy of a folder without git. Filled in for older rows by the migration, from their project. */
+    copy: integer({ mode: 'boolean' }).notNull().default(false),
     createdAt: integer('created_at').notNull(),
   },
   (t) => [index('workspace_project').on(t.projectId)],

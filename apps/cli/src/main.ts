@@ -30,6 +30,7 @@ import {
   describeReview,
   describeServers,
   describeSkills,
+  describeTakenOut,
   dim,
   follow,
   home,
@@ -91,6 +92,8 @@ ${bold('vecdo')}: run coding agents on all your accounts
   vecdo stop <task>
   vecdo undo <task>                       put the files back to before the last message
   vecdo apply <task>                      put the changes of a task into its folder without git
+  vecdo apply <task> --undo               take what it put into the folder out again
+  vecdo git connect                       give the folder without git you are in a git of its own
   vecdo decisions                         what agents wait for, in all tasks
   vecdo answer <task> <answer>            a number, or your own words
   vecdo ask                               when agents ask you first
@@ -140,7 +143,10 @@ Options
       --all              for "edit rules": all projects. For "import": all repositories
       --url <address>    for "mcp add": the address of the server
       --header <header>  for "mcp add": like "Authorization: Bearer ..." (more than once for several)
-      --keep <version>   for "apply": task or folder, for the files that were changed in the folder as well
+      --keep <version>   for "apply": task or folder, for the files that were changed in the folder as well.
+                         With --undo: before or folder
+      --undo             for "apply": take the changes of the task out of the folder again
+      --anyway           for "git connect": also when tasks have changes that are not in the folder yet
 `
 
 const OPTIONS = {
@@ -158,10 +164,35 @@ const OPTIONS = {
   keep: { type: 'string' },
   from: { type: 'string' },
   branch: { type: 'string' },
+  undo: { type: 'boolean' },
+  anyway: { type: 'boolean' },
   help: { type: 'boolean', short: 'h' },
 } as const
 
 const { values: options, positionals } = readArguments()
+
+/** Takes what a task put into its folder out again. A file that was changed in the folder since needs --keep. */
+async function unapply(client: EngineClient, workspace: Workspace): Promise<void> {
+  const keep = options.keep
+  if (keep !== undefined && keep !== 'before' && keep !== 'folder')
+    throw new Error('Say "--keep before" or "--keep folder".')
+  const first = await client.request('workspace.unapply', { id: workspace.id })
+  const result =
+    first.conflicts.length > 0 && keep
+      ? await client.request('workspace.unapply', {
+          id: workspace.id,
+          keep: Object.fromEntries(first.conflicts.map((path) => [path, keep])),
+        })
+      : first
+  if (result.conflicts.length > 0) {
+    console.log(
+      `Changed in the folder after they were put in, so nothing was taken out yet: ${result.conflicts.join(', ')}`,
+    )
+    return console.log(dim(`Choose: vecdo apply ${taskName(workspace)} --undo --keep before, or --keep folder`))
+  }
+  const project = (await client.request('project.list', {})).find(({ id }) => id === workspace.projectId)
+  console.log(describeTakenOut(result, home(project?.path ?? '')))
+}
 
 function readArguments() {
   try {
@@ -481,6 +512,7 @@ const commands: Record<string, (client: EngineClient, args: string[]) => Promise
 
   async apply(client, [name]) {
     const { workspace } = await findTask(client, name)
+    if (options.undo) return unapply(client, workspace)
     const keep = options.keep
     if (keep !== undefined && keep !== 'task' && keep !== 'folder')
       throw new Error('Say "--keep task" or "--keep folder".')
@@ -498,6 +530,32 @@ const commands: Record<string, (client: EngineClient, args: string[]) => Promise
     }
     const project = (await client.request('project.list', {})).find(({ id }) => id === workspace.projectId)
     console.log(describeApplied(result, home(project?.path ?? '')))
+  },
+
+  async git(client, [action]) {
+    if (action !== 'connect') throw new Error('Say what to do: vecdo git connect')
+    const project = await projectAt(client, options.project ?? '.')
+    const where = home(project.path)
+    if (project.git) return console.log(`${where} has git already.`)
+    const anyway = options.anyway ?? false
+    const { project: now, left } = await client.request('project.connectGit', { id: project.id, anyway })
+    if (!now.git) {
+      const workspaces = await client.request('workspace.list', { projectId: project.id })
+      console.log(`These tasks have changes that are not in ${where} yet, so it has no git yet:`)
+      for (const { workspaceId, files } of left) {
+        const workspace = workspaces.find(({ id }) => id === workspaceId)
+        console.log(`  ${workspace ? taskName(workspace) : workspaceId}: ${files.join(', ')}`)
+      }
+      return console.log(
+        dim('Put them in first with vecdo apply <task>, or connect anyway: vecdo git connect --anyway'),
+      )
+    }
+    console.log(
+      `${where} has git now, on the branch ${now.branch ?? 'that git chose'}, with a first commit of its files.`,
+    )
+    console.log(
+      dim('New tasks get a branch of their own. Tasks of before still work in copies: vecdo apply puts them in.'),
+    )
   },
 
   async decisions(client) {

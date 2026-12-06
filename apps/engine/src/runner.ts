@@ -426,9 +426,10 @@ export class Runner {
     const context = await this.#context.prepare(workspaceId, checks).catch((error) => {
       this.#notice(turn, `The notes for the agent could not be written: ${(error as Error).message}`)
       const none = { all: '', project: '', style: '' }
-      const project = this.#store.getProject(this.#store.getWorkspace(workspaceId).projectId)
+      const workspace = this.#store.getWorkspace(workspaceId)
+      const project = this.#store.getProject(workspace.projectId)
       return {
-        instructions: instructions(null, none, checks, project.git ? null : project.path),
+        instructions: instructions(null, none, checks, workspace.copy ? project.path : null),
         notes: null,
         writable: [],
       }

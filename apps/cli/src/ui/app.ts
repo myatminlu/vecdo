@@ -46,6 +46,7 @@ import {
   describeReview,
   describeServers,
   describeSkills,
+  describeTakenOut,
   dollars,
 } from '../print.ts'
 import {
@@ -463,7 +464,7 @@ class App {
       if (!this.#project.git) {
         const where = this.#project.path.replace(homedir(), '~')
         this.#transcript.say(
-          `${where} has no git, and Vecdo adds none. Each task works in a copy, and /apply puts its changes into the folder.`,
+          `${where} has no git, and Vecdo adds none unless you say so (vecdo git connect). Each task works in a copy, and /apply puts its changes into the folder.`,
         )
       }
     } catch (error) {
@@ -682,7 +683,12 @@ class App {
     { name: 'retry', description: 'send the last message again', run: () => this.#retry() },
     { name: 'continue', description: 'go on with what was cut off', run: () => this.#continue() },
     { name: 'undo', description: 'put the files back to before the last message', run: () => this.#undo() },
-    { name: 'apply', description: 'put the changes of the task into its folder without git', run: () => this.#apply() },
+    {
+      name: 'apply',
+      argument: '[undo]',
+      description: 'put the changes of the task into its folder without git, or take them out again',
+      run: (word) => (word?.trim() === 'undo' ? this.#takeOut() : this.#apply()),
+    },
     { name: 'copy', description: 'copy the last answer', run: () => this.#copyAnswer() },
     { name: 'clear', description: 'clear the screen, like ctrl+l. The task stays', run: () => this.#clear() },
     { name: 'notes', description: 'what agents know about the project or the task', run: () => this.#notes() },
@@ -1131,6 +1137,29 @@ class App {
     }
     const project = (await this.#client.request('project.list', {})).find(({ id }) => id === workspace.projectId)
     this.#transcript.say(describeApplied(result, (project?.path ?? '').replace(homedir(), '~')))
+  }
+
+  /** Takes what the task put into its folder out again. */
+  async #takeOut(): Promise<void> {
+    if (!this.#task) return this.#transcript.say('Open a task first: /tasks')
+    const { workspace } = this.#task
+    const take = (keep?: Record<string, 'folder' | 'before'>) =>
+      this.#client.request('workspace.unapply', { id: workspace.id, ...(keep ? { keep } : {}) })
+    let result = await take()
+    if (result.conflicts.length > 0) {
+      const files = result.conflicts.join(', ')
+      const items = [
+        { value: 'before', label: 'Put back what was before', description: 'the version before the task was put in' },
+        { value: 'folder', label: "Keep the folder's", description: 'the version that is in the folder now' },
+      ]
+      this.#transcript.say(`Changed in the folder after they were put in: ${files}`)
+      const choice = await this.#pick('Which version of them stays?', items)
+      if (choice !== 'before' && choice !== 'folder')
+        return this.#transcript.say('Nothing was taken out of the folder.')
+      result = await take(Object.fromEntries(result.conflicts.map((path) => [path, choice])))
+    }
+    const project = (await this.#client.request('project.list', {})).find(({ id }) => id === workspace.projectId)
+    this.#transcript.say(describeTakenOut(result, (project?.path ?? '').replace(homedir(), '~')))
   }
 
   async #notes(): Promise<void> {

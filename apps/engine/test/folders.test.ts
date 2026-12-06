@@ -1,15 +1,19 @@
+import { execFileSync } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { dirname, join } from 'node:path'
 import type { AgentEvent } from '@vecdo/protocol'
-import { expect, onTestFinished, test } from 'vitest'
+import { expect, onTestFinished, test, vi } from 'vitest'
 import type { AgentAdapter, TurnInput } from '../src/adapter.ts'
 import { echoAdapter } from '../src/adapters/echo.ts'
 import { startEngine } from '../src/engine.ts'
 import { addAccount, collect, connect, ended, memorySecrets, temporaryFolder, temporaryRepository } from './helpers.ts'
 
-/** An agent that writes the files of a message like "a.md=text; b/c.txt=more", or deletes a file with "x.md=". */
+/**
+ * An agent that writes the files of a message like "a.md=text; b/c.txt=more", or deletes a file with "x.md=". "ask" waits
+ * for an answer of the user.
+ */
 function writer() {
   const told: TurnInput[] = []
   const adapter: AgentAdapter = {
@@ -19,6 +23,8 @@ function writer() {
       return {
         stop() {},
         events: (async function* (): AsyncGenerator<AgentEvent> {
+          if (input.text === 'ask')
+            await input.ask({ title: 'Which month?', detail: null, options: [], multiple: false })
           // A reviewer only looks.
           const parts = input.readOnly ? [] : input.text.split(';')
           for (const part of parts) {
@@ -80,6 +86,19 @@ async function setup() {
   }
   return { client, dataDir, task, told: agent.told }
 }
+
+/** Git knows the name of the user, like on their computer. Commits of Vecdo itself have a name of their own. */
+function gitName() {
+  const names = { GIT_AUTHOR_NAME: 'Test', GIT_AUTHOR_EMAIL: 'test@example.com' }
+  const all = { ...names, GIT_COMMITTER_NAME: 'Test', GIT_COMMITTER_EMAIL: 'test@example.com' }
+  for (const [name, value] of Object.entries(all)) process.env[name] = value
+  onTestFinished(() => {
+    for (const name of Object.keys(all)) delete process.env[name]
+  })
+}
+
+const inFolder = (folder: string, ...args: string[]) =>
+  execFileSync('git', ['-C', folder, ...args], { encoding: 'utf8' }).trim()
 
 test('a folder without git is a project whose tasks work in copies, and never gets git', async () => {
   const { client, task, told } = await setup()
@@ -217,4 +236,145 @@ test('a new folder is made without git, and some folders cannot be projects', as
   expect(repository.git).toBe(true)
   const workspace = await client.request('workspace.create', { id: randomUUID(), projectId: repository.id, name: 'x' })
   await expect(client.request('workspace.apply', { id: workspace.id })).rejects.toThrow('is a repository')
+})
+
+test('a folder without git gets git only when the user says so, and its tasks so far stay copies', async () => {
+  gitName()
+  const { client, task, told } = await setup()
+  const folder = plainFolder()
+  const project = await client.request('project.add', { id: randomUUID(), path: folder })
+  const before = await task(project.id, 'February')
+  expect(before.workspace.copy).toBe(true)
+  await before.say('february.md=February')
+
+  // The task has changes that are not in the folder yet: the client can put them in first.
+  expect(await client.request('project.connectGit', { id: project.id })).toMatchObject({
+    project: { git: false, branch: null },
+    left: [{ workspaceId: before.workspace.id, files: ['february.md'] }],
+  })
+  expect(existsSync(join(folder, '.git'))).toBe(false)
+  await client.request('workspace.apply', { id: before.workspace.id })
+  const { project: connected, left } = await client.request('project.connectGit', { id: project.id })
+  expect(left).toEqual([])
+  expect(connected).toMatchObject({
+    id: project.id,
+    git: true,
+    branch: inFolder(folder, 'symbolic-ref', '--short', 'HEAD'),
+  })
+  // One first commit with the name of the user, of the files of the folder without its packages.
+  expect(inFolder(folder, 'ls-files').split('\n')).toEqual(['february.md', 'january.md', 'notes/ideas.txt'])
+  expect(inFolder(folder, 'log', '--format=%an %s')).toBe('Test First commit')
+  expect(inFolder(folder, 'status', '--porcelain')).toBe('')
+  expect((await client.request('project.connectGit', { id: project.id })).project).toEqual(connected)
+
+  // The task of before is still a copy: the agent hears it, and its changes go into the folder as before.
+  await before.say('march.md=March')
+  expect(told.filter(({ readOnly }) => !readOnly).at(-1)?.instructions).toContain('You work in a copy of it')
+  expect(await client.request('workspace.apply', { id: before.workspace.id })).toMatchObject({ written: ['march.md'] })
+  // A new task gets a branch of its own in the repository.
+  const after = await task(project.id, 'April')
+  expect(after.workspace).toMatchObject({ copy: false, branch: 'vecdo/april' })
+  await after.say('april.md=April')
+  await expect(client.request('workspace.apply', { id: after.workspace.id })).rejects.toThrow(
+    'Monthly reports is a repository: merge the branch vecdo/april instead',
+  )
+  expect(await client.request('project.branches', { projectId: project.id })).toContainEqual(
+    expect.objectContaining({ name: 'vecdo/april', workspaceId: after.workspace.id }),
+  )
+})
+
+test('git is not connected while a task of the folder works, and anyway leaves changes in their task', async () => {
+  gitName()
+  const { client, task } = await setup()
+  const folder = plainFolder()
+  const project = await client.request('project.add', { id: randomUUID(), path: folder })
+  const { workspace, say } = await task(project.id)
+  const asking = say('ask')
+  await vi.waitFor(async () => expect((await client.request('chat.list', {}))[0]?.status).toBe('waiting'), {
+    timeout: 20_000,
+  })
+  await expect(client.request('project.connectGit', { id: project.id })).rejects.toThrow(
+    'A task of Monthly reports works now. Connect git when it has ended.',
+  )
+  const [decision] = await client.request('decision.list', { status: 'waiting' })
+  await client.request('decision.answer', { id: decision?.id ?? '', answer: 'March' })
+  await asking
+
+  await say('may.md=May')
+  const anyway = await client.request('project.connectGit', { id: project.id, anyway: true })
+  expect(anyway).toMatchObject({ project: { git: true }, left: [{ workspaceId: workspace.id, files: ['may.md'] }] })
+  expect(existsSync(join(folder, 'may.md'))).toBe(false)
+  expect(await client.request('workspace.apply', { id: workspace.id })).toMatchObject({ written: ['may.md'] })
+})
+
+test('a folder that got git outside of Vecdo is only marked, and one inside another repository is refused', async () => {
+  gitName()
+  const { client } = await setup()
+  const own = plainFolder()
+  const project = await client.request('project.add', { id: randomUUID(), path: own })
+  inFolder(own, 'init', '--quiet')
+  inFolder(own, 'add', '--all')
+  inFolder(own, 'commit', '--quiet', '-m', 'Mine')
+  const { project: connected } = await client.request('project.connectGit', { id: project.id })
+  expect(connected).toMatchObject({ git: true, branch: inFolder(own, 'symbolic-ref', '--short', 'HEAD') })
+  expect(inFolder(own, 'log', '--format=%s')).toBe('Mine') // no commit of Vecdo
+
+  const parent = temporaryFolder()
+  const inner = join(parent, 'inner')
+  mkdirSync(inner)
+  const later = await client.request('project.add', { id: randomUUID(), path: inner })
+  inFolder(parent, 'init', '--quiet')
+  await expect(client.request('project.connectGit', { id: later.id })).rejects.toThrow(
+    `${inner} is inside the repository ${parent}. Add that one as a project instead.`,
+  )
+  expect(existsSync(join(inner, '.git'))).toBe(false)
+})
+
+test('putting a task into the folder can be undone, also file by file when the folder changed since', async () => {
+  const { client, task } = await setup()
+  const folder = plainFolder()
+  const project = await client.request('project.add', { id: randomUUID(), path: folder })
+  const { workspace, say } = await task(project.id)
+  const id = workspace.id
+  await say('february.md=February; notes/ideas.txt=More ideas; january.md=')
+  const read = (name: string) => (existsSync(join(folder, name)) ? readFileSync(join(folder, name), 'utf8') : null)
+  expect(await client.request('workspace.apply', { id })).toEqual({
+    ...{ written: ['february.md', 'notes/ideas.txt'], removed: ['january.md'], conflicts: [] },
+  })
+  expect(await client.request('workspace.unapply', { id })).toEqual({
+    ...{ written: ['january.md', 'notes/ideas.txt'], removed: ['february.md'], conflicts: [] },
+  })
+  expect([read('january.md'), read('notes/ideas.txt'), read('february.md')]).toEqual(['January\n', 'Ideas\n', null])
+  await expect(client.request('workspace.unapply', { id })).rejects.toThrow(
+    'Nothing of Write is in the folder to be taken out again',
+  )
+
+  // The user changes a file after it was put in. Nothing is taken out until they say which version stays.
+  await client.request('workspace.apply', { id })
+  writeFileSync(join(folder, 'february.md'), 'February, by me')
+  expect(await client.request('workspace.unapply', { id })).toEqual({
+    written: [],
+    removed: [],
+    conflicts: ['february.md'],
+  })
+  expect(read('january.md')).toBeNull()
+  expect(await client.request('workspace.unapply', { id, keep: { 'february.md': 'folder' } })).toEqual({
+    ...{ written: ['january.md', 'notes/ideas.txt'], removed: [], conflicts: [] },
+  })
+  expect(read('february.md')).toBe('February, by me')
+
+  // Undoing gives back what was there before that apply: here the version of the user, which the task had replaced.
+  await client.request('workspace.apply', { id, keep: { 'february.md': 'task' } })
+  expect(read('february.md')).toBe('February')
+  writeFileSync(join(folder, 'february.md'), 'February, changed after')
+  expect(await client.request('workspace.unapply', { id, keep: { 'february.md': 'before' } })).toEqual({
+    ...{ written: ['february.md', 'january.md', 'notes/ideas.txt'], removed: [], conflicts: [] },
+  })
+  expect(read('february.md')).toBe('February, by me')
+
+  const repository = await client.request('project.add', { id: randomUUID(), path: temporaryRepository() })
+  const branched = await task(repository.id, 'Branch')
+  await expect(client.request('workspace.unapply', { id: branched.workspace.id })).rejects.toThrow(
+    'is a repository: merge the branch vecdo/branch instead',
+  )
 })

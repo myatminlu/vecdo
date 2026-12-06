@@ -54,7 +54,8 @@ export class Context {
     const { workspace, project, folders } = this.#find(workspaceId)
     await this.refresh(workspaceId)
     const notes = await link(workspace.path, folders)
-    const folder = project.git ? null : project.path
+    // Also when the folder got git later: the task still works in a copy.
+    const folder = workspace.copy ? project.path : null
     return { instructions: instructions(notes, this.#rules(project), checks, folder), notes, writable: [folders.task] }
   }
 
