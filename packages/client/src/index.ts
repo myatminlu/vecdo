@@ -1,14 +1,17 @@
 import {
   type Change,
+  type Chat,
   type ChatEvent,
   type Decision,
   type Method,
   methods,
   type Params,
   PROTOCOL_VERSION,
+  type Project,
   RequestError,
   type Result,
   ServerMessage,
+  type Workspace,
 } from '@vecdo/protocol'
 
 type Pending = { resolve: (result: unknown) => void; reject: (error: Error) => void }
@@ -129,4 +132,31 @@ export class EngineClient {
     if (message.type === 'result') pending?.resolve(message.result)
     else pending?.reject(new RequestError(message.code, message.message))
   }
+}
+
+/** The title of a new task: the first line of what to do, at most 60 letters. */
+export const taskTitle = (text: string) => text.split('\n')[0]?.slice(0, 60).trim() || text.trim().slice(0, 60)
+
+/**
+ * Makes the workspace and the chat of a new task, named after the first line of what to do. Its new branch starts from
+ * `from`, or from the branch the project is on; with `branch` it goes on with that branch instead. The same `ids` make
+ * nothing twice, like when a client tries again after a lost connection.
+ */
+export async function createTask(
+  client: EngineClient,
+  project: Project,
+  text: string,
+  {
+    from = null,
+    branch = null,
+    ids = { workspaceId: crypto.randomUUID(), chatId: crypto.randomUUID() },
+  }: { from?: string | null; branch?: string | null; ids?: { workspaceId: string; chatId: string } } = {},
+): Promise<{ workspace: Workspace; chat: Chat }> {
+  const name = taskTitle(text)
+  const workspace = await client.request('workspace.create', {
+    ...{ id: ids.workspaceId, projectId: project.id, name },
+    ...{ from, branch },
+  })
+  const chat = await client.request('chat.create', { id: ids.chatId, workspaceId: workspace.id, title: name })
+  return { workspace, chat }
 }

@@ -297,6 +297,9 @@ export function ago(at: number, now = Date.now()): string {
   return days < 60 ? `${Math.round(days / 7)}w` : `${Math.round(days / 30)}mo`
 }
 
+/** What is left of a plan or a budget is low from here down, in percent, and shows in amber. */
+export const LOW_LEFT = 10
+
 /** What is left for a model, from 0 to 100. The fullest period decides. */
 export function percentLeft(limits: LimitWindow[], model: string | null, now = Date.now()): number {
   const used = limits
@@ -360,6 +363,66 @@ export function newTaskModel(account: Account, defaults: Settings['defaults']) {
   if (chosen && models.some((m) => m.id === chosen.model)) return chosen
   const standard = models.find((m) => m.isDefault) ?? models[0]
   return standard ? { model: standard.id, effort: null } : null
+}
+
+/** What is left of an account for a model, by default for its default model. */
+export const leftOf = ({ info }: Account, model = info?.models.find((m) => m.isDefault)?.id ?? null) =>
+  percentLeft(info?.limits ?? [], model)
+
+/**
+ * The accounts to choose from when the user does not say one. Never an API key, because it costs money. Stays with the
+ * agent of the first account, because agents differ more than accounts.
+ */
+export function usualAccounts(accounts: Account[]): Account[] {
+  const logins = accounts.filter((a) => a.kind === 'login')
+  return logins.filter((a) => a.family === logins[0]?.family)
+}
+
+/** The login with the most left for the default model, by the same rule as going on at a limit. `null` when none is signed in. */
+export function mostLeft(accounts: Account[]): Account | null {
+  const [first] = accounts
+  const model = first?.info?.models.find((m) => m.isDefault)?.id ?? null
+  return (first && loginsByLeft(accounts, first.family, model)[0]) ?? null
+}
+
+/** What a client starts a new task with: a login, and its model and effort when they are known. */
+export interface Start {
+  account: Account
+  model: string | null
+  effort: Effort | null
+}
+
+/**
+ * The login of the last message, while it is signed in and has something left, else the login of the same agent with the
+ * most left, and else the usual one. Its model and effort are the "Model for new tasks" of its agent, else those of the
+ * last message. Reads only what the accounts say already. `null` when no login is signed in, also when there are only
+ * API keys, which are never chosen without asking.
+ */
+export function startWith(accounts: Account[], settings: Pick<Settings, 'lastUsed' | 'defaults'>): Start | null {
+  const start = startingLogin(accounts, settings.lastUsed)
+  if (!start) return null
+  const chosen = settings.defaults[start.account.family]
+  if (chosen && start.account.info?.models.some((m) => m.id === chosen.model)) return { ...start, ...chosen }
+  return start
+}
+
+function startingLogin(accounts: Account[], lastUsed: Settings['lastUsed']): Start | null {
+  const logins = accounts.filter((a) => a.kind === 'login')
+  const [last] = Object.values(lastUsed)
+    .flatMap((use) => (use && logins.some((a) => a.id === use.accountId) ? [use] : []))
+    .sort((a, b) => b.at - a.at)
+  const before = last && logins.find((a) => a.id === last.accountId)
+  if (last && before) {
+    const left = (account: Account) => (account.info?.signedIn ? leftOf(account, last.model) : 0)
+    if (left(before) > 0) return { account: before, model: last.model, effort: last.effort }
+    const [best] = logins.filter((a) => a.family === before.family).sort((a, b) => left(b) - left(a))
+    if (best && left(best) > 0) {
+      const has = best.info?.models.some((m) => m.id === last.model) ?? false
+      return { account: best, model: has ? last.model : null, effort: has ? last.effort : null }
+    }
+  }
+  const account = mostLeft(usualAccounts(accounts))
+  return account ? { account, model: null, effort: null } : null
 }
 
 export const Settings = z.object({
@@ -442,6 +505,9 @@ export const Workspace = z.object({
   createdAt: z.int(),
 })
 export type Workspace = z.infer<typeof Workspace>
+
+/** What the user calls a task: the name of its branch, without the `vecdo/` of the branches that Vecdo makes. */
+export const taskName = (workspace: Workspace) => workspace.branch.replace(/^vecdo\//, '')
 
 /** What putting a task into its folder, or taking it out again, has done. */
 export const Applied = z.object({

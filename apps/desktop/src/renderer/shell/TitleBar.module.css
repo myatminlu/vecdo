@@ -1,0 +1,60 @@
+/* Title bar of the design, 48 high. */
+.bar {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  height: 48px;
+  padding: 0 8px;
+  overflow: hidden;
+  -webkit-app-region: drag;
+  user-select: none;
+}
+
+.parent {
+  composes: ui quiet from "../type.module.css";
+  flex: none;
+  white-space: nowrap;
+}
+
+.title {
+  composes: uiMedium main cut from "../type.module.css";
+}
+
+.fill {
+  flex: 1;
+}
+
+.branch {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding-left: 8px;
+}
+
+.branchName {
+  composes: ui quiet from "../type.module.css";
+  white-space: nowrap;
+}
+
+.space {
+  flex: 1;
+}
+
+.actions {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  padding-left: 8px;
+}
+
+.action {
+  display: grid;
+  place-items: center;
+  padding: 0;
+  border: none;
+  background: transparent;
+  -webkit-app-region: no-drag;
+}

@@ -55,6 +55,12 @@
   outline-offset: 2px;
 }
 
+/* An icon keeps its size in a row. */
+.icon {
+  flex: none;
+  display: block;
+}
+
 /* The letter tile of an account. */
 .tile {
   composes: tile from "../type.module.css";

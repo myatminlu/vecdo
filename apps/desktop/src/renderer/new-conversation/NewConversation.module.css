@@ -1,0 +1,89 @@
+/* Screen "6 New conversation": the heading, the composer and the place line, 740 wide. */
+.page {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  min-height: 0;
+  padding: 0 24px;
+}
+
+/*
+ * In the window of the design, 900 high, the heading is 236 px below the top of the panel and 422 px of it are left
+ * below the place line. The two spaces keep that ratio in every window, and give way to a long message.
+ */
+.above {
+  flex: 236 1 0;
+}
+
+.below {
+  flex: 422 1 0;
+}
+
+.content {
+  flex: none;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  width: 740px;
+  max-width: 100%;
+}
+
+.heading {
+  composes: pageTitle main from "../type.module.css";
+  margin: 0;
+  text-align: center;
+}
+
+/* Composer / Place line */
+.placeLine {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  height: 28px;
+  padding: 0 4px;
+}
+
+/* Composer / Place: a quiet button, Open while its menu is open. */
+.place {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  max-width: 320px;
+  height: 28px;
+  padding: 0 8px 0 6px;
+  border: none;
+  border-radius: 14px;
+  background: transparent;
+}
+
+.place[aria-expanded="true"] {
+  background: var(--bg-control);
+}
+
+.placeLabel {
+  composes: ui soft cut from "../type.module.css";
+}
+
+.place[aria-expanded="true"] .placeLabel {
+  color: var(--text-main);
+}
+
+.place:focus-visible {
+  outline: 2px solid var(--line-focus);
+  outline-offset: 2px;
+}
+
+.noGit {
+  composes: meta quiet from "../type.module.css";
+  padding-left: 6px;
+  white-space: nowrap;
+}
+
+/* Why the task could not start. Not in the design. */
+.problem {
+  composes: meta from "../type.module.css";
+  padding: 0 8px;
+  color: var(--status-danger);
+}
