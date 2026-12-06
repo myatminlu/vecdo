@@ -222,3 +222,66 @@
   outline: 2px solid var(--line-focus);
   outline-offset: 2px;
 }
+
+/* A file over the composer, while it is dragged. */
+.dropping {
+  border-color: var(--line-focus);
+}
+
+/* The files of the message, above the words. */
+.drafts {
+  margin: 0;
+  list-style: none;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 2px 0 6px;
+}
+
+.draft {
+  position: relative;
+  display: flex;
+}
+
+.draftPicture {
+  display: block;
+  width: 64px;
+  height: 64px;
+  object-fit: cover;
+  border: 1px solid var(--line-card);
+  border-radius: 10px;
+}
+
+.draftFile {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  max-width: 220px;
+  height: 36px;
+  padding: 0 28px 0 10px;
+  border: 1px solid var(--line-card);
+  border-radius: 10px;
+  background: var(--bg-raised);
+}
+
+.draftName {
+  composes: meta main cut from "../type.module.css";
+}
+
+.draftRemove {
+  position: absolute;
+  top: -6px;
+  right: -6px;
+  display: grid;
+  place-items: center;
+  width: 20px;
+  height: 20px;
+  padding: 0;
+  border: 1px solid var(--line-card);
+  border-radius: 10px;
+  background: var(--bg-control);
+}
+
+.draftRemove:hover {
+  background: var(--line-card);
+}

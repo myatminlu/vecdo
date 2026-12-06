@@ -8,6 +8,7 @@ import iconFolder from '../assets/icon-folder.svg'
 import iconFolderOpen from '../assets/icon-folder-open.svg'
 import iconFolderPlus from '../assets/icon-folder-plus.svg'
 import iconRepository from '../assets/icon-repository.svg'
+import { type Draft, draftsOf, FILES_ONLY, uploadsOf } from '../composer/attachments.ts'
 import { Composer } from '../composer/Composer.tsx'
 import { type Picked, pickedOf, resolvePicked, startChoice } from '../composer/choice.ts'
 import { bridge } from '../engine.ts'
@@ -67,6 +68,7 @@ export function NewConversation({
   const [sending, setSending] = useState(false)
   const [problem, setProblem] = useState<string | null>(null)
   const [cloning, setCloning] = useState(false)
+  const [drafts, setDrafts] = useState<Draft[]>([])
   const [bounces, setBounces] = useState(0)
   const ids = useRef<Ids | null>(null)
   const folderButton = useRef<HTMLButtonElement>(null)
@@ -115,7 +117,7 @@ export function NewConversation({
 
   /** Sends with the choice of the composer, or with another login picked at 0%, which the choice becomes then. */
   const send = async (other?: Account) => {
-    const words = text.trim()
+    const words = text.trim() || (drafts.length > 0 ? FILES_ONLY : '')
     if (!words || sending) return
     if (!project) return setProblem('Choose a folder for the task first.')
     const sendWith = other && choice ? { ...choice, account: other } : choice
@@ -134,10 +136,11 @@ export function NewConversation({
       const { chat, workspace } = await createTask(client, project, words, { ...placeParams(place), ids: these })
       await client.request('turn.start', {
         ...{ id: these.turnId, chatId: chat.id, accountId: sendWith.account.id },
-        ...{ model: sendWith.model, effort: sendWith.effort, text: words },
+        ...{ model: sendWith.model, effort: sendWith.effort, text: words, attachments: uploadsOf(drafts) },
       })
       ids.current = null
       setText('')
+      setDrafts([])
       onOpen(workspace.id)
     } catch (error) {
       setProblem(messageOf(error))
@@ -218,6 +221,15 @@ export function NewConversation({
           left={left}
           low={choice ? isLow(choice.account, choice.model) : false}
           onSend={() => void send()}
+          files={{
+            drafts,
+            onAdd: (added) =>
+              void draftsOf(added, drafts).then(({ drafts: more, problem: wrong }) => {
+                setDrafts((now) => [...now, ...more])
+                setProblem(wrong)
+              }),
+            onRemove: (id) => setDrafts((now) => now.filter((draft) => draft.id !== id)),
+          }}
           bounces={bounces}
           limits={
             choice && data.settings

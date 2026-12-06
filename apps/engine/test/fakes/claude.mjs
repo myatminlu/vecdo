@@ -155,7 +155,10 @@ for await (const line of createInterface({ input: process.stdin })) {
     } else say({ type: 'control_response', response: { request_id: message.request_id, response: answers[subtype]() } })
     continue
   }
-  const request = message.message.content
+  const content = message.message.content
+  // Pictures come as blocks before the words.
+  const request = Array.isArray(content) ? (content.find((block) => block.type === 'text')?.text ?? '') : content
+  const pictures = Array.isArray(content) ? content.filter((block) => block.type === 'image') : []
   current = message
   lifecycle(message, 'started')
   appendFileSync(transcript, '') // the real one keeps every message
@@ -188,6 +191,9 @@ for await (const line of createInterface({ input: process.stdin })) {
   } else if (request.startsWith('spend ')) {
     const [, usd, steps] = request.split(' ').map(Number)
     spend(usd, steps)
+  } else if (request.startsWith('pictures')) {
+    text(`pictures: ${pictures.map((block) => `${block.source.media_type} ${block.source.data.length}`).join(', ')}`)
+    end('ok')
   } else if (request.startsWith('steps ')) {
     steps(Number(request.slice(6)))
   } else if (request === 'effort') {

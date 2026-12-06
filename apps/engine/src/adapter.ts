@@ -28,6 +28,8 @@ export interface TurnInput {
   /** What the agent is told before the conversation. Not every CLI notices when it changes later. */
   instructions: string
   text: string
+  /** The files of the message, which the text names already. A CLI that shows pictures to the model adds those. */
+  attachments: { name: string; mediaType: string; path: string; size: number }[]
   /** Has to stand in front of the text when the CLI starts a new conversation. Empty for the first message. */
   withoutConversation: string
   /** The folder the agent works in. */

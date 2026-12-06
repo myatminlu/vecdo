@@ -138,13 +138,25 @@ const numbered = (texts: string[]) =>
 export const writtenMeanwhile = (texts: string[]) =>
   `While you worked, the user wrote ${texts.length === 1 ? 'this' : 'these messages, oldest first'}. Take ${texts.length === 1 ? 'it' : 'them'} into account and go on:\n\n${numbered(texts)}`
 
+/** The files that came with a message, as the agent gets them after the words. */
+export function attachedFiles(files: { name: string; path: string }[]): string {
+  if (files.length === 0) return ''
+  const [those, them] = files.length === 1 ? ['this file', 'it'] : ['these files', 'them']
+  const list = files.map(({ name, path }) => `- ${name}: ${path}`).join('\n')
+  return `\n\nThe user attached ${those}, which are kept outside the project. Read ${them} with your tools when you need to, and copy into the project only what the task needs:\n${list}`
+}
+
 /** The messages that the user added to a turn and its agent has not taken in, as the agent gets them. */
-export function unreadIn(events: TurnEvent[]): string[] {
+export function unreadIn(events: TurnEvent[], pathOf: (file: { id: string; name: string }) => string): string[] {
   const read = new Set(events.flatMap((event) => (event.type === 'message.read' ? [event.id] : [])))
   return events
     .filter((event) => event.type === 'message.added')
     .filter(({ id }) => !read.has(id))
-    .map(({ text, about }) => askedAbout({ text, about: about ?? null }))
+    .map(
+      ({ text, about, attachments = [] }) =>
+        askedAbout({ text, about: about ?? null }) +
+        attachedFiles(attachments.map((file) => ({ name: file.name, path: pathOf(file) }))),
+    )
 }
 
 /** Messages of the user during the last turn that its agent never got, because the turn ended before. */

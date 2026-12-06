@@ -6,6 +6,7 @@ import iconRemove from '../assets/icon-close-12.svg'
 import iconFile from '../assets/icon-file-14.svg'
 import iconPlus from '../assets/icon-plus-14.svg'
 import { Icon, Tile } from '../parts/parts.tsx'
+import { type Draft, sizeOf } from './attachments.ts'
 import styles from './Composer.module.css'
 import { type Choice, pickModel, shownModels } from './choice.ts'
 import { rememberedEffort } from './efforts.ts'
@@ -92,6 +93,8 @@ export interface ComposerProps {
   limits?: Limits
   /** Reference chip: the lines of a file that the message is about, which can be removed. */
   reference?: { label: string; onRemove: () => void }
+  /** The files of the message: added with +, by pasting, or by dropping them on the composer. */
+  files?: { drafts: Draft[]; onAdd: (files: File[]) => void; onRemove: (id: string) => void }
 }
 
 /**
@@ -115,8 +118,11 @@ export function Composer({
   picker,
   limits,
   reference,
+  files,
 }: ComposerProps) {
   const input = useRef<HTMLTextAreaElement>(null)
+  const filePicker = useRef<HTMLInputElement>(null)
+  const [dropping, setDropping] = useState(false)
   const low = lowProp ?? (left !== null && left <= LOW_LEFT)
   const accountButton = useRef<HTMLButtonElement>(null)
   const usageButton = useRef<HTMLButtonElement>(null)
@@ -162,7 +168,46 @@ export function Composer({
   }
 
   return (
-    <div className={styles.composer}>
+    <section
+      className={dropping ? `${styles.composer} ${styles.dropping}` : styles.composer}
+      aria-label="Message"
+      onDragOver={(event) => {
+        if (!files || !event.dataTransfer.types.includes('Files')) return
+        event.preventDefault()
+        setDropping(true)
+      }}
+      onDragLeave={() => setDropping(false)}
+      onDrop={(event) => {
+        setDropping(false)
+        if (!files || event.dataTransfer.files.length === 0) return
+        event.preventDefault()
+        files.onAdd([...event.dataTransfer.files])
+      }}
+    >
+      {files && files.drafts.length > 0 && (
+        <ul className={styles.drafts} aria-label="Files of the message">
+          {files.drafts.map((draft) => (
+            <li key={draft.id} className={styles.draft} title={`${draft.name}, ${sizeOf(draft.size)}`}>
+              {draft.preview ? (
+                <img className={styles.draftPicture} src={draft.preview} alt={draft.name} />
+              ) : (
+                <span className={styles.draftFile}>
+                  <Icon src={iconFile} size={14} />
+                  <span className={styles.draftName}>{draft.name}</span>
+                </span>
+              )}
+              <button
+                type="button"
+                className={styles.draftRemove}
+                aria-label={`Remove ${draft.name}`}
+                onClick={() => files.onRemove(draft.id)}
+              >
+                <Icon src={iconRemove} size={12} />
+              </button>
+            </li>
+          ))}
+        </ul>
+      )}
       <div className={styles.input}>
         {reference && (
           <span className={styles.reference}>
@@ -185,12 +230,35 @@ export function Composer({
           autoFocus
           onChange={(event) => onText(event.target.value)}
           onKeyDown={keys}
+          onPaste={(event) => {
+            const pasted = [...event.clipboardData.files]
+            if (!files || pasted.length === 0) return
+            event.preventDefault() // a picture, not its name
+            files.onAdd(pasted)
+          }}
         />
       </div>
       <div className={styles.controls}>
-        <button type="button" className={styles.add} aria-label="Add files" title="Adding files comes later">
+        <button
+          type="button"
+          className={styles.add}
+          aria-label="Add files"
+          title={files ? 'Add files or pictures. You can also paste or drop them here.' : 'Adding files comes later'}
+          disabled={!files}
+          onClick={() => filePicker.current?.click()}
+        >
           <Icon src={iconPlus} size={14} />
         </button>
+        <input
+          ref={filePicker}
+          type="file"
+          multiple
+          hidden
+          onChange={(event) => {
+            if (files && event.target.files) files.onAdd([...event.target.files])
+            event.target.value = '' // the same file again
+          }}
+        />
         {account ? (
           <button
             ref={accountButton}
@@ -281,6 +349,6 @@ export function Composer({
           </button>
         )}
       </div>
-    </div>
+    </section>
   )
 }

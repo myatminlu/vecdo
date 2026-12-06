@@ -6,6 +6,7 @@ import {
   type Account,
   type AccountInfo,
   type Allowed,
+  type Attachment,
   type Change,
   type Chat,
   type ChatEvent,
@@ -581,7 +582,10 @@ export class Store {
     this.#db.update(turns).set({ head }).where(eq(turns.id, turnId)).run()
   }
 
-  startTurn({ id, chatId, accountId, model, effort = null, text, about = null }: Params<'turn.start'>): Turn {
+  startTurn(
+    { id, chatId, accountId, model, effort = null, text, about = null }: Params<'turn.start'>,
+    attachments: Attachment[] = [],
+  ): Turn {
     this.getChat(chatId)
     const turn: Turn = {
       ...{ id, chatId, accountId, model, effort, text, about, status: 'running', createdAt: Date.now() },
@@ -595,8 +599,12 @@ export class Store {
         .get()
       if (running) throw new RequestError('busy', 'This chat already has a running turn')
       tx.insert(turns).values(turn).run()
-      const started = { type: 'turn.started' as const, accountId, model, effort, text }
-      return this.#insertEvent(tx, turn, about ? { ...started, about } : started)
+      const started = {
+        ...{ type: 'turn.started' as const, accountId, model, effort, text },
+        ...(about ? { about } : {}),
+        ...(attachments.length > 0 ? { attachments } : {}),
+      }
+      return this.#insertEvent(tx, turn, started)
     })
     this.#publish(record)
     this.#chatChanged(chatId)
@@ -605,7 +613,10 @@ export class Store {
   }
 
   /** A message of the user for a turn that runs. `null` when the turn has ended meanwhile. */
-  addMessage(turnId: string, { id, text, about }: { id: string; text: string; about: About | null }): Turn | null {
+  addMessage(
+    turnId: string,
+    { id, text, about, attachments }: { id: string; text: string; about: About | null; attachments: Attachment[] },
+  ): Turn | null {
     const record = this.#db.transaction((tx) => {
       const turn = tx
         .select({ chatId: turns.chatId, status: turns.status })
@@ -613,8 +624,12 @@ export class Store {
         .where(eq(turns.id, turnId))
         .get()
       if (turn?.status !== 'running') return null
-      const added = { type: 'message.added' as const, id, text }
-      return this.#insertEvent(tx, { id: turnId, chatId: turn.chatId }, about ? { ...added, about } : added)
+      const added = {
+        ...{ type: 'message.added' as const, id, text },
+        ...(about ? { about } : {}),
+        ...(attachments.length > 0 ? { attachments } : {}),
+      }
+      return this.#insertEvent(tx, { id: turnId, chatId: turn.chatId }, added)
     })
     if (!record) return null
     this.#publish(record)

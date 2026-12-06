@@ -1,6 +1,7 @@
 import type { ChatEvent, Decision, TurnEvent } from '@vecdo/protocol'
 import { PERMISSION } from '@vecdo/protocol'
 import { expect, test } from 'vitest'
+import { draftsOf, sizeOf, uploadsOf } from '../src/renderer/composer/attachments.ts'
 import { MOST_TABS, withoutTab, withTab } from '../src/renderer/shell/plan.ts'
 import { commandOf, lookOf, otherAnswers, scopeNote, startingScope } from '../src/renderer/task/decisions.ts'
 import { commandIn, parts } from '../src/renderer/task/markdown.ts'
@@ -288,4 +289,35 @@ test('a message says when it was sent', () => {
   expect(sentAt(now - 10_000, now)).toBe('Just now')
   expect(sentAt(new Date(2026, 11, 6, 9, 5).getTime(), now)).toBe('9:05 am')
   expect(sentAt(new Date(2026, 11, 5, 21, 30).getTime(), now)).toBe('Dec 5, 9:30 pm')
+})
+
+test('files of a message: pictures get a preview, and too large ones are refused', async () => {
+  const picture = new File([new Uint8Array([137, 80, 78, 71])], 'shot.png', { type: 'image/png' })
+  const notes = new File(['hello'], 'notes.txt', { type: 'text/plain' })
+  const { drafts, problem } = await draftsOf([picture, notes], [])
+  expect(problem).toBeNull()
+  expect(drafts.map(({ name, mediaType, size, data }) => [name, mediaType, size, data])).toEqual([
+    ['shot.png', 'image/png', 4, 'iVBORw=='],
+    ['notes.txt', 'text/plain', 5, 'aGVsbG8='],
+  ])
+  expect(drafts[0]?.preview).toBe('data:image/png;base64,iVBORw==')
+  expect(drafts[1]?.preview).toBeNull()
+  expect(uploadsOf(drafts)[0]).toEqual({
+    id: drafts[0]?.id,
+    name: 'shot.png',
+    mediaType: 'image/png',
+    data: 'iVBORw==',
+  })
+  const huge = new File([new Uint8Array(11 * 1024 * 1024)], 'huge.mov', { type: 'video/quicktime' })
+  expect((await draftsOf([huge], [])).problem).toBe('huge.mov is larger than 10 MB')
+  expect(sizeOf(5)).toBe('5 B')
+  expect(sizeOf(2048)).toBe('2 KB')
+  expect(sizeOf(3 * 1024 * 1024)).toBe('3.0 MB')
+
+  // In the chat, the files stay with their message.
+  const file = { id: crypto.randomUUID(), name: 'shot.png', mediaType: 'image/png', size: 4 }
+  const [block] = transcript(
+    events({ type: 'turn.started', accountId: work, model: 'opus', text: 'Look', attachments: [file] }),
+  )
+  expect(block).toMatchObject({ type: 'user', text: 'Look', attachments: [file] })
 })

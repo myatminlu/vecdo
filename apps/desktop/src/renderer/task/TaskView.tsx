@@ -1,11 +1,12 @@
 import { type About, type Account, CONTINUE, EFFORT_NAMES } from '@vecdo/protocol'
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { isLow } from '../accounts/plan.ts'
 import dotRunning from '../assets/dot-tab-running.svg'
 import dotWaiting from '../assets/dot-tab-waiting.svg'
 import iconChat from '../assets/icon-chat.svg'
 import iconFile from '../assets/icon-file-14.svg'
 import iconPlus from '../assets/icon-plus.svg'
+import { type Draft, draftsOf, FILES_ONLY, uploadsOf } from '../composer/attachments.ts'
 import { Composer } from '../composer/Composer.tsx'
 import { type Choice, type Picked, pickedOf, resolvePicked, startChoice } from '../composer/choice.ts'
 import { bridge } from '../engine.ts'
@@ -79,6 +80,8 @@ export function TaskView({
   const [shownFile, setShownFile] = useState<string | null>(null)
   /** The lines of a file that the next message is about. */
   const [about, setAbout] = useState<About | null>(null)
+  /** The files of the next message. */
+  const [drafts, setDrafts] = useState<Draft[]>([])
   const scroller = useRef<HTMLDivElement>(null)
   const following = useRef(true)
 
@@ -102,6 +105,7 @@ export function TaskView({
     setFiles([])
     setShownFile(null)
     setAbout(null)
+    setDrafts([])
     setPicked(null)
     setText('')
     setProblem(null)
@@ -119,15 +123,16 @@ export function TaskView({
     turnId.current ??= crypto.randomUUID()
     await client.request('turn.start', {
       ...{ id: turnId.current, chatId: chat.id, accountId: account.id },
-      ...{ model: next.model, effort: next.effort, text: words, about },
+      ...{ model: next.model, effort: next.effort, text: words, about, attachments: uploadsOf(drafts) },
     })
     turnId.current = null
     setAbout(null)
+    setDrafts([])
   }
 
   /** Sends with the choice of the composer, or with another login picked at 0%, which the choice becomes then. */
   const send = async (other?: Account) => {
-    const words = text.trim()
+    const words = text.trim() || (drafts.length > 0 && !decision ? FILES_ONLY : '')
     if (!words) return
     setProblem(null)
     try {
@@ -166,6 +171,8 @@ export function TaskView({
     window.addEventListener('keydown', press, true)
     return () => window.removeEventListener('keydown', press, true)
   }, [])
+
+  const readAttachment = useCallback((id: string) => client.request('attachment.read', { id }), [client])
 
   /** Runs a command of an answer in the terminal of the task, which the panel shows. The user's own shell. */
   const runInTerminal = (command: string) => {
@@ -284,6 +291,7 @@ export function TaskView({
               folder={task.workspace.path}
               onContinue={goOn}
               onRun={runInTerminal}
+              readAttachment={readAttachment}
             />
             {readProblem && <p className={styles.problem}>{readProblem}</p>}
           </div>
@@ -316,6 +324,15 @@ export function TaskView({
               running={running && !decision}
               onSend={() => void send()}
               onStop={stop}
+              files={{
+                drafts,
+                onAdd: (added) =>
+                  void draftsOf(added, drafts).then(({ drafts: more, problem: wrong }) => {
+                    setDrafts((now) => [...now, ...more])
+                    setProblem(wrong)
+                  }),
+                onRemove: (id) => setDrafts((now) => now.filter((draft) => draft.id !== id)),
+              }}
               reference={
                 about
                   ? {
