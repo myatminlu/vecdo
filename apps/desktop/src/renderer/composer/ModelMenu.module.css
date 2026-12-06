@@ -1,0 +1,209 @@
+/* Menu / Models: 322 wide. */
+.menu,
+.side {
+  position: fixed;
+  z-index: 10;
+  display: flex;
+  flex-direction: column;
+  padding: 8px;
+  border: 1px solid var(--line-card);
+  border-radius: 14px;
+  background: var(--bg-raised);
+  filter: drop-shadow(0 16px 20px rgb(0 0 0 / 0.55));
+}
+
+.menu {
+  width: 322px;
+}
+
+/* Search field: Empty, and Typed with the focus line. */
+.search {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  height: 32px;
+  padding: 0 10px;
+  border: 1px solid var(--line-card);
+  border-radius: 8px;
+}
+
+.typed {
+  border-color: var(--line-focus);
+}
+
+.searchInput {
+  composes: ui main from "../type.module.css";
+  flex: 1;
+  min-width: 0;
+  padding: 0;
+  border: none;
+  outline: none;
+  background: transparent;
+}
+
+.searchInput::placeholder {
+  color: var(--text-quiet);
+}
+
+.rows {
+  min-height: 0;
+  overflow-y: auto;
+}
+
+.models {
+  padding-top: 6px;
+}
+
+/* Menu / Model, with its handle; without it in a search. */
+.model,
+.found,
+.opens,
+.account,
+.choice {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  padding: 0 10px;
+  border: none;
+  border-radius: 8px;
+  background: transparent;
+  text-align: left;
+}
+
+.model,
+.found,
+.opens {
+  height: 32px;
+}
+
+.model {
+  padding-left: 6px;
+}
+
+.account,
+.choice {
+  height: 30px;
+}
+
+.model:hover,
+.found:hover,
+.opens:hover,
+.account:hover,
+.choice:hover,
+.highlighted {
+  background: var(--bg-control);
+}
+
+.opens:disabled {
+  opacity: 0.4;
+}
+
+.handle {
+  display: grid;
+  place-items: center;
+  cursor: grab;
+}
+
+.noLogo {
+  flex: none;
+  width: 16px;
+}
+
+.name {
+  composes: uiMedium main from "../type.module.css";
+  flex: none;
+  white-space: nowrap;
+}
+
+.quiet {
+  composes: ui quiet cut from "../type.module.css";
+}
+
+.soft {
+  composes: ui soft from "../type.module.css";
+  flex: none;
+  white-space: nowrap;
+}
+
+.low {
+  composes: soft;
+  color: var(--status-waiting);
+}
+
+.shortcut {
+  composes: meta quiet from "../type.module.css";
+  flex: none;
+  white-space: nowrap;
+}
+
+.space {
+  flex: 1;
+}
+
+.noCheck {
+  flex: none;
+  width: 16px;
+  height: 16px;
+}
+
+.heading {
+  composes: meta quiet from "../type.module.css";
+  padding: 4px 10px;
+}
+
+.later {
+  padding-top: 12px;
+}
+
+.note {
+  composes: meta quiet from "../type.module.css";
+  padding: 10px;
+}
+
+/* Menu / Divider */
+.divider {
+  padding: 6px 0;
+}
+
+.line {
+  height: 1px;
+  background: var(--line-card);
+}
+
+/* Provider heading, Small: the logo and the name above the accounts of one provider. */
+.provider {
+  composes: meta quiet from "../type.module.css";
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 10px 4px;
+}
+
+.keyIcon {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 14px;
+  height: 14px;
+}
+
+/* Menu / Effort: what effort does, then the levels of the model. */
+.explanation {
+  composes: meta quiet from "../type.module.css";
+  padding: 4px 10px 8px;
+}
+
+.choice .name {
+  flex: 1;
+}
+
+.model:focus-visible,
+.found:focus-visible,
+.opens:focus-visible,
+.account:focus-visible,
+.choice:focus-visible {
+  outline: 2px solid var(--line-focus);
+  outline-offset: -2px;
+}

@@ -1,9 +1,10 @@
-import { type Account, CONTINUE, newTaskModel, startWith } from '@vecdo/protocol'
+import { type Account, CONTINUE } from '@vecdo/protocol'
 import { useLayoutEffect, useMemo, useRef, useState } from 'react'
 import dotRunning from '../assets/dot-tab-running.svg'
 import dotWaiting from '../assets/dot-tab-waiting.svg'
 import iconPlus from '../assets/icon-plus.svg'
 import { Composer } from '../composer/Composer.tsx'
+import { type Choice, type Picked, pickedOf, resolvePicked, startChoice } from '../composer/choice.ts'
 import { modelLabel, usageLeft } from '../new-conversation/plan.ts'
 import { Icon, Tile } from '../parts/parts.tsx'
 import type { Task } from '../shell/plan.ts'
@@ -19,16 +20,11 @@ const messageOf = (error: unknown) => (error instanceof Error ? error.message : 
 const FOLLOW_PX = 48
 
 /** The account, model and effort of the next message of a task: those of its last turn, else what a new task starts with. */
-export function nextTurnOf(task: Task, data: EngineData) {
+export function nextTurnOf(task: Task, data: EngineData): Choice | null {
   const last = task.chat.lastTurn
   const account = last && data.accounts.find((a) => a.id === last.accountId)
   if (last && account) return { account, model: last.model, effort: last.effort }
-  const start = data.settings && startWith(data.accounts, data.settings)
-  if (!start || !data.settings) return null
-  const choice = start.model
-    ? { model: start.model, effort: start.effort }
-    : newTaskModel(start.account, data.settings.defaults)
-  return choice && { account: start.account, ...choice }
+  return startChoice(data.accounts, data.settings)
 }
 
 /** Screen 1: the open tasks as tabs, the chat of one, and its decision and composer at the bottom. */
@@ -69,7 +65,9 @@ export function TaskView({
   const decisions = data.waiting.filter((decision) => decision.chatId === chat.id)
   const at = Math.min(shown, Math.max(0, decisions.length - 1))
   const decision = decisions[at] ?? null
-  const next = nextTurnOf(task, data)
+  // What the user picked in the menu of the composer for this task, else what its last turn used.
+  const [picked, setPicked] = useState<Picked | null>(null)
+  const next = resolvePicked(picked, data.accounts) ?? nextTurnOf(task, data)
   const left = next ? usageLeft(next.account, next.model) : null
   const running = chat.status === 'running'
 
@@ -77,6 +75,7 @@ export function TaskView({
   useLayoutEffect(() => {
     following.current = true
     turnId.current = null
+    setPicked(null)
     setText('')
     setProblem(null)
     setShown(0)
@@ -201,6 +200,20 @@ export function TaskView({
           onSend={send}
           onStop={stop}
           bounces={bounces}
+          picker={
+            data.settings
+              ? {
+                  accounts: data.accounts,
+                  settings: data.settings,
+                  choice: next,
+                  onChoose: (choice) => setPicked(pickedOf(choice)),
+                  onOrder: (order) =>
+                    void client
+                      .request('settings.set', { modelOrder: order })
+                      .catch((error: unknown) => setProblem(messageOf(error))),
+                }
+              : undefined
+          }
         />
         {problem && <p className={styles.problem}>{problem}</p>}
       </div>
