@@ -7,6 +7,8 @@ import { expect, onTestFinished, test, vi } from 'vitest'
 import { parseAnswer } from '../src/answer.ts'
 
 const VECDO = fileURLToPath(new URL('../bin/vecdo.js', import.meta.url))
+// The tests here get 150 seconds. Each runs many commands one after the other, and every command starts Node.js again,
+// which takes seconds on the slowest Macs of GitHub: a test of 9 seconds on Linux once took 64 there.
 
 function setup() {
   const folder = realpathSync(mkdtempSync(join(tmpdir(), 'vecdo-cli-')))
@@ -63,7 +65,7 @@ test('a task from the first command to the last', async () => {
   expect((await vecdo('quit')).output).toContain('was not running')
   expect((await vecdo('tasks')).output).toContain('fix-the-login') // starts the engine again
   expect(readFileSync(join(home, 'engine.log'), 'utf8')).toContain('is listening')
-}, 60_000)
+}, 150_000)
 
 test('a task waits for the user and goes on after the answer', async () => {
   const { vecdo } = setup()
@@ -97,7 +99,7 @@ test('a task waits for the user and goes on after the answer', async () => {
   expect((await vecdo('quit')).output).toContain('The engine is stopped')
   expect((await left).code).toBe(1)
   expect((await vecdo('decisions')).output).toContain('Nobody waits for you')
-}, 60_000)
+}, 150_000)
 
 test('work that was cut off goes on with one command', async () => {
   const { vecdo } = setup()
@@ -118,7 +120,7 @@ test('work that was cut off goes on with one command', async () => {
   const again = (await vecdo('continue', 'ask-one-yes')).output
   expect(again).toContain('> Go on where you stopped.')
   expect(again).not.toContain('cut off') // only the first time
-}, 60_000)
+}, 150_000)
 
 test('rules and notes', async () => {
   const { vecdo, pipe } = setup()
@@ -133,7 +135,7 @@ test('rules and notes', async () => {
   expect(project).toContain('--- rules.md\nUse tabs.')
   expect(project).toContain('`vecdo/fix-the-login`, finished')
   expect((await vecdo('notes', 'fix-the-login')).output).toMatch(/--- brief\.md.*Fix the login.*--- progress\.md/s)
-}, 60_000)
+}, 150_000)
 
 test('effort and the changes of a task from the command line', async () => {
   const { vecdo } = setup()
@@ -148,7 +150,7 @@ test('effort and the changes of a task from the command line', async () => {
   writeFileSync(join(folder, 'README.md'), 'changed\n')
   const { output } = await vecdo('diff', 'fix-it')
   expect(output).toContain('-x\n\\ No newline at end of file\n+changed')
-}, 60_000)
+}, 150_000)
 
 test('a typed answer is a number, several numbers or own words', () => {
   const options = ['Red', 'Blue', 'Green'].map((label) => ({ label, description: null }))
@@ -179,7 +181,7 @@ test('mistakes are explained in one line', async () => {
     expect(output).not.toContain('    at ') // no stack trace
     expect(code, args.join(' ')).toBe(1)
   }
-}, 60_000)
+}, 150_000)
 
 test('the skills and the MCP servers that every agent gets', async () => {
   const { folder, repository, vecdo } = setup()
@@ -209,7 +211,7 @@ test('the skills and the MCP servers that every agent gets', async () => {
   expect((await vecdo('mcp', 'login', 'notes')).output).toContain('notes is a program on this computer')
   expect((await vecdo('mcp', 'remove', 'notes')).output).toContain('Removed notes.')
   expect((await vecdo('mcp', 'remove', 'notes')).output).toContain('There is no MCP server "notes"')
-}, 60_000)
+}, 150_000)
 
 test('the checks of a repository, found or set', async () => {
   const { repository, vecdo } = setup()
@@ -226,7 +228,7 @@ test('the checks of a repository, found or set', async () => {
   expect((await vecdo('checks', 'auto')).output).toContain('  test: npm run test')
   expect((await vecdo('checks', 'set')).output).toContain('Say what to run')
   expect((await vecdo('checks', 'sometimes')).output).toContain('Unknown: checks sometimes')
-}, 60_000)
+}, 150_000)
 
 test('who reviews a change', async () => {
   const { vecdo } = setup()
@@ -239,7 +241,7 @@ test('who reviews a change', async () => {
   expect((await vecdo('review', 'on')).output).toBe(`The agent that did the work ${rest}`)
   expect((await vecdo('review', 'by', 'Nobody')).output).toContain('There is no account "Nobody"')
   expect((await vecdo('review', 'sometimes')).output).toContain('Say "vecdo review on"')
-}, 60_000)
+}, 150_000)
 
 test('a folder without git works like a repository, and apply puts a task into it', async () => {
   const { folder, vecdo } = setup()
@@ -255,7 +257,7 @@ test('a folder without git works like a repository, and apply puts a task into i
   expect(existsSync(join(plain, '.git'))).toBe(false)
   await vecdo('new', 'In the repository')
   expect((await vecdo('apply', 'in-the-repository')).output).toContain('shop is a repository: merge the branch')
-}, 60_000)
+}, 150_000)
 
 test('a task on a new branch from another one, or on one that is there already', async () => {
   const { repository, vecdo } = setup()
@@ -273,7 +275,7 @@ test('a task on a new branch from another one, or on one that is there already',
   const again = await vecdo('new', 'Again', '--branch', 'feature')
   expect(again.code).toBe(1)
   expect(again.output).toContain('feature is checked out in the folder of the task "Go on"')
-}, 60_000)
+}, 150_000)
 
 test('a folder without git gets git when you say so, and apply can be undone', async () => {
   const { folder, vecdo } = setup()
@@ -298,7 +300,7 @@ test('a folder without git gets git when you say so, and apply can be undone', a
   )
   expect(execFileSync('git', ['-C', plain, 'ls-files'], { encoding: 'utf8' })).toBe('ideas.md\nplan.md\n')
   expect((await vecdo('git', 'connect', '-p', plain)).output).toContain('~/notes has git already.')
-}, 60_000)
+}, 150_000)
 
 test('the model that new tasks start with', async () => {
   const { vecdo } = setup()
@@ -313,7 +315,7 @@ test('the model that new tasks start with', async () => {
   const started = await vecdo('new', 'Hello')
   expect(started.output).toContain('echo Parrot, echo, high')
   expect((await vecdo('models', 'echo', 'auto')).output).toContain('the default model of its CLI')
-}, 60_000)
+}, 150_000)
 
 test('when agents ask, and what is always allowed', async () => {
   const { vecdo } = setup()
@@ -325,7 +327,7 @@ test('when agents ask, and what is always allowed', async () => {
   const ran = await vecdo('new', 'run git push')
   expect(ran.output).toContain('I would run it now: git push')
   expect((await vecdo('allowed', 'remove', '1')).output).toContain('Say the number of one')
-}, 60_000)
+}, 150_000)
 
 test('an account gets another name and is removed, and an old task still names it', async () => {
   const { vecdo } = setup()
@@ -339,7 +341,7 @@ test('an account gets another name and is removed, and an old task still names i
   expect((await vecdo('accounts')).output).toContain('No accounts yet')
   expect((await vecdo('watch', 'fix-the-login')).output).toContain('> Fix the login\necho Magpie, echo')
   expect((await vecdo('say', 'fix-the-login', 'More')).output).toContain('No account is signed in')
-}, 60_000)
+}, 150_000)
 
 test('repositories with chats of Claude Code are brought in, and their chats are listed', async () => {
   const { folder, repository, vecdo } = setup()
@@ -363,4 +365,4 @@ test('repositories with chats of Claude Code are brought in, and their chats are
     'First add the login of Claude that has this chat: vecdo accounts add claude "Main" --default',
   )
   expect((await vecdo('chats', 'open', '9')).output).toContain('There is no chat "9"')
-}, 60_000)
+}, 150_000)
