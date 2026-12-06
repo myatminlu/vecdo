@@ -2,6 +2,7 @@ import type { EngineClient } from '@vecdo/client'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { AccountsPage } from '../accounts/AccountsPage.tsx'
 import iconFolder from '../assets/icon-folder.svg'
+import iconFolderOpen from '../assets/icon-folder-open.svg'
 import iconInbox from '../assets/icon-inbox.svg'
 import iconRepository from '../assets/icon-repository.svg'
 import iconSettings from '../assets/icon-settings.svg'
@@ -12,6 +13,7 @@ import { bridge } from '../engine.ts'
 import { NewConversation } from '../new-conversation/NewConversation.tsx'
 import { useNotifications } from '../notify/useNotifications.ts'
 import { PANEL_START, type PanelState, shortcutTool, toggleTool } from '../panel/tools.ts'
+import { Menu } from '../parts/Menu.tsx'
 import { SearchBox } from '../search/SearchBox.tsx'
 import { AgentsPage } from '../settings/AgentsPage.tsx'
 import { DefaultModelsPage } from '../settings/DefaultModelsPage.tsx'
@@ -25,6 +27,7 @@ import { SkillsPage } from '../settings/SkillsPage.tsx'
 import { EngineState, useEngineData } from '../state/engine-state.ts'
 import { TaskView } from '../task/TaskView.tsx'
 import { BranchMenu } from './BranchMenu.tsx'
+import { CloneDialog } from './CloneDialog.tsx'
 import { type Route, tasksOf, withoutTab, withTab } from './plan.ts'
 import styles from './Shell.module.css'
 import { Sidebar } from './Sidebar.tsx'
@@ -169,7 +172,7 @@ export function Shell({ client }: { client: EngineClient }) {
     }
   }
 
-  const addProject = async () => {
+  const openFolder = async () => {
     const path = await bridge?.pickFolder()
     if (!path) return
     try {
@@ -177,6 +180,12 @@ export function Shell({ client }: { client: EngineClient }) {
     } catch (error) {
       setProblem(messageOf(error))
     }
+  }
+  const addAnchor = useRef<HTMLElement | null>(null)
+  const [adding, setAdding] = useState<'menu' | 'clone' | null>(null)
+  const addProject = (anchor: HTMLElement) => {
+    addAnchor.current = anchor
+    setAdding('menu')
   }
 
   return (
@@ -269,6 +278,39 @@ export function Shell({ client }: { client: EngineClient }) {
             />
           )}
           {route.kind === 'task' && !task && data.loaded && <p className={styles.gone}>This task is gone.</p>}
+          {adding === 'menu' && (
+            <Menu
+              anchor={addAnchor}
+              search="Add a project"
+              sections={[
+                {
+                  key: 'add',
+                  searched: true,
+                  rows: [
+                    { key: 'open', icon: iconFolderOpen, name: 'Open a folder', onPick: () => void openFolder() },
+                    {
+                      key: 'clone',
+                      icon: iconRepository,
+                      name: 'Clone a repository',
+                      onPick: () => setAdding('clone'),
+                    },
+                  ],
+                },
+              ]}
+              onClose={() => setAdding((now) => (now === 'menu' ? null : now))}
+            />
+          )}
+          {adding === 'clone' && (
+            <CloneDialog
+              client={client}
+              projects={data.projects}
+              onDone={(made) => {
+                setAdding(null)
+                go({ kind: 'new', projectId: made.id })
+              }}
+              onClose={() => setAdding(null)}
+            />
+          )}
           {branchMenu && task && branchMenu === task.workspace.id && (
             <BranchMenu
               client={client}

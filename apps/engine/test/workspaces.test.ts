@@ -497,3 +497,23 @@ test('switching a folder to another branch says first what happens, and refuses 
   expect(moved).toMatchObject({ branch: 'older', base: null })
   expect(git(repository, 'branch', '--list', 'vecdo/login')).toContain('vecdo/login')
 })
+
+test('a repository is cloned from its address into a new folder, and becomes a project', async () => {
+  const { client, repository } = await setup()
+  const place = temporaryFolder()
+  const id = randomUUID()
+  const path = join(place, 'shop-copy')
+  const cloned = await client.request('project.clone', { id, url: `file://${repository}`, path })
+  expect(cloned).toMatchObject({ id, name: 'shop-copy', path, git: true, branch: 'main' })
+  expect(git(path, 'log', '--oneline').split('\n')).toHaveLength(1)
+  expect((await client.request('project.clone', { id, url: `file://${repository}`, path })).id).toBe(id) // again
+
+  const refused = (url: string, where: string) =>
+    client.request('project.clone', { id: randomUUID(), url, path: where })
+  await expect(refused('--upload-pack=touch /tmp/x', join(place, 'a'))).rejects.toThrow(
+    /not the address of a repository/,
+  )
+  await expect(refused(`file://${repository}`, path)).rejects.toThrow(/is there already/)
+  await expect(refused(`file://${join(place, 'nothing')}`, join(place, 'b'))).rejects.toThrow(/could not be cloned/)
+  expect(existsSync(join(place, 'b'))).toBe(false) // nothing left of the try
+})

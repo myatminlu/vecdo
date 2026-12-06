@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto'
+import { basename, dirname, join } from 'node:path'
 import type { CallToolResult, Tool } from '@modelcontextprotocol/server'
 import {
   type Account,
@@ -72,6 +73,18 @@ const DEFINED: (Omit<Tool, 'description'> & { name: keyof typeof TASK_TOOLS })[]
       type: 'object',
       properties: { task: words('The id, name or branch of the task'), message: words('What to tell it') },
       required: ['task', 'message'],
+    },
+    annotations: CHANGES,
+  },
+  {
+    name: 'add_project',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        path: words('A folder on this computer to add'),
+        url: words('The address of a repository to clone, like https://github.com/me/shop.git'),
+        into: words('The folder that the clone goes into, in a new folder named after the repository'),
+      },
     },
     annotations: CHANGES,
   },
@@ -160,6 +173,8 @@ export class TaskTools {
         return this.#message(caller, this.#other(caller, text('task')), text('message'))
       case 'stop_task':
         return this.#stop(caller, this.#other(caller, text('task')))
+      case 'add_project':
+        return this.#addProject(caller, text('path'), text('url'), text('into'))
       case 'switch_branch':
         return this.#switchBranch(caller, text('branch'), text('task'), text('project'))
     }
@@ -288,6 +303,21 @@ export class TaskTools {
     await this.#allow(caller, `Stop the task "${workspace.name}"`, short(turn.text))
     await this.#runner.stop(turn.id, 'user')
     return `Stopped "${workspace.name}".`
+  }
+
+  /** A folder of the user as a project, or a repository cloned next to the folder of this project, after asking. */
+  async #addProject(caller: Caller, path: string, url: string, into: string): Promise<string> {
+    if (url) {
+      const name = basename(url.replace(/\/+$/, '')).replace(/\.git$/, '') || 'repository'
+      const target = join(into || dirname(this.#store.getProject(caller.projectId).path), name)
+      await this.#allow(caller, `Clone a repository into ${target}`, url)
+      const project = await this.#workspaces.cloneProject({ id: randomUUID(), url, path: target })
+      return `Cloned ${url} into ${project.path}. It is the project ${project.name} now.`
+    }
+    if (!path) throw new Refused('Say the folder to add, or the address of a repository to clone with url.')
+    await this.#allow(caller, `Add the folder ${path} as a project`, path)
+    const project = await this.#workspaces.addProject({ id: randomUUID(), path })
+    return `Added ${project.path} as the project ${project.name}.`
   }
 
   /** The folder of a project or of a task on another branch, after the user has read what that does. */

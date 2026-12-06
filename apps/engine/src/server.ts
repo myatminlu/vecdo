@@ -137,6 +137,7 @@ class Connection implements Viewer {
       'account.login': ({ id }) => runner.login(id),
       'account.separate': (params) => separateAccount(params),
       'project.add': (params) => workspaces.addProject(params),
+      'project.clone': (params) => workspaces.cloneProject(params),
       'project.list': () => workspaces.listProjects(),
       'project.branches': ({ projectId }) => workspaces.branches(projectId),
       'branch.preview': (params) => workspaces.switchPreview(params),

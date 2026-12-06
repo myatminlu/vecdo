@@ -83,3 +83,12 @@ export function withoutTab(tabs: string[], workspaceId: string): { tabs: string[
   const rest = tabs.filter((id) => id !== workspaceId)
   return { tabs: rest, next: rest[Math.min(Math.max(0, at), rest.length - 1)] ?? null }
 }
+
+/** The name of the folder of a clone: the last part of the address, without ".git". */
+export const repositoryName = (url: string) =>
+  url
+    .trim()
+    .replace(/\/+$/, '')
+    .split(/[/:]/)
+    .at(-1)
+    ?.replace(/\.git$/, '') ?? ''

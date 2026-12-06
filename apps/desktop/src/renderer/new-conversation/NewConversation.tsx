@@ -13,6 +13,7 @@ import { type Picked, pickedOf, resolvePicked, startChoice } from '../composer/c
 import { bridge } from '../engine.ts'
 import { Menu, type MenuSection } from '../parts/Menu.tsx'
 import { Icon } from '../parts/parts.tsx'
+import { CloneDialog } from '../shell/CloneDialog.tsx'
 import { recentProjects } from '../shell/plan.ts'
 import type { EngineData, EngineState } from '../state/engine-state.ts'
 import styles from './NewConversation.module.css'
@@ -65,6 +66,7 @@ export function NewConversation({
   const [branches, setBranches] = useState<ProjectBranch[] | null>(null)
   const [sending, setSending] = useState(false)
   const [problem, setProblem] = useState<string | null>(null)
+  const [cloning, setCloning] = useState(false)
   const [bounces, setBounces] = useState(0)
   const ids = useRef<Ids | null>(null)
   const folderButton = useRef<HTMLButtonElement>(null)
@@ -175,6 +177,7 @@ export function NewConversation({
               name: 'New empty folder',
               onPick: () => void bridge?.newFolder().then((path) => add(path, true)),
             },
+            { key: 'clone', icon: iconRepository, name: 'Clone a repository', onPick: () => setCloning(true) },
           ]
         : [],
     },
@@ -282,6 +285,17 @@ export function NewConversation({
       )}
       {menu === 'branches' && (
         <Menu anchor={branchButton} search="Search branches" sections={branchMenu} onClose={() => setMenu(null)} />
+      )}
+      {cloning && (
+        <CloneDialog
+          client={client}
+          projects={data.projects}
+          onDone={(made) => {
+            setCloning(false)
+            choose(made)
+          }}
+          onClose={() => setCloning(false)}
+        />
       )}
     </div>
   )

@@ -50,7 +50,8 @@ export function Sidebar({
   route: Route
   macOS: boolean
   onRoute: (route: Route) => void
-  onAddProject: () => void
+  /** Opens the ways to add a project under the button. */
+  onAddProject: (anchor: HTMLElement) => void
   onSearch: () => void
   /** Hides the sidebar, until the button of the title bar or ⌘B shows it again. */
   onHide: () => void
@@ -160,7 +161,13 @@ export function Sidebar({
             <span className={styles.quiet}>Projects</span>
             <span className={styles.quiet}>{data.projects.length}</span>
             <span className={styles.space} />
-            <button type="button" className={styles.iconButton} aria-label="Add a folder" onClick={onAddProject}>
+            <button
+              type="button"
+              className={styles.iconButton}
+              aria-label="Add a project"
+              title="Open a folder or clone a repository"
+              onClick={(event) => onAddProject(event.currentTarget)}
+            >
               <Icon src={iconFolderPlus} />
             </button>
           </div>

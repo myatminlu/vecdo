@@ -13,7 +13,7 @@ import {
 } from 'node:fs'
 import { mkdir } from 'node:fs/promises'
 import { homedir } from 'node:os'
-import { basename, dirname, join, posix, resolve, sep } from 'node:path'
+import { basename, dirname, isAbsolute, join, posix, resolve, sep } from 'node:path'
 import { promisify } from 'node:util'
 import {
   type Applied,
@@ -49,6 +49,10 @@ const BUILT = ['node_modules', '.turbo', '.next', '.nuxt', '.svelte-kit', '.outp
 const PNPM_TEMPORARY = ['_tmp_*', '*/_tmp_*', '*/*/_tmp_*', '*/*/*/_tmp_*']
 /** How often the branch that tasks merge into is fetched, at most, so that the changes of a task leave out what is merged. */
 const FETCH_EVERY_MS = 2 * 60_000
+/** The addresses of repositories: https, ssh, git, file, and the short form of ssh like git@github.com:me/shop.git. */
+const CLONE_URL = /^(?:(?:https?|ssh|git|file):\/\/\S+|[\w.-]+@[\w.-]+:[^\s-]\S*)$/
+/** A large repository over a slow connection. */
+const CLONE_TIMEOUT_MS = 30 * 60_000
 /** What `git diff-tree` says for a file that is not there. */
 const NONE = /^0+$/
 
@@ -97,6 +101,30 @@ export class Workspaces {
     const project = this.#store.addProject({ id, name: basename(real), path: real, git: true, branch })
     // It may have been added before, on another branch.
     return project.git ? this.#store.setProjectBranch(project.id, branch) : project
+  }
+
+  /**
+   * Clones a repository into a new folder and adds it. Git asks nobody for a password here: a repository that needs a
+   * login works when git has one already, like in the keychain or with an SSH key.
+   */
+  async cloneProject({ id, url, path }: Params<'project.clone'>): Promise<Project> {
+    const known = this.#store.listProjects().find((project) => project.id === id)
+    if (known) return known
+    if (!CLONE_URL.test(url)) throw new RequestError('invalid', `This is not the address of a repository: ${url}`)
+    if (!isAbsolute(path)) throw new RequestError('invalid', `Choose a whole path for the new folder: ${path}`)
+    if (!existsSync(dirname(path))) throw new RequestError('not_found', `No folder ${dirname(path)}`)
+    if (existsSync(path)) throw new RequestError('invalid', `${path} is there already. Choose another name.`)
+    try {
+      await exec('git', [...UNGUARDED_GIT, 'clone', '--quiet', '--', url, path], {
+        env: { ...process.env, GIT_TERMINAL_PROMPT: '0', GIT_SSH_COMMAND: 'ssh -o BatchMode=yes' },
+        timeout: CLONE_TIMEOUT_MS,
+      })
+    } catch (error) {
+      rmSync(path, { recursive: true, force: true }) // what a broken clone left
+      const said = (error as { stderr?: string }).stderr?.trim() || String(error)
+      throw new RequestError('invalid', `The repository could not be cloned: ${said}`)
+    }
+    return this.addProject({ id, path })
   }
 
   /** The projects, each with the branch its folder is on now. */
