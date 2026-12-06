@@ -97,7 +97,8 @@ export function TaskView({
     turnId.current = null
   }
 
-  const send = async () => {
+  /** Sends with the choice of the composer, or with another login picked at 0%, which the choice becomes then. */
+  const send = async (other?: Account) => {
     const words = text.trim()
     if (!words) return
     setProblem(null)
@@ -105,8 +106,9 @@ export function TaskView({
       // While the agent waits for a decision, what the user writes answers it, in their own words.
       if (decision) await client.request('decision.answer', { id: decision.id, answer: words })
       else {
-        if (left !== null && left <= 0) return setBounces(bounces + 1)
-        await say(words)
+        if (!other && left !== null && left <= 0) return setBounces(bounces + 1)
+        if (other && next) setPicked(pickedOf({ ...next, account: other }))
+        await say(words, other)
       }
       setText('')
       following.current = true
@@ -197,9 +199,20 @@ export function TaskView({
           model={next ? modelLabel(next.account, next.model, next.effort) : null}
           left={left}
           running={running && !decision}
-          onSend={send}
+          onSend={() => void send()}
           onStop={stop}
           bounces={bounces}
+          limits={
+            next && data.settings
+              ? {
+                  model: next.model,
+                  context: chat.context,
+                  accounts: data.accounts,
+                  settings: data.settings,
+                  onSendWith: (other) => void send(other),
+                }
+              : undefined
+          }
           picker={
             data.settings
               ? {

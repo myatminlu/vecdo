@@ -35,6 +35,21 @@ test('an account gets another name, and a client that watches hears it', async (
   await expect(client.request('account.rename', { id, label: '  ' })).rejects.toMatchObject({ code: 'invalid' })
 })
 
+test('an echo account pretends the plan and limits in pretend.json of its folder, for work on the screens', async () => {
+  const { client } = await setup()
+  // Without a folder of the CLI, the account gets one of its own.
+  const account = await client.request('account.add', { id: randomUUID(), family: 'echo', label: 'Parrot' })
+  const { id } = account
+  if (!account.home) throw new Error('The account has a folder of its own')
+  expect((await client.request('account.check', { id })).info).toMatchObject({ plan: null, limits: [] })
+  const limits = [{ period: 'session', model: null, usedPercent: 88, resetsAt: 1_900_000_000_000, minutes: 300 }]
+  writeFileSync(join(account.home, 'pretend.json'), JSON.stringify({ plan: 'Max', limits }))
+  expect((await client.request('account.check', { id })).info).toMatchObject({ plan: 'Max', limits })
+  // Anything else in it is left out, and a file that is not right counts as none.
+  writeFileSync(join(account.home, 'pretend.json'), '{"plan": 5}')
+  expect((await client.request('account.check', { id })).info).toMatchObject({ plan: null, limits: [] })
+})
+
 test('a removed account is gone from the list, keeps its name in old chats, and cannot be used', async () => {
   const { client, changes } = await setup()
   const gone = await addAccount(client, 'echo', 'Parrot', temporaryFolder())

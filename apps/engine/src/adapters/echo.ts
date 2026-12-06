@@ -1,16 +1,34 @@
+import { readFileSync } from 'node:fs'
+import { join } from 'node:path'
 import { setTimeout as sleep } from 'node:timers/promises'
 import { Client, StreamableHTTPClientTransport } from '@modelcontextprotocol/client'
+import { AccountInfo } from '@vecdo/protocol'
 import type { AgentAdapter, TurnInput } from '../adapter.ts'
+
+/** What an echo account can pretend to have, for work on the screens that show plans and limits. */
+const Pretend = AccountInfo.pick({ plan: true, limits: true }).partial()
+
+/** The plan and limits in `pretend.json` of the folder of an echo account, when there is one. */
+function pretended(home: string | null) {
+  if (!home) return {}
+  try {
+    return Pretend.parse(JSON.parse(readFileSync(join(home, 'pretend.json'), 'utf8')))
+  } catch {
+    return {}
+  }
+}
 
 /**
  * Repeats the message word by word. For tests and UI work without using an account. "ask Which one? | Red | Blue" asks
  * the user, "run git push" behaves like an agent that wants to run that command, "tool search_history {...}" uses a tool
- * of the hub, "tools" names them all and "hub" says its address and key.
+ * of the hub, "tools" names them all and "hub" says its address and key. Its plan and limits are the ones in
+ * `pretend.json` of the folder of the account, when there is one, and else none.
  */
 export function echoAdapter({ delayMs = 50 } = {}): AgentAdapter {
   return {
-    check: async () => ({
+    check: async (account) => ({
       ...{ signedIn: true, email: null, plan: null, limits: [] },
+      ...pretended(account.home),
       models: [{ id: 'echo', name: 'Echo', isDefault: true, efforts: ['low', 'high'], defaultEffort: null }],
     }),
     login: async () => {},

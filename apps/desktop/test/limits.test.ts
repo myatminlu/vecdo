@@ -1,0 +1,109 @@
+import type { Account, LimitWindow } from '@vecdo/protocol'
+import { expect, test } from 'vitest'
+import {
+  budgetRow,
+  clock,
+  contextRow,
+  limitRow,
+  meter,
+  otherLogins,
+  periodName,
+  planOf,
+  thenOf,
+  tokens,
+} from '../src/renderer/composer/limits.ts'
+
+const MINUTE = 60_000
+const now = new Date(2026, 11, 6, 15, 0).getTime()
+
+const window = (extra: Partial<LimitWindow>): LimitWindow => ({
+  ...{ period: 'session', model: null, usedPercent: 0, resetsAt: now + 60 * MINUTE, minutes: 300 },
+  ...extra,
+})
+
+test('a meter has 50 ticks: what is left from the left, then what will be missing, then what is used', () => {
+  const ticks = meter(12, 6, true)
+  expect(ticks).toHaveLength(50)
+  expect(ticks.filter((tick) => tick === 'low')).toHaveLength(6)
+  expect(ticks.filter((tick) => tick === 'missing')).toHaveLength(3)
+  expect(ticks.slice(0, 7)).toEqual(['low', 'low', 'low', 'low', 'low', 'low', 'missing'])
+  expect(meter(100).every((tick) => tick === 'left')).toBe(true)
+  expect(meter(0).every((tick) => tick === 'gone')).toBe(true)
+  expect(meter(50, 90).filter((tick) => tick === 'missing')).toHaveLength(25)
+})
+
+test('a limit that runs out before it resets is low, and says when it runs out and when it resets', () => {
+  // 88% used in the first 250 of 300 minutes: at that speed the rest lasts 34 minutes, the reset is in 50.
+  const low = limitRow(window({ usedPercent: 88, resetsAt: now + 50 * MINUTE }), now)
+  expect(low).toMatchObject({ name: '5 hours', left: '12%', low: true, when: 'Resets 3:50 pm' })
+  expect(low.happens).toBe('Runs out 3:34 pm')
+  expect(low.ticks.filter((tick) => tick === 'low')).toHaveLength(6)
+  expect(low.ticks.filter((tick) => tick === 'missing')).toHaveLength(3)
+
+  const week = limitRow(
+    window({ period: 'week', usedPercent: 46, resetsAt: now + 3 * 24 * 60 * MINUTE, minutes: 10_080 }),
+    now,
+  )
+  expect(week).toMatchObject({ name: 'Week', left: '54%', low: false, happens: 'Lasts until it resets' })
+  expect(week.when).toBe('Resets Wed 3:00 pm')
+
+  const gone = limitRow(window({ usedPercent: 100 }), now)
+  expect(gone).toMatchObject({ left: '0%', low: true, happens: 'Used up' })
+  expect(gone.ticks.every((tick) => tick === 'gone')).toBe(true)
+
+  // The CLI did not say how long the period is: nothing is guessed.
+  expect(limitRow(window({ usedPercent: 50, minutes: null }), now)).toMatchObject({ happens: '', low: false })
+  expect(periodName(window({ period: 'week', model: 'Fable', minutes: null }))).toBe('Week · Fable')
+  expect(clock(now + 20 * 24 * 60 * MINUTE, now)).toBe('Dec 26')
+})
+
+test('the context of a conversation, and the budget of a key', () => {
+  expect(contextRow({ usedTokens: 180_000, windowTokens: 1_000_000, at: now })).toMatchObject({
+    name: 'Context',
+    left: '82%',
+    happens: '180k of 1M used',
+    when: 'Summarized when full',
+  })
+  expect(contextRow({ usedTokens: 180_000, windowTokens: null, at: now })).toBeNull()
+  expect(contextRow(null)).toBeNull()
+  expect(tokens(950)).toBe('950')
+  expect(tokens(1_500_000)).toBe('1.5M')
+
+  const key = { kind: 'key', budget: 50, spent: 19, info: null } as Account
+  expect(budgetRow(key, now)).toMatchObject({
+    name: 'This month',
+    left: '$31',
+    low: false,
+    happens: '$19 used so far',
+    when: 'Resets 1 January',
+  })
+  expect(planOf(key)).toBe('Up to $50 a month')
+})
+
+const login = (label: string, left: number, extra: Partial<Account> = {}): Account => ({
+  ...{ id: crypto.randomUUID(), family: 'claude', label, home: null, kind: 'login', budget: null, spent: 0 },
+  ...{ keyHint: null, createdAt: 0, checkedAt: 0, removedAt: null },
+  info: {
+    ...{ signedIn: true, email: null, plan: 'Max' },
+    models: [{ id: 'opus', name: 'Opus', isDefault: true, efforts: [], defaultEffort: null }],
+    limits: [{ period: 'week', model: null, usedPercent: 100 - left, resetsAt: null, minutes: null }],
+  },
+  ...extra,
+})
+
+test('at a limit the task goes on with the login of the same agent with the most left, only when that is turned on', () => {
+  const [work, personal, client, empty] = [
+    login('Work', 0),
+    login('Personal', 79),
+    login('Client', 100),
+    login('Empty', 0),
+  ]
+  const key = login('Main', 100, { kind: 'key', budget: 50 })
+  const accounts = [work, personal, client, empty, key]
+  expect(thenOf(accounts, work, 'opus', { autoSwitch: true })).toBe(client)
+  expect(thenOf(accounts, work, 'opus', { autoSwitch: false })).toBeNull()
+  expect(thenOf(accounts, key, 'opus', { autoSwitch: true })).toBeNull()
+  // "Send it with another account": never a key, never one that has nothing left either.
+  expect(otherLogins(accounts, work, 'opus').map(({ label }) => label)).toEqual(['Client', 'Personal'])
+  expect(planOf(work)).toBe('Max plan')
+})

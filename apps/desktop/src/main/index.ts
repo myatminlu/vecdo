@@ -11,6 +11,8 @@ const NODE = process.env.VECDO_NODE || 'node'
 const CAPTURE = process.env.VECDO_CAPTURE
 /** JavaScript that runs in the window before the picture, like clicks that open a menu. A promise it returns is waited for. */
 const CAPTURE_SCRIPT = process.env.VECDO_CAPTURE_SCRIPT
+/** How long a capture may take in all. */
+const CAPTURE_LIMIT_MS = 60_000
 
 async function engine(): Promise<{ url: string; token: string }> {
   const client = await openEngine({ node: NODE })
@@ -55,11 +57,22 @@ function capture(window: BrowserWindow, file: string): void {
     console.error(`The window could not be loaded: ${description}`)
     app.exit(1)
   })
+  // A capture that does not finish, like one whose script waits for ever, ends the app with an error.
+  const limit = setTimeout(() => {
+    console.error('The capture took too long')
+    app.exit(1)
+  }, CAPTURE_LIMIT_MS)
   window.webContents.once('did-finish-load', async () => {
-    await new Promise((resolve) => setTimeout(resolve, Number(process.env.VECDO_CAPTURE_WAIT ?? 4000)))
-    if (CAPTURE_SCRIPT) await window.webContents.executeJavaScript(CAPTURE_SCRIPT)
-    writeFileSync(file, (await window.webContents.capturePage()).toPNG())
-    app.quit()
+    try {
+      await new Promise((resolve) => setTimeout(resolve, Number(process.env.VECDO_CAPTURE_WAIT ?? 4000)))
+      if (CAPTURE_SCRIPT) await window.webContents.executeJavaScript(CAPTURE_SCRIPT)
+      writeFileSync(file, (await window.webContents.capturePage()).toPNG())
+      clearTimeout(limit)
+      app.quit()
+    } catch (error) {
+      console.error(`The capture failed: ${error instanceof Error ? error.message : String(error)}`)
+      app.exit(1)
+    }
   })
 }
 
