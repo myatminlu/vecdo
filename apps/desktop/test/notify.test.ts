@@ -1,0 +1,213 @@
+import { type Account, type Chat, type Decision, PERMISSION, type Turn } from '@vecdo/protocol'
+import { expect, test } from 'vitest'
+import {
+  answerOf,
+  badgeOf,
+  changesOf,
+  DEFAULT_PREFS,
+  decidedNote,
+  type NotePrefs,
+  placeOf,
+  type Seen,
+  together,
+} from '../src/renderer/notify/plan.ts'
+
+const [work, personal] = [crypto.randomUUID(), crypto.randomUUID()]
+
+const turn = (fields: Partial<Turn> = {}): Turn => ({
+  ...{ id: 'turn-1', chatId: 'chat-1', accountId: work, model: 'opus', effort: null, text: 'Fix the login' },
+  ...{ about: null, status: 'running', createdAt: 0, endedAt: null, head: null, result: null, failure: null },
+  ...fields,
+})
+
+const chat = (fields: Partial<Chat> = {}): Chat => ({
+  ...{ id: 'chat-1', workspaceId: 'workspace-1', title: 'Login page', createdAt: 0, lastTurn: turn(), lastSeq: 1 },
+  ...{ status: 'running', waitingFor: null, updatedAt: 0, context: null, continues: null },
+  ...fields,
+})
+
+const decision = (fields: Partial<Decision> = {}): Decision => ({
+  ...{ id: 'decision-1', chatId: 'chat-1', turnId: 'turn-1', accountId: work, category: 'question' },
+  ...{ title: 'Which colour for the button?', detail: null, multiple: false, status: 'waiting', answer: null },
+  ...{ createdAt: 0, answeredAt: null, byVecdo: false },
+  options: [
+    { label: 'Teal (Recommended)', description: null },
+    { label: 'Red', description: null },
+  ],
+  ...fields,
+})
+
+const account = (fields: Partial<Account> = {}): Account => ({
+  ...{ id: work, family: 'claude', label: 'Work', home: null, kind: 'login', budget: null, spent: 0 },
+  ...{ keyHint: null, createdAt: 0, checkedAt: 0, removedAt: null, info: null },
+  ...fields,
+})
+
+const seen = (fields: Partial<Seen> = {}): Seen => ({ waiting: [], chats: [chat()], accounts: [account()], ...fields })
+const prefs = (fields: Partial<NotePrefs> = {}): NotePrefs => ({ ...DEFAULT_PREFS, ...fields })
+
+test('a decision that comes says what it is about, with its answers as buttons where that is safe', () => {
+  const asked = changesOf(seen(), seen({ waiting: [decision()] }), prefs())
+  expect(asked).toEqual({
+    show: [
+      {
+        id: 'decision:chat-1:decision-1',
+        title: 'Login page asks you',
+        body: 'Which colour for the button?',
+        ...{ sound: true, actions: ['Teal (Recommended)', 'Red'], reply: true, group: 'chat-1' },
+      },
+    ],
+    close: [],
+  })
+  const push = decision({ category: 'push', title: 'Merge the pull request?', detail: 'gh pr merge 2', options: [] })
+  expect(changesOf(seen(), seen({ waiting: [push] }), prefs()).show[0]).toMatchObject({
+    title: 'Login page needs a decision',
+    body: 'Merge the pull request? gh pr merge 2',
+    actions: ['Allow', "Don't allow"],
+    reply: true,
+  })
+  // Deleting, passwords and money are only answered in the window.
+  for (const category of ['data', 'history', 'secret', 'spend'] as const) {
+    const shown = changesOf(seen(), seen({ waiting: [decision({ category })] }), prefs()).show[0]
+    expect(shown).toMatchObject({ actions: [], reply: false })
+  }
+  expect(changesOf(seen(), seen({ waiting: [decision({ multiple: true })] }), prefs()).show[0]?.actions).toEqual([])
+  expect(changesOf(seen(), seen({ waiting: [decision()] }), prefs({ answers: false })).show[0]).toMatchObject({
+    actions: [],
+    reply: false,
+  })
+  const off = prefs({ kinds: { ...DEFAULT_PREFS.kinds, needs: false }, sound: false })
+  expect(changesOf(seen(), seen({ waiting: [decision()] }), off).show).toEqual([])
+})
+
+test('a decision that no longer waits takes its notification away', () => {
+  const two = [decision(), decision({ id: 'decision-2' })]
+  expect(changesOf(seen({ waiting: two }), seen({ waiting: [two[0] as Decision] }), prefs()).close).toEqual([
+    'decision:chat-1:decision-2',
+  ])
+  expect(changesOf(seen({ waiting: two }), seen(), prefs()).close).toEqual([
+    'decision:chat-1:decision-1',
+    'decision:chat-1:decision-2',
+    'waiting',
+  ])
+})
+
+test('a task that is done or stops says so, but not one that the user stopped', () => {
+  const running = seen({ chats: [chat()] })
+  const finished = chat({
+    status: 'finished',
+    lastTurn: turn({ status: 'finished', result: '\nAdded the page.\nMore' }),
+  })
+  expect(changesOf(running, seen({ chats: [finished] }), prefs()).show).toEqual([
+    {
+      id: 'done:chat-1:turn-1',
+      title: 'Login page is done',
+      body: 'Added the page.',
+      ...{ sound: false, actions: [], reply: false, group: 'chat-1' },
+    },
+  ])
+  const limit = { reason: 'limit' as const, message: 'Every Claude account has reached its limit. It resets at 15:40.' }
+  const failed = chat({ status: 'failed', lastTurn: turn({ status: 'failed', failure: limit }) })
+  expect(changesOf(running, seen({ chats: [failed] }), prefs()).show[0]).toMatchObject({
+    title: 'Login page stopped',
+    body: limit.message,
+  })
+  expect(changesOf(running, seen({ chats: [chat({ status: 'stopped' })] }), prefs()).show).toEqual([])
+  // Another turn of the chat is not this one finishing.
+  const next = chat({ status: 'finished', lastTurn: turn({ id: 'turn-2', status: 'finished' }) })
+  expect(changesOf(running, seen({ chats: [next] }), prefs()).show).toEqual([])
+})
+
+test('another account at a limit is told only when the user wants it', () => {
+  const accounts = [account(), account({ id: personal, label: 'Personal' })]
+  const before = seen({ accounts })
+  const after = seen({ accounts, chats: [chat({ lastTurn: turn({ accountId: personal }) })] })
+  expect(changesOf(before, after, prefs()).show).toEqual([])
+  const wanted = prefs({ kinds: { ...DEFAULT_PREFS.kinds, switched: true } })
+  expect(changesOf(before, after, wanted).show[0]).toMatchObject({
+    title: 'Login page goes on with Personal',
+    body: 'Work reached its limit.',
+  })
+})
+
+test('a key says when it has used 80% of its budget, and when all of it', () => {
+  const key = (spent: number) => account({ id: 'key', kind: 'key', label: 'Main key', budget: 50, spent })
+  const spending = (from: number, to: number) =>
+    changesOf(seen({ accounts: [key(from)] }), seen({ accounts: [key(to)] }), prefs()).show
+  expect(spending(30, 39)).toEqual([])
+  expect(spending(39, 41)).toEqual([
+    {
+      id: 'budget:key:0.8',
+      title: 'Main key has used 80% of its budget',
+      body: '$41 of $50 this month.',
+      ...{ sound: true, actions: [], reply: false, group: 'budget' },
+    },
+  ])
+  expect(spending(39, 50).map(({ title }) => title)).toEqual(['Main key has used its budget'])
+  expect(spending(41, 45)).toEqual([])
+})
+
+test('a question that Vecdo answered says what it chose', () => {
+  const answered = decision({ status: 'answered', answer: 'Teal (Recommended)', byVecdo: true })
+  expect(decidedNote(answered, [chat()], prefs())).toMatchObject({
+    id: 'decided:chat-1:decision-1',
+    title: 'Vecdo answered for you',
+    body: 'Login page: Which colour for the button? Teal (Recommended)',
+  })
+  expect(decidedNote({ ...answered, byVecdo: false }, [chat()], prefs())).toBeNull()
+  expect(decidedNote(answered, [chat()], prefs({ kinds: { ...DEFAULT_PREFS.kinds, decided: false } }))).toBeNull()
+})
+
+test('decisions that come together become one notification', () => {
+  const waiting = [decision(), decision({ id: 'decision-2', chatId: 'chat-2' })]
+  const chats = [chat(), chat({ id: 'chat-2', title: 'Coupons' })]
+  const shown = changesOf(seen({ chats }), seen({ chats, waiting }), prefs()).show
+  const done = {
+    id: 'done:chat-3:turn-9',
+    title: 'Blog is done',
+    body: '',
+    sound: false,
+    actions: [],
+    reply: false,
+    group: 'chat-3',
+  }
+  expect(together([...shown, done], waiting, chats, prefs())).toEqual([
+    done,
+    {
+      id: 'waiting',
+      title: '2 decisions wait for you',
+      body: 'Login page and Coupons',
+      ...{ sound: true, actions: [], reply: false, group: 'waiting' },
+    },
+  ])
+  expect(together(shown.slice(0, 1), waiting, chats, prefs())).toEqual(shown.slice(0, 1))
+})
+
+test('a button or a written answer answers the decision, a click opens what it is about', () => {
+  const question = decision()
+  const push = decision({ id: 'decision-2', category: 'push', options: [] })
+  const waiting = [question, push]
+  const id = (d: Decision) => `decision:${d.chatId}:${d.id}`
+  expect(answerOf({ id: id(question), kind: 'action', index: 1 }, waiting, prefs())).toEqual({
+    decisionId: 'decision-1',
+    answer: 'Red',
+  })
+  expect(answerOf({ id: id(push), kind: 'action', index: 0 }, waiting, prefs())?.answer).toBe(PERMISSION.once)
+  expect(answerOf({ id: id(push), kind: 'action', index: 1 }, waiting, prefs())?.answer).toBe(PERMISSION.no)
+  expect(answerOf({ id: id(push), kind: 'reply', text: ' Not before Monday ' }, waiting, prefs())?.answer).toBe(
+    'Not before Monday',
+  )
+  expect(answerOf({ id: id(question), kind: 'click' }, waiting, prefs())).toBeNull()
+  expect(answerOf({ id: id(question), kind: 'reply', text: '  ' }, waiting, prefs())).toBeNull()
+  // A decision that no longer waits, or one that is only answered in the window.
+  expect(answerOf({ id: 'decision:chat-1:gone', kind: 'action', index: 0 }, waiting, prefs())).toBeNull()
+  const data = decision({ id: 'decision-3', category: 'data' })
+  expect(answerOf({ id: id(data), kind: 'action', index: 0 }, [data], prefs())).toBeNull()
+
+  expect(placeOf(id(question), [chat()])).toEqual({ kind: 'task', workspaceId: 'workspace-1' })
+  expect(placeOf('done:chat-1:turn-1', [chat()])).toEqual({ kind: 'task', workspaceId: 'workspace-1' })
+  expect(placeOf('waiting', [])).toEqual({ kind: 'decisions' })
+  expect(placeOf('budget:key:1', [])).toEqual({ kind: 'accounts' })
+  expect(badgeOf(seen({ waiting }), prefs())).toBe(2)
+  expect(badgeOf(seen({ waiting }), prefs({ badge: false }))).toBe(0)
+})

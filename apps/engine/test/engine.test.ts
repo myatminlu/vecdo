@@ -143,9 +143,13 @@ test.each([
     }),
   )
   const events = await collect()
-  await client.request('turn.start', turn('x', 'other'))
+  const failing = turn('x', 'other')
+  await client.request('turn.start', failing)
   await ended(events)
   expect(events.at(-1)?.event).toEqual({ type: 'turn.failed', reason: 'crashed', message })
+  // The chat says why, for a client that does not read its events, like a notification.
+  const [listed] = await client.request('chat.list', {})
+  expect(listed?.lastTurn).toMatchObject({ id: failing.id, status: 'failed', failure: { reason: 'crashed', message } })
   expect((await client.request('turn.start', turn('still works'))).status).toBe('running')
 })
 

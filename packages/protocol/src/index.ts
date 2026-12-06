@@ -53,6 +53,13 @@ export const EFFORT_NAMES: Record<Effort, string> = {
 export const ToolKind = z.enum(['command', 'read', 'edit', 'search', 'web', 'other'])
 export type ToolKind = z.infer<typeof ToolKind>
 
+/**
+ * Why a turn failed. "limit" means the account has used up its plan for now. "checks": the checks of the project still
+ * fail, and the user has decided to stop.
+ */
+export const FailureReason = z.enum(['limit', 'auth', 'model_unavailable', 'crashed', 'checks', 'other'])
+export type FailureReason = z.infer<typeof FailureReason>
+
 /** What an agent can report during a turn, the same for every agent family. */
 export const AgentEvent = z.discriminatedUnion('type', [
   // The account has taken up the conversation, a new one or one that another account has started.
@@ -71,13 +78,7 @@ export const AgentEvent = z.discriminatedUnion('type', [
     windowTokens: z.int().positive().nullable(),
   }),
   z.object({ type: z.literal('turn.finished') }),
-  z.object({
-    type: z.literal('turn.failed'),
-    // "limit" means the account has used up its plan for now. "checks": the checks of the project still fail, and the
-    // user has decided to stop.
-    reason: z.enum(['limit', 'auth', 'model_unavailable', 'crashed', 'checks', 'other']),
-    message: z.string(),
-  }),
+  z.object({ type: z.literal('turn.failed'), reason: FailureReason, message: z.string() }),
 ])
 export type AgentEvent = z.infer<typeof AgentEvent>
 
@@ -180,13 +181,16 @@ export const Decision = z.object({
   answer: z.string().nullable(),
   createdAt: z.int(),
   answeredAt: z.int().nullable(),
+  /** Answered by Vecdo with the option the agent recommended, because nobody answered in time (`answerAfter`). */
+  byVecdo: z.boolean(),
 })
 export type Decision = z.infer<typeof Decision>
 
 /**
  * The options of a permission. Every other answer means no, and the agent is told what it says. `forTask` counts for the
- * same question in the same task, like every push but not a merge. `always` counts only for exactly the same command in
- * the same project, and is never offered for deleting data or git history.
+ * same question in the same task, like every push but not a merge. `always` counts for that kind of action in the same
+ * project, like every `gh pr merge`, or else for that part of the command, and is never offered for deleting data or git
+ * history.
  */
 export const PERMISSION = {
   once: 'Allow',
@@ -583,6 +587,8 @@ export const Turn = z.object({
   head: z.string().nullable(),
   /** The last thing the agent said. */
   result: z.string().nullable(),
+  /** Why a `failed` turn ended, like a limit of every account, for the user. */
+  failure: z.object({ reason: FailureReason, message: z.string() }).nullable(),
 })
 export type Turn = z.infer<typeof Turn>
 

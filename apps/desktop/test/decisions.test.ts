@@ -5,7 +5,7 @@ import { byDay, dayLabel, resultOf } from '../src/renderer/decisions/plan.ts'
 const decision = (fields: Partial<Decision>): Decision => ({
   ...{ id: crypto.randomUUID(), chatId: crypto.randomUUID(), turnId: crypto.randomUUID(), accountId: 'a' },
   ...{ category: 'push', title: 'Push login-copy to GitHub', detail: null, options: [], multiple: false },
-  ...{ status: 'answered', answer: PERMISSION.once, createdAt: 0, answeredAt: 0 },
+  ...{ status: 'answered', answer: PERMISSION.once, createdAt: 0, answeredAt: 0, byVecdo: false },
   ...fields,
 })
 

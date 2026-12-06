@@ -1,4 +1,4 @@
-import type { About, AccountInfo, Check, DecisionOption, FoundChat, TurnEvent } from '@vecdo/protocol'
+import type { About, AccountInfo, Check, DecisionOption, FailureReason, FoundChat, TurnEvent } from '@vecdo/protocol'
 import { sql } from 'drizzle-orm'
 import { index, integer, primaryKey, real, sqliteTable, text, uniqueIndex } from 'drizzle-orm/sqlite-core'
 
@@ -116,6 +116,8 @@ export const turns = sqliteTable(
     endedAt: integer('ended_at'),
     head: text(),
     result: text(),
+    /** Why a failed turn ended, for the user. */
+    failure: text({ mode: 'json' }).$type<{ reason: FailureReason; message: string }>(),
   },
   (t) => [
     index('turn_chat').on(t.chatId),
@@ -161,6 +163,8 @@ export const decisions = sqliteTable(
     answer: text(),
     createdAt: integer('created_at').notNull(),
     answeredAt: integer('answered_at'),
+    /** Answered by Vecdo with the option the agent recommended, because nobody answered in time. */
+    byVecdo: integer('by_vecdo', { mode: 'boolean' }).notNull().default(false),
   },
   (t) => [index('decision_status').on(t.status), index('decision_chat').on(t.chatId)],
 )

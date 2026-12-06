@@ -70,7 +70,7 @@ export class Decisions {
       const answer = recommended.join(', ')
       waiting.timer = setTimeout(() => {
         try {
-          this.answer(id, answer)
+          this.answer(id, answer, true)
         } catch {
           return // answered or stopped in the meantime
         }
@@ -222,8 +222,9 @@ export class Decisions {
     }
   }
 
-  answer(id: string, answer: string): Decision {
-    if (!this.#store.answerDecision(id, answer)) {
+  /** `byVecdo`: Vecdo answers with what the agent recommended, because nobody answered in time. */
+  answer(id: string, answer: string, byVecdo = false): Decision {
+    if (!this.#store.answerDecision(id, answer, byVecdo)) {
       const { status } = this.#store.getDecision(id)
       throw new RequestError(
         'invalid',

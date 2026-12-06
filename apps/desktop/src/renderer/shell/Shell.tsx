@@ -10,10 +10,12 @@ import iconUsers from '../assets/icon-users.svg'
 import { DecisionsPage } from '../decisions/DecisionsPage.tsx'
 import { bridge } from '../engine.ts'
 import { NewConversation } from '../new-conversation/NewConversation.tsx'
+import { useNotifications } from '../notify/useNotifications.ts'
 import { PANEL_START, type PanelState, shortcutTool, toggleTool } from '../panel/tools.ts'
 import { SearchBox } from '../search/SearchBox.tsx'
 import { AgentsPage } from '../settings/AgentsPage.tsx'
 import { GeneralPage, WhenToAskPage } from '../settings/GeneralPages.tsx'
+import { NotificationsPage } from '../settings/NotificationsPage.tsx'
 import type { SettingsPage } from '../settings/plan.ts'
 import { SettingsSidebar } from '../settings/SettingsSidebar.tsx'
 import { SkillsPage } from '../settings/SkillsPage.tsx'
@@ -28,6 +30,7 @@ const messageOf = (error: unknown) => (error instanceof Error ? error.message : 
 
 const SETTINGS_TITLES: Record<SettingsPage, string> = {
   general: 'General',
+  notifications: 'Notifications',
   agents: 'Agents',
   skills: 'Skills and tools',
   when: 'When to ask',
@@ -108,6 +111,8 @@ export function Shell({ client }: { client: EngineClient }) {
     if (next.kind === 'task') setTabs((open) => withTab(open, next.workspaceId))
   }
 
+  useNotifications(state, data, go)
+
   const close = (workspaceId: string) => {
     const after = withoutTab(tabs, workspaceId)
     setTabs(after.tabs)
@@ -180,6 +185,7 @@ export function Shell({ client }: { client: EngineClient }) {
           {route.kind === 'settings' && data.loaded && route.page === 'skills' && (
             <SkillsPage state={state} data={data} />
           )}
+          {route.kind === 'settings' && route.page === 'notifications' && <NotificationsPage />}
           {route.kind === 'settings' && data.settings && route.page === 'when' && (
             <WhenToAskPage state={state} settings={data.settings} />
           )}

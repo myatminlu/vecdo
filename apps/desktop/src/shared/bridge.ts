@@ -1,3 +1,5 @@
+import type { Note, NoteResponse } from './notes.ts'
+
 /** What the window may ask the app for. Everything else goes to the engine, through packages/client. */
 export interface Bridge {
   /** Where the engine listens, started first when it does not run. */
@@ -10,6 +12,14 @@ export interface Bridge {
   pickProgram(title: string): Promise<string | null>
   /** Opens a page of the web in the browser. */
   open(url: string): Promise<void>
+  /** Shows a notification of the system, unless the window is in front. */
+  notify(note: Note): void
+  /** Takes a notification away, like when what it asked was answered in the window. */
+  unnotify(id: string): void
+  /** The number on the icon of the app in the Dock. 0 takes it away. */
+  badge(count: number): void
+  /** What the user does with a notification. Gives what stops listening. */
+  onNote(listener: (response: NoteResponse) => void): () => void
   platform: string
   /** The home folder of the user, for paths like ~/Code/shop. */
   home: string | null

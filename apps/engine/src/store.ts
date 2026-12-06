@@ -552,7 +552,7 @@ export class Store {
     this.getChat(chatId)
     const turn: Turn = {
       ...{ id, chatId, accountId, model, effort, text, about, status: 'running', createdAt: Date.now() },
-      ...{ endedAt: null, head: null, result: null },
+      ...{ endedAt: null, head: null, result: null, failure: null },
     }
     const record = this.#db.transaction((tx) => {
       const running = tx
@@ -579,7 +579,8 @@ export class Store {
       const status = endStatus(event)
       if (status) {
         const result = lastWords(this.readTurn(turn.id))
-        tx.update(turns).set({ status, endedAt: Date.now(), result }).where(eq(turns.id, turn.id)).run()
+        const failure = event.type === 'turn.failed' ? { reason: event.reason, message: event.message } : null
+        tx.update(turns).set({ status, endedAt: Date.now(), result, failure }).where(eq(turns.id, turn.id)).run()
         const open = and(eq(decisions.turnId, turn.id), eq(decisions.status, 'waiting'))
         for (const { id } of tx.select({ id: decisions.id }).from(decisions).where(open).all()) dropped.push(id)
         tx.update(decisions).set({ status: 'dropped' }).where(open).run()
@@ -677,10 +678,11 @@ export class Store {
   }
 
   /** Returns whether the answer counts. It does not when another client was faster or the turn has ended. */
-  answerDecision(id: string, answer: string): boolean {
+  /** `byVecdo`: with the option the agent recommended, because nobody answered in time. */
+  answerDecision(id: string, answer: string, byVecdo = false): boolean {
     const { changes } = this.#db
       .update(decisions)
-      .set({ status: 'answered', answer, answeredAt: Date.now() })
+      .set({ status: 'answered', answer, answeredAt: Date.now(), byVecdo })
       .where(and(eq(decisions.id, id), eq(decisions.status, 'waiting')))
       .run()
     if (changes === 0) return false
