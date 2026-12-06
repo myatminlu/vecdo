@@ -1,10 +1,17 @@
 import { spawn } from 'node:child_process'
 import { existsSync, readFileSync } from 'node:fs'
+import type { Socket } from 'node:net'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { expect, onTestFinished, test, vi } from 'vitest'
-import { AgentProcess } from '../src/agent-process.ts'
+import { AgentProcess, START } from '../src/agent-process.ts'
 import { isAlive, temporaryFolder } from './helpers.ts'
+
+/**
+ * A slow computer takes a while to start them and to end them: the Macs of GitHub, and the slow container, where every
+ * test file shares a quarter of a CPU and agents once took more than 20 seconds to end.
+ */
+const SLOW_MS = 60_000
 
 const readPids = (folder: string) =>
   vi.waitFor(
@@ -13,11 +20,10 @@ const readPids = (folder: string) =>
       expect(pids).toHaveLength(2)
       return pids
     },
-    { timeout: 20_000 },
+    { timeout: SLOW_MS },
   )
 
-/** A slow computer, like the Macs of GitHub, takes a while to start them and to end them. */
-const gone = (pids: number[]) => vi.waitFor(() => expect(pids.filter(isAlive)).toEqual([]), { timeout: 20_000 })
+const gone = (pids: number[]) => vi.waitFor(() => expect(pids.filter(isAlive)).toEqual([]), { timeout: SLOW_MS })
 
 test('agents end when the engine is killed', async () => {
   const folder = temporaryFolder()
@@ -28,7 +34,27 @@ test('agents end when the engine is killed', async () => {
   expect(pids.every(isAlive)).toBe(true)
   engine.kill('SIGKILL')
   await gone(pids)
-}, 60_000)
+}, 150_000)
+
+test('an agent does not run on when the engine is gone while it starts it', async () => {
+  const folder = temporaryFolder()
+  const script = 'trap "" TERM; sleep 1000 & echo "$$ $!" > pids; wait'
+  const agent = spawn('/bin/sh', ['-c', START, '/bin/sh', '-c', script], {
+    cwd: folder,
+    detached: true,
+    stdio: ['ignore', 'ignore', 'ignore', 'pipe'],
+  })
+  onTestFinished(() => {
+    try {
+      process.kill(-(agent.pid ?? 0), 'SIGKILL')
+    } catch {} // it has ended, as it should
+  })
+  // Like an engine that is killed right after it has started the agent: its end of the watcher's pipe closes.
+  ;(agent.stdio[3] as Socket).destroy()
+  await new Promise((resolve) => agent.on('exit', resolve))
+  // Either it never got to start, or everything it started has ended with it.
+  if (existsSync(join(folder, 'pids'))) await gone(await readPids(folder))
+}, 150_000)
 
 test('what an agent leaves running ends with it', async () => {
   const folder = temporaryFolder()
@@ -40,7 +66,7 @@ test('what an agent leaves running ends with it', async () => {
   for await (const line of agent.lines) lines.push(line)
   expect(lines).toEqual(['done'])
   await gone(await readPids(folder))
-}, 60_000)
+}, 150_000)
 
 test('a process that has ended but is not collected by its parent yet counts as ended', async () => {
   const folder = temporaryFolder()

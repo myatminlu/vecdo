@@ -1,5 +1,6 @@
 import { type ChildProcessWithoutNullStreams, execFile, spawn } from 'node:child_process'
 import { accessSync, constants } from 'node:fs'
+import type { Socket } from 'node:net'
 import { homedir } from 'node:os'
 import { delimiter, join } from 'node:path'
 import { createInterface } from 'node:readline'
@@ -10,10 +11,28 @@ const LOGIN_TIMEOUT_MS = 5 * 60_000
 const STDERR_TAIL = 2_000
 
 /**
- * Waits until its input closes, then ends the process group of the CLI. The engine holds the other end of the input,
- * so agents do not keep working when the engine is killed.
+ * Starts the CLI only after its watcher, in the same process group. The watcher waits until fd 3 closes, whose other end
+ * only the engine holds, and then ends the group: politely first, then for sure, itself last. It ignores the polite end
+ * that it sends to its own group, holds none of the pipes of the CLI, and is no child of the CLI, which never has to wait
+ * for it. So a CLI never runs without its watcher, also when the engine is killed while it starts one, and agents do not
+ * keep working when the engine is gone.
  */
-const WATCHER = 'cat >/dev/null; kill -TERM "-$1"; sleep 3; kill -KILL "-$1"'
+export const START = [
+  '( (trap "" TERM; cat <&3 >/dev/null; kill -TERM 0; sleep 3; kill -KILL 0) & ) </dev/null >/dev/null 2>&1',
+  'exec 3<&-',
+  'exec "$0" "$@"',
+].join('\n')
+
+/** Whether a program can be started. A name without a folder is looked up in `PATH` when it starts. */
+function runnable(file: string): boolean {
+  if (!file.includes('/')) return true
+  try {
+    accessSync(file, constants.X_OK)
+    return true
+  } catch {
+    return false
+  }
+}
 
 /** A CLI that talks in lines. It and everything it starts share one process group. */
 export class AgentProcess {
@@ -25,7 +44,18 @@ export class AgentProcess {
 
   constructor(command: string[], { cwd, env }: { cwd: string; env: Record<string, string | undefined> }) {
     const [file = '', ...args] = command
-    const child = spawn(file, args, { cwd, env, detached: true, stdio: 'pipe' })
+    // A program that is not there is started as it is, so that it fails as it always did, with ENOENT.
+    const watched = runnable(file)
+    const child = (
+      watched
+        ? spawn('/bin/sh', ['-c', START, file, ...args], {
+            cwd,
+            env,
+            detached: true,
+            stdio: ['pipe', 'pipe', 'pipe', 'pipe'],
+          })
+        : spawn(file, args, { cwd, env, detached: true, stdio: 'pipe' })
+    ) as ChildProcessWithoutNullStreams
     this.#child = child
     this.lines = createInterface({ input: child.stdout })
     this.#closed = new Promise((resolve) => child.on('close', () => resolve()))
@@ -34,13 +64,11 @@ export class AgentProcess {
     child.stdin.on('error', () => {}) // the CLI can end while we write to it, `lines` reports that
     if (child.pid === undefined) return
 
-    const watcher = spawn('/bin/sh', ['-c', WATCHER, 'watcher', String(child.pid)], {
-      detached: true,
-      stdio: ['pipe', 'ignore', 'ignore'],
-    })
+    // The end of fd 3 that keeps the watcher waiting. Closing it, or the end of the engine, ends the group.
+    const alive = watched ? (child.stdio[3] as Socket | null) : null
+    alive?.on('error', () => {})
     child.on('exit', () => {
-      watcher.kill('SIGKILL')
-      watcher.stdin.destroy()
+      alive?.destroy()
       this.kill() // what the CLI started and left behind
       setTimeout(() => child.stdout.destroy(), 2 * KILL_AFTER_MS).unref()
     })
