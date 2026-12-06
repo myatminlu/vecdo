@@ -335,6 +335,20 @@ export class Store {
     return this.#projectChanged(id)
   }
 
+  /** A folder without git has one of its own now. Its tasks of before stay copies. */
+  connectGit(id: string, branch: string | null): Project {
+    this.#db.update(projects).set({ git: true, branch }).where(eq(projects.id, id)).run()
+    return this.#projectChanged(id)
+  }
+
+  /** The chats of a project that work or wait for the user now. */
+  busyChats(projectId: string): Chat[] {
+    const ids = new Set(this.listWorkspaces(projectId).map(({ id }) => id))
+    return this.listChats().filter(
+      ({ workspaceId, status }) => ids.has(workspaceId) && ['running', 'waiting'].includes(status),
+    )
+  }
+
   /** A task of the project was made or got a message, for "Recent". */
   #projectUsed(id: string): void {
     this.#db.update(projects).set({ usedAt: Date.now() }).where(eq(projects.id, id)).run()

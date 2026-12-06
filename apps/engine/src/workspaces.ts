@@ -1,5 +1,6 @@
 import { execFile, spawn } from 'node:child_process'
 import {
+  appendFileSync,
   chmodSync,
   existsSync,
   lstatSync,
@@ -15,6 +16,7 @@ import { homedir } from 'node:os'
 import { basename, dirname, join, posix, resolve, sep } from 'node:path'
 import { promisify } from 'node:util'
 import {
+  type Applied,
   type FileChange,
   type FileEntry,
   type Params,
@@ -164,51 +166,133 @@ export class Workspaces {
    * Puts what a task of a folder without git has changed into the folder, file by file. A file that the folder has
    * changed as well since the task started is only written when `keep` says so.
    */
-  apply(id: string, keep: Record<string, 'folder' | 'task'> = {}): Promise<Result<'workspace.apply'>> {
-    const workspace = this.#store.getWorkspace(id)
-    const project = this.#store.getProject(workspace.projectId)
-    if (project.git) {
-      throw new RequestError('invalid', `${project.name} is a repository: merge the branch ${workspace.branch} instead`)
-    }
+  apply(id: string, keep: Record<string, 'folder' | 'task'> = {}): Promise<Applied> {
+    const { workspace, project } = this.#copy(id)
     return this.#alone(project.id, async () => {
-      const history = await this.#history(project)
-      const now = await this.#snapshot(project, history, `Before ${workspace.name} was put into the folder`)
-      const task = await currentTree(workspace.path, join(this.#root, `.${workspace.id}.index`))
-      const base = workspace.base ?? now
-      const inFolder = filesOf(await git(history, 'ls-tree', '-r', '-z', '--full-tree', now))
-      const changed = diffOf(await git(history, 'diff-tree', '-r', '-z', '--no-renames', base, task))
+      const message = `Before ${workspace.name} was put into the folder`
+      const { history, now, changes } = await this.#plan(project, workspace, message)
+      const take: Written[] = []
       const conflicts: string[] = []
-      const take: typeof changed = []
-      for (const change of changed) {
-        const folder = inFolder.get(change.path)?.sha ?? null
-        if (folder === change.sha) continue // the folder has it like this already
-        if (keep[change.path] === 'folder') continue
-        if (folder === change.before || keep[change.path] === 'task') take.push(change)
-        else conflicts.push(change.path)
+      for (const { path, before, sha, mode, folder } of changes) {
+        if (folder === sha) continue // the folder has it like this already
+        if (keep[path] === 'folder') continue
+        if (folder === before || keep[path] === 'task') take.push({ path, sha, mode })
+        else conflicts.push(path)
       }
       if (conflicts.length > 0) return { written: [], removed: [], conflicts }
-      const written: string[] = []
-      const removed: string[] = []
-      for (const { path, sha, mode } of take) {
-        const file = resolve(project.path, path)
-        if (!file.startsWith(`${project.path}${sep}`)) continue
-        rmSync(file, { force: true })
-        if (sha === null) {
-          removed.push(path)
-          continue
-        }
-        await mkdir(dirname(file), { recursive: true })
-        const content = await blob(history, sha)
-        if (mode === '120000') symlinkSync(content.toString(), file)
-        else {
-          writeFileSync(file, content)
-          chmodSync(file, mode === '100755' ? 0o755 : 0o644)
-        }
-        written.push(path)
+      const done = await this.#write(project, history, take)
+      if (take.length > 0) {
+        const after = await this.#snapshot(project, history, `${workspace.name} was put into the folder`)
+        // So that it can be taken out again.
+        await git(history, 'update-ref', `${applied(workspace.id)}/before`, now)
+        await git(history, 'update-ref', `${applied(workspace.id)}/after`, after)
       }
-      if (take.length > 0) await this.#snapshot(project, history, `${workspace.name} was put into the folder`)
-      return { written, removed, conflicts: [] }
+      return { ...done, conflicts: [] }
     })
+  }
+
+  /**
+   * Takes the last apply of a task out of the folder: the files it wrote or removed get back what they were before. A file
+   * that was changed in the folder after it was put in is only written when `keep` says so.
+   */
+  unapply(id: string, keep: Record<string, 'folder' | 'before'> = {}): Promise<Applied> {
+    const { workspace, project } = this.#copy(id)
+    return this.#alone(project.id, async () => {
+      const history = await this.#history(project)
+      const ref = (which: string) =>
+        git(history, 'rev-parse', '--verify', '--quiet', `${applied(workspace.id)}/${which}`)
+      const [before, after] = await Promise.all([ref('before'), ref('after')]).catch(() => [null, null])
+      if (!before || !after) {
+        throw new RequestError('invalid', `Nothing of ${workspace.name} is in the folder to be taken out again`)
+      }
+      const now = await this.#snapshot(project, history, `Before ${workspace.name} was taken out of the folder`)
+      const inFolder = filesOf(await git(history, 'ls-tree', '-r', '-z', '--full-tree', now))
+      const take: Written[] = []
+      const conflicts: string[] = []
+      for (const change of diffOf(await git(history, 'diff-tree', '-r', '-z', '--no-renames', before, after))) {
+        const folder = inFolder.get(change.path)?.sha ?? null
+        if (folder === change.before) continue // as it was before already
+        if (keep[change.path] === 'folder') continue
+        if (folder === change.sha || keep[change.path] === 'before') {
+          take.push({ path: change.path, sha: change.before, mode: change.beforeMode })
+        } else conflicts.push(change.path)
+      }
+      if (conflicts.length > 0) return { written: [], removed: [], conflicts }
+      const done = await this.#write(project, history, take)
+      if (take.length > 0) await this.#snapshot(project, history, `${workspace.name} was taken out of the folder`)
+      await git(history, 'update-ref', '-d', `${applied(workspace.id)}/after`)
+      await git(history, 'update-ref', '-d', `${applied(workspace.id)}/before`)
+      return { ...done, conflicts: [] }
+    })
+  }
+
+  /**
+   * Gives a folder without git a git of its own, when the user says so. Its tasks so far stay copies. Nothing happens while
+   * a task of it works, or while tasks have changes that are not in the folder yet, unless `anyway`.
+   */
+  connectGit(id: string, anyway = false): Promise<Result<'project.connectGit'>> {
+    return this.#alone(id, async () => {
+      const project = this.#store.getProject(id)
+      if (project.git) return { project, left: [] }
+      if (this.#store.busyChats(id).length > 0) {
+        throw new RequestError('busy', `A task of ${project.name} works now. Connect git when it has ended.`)
+      }
+      const left: Result<'project.connectGit'>['left'] = []
+      for (const workspace of this.#store.listWorkspaces(id).filter(({ copy }) => copy)) {
+        // A task whose folder is gone has nothing left to put in.
+        const plan = await this.#plan(project, workspace, 'Before git was connected').catch(() => null)
+        const files = plan?.changes.filter(({ folder, sha }) => folder !== sha).map(({ path }) => path) ?? []
+        if (files.length > 0) left.push({ workspaceId: workspace.id, files })
+      }
+      if (left.length > 0 && !anyway) return { project, left }
+      await initGit(project)
+      return { project: this.#store.connectGit(id, await currentBranch(project.path)), left }
+    })
+  }
+
+  /** A task that works in a copy of a folder without git, with its project. */
+  #copy(id: string): { workspace: Workspace; project: Project } {
+    const workspace = this.#store.getWorkspace(id)
+    const project = this.#store.getProject(workspace.projectId)
+    if (!workspace.copy) {
+      throw new RequestError('invalid', `${project.name} is a repository: merge the branch ${workspace.branch} instead`)
+    }
+    return { workspace, project }
+  }
+
+  /** For each file a task has changed: its version before the task, in the task, and in the folder now. */
+  async #plan(project: Project, workspace: Workspace, message: string) {
+    const history = await this.#history(project)
+    const now = await this.#snapshot(project, history, message)
+    const task = await currentTree(workspace.path, join(this.#root, `.${workspace.id}.index`))
+    const inFolder = filesOf(await git(history, 'ls-tree', '-r', '-z', '--full-tree', now))
+    const changed = diffOf(await git(history, 'diff-tree', '-r', '-z', '--no-renames', workspace.base ?? now, task))
+    const changes = changed.map((change) => ({ ...change, folder: inFolder.get(change.path)?.sha ?? null }))
+    return { history, now, changes }
+  }
+
+  /** Writes files of Vecdo's history into the folder. `null` removes one. */
+  async #write(project: Project, history: string, files: Written[]): Promise<Omit<Applied, 'conflicts'>> {
+    const written: string[] = []
+    const removed: string[] = []
+    for (const { path, sha, mode } of files) {
+      const file = resolve(project.path, path)
+      if (!file.startsWith(`${project.path}${sep}`)) continue
+      rmSync(file, { force: true })
+      if (sha === null) {
+        removed.push(path)
+        continue
+      }
+      await mkdir(dirname(file), { recursive: true })
+      const content = await blob(history, sha)
+      if (mode === LINK) symlinkSync(content.toString(), file)
+      else {
+        writeFileSync(file, content)
+        chmodSync(file, mode === '100755' ? 0o755 : 0o644)
+      }
+      written.push(path)
+    }
+    return { written, removed }
   }
 
   /** The files that differ between two trees of the workspace. */
@@ -344,7 +428,7 @@ export class Workspaces {
       if (branch) await git(source, 'worktree', 'add', '--quiet', path, branch)
       else await git(source, 'worktree', 'add', '--quiet', '-b', own, path, start)
       const base = await git(path, 'rev-parse', 'HEAD')
-      return this.#store.addWorkspace({ id, projectId, name, branch: branch ?? own, path, base })
+      return this.#store.addWorkspace({ id, projectId, name, branch: branch ?? own, path, base, copy: !project.git })
     }
   }
 
@@ -407,6 +491,44 @@ export class Workspaces {
 
 /** The mode of a symbolic link in git. */
 const LINK = '120000'
+
+/** A file to write into the folder, `sha: null` to remove it. */
+type Written = { path: string; sha: string | null; mode: string }
+
+/** Where Vecdo's history of a folder keeps the last apply of a task, as the folder before and after it. */
+const applied = (workspaceId: string) => `refs/vecdo/applied/${workspaceId}`
+
+/** `git init` of a folder without git, and a first commit of it as it is, with the user's own git name. */
+async function initGit(project: Project): Promise<void> {
+  const top = await git(project.path, 'rev-parse', '--show-toplevel').catch(() => null)
+  if (top !== null && real(top) !== project.path) {
+    throw new RequestError(
+      'invalid',
+      `${project.path} is inside the repository ${top}. Add that one as a project instead.`,
+    )
+  }
+  if (top === null) await git(project.path, 'init', '--quiet')
+  // Packages and caches stay out, like in Vecdo's history of the folder, without a file in the folder.
+  const exclude = resolve(project.path, await git(project.path, 'rev-parse', '--git-path', 'info/exclude'))
+  const said = existsSync(exclude) ? readFileSync(exclude, 'utf8') : ''
+  if (!said.includes(LEFT_OUT_NOTE)) {
+    await mkdir(dirname(exclude), { recursive: true })
+    appendFileSync(exclude, `${said && !said.endsWith('\n') ? '\n' : ''}${LEFT_OUT_NOTE}\n${LEFT_OUT.join('\n')}\n`)
+  }
+  if (await git(project.path, 'rev-parse', '--verify', '--quiet', 'HEAD').catch(() => null)) return
+  await git(project.path, 'add', '--all')
+  await git(project.path, 'commit', '--quiet', '--allow-empty', '-m', 'First commit').catch((error: Error) => {
+    if (/identity unknown|tell me who you are|empty ident/i.test(error.message)) {
+      throw new RequestError(
+        'invalid',
+        'Git does not know your name yet. Set it with: git config --global user.name "Your Name" and git config --global user.email you@example.com',
+      )
+    }
+    throw error
+  })
+}
+
+const LEFT_OUT_NOTE = '# Left out by Vecdo when it connected git, like in its own history of this folder'
 
 /** The branch a folder of a repository is on, `null` when it is on none or is gone. */
 async function currentBranch(folder: string): Promise<string | null> {
@@ -473,14 +595,21 @@ function filesOf(listing: string): Map<string, { mode: string; sha: string }> {
 }
 
 /** The files that differ between two trees, from `git diff-tree -r -z --no-renames`. `null`: it is not there. */
-function diffOf(raw: string): { path: string; mode: string; before: string | null; sha: string | null }[] {
+function diffOf(raw: string) {
   const words = raw.split('\0')
-  const changes = []
+  const changes: { path: string; beforeMode: string; mode: string; before: string | null; sha: string | null }[] = []
   for (let n = 0; n < words.length - 1; n += 2) {
-    const [, , mode = '', before = '', sha = ''] = /^:(\d+) (\d+) (\w+) (\w+) /.exec(words[n] ?? '') ?? []
+    const [, beforeMode = '', mode = '', before = '', sha = ''] =
+      /^:(\d+) (\d+) (\w+) (\w+) /.exec(words[n] ?? '') ?? []
     const path = words[n + 1] ?? ''
     if (!path) continue
-    changes.push({ path, mode, before: NONE.test(before) ? null : before, sha: NONE.test(sha) ? null : sha })
+    changes.push({
+      path,
+      beforeMode,
+      mode,
+      before: NONE.test(before) ? null : before,
+      sha: NONE.test(sha) ? null : sha,
+    })
   }
   return changes
 }

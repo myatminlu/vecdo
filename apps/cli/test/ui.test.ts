@@ -1,6 +1,6 @@
 import { execFileSync } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -353,17 +353,27 @@ test('in a folder that cannot be a project, the user chooses one', async () => {
   await sees(/── fix-it ─+\s+❯ fix it\s+Echo Parrot/)
 })
 
-test('a folder without git works in copies, and /apply puts the changes of a task into it', async () => {
-  const { folder, open } = await setup()
+test('a folder without git works in copies, and /apply puts the changes of a task into it and takes them out', async () => {
+  const { folder, open, connect } = await setup()
   const plain = join(folder, 'notes')
   mkdirSync(plain)
   writeFileSync(join(plain, 'ideas.md'), 'Ideas\n')
-  const { sees, send } = await open({ in: plain })
+  const { sees, send } = await open({ in: plain, columns: 140 })
   await send('Hello')
-  await sees(wrapped('notes has no git, and Vecdo adds none. Each task works in a copy, and /apply puts its changes'))
+  await sees(
+    wrapped('notes has no git, and Vecdo adds none unless you say so (vecdo git connect). Each task works in a copy'),
+  )
   await sees('Done in')
   await send('/apply')
   await sees(wrapped('has all changes of this task already.'))
+  const [workspace] = await (await connect()).request('workspace.list', {})
+  writeFileSync(join(workspace?.path ?? '', 'plan.md'), 'Plan\n')
+  await send('/apply')
+  await sees(/Put into \S*notes: plan\.md/)
+  expect(existsSync(join(plain, 'plan.md'))).toBe(true)
+  await send('/apply undo')
+  await sees(/Removed from \S*notes: plan\.md/)
+  expect(existsSync(join(plain, 'plan.md'))).toBe(false)
 })
 
 test('work that was cut off is offered, and rules can be changed', async () => {

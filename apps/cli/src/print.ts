@@ -242,6 +242,16 @@ export function describeApplied(
   return [...lines.filter(Boolean), dim('What the folder was before is kept in the history of Vecdo.')].join('\n')
 }
 
+/** What taking the changes of a task out of its folder again did. For the terminal and the screen. */
+export function describeTakenOut({ written, removed }: { written: string[]; removed: string[] }, folder: string) {
+  if (written.length + removed.length === 0) return `${folder} is as it was before already.`
+  const lines = [
+    written.length > 0 && `Put back into ${folder} as before: ${written.join(', ')}`,
+    removed.length > 0 && `Removed from ${folder}: ${removed.join(', ')}`,
+  ]
+  return lines.filter(Boolean).join('\n')
+}
+
 /** When agents ask the user first. For the terminal and the screen. */
 export function describeAsking(askBefore: Settings['askBefore']): string {
   const line = (on: boolean, what: string, key: string) =>

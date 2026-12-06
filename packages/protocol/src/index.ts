@@ -415,9 +415,23 @@ export const Workspace = z.object({
   path: z.string(),
   /** The commit it started from. `null` for workspaces of older versions. */
   base: z.string().nullable(),
+  /**
+   * A copy of a folder without git, from Vecdo's own history of it: `workspace.apply` puts its changes into the folder.
+   * It stays one when the folder gets git later.
+   */
+  copy: z.boolean(),
   createdAt: z.int(),
 })
 export type Workspace = z.infer<typeof Workspace>
+
+/** What putting a task into its folder, or taking it out again, has done. */
+export const Applied = z.object({
+  written: z.array(z.string()),
+  removed: z.array(z.string()),
+  /** Changed in the folder as well. Nothing was written while there is one. */
+  conflicts: z.array(z.string()),
+})
+export type Applied = z.infer<typeof Applied>
 
 /** A file or folder in one folder of a task. */
 export const FileEntry = z.object({
@@ -669,6 +683,20 @@ export const methods = {
   /** The local branches of a repository, newest first. None for a folder without git. */
   'project.branches': { params: z.object({ projectId: Id }), result: z.array(ProjectBranch) },
   /**
+   * Gives a folder without git a git of its own, when the user says so: `git init` and a first commit with their own git
+   * name, without packages like `node_modules`. New tasks then get branches; those of before stay copies, which
+   * `workspace.apply` can still put into the folder. Nothing happens while a task of the folder runs. Nothing happens
+   * either while tasks have changes that are not in the folder yet: `left` names them and their files, so that a client can
+   * ask to put them in first, or to connect `anyway`.
+   */
+  'project.connectGit': {
+    params: z.object({ id: Id, anyway: z.boolean().optional() }),
+    result: z.object({
+      project: Project,
+      left: z.array(z.object({ workspaceId: Id, files: z.array(z.string()) })),
+    }),
+  },
+  /**
    * Makes a new branch and folder for a task, from the branch the project is on now, or from `from`. With `branch` the
    * task goes on with a branch that is there already, in a folder of its own, and makes no new one. Git lets only one
    * folder have a branch, so one that is checked out somewhere is refused, with the folder that has it. A folder without
@@ -730,7 +758,16 @@ export const methods = {
    */
   'workspace.apply': {
     params: z.object({ id: Id, keep: z.record(z.string(), z.enum(['folder', 'task'])).optional() }),
-    result: z.object({ written: z.array(z.string()), removed: z.array(z.string()), conflicts: z.array(z.string()) }),
+    result: Applied,
+  },
+  /**
+   * Takes the last `workspace.apply` of a task out of the folder again: the files it wrote or removed get back what they
+   * were before. A file that was changed in the folder after it was put in is a conflict, and nothing is written while one
+   * is open: `keep` says for each which version stays, the one in the folder or the one from `before`.
+   */
+  'workspace.unapply': {
+    params: z.object({ id: Id, keep: z.record(z.string(), z.enum(['folder', 'before'])).optional() }),
+    result: Applied,
   },
   'chat.create': { params: z.object({ id: Id, workspaceId: Id, title: Name }), result: Chat },
   /** Without `workspaceId` the chats of all projects. */

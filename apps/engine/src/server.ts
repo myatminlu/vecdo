@@ -132,6 +132,7 @@ class Connection implements Viewer {
       'project.add': (params) => workspaces.addProject(params),
       'project.list': () => workspaces.listProjects(),
       'project.branches': ({ projectId }) => workspaces.branches(projectId),
+      'project.connectGit': ({ id, anyway }) => workspaces.connectGit(id, anyway),
       'workspace.create': (params) => workspaces.create(params),
       'workspace.list': ({ projectId }) => store.listWorkspaces(projectId),
       'workspace.changes': ({ id }) => workspaces.changes(id),
@@ -139,6 +140,7 @@ class Connection implements Viewer {
       'workspace.files': ({ id, path }) => workspaces.files(id, path),
       'workspace.read': ({ id, path }) => workspaces.read(id, path),
       'workspace.apply': ({ id, keep }) => workspaces.apply(id, keep),
+      'workspace.unapply': ({ id, keep }) => workspaces.unapply(id, keep),
       'terminal.open': (params) => terminals.open(params, this),
       'terminal.write': ({ id, data }) => {
         terminals.write(id, data)
