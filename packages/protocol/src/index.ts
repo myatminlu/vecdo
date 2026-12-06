@@ -672,7 +672,10 @@ export const methods = {
   /** What the user types, keys like ctrl+c as their characters. */
   'terminal.write': { params: z.object({ id: Id, data: z.string().min(1).max(100_000) }), result: z.object({}) },
   'terminal.resize': { params: z.object({ id: Id, cols: TerminalSize, rows: TerminalSize }), result: z.object({}) },
-  /** Ends the shell, and clients hear `terminal.exited`. Closing one that has ended does nothing. */
+  /**
+   * Ends the shell with a hangup, and kills it when it has not ended 3 seconds later. Clients hear `terminal.exited`.
+   * Closing one that has ended does nothing.
+   */
   'terminal.close': { params: z.object({ id: Id }), result: z.object({}) },
   /**
    * Puts what a task of a folder without git has changed into the folder: only the files it changed. A file that was
@@ -798,7 +801,7 @@ export const ServerMessage = z.discriminatedUnion('type', [
   z.object({ type: z.literal('change'), change: Change }),
   /** What a terminal shows, for the clients that have opened it. */
   z.object({ type: z.literal('terminal.output'), id: Id, data: z.string() }),
-  /** The shell of a terminal has ended. `exitCode` is `null` when a signal ended it, like `terminal.close` does. */
+  /** The shell of a terminal has ended. `exitCode` is `null` when it was closed with `terminal.close` or a signal ended it. */
   z.object({ type: z.literal('terminal.exited'), id: Id, exitCode: z.int().nullable() }),
 ])
 export type ServerMessage = z.infer<typeof ServerMessage>

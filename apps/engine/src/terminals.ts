@@ -15,6 +15,8 @@ const BEHIND_BYTES = 1024 * 1024
 const CATCH_UP_MS = 50
 /** A terminal that no client has open ends after this, so a lost connection can come back to it. */
 const ALONE_MS = 10 * 60_000
+/** A shell that does not end on the hangup of a close is killed after this. */
+const KILL_AFTER_MS = 3_000
 
 /** A client that has terminals open. */
 export interface Viewer {
@@ -33,6 +35,9 @@ interface Terminal {
   gathering: NodeJS.Timeout | null
   waiting: NodeJS.Timeout | null
   alone: NodeJS.Timeout | null
+  /** Set by `close`. Clients then hear that it was closed, whatever the shell does on the hangup. */
+  closing: NodeJS.Timeout | null
+  ended: Promise<void>
 }
 
 /** The shell of the user, as a login shell, which reads the profile of the user like a terminal app does. */
@@ -80,9 +85,16 @@ export class Terminals {
     this.#get(id).pty.resize(cols, rows)
   }
 
-  /** Ends the shell. Clients hear `terminal.exited`. Closing one that has ended already does nothing. */
+  /**
+   * Ends the shell with a hangup, like closing a terminal window does, and kills it when it does not end by itself. Clients
+   * hear `terminal.exited` without an exit code. Closing one that has ended already does nothing.
+   */
   close(id: string): void {
-    this.#open.get(id)?.pty.kill()
+    const terminal = this.#open.get(id)
+    if (!terminal || terminal.closing) return
+    terminal.closing = setTimeout(() => terminal.pty.kill('SIGKILL'), KILL_AFTER_MS)
+    terminal.closing.unref()
+    terminal.pty.kill()
   }
 
   /** A client has gone. Its terminals keep running for a while, so that it can open them again. */
@@ -94,9 +106,17 @@ export class Terminals {
     }
   }
 
-  /** When the engine stops. */
-  closeAll(): void {
+  /** When the engine stops. Waits until every shell has ended, so that none is left behind. */
+  async closeAll(): Promise<void> {
+    const ended = [...this.#open.values()].map((terminal) => terminal.ended)
     for (const id of this.#open.keys()) this.close(id)
+    let timer: NodeJS.Timeout | undefined
+    // In case a shell is not even ended by the kill.
+    const late = new Promise<void>((resolve) => {
+      timer = setTimeout(resolve, KILL_AFTER_MS + 2_000)
+    })
+    await Promise.race([Promise.all(ended), late])
+    clearTimeout(timer)
   }
 
   #get(id: string): Terminal {
@@ -109,9 +129,13 @@ export class Terminals {
     if (!existsSync(cwd)) throw new RequestError('not_found', `The folder of this task is gone: ${cwd}`)
     const [file = '/bin/sh', ...args] = this.#shell
     const pty = spawn(file, args, { name: 'xterm-256color', cols, rows, cwd, env: environment() })
+    let end = () => {}
     const terminal: Terminal = {
       ...{ pty, workspaceId, recent: '', unsent: '', viewers: new Set<Viewer>() },
-      ...{ gathering: null, waiting: null, alone: null },
+      ...{ gathering: null, waiting: null, alone: null, closing: null },
+      ended: new Promise<void>((resolve) => {
+        end = resolve
+      }),
     }
     this.#open.set(id, terminal)
     pty.onData((data) => {
@@ -121,9 +145,12 @@ export class Terminals {
     })
     pty.onExit(({ exitCode, signal }) => {
       this.#flush(id, terminal)
-      for (const timer of [terminal.gathering, terminal.waiting, terminal.alone]) if (timer) clearTimeout(timer)
+      const timers = [terminal.gathering, terminal.waiting, terminal.alone, terminal.closing]
+      for (const timer of timers) if (timer) clearTimeout(timer)
       this.#open.delete(id)
-      for (const viewer of terminal.viewers) viewer.exited(id, signal ? null : exitCode)
+      // A shell like zsh ends with a code of its own on the hangup of a close.
+      for (const viewer of terminal.viewers) viewer.exited(id, terminal.closing || signal ? null : exitCode)
+      end()
     })
     return terminal
   }

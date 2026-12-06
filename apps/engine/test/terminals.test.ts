@@ -20,12 +20,12 @@ const alive = (pid: number) => {
 }
 
 /** An engine whose terminals run /bin/sh, so that no profile of this computer changes what they show. */
-async function setup({ aloneMs }: { aloneMs?: number } = {}) {
+async function setup({ aloneMs, shell = ['/bin/sh'] }: { aloneMs?: number; shell?: string[] } = {}) {
   const echo = echoAdapter({ delayMs: 0 })
   const engine = await startEngine(
     join(temporaryFolder(), 'data'),
     { echo, claude: echo, codex: echo, antigravity: echo },
-    { terminals: { shell: ['/bin/sh'], aloneMs } },
+    { terminals: { shell, aloneMs } },
   )
   onTestFinished(() => engine.close())
   const viewer = async () => {
@@ -135,4 +135,35 @@ test('a terminal that no client has open ends after a while, and one needs a tas
   await expect(
     second.client.request('terminal.open', { id: randomUUID(), workspaceId: gone.id, cols: 1, rows: 24 }),
   ).rejects.toMatchObject({ code: 'invalid' })
+})
+
+/** A shell that does something of its own on the hangup of a close, and says its number when it is ready. */
+const onHangup = (action: string) => [
+  '/bin/sh',
+  '-c',
+  `trap '${action}' HUP; echo "ready $$"; while :; do sleep 0.1; done`,
+]
+
+test('a closed terminal is reported as closed, also when its shell ends with a code of its own', async () => {
+  // Like zsh, which ends with 1 on a hangup.
+  const { first, task } = await setup({ shell: onHangup('exit 1') })
+  const { id } = await open(first.client, (await task()).id)
+  await until(() => expect(first.shown(id)).toMatch(/ready \d+/))
+  await first.client.request('terminal.close', { id })
+  await until(() => expect(first.exits).toEqual([{ type: 'terminal.exited', id, exitCode: null }]))
+})
+
+test('a shell that ignores the hangup is killed, when it is closed and when the engine stops', async () => {
+  const { engine, first, task } = await setup({ shell: onHangup('') })
+  const workspace = await task()
+  const closed = await open(first.client, workspace.id)
+  const pid = Number(await until(() => /ready (\d+)/.exec(first.shown(closed.id))?.[1] ?? Promise.reject()))
+  await first.client.request('terminal.close', { id: closed.id })
+  await until(() => expect(first.exits).toEqual([{ type: 'terminal.exited', id: closed.id, exitCode: null }]))
+  expect(alive(pid)).toBe(false)
+
+  const last = await open(first.client, workspace.id)
+  const lastPid = Number(await until(() => /ready (\d+)/.exec(first.shown(last.id))?.[1] ?? Promise.reject()))
+  await engine.close()
+  expect(alive(lastPid)).toBe(false) // gone before the engine has stopped
 })
