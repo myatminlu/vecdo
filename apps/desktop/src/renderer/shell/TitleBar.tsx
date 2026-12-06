@@ -1,5 +1,6 @@
 import iconBranch from '../assets/icon-branch-14.svg'
 import iconMore from '../assets/icon-more.svg'
+import iconPanelLeft from '../assets/icon-panel-left.svg'
 import iconPanelRight from '../assets/icon-panel-right.svg'
 import { Icon } from '../parts/parts.tsx'
 import styles from './TitleBar.module.css'
@@ -13,12 +14,19 @@ export type TitleBarProps =
   ) & {
     /** The tool panel of a task: the panel button opens and closes it, and is lit while it is open. */
     panel?: { open: boolean; onToggle: () => void }
+    /** While the sidebar is hidden: a button that shows it, after the buttons of macOS. */
+    sidebar?: { macOS: boolean; onShow: () => void }
   }
 
 /** Title bar of the design: the bar above the panel. The window moves by it, like by the bar of the sidebar. */
 export function TitleBar(props: TitleBarProps) {
   return (
-    <header className={styles.bar}>
+    <header className={props.sidebar?.macOS ? styles.barAlone : styles.bar}>
+      {props.sidebar && (
+        <button type="button" className={styles.action} aria-label="Show the sidebar" onClick={props.sidebar.onShow}>
+          <Icon src={iconPanelLeft} />
+        </button>
+      )}
       {props.kind === 'task' ? (
         <>
           <Icon src={props.projectIcon} />

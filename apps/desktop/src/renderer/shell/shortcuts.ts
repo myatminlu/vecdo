@@ -1,0 +1,58 @@
+import type { KeyPress } from '../panel/tools.ts'
+
+// The keys of the app: ⌘ on a Mac and Ctrl elsewhere. The tools of the panel have their own, in panel/tools.ts.
+
+export type Shortcut =
+  | 'new'
+  | 'search'
+  | 'settings'
+  | 'decisions'
+  | 'sidebar'
+  | 'focus'
+  | 'stop'
+  | 'previousTab'
+  | 'nextTab'
+  | { tab: number }
+
+/** What a key press does, or `null`. By the place of a key too, for a keyboard that writes another script, like Burmese. */
+export function shortcutOf(event: KeyPress, mac: boolean): Shortcut | null {
+  const command = mac ? event.metaKey && !event.ctrlKey : event.ctrlKey && !event.metaKey
+  if (!command || event.altKey) return null
+  const is = (letter: string) => event.key.toLowerCase() === letter || event.code === `Key${letter.toUpperCase()}`
+  if (event.shiftKey) {
+    if (event.code === 'BracketLeft' || event.key === '{') return 'previousTab'
+    if (event.code === 'BracketRight' || event.key === '}') return 'nextTab'
+    return null
+  }
+  if (is('n')) return 'new'
+  if (is('k')) return 'search'
+  if (is('i')) return 'decisions'
+  if (is('b')) return 'sidebar'
+  if (is('l')) return 'focus'
+  if (event.code === 'Comma' || event.key === ',') return 'settings'
+  if (event.code === 'Period' || event.key === '.') return 'stop'
+  const digit = /^Digit([1-9])$/.exec(event.code)?.[1] ?? (/^[1-9]$/.test(event.key) ? event.key : null)
+  return digit ? { tab: Number(digit) } : null
+}
+
+/** Every key of the app, for Settings, Keyboard shortcuts: `keys` as on a Mac, with ⌘ for Ctrl elsewhere. */
+export const SHORTCUTS: { name: string; keys: string }[] = [
+  { name: 'New conversation', keys: '⌘N' },
+  { name: 'Search tasks, projects and what was said', keys: '⌘K' },
+  { name: 'Decision Box', keys: '⌘I' },
+  { name: 'Settings', keys: '⌘,' },
+  { name: 'Show or hide the sidebar', keys: '⌘B' },
+  { name: 'Open the first to the ninth tab', keys: '⌘1 – ⌘9' },
+  { name: 'Previous and next tab', keys: '⇧⌘[ and ⇧⌘]' },
+  { name: 'Write a message', keys: '⌘L' },
+  { name: 'Send it', keys: 'Return' },
+  { name: 'A new line in it', keys: '⇧Return' },
+  { name: 'Stop the agent', keys: '⌘.' },
+  { name: 'Changes', keys: '⇧⌘D' },
+  { name: 'Files', keys: '⇧⌘F' },
+  { name: 'Terminal', keys: '⌘J' },
+]
+
+/** The keys as this computer writes them: Ctrl+ instead of ⌘ outside a Mac. */
+export const keysOf = (keys: string, mac: boolean) =>
+  mac ? keys : keys.replace(/⇧⌘/g, 'Ctrl+Shift+').replace(/⌘/g, 'Ctrl+').replace(/⇧/g, 'Shift+')

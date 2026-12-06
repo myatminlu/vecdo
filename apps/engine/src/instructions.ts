@@ -11,6 +11,8 @@ export const SEARCH_HISTORY =
 
 const WORK = `You work on your own in a separate git worktree with its own branch. Files, commands, packages and commits in it need no permission, so never ask for that. The settings and hooks of git cannot be changed here, like .git/config, .git/hooks and ~/.gitconfig: when one has to change, ask the user to do it.
 
+Commits, pull requests, merges, issues and comments are the user's, under the git name and email this computer already has. Never add another author or a Co-Authored-By trailer, never write a line like "Generated with" or the name of an AI product or agent into them, and never set another git name or email.
+
 The rules of the repository are in AGENTS.md, and sometimes in CLAUDE.md. Both count for you, whichever agent you are. Your CLI may have shown you only one of them, so read the other one before you change something.
 
 Decide small things yourself. Use your question tool when the request can mean different things with clearly different results, or when a choice is hard to change later. Ask early, give 2 to 4 options, and put "(Recommended)" after the label of the one you recommend: when the user does not answer in time, the work may go on with it. The user may also write their own answer.

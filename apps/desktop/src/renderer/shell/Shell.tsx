@@ -1,5 +1,5 @@
 import type { EngineClient } from '@vecdo/client'
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { AccountsPage } from '../accounts/AccountsPage.tsx'
 import iconFolder from '../assets/icon-folder.svg'
 import iconInbox from '../assets/icon-inbox.svg'
@@ -18,19 +18,25 @@ import { GeneralPage, WhenToAskPage } from '../settings/GeneralPages.tsx'
 import { NotificationsPage } from '../settings/NotificationsPage.tsx'
 import type { SettingsPage } from '../settings/plan.ts'
 import { SettingsSidebar } from '../settings/SettingsSidebar.tsx'
+import { ShortcutsPage } from '../settings/ShortcutsPage.tsx'
 import { SkillsPage } from '../settings/SkillsPage.tsx'
 import { EngineState, useEngineData } from '../state/engine-state.ts'
 import { TaskView } from '../task/TaskView.tsx'
 import { type Route, tasksOf, withoutTab, withTab } from './plan.ts'
 import styles from './Shell.module.css'
 import { Sidebar } from './Sidebar.tsx'
+import { shortcutOf } from './shortcuts.ts'
 import { TitleBar, type TitleBarProps } from './TitleBar.tsx'
 
 const messageOf = (error: unknown) => (error instanceof Error ? error.message : String(error))
 
+/** Whether the sidebar is hidden, kept on this computer like the folded projects. */
+const SIDEBAR_KEY = 'vecdo.sidebar'
+
 const SETTINGS_TITLES: Record<SettingsPage, string> = {
   general: 'General',
   notifications: 'Notifications',
+  shortcuts: 'Keyboard shortcuts',
   agents: 'Agents',
   skills: 'Skills and tools',
   when: 'When to ask',
@@ -47,6 +53,12 @@ export function Shell({ client }: { client: EngineClient }) {
   const [panel, setPanel] = useState<PanelState>(PANEL_START)
   const [searching, setSearching] = useState(false)
   const [problem, setProblem] = useState<string | null>(null)
+  const [sidebar, setSidebar] = useState(() => localStorage.getItem(SIDEBAR_KEY) !== 'hidden')
+  const toggleSidebar = () =>
+    setSidebar((open) => {
+      localStorage.setItem(SIDEBAR_KEY, open ? 'hidden' : 'shown')
+      return !open
+    })
 
   useEffect(() => {
     state.start().catch((error: unknown) => setProblem(messageOf(error)))
@@ -68,20 +80,6 @@ export function Shell({ client }: { client: EngineClient }) {
     window.addEventListener('keydown', keys, true)
     return () => window.removeEventListener('keydown', keys, true)
   }, [inTask, mac])
-
-  // ⌘K opens Search from anywhere, and closes it again.
-  useEffect(() => {
-    const keys = (event: KeyboardEvent) => {
-      const command = mac ? event.metaKey && !event.ctrlKey : event.ctrlKey && !event.metaKey
-      if (!command || event.altKey || event.shiftKey) return
-      if (event.key.toLowerCase() !== 'k' && event.code !== 'KeyK') return
-      event.preventDefault()
-      event.stopPropagation()
-      setSearching((open) => !open)
-    }
-    window.addEventListener('keydown', keys, true)
-    return () => window.removeEventListener('keydown', keys, true)
-  }, [mac])
 
   const tasks = tasksOf(data.workspaces, data.chats)
   const task = route.kind === 'task' ? tasks.find(({ workspace }) => workspace.id === route.workspaceId) : undefined
@@ -113,6 +111,34 @@ export function Shell({ client }: { client: EngineClient }) {
 
   useNotifications(state, data, go)
 
+  // The keys of the app, from anywhere. Writing a message and stopping belong to the task, which handles them.
+  const latest = useRef({ go, route, tabs, project, toggleSidebar })
+  latest.current = { go, route, tabs, project, toggleSidebar }
+  useEffect(() => {
+    const keys = (event: KeyboardEvent) => {
+      const shortcut = shortcutOf(event, mac)
+      if (!shortcut || shortcut === 'focus' || shortcut === 'stop') return
+      event.preventDefault()
+      event.stopPropagation()
+      const { go: open, route: now, tabs: opened, project: current, toggleSidebar: toggle } = latest.current
+      const at = now.kind === 'task' ? opened.indexOf(now.workspaceId) : -1
+      const tab = (index: number) => {
+        const workspaceId = opened[(index + opened.length) % opened.length]
+        if (workspaceId) open({ kind: 'task', workspaceId })
+      }
+      if (shortcut === 'search') setSearching((open) => !open)
+      else if (shortcut === 'new') open({ kind: 'new', projectId: current?.id ?? null })
+      else if (shortcut === 'settings') open({ kind: 'settings', page: 'general' })
+      else if (shortcut === 'decisions') open({ kind: 'decisions' })
+      else if (shortcut === 'sidebar') toggle()
+      else if (shortcut === 'previousTab') tab(at - 1)
+      else if (shortcut === 'nextTab') tab(at + 1)
+      else if (opened[shortcut.tab - 1]) tab(shortcut.tab - 1)
+    }
+    window.addEventListener('keydown', keys, true)
+    return () => window.removeEventListener('keydown', keys, true)
+  }, [mac])
+
   const close = (workspaceId: string) => {
     const after = withoutTab(tabs, workspaceId)
     setTabs(after.tabs)
@@ -142,18 +168,24 @@ export function Shell({ client }: { client: EngineClient }) {
           onBack={() => go(beforeSettings)}
         />
       ) : (
-        <Sidebar
-          data={data}
-          tasks={tasks}
-          route={route}
-          macOS={mac}
-          onRoute={go}
-          onAddProject={addProject}
-          onSearch={() => setSearching(true)}
-        />
+        sidebar && (
+          <Sidebar
+            data={data}
+            tasks={tasks}
+            route={route}
+            macOS={mac}
+            onRoute={go}
+            onAddProject={addProject}
+            onSearch={() => setSearching(true)}
+            onHide={toggleSidebar}
+          />
+        )
       )}
       <div className={styles.main}>
-        <TitleBar {...title} />
+        <TitleBar
+          {...title}
+          sidebar={sidebar || route.kind === 'settings' ? undefined : { macOS: mac, onShow: toggleSidebar }}
+        />
         <main className={styles.panel}>
           {problem && <p className={styles.problem}>{problem}</p>}
           {route.kind === 'new' && data.loaded && (
@@ -186,6 +218,7 @@ export function Shell({ client }: { client: EngineClient }) {
             <SkillsPage state={state} data={data} />
           )}
           {route.kind === 'settings' && route.page === 'notifications' && <NotificationsPage />}
+          {route.kind === 'settings' && route.page === 'shortcuts' && <ShortcutsPage />}
           {route.kind === 'settings' && data.settings && route.page === 'when' && (
             <WhenToAskPage state={state} settings={data.settings} />
           )}

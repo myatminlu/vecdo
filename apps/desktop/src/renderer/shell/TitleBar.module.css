@@ -11,6 +11,12 @@
   user-select: none;
 }
 
+/* Without the sidebar the buttons of macOS are in the title bar. */
+.barAlone {
+  composes: bar;
+  padding-left: 84px;
+}
+
 .parent {
   composes: ui quiet from "../type.module.css";
   flex: none;

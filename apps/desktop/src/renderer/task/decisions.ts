@@ -1,4 +1,5 @@
 import { type Decision, PERMISSION } from '@vecdo/protocol'
+import { withoutFolder } from './transcript.ts'
 
 // How a decision of the engine is drawn, without React, so that tests can check it.
 
@@ -8,6 +9,21 @@ export const SCOPES = [
   { label: 'For this task', answer: PERMISSION.forTask },
   { label: 'Always in this project', answer: PERMISSION.always },
 ] as const
+
+/** How much of a long command a permission shows at first. The rest opens with "Show all". */
+const START_LINES = 6
+const START_CHARS = 600
+
+/**
+ * The command of a permission, without the folder of the task. A long one, like a heredoc with the text of a pull
+ * request, starts with its first lines.
+ */
+export function commandOf(detail: string, folder: string | null) {
+  const text = withoutFolder(detail, folder)
+  const lines = text.split('\n')
+  const start = lines.slice(0, START_LINES).join('\n').slice(0, START_CHARS)
+  return { text, lines: lines.length, start: `${start}…`, cut: start.length < text.length }
+}
 
 /** What the footer of a permission says, before anything has happened. */
 export const NOTHING_YET: Partial<Record<Decision['category'], string>> = {

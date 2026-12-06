@@ -91,7 +91,7 @@ export class ClaudeAdapter implements AgentAdapter {
         ...['--permission-mode', 'bypassPermissions', '--permission-prompt-tool', 'stdio'],
         ...[
           '--settings',
-          JSON.stringify({ ...SAFE, permissions: { ask: ['Bash'] }, ...keySetting(input.key?.command) }),
+          JSON.stringify({ ...SAFE, ...UNSIGNED, permissions: { ask: ['Bash'] }, ...keySetting(input.key?.command) }),
         ],
         // A second net. The engine counts what all tasks spend and stops them earlier.
         ...(input.key ? ['--max-budget-usd', String(input.key.left)] : []),
@@ -252,6 +252,12 @@ const oneLine = (text: string) => text.replace(/\s+/g, ' ').trim()
  * settings of the repository still count, so only trusted repositories belong in Vecdo, as in Claude Code itself.
  */
 const SAFE = { env: { ANTHROPIC_BASE_URL: 'https://api.anthropic.com' } }
+
+/**
+ * Commits and pull requests are the user's, under their own git name: without the trailer and the line of Claude Code.
+ * `includeCoAuthoredBy` for versions before `attribution`.
+ */
+const UNSIGNED = { attribution: { commit: '', pr: '', sessionUrl: false }, includeCoAuthoredBy: false }
 
 /** The key comes from the environment, because other programs can see the arguments. */
 const hubConfig = (url: string) => ({

@@ -33,6 +33,18 @@
   flex: 1;
 }
 
+.hide {
+  flex: none;
+  display: flex;
+  padding: 4px;
+  border-radius: 6px;
+  -webkit-app-region: no-drag;
+}
+
+.sidebar .hide:hover {
+  background: var(--bg-control);
+}
+
 /* Every row is a button; they all look like the design until they are pointed at. */
 .sidebar button {
   border: none;
@@ -266,11 +278,12 @@
   background: var(--line-card);
 }
 
+/* The tasks of a project: one line each, the whole title on hover, a dot while one runs or waits. */
 .tasks {
   display: flex;
   flex-direction: column;
-  gap: 2px;
-  padding-left: 40px;
+  gap: 1px;
+  padding-left: 26px;
 }
 
 .task {
@@ -278,9 +291,39 @@
   align-items: center;
   gap: 8px;
   width: 100%;
-  min-height: 32px;
-  padding: 6px 10px 6px 0;
+  height: 32px;
+  padding: 0 10px 0 8px;
   border-radius: var(--radius-small);
+}
+
+.dotNone,
+.dotRunning,
+.dotWaiting {
+  flex: none;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+}
+
+.dotRunning {
+  background: var(--status-running);
+  animation: breathe 1.6s ease-in-out infinite;
+}
+
+.dotWaiting {
+  background: var(--status-waiting);
+}
+
+@keyframes breathe {
+  50% {
+    opacity: 0.4;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .dotRunning {
+    animation: none;
+  }
 }
 
 .sidebar .selectedTask,
@@ -289,13 +332,13 @@
 }
 
 .taskTitle {
-  composes: ui soft from "../type.module.css";
+  composes: ui soft cut from "../type.module.css";
   flex: 1;
   min-width: 0;
-  display: -webkit-box;
-  -webkit-box-orient: vertical;
-  -webkit-line-clamp: 2;
-  overflow: hidden;
+}
+
+.selectedTask .taskTitle {
+  color: var(--text-main);
 }
 
 .running {

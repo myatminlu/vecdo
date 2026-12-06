@@ -43,6 +43,7 @@ export function Sidebar({
   onRoute,
   onAddProject,
   onSearch,
+  onHide,
 }: {
   data: EngineData
   tasks: Task[]
@@ -51,6 +52,8 @@ export function Sidebar({
   onRoute: (route: Route) => void
   onAddProject: () => void
   onSearch: () => void
+  /** Hides the sidebar, until the button of the title bar or ⌘B shows it again. */
+  onHide: () => void
 }) {
   const [closed, setClosed] = useState(readClosed)
   const [projectsOpen, setProjectsOpen] = useState(true)
@@ -71,7 +74,9 @@ export function Sidebar({
       <div className={styles.windowBar}>
         {macOS && <span className={styles.windowButtons} />}
         <p className={styles.appName}>Vecdo</p>
-        <Icon src={iconPanelLeft} />
+        <button type="button" className={styles.hide} aria-label="Hide the sidebar" title="⌘B" onClick={onHide}>
+          <Icon src={iconPanelLeft} />
+        </button>
       </div>
 
       <div className={styles.mainMenu}>
@@ -228,9 +233,15 @@ function ProjectRows({
             <button
               key={workspace.id}
               type="button"
+              title={chat.title}
               className={`${styles.task} ${selected === workspace.id ? styles.selectedTask : ''}`}
               onClick={() => onRoute({ kind: 'task', workspaceId: workspace.id })}
             >
+              <span
+                className={
+                  chat.status === 'waiting' ? styles.dotWaiting : isRunning(chat) ? styles.dotRunning : styles.dotNone
+                }
+              />
               <span className={styles.taskTitle}>{chat.title}</span>
               <span className={isRunning(chat) ? styles.running : styles.time}>{ago(chat.updatedAt)}</span>
             </button>
