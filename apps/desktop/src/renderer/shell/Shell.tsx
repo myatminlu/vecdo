@@ -11,6 +11,7 @@ import { DecisionsPage } from '../decisions/DecisionsPage.tsx'
 import { bridge } from '../engine.ts'
 import { NewConversation } from '../new-conversation/NewConversation.tsx'
 import { PANEL_START, type PanelState, shortcutTool, toggleTool } from '../panel/tools.ts'
+import { SearchBox } from '../search/SearchBox.tsx'
 import { AgentsPage } from '../settings/AgentsPage.tsx'
 import { GeneralPage, WhenToAskPage } from '../settings/GeneralPages.tsx'
 import type { SettingsPage } from '../settings/plan.ts'
@@ -35,6 +36,7 @@ export function Shell({ client }: { client: EngineClient }) {
   const [beforeSettings, setBeforeSettings] = useState<Route>({ kind: 'new', projectId: null })
   const [tabs, setTabs] = useState<string[]>([])
   const [panel, setPanel] = useState<PanelState>(PANEL_START)
+  const [searching, setSearching] = useState(false)
   const [problem, setProblem] = useState<string | null>(null)
 
   useEffect(() => {
@@ -57,6 +59,20 @@ export function Shell({ client }: { client: EngineClient }) {
     window.addEventListener('keydown', keys, true)
     return () => window.removeEventListener('keydown', keys, true)
   }, [inTask, mac])
+
+  // ⌘K opens Search from anywhere, and closes it again.
+  useEffect(() => {
+    const keys = (event: KeyboardEvent) => {
+      const command = mac ? event.metaKey && !event.ctrlKey : event.ctrlKey && !event.metaKey
+      if (!command || event.altKey || event.shiftKey) return
+      if (event.key.toLowerCase() !== 'k' && event.code !== 'KeyK') return
+      event.preventDefault()
+      event.stopPropagation()
+      setSearching((open) => !open)
+    }
+    window.addEventListener('keydown', keys, true)
+    return () => window.removeEventListener('keydown', keys, true)
+  }, [mac])
 
   const tasks = tasksOf(data.workspaces, data.chats)
   const task = route.kind === 'task' ? tasks.find(({ workspace }) => workspace.id === route.workspaceId) : undefined
@@ -115,7 +131,15 @@ export function Shell({ client }: { client: EngineClient }) {
           onBack={() => go(beforeSettings)}
         />
       ) : (
-        <Sidebar data={data} tasks={tasks} route={route} macOS={mac} onRoute={go} onAddProject={addProject} />
+        <Sidebar
+          data={data}
+          tasks={tasks}
+          route={route}
+          macOS={mac}
+          onRoute={go}
+          onAddProject={addProject}
+          onSearch={() => setSearching(true)}
+        />
       )}
       <div className={styles.main}>
         <TitleBar {...title} />
@@ -166,6 +190,16 @@ export function Shell({ client }: { client: EngineClient }) {
             />
           )}
           {route.kind === 'task' && !task && data.loaded && <p className={styles.gone}>This task is gone.</p>}
+          {searching && (
+            <SearchBox
+              state={state}
+              data={data}
+              tasks={tasks}
+              onOpenTask={(workspaceId) => go({ kind: 'task', workspaceId })}
+              onNewTask={(projectId) => go({ kind: 'new', projectId })}
+              onClose={() => setSearching(false)}
+            />
+          )}
         </main>
       </div>
     </div>

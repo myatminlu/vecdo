@@ -7,6 +7,7 @@ import {
   type ChatEvent,
   ClientMessage,
   type Decision,
+  excerpt,
   type Method,
   methods,
   type Params,
@@ -14,6 +15,7 @@ import {
   RequestError,
   type Result,
   type ServerMessage,
+  searchWords,
 } from '@vecdo/protocol'
 import { type WebSocket, WebSocketServer } from 'ws'
 import type { Context } from './context.ts'
@@ -31,6 +33,8 @@ const MAX_MESSAGE_BYTES = 8 * 1024 * 1024
 /** A client that falls this far behind is cut off. It connects again and continues from its last event. */
 const MAX_UNSENT_BYTES = 16 * 1024 * 1024
 const PAGE = 500
+/** How many found messages a search gives. */
+const SEARCH_LIMIT = 30
 
 type Handlers = { [M in Method]: (params: Params<M>) => Result<M> | Promise<Result<M>> }
 
@@ -157,6 +161,13 @@ class Connection implements Viewer {
       'chat.create': (params) => store.createChat(params),
       'chat.list': ({ workspaceId }) => store.listChats(workspaceId),
       'chat.rename': ({ id, title }) => store.renameChat(id, title),
+      'chat.search': ({ query, projectId }) =>
+        store
+          .searchHistory(projectId ?? null, query, SEARCH_LIMIT, null)
+          .map(({ chatId, workspaceId, what, text, at }) => ({
+            ...{ chatId, workspaceId, what, at },
+            text: excerpt(text, searchWords(query)),
+          })),
       'chat.watch': (params) => this.#watch(params),
       'turn.start': (params) => runner.start(params),
       'turn.stop': ({ id }) => runner.stop(id, 'user'),

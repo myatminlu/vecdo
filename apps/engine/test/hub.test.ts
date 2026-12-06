@@ -84,6 +84,31 @@ test('agents find what was asked and decided in other tasks of the project', asy
   expect(await search('something else')).toBe('Nothing with "something else" in this project.')
 })
 
+test('the app searches what was asked, answered and decided, in one project or in all of them', async () => {
+  const { client, task } = await setup()
+  const first = await task()
+  await first.say('Build the login page with a magic link')
+  await first.say('ask Which colour for the button? | Teal | Red', 'Teal')
+  const second = await task() // another project
+  await second.say(`Make the ${'long '.repeat(60)}login slower`)
+
+  const login = await client.request('chat.search', { query: 'LOGIN magic' })
+  expect(login.map(({ chatId, workspaceId, what, text }) => [chatId, workspaceId, what, text])).toEqual([
+    [first.chat.id, first.chat.workspaceId, 'answered', 'Build the login page with a magic link'],
+    [first.chat.id, first.chat.workspaceId, 'asked', 'Build the login page with a magic link'],
+  ])
+  // A long message comes as the words around what was found.
+  const [slower] = await client.request('chat.search', { query: 'slower' })
+  expect(slower?.chatId).toBe(second.chat.id)
+  expect(slower?.text).toMatch(/^…(long )+login slower$/)
+  expect(slower?.text.length).toBeLessThanOrEqual(162)
+  expect(await client.request('chat.search', { query: 'colour', projectId: first.project.id })).toMatchObject([
+    { what: 'decided', text: 'Which colour for the button? → Teal' },
+    { what: 'asked', text: 'ask Which colour for the button? | Teal | Red' },
+  ])
+  expect(await client.request('chat.search', { query: 'magic', projectId: second.project.id })).toEqual([])
+})
+
 test('a server that is a program: its tools are named after it, and one that may change something asks first', async () => {
   const { client, task } = await setup()
   const added = await client.request('mcp.add', { id: randomUUID(), name: 'notes', command: NOTES })
