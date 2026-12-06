@@ -440,6 +440,68 @@ test.runIf(wanted.some(({ family }) => family === 'claude' || family === 'codex'
   600_000,
 )
 
+test.runIf(wanted.some(({ family }) => family === 'claude' || family === 'codex'))(
+  'a message while a real agent works reaches it, without stopping it',
+  async () => {
+    const dataDir = mkdtempSync(join(homedir(), 'vecdo-live-'))
+    onTestFinished(() => {
+      forget(dataDir)
+      rmSync(dataDir, { recursive: true, force: true })
+    })
+    const { client } = await launchEngine(dataDir)
+    await client.request('settings.set', { review: false })
+    const project = await client.request('project.add', { id: randomUUID(), path: temporaryRepository() })
+    const families = wanted
+      .filter(({ family }) => family === 'claude' || family === 'codex')
+      .filter((a, n, all) => all.findIndex((b) => b.family === a.family) === n)
+    for (const { family, home, model } of families) {
+      const account = await client.request('account.add', {
+        ...{ id: randomUUID(), family: Family.parse(family), label: family, home },
+      })
+      const workspace = await client.request('workspace.create', {
+        ...{ id: randomUUID(), projectId: project.id, name: `while it works ${family}` },
+      })
+      const chat = await client.request('chat.create', { id: randomUUID(), workspaceId: workspace.id, title: 'Live' })
+      const events = await collect(client, chat.id)
+      const text = 'Run the shell command `sleep 20` and wait for it. Then answer with one word: DONE'
+      const turn = await client.request('turn.start', {
+        id: randomUUID(),
+        chatId: chat.id,
+        accountId: account.id,
+        model,
+        text,
+      })
+      await vi.waitFor(() => expect(events.some(({ event }) => event.type === 'tool.started')).toBe(true), {
+        timeout: 120_000,
+      })
+      const message = randomUUID()
+      const words = 'Also add the word PAPAYA-3 at the end of your answer.'
+      const added = await client.request('turn.start', {
+        id: message,
+        chatId: chat.id,
+        accountId: account.id,
+        model,
+        text: words,
+      })
+      expect(added.id).toBe(turn.id)
+      await ended(events, 1, 300_000)
+      const report = `${family}: ${JSON.stringify(textOf(events))} | ${events.map(({ event }) => event.type).join(' ')}`
+      console.log(report)
+      expect(events.at(-1)?.event, report).toEqual({ type: 'turn.finished' })
+      expect(
+        events.filter(({ event }) => event.type === 'turn.started'),
+        report,
+      ).toHaveLength(1)
+      expect(
+        events.some(({ event }) => event.type === 'message.read' && event.id === message),
+        report,
+      ).toBe(true)
+      expect(textOf(events), report).toContain('PAPAYA-3')
+    }
+  },
+  700_000,
+)
+
 /** The real engine in its own process, as `vecdo` starts it. */
 async function launchEngine(dataDir: string) {
   const engine = spawn(process.execPath, [fileURLToPath(new URL('../src/main.ts', import.meta.url))], {

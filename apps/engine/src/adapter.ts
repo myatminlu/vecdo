@@ -55,6 +55,11 @@ export interface AgentRun {
   events: AsyncIterable<AgentEvent>
   /** Asks the agent to stop. `events` must end soon after. */
   stop(): void
+  /**
+   * Gives the agent a message of the user while it works, which it takes in at its next step. `events` reports
+   * `message.read` then, and does not end before. `false` when it cannot take one now: the engine gives it after the run.
+   */
+  say?(message: { id: string; text: string }): boolean
 }
 
 /** A chat that a CLI keeps itself, in the folder of a login. */

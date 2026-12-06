@@ -2,7 +2,7 @@ import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { setTimeout as sleep } from 'node:timers/promises'
 import { Client, StreamableHTTPClientTransport } from '@modelcontextprotocol/client'
-import { AccountInfo } from '@vecdo/protocol'
+import { AccountInfo, type AgentEvent } from '@vecdo/protocol'
 import type { AgentAdapter, TurnInput } from '../adapter.ts'
 
 /** What an echo account can pretend to have, for work on the screens that show plans and limits. */
@@ -22,8 +22,8 @@ function pretended(home: string | null) {
  * Repeats the message word by word. For tests and UI work without using an account. "ask Which one? | Red | Blue" asks
  * the user, "run git push" behaves like an agent that wants to run that command, "tool search_history {...}" uses a tool
  * of the hub, "tools" names them all and "hub" says its address and key. "work 5" pretends to run 5 commands in its
- * folder, of which the second fails. Its plan and limits are the ones in
- * `pretend.json` of the folder of the account, when there is one, and else none.
+ * folder, of which the second fails. A message while it works is taken in at its next step and repeated at the end.
+ * Its plan and limits are the ones in `pretend.json` of the folder of the account, when there is one, and else none.
  */
 export function echoAdapter({ delayMs = 50 } = {}): AgentAdapter {
   return {
@@ -35,9 +35,17 @@ export function echoAdapter({ delayMs = 50 } = {}): AgentAdapter {
     login: async () => {},
     run({ text: message, ask, permit, hub, cwd }) {
       const abort = new AbortController()
+      const inbox: { id: string; text: string }[] = []
+      let ended = false
       return {
         stop: () => abort.abort(),
+        say(added) {
+          if (ended) return false
+          inbox.push(added)
+          return true
+        },
         events: (async function* () {
+          const heard: string[] = []
           const [, verb, rest = ''] = /^(ask|run|tool|tools|hub|work)\b ?(.*)$/s.exec(message) ?? []
           let text = message
           if (verb === 'work') {
@@ -53,8 +61,9 @@ export function echoAdapter({ delayMs = 50 } = {}): AgentAdapter {
               }
               await sleep(delayMs * 4, undefined, { signal: abort.signal })
               yield { type: 'tool.finished' as const, id, ok: step !== 2 }
+              heard.push(...(yield* take(inbox)))
             }
-            text = `Ran ${steps} steps.`
+            text = `Ran ${steps} steps.${heard.length > 0 ? ` Heard while working: ${heard.join(' | ')}.` : ''}`
           }
           if (verb === 'ask') {
             const [title = '', ...options] = rest.split('|').map((part) => part.trim())
@@ -68,15 +77,31 @@ export function echoAdapter({ delayMs = 50 } = {}): AgentAdapter {
           } else if (verb === 'hub') {
             text = hub ? `${hub.url} ${hub.token}` : 'There is no hub'
           }
-          for (const word of text.split(/(?<= )/)) {
-            await sleep(delayMs, undefined, { signal: abort.signal })
-            yield { type: 'text.delta' as const, text: word }
+          for (let words = text; words; ) {
+            for (const word of words.split(/(?<= )/)) {
+              await sleep(delayMs, undefined, { signal: abort.signal })
+              yield { type: 'text.delta' as const, text: word }
+            }
+            // Like a CLI that takes what came at the end in another round of the same turn.
+            const late = yield* take(inbox)
+            words = late.length > 0 ? `\n\nHeard: ${late.join(' | ')}` : ''
           }
+          ended = true
           yield { type: 'turn.finished' as const }
         })(),
       }
     },
   }
+}
+
+/** Takes in the messages that came meanwhile. */
+function* take(inbox: { id: string; text: string }[]): Generator<AgentEvent, string[]> {
+  const texts: string[] = []
+  for (let message = inbox.shift(); message; message = inbox.shift()) {
+    texts.push(message.text)
+    yield { type: 'message.read', id: message.id }
+  }
+  return texts
 }
 
 /** Calls a tool like `name {"some": "arguments"}`, or lists them all. */

@@ -146,7 +146,7 @@ test('questions are answered with the arrows, a number or own words', async () =
   await send('ask Which size? | Small | Large')
   await sees('❯ 1  Small')
   await send('1')
-  await sees('You said: Small')
+  await sees(/You said: Small\s+Done in/) // what comes before the end goes to this turn
 
   await send('run git push origin main')
   await sees(/Push to the server\?\s+git push origin main\s+❯ 1 {2}Allow/)
@@ -171,30 +171,32 @@ test('what waits in another task can be found and answered', async () => {
   await other.sees('You said: Friday')
 })
 
-test('what is written while the agent works is sent afterwards', async () => {
+test('what is written while the agent works goes to it without stopping it, or with the next message', async () => {
   const { open } = await setup({ delayMs: 80 })
   const { terminal, sees, send } = await open()
   await send('one two three four five six seven eight')
   await sees('esc to stop')
   await send('nine')
-  await sees('next: nine')
-  await sees(/❯ nine\s+nine\s+Done/)
+  await sees('It takes this in at its next step.')
+  await sees(/Heard: nine\s+Done in/)
 
   await send('a b c d e f g h i j k l m n o p q r s t u v')
   await sees('esc to stop')
   await send('not any more')
-  await sees('next: not any more')
+  await sees(/not any more\s+It takes this in/)
   terminal.type(ESC)
   await sees('Stopped after')
-  await sees(/─\n❯ not any more/) // back in the prompt, the user decides
+  await send('so then')
+  await sees(wrapped('did not get before it ended: not any more'))
+  await sees(/so then\s+Done in/)
 })
 
-test('a queued message reaches its task, also when another one is open', async () => {
+test('a message while the agent works stays with its task, also when another one is opened', async () => {
   const { open, connect } = await setup({ delayMs: 60 })
   const { sees, send } = await open()
   await send('first one two three four five six seven eight nine ten')
   await sees('esc to stop')
-  await send('queued for the first')
+  await send('meanwhile for the first')
   await send('/new')
   await sees('What should be done?')
   await send('second')
@@ -202,14 +204,16 @@ test('a queued message reaches its task, also when another one is open', async (
   const client = await connect()
   await vi.waitFor(
     async () => {
-      const texts = (await client.request('chat.list', {})).map((chat) => chat.lastTurn?.text)
-      expect(texts).toEqual(['queued for the first', 'second'])
+      const chats = await client.request('chat.list', {})
+      expect(chats.map((chat) => chat.lastTurn?.text.split(' ')[0]).sort()).toEqual(['first', 'second'])
+      const first = chats.find((chat) => chat.lastTurn?.text.startsWith('first'))
+      expect(first?.lastTurn?.result).toContain('Heard: meanwhile for the first')
     },
     { timeout: 5_000 },
   )
 })
 
-test('what is written after choosing another account goes to that one, also while the agent works', async () => {
+test('another account chosen while the agent works takes the next message after this turn', async () => {
   const { open } = await setup({ delayMs: 80 })
   const { terminal, sees, send } = await open()
   await sees('Echo Parrot · Echo')
@@ -220,12 +224,13 @@ test('what is written after choosing another account goes to that one, also whil
   terminal.type('mag')
   terminal.type(ENTER)
   await sees(/Echo Magpie · Echo/)
+  await send('meanwhile')
+  await sees(/Heard: meanwhile\s+Done in/)
   await send('next one')
-  await sees('next: next one')
   await sees(/❯ next one\s+Echo Magpie, echo\s+next one\s+Done/)
 })
 
-test('a task keeps its account after a switch at a limit, and its unsent messages after a failure', async () => {
+test('a task keeps its account after a switch at a limit, and what was written while it failed', async () => {
   const echo = echoAdapter({ delayMs: 80 })
   const claude: AgentAdapter = {
     ...echo,
@@ -269,7 +274,7 @@ test('a task keeps its account after a switch at a limit, and its unsent message
   await send('/new please fail')
   await sees(/── please-fail ─.*esc to stop/s)
   await send('and then this')
-  await sees('next: and then this')
+  await sees(/and then this\s+It takes this in at its next step\./)
   await send('/tasks')
   await sees('→ please-fail')
   terminal.type('first')
@@ -285,7 +290,7 @@ test('a task keeps its account after a switch at a limit, and its unsent message
   await sees(/please-fail +failed/)
   terminal.type('please')
   terminal.type(ENTER)
-  await sees(/── please-fail ─.*─\n❯ and then this/s)
+  await sees(/── please-fail ─.*❯ and then this.*Limit reached/s)
 })
 
 test('another account, another model and another task are chosen from lists', async () => {
@@ -301,7 +306,7 @@ test('another account, another model and another task are chosen from lists', as
   await sees(/filter: mag *\n→ Echo Magpie[^\n]*\n─/)
   terminal.type(ENTER)
   await send('second')
-  await sees(/❯ second\s+Echo Magpie, echo/)
+  await sees(/❯ second\s+Echo Magpie, echo\s+second\s+Done in/)
 
   await send('/account')
   await sees('→ Echo Magpie')
@@ -507,7 +512,7 @@ test('the effort is chosen with a list or a word, shown, and sent with the messa
   await sees('Effort: high, from the next message on.')
   await sees('Echo Parrot · Echo · high')
   await send('first')
-  await sees(/❯ first\s+Echo Parrot, echo, high/)
+  await sees(/❯ first\s+Echo Parrot, echo, high\s+first\s+Done in/)
   await send('/effort lo')
   await sees('Echo Parrot · Echo · low')
   await send('/effort default')

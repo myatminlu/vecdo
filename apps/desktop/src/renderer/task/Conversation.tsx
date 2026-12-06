@@ -8,6 +8,7 @@ import { Button, Icon, Tile } from '../parts/parts.tsx'
 import styles from './Conversation.module.css'
 import { Markdown } from './Markdown.tsx'
 import {
+  type Added,
   activityLine,
   type Block,
   doingLine,
@@ -58,6 +59,7 @@ export function Conversation({
                 text={block.text}
                 at={block.at}
                 reference={block.about && `${block.about.path.split('/').at(-1)} ${block.about.from}–${block.about.to}`}
+                added={block.added?.state ?? null}
               />
             )
           case 'text':
@@ -93,7 +95,7 @@ export function Conversation({
             return (
               <div key={block.key} className={styles.answered}>
                 {block.question && <p className={styles.question}>{block.question}</p>}
-                <UserMessage text={block.answer} at={block.at} reference={null} />
+                <UserMessage text={block.answer} at={block.at} reference={null} added={null} />
               </div>
             )
           case 'note': {
@@ -179,7 +181,24 @@ function Working({
 }
 
 /** Message / User, Bubble: what the user said, with when and Copy under it. */
-function UserMessage({ text, at, reference }: { text: string; at: number; reference: string | null }) {
+/** What became of a message that the user wrote while the agent worked. Nothing once it has read it. */
+const ADDED: Record<Added['state'], string | null> = {
+  waiting: 'It reads this at its next step',
+  read: null,
+  unread: 'It stopped before reading this. It gets it with your next message.',
+}
+
+function UserMessage({
+  text,
+  at,
+  reference,
+  added,
+}: {
+  text: string
+  at: number
+  reference: string | null
+  added: Added['state'] | null
+}) {
   const [copied, setCopied] = useState(false)
   const copy = () => {
     void navigator.clipboard.writeText(text).then(() => {
@@ -200,6 +219,9 @@ function UserMessage({ text, at, reference }: { text: string; at: number; refere
           <p className={styles.bubbleText}>{text}</p>
         </div>
         <div className={styles.metadata}>
+          {added && ADDED[added] && (
+            <span className={added === 'waiting' ? styles.addedWaiting : styles.addedUnread}>{ADDED[added]}</span>
+          )}
           <span className={styles.meta}>{sentAt(at)}</span>
           <button type="button" className={styles.copy} onClick={copy}>
             {copied ? 'Copied' : 'Copy'}

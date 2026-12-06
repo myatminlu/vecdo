@@ -77,6 +77,8 @@ export const AgentEvent = z.discriminatedUnion('type', [
     usedTokens: z.int().min(0),
     windowTokens: z.int().positive().nullable(),
   }),
+  // The agent has taken in a message that the user wrote while it worked (`message.added`).
+  z.object({ type: z.literal('message.read'), id: z.string() }),
   z.object({ type: z.literal('turn.finished') }),
   z.object({ type: z.literal('turn.failed'), reason: FailureReason, message: z.string() }),
 ])
@@ -94,6 +96,9 @@ export const TurnEvent = z.discriminatedUnion('type', [
     /** So that the chat shows which lines the message is about. */
     about: About.nullable().optional(),
   }),
+  // A message of the user while the turn runs. The agent takes it in at its next step, without being stopped, and says
+  // so with `message.read`. What it has not read when the turn ends, it gets with the next message.
+  z.object({ type: z.literal('message.added'), id: Id, text: z.string(), about: About.nullable().optional() }),
   // "engine" means the engine was shut down or crashed while the turn was running.
   z.object({ type: z.literal('turn.stopped'), by: z.enum(['user', 'engine']) }),
   // The first account reached its limit, the second one goes on with the same turn.
@@ -958,6 +963,11 @@ export const methods = {
   },
   /** Sends every event after `afterSeq`, then keeps sending new ones. */
   'chat.watch': { params: z.object({ chatId: Id, afterSeq: z.int().min(0) }), result: z.object({}) },
+  /**
+   * Starts a turn. When the chat has a running turn, the message goes to its agent instead, which takes it in at its next
+   * step without being stopped (`message.added` with this id), and the result is that turn. It goes on with its own
+   * account, model and effort then.
+   */
   'turn.start': {
     params: z.object({
       id: Id,

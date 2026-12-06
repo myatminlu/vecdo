@@ -121,6 +121,32 @@ test('stops, failures and undoing are notes, and a finished turn says how long i
   expect(finished.at(-1)).toEqual({ type: 'worked', key: '2', ms: 1_000 }) // the events are a second apart
 })
 
+test('a message written while the agent works shows where it was sent, and whether the agent has taken it in', () => {
+  const [read, unread] = [crypto.randomUUID(), crypto.randomUUID()]
+  const added = (list: TurnEvent[]) =>
+    transcript(events(...list)).flatMap((block) => (block.type === 'user' ? [[block.text, block.added?.state]] : []))
+  const start: TurnEvent = { type: 'turn.started', accountId: work, model: 'opus', text: 'Go' }
+  const working: TurnEvent[] = [
+    start,
+    { type: 'tool.started', id: 't1', kind: 'command', title: 'pnpm build' },
+    { type: 'message.added', id: read, text: 'Use pnpm' },
+    { type: 'tool.finished', id: 't1', ok: true },
+    { type: 'message.read', id: read },
+    { type: 'message.added', id: unread, text: 'And the docs' },
+  ]
+  expect(added(working)).toEqual([
+    ['Go', undefined],
+    ['Use pnpm', 'read'],
+    ['And the docs', 'waiting'],
+  ])
+  // A stop before the agent took it in: it goes with the next message.
+  expect(added([...working, { type: 'turn.stopped', by: 'user' }]).at(-1)).toEqual(['And the docs', 'unread'])
+  // It stands where it was sent, and a step that ends after it stays with the others before it.
+  const blocks = transcript(events(...working))
+  expect(blocks.map(({ type }) => type)).toEqual(['user', 'activity', 'user', 'user'])
+  expect(blocks[1]?.type === 'activity' && blocks[1].tools[0]?.ok).toBe(true)
+})
+
 test('the clock of a turn counts to the millisecond, and commands show without the folder of the task', () => {
   expect([elapsed(0), elapsed(135_384), elapsed(3_735_384)]).toEqual(['00:00.000', '02:15.384', '1:02:15.384'])
   expect([workedFor(400), workedFor(45_000), workedFor(192_400), workedFor(3_720_000)]).toEqual([

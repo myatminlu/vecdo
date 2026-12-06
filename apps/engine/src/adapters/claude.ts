@@ -68,6 +68,7 @@ export class ClaudeAdapter implements AgentAdapter {
 
   run(input: TurnInput): AgentRun {
     let process: AgentProcess | undefined
+    const inbox = new Inbox()
     const start = () => {
       const history = shareHistory(this.#options.historyDir, input)
       const sessionId = input.session?.id ?? randomUUID()
@@ -111,19 +112,32 @@ export class ClaudeAdapter implements AgentAdapter {
         env: { ...env(input.account), ...hub },
       })
       if (input.key) process.send(COST_SO_FAR) // a conversation also counts what it has cost before
-      process.send({
-        type: 'user',
-        session_id: '',
-        parent_tool_use_id: null,
-        message: { role: 'user', content: known ? input.text : input.withoutConversation + input.text },
-      })
+      // With an id the CLI says what becomes of a message. So it shows early whether it does that.
+      process.send(userMessage(randomUUID(), known ? input.text : input.withoutConversation + input.text))
       return { process, isLost: input.session !== null && !known }
     }
     return {
-      events: follow(start, input),
+      events: (async function* () {
+        try {
+          yield* follow(start, input, inbox)
+        } finally {
+          inbox.closed = true
+        }
+      })(),
       stop() {
-        process?.send({ type: 'control_request', request_id: randomUUID(), request: { subtype: 'interrupt' } })
+        // What waits in the queue of the CLI goes to the next turn instead.
+        const request = { subtype: 'interrupt', cancel_queued: true }
+        process?.send({ type: 'control_request', request_id: randomUUID(), request })
         setTimeout(() => process?.kill(), STOP_GRACE_MS).unref()
+      },
+      say({ id, text }) {
+        if (!process || inbox.closed) return false
+        // Claude takes it in after the tool that runs now, or answers it in another round after this one. Its own id,
+        // because a message that a run before did not take in is given again.
+        const uuid = randomUUID()
+        inbox.sent(uuid, id)
+        process.send(userMessage(uuid, text))
+        return true
       },
     }
   }
@@ -286,12 +300,62 @@ function showSkills(linkDir: string, { user, project }: SkillFolders): string[] 
   })
 }
 
+const userMessage = (uuid: string, content: string) => ({
+  type: 'user',
+  uuid,
+  session_id: '',
+  parent_tool_use_id: null,
+  message: { role: 'user', content },
+})
+
+/**
+ * The messages that the user adds while Claude works. The CLI queues them, takes them in at its next step, and answers
+ * those that came too late for that in another round of the same process. It says so with `command_lifecycle`.
+ */
+export class Inbox {
+  /** After the end, a message would come too late. */
+  closed = false
+  /** Older versions of the CLI say nothing about the queue. */
+  #reports = false
+  /** The id that the CLI knows a message by, and ours. */
+  readonly #waiting = new Map<string, string>()
+
+  sent(uuid: string, id: string): void {
+    this.#waiting.set(uuid, id)
+  }
+
+  /** The id of a message that the CLI has taken in, from one of its lines. */
+  read(line: string): string | null {
+    if (!line.includes('"command_lifecycle"')) return null
+    // biome-ignore lint/suspicious/noExplicitAny: the format belongs to the CLI and changes between versions
+    let frame: any
+    try {
+      frame = JSON.parse(line)
+    } catch {
+      return null
+    }
+    if (frame.type !== 'command_lifecycle' || typeof frame.command_uuid !== 'string') return null
+    this.#reports = true
+    const id = this.#waiting.get(frame.command_uuid)
+    if (id === undefined || frame.state === 'queued') return null
+    this.#waiting.delete(frame.command_uuid)
+    // Also "cancelled", "discarded" and "refused": then it never got it, and the engine gives it after the run.
+    return frame.state === 'started' || frame.state === 'completed' ? id : null
+  }
+
+  /** Whether the CLI still answers a message after the end of this round. */
+  get pending(): boolean {
+    return this.#reports && this.#waiting.size > 0
+  }
+}
+
 /** The CLI runs the command itself, so the key is not in the environment of what the agent starts. */
 const keySetting = (command?: string | null) => (command ? { apiKeyHelper: command } : {})
 
 async function* follow(
   start: () => { process: AgentProcess; isLost: boolean },
   input: TurnInput,
+  inbox: Inbox,
 ): AsyncGenerator<AgentEvent> {
   const { process, isLost } = start()
   if (isLost) yield { type: 'notice', text: CONVERSATION_LOST }
@@ -317,8 +381,15 @@ async function* follow(
         return
       }
     }
+    const taken = inbox.read(line)
+    if (taken) {
+      yield { type: 'message.read', id: taken }
+      continue
+    }
     for (const event of parse(line)) {
+      if (event.type === 'turn.finished' && inbox.pending) continue // another round answers what came at the end
       if (event.type === 'turn.finished' || event.type === 'turn.failed') {
+        inbox.closed = true
         // The conversation has to be completely on disk before another turn can continue it.
         await process.finish()
         yield event

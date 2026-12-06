@@ -9,11 +9,17 @@ const CONVERSATION = 80_000
 const DETAILED_TURNS = 5
 const COMMANDS = 20
 
-/** What the user wants from a task, for an agent that has not read the conversation. */
-export function brief(turns: Turn[], decisions: Decision[]): string {
-  const messages = turns
-    .filter(({ text }) => text !== CONTINUE)
-    .map((turn) => ({ at: turn.createdAt, text: `## ${time(turn.createdAt)}\n${cut(said(turn), LONG)}` }))
+/**
+ * What the user wants from a task, for an agent that has not read the conversation. `added`: what the user wrote while a
+ * turn ran, by turn.
+ */
+export function brief(turns: Turn[], decisions: Decision[], added = new Map<string, string[]>()): string {
+  const messages = turns.flatMap((turn) => {
+    const texts = [...(turn.text === CONTINUE ? [] : [said(turn)]), ...(added.get(turn.id) ?? [])]
+    return texts.length === 0
+      ? []
+      : [{ at: turn.createdAt, text: `## ${time(turn.createdAt)}\n${cut(texts.join('\n\nWhile it worked: '), LONG)}` }]
+  })
   const answers = decisions
     .filter(({ status, category }) => status === 'answered' && category === 'question')
     .map((d) => ({ at: d.createdAt, text: `## ${time(d.createdAt)}, answer to "${oneLine(d.title)}"\n${d.answer}` }))
@@ -37,6 +43,7 @@ export function progress(turns: DoneTurn[], now: { branch: string; changed: stri
     return [
       `## ${n + 1}. ${time(turn.createdAt)}, ${who}, ${undone ? 'undone by the user' : turn.status}`,
       `Asked: ${cut(oneLine(said(turn)), 300)}`,
+      ...addedIn(events).map((text) => `Also wrote while it worked: ${cut(oneLine(text), 300)}`),
       list('Commits', commits),
       detailed && list('Commands', commandsIn(events)),
       list('Checks run by Vecdo', checksIn(events)),
@@ -71,6 +78,10 @@ export function conversation(turns: DoneTurn[]): string {
 /** What the user wrote, with the lines of a file it is about. */
 const said = ({ text, about }: Pick<Turn, 'text' | 'about'>) => (about ? `(About ${aboutLines(about)}) ${text}` : text)
 
+/** What the user wrote while a turn ran. */
+export const addedIn = (events: TurnEvent[]) =>
+  events.flatMap((event) => (event.type === 'message.added' ? [said({ ...event, about: event.about ?? null })] : []))
+
 /** The words of the agent, what it did, and what it asked. */
 function saidIn(events: TurnEvent[]): string[] {
   const parts: { kind: string; text: string }[] = []
@@ -84,6 +95,9 @@ function saidIn(events: TurnEvent[]): string[] {
     if (event.type === 'tool.started') add('tools', `- ${event.kind}: ${cut(oneLine(event.title), 200)}`, '\n')
     if (event.type === 'decision.asked') add('other', `**Question to the user:** ${event.title}`)
     if (event.type === 'decision.answered') add('other', `**User:** ${event.answer}`)
+    if (event.type === 'message.added') {
+      add('other', `**User, while it worked:** ${cut(said({ ...event, about: event.about ?? null }), LONG)}`)
+    }
     if (event.type === 'check.finished') add('other', `**Check ${event.name}:** ${event.ok ? 'passed' : 'failed'}`)
     if (event.type === 'review.finished') {
       add('other', `**Review in a clean session:** ${event.ok ? 'no problems' : `problems:\n${event.findings}`}`)

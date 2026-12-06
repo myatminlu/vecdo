@@ -24,10 +24,16 @@ export interface ReviewStep {
   findings: string
 }
 
+/** A message that the user wrote while the agent worked. `unread`: the turn ended before the agent took it in. */
+export interface Added {
+  id: string
+  state: 'waiting' | 'read' | 'unread'
+}
+
 /** One thing in the chat, in the order it happened. */
 export type Block =
-  /** Message / User: what the user said. */
-  | { type: 'user'; key: string; text: string; about: About | null; at: number }
+  /** Message / User: what the user said. `added`: while the agent worked, and whether it has taken it in. */
+  | { type: 'user'; key: string; text: string; about: About | null; at: number; added?: Added }
   /** What the agent said. It grows while the agent writes. */
   | { type: 'text'; key: string; text: string }
   /** Message / Activity: what the agent did between two things it said, with the checks and the review. */
@@ -63,6 +69,12 @@ export function transcript(events: ChatEvent[]): Block[] {
   const note = (key: string, value: Extract<Block, { type: 'note' }>['note']) =>
     blocks.push({ type: 'note', key, note: value })
   let startedAt = 0
+  /** Messages of the running turn that its agent has not taken in yet. */
+  let waiting: Added[] = []
+  const ended = () => {
+    for (const added of waiting) added.state = 'unread'
+    waiting = []
+  }
 
   for (const { seq, at, event } of events) {
     const key = String(seq)
@@ -71,7 +83,20 @@ export function transcript(events: ChatEvent[]): Block[] {
         startedAt = at
         blocks.push({ type: 'user', key, text: event.text, about: event.about ?? null, at })
         break
+      case 'message.added': {
+        const added: Added = { id: event.id, state: 'waiting' }
+        waiting.push(added)
+        blocks.push({ type: 'user', key, text: event.text, about: event.about ?? null, at, added })
+        break
+      }
+      case 'message.read': {
+        const added = waiting.find(({ id }) => id === event.id)
+        if (added) added.state = 'read'
+        waiting = waiting.filter((each) => each !== added)
+        break
+      }
       case 'turn.finished':
+        ended()
         if (startedAt) blocks.push({ type: 'worked', key, ms: at - startedAt })
         break
       case 'text.delta': {
@@ -123,9 +148,11 @@ export function transcript(events: ChatEvent[]): Block[] {
         note(key, { kind: 'notice', text: event.text })
         break
       case 'turn.failed':
+        ended()
         note(key, { kind: 'failed', reason: event.reason, message: event.message })
         break
       case 'turn.stopped':
+        ended()
         note(key, { kind: 'stopped', by: event.by })
         break
       case 'turn.undone':
