@@ -154,6 +154,33 @@ export const checksStillFail = (tries: number, names: string) =>
 export const CHECKS_AGAIN = 'Try again'
 export const CHECKS_STOP = 'Stop and leave it as it is'
 
+// ---- The title of a chat ----
+
+/** What the agent of a chat is told when it writes the title, in a clean session that may only answer. */
+export const TITLE_INSTRUCTIONS =
+  'You only write the title of a conversation. Do not read or change files and do not run commands. Answer at once.'
+
+/** The first short title of a chat, after the first answer. */
+export function titleRequest(asked: string, answer: string | null): string {
+  const said = answer ? `\n\nThe answer began with:\n${answer.slice(0, 1_000)}` : ''
+  return `Write a title for this conversation, for a list of chats: 2 to 6 words that say what it is about, in the language the user wrote in. Answer with the title only, without quotes, a full stop or anything else.\n\nThe user wrote:\n${asked.slice(0, 2_000)}${said}`
+}
+
+/** The title in an answer: its first line, without quotes, marks and a full stop around it. `null` when there is none. */
+export function readTitle(answer: string): string | null {
+  const line = answer
+    .split('\n')
+    .map((words) => words.trim())
+    .find(Boolean)
+  const title = line
+    ?.replace(/^(title|titel)\s*:\s*/i, '')
+    .replace(/^[\s"'`*#_“”‘’«»]+|[\s"'`*_“”‘’«».。]+$/g, '')
+    .trim()
+  if (!title) return null
+  // A long one ends with a whole word.
+  return title.length <= 60 ? title : `${title.slice(0, 60).replace(/\s+\S*$/, '')}…`
+}
+
 // ---- The review ----
 
 /** What a reviewer is told, instead of the instructions for the work. */

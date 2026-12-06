@@ -343,10 +343,16 @@ export class Store {
     return this.#chatChanged(id)
   }
 
+  /** By the user, or by its agent after the first answer. Either way the agent does not write another one. */
   renameChat(id: string, title: string): Chat {
     this.getChat(id)
-    this.#db.update(chats).set({ title }).where(eq(chats.id, id)).run()
+    this.#db.update(chats).set({ title, titledAt: Date.now() }).where(eq(chats.id, id)).run()
     return this.#chatChanged(id)
+  }
+
+  /** Whether nobody has given the chat a title yet, besides the one it was made with. */
+  untitled(id: string): boolean {
+    return this.#db.select({ titledAt: chats.titledAt }).from(chats).where(eq(chats.id, id)).get()?.titledAt === null
   }
 
   #chatChanged(id: string): Chat {
@@ -372,7 +378,7 @@ export class Store {
     return { id: from.sessionId, account: this.getAccount(from.accountId), turnId: '' }
   }
 
-  #withActivity({ continues, ...chat }: typeof chats.$inferSelect): Chat {
+  #withActivity({ continues, titledAt: _, ...chat }: typeof chats.$inferSelect): Chat {
     const ofChat = eq(turns.chatId, chat.id)
     const lastTurn = this.#db.select().from(turns).where(ofChat).orderBy(desc(turns.createdAt)).limit(1).get() ?? null
     const last = this.#db

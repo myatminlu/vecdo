@@ -68,6 +68,8 @@ export const chats = sqliteTable(
     continues: text({ mode: 'json' }).$type<FoundChat>(),
     /** The newest `context.updated` of the chat. */
     context: text({ mode: 'json' }).$type<{ usedTokens: number; windowTokens: number | null; at: number }>(),
+    /** When the user or its agent gave it its title. Its agent writes one only before that. */
+    titledAt: integer('titled_at'),
   },
   (t) => [index('chat_workspace').on(t.workspaceId)],
 )
