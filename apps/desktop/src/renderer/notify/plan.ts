@@ -1,0 +1,206 @@
+import { type Account, type Chat, type Decision, dollars, PERMISSION } from '@vecdo/protocol'
+import type { Note, NoteResponse } from '../../shared/notes.ts'
+
+// Which notifications the app shows, without React or Electron, so that tests can check them.
+
+/** The kinds of notification. The user can turn each off in Settings. */
+export type NoteKind = 'needs' | 'done' | 'failed' | 'decided' | 'budget' | 'switched'
+
+export interface NotePrefs {
+  kinds: Record<NoteKind, boolean>
+  /** Answering a question or a permission in the notification itself. */
+  answers: boolean
+  sound: boolean
+  /** The number of what waits on the icon in the Dock. */
+  badge: boolean
+}
+
+/** As the owner decided: all on, except another account, which only says that the work goes on. */
+export const DEFAULT_PREFS: NotePrefs = {
+  kinds: { needs: true, done: true, failed: true, decided: true, budget: true, switched: false },
+  answers: true,
+  sound: true,
+  badge: true,
+}
+
+/** What the notifications compare, before and after a change of the engine. */
+export interface Seen {
+  waiting: Decision[]
+  chats: Chat[]
+  accounts: Account[]
+}
+
+/** Permissions that can be answered in a notification. Deleting, passwords and money are only answered in the window. */
+const QUICK = new Set<Decision['category']>(['push', 'publish', 'deploy', 'tool'])
+/** How many options of a question become buttons. More would not fit. */
+const BUTTONS = 5
+const BODY = 180
+/** Of the monthly budget of a key. */
+const THRESHOLDS = [0.8, 1]
+
+const short = (text: string) => {
+  const line = text.replace(/\s+/g, ' ').trim()
+  return line.length <= BODY ? line : `${line.slice(0, BODY - 1)}…`
+}
+
+const taskOf = (chats: Chat[], chatId: string) => chats.find(({ id }) => id === chatId)?.title ?? 'A task'
+
+/** The buttons of a notification about a decision. */
+export function actionsOf(decision: Decision, prefs: NotePrefs): string[] {
+  if (!prefs.answers) return []
+  if (decision.category === 'question')
+    return decision.multiple ? [] : decision.options.slice(0, BUTTONS).map(({ label }) => label)
+  return QUICK.has(decision.category) ? ['Allow', "Don't allow"] : []
+}
+
+/** Whether it can be answered in own words in the notification. */
+const repliesTo = (decision: Decision, prefs: NotePrefs) =>
+  prefs.answers && (decision.category === 'question' || QUICK.has(decision.category))
+
+/** The notification for one decision that waits. */
+export function decisionNote(decision: Decision, chats: Chat[], prefs: NotePrefs): Note {
+  const task = taskOf(chats, decision.chatId)
+  const question = decision.category === 'question'
+  return {
+    id: `decision:${decision.chatId}:${decision.id}`,
+    title: question ? `${task} asks you` : `${task} needs a decision`,
+    body: short([decision.title, question ? null : decision.detail].filter(Boolean).join(' ')),
+    sound: prefs.sound,
+    actions: actionsOf(decision, prefs),
+    reply: repliesTo(decision, prefs),
+    group: decision.chatId,
+  }
+}
+
+/** One notification for several decisions that came together, instead of one each. */
+export function waitingNote(decisions: Decision[], chats: Chat[], prefs: NotePrefs): Note {
+  const tasks = [...new Set(decisions.map(({ chatId }) => taskOf(chats, chatId)))]
+  const named = tasks.length <= 2 ? tasks.join(' and ') : `${tasks.slice(0, 2).join(', ')} and ${tasks.length - 2} more`
+  return {
+    id: 'waiting',
+    title: `${decisions.length} decisions wait for you`,
+    body: short(named),
+    ...{ sound: prefs.sound, actions: [], reply: false, group: 'waiting' },
+  }
+}
+
+/** What changed that the user wants to hear of, and the notifications of decisions that no longer wait. */
+export function changesOf(before: Seen, after: Seen, prefs: NotePrefs): { show: Note[]; close: string[] } {
+  const show: Note[] = []
+  const still = new Set(after.waiting.map(({ id }) => id))
+  const close = before.waiting.filter(({ id }) => !still.has(id)).map((d) => `decision:${d.chatId}:${d.id}`)
+  if (after.waiting.length === 0 && before.waiting.length > 0) close.push('waiting')
+
+  if (prefs.kinds.needs) {
+    const known = new Set(before.waiting.map(({ id }) => id))
+    for (const decision of after.waiting)
+      if (!known.has(decision.id)) show.push(decisionNote(decision, after.chats, prefs))
+  }
+
+  const earlier = new Map(before.chats.map((chat) => [chat.id, chat]))
+  for (const chat of after.chats) {
+    const was = earlier.get(chat.id)
+    const turn = chat.lastTurn
+    if (!was || !turn || was.lastTurn?.id !== turn.id) continue
+    const worked = was.status === 'running' || was.status === 'waiting'
+    const silent = { sound: false, actions: [], reply: false, group: chat.id }
+    if (worked && chat.status === 'finished' && prefs.kinds.done) {
+      const said = turn.result?.split('\n').find((line) => line.trim())
+      show.push({
+        id: `done:${chat.id}:${turn.id}`,
+        title: `${chat.title} is done`,
+        body: short(said ?? 'It finished.'),
+        ...silent,
+      })
+    }
+    if (worked && chat.status === 'failed' && prefs.kinds.failed) {
+      const why = turn.failure?.message ?? 'It stopped with a problem.'
+      show.push({ id: `failed:${chat.id}:${turn.id}`, title: `${chat.title} stopped`, body: short(why), ...silent })
+    }
+    const from = was.lastTurn?.accountId
+    if (worked && prefs.kinds.switched && from && from !== turn.accountId) {
+      const name = (id: string) => after.accounts.find((account) => account.id === id)?.label ?? 'another account'
+      show.push({
+        id: `switched:${chat.id}:${turn.id}:${turn.accountId}`,
+        title: `${chat.title} goes on with ${name(turn.accountId)}`,
+        body: `${name(from)} reached its limit.`,
+        ...silent,
+      })
+    }
+  }
+
+  if (prefs.kinds.budget) {
+    const spentBefore = new Map(before.accounts.map(({ id, spent }) => [id, spent]))
+    for (const account of after.accounts) {
+      const { budget, spent, kind } = account
+      const was = spentBefore.get(account.id)
+      if (kind !== 'key' || !budget || was === undefined) continue
+      const crossed = THRESHOLDS.filter((part) => was < budget * part && spent >= budget * part).at(-1)
+      if (crossed === undefined) continue
+      show.push({
+        id: `budget:${account.id}:${crossed}`,
+        title: crossed >= 1 ? `${account.label} has used its budget` : `${account.label} has used 80% of its budget`,
+        body: `${dollars(spent)} of ${dollars(budget)} this month.`,
+        ...{ sound: prefs.sound, actions: [], reply: false, group: 'budget' },
+      })
+    }
+  }
+  return { show, close }
+}
+
+/** The notification when Vecdo has answered a question for the user, because nobody answered in time. */
+export function decidedNote(decision: Decision, chats: Chat[], prefs: NotePrefs): Note | null {
+  if (!prefs.kinds.decided || !decision.byVecdo || decision.status !== 'answered') return null
+  return {
+    id: `decided:${decision.chatId}:${decision.id}`,
+    title: 'Vecdo answered for you',
+    body: short(`${taskOf(chats, decision.chatId)}: ${decision.title} ${decision.answer ?? ''}`),
+    ...{ sound: false, actions: [], reply: false, group: decision.chatId },
+  }
+}
+
+/**
+ * Notifications that come close together, like decisions of several tasks after a limit is over: those that need the
+ * user become one, the others stay as they are.
+ */
+export function together(notes: Note[], waiting: Decision[], chats: Chat[], prefs: NotePrefs): Note[] {
+  const needs = notes.filter(({ id }) => id.startsWith('decision:'))
+  if (needs.length < 2) return notes
+  const ids = new Set(needs.map(({ id }) => id.split(':')[2]))
+  const decisions = waiting.filter(({ id }) => ids.has(id))
+  return [...notes.filter((note) => !needs.includes(note)), waitingNote(decisions, chats, prefs)]
+}
+
+/** The number on the icon of the app. */
+export const badgeOf = (seen: Seen, prefs: NotePrefs) => (prefs.badge ? seen.waiting.length : 0)
+
+/** The answer that a button or a written reply of a notification gives to its decision. `null`: only open it. */
+export function answerOf(
+  response: NoteResponse,
+  waiting: Decision[],
+  prefs: NotePrefs,
+): { decisionId: string; answer: string } | null {
+  const [kind, , decisionId] = response.id.split(':')
+  const decision = kind === 'decision' ? waiting.find(({ id }) => id === decisionId) : undefined
+  if (!decision || response.kind === 'click') return null
+  if (response.kind === 'reply') {
+    const text = response.text.trim()
+    return text && repliesTo(decision, prefs) ? { decisionId: decision.id, answer: text } : null
+  }
+  const label = actionsOf(decision, prefs)[response.index]
+  if (!label) return null
+  const answer = decision.category === 'question' ? label : label === 'Allow' ? PERMISSION.once : PERMISSION.no
+  return { decisionId: decision.id, answer }
+}
+
+/** Where a click on a notification goes: the task, what waits, or the accounts. */
+export function placeOf(
+  id: string,
+  chats: Chat[],
+): { kind: 'task'; workspaceId: string } | { kind: 'decisions' } | { kind: 'accounts' } | null {
+  const [kind, chatId] = id.split(':')
+  if (kind === 'waiting') return { kind: 'decisions' }
+  if (kind === 'budget') return { kind: 'accounts' }
+  const chat = chats.find(({ id: each }) => each === chatId)
+  return chat ? { kind: 'task', workspaceId: chat.workspaceId } : null
+}

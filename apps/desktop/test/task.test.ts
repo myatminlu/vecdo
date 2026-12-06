@@ -112,7 +112,7 @@ test('stops, failures and undoing are notes, and the agent works on an activity 
 const decision = (category: Decision['category'], options: string[]): Decision => ({
   ...{ id: crypto.randomUUID(), chatId, turnId, accountId: work, category, title: 'Push to the server?' },
   ...{ detail: 'git push', options: options.map((label) => ({ label, description: null })), multiple: false },
-  ...{ status: 'waiting', answer: null, createdAt: 0, answeredAt: null },
+  ...{ status: 'waiting', answer: null, createdAt: 0, answeredAt: null, byVecdo: false },
 })
 
 test('a decision looks like the kind of the design that fits what it offers', () => {

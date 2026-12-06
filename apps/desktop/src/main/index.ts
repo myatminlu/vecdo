@@ -3,7 +3,8 @@ import { writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { delimiter, join } from 'node:path'
 import { openEngine, readInfo } from '@vecdo/engine/launch'
-import { app, BrowserWindow, dialog, ipcMain, shell } from 'electron'
+import { app, BrowserWindow, dialog, ipcMain, Notification, shell } from 'electron'
+import type { Note } from '../shared/notes.ts'
 
 // The desktop app is one window. It is a client of the engine, like the terminal command, and both share one engine.
 
@@ -70,6 +71,12 @@ function createWindow(): void {
   })
   if (CAPTURE) capture(window, CAPTURE)
   else window.once('ready-to-show', () => window.show())
+  // On macOS, closing the window only hides it, so that notifications go on. The app ends with ⌘Q.
+  window.on('close', (event) => {
+    if (process.platform !== 'darwin' || quitting) return
+    event.preventDefault()
+    window.hide()
+  })
   window.webContents.setWindowOpenHandler(({ url }) => {
     openOutside(url)
     return { action: 'deny' }
@@ -135,9 +142,56 @@ ipcMain.handle('vecdo:pick-program', async (event, title: unknown) => {
 })
 ipcMain.handle('vecdo:open', (_, url: unknown) => openOutside(url))
 
+/** Notifications that are shown, so that one can be replaced or taken away. A notification that is forgotten closes. */
+const notes = new Map<string, Notification>()
+
+ipcMain.on('vecdo:notify', (event, note: Note) => {
+  const window = BrowserWindow.fromWebContents(event.sender)
+  // In front, the window shows it itself.
+  if (!window || !Notification.isSupported() || (window.isVisible() && window.isFocused())) return
+  notes.get(note.id)?.close()
+  const shown = new Notification({
+    ...{ id: note.id, title: note.title, body: note.body, silent: !note.sound, groupId: note.group },
+    actions: note.actions.map((text) => ({ type: 'button' as const, text })),
+    hasReply: note.reply,
+    replyPlaceholder: 'Your answer',
+  })
+  const answer = (response: object) => {
+    notes.delete(note.id)
+    if (!window.isDestroyed()) window.webContents.send('vecdo:note', { id: note.id, ...response })
+  }
+  shown.on('click', () => {
+    if (!window.isDestroyed()) {
+      window.show()
+      window.focus()
+    }
+    answer({ kind: 'click' })
+  })
+  shown.on('action', (details) => answer({ kind: 'action', index: details.actionIndex }))
+  shown.on('reply', (details) => answer({ kind: 'reply', text: details.reply }))
+  shown.on('close', () => notes.delete(note.id))
+  notes.set(note.id, shown)
+  shown.show()
+})
+ipcMain.on('vecdo:unnotify', (_, id: string) => {
+  notes.get(id)?.close()
+  notes.delete(id)
+})
+ipcMain.on('vecdo:badge', (_, count: number) => {
+  app.setBadgeCount(Math.max(0, Math.floor(count)))
+})
+
+/** Set when the app ends, so that closing the window really closes it. */
+let quitting = false
+app.on('before-quit', () => {
+  quitting = true
+})
+
 void app.whenReady().then(createWindow)
 app.on('activate', () => {
-  if (BrowserWindow.getAllWindows().length === 0) createWindow()
+  const [window] = BrowserWindow.getAllWindows()
+  if (window) window.show()
+  else createWindow()
 })
 app.on('window-all-closed', () => {
   if (process.platform !== 'darwin') app.quit()

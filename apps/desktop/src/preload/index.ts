@@ -1,5 +1,6 @@
-import { contextBridge, ipcRenderer } from 'electron'
+import { contextBridge, type IpcRendererEvent, ipcRenderer } from 'electron'
 import type { Bridge } from '../shared/bridge.ts'
+import type { NoteResponse } from '../shared/notes.ts'
 
 // The only things the window gets from the app. It has no Node.js and no Electron of its own.
 const bridge: Bridge = {
@@ -8,6 +9,14 @@ const bridge: Bridge = {
   newFolder: () => ipcRenderer.invoke('vecdo:new-folder'),
   pickProgram: (title) => ipcRenderer.invoke('vecdo:pick-program', title),
   open: (url) => ipcRenderer.invoke('vecdo:open', url),
+  notify: (note) => ipcRenderer.send('vecdo:notify', note),
+  unnotify: (id) => ipcRenderer.send('vecdo:unnotify', id),
+  badge: (count) => ipcRenderer.send('vecdo:badge', count),
+  onNote: (listener) => {
+    const heard = (_: IpcRendererEvent, response: NoteResponse) => listener(response)
+    ipcRenderer.on('vecdo:note', heard)
+    return () => ipcRenderer.off('vecdo:note', heard)
+  },
   platform: process.platform,
   home: process.env.HOME ?? null,
 }

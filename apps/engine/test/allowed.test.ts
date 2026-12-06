@@ -143,12 +143,17 @@ test('a question that waits too long is answered with what the agent recommends,
     'Nobody answered in 1 minute, so the agent goes on with what it recommended: Teal (Recommended)',
   ])
   const [decision] = await client.request('decision.list', { status: 'answered' })
+  expect(decision?.byVecdo).toBe(true)
   expect(decision?.options).toEqual([
     { label: 'Teal (Recommended)', description: null, recommended: true },
     { label: 'Red', description: null },
   ])
   // Without a recommendation it waits for the user, and so does every permission.
-  expect((await shop.say('ask Which font? | Inter | Geist', 'Geist')).text).toBe('You said: Geist')
+  const font = await shop.say('ask Which font? | Inter | Geist', 'Geist')
+  expect(font.text).toBe('You said: Geist')
+  expect(
+    font.asked && (await client.request('decision.list', {})).find(({ id }) => id === font.asked?.id)?.byVecdo,
+  ).toBe(false)
   expect((await shop.say('run git push origin main', PERMISSION.once)).asked?.title).toBe('Push to the server?')
   await client.request('settings.set', { answerAfter: null })
   expect((await shop.say('ask Which size? | Small (Recommended) | Large', 'Large')).text).toBe('You said: Large')

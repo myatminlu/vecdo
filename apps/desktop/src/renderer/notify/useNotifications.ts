@@ -1,0 +1,76 @@
+import { useEffect, useRef } from 'react'
+import type { Note } from '../../shared/notes.ts'
+import { bridge } from '../engine.ts'
+import type { Route } from '../shell/plan.ts'
+import type { EngineData, EngineState } from '../state/engine-state.ts'
+import { answerOf, badgeOf, changesOf, decidedNote, placeOf, type Seen, together } from './plan.ts'
+import { useNotePrefs } from './prefs.ts'
+
+/** How long a notification waits for others that come with it, like the decisions of several tasks at once. */
+const TOGETHER_MS = 1_500
+
+/** Shows notifications of the system for what happens in the engine, and does what the user picks in them. */
+export function useNotifications(state: EngineState, data: EngineData, go: (route: Route) => void): void {
+  const prefs = useNotePrefs()
+  const latest = useRef({ data, prefs, go })
+  latest.current = { data, prefs, go }
+  const seen = useRef<Seen | null>(null)
+  const pending = useRef<Note[]>([])
+  const timer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
+
+  const queue = useRef((notes: Note[]) => {
+    if (!bridge || notes.length === 0) return
+    pending.current.push(...notes)
+    clearTimeout(timer.current)
+    timer.current = setTimeout(() => {
+      const { data: now, prefs: wanted } = latest.current
+      const waiting = new Set(now.waiting.map(({ id }) => id))
+      // What was answered in the meantime is not shown any more.
+      const open = pending.current.filter(
+        ({ id }) => !id.startsWith('decision:') || waiting.has(id.split(':')[2] ?? ''),
+      )
+      pending.current = []
+      for (const note of together(open, now.waiting, now.chats, wanted)) bridge?.notify(note)
+    }, TOGETHER_MS)
+  }).current
+
+  useEffect(() => () => clearTimeout(timer.current), [])
+
+  // What has changed. The first lists only say how it is.
+  useEffect(() => {
+    if (!bridge || !data.loaded) return
+    const now: Seen = { waiting: data.waiting, chats: data.chats, accounts: data.accounts }
+    const before = seen.current
+    seen.current = now
+    bridge.badge(badgeOf(now, prefs))
+    if (!before) return
+    const { show, close } = changesOf(before, now, prefs)
+    for (const id of close) bridge.unnotify(id)
+    queue(show)
+  }, [data, prefs, queue])
+
+  // A question that Vecdo answered, which then no longer waits.
+  useEffect(
+    () =>
+      state.onDecision((decision) => {
+        const { data: now, prefs: wanted } = latest.current
+        const note = decidedNote(decision, now.chats, wanted)
+        if (note) queue([note])
+      }),
+    [state, queue],
+  )
+
+  // What the user did in a notification: an answer, or a click that opens what it is about.
+  useEffect(() => {
+    if (!bridge) return
+    return bridge.onNote((response) => {
+      const { data: now, prefs: wanted, go: open } = latest.current
+      const place = placeOf(response.id, now.chats)
+      const show = () => place && open(place.kind === 'accounts' ? { kind: 'accounts', adding: false } : place)
+      const answer = answerOf(response, now.waiting, wanted)
+      if (!answer) return show()
+      // Answered in the window in the meantime, or the task has ended: then it shows the task.
+      state.client.request('decision.answer', { id: answer.decisionId, answer: answer.answer }).catch(show)
+    })
+  }, [state])
+}

@@ -109,6 +109,7 @@ export class EngineState {
   readonly client: EngineClient
   #data = NO_DATA
   readonly #listeners = new Set<() => void>()
+  readonly #decisionListeners = new Set<(decision: Decision) => void>()
   #timer: ReturnType<typeof setInterval> | undefined
   #started: Promise<void> | null = null
   readonly #feeds = new Map<string, Feed>()
@@ -125,6 +126,12 @@ export class EngineState {
   }
 
   get = (): EngineData => this.#data
+
+  /** Every decision that is asked, answered or dropped from now on, also those that no longer wait. */
+  onDecision = (listener: (decision: Decision) => void): (() => void) => {
+    this.#decisionListeners.add(listener)
+    return () => this.#decisionListeners.delete(listener)
+  }
 
   subscribe = (listener: () => void): (() => void) => {
     this.#listeners.add(listener)
@@ -149,7 +156,10 @@ export class EngineState {
    */
   async #follow(): Promise<void> {
     const { client } = this
-    client.onDecision((decision) => this.#change((data) => applyDecision(data, decision)))
+    client.onDecision((decision) => {
+      this.#change((data) => applyDecision(data, decision))
+      for (const listener of this.#decisionListeners) listener(decision)
+    })
     await client.watchEngine((change) => this.#change((data) => applyChange(data, change)))
     const load = <K extends keyof EngineData>(key: K, list: Promise<EngineData[K]>) =>
       list.then((value) => this.#change((data) => ({ ...data, [key]: value })))
