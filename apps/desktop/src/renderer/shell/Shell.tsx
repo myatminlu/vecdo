@@ -14,6 +14,7 @@ import { useNotifications } from '../notify/useNotifications.ts'
 import { PANEL_START, type PanelState, shortcutTool, toggleTool } from '../panel/tools.ts'
 import { SearchBox } from '../search/SearchBox.tsx'
 import { AgentsPage } from '../settings/AgentsPage.tsx'
+import { DefaultModelsPage } from '../settings/DefaultModelsPage.tsx'
 import { GeneralPage, WhenToAskPage } from '../settings/GeneralPages.tsx'
 import { NotificationsPage } from '../settings/NotificationsPage.tsx'
 import { ProjectPage } from '../settings/ProjectPage.tsx'
@@ -39,6 +40,7 @@ const SETTINGS_TITLES: Record<Exclude<SettingsPage, `project:${string}`>, string
   notifications: 'Notifications',
   shortcuts: 'Keyboard shortcuts',
   agents: 'Agents',
+  models: 'Default models',
   skills: 'Skills and tools',
   when: 'When to ask',
 }
@@ -85,6 +87,10 @@ export function Shell({ client }: { client: EngineClient }) {
   const tasks = tasksOf(data.workspaces, data.chats)
   const task = route.kind === 'task' ? tasks.find(({ workspace }) => workspace.id === route.workspaceId) : undefined
   const project = task && data.projects.find(({ id }) => id === task.workspace.projectId)
+  /** The tabs above the chat: the open tasks of the project of the one shown. Those of other projects are in the sidebar. */
+  const shownTabs = task
+    ? tabs.filter((id) => tasks.find(({ workspace }) => workspace.id === id)?.workspace.projectId === project?.id)
+    : []
   const title: TitleBarProps =
     task && project
       ? {
@@ -120,8 +126,8 @@ export function Shell({ client }: { client: EngineClient }) {
   useNotifications(state, data, go)
 
   // The keys of the app, from anywhere. Writing a message and stopping belong to the task, which handles them.
-  const latest = useRef({ go, route, tabs, project, toggleSidebar })
-  latest.current = { go, route, tabs, project, toggleSidebar }
+  const latest = useRef({ go, route, tabs: shownTabs, project, toggleSidebar })
+  latest.current = { go, route, tabs: shownTabs, project, toggleSidebar }
   useEffect(() => {
     const keys = (event: KeyboardEvent) => {
       const shortcut = shortcutOf(event, mac)
@@ -148,8 +154,8 @@ export function Shell({ client }: { client: EngineClient }) {
   }, [mac])
 
   const close = (workspaceId: string) => {
-    const after = withoutTab(tabs, workspaceId)
-    setTabs(after.tabs)
+    const after = withoutTab(shownTabs, workspaceId)
+    setTabs(tabs.filter((id) => id !== workspaceId))
     if (route.kind === 'task' && route.workspaceId === workspaceId) {
       setRoute(after.next ? { kind: 'task', workspaceId: after.next } : { kind: 'new', projectId: project?.id ?? null })
     }
@@ -222,6 +228,9 @@ export function Shell({ client }: { client: EngineClient }) {
           {route.kind === 'settings' && data.loaded && route.page === 'agents' && (
             <AgentsPage state={state} data={data} />
           )}
+          {route.kind === 'settings' && data.loaded && data.settings && route.page === 'models' && (
+            <DefaultModelsPage state={state} data={data} />
+          )}
           {route.kind === 'settings' && data.loaded && route.page === 'skills' && (
             <SkillsPage state={state} data={data} />
           )}
@@ -241,7 +250,7 @@ export function Shell({ client }: { client: EngineClient }) {
               state={state}
               data={data}
               task={task}
-              tabs={tabs.flatMap((id) => tasks.find(({ workspace }) => workspace.id === id) ?? [])}
+              tabs={shownTabs.flatMap((id) => tasks.find(({ workspace }) => workspace.id === id) ?? [])}
               onOpen={(workspaceId) => go({ kind: 'task', workspaceId })}
               onClose={close}
               onNew={() => go({ kind: 'new', projectId: project?.id ?? null })}

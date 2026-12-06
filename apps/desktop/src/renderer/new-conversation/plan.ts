@@ -67,6 +67,10 @@ export function relativeDay(at: number, now = Date.now()): string {
 }
 
 /** Like "Opus 5.5, high": the name of the model as the CLI says it, and the effort. */
+/** The name of a model as its account lists it, for the composer. */
+export const modelName = (account: Account, model: string) =>
+  account.info?.models.find((m) => m.id === model)?.name ?? model
+
 export function modelLabel(account: Account, model: string, effort: Effort | null): string {
   const name = account.info?.models.find((m) => m.id === model)?.name ?? model
   return effort ? `${name}, ${EFFORT_NAMES[effort].toLowerCase()}` : name

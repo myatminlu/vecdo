@@ -53,7 +53,17 @@ export function Icon({ src, size = 16 }: { src: string; size?: number }) {
 }
 
 /** Toggle: turns one setting on or off. */
-export function Toggle({ on, label, onChange }: { on: boolean; label: string; onChange: (on: boolean) => void }) {
+export function Toggle({
+  on,
+  label,
+  onChange,
+  disabled = false,
+}: {
+  on: boolean
+  label: string
+  onChange: (on: boolean) => void
+  disabled?: boolean
+}) {
   return (
     <button
       type="button"
@@ -61,6 +71,7 @@ export function Toggle({ on, label, onChange }: { on: boolean; label: string; on
       aria-checked={on}
       aria-label={label}
       className={styles.toggle}
+      disabled={disabled}
       onClick={() => onChange(!on)}
     >
       <img src={on ? toggleOn : toggleOff} width={30} height={18} alt="" />

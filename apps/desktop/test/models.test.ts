@@ -1,10 +1,13 @@
 import type { Account, Family, Model } from '@vecdo/protocol'
 import { expect, test } from 'vitest'
 import {
+  accountGroups,
   accountsFor,
+  choiceForAccount,
   effortFor,
   findsModel,
   leftLabel,
+  menuOf,
   modelChoices,
   modelForAccount,
   moved,
@@ -91,6 +94,42 @@ test('the accounts of a model are its logins and keys, with what is left of each
   const models = modelChoices(accounts, [])
   expect(modelForAccount(personal, models, undefined, settings)?.key).toBe('claude:opus')
   expect(modelForAccount(codex, models, undefined, settings)?.key).toBe('codex:gpt')
+})
+
+test('the menu shows the models the user chose, with the one in use, and the others under More models', () => {
+  const models = modelChoices(accounts, [])
+  expect(menuOf(models, [], undefined)).toEqual({ main: models, more: [] }) // nothing chosen: all
+  const chosen = menuOf(models, ['codex:gpt', 'claude:opus'], undefined)
+  expect(chosen.main.map(({ key }) => key)).toEqual(['codex:gpt', 'claude:opus'])
+  expect(chosen.more.map(({ key }) => key)).toEqual(['claude:sonnet'])
+  const sonnetChoice = models.find(({ key }) => key === 'claude:sonnet')
+  const inUse = menuOf(models, ['codex:gpt', 'gone:model'], sonnetChoice)
+  expect(inUse.main.map(({ key }) => key)).toEqual(['codex:gpt', 'claude:sonnet'])
+})
+
+test('the menu of accounts has every account, and one of another agent comes with its own model', () => {
+  expect(
+    accountGroups(accounts).map(({ family, accounts: group }) => [family, group.map(({ label }) => label)]),
+  ).toEqual([
+    ['claude', ['Claude Work', 'Claude Personal']],
+    ['codex', ['Codex Work']],
+    ['keys', ['Main']],
+  ])
+  const models = modelChoices(accounts, [])
+  const opusChoice = models.find(({ key }) => key === 'claude:opus')
+  const choice = { account: work, model: 'opus', effort: 'high' as const }
+  const settings = { lastUsed: {} }
+  const none = () => undefined
+  // The same model while the account runs it, with the effort in use.
+  expect(choiceForAccount(personal, models, opusChoice, choice, settings, none)).toEqual({
+    ...choice,
+    account: personal,
+  })
+  // Another agent: its model, not the one in use.
+  expect(choiceForAccount(codex, models, opusChoice, choice, settings, none)).toMatchObject({
+    account: codex,
+    model: 'gpt',
+  })
 })
 
 test('a pick is kept by the id of its account, and a new task starts with the rule of the protocol', () => {

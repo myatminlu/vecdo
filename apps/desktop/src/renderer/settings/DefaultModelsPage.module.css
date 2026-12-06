@@ -1,0 +1,168 @@
+/* The five places of the model menu, side by side in one card. */
+.loadout {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  display: grid;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  overflow: hidden;
+  border: 1px solid var(--line-card);
+  border-radius: 12px;
+}
+
+.card,
+.empty {
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  gap: 18px;
+  min-width: 0;
+  min-height: 132px;
+  padding: 14px 14px 12px;
+  background: var(--bg-raised);
+  cursor: grab;
+}
+
+.empty {
+  justify-content: flex-end;
+  background: transparent;
+  cursor: default;
+}
+
+.card:active {
+  cursor: grabbing;
+}
+
+.card:focus-visible {
+  outline: 2px solid var(--line-focus);
+  outline-offset: -2px;
+}
+
+.card + .card,
+.card + .empty,
+.empty + .empty {
+  border-left: 1px solid var(--line-card);
+}
+
+.emptyText {
+  composes: ui quiet from "../type.module.css";
+}
+
+.cardTop {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+}
+
+.noLogo {
+  width: 22px;
+  height: 22px;
+}
+
+/* Only under the pointer, so that the cards stay calm. */
+.remove {
+  display: grid;
+  place-items: center;
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  border: none;
+  border-radius: 6px;
+  background: transparent;
+  opacity: 0;
+}
+
+.remove:hover {
+  background: var(--bg-control);
+}
+
+.remove:focus-visible {
+  opacity: 1;
+}
+
+.card:hover .remove {
+  opacity: 1;
+}
+
+.cardText {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.cardName {
+  composes: uiMedium main cut from "../type.module.css";
+}
+
+.cardDetail,
+.shortcut {
+  composes: meta quiet cut from "../type.module.css";
+}
+
+/* Every model, a column for each agent. */
+.agents {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
+  overflow: hidden;
+  border: 1px solid var(--line-card);
+  border-radius: 12px;
+}
+
+.agent {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.agent + .agent {
+  border-left: 1px solid var(--line-card);
+}
+
+.agentName {
+  composes: uiStrong soft from "../type.module.css";
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  height: 44px;
+  margin: 0;
+  padding: 0 14px;
+  border-bottom: 1px solid var(--line-card);
+}
+
+.model {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 40px;
+  padding: 0 12px 0 14px;
+  border: none;
+  border-bottom: 1px solid var(--line-soft);
+  background: transparent;
+  text-align: left;
+}
+
+.model:focus-visible {
+  outline: 2px solid var(--line-focus);
+  outline-offset: -2px;
+}
+
+.model:disabled {
+  opacity: 0.45;
+}
+
+.model:hover:not(:disabled) {
+  background: var(--bg-control);
+}
+
+.modelName {
+  composes: ui main cut from "../type.module.css";
+}
+
+.modelNote {
+  composes: meta quiet from "../type.module.css";
+  flex: none;
+}
+
+.space {
+  flex: 1;
+}

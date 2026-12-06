@@ -7,7 +7,7 @@ import iconFile from '../assets/icon-file-14.svg'
 import iconPlus from '../assets/icon-plus-14.svg'
 import { Icon, Tile } from '../parts/parts.tsx'
 import styles from './Composer.module.css'
-import { type Choice, modelChoices, pickModel } from './choice.ts'
+import { type Choice, pickModel, shownModels } from './choice.ts'
 import { rememberedEffort } from './efforts.ts'
 import { LimitsMenu } from './LimitsMenu.tsx'
 import { ModelMenu } from './ModelMenu.tsx'
@@ -33,7 +33,8 @@ export interface Picker {
   choice: Choice | null
   onChoose: (choice: Choice) => void
   /** The new order of the models, for the settings. */
-  onOrder: (order: string[]) => void
+  /** `chosen`: the order of the models the user chose for the menu, else of all models. */
+  onOrder: (order: string[], chosen: boolean) => void
   /** Opens Add an account. */
   onAddAccount: () => void
 }
@@ -73,6 +74,8 @@ export interface ComposerProps {
   account: Account | null
   /** Like "Opus 5.5, high". */
   model: string | null
+  /** The effort the model is used with, like "Max". Nothing when the CLI decides. */
+  effort?: string | null
   /** What is left of the account, in percent, `null` while it is not known. */
   left: number | null
   /** Amber: little is left, or it runs out before it resets. Without it, at most `LOW_LEFT`. */
@@ -102,6 +105,7 @@ export function Composer({
   placeholder,
   account,
   model,
+  effort = null,
   left,
   low: lowProp,
   running = false,
@@ -131,7 +135,7 @@ export function Composer({
     if (!picker) return
     const shortcut = (event: globalThis.KeyboardEvent) => {
       if (!event.ctrlKey || !event.metaKey || !/^[1-9]$/.test(event.key)) return
-      const model = modelChoices(picker.accounts, picker.settings.modelOrder)[Number(event.key) - 1]
+      const model = shownModels(picker.accounts, picker.settings)[Number(event.key) - 1]
       const next = model && pickModel(picker.choice, picker.accounts, model, rememberedEffort(model.key))
       if (!next) return
       event.preventDefault()
@@ -199,6 +203,7 @@ export function Composer({
             <Tile name={account.label} family={account.family} />
             <span className={styles.accountName}>{account.label}</span>
             {model && <span className={styles.model}>{model}</span>}
+            {effort && <span className={styles.effort}>{effort}</span>}
             <Icon src={iconChevronDown} size={12} />
           </button>
         ) : (

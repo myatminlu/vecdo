@@ -74,6 +74,25 @@ export function modelChoices(accounts: Account[], order: string[]): ModelChoice[
   return [...found.values()].toSorted((a, b) => place(a.key) - place(b.key))
 }
 
+/**
+ * The models the menu shows and those under "More models": the ones the user chose for it, in their order, with the one
+ * in use when it is not among them. All of them when none were chosen.
+ */
+export function menuOf(
+  models: ModelChoice[],
+  chosen: string[],
+  current: ModelChoice | undefined,
+): { main: ModelChoice[]; more: ModelChoice[] } {
+  const picked = chosen.flatMap((key) => models.find((m) => m.key === key) ?? [])
+  if (picked.length === 0) return { main: models, more: [] }
+  const main = current && !picked.includes(current) ? [...picked, current] : picked
+  return { main, more: models.filter((model) => !main.includes(model)) }
+}
+
+/** The models of the menu, for its shortcuts and its order. */
+export const shownModels = (accounts: Account[], settings: Pick<Settings, 'modelOrder' | 'menuModels'>) =>
+  menuOf(modelChoices(accounts, settings.modelOrder), settings.menuModels, undefined).main
+
 /** The shortcut of a place in the menu. The first nine have one, and it never chooses a model by itself. */
 export const shortcutOf = (index: number) => (index < 9 ? `⌃⌘${index + 1}` : null)
 
@@ -90,6 +109,41 @@ const offers = (account: Account, choice: ModelChoice) =>
   account.family === choice.family &&
   account.removedAt === null &&
   (account.info?.models.some((m) => m.id === choice.model.id) ?? account.kind === 'key')
+
+/** Every account for the menu of accounts: the logins of each agent, then all API keys. */
+export function accountGroups(accounts: Account[]): { family: Family | 'keys'; accounts: Account[] }[] {
+  const usable = accounts.filter((account) => account.removedAt === null)
+  const logins = FAMILIES.map((family) => ({
+    family: family as Family | 'keys',
+    accounts: usable.filter((a) => a.family === family && a.kind === 'login'),
+  }))
+  return [...logins, { family: 'keys' as const, accounts: usable.filter((a) => a.kind === 'key') }].filter(
+    (group) => group.accounts.length > 0,
+  )
+}
+
+/**
+ * The choice when the user picks an account: the model in use while the account runs it, else the one it was last used
+ * with, else its first. `null` while it offers no model.
+ */
+export function choiceForAccount(
+  account: Account,
+  models: ModelChoice[],
+  current: ModelChoice | undefined,
+  choice: Choice | null,
+  settings: Pick<Settings, 'lastUsed'>,
+  remembered: (key: string) => Effort | undefined,
+): Choice | null {
+  if (current && offers(account, current)) {
+    return {
+      account,
+      model: current.model.id,
+      effort: choice?.effort ?? effortFor(current.model, remembered(current.key)),
+    }
+  }
+  const model = modelForAccount(account, models, current, settings)
+  return model ? { account, model: model.model.id, effort: effortFor(model.model, remembered(model.key)) } : null
+}
 
 /** The accounts that can run a model, for the menu of accounts: its logins, then its API keys. */
 export function accountsFor(accounts: Account[], choice: ModelChoice): { logins: Account[]; keys: Account[] } {

@@ -117,6 +117,10 @@
   display: block;
 }
 
+.toggle:disabled {
+  opacity: 0.4;
+}
+
 .toggle:focus-visible {
   outline: 2px solid var(--line-focus);
   outline-offset: 2px;

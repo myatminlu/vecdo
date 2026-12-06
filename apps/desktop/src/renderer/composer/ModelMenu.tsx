@@ -11,15 +11,16 @@ import modelClaude from '../assets/model-claude.svg'
 import modelCodex from '../assets/model-codex.svg'
 import { Icon, Tile } from '../parts/parts.tsx'
 import {
-  accountsFor,
+  accountGroups,
   type Choice,
+  choiceForAccount,
   effortFor,
   findsModel,
   lastModelOf,
   leftLabel,
   type ModelChoice,
+  menuOf,
   modelChoices,
-  modelForAccount,
   moved,
   pickModel,
   shortcutOf,
@@ -36,6 +37,8 @@ export const MODEL_LOGOS: Partial<Record<Family, string>> = {
 
 const GAP = 6
 const MARGIN = 16
+/** How long the pointer rests on a row before its menu opens, so that passing over it on the way opens nothing. */
+const HOVER_MS = 120
 
 /** Where a menu goes next to its button: below it when it fits, else above it. */
 function usePlace(anchor: RefObject<HTMLElement | null>, menu: RefObject<HTMLElement | null>) {
@@ -62,9 +65,10 @@ function usePlace(anchor: RefObject<HTMLElement | null>, menu: RefObject<HTMLEle
 }
 
 /**
- * Menu / Models: the models of all accounts in the order the user gave them, with the effort each was last used with
- * and the shortcut of its place; Account and Effort open a menu next to it. The order only sets the shortcuts, and never
- * makes Vecdo choose a model. Dragging a row by its handle moves it.
+ * Menu / Models: the models the user chose for the menu, else all of them, in the order the user gave them, with the
+ * effort each was last used with and the shortcut of its place. More models, Account and Effort open a menu next to it,
+ * also when the pointer rests on them. The order only sets the shortcuts, and never makes Vecdo choose a model. Dragging
+ * a row by its handle moves it.
  */
 export function ModelMenu({
   anchor,
@@ -81,7 +85,8 @@ export function ModelMenu({
   settings: Settings
   choice: Choice | null
   onChoose: (choice: Choice) => void
-  onOrder: (order: string[]) => void
+  /** `chosen`: the order of the models the user chose for the menu, else of all models. */
+  onOrder: (order: string[], chosen: boolean) => void
   onAddAccount: () => void
   onClose: () => void
 }) {
@@ -91,11 +96,25 @@ export function ModelMenu({
   const place = usePlace(anchor, menu)
   const [words, setWords] = useState('')
   const [highlighted, setHighlighted] = useState(-1)
-  const [side, setSide] = useState<'account' | 'effort' | null>(null)
+  const [side, setSide] = useState<'more' | 'account' | 'effort' | null>(null)
   const [drag, setDrag] = useState<{ from: number; over: number } | null>(null)
+  const moreRow = useRef<HTMLButtonElement>(null)
+  const hover = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
+  /** The menu next to it after the pointer has rested a moment, `null` to close it. */
+  const rest = (which: typeof side) => {
+    clearTimeout(hover.current)
+    hover.current = setTimeout(() => setSide(which), HOVER_MS)
+  }
+  const open = (which: typeof side) => {
+    clearTimeout(hover.current)
+    setSide(side === which ? null : which)
+  }
+  useEffect(() => () => clearTimeout(hover.current), [])
 
   const models = modelChoices(accounts, settings.modelOrder)
   const current = models.find((m) => choice && m.family === choice.account.family && m.model.id === choice.model)
+  const { main, more } = menuOf(models, settings.menuModels, current)
+  const chosenMenu = settings.menuModels.length > 0
   const wanted = words.trim().toLowerCase()
   const foundModels = wanted ? models.filter((m) => findsModel(m, wanted, FAMILY_NAMES[m.family])) : models
   const foundAccounts = wanted
@@ -119,14 +138,18 @@ export function ModelMenu({
     onClose()
   }
 
+  // Any account, also of another agent: its model is the one it was last used with.
   const chooseAccount = (account: Account) => {
-    if (!current) return
-    onChoose({ account, model: current.model.id, effort: choice?.effort ?? effortFor(current.model, undefined) })
+    const next = choiceForAccount(account, models, current, choice, settings, rememberedEffort)
+    if (!next) return
+    onChoose(next)
     onClose()
   }
 
+  const listed = wanted ? foundModels : main
+  const extra = more.length > 0 ? 1 : 0
   const keys = (event: KeyboardEvent) => {
-    const rows = foundModels.length + (wanted ? 0 : 2)
+    const rows = listed.length + (wanted ? 0 : extra + 2)
     if (event.key === 'Escape') {
       event.preventDefault()
       if (side) setSide(null)
@@ -136,22 +159,24 @@ export function ModelMenu({
       const step = event.key === 'ArrowDown' ? 1 : -1
       setHighlighted(highlighted === -1 ? (step === 1 ? 0 : rows - 1) : (highlighted + step + rows) % rows)
       setSide(null)
-    } else if (event.key === 'ArrowRight' && !wanted && highlighted >= foundModels.length) {
+    } else if (event.key === 'ArrowRight' && !wanted && highlighted >= listed.length) {
       event.preventDefault()
-      setSide(highlighted === foundModels.length ? 'account' : 'effort')
+      setSide(sideAt(highlighted))
     } else if (event.key === 'Enter') {
       event.preventDefault()
-      const model = foundModels[highlighted === -1 && wanted ? 0 : highlighted]
+      const model = listed[highlighted === -1 && wanted ? 0 : highlighted]
       if (model) chooseModel(model)
-      else if (highlighted === foundModels.length) setSide('account')
-      else if (highlighted === foundModels.length + 1) setSide('effort')
+      else if (!wanted && highlighted >= listed.length) setSide(sideAt(highlighted))
     }
   }
+  /** The menu that the row at this place below the models opens. */
+  const sideAt = (index: number) =>
+    (['more', 'account', 'effort'] as const).slice(1 - extra)[index - listed.length] ?? null
 
   const modelRow = (model: ModelChoice, index: number, handle: boolean) => {
     const selected = model === current
     const effort = selected ? choice?.effort : effortFor(model.model, rememberedEffort(model.key))
-    const shortcut = shortcutOf(models.indexOf(model))
+    const shortcut = main.includes(model) ? shortcutOf(main.indexOf(model)) : null
     return (
       <button
         key={model.key}
@@ -159,7 +184,10 @@ export function ModelMenu({
         role="menuitem"
         className={`${handle ? styles.model : styles.found} ${index === highlighted ? styles.highlighted : ''}`}
         draggable={handle}
-        onMouseEnter={() => setHighlighted(index)}
+        onMouseEnter={() => {
+          setHighlighted(index)
+          rest(null)
+        }}
         onClick={() => chooseModel(model)}
         onDragStart={(event) => {
           event.dataTransfer.effectAllowed = 'move'
@@ -172,7 +200,10 @@ export function ModelMenu({
         }}
         onDrop={(event) => {
           event.preventDefault()
-          if (drag && drag.from !== drag.over) onOrder(moved(models, drag.from, drag.over))
+          if (drag && drag.from !== drag.over) {
+            const order = moved(main, drag.from, drag.over)
+            onOrder(chosenMenu ? order.filter((key) => settings.menuModels.includes(key)) : order, chosenMenu)
+          }
           setDrag(null)
         }}
         onDragEnd={() => setDrag(null)}
@@ -198,8 +229,8 @@ export function ModelMenu({
   // While a row is dragged, the others make room where it would land, like "Moving a model" of the design.
   const ordered =
     drag && drag.from !== drag.over
-      ? moved(models, drag.from, drag.over).flatMap((key) => models.find((m) => m.key === key) ?? [])
-      : foundModels
+      ? moved(main, drag.from, drag.over).flatMap((key) => main.find((m) => m.key === key) ?? [])
+      : main
 
   return createPortal(
     <>
@@ -240,16 +271,7 @@ export function ModelMenu({
                     type="button"
                     role="menuitem"
                     className={styles.account}
-                    onClick={() => {
-                      const model = modelForAccount(account, models, current, settings)
-                      if (!model) return
-                      onChoose({
-                        account,
-                        model: model.model.id,
-                        effort: effortFor(model.model, rememberedEffort(model.key)),
-                      })
-                      onClose()
-                    }}
+                    onClick={() => chooseAccount(account)}
                   >
                     <Tile name={account.label} family={account.family} />
                     <span className={styles.name}>{account.label}</span>
@@ -274,13 +296,34 @@ export function ModelMenu({
               <div className={styles.divider}>
                 <div className={styles.line} />
               </div>
+              {extra > 0 && (
+                <button
+                  ref={moreRow}
+                  type="button"
+                  className={`${styles.opens} ${highlighted === listed.length || side === 'more' ? styles.highlighted : ''}`}
+                  aria-expanded={side === 'more'}
+                  onMouseEnter={() => {
+                    setHighlighted(listed.length)
+                    rest('more')
+                  }}
+                  onClick={() => open('more')}
+                >
+                  <span className={styles.name}>More models</span>
+                  <span className={styles.space} />
+                  <span className={styles.quiet}>{more.length}</span>
+                  <Icon src={iconChevron} size={14} />
+                </button>
+              )}
               <button
                 ref={accountRow}
                 type="button"
-                className={`${styles.opens} ${highlighted === foundModels.length || side === 'account' ? styles.highlighted : ''}`}
+                className={`${styles.opens} ${highlighted === listed.length + extra || side === 'account' ? styles.highlighted : ''}`}
                 aria-expanded={side === 'account'}
-                onMouseEnter={() => setHighlighted(foundModels.length)}
-                onClick={() => setSide(side === 'account' ? null : 'account')}
+                onMouseEnter={() => {
+                  setHighlighted(listed.length + extra)
+                  rest('account')
+                }}
+                onClick={() => open('account')}
               >
                 <span className={styles.name}>Account</span>
                 <span className={styles.space} />
@@ -290,11 +333,14 @@ export function ModelMenu({
               <button
                 ref={effortRow}
                 type="button"
-                className={`${styles.opens} ${highlighted === foundModels.length + 1 || side === 'effort' ? styles.highlighted : ''}`}
+                className={`${styles.opens} ${highlighted === listed.length + extra + 1 || side === 'effort' ? styles.highlighted : ''}`}
                 aria-expanded={side === 'effort'}
                 disabled={!current || current.model.efforts.length === 0}
-                onMouseEnter={() => setHighlighted(foundModels.length + 1)}
-                onClick={() => setSide(side === 'effort' ? null : 'effort')}
+                onMouseEnter={() => {
+                  setHighlighted(listed.length + extra + 1)
+                  rest('effort')
+                }}
+                onClick={() => open('effort')}
               >
                 <span className={styles.name}>Effort</span>
                 <span className={styles.space} />
@@ -305,11 +351,36 @@ export function ModelMenu({
           )}
         </div>
       </div>
-      {side === 'account' && current && (
-        <Side beside={menu} row={accountRow} width={250}>
+      {side === 'more' && (
+        <Side beside={menu} row={moreRow} width={250}>
+          {FAMILIES_OF(more).map((family) => (
+            <div key={family}>
+              <p className={styles.provider}>
+                {MODEL_LOGOS[family] && <Icon src={MODEL_LOGOS[family] ?? ''} size={14} />}
+                {FAMILY_NAMES[family]}
+              </p>
+              {more
+                .filter((model) => model.family === family)
+                .map((model) => (
+                  <button
+                    key={model.key}
+                    type="button"
+                    role="menuitem"
+                    className={styles.choice}
+                    onClick={() => chooseModel(model)}
+                  >
+                    <span className={styles.name}>{model.model.name}</span>
+                  </button>
+                ))}
+            </div>
+          ))}
+        </Side>
+      )}
+      {side === 'account' && (
+        <Side beside={menu} row={accountRow} width={260}>
           <AccountList
             accounts={accounts}
-            model={current}
+            model={current?.model.id ?? null}
             selected={choice?.account.id ?? null}
             onPick={chooseAccount}
             onAdd={() => {
@@ -382,7 +453,10 @@ function Side({
   )
 }
 
-/** Menu / Accounts: only the accounts that can run the model, its logins under its logo and then the API keys. */
+/** The agents of some models, in the order of the menu. */
+const FAMILIES_OF = (models: ModelChoice[]) => [...new Set(models.map((model) => model.family))]
+
+/** Menu / Accounts: every account, the logins of each agent under its logo and then the API keys. */
 function AccountList({
   accounts,
   model,
@@ -391,18 +465,18 @@ function AccountList({
   onAdd,
 }: {
   accounts: Account[]
-  model: ModelChoice
+  /** The model in use, for what is left of each account. */
+  model: string | null
   selected: string | null
   onPick: (account: Account) => void
   onAdd: () => void
 }) {
-  const { logins, keys } = accountsFor(accounts, model)
-  const row = (account: Account, label: string) => {
-    const left = leftLabel(account, model.model.id)
+  const row = (account: Account) => {
+    const left = leftLabel(account, model)
     return (
       <button key={account.id} type="button" role="menuitem" className={styles.account} onClick={() => onPick(account)}>
         <Tile name={account.label} family={account.kind === 'key' ? 'echo' : account.family} />
-        <span className={styles.name}>{label}</span>
+        <span className={styles.name}>{account.label}</span>
         <span className={styles.space} />
         <span className={left.low ? styles.low : styles.soft}>{left.text}</span>
         {account.id === selected ? <Icon src={iconCheck} /> : <span className={styles.noCheck} />}
@@ -411,22 +485,21 @@ function AccountList({
   }
   return (
     <>
-      {logins.length > 0 && (
-        <p className={styles.provider}>
-          {MODEL_LOGOS[model.family] && <Icon src={MODEL_LOGOS[model.family] ?? ''} size={14} />}
-          {FAMILY_NAMES[model.family]}
-        </p>
-      )}
-      {logins.map((account) => row(account, account.label))}
-      {keys.length > 0 && (
-        <p className={`${styles.provider} ${styles.later}`}>
-          <span className={styles.keyIcon}>
-            <img src={iconKey} width={11.2} height={11.2} alt="" />
-          </span>
-          API keys
-        </p>
-      )}
-      {keys.map((account) => row(account, account.label))}
+      {accountGroups(accounts).map(({ family, accounts: group }, index) => (
+        <div key={family}>
+          <p className={`${styles.provider} ${index > 0 ? styles.later : ''}`}>
+            {family === 'keys' ? (
+              <span className={styles.keyIcon}>
+                <img src={iconKey} width={11.2} height={11.2} alt="" />
+              </span>
+            ) : (
+              MODEL_LOGOS[family] && <Icon src={MODEL_LOGOS[family] ?? ''} size={14} />
+            )}
+            {family === 'keys' ? 'API keys' : FAMILY_NAMES[family]}
+          </p>
+          {group.map(row)}
+        </div>
+      ))}
       <div className={styles.divider}>
         <div className={styles.line} />
       </div>
