@@ -53,6 +53,8 @@ test('a client that watches the engine hears about every change, without asking 
     { kind: 'account', account: checked },
     { kind: 'project', project },
     { kind: 'workspace', workspace },
+    // Used just now, for "Recent".
+    { kind: 'project', project: { ...project, usedAt: expect.any(Number) } },
     { kind: 'chat', chat },
   ])
   expect(chat).toMatchObject({ status: 'new', waitingFor: null, updatedAt: chat.createdAt })
@@ -99,6 +101,7 @@ test('a chat that waits for a decision says what for, and the decision says who 
   // A decision comes before the chat that names it. The account is checked again after the turn, at some point.
   expect(heard.filter((kind) => kind !== 'account')).toEqual([
     'chat running',
+    'project', // used just now
     'settings', // the last used login
     'decision waiting',
     'chat waiting',

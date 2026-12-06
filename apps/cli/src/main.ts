@@ -22,6 +22,7 @@ import {
   describeAgents,
   describeApplied,
   describeAsking,
+  describeBranches,
   describeBudget,
   describeChecks,
   describeFound,
@@ -77,7 +78,10 @@ ${bold('vecdo')}: run coding agents on all your accounts
   vecdo chats                             the chats of Claude Code and Codex in this repository, numbered
   vecdo chats open <number>               go on with one of them as a task. The chat itself stays where it is
 
-  vecdo new "what to do"                  start a task in the repository you are in
+  vecdo new "what to do"                  start a task in the repository you are in, on a new branch
+  vecdo new "what to do" --from <branch>  the new branch starts from this one, not from the current one
+  vecdo new "what to do" --branch <name>  go on with a branch that is there already, without a new one
+  vecdo branches                          the branches of the repository, newest first, and who has them
   vecdo tasks                             all tasks
   vecdo say <task> "message"              continue a task
   vecdo continue                          go on with everything that was cut off
@@ -131,6 +135,8 @@ Options
       --home <folder>    for "accounts add": a login folder you already have
       --key              for "accounts add": use an API key instead of a login
       --budget <dollars> for "accounts add --key": what may be spent with it in a month
+      --from <branch>    for "new": the branch a new task starts from, instead of the current one
+      --branch <name>    for "new": go on with this branch, instead of making a new one
       --all              for "edit rules": all projects. For "import": all repositories
       --url <address>    for "mcp add": the address of the server
       --header <header>  for "mcp add": like "Authorization: Bearer ..." (more than once for several)
@@ -150,6 +156,8 @@ const OPTIONS = {
   url: { type: 'string' },
   header: { type: 'string', multiple: true },
   keep: { type: 'string' },
+  from: { type: 'string' },
+  branch: { type: 'string' },
   help: { type: 'boolean', short: 'h' },
 } as const
 
@@ -220,9 +228,20 @@ const commands: Record<string, (client: EngineClient, args: string[]) => Promise
     const choice = start.model ? { model: start.model, effort: start.effort } : await defaultModel(client, account)
     const model = options.model ?? choice.model
     const effort = options.effort ? readEffort() : model === choice.model ? choice.effort : null
-    const { chat, workspace } = await createTask(client, project, text)
+    const place = { from: options.from ?? null, branch: options.branch ?? null }
+    const { chat, workspace } = await createTask(client, project, text, place)
     console.log(`Task ${bold(taskName(workspace))} in ${project.name}`)
     await run(client, accounts, chat, workspace, { accountId: account.id, model, effort, text })
+  },
+
+  async branches(client) {
+    const project = await projectAt(client, options.project ?? '.')
+    if (!project.git) return console.log(`${project.name} has no git, so it has no branches.`)
+    const [branches, workspaces] = await Promise.all([
+      client.request('project.branches', { projectId: project.id }),
+      client.request('workspace.list', { projectId: project.id }),
+    ])
+    for (const line of describeBranches(branches, workspaces)) console.log(line)
   },
 
   async say(client, [name, ...words]) {

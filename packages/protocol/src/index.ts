@@ -10,6 +10,12 @@ const Id = z.uuid()
 const Name = z.string().trim().min(1).max(200)
 const Secret = z.string().trim().min(1).max(500)
 const Budget = z.number().positive().max(100_000)
+/** The name of a local branch, like `main` or `feature/login`. Never one that git could read as an option. */
+const BranchName = z
+  .string()
+  .min(1)
+  .max(250)
+  .refine((name) => !name.startsWith('-'), 'Not a name of a branch')
 /** A path inside a task, like `src/page.tsx`. Never one outside of it. */
 const TaskPath = z
   .string()
@@ -373,8 +379,32 @@ export type Settings = z.infer<typeof Settings>
  * A folder on this computer that tasks work on: a git repository, or a folder without git (`git: false`). Vecdo keeps the
  * history of such a folder outside it, and its tasks work in copies until their changes are put into the folder.
  */
-export const Project = z.object({ id: Id, name: z.string(), path: z.string(), git: z.boolean(), createdAt: z.int() })
+export const Project = z.object({
+  id: Id,
+  name: z.string(),
+  path: z.string(),
+  git: z.boolean(),
+  /** The branch the folder is on now. `null` for a folder without git, and for one that is on no branch. */
+  branch: z.string().nullable(),
+  /** When a task of it was last made or got a message, for "Recent". `null` before the first. */
+  usedAt: z.int().nullable(),
+  createdAt: z.int(),
+})
 export type Project = z.infer<typeof Project>
+
+/** A local branch of a repository, for the menu of branches. */
+export const ProjectBranch = z.object({
+  name: z.string(),
+  /** The branch the folder of the project is on. */
+  current: z.boolean(),
+  /** The time of its last commit. */
+  updatedAt: z.int(),
+  /** The folder that has it checked out, `null` when none has. Git lets only one folder have a branch. */
+  checkedOutIn: z.string().nullable(),
+  /** The task whose folder has it, like a branch that Vecdo made for a task. */
+  workspaceId: Id.nullable(),
+})
+export type ProjectBranch = z.infer<typeof ProjectBranch>
 
 /** A folder with its own branch of a project, so that tasks do not touch each other's files. */
 export const Workspace = z.object({
@@ -636,8 +666,24 @@ export const methods = {
    */
   'project.add': { params: z.object({ id: Id, path: z.string(), create: z.boolean().optional() }), result: Project },
   'project.list': { params: z.object({}), result: z.array(Project) },
-  /** Makes a new branch and folder from the commit the project is on now. */
-  'workspace.create': { params: z.object({ id: Id, projectId: Id, name: Name }), result: Workspace },
+  /** The local branches of a repository, newest first. None for a folder without git. */
+  'project.branches': { params: z.object({ projectId: Id }), result: z.array(ProjectBranch) },
+  /**
+   * Makes a new branch and folder for a task, from the branch the project is on now, or from `from`. With `branch` the
+   * task goes on with a branch that is there already, in a folder of its own, and makes no new one. Git lets only one
+   * folder have a branch, so one that is checked out somewhere is refused, with the folder that has it. A folder without
+   * git has no branches.
+   */
+  'workspace.create': {
+    params: z.object({
+      id: Id,
+      projectId: Id,
+      name: Name,
+      from: BranchName.nullable().optional(),
+      branch: BranchName.nullable().optional(),
+    }),
+    result: Workspace,
+  },
   /** Without `projectId` the workspaces of all projects. */
   'workspace.list': { params: z.object({ projectId: Id.optional() }), result: z.array(Workspace) },
   /** What the task has changed, also what is not committed yet. */

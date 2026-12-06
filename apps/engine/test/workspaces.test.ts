@@ -1,12 +1,19 @@
 import { execFileSync } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
-import { existsSync, mkdirSync, renameSync, symlinkSync, writeFileSync } from 'node:fs'
+import { cpSync, existsSync, mkdirSync, readdirSync, renameSync, symlinkSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
+import { fileURLToPath } from 'node:url'
+import type { Change } from '@vecdo/protocol'
 import Database from 'better-sqlite3'
-import { expect, onTestFinished, test } from 'vitest'
+import { drizzle } from 'drizzle-orm/better-sqlite3'
+import { migrate } from 'drizzle-orm/better-sqlite3/migrator'
+import { expect, onTestFinished, test, vi } from 'vitest'
 import { echoAdapter } from '../src/adapters/echo.ts'
 import { startEngine } from '../src/engine.ts'
-import { addAccount, connect, temporaryFolder, temporaryRepository } from './helpers.ts'
+import { Store } from '../src/store.ts'
+import { addAccount, collect, connect, ended, temporaryFolder, temporaryRepository } from './helpers.ts'
+
+const MIGRATIONS = fileURLToPath(new URL('../drizzle', import.meta.url))
 
 const adapters = () => {
   const echo = echoAdapter({ delayMs: 0 })
@@ -229,4 +236,149 @@ test('a workspace of an older version finds where it started', async () => {
   const { base, files } = await other.request('workspace.changes', { id })
   expect(base).toBe(git(repository, 'rev-parse', 'HEAD'))
   expect(files.map((f) => f.path)).toEqual(['new.txt'])
+})
+
+/** A commit at a given time, so that the order of branches is known. */
+const commitAt = (cwd: string, date: string, message: string) =>
+  execFileSync(
+    'git',
+    [
+      '-C',
+      cwd,
+      '-c',
+      'user.name=T',
+      '-c',
+      'user.email=t@example.com',
+      'commit',
+      '--quiet',
+      '--allow-empty',
+      '-m',
+      message,
+    ],
+    {
+      env: { ...process.env, GIT_AUTHOR_DATE: date, GIT_COMMITTER_DATE: date },
+    },
+  )
+
+test('a project says the branch its folder is on now, and when a task of it was last used', async () => {
+  const { client, repository, project, create } = await setup()
+  expect(project).toMatchObject({ git: true, branch: 'main', usedAt: null })
+  const changes: Change[] = []
+  await client.watchEngine((change) => changes.push(change))
+  const workspace = await create('First')
+  const [made] = await client.request('project.list', {})
+  expect(made?.usedAt).toBeGreaterThanOrEqual(workspace.createdAt)
+
+  // A message counts too.
+  const accountId = await addAccount(client, 'echo')
+  const chat = await client.request('chat.create', { id: randomUUID(), workspaceId: workspace.id, title: 'First' })
+  const events = await collect(client, chat.id)
+  await new Promise((resolve) => setTimeout(resolve, 5))
+  await client.request('turn.start', { id: randomUUID(), chatId: chat.id, accountId, model: 'echo', text: 'Hi' })
+  await ended(events)
+  const [said] = await client.request('project.list', {})
+  expect(said?.usedAt).toBeGreaterThan(made?.usedAt ?? 0)
+
+  // The user switches the branch of the folder outside of Vecdo.
+  git(repository, 'switch', '--quiet', '-c', 'feature')
+  expect(await client.request('project.list', {})).toMatchObject([{ id: project.id, branch: 'feature' }])
+  await vi.waitFor(() =>
+    expect(changes).toContainEqual({ kind: 'project', project: expect.objectContaining({ branch: 'feature' }) }),
+  )
+  git(repository, 'switch', '--quiet', '--detach')
+  expect(await client.request('project.list', {})).toMatchObject([{ id: project.id, branch: null }])
+})
+
+test('the branches of a repository say which folder has each, newest first', async () => {
+  const { client, repository, project, create } = await setup()
+  git(repository, 'branch', 'idle')
+  git(repository, 'switch', '--quiet', '-c', 'old')
+  commitAt(repository, '2026-01-01T00:00:00Z', 'Old')
+  git(repository, 'switch', '--quiet', 'main')
+  const task = await create('Login')
+  commitAt(task.path, '2030-01-01T00:00:00Z', 'Login')
+  const now = Number(git(repository, 'log', '-1', '--format=%ct', 'main')) * 1000
+  expect(await client.request('project.branches', { projectId: project.id })).toEqual([
+    {
+      name: 'vecdo/login',
+      current: false,
+      updatedAt: Date.parse('2030-01-01T00:00:00Z'),
+      checkedOutIn: task.path,
+      workspaceId: task.id,
+    },
+    { name: 'idle', current: false, updatedAt: now, checkedOutIn: null, workspaceId: null },
+    { name: 'main', current: true, updatedAt: now, checkedOutIn: project.path, workspaceId: null },
+    {
+      name: 'old',
+      current: false,
+      updatedAt: Date.parse('2026-01-01T00:00:00Z'),
+      checkedOutIn: null,
+      workspaceId: null,
+    },
+  ])
+})
+
+test('a task starts its branch from another branch, or goes on with one that nobody has', async () => {
+  const { client, repository, project } = await setup()
+  git(repository, 'switch', '--quiet', '-c', 'feature')
+  writeFileSync(join(repository, 'feature.txt'), 'feature\n')
+  git(repository, 'add', '--all')
+  git(repository, '-c', 'user.name=T', '-c', 'user.email=t@example.com', 'commit', '--quiet', '-m', 'Feature')
+  const feature = git(repository, 'rev-parse', 'HEAD')
+  git(repository, 'switch', '--quiet', 'main')
+  const make = (name: string, place: object) =>
+    client.request('workspace.create', { id: randomUUID(), projectId: project.id, name, ...place })
+
+  // From another branch: a new branch of the task, with the files of that branch, which stays as it was.
+  const from = await make('From feature', { from: 'feature' })
+  expect(from).toMatchObject({ branch: 'vecdo/from-feature', base: feature })
+  expect(existsSync(join(from.path, 'feature.txt'))).toBe(true)
+  expect(git(repository, 'rev-parse', 'feature')).toBe(feature)
+
+  // On a branch that is there already: no new branch, and the commits of the task go to that branch.
+  git(repository, 'branch', 'fix')
+  const on = await make('Go on', { branch: 'fix' })
+  expect(on).toMatchObject({ branch: 'fix', base: git(repository, 'rev-parse', 'main') })
+  commitAt(on.path, '2026-06-01T00:00:00Z', 'Fix')
+  expect(git(repository, 'rev-parse', 'fix')).toBe(git(on.path, 'rev-parse', 'HEAD'))
+
+  // Git lets only one folder have a branch.
+  await expect(make('Again', { branch: 'fix' })).rejects.toThrow(
+    'fix is checked out in the folder of the task "Go on". Git lets only one folder have a branch.',
+  )
+  await expect(make('Again', { branch: 'main' })).rejects.toThrow(`main is checked out in ${project.name} itself`)
+  await expect(make('Again', { branch: 'nothing' })).rejects.toThrow(`${project.name} has no branch nothing`)
+  await expect(make('Again', { from: 'nothing' })).rejects.toMatchObject({ code: 'not_found' })
+  await expect(make('Again', { from: 'feature', branch: 'fix' })).rejects.toThrow('not both')
+  await expect(make('Again', { branch: '--force' })).rejects.toMatchObject({ code: 'invalid' })
+  await expect(make('Again', { from: 'feature~1' })).rejects.toMatchObject({ code: 'not_found' })
+  expect(await client.request('workspace.list', { projectId: project.id })).toHaveLength(2)
+})
+
+test('projects of older versions get the time of their newest task or message', () => {
+  const folder = temporaryFolder()
+  const older = join(folder, 'migrations')
+  for (const name of readdirSync(MIGRATIONS).filter((name) => !name.endsWith('_project_branch'))) {
+    cpSync(join(MIGRATIONS, name), join(older, name), { recursive: true })
+  }
+  const file = join(folder, 'data.db')
+  const sqlite = new Database(file)
+  migrate(drizzle({ client: sqlite }), { migrationsFolder: older })
+  const [account, used, unused, workspace, chat, turn] = Array.from({ length: 6 }, () => randomUUID())
+  sqlite.exec(`
+    INSERT INTO account (id, family, label, created_at) VALUES ('${account}', 'claude', 'Old', 1);
+    INSERT INTO project (id, name, path, created_at) VALUES ('${used}', 'shop', '/shop', 1), ('${unused}', 'blog', '/blog', 2);
+    INSERT INTO workspace (id, project_id, name, branch, path, created_at)
+      VALUES ('${workspace}', '${used}', 'old', 'vecdo/old', '/old', 10);
+    INSERT INTO chat (id, workspace_id, title, created_at) VALUES ('${chat}', '${workspace}', 'Old', 11);
+    INSERT INTO turn (id, chat_id, account_id, model, text, status, created_at)
+      VALUES ('${turn}', '${chat}', '${account}', 'm', 'Fix it', 'finished', 20);
+  `)
+  sqlite.close()
+  const store = new Store(file)
+  onTestFinished(() => store.close())
+  expect(store.listProjects()).toMatchObject([
+    { id: used, usedAt: 20, branch: null },
+    { id: unused, usedAt: null, branch: null },
+  ])
 })

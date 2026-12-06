@@ -11,14 +11,17 @@ import {
   type FoundProject,
   type LimitWindow,
   type McpServer,
+  type ProjectBranch,
   type ProjectChecks,
   percentLeft,
   runsOutAt,
   type Settings,
   type Skill,
   type TurnEvent,
+  type Workspace,
 } from '@vecdo/protocol'
 import { readAnswer } from './answer.ts'
+import { taskName } from './tasks.ts'
 
 export const dim = (text: string) => styleText('dim', text)
 export const bold = (text: string) => styleText('bold', text)
@@ -165,6 +168,28 @@ export function describeAgents(agents: Agent[], chosen: Settings['cliPaths'] = {
         : 'not signed in'
     return `${name}${login} · ${version ?? 'unknown version'} · ${home(path)}${program ? ', chosen by you' : ''}`
   })
+}
+
+/** The branches of a repository, newest first, and which folder has each. Plain lines, for the terminal and the screen. */
+export function describeBranches(branches: ProjectBranch[], workspaces: Workspace[]): string[] {
+  if (branches.length === 0) return ['This repository has no branches.']
+  const width = Math.min(40, Math.max(...branches.map(({ name }) => name.length)))
+  const rows = branches.map(({ name, current, updatedAt, checkedOutIn, workspaceId }) => {
+    const task = workspaces.find(({ id }) => id === workspaceId)
+    const where = current
+      ? 'checked out in the repository'
+      : task
+        ? `the task ${taskName(task)}`
+        : checkedOutIn
+          ? `checked out in ${home(checkedOutIn)}`
+          : ''
+    return `  ${name.padEnd(width)}  ${ago(updatedAt).padStart(4)}  ${where}`.trimEnd()
+  })
+  const free = branches.some(({ checkedOutIn }) => checkedOutIn === null)
+  return [
+    ...rows,
+    ...(free ? ['', 'A task can go on with one that nobody has: vecdo new "what to do" --branch <name>'] : []),
+  ]
 }
 
 /** The repositories with chats of the CLIs. Plain lines, for the terminal and the screen. */

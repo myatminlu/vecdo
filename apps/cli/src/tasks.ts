@@ -27,10 +27,24 @@ export const taskName = (workspace: Workspace) => workspace.branch.replace(/^vec
 export const projectAt = (client: EngineClient, folder: string): Promise<Project> =>
   client.request('project.add', { id: randomUUID(), path: resolve(folder) })
 
-/** Makes the workspace and the chat of a new task, named after the first line of what to do. */
-export async function createTask(client: EngineClient, project: Project, text: string): Promise<Task> {
+/**
+ * Makes the workspace and the chat of a new task, named after the first line of what to do. Its new branch starts from
+ * `from`, or from the branch the project is on; with `branch` it goes on with that branch instead.
+ */
+export async function createTask(
+  client: EngineClient,
+  project: Project,
+  text: string,
+  { from = null, branch = null }: { from?: string | null; branch?: string | null } = {},
+): Promise<Task> {
   const name = text.split('\n')[0]?.slice(0, 60).trim() || text.trim().slice(0, 60)
-  const workspace = await client.request('workspace.create', { id: randomUUID(), projectId: project.id, name })
+  const workspace = await client.request('workspace.create', {
+    id: randomUUID(),
+    projectId: project.id,
+    name,
+    from,
+    branch,
+  })
   const chat = await client.request('chat.create', { id: randomUUID(), workspaceId: workspace.id, title: name })
   return { workspace, chat }
 }

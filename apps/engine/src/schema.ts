@@ -35,6 +35,10 @@ export const projects = sqliteTable('project', {
   path: text().notNull().unique(),
   /** `false`: a folder without git, whose history Vecdo keeps in a git folder of its own. */
   git: integer({ mode: 'boolean' }).notNull().default(true),
+  /** The branch the folder was on when the engine last looked. */
+  branch: text(),
+  /** When a task of it was last made or got a message. Filled in for older rows by the migration. */
+  usedAt: integer('used_at'),
   createdAt: integer('created_at').notNull(),
   /** What the user has set. `null`: found in the project. */
   checks: text({ mode: 'json' }).$type<Check[]>(),

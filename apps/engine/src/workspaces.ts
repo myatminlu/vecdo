@@ -19,6 +19,7 @@ import {
   type FileEntry,
   type Params,
   type Project,
+  type ProjectBranch,
   RequestError,
   type Result,
   type Workspace,
@@ -78,7 +79,37 @@ export class Workspaces {
     if (top === null) return this.#addFolder(id, realpathSync(path))
     const real = realpathSync(top)
     await git(real, 'rev-parse', '--verify', 'HEAD') // a branch cannot start from a repository without commits
-    return this.#store.addProject({ id, name: basename(real), path: real, git: true })
+    const branch = await currentBranch(real)
+    const project = this.#store.addProject({ id, name: basename(real), path: real, git: true, branch })
+    // It may have been added before, on another branch.
+    return project.git ? this.#store.setProjectBranch(project.id, branch) : project
+  }
+
+  /** The projects, each with the branch its folder is on now. */
+  async listProjects(): Promise<Project[]> {
+    const repositories = this.#store.listProjects().filter((project) => project.git)
+    for (const { id, path } of repositories) this.#store.setProjectBranch(id, await currentBranch(path))
+    return this.#store.listProjects()
+  }
+
+  /** The local branches of a repository with the folders that have them, newest first. */
+  async branches(projectId: string): Promise<ProjectBranch[]> {
+    const project = this.#store.getProject(projectId)
+    if (!project.git) return []
+    const format = ['%(refname:short)', '%(committerdate:unix)', '%(worktreepath)', '%(HEAD)'].join('%00')
+    const listed = await git(project.path, 'for-each-ref', `--format=${format}`, 'refs/heads/')
+    const tasks = new Map(this.#store.listWorkspaces(projectId).map((workspace) => [workspace.path, workspace.id]))
+    const branches = listed
+      .split('\n')
+      .filter(Boolean)
+      .map((line): ProjectBranch => {
+        const [name = '', at = '0', folder = '', head = ''] = line.split('\0')
+        const checkedOutIn = folder ? real(folder) : null
+        const workspaceId = checkedOutIn ? (tasks.get(checkedOutIn) ?? null) : null
+        return { name, current: head === '*', updatedAt: Number(at) * 1000, checkedOutIn, workspaceId }
+      })
+    this.#store.setProjectBranch(projectId, branches.find((branch) => branch.current)?.name ?? null)
+    return branches.sort((a, b) => b.updatedAt - a.updatedAt || a.name.localeCompare(b.name))
   }
 
   /** A folder without git. Nothing is written into it, it never gets git by itself. */
@@ -92,7 +123,7 @@ export class Workspaces {
     const data = real(this.#dataDir)
     if (isInside(data, folder)) throw new RequestError('invalid', `${folder} belongs to Vecdo itself`)
     if (isInside(folder, data)) throw new RequestError('invalid', `${folder} holds the data of Vecdo`)
-    return this.#store.addProject({ id, name: basename(folder), path: folder, git: false })
+    return this.#store.addProject({ id, name: basename(folder), path: folder, git: false, branch: null })
   }
 
   create(params: Params<'workspace.create'>): Promise<Workspace> {
@@ -282,27 +313,60 @@ export class Workspaces {
     return result
   }
 
-  async #create({ id, projectId, name }: Params<'workspace.create'>): Promise<Workspace> {
+  async #create({ id, projectId, name, from = null, branch = null }: Params<'workspace.create'>): Promise<Workspace> {
     const existing = this.#store.findWorkspace(id)
     if (existing) return existing
     const project = this.#store.getProject(projectId)
+    if ((from || branch) && !project.git) {
+      throw new RequestError('invalid', `${project.name} has no git, so it has no branches`)
+    }
+    if (from && branch)
+      throw new RequestError('invalid', 'Start a new branch from a branch, or go on with one, not both')
+    if (from) await localBranch(project, from)
+    if (branch) await this.#free(project, branch)
     // A folder without git starts as it is now.
     const history = project.git ? null : await this.#history(project)
     const source = history ?? project.path
-    const start = history ? await this.#snapshot(project, history, `Before ${name}`) : 'HEAD'
+    const start = history
+      ? await this.#snapshot(project, history, `Before ${name}`)
+      : from
+        ? `refs/heads/${from}`
+        : 'HEAD'
     const folder = join(this.#root, slug(project.name, 'project'))
     await mkdir(folder, { recursive: true })
     const taken = new Set((await git(source, 'branch', '--format=%(refname:short)')).split('\n'))
     const short = slug(name, 'task')
     for (let n = 1; ; n++) {
       const unique = n === 1 ? short : `${short}-${n}`
-      const branch = `vecdo/${unique}`
+      const own = `vecdo/${unique}`
       const path = join(realpathSync(folder), unique)
-      if (taken.has(branch) || existsSync(path)) continue
-      await git(source, 'worktree', 'add', '--quiet', '-b', branch, path, start)
+      if (existsSync(path) || (!branch && taken.has(own))) continue
+      if (branch) await git(source, 'worktree', 'add', '--quiet', path, branch)
+      else await git(source, 'worktree', 'add', '--quiet', '-b', own, path, start)
       const base = await git(path, 'rev-parse', 'HEAD')
-      return this.#store.addWorkspace({ id, projectId, name, branch, path, base })
+      return this.#store.addWorkspace({ id, projectId, name, branch: branch ?? own, path, base })
     }
+  }
+
+  /** A local branch that no folder has checked out, so that a task can go on with it. */
+  async #free(project: Project, branch: string): Promise<void> {
+    await localBranch(project, branch)
+    const found = (await this.branches(project.id)).find(({ name }) => name === branch)
+    const folder = found?.checkedOutIn
+    if (!folder) return
+    if (!existsSync(folder)) {
+      throw new RequestError(
+        'busy',
+        `${branch} is checked out in ${folder}, which is gone. Run "git worktree prune" in ${project.path} to free it.`,
+      )
+    }
+    const task = this.#store.listWorkspaces(project.id).find(({ id }) => id === found.workspaceId)
+    const where = task
+      ? `the folder of the task "${task.name}"`
+      : folder === project.path
+        ? `${project.name} itself`
+        : folder
+    throw new RequestError('busy', `${branch} is checked out in ${where}. Git lets only one folder have a branch.`)
   }
 
   /** Vecdo's git folder for a folder without git, made the first time. Nothing in it is ever forgotten. */
@@ -343,6 +407,20 @@ export class Workspaces {
 
 /** The mode of a symbolic link in git. */
 const LINK = '120000'
+
+/** The branch a folder of a repository is on, `null` when it is on none or is gone. */
+async function currentBranch(folder: string): Promise<string | null> {
+  return (await git(folder, 'symbolic-ref', '--short', '--quiet', 'HEAD').catch(() => '')) || null
+}
+
+/** Fails unless the project has this local branch. */
+async function localBranch(project: Project, name: string): Promise<void> {
+  const valid = await git(project.path, 'check-ref-format', '--branch', name).catch(() => null)
+  const commit =
+    valid &&
+    (await git(project.path, 'rev-parse', '--verify', '--quiet', `refs/heads/${name}^{commit}`).catch(() => null))
+  if (!commit) throw new RequestError('not_found', `${project.name} has no branch ${name}`)
+}
 
 /** A path inside a task without "./" and a slash at the end, "" for its top. Never one outside of it. */
 function inTask(path = ''): string {
