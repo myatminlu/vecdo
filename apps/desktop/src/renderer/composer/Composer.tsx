@@ -1,10 +1,23 @@
-import { type Account, LOW_LEFT } from '@vecdo/protocol'
-import { type KeyboardEvent, useLayoutEffect, useRef } from 'react'
+import { type Account, LOW_LEFT, type Settings } from '@vecdo/protocol'
+import { type KeyboardEvent, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import iconArrowUp from '../assets/icon-arrow-up.svg'
 import iconChevronDown from '../assets/icon-chevron-down.svg'
 import iconPlus from '../assets/icon-plus-14.svg'
 import { Icon, Tile } from '../parts/parts.tsx'
 import styles from './Composer.module.css'
+import { type Choice, modelChoices, pickModel } from './choice.ts'
+import { rememberedEffort } from './efforts.ts'
+import { ModelMenu } from './ModelMenu.tsx'
+
+/** What the account and model button needs to offer the other accounts and models. */
+export interface Picker {
+  accounts: Account[]
+  settings: Settings
+  choice: Choice | null
+  onChoose: (choice: Choice) => void
+  /** The new order of the models, for the settings. */
+  onOrder: (order: string[]) => void
+}
 
 /** The radius of the middle of the ring of Limit / Ring, and its width: a circle of 14 with a hole of 9.24. */
 const RING_RADIUS = 5.81
@@ -49,6 +62,8 @@ export interface ComposerProps {
   onStop?: () => void
   /** Goes up each time Send was pressed at 0%, and makes the usage jump. */
   bounces?: number
+  /** Without it the account and model button opens nothing. */
+  picker?: Picker
 }
 
 /**
@@ -67,8 +82,26 @@ export function Composer({
   onSend,
   onStop,
   bounces = 0,
+  picker,
 }: ComposerProps) {
   const input = useRef<HTMLTextAreaElement>(null)
+  const accountButton = useRef<HTMLButtonElement>(null)
+  const [menuOpen, setMenuOpen] = useState(false)
+
+  // ⌃⌘1 to ⌃⌘9 choose the model at that place of the menu. The order is the user's, so it never chooses by itself.
+  useEffect(() => {
+    if (!picker) return
+    const shortcut = (event: globalThis.KeyboardEvent) => {
+      if (!event.ctrlKey || !event.metaKey || !/^[1-9]$/.test(event.key)) return
+      const model = modelChoices(picker.accounts, picker.settings.modelOrder)[Number(event.key) - 1]
+      const next = model && pickModel(picker.choice, picker.accounts, model, rememberedEffort(model.key))
+      if (!next) return
+      event.preventDefault()
+      picker.onChoose(next)
+    }
+    window.addEventListener('keydown', shortcut)
+    return () => window.removeEventListener('keydown', shortcut)
+  }, [picker])
 
   // The box grows with the message, up to a limit of its style, and scrolls after it.
   // biome-ignore lint/correctness/useExhaustiveDependencies: the height depends on the text
@@ -106,7 +139,14 @@ export function Composer({
           <Icon src={iconPlus} size={14} />
         </button>
         {account ? (
-          <button type="button" className={styles.account} aria-haspopup="menu">
+          <button
+            ref={accountButton}
+            type="button"
+            className={styles.account}
+            aria-haspopup="menu"
+            aria-expanded={menuOpen}
+            onClick={() => picker && setMenuOpen(!menuOpen)}
+          >
             <Tile name={account.label} family={account.family} />
             <span className={styles.accountName}>{account.label}</span>
             {model && <span className={styles.model}>{model}</span>}
@@ -114,6 +154,20 @@ export function Composer({
           </button>
         ) : (
           <span className={styles.noAccount}>No account is signed in</span>
+        )}
+        {menuOpen && picker && (
+          <ModelMenu
+            anchor={accountButton}
+            accounts={picker.accounts}
+            settings={picker.settings}
+            choice={picker.choice}
+            onChoose={picker.onChoose}
+            onOrder={picker.onOrder}
+            onClose={() => {
+              setMenuOpen(false)
+              input.current?.focus()
+            }}
+          />
         )}
         <span className={styles.space} />
         {left !== null && (

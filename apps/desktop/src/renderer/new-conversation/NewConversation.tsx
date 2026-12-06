@@ -1,5 +1,5 @@
 import { createTask } from '@vecdo/client'
-import { newTaskModel, type Project, type ProjectBranch, startWith } from '@vecdo/protocol'
+import type { Project, ProjectBranch } from '@vecdo/protocol'
 import { useEffect, useRef, useState } from 'react'
 import iconBranch from '../assets/icon-branch.svg'
 import iconChevronDown from '../assets/icon-chevron-down.svg'
@@ -8,6 +8,7 @@ import iconFolderOpen from '../assets/icon-folder-open.svg'
 import iconFolderPlus from '../assets/icon-folder-plus.svg'
 import iconRepository from '../assets/icon-repository.svg'
 import { Composer } from '../composer/Composer.tsx'
+import { type Picked, pickedOf, resolvePicked, startChoice } from '../composer/choice.ts'
 import { bridge } from '../engine.ts'
 import { Menu, type MenuSection } from '../parts/Menu.tsx'
 import { Icon } from '../parts/parts.tsx'
@@ -75,15 +76,11 @@ export function NewConversation({
     ids.current = null
   }, [project?.id, place])
 
-  const start = data.settings ? startWith(data.accounts, data.settings) : null
-  const choice =
-    start && data.settings
-      ? start.model
-        ? { model: start.model, effort: start.effort }
-        : newTaskModel(start.account, data.settings.defaults)
-      : null
-  const account = choice ? (start?.account ?? null) : null
-  const left = account && choice ? usageLeft(account, choice.model) : null
+  // What the user picked in the menu of the composer, else what a new task starts with.
+  const [picked, setPicked] = useState<Picked | null>(null)
+  const choice = resolvePicked(picked, data.accounts) ?? startChoice(data.accounts, data.settings)
+  const account = choice?.account ?? null
+  const left = choice ? usageLeft(choice.account, choice.model) : null
 
   const choose = (next: Project) => {
     setChosen(next.id)
@@ -211,6 +208,20 @@ export function NewConversation({
           left={left}
           onSend={send}
           bounces={bounces}
+          picker={
+            data.settings
+              ? {
+                  accounts: data.accounts,
+                  settings: data.settings,
+                  choice,
+                  onChoose: (next) => setPicked(pickedOf(next)),
+                  onOrder: (order) =>
+                    void client
+                      .request('settings.set', { modelOrder: order })
+                      .catch((error: unknown) => setProblem(messageOf(error))),
+                }
+              : undefined
+          }
         />
         <div className={styles.placeLine}>
           <button
