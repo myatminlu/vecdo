@@ -1,0 +1,78 @@
+import { writeFileSync } from 'node:fs'
+import { join } from 'node:path'
+import { openEngine, readInfo } from '@vecdo/engine/launch'
+import { app, BrowserWindow, dialog, ipcMain, shell } from 'electron'
+
+// The desktop app is one window. It is a client of the engine, like the terminal command, and both share one engine.
+
+/** The Node.js that runs the engine, the one of this computer. Electron's own is another version. */
+const NODE = process.env.VECDO_NODE || 'node'
+/** To check a screen against the design: a picture of the window goes to this file, without showing it, and the app ends. */
+const CAPTURE = process.env.VECDO_CAPTURE
+
+async function engine(): Promise<{ url: string; token: string }> {
+  const client = await openEngine({ node: NODE })
+  client.close() // the window connects itself
+  const info = readInfo()
+  if (!info) throw new Error('The engine did not say where it listens')
+  return { url: info.url, token: info.token }
+}
+
+/** Only pages of the web open, and in the browser, never in the window. */
+function openOutside(url: unknown): void {
+  if (typeof url === 'string' && url.startsWith('https://')) void shell.openExternal(url)
+}
+
+function createWindow(): void {
+  const window = new BrowserWindow({
+    ...{ width: 1440, height: 900, minWidth: 960, minHeight: 640, show: false, backgroundColor: '#0c0c0e' },
+    // The window bar of the design, with the buttons of macOS in it.
+    ...(process.platform === 'darwin' ? { titleBarStyle: 'hiddenInset', trafficLightPosition: { x: 18, y: 18 } } : {}),
+    webPreferences: {
+      preload: join(import.meta.dirname, '../preload/index.cjs'),
+      sandbox: true,
+      contextIsolation: true,
+      nodeIntegration: false,
+    },
+  })
+  if (CAPTURE) capture(window, CAPTURE)
+  else window.once('ready-to-show', () => window.show())
+  window.webContents.setWindowOpenHandler(({ url }) => {
+    openOutside(url)
+    return { action: 'deny' }
+  })
+  window.webContents.on('will-navigate', (event) => event.preventDefault())
+  // While developing, the page comes from the dev server of electron-vite.
+  if (process.env.ELECTRON_RENDERER_URL) void window.loadURL(process.env.ELECTRON_RENDERER_URL)
+  else void window.loadFile(join(import.meta.dirname, '../renderer/index.html'))
+}
+
+/** Waits until the screen has its data, then saves its picture. Ends with an error when the page cannot be loaded. */
+function capture(window: BrowserWindow, file: string): void {
+  window.webContents.once('did-fail-load', (_, _code, description) => {
+    console.error(`The window could not be loaded: ${description}`)
+    app.exit(1)
+  })
+  window.webContents.once('did-finish-load', async () => {
+    await new Promise((resolve) => setTimeout(resolve, Number(process.env.VECDO_CAPTURE_WAIT ?? 4000)))
+    writeFileSync(file, (await window.webContents.capturePage()).toPNG())
+    app.quit()
+  })
+}
+
+ipcMain.handle('vecdo:engine', () => engine())
+ipcMain.handle('vecdo:pick-folder', async (event) => {
+  const window = BrowserWindow.fromWebContents(event.sender)
+  if (!window) return null
+  const picked = await dialog.showOpenDialog(window, { properties: ['openDirectory', 'createDirectory'] })
+  return picked.canceled ? null : (picked.filePaths[0] ?? null)
+})
+ipcMain.handle('vecdo:open', (_, url: unknown) => openOutside(url))
+
+void app.whenReady().then(createWindow)
+app.on('activate', () => {
+  if (BrowserWindow.getAllWindows().length === 0) createWindow()
+})
+app.on('window-all-closed', () => {
+  if (process.platform !== 'darwin') app.quit()
+})

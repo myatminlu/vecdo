@@ -2,7 +2,7 @@
 
 A local-first desktop app that runs many coding agents at once, on several accounts, and moves work between accounts without losing it.
 
-**Status:** early development, macOS only. Claude Code and Codex work on several accounts at the same time, and Antigravity on one, each task in its own git worktree. When an account reaches its limit, another one of the same kind goes on with the full context. A task can also move between the three agents, then the other one goes on from the notes of the task. Every agent on every account sees the same skills and the same MCP tools. After an agent has changed something, Vecdo runs the tests and other checks of the project itself and gives the agent what fails, and an agent in a clean session reviews the change. Agents ask before they push, publish, deploy or delete data, and every message can be undone. Work that was cut off goes on where it stopped. All of it can be used in the terminal, there is no app to click on yet.
+**Status:** early development, macOS only. Claude Code and Codex work on several accounts at the same time, and Antigravity on one, each task in its own git worktree. When an account reaches its limit, another one of the same kind goes on with the full context. A task can also move between the three agents, then the other one goes on from the notes of the task. Every agent on every account sees the same skills and the same MCP tools. After an agent has changed something, Vecdo runs the tests and other checks of the project itself and gives the agent what fails, and an agent in a clean session reviews the change. Agents ask before they push, publish, deploy or delete data, and every message can be undone. Work that was cut off goes on where it stopped. All of it can be used in the terminal. The desktop app has begun: it sets Vecdo up on the first launch, and the rest of its screens come one by one.
 
 ## Try it
 
@@ -106,7 +106,10 @@ The engine connects to them and is itself the only MCP server the agents get, ca
 pnpm check      # lint, types, tests
 pnpm check:all  # the same here and in a slow Linux container, like the computers of GitHub, needs Docker
 pnpm dev        # the engine, with its data in .data/
+pnpm app        # the desktop app, which downloads its Electron the first time
 ```
+
+The desktop app is a client of the engine, like `vecdo`, and both use the same one. It starts the engine with the `node` in your `PATH` when it does not run, or with `VECDO_NODE`. `VECDO_HOME=/tmp/x pnpm app` shows the first launch with a new data folder. To compare a screen with the design, `VECDO_CAPTURE=/tmp/screen.png` saves a picture of the window without showing it (after `VECDO_CAPTURE_WAIT` milliseconds, 4000 by default) and ends.
 
 `apps/engine/test/live.test.ts` runs real accounts. It explains how to start it. Do that after a CLI was updated.
 
@@ -116,6 +119,7 @@ pnpm dev        # the engine, with its data in .data/
 |---|---|
 | `apps/engine` | Runs the agents and stores everything. Plain Node, no Electron. |
 | `apps/cli` | The `vecdo` command and the interactive screen. Starts the engine when it is not running. |
+| `apps/desktop` | The desktop app: Electron and React. Its window talks to the engine only through `packages/client`. |
 | `packages/protocol` | Messages between the engine and its clients, as Zod schemas. |
 | `packages/client` | Connects to an engine. Web APIs only, for desktop and mobile. |
 

@@ -1,0 +1,92 @@
+import type { Family } from '@vecdo/protocol'
+import type { ButtonHTMLAttributes, ReactNode } from 'react'
+import logoAntigravity from '../assets/logo-antigravity.svg'
+import logoClaude from '../assets/logo-claude.svg'
+import logoCodex from '../assets/logo-codex.svg'
+import providerClaude from '../assets/provider-claude.svg'
+import providerCodex from '../assets/provider-codex.svg'
+import styles from './parts.module.css'
+
+// The small parts of the design that every screen uses.
+
+export function Button({
+  look = 'primary',
+  children,
+  ...button
+}: { look?: 'primary' | 'secondary' | 'ghost'; children: ReactNode } & ButtonHTMLAttributes<HTMLButtonElement>) {
+  return (
+    <button type="button" className={`${styles.button} ${styles[look]}`} {...button}>
+      {children}
+    </button>
+  )
+}
+
+export function CheckBox({
+  checked,
+  disabled = false,
+  label,
+  onChange,
+}: {
+  checked: boolean
+  disabled?: boolean
+  /** For screen readers, when no text next to it says it. */
+  label?: string
+  onChange?: (checked: boolean) => void
+}) {
+  return (
+    <input
+      type="checkbox"
+      className={styles.checkBox}
+      checked={checked}
+      disabled={disabled}
+      aria-label={label}
+      onChange={(event) => onChange?.(event.target.checked)}
+    />
+  )
+}
+
+/** The letter tile of an account, in the colour of its agent. */
+export function Tile({ name, family }: { name: string; family: Family }) {
+  const colour = family === 'echo' ? 'api' : family
+  return (
+    <span
+      className={styles.tile}
+      style={{ background: `var(--agent-${colour}-tint)`, color: `var(--agent-${colour})` }}
+      aria-hidden
+    >
+      {name.trim().charAt(0).toUpperCase() || '?'}
+    </span>
+  )
+}
+
+/** The top of the window, with the name. On macOS its own three buttons sit at the left. */
+export function WindowBar({ macOS }: { macOS: boolean }) {
+  return (
+    <header className={styles.windowBar}>
+      <div className={styles.windowBarContent}>
+        {macOS && <span className={styles.windowButtons} />}
+        <p className={styles.appName}>Vecdo</p>
+      </div>
+    </header>
+  )
+}
+
+const AGENT_LOGOS: Partial<Record<Family, string>> = {
+  claude: logoClaude,
+  codex: logoCodex,
+  antigravity: logoAntigravity,
+}
+
+/** The logo of the program of an agent, 24 px, on the first launch and in the settings. */
+export function AgentLogo({ family }: { family: Family }) {
+  const logo = AGENT_LOGOS[family]
+  return logo ? <img src={logo} width={24} height={24} alt="" /> : <span style={{ width: 24, flex: 'none' }} />
+}
+
+const PROVIDER_LOGOS: Partial<Record<Family, string>> = { claude: providerClaude, codex: providerCodex }
+
+/** The logo of a provider, 16 px, like where the old chats of a project come from. */
+export function ProviderLogo({ family }: { family: Family }) {
+  const logo = PROVIDER_LOGOS[family]
+  return logo ? <img src={logo} width={16} height={16} alt="" /> : null
+}

@@ -5,7 +5,8 @@
   "type": "module",
   "exports": {
     "./main": "./src/main.ts",
-    "./data-dir": "./src/data-dir.ts"
+    "./data-dir": "./src/data-dir.ts",
+    "./launch": "./src/launch.ts"
   },
   "scripts": {
     "db:generate": "drizzle-kit generate"
@@ -14,6 +15,7 @@
     "@modelcontextprotocol/client": "2.4.0",
     "@modelcontextprotocol/node": "2.1.2",
     "@modelcontextprotocol/server": "2.4.0",
+    "@vecdo/client": "workspace:*",
     "@vecdo/protocol": "workspace:*",
     "better-sqlite3": "13.2.0",
     "drizzle-orm": "1.0.0-rc.6",
@@ -24,7 +26,6 @@
     "@types/better-sqlite3": "9.6.0",
     "@types/node": "26.6.11",
     "@types/ws": "8.18.2",
-    "@vecdo/client": "workspace:*",
     "drizzle-kit": "1.0.0-rc.6"
   }
 }

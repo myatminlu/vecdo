@@ -1,0 +1,53 @@
+/* The text styles of the design. */
+.pageTitle {
+  font: 600 20px / 28px var(--font-ui);
+  letter-spacing: -0.3px;
+}
+
+.reading {
+  font: 400 14px / 22px var(--font-ui);
+}
+
+.ui {
+  font: 400 13px / 20px var(--font-ui);
+}
+
+.uiMedium {
+  font: 500 13px / 20px var(--font-ui);
+}
+
+.uiStrong {
+  font: 600 13px / 20px var(--font-ui);
+}
+
+.meta {
+  font: 400 12px / 18px var(--font-ui);
+}
+
+.code {
+  font: 400 12px / 18px var(--font-code);
+}
+
+.tile {
+  font: 600 10px / 12px var(--font-ui);
+}
+
+.main {
+  color: var(--text-main);
+}
+
+.soft {
+  color: var(--text-soft);
+}
+
+.quiet {
+  color: var(--text-quiet);
+}
+
+/* One line, cut with "…" when it does not fit. */
+.cut {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  min-width: 0;
+}
