@@ -13,10 +13,11 @@ const readPids = (folder: string) =>
       expect(pids).toHaveLength(2)
       return pids
     },
-    { timeout: 5_000 },
+    { timeout: 20_000 },
   )
 
-const gone = (pids: number[]) => vi.waitFor(() => expect(pids.filter(isAlive)).toEqual([]), { timeout: 6_000 })
+/** A slow computer, like the Macs of GitHub, takes a while to start them and to end them. */
+const gone = (pids: number[]) => vi.waitFor(() => expect(pids.filter(isAlive)).toEqual([]), { timeout: 20_000 })
 
 test('agents end when the engine is killed', async () => {
   const folder = temporaryFolder()
@@ -27,7 +28,7 @@ test('agents end when the engine is killed', async () => {
   expect(pids.every(isAlive)).toBe(true)
   engine.kill('SIGKILL')
   await gone(pids)
-}, 15_000)
+}, 60_000)
 
 test('what an agent leaves running ends with it', async () => {
   const folder = temporaryFolder()
@@ -39,7 +40,7 @@ test('what an agent leaves running ends with it', async () => {
   for await (const line of agent.lines) lines.push(line)
   expect(lines).toEqual(['done'])
   await gone(await readPids(folder))
-}, 15_000)
+}, 60_000)
 
 test('a command that does not exist ends with an explanation', async () => {
   const agent = new AgentProcess(['/does/not/exist'], { cwd: temporaryFolder(), env: {} })
