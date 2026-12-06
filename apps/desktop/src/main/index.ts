@@ -1,9 +1,38 @@
+import { execFileSync } from 'node:child_process'
 import { writeFileSync } from 'node:fs'
-import { join } from 'node:path'
+import { homedir } from 'node:os'
+import { delimiter, join } from 'node:path'
 import { openEngine, readInfo } from '@vecdo/engine/launch'
 import { app, BrowserWindow, dialog, ipcMain, shell } from 'electron'
 
 // The desktop app is one window. It is a client of the engine, like the terminal command, and both share one engine.
+
+/** Around the PATH that the shell of the user prints, so that what its profile prints too is left out. */
+const MARK = '__VECDO_PATH__'
+
+/**
+ * An app opened from the Dock or Finder gets the short PATH of macOS, without the Node.js, the package managers and the
+ * CLIs of the user. The engine, the agents and the checks need them, so the app takes the PATH of the user's shell, and
+ * else adds the usual folders.
+ */
+function takeShellPath(): void {
+  try {
+    const said = execFileSync(process.env.SHELL || '/bin/zsh', ['-ilc', `printf '${MARK}%s${MARK}' "$PATH"`], {
+      encoding: 'utf8',
+      timeout: 5_000,
+      stdio: ['ignore', 'pipe', 'ignore'],
+    })
+    const path = said.split(MARK)[1]
+    if (path) {
+      process.env.PATH = path
+      return
+    }
+  } catch {} // a profile that fails or hangs
+  const usual = [join(homedir(), '.local/bin'), '/opt/homebrew/bin', '/usr/local/bin']
+  process.env.PATH = [process.env.PATH, ...usual].filter(Boolean).join(delimiter)
+}
+
+if (app.isPackaged && process.platform === 'darwin') takeShellPath()
 
 /** The Node.js that runs the engine, the one of this computer. Electron's own is another version. */
 const NODE = process.env.VECDO_NODE || 'node'
