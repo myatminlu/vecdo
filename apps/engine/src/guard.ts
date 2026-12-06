@@ -3,10 +3,11 @@ import { homedir, tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 
 /**
- * Wraps a command so that it cannot destroy files outside the `writable` folders. In an entry, `*` stands for any part
- * of a name, and at the end for every path that starts like it.
+ * Wraps a command so that it cannot destroy files outside the `writable` folders, nor change or make anything in the
+ * `closed` ones, also inside `writable`. In an entry, `*` stands for any part of a name, and at the end for every path
+ * that starts like it.
  */
-export type Guard = (command: string[], writable: string[]) => string[]
+export type Guard = (command: string[], writable: string[], closed?: string[]) => string[]
 
 /**
  * What the engine adds to every git command that it runs itself, outside the guard, so that nothing an agent has put in
@@ -66,10 +67,15 @@ const SYSTEM_AUTORUN = ['/private/var/at']
  * deleted. The settings and hooks of git and the places that start programs stay closed, also in the open folders. The
  * system enforces it for every process the command starts.
  */
-export const macGuard: Guard = (command, writable) => {
+export const macGuard: Guard = (command, writable, more = []) => {
   const home = homedir()
   const open = [...writable, tmpdir(), '/tmp', '/var/tmp', '/dev', ...CACHES.map((cache) => join(home, cache))]
-  const closed = [...AUTORUN.map((path) => join(home, path)), ...SYSTEM_AUTORUN, ...writable.flatMap(gitSettings)]
+  const closed = [
+    ...AUTORUN.map((path) => join(home, path)),
+    ...SYSTEM_AUTORUN,
+    ...writable.flatMap(gitSettings),
+    ...more,
+  ]
   const profile = [
     '(version 1)',
     '(allow default)',

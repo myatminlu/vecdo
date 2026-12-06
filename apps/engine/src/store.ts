@@ -305,6 +305,23 @@ export class Store {
     return this.#accountChanged(id)
   }
 
+  /** The folder of the login, after it got one of its own. */
+  moveAccount(id: string, home: string): Account {
+    this.usableAccount(id)
+    this.#db.update(accounts).set({ home }).where(eq(accounts.id, id)).run()
+    return this.#accountChanged(id)
+  }
+
+  /** The conversations of a CLI that an account has the newest version of. */
+  sessionsOf(accountId: string, family: Family): string[] {
+    return this.#db
+      .select({ sessionId: nativeSessions.sessionId })
+      .from(nativeSessions)
+      .where(and(eq(nativeSessions.accountId, accountId), eq(nativeSessions.family, family)))
+      .all()
+      .map(({ sessionId }) => sessionId)
+  }
+
   /** Only marks it, because turns, costs and decisions keep referring to it. */
   removeAccount(id: string): void {
     this.#db.update(accounts).set({ removedAt: Date.now() }).where(eq(accounts.id, id)).run()

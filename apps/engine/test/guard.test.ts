@@ -104,6 +104,29 @@ test.runIf(process.platform === 'darwin')('nothing may make what starts programs
   expect(make('notes.txt')).toBe(true) // new files elsewhere, as before
 })
 
+test.runIf(process.platform === 'darwin')(
+  'the settings of a CLI stay closed in its open folder, while it writes the rest',
+  () => {
+    const home = realpathSync(mkdtempSync(join(base, '.guard-cli-')))
+    onTestFinished(() => rmSync(home, { recursive: true, force: true }))
+    mkdirSync(join(home, 'projects/-Users-me-shop/memory'), { recursive: true })
+    writeFileSync(join(home, 'settings.json'), '{}')
+    const closed = ['settings.json', 'hooks', 'projects/*/memory', 'policy-limits.json*'].map((name) =>
+      join(home, name),
+    )
+    const [file = '', ...args] = macGuard(['/bin/sh', '-c', 'echo x > "$1"', 'sh'], [home], closed)
+    const write = (path: string) => spawnSync(file, [...args, join(home, path)]).status === 0
+    expect(write('settings.json')).toBe(false)
+    expect(write('hooks')).toBe(false)
+    expect(write('projects/-Users-me-shop/memory/MEMORY.md')).toBe(false)
+    expect(write('policy-limits.json.signature')).toBe(false)
+    expect(readFileSync(join(home, 'settings.json'), 'utf8')).toBe('{}')
+    // What the CLI writes during a turn.
+    expect(write('history.jsonl')).toBe(true)
+    expect(write('projects/-Users-me-shop/session.jsonl')).toBe(true)
+  },
+)
+
 test.runIf(process.platform !== 'darwin')('without a data guard no agent starts', () => {
   expect(() => hostGuard()(['true'], [])).toThrow('only run on macOS')
 })

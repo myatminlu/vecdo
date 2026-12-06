@@ -59,7 +59,7 @@ export class CodexAdapter implements AgentAdapter {
         ...(input.hub ? [hubSetting(input.hub.url)] : []),
       ]
       const writable = [...(input.readOnly ? [] : [input.cwd]), ...input.writable, codexHome(input.account)]
-      const command = this.#options.guard(this.#command(settings), writable)
+      const command = this.#options.guard(this.#command(settings), writable, codexSettings(input.account))
       const hub: Record<string, string> = input.hub ? { [TOKEN_VARIABLE]: input.hub.token } : {}
       server = new AppServer(command, input.cwd, input.account, hub)
       return server
@@ -107,6 +107,10 @@ export class CodexAdapter implements AgentAdapter {
 
   useCli(path: string | null): void {
     this.#chosen = path
+  }
+
+  moveSessions(from: Account, to: Account, sessionIds: string[]): void {
+    for (const id of sessionIds) bringSession({ id, account: from }, to)
   }
 
   /**
@@ -520,6 +524,28 @@ function env(account: Account): Record<string, string | undefined> {
 function codexHome(account: Account): string {
   return account.home ?? join(homedir(), '.codex')
 }
+
+/**
+ * What would make Codex start programs or follow instructions later, outside the guard: its settings with their
+ * servers, hooks and rules, its instructions, memories, skills and plugins, the parts of its app that start programs,
+ * and the program itself, which it installs in this folder. The first login of a computer shares the folder with the
+ * user's own Codex. Codex itself writes none of it during a turn.
+ */
+const CODEX_SETTINGS = [
+  ...[
+    'config.toml',
+    'managed_config.toml',
+    'requirements.toml',
+    'hooks.json',
+    'rules',
+    'AGENTS.md',
+    'AGENTS.override.md',
+  ],
+  ...['prompts', 'skills', 'plugins', 'memories', 'packages', 'node_repl', 'computer-use'],
+  ...['browser', 'chrome-native-hosts*', 'app-server-daemon', 'code-review-plugin', 'vendor_imports'],
+]
+
+const codexSettings = (account: Account) => CODEX_SETTINGS.map((name) => join(codexHome(account), name))
 
 /**
  * Codex keeps a conversation in one file below the folder of the account. When another account continues it, that

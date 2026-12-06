@@ -107,7 +107,7 @@ export class ClaudeAdapter implements AgentAdapter {
       // The default login also has files next to its folder, and Claude replaces them all the time.
       if (!input.account.home) writable.push(join(homedir(), '.claude.json*'))
       const hub = input.hub ? { [TOKEN_VARIABLE]: input.hub.token, MCP_TOOL_TIMEOUT: String(TOOL_TIMEOUT_MS) } : {}
-      process = new AgentProcess(this.#options.guard(command, writable), {
+      process = new AgentProcess(this.#options.guard(command, writable, claudeSettings(input.account)), {
         cwd: input.cwd,
         env: { ...env(input.account), ...hub },
       })
@@ -635,6 +635,28 @@ function describeTool(name: string, input: Record<string, unknown>, cwd: string)
 
 function claudeHome(account: Account): string {
   return account.home ?? join(homedir(), '.claude')
+}
+
+/**
+ * What would make Claude Code start programs or follow instructions later, outside the guard: its settings with their
+ * hooks and servers, its memory, agents, commands, skills and plugins, the memories of projects, the parts that start
+ * on their own, and the program when it is installed there. The first login of a computer shares its folder with the
+ * user's own Claude Code. Claude itself writes none of it during a turn.
+ */
+const CLAUDE_SETTINGS = [
+  ...['settings.json', 'settings.local.json', 'CLAUDE.md', 'agents', 'commands', 'skills', 'plugins', 'hooks'],
+  ...['rules', 'output-styles', 'workflows', 'routines', 'scheduled_tasks.json', 'launch.json', 'loop.md', 'jobs'],
+  ...['daemon', 'daemon.json', 'bridge-spawn', 'seed-admin', 'remote', 'ssh', 'chrome', 'dev-mods', 'cowork_plugins'],
+  ...['local', 'policy-limits.json*', 'projects/*/memory', '.claude.json'],
+]
+
+function claudeSettings(account: Account): string[] {
+  const home = claudeHome(account)
+  // Beside the folder, for the first login: its servers and the trusted folders of the user's projects.
+  return [
+    ...CLAUDE_SETTINGS.map((name) => join(home, name)),
+    ...(account.home ? [] : [join(homedir(), '.claude.json')]),
+  ]
 }
 
 function env(account: Account): Record<string, string | undefined> {

@@ -159,12 +159,37 @@ export async function startEngine(
     if (account.kind === 'key') await secrets.remove(id)
     return {}
   }
+  /**
+   * A first login of the computer shares the folder of the user's own CLI. With a sign-in of its own in a folder of its
+   * own, its agents never reach the user's settings. Its conversations come along.
+   */
+  const separateAccount = async ({ id }: Params<'account.separate'>): Promise<Account> => {
+    const account = store.usableAccount(id)
+    if (account.home) return account // a repeated request
+    const adapter = adapters[account.family]
+    if (account.kind !== 'login' || adapter.hasOneLogin) {
+      throw new RequestError('invalid', `${FAMILY_NAMES[account.family]} has one login for the whole computer`)
+    }
+    const working = store
+      .listChats()
+      .some(({ status, lastTurn }) => (status === 'running' || status === 'waiting') && lastTurn?.accountId === id)
+    if (working) throw new RequestError('busy', `${account.label} works on a task now. Stop it first.`)
+    const folder = join(dataDir, 'accounts', id)
+    mkdirSync(folder, { recursive: true, mode: 0o700 })
+    const moved = { ...account, home: folder }
+    await adapter.login(moved)
+    const info = await adapter.check(moved, null)
+    if (!info.signedIn) throw new RequestError('unauthorized', `${account.label} is not signed in in its own folder`)
+    adapter.moveSessions?.(account, moved, store.sessionsOf(id, account.family))
+    store.moveAccount(id, folder)
+    return store.saveAccountInfo(id, info)
+  }
   const token = randomBytes(32).toString('base64url')
   const importer = new Importer({ store, workspaces, adapters, dataDir, defaultLogins })
   const terminals = new Terminals(store, options.terminals)
   const parts = {
     ...{ store, context, decisions, runner, workspaces, skills, mcp, importer, terminals },
-    ...{ addAccount, changeAccount, removeAccount },
+    ...{ addAccount, changeAccount, removeAccount, separateAccount },
   }
   const server = await startServer(parts, token)
   const info: EngineInfo = { url: server.url, token, pid: process.pid, code: codeOf() }

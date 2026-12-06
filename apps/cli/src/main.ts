@@ -64,6 +64,7 @@ ${bold('vecdo')}: run coding agents on all your accounts
   vecdo accounts key <account>            replace the key
   vecdo accounts login <account>          sign in again
   vecdo accounts rename <account> "New"   give it another name
+  vecdo accounts separate <account>       give the first login of your CLI a folder of its own (sign in once more)
   vecdo accounts remove <account>         remove it from Vecdo. Old chats keep its name, its login folder stays
   vecdo auto-switch on                    at a limit, go on with the account that has the most left
   vecdo auto-switch off
@@ -228,6 +229,12 @@ const commands: Record<string, (client: EngineClient, args: string[]) => Promise
       if (!name) throw new Error(`Say the new name: vecdo accounts rename ${label} "New name"`)
       const renamed = await client.request('account.rename', { id, label: name })
       return console.log(`${label} is called ${renamed.label} now.`)
+    }
+    if (action === 'separate') {
+      const { id, label } = await pick()
+      console.log(`Sign in to ${label} once more, in the browser. It then has a folder of its own.`)
+      const separated = await client.request('account.separate', { id })
+      return console.log(`${label} works in ${separated.home} now, apart from the settings of your own CLI.`)
     }
     if (action === 'remove') {
       const account = await pick()
