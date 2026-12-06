@@ -131,7 +131,7 @@ test('a command line splits like in a shell, and a header into its name and valu
 test('a server says if it is connected, and how many tools it has and how many ask first', () => {
   const server = (fields: Partial<McpServer>): McpServer => ({
     ...{ id: 'm', name: 'notes', command: ['node', 'notes.js'], url: null, headers: [], status: 'connected' },
-    ...{ error: null, createdAt: 0, tools: [] },
+    ...{ trusted: false, folders: [], error: null, createdAt: 0, tools: [] },
     ...fields,
   })
   const tools = [
@@ -142,6 +142,7 @@ test('a server says if it is connected, and how many tools it has and how many a
   expect(serverStatus(server({ status: 'login' })).text).toBe('Sign in needed')
   expect(serverStatus(server({ status: 'failed' })).text).toBe('Not connected')
   expect(toolsNote(server({ tools }))).toBe('2 tools, 1 ask first')
+  expect(toolsNote(server({ tools: tools.map((tool) => ({ ...tool, asks: true })) }))).toBe('2 tools, all ask first')
   expect(toolsNote(server({ tools: tools.slice(0, 1) }))).toBe('1 tool')
   expect(toolName(server({}), 'notes__read_notes')).toBe('read_notes')
   expect(toolName(server({}), 'other')).toBe('other')

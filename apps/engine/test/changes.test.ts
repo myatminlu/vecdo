@@ -22,7 +22,8 @@ async function setup(claude: AgentAdapter = echoAdapter({ delayMs: 0 })) {
   const engine = await startEngine(
     join(temporaryFolder(), 'data'),
     { echo, claude, codex: echo, antigravity: echo },
-    { secrets: memorySecrets() },
+    // The MCP server runs without the data guard here, because it only exists on macOS.
+    { secrets: memorySecrets(), guard: (command) => command },
   )
   onTestFinished(() => engine.close())
   const client = await connect(engine)

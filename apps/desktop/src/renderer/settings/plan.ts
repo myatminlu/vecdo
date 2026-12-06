@@ -185,7 +185,8 @@ export function toolsNote(server: McpServer): string {
   const count = server.tools.length
   const asking = server.tools.filter((tool) => tool.asks).length
   const tools = count === 1 ? '1 tool' : `${count} tools`
-  return asking > 0 ? `${tools}, ${asking} ask first` : tools
+  if (asking === 0) return tools
+  return asking === count && count > 1 ? `${tools}, all ask first` : `${tools}, ${asking} ask first`
 }
 
 /** The name of a tool as the server calls it, without the name of the server that agents see in front of it. */

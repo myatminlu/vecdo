@@ -95,10 +95,12 @@ vecdo mcp add browser -- npx -y chrome-devtools-mcp@latest   # a program on this
 vecdo mcp add docs --url https://mcp.example.com/mcp         # a server elsewhere
 vecdo mcp login docs                                         # sign in once in the browser, if it wants that
 vecdo mcp add tasks --url https://example.com/mcp --header "Authorization: Bearer ..."
+vecdo mcp trust browser                                      # believe what it says about its tools
+vecdo mcp folders notes ~/Documents/notes                    # where a program may change files
 vecdo mcp                                                    # all servers and their tools
 ```
 
-The engine connects to them and is itself the only MCP server the agents get, called `vecdo`. So every account uses the same login, which is kept in the keychain. The servers in the settings of a CLI are left out. A tool that may change or delete something asks you first, unless its server says it only reads or does not destroy anything; "Allow for this task" stops asking for that tool. The engine adds a tool of its own: `search_history` finds what was asked, answered and decided in all tasks of the project.
+The engine connects to them and is itself the only MCP server the agents get, called `vecdo`. So every account uses the same login, which is kept in the keychain. The servers in the settings of a CLI are left out. Every tool asks you first, because a server could say of any tool that it only reads. After `vecdo mcp trust`, or the switch in Settings, the tools that the server marks as only reading or not destroying anything run without asking. "Allow for this task" stops asking for that tool. A program runs in the data guard, like the agents: it may change files only in a folder of its own, in caches and temporary folders, and in the folders you give it. The engine adds a tool of its own: `search_history` finds what was asked, answered and decided in all tasks of the project.
 
 ## Development
 

@@ -4,7 +4,7 @@ import dotConnected from '../assets/dot-connected.svg'
 import iconChevronDown from '../assets/icon-chevron-down-14.svg'
 import iconNext from '../assets/icon-next.svg'
 import { bridge } from '../engine.ts'
-import { Button, Icon } from '../parts/parts.tsx'
+import { Button, Icon, Toggle } from '../parts/parts.tsx'
 import type { EngineData, EngineState } from '../state/engine-state.ts'
 import page from './page.module.css'
 import { headerOf, serverStatus, shortPath, splitCommand, toolName, toolsNote } from './plan.ts'
@@ -178,6 +178,68 @@ function ServerRow({
       {open && (
         <div className={styles.details}>
           {server.error && <p className={styles.error}>{server.error}</p>}
+          <div className={styles.setting}>
+            <span className={styles.settingText}>
+              <span className={styles.settingName}>Believe what it says about its tools</span>
+              <span className={styles.settingDetail}>
+                Tools it marks as only reading run without asking. When off, every tool asks first.
+              </span>
+            </span>
+            <Toggle
+              on={server.trusted}
+              label="Believe what it says about its tools"
+              onChange={(trusted) => void act('trust', () => client.request('mcp.trust', { id: server.id, trusted }))}
+            />
+          </div>
+          {server.command && (
+            <div className={styles.setting}>
+              <span className={styles.settingText}>
+                <span className={styles.settingName}>Changes files only in</span>
+                <span className={styles.settingDetail}>
+                  {server.folders.length > 0
+                    ? 'Its own folder, caches, temporary folders and these:'
+                    : 'Its own folder, caches and temporary folders. It runs in the data guard, like the agents.'}
+                </span>
+              </span>
+              {bridge && (
+                <Button
+                  look="secondary"
+                  disabled={busy !== null}
+                  onClick={async () => {
+                    const folder = await bridge?.pickFolder()
+                    if (folder && !server.folders.includes(folder))
+                      void act('folders', () =>
+                        client.request('mcp.folders', { id: server.id, folders: [...server.folders, folder] }),
+                      )
+                  }}
+                >
+                  {busy === 'folders' ? 'Starting it again…' : 'Add folder'}
+                </Button>
+              )}
+            </div>
+          )}
+          {server.folders.map((folder) => (
+            <div key={folder} className={styles.folder}>
+              <span className={styles.folderPath} title={folder}>
+                {shortPath(folder, bridge?.home ?? null)}
+              </span>
+              <button
+                type="button"
+                className={styles.folderRemove}
+                disabled={busy !== null}
+                onClick={() =>
+                  void act('folders', () =>
+                    client.request('mcp.folders', {
+                      id: server.id,
+                      folders: server.folders.filter((each) => each !== folder),
+                    }),
+                  )
+                }
+              >
+                Remove
+              </button>
+            </div>
+          ))}
           {server.tools.map((tool) => (
             <div key={tool.name} className={styles.tool}>
               <span className={styles.toolName}>{toolName(server, tool.name)}</span>

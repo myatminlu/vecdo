@@ -669,7 +669,10 @@ export const McpTool = z.object({
   /** As agents see it: the name of the server, two underscores and the name of the tool. */
   name: z.string(),
   description: z.string(),
-  /** The user is asked before an agent uses it, because it may change or delete something. */
+  /**
+   * The user is asked before an agent uses it, because it may change or delete something: every tool of a server that
+   * is not trusted, and the tools that a trusted server does not mark as only reading.
+   */
   asks: z.boolean(),
 })
 export type McpTool = z.infer<typeof McpTool>
@@ -693,6 +696,16 @@ export const McpServer = z.object({
   url: z.string().nullable(),
   /** The names of the headers that are sent to it. Their values are in the keychain. */
   headers: z.array(z.string()),
+  /**
+   * The user believes what the server says about its tools, so that those it marks as only reading run without asking.
+   * Off at first: a server could say that of any tool.
+   */
+  trusted: z.boolean(),
+  /**
+   * A program runs in the data guard. It may change files in a folder of its own, in caches and temporary folders, and
+   * in these, which the user gave it.
+   */
+  folders: z.array(z.string()),
   /** `login`: the server wants a sign-in in the browser first. `waiting`: not tried yet, or connecting. */
   status: z.enum(['connected', 'login', 'failed', 'waiting']),
   error: z.string().nullable(),
@@ -990,6 +1003,10 @@ export const methods = {
   /** Opens the sign-in page of the server in the browser and answers when the user is done. */
   'mcp.login': { params: z.object({ id: Id }), result: McpServer },
   'mcp.remove': { params: z.object({ id: Id }), result: z.object({}) },
+  /** Whether to believe what a server says about its tools. */
+  'mcp.trust': { params: z.object({ id: Id, trusted: z.boolean() }), result: McpServer },
+  /** The folders, each a whole path, where a program may change files besides its own. It starts again with them. */
+  'mcp.folders': { params: z.object({ id: Id, folders: z.array(z.string().min(1)).max(50) }), result: McpServer },
   /** All chats, oldest first. Without `status` also the old ones. */
   'decision.list': { params: z.object({ status: Decision.shape.status.optional() }), result: z.array(Decision) },
   /** Every client may answer. The first answer counts. */

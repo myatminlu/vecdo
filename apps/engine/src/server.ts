@@ -184,6 +184,8 @@ class Connection implements Viewer {
       'mcp.list': () => mcp.list(),
       'mcp.add': (params) => mcp.add(params),
       'mcp.login': ({ id }) => mcp.login(id),
+      'mcp.trust': ({ id, trusted }) => mcp.trust(id, trusted),
+      'mcp.folders': ({ id, folders }) => mcp.folders(id, folders),
       'mcp.remove': async ({ id }) => {
         await mcp.remove(id)
         return {}

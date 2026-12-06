@@ -31,7 +31,8 @@ async function setup() {
   const userSkills = join(folder, 'skills')
   mkdirSync(join(userSkills, 'review'), { recursive: true })
   writeFileSync(join(userSkills, 'review/SKILL.md'), '---\nname: review\ndescription: Reviews.\n---\n')
-  const options = { userSkills, secrets: memorySecrets() }
+  // The MCP server runs without the data guard here, because it only exists on macOS. The agents have their own above.
+  const options = { userSkills, secrets: memorySecrets(), guard: (command: string[]) => command }
   const engine = await startEngine(
     join(folder, 'data'),
     {
