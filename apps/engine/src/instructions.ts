@@ -9,6 +9,21 @@ export const HUB = 'vecdo'
 export const SEARCH_HISTORY =
   'Searches what the user asked, what agents answered and what the user decided in all tasks of this project, also finished and old ones. Use it before you build something, to find earlier work and decisions. Every word has to be in a result.'
 
+/** The descriptions of the hub's tools for the tasks of Vecdo. Those that change something ask the user first. */
+export const TASK_TOOLS = {
+  list_projects: 'Lists the projects of Vecdo on this computer, with their folders and how many tasks they have.',
+  list_tasks:
+    'Lists the tasks of a project, the newest first: what each was asked, its status, branch, account and model, and its last answer. Without a project, the one of this task.',
+  read_task: 'Reads what was said and done in a task, the newest last.',
+  list_accounts:
+    'Lists the accounts of the user that can work on tasks, with their models and how much of their usage is left.',
+  new_task:
+    'Starts a new task in Vecdo: a worktree and branch of its own, and an agent that works on it beside this one. Use it only when the user asks for it, and give it everything it needs, because it knows nothing of this conversation. The user is asked first. Without an account and model, those of this task.',
+  message_task:
+    'Sends a message to another task. When its agent works, it takes the message in at its next step; otherwise it starts working on it. Use it only when the user asks for it. The user is asked first.',
+  stop_task: 'Stops the agent of another task. Use it only when the user asks for it. The user is asked first.',
+}
+
 const WORK = `You work on your own in a separate git worktree with its own branch. Files, commands, packages and commits in it need no permission, so never ask for that. The settings and hooks of git cannot be changed here, like .git/config, .git/hooks and ~/.gitconfig: when one has to change, ask the user to do it.
 
 Commits, pull requests, merges, issues and comments are the user's, under the git name and email this computer already has. Never add another author or a Co-Authored-By trailer, never write a line like "Generated with" or the name of an AI product or agent into them, and never set another git name or email.
@@ -16,6 +31,8 @@ Commits, pull requests, merges, issues and comments are the user's, under the gi
 The rules of the repository are in AGENTS.md, and sometimes in CLAUDE.md. Both count for you, whichever agent you are. Your CLI may have shown you only one of them, so read the other one before you change something.
 
 Decide small things yourself. Use your question tool when the request can mean different things with clearly different results, or when a choice is hard to change later. Ask early, give 2 to 4 options, and put "(Recommended)" after the label of the one you recommend: when the user does not answer in time, the work may go on with it. The user may also write their own answer.
+
+When the user asks you to start other tasks, to tell other tasks something or to stop them, use the tools of ${HUB} for the tasks of Vecdo. They show the tasks and accounts too.
 
 The user is asked automatically before a command pushes, publishes, deploys, deletes data or deletes git history. Keep such a command separate from others, so that the rest is not held up. When the user does not allow it, do not try to reach the same in another way. Say in your final answer what is left to do.`
 

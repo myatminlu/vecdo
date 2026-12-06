@@ -502,6 +502,55 @@ test.runIf(wanted.some(({ family }) => family === 'claude' || family === 'codex'
   700_000,
 )
 
+test.runIf(wanted.some(({ family }) => family === 'claude' || family === 'codex'))(
+  'a real agent starts another task when the user asks, after the user says yes',
+  async () => {
+    const dataDir = mkdtempSync(join(homedir(), 'vecdo-live-'))
+    onTestFinished(() => {
+      forget(dataDir)
+      rmSync(dataDir, { recursive: true, force: true })
+    })
+    const { client } = await launchEngine(dataDir)
+    await client.request('settings.set', { review: false })
+    const project = await client.request('project.add', { id: randomUUID(), path: temporaryRepository() })
+    const families = wanted
+      .filter(({ family }) => family === 'claude' || family === 'codex')
+      .filter((a, n, all) => all.findIndex((b) => b.family === a.family) === n)
+    for (const { family, home, model } of families) {
+      const account = await client.request('account.add', {
+        ...{ id: randomUUID(), family: Family.parse(family), label: family, home },
+      })
+      await client.request('account.check', { id: account.id })
+      const workspace = await client.request('workspace.create', {
+        ...{ id: randomUUID(), projectId: project.id, name: `boss ${family}` },
+      })
+      const chat = await client.request('chat.create', { id: randomUUID(), workspaceId: workspace.id, title: 'Boss' })
+      const events = await collect(client, chat.id)
+      const name = `greeting ${family}`
+      const text = `Start a new task in Vecdo named "${name}" that only answers with the word HELLO. Then say STARTED.`
+      await client.request('turn.start', { id: randomUUID(), chatId: chat.id, accountId: account.id, model, text })
+      const asked = await vi.waitFor(
+        async () => {
+          const waiting = await client.request('decision.list', { status: 'waiting' })
+          const decision = waiting.find((d) => d.chatId === chat.id)
+          if (!decision) throw new Error('Nothing asked yet')
+          return decision
+        },
+        { timeout: 240_000, interval: 500 },
+      )
+      console.log(`${family} asks: ${asked.title} | ${JSON.stringify(asked.detail)}`)
+      expect(asked.title).toMatch(/^Start a new task with /)
+      await client.request('decision.answer', { id: asked.id, answer: PERMISSION.once })
+      await ended(events, 1, 300_000)
+      const started = (await client.request('chat.list', {})).find(({ title }) => title === name)
+      console.log(`${family}: ${JSON.stringify(textOf(events))} | new task: ${started?.lastTurn?.text}`)
+      expect(started?.lastTurn?.accountId).toBe(account.id)
+      expect(textOf(events)).toContain('STARTED')
+    }
+  },
+  700_000,
+)
+
 /** The real engine in its own process, as `vecdo` starts it. */
 async function launchEngine(dataDir: string) {
   const engine = spawn(process.execPath, [fileURLToPath(new URL('../src/main.ts', import.meta.url))], {

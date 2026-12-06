@@ -1,0 +1,148 @@
+import { randomUUID } from 'node:crypto'
+import { join } from 'node:path'
+import { type ChatEvent, PERMISSION } from '@vecdo/protocol'
+import { expect, onTestFinished, test, vi } from 'vitest'
+import { echoAdapter } from '../src/adapters/echo.ts'
+import { startEngine } from '../src/engine.ts'
+import {
+  addAccount,
+  collect,
+  connect,
+  ended,
+  memorySecrets,
+  temporaryFolder,
+  temporaryRepository,
+  textOf,
+} from './helpers.ts'
+
+// From the chat, an agent works with the tasks of Vecdo when the user asks it to: it reads them without asking, and
+// starts, tells and stops them after the user has said yes.
+
+/** An engine with the echo agent, which uses a tool of the hub with "tool <name> <arguments>". */
+async function setup() {
+  const echo = echoAdapter({ delayMs: 0 })
+  const engine = await startEngine(
+    join(temporaryFolder(), 'data'),
+    { echo, claude: echo, codex: echo, antigravity: echo },
+    { secrets: memorySecrets(), guard: (command: string[]) => command },
+  )
+  onTestFinished(() => engine.close())
+  const client = await connect(engine)
+  const accountId = await addAccount(client, 'echo', 'Echo Work')
+  await client.request('account.check', { id: accountId }) // its models, as the app knows them
+  const project = await client.request('project.add', { id: randomUUID(), path: temporaryRepository() })
+  /** A task of the project, and a way to talk in it. */
+  const task = async (name: string) => {
+    const workspace = await client.request('workspace.create', { id: randomUUID(), projectId: project.id, name })
+    const chat = await client.request('chat.create', { id: randomUUID(), workspaceId: workspace.id, title: name })
+    const events = await collect(client, chat.id)
+    const start = (text: string) =>
+      client.request('turn.start', { id: randomUUID(), chatId: chat.id, accountId, model: 'echo', text })
+    /** Says something and waits for the answer. `answer`: what the user answers when this task asks. */
+    const say = async (text: string, answer?: string) => {
+      const from = events.length
+      const turns = events.filter(({ event }) => event.type === 'turn.started').length
+      await start(text)
+      if (answer) await answerIn(chat.id, answer)
+      await ended(events, turns + 1)
+      return textOf(events.slice(from))
+    }
+    return { workspace, chat, events, start, say }
+  }
+  /** Answers what the task of this chat asks, and gives the question. */
+  const answerIn = async (chatId: string, answer: string) => {
+    const asked = await vi.waitFor(
+      async () => {
+        const decision = (await client.request('decision.list', { status: 'waiting' })).find((d) => d.chatId === chatId)
+        if (!decision) throw new Error('Nothing asked yet')
+        return decision
+      },
+      { timeout: 20_000, interval: 50 },
+    )
+    await client.request('decision.answer', { id: asked.id, answer })
+    return asked
+  }
+  return { client, accountId, project, task, answerIn }
+}
+
+const tool = (name: string, args: object = {}) => `tool ${name} ${JSON.stringify(args)}`
+const isType = (type: string) => (record: ChatEvent) => record.event.type === type
+
+test('an agent reads the projects, tasks and accounts without asking', async () => {
+  const { client, project, task } = await setup()
+  const login = await task('Login page')
+  await login.say('Build the login page with a magic link')
+  const here = await task('Overview')
+
+  const projects = await here.say(tool('list_projects'))
+  expect(projects).toContain(`${project.name} (id ${project.id})`)
+  expect(projects).toContain('2 tasks')
+  const tasks = await here.say(tool('list_tasks'))
+  expect(tasks).toMatch(/- Overview \(this task\) \(id [^)]+\): running/)
+  expect(tasks).toMatch(/- Login page \(id [^)]+\): finished, branch \S+, Echo Work echo/)
+  expect(tasks).toContain('Asked: Build the login page with a magic link')
+  expect(await here.say(tool('read_task', { task: 'login page' }))).toContain(
+    '**User:** Build the login page with a magic link',
+  )
+  expect(await here.say(tool('list_accounts'))).toMatch(
+    /- Echo Work \(id [^)]+\): Echo, login, 100% left\. Models: echo \(default\)/,
+  )
+  expect(await here.say(tool('read_task', { task: 'Nothing like it' }))).toBe(
+    'Failed: There is no task "Nothing like it". list_tasks shows them.',
+  )
+  expect(await client.request('decision.list', {})).toEqual([])
+})
+
+test('an agent starts a new task after the user says yes, with the account and model it names in the question', async () => {
+  const { client, accountId, task } = await setup()
+  const here = await task('Planning')
+  const started = await here.say(tool('new_task', { task: 'work 2', name: 'Payments' }), PERMISSION.once)
+  expect(started).toMatch(/^Started the task "Payments" \(id [^)]+\) on the branch \S+, with Echo Work and Echo\./)
+  const [asked] = await client.request('decision.list', { status: 'answered' })
+  expect(asked).toMatchObject({ category: 'tool', title: 'Start a new task with Echo Work · Echo' })
+  expect(asked?.detail).toContain('"Payments" in ')
+  expect(asked?.detail).toContain('work 2')
+
+  const chats = await client.request('chat.list', {})
+  const payments = chats.find(({ title }) => title === 'Payments')
+  expect(payments?.lastTurn).toMatchObject({ text: 'work 2', accountId, model: 'echo' })
+  const events = await collect(client, payments?.id ?? '')
+  await ended(events)
+  expect(textOf(events)).toBe('Ran 2 steps.')
+  const workspaces = await client.request('workspace.list', {})
+  expect(workspaces.map(({ name }) => name).sort()).toEqual(['Payments', 'Planning'])
+})
+
+test('a new task that the user does not allow is not made', async () => {
+  const { client, task } = await setup()
+  const here = await task('Planning')
+  expect(await here.say(tool('new_task', { task: 'Something big' }), PERMISSION.no)).toMatch(
+    /^Failed: The user did not allow this\./,
+  )
+  expect((await client.request('workspace.list', {})).map(({ name }) => name)).toEqual(['Planning'])
+  expect(await here.say(tool('new_task', { task: 'x', account: 'Nobody' }))).toBe(
+    'Failed: There is no account "Nobody". list_accounts shows them.',
+  )
+})
+
+test('an agent tells another task something, and stops it, after the user says yes, but never its own', async () => {
+  const { task, answerIn } = await setup()
+  const busy = await task('Busy')
+  await busy.start('ask Which way? | Left | Right') // it waits, so it still runs
+  await vi.waitFor(() => expect(busy.events.some(isType('decision.asked'))).toBe(true))
+  const here = await task('Boss')
+
+  expect(await here.say(tool('message_task', { task: 'Boss', message: 'hi' }))).toBe('Failed: This is your own task.')
+  const sent = here.say(tool('message_task', { task: 'busy', message: 'Take the left one' }))
+  const asked = await answerIn(here.chat.id, PERMISSION.once)
+  expect(asked).toMatchObject({ title: 'Send a message to the task "Busy"', detail: 'Take the left one' })
+  expect(await sent).toBe('Sent. "Busy" works now and takes it in at its next step.')
+  expect(busy.events.find(isType('message.added'))?.event).toMatchObject({ text: 'Take the left one' })
+
+  const stopped = here.say(tool('stop_task', { task: 'busy' }))
+  await answerIn(here.chat.id, PERMISSION.once)
+  expect(await stopped).toBe('Stopped "Busy".')
+  await ended(busy.events)
+  expect(busy.events.at(-1)?.event).toEqual({ type: 'turn.stopped', by: 'user' })
+  expect(await here.say(tool('stop_task', { task: 'busy' }))).toBe('"Busy" does not work now (stopped).')
+})
