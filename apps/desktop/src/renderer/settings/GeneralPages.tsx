@@ -1,9 +1,13 @@
-import type { Settings } from '@vecdo/protocol'
-import { useState } from 'react'
+import { type Account, FAMILY_NAMES, type Settings } from '@vecdo/protocol'
+import { useRef, useState } from 'react'
+import iconAgents from '../assets/icon-agents.svg'
+import { MODEL_LOGOS } from '../composer/ModelMenu.tsx'
+import { Menu, type MenuSection } from '../parts/Menu.tsx'
 import { Toggle } from '../parts/parts.tsx'
 import type { EngineState } from '../state/engine-state.ts'
 import page from './page.module.css'
-import { FixedValue, SettingsHeading, SettingsList, SettingsRow } from './rows.tsx'
+import { reviewerChoices, reviewerLabel } from './plan.ts'
+import { Choice, FixedValue, SettingsHeading, SettingsList, SettingsRow } from './rows.tsx'
 
 const messageOf = (error: unknown) => (error instanceof Error ? error.message : String(error))
 
@@ -18,8 +22,47 @@ function useChange(state: EngineState) {
 }
 
 /** General: what Vecdo does by itself, which the user turns on. */
-export function GeneralPage({ state, settings }: { state: EngineState; settings: Settings }) {
+export function GeneralPage({
+  state,
+  settings,
+  accounts,
+}: {
+  state: EngineState
+  settings: Settings
+  accounts: Account[]
+}) {
   const { problem, change } = useChange(state)
+  const [choosing, setChoosing] = useState(false)
+  const reviewerChoice = useRef<HTMLButtonElement>(null)
+  const { reviewer } = settings
+  const sections: MenuSection[] = [
+    {
+      key: 'same',
+      searched: true,
+      rows: [
+        {
+          key: 'same',
+          icon: iconAgents,
+          name: 'The agent that did the work',
+          selected: reviewer === null,
+          onPick: () => change({ reviewer: null }),
+        },
+      ],
+    },
+    ...reviewerChoices(accounts).map(({ account, models }) => ({
+      key: account.id,
+      heading: `${FAMILY_NAMES[account.family]} ${account.label}`,
+      searched: true,
+      rows: models.map((model) => ({
+        key: model.id,
+        icon: MODEL_LOGOS[account.family] ?? iconAgents,
+        name: model.name,
+        detail: model.isDefault ? 'Default' : undefined,
+        selected: reviewer?.accountId === account.id && reviewer.model === model.id,
+        onPick: () => change({ reviewer: { accountId: account.id, model: model.id } }),
+      })),
+    })),
+  ]
   return (
     <div className={page.page}>
       <div className={page.content}>
@@ -51,7 +94,28 @@ export function GeneralPage({ state, settings }: { state: EngineState; settings:
               />
             }
           />
+          <SettingsRow
+            name="Who reviews"
+            detail="Another agent, best of another kind, finds more than the one that did the work."
+            control={
+              <Choice
+                ref={reviewerChoice}
+                label={reviewerLabel(settings, accounts)}
+                open={choosing}
+                onClick={() => setChoosing(!choosing)}
+              />
+            }
+          />
         </SettingsList>
+        {choosing && (
+          <Menu
+            anchor={reviewerChoice}
+            align="right"
+            search="Search accounts and models"
+            sections={sections}
+            onClose={() => setChoosing(false)}
+          />
+        )}
         {problem && <p className={page.problem}>{problem}</p>}
       </div>
     </div>

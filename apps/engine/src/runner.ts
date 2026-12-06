@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto'
 import { createWriteStream, rmSync } from 'node:fs'
-import { join } from 'node:path'
+import { basename, join } from 'node:path'
 import {
   type Account,
   type Check,
@@ -16,7 +16,7 @@ import {
   type TurnEvent,
 } from '@vecdo/protocol'
 import type { AgentAdapter, AgentRun, Permission, Question, TurnInput } from './adapter.ts'
-import { type CheckResult, detectChecks, runCheck, setupFor } from './checks.ts'
+import { type CheckResult, detectChecks, isChecking, runCheck, scriptsOf, setupFor } from './checks.ts'
 import type { Context } from './context.ts'
 import type { Decisions } from './decisions.ts'
 import type { Guard } from './guard.ts'
@@ -26,6 +26,7 @@ import {
   CHECKS_AGAIN,
   CHECKS_STOP,
   checksFailed,
+  checksPassWith,
   checksStillFail,
   continuedHere,
   cutOff,
@@ -56,9 +57,20 @@ type Running = {
   done: Promise<void>
   /** Ends the check that runs now. */
   check: AbortController | null
+  /** The changed tests and settings of checks that the user was told about, so that they are told once. */
+  toldChecking: string
 }
 
 type Session = NonNullable<TurnInput['session']> & { turnId: string }
+
+/** Where a turn works, the checks it has to pass, and the files when it started. */
+type Place = {
+  workspaceId: string
+  checks: Check[]
+  tree: string | null
+  /** The checks were found only after the turn, like in a new project. */
+  fresh: boolean
+}
 
 type Failure = Extract<TurnEvent, { type: 'turn.failed' }>
 
@@ -211,7 +223,7 @@ export class Runner {
       ask: (question: Question) => this.#decisions.ask(turn, question),
       permit: (command: string, folder?: string) => this.#decisions.permit(turn, command, cwd, folder),
     }
-    const running: Running = { run: null, stoppedBy: null, done: Promise.resolve(), check: null }
+    const running: Running = { run: null, stoppedBy: null, done: Promise.resolve(), check: null, toldChecking: '' }
     this.#running.set(turn.id, running)
     running.done = this.#work(turn, running, { ...input, account, session, text })
       .catch((error) => console.error(`Turn ${turn.id} could not be recorded`, error))
@@ -384,7 +396,7 @@ export class Runner {
     let end = running.stoppedBy ?? (await this.#agents(turn, running, ready))
     // A new project often gets its tests in this turn. Otherwise those of the start count, which the agent cannot weaken.
     const gate = checks.length > 0 ? checks : this.#checksIn(workspaceId)
-    const place = { workspaceId, checks: gate, tree }
+    const place = { workspaceId, checks: gate, tree, fresh: checks.length === 0 }
     if (typeof end !== 'string' && end.type === 'turn.finished' && gate.length > 0) {
       end = await this.#gate(turn, running, ready, place)
     }
@@ -473,7 +485,7 @@ export class Runner {
     turn: Turn,
     running: Running,
     input: TurnInput,
-    { workspaceId, checks, tree }: { workspaceId: string; checks: Check[]; tree: string | null },
+    { workspaceId, checks, tree, fresh }: Place,
   ): Promise<TurnEvent | 'user' | 'engine'> {
     const finished: TurnEvent = { type: 'turn.finished' }
     const changed = await this.#workspaces.tree(workspaceId).then(
@@ -485,6 +497,8 @@ export class Runner {
     for (let fixes = 0; ; fixes++) {
       const failed = await this.#check(turn, running, input.cwd, checks, fixes === 0)
       if (running.stoppedBy) return running.stoppedBy
+      // Checks that the turn has just brought, in a new project, have nothing to compare with.
+      if (failed?.length === 0 && !fresh) await this.#tellChecking(turn, running, workspaceId, tree)
       if (failed === null || failed.length === 0) return finished
       const names = failed.map(({ name }) => name).join(', ')
       if (fixes > 0 && fixes % FIXES === 0) {
@@ -515,7 +529,7 @@ export class Runner {
     turn: Turn,
     running: Running,
     input: TurnInput,
-    place: { workspaceId: string; checks: Check[]; tree: string | null },
+    place: Place,
   ): Promise<TurnEvent | 'user' | 'engine'> {
     const finished: TurnEvent = { type: 'turn.finished' }
     const { review, reviewer } = this.#store.getSettings()
@@ -535,12 +549,13 @@ export class Runner {
     const model = reviewer?.model ?? input.model
     this.#store.append(turn, { type: 'review.started', accountId: account.id, model })
     const change = await this.#workspaces.patchBetween(workspaceId, tree, now, REVIEW_PATCH)
+    const checking = await this.#checkingFiles(workspaceId, tree, now, files)
     const before = new Set(await this.#workspaces.untracked(workspaceId).catch(() => []))
     const result = await this.#review(turn, running, {
       ...input,
       ...{ account, model, effort: null, session: null, writable: [], readOnly: true },
       ...{ instructions: REVIEW_INSTRUCTIONS, withoutConversation: '' },
-      text: reviewRequest(this.#asked(turn), { ...change, from: tree, to: now }),
+      text: reviewRequest(this.#asked(turn), { ...change, from: tree, to: now }, checking),
       ask: async () => NO_QUESTIONS,
     })
     await this.#removeNew(turn, workspaceId, before)
@@ -557,6 +572,38 @@ export class Runner {
     const end = await this.#agents(turn, running, { ...input, account: worker, session, text: reviewFound(findings) })
     if (typeof end === 'string' || end.type !== 'turn.finished') return end
     return place.checks.length > 0 ? this.#gate(turn, running, input, place) : finished
+  }
+
+  /**
+   * The changed files that say what is tested or how it is checked: tests, the settings of checks, and a package.json
+   * whose scripts have changed.
+   */
+  async #checkingFiles(workspaceId: string, from: string, to: string, files: string[]): Promise<string[]> {
+    const found: string[] = []
+    for (const file of files) {
+      if (basename(file) !== 'package.json') {
+        if (isChecking(file)) found.push(file)
+        continue
+      }
+      const [before, after] = await Promise.all(
+        [from, to].map((tree) => this.#workspaces.fileAt(workspaceId, tree, file)),
+      )
+      if (scriptsOf(before ?? null) !== scriptsOf(after ?? null)) found.push(file)
+    }
+    return found
+  }
+
+  /** Tells the user when checks pass although the turn has changed what they test or run. Once for the same files. */
+  async #tellChecking(turn: Turn, running: Running, workspaceId: string, tree: string | null): Promise<void> {
+    if (!tree) return
+    const now = await this.#workspaces.tree(workspaceId).catch(() => null)
+    if (!now || now === tree) return
+    const files = await this.#workspaces.changedBetween(workspaceId, tree, now).catch(() => [])
+    const checking = await this.#checkingFiles(workspaceId, tree, now, files).catch(() => [])
+    const told = checking.join('\n')
+    if (checking.length === 0 || told === running.toldChecking) return
+    running.toldChecking = told
+    this.#notice(turn, checksPassWith(checking))
   }
 
   /** Runs a reviewer until it has answered. Its events are not part of the chat, only its answer is. */

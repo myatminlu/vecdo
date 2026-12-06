@@ -9,6 +9,8 @@ import {
   headerOf,
   headingNote,
   modelsOf,
+  reviewerChoices,
+  reviewerLabel,
   secondLine,
   serverStatus,
   shortPath,
@@ -118,6 +120,25 @@ test('"Model for new tasks" shows what is chosen, or that the CLI chooses', () =
   expect(effortLabel(chosen, 'claude')).toBe('High')
   expect(effortLabel(chosen, 'codex')).toBe('Model default')
   expect(withoutDefault(chosen, 'claude')).toEqual({ codex: { model: 'gpt', effort: null } })
+})
+
+test('"Who reviews" shows the agent that did the work, or an account and its model; only logins can review', () => {
+  const work = account({ family: 'codex', label: 'Work', info: { ...INFO, models: [model('gpt', 'GPT-5.5', true)] } })
+  const key = account({ kind: 'key', label: 'Key' })
+  const off = account({ label: 'Off', info: { ...INFO, signedIn: false } })
+  const accounts = [account({ label: 'Main' }), work, key, off]
+  expect(reviewerLabel(settings(), accounts)).toBe('The agent that did the work')
+  expect(reviewerLabel(settings({ reviewer: { accountId: work.id, model: 'gpt' } }), accounts)).toBe(
+    'Codex Work, GPT-5.5',
+  )
+  expect(reviewerLabel(settings({ reviewer: { accountId: 'gone', model: 'gpt' } }), accounts)).toBe(
+    'An account that was removed',
+  )
+  // Not the key, which costs money, nor the login that is signed out.
+  expect(reviewerChoices(accounts).map(({ account, models }) => [account.label, models.length])).toEqual([
+    ['Main', 1],
+    ['Work', 1],
+  ])
 })
 
 test('a command line splits like in a shell, and a header into its name and value', () => {

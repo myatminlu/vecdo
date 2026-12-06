@@ -143,6 +143,34 @@ test('the agent that did the work reviews, when nobody else is chosen', async ()
   expect(worker.told[1]?.session).toBeNull()
 })
 
+test('changed tests and scripts are told to the user and to the reviewer, new packages are not', async () => {
+  let turn = 0
+  const scripts = { test: 'vitest run' }
+  const worker = agent((input) => {
+    if (input.readOnly) return { say: 'VERDICT: OK' }
+    turn++
+    const files: Record<string, string> =
+      turn === 1
+        ? { 'package.json': JSON.stringify({ scripts }), 'node_modules/.keep': '', 'src/login.ts': 'export {}' }
+        : {
+            'package.json': JSON.stringify({ scripts, dependencies: { zod: '4.0.0' } }),
+            'test/login.test.ts': 'test.skip("signs in")',
+          }
+    return { files, say: 'Done.' }
+  })
+  const { events, say } = await setup(worker, worker, { checks: [{ name: 'test', command: 'true' }] })
+  await say('Add a login')
+  await say('Use zod for it')
+  const notices = events.flatMap(({ event }) => (event.type === 'notice' ? [event.text] : []))
+  expect(notices).toEqual([
+    'The checks pass, but this turn also changed tests or what the checks run: package.json.',
+    'The checks pass, but this turn also changed tests or what the checks run: test/login.test.ts.',
+  ])
+  const [first, second] = worker.told.filter((input) => input.readOnly).map(({ text }) => text)
+  expect(first).toContain('The change also changes tests or what the checks run: package.json. Make sure')
+  expect(second).toContain('The change also changes tests or what the checks run: test/login.test.ts. Make sure')
+})
+
 test('no review for documentation, for nothing, when reviews are off, or when the reviewer cannot', async () => {
   let files: Record<string, string> = {}
   const worker = agent((input) => (input.readOnly ? { say: 'unused', fail: true } : { files, say: 'Done.' }))

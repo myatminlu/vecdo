@@ -131,6 +131,23 @@ export function effortLabel(settings: Settings, family: Family): string {
   return effort ? `${effort.charAt(0).toUpperCase()}${effort.slice(1)}` : 'Model default'
 }
 
+/** "Who reviews": the agent that did the work, or an account and its model, like "Codex Work, GPT-5.5". */
+export function reviewerLabel(settings: Settings, accounts: Account[]): string {
+  const { reviewer } = settings
+  if (!reviewer) return 'The agent that did the work'
+  const account = accounts.find(({ id }) => id === reviewer.accountId)
+  if (!account) return 'An account that was removed'
+  const model = account.info?.models.find(({ id }) => id === reviewer.model)?.name ?? reviewer.model
+  return `${FAMILY_NAMES[account.family]} ${account.label}, ${model}`
+}
+
+/** The accounts that can review, with their models: logins that are signed in. A key would cost money. */
+export function reviewerChoices(accounts: Account[]): { account: Account; models: Model[] }[] {
+  return accounts
+    .filter((account) => account.kind === 'login' && account.info?.signedIn && account.info.models.length > 0)
+    .map((account) => ({ account, models: account.info?.models ?? [] }))
+}
+
 /** "Model for new tasks" without the agent's own entry, so that the CLI chooses again. */
 export function withoutDefault(settings: Settings, family: Family): Settings['defaults'] {
   const { [family]: _gone, ...rest } = settings.defaults

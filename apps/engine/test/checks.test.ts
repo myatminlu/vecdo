@@ -5,7 +5,7 @@ import type { ChatEvent, TurnEvent } from '@vecdo/protocol'
 import { expect, onTestFinished, test, vi } from 'vitest'
 import type { AgentAdapter, TurnInput } from '../src/adapter.ts'
 import { echoAdapter } from '../src/adapters/echo.ts'
-import { detectChecks, runCheck, setupFor } from '../src/checks.ts'
+import { detectChecks, isChecking, runCheck, scriptsOf, setupFor } from '../src/checks.ts'
 import { startEngine } from '../src/engine.ts'
 import { CHECKS_AGAIN, CHECKS_STOP } from '../src/instructions.ts'
 import {
@@ -49,6 +49,30 @@ test('the checks of a project are found in its scripts, or in the files of Rust,
   expect(detect({ 'go.mod': '' })).toEqual(['vet: go vet ./...', 'test: go test ./...'])
   expect(detect({ Makefile: 'build:\n\tcc\ntest: build\n\t./run\n' })).toEqual(['test: make test'])
   expect(detect({ 'README.md': '' })).toEqual([])
+})
+
+test('tests and the settings of checks are known by their names and folders', () => {
+  const checking = [
+    'src/login.test.ts',
+    'apps/engine/test/helpers.ts',
+    'src/__snapshots__/login.test.ts.snap',
+    'auth/token_test.go',
+    'tests/test_login.py',
+    'app/src/test/java/LoginTest.java',
+    'vitest.config.ts',
+    'tsconfig.node.json',
+    'biome.json',
+    '.github/workflows/ci.yml',
+    'Makefile',
+  ]
+  const others = ['src/login.ts', 'src/latest/a.ts', 'testdata/a.json', 'src/attest.ts', 'Contest.java', 'README.md']
+  expect(checking.filter(isChecking)).toEqual(checking)
+  expect(others.filter(isChecking)).toEqual([])
+  expect(isChecking('package.json')).toBe(false) // only with its scripts
+  const pkg = (fields: object) => JSON.stringify(fields)
+  expect(scriptsOf(pkg({ scripts: { test: 'vitest' } }))).toBe(scriptsOf(pkg({ scripts: { test: 'vitest' }, x: 1 })))
+  expect(scriptsOf(pkg({ scripts: { test: 'vitest' } }))).not.toBe(scriptsOf(pkg({ scripts: { test: 'exit 0' } })))
+  expect(scriptsOf(null)).not.toBe(scriptsOf(pkg({})))
 })
 
 test('the packages are installed first, where they are missing', () => {

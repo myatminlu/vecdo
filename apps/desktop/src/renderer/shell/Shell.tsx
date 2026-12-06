@@ -172,7 +172,7 @@ export function Shell({ client }: { client: EngineClient }) {
             <DecisionsPage state={state} data={data} onOpen={(workspaceId) => go({ kind: 'task', workspaceId })} />
           )}
           {route.kind === 'settings' && data.settings && route.page === 'general' && (
-            <GeneralPage state={state} settings={data.settings} />
+            <GeneralPage state={state} settings={data.settings} accounts={data.accounts} />
           )}
           {route.kind === 'settings' && data.loaded && route.page === 'agents' && (
             <AgentsPage state={state} data={data} />
