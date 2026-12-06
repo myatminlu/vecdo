@@ -115,10 +115,13 @@ test('another agent reviews in a clean session, finds a problem, and the fix pas
   })
   const [review] = reviewer.told
   expect(review).toMatchObject({
-    ...{ session: null, readOnly: true, writable: [], model: 'r1', effort: null, cwd: workspace.path },
+    ...{ session: null, readOnly: true, model: 'r1', effort: null, cwd: workspace.path },
     instructions: REVIEW_INSTRUCTIONS,
     withoutConversation: '',
   })
+  // Only what tests and builds write, like the temporary files of pnpm, never the worktree itself.
+  expect(review?.writable).toContain(join(workspace.path, '_tmp_*'))
+  expect(review?.writable.every((path) => path.startsWith(`${workspace.path}/`))).toBe(true)
   expect(review?.text).toContain('The user asked for this:\nWrite version 2 into code.txt')
   expect(review?.text).toContain('+version 1')
   expect(await review?.ask({ title: 'Which?', detail: null, options: [], multiple: false })).toMatch(/^Do not ask\./)

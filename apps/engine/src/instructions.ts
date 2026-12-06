@@ -186,7 +186,7 @@ export function readTitle(answer: string): string | null {
 /** What a reviewer is told, instead of the instructions for the work. */
 export const REVIEW_INSTRUCTIONS = `You review a change that another agent has made in this git worktree. You are in a clean session: you know only what you are told here and what you read yourself.
 
-You may only look. Do not change, create or delete files, and do not commit. Run only commands that change nothing, like git diff, git log or the tests. When something needs a decision, decide yourself and say what you assumed.`
+You may only look. Do not change, create or delete files, and do not commit. Run only commands that change nothing, like git diff, git log, the tests or a build: what git ignores, like node_modules or build output, may change, the code cannot. When something needs a decision, decide yourself and say what you assumed.`
 
 /** A few files, and how many more. */
 const fewOf = (files: string[]) =>

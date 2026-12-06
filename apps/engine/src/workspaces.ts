@@ -42,6 +42,10 @@ const TEXT_CHECK = 8_000
 const FOLDER = 'vecdo/folder'
 /** Left out of the history of a folder without git, like the packages of a project, which a task installs itself. */
 const LEFT_OUT = ['node_modules/', '.venv/', 'venv/', '__pycache__/', '.next/', '.turbo/', '.cache/', '.pnpm-store/']
+/** Folders that builds and tools make, which a reviewer may write when git ignores them. */
+const BUILT = ['node_modules', '.turbo', '.next', '.nuxt', '.svelte-kit', '.output', '.expo', '.cache', 'dist', 'build']
+/** The temporary files that pnpm makes and removes in the folder it runs in, a few folders deep. */
+const PNPM_TEMPORARY = ['_tmp_*', '*/_tmp_*', '*/*/_tmp_*', '*/*/*/_tmp_*']
 /** What `git diff-tree` says for a file that is not there. */
 const NONE = /^0+$/
 
@@ -314,6 +318,23 @@ export class Workspaces {
     const { path } = this.#store.getWorkspace(workspaceId)
     const patch = await git(path, 'diff', '-M', from, to)
     return { patch: patch.slice(0, length), isCut: patch.length > length }
+  }
+
+  /**
+   * What tools write while they only run tests or builds, which a reviewer may write too: the folders that git ignores,
+   * like node_modules or .next, also before they are made, and the temporary files of pnpm. Never a file of the code,
+   * and never an ignored file like .env.
+   */
+  async scratch(workspaceId: string): Promise<string[]> {
+    const { path } = this.#store.getWorkspace(workspaceId)
+    const listed = await git(path, 'ls-files', '--others', '--ignored', '--exclude-standard', '--directory', '-z')
+    const folders = listed.split('\0').filter((entry) => entry.endsWith('/'))
+    const missing = BUILT.filter((name) => !existsSync(join(path, name)))
+    // As folders, which a pattern like "dist/" needs. Exits with 1 when git ignores none of them.
+    const asFolders = missing.map((name) => `${name}/`)
+    const ignored = missing.length > 0 ? await git(path, 'check-ignore', ...asFolders).catch(() => '') : ''
+    const names = [...folders, ...ignored.split('\n')].filter(Boolean).map((folder) => folder.replace(/\/$/, ''))
+    return [...new Set(names)].map((name) => join(path, name)).concat(PNPM_TEMPORARY.map((name) => join(path, name)))
   }
 
   /** Files that git does not know, with their paths in the workspace. */
