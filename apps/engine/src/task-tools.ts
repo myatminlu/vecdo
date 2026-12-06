@@ -1,0 +1,342 @@
+import { randomUUID } from 'node:crypto'
+import type { CallToolResult, Tool } from '@modelcontextprotocol/server'
+import {
+  type Account,
+  type Chat,
+  Effort,
+  FAMILY_NAMES,
+  methods,
+  type Project,
+  percentLeft,
+  type Turn,
+  type Workspace,
+} from '@vecdo/protocol'
+import type { Decisions } from './decisions.ts'
+import { TASK_TOOLS } from './instructions.ts'
+import { conversation } from './reports.ts'
+import type { Runner } from './runner.ts'
+import type { Store } from './store.ts'
+import type { Workspaces } from './workspaces.ts'
+
+/** The turn that uses a tool, and its project. */
+export interface Caller {
+  turn: Turn
+  projectId: string
+}
+
+/** What an agent reads of another task. The newest part counts. */
+const READ_LENGTH = 20_000
+const LINE = 200
+
+const READS = { readOnlyHint: true, openWorldHint: false }
+const CHANGES = { readOnlyHint: false, destructiveHint: false, openWorldHint: false }
+const words = (description: string) => ({ type: 'string', description })
+
+const DEFINED: (Omit<Tool, 'description'> & { name: keyof typeof TASK_TOOLS })[] = [
+  { name: 'list_projects', inputSchema: { type: 'object', properties: {} }, annotations: READS },
+  {
+    name: 'list_tasks',
+    inputSchema: { type: 'object', properties: { project: words('The name or id of a project') } },
+    annotations: READS,
+  },
+  {
+    name: 'read_task',
+    inputSchema: {
+      type: 'object',
+      properties: { task: words('The id, name or branch of the task') },
+      required: ['task'],
+    },
+    annotations: READS,
+  },
+  { name: 'list_accounts', inputSchema: { type: 'object', properties: {} }, annotations: READS },
+  {
+    name: 'new_task',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        task: words('What the new task should do: its first message, complete in itself'),
+        name: words('A short name, also for its branch. Without it, the first line of the task'),
+        project: words('The name or id of the project. Without it, the one of this task'),
+        account: words('The name or id of the account that works on it. Without it, the one of this task'),
+        model: words('The id of the model. Without it, the one of this task, or the default of the account'),
+        effort: { type: 'string', enum: Effort.options },
+        from: words('The branch its own branch starts from. Without it, the branch the project is on'),
+      },
+      required: ['task'],
+    },
+    annotations: CHANGES,
+  },
+  {
+    name: 'message_task',
+    inputSchema: {
+      type: 'object',
+      properties: { task: words('The id, name or branch of the task'), message: words('What to tell it') },
+      required: ['task', 'message'],
+    },
+    annotations: CHANGES,
+  },
+  {
+    name: 'stop_task',
+    inputSchema: {
+      type: 'object',
+      properties: { task: words('The id, name or branch of the task') },
+      required: ['task'],
+    },
+    annotations: CHANGES,
+  },
+]
+const TOOLS: Tool[] = DEFINED.map((tool) => ({ ...tool, description: TASK_TOOLS[tool.name] }))
+
+/** A task as agents see it: the workspace with its chat. */
+type Task = { workspace: Workspace; chat: Chat }
+
+/** A problem that the agent can do something about, said to it as the result of the tool. */
+class Refused extends Error {}
+
+const parseEffort = (text: string): Effort | null => {
+  if (!text) return null
+  const effort = Effort.safeParse(text.toLowerCase())
+  if (!effort.success) throw new Refused(`The effort is one of: ${Effort.options.join(', ')}`)
+  return effort.data
+}
+
+/**
+ * The tools with which an agent works with the tasks of Vecdo, when the user asks for it in the chat. Reading needs no
+ * permission. Starting, messaging and stopping a task ask the user first, with the account and model it would use.
+ */
+export class TaskTools {
+  readonly tools = TOOLS
+  readonly #store: Store
+  readonly #workspaces: Workspaces
+  readonly #runner: Runner
+  readonly #decisions: Decisions
+
+  constructor(parts: { store: Store; workspaces: Workspaces; runner: Runner; decisions: Decisions }) {
+    this.#store = parts.store
+    this.#workspaces = parts.workspaces
+    this.#runner = parts.runner
+    this.#decisions = parts.decisions
+  }
+
+  has(name: string): boolean {
+    return TOOLS.some((tool) => tool.name === name)
+  }
+
+  /** What the agent can do something about fails as a whole, and the hub gives it the reason. */
+  async call(caller: Caller, name: string, args: Record<string, unknown>): Promise<CallToolResult> {
+    return { content: [{ type: 'text', text: await this.#call(caller, name, args) }] }
+  }
+
+  async #call(caller: Caller, name: string, args: Record<string, unknown>): Promise<string> {
+    const text = (key: string) => (typeof args[key] === 'string' ? (args[key] as string).trim() : '')
+    switch (name) {
+      case 'list_projects':
+        return this.#listProjects()
+      case 'list_tasks':
+        return this.#listTasks(caller, text('project'))
+      case 'read_task':
+        return this.#readTask(this.#task(caller, text('task')))
+      case 'list_accounts':
+        return this.#listAccounts()
+      case 'new_task':
+        return this.#newTask(caller, {
+          ...{ task: text('task'), name: text('name'), project: text('project'), account: text('account') },
+          ...{ model: text('model'), effort: text('effort'), from: text('from') },
+        })
+      case 'message_task':
+        return this.#message(caller, this.#other(caller, text('task')), text('message'))
+      case 'stop_task':
+        return this.#stop(caller, this.#other(caller, text('task')))
+    }
+    throw new Refused(`There is no tool ${name}`)
+  }
+
+  #listProjects(): string {
+    const projects = this.#store.listProjects()
+    if (projects.length === 0) return 'There are no projects.'
+    return projects
+      .map((project) => {
+        const tasks = this.#store.listWorkspaces(project.id).length
+        const place = project.git ? `branch ${project.branch ?? 'none'}` : 'a folder without git'
+        return `- ${project.name} (id ${project.id}): ${project.path}, ${place}, ${tasks} ${tasks === 1 ? 'task' : 'tasks'}`
+      })
+      .join('\n')
+  }
+
+  #listTasks(caller: Caller, which: string): string {
+    const project = which ? this.#project(which) : this.#store.getProject(caller.projectId)
+    const tasks = this.#tasks(project.id).sort((a, b) => b.chat.updatedAt - a.chat.updatedAt)
+    if (tasks.length === 0) return `${project.name} has no tasks yet.`
+    const lines = tasks.map(({ workspace, chat }) => {
+      const turn = chat.lastTurn
+      const who = turn ? `, ${this.#accountName(turn.accountId)} ${turn.model}` : ''
+      const own = chat.id === caller.turn.chatId ? ' (this task)' : ''
+      const parts = [
+        `- ${workspace.name}${own} (id ${chat.id}): ${chat.status}, branch ${workspace.branch}${who}, ${day(chat.updatedAt)}`,
+        turn && `  Asked: ${short(turn.text)}`,
+        turn?.result && `  Result: ${short(turn.result)}`,
+        chat.waitingFor && `  Waits for the user: ${short(chat.waitingFor.title)}`,
+      ]
+      return parts.filter(Boolean).join('\n')
+    })
+    return `Tasks of ${project.name}, the newest first:\n${lines.join('\n')}`
+  }
+
+  #readTask({ workspace, chat }: Task): string {
+    const turns = this.#store.listTurns(workspace.id).filter((turn) => turn.chatId === chat.id)
+    const done = turns.map((turn) => ({
+      turn,
+      who: `${this.#accountName(turn.accountId)} ${turn.model}`,
+      events: this.#store.readTurn(turn.id),
+      commits: [],
+    }))
+    const said = conversation(done)
+    const head = `${workspace.name} (id ${chat.id}): ${chat.status}, branch ${workspace.branch}, in ${workspace.path}`
+    return `${head}\n\n${said.length > READ_LENGTH ? `…${said.slice(-READ_LENGTH)}` : said}`
+  }
+
+  #listAccounts(): string {
+    const accounts = this.#store.listAccounts()
+    if (accounts.length === 0) return 'There are no accounts.'
+    return accounts
+      .map((account) => {
+        const models = account.info?.models ?? []
+        const standard = models.find((model) => model.isDefault) ?? models[0]
+        const kind = account.kind === 'key' ? 'API key, costs money' : 'login'
+        const left = account.info ? `, ${Math.round(percentLeft(account.info.limits, standard?.id ?? null))}% left` : ''
+        const names = models.map((model) => `${model.id}${model.isDefault ? ' (default)' : ''}`).join(', ')
+        return `- ${account.label} (id ${account.id}): ${FAMILY_NAMES[account.family]}, ${kind}${left}. Models: ${names || 'not known yet'}`
+      })
+      .join('\n')
+  }
+
+  async #newTask(
+    caller: Caller,
+    asked: {
+      task: string
+      name: string
+      project: string
+      account: string
+      model: string
+      effort: string
+      from: string
+    },
+  ): Promise<string> {
+    if (!asked.task) throw new Refused('Say what the new task should do.')
+    const project = asked.project ? this.#project(asked.project) : this.#store.getProject(caller.projectId)
+    const own = this.#store.getAccount(this.#store.findTurn(caller.turn.id)?.accountId ?? caller.turn.accountId)
+    const account = asked.account ? this.#account(asked.account) : own
+    const models = account.info?.models ?? []
+    const model =
+      asked.model ||
+      (account.family === own.family ? caller.turn.model : (models.find((m) => m.isDefault) ?? models[0])?.id)
+    if (!model) throw new Refused(`The models of ${account.label} are not known yet. Name one with "model".`)
+    const effort = asked.effort ? parseEffort(asked.effort) : account.id === own.id ? caller.turn.effort : null
+    this.#store.usableAccount(account.id)
+    const known = models.find((m) => m.id === model)
+    if (effort && known && !known.efforts.includes(effort)) throw new Refused(`${known.name} has no effort "${effort}"`)
+    const name = (asked.name || asked.task.split('\n')[0] || '').slice(0, 60).trim()
+    const create = methods['workspace.create'].params.safeParse({
+      ...{ id: randomUUID(), projectId: project.id, name },
+      ...{ from: asked.from || null },
+    })
+    if (!create.success) throw new Refused(`This does not work as a task: ${create.error.issues[0]?.message}`)
+    const modelName = known?.name ?? model
+    const where = asked.from ? `, from ${asked.from}` : ''
+    await this.#allow(
+      caller,
+      `Start a new task with ${account.label} · ${modelName}${effort ? ` · ${effort}` : ''}`,
+      `"${name}" in ${project.name}${where}:\n\n${asked.task}`,
+    )
+    const workspace = await this.#workspaces.create(create.data)
+    const chat = this.#store.createChat({ id: randomUUID(), workspaceId: workspace.id, title: name })
+    this.#runner.start({ id: randomUUID(), chatId: chat.id, accountId: account.id, model, effort, text: asked.task })
+    return `Started the task "${name}" (id ${chat.id}) on the branch ${workspace.branch}, with ${account.label} and ${modelName}. It works on its own beside this one; read_task shows how it goes.`
+  }
+
+  async #message(caller: Caller, { workspace, chat }: Task, message: string): Promise<string> {
+    if (!message) throw new Refused('Say what to tell the task.')
+    const turn = chat.lastTurn
+    const own = this.#store.findTurn(caller.turn.id) ?? caller.turn
+    const accountId = turn?.accountId ?? own.accountId
+    await this.#allow(caller, `Send a message to the task "${workspace.name}"`, message)
+    const params = { id: randomUUID(), chatId: chat.id, accountId, model: turn?.model ?? own.model, text: message }
+    const started = this.#runner.start({ ...params, effort: turn?.effort ?? own.effort })
+    return started.id === turn?.id
+      ? `Sent. "${workspace.name}" works now and takes it in at its next step.`
+      : `Sent. "${workspace.name}" works on it now.`
+  }
+
+  async #stop(caller: Caller, { workspace, chat }: Task): Promise<string> {
+    const turn = chat.lastTurn
+    if (turn?.status !== 'running') return `"${workspace.name}" does not work now (${chat.status}).`
+    await this.#allow(caller, `Stop the task "${workspace.name}"`, short(turn.text))
+    await this.#runner.stop(turn.id, 'user')
+    return `Stopped "${workspace.name}".`
+  }
+
+  /** Asks the user, unless they have allowed the same for this task or for good in this project. */
+  async #allow(caller: Caller, title: string, detail: string): Promise<void> {
+    const permission = await this.#decisions.allowTool(caller.turn, title, detail)
+    if (!permission.allowed) throw new Refused(permission.message)
+  }
+
+  #tasks(projectId?: string): Task[] {
+    const workspaces = new Map(this.#store.listWorkspaces(projectId).map((workspace) => [workspace.id, workspace]))
+    return this.#store.listChats().flatMap((chat) => {
+      const workspace = workspaces.get(chat.workspaceId)
+      return workspace ? [{ workspace, chat }] : []
+    })
+  }
+
+  /** By id, name or branch. A name is looked for in the caller's project first. */
+  #task(caller: Caller, which: string): Task {
+    if (!which) throw new Refused('Say which task: its id, name or branch.')
+    const all = this.#tasks()
+    const byId = all.find(({ chat, workspace }) => chat.id === which || workspace.id === which)
+    if (byId) return byId
+    const named = (tasks: Task[]) =>
+      tasks.filter(({ workspace }) => [workspace.name, workspace.branch].some((n) => same(n, which)))
+    const here = named(all.filter(({ workspace }) => workspace.projectId === caller.projectId))
+    const found = here.length > 0 ? here : named(all)
+    if (found.length === 1 && found[0]) return found[0]
+    if (found.length === 0) throw new Refused(`There is no task "${which}". list_tasks shows them.`)
+    throw new Refused(
+      `Several tasks are called "${which}": ${found.map(({ chat }) => chat.id).join(', ')}. Use the id.`,
+    )
+  }
+
+  /** Another task than the one that asks. */
+  #other(caller: Caller, which: string): Task {
+    const task = this.#task(caller, which)
+    if (task.chat.id === caller.turn.chatId) throw new Refused('This is your own task.')
+    return task
+  }
+
+  #project(which: string): Project {
+    const projects = this.#store.listProjects()
+    const found = projects.find(({ id, name }) => id === which || same(name, which))
+    if (!found) throw new Refused(`There is no project "${which}". list_projects shows them.`)
+    return found
+  }
+
+  #account(which: string): Account {
+    const accounts = this.#store.listAccounts()
+    const found = accounts.find(({ id, label }) => id === which || same(label, which))
+    if (!found) throw new Refused(`There is no account "${which}". list_accounts shows them.`)
+    return found
+  }
+
+  #accountName(id: string): string {
+    return this.#store.listAccounts({ removed: true }).find((account) => account.id === id)?.label ?? 'an account'
+  }
+}
+
+const same = (a: string, b: string) => a.trim().toLowerCase() === b.trim().toLowerCase()
+
+const short = (text: string) => {
+  const line = text.replace(/\s+/g, ' ').trim()
+  return line.length > LINE ? `${line.slice(0, LINE - 1)}…` : line
+}
+
+const day = (at: number) => new Date(at).toISOString().slice(0, 16).replace('T', ' ')

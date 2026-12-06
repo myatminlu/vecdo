@@ -25,6 +25,7 @@ import { hostSecrets, type Secrets } from './secrets.ts'
 import { startServer } from './server.ts'
 import { Skills } from './skills.ts'
 import { Store } from './store.ts'
+import { TaskTools } from './task-tools.ts'
 import { Terminals } from './terminals.ts'
 import { Workspaces } from './workspaces.ts'
 
@@ -103,6 +104,7 @@ export async function startEngine(
     logDir,
     ...options,
   })
+  hub.useTasks(new TaskTools({ store, workspaces, runner, decisions }))
   const saveKey = async ({ id, family }: Pick<Account, 'id' | 'family'>, secret: string) => {
     const pattern = adapters[family].keyPattern
     if (!pattern) throw new RequestError('invalid', `${FAMILY_NAMES[family]} cannot use an API key here yet`)

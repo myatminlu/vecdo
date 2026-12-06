@@ -24,6 +24,9 @@ import {
 
 const fake = (name: string) => [process.execPath, fileURLToPath(new URL(`fakes/${name}.mjs`, import.meta.url))]
 
+/** The engine's own tools in the hub, before those of the servers of the user. */
+const OWN_TOOLS = 'search_history list_projects list_tasks read_task list_accounts new_task message_task stop_task'
+
 /** An engine with stand-ins for the CLIs, and a skill of the user. */
 async function setup() {
   const folder = temporaryFolder()
@@ -69,12 +72,12 @@ async function setup() {
 }
 
 test.each([
-  ['claude', 'vecdo: search_history notes__read_notes notes__add_note notes__delete_notes'],
+  ['claude', `vecdo: ${OWN_TOOLS} notes__read_notes notes__add_note notes__delete_notes`],
   [
     'codex',
-    'off: figma,render approval: approve tools: search_history notes__read_notes notes__add_note notes__delete_notes',
+    `off: figma,render approval: approve tools: ${OWN_TOOLS} notes__read_notes notes__add_note notes__delete_notes`,
   ],
-  ['antigravity', 'vecdo: search_history notes__read_notes notes__add_note notes__delete_notes'],
+  ['antigravity', `vecdo: ${OWN_TOOLS} notes__read_notes notes__add_note notes__delete_notes`],
 ] as const)('%s: only the hub with all servers, and its own servers are off', async (family, tools) => {
   const { account, client, folder, say } = await setup()
   const notes = [process.execPath, fileURLToPath(new URL('fakes/notes-mcp.mjs', import.meta.url)), 'stdio']
