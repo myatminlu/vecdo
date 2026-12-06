@@ -3,7 +3,7 @@ import { PERMISSION } from '@vecdo/protocol'
 import { expect, test } from 'vitest'
 import { MOST_TABS, withoutTab, withTab } from '../src/renderer/shell/plan.ts'
 import { commandOf, lookOf, otherAnswers, scopeNote, startingScope } from '../src/renderer/task/decisions.ts'
-import { parts } from '../src/renderer/task/markdown.ts'
+import { commandIn, parts } from '../src/renderer/task/markdown.ts'
 import {
   activityLine,
   doingLine,
@@ -257,9 +257,19 @@ test('Markdown of agents becomes paragraphs, headings, lists, quotes and code', 
     { kind: 'list', ordered: true, items: ['first'] },
     { kind: 'quote', lines: ['said'] },
     { kind: 'rule' },
-    { kind: 'code', text: 'const a = 1\n\nconst b = 2' },
-    { kind: 'code', text: 'not closed yet' },
+    { kind: 'code', text: 'const a = 1\n\nconst b = 2', language: 'ts' },
+    { kind: 'code', text: 'not closed yet', language: '' },
   ])
+})
+
+test('a code block of an agent gets Run when it is a command for the shell', () => {
+  const block = (language: string, text: string) => ({ kind: 'code' as const, language, text })
+  expect(commandIn(block('', 'cd /Users/me/shop\ngit checkout main'))).toBe('cd /Users/me/shop\ngit checkout main')
+  expect(commandIn(block('bash', 'whatever --it says'))).toBe('whatever --it says')
+  expect(commandIn(block('console', '$ pnpm test\n> vitest run\n$ pnpm build'))).toBe('pnpm test\npnpm build')
+  expect(commandIn(block('', 'const a = 1'))).toBeNull() // code, not a command
+  expect(commandIn(block('ts', 'git status'))).toBeNull() // it says it is TypeScript
+  expect(commandIn(block('', ''))).toBeNull()
 })
 
 test('tabs: an opened task is added once, the first one goes after the most, and closing shows the next one', () => {

@@ -25,7 +25,8 @@ import {
 const fake = (name: string) => [process.execPath, fileURLToPath(new URL(`fakes/${name}.mjs`, import.meta.url))]
 
 /** The engine's own tools in the hub, before those of the servers of the user. */
-const OWN_TOOLS = 'search_history list_projects list_tasks read_task list_accounts new_task message_task stop_task'
+const OWN_TOOLS =
+  'search_history list_projects list_tasks read_task list_accounts new_task message_task switch_branch stop_task'
 
 /** An engine with stand-ins for the CLIs, and a skill of the user. */
 async function setup() {

@@ -39,6 +39,30 @@
   padding-left: 8px;
 }
 
+/* The branch of a task, which opens the branches to switch to. */
+.branchButton {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  height: 26px;
+  margin-left: 2px;
+  padding: 0 8px;
+  border: none;
+  border-radius: 8px;
+  background: transparent;
+  -webkit-app-region: no-drag;
+}
+
+.branchButton:hover {
+  background: var(--bg-control);
+}
+
+.branchButton:focus-visible {
+  outline: 2px solid var(--line-focus);
+  outline-offset: -2px;
+}
+
 .branchName {
   composes: ui quiet from "../type.module.css";
   white-space: nowrap;

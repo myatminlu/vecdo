@@ -24,6 +24,7 @@ import { ShortcutsPage } from '../settings/ShortcutsPage.tsx'
 import { SkillsPage } from '../settings/SkillsPage.tsx'
 import { EngineState, useEngineData } from '../state/engine-state.ts'
 import { TaskView } from '../task/TaskView.tsx'
+import { BranchMenu } from './BranchMenu.tsx'
 import { type Route, tasksOf, withoutTab, withTab } from './plan.ts'
 import styles from './Shell.module.css'
 import { Sidebar } from './Sidebar.tsx'
@@ -57,6 +58,9 @@ export function Shell({ client }: { client: EngineClient }) {
   const [searching, setSearching] = useState(false)
   const [problem, setProblem] = useState<string | null>(null)
   const [sidebar, setSidebar] = useState(() => localStorage.getItem(SIDEBAR_KEY) !== 'hidden')
+  /** The branch of the title bar while its menu is open. */
+  const branchAnchor = useRef<HTMLElement | null>(null)
+  const [branchMenu, setBranchMenu] = useState<string | null>(null)
   const toggleSidebar = () =>
     setSidebar((open) => {
       localStorage.setItem(SIDEBAR_KEY, open ? 'hidden' : 'shown')
@@ -99,6 +103,10 @@ export function Shell({ client }: { client: EngineClient }) {
           project: project.name,
           title: task.chat.title,
           branch: task.workspace.copy ? null : task.workspace.branch,
+          onBranch: (anchor) => {
+            branchAnchor.current = anchor
+            setBranchMenu(task.workspace.id)
+          },
           panel: { open: panel.open, onToggle: () => setPanel({ ...panel, open: !panel.open }) },
         }
       : route.kind === 'accounts'
@@ -261,6 +269,15 @@ export function Shell({ client }: { client: EngineClient }) {
             />
           )}
           {route.kind === 'task' && !task && data.loaded && <p className={styles.gone}>This task is gone.</p>}
+          {branchMenu && task && branchMenu === task.workspace.id && (
+            <BranchMenu
+              client={client}
+              projectId={task.workspace.projectId}
+              target={{ workspaceId: task.workspace.id }}
+              anchor={branchAnchor}
+              onClose={() => setBranchMenu(null)}
+            />
+          )}
           {searching && (
             <SearchBox
               state={state}

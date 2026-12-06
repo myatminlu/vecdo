@@ -12,7 +12,7 @@ import { bridge } from '../engine.ts'
 import { modelName, usageLeft } from '../new-conversation/plan.ts'
 import { DiffView } from '../panel/DiffView.tsx'
 import { ToolPanel } from '../panel/ToolPanel.tsx'
-import type { PanelState } from '../panel/tools.ts'
+import { type PanelState, showTool } from '../panel/tools.ts'
 import { Icon, Tile } from '../parts/parts.tsx'
 import { ViewTab } from '../parts/ViewTab.tsx'
 import type { Task } from '../shell/plan.ts'
@@ -167,6 +167,17 @@ export function TaskView({
     return () => window.removeEventListener('keydown', press, true)
   }, [])
 
+  /** Runs a command of an answer in the terminal of the task, which the panel shows. The user's own shell. */
+  const runInTerminal = (command: string) => {
+    const workspaceId = task.workspace.id
+    const id = state.terminalOf(workspaceId)
+    onPanel(showTool(panel, 'terminal'))
+    client
+      .request('terminal.open', { id, workspaceId, cols: 100, rows: 30 })
+      .then(() => client.request('terminal.write', { id, data: `${command.split('\n').join('\r')}\r` }))
+      .catch((error: unknown) => setProblem(messageOf(error)))
+  }
+
   const stop = () => {
     const turn = chat.lastTurn
     if (turn) client.request('turn.stop', { id: turn.id }).catch((error: unknown) => setProblem(messageOf(error)))
@@ -272,6 +283,7 @@ export function TaskView({
               }
               folder={task.workspace.path}
               onContinue={goOn}
+              onRun={runInTerminal}
             />
             {readProblem && <p className={styles.problem}>{readProblem}</p>}
           </div>

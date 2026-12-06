@@ -8,7 +8,15 @@ import styles from './TitleBar.module.css'
 export type TitleBarProps =
   /** A task: its project, its title and its branch. */
   (
-    | { kind: 'task'; projectIcon: string; project: string; title: string; branch: string | null }
+    | {
+        kind: 'task'
+        projectIcon: string
+        project: string
+        title: string
+        branch: string | null
+        /** Opens the branches under the branch, to switch to another one. */
+        onBranch?: (anchor: HTMLElement) => void
+      }
     /** A page of its own, like New conversation, or one in a part of the app, like "Settings / Agents". */
     | { kind: 'page'; icon: string; title: string; parent?: string }
   ) & {
@@ -33,12 +41,23 @@ export function TitleBar(props: TitleBarProps) {
           <span className={styles.parent}>{props.project}</span>
           <span className={styles.parent}>/</span>
           <span className={styles.title}>{props.title}</span>
-          {props.branch && (
-            <span className={styles.branch}>
-              <Icon src={iconBranch} size={14} />
-              <span className={styles.branchName}>{props.branch}</span>
-            </span>
-          )}
+          {props.branch &&
+            (props.onBranch ? (
+              <button
+                type="button"
+                className={styles.branchButton}
+                title="Switch to another branch"
+                onClick={(event) => props.onBranch?.(event.currentTarget)}
+              >
+                <Icon src={iconBranch} size={14} />
+                <span className={styles.branchName}>{props.branch}</span>
+              </button>
+            ) : (
+              <span className={styles.branch}>
+                <Icon src={iconBranch} size={14} />
+                <span className={styles.branchName}>{props.branch}</span>
+              </span>
+            ))}
           <span className={styles.space} />
         </>
       ) : (

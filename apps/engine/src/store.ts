@@ -407,6 +407,15 @@ export class Store {
     return row
   }
 
+  /** A task that goes on on another branch. What it started from no longer counts. */
+  switchWorkspace(id: string, branch: string): Workspace {
+    this.getWorkspace(id)
+    this.#db.update(workspaces).set({ branch, base: null }).where(eq(workspaces.id, id)).run()
+    const workspace = this.getWorkspace(id)
+    this.#changed({ kind: 'workspace', workspace })
+    return workspace
+  }
+
   findWorkspace(id: string): Workspace | undefined {
     return this.#db.select().from(workspaces).where(eq(workspaces.id, id)).get()
   }
