@@ -1,0 +1,66 @@
+/* Tool=Files of Panel: the tree rows, 4 apart like everything in the panel. */
+.tool {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-height: 0;
+  overflow-y: auto;
+}
+
+/* Panel / Tree row: 26 high, 8 from the sides, each level 16 more on the left. */
+.row {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  width: 100%;
+  height: 26px;
+  padding: 0 8px;
+  border: none;
+  border-radius: 6px;
+  background: transparent;
+  text-align: left;
+}
+
+.row:hover {
+  background: color-mix(in srgb, var(--bg-control) 60%, transparent);
+}
+
+.rowSelected {
+  composes: row;
+}
+
+.rowSelected,
+.rowSelected:hover {
+  background: var(--bg-control);
+}
+
+/* A file has no arrow, so that its icon stands under the icons of the folders. */
+.noArrow {
+  flex: none;
+  width: 12px;
+  height: 12px;
+}
+
+.name {
+  composes: ui soft cut from "../type.module.css";
+}
+
+.nameSelected {
+  composes: ui main cut from "../type.module.css";
+}
+
+.space {
+  flex: 1;
+}
+
+.quiet {
+  composes: meta quiet from "../type.module.css";
+  padding: 6px 8px;
+}
+
+.problem {
+  composes: meta from "../type.module.css";
+  padding: 6px 8px;
+  color: var(--status-danger);
+}

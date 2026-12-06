@@ -10,27 +10,31 @@
   border-left: 1px solid var(--line-soft);
 }
 
+/* Review / View tab for each open tool, and Panel / Add tab after them. */
 .tabs {
   flex: none;
   display: flex;
   align-items: center;
   gap: 4px;
+  min-width: 0;
+  overflow: hidden;
 }
 
-/* Review / View tab, Selected */
-.tab {
-  display: flex;
-  align-items: center;
-  gap: 6px;
+/* Panel / Add tab: the plus that opens New tab. */
+.addTab {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 28px;
   height: 28px;
-  padding: 0 10px;
+  padding: 0;
+  border: none;
   border-radius: 8px;
-  background: var(--bg-control);
+  background: transparent;
 }
 
-.tabName {
-  composes: uiMedium main from "../type.module.css";
-  white-space: nowrap;
+.addTab:hover {
+  background: color-mix(in srgb, var(--bg-control) 60%, transparent);
 }
 
 .gap {

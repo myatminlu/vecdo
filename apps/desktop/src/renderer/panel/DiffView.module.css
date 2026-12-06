@@ -131,3 +131,9 @@
   composes: meta quiet from "../type.module.css";
   padding: 6px 14px;
 }
+
+/* A file without changes has one number per line, and no − or +. */
+.plainGap {
+  flex: none;
+  width: 16px;
+}

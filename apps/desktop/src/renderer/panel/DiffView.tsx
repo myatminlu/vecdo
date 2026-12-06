@@ -3,13 +3,23 @@ import { useEffect, useState } from 'react'
 import type { EngineState } from '../state/engine-state.ts'
 import { ChangedLines } from './ChangesTool.tsx'
 import styles from './DiffView.module.css'
-import { aboutLines, type DiffLine, diffLines } from './diff.ts'
+import { aboutLines, type DiffLine, diffLines, fileLines } from './diff.ts'
 
 const messageOf = (error: unknown) => (error instanceof Error ? error.message : String(error))
 
+/** What a tab of a file shows: its diff, or the file as it is when the task has not changed it. */
+interface Shown {
+  lines: DiffLine[]
+  /** The file has no changes, so its lines are shown as they are, with one number each. */
+  plain: boolean
+  isText: boolean
+  isCut: boolean
+}
+
 /**
- * The diff of one file of a task, as a tab next to Chat: Review / File header and its Diff lines. A click on a line
- * selects it, Shift and a click selects up to it, and "Ask about these lines" puts them into the composer.
+ * The diff of one file of a task, as a tab next to Chat: Review / File header and its Diff lines. A file the task has
+ * not changed shows as it is. A click on a line selects it, Shift and a click selects up to it, and "Ask about these
+ * lines" puts them into the composer.
  */
 export function DiffView({
   state,
@@ -25,19 +35,25 @@ export function DiffView({
   version: number
   onAsk: (about: About) => void
 }) {
-  const [lines, setLines] = useState<DiffLine[] | null>(null)
-  const [cut, setCut] = useState(false)
+  const [shown, setShown] = useState<Shown | null>(null)
   const [problem, setProblem] = useState<string | null>(null)
   const [selected, setSelected] = useState<{ from: number; to: number } | null>(null)
 
   // biome-ignore lint/correctness/useExhaustiveDependencies: `version` is what makes it read the diff again
   useEffect(() => {
     let gone = false
-    state.client.request('workspace.diff', { id: workspaceId, path }).then(
-      ({ patch, isCut }) => {
+    const { client } = state
+    const read = async (): Promise<Shown> => {
+      const { patch, isCut } = await client.request('workspace.diff', { id: workspaceId, path })
+      if (patch !== '') return { lines: diffLines(patch), plain: false, isText: true, isCut }
+      const file = await client.request('workspace.read', { id: workspaceId, path })
+      const isText = file.text !== null
+      return { lines: file.text === null ? [] : fileLines(file.text), plain: true, isText, isCut: file.isCut }
+    }
+    read().then(
+      (next) => {
         if (gone) return
-        setLines(diffLines(patch))
-        setCut(isCut)
+        setShown(next)
         setProblem(null)
       },
       (error: unknown) => !gone && setProblem(messageOf(error)),
@@ -51,6 +67,8 @@ export function DiffView({
   // biome-ignore lint/correctness/useExhaustiveDependencies: the path is what clears it
   useEffect(() => setSelected(null), [path])
 
+  const lines = shown?.lines ?? null
+  const plain = shown?.plain ?? false
   const added = lines?.filter((line) => line.kind === 'added').length ?? 0
   const removed = lines?.filter((line) => line.kind === 'removed').length ?? 0
   const about = lines && selected ? aboutLines(lines, selected.from, selected.to) : null
@@ -63,12 +81,15 @@ export function DiffView({
       <div className={styles.card}>
         <div className={styles.header}>
           <span className={styles.path}>{path}</span>
-          {lines && <ChangedLines added={added} removed={removed} />}
+          {shown && !plain && <ChangedLines added={added} removed={removed} />}
         </div>
         <div className={styles.gap} />
         {problem && <p className={styles.note}>{problem}</p>}
-        {!lines && !problem && <p className={styles.note}>Reading the changes…</p>}
-        {lines && lines.length === 0 && <p className={styles.note}>Nothing changed in this file, or it is not text.</p>}
+        {!shown && !problem && <p className={styles.note}>Reading the file…</p>}
+        {shown && !plain && lines?.length === 0 && (
+          <p className={styles.note}>Nothing changed in this file, or it is not text.</p>
+        )}
+        {shown && !shown.isText && <p className={styles.note}>This file is not text.</p>}
         <div>
           {lines?.map((line, index) => (
             // biome-ignore lint/suspicious/noArrayIndexKey: the lines of a diff are its places
@@ -82,11 +103,15 @@ export function DiffView({
                   )
                 }
               >
-                <span className={styles.number}>{line.old ?? ''}</span>
+                {!plain && <span className={styles.number}>{line.old ?? ''}</span>}
                 <span className={styles.number}>{line.new ?? ''}</span>
-                <span className={styles.marker}>
-                  {line.kind === 'removed' ? '−' : line.kind === 'added' ? '+' : ''}
-                </span>
+                {plain ? (
+                  <span className={styles.plainGap} />
+                ) : (
+                  <span className={styles.marker}>
+                    {line.kind === 'removed' ? '−' : line.kind === 'added' ? '+' : ''}
+                  </span>
+                )}
                 <span className={line.kind === 'same' ? styles.textSame : styles.text}>{line.text}</span>
               </button>
               {index === last && about && (
@@ -104,7 +129,9 @@ export function DiffView({
             </div>
           ))}
         </div>
-        {cut && <p className={styles.note}>The rest of this diff is too long to show here.</p>}
+        {shown?.isCut && (
+          <p className={styles.note}>The rest of this {plain ? 'file' : 'diff'} is too long to show here.</p>
+        )}
       </div>
     </div>
   )

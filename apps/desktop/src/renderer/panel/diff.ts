@@ -37,6 +37,13 @@ export function diffLines(patch: string): DiffLine[] {
   return lines
 }
 
+/** The lines of a file that the task has not changed, numbered as they are. The end of its last line adds no line. */
+export function fileLines(text: string): DiffLine[] {
+  const lines = text.split('\n')
+  if (lines.length > 1 && lines.at(-1) === '') lines.pop()
+  return lines.map((line, index) => ({ kind: 'same', old: null, new: index + 1, text: line }))
+}
+
 /** The name and the folder of a changed file, like "page.tsx" in "app/product/[slug]", or "Top folder". */
 export function nameAndFolder(path: string): { name: string; folder: string } {
   const parts = path.split('/')

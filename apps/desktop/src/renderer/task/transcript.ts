@@ -250,3 +250,21 @@ export function lastChecks(blocks: Block[]): CheckStep[] {
   const start = blocks.findLastIndex((block) => block.type === 'user')
   return blocks.slice(start + 1).flatMap((block) => (block.type === 'activity' ? block.checks : []))
 }
+
+/** Events after which the files of a task may be different: a tool has done something, or a turn has ended or is undone. */
+const MAY_CHANGE_FILES = new Set<ChatEvent['event']['type']>([
+  'tool.finished',
+  'check.finished',
+  'turn.finished',
+  'turn.failed',
+  'turn.stopped',
+  'turn.undone',
+])
+
+/**
+ * The `seq` of the last event that may have changed the files of a task, so that the panel and the diffs read them again
+ * then, and not for every word the agent writes.
+ */
+export function filesVersion(events: ChatEvent[]): number {
+  return events.findLast(({ event }) => MAY_CHANGE_FILES.has(event.type))?.seq ?? 0
+}

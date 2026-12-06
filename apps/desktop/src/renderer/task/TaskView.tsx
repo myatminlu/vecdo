@@ -4,7 +4,6 @@ import { isLow } from '../accounts/plan.ts'
 import dotRunning from '../assets/dot-tab-running.svg'
 import dotWaiting from '../assets/dot-tab-waiting.svg'
 import iconChat from '../assets/icon-chat.svg'
-import iconClose from '../assets/icon-close-12.svg'
 import iconFile from '../assets/icon-file-14.svg'
 import iconPlus from '../assets/icon-plus.svg'
 import { Composer } from '../composer/Composer.tsx'
@@ -12,13 +11,15 @@ import { type Choice, type Picked, pickedOf, resolvePicked, startChoice } from '
 import { modelLabel, usageLeft } from '../new-conversation/plan.ts'
 import { DiffView } from '../panel/DiffView.tsx'
 import { ToolPanel } from '../panel/ToolPanel.tsx'
+import type { PanelState } from '../panel/tools.ts'
 import { Icon, Tile } from '../parts/parts.tsx'
+import { ViewTab } from '../parts/ViewTab.tsx'
 import type { Task } from '../shell/plan.ts'
 import { type EngineData, type EngineState, useChatEvents } from '../state/engine-state.ts'
 import { Conversation, type NameOf } from './Conversation.tsx'
 import { DecisionCard } from './DecisionCard.tsx'
 import styles from './TaskView.module.css'
-import { isWorking, lastChecks, transcript } from './transcript.ts'
+import { filesVersion, isWorking, lastChecks, transcript } from './transcript.ts'
 
 const messageOf = (error: unknown) => (error instanceof Error ? error.message : String(error))
 
@@ -43,7 +44,9 @@ export function TaskView({
   onClose,
   onNew,
   onAddAccount,
-  panelOpen,
+  panel,
+  onPanel,
+  mac,
 }: {
   state: EngineState
   data: EngineData
@@ -54,13 +57,16 @@ export function TaskView({
   onClose: (workspaceId: string) => void
   onNew: () => void
   onAddAccount: () => void
-  /** The tool panel is open on the right. */
-  panelOpen: boolean
+  /** The tool panel on the right, with the same tools for every task. */
+  panel: PanelState
+  onPanel: (panel: PanelState) => void
+  mac: boolean
 }) {
   const { client } = state
   const { chat } = task
   const { events, problem: readProblem } = useChatEvents(state, chat.id)
   const blocks = useMemo(() => transcript(events), [events])
+  const version = useMemo(() => filesVersion(events), [events])
   const [text, setText] = useState('')
   const [problem, setProblem] = useState<string | null>(null)
   const [shown, setShown] = useState(0)
@@ -201,40 +207,17 @@ export function TaskView({
         <div className={styles.task}>
           {files.length > 0 && (
             <div className={styles.views} role="tablist">
-              <button
-                type="button"
-                role="tab"
-                aria-selected={shownFile === null}
-                className={shownFile === null ? styles.viewTabSelected : styles.viewTab}
-                onClick={() => setShownFile(null)}
-              >
-                <Icon src={iconChat} size={14} />
-                <span className={styles.viewTabName}>Chat</span>
-              </button>
+              <ViewTab icon={iconChat} name="Chat" selected={shownFile === null} onSelect={() => setShownFile(null)} />
               {files.map((path) => (
-                <span key={path} className={shownFile === path ? styles.viewTabSelected : styles.viewTab}>
-                  <button
-                    type="button"
-                    role="tab"
-                    aria-selected={shownFile === path}
-                    className={styles.viewTabButton}
-                    title={path}
-                    onClick={() => setShownFile(path)}
-                  >
-                    <Icon src={iconFile} size={14} />
-                    <span className={styles.viewTabName}>{path.split('/').at(-1)}</span>
-                  </button>
-                  {shownFile === path && (
-                    <button
-                      type="button"
-                      className={styles.close}
-                      aria-label={`Close ${path}`}
-                      onClick={() => closeFile(path)}
-                    >
-                      <Icon src={iconClose} size={12} />
-                    </button>
-                  )}
-                </span>
+                <ViewTab
+                  key={path}
+                  icon={iconFile}
+                  name={path.split('/').at(-1) ?? path}
+                  selected={shownFile === path}
+                  title={path}
+                  onSelect={() => setShownFile(path)}
+                  onClose={() => closeFile(path)}
+                />
               ))}
             </div>
           )}
@@ -243,7 +226,7 @@ export function TaskView({
               state={state}
               workspaceId={task.workspace.id}
               path={shownFile}
-              version={chat.lastSeq}
+              version={version}
               onAsk={(lines) => setAbout(lines)}
             />
           )}
@@ -327,13 +310,14 @@ export function TaskView({
             {problem && <p className={styles.problem}>{problem}</p>}
           </div>
         </div>
-        {panelOpen && (
+        {panel.open && (
           <ToolPanel
             state={state}
             workspaceId={task.workspace.id}
-            version={chat.lastSeq}
+            version={version}
             checks={lastChecks(blocks)}
             opened={shownFile}
+            {...{ panel, onPanel, mac }}
             onOpen={openFile}
           />
         )}

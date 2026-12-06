@@ -7,6 +7,7 @@ import iconSquarePen from '../assets/icon-square-pen.svg'
 import iconUsers from '../assets/icon-users.svg'
 import { bridge } from '../engine.ts'
 import { NewConversation } from '../new-conversation/NewConversation.tsx'
+import { PANEL_START, type PanelState, shortcutTool, toggleTool } from '../panel/tools.ts'
 import { EngineState, useEngineData } from '../state/engine-state.ts'
 import { TaskView } from '../task/TaskView.tsx'
 import { type Route, tasksOf, withoutTab, withTab } from './plan.ts'
@@ -22,13 +23,29 @@ export function Shell({ client }: { client: EngineClient }) {
   const data = useEngineData(state)
   const [route, setRoute] = useState<Route>({ kind: 'new', projectId: null })
   const [tabs, setTabs] = useState<string[]>([])
-  const [panelOpen, setPanelOpen] = useState(false)
+  const [panel, setPanel] = useState<PanelState>(PANEL_START)
   const [problem, setProblem] = useState<string | null>(null)
 
   useEffect(() => {
     state.start().catch((error: unknown) => setProblem(messageOf(error)))
     return () => state.stop()
   }, [state])
+
+  const mac = (bridge?.platform ?? 'darwin') === 'darwin'
+  const inTask = route.kind === 'task'
+  // The shortcuts of the tools of the panel work in a task, also while the terminal has the keys.
+  useEffect(() => {
+    if (!inTask) return
+    const keys = (event: KeyboardEvent) => {
+      const tool = shortcutTool(event, mac)
+      if (!tool) return
+      event.preventDefault()
+      event.stopPropagation()
+      setPanel((now) => toggleTool(now, tool))
+    }
+    window.addEventListener('keydown', keys, true)
+    return () => window.removeEventListener('keydown', keys, true)
+  }, [inTask, mac])
 
   const tasks = tasksOf(data.workspaces, data.chats)
   const task = route.kind === 'task' ? tasks.find(({ workspace }) => workspace.id === route.workspaceId) : undefined
@@ -41,7 +58,7 @@ export function Shell({ client }: { client: EngineClient }) {
           project: project.name,
           title: task.chat.title,
           branch: task.workspace.copy ? null : task.workspace.branch,
-          panel: { open: panelOpen, onToggle: () => setPanelOpen(!panelOpen) },
+          panel: { open: panel.open, onToggle: () => setPanel({ ...panel, open: !panel.open }) },
         }
       : route.kind === 'accounts'
         ? { kind: 'page', icon: iconUsers, title: 'Accounts' }
@@ -73,14 +90,7 @@ export function Shell({ client }: { client: EngineClient }) {
 
   return (
     <div className={styles.shell}>
-      <Sidebar
-        data={data}
-        tasks={tasks}
-        route={route}
-        macOS={(bridge?.platform ?? 'darwin') === 'darwin'}
-        onRoute={go}
-        onAddProject={addProject}
-      />
+      <Sidebar data={data} tasks={tasks} route={route} macOS={mac} onRoute={go} onAddProject={addProject} />
       <div className={styles.main}>
         <TitleBar {...title} />
         <main className={styles.panel}>
@@ -112,7 +122,9 @@ export function Shell({ client }: { client: EngineClient }) {
               onClose={close}
               onNew={() => go({ kind: 'new', projectId: project?.id ?? null })}
               onAddAccount={() => go({ kind: 'accounts', adding: true })}
-              panelOpen={panelOpen}
+              panel={panel}
+              onPanel={setPanel}
+              mac={mac}
             />
           )}
           {route.kind === 'task' && !task && data.loaded && <p className={styles.gone}>This task is gone.</p>}
