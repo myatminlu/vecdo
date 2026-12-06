@@ -31,21 +31,7 @@
   color: var(--status-danger);
 }
 
-.soon {
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  gap: 8px;
-  max-width: 480px;
+.gone {
+  composes: ui quiet from "../type.module.css";
   margin: auto;
-  padding: 30px;
-  text-align: center;
-}
-
-.soonTitle {
-  composes: uiMedium main from "../type.module.css";
-}
-
-.soonText {
-  composes: meta quiet from "../type.module.css";
 }

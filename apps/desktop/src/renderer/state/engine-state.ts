@@ -1,6 +1,17 @@
 import type { EngineClient } from '@vecdo/client'
-import type { Account, Change, Chat, Decision, McpServer, Project, Settings, Skill, Workspace } from '@vecdo/protocol'
-import { useSyncExternalStore } from 'react'
+import type {
+  Account,
+  Change,
+  Chat,
+  ChatEvent,
+  Decision,
+  McpServer,
+  Project,
+  Settings,
+  Skill,
+  Workspace,
+} from '@vecdo/protocol'
+import { useCallback, useSyncExternalStore } from 'react'
 
 /** What the screens show of the engine. Its changes keep it up to date, so nothing is asked twice. */
 export interface EngineData {
@@ -9,6 +20,8 @@ export interface EngineData {
   settings: Settings | null
   /** The accounts that are not removed, in the order they were added. */
   accounts: Account[]
+  /** Also those that were removed, which old turns still name. */
+  allAccounts: Account[]
   projects: Project[]
   workspaces: Workspace[]
   chats: Chat[]
@@ -23,6 +36,7 @@ export const NO_DATA: EngineData = {
   loaded: false,
   settings: null,
   accounts: [],
+  allAccounts: [],
   projects: [],
   workspaces: [],
   chats: [],
@@ -47,7 +61,7 @@ export function applyChange(data: EngineData, change: Change): EngineData {
     case 'account': {
       const { account } = change
       const accounts = account.removedAt === null ? upsert(data.accounts, account) : without(data.accounts, account.id)
-      return { ...data, accounts }
+      return { ...data, accounts, allAccounts: upsert(data.allAccounts, account) }
     }
     case 'project':
       return { ...data, projects: upsert(data.projects, change.project) }
@@ -75,6 +89,19 @@ export function applyDecision(data: EngineData, decision: Decision): EngineData 
 
 /** How often the logins are asked what they have left, while the app is open. It uses nothing of a plan. */
 const CHECK_EVERY_MS = 10 * 60_000
+/** Events that come close together are drawn together, so that a long chat is not copied for each of them. */
+const DRAW_EVERY_MS = 16
+
+/** The events of one chat that this window follows. */
+interface Feed {
+  events: ChatEvent[]
+  waiting: ChatEvent[]
+  listeners: Set<() => void>
+  timer: ReturnType<typeof setTimeout> | undefined
+  problem: string | null
+}
+
+const NO_EVENTS: ChatEvent[] = []
 
 /** The data of one connection to the engine, for `useEngineData`. */
 export class EngineState {
@@ -83,6 +110,7 @@ export class EngineState {
   readonly #listeners = new Set<() => void>()
   #timer: ReturnType<typeof setInterval> | undefined
   #started: Promise<void> | null = null
+  readonly #feeds = new Map<string, Feed>()
 
   constructor(client: EngineClient) {
     this.client = client
@@ -120,6 +148,7 @@ export class EngineState {
     await Promise.all([
       load('settings', client.request('settings.get', {})),
       load('accounts', client.request('account.list', {})),
+      load('allAccounts', client.request('account.list', { removed: true })),
       load('projects', client.request('project.list', {})),
       load('workspaces', client.request('workspace.list', {})),
       load('chats', client.request('chat.list', {})),
@@ -130,6 +159,45 @@ export class EngineState {
     void load('skills', client.request('skill.list', {})).catch(() => {})
     void load('servers', client.request('mcp.list', {})).catch(() => {})
     this.#checkLogins()
+  }
+
+  /** The events of a chat so far, oldest first. The first call starts to follow the chat, old events and new. */
+  events = (chatId: string): ChatEvent[] => this.#feeds.get(chatId)?.events ?? NO_EVENTS
+
+  /** Why the events of a chat could not be read, `null` while nothing went wrong. */
+  eventsProblem = (chatId: string): string | null => this.#feeds.get(chatId)?.problem ?? null
+
+  subscribeEvents = (chatId: string, listener: () => void): (() => void) => {
+    const feed = this.#feed(chatId)
+    feed.listeners.add(listener)
+    return () => feed.listeners.delete(listener)
+  }
+
+  #feed(chatId: string): Feed {
+    const known = this.#feeds.get(chatId)
+    if (known) return known
+    const feed: Feed = { events: NO_EVENTS, waiting: [], listeners: new Set(), timer: undefined, problem: null }
+    this.#feeds.set(chatId, feed)
+    const draw = () => {
+      feed.timer = undefined
+      const newest = feed.events.at(-1)?.seq ?? 0
+      // A chat is followed once per connection, but an event is never shown twice.
+      const fresh = feed.waiting.filter((event) => event.seq > newest)
+      feed.waiting = []
+      if (fresh.length === 0) return
+      feed.events = [...feed.events, ...fresh]
+      for (const listener of feed.listeners) listener()
+    }
+    this.client
+      .watch(chatId, 0, (event) => {
+        feed.waiting.push(event)
+        feed.timer ??= setTimeout(draw, DRAW_EVERY_MS)
+      })
+      .catch((error: unknown) => {
+        feed.problem = error instanceof Error ? error.message : String(error)
+        for (const listener of feed.listeners) listener()
+      })
+    return feed
   }
 
   /** Asks the CLIs what the logins have left now. The answers come back as changes of the accounts. */
@@ -148,4 +216,12 @@ export class EngineState {
 /** The data of the engine, drawn again whenever it changes. */
 export function useEngineData(state: EngineState): EngineData {
   return useSyncExternalStore(state.subscribe, state.get)
+}
+
+/** The events of a chat, drawn again when new ones come. */
+export function useChatEvents(state: EngineState, chatId: string): { events: ChatEvent[]; problem: string | null } {
+  const subscribe = useCallback((listener: () => void) => state.subscribeEvents(chatId, listener), [state, chatId])
+  const events = useSyncExternalStore(subscribe, () => state.events(chatId))
+  const problem = useSyncExternalStore(subscribe, () => state.eventsProblem(chatId))
+  return { events, problem }
 }
