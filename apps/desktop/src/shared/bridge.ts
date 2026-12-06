@@ -6,6 +6,8 @@ export interface Bridge {
   pickFolder(): Promise<string | null>
   /** Where a new empty folder should be made, named by the user. Nothing is made yet. `null` when they cancel. */
   newFolder(): Promise<string | null>
+  /** A program the user picks, like another Claude Code, `null` when they cancel. The engine checks that it runs. */
+  pickProgram(title: string): Promise<string | null>
   /** Opens a page of the web in the browser. */
   open(url: string): Promise<void>
   platform: string

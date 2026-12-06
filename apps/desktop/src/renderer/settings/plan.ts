@@ -1,0 +1,137 @@
+import {
+  type Account,
+  AGENT_NAMES,
+  type Chat,
+  dollars,
+  FAMILY_NAMES,
+  type Family,
+  type Model,
+  type Settings,
+} from '@vecdo/protocol'
+
+// What the Settings pages show, without React, so that tests can check them.
+
+/** The pages of Settings that are there. The others of the sidebar come later. */
+export type SettingsPage = 'general' | 'agents' | 'when'
+
+/** A tab of the Agents page: the logins of one agent, or every API key. */
+export type AgentTab = Family | 'keys'
+
+/** The tabs in the order of the design. Echo, the agent for tests, only shows when it has an account. */
+export function agentTabs(accounts: Account[]): AgentTab[] {
+  const echo = accounts.some((account) => account.family === 'echo' && account.kind === 'login')
+  return ['claude', 'codex', 'antigravity', ...(echo ? (['echo'] as const) : []), 'keys']
+}
+
+export const tabName = (tab: AgentTab) => (tab === 'keys' ? 'API keys' : AGENT_NAMES[tab])
+
+/** The accounts of a tab, in the order they were added. */
+export function accountsOf(accounts: Account[], tab: AgentTab): Account[] {
+  return accounts.filter((account) =>
+    tab === 'keys' ? account.kind === 'key' : account.kind === 'login' && account.family === tab,
+  )
+}
+
+/** Like "3 signed in", or "2 saved" for keys. */
+export function headingNote(accounts: Account[], tab: AgentTab): string {
+  if (tab === 'keys') return `${accounts.length} saved`
+  return `${accounts.filter((account) => account.info?.signedIn).length} signed in`
+}
+
+/** A folder in the home folder of the user with "~", like "~/vecdo/accounts/claude-work". */
+export function shortPath(path: string, home: string | null): string {
+  if (!home) return path
+  const end = home.replace(/\/+$/, '')
+  return path === end || path.startsWith(`${end}/`) ? `~${path.slice(end.length)}` : path
+}
+
+/** The status of a login. A check that has not come yet says nothing wrong. */
+export function statusOf(account: Account): { text: string; connected: boolean } {
+  if (account.info === null) return { text: 'Not checked yet', connected: false }
+  return account.info.signedIn ? { text: 'Connected', connected: true } : { text: 'Not signed in', connected: false }
+}
+
+/** The second line of an account: the email of a login, or which API and the end of a key. */
+export function secondLine(account: Account): string {
+  if (account.kind === 'key') {
+    const api = `${FAMILY_NAMES[account.family]} API`
+    return account.keyHint ? `${api}, ends in ${account.keyHint}` : api
+  }
+  return account.info?.email ?? (account.info?.signedIn === false ? 'Sign in again to use it' : '')
+}
+
+/** The titles of the tasks an account works on now, like "Upgrade Next.js and Coupon codes at checkout". */
+export function workingOn(account: Account, chats: Chat[]): string {
+  const titles = chats
+    .filter(
+      ({ status, lastTurn }) => (status === 'running' || status === 'waiting') && lastTurn?.accountId === account.id,
+    )
+    .map((chat) => chat.title)
+  if (titles.length === 0) return 'Nothing now'
+  return titles.length === 1 ? (titles[0] ?? '') : `${titles.slice(0, -1).join(', ')} and ${titles.at(-1)}`
+}
+
+/** Settings / Detail: one fact of an opened account. */
+export interface Detail {
+  label: string
+  value: string
+  /** A path, in Geist Mono. */
+  code?: boolean
+}
+
+/** Settings / Account details: up to four facts about an account. */
+export function detailsOf(
+  account: Account,
+  chats: Chat[],
+  { macOS, home }: { macOS: boolean; home: string | null },
+): Detail[] {
+  const agent = AGENT_NAMES[account.family]
+  const working = { label: 'Working on', value: workingOn(account, chats) }
+  if (account.kind === 'key') {
+    return [
+      { label: 'Runs with', value: agent },
+      { label: 'Kept in', value: macOS ? 'The Keychain on this Mac' : 'The keychain of this computer' },
+      { label: 'Monthly limit', value: `${dollars(account.budget ?? 0)}, then the task stops and asks you` },
+      working,
+    ]
+  }
+  const models = account.info?.models.length ?? 0
+  return [
+    { label: 'Signs in with', value: `${agent}, in your browser` },
+    account.home
+      ? { label: 'Its own folder', value: shortPath(account.home, home), code: true }
+      : { label: 'Its folder', value: `The usual one of ${agent}` },
+    ...(models > 0 ? [{ label: 'Models', value: `${models} with this plan` }] : []),
+    working,
+  ]
+}
+
+/** The models that the logins of an agent offer, each once, the default of the CLI first. */
+export function modelsOf(accounts: Account[], family: Family): Model[] {
+  const seen = new Map<string, Model>()
+  for (const account of accounts) {
+    if (account.family !== family || account.kind !== 'login') continue
+    for (const model of account.info?.models ?? []) if (!seen.has(model.id)) seen.set(model.id, model)
+  }
+  return [...seen.values()].sort((a, b) => Number(b.isDefault) - Number(a.isDefault))
+}
+
+/** Like "Opus 5.5, high", or "Codex default" when the CLI chooses. */
+export function defaultLabel(settings: Settings, family: Family, models: Model[], withEffort: boolean): string {
+  const chosen = settings.defaults[family]
+  if (!chosen) return `${FAMILY_NAMES[family]} default`
+  const name = models.find((model) => model.id === chosen.model)?.name ?? chosen.model
+  return withEffort && chosen.effort ? `${name}, ${chosen.effort}` : name
+}
+
+/** The effort of "Effort", with a capital, like "High", or the default of the model. */
+export function effortLabel(settings: Settings, family: Family): string {
+  const effort = settings.defaults[family]?.effort
+  return effort ? `${effort.charAt(0).toUpperCase()}${effort.slice(1)}` : 'Model default'
+}
+
+/** "Model for new tasks" without the agent's own entry, so that the CLI chooses again. */
+export function withoutDefault(settings: Settings, family: Family): Settings['defaults'] {
+  const { [family]: _gone, ...rest } = settings.defaults
+  return rest
+}

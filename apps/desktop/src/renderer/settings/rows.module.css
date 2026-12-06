@@ -1,0 +1,93 @@
+/* Settings / Heading: 24 above, 10 below; with a button 22 above. */
+.heading {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 24px 0 10px;
+}
+
+.headingWithButton {
+  composes: heading;
+  gap: 12px;
+  padding-top: 22px;
+}
+
+.headingTitle {
+  composes: uiStrong main from "../type.module.css";
+  flex: none;
+}
+
+.headingNote {
+  composes: ui quiet cut from "../type.module.css";
+  flex: 1;
+}
+
+/* A list in a card: a line around it, rows with a line between them. */
+.list {
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  border: 1px solid var(--line-card);
+  border-radius: 12px;
+}
+
+.list > * + * {
+  border-top: 1px solid var(--line-soft);
+}
+
+/* Settings / Row: 58 high, 16 from the sides. */
+.row {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  min-height: 58px;
+  padding: 0 16px;
+}
+
+.text {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.name {
+  composes: uiMedium main cut from "../type.module.css";
+}
+
+.detail {
+  composes: meta quiet cut from "../type.module.css";
+}
+
+.detailCode {
+  composes: detail;
+  font-family: var(--font-code);
+}
+
+/* Choice: a pill with the value and an arrow. */
+.choice {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  max-width: 320px;
+  height: 28px;
+  padding: 0 10px;
+  border: none;
+  border-radius: 14px;
+  background: var(--bg-control);
+}
+
+.choiceLabel {
+  composes: ui soft cut from "../type.module.css";
+}
+
+.choice[aria-expanded="true"] .choiceLabel {
+  color: var(--text-main);
+}
+
+.fixed {
+  composes: ui quiet from "../type.module.css";
+  flex: none;
+  white-space: nowrap;
+}

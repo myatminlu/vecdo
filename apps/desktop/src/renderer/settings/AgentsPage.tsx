@@ -1,0 +1,529 @@
+import {
+  type Account,
+  AGENT_NAMES,
+  type Agent,
+  type Effort,
+  FAMILY_NAMES,
+  type Family,
+  type Settings,
+} from '@vecdo/protocol'
+import { useEffect, useRef, useState } from 'react'
+import { AddAccount, type Kind } from '../accounts/AddAccount.tsx'
+import { lineOf } from '../accounts/plan.ts'
+import dotConnected from '../assets/dot-connected.svg'
+import headingAntigravity from '../assets/heading-antigravity.svg'
+import headingClaude from '../assets/heading-claude.svg'
+import headingCodex from '../assets/heading-codex.svg'
+import iconChevronDown from '../assets/icon-chevron-down-14.svg'
+import iconKey from '../assets/icon-key-18.svg'
+import iconNext from '../assets/icon-next.svg'
+import modelAntigravity from '../assets/model-antigravity.svg'
+import modelClaude from '../assets/model-claude.svg'
+import modelCodex from '../assets/model-codex.svg'
+import { bridge } from '../engine.ts'
+import { Menu, type MenuSection } from '../parts/Menu.tsx'
+import { Button, Icon, Tile } from '../parts/parts.tsx'
+import type { EngineData, EngineState } from '../state/engine-state.ts'
+import styles from './AgentsPage.module.css'
+import page from './page.module.css'
+import {
+  type AgentTab,
+  accountsOf,
+  agentTabs,
+  defaultLabel,
+  detailsOf,
+  effortLabel,
+  headingNote,
+  modelsOf,
+  secondLine,
+  shortPath,
+  statusOf,
+  tabName,
+  withoutDefault,
+} from './plan.ts'
+import { Choice, FixedValue, SettingsHeading, SettingsList, SettingsRow } from './rows.tsx'
+
+const messageOf = (error: unknown) => (error instanceof Error ? error.message : String(error))
+
+const LOGOS: Record<AgentTab, string> = {
+  claude: headingClaude,
+  codex: headingCodex,
+  antigravity: headingAntigravity,
+  echo: modelClaude,
+  keys: iconKey,
+}
+
+const MODEL_ICONS: Record<Family, string> = {
+  claude: modelClaude,
+  codex: modelCodex,
+  antigravity: modelAntigravity,
+  echo: modelClaude,
+}
+
+/** Screens "10 to 13 Settings, Agents": the accounts of each agent and of the API keys, and what counts for all of them. */
+export function AgentsPage({ state, data }: { state: EngineState; data: EngineData }) {
+  const { client } = state
+  const [tab, setTab] = useState<AgentTab>('claude')
+  const [opened, setOpened] = useState<string | null>(null)
+  const [adding, setAdding] = useState(false)
+  const [agents, setAgents] = useState<Agent[] | null>(null)
+  const [problem, setProblem] = useState<string | null>(null)
+  const settings = data.settings
+  const accounts = accountsOf(data.accounts, tab)
+
+  // Where each CLI is, and its version. Asking takes a moment, and uses nothing of a plan.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: a chosen program is what makes it ask again
+  useEffect(() => {
+    let gone = false
+    state.agents().then(
+      (found) => !gone && setAgents(found),
+      () => !gone && setAgents([]),
+    )
+    return () => {
+      gone = true
+    }
+  }, [state, settings?.cliPaths])
+
+  const run = (work: Promise<unknown>) => {
+    setProblem(null)
+    work.catch((error: unknown) => setProblem(messageOf(error)))
+  }
+  const change = (changes: Partial<Settings>) => run(client.request('settings.set', changes))
+
+  return (
+    <div className={page.page}>
+      <div className={page.content}>
+        <h1 className={page.title}>Agents</h1>
+        <div className={styles.tabs} role="tablist">
+          {agentTabs(data.accounts).map((each) => (
+            <button
+              key={each}
+              type="button"
+              role="tab"
+              aria-selected={each === tab}
+              className={each === tab ? styles.tabSelected : styles.tab}
+              onClick={() => {
+                setTab(each)
+                setOpened(null)
+              }}
+            >
+              <img className={styles.logo} src={LOGOS[each]} width={18} height={18} alt="" />
+              <span className={styles.tabName}>{tabName(each)}</span>
+            </button>
+          ))}
+        </div>
+
+        <SettingsHeading
+          title={tab === 'keys' ? 'Keys' : 'Accounts'}
+          note={headingNote(accounts, tab)}
+          action={
+            <Button look="secondary" onClick={() => setAdding(true)}>
+              {tab === 'keys' ? 'Add key' : 'Add account'}
+            </Button>
+          }
+        />
+        {accounts.length === 0 ? (
+          <SettingsList>
+            <p className={styles.empty}>
+              {tab === 'keys'
+                ? 'No API keys. A key costs money for every message, so Vecdo only uses one when you choose it.'
+                : `No accounts of ${AGENT_NAMES[tab]} yet.`}
+            </p>
+          </SettingsList>
+        ) : (
+          <SettingsList label={tab === 'keys' ? 'Keys' : 'Accounts'}>
+            {accounts.map((account) => (
+              <AccountRow
+                key={account.id}
+                state={state}
+                data={data}
+                account={account}
+                open={opened === account.id}
+                onToggle={() => setOpened(opened === account.id ? null : account.id)}
+                onProblem={setProblem}
+              />
+            ))}
+          </SettingsList>
+        )}
+        {problem && <p className={page.problem}>{problem}</p>}
+
+        {settings && tab !== 'keys' && (
+          <AgentSettings
+            family={tab}
+            settings={settings}
+            accounts={data.accounts}
+            agent={agents?.find((agent) => agent.family === tab) ?? null}
+            looking={agents === null}
+            onChange={change}
+            onProblem={setProblem}
+          />
+        )}
+        {tab === 'keys' && (
+          <>
+            <SettingsHeading title="All API keys" />
+            <SettingsList>
+              <SettingsRow
+                name="Ask before a task uses a key"
+                detail="Keys cost money, so a task never moves to one by itself."
+                control={<FixedValue>Always on</FixedValue>}
+              />
+            </SettingsList>
+          </>
+        )}
+      </div>
+      {adding && (
+        <AddAccount
+          state={state}
+          start={(tab === 'keys' ? 'key' : tab === 'echo' ? 'claude' : tab) satisfies Kind}
+          onClose={() => setAdding(false)}
+        />
+      )}
+    </div>
+  )
+}
+
+/** Settings / Account, and under it Settings / Account details while it is open. */
+function AccountRow({
+  state,
+  data,
+  account,
+  open,
+  onToggle,
+  onProblem,
+}: {
+  state: EngineState
+  data: EngineData
+  account: Account
+  open: boolean
+  onToggle: () => void
+  onProblem: (problem: string | null) => void
+}) {
+  const { client } = state
+  const [busy, setBusy] = useState<string | null>(null)
+  const [sure, setSure] = useState(false)
+  const [newKey, setNewKey] = useState<string | null>(null)
+  const line = lineOf(account, data.chats)
+  const status = statusOf(account)
+  const key = account.kind === 'key'
+  const macOS = (bridge?.platform ?? 'darwin') === 'darwin'
+
+  // biome-ignore lint/correctness/useExhaustiveDependencies: closing it forgets a half-done remove or key
+  useEffect(() => {
+    setSure(false)
+    setNewKey(null)
+  }, [open])
+
+  const act = async (name: string, work: () => Promise<unknown>) => {
+    setBusy(name)
+    onProblem(null)
+    try {
+      await work()
+    } catch (error) {
+      onProblem(messageOf(error))
+    } finally {
+      setBusy(null)
+    }
+  }
+
+  return (
+    <div className={open ? styles.accountOpen : styles.account}>
+      <button type="button" className={styles.accountHead} aria-expanded={open} onClick={onToggle}>
+        <Tile name={account.label} family={key ? 'echo' : account.family} size="medium" />
+        <span className={styles.accountText}>
+          <span className={styles.accountName}>{account.label}</span>
+          <span className={styles.accountDetail}>{secondLine(account)}</span>
+        </span>
+        <span className={styles.status}>
+          {key ? (
+            <>
+              <span className={styles.bars} aria-hidden>
+                {[0, 1, 2, 3, 4].map((bar) => (
+                  <span key={bar} className={bar < line.bars ? styles.bar : styles.barGone} />
+                ))}
+              </span>
+              <span className={styles.statusText}>{`${line.left} left`}</span>
+            </>
+          ) : (
+            <>
+              {status.connected ? (
+                <img src={dotConnected} width={7} height={7} alt="" />
+              ) : (
+                <span className={styles.dotOff} />
+              )}
+              <span className={styles.statusText}>{status.text}</span>
+            </>
+          )}
+        </span>
+        <span className={styles.plan}>{key ? `${line.plan.replace('Up to ', '')}` : line.plan}</span>
+        <Icon src={open ? iconChevronDown : iconNext} size={14} />
+      </button>
+
+      {open && (
+        <div className={styles.details}>
+          {detailsOf(account, data.chats, { macOS, home: bridge?.home ?? null }).map((detail) => (
+            <div key={detail.label} className={styles.detail}>
+              <span className={styles.detailLabel}>{detail.label}</span>
+              <span className={detail.code ? styles.detailCode : styles.detailValue} title={detail.value}>
+                {detail.value}
+              </span>
+            </div>
+          ))}
+          {newKey !== null && (
+            <div className={styles.detail}>
+              <span className={styles.detailLabel}>New key</span>
+              <input
+                className={styles.keyInput}
+                type="password"
+                placeholder="Paste the new key"
+                value={newKey}
+                // biome-ignore lint/a11y/noAutofocus: the field opens because the user wants to paste into it
+                autoFocus
+                onChange={(event) => setNewKey(event.target.value)}
+                onKeyDown={(event) => event.key === 'Escape' && setNewKey(null)}
+              />
+            </div>
+          )}
+          <div className={styles.buttons}>
+            <Button
+              look="secondary"
+              disabled={busy !== null}
+              onClick={() => void act('check', () => client.request('account.check', { id: account.id }))}
+            >
+              {busy === 'check' ? 'Checking…' : 'Check again'}
+            </Button>
+            {key ? (
+              newKey === null ? (
+                <Button look="secondary" disabled={busy !== null} onClick={() => setNewKey('')}>
+                  Replace key
+                </Button>
+              ) : (
+                <Button
+                  look="secondary"
+                  disabled={busy !== null || !newKey.trim()}
+                  onClick={() =>
+                    void act('key', async () => {
+                      await client.request('account.change', { id: account.id, secret: newKey.trim() })
+                      setNewKey(null)
+                    })
+                  }
+                >
+                  {busy === 'key' ? 'Saving…' : 'Save the new key'}
+                </Button>
+              )
+            ) : (
+              <Button
+                look="secondary"
+                disabled={busy !== null}
+                onClick={() => void act('login', () => client.request('account.login', { id: account.id }))}
+              >
+                {busy === 'login' ? 'Waiting for the browser…' : 'Sign in again'}
+              </Button>
+            )}
+            <span className={styles.space} />
+            <button
+              type="button"
+              className={styles.remove}
+              disabled={busy !== null}
+              onClick={() => {
+                if (!sure) return setSure(true)
+                void act('remove', () => client.request('account.remove', { id: account.id }))
+              }}
+            >
+              {sure ? 'Remove: are you sure?' : key ? 'Remove key' : 'Remove account'}
+            </button>
+          </div>
+        </div>
+      )}
+    </div>
+  )
+}
+
+/** "All Claude Code accounts": what counts for every account of an agent. */
+function AgentSettings({
+  family,
+  settings,
+  accounts,
+  agent,
+  looking,
+  onChange,
+  onProblem,
+}: {
+  family: Family
+  settings: Settings
+  accounts: Account[]
+  agent: Agent | null
+  /** The CLIs are still being asked where they are. */
+  looking: boolean
+  onChange: (changes: Partial<Settings>) => void
+  onProblem: (problem: string | null) => void
+}) {
+  const name = AGENT_NAMES[family]
+  const models = modelsOf(accounts, family)
+  // Antigravity has its own row for the effort, as the design draws it.
+  const effortRow = family === 'antigravity'
+  const chosen = settings.defaults[family]
+  const efforts = (models.find((model) => model.id === chosen?.model) ?? models.find((model) => model.isDefault))
+    ?.efforts
+  const [menu, setMenu] = useState<'model' | 'effort' | null>(null)
+  const modelChoice = useRef<HTMLButtonElement>(null)
+  const effortChoice = useRef<HTMLButtonElement>(null)
+  const custom = settings.cliPaths[family]
+
+  const setDefault = (model: string, effort: Effort | null) =>
+    onChange({ defaults: { ...settings.defaults, [family]: { model, effort } } })
+
+  const effortSection = (heading: string | undefined): MenuSection => ({
+    key: 'effort',
+    heading,
+    searched: false,
+    rows: [
+      {
+        key: 'default',
+        icon: MODEL_ICONS[family],
+        name: 'Model default',
+        selected: !chosen?.effort,
+        onPick: () => chosen && setDefault(chosen.model, null),
+      },
+      ...(efforts ?? []).map((effort) => ({
+        key: effort,
+        icon: MODEL_ICONS[family],
+        name: `${effort.charAt(0).toUpperCase()}${effort.slice(1)}`,
+        selected: chosen?.effort === effort,
+        onPick: () => {
+          const model = chosen?.model ?? models.find((each) => each.isDefault)?.id
+          if (model) setDefault(model, effort)
+        },
+      })),
+    ],
+  })
+
+  const modelSections: MenuSection[] = [
+    {
+      key: 'models',
+      searched: true,
+      note: models.length === 0 ? `Sign in to an account of ${name} to see its models` : undefined,
+      rows: [
+        {
+          key: 'default',
+          icon: MODEL_ICONS[family],
+          name: `${FAMILY_NAMES[family]} default`,
+          detail: 'The CLI chooses',
+          selected: !chosen,
+          onPick: () => onChange({ defaults: withoutDefault(settings, family) }),
+        },
+        ...models.map((model) => ({
+          key: model.id,
+          icon: MODEL_ICONS[family],
+          name: model.name,
+          selected: chosen?.model === model.id,
+          onPick: () =>
+            setDefault(model.id, chosen?.effort && model.efforts.includes(chosen.effort) ? chosen.effort : null),
+        })),
+      ],
+    },
+    ...(!effortRow && chosen && efforts && efforts.length > 0 ? [effortSection('Effort')] : []),
+  ]
+
+  const choose = async () => {
+    const path = await bridge?.pickProgram(`Choose the program of ${name}`)
+    if (!path) return
+    onProblem(null)
+    onChange({ cliPaths: { ...settings.cliPaths, [family]: path } })
+  }
+
+  const program = custom ?? agent?.path ?? null
+  return (
+    <>
+      <SettingsHeading title={`All ${name} accounts`} />
+      <SettingsList>
+        <SettingsRow
+          name="Model for new tasks"
+          detail="You can still change it in each task."
+          control={
+            <Choice
+              ref={modelChoice}
+              label={defaultLabel(settings, family, models, !effortRow)}
+              open={menu === 'model'}
+              onClick={() => setMenu(menu === 'model' ? null : 'model')}
+            />
+          }
+        />
+        {effortRow && (
+          <SettingsRow
+            name="Effort"
+            detail="More effort gives better answers, but uses up the plan faster."
+            control={
+              <Choice
+                ref={effortChoice}
+                label={effortLabel(settings, family)}
+                open={menu === 'effort'}
+                onClick={() => setMenu(menu === 'effort' ? null : 'effort')}
+              />
+            }
+          />
+        )}
+        {family === 'antigravity' && (
+          <SettingsRow
+            name="Ask before a task uses AI credits"
+            detail="AI credits cost money, so a task never uses them by itself."
+            control={<FixedValue>Always on</FixedValue>}
+          />
+        )}
+        <SettingsRow
+          name={`${name} on this ${(bridge?.platform ?? 'darwin') === 'darwin' ? 'Mac' : 'computer'}`}
+          code={program !== null}
+          detail={
+            program === null ? (
+              looking ? (
+                'Looking for it…'
+              ) : (
+                'Not found. Install it, or choose where it is.'
+              )
+            ) : (
+              <>
+                {shortPath(program, bridge?.home ?? null)}
+                {!custom && agent?.version && <span className={styles.version}>, version {agent.version}</span>}
+              </>
+            )
+          }
+          control={
+            <span className={styles.programButtons}>
+              {custom && (
+                <Button look="ghost" onClick={() => onChange({ cliPaths: withoutPath(settings, family) })}>
+                  Use the one Vecdo finds
+                </Button>
+              )}
+              <Button look="secondary" onClick={() => void choose()}>
+                Choose another
+              </Button>
+            </span>
+          }
+        />
+      </SettingsList>
+      {menu === 'model' && (
+        <Menu
+          anchor={modelChoice}
+          align="right"
+          search="Search models"
+          sections={modelSections}
+          onClose={() => setMenu(null)}
+        />
+      )}
+      {menu === 'effort' && (
+        <Menu
+          anchor={effortChoice}
+          align="right"
+          search="Search"
+          sections={[effortSection(undefined)]}
+          onClose={() => setMenu(null)}
+        />
+      )}
+    </>
+  )
+}
+
+/** The chosen programs without the one of `family`, so that Vecdo finds it again. */
+function withoutPath(settings: Settings, family: Family): Settings['cliPaths'] {
+  const { [family]: _gone, ...rest } = settings.cliPaths
+  return rest
+}

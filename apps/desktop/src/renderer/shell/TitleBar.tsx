@@ -8,8 +8,8 @@ export type TitleBarProps =
   /** A task: its project, its title and its branch. */
   (
     | { kind: 'task'; projectIcon: string; project: string; title: string; branch: string | null }
-    /** A page of its own, like New conversation. */
-    | { kind: 'page'; icon: string; title: string }
+    /** A page of its own, like New conversation, or one in a part of the app, like "Settings / Agents". */
+    | { kind: 'page'; icon: string; title: string; parent?: string }
   ) & {
     /** The tool panel of a task: the panel button opens and closes it, and is lit while it is open. */
     panel?: { open: boolean; onToggle: () => void }
@@ -36,6 +36,12 @@ export function TitleBar(props: TitleBarProps) {
       ) : (
         <>
           <Icon src={props.icon} />
+          {props.parent && (
+            <>
+              <span className={styles.parent}>{props.parent}</span>
+              <span className={styles.parent}>/</span>
+            </>
+          )}
           <span className={`${styles.title} ${styles.fill}`}>{props.title}</span>
         </>
       )}
