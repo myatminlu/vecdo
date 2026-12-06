@@ -57,3 +57,19 @@ export function sidebarProjects(projects: Project[], tasks: Task[]): SidebarProj
 
 /** Whether a task shows its time as running: its agent works, or it waits for the engine to go on. */
 export const isRunning = (chat: Chat) => chat.status === 'running'
+
+/** At most this many tasks are open as tabs above a chat. Opening another one closes the one opened first. */
+export const MOST_TABS = 6
+
+/** The tabs after a task is opened. */
+export function withTab(tabs: string[], workspaceId: string): string[] {
+  if (tabs.includes(workspaceId)) return tabs
+  return [...tabs, workspaceId].slice(-MOST_TABS)
+}
+
+/** The tabs after one is closed, and the tab next to it, to show instead of it. */
+export function withoutTab(tabs: string[], workspaceId: string): { tabs: string[]; next: string | null } {
+  const at = tabs.indexOf(workspaceId)
+  const rest = tabs.filter((id) => id !== workspaceId)
+  return { tabs: rest, next: rest[Math.min(Math.max(0, at), rest.length - 1)] ?? null }
+}

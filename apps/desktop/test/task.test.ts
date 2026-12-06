@@ -1,0 +1,183 @@
+import type { ChatEvent, Decision, TurnEvent } from '@vecdo/protocol'
+import { PERMISSION } from '@vecdo/protocol'
+import { expect, test } from 'vitest'
+import { MOST_TABS, withoutTab, withTab } from '../src/renderer/shell/plan.ts'
+import { lookOf } from '../src/renderer/task/decisions.ts'
+import { parts } from '../src/renderer/task/markdown.ts'
+import { activityLine, doingLine, isWorking, list, sentAt, transcript } from '../src/renderer/task/transcript.ts'
+
+const chatId = crypto.randomUUID()
+const turnId = crypto.randomUUID()
+const [work, personal, reviewer] = [crypto.randomUUID(), crypto.randomUUID(), crypto.randomUUID()]
+
+/** Events of one chat, numbered from 1 like the engine does. */
+const events = (...list: TurnEvent[]): ChatEvent[] =>
+  list.map((event, index) => ({ chatId, seq: index + 1, turnId, at: 1_000 * (index + 1), event }))
+
+const names: Record<string, string> = { [work]: 'Claude Work', [personal]: 'Claude Personal', [reviewer]: 'Codex Work' }
+const nameOf = (id: string) => names[id] ?? 'An account that was removed'
+
+test('a chat shows the message, what the agent said and did, the notes of Vecdo and the answers of the user', () => {
+  const decisionId = crypto.randomUUID()
+  const blocks = transcript(
+    events(
+      { type: 'turn.started', accountId: work, model: 'opus', effort: 'high', text: 'Upgrade Next.js' },
+      { type: 'session.started', nativeSessionId: 'abc' },
+      { type: 'tool.started', id: 't1', kind: 'read', title: 'package.json' },
+      { type: 'tool.finished', id: 't1', ok: true },
+      { type: 'tool.started', id: 't2', kind: 'command', title: 'npm run build' },
+      { type: 'tool.started', id: 't3', kind: 'read', title: 'app/page.tsx' },
+      { type: 'tool.finished', id: 't2', ok: false },
+      { type: 'text.delta', text: 'The build ' },
+      { type: 'text.delta', text: 'passes again.' },
+      { type: 'account.switched', from: personal, to: work },
+      { type: 'decision.asked', decisionId, title: 'Which dark background?' },
+      { type: 'decision.answered', decisionId, answer: 'Charcoal' },
+      { type: 'check.started', name: 'test', command: 'npm test' },
+      { type: 'check.finished', name: 'test', ok: true, seconds: 3, output: '' },
+      { type: 'review.started', accountId: reviewer, model: 'gpt' },
+      { type: 'review.finished', ok: true, findings: '' },
+      { type: 'text.delta', text: '   ' },
+      { type: 'context.updated', usedTokens: 10, windowTokens: 100 },
+      { type: 'turn.finished' },
+    ),
+  )
+  expect(blocks.map((block) => block.type)).toEqual(['user', 'activity', 'text', 'note', 'answer', 'activity'])
+  const [user, tools, text, note, answer, checks] = blocks
+  expect(user).toMatchObject({ text: 'Upgrade Next.js', about: null, at: 1_000 })
+  expect(text).toMatchObject({ text: 'The build passes again.' })
+  expect(note).toMatchObject({ note: { kind: 'switched', from: personal, to: work } })
+  expect(answer).toMatchObject({ question: 'Which dark background?', answer: 'Charcoal' })
+  if (tools?.type !== 'activity' || checks?.type !== 'activity') throw new Error('Activities expected')
+  expect(tools.tools.map(({ title, ok }) => [title, ok])).toEqual([
+    ['package.json', true],
+    ['npm run build', false],
+    ['app/page.tsx', null],
+  ])
+  expect(activityLine(tools, nameOf)).toBe('Read 2 files and ran 1 command (1 failed)')
+  expect(activityLine(checks, nameOf)).toBe('Test passes, then Codex Work reviewed the changes')
+})
+
+test('the line of an activity says what is still going on, and what failed', () => {
+  const [running] = transcript(
+    events(
+      { type: 'check.started', name: 'build', command: 'npm run build' },
+      { type: 'check.finished', name: 'build', ok: false, seconds: 9, output: 'Type error' },
+      { type: 'check.started', name: 'test', command: 'npm test' },
+      { type: 'review.started', accountId: crypto.randomUUID(), model: 'opus' },
+    ),
+  )
+  if (running?.type !== 'activity') throw new Error('An activity expected')
+  expect(activityLine(running, nameOf)).toBe(
+    'Checking build and test, then An account that was removed reviews the changes',
+  )
+  expect(running.checks[0]).toMatchObject({ ok: false, output: 'Type error' })
+  expect(doingLine(running, nameOf)).toBe('Checking test')
+  const [editing] = transcript(
+    events(
+      { type: 'tool.started', id: 'r', kind: 'read', title: 'order-summary.tsx' },
+      { type: 'tool.finished', id: 'r', ok: true },
+      { type: 'tool.started', id: 'e', kind: 'edit', title: 'order-summary.tsx\nmore' },
+    ),
+  )
+  if (editing?.type !== 'activity') throw new Error('An activity expected')
+  expect(doingLine(editing, nameOf)).toBe('Editing order-summary.tsx')
+  expect(list(['a'])).toBe('a')
+  expect(list(['a', 'b', 'c'])).toBe('a, b and c')
+})
+
+test('stops, failures and undoing are notes, and the agent works on an activity only while its turn runs', () => {
+  const blocks = transcript(
+    events(
+      { type: 'turn.started', accountId: work, model: 'opus', text: 'Go' },
+      { type: 'notice', text: 'It is always allowed in this project, so nobody was asked: git push' },
+      { type: 'turn.failed', reason: 'limit', message: 'Claude Work reached its limit.' },
+      { type: 'turn.stopped', by: 'engine' },
+      { type: 'turn.undone' },
+    ),
+  )
+  expect(blocks.flatMap((block) => (block.type === 'note' ? [block.note.kind] : []))).toEqual([
+    'notice',
+    'failed',
+    'stopped',
+    'undone',
+  ])
+  const working = transcript(events({ type: 'tool.started', id: 't', kind: 'edit', title: 'a.ts' }))
+  const turn = { status: 'running' } as Parameters<typeof isWorking>[1]
+  expect(isWorking(working, turn)).toBe(true)
+  expect(isWorking(working, { ...turn, status: 'finished' } as typeof turn)).toBe(false)
+  expect(isWorking(blocks, turn)).toBe(false)
+})
+
+const decision = (category: Decision['category'], options: string[]): Decision => ({
+  ...{ id: crypto.randomUUID(), chatId, turnId, accountId: work, category, title: 'Push to the server?' },
+  ...{ detail: 'git push', options: options.map((label) => ({ label, description: null })), multiple: false },
+  ...{ status: 'waiting', answer: null, createdAt: 0, answeredAt: null },
+})
+
+test('a decision looks like the kind of the design that fits what it offers', () => {
+  const all = Object.values(PERMISSION)
+  expect(lookOf(decision('push', all))).toBe('scoped')
+  expect(lookOf(decision('tool', all))).toBe('scoped')
+  // Data is asked every time, so it never offers more than once, also when the engine offers the whole task.
+  expect(
+    lookOf(
+      decision(
+        'data',
+        all.filter((label) => label !== PERMISSION.always),
+      ),
+    ),
+  ).toBe('once')
+  expect(lookOf(decision('question', ['Red', 'Blue']))).toBe('question')
+  expect(lookOf(decision('spend', ['Spend up to $5', "Don't spend"]))).toBe('spend')
+})
+
+test('Markdown of agents becomes paragraphs, headings, lists, quotes and code', () => {
+  const text = [
+    '# Done',
+    'The build passes',
+    'again.',
+    '',
+    '- one',
+    '- two',
+    '  more of two',
+    '1. first',
+    '> said',
+    '---',
+    '```ts',
+    'const a = 1',
+    '',
+    'const b = 2',
+    '```',
+    '```',
+    'not closed yet',
+  ].join('\n')
+  expect(parts(text)).toEqual([
+    { kind: 'heading', text: 'Done' },
+    { kind: 'paragraph', lines: ['The build passes', 'again.'] },
+    { kind: 'list', ordered: false, items: ['one', 'two more of two'] },
+    { kind: 'list', ordered: true, items: ['first'] },
+    { kind: 'quote', lines: ['said'] },
+    { kind: 'rule' },
+    { kind: 'code', text: 'const a = 1\n\nconst b = 2' },
+    { kind: 'code', text: 'not closed yet' },
+  ])
+})
+
+test('tabs: an opened task is added once, the first one goes after the most, and closing shows the next one', () => {
+  const ids = Array.from({ length: MOST_TABS + 1 }, (_, index) => `task-${index}`)
+  let tabs: string[] = []
+  for (const id of ids) tabs = withTab(tabs, id)
+  expect(tabs).toEqual(ids.slice(1))
+  expect(withTab(tabs, 'task-3')).toBe(tabs)
+  expect(withoutTab(['a', 'b', 'c'], 'b')).toEqual({ tabs: ['a', 'c'], next: 'c' })
+  expect(withoutTab(['a', 'b', 'c'], 'c')).toEqual({ tabs: ['a', 'b'], next: 'b' })
+  expect(withoutTab(['a'], 'a')).toEqual({ tabs: [], next: null })
+})
+
+test('a message says when it was sent', () => {
+  const now = new Date(2026, 11, 6, 13, 20).getTime()
+  expect(sentAt(now - 10_000, now)).toBe('Just now')
+  expect(sentAt(new Date(2026, 11, 6, 9, 5).getTime(), now)).toBe('9:05 am')
+  expect(sentAt(new Date(2026, 11, 5, 21, 30).getTime(), now)).toBe('Dec 5, 9:30 pm')
+})

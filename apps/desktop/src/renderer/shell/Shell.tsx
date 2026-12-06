@@ -1,5 +1,4 @@
 import type { EngineClient } from '@vecdo/client'
-import { taskName } from '@vecdo/protocol'
 import { useEffect, useMemo, useState } from 'react'
 import iconFolder from '../assets/icon-folder.svg'
 import iconRepository from '../assets/icon-repository.svg'
@@ -7,7 +6,8 @@ import iconSquarePen from '../assets/icon-square-pen.svg'
 import { bridge } from '../engine.ts'
 import { NewConversation } from '../new-conversation/NewConversation.tsx'
 import { EngineState, useEngineData } from '../state/engine-state.ts'
-import { type Route, type Task, tasksOf } from './plan.ts'
+import { TaskView } from '../task/TaskView.tsx'
+import { type Route, tasksOf, withoutTab, withTab } from './plan.ts'
 import styles from './Shell.module.css'
 import { Sidebar } from './Sidebar.tsx'
 import { TitleBar, type TitleBarProps } from './TitleBar.tsx'
@@ -19,6 +19,7 @@ export function Shell({ client }: { client: EngineClient }) {
   const state = useMemo(() => new EngineState(client), [client])
   const data = useEngineData(state)
   const [route, setRoute] = useState<Route>({ kind: 'new', projectId: null })
+  const [tabs, setTabs] = useState<string[]>([])
   const [problem, setProblem] = useState<string | null>(null)
 
   useEffect(() => {
@@ -40,6 +41,20 @@ export function Shell({ client }: { client: EngineClient }) {
         }
       : { kind: 'page', icon: iconSquarePen, title: 'New conversation' }
 
+  /** Goes to a place. A task that is opened becomes a tab above the chat. */
+  const go = (next: Route) => {
+    setRoute(next)
+    if (next.kind === 'task') setTabs((open) => withTab(open, next.workspaceId))
+  }
+
+  const close = (workspaceId: string) => {
+    const after = withoutTab(tabs, workspaceId)
+    setTabs(after.tabs)
+    if (route.kind === 'task' && route.workspaceId === workspaceId) {
+      setRoute(after.next ? { kind: 'task', workspaceId: after.next } : { kind: 'new', projectId: project?.id ?? null })
+    }
+  }
+
   const addProject = async () => {
     const path = await bridge?.pickFolder()
     if (!path) return
@@ -57,7 +72,7 @@ export function Shell({ client }: { client: EngineClient }) {
         tasks={tasks}
         route={route}
         macOS={(bridge?.platform ?? 'darwin') === 'darwin'}
-        onRoute={setRoute}
+        onRoute={go}
         onAddProject={addProject}
       />
       <div className={styles.main}>
@@ -69,27 +84,23 @@ export function Shell({ client }: { client: EngineClient }) {
               state={state}
               data={data}
               projectId={route.projectId}
-              onOpen={(workspaceId) => setRoute({ kind: 'task', workspaceId })}
+              onOpen={(workspaceId) => go({ kind: 'task', workspaceId })}
             />
           )}
-          {route.kind === 'task' && <TaskSoon task={task} />}
+          {route.kind === 'task' && task && (
+            <TaskView
+              state={state}
+              data={data}
+              task={task}
+              tabs={tabs.flatMap((id) => tasks.find(({ workspace }) => workspace.id === id) ?? [])}
+              onOpen={(workspaceId) => go({ kind: 'task', workspaceId })}
+              onClose={close}
+              onNew={() => go({ kind: 'new', projectId: project?.id ?? null })}
+            />
+          )}
+          {route.kind === 'task' && !task && data.loaded && <p className={styles.gone}>This task is gone.</p>}
         </main>
       </div>
-    </div>
-  )
-}
-
-/** Stands in for the chat of a task, which comes with the next screen. */
-function TaskSoon({ task }: { task: Task | undefined }) {
-  return (
-    <div className={styles.soon}>
-      <p className={styles.soonTitle}>{task ? task.chat.title : 'This task is gone'}</p>
-      {task && (
-        <p className={styles.soonText}>
-          The chat of a task comes with the next screen of the app. Until then, follow it in the terminal: vecdo watch{' '}
-          {taskName(task.workspace)}
-        </p>
-      )}
     </div>
   )
 }

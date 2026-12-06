@@ -1,0 +1,246 @@
+import type { About, ChatEvent, ToolKind, Turn } from '@vecdo/protocol'
+
+// What the chat of a task shows, from its stored events. No React here, so that tests can check it.
+
+export interface ToolStep {
+  id: string
+  kind: ToolKind
+  title: string
+  /** `null` while it runs. */
+  ok: boolean | null
+}
+
+export interface CheckStep {
+  name: string
+  command: string
+  ok: boolean | null
+  /** The end of what it printed, when it failed. */
+  output: string
+}
+
+export interface ReviewStep {
+  accountId: string
+  ok: boolean | null
+  findings: string
+}
+
+/** One thing in the chat, in the order it happened. */
+export type Block =
+  /** Message / User: what the user said. */
+  | { type: 'user'; key: string; text: string; about: About | null; at: number }
+  /** What the agent said. It grows while the agent writes. */
+  | { type: 'text'; key: string; text: string }
+  /** Message / Activity: what the agent did between two things it said, with the checks and the review. */
+  | { type: 'activity'; key: string; tools: ToolStep[]; checks: CheckStep[]; review: ReviewStep | null }
+  /** A question or a permission that is answered, with the answer of the user. */
+  | { type: 'answer'; key: string; question: string; answer: string; at: number }
+  /** Message / Note: a quiet line from Vecdo. */
+  | {
+      type: 'note'
+      key: string
+      note:
+        | { kind: 'switched'; from: string; to: string; at: number }
+        | { kind: 'notice'; text: string }
+        | { kind: 'failed'; reason: string; message: string }
+        | { kind: 'stopped'; by: 'user' | 'engine' }
+        | { kind: 'undone' }
+    }
+
+/** The blocks of a chat, from its events in the order of `seq`. */
+export function transcript(events: ChatEvent[]): Block[] {
+  const blocks: Block[] = []
+  const questions = new Map<string, string>()
+  const last = () => blocks.at(-1)
+  const activity = (key: string) => {
+    const block = last()
+    if (block?.type === 'activity') return block
+    const fresh: Extract<Block, { type: 'activity' }> = { type: 'activity', key, tools: [], checks: [], review: null }
+    blocks.push(fresh)
+    return fresh
+  }
+  const note = (key: string, value: Extract<Block, { type: 'note' }>['note']) =>
+    blocks.push({ type: 'note', key, note: value })
+
+  for (const { seq, at, event } of events) {
+    const key = String(seq)
+    switch (event.type) {
+      case 'turn.started':
+        blocks.push({ type: 'user', key, text: event.text, about: event.about ?? null, at })
+        break
+      case 'text.delta': {
+        const block = last()
+        if (block?.type === 'text') block.text += event.text
+        else if (event.text.trim()) blocks.push({ type: 'text', key, text: event.text })
+        break
+      }
+      case 'tool.started':
+        activity(key).tools.push({ id: event.id, kind: event.kind, title: event.title, ok: null })
+        break
+      case 'tool.finished': {
+        const step = findLast(
+          blocks,
+          (block) => block.type === 'activity' && block.tools.some((t) => t.id === event.id),
+        )
+        const tool = step?.type === 'activity' ? step.tools.find((t) => t.id === event.id) : undefined
+        if (tool) tool.ok = event.ok
+        break
+      }
+      case 'check.started':
+        activity(key).checks.push({ name: event.name, command: event.command, ok: null, output: '' })
+        break
+      case 'check.finished': {
+        const block = activity(key)
+        const check = block.checks.findLast((c) => c.name === event.name && c.ok === null)
+        if (check) Object.assign(check, { ok: event.ok, output: event.output })
+        else block.checks.push({ name: event.name, command: '', ok: event.ok, output: event.output })
+        break
+      }
+      case 'review.started':
+        activity(key).review = { accountId: event.accountId, ok: null, findings: '' }
+        break
+      case 'review.finished': {
+        const block = activity(key)
+        block.review = { accountId: block.review?.accountId ?? '', ok: event.ok, findings: event.findings }
+        break
+      }
+      case 'decision.asked':
+        questions.set(event.decisionId, event.title)
+        break
+      case 'decision.answered':
+        blocks.push({ type: 'answer', key, question: questions.get(event.decisionId) ?? '', answer: event.answer, at })
+        break
+      case 'account.switched':
+        note(key, { kind: 'switched', from: event.from, to: event.to, at })
+        break
+      case 'notice':
+        note(key, { kind: 'notice', text: event.text })
+        break
+      case 'turn.failed':
+        note(key, { kind: 'failed', reason: event.reason, message: event.message })
+        break
+      case 'turn.stopped':
+        note(key, { kind: 'stopped', by: event.by })
+        break
+      case 'turn.undone':
+        note(key, { kind: 'undone' })
+        break
+      default:
+        // session.started, cost, context.updated and turn.finished show nowhere in the chat.
+        break
+    }
+  }
+  return blocks
+}
+
+function findLast<T>(items: T[], test: (item: T) => boolean): T | undefined {
+  for (let index = items.length - 1; index >= 0; index--) {
+    const item = items[index]
+    if (item !== undefined && test(item)) return item
+  }
+  return undefined
+}
+
+const plural = (count: number, one: string, many = `${one}s`) => `${count} ${count === 1 ? one : many}`
+
+/** What the tools of one kind did, like "read 14 files" or "ran 3 commands". */
+const TOOL_WORDS: Record<ToolKind, (count: number) => string> = {
+  read: (count) => `read ${plural(count, 'file')}`,
+  edit: (count) => `edited ${plural(count, 'file')}`,
+  command: (count) => `ran ${plural(count, 'command')}`,
+  search: (count) => `searched ${count === 1 ? 'once' : `${count} times`}`,
+  web: (count) => `opened ${plural(count, 'page')}`,
+  other: (count) => `used ${plural(count, 'tool')}`,
+}
+
+const ORDER: ToolKind[] = ['read', 'search', 'edit', 'command', 'web', 'other']
+
+/** "a", "a and b", "a, b and c". */
+export function list(parts: string[]): string {
+  if (parts.length <= 1) return parts[0] ?? ''
+  return `${parts.slice(0, -1).join(', ')} and ${parts.at(-1)}`
+}
+
+/**
+ * The one line of an activity, like "Read 14 files and ran 3 commands (1 failed), then test passes". `name` gives the name
+ * of the account that reviews.
+ */
+export function activityLine(
+  { tools, checks, review }: Extract<Block, { type: 'activity' }>,
+  name: (accountId: string) => string,
+): string {
+  const parts = ORDER.flatMap((kind) => {
+    const count = tools.filter((tool) => tool.kind === kind).length
+    return count ? [TOOL_WORDS[kind](count)] : []
+  })
+  const failed = tools.filter((tool) => tool.ok === false).length
+  const sentences = [list(parts) + (failed ? ` (${failed} failed)` : '')]
+  if (checks.length) {
+    const names = list(checks.map((check) => check.name))
+    const done = checks.every((check) => check.ok !== null)
+    const failing = checks.filter((check) => check.ok === false).map((check) => check.name)
+    sentences.push(
+      !done
+        ? `checking ${names}`
+        : failing.length
+          ? `${list(failing)} ${failing.length === 1 ? 'fails' : 'fail'}`
+          : `${names} ${checks.length === 1 ? 'passes' : 'pass'}`,
+    )
+  }
+  if (review) {
+    const who = name(review.accountId)
+    sentences.push(
+      review.ok === null
+        ? `${who} reviews the changes`
+        : `${who} reviewed the changes${review.ok ? '' : ' and found problems'}`,
+    )
+  }
+  const line = sentences.filter(Boolean).join(', then ')
+  return line.charAt(0).toUpperCase() + line.slice(1)
+}
+
+/**
+ * The line of the activity that the agent works on now: the step that runs, like "Editing order-summary.tsx", else the
+ * check or the review that runs, else what it did so far.
+ */
+export function doingLine(block: Extract<Block, { type: 'activity' }>, name: (accountId: string) => string): string {
+  const tool = block.tools.findLast((step) => step.ok === null)
+  if (tool) {
+    const verb = {
+      command: 'Running',
+      read: 'Reading',
+      edit: 'Editing',
+      search: 'Searching',
+      web: 'Opening',
+      other: 'Using',
+    }
+    return `${verb[tool.kind]} ${tool.title.split('\n')[0]}`
+  }
+  const check = block.checks.findLast((step) => step.ok === null)
+  if (check) return `Checking ${check.name}`
+  if (block.review?.ok === null) return `${name(block.review.accountId)} reviews the changes`
+  return activityLine(block, name)
+}
+
+/** What a step of an activity was, for its list when it is opened. */
+export function stepLine(tool: ToolStep): string {
+  const verb = { command: 'Ran', read: 'Read', edit: 'Edited', search: 'Searched', web: 'Opened', other: 'Used' }[
+    tool.kind
+  ]
+  return `${verb} ${tool.title.split('\n')[0]}`
+}
+
+/** Whether the agent still works on the newest block: the last turn runs and nothing came after the activity. */
+export const isWorking = (blocks: Block[], turn: Turn | null) =>
+  turn?.status === 'running' && blocks.at(-1)?.type === 'activity'
+
+/** Like "1:20 pm". */
+export const timeOfDay = (at: number) =>
+  new Date(at).toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit' }).toLowerCase()
+
+/** Like "Just now", "1:20 pm" today, or "Dec 5, 1:20 pm" on another day. */
+export function sentAt(at: number, now = Date.now()): string {
+  if (now - at < 60_000) return 'Just now'
+  const date = new Date(at)
+  if (date.toDateString() === new Date(now).toDateString()) return timeOfDay(at)
+  return `${date.toLocaleDateString('en-US', { month: 'short', day: 'numeric' })}, ${timeOfDay(at)}`
+}

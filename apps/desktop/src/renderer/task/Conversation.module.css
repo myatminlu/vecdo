@@ -1,0 +1,228 @@
+/* The conversation of screen 1: 740 wide, 18 px between its parts. */
+.conversation {
+  display: flex;
+  flex-direction: column;
+  gap: 18px;
+  width: 740px;
+  max-width: 100%;
+  margin: 0 auto;
+  padding: 26px 0 18px;
+}
+
+/* Message / User, Bubble */
+.you {
+  display: flex;
+  justify-content: flex-end;
+}
+
+.userMessage {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 4px;
+  max-width: 80%;
+}
+
+.bubble {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 6px;
+  padding: 8px 14px;
+  border-radius: 14px;
+  background: var(--bg-control);
+}
+
+/* Burmese needs more room between the lines than Latin letters: the design gives the bubble 26 px. */
+.bubbleText {
+  font: 400 14px / 26px var(--font-ui);
+  color: var(--text-main);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  user-select: text;
+}
+
+/* Reference chip, without Remove in a sent message. */
+.reference {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  height: 22px;
+  padding: 0 6px;
+  border-radius: 6px;
+  background: var(--bg-raised);
+}
+
+.referenceText {
+  composes: meta main from "../type.module.css";
+  white-space: nowrap;
+}
+
+/* Message / Metadata */
+.metadata {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+  padding-right: 8px;
+}
+
+.meta {
+  composes: meta quiet from "../type.module.css";
+  white-space: nowrap;
+}
+
+.copy {
+  composes: meta quiet from "../type.module.css";
+  height: 22px;
+  padding: 0 6px;
+  border: none;
+  border-radius: 8px;
+  background: transparent;
+}
+
+.copy:hover {
+  background: var(--bg-control);
+}
+
+.answered {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.question {
+  composes: ui quiet from "../type.module.css";
+  align-self: flex-end;
+  max-width: 80%;
+  padding-right: 8px;
+  text-align: right;
+}
+
+/* Message / Activity: Done with a chevron, Running with the spinner. */
+.activityBlock {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.activity,
+.activityRunning {
+  align-self: flex-start;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  max-width: 100%;
+  padding: 0;
+  border: none;
+  background: transparent;
+  text-align: left;
+}
+
+.activityRunning {
+  gap: 8px;
+}
+
+.activityText {
+  composes: ui quiet cut from "../type.module.css";
+}
+
+.activityRunning .activityText {
+  color: var(--text-soft);
+}
+
+.activity[aria-expanded="true"] img {
+  transform: rotate(90deg);
+}
+
+.spinner {
+  flex: none;
+  display: block;
+  animation: spin 1s linear infinite;
+}
+
+@keyframes spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .spinner {
+    animation: none;
+  }
+}
+
+/* The steps of an activity that is opened. Not in the design, which draws the line closed. */
+.steps {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding-left: 12px;
+  border-left: 1px solid var(--line-card);
+}
+
+.step {
+  composes: meta quiet from "../type.module.css";
+  overflow-wrap: anywhere;
+  user-select: text;
+}
+
+.stepFailed {
+  composes: step;
+  color: var(--status-danger);
+}
+
+.check {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.output {
+  composes: code soft from "../type.module.css";
+  max-height: 240px;
+  margin: 2px 0 4px;
+  padding: 9px 12px;
+  overflow: auto;
+  border-radius: 8px;
+  background: var(--bg-code);
+  white-space: pre-wrap;
+  user-select: text;
+}
+
+/* Message / Note */
+.note {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.noteIcon {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 18px;
+  height: 18px;
+}
+
+.sentence {
+  composes: ui quiet from "../type.module.css";
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.amber {
+  color: var(--status-waiting);
+}
+
+.danger {
+  color: var(--status-danger);
+}
+
+.line {
+  flex: 1 0 40px;
+  height: 1px;
+  background: var(--line-card);
+}
