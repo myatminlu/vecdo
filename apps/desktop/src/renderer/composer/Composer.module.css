@@ -1,0 +1,177 @@
+/* Composer of the design. */
+.composer {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  width: 100%;
+  padding: 12px;
+  border: 1px solid var(--line-card);
+  border-radius: 16px;
+  background: var(--bg-raised);
+}
+
+.input {
+  display: flex;
+  padding: 6px 0 14px 4px;
+}
+
+.message {
+  composes: reading main from "../type.module.css";
+  flex: 1;
+  min-height: 22px;
+  max-height: 40vh;
+  padding: 0;
+  border: none;
+  outline: none;
+  resize: none;
+  background: transparent;
+}
+
+.message::placeholder {
+  color: var(--text-quiet);
+}
+
+.controls {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+/* Composer / Add */
+.add {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  border: none;
+  border-radius: 14px;
+  background: var(--bg-control);
+}
+
+/* Composer / Account and model: no border and no fill, Open gets the soft fill. */
+.account {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  height: 28px;
+  padding: 0 8px 0 5px;
+  border: none;
+  border-radius: 14px;
+  background: transparent;
+}
+
+.account[aria-expanded="true"] {
+  background: var(--bg-control);
+}
+
+.accountName {
+  composes: uiMedium main from "../type.module.css";
+  flex: none;
+  white-space: nowrap;
+}
+
+.model {
+  composes: ui soft cut from "../type.module.css";
+}
+
+.noAccount {
+  composes: ui quiet from "../type.module.css";
+  padding: 0 8px;
+  white-space: nowrap;
+}
+
+.space {
+  flex: 1;
+}
+
+/* Composer / Usage: Enough, Low and None, and Open. */
+.usage {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  height: 28px;
+  padding: 0 9px 0 7px;
+  border: none;
+  border-radius: 14px;
+  background: transparent;
+}
+
+.usage[aria-expanded="true"] {
+  background: var(--bg-control);
+}
+
+.ring {
+  flex: none;
+  display: block;
+}
+
+.percent {
+  composes: ui soft from "../type.module.css";
+  white-space: nowrap;
+}
+
+.low .percent {
+  color: var(--status-waiting);
+}
+
+/* At 0% Send does not send: the usage jumps up 6 px, falls back, jumps 3 px and settles, like a spring. */
+.bounce {
+  animation: bounce 0.45s ease-out;
+}
+
+@keyframes bounce {
+  0% {
+    transform: translateY(0);
+  }
+  30% {
+    transform: translateY(-6px);
+  }
+  55% {
+    transform: translateY(0);
+  }
+  75% {
+    transform: translateY(-3px);
+  }
+  100% {
+    transform: translateY(0);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .bounce {
+    animation: none;
+  }
+}
+
+/* Composer / Send: Send, or Stop while an agent works. */
+.send {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 30px;
+  height: 30px;
+  padding: 0;
+  border: none;
+  border-radius: 15px;
+  background: var(--action-fill);
+}
+
+.stop {
+  width: 10px;
+  height: 10px;
+  border-radius: 2px;
+  background: var(--action-text);
+}
+
+.add:focus-visible,
+.account:focus-visible,
+.usage:focus-visible,
+.send:focus-visible {
+  outline: 2px solid var(--line-focus);
+  outline-offset: 2px;
+}

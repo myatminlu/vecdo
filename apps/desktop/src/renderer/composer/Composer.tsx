@@ -1,0 +1,142 @@
+import { type Account, LOW_LEFT } from '@vecdo/protocol'
+import { type KeyboardEvent, useLayoutEffect, useRef } from 'react'
+import iconArrowUp from '../assets/icon-arrow-up.svg'
+import iconChevronDown from '../assets/icon-chevron-down.svg'
+import iconPlus from '../assets/icon-plus-14.svg'
+import { Icon, Tile } from '../parts/parts.tsx'
+import styles from './Composer.module.css'
+
+/** The radius of the middle of the ring of Limit / Ring, and its width: a circle of 14 with a hole of 9.24. */
+const RING_RADIUS = 5.81
+const RING_WIDTH = 2.38
+
+/** Limit / Ring: what is left of the limit with the least left, from the top and clockwise. Amber when it is low. */
+export function Ring({ left }: { left: number }) {
+  const circle = 2 * Math.PI * RING_RADIUS
+  const part = (Math.min(100, Math.max(0, left)) / 100) * circle
+  return (
+    <svg className={styles.ring} width="14" height="14" viewBox="0 0 14 14" aria-hidden>
+      <circle cx="7" cy="7" r={RING_RADIUS} fill="none" stroke="var(--line-focus)" strokeWidth={RING_WIDTH} />
+      {part > 0 && (
+        <circle
+          cx="7"
+          cy="7"
+          r={RING_RADIUS}
+          fill="none"
+          stroke={left <= LOW_LEFT ? 'var(--status-waiting)' : 'var(--text-soft)'}
+          strokeWidth={RING_WIDTH}
+          strokeDasharray={`${part} ${circle}`}
+          transform="rotate(-90 7 7)"
+        />
+      )}
+    </svg>
+  )
+}
+
+export interface ComposerProps {
+  text: string
+  onText: (text: string) => void
+  placeholder: string
+  /** The account of the next message, `null` while none can be chosen. */
+  account: Account | null
+  /** Like "Opus 5.5, high". */
+  model: string | null
+  /** What is left of the account, in percent, `null` while it is not known. */
+  left: number | null
+  /** An agent works, so Send is Stop. */
+  running?: boolean
+  onSend: () => void
+  onStop?: () => void
+  /** Goes up each time Send was pressed at 0%, and makes the usage jump. */
+  bounces?: number
+}
+
+/**
+ * Composer of the design, the same on every screen: the message, a button to add files, the account and the model, what
+ * is left, and Send or Stop. Enter sends, Shift+Enter starts a new line, and Enter that ends a word being typed in an
+ * input method, like for Burmese, does not send.
+ */
+export function Composer({
+  text,
+  onText,
+  placeholder,
+  account,
+  model,
+  left,
+  running = false,
+  onSend,
+  onStop,
+  bounces = 0,
+}: ComposerProps) {
+  const input = useRef<HTMLTextAreaElement>(null)
+
+  // The box grows with the message, up to a limit of its style, and scrolls after it.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: the height depends on the text
+  useLayoutEffect(() => {
+    const box = input.current
+    if (!box) return
+    box.style.height = 'auto'
+    box.style.height = `${box.scrollHeight}px`
+  }, [text])
+
+  const keys = (event: KeyboardEvent<HTMLTextAreaElement>) => {
+    if (event.key !== 'Enter' || event.shiftKey || event.nativeEvent.isComposing) return
+    event.preventDefault()
+    if (!running) onSend()
+  }
+
+  return (
+    <div className={styles.composer}>
+      <div className={styles.input}>
+        <textarea
+          ref={input}
+          className={styles.message}
+          rows={1}
+          value={text}
+          placeholder={placeholder}
+          aria-label={placeholder}
+          // biome-ignore lint/a11y/noAutofocus: the box is what this screen is for
+          autoFocus
+          onChange={(event) => onText(event.target.value)}
+          onKeyDown={keys}
+        />
+      </div>
+      <div className={styles.controls}>
+        <button type="button" className={styles.add} aria-label="Add files" title="Adding files comes later">
+          <Icon src={iconPlus} size={14} />
+        </button>
+        {account ? (
+          <button type="button" className={styles.account} aria-haspopup="menu">
+            <Tile name={account.label} family={account.family} />
+            <span className={styles.accountName}>{account.label}</span>
+            {model && <span className={styles.model}>{model}</span>}
+            <Icon src={iconChevronDown} size={12} />
+          </button>
+        ) : (
+          <span className={styles.noAccount}>No account is signed in</span>
+        )}
+        <span className={styles.space} />
+        {left !== null && (
+          <button
+            key={bounces}
+            type="button"
+            className={`${styles.usage} ${left <= LOW_LEFT ? styles.low : ''} ${bounces > 0 ? styles.bounce : ''}`}
+            aria-label={`${Math.round(left)}% left`}
+          >
+            <Ring left={left} />
+            <span className={styles.percent}>{Math.round(left)}%</span>
+          </button>
+        )}
+        {running ? (
+          <button type="button" className={styles.send} aria-label="Stop" onClick={onStop}>
+            <span className={styles.stop} />
+          </button>
+        ) : (
+          <button type="button" className={styles.send} aria-label="Send" onClick={onSend}>
+            <Icon src={iconArrowUp} />
+          </button>
+        )}
+      </div>
+    </div>
+  )
+}

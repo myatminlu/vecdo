@@ -1,0 +1,257 @@
+import { createTask } from '@vecdo/client'
+import { newTaskModel, type Project, type ProjectBranch, startWith } from '@vecdo/protocol'
+import { useEffect, useRef, useState } from 'react'
+import iconBranch from '../assets/icon-branch.svg'
+import iconChevronDown from '../assets/icon-chevron-down.svg'
+import iconFolder from '../assets/icon-folder.svg'
+import iconFolderOpen from '../assets/icon-folder-open.svg'
+import iconFolderPlus from '../assets/icon-folder-plus.svg'
+import iconRepository from '../assets/icon-repository.svg'
+import { Composer } from '../composer/Composer.tsx'
+import { bridge } from '../engine.ts'
+import { Menu, type MenuSection } from '../parts/Menu.tsx'
+import { Icon } from '../parts/parts.tsx'
+import { recentProjects } from '../shell/plan.ts'
+import type { EngineData, EngineState } from '../state/engine-state.ts'
+import styles from './NewConversation.module.css'
+import {
+  branchSections,
+  defaultProject,
+  FROM_CURRENT,
+  isPicked,
+  modelLabel,
+  type Place,
+  pick,
+  placeLabel,
+  placeParams,
+  relativeDay,
+  usageLeft,
+} from './plan.ts'
+
+const messageOf = (error: unknown) => (error instanceof Error ? error.message : String(error))
+
+/** The ids of one task while it is being made, so that trying again makes nothing twice. */
+interface Ids {
+  workspaceId: string
+  chatId: string
+  turnId: string
+}
+
+/**
+ * Screen "6 New conversation": what to do, with which account and model, in which folder and from which branch. Send
+ * makes the task, starts its agent and opens it.
+ */
+export function NewConversation({
+  state,
+  data,
+  projectId,
+  onOpen,
+}: {
+  state: EngineState
+  data: EngineData
+  /** The project of the "+" that opened the screen, else the one used last. */
+  projectId: string | null
+  onOpen: (workspaceId: string) => void
+}) {
+  const { client } = state
+  const [chosen, setChosen] = useState(projectId)
+  const [place, setPlace] = useState<Place>(FROM_CURRENT)
+  const [text, setText] = useState('')
+  const [menu, setMenu] = useState<'folders' | 'branches' | null>(null)
+  const [branches, setBranches] = useState<ProjectBranch[] | null>(null)
+  const [sending, setSending] = useState(false)
+  const [problem, setProblem] = useState<string | null>(null)
+  const [bounces, setBounces] = useState(0)
+  const ids = useRef<Ids | null>(null)
+  const folderButton = useRef<HTMLButtonElement>(null)
+  const branchButton = useRef<HTMLButtonElement>(null)
+
+  useEffect(() => setChosen(projectId), [projectId])
+  const project = defaultProject(data.projects, chosen)
+
+  // Another folder or branch is another task.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: these are what make it another task
+  useEffect(() => {
+    ids.current = null
+  }, [project?.id, place])
+
+  const start = data.settings ? startWith(data.accounts, data.settings) : null
+  const choice =
+    start && data.settings
+      ? start.model
+        ? { model: start.model, effort: start.effort }
+        : newTaskModel(start.account, data.settings.defaults)
+      : null
+  const account = choice ? (start?.account ?? null) : null
+  const left = account && choice ? usageLeft(account, choice.model) : null
+
+  const choose = (next: Project) => {
+    setChosen(next.id)
+    setPlace(FROM_CURRENT)
+    setProblem(null)
+  }
+
+  const add = async (path: string | null, create: boolean) => {
+    if (!path) return
+    try {
+      choose(await client.request('project.add', { id: crypto.randomUUID(), path, create }))
+    } catch (error) {
+      setProblem(messageOf(error))
+    }
+  }
+
+  const openBranches = () => {
+    if (menu === 'branches') return setMenu(null)
+    if (!project) return
+    setMenu('branches')
+    setBranches(null)
+    client.request('project.branches', { projectId: project.id }).then(setBranches, (error: unknown) => {
+      setMenu(null)
+      setProblem(messageOf(error))
+    })
+  }
+
+  const send = async () => {
+    const words = text.trim()
+    if (!words || sending) return
+    if (!project) return setProblem('Choose a folder for the task first.')
+    if (!account || !choice) return setProblem('Sign in to an account first.')
+    if (left !== null && left <= 0) return setBounces(bounces + 1)
+    const these = ids.current ?? {
+      workspaceId: crypto.randomUUID(),
+      chatId: crypto.randomUUID(),
+      turnId: crypto.randomUUID(),
+    }
+    ids.current = these
+    setSending(true)
+    setProblem(null)
+    try {
+      const { chat, workspace } = await createTask(client, project, words, { ...placeParams(place), ids: these })
+      await client.request('turn.start', {
+        ...{ id: these.turnId, chatId: chat.id, accountId: account.id },
+        ...{ model: choice.model, effort: choice.effort, text: words },
+      })
+      ids.current = null
+      setText('')
+      onOpen(workspace.id)
+    } catch (error) {
+      setProblem(messageOf(error))
+    } finally {
+      setSending(false)
+    }
+  }
+
+  const folderSections: MenuSection[] = [
+    {
+      key: 'recent',
+      heading: 'Recent',
+      searched: true,
+      rows: recentProjects(data.projects).map((p) => ({
+        key: p.id,
+        icon: p.git ? iconRepository : iconFolder,
+        name: p.name,
+        detail: p.git ? (p.branch ?? undefined) : 'No git',
+        selected: p.id === project?.id,
+        onPick: () => choose(p),
+      })),
+    },
+    {
+      key: 'add',
+      searched: false,
+      rows: bridge
+        ? [
+            {
+              key: 'open',
+              icon: iconFolderOpen,
+              name: 'Open a folder',
+              onPick: () => void bridge?.pickFolder().then((path) => add(path, false)),
+            },
+            {
+              key: 'new',
+              icon: iconFolderPlus,
+              name: 'New empty folder',
+              onPick: () => void bridge?.newFolder().then((path) => add(path, true)),
+            },
+          ]
+        : [],
+    },
+  ]
+
+  const { from, on } = branchSections(branches ?? [])
+  const branchRow = (section: 'from' | 'on') => (branch: ProjectBranch) => ({
+    key: `${section}:${branch.name}`,
+    icon: iconBranch,
+    name: branch.name,
+    detail: section === 'from' && branch.current ? 'Checked out' : relativeDay(branch.updatedAt),
+    selected: isPicked(place, section, branch, project?.branch ?? null),
+    onPick: () => setPlace(pick(section, branch)),
+  })
+  const branchMenu: MenuSection[] = [
+    {
+      key: 'from',
+      heading: 'New branch from',
+      searched: true,
+      rows: from.map(branchRow('from')),
+      note: branches ? undefined : 'Looking for the branches…',
+    },
+    { key: 'on', heading: 'Or work on a branch', searched: true, rows: on.map(branchRow('on')) },
+  ]
+
+  return (
+    <div className={styles.page}>
+      <div className={styles.above} />
+      <div className={styles.content}>
+        <h1 className={styles.heading}>What should we work on?</h1>
+        <Composer
+          text={text}
+          onText={setText}
+          placeholder="Describe a task"
+          account={account}
+          model={account && choice ? modelLabel(account, choice.model, choice.effort) : null}
+          left={left}
+          onSend={send}
+          bounces={bounces}
+        />
+        <div className={styles.placeLine}>
+          <button
+            ref={folderButton}
+            type="button"
+            className={styles.place}
+            aria-label={`Folder: ${project?.name ?? 'none'}`}
+            aria-haspopup="menu"
+            aria-expanded={menu === 'folders'}
+            onClick={() => setMenu(menu === 'folders' ? null : 'folders')}
+          >
+            <Icon src={project?.git ? iconRepository : iconFolder} />
+            <span className={styles.placeLabel}>{project?.name ?? 'Choose a folder'}</span>
+            <Icon src={iconChevronDown} size={12} />
+          </button>
+          {project?.git && (
+            <button
+              ref={branchButton}
+              type="button"
+              className={styles.place}
+              aria-label={`Branch: ${placeLabel(place, project)}`}
+              aria-haspopup="menu"
+              aria-expanded={menu === 'branches'}
+              onClick={openBranches}
+            >
+              <Icon src={iconBranch} />
+              <span className={styles.placeLabel}>{placeLabel(place, project)}</span>
+              <Icon src={iconChevronDown} size={12} />
+            </button>
+          )}
+          {project && !project.git && <span className={styles.noGit}>No git · Vecdo keeps the history</span>}
+        </div>
+        {problem && <p className={styles.problem}>{problem}</p>}
+      </div>
+      <div className={styles.below} />
+      {menu === 'folders' && (
+        <Menu anchor={folderButton} search="Search folders" sections={folderSections} onClose={() => setMenu(null)} />
+      )}
+      {menu === 'branches' && (
+        <Menu anchor={branchButton} search="Search branches" sections={branchMenu} onClose={() => setMenu(null)} />
+      )}
+    </div>
+  )
+}

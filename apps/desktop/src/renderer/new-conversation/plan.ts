@@ -1,0 +1,86 @@
+import { type Account, EFFORT_NAMES, type Effort, type Project, type ProjectBranch, percentLeft } from '@vecdo/protocol'
+import { recentProjects } from '../shell/plan.ts'
+
+// What the screen "New conversation" shows and starts, without React, so that tests can check it.
+
+/**
+ * Where a task in a repository works. Every task gets a folder of its own: with a new branch from `branch`, which is the
+ * branch the project is on while it is `null`, or on a branch that is there already.
+ */
+export type Place = { kind: 'from'; branch: string | null } | { kind: 'on'; branch: string }
+
+export const FROM_CURRENT: Place = { kind: 'from', branch: null }
+
+/** The project asked for, while it is there, else the one used last. */
+export function defaultProject(projects: Project[], wanted: string | null): Project | null {
+  return projects.find((p) => p.id === wanted) ?? recentProjects(projects)[0] ?? null
+}
+
+/** The label of the branch button under the composer, like "New branch from main". */
+export function placeLabel(place: Place, project: Project): string {
+  if (place.kind === 'on') return `Work on ${place.branch}`
+  const from = place.branch ?? project.branch
+  return from ? `New branch from ${from}` : 'New branch'
+}
+
+/** What `workspace.create` gets for a place. */
+export function placeParams(place: Place): { from: string | null; branch: string | null } {
+  return place.kind === 'on' ? { from: null, branch: place.branch } : { from: place.branch, branch: null }
+}
+
+/**
+ * The two parts of the menu of branches, the branch the project is on first and then the newest. A new branch can start
+ * from a branch of the user, and a task can only go on with one that no folder has checked out, because git lets only
+ * one folder have a branch. The branches that Vecdo made for tasks are left out: each one is in the title bar of its task.
+ */
+export function branchSections(branches: ProjectBranch[]): { from: ProjectBranch[]; on: ProjectBranch[] } {
+  const own = branches.filter((b) => b.workspaceId === null).toSorted((a, b) => Number(b.current) - Number(a.current))
+  return { from: own, on: own.filter((b) => b.checkedOutIn === null) }
+}
+
+/** Whether a row of the menu of branches has the tick. `current` is the branch the project is on. */
+export function isPicked(place: Place, section: 'from' | 'on', branch: ProjectBranch, current: string | null): boolean {
+  if (place.kind !== section) return false
+  return branch.name === (place.kind === 'on' ? place.branch : (place.branch ?? current))
+}
+
+/** The place of a picked branch. Starting from the branch the project is on stays that, also when it changes. */
+export const pick = (section: 'from' | 'on', branch: ProjectBranch): Place =>
+  section === 'on' ? { kind: 'on', branch: branch.name } : { kind: 'from', branch: branch.current ? null : branch.name }
+
+const DAY = 24 * 60 * 60 * 1000
+
+/** Like "Today", "Yesterday", "5 days ago" or "1 week ago", by days of the calendar. */
+export function relativeDay(at: number, now = Date.now()): string {
+  const day = (time: number) => {
+    const date = new Date(time)
+    return Date.UTC(date.getFullYear(), date.getMonth(), date.getDate()) / DAY
+  }
+  const days = Math.max(0, day(now) - day(at))
+  if (days === 0) return 'Today'
+  if (days === 1) return 'Yesterday'
+  if (days < 7) return `${days} days ago`
+  const plural = (count: number, unit: string) => `${count} ${unit}${count === 1 ? '' : 's'} ago`
+  if (days < 30) return plural(Math.floor(days / 7), 'week')
+  if (days < 365) return plural(Math.floor(days / 30), 'month')
+  return plural(Math.floor(days / 365), 'year')
+}
+
+/** Like "Opus 5.5, high": the name of the model as the CLI says it, and the effort. */
+export function modelLabel(account: Account, model: string, effort: Effort | null): string {
+  const name = account.info?.models.find((m) => m.id === model)?.name ?? model
+  return effort ? `${name}, ${EFFORT_NAMES[effort].toLowerCase()}` : name
+}
+
+/**
+ * What is left, in percent: of the plan of a login for the model, or of the monthly budget of an API key. `null` when it
+ * is not known, like for a login that is not signed in.
+ */
+export function usageLeft(account: Account, model: string | null): number | null {
+  if (account.kind === 'key') {
+    if (!account.budget) return null
+    return Math.max(0, Math.min(100, ((account.budget - account.spent) / account.budget) * 100))
+  }
+  if (!account.info?.signedIn || account.info.limits.length === 0) return null
+  return percentLeft(account.info.limits, model)
+}

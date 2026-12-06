@@ -1,0 +1,105 @@
+/* Menu / Folders and Menu / Branches of the design: 300 wide, under their button. */
+.menu {
+  position: fixed;
+  z-index: 10;
+  display: flex;
+  flex-direction: column;
+  width: 300px;
+  padding: 8px;
+  border: 1px solid var(--line-card);
+  border-radius: 14px;
+  background: var(--bg-raised);
+  filter: drop-shadow(0 16px 20px rgb(0 0 0 / 0.55));
+}
+
+/* Search field */
+.search {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  height: 32px;
+  padding: 0 10px;
+  border: 1px solid var(--line-card);
+  border-radius: 8px;
+}
+
+.searchInput {
+  composes: ui main from "../type.module.css";
+  flex: 1;
+  min-width: 0;
+  padding: 0;
+  border: none;
+  outline: none;
+  background: transparent;
+}
+
+.searchInput::placeholder {
+  color: var(--text-quiet);
+}
+
+.rows {
+  min-height: 0;
+  overflow-y: auto;
+}
+
+/* Menu / Section heading */
+.heading {
+  composes: meta quiet from "../type.module.css";
+  height: 30px;
+  padding: 8px 10px 4px;
+}
+
+/* What a part says while it has no rows. Not in the design, which always has rows. */
+.note {
+  composes: meta quiet from "../type.module.css";
+  padding: 6px 10px;
+}
+
+/* Menu / Divider */
+.divider {
+  padding: 6px 0;
+}
+
+.line {
+  height: 1px;
+  background: var(--line-card);
+}
+
+/* Menu / Place: Default, Selected (the tick) and Highlighted (under the pointer or the keys). */
+.row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  height: 30px;
+  padding: 0 10px;
+  border: none;
+  border-radius: 8px;
+  background: transparent;
+  text-align: left;
+}
+
+.highlighted {
+  background: var(--bg-control);
+}
+
+.name {
+  composes: uiMedium main cut from "../type.module.css";
+}
+
+.space {
+  flex: 1;
+}
+
+.detail {
+  composes: ui quiet from "../type.module.css";
+  flex: none;
+  white-space: nowrap;
+}
+
+.noCheck {
+  flex: none;
+  width: 16px;
+  height: 16px;
+}

@@ -2,16 +2,24 @@
 :root {
   --bg-window: #0c0c0e;
   --bg-panel: #101012;
+  --bg-raised: #17171a;
   --bg-control: #202024;
   --bg-code: #0c0c0e;
   --line-soft: #1d1d21;
   --line-card: #2a2a30;
   --line-focus: #5b5b66;
+  --line-waiting: #7d5727;
   --text-main: #ededf0;
   --text-soft: #b4b4bd;
   --text-quiet: #8e8e98;
   --action-fill: #ededf0;
   --action-text: #0c0c0e;
+  --status-waiting: #f2a33a;
+  --status-running: #7fa7f8;
+  --status-done: #4cc38a;
+  --status-danger: #f2716b;
+  --diff-added: #11231b;
+  --diff-removed: #2a1618;
   --agent-claude: #e5906e;
   --agent-claude-tint: #3b2820;
   --agent-codex: #6bcbae;
@@ -20,6 +28,8 @@
   --agent-antigravity-tint: #232c45;
   --agent-api: #bba7f2;
   --agent-api-tint: #302a45;
+
+  --radius-small: 6px;
 
   --font-ui: "Inter", system-ui, sans-serif;
   --font-code: "Geist Mono", ui-monospace, monospace;
@@ -51,7 +61,8 @@ p {
 }
 
 button,
-input {
+input,
+textarea {
   font: inherit;
   color: inherit;
 }

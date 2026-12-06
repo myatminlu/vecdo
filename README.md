@@ -2,7 +2,7 @@
 
 A local-first desktop app that runs many coding agents at once, on several accounts, and moves work between accounts without losing it.
 
-**Status:** early development, macOS only. Claude Code and Codex work on several accounts at the same time, and Antigravity on one, each task in its own git worktree. When an account reaches its limit, another one of the same kind goes on with the full context. A task can also move between the three agents, then the other one goes on from the notes of the task. Every agent on every account sees the same skills and the same MCP tools. After an agent has changed something, Vecdo runs the tests and other checks of the project itself and gives the agent what fails, and an agent in a clean session reviews the change. Agents ask before they push, publish, deploy or delete data, and every message can be undone. Work that was cut off goes on where it stopped. All of it can be used in the terminal. The desktop app has begun: it sets Vecdo up on the first launch, and the rest of its screens come one by one.
+**Status:** early development, macOS only. Claude Code and Codex work on several accounts at the same time, and Antigravity on one, each task in its own git worktree. When an account reaches its limit, another one of the same kind goes on with the full context. A task can also move between the three agents, then the other one goes on from the notes of the task. Every agent on every account sees the same skills and the same MCP tools. After an agent has changed something, Vecdo runs the tests and other checks of the project itself and gives the agent what fails, and an agent in a clean session reviews the change. Agents ask before they push, publish, deploy or delete data, and every message can be undone. Work that was cut off goes on where it stopped. All of it can be used in the terminal. The desktop app has begun: it sets Vecdo up on the first launch, shows the projects, their tasks and what waits for you in its sidebar, and starts new tasks in a folder and from a branch of your choice. The rest of its screens come one by one.
 
 ## Try it
 
@@ -109,7 +109,7 @@ pnpm dev        # the engine, with its data in .data/
 pnpm app        # the desktop app, which downloads its Electron the first time
 ```
 
-The desktop app is a client of the engine, like `vecdo`, and both use the same one. It starts the engine with the `node` in your `PATH` when it does not run, or with `VECDO_NODE`. `VECDO_HOME=/tmp/x pnpm app` shows the first launch with a new data folder. To compare a screen with the design, `VECDO_CAPTURE=/tmp/screen.png` saves a picture of the window without showing it (after `VECDO_CAPTURE_WAIT` milliseconds, 4000 by default) and ends.
+The desktop app is a client of the engine, like `vecdo`, and both use the same one. It starts the engine with the `node` in your `PATH` when it does not run, or with `VECDO_NODE`. `VECDO_HOME=/tmp/x pnpm app` shows the first launch with a new data folder. To compare a screen with the design, `VECDO_CAPTURE=/tmp/screen.png` saves a picture of the window without showing it (after `VECDO_CAPTURE_WAIT` milliseconds, 4000 by default) and ends. `VECDO_CAPTURE_SCRIPT` runs JavaScript in the window before the picture, like a click that opens a menu: `document.querySelector('[aria-label^=Branch]').click()`.
 
 `apps/engine/test/live.test.ts` runs real accounts. It explains how to start it. Do that after a CLI was updated.
 

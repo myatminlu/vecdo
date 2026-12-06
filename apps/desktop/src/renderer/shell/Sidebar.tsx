@@ -1,0 +1,223 @@
+import { ago } from '@vecdo/protocol'
+import { useState } from 'react'
+import dotWaiting from '../assets/dot-waiting.svg'
+import iconChart from '../assets/icon-chart.svg'
+import iconChevronDown from '../assets/icon-chevron-down.svg'
+import iconChevronRight from '../assets/icon-chevron-right.svg'
+import iconDisclosure from '../assets/icon-disclosure.svg'
+import iconFolder from '../assets/icon-folder.svg'
+import iconFolderPlus from '../assets/icon-folder-plus.svg'
+import iconInbox from '../assets/icon-inbox.svg'
+import iconPanelLeft from '../assets/icon-panel-left.svg'
+import iconPlus from '../assets/icon-plus.svg'
+import iconRepository from '../assets/icon-repository.svg'
+import iconSearch from '../assets/icon-search.svg'
+import iconSettings from '../assets/icon-settings.svg'
+import iconSkills from '../assets/icon-skills.svg'
+import iconUsers from '../assets/icon-users.svg'
+import { Icon } from '../parts/parts.tsx'
+import type { EngineData } from '../state/engine-state.ts'
+import { decisionBox, isRunning, type Route, type SidebarProject, sidebarProjects, type Task } from './plan.ts'
+import styles from './Sidebar.module.css'
+
+const LATER = 'Comes later'
+
+/** The projects whose tasks the user has folded away, kept in this window between starts. */
+const CLOSED_KEY = 'vecdo.sidebar.closed'
+
+function readClosed(): Set<string> {
+  try {
+    const ids: unknown = JSON.parse(localStorage.getItem(CLOSED_KEY) ?? '[]')
+    return new Set(Array.isArray(ids) ? ids.filter((id): id is string => typeof id === 'string') : [])
+  } catch {
+    return new Set()
+  }
+}
+
+/** Sidebar of the design: the same on every screen. */
+export function Sidebar({
+  data,
+  tasks,
+  route,
+  macOS,
+  onRoute,
+  onAddProject,
+}: {
+  data: EngineData
+  tasks: Task[]
+  route: Route
+  macOS: boolean
+  onRoute: (route: Route) => void
+  onAddProject: () => void
+}) {
+  const [closed, setClosed] = useState(readClosed)
+  const [projectsOpen, setProjectsOpen] = useState(true)
+  const waiting = decisionBox(tasks)
+  const projects = sidebarProjects(data.projects, tasks)
+  const tools = data.skills && data.skills.length + data.servers.reduce((sum, s) => sum + s.tools.length, 0)
+  const selected = route.kind === 'task' ? route.workspaceId : null
+
+  const fold = (projectId: string) => {
+    const next = new Set(closed)
+    if (!next.delete(projectId)) next.add(projectId)
+    setClosed(next)
+    localStorage.setItem(CLOSED_KEY, JSON.stringify([...next]))
+  }
+
+  return (
+    <nav className={styles.sidebar} aria-label="Sidebar">
+      <div className={styles.windowBar}>
+        {macOS && <span className={styles.windowButtons} />}
+        <p className={styles.appName}>Vecdo</p>
+        <Icon src={iconPanelLeft} />
+      </div>
+
+      <div className={styles.mainMenu}>
+        <button type="button" className={styles.search} title={LATER}>
+          <Icon src={iconSearch} />
+          <span className={styles.searchText}>Search</span>
+        </button>
+        <button
+          type="button"
+          className={`${styles.menuRow} ${route.kind === 'new' ? styles.selected : ''}`}
+          onClick={() => onRoute({ kind: 'new', projectId: null })}
+        >
+          <Icon src={iconPlus} />
+          <span className={styles.menuName}>New conversation</span>
+        </button>
+        <button type="button" className={styles.menuRow} title={LATER}>
+          <Icon src={iconUsers} />
+          <span className={styles.menuName}>Accounts</span>
+          <span className={styles.count}>{data.accounts.length}</span>
+        </button>
+        <button type="button" className={styles.menuRow} title={LATER}>
+          <Icon src={iconSkills} />
+          <span className={styles.menuName}>Skills and tools</span>
+          {tools !== null && <span className={styles.count}>{tools}</span>}
+        </button>
+      </div>
+
+      <div className={styles.scroll}>
+        <section className={styles.decisionBox} aria-label="Decision Box">
+          <div className={styles.boxHeader}>
+            <Icon src={iconInbox} size={14} />
+            <span className={styles.boxTitle}>Decision Box</span>
+            <span className={styles.boxCount}>{waiting.length}</span>
+            <button type="button" className={styles.open} title={LATER}>
+              Open
+            </button>
+          </div>
+          {waiting.map(({ workspace, chat }) => (
+            <button
+              key={workspace.id}
+              type="button"
+              className={`${styles.boxItem} ${selected === workspace.id ? styles.selected : ''}`}
+              onClick={() => onRoute({ kind: 'task', workspaceId: workspace.id })}
+            >
+              <img className={styles.dot} src={dotWaiting} width={8} height={20} alt="" />
+              <span className={styles.boxText}>
+                <span className={styles.boxTop}>
+                  <span className={styles.boxTask}>{chat.title}</span>
+                  <span className={styles.time}>{ago(chat.updatedAt)}</span>
+                </span>
+                <span className={styles.need}>{chat.waitingFor?.title}</span>
+              </span>
+            </button>
+          ))}
+        </section>
+
+        <section className={styles.projects} aria-label="Projects">
+          <div className={styles.projectsHeader}>
+            <button
+              type="button"
+              className={`${styles.disclosure} ${projectsOpen ? '' : styles.folded}`}
+              aria-expanded={projectsOpen}
+              aria-label="Projects"
+              onClick={() => setProjectsOpen(!projectsOpen)}
+            >
+              <Icon src={iconDisclosure} size={12} />
+            </button>
+            <span className={styles.quiet}>Projects</span>
+            <span className={styles.quiet}>{data.projects.length}</span>
+            <span className={styles.space} />
+            <button type="button" className={styles.iconButton} aria-label="Add a folder" onClick={onAddProject}>
+              <Icon src={iconFolderPlus} />
+            </button>
+          </div>
+          {projectsOpen &&
+            projects.map((item) => (
+              <ProjectRows
+                key={item.project.id}
+                item={item}
+                open={!closed.has(item.project.id)}
+                selected={selected}
+                onFold={() => fold(item.project.id)}
+                onRoute={onRoute}
+              />
+            ))}
+        </section>
+      </div>
+
+      <div className={styles.footer}>
+        <button type="button" className={styles.footerSettings} title={LATER}>
+          <Icon src={iconSettings} />
+          <span className={styles.menuName}>Settings</span>
+        </button>
+        <button type="button" className={styles.iconButton} aria-label="Usage" title={LATER}>
+          <Icon src={iconChart} />
+        </button>
+      </div>
+    </nav>
+  )
+}
+
+/** Sidebar / Project of the design, Expanded or Collapsed, with its tasks (Sidebar / Task). */
+function ProjectRows({
+  item: { project, tasks, count },
+  open,
+  selected,
+  onFold,
+  onRoute,
+}: {
+  item: SidebarProject
+  open: boolean
+  selected: string | null
+  onFold: () => void
+  onRoute: (route: Route) => void
+}) {
+  return (
+    <div className={styles.project}>
+      <div className={styles.projectHeader}>
+        <button type="button" className={styles.projectFold} aria-expanded={open} onClick={onFold}>
+          <Icon src={open ? iconChevronDown : iconChevronRight} size={12} />
+          <Icon src={project.git ? iconRepository : iconFolder} />
+          <span className={styles.projectName}>{project.name}</span>
+          <span className={styles.quiet}>{count}</span>
+        </button>
+        <button
+          type="button"
+          className={styles.addTask}
+          aria-label={`New task in ${project.name}`}
+          onClick={() => onRoute({ kind: 'new', projectId: project.id })}
+        >
+          <Icon src={iconPlus} />
+        </button>
+      </div>
+      {open && tasks.length > 0 && (
+        <div className={styles.tasks}>
+          {tasks.map(({ workspace, chat }) => (
+            <button
+              key={workspace.id}
+              type="button"
+              className={`${styles.task} ${selected === workspace.id ? styles.selectedTask : ''}`}
+              onClick={() => onRoute({ kind: 'task', workspaceId: workspace.id })}
+            >
+              <span className={styles.taskTitle}>{chat.title}</span>
+              <span className={isRunning(chat) ? styles.running : styles.time}>{ago(chat.updatedAt)}</span>
+            </button>
+          ))}
+        </div>
+      )}
+    </div>
+  )
+}

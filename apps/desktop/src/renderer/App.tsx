@@ -4,6 +4,7 @@ import styles from './App.module.css'
 import { bridge, connectEngine } from './engine.ts'
 import { FirstLaunch } from './first-launch/FirstLaunch.tsx'
 import { Button, WindowBar } from './parts/parts.tsx'
+import { Shell } from './shell/Shell.tsx'
 
 type View =
   | { kind: 'connecting' }
@@ -13,7 +14,7 @@ type View =
 
 const messageOf = (error: unknown) => (error instanceof Error ? error.message : String(error))
 
-/** Connects to the engine. Without accounts it is the first launch. */
+/** Connects to the engine. Without accounts it is the first launch, else the sidebar and what is open. */
 export function App() {
   const [view, setView] = useState<View>({ kind: 'connecting' })
   const [attempt, setAttempt] = useState(0)
@@ -42,6 +43,7 @@ export function App() {
     }
   }, [attempt])
 
+  if (view.kind === 'ready') return <Shell client={view.client} />
   return (
     <div className={styles.window}>
       <WindowBar macOS={(bridge?.platform ?? 'darwin') === 'darwin'} />
@@ -56,12 +58,6 @@ export function App() {
               Try again
             </Button>
           </Message>
-        )}
-        {view.kind === 'ready' && (
-          <Message
-            title="Vecdo is set up"
-            text="The other screens of the app come one by one. Until then, work with vecdo in the terminal."
-          />
         )}
       </main>
     </div>

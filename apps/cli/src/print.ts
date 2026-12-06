@@ -11,6 +11,7 @@ import {
   type FoundChat,
   type FoundProject,
   type LimitWindow,
+  LOW_LEFT,
   type McpServer,
   type ProjectBranch,
   type ProjectChecks,
@@ -71,7 +72,7 @@ export function describeBudget({ budget, spent }: Account) {
   const left = Math.max(0, (budget ?? 0) - spent)
   return {
     left,
-    isLow: left <= (budget ?? 0) / 10,
+    isLow: left <= ((budget ?? 0) * LOW_LEFT) / 100,
     text: `${dollars(left)} of ${dollars(budget ?? 0)} left this month`,
   }
 }
@@ -94,7 +95,7 @@ export function printAccounts(accounts: Account[], notes: Map<string, string>): 
     else {
       const limits = info.limits.map((window) => {
         const { left, text, resets, runsOut } = describeLimit(window)
-        return `${left <= 10 ? warn(text) : text} ${dim([runsOut, resets].filter(Boolean).join(', '))}`
+        return `${left <= LOW_LEFT ? warn(text) : text} ${dim([runsOut, resets].filter(Boolean).join(', '))}`
       })
       console.log(`${name}  ${dim((info.plan ?? '').padEnd(6))} ${limits.join(dim(', ')) || 'no limits reported'}`)
     }

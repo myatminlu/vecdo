@@ -45,6 +45,11 @@ export function CheckBox({
   )
 }
 
+/** An icon as exported from the design, at the size the design draws it. */
+export function Icon({ src, size = 16 }: { src: string; size?: number }) {
+  return <img className={styles.icon} src={src} width={size} height={size} alt="" />
+}
+
 /** The letter tile of an account, in the colour of its agent. */
 export function Tile({ name, family }: { name: string; family: Family }) {
   const colour = family === 'echo' ? 'api' : family

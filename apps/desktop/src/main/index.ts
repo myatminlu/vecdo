@@ -9,6 +9,8 @@ import { app, BrowserWindow, dialog, ipcMain, shell } from 'electron'
 const NODE = process.env.VECDO_NODE || 'node'
 /** To check a screen against the design: a picture of the window goes to this file, without showing it, and the app ends. */
 const CAPTURE = process.env.VECDO_CAPTURE
+/** JavaScript that runs in the window before the picture, like clicks that open a menu. A promise it returns is waited for. */
+const CAPTURE_SCRIPT = process.env.VECDO_CAPTURE_SCRIPT
 
 async function engine(): Promise<{ url: string; token: string }> {
   const client = await openEngine({ node: NODE })
@@ -55,6 +57,7 @@ function capture(window: BrowserWindow, file: string): void {
   })
   window.webContents.once('did-finish-load', async () => {
     await new Promise((resolve) => setTimeout(resolve, Number(process.env.VECDO_CAPTURE_WAIT ?? 4000)))
+    if (CAPTURE_SCRIPT) await window.webContents.executeJavaScript(CAPTURE_SCRIPT)
     writeFileSync(file, (await window.webContents.capturePage()).toPNG())
     app.quit()
   })
@@ -66,6 +69,18 @@ ipcMain.handle('vecdo:pick-folder', async (event) => {
   if (!window) return null
   const picked = await dialog.showOpenDialog(window, { properties: ['openDirectory', 'createDirectory'] })
   return picked.canceled ? null : (picked.filePaths[0] ?? null)
+})
+ipcMain.handle('vecdo:new-folder', async (event) => {
+  const window = BrowserWindow.fromWebContents(event.sender)
+  if (!window) return null
+  // The engine makes the folder, with project.add { create }, so that it is made the same way for every client.
+  const picked = await dialog.showSaveDialog(window, {
+    title: 'New empty folder',
+    buttonLabel: 'Create',
+    nameFieldLabel: 'Folder',
+    properties: ['createDirectory', 'showOverwriteConfirmation'],
+  })
+  return picked.canceled ? null : (picked.filePath ?? null)
 })
 ipcMain.handle('vecdo:open', (_, url: unknown) => openOutside(url))
 

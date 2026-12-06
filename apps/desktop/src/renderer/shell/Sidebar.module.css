@@ -1,0 +1,327 @@
+/* Sidebar of the design: 272 wide, on the colour of the window. */
+.sidebar {
+  flex: none;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  width: 272px;
+  height: 100%;
+  padding: 0 12px 10px;
+  background: var(--bg-window);
+  user-select: none;
+}
+
+/* Window bar: the buttons of macOS sit in it, 18 px from the corner, so it moves the window. */
+.windowBar {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  height: 36px;
+  padding: 12px 6px 0;
+  -webkit-app-region: drag;
+}
+
+/* Where macOS draws its three buttons: 12 px each, 8 px apart. */
+.windowButtons {
+  flex: none;
+  width: 52px;
+}
+
+.appName {
+  composes: uiStrong main cut from "../type.module.css";
+  flex: 1;
+}
+
+/* Every row is a button; they all look like the design until they are pointed at. */
+.sidebar button {
+  border: none;
+  background: transparent;
+  text-align: left;
+}
+
+.sidebar button:hover {
+  background: color-mix(in srgb, var(--bg-control) 60%, transparent);
+}
+
+.sidebar button:focus-visible {
+  outline: 2px solid var(--line-focus);
+  outline-offset: -2px;
+}
+
+/* Main menu */
+.mainMenu {
+  flex: none;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.menuRow,
+.search {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  height: 30px;
+  padding: 0 10px;
+  border-radius: 8px;
+}
+
+.search {
+  padding: 0 8px 0 10px;
+}
+
+.searchText {
+  composes: ui quiet cut from "../type.module.css";
+  flex: 1;
+}
+
+.menuName {
+  composes: uiMedium main cut from "../type.module.css";
+  flex: 1;
+}
+
+.count {
+  composes: meta quiet from "../type.module.css";
+  flex: none;
+}
+
+.sidebar .selected,
+.sidebar .selected:hover {
+  background: var(--bg-control);
+}
+
+/* The part between the main menu and the footer scrolls when the projects do not fit. */
+.scroll {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  min-height: 0;
+  overflow-y: auto;
+  scrollbar-width: none;
+}
+
+/* Decision Box */
+.decisionBox {
+  flex: none;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 6px 4px;
+  border-radius: 12px;
+  background: var(--bg-raised);
+}
+
+.boxHeader {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 4px 10px 4px 8px;
+}
+
+.boxTitle {
+  composes: uiStrong main from "../type.module.css";
+  flex: none;
+  white-space: nowrap;
+}
+
+.boxCount {
+  composes: ui quiet from "../type.module.css";
+  flex: 1;
+}
+
+.open {
+  composes: meta quiet from "../type.module.css";
+  flex: none;
+  padding: 0;
+  border-radius: 4px;
+}
+
+.boxItem {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  width: 100%;
+  padding: 5px 10px;
+  border-radius: 8px;
+}
+
+.dot {
+  flex: none;
+  display: block;
+}
+
+.boxText {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.boxTop {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+}
+
+.boxTask {
+  composes: uiStrong main cut from "../type.module.css";
+  flex: 1;
+}
+
+.time {
+  composes: meta quiet from "../type.module.css";
+  flex: none;
+  white-space: nowrap;
+}
+
+.need {
+  composes: meta cut from "../type.module.css";
+  color: var(--status-waiting);
+}
+
+/* Projects */
+.projects {
+  flex: none;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.projectsHeader {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 2px 8px 4px 0;
+}
+
+.disclosure,
+.iconButton {
+  flex: none;
+  display: grid;
+  place-items: center;
+  padding: 0;
+  border-radius: 4px;
+}
+
+.folded {
+  transform: rotate(-90deg);
+}
+
+.quiet {
+  composes: meta quiet from "../type.module.css";
+  flex: none;
+  white-space: nowrap;
+}
+
+.space {
+  flex: 1;
+}
+
+.project {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.projectHeader {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  height: 32px;
+  padding-right: 8px;
+}
+
+.projectFold {
+  flex: 1;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  height: 100%;
+  padding: 0;
+  border-radius: 6px;
+}
+
+.projectName {
+  composes: uiMedium main cut from "../type.module.css";
+  flex: 1;
+}
+
+.sidebar .addTask {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 18px;
+  height: 18px;
+  padding: 0;
+  overflow: hidden;
+  border-radius: var(--radius-small);
+  background: var(--bg-control);
+}
+
+.sidebar .addTask:hover {
+  background: var(--line-card);
+}
+
+.tasks {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding-left: 40px;
+}
+
+.task {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  min-height: 32px;
+  padding: 6px 10px 6px 0;
+  border-radius: var(--radius-small);
+}
+
+.sidebar .selectedTask,
+.sidebar .selectedTask:hover {
+  background: var(--bg-control);
+}
+
+.taskTitle {
+  composes: ui soft from "../type.module.css";
+  flex: 1;
+  min-width: 0;
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  overflow: hidden;
+}
+
+.running {
+  composes: meta from "../type.module.css";
+  flex: none;
+  white-space: nowrap;
+  color: var(--status-running);
+}
+
+/* Footer */
+.footer {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  height: 30px;
+  padding: 0 8px 0 10px;
+}
+
+.footerSettings {
+  flex: 1;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+  height: 100%;
+  padding: 0;
+  border-radius: 6px;
+}

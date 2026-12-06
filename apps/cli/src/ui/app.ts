@@ -29,6 +29,7 @@ import {
   Effort,
   FAMILY_NAMES,
   type FileChange,
+  LOW_LEFT,
   modelKey,
   type Project,
   type Turn,
@@ -322,7 +323,7 @@ class App {
     }
     if (!account.info?.limits.length) return ''
     const left = Math.round(leftOf(account, this.#model))
-    return left <= 10 ? amber(`${left}% left`) : `${left}% left`
+    return left <= LOW_LEFT ? amber(`${left}% left`) : `${left}% left`
   }
 
   get #queued(): string[] {
