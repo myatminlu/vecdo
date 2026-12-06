@@ -84,6 +84,29 @@ test('the git commands of the engine start no hooks and no fsmonitor that an age
   expect(ran()).toEqual([])
 })
 
+test('the changes of a task leave out what the branch it goes into has by now, like after a merge', async () => {
+  const { client, repository, create } = await setup()
+  const workspace = await create('Login')
+  const paths = async () => (await client.request('workspace.changes', { id: workspace.id })).files.map((f) => f.path)
+  // A first piece of work, merged into main as one commit, like a squash merge of its pull request.
+  writeFileSync(join(workspace.path, 'login.ts'), 'export const login = 1\n')
+  git(workspace.path, 'add', '-A')
+  git(workspace.path, 'commit', '--quiet', '-m', 'Login')
+  writeFileSync(join(repository, 'login.ts'), 'export const login = 1\n')
+  git(repository, 'add', '-A')
+  git(repository, 'commit', '--quiet', '-m', 'Login (#1)')
+  // On its old branch it still counts.
+  expect(await paths()).toEqual(['login.ts'])
+  // Going on from main, which has it now, only the new work counts.
+  git(workspace.path, 'checkout', '--quiet', '-b', 'feat/logout', 'main')
+  writeFileSync(join(workspace.path, 'logout.ts'), 'export const logout = 1\n')
+  expect(await paths()).toEqual(['logout.ts'])
+  expect((await client.request('workspace.changes', { id: workspace.id })).base).toBe(
+    git(repository, 'rev-parse', 'main'),
+  )
+  expect((await client.request('workspace.diff', { id: workspace.id })).patch).not.toContain('login')
+})
+
 test('a repeated request returns the same workspace', async () => {
   const { create } = await setup()
   const id = randomUUID()

@@ -46,6 +46,8 @@ const LEFT_OUT = ['node_modules/', '.venv/', 'venv/', '__pycache__/', '.next/', 
 const BUILT = ['node_modules', '.turbo', '.next', '.nuxt', '.svelte-kit', '.output', '.expo', '.cache', 'dist', 'build']
 /** The temporary files that pnpm makes and removes in the folder it runs in, a few folders deep. */
 const PNPM_TEMPORARY = ['_tmp_*', '*/_tmp_*', '*/*/_tmp_*', '*/*/*/_tmp_*']
+/** How often the branch that tasks merge into is fetched, at most, so that the changes of a task leave out what is merged. */
+const FETCH_EVERY_MS = 2 * 60_000
 /** What `git diff-tree` says for a file that is not there. */
 const NONE = /^0+$/
 
@@ -62,6 +64,8 @@ async function git(cwd: string, ...args: string[]): Promise<string> {
  * keeps the folder as it was each time a task started, so that its tasks work in worktrees like those of a repository.
  */
 export class Workspaces {
+  /** When the branch of each project was last fetched. */
+  readonly #fetchedAt = new Map<string, number>()
   readonly #store: Store
   readonly #root: string
   readonly #backups: Backups
@@ -411,10 +415,44 @@ export class Workspaces {
   async #compare<T>(id: string, work: (path: string, base: string, tree: string) => Promise<T>): Promise<T> {
     const workspace = this.#store.getWorkspace(id)
     const project = this.#store.getProject(workspace.projectId)
+    this.#fetch(project)
+    return work(workspace.path, await this.#baseOf(workspace, project), await this.tree(id))
+  }
+
+  /**
+   * Where the changes of a task count from: where it started, or later, once the branch it goes into has its work. Like
+   * after its pull request was merged and it went on from that branch: then the merged work is not a change any more.
+   */
+  async #baseOf(workspace: Workspace, project: Project): Promise<string> {
     const { path } = workspace
     // Workspaces of older versions did not keep where they started.
-    const base = workspace.base ?? (await git(path, 'merge-base', 'HEAD', await git(project.path, 'rev-parse', 'HEAD')))
-    return work(path, base, await this.tree(id))
+    let base = workspace.base ?? (await git(path, 'merge-base', 'HEAD', await git(project.path, 'rev-parse', 'HEAD')))
+    if (!project.git) return base
+    const targets = [
+      ...(project.branch ? [`refs/remotes/origin/${project.branch}`, `refs/heads/${project.branch}`] : []),
+      'refs/remotes/origin/HEAD',
+    ]
+    for (const target of targets) {
+      const meet = await git(path, 'merge-base', 'HEAD', target).catch(() => '')
+      // Only later than where it started, never before.
+      if (meet && meet !== base && (await isAncestor(path, base, meet))) base = meet
+    }
+    return base
+  }
+
+  /**
+   * Brings the branch that the project is on up to date from the server now and then, in the background, so that what
+   * was merged there leaves the changes of its tasks. Never asks for a password, and a failure, like offline, changes
+   * nothing.
+   */
+  #fetch(project: Project): void {
+    if (!project.git || !project.branch) return
+    const last = this.#fetchedAt.get(project.id) ?? 0
+    if (Date.now() - last < FETCH_EVERY_MS) return
+    this.#fetchedAt.set(project.id, Date.now())
+    const args = [...UNGUARDED_GIT, '-C', project.path, 'fetch', '--quiet', '--no-tags', 'origin', project.branch]
+    const env = { ...process.env, GIT_TERMINAL_PROMPT: '0' }
+    exec('git', args, { env, timeout: 60_000 }).catch(() => {})
   }
 
   /** One at a time per project, because git locks the repository. */
@@ -642,6 +680,14 @@ function diffOf(raw: string) {
     })
   }
   return changes
+}
+
+/** Whether commit `older` is in the history of `newer`. */
+async function isAncestor(cwd: string, older: string, newer: string): Promise<boolean> {
+  return exec('git', [...UNGUARDED_GIT, '-C', cwd, 'merge-base', '--is-ancestor', older, newer]).then(
+    () => true,
+    () => false,
+  )
 }
 
 /** The content of a file in a git folder, as it is, also when it is not text. */

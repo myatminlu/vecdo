@@ -16,6 +16,7 @@ import { SearchBox } from '../search/SearchBox.tsx'
 import { AgentsPage } from '../settings/AgentsPage.tsx'
 import { GeneralPage, WhenToAskPage } from '../settings/GeneralPages.tsx'
 import { NotificationsPage } from '../settings/NotificationsPage.tsx'
+import { ProjectPage } from '../settings/ProjectPage.tsx'
 import type { SettingsPage } from '../settings/plan.ts'
 import { SettingsSidebar } from '../settings/SettingsSidebar.tsx'
 import { ShortcutsPage } from '../settings/ShortcutsPage.tsx'
@@ -33,7 +34,7 @@ const messageOf = (error: unknown) => (error instanceof Error ? error.message : 
 /** Whether the sidebar is hidden, kept on this computer like the folded projects. */
 const SIDEBAR_KEY = 'vecdo.sidebar'
 
-const SETTINGS_TITLES: Record<SettingsPage, string> = {
+const SETTINGS_TITLES: Record<Exclude<SettingsPage, `project:${string}`>, string> = {
   general: 'General',
   notifications: 'Notifications',
   shortcuts: 'Keyboard shortcuts',
@@ -99,7 +100,14 @@ export function Shell({ client }: { client: EngineClient }) {
         : route.kind === 'decisions'
           ? { kind: 'page', icon: iconInbox, title: 'Decision Box' }
           : route.kind === 'settings'
-            ? { kind: 'page', icon: iconSettings, parent: 'Settings', title: SETTINGS_TITLES[route.page] }
+            ? {
+                kind: 'page',
+                icon: iconSettings,
+                parent: 'Settings',
+                title: route.page.startsWith('project:')
+                  ? (data.projects.find(({ id }) => route.page === `project:${id}`)?.name ?? 'Project')
+                  : SETTINGS_TITLES[route.page as Exclude<SettingsPage, `project:${string}`>],
+              }
             : { kind: 'page', icon: iconSquarePen, title: 'New conversation' }
 
   /** Goes to a place. A task that is opened becomes a tab above the chat. */
@@ -219,6 +227,12 @@ export function Shell({ client }: { client: EngineClient }) {
           )}
           {route.kind === 'settings' && route.page === 'notifications' && <NotificationsPage />}
           {route.kind === 'settings' && route.page === 'shortcuts' && <ShortcutsPage />}
+          {route.kind === 'settings' &&
+            route.page.startsWith('project:') &&
+            (() => {
+              const shown = data.projects.find(({ id }) => route.page === `project:${id}`)
+              return shown ? <ProjectPage state={state} project={shown} /> : null
+            })()}
           {route.kind === 'settings' && data.settings && route.page === 'when' && (
             <WhenToAskPage state={state} settings={data.settings} />
           )}

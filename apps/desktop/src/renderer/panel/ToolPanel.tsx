@@ -16,6 +16,9 @@ import { TerminalTool } from './TerminalTool.tsx'
 import styles from './ToolPanel.module.css'
 import { closeTool, type PanelState, showTool, type Tool } from './tools.ts'
 
+/** How often the changes of a task are read again while the panel shows them. */
+const CHANGES_EVERY_MS = 60_000
+
 const messageOf = (error: unknown) => (error instanceof Error ? error.message : String(error))
 
 const ICONS: Record<Tool, string> = {
@@ -59,19 +62,24 @@ export function ToolPanel({
   // biome-ignore lint/correctness/useExhaustiveDependencies: the task is what clears them
   useEffect(() => setFiles(null), [workspaceId])
 
+  // Again every minute too, because what was merged meanwhile leaves the changes.
   // biome-ignore lint/correctness/useExhaustiveDependencies: `version` is what makes it read the changes again
   useEffect(() => {
     let gone = false
-    state.client.request('workspace.changes', { id: workspaceId }).then(
-      (changes) => {
-        if (gone) return
-        setFiles(changes.files)
-        setProblem(null)
-      },
-      (error: unknown) => !gone && setProblem(messageOf(error)),
-    )
+    const read = () =>
+      state.client.request('workspace.changes', { id: workspaceId }).then(
+        (changes) => {
+          if (gone) return
+          setFiles(changes.files)
+          setProblem(null)
+        },
+        (error: unknown) => !gone && setProblem(messageOf(error)),
+      )
+    void read()
+    const timer = setInterval(read, CHANGES_EVERY_MS)
     return () => {
       gone = true
+      clearInterval(timer)
     }
   }, [state, workspaceId, version])
 

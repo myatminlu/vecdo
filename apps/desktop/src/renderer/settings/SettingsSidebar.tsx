@@ -74,7 +74,7 @@ export function SettingsSidebar({
         key: project.id,
         name: project.name,
         icon: project.git ? iconRepository : iconFolder,
-        page: null,
+        page: `project:${project.id}` as const,
       })),
     },
   ]
