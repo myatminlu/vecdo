@@ -101,7 +101,11 @@ export function Sidebar({
           <span className={styles.menuName}>Accounts</span>
           <span className={styles.count}>{data.accounts.length}</span>
         </button>
-        <button type="button" className={styles.menuRow} title={LATER}>
+        <button
+          type="button"
+          className={`${styles.menuRow} ${route.kind === 'settings' && route.page === 'skills' ? styles.selected : ''}`}
+          onClick={() => onRoute({ kind: 'settings', page: 'skills' })}
+        >
           <Icon src={iconSkills} />
           <span className={styles.menuName}>Skills and tools</span>
           {tools !== null && <span className={styles.count}>{tools}</span>}

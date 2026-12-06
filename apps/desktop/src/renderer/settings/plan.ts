@@ -5,6 +5,7 @@ import {
   dollars,
   FAMILY_NAMES,
   type Family,
+  type McpServer,
   type Model,
   type Settings,
 } from '@vecdo/protocol'
@@ -12,7 +13,7 @@ import {
 // What the Settings pages show, without React, so that tests can check them.
 
 /** The pages of Settings that are there. The others of the sidebar come later. */
-export type SettingsPage = 'general' | 'agents' | 'when'
+export type SettingsPage = 'general' | 'agents' | 'skills' | 'when'
 
 /** A tab of the Agents page: the logins of one agent, or every API key. */
 export type AgentTab = Family | 'keys'
@@ -135,3 +136,58 @@ export function withoutDefault(settings: Settings, family: Family): Settings['de
   const { [family]: _gone, ...rest } = settings.defaults
   return rest
 }
+
+/** A command line as its words, like a shell splits it: spaces apart, quotes keep spaces in a word. */
+export function splitCommand(line: string): string[] {
+  const words: string[] = []
+  let word = ''
+  let quote: string | null = null
+  let started = false
+  for (const letter of line.trim()) {
+    if (quote) {
+      if (letter === quote) quote = null
+      else word += letter
+    } else if (letter === '"' || letter === "'") {
+      quote = letter
+      started = true
+    } else if (/\s/.test(letter)) {
+      if (started || word) words.push(word)
+      word = ''
+      started = false
+    } else word += letter
+  }
+  if (started || word) words.push(word)
+  return words
+}
+
+/** A header like "Authorization: Bearer abc" as its name and value, `null` when it does not look like one. */
+export function headerOf(line: string): [string, string] | null {
+  const [, name, value] = /^([\w-]+):\s*(.+)$/.exec(line.trim()) ?? []
+  return name && value ? [name, value] : null
+}
+
+/** What a server says next to its name, and whether it is connected. */
+export function serverStatus(server: McpServer): { text: string; connected: boolean } {
+  switch (server.status) {
+    case 'connected':
+      return { text: 'Connected', connected: true }
+    case 'login':
+      return { text: 'Sign in needed', connected: false }
+    case 'waiting':
+      return { text: 'Connecting…', connected: false }
+    case 'failed':
+      return { text: 'Not connected', connected: false }
+  }
+}
+
+/** Like "5 tools, 2 ask first". */
+export function toolsNote(server: McpServer): string {
+  const count = server.tools.length
+  const asking = server.tools.filter((tool) => tool.asks).length
+  const tools = count === 1 ? '1 tool' : `${count} tools`
+  return asking > 0 ? `${tools}, ${asking} ask first` : tools
+}
+
+/** The name of a tool as the server calls it, without the name of the server that agents see in front of it. */
+export const toolName = (server: McpServer, name: string) =>
+  name.startsWith(`${server.name}__`) ? name.slice(server.name.length + 2) : name

@@ -1,0 +1,337 @@
+import type { McpServer, Skill } from '@vecdo/protocol'
+import { useEffect, useRef, useState } from 'react'
+import dotConnected from '../assets/dot-connected.svg'
+import iconChevronDown from '../assets/icon-chevron-down-14.svg'
+import iconNext from '../assets/icon-next.svg'
+import { bridge } from '../engine.ts'
+import { Button, Icon } from '../parts/parts.tsx'
+import type { EngineData, EngineState } from '../state/engine-state.ts'
+import page from './page.module.css'
+import { headerOf, serverStatus, shortPath, splitCommand, toolName, toolsNote } from './plan.ts'
+import { FixedValue, SettingsHeading, SettingsList, SettingsRow } from './rows.tsx'
+import styles from './SkillsPage.module.css'
+
+const messageOf = (error: unknown) => (error instanceof Error ? error.message : String(error))
+
+/** How many skills show before "Show all". Some people have many. */
+const FEW_SKILLS = 8
+
+/**
+ * Skills and tools: the skills every agent reads, and the MCP servers whose tools every agent gets through the engine,
+ * with a login only once. Not drawn in the design; made of the parts of Settings.
+ */
+export function SkillsPage({ state, data }: { state: EngineState; data: EngineData }) {
+  const { client } = state
+  const [projectSkills, setProjectSkills] = useState<{ project: string; skill: Skill }[]>([])
+  const [opened, setOpened] = useState<string | null>(null)
+  const [adding, setAdding] = useState(false)
+  const [problem, setProblem] = useState<string | null>(null)
+  const [allSkills, setAllSkills] = useState(false)
+
+  // The skills in .agents/skills of each project, besides those for every project.
+  useEffect(() => {
+    let gone = false
+    Promise.all(
+      data.projects.map((project) =>
+        client.request('skill.list', { projectId: project.id }).then(
+          (skills) =>
+            skills.filter((skill) => skill.scope === 'project').map((skill) => ({ project: project.name, skill })),
+          () => [],
+        ),
+      ),
+    ).then((lists) => !gone && setProjectSkills(lists.flat()))
+    return () => {
+      gone = true
+    }
+  }, [client, data.projects])
+
+  const skills = [...(data.skills ?? []).map((skill) => ({ project: null as string | null, skill })), ...projectSkills]
+
+  return (
+    <div className={page.page}>
+      <div className={page.content}>
+        <h1 className={page.title}>Skills and tools</h1>
+        <p className={page.intro}>
+          Every agent on every account gets the same skills and the same tools. Agents do not see the MCP servers in the
+          settings of a CLI or an account, only those here.
+        </p>
+
+        <SettingsHeading
+          title="MCP servers"
+          note={`${data.servers.length}`}
+          action={
+            <Button look="secondary" onClick={() => setAdding(true)} disabled={adding}>
+              Add server
+            </Button>
+          }
+        />
+        <SettingsList label="MCP servers">
+          {adding && <AddServer state={state} onDone={() => setAdding(false)} />}
+          {!adding && data.servers.length === 0 && (
+            <p className={styles.empty}>
+              No MCP servers yet. Every agent on every account gets the tools of those you add.
+            </p>
+          )}
+          {data.servers.map((server) => (
+            <ServerRow
+              key={server.id}
+              state={state}
+              server={server}
+              open={opened === server.id}
+              onToggle={() => setOpened(opened === server.id ? null : server.id)}
+              onProblem={setProblem}
+            />
+          ))}
+        </SettingsList>
+        {problem && <p className={page.problem}>{problem}</p>}
+
+        <SettingsHeading title="Tools of Vecdo" />
+        <SettingsList>
+          <SettingsRow
+            name="search_history"
+            detail="Finds what was asked, answered and decided in the other tasks of a project."
+            control={<FixedValue>Always on</FixedValue>}
+          />
+        </SettingsList>
+        <SettingsHeading title="Skills" note={`${skills.length}`} />
+        <SettingsList label="Skills">
+          {data.skills === null && <p className={styles.empty}>Looking for skills…</p>}
+          {data.skills !== null && skills.length === 0 && (
+            <p className={styles.empty}>
+              No skills yet. A folder with a SKILL.md in ~/.agents/skills is a skill for every project, and one in
+              .agents/skills of a repository is one for that project.
+            </p>
+          )}
+          {(allSkills ? skills : skills.slice(0, FEW_SKILLS)).map(({ project, skill }) => (
+            <SettingsRow
+              key={skill.path}
+              name={skill.name}
+              detail={skill.description}
+              control={<FixedValue>{project ?? 'All projects'}</FixedValue>}
+            />
+          ))}
+          {!allSkills && skills.length > FEW_SKILLS && (
+            <button type="button" className={styles.more} onClick={() => setAllSkills(true)}>
+              Show all {skills.length} skills
+            </button>
+          )}
+        </SettingsList>
+      </div>
+    </div>
+  )
+}
+
+/** One MCP server, and its tools and buttons while it is open. */
+function ServerRow({
+  state,
+  server,
+  open,
+  onToggle,
+  onProblem,
+}: {
+  state: EngineState
+  server: McpServer
+  open: boolean
+  onToggle: () => void
+  onProblem: (problem: string | null) => void
+}) {
+  const { client } = state
+  const [busy, setBusy] = useState<string | null>(null)
+  const [sure, setSure] = useState(false)
+  const status = serverStatus(server)
+
+  // biome-ignore lint/correctness/useExhaustiveDependencies: closing it forgets a half-done remove
+  useEffect(() => setSure(false), [open])
+
+  const act = async (name: string, work: () => Promise<unknown>) => {
+    setBusy(name)
+    onProblem(null)
+    try {
+      await work()
+    } catch (error) {
+      onProblem(messageOf(error))
+    } finally {
+      setBusy(null)
+    }
+  }
+
+  return (
+    <div className={open ? styles.serverOpen : styles.server}>
+      <button type="button" className={styles.serverHead} aria-expanded={open} onClick={onToggle}>
+        <span className={styles.serverText}>
+          <span className={styles.serverName}>{server.name}</span>
+          <span className={styles.serverDetail} title={server.command?.join(' ') ?? server.url ?? ''}>
+            {server.command?.map((word) => shortPath(word, bridge?.home ?? null)).join(' ') ?? server.url}
+          </span>
+        </span>
+        <span className={styles.status}>
+          {status.connected ? (
+            <img src={dotConnected} width={7} height={7} alt="" />
+          ) : (
+            <span className={styles.dotOff} />
+          )}
+          <span className={styles.statusText}>{status.text}</span>
+        </span>
+        <span className={styles.tools}>{server.status === 'connected' ? toolsNote(server) : ''}</span>
+        <Icon src={open ? iconChevronDown : iconNext} size={14} />
+      </button>
+      {open && (
+        <div className={styles.details}>
+          {server.error && <p className={styles.error}>{server.error}</p>}
+          {server.tools.map((tool) => (
+            <div key={tool.name} className={styles.tool}>
+              <span className={styles.toolName}>{toolName(server, tool.name)}</span>
+              <span className={styles.toolDetail} title={tool.description}>
+                {tool.description}
+              </span>
+              {tool.asks && <span className={styles.asks}>Asks first</span>}
+            </div>
+          ))}
+          <div className={styles.buttons}>
+            {server.url && (
+              <Button
+                look="secondary"
+                disabled={busy !== null}
+                onClick={() => void act('login', () => client.request('mcp.login', { id: server.id }))}
+              >
+                {busy === 'login'
+                  ? 'Waiting for the browser…'
+                  : server.status === 'login'
+                    ? 'Sign in'
+                    : 'Sign in again'}
+              </Button>
+            )}
+            <span className={styles.space} />
+            <button
+              type="button"
+              className={styles.remove}
+              disabled={busy !== null}
+              onClick={() => {
+                if (!sure) return setSure(true)
+                void act('remove', () => client.request('mcp.remove', { id: server.id }))
+              }}
+            >
+              {sure ? 'Remove: are you sure?' : 'Remove server'}
+            </button>
+          </div>
+        </div>
+      )}
+    </div>
+  )
+}
+
+/** Adds an MCP server: a program that the engine starts, or the address of one that runs elsewhere. */
+function AddServer({ state, onDone }: { state: EngineState; onDone: () => void }) {
+  const [name, setName] = useState('')
+  const [way, setWay] = useState<'program' | 'address'>('program')
+  const [command, setCommand] = useState('')
+  const [address, setAddress] = useState('')
+  const [header, setHeader] = useState('')
+  const [busy, setBusy] = useState(false)
+  const [problem, setProblem] = useState<string | null>(null)
+  // Made once, so that adding again after a failure adds nothing twice.
+  const id = useRef(crypto.randomUUID())
+
+  const add = async () => {
+    setProblem(null)
+    const words = splitCommand(command)
+    const parsed = header.trim() ? headerOf(header) : null
+    if (header.trim() && !parsed) return setProblem('A header looks like "Name: value".')
+    if (way === 'program' && words.length === 0) return setProblem('Say the command that starts the server.')
+    if (way === 'address' && !address.trim()) return setProblem('Say the address of the server.')
+    setBusy(true)
+    try {
+      await state.client.request('mcp.add', {
+        id: id.current,
+        name: name.trim(),
+        ...(way === 'program'
+          ? { command: words }
+          : { url: address.trim(), ...(parsed ? { headers: Object.fromEntries([parsed]) } : {}) }),
+      })
+      onDone()
+    } catch (error) {
+      setProblem(messageOf(error))
+      id.current = crypto.randomUUID()
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  return (
+    <form
+      className={styles.add}
+      onSubmit={(event) => {
+        event.preventDefault()
+        void add()
+      }}
+    >
+      <label className={styles.field}>
+        <span className={styles.label}>Name</span>
+        <input
+          className={styles.input}
+          placeholder="browser"
+          value={name}
+          // biome-ignore lint/a11y/noAutofocus: the form opens to be filled in
+          autoFocus
+          onChange={(event) => setName(event.target.value)}
+        />
+      </label>
+      <fieldset className={styles.ways} aria-label="What it is">
+        {(['program', 'address'] as const).map((each) => (
+          <button
+            key={each}
+            type="button"
+            aria-pressed={way === each}
+            className={way === each ? styles.waySelected : styles.way}
+            onClick={() => setWay(each)}
+          >
+            {each === 'program' ? 'A program' : 'An address'}
+          </button>
+        ))}
+      </fieldset>
+      {way === 'program' ? (
+        <label className={styles.field}>
+          <span className={styles.label}>Command</span>
+          <input
+            className={styles.inputCode}
+            placeholder="npx -y chrome-devtools-mcp@latest"
+            value={command}
+            onChange={(event) => setCommand(event.target.value)}
+          />
+        </label>
+      ) : (
+        <>
+          <label className={styles.field}>
+            <span className={styles.label}>Address</span>
+            <input
+              className={styles.inputCode}
+              placeholder="https://mcp.example.com/mcp"
+              value={address}
+              onChange={(event) => setAddress(event.target.value)}
+            />
+          </label>
+          <label className={styles.field}>
+            <span className={styles.label}>Header</span>
+            <input
+              className={styles.inputCode}
+              type="password"
+              placeholder="Authorization: Bearer … (kept in the keychain)"
+              value={header}
+              onChange={(event) => setHeader(event.target.value)}
+            />
+          </label>
+        </>
+      )}
+      {problem && <p className={styles.error}>{problem}</p>}
+      <div className={styles.buttons}>
+        <span className={styles.space} />
+        <Button look="ghost" onClick={onDone} disabled={busy}>
+          Cancel
+        </Button>
+        <Button type="submit" disabled={busy || !name.trim()}>
+          {busy ? 'Adding…' : 'Add server'}
+        </Button>
+      </div>
+    </form>
+  )
+}

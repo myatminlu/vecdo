@@ -1,0 +1,229 @@
+/* Skills and tools: the parts of Settings, with servers that open like the accounts of the Agents page. */
+.more {
+  composes: uiMedium soft from "../type.module.css";
+  height: 44px;
+  padding: 0 16px;
+  border: none;
+  background: transparent;
+  text-align: left;
+}
+
+.more:hover {
+  background: color-mix(in srgb, var(--bg-raised) 70%, transparent);
+  color: var(--text-main);
+}
+
+.empty {
+  composes: ui quiet from "../type.module.css";
+  padding: 16px;
+}
+
+.server {
+  display: flex;
+  flex-direction: column;
+}
+
+.serverOpen {
+  composes: server;
+  background: var(--bg-raised);
+}
+
+.serverHead {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  width: 100%;
+  height: 54px;
+  padding: 0 16px;
+  border: none;
+  background: transparent;
+  text-align: left;
+}
+
+.server:not(.serverOpen) .serverHead:hover {
+  background: color-mix(in srgb, var(--bg-raised) 70%, transparent);
+}
+
+.serverText {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.serverName {
+  composes: uiStrong main cut from "../type.module.css";
+}
+
+.serverDetail {
+  composes: code quiet cut from "../type.module.css";
+}
+
+.status {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 130px;
+}
+
+.statusText {
+  composes: ui soft from "../type.module.css";
+  white-space: nowrap;
+}
+
+.dotOff {
+  flex: none;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--text-quiet);
+}
+
+.tools {
+  composes: ui quiet cut from "../type.module.css";
+  flex: none;
+  width: 150px;
+}
+
+/* The tools of an opened server, like Settings / Detail. */
+.details {
+  display: flex;
+  flex-direction: column;
+  padding: 2px 16px 14px 16px;
+}
+
+.tool {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  height: 36px;
+  border-top: 1px solid var(--line-card);
+}
+
+.toolName {
+  composes: code main from "../type.module.css";
+  flex: none;
+  width: 200px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.toolDetail {
+  composes: ui quiet cut from "../type.module.css";
+  flex: 1;
+}
+
+.asks {
+  composes: meta from "../type.module.css";
+  flex: none;
+  color: var(--status-waiting);
+}
+
+.error {
+  composes: meta from "../type.module.css";
+  padding: 8px 0;
+  color: var(--status-danger);
+}
+
+.buttons {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding-top: 12px;
+  border-top: 1px solid var(--line-card);
+}
+
+.space {
+  flex: 1;
+}
+
+.remove {
+  composes: uiMedium from "../type.module.css";
+  flex: none;
+  height: 30px;
+  padding: 0 12px;
+  border: none;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--status-danger);
+  white-space: nowrap;
+}
+
+.remove:disabled {
+  opacity: 0.4;
+}
+
+.remove:hover:enabled {
+  background: color-mix(in srgb, var(--status-danger) 12%, transparent);
+}
+
+/* Add server */
+.add {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 16px;
+  background: var(--bg-raised);
+}
+
+.field {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+
+.label {
+  composes: ui quiet from "../type.module.css";
+  flex: none;
+  width: 90px;
+}
+
+.input {
+  composes: ui main from "../type.module.css";
+  flex: 1;
+  min-width: 0;
+  height: 32px;
+  padding: 0 10px;
+  border: 1px solid var(--line-card);
+  border-radius: 8px;
+  outline: none;
+  background: var(--bg-window);
+}
+
+.input:focus {
+  border-color: var(--line-focus);
+}
+
+.input::placeholder {
+  color: var(--text-quiet);
+}
+
+.inputCode {
+  composes: input;
+  font: 400 12px / 18px var(--font-code);
+}
+
+.ways {
+  display: flex;
+  gap: 6px;
+  margin: 0;
+  padding: 0 0 0 102px;
+  border: none;
+}
+
+/* Like the filter of the Decision Box. */
+.way {
+  composes: ui soft from "../type.module.css";
+  height: 28px;
+  padding: 0 10px;
+  border: 1px solid transparent;
+  border-radius: 14px;
+  background: var(--bg-control);
+}
+
+.waySelected {
+  composes: way;
+  border-color: var(--line-focus);
+}

@@ -1,4 +1,4 @@
-import type { Account, Chat, Settings } from '@vecdo/protocol'
+import type { Account, Chat, McpServer, Settings } from '@vecdo/protocol'
 import { expect, test } from 'vitest'
 import {
   accountsOf,
@@ -6,11 +6,16 @@ import {
   defaultLabel,
   detailsOf,
   effortLabel,
+  headerOf,
   headingNote,
   modelsOf,
   secondLine,
+  serverStatus,
   shortPath,
+  splitCommand,
   statusOf,
+  toolName,
+  toolsNote,
   withoutDefault,
   workingOn,
 } from '../src/renderer/settings/plan.ts'
@@ -113,4 +118,31 @@ test('"Model for new tasks" shows what is chosen, or that the CLI chooses', () =
   expect(effortLabel(chosen, 'claude')).toBe('High')
   expect(effortLabel(chosen, 'codex')).toBe('Model default')
   expect(withoutDefault(chosen, 'claude')).toEqual({ codex: { model: 'gpt', effort: null } })
+})
+
+test('a command line splits like in a shell, and a header into its name and value', () => {
+  expect(splitCommand(' npx -y  chrome-devtools-mcp@latest ')).toEqual(['npx', '-y', 'chrome-devtools-mcp@latest'])
+  expect(splitCommand(`node "my server.js" --name 'a b' ""`)).toEqual(['node', 'my server.js', '--name', 'a b', ''])
+  expect(splitCommand('   ')).toEqual([])
+  expect(headerOf('Authorization: Bearer abc')).toEqual(['Authorization', 'Bearer abc'])
+  expect(headerOf('no colon')).toBeNull()
+})
+
+test('a server says if it is connected, and how many tools it has and how many ask first', () => {
+  const server = (fields: Partial<McpServer>): McpServer => ({
+    ...{ id: 'm', name: 'notes', command: ['node', 'notes.js'], url: null, headers: [], status: 'connected' },
+    ...{ error: null, createdAt: 0, tools: [] },
+    ...fields,
+  })
+  const tools = [
+    { name: 'notes__read_notes', description: 'Reads', asks: false },
+    { name: 'notes__delete_notes', description: 'Deletes', asks: true },
+  ]
+  expect(serverStatus(server({}))).toEqual({ text: 'Connected', connected: true })
+  expect(serverStatus(server({ status: 'login' })).text).toBe('Sign in needed')
+  expect(serverStatus(server({ status: 'failed' })).text).toBe('Not connected')
+  expect(toolsNote(server({ tools }))).toBe('2 tools, 1 ask first')
+  expect(toolsNote(server({ tools: tools.slice(0, 1) }))).toBe('1 tool')
+  expect(toolName(server({}), 'notes__read_notes')).toBe('read_notes')
+  expect(toolName(server({}), 'other')).toBe('other')
 })
