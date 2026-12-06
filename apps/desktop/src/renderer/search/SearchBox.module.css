@@ -1,0 +1,131 @@
+/* Search: like the menus, 640 wide, near the top of the window, over the dimmed app. */
+.dim {
+  position: fixed;
+  inset: 0;
+  z-index: 20;
+  display: flex;
+  align-items: flex-start;
+  justify-content: center;
+  padding-top: 96px;
+  background: rgb(0 0 0 / 0.4);
+}
+
+.box {
+  display: flex;
+  flex-direction: column;
+  width: 640px;
+  max-width: calc(100vw - 48px);
+  max-height: min(560px, calc(100vh - 160px));
+  padding: 8px;
+  border: 1px solid var(--line-card);
+  border-radius: 14px;
+  background: var(--bg-raised);
+  box-shadow: 0 24px 60px rgb(0 0 0 / 0.6);
+}
+
+/* Search field, a little larger than in a menu. */
+.field {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  height: 40px;
+  padding: 0 12px;
+  border: 1px solid var(--line-card);
+  border-radius: 10px;
+  cursor: text;
+}
+
+.field:focus-within {
+  border-color: var(--line-focus);
+}
+
+.input {
+  composes: reading main from "../type.module.css";
+  flex: 1;
+  min-width: 0;
+  padding: 0;
+  border: none;
+  outline: none;
+  background: transparent;
+}
+
+.input::placeholder {
+  color: var(--text-quiet);
+}
+
+.rows {
+  min-height: 0;
+  padding-top: 4px;
+  overflow-y: auto;
+}
+
+/* Menu / Section heading */
+.heading {
+  composes: meta quiet from "../type.module.css";
+  padding: 10px 10px 4px;
+}
+
+.note {
+  composes: ui quiet from "../type.module.css";
+  padding: 12px 10px;
+}
+
+/* A row like Menu / Place, with a second line for the words of a message. */
+.row {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  width: 100%;
+  min-height: 34px;
+  padding: 7px 10px;
+  border: none;
+  border-radius: 8px;
+  background: transparent;
+  text-align: left;
+}
+
+.rowHighlighted {
+  composes: row;
+  background: var(--bg-control);
+}
+
+.row > img {
+  margin-top: 2px;
+}
+
+.text {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.top {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-width: 0;
+}
+
+.name {
+  composes: uiMedium main cut from "../type.module.css";
+  flex: 1;
+}
+
+.detail {
+  composes: meta quiet from "../type.module.css";
+  flex: none;
+  white-space: nowrap;
+}
+
+.line {
+  composes: meta soft cut from "../type.module.css";
+}
+
+/* The words that were searched for. */
+.hit {
+  color: var(--text-main);
+  font-weight: 500;
+}

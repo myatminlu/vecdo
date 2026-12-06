@@ -701,6 +701,36 @@ export const McpServer = z.object({
 })
 export type McpServer = z.infer<typeof McpServer>
 
+/** A message or a decision of a task that has all the words of a search. */
+export const FoundMessage = z.object({
+  chatId: Id,
+  workspaceId: Id,
+  /** What the user asked, what the agent answered at the end of a turn, or a decision with its answer. */
+  what: z.enum(['asked', 'answered', 'decided']),
+  /** The words around the first one that was searched for. */
+  text: z.string(),
+  at: z.int(),
+})
+export type FoundMessage = z.infer<typeof FoundMessage>
+
+/** The words of a search: up to ten, without empty ones. */
+export const searchWords = (query: string) => query.split(/\s+/).filter(Boolean).slice(0, 10)
+
+/** Up to `length` letters of `text` on one line, around the first of `words` in it, with "…" where it is cut. */
+export function excerpt(text: string, words: string[], length = 160): string {
+  const line = text.replace(/\s+/g, ' ').trim()
+  if (line.length <= length) return line
+  const lower = line.toLowerCase()
+  const at = words.map((word) => lower.indexOf(word.toLowerCase())).find((index) => index >= 0) ?? 0
+  const start = Math.max(0, Math.min(at - Math.floor(length / 3), line.length - length))
+  const end = start + length
+  // Whole words only: a word that the cut halves is left out.
+  let piece = line.slice(start, end)
+  if (start > 0) piece = piece.replace(/^\S*\s/, '')
+  if (end < line.length) piece = piece.replace(/\s\S*$/, '')
+  return `${start > 0 ? '…' : ''}${piece.trim()}${end < line.length ? '…' : ''}`
+}
+
 /** A command that tells whether the work is good, like the tests. Run by the engine, not by the agent. */
 export const Check = z.object({
   name: z.string().trim().min(1).max(100),
@@ -874,6 +904,14 @@ export const methods = {
   'chat.list': { params: z.object({ workspaceId: Id.optional() }), result: z.array(Chat) },
   /** Gives a chat another title, for the sidebar. The branch and folder of its task stay as they are. */
   'chat.rename': { params: z.object({ id: Id, title: Name }), result: Chat },
+  /**
+   * What was asked, answered or decided in the tasks, with all the words of `query`, the newest first. In one project, or
+   * in all without `projectId`.
+   */
+  'chat.search': {
+    params: z.object({ query: z.string().trim().min(1).max(200), projectId: Id.optional() }),
+    result: z.array(FoundMessage),
+  },
   /** Sends every event after `afterSeq`, then keeps sending new ones. */
   'chat.watch': { params: z.object({ chatId: Id, afterSeq: z.int().min(0) }), result: z.object({}) },
   'turn.start': {

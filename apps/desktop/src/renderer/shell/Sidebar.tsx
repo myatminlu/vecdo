@@ -42,6 +42,7 @@ export function Sidebar({
   macOS,
   onRoute,
   onAddProject,
+  onSearch,
 }: {
   data: EngineData
   tasks: Task[]
@@ -49,6 +50,7 @@ export function Sidebar({
   macOS: boolean
   onRoute: (route: Route) => void
   onAddProject: () => void
+  onSearch: () => void
 }) {
   const [closed, setClosed] = useState(readClosed)
   const [projectsOpen, setProjectsOpen] = useState(true)
@@ -73,7 +75,12 @@ export function Sidebar({
       </div>
 
       <div className={styles.mainMenu}>
-        <button type="button" className={styles.search} title={LATER}>
+        <button
+          type="button"
+          className={styles.search}
+          title={macOS ? 'Search (⌘K)' : 'Search (Ctrl+K)'}
+          onClick={onSearch}
+        >
           <Icon src={iconSearch} />
           <span className={styles.searchText}>Search</span>
         </button>

@@ -18,6 +18,7 @@ import {
   type Project,
   RequestError,
   Settings,
+  searchWords,
   type Turn,
   type TurnEvent,
   type Workspace,
@@ -48,6 +49,8 @@ export type StoredMcpServer = typeof mcpServers.$inferSelect
 
 /** Something said or decided in a task, found by `searchHistory`. */
 export interface Found {
+  chatId: string
+  workspaceId: string
   task: string
   branch: string
   at: number
@@ -755,22 +758,23 @@ export class Store {
   }
 
   /**
-   * What was asked, answered or decided in the tasks of a project, with all the words in it. The newest first, without
-   * the turn that asks.
+   * What was asked, answered or decided in the tasks of a project, or of all with `projectId` null, with all the words in
+   * it. The newest first, without the turn that asks, when one asks.
    */
-  searchHistory(projectId: string, query: string, limit: number, besides: string): Found[] {
-    const words = query.split(/\s+/).filter(Boolean).slice(0, 10)
+  searchHistory(projectId: string | null, query: string, limit: number, besides: string | null): Found[] {
+    const words = searchWords(query)
     if (words.length === 0) return []
     const pattern = (word: string) => `%${word.replace(/[\\%_]/g, '\\$&')}%`
     const all = (column: Parameters<typeof like>[0]) =>
       and(...words.map((word) => sql`${column} like ${pattern(word)} escape '\\'`))
-    const ofProject = eq(workspaces.projectId, projectId)
+    const ofProject = projectId === null ? undefined : eq(workspaces.projectId, projectId)
+    const notAsking = besides === null ? undefined : sql`${turns.id} != ${besides}`
     const turnRows = this.#db
       .select({ turn: turns, workspace: workspaces })
       .from(turns)
       .innerJoin(chats, eq(turns.chatId, chats.id))
       .innerJoin(workspaces, eq(chats.workspaceId, workspaces.id))
-      .where(and(ofProject, sql`${turns.id} != ${besides}`, or(all(turns.text), all(turns.result))))
+      .where(and(ofProject, notAsking, or(all(turns.text), all(turns.result))))
       .orderBy(desc(turns.createdAt))
       .limit(limit)
       .all()
@@ -783,17 +787,22 @@ export class Store {
       .orderBy(desc(decisions.createdAt))
       .limit(limit)
       .all()
-    const task = ({ name, branch }: typeof workspaces.$inferSelect) => ({ task: name, branch })
+    const task = ({ id, name, branch }: typeof workspaces.$inferSelect, chatId: string) => ({
+      chatId,
+      workspaceId: id,
+      task: name,
+      branch,
+    })
     const hasAll = (text: string | null) => words.every((word) => text?.toLowerCase().includes(word.toLowerCase()))
     return [
       ...turnRows.flatMap(({ turn, workspace }) => [
         ...(hasAll(turn.text)
-          ? [{ ...task(workspace), at: turn.createdAt, what: 'asked' as const, text: turn.text }]
+          ? [{ ...task(workspace, turn.chatId), at: turn.createdAt, what: 'asked' as const, text: turn.text }]
           : []),
         ...(hasAll(turn.result)
           ? [
               {
-                ...task(workspace),
+                ...task(workspace, turn.chatId),
                 at: turn.endedAt ?? turn.createdAt,
                 what: 'answered' as const,
                 text: turn.result ?? '',
@@ -802,7 +811,7 @@ export class Store {
           : []),
       ]),
       ...decisionRows.map(({ decision, workspace }) => ({
-        ...task(workspace),
+        ...task(workspace, decision.chatId),
         at: decision.answeredAt ?? decision.createdAt,
         what: 'decided' as const,
         text: `${decision.title} → ${decision.answer}`,
