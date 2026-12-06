@@ -95,7 +95,7 @@ test('starting turns the ticked logins into accounts and the ticked folders into
   const choices = {
     agents: [{ ...claude, label: '  Work ' }, { ...codex, use: false }, antigravity],
     projects: [{ ...shop, path: temporaryRepository() }, blog],
-    askBefore: { push: false, publish: true },
+    askBefore: { push: false, publish: true, branch: false },
   }
   await startUsing(client, choices)
   // Pressing Start again does not add anything twice.
@@ -104,7 +104,7 @@ test('starting turns the ticked logins into accounts and the ticked folders into
     { id: claude.id, family: 'claude', label: 'Work', home: null },
   ])
   expect(await client.request('project.list', {})).toMatchObject([{ id: shop.id, git: true }])
-  expect((await client.request('settings.get', {})).askBefore).toEqual({ push: false, publish: true })
+  expect((await client.request('settings.get', {})).askBefore).toEqual({ push: false, publish: true, branch: false })
 })
 
 test('signing in makes an account of the login, which goes away again when it is unticked', async () => {
@@ -118,7 +118,7 @@ test('signing in makes an account of the login, which goes away again when it is
   await startUsing(client, {
     agents: [{ ...signed, use: false }],
     projects: [],
-    askBefore: { push: true, publish: true },
+    askBefore: { push: true, publish: true, branch: false },
   })
   expect(await client.request('account.list', {})).toEqual([])
 })

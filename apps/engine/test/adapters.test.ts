@@ -379,12 +379,15 @@ test.each(['claude', 'codex', 'antigravity'] as const)(
     const asked = answering(client, 'Allow', 'Not before Monday', "Don't allow")
     expect((await say(id, 'run npm test && rm -rf dist')).text).toBe('it ran')
     expect(asked).toHaveLength(0)
+    // A push of its own branch needs no question, one to main does.
     expect((await say(id, 'run git push')).text).toBe('it ran')
-    expect(asked[0]).toMatchObject({ category: 'push', title: 'Push to the server?', detail: 'git push' })
-    const refused = (await say(id, 'run git push')).text
+    expect(asked).toHaveLength(0)
+    expect((await say(id, 'run git push origin main')).text).toBe('it ran')
+    expect(asked[0]).toMatchObject({ category: 'push', title: 'Push to the server?', detail: 'git push origin main' })
+    const refused = (await say(id, 'run git push origin main')).text
     expect(refused).toContain('The user did not allow this. They said: Not before Monday')
     expect(refused).not.toContain('Nothing of this command has run')
-    const together = (await say(id, 'run git commit -m Price && git push')).text
+    const together = (await say(id, 'run git commit -m Price && git push origin main')).text
     expect(together).toContain('Nothing of this command has run. Run its other parts without it.')
   },
 )
@@ -404,8 +407,8 @@ test('a permission for the task is not asked again, and does not count for somet
   const { client, account, say } = await setup()
   const id = await account('claude', 'one')
   const asked = answering(client, 'Allow for this task', "Don't allow", "Don't allow")
-  expect((await say(id, 'run git push')).text).toBe('it ran')
-  expect((await say(id, 'run git push origin HEAD')).text).toBe('it ran')
+  expect((await say(id, 'run git push origin main')).text).toBe('it ran')
+  expect((await say(id, 'run git push -u origin main')).text).toBe('it ran')
   expect(asked).toHaveLength(1)
   // The same question, not everything of its kind: merging is not pushing.
   expect((await say(id, 'run gh pr merge 3')).text).toContain('did not allow')
@@ -417,7 +420,7 @@ test('a permission for the task is not asked again, and does not count for somet
 test('a decision is open until the task ends, and can be answered once', async () => {
   const { client, account, chat } = await setup()
   const accountId = await account('claude', 'one')
-  const turn = { id: randomUUID(), chatId: chat.id, accountId, model: 'any', text: 'run git push' }
+  const turn = { id: randomUUID(), chatId: chat.id, accountId, model: 'any', text: 'run git push origin main' }
   await client.request('turn.start', turn)
   const waiting = () => client.request('decision.list', { status: 'waiting' })
   const [decision] = await vi.waitFor(async () => {

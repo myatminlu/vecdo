@@ -245,17 +245,22 @@ export function describeTakenOut({ written, removed }: { written: string[]; remo
   return lines.filter(Boolean).join('\n')
 }
 
-/** When agents ask the user first. For the terminal and the screen. */
-export function describeAsking(askBefore: Settings['askBefore']): string {
+/** When agents ask the user first, and how long a question waits. For the terminal and the screen. */
+export function describeAsking({ askBefore, answerAfter }: Pick<Settings, 'askBefore' | 'answerAfter'>): string {
   const line = (on: boolean, what: string, key: string) =>
     on
       ? `They ask before ${what}. ${dim(`Turn it off: vecdo ask ${key} off`)}`
       : `They do not ask before ${what}. ${dim(`Turn it on: vecdo ask ${key} on`)}`
+  const minutes = answerAfter === 1 ? '1 minute' : `${answerAfter} minutes`
   return [
     'Agents always ask before they delete files, data or git history, spend money, read a password from the keychain,',
     'or use a tool that may change something.',
-    line(askBefore.push, 'pushing, merging or deploying', 'push'),
+    line(askBefore.push, 'pushing to other branches, merging or deploying', 'push'),
     line(askBefore.publish, 'publishing', 'publish'),
+    line(askBefore.branch, 'pushing their own branch or opening its pull request', 'branch'),
+    answerAfter
+      ? `A question waits ${minutes}, then the agent goes on with what it recommends. ${dim('Never: vecdo ask after never')}`
+      : `A question waits until you answer. ${dim('To go on with what the agent recommends after a while: vecdo ask after 15')}`,
   ].join('\n')
 }
 

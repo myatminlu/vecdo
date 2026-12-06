@@ -148,6 +148,13 @@ export function reviewerChoices(accounts: Account[]): { account: Account; models
     .map((account) => ({ account, models: account.info?.models ?? [] }))
 }
 
+/** What "Go on with what the agent recommends after" offers, in minutes. `null`: a question waits for the user. */
+export const ANSWER_AFTER = [null, 5, 15, 30, 60] as const
+
+/** Like "15 minutes", or "Never". */
+export const answerAfterLabel = (minutes: number | null) =>
+  minutes === null ? 'Never' : minutes === 1 ? '1 minute' : `${minutes} minutes`
+
 /** "Model for new tasks" without the agent's own entry, so that the CLI chooses again. */
 export function withoutDefault(settings: Settings, family: Family): Settings['defaults'] {
   const { [family]: _gone, ...rest } = settings.defaults

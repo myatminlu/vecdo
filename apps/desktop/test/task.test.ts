@@ -2,7 +2,7 @@ import type { ChatEvent, Decision, TurnEvent } from '@vecdo/protocol'
 import { PERMISSION } from '@vecdo/protocol'
 import { expect, test } from 'vitest'
 import { MOST_TABS, withoutTab, withTab } from '../src/renderer/shell/plan.ts'
-import { lookOf } from '../src/renderer/task/decisions.ts'
+import { lookOf, otherAnswers, scopeNote, startingScope } from '../src/renderer/task/decisions.ts'
 import { parts } from '../src/renderer/task/markdown.ts'
 import { activityLine, doingLine, isWorking, list, sentAt, transcript } from '../src/renderer/task/transcript.ts'
 
@@ -130,6 +130,24 @@ test('a decision looks like the kind of the design that fits what it offers', ()
   ).toBe('once')
   expect(lookOf(decision('question', ['Red', 'Blue']))).toBe('question')
   expect(lookOf(decision('spend', ['Spend up to $5', "Don't spend"]))).toBe('spend')
+})
+
+test('"Always in this project" comes first when the engine suggests it, and says what it allows', () => {
+  const asked = decision('push', Object.values(PERMISSION))
+  expect(startingScope(asked)).toBe(PERMISSION.once)
+  const always = { label: PERMISSION.always, description: 'Also later in this project: gh pr merge' }
+  const suggested = {
+    ...asked,
+    options: asked.options.map((option) =>
+      option.label === PERMISSION.always ? { ...always, recommended: true } : option,
+    ),
+  }
+  expect(startingScope(suggested)).toBe(PERMISSION.always)
+  expect(scopeNote(suggested, PERMISSION.always)).toBe('Also later in this project: gh pr merge')
+  expect(scopeNote(suggested, PERMISSION.once)).toBeNull()
+  expect(otherAnswers(asked)).toEqual([])
+  const tool = decision('tool', [PERMISSION.once, PERMISSION.forTask, PERMISSION.always, 'Trust notes', PERMISSION.no])
+  expect(otherAnswers(tool).map(({ label }) => label)).toEqual(['Trust notes'])
 })
 
 test('Markdown of agents becomes paragraphs, headings, lists, quotes and code', () => {

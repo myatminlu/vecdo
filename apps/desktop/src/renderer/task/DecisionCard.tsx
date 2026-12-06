@@ -6,7 +6,7 @@ import iconPrevious from '../assets/icon-previous.svg'
 import iconShield from '../assets/icon-shield.svg'
 import { Button, Icon } from '../parts/parts.tsx'
 import styles from './DecisionCard.module.css'
-import { lookOf, NOTHING_YET, SCOPES } from './decisions.ts'
+import { lookOf, NOTHING_YET, otherAnswers, SCOPES, scopeNote, startingScope } from './decisions.ts'
 
 /**
  * Decision of the design: one request from one agent, above the composer. The user can always answer in their own words
@@ -33,7 +33,7 @@ export function DecisionCard({
 }) {
   const look = lookOf(decision)
   const offered = SCOPES.filter((scope) => decision.options.some((option) => option.label === scope.answer))
-  const [scope, setScope] = useState<string>(PERMISSION.once)
+  const [scope, setScope] = useState<string>(() => startingScope(decision))
   const [picked, setPicked] = useState<string[]>([])
 
   const choose = (label: string) => {
@@ -101,7 +101,7 @@ export function DecisionCard({
               ? 'Nothing more is spent before you answer.'
               : look === 'once'
                 ? 'Asked every time, because it can lose data.'
-                : (NOTHING_YET[decision.category] ?? 'Nothing has run yet.')}
+                : (scopeNote(decision, scope) ?? NOTHING_YET[decision.category] ?? 'Nothing has run yet.')}
         </p>
         {look === 'question' && decision.multiple && picked.length > 0 && (
           <Button onClick={() => onAnswer(picked.join(', '))}>Answer</Button>
@@ -126,6 +126,16 @@ export function DecisionCard({
         )}
         {(look === 'scoped' || look === 'once') && (
           <>
+            {otherAnswers(decision).map((option) => (
+              <Button
+                key={option.label}
+                look="ghost"
+                title={option.description ?? undefined}
+                onClick={() => onAnswer(option.label)}
+              >
+                {option.label}
+              </Button>
+            ))}
             <Button look="ghost" onClick={() => onAnswer(PERMISSION.no)}>
               Don’t allow
             </Button>

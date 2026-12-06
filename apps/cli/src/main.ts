@@ -97,8 +97,10 @@ ${bold('vecdo')}: run coding agents on all your accounts
   vecdo decisions                         what agents wait for, in all tasks
   vecdo answer <task> <answer>            a number, or your own words
   vecdo ask                               when agents ask you first
-  vecdo ask push off                      let them push, merge and deploy without asking. On again: vecdo ask push on
+  vecdo ask push off                      let them push other branches, merge and deploy without asking. On: vecdo ask push on
   vecdo ask publish off                   let them publish without asking
+  vecdo ask branch on                     ask also before they push their own branch or open its pull request
+  vecdo ask after 15                      a question waits 15 minutes, then goes on with what the agent recommends. Or: never
   vecdo allowed                           the commands that are always allowed in this repository
   vecdo allowed remove <number>           ask about one of them again
 
@@ -611,12 +613,18 @@ const commands: Record<string, (client: EngineClient, args: string[]) => Promise
   },
 
   async ask(client, [what, value]) {
-    const { askBefore } = await client.request('settings.get', {})
-    if (what === undefined) return console.log(describeAsking(askBefore))
-    if ((what !== 'push' && what !== 'publish') || (value !== 'on' && value !== 'off'))
-      throw new Error('Say "vecdo ask push off" or "vecdo ask publish on".')
-    const changed = await client.request('settings.set', { askBefore: { ...askBefore, [what]: value === 'on' } })
-    console.log(describeAsking(changed.askBefore))
+    const settings = await client.request('settings.get', {})
+    if (what === undefined) return console.log(describeAsking(settings))
+    if (what === 'after') {
+      const minutes = value === 'never' ? null : Number(value)
+      if (minutes !== null && !(Number.isInteger(minutes) && minutes >= 1 && minutes <= 1440))
+        throw new Error('Say "vecdo ask after 15", in minutes, or "vecdo ask after never".')
+      return console.log(describeAsking(await client.request('settings.set', { answerAfter: minutes })))
+    }
+    if ((what !== 'push' && what !== 'publish' && what !== 'branch') || (value !== 'on' && value !== 'off'))
+      throw new Error('Say "vecdo ask push off", "vecdo ask branch on" or "vecdo ask after 15".')
+    const askBefore = { ...settings.askBefore, [what]: value === 'on' }
+    console.log(describeAsking(await client.request('settings.set', { askBefore })))
   },
 
   async allowed(client, [action, which]) {

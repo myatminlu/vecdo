@@ -65,7 +65,8 @@ type NewAccount = Pick<Account, 'id' | 'family' | 'label' | 'home'> & {
 }
 
 /** Agents ask before they push, merge, deploy or publish, until the user turns it off. */
-const ASK_BEFORE = { push: true, publish: true }
+/** Its own branch can be deleted and a pull request closed, so they are not asked at first. */
+const ASK_BEFORE = { push: true, publish: true, branch: false }
 
 /** Events after which a chat looks different: another status, decision, account or fullness of the context window. */
 const CHANGES_CHAT = new Set<TurnEvent['type']>([
@@ -150,11 +151,15 @@ export class Store {
       reviewer: null,
       cliPaths: {},
       askBefore: ASK_BEFORE,
+      answerAfter: null,
       lastUsed: {},
       modelOrder: [],
       defaults: {},
     }
-    return Settings.parse({ ...defaults, ...Object.fromEntries(changed.map((row) => [row.key, row.value])) })
+    const stored = Object.fromEntries(changed.map((row) => [row.key, row.value]))
+    // A switch that came later is missing in what was stored before.
+    const askBefore = { ...ASK_BEFORE, ...(stored.askBefore as object | undefined) }
+    return Settings.parse({ ...defaults, ...stored, askBefore })
   }
 
   changeSettings(changes: Params<'settings.set'>): Settings {
