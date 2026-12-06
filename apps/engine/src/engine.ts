@@ -170,11 +170,12 @@ export async function startEngine(
     ...info,
     async close() {
       rmSync(file, { force: true })
-      terminals.closeAll()
+      const shells = terminals.closeAll()
       await runner.close()
       await server.close()
       await mcp.close()
       await hub.stop()
+      await shells
       store.close()
     },
   }
