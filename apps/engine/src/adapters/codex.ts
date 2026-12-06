@@ -18,6 +18,7 @@ import {
   type TurnInput,
 } from '../adapter.ts'
 import { cleanEnv, detectCli, findCli, runLogin } from '../agent-process.ts'
+import { PICTURES } from '../attachments.ts'
 import type { Guard } from '../guard.ts'
 import { HUB_NAME, toolTitle } from '../hub.ts'
 import { type Json, RpcProcess } from '../rpc-process.ts'
@@ -253,7 +254,8 @@ async function* follow(
     if (input.session && !sessionId) push([{ type: 'notice', text: CONVERSATION_LOST }])
     thread = new Thread(server, answer.thread.id, input, (event) => push([event]))
     onThread(thread)
-    await thread.say(sessionId ? input.text : input.withoutConversation + input.text)
+    const pictures = input.attachments.filter(({ mediaType }) => PICTURES.has(mediaType)).map(({ path }) => path)
+    await thread.say(sessionId ? input.text : input.withoutConversation + input.text, pictures)
   }
   let problem: unknown
   begin().catch((error) => {
@@ -350,8 +352,9 @@ class Thread {
     await this.#server.call('turn/steer', { threadId: this.#id, expectedTurnId: this.#turnId, input })
   }
 
-  async say(text: string): Promise<void> {
-    const input = [{ type: 'text', text }]
+  /** `pictures`: files that Codex shows to the model itself. */
+  async say(text: string, pictures: string[] = []): Promise<void> {
+    const input = [{ type: 'text', text }, ...pictures.map((path) => ({ type: 'localImage', path }))]
     // Codex keeps an effort for the turns after it, so the default is sent when there is none.
     const { account, model } = this.#input
     const effort = this.#input.effort ?? account.info?.models.find((m) => m.id === model)?.defaultEffort

@@ -1,9 +1,10 @@
-import type { Account } from '@vecdo/protocol'
+import type { Account, Attachment } from '@vecdo/protocol'
 import { useEffect, useRef, useState } from 'react'
 import iconAgents from '../assets/icon-agents.svg'
 import iconChevronRight from '../assets/icon-chevron-right-12.svg'
 import iconFile from '../assets/icon-file-14.svg'
 import iconRunning from '../assets/icon-running.svg'
+import { sizeOf } from '../composer/attachments.ts'
 import { Button, Icon, Tile } from '../parts/parts.tsx'
 import styles from './Conversation.module.css'
 import { Markdown } from './Markdown.tsx'
@@ -31,6 +32,7 @@ export function Conversation({
   folder,
   onContinue,
   onRun,
+  readAttachment,
 }: {
   blocks: Block[]
   nameOf: NameOf
@@ -42,6 +44,8 @@ export function Conversation({
   onContinue: (() => void) | null
   /** Runs a command of an answer in the terminal of the task. */
   onRun?: (command: string) => void
+  /** The content of a file of a message, for its picture. */
+  readAttachment?: (id: string) => Promise<{ mediaType: string; data: string }>
 }) {
   const [opened, setOpened] = useState<Set<string>>(new Set())
   const toggle = (key: string) => {
@@ -63,6 +67,8 @@ export function Conversation({
                 at={block.at}
                 reference={block.about && `${block.about.path.split('/').at(-1)} ${block.about.from}–${block.about.to}`}
                 added={block.added?.state ?? null}
+                attachments={block.attachments ?? []}
+                readAttachment={readAttachment}
               />
             )
           case 'text':
@@ -194,11 +200,15 @@ function UserMessage({
   at,
   reference,
   added,
+  attachments = [],
+  readAttachment,
 }: {
   text: string
   at: number
   reference: string | null
   added: Added['state'] | null
+  attachments?: Attachment[]
+  readAttachment?: (id: string) => Promise<{ mediaType: string; data: string }>
 }) {
   const [copied, setCopied] = useState(false)
   const copy = () => {
@@ -210,6 +220,13 @@ function UserMessage({
   return (
     <div className={styles.you}>
       <div className={styles.userMessage}>
+        {attachments.length > 0 && (
+          <div className={styles.files}>
+            {attachments.map((file) => (
+              <FileOfMessage key={file.id} file={file} read={readAttachment} />
+            ))}
+          </div>
+        )}
         <div className={styles.bubble}>
           {reference && (
             <span className={styles.reference}>
@@ -335,5 +352,37 @@ function Steps({
         </div>
       )}
     </div>
+  )
+}
+
+/** A file that came with a message: its picture, or its name and size. */
+function FileOfMessage({
+  file,
+  read,
+}: {
+  file: Attachment
+  read?: (id: string) => Promise<{ mediaType: string; data: string }>
+}) {
+  const [picture, setPicture] = useState<string | null>(null)
+  const isPicture = /^image\/(png|jpeg|gif|webp)$/.test(file.mediaType)
+  useEffect(() => {
+    if (!isPicture || !read) return
+    let gone = false
+    read(file.id).then(
+      ({ mediaType, data }) => !gone && setPicture(`data:${mediaType};base64,${data}`),
+      () => {}, // it shows its name then
+    )
+    return () => {
+      gone = true
+    }
+  }, [file.id, isPicture, read])
+  return picture ? (
+    <img className={styles.filePicture} src={picture} alt={file.name} title={file.name} />
+  ) : (
+    <span className={styles.file} title={file.name}>
+      <Icon src={iconFile} size={14} />
+      <span className={styles.fileName}>{file.name}</span>
+      <span className={styles.fileSize}>{sizeOf(file.size)}</span>
+    </span>
   )
 }

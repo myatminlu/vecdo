@@ -8,6 +8,7 @@ import {
   ClientMessage,
   type Decision,
   excerpt,
+  MESSAGE_ATTACHMENT_BYTES,
   type Method,
   methods,
   type Params,
@@ -18,6 +19,7 @@ import {
   searchWords,
 } from '@vecdo/protocol'
 import { type WebSocket, WebSocketServer } from 'ws'
+import type { Attachments } from './attachments.ts'
 import type { Context } from './context.ts'
 import type { Decisions } from './decisions.ts'
 import type { Importer } from './importer.ts'
@@ -29,7 +31,8 @@ import type { Terminals, Viewer } from './terminals.ts'
 import type { Workspaces } from './workspaces.ts'
 
 const HELLO_TIMEOUT_MS = 5_000
-const MAX_MESSAGE_BYTES = 8 * 1024 * 1024
+/** Room for the files of one message in base64, which is a third larger, and the rest of it. */
+const MAX_MESSAGE_BYTES = Math.ceil((MESSAGE_ATTACHMENT_BYTES * 4) / 3) + 2 * 1024 * 1024
 /** A client that falls this far behind is cut off. It connects again and continues from its last event. */
 const MAX_UNSENT_BYTES = 16 * 1024 * 1024
 const PAGE = 500
@@ -48,6 +51,7 @@ interface Parts {
   mcp: McpServers
   importer: Importer
   terminals: Terminals
+  attachments: Attachments
   addAccount(params: Params<'account.add'>): Promise<Account>
   changeAccount(params: Params<'account.change'>): Promise<Account>
   removeAccount(params: Params<'account.remove'>): Promise<Result<'account.remove'>>
@@ -104,7 +108,7 @@ class Connection implements Viewer {
   #watching = false
 
   constructor(socket: WebSocket, engine: Parts, token: string) {
-    const { store, context, decisions, runner, workspaces, skills, mcp, importer, terminals } = engine
+    const { store, context, decisions, runner, workspaces, skills, mcp, importer, terminals, attachments } = engine
     const { addAccount, changeAccount, removeAccount, separateAccount } = engine
     this.#socket = socket
     this.#store = store
@@ -176,6 +180,7 @@ class Connection implements Viewer {
           })),
       'chat.watch': (params) => this.#watch(params),
       'turn.start': (params) => runner.start(params),
+      'attachment.read': ({ id }) => attachments.read(id),
       'turn.stop': ({ id }) => runner.stop(id, 'user'),
       'turn.undo': ({ id }) => runner.undo(id),
       'context.read': (params) => context.read(params),

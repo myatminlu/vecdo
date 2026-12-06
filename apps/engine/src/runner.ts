@@ -16,6 +16,7 @@ import {
   type TurnEvent,
 } from '@vecdo/protocol'
 import type { AgentAdapter, AgentRun, Permission, Question, TurnInput } from './adapter.ts'
+import type { Attachments, Kept } from './attachments.ts'
 import { type CheckResult, detectChecks, isChecking, runCheck, scriptsOf, setupFor } from './checks.ts'
 import type { Context } from './context.ts'
 import type { Decisions } from './decisions.ts'
@@ -23,6 +24,7 @@ import type { Guard } from './guard.ts'
 import type { Hub } from './hub.ts'
 import {
   askedAbout,
+  attachedFiles,
   CHECKS_AGAIN,
   CHECKS_STOP,
   checksFailed,
@@ -73,6 +75,9 @@ type Message = { id: string; text: string; given: boolean; read: boolean }
 
 type Session = NonNullable<TurnInput['session']> & { turnId: string }
 
+/** What the chat keeps of a file: not where it is. */
+const meta = ({ id, name, mediaType, size }: Kept) => ({ id, name, mediaType, size })
+
 /** Where a turn works, the checks it has to pass, and the files when it started. */
 type Place = {
   workspaceId: string
@@ -120,6 +125,7 @@ export class Runner {
   readonly #skills: Skills
   readonly #hub: Hub
   readonly #guard: Guard
+  readonly #attachments: Attachments
   readonly #logDir: string
   readonly #silenceMs: number
   readonly #running = new Map<string, Running>()
@@ -141,6 +147,7 @@ export class Runner {
     hub: Hub
     /** For the checks, because an agent may have changed what they run. */
     guard: Guard
+    attachments: Attachments
     logDir: string
     silenceMs?: number | undefined
     /** Whether the agent of a chat writes its first title. Off in tests, whose agents are pretended. */
@@ -155,6 +162,7 @@ export class Runner {
     this.#skills = parts.skills
     this.#hub = parts.hub
     this.#guard = parts.guard
+    this.#attachments = parts.attachments
     this.#logDir = parts.logDir
     this.#silenceMs = parts.silenceMs ?? SILENCE_MS
     this.#titles = parts.titles ?? false
@@ -207,7 +215,10 @@ export class Runner {
     if (this.#closing) throw new RequestError('busy', 'The engine is shutting down')
     // While the agent works, the message goes to it, and it takes it in at its next step.
     const { lastTurn } = this.#store.getChat(params.chatId)
-    const added = lastTurn?.status === 'running' ? this.#add(lastTurn.id, params) : null
+    const working = lastTurn?.status === 'running' ? this.#running.get(lastTurn.id) : undefined
+    // The files are kept before the message is stored.
+    const files = this.#attachments.keep(params.attachments ?? [])
+    const added = lastTurn && working ? this.#add(lastTurn.id, params, files) : null
     if (added) return added
     const account = this.#store.usableAccount(params.accountId)
     const known = account.info?.models.find((m) => m.id === params.model)
@@ -222,9 +233,12 @@ export class Runner {
       this.#store.findSession(params.chatId, account.family) ??
       this.#store.continued(params.chatId, account.family) ??
       null
-    const text = this.#before(params.chatId, session) + askedAbout({ text: params.text, about: params.about ?? null })
+    const text =
+      this.#before(params.chatId, session) +
+      askedAbout({ text: params.text, about: params.about ?? null }) +
+      attachedFiles(files)
 
-    const turn = this.#store.startTurn(params)
+    const turn = this.#store.startTurn(params, files.map(meta))
     this.#store.noteUse(account, params.model, params.effort ?? null)
     const log = createWriteStream(join(this.#logDir, `${turn.id}.jsonl`), { mode: 0o600 })
     log.on('error', (error) => console.error(`The log of turn ${turn.id} is incomplete`, error))
@@ -242,7 +256,8 @@ export class Runner {
       ...{ done: Promise.resolve(), check: null, toldChecking: '' },
     }
     this.#running.set(turn.id, running)
-    running.done = this.#work(turn, running, { ...input, account, session, text })
+    const attachments = files.map(({ name, mediaType, path, size }) => ({ name, mediaType, path, size }))
+    running.done = this.#work(turn, running, { ...input, account, session, text, attachments })
       .catch((error) => console.error(`Turn ${turn.id} could not be recorded`, error))
       .finally(() => {
         this.#running.delete(turn.id)
@@ -254,11 +269,11 @@ export class Runner {
   }
 
   /** Adds a message to a turn that runs. The event is stored first, then the agent gets it. */
-  #add(turnId: string, { id, text, about = null }: Params<'turn.start'>): Turn | null {
+  #add(turnId: string, { id, text, about = null }: Params<'turn.start'>, files: Kept[]): Turn | null {
     const running = this.#running.get(turnId)
-    const turn = running && this.#store.addMessage(turnId, { id, text, about })
+    const turn = running && this.#store.addMessage(turnId, { id, text, about, attachments: files.map(meta) })
     if (!running || !turn) return null
-    running.messages.push({ id, text: askedAbout({ text, about }), given: false, read: false })
+    running.messages.push({ id, text: askedAbout({ text, about }) + attachedFiles(files), given: false, read: false })
     this.#give(running)
     return turn
   }
@@ -312,7 +327,7 @@ export class Runner {
     const rules = session && this.#context.rulesChangedSince(workspaceId, turns[known]?.createdAt ?? 0)
     const events = this.#store.readTurn(lastTurn.id)
     const end = this.#store.wasUndone(chatId) ? UNDONE : cutOff(isBehind ? 'The' : 'Your', lastTurn, events)
-    const unread = unreadIn(events)
+    const unread = unreadIn(events, (file) => this.#attachments.pathOf(file))
     return (
       (session && isBehind ? wentOnWithoutYou(known + 1) : '') +
       end +
@@ -407,6 +422,7 @@ export class Runner {
         ...{ writable: [], readOnly: true, hub: null, log: () => {} },
         ...{ instructions: TITLE_INSTRUCTIONS, withoutConversation: '' },
         text: titleRequest(this.#asked(ended), ended.result),
+        attachments: [],
         ask: async () => NO_QUESTIONS,
         permit: async () => ({ allowed: false, message: 'Only answer with the title.' }),
       })
@@ -464,7 +480,8 @@ export class Runner {
       const texts = this.#unread(turn, running)
       const account = this.#store.getAccount(this.#store.findTurn(turn.id)?.accountId ?? ready.account.id)
       const session = this.#store.findSession(turn.chatId, account.family) ?? null
-      end = await this.#agents(turn, running, { ...ready, account, session, text: writtenMeanwhile(texts) })
+      const meanwhile = { account, session, text: writtenMeanwhile(texts), attachments: [] }
+      end = await this.#agents(turn, running, { ...ready, ...meanwhile })
     }
     // Nothing of an ended turn may still use a tool.
     if (input.hub) this.#hub.close(input.hub.token)
@@ -580,7 +597,8 @@ export class Runner {
       // At a limit, another account may have taken over.
       const account = this.#store.getAccount(this.#store.findTurn(turn.id)?.accountId ?? input.account.id)
       const session = this.#store.findSession(turn.chatId, account.family) ?? null
-      const end = await this.#agents(turn, running, { ...input, account, session, text: checksFailed(failed, words) })
+      const fix = { account, session, text: checksFailed(failed, words), attachments: [] }
+      const end = await this.#agents(turn, running, { ...input, ...fix })
       if (typeof end === 'string' || end.type !== 'turn.finished') return end
       words = ''
     }
@@ -623,6 +641,7 @@ export class Runner {
       ...{ account, model, effort: null, session: null, writable, readOnly: true },
       ...{ instructions: REVIEW_INSTRUCTIONS, withoutConversation: '' },
       text: reviewRequest(this.#asked(turn), { ...change, from: tree, to: now }, checking),
+      attachments: [],
       ask: async () => NO_QUESTIONS,
     })
     await this.#removeNew(turn, workspaceId, before)
@@ -636,7 +655,8 @@ export class Runner {
     if (ok) return finished
     this.#notice(turn, 'The review found problems, so the agent looks at them.')
     const session = this.#store.findSession(turn.chatId, worker.family) ?? null
-    const end = await this.#agents(turn, running, { ...input, account: worker, session, text: reviewFound(findings) })
+    const fix = { account: worker, session, text: reviewFound(findings), attachments: [] }
+    const end = await this.#agents(turn, running, { ...input, ...fix })
     if (typeof end === 'string' || end.type !== 'turn.finished') return end
     return place.checks.length > 0 ? this.#gate(turn, running, input, place) : finished
   }
@@ -831,7 +851,10 @@ export class Runner {
   /** The same turn once more. When nothing was done yet, the agent may not even have kept the message. */
   #again(turn: Turn, input: TurnInput, worked: boolean, why: string): TurnInput {
     const session = this.#store.findSession(turn.chatId, input.account.family) ?? null
-    return { ...input, session, text: worked ? goOn(why, this.#store.readTurn(turn.id)) : input.text }
+    // The conversation has the files already, when the agent has worked.
+    return worked
+      ? { ...input, session, text: goOn(why, this.#store.readTurn(turn.id)), attachments: [] }
+      : { ...input, session }
   }
 
   /** One account works on the turn until it ends in one way or another. */

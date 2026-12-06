@@ -42,6 +42,45 @@
   user-select: text;
 }
 
+/* The files that came with a message, above its bubble. */
+.files {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 8px;
+}
+
+.filePicture {
+  display: block;
+  max-width: 240px;
+  max-height: 180px;
+  border: 1px solid var(--line-card);
+  border-radius: 12px;
+  object-fit: contain;
+  background: var(--bg-code);
+}
+
+.file {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  max-width: 260px;
+  height: 34px;
+  padding: 0 12px 0 10px;
+  border: 1px solid var(--line-card);
+  border-radius: 10px;
+  background: var(--bg-raised);
+}
+
+.fileName {
+  composes: meta main cut from "../type.module.css";
+}
+
+.fileSize {
+  composes: meta quiet from "../type.module.css";
+  flex: none;
+}
+
 /* Reference chip, without Remove in a sent message. */
 .reference {
   display: flex;

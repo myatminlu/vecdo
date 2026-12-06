@@ -109,7 +109,10 @@ const methods = {
         const id = `turn${turn}`
         setTimeout(() => say({ method: 'turn/completed', params: { turn: { id, status: 'completed' } } }), 150)
       } else if (request.startsWith('The answer to your question')) answerWith(`new turn: ${request}`)
-      else if (request === 'question while working') {
+      else if (request.startsWith('pictures')) {
+        const pictures = input.filter((item) => item.type === 'localImage').map((item) => item.path.split('/').at(-1))
+        answerWith(`pictures: ${pictures.join(', ')}`)
+      } else if (request === 'question while working') {
         onSteer = () => answerWith(`while working: ${steered.join()}`)
         askLater()
       } else if (request === 'question') {

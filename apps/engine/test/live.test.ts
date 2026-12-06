@@ -15,6 +15,7 @@ import {
 import { homedir } from 'node:os'
 import { basename, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { crc32, deflateSync } from 'node:zlib'
 import { type Account, CONTINUE, EngineInfo, Family, PERMISSION, percentLeft } from '@vecdo/protocol'
 import { expect, onTestFinished, test, vi } from 'vitest'
 import { cleanEnv } from '../src/agent-process.ts'
@@ -550,6 +551,79 @@ test.runIf(wanted.some(({ family }) => family === 'claude' || family === 'codex'
   },
   700_000,
 )
+
+test.runIf(wanted.some(({ family }) => family === 'claude' || family === 'codex'))(
+  'a real agent sees a picture that comes with a message',
+  async () => {
+    const dataDir = mkdtempSync(join(homedir(), 'vecdo-live-'))
+    onTestFinished(() => {
+      forget(dataDir)
+      rmSync(dataDir, { recursive: true, force: true })
+    })
+    const { client } = await launchEngine(dataDir)
+    await client.request('settings.set', { review: false })
+    const project = await client.request('project.add', { id: randomUUID(), path: temporaryRepository() })
+    const families = wanted
+      .filter(({ family }) => family === 'claude' || family === 'codex')
+      .filter((a, n, all) => all.findIndex((b) => b.family === a.family) === n)
+    for (const { family, home, model } of families) {
+      const account = await client.request('account.add', {
+        ...{ id: randomUUID(), family: Family.parse(family), label: family, home },
+      })
+      const workspace = await client.request('workspace.create', {
+        ...{ id: randomUUID(), projectId: project.id, name: `picture ${family}` },
+      })
+      const chat = await client.request('chat.create', { id: randomUUID(), workspaceId: workspace.id, title: 'Live' })
+      const events = await collect(client, chat.id)
+      const picture = {
+        id: randomUUID(),
+        name: 'colour.png',
+        mediaType: 'image/png',
+        data: solidPng(64, [220, 20, 20]),
+      }
+      const text = 'Without running any tool, what colour is the attached picture? Answer with one word.'
+      await client.request('turn.start', {
+        ...{ id: randomUUID(), chatId: chat.id, accountId: account.id, model, text },
+        attachments: [picture],
+      })
+      await ended(events, 1, 300_000)
+      const report = `${family}: ${JSON.stringify(textOf(events))} | ${events.map(({ event }) => event.type).join(' ')}`
+      console.log(report)
+      expect(events.at(-1)?.event, report).toEqual({ type: 'turn.finished' })
+      expect(textOf(events).toLowerCase(), report).toContain('red')
+    }
+  },
+  600_000,
+)
+
+/** A PNG of one colour, made here, so that the test needs no file. */
+function solidPng(size: number, [red, green, blue]: [number, number, number]): string {
+  const chunk = (type: string, data: Buffer) => {
+    const head = Buffer.alloc(4)
+    head.writeUInt32BE(data.length)
+    const body = Buffer.concat([Buffer.from(type), data])
+    const crc = Buffer.alloc(4)
+    crc.writeUInt32BE(crc32(body))
+    return Buffer.concat([head, body, crc])
+  }
+  const header = Buffer.alloc(13)
+  header.writeUInt32BE(size, 0)
+  header.writeUInt32BE(size, 4)
+  header.writeUInt8(8, 8) // bits
+  header.writeUInt8(2, 9) // RGB
+  const row = Buffer.concat([
+    Buffer.from([0]),
+    Buffer.from(Array.from({ length: size }, () => [red, green, blue]).flat()),
+  ])
+  const pixels = deflateSync(Buffer.concat(Array.from({ length: size }, () => row)))
+  const signature = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10])
+  return Buffer.concat([
+    signature,
+    chunk('IHDR', header),
+    chunk('IDAT', pixels),
+    chunk('IEND', Buffer.alloc(0)),
+  ]).toString('base64')
+}
 
 /** The real engine in its own process, as `vecdo` starts it. */
 async function launchEngine(dataDir: string) {

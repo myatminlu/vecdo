@@ -32,6 +32,28 @@ export const About = z
   .refine(({ from, to }) => from <= to, 'The first line comes before the last')
 export type About = z.infer<typeof About>
 
+// ---- Attachments ----
+
+/** The largest file that can come with a message, in bytes. */
+export const ATTACHMENT_BYTES = 10 * 1024 * 1024
+/** All the files of one message together. */
+export const MESSAGE_ATTACHMENT_BYTES = 25 * 1024 * 1024
+
+/** A file that comes with a message, like a screenshot, with its content. It travels once, with `turn.start`. */
+export const AttachmentUpload = z.object({
+  id: Id,
+  name: z.string().trim().min(1).max(200),
+  /** Like "image/png". */
+  mediaType: z.string().min(1).max(200),
+  /** The content, in base64. */
+  data: z.string().max(Math.ceil(ATTACHMENT_BYTES / 3) * 4),
+})
+export type AttachmentUpload = z.infer<typeof AttachmentUpload>
+
+/** What a chat keeps of a file that came with a message. `attachment.read` gives its content. */
+export const Attachment = AttachmentUpload.omit({ data: true }).extend({ size: z.int().min(0) })
+export type Attachment = z.infer<typeof Attachment>
+
 // ---- Events ----
 
 /** How much a model thinks. More is better, and uses up a plan faster. */
@@ -95,10 +117,18 @@ export const TurnEvent = z.discriminatedUnion('type', [
     text: z.string(),
     /** So that the chat shows which lines the message is about. */
     about: About.nullable().optional(),
+    /** The files that came with the message. */
+    attachments: z.array(Attachment).optional(),
   }),
   // A message of the user while the turn runs. The agent takes it in at its next step, without being stopped, and says
   // so with `message.read`. What it has not read when the turn ends, it gets with the next message.
-  z.object({ type: z.literal('message.added'), id: Id, text: z.string(), about: About.nullable().optional() }),
+  z.object({
+    type: z.literal('message.added'),
+    id: Id,
+    text: z.string(),
+    about: About.nullable().optional(),
+    attachments: z.array(Attachment).optional(),
+  }),
   // "engine" means the engine was shut down or crashed while the turn was running.
   z.object({ type: z.literal('turn.stopped'), by: z.enum(['user', 'engine']) }),
   // The first account reached its limit, the second one goes on with the same turn.
@@ -1019,8 +1049,15 @@ export const methods = {
       text: z.string().min(1),
       /** A question about lines of a file. The agent is told which ones, and the chat shows them. */
       about: About.nullable().optional(),
+      /** Files that come with the message, like screenshots. Together at most `MESSAGE_ATTACHMENT_BYTES`. */
+      attachments: z.array(AttachmentUpload).max(10).optional(),
     }),
     result: Turn,
+  },
+  /** The content of a file that came with a message, like for a picture in the chat. */
+  'attachment.read': {
+    params: z.object({ id: Id }),
+    result: z.object({ name: z.string(), mediaType: z.string(), data: z.string() }),
   },
   'turn.stop': { params: z.object({ id: Id }), result: Turn },
   /** Puts the branch and the files of the workspace back to what they were before the turn. */

@@ -1,4 +1,4 @@
-import type { About, ChatEvent, ToolKind } from '@vecdo/protocol'
+import type { About, Attachment, ChatEvent, ToolKind } from '@vecdo/protocol'
 
 // What the chat of a task shows, from its stored events. No React here, so that tests can check it.
 
@@ -33,7 +33,16 @@ export interface Added {
 /** One thing in the chat, in the order it happened. */
 export type Block =
   /** Message / User: what the user said. `added`: while the agent worked, and whether it has taken it in. */
-  | { type: 'user'; key: string; text: string; about: About | null; at: number; added?: Added }
+  | {
+      type: 'user'
+      key: string
+      text: string
+      about: About | null
+      at: number
+      added?: Added
+      /** The files that came with it. */
+      attachments?: Attachment[]
+    }
   /** What the agent said. It grows while the agent writes. */
   | { type: 'text'; key: string; text: string }
   /** Message / Activity: what the agent did between two things it said, with the checks and the review. */
@@ -53,6 +62,9 @@ export type Block =
         | { kind: 'stopped'; by: 'user' | 'engine' }
         | { kind: 'undone' }
     }
+
+const filesOf = ({ attachments }: { attachments?: Attachment[] }) =>
+  attachments && attachments.length > 0 ? { attachments } : {}
 
 /** The blocks of a chat, from its events in the order of `seq`. */
 export function transcript(events: ChatEvent[]): Block[] {
@@ -81,12 +93,12 @@ export function transcript(events: ChatEvent[]): Block[] {
     switch (event.type) {
       case 'turn.started':
         startedAt = at
-        blocks.push({ type: 'user', key, text: event.text, about: event.about ?? null, at })
+        blocks.push({ type: 'user', key, text: event.text, about: event.about ?? null, at, ...filesOf(event) })
         break
       case 'message.added': {
         const added: Added = { id: event.id, state: 'waiting' }
         waiting.push(added)
-        blocks.push({ type: 'user', key, text: event.text, about: event.about ?? null, at, added })
+        blocks.push({ type: 'user', key, text: event.text, about: event.about ?? null, at, added, ...filesOf(event) })
         break
       }
       case 'message.read': {

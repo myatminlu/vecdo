@@ -193,3 +193,59 @@ test('claude: what the CLI says about its queue decides whether the run waits fo
   expect(inbox.pending).toBe(false)
   expect(inbox.read('{"type":"command_lifecycle", broken')).toBeNull()
 })
+
+const PIXEL = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=='
+
+test('files come with a message: kept outside the project, named in it, and shown in the chat', async () => {
+  const { client, account, chat, events } = await setup()
+  const echo = await account('echo')
+  const picture = { id: randomUUID(), name: 'screen shot.png', mediaType: 'image/png', data: PIXEL }
+  const notes = {
+    id: randomUUID(),
+    name: 'notes.txt',
+    mediaType: 'text/plain',
+    data: Buffer.from('hi').toString('base64'),
+  }
+  await client.request('turn.start', {
+    ...{ id: randomUUID(), chatId: chat.id, accountId: echo, model: 'any', text: 'Look at these' },
+    attachments: [picture, notes],
+  })
+  await ended(events)
+  const [started] = events
+  expect(started?.event).toMatchObject({
+    type: 'turn.started',
+    attachments: [
+      { id: picture.id, name: 'screen shot.png', mediaType: 'image/png', size: 70 },
+      { id: notes.id, name: 'notes.txt', mediaType: 'text/plain', size: 2 },
+    ],
+  })
+  expect(JSON.stringify(started?.event)).not.toContain(PIXEL) // the content is not in the chat
+  // The agent got the words with the files, where they are kept.
+  const said = textOf(events)
+  expect(said).toMatch(/^Look at these\n\nThe user attached these files, which are kept outside the project\./)
+  expect(said).toMatch(/- screen shot\.png: \/\S+\/attachments\/[\w-]+\/screen shot\.png/)
+  expect(await client.request('attachment.read', { id: picture.id })).toEqual({
+    name: 'screen shot.png',
+    mediaType: 'image/png',
+    data: PIXEL,
+  })
+  const tooLarge = { ...notes, id: randomUUID(), data: Buffer.alloc(11 * 1024 * 1024).toString('base64') }
+  await expect(
+    client.request('turn.start', {
+      ...{ id: randomUUID(), chatId: chat.id, accountId: echo, model: 'any', text: 'Big' },
+      attachments: [tooLarge],
+    }),
+  ).rejects.toMatchObject({ code: 'invalid' })
+})
+
+test.each(['claude', 'codex'] as const)('%s: a picture goes to the model itself', async (family) => {
+  const { client, account, chat, events } = await setup()
+  const id = await account(family)
+  const picture = { id: randomUUID(), name: 'logo.png', mediaType: 'image/png', data: PIXEL }
+  await client.request('turn.start', {
+    ...{ id: randomUUID(), chatId: chat.id, accountId: id, model: 'any', text: 'pictures' },
+    attachments: [picture],
+  })
+  await ended(events)
+  expect(textOf(events)).toBe(family === 'claude' ? `pictures: image/png ${PIXEL.length}` : 'pictures: logo.png')
+})

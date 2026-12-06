@@ -7,6 +7,7 @@ import {
   lstatSync,
   mkdirSync,
   openSync,
+  readFileSync,
   readlinkSync,
   readSync,
   realpathSync,
@@ -33,6 +34,7 @@ import {
   type TurnInput,
 } from '../adapter.ts'
 import { AgentProcess, cleanEnv, detectCli, findCli, runLogin } from '../agent-process.ts'
+import { PICTURES } from '../attachments.ts'
 import type { Guard } from '../guard.ts'
 import { HUB_NAME, toolTitle } from '../hub.ts'
 import { withoutWay } from '../shell.ts'
@@ -113,7 +115,8 @@ export class ClaudeAdapter implements AgentAdapter {
       })
       if (input.key) process.send(COST_SO_FAR) // a conversation also counts what it has cost before
       // With an id the CLI says what becomes of a message. So it shows early whether it does that.
-      process.send(userMessage(randomUUID(), known ? input.text : input.withoutConversation + input.text))
+      const text = known ? input.text : input.withoutConversation + input.text
+      process.send(userMessage(randomUUID(), withPictures(text, input.attachments)))
       return { process, isLost: input.session !== null && !known }
     }
     return {
@@ -300,7 +303,23 @@ function showSkills(linkDir: string, { user, project }: SkillFolders): string[] 
   })
 }
 
-const userMessage = (uuid: string, content: string) => ({
+/** The largest picture that goes to the model itself. A larger one it reads from its file. */
+const PICTURE_BYTES = 5 * 1024 * 1024
+
+/** The words, and the pictures of the message for the model itself. Their files are named in the words as well. */
+function withPictures(text: string, files: TurnInput['attachments']): string | object[] {
+  const pictures = files.filter(({ mediaType, size }) => PICTURES.has(mediaType) && size <= PICTURE_BYTES)
+  if (pictures.length === 0) return text
+  return [
+    ...pictures.map(({ path, mediaType }) => ({
+      type: 'image',
+      source: { type: 'base64', media_type: mediaType, data: readFileSync(path).toString('base64') },
+    })),
+    { type: 'text', text },
+  ]
+}
+
+const userMessage = (uuid: string, content: string | object[]) => ({
   type: 'user',
   uuid,
   session_id: '',

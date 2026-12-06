@@ -12,6 +12,7 @@ import {
   type Result,
   type Settings,
 } from '@vecdo/protocol'
+import { Attachments } from './attachments.ts'
 import { Backups } from './backups.ts'
 import { codeOf } from './code.ts'
 import { Context } from './context.ts'
@@ -91,7 +92,9 @@ export async function startEngine(
   const hub = new Hub({ store, decisions, servers: mcp })
   await hub.start()
   mcp.connectAll()
+  const attachments = new Attachments(join(dataDir, 'attachments'))
   const runner = new Runner({
+    attachments,
     store,
     workspaces,
     context,
@@ -188,7 +191,7 @@ export async function startEngine(
   const importer = new Importer({ store, workspaces, adapters, dataDir, defaultLogins })
   const terminals = new Terminals(store, options.terminals)
   const parts = {
-    ...{ store, context, decisions, runner, workspaces, skills, mcp, importer, terminals },
+    ...{ store, context, decisions, runner, workspaces, skills, mcp, importer, terminals, attachments },
     ...{ addAccount, changeAccount, removeAccount, separateAccount },
   }
   const server = await startServer(parts, token)
