@@ -73,7 +73,7 @@ vecdo checks auto                     # found in the project again
 
 ## Reviews
 
-After the checks pass, an agent in a clean session reviews what the message has changed. It gets what you asked for and the diff, it may only look, and it answers that all is well or with the problems it found. The problems go to the agent that did the work, and its fixes have to pass the checks again. A change of only documentation is not reviewed.
+After the checks pass, an agent in a clean session reviews what the message has changed. It gets what you asked for and the diff, it may only look, and it answers that all is well or with the problems it found. It can run the tests and builds, which may write what git ignores, like `node_modules` or `.next`, but not the code or `.env`. The problems go to the agent that did the work, and its fixes have to pass the checks again. A change of only documentation is not reviewed.
 
 At first the agent that did the work reviews, with the same account and model but without the conversation. Another agent finds more, but Vecdo never chooses one by itself. Choose it under "Who reviews" in Settings, or:
 

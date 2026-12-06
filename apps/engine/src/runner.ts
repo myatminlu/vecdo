@@ -551,9 +551,11 @@ export class Runner {
     const change = await this.#workspaces.patchBetween(workspaceId, tree, now, REVIEW_PATCH)
     const checking = await this.#checkingFiles(workspaceId, tree, now, files)
     const before = new Set(await this.#workspaces.untracked(workspaceId).catch(() => []))
+    // It may run the tests and builds, which write what git ignores. The code stays closed.
+    const writable = await this.#workspaces.scratch(workspaceId).catch(() => [])
     const result = await this.#review(turn, running, {
       ...input,
-      ...{ account, model, effort: null, session: null, writable: [], readOnly: true },
+      ...{ account, model, effort: null, session: null, writable, readOnly: true },
       ...{ instructions: REVIEW_INSTRUCTIONS, withoutConversation: '' },
       text: reviewRequest(this.#asked(turn), { ...change, from: tree, to: now }, checking),
       ask: async () => NO_QUESTIONS,
@@ -647,7 +649,10 @@ export class Runner {
     if (made.length === 0) return
     const { path } = this.#store.getWorkspace(workspaceId)
     for (const file of made) rmSync(join(path, file), { force: true })
-    this.#notice(turn, `The reviewer made files, although it may only look. They were removed: ${made.join(', ')}`)
+    // Left by pnpm when it stopped early: not the reviewer's doing.
+    const own = made.filter((file) => !/(^|\/)_tmp_\d+_[0-9a-f]+$/.test(file))
+    if (own.length > 0)
+      this.#notice(turn, `The reviewer made files, although it may only look. They were removed: ${own.join(', ')}`)
   }
 
   /**

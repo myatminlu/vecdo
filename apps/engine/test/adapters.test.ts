@@ -261,16 +261,24 @@ test.each(['claude', 'codex', 'antigravity'] as const)(
   async (family) => {
     const { account, guard, say, workspace, project } = await setup()
     const id = await account(family, 'one')
+    // What git ignores, which tests and builds write: the reviewer may write it, but not .env.
+    writeFileSync(join(workspace.path, '.gitignore'), 'node_modules/\n.next/\n.env\n')
+    mkdirSync(join(workspace.path, 'node_modules/zod'), { recursive: true })
+    writeFileSync(join(workspace.path, '.env'), 'KEY=1')
     guard.mockClear()
     const { events } = await say(id, 'write new.ts')
     expect(events.map(({ event }) => event.type)).toContain('review.finished')
-    const opened = guard.mock.calls.map(([, writable]) =>
-      [workspace.path, join(project.path, '.git')].map((folder) => writable.includes(folder)),
-    )
+    const folders = [workspace.path, join(project.path, '.git'), join(workspace.path, 'node_modules')]
+    const opened = guard.mock.calls.map(([, writable]) => folders.map((folder) => writable.includes(folder)))
     expect(opened).toEqual([
-      [true, true], // the agent that did the work
-      [false, false], // the reviewer
+      [true, true, false], // the agent that did the work, which has the whole worktree
+      [false, false, true], // the reviewer
     ])
+    const [, reviewer = []] = guard.mock.calls.map(([, writable]) => writable)
+    expect(reviewer).toContain(join(workspace.path, '_tmp_*')) // pnpm
+    expect(reviewer).toContain(join(workspace.path, '.next')) // not made yet, but ignored
+    expect(reviewer).not.toContain(join(workspace.path, 'dist')) // not ignored here
+    expect(reviewer.filter((folder) => folder.startsWith(workspace.path) && folder.endsWith('.env'))).toEqual([])
   },
 )
 

@@ -67,6 +67,25 @@ test.runIf(process.platform === 'darwin')('the settings and hooks of git stay cl
   expect(execFileSync('git', ['-C', worktree, 'log', '--format=%s'], { encoding: 'utf8' })).toBe('Work\nFirst\n')
 })
 
+test.runIf(process.platform === 'darwin')('a reviewer runs pnpm and builds, but cannot change the code', () => {
+  const worktree = realpathSync(mkdtempSync(join(base, '.guard-review-')))
+  onTestFinished(() => rmSync(worktree, { recursive: true, force: true }))
+  writeFileSync(join(worktree, 'README.md'), 'original\n')
+  mkdirSync(join(worktree, 'packages/web/node_modules'), { recursive: true })
+  // What the engine opens for a reviewer: what git ignores, and the temporary files of pnpm.
+  const writable = [join(worktree, 'packages/web/node_modules'), join(worktree, '_tmp_*'), join(worktree, '*/*/_tmp_*')]
+  const sh = (script: string) => {
+    const [file = '', ...args] = macGuard(['/bin/sh', '-c', script], writable)
+    return spawnSync(file, args, { cwd: worktree }).status === 0
+  }
+  expect(sh('echo x > _tmp_10573_67b0e3 && rm _tmp_10573_67b0e3')).toBe(true)
+  expect(sh('cd packages/web && echo x > _tmp_1_ab && rm _tmp_1_ab')).toBe(true)
+  expect(sh('cd packages/web/node_modules && echo 1 > a && echo 2 > a && rm a')).toBe(true)
+  expect(sh('echo changed >> README.md')).toBe(false)
+  expect(sh('echo x > new.ts && rm new.ts')).toBe(false) // made, but not removed: the engine removes it
+  expect(readFileSync(join(worktree, 'README.md'), 'utf8')).toBe('original\n')
+})
+
 test.runIf(process.platform === 'darwin')('nothing may make what starts programs at the next login or terminal', () => {
   const home = realpathSync(mkdtempSync(join(base, '.guard-home-')))
   onTestFinished(() => rmSync(home, { recursive: true, force: true }))
