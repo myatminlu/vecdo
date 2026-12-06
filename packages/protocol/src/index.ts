@@ -854,6 +854,11 @@ export const methods = {
   /** Opens the sign-in page of the CLI in the browser and answers when the user is done. */
   'account.login': { params: z.object({ id: Id }), result: Account },
   /**
+   * Gives a login that shares the folder of the user's own CLI (`home` is `null`) a folder of its own, with a sign-in of
+   * its own there, which opens the browser. Its agents then never reach the user's own CLI settings.
+   */
+  'account.separate': { params: z.object({ id: Id }), result: Account },
+  /**
    * A git repository, or a folder without git, which never gets git by itself. With `create` the folder is made first.
    * Adding the same folder again returns the project it already is.
    */

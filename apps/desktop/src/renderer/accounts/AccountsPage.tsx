@@ -224,6 +224,20 @@ function AccountLine({
                     },
                   ]
                 : []),
+              // The first login of the computer shares the folder of the user's own CLI.
+              ...(account.kind === 'login' && account.home === null && account.family !== 'antigravity'
+                ? [
+                    {
+                      label: 'Give it a folder of its own',
+                      title: `Its agents then never reach the settings of your own ${FAMILY_NAMES[account.family]}. You sign in once more, in the browser.`,
+                      disabled: line.working !== 'None',
+                      run: () =>
+                        void run('Signing in in its own folder…', () =>
+                          client.request('account.separate', { id: account.id }),
+                        ),
+                    },
+                  ]
+                : []),
               {
                 label: line.working === 'None' ? 'Remove' : 'Remove (it works on a task)',
                 danger: true,
@@ -263,7 +277,7 @@ function LineMenu({
   items,
   onClose,
 }: {
-  items: { label: string; run: () => void; danger?: boolean; disabled?: boolean }[]
+  items: { label: string; run: () => void; danger?: boolean; disabled?: boolean; title?: string }[]
   onClose: () => void
 }) {
   const menu = useRef<HTMLDivElement>(null)
@@ -289,6 +303,7 @@ function LineMenu({
           role="menuitem"
           className={item.danger ? styles.dangerItem : styles.item}
           disabled={item.disabled}
+          title={item.title}
           onClick={() => {
             if (item.danger && sure !== item.label) return setSure(item.label)
             item.run()

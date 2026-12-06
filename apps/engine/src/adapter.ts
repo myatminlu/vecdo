@@ -83,6 +83,8 @@ export interface AgentAdapter {
   chats?(account: Account): Promise<CliChat[]>
   /** Gets a chat of the CLI ready to be continued by a turn in `cwd`. The chat itself stays where it is. */
   adopt?(chat: CliChat, cwd: string): void
+  /** Brings the conversations an account had in its old folder to its new one, when the CLI keeps them there. */
+  moveSessions?(from: Account, to: Account, sessionIds: string[]): void
   /** What an API key for this CLI looks like, when it can use one. It then reports `cost` events. */
   readonly keyPattern?: RegExp
   /** The CLI keeps one login for the whole computer, so there can only be one account. */

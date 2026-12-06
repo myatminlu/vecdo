@@ -30,7 +30,7 @@ const OWN_TOOLS = 'search_history list_projects list_tasks read_task list_accoun
 /** An engine with stand-ins for the CLIs, and a skill of the user. */
 async function setup() {
   const folder = temporaryFolder()
-  const guard = vi.fn((command: string[], _writable: string[]) => command)
+  const guard = vi.fn((command: string[], _writable: string[], _closed?: string[]) => command)
   const userSkills = join(folder, 'skills')
   mkdirSync(join(userSkills, 'review'), { recursive: true })
   writeFileSync(join(userSkills, 'review/SKILL.md'), '---\nname: review\ndescription: Reviews.\n---\n')
@@ -258,6 +258,21 @@ test('the guard opens the workspace, the commits of the project, the notes of th
   expect(notes).toContain(join(folder, 'data/context'))
   expect(writable).toEqual([workspace.path, join(project.path, '.git'), notes, history, join(folder, 'claude-two')])
 })
+
+test.each([
+  ['claude', ['settings.json', 'CLAUDE.md', 'hooks', 'plugins', 'skills', 'projects/*/memory', '.claude.json']],
+  ['codex', ['config.toml', 'AGENTS.md', 'hooks.json', 'rules', 'skills', 'plugins', 'packages']],
+] as const)(
+  '%s: what would start programs or give instructions later stays closed in its folder',
+  async (family, names) => {
+    const { folder, guard, account, say } = await setup()
+    await say(await account(family, 'one'), 'a')
+    const [, writable = [], closed = []] = guard.mock.lastCall ?? []
+    const home = join(folder, `${family}-one`)
+    expect(writable).toContain(home) // its sessions and logs
+    for (const name of names) expect(closed).toContain(join(home, name))
+  },
+)
 
 test.each(['claude', 'codex', 'antigravity'] as const)(
   '%s: a reviewer may only look, the guard keeps the workspace closed',
@@ -526,6 +541,30 @@ test('an account without a folder gets its own', async () => {
   const added = await client.request('account.add', { id, family: 'claude', label: 'New' })
   expect(added.home).toBe(join(folder, 'data/accounts', id))
   expect(existsSync(added.home ?? '')).toBe(true)
+})
+
+test.each(['claude', 'codex'] as const)(
+  '%s: a first login of the computer gets a folder of its own, with a sign-in of its own',
+  async (family) => {
+    const { folder, client } = await setup()
+    const id = randomUUID()
+    await client.request('account.add', { id, family, label: 'First', home: null })
+    const separated = await client.request('account.separate', { id })
+    expect(separated.home).toBe(join(folder, 'data/accounts', id))
+    expect(separated.info?.signedIn).toBe(true)
+    expect(existsSync(join(folder, 'data/accounts', id, 'signed-in'))).toBe(true) // the CLI signed in there
+    expect((await client.request('account.separate', { id })).home).toBe(separated.home) // asked again
+  },
+)
+
+test('only a login that shares the folder of the CLI can get one of its own', async () => {
+  const { client } = await setup()
+  const id = randomUUID()
+  await client.request('account.add', { id, family: 'antigravity', label: 'One', home: null })
+  await expect(client.request('account.separate', { id })).rejects.toMatchObject({
+    code: 'invalid',
+    message: 'Antigravity has one login for the whole computer',
+  })
 })
 
 // ---- Going on with another account at the limit ----

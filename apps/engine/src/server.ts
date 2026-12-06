@@ -51,6 +51,7 @@ interface Parts {
   addAccount(params: Params<'account.add'>): Promise<Account>
   changeAccount(params: Params<'account.change'>): Promise<Account>
   removeAccount(params: Params<'account.remove'>): Promise<Result<'account.remove'>>
+  separateAccount(params: Params<'account.separate'>): Promise<Account>
 }
 
 export interface Server {
@@ -104,7 +105,7 @@ class Connection implements Viewer {
 
   constructor(socket: WebSocket, engine: Parts, token: string) {
     const { store, context, decisions, runner, workspaces, skills, mcp, importer, terminals } = engine
-    const { addAccount, changeAccount, removeAccount } = engine
+    const { addAccount, changeAccount, removeAccount, separateAccount } = engine
     this.#socket = socket
     this.#store = store
     this.#handlers = {
@@ -134,6 +135,7 @@ class Connection implements Viewer {
       'account.remove': (params) => removeAccount(params),
       'account.check': ({ id }) => runner.check(id),
       'account.login': ({ id }) => runner.login(id),
+      'account.separate': (params) => separateAccount(params),
       'project.add': (params) => workspaces.addProject(params),
       'project.list': () => workspaces.listProjects(),
       'project.branches': ({ projectId }) => workspaces.branches(projectId),
