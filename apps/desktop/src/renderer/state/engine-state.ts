@@ -1,4 +1,4 @@
-import type { EngineClient } from '@vecdo/client'
+import type { EngineClient, TerminalMessage } from '@vecdo/client'
 import type {
   Account,
   Change,
@@ -111,9 +111,15 @@ export class EngineState {
   #timer: ReturnType<typeof setInterval> | undefined
   #started: Promise<void> | null = null
   readonly #feeds = new Map<string, Feed>()
+  /** The terminal of each task in this window, so that a task gets its shell back after another task was shown. */
+  readonly #terminals = new Map<string, string>()
+  readonly #terminalListeners = new Map<string, Set<(message: TerminalMessage) => void>>()
 
   constructor(client: EngineClient) {
     this.client = client
+    client.onTerminal((message) => {
+      for (const listener of this.#terminalListeners.get(message.id) ?? []) listener(message)
+    })
   }
 
   get = (): EngineData => this.#data
@@ -198,6 +204,33 @@ export class EngineState {
         for (const listener of feed.listeners) listener()
       })
     return feed
+  }
+
+  /** The id of the terminal of a task in this window. A task gets a new one after its shell has ended or was closed. */
+  terminalOf(workspaceId: string, fresh = false): string {
+    const known = this.#terminals.get(workspaceId)
+    if (known && !fresh) return known
+    const id = crypto.randomUUID()
+    this.#terminals.set(workspaceId, id)
+    return id
+  }
+
+  /** Ends the shell of a task, whose terminal the user has closed. */
+  closeTerminal(workspaceId: string): void {
+    const id = this.#terminals.get(workspaceId)
+    if (!id) return
+    this.#terminals.delete(workspaceId)
+    this.client.request('terminal.close', { id }).catch(() => {})
+  }
+
+  /** Calls `listener` with what the terminal shows and the end of its shell, once it has been opened. */
+  subscribeTerminal = (id: string, listener: (message: TerminalMessage) => void): (() => void) => {
+    const listeners = this.#terminalListeners.get(id) ?? new Set()
+    this.#terminalListeners.set(id, listeners.add(listener))
+    return () => {
+      listeners.delete(listener)
+      if (listeners.size === 0) this.#terminalListeners.delete(id)
+    }
   }
 
   /** Asks the CLIs what the logins have left now. The answers come back as changes of the accounts. */

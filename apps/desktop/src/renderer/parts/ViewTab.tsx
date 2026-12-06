@@ -1,0 +1,45 @@
+import iconClose from '../assets/icon-close-12.svg'
+import { Icon } from './parts.tsx'
+import styles from './ViewTab.module.css'
+
+/**
+ * Review / View tab: a tab inside one task, like Chat and each file opened next to it, and the tabs of the tool panel.
+ * The selected one has Close, when it can be closed; a middle click closes one too.
+ */
+export function ViewTab({
+  icon,
+  name,
+  selected,
+  title,
+  onSelect,
+  onClose,
+}: {
+  icon: string
+  name: string
+  selected: boolean
+  title?: string
+  onSelect: () => void
+  onClose?: () => void
+}) {
+  return (
+    <span className={selected ? styles.selected : styles.tab}>
+      <button
+        type="button"
+        role="tab"
+        aria-selected={selected}
+        className={styles.button}
+        title={title ?? (onClose ? 'A middle click closes it' : undefined)}
+        onClick={onSelect}
+        onAuxClick={(event) => event.button === 1 && onClose?.()}
+      >
+        <Icon src={icon} size={14} />
+        <span className={styles.name}>{name}</span>
+      </button>
+      {selected && onClose && (
+        <button type="button" className={styles.close} aria-label={`Close ${name}`} onClick={onClose}>
+          <Icon src={iconClose} size={12} />
+        </button>
+      )}
+    </span>
+  )
+}
