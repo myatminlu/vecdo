@@ -533,6 +533,11 @@ export class Store {
   }
 
   /** The turns of all chats in a workspace, oldest first. */
+  /** How many turns run now, also those that wait for a decision. */
+  runningTurns(): number {
+    return this.#db.select({ id: turns.id }).from(turns).where(eq(turns.status, 'running')).all().length
+  }
+
   listTurns(workspaceId: string): Turn[] {
     return this.#db
       .select({ turn: turns })

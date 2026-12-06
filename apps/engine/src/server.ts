@@ -124,6 +124,7 @@ class Connection implements Viewer {
         this.#watching = true
         return {}
       },
+      'engine.status': () => ({ running: store.runningTurns() }),
       'settings.get': () => store.getSettings(),
       'settings.set': (params) => store.changeSettings(params),
       'account.add': (params) => addAccount(params),

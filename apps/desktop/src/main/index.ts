@@ -2,7 +2,7 @@ import { execFileSync } from 'node:child_process'
 import { writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { delimiter, join } from 'node:path'
-import { openEngine, readInfo } from '@vecdo/engine/launch'
+import { OtherVersion, openEngine, readInfo } from '@vecdo/engine/launch'
 import { app, BrowserWindow, dialog, ipcMain, Notification, shell } from 'electron'
 import type { Note } from '../shared/notes.ts'
 
@@ -44,9 +44,15 @@ const CAPTURE_SCRIPT = process.env.VECDO_CAPTURE_SCRIPT
 /** How long a capture may take in all. */
 const CAPTURE_LIMIT_MS = 60_000
 
-async function engine(): Promise<{ url: string; token: string }> {
-  const client = await openEngine({ node: NODE })
-  client.close() // the window connects itself
+/** The engine, started first when needed. One of another version that runs turns is only restarted with `restart`. */
+async function engine(restart = false): Promise<{ url: string; token: string } | { otherVersion: number | null }> {
+  try {
+    const client = await openEngine({ node: NODE, restart })
+    client.close() // the window connects itself
+  } catch (error) {
+    if (error instanceof OtherVersion) return { otherVersion: error.running }
+    throw error
+  }
   const info = readInfo()
   if (!info) throw new Error('The engine did not say where it listens')
   return { url: info.url, token: info.token }
@@ -112,7 +118,7 @@ function capture(window: BrowserWindow, file: string): void {
   })
 }
 
-ipcMain.handle('vecdo:engine', () => engine())
+ipcMain.handle('vecdo:engine', (_, restart: unknown) => engine(restart === true))
 ipcMain.handle('vecdo:pick-folder', async (event) => {
   const window = BrowserWindow.fromWebContents(event.sender)
   if (!window) return null

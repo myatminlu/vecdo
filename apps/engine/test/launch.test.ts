@@ -1,0 +1,68 @@
+import { randomUUID } from 'node:crypto'
+import { mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import type { EngineClient } from '@vecdo/client'
+import { afterAll, expect, test, vi } from 'vitest'
+import { temporaryRepository } from './helpers.ts'
+
+// The launcher reads where the engine is from VECDO_HOME when it is loaded, and the engine it starts gets it too.
+const home = realpathSync(mkdtempSync(join(tmpdir(), 'vecdo-launch-')))
+process.env.VECDO_HOME = home
+const { OtherVersion, openEngine, readInfo, stopEngine } = await import('../src/launch.ts')
+const { codeOf } = await import('../src/code.ts')
+
+afterAll(async () => {
+  await stopEngine()
+  rmSync(home, { recursive: true, force: true })
+})
+
+/** Makes the running engine look like one of another version, like one that still runs after an update. */
+function pretendOlder(): void {
+  const file = join(home, 'engine.json')
+  writeFileSync(file, JSON.stringify({ ...JSON.parse(readFileSync(file, 'utf8')), code: 'older' }))
+}
+
+/** A task of the echo agent that waits for an answer, so that its turn runs. */
+async function waitingTask(client: EngineClient): Promise<void> {
+  const accountId = randomUUID()
+  await client.request('account.add', { id: accountId, family: 'echo', label: 'Parrot' })
+  const project = await client.request('project.add', { id: randomUUID(), path: temporaryRepository() })
+  const workspace = await client.request('workspace.create', { id: randomUUID(), projectId: project.id, name: 'Task' })
+  const chat = await client.request('chat.create', { id: randomUUID(), workspaceId: workspace.id, title: 'Task' })
+  const text = 'ask Which colour? | Teal | Red'
+  await client.request('turn.start', { id: randomUUID(), chatId: chat.id, accountId, model: 'echo', text })
+  await vi.waitFor(async () => expect(await client.request('engine.status', {})).toEqual({ running: 1 }), 20_000)
+}
+
+test('an engine of another version is started again when it works on nothing, and else only when the user says so', async () => {
+  const first = await openEngine()
+  expect(readInfo()?.code).toBe(codeOf())
+  const firstPid = readInfo()?.pid
+  // The same version is used as it is.
+  ;(await openEngine()).close()
+  expect(readInfo()?.pid).toBe(firstPid)
+
+  await waitingTask(first)
+  first.close()
+  pretendOlder()
+  const refused = await openEngine().catch((error: unknown) => error)
+  expect(refused).toBeInstanceOf(OtherVersion)
+  expect(refused).toMatchObject({ running: 1, message: expect.stringContaining('with 1 task. When it is done') })
+  expect(readInfo()?.pid).toBe(firstPid) // nothing was stopped
+
+  const restarted = await openEngine({ restart: true })
+  const secondPid = readInfo()?.pid
+  expect(secondPid).not.toBe(firstPid)
+  expect(readInfo()?.code).toBe(codeOf())
+  // The turn that ran was cut off, and can go on.
+  expect(await restarted.request('engine.status', {})).toEqual({ running: 0 })
+  expect((await restarted.request('chat.list', {}))[0]?.status).toBe('interrupted')
+  restarted.close()
+
+  // Working on nothing, it is simply started again with this version.
+  pretendOlder()
+  ;(await openEngine()).close()
+  expect(readInfo()?.pid).not.toBe(secondPid)
+  expect(readInfo()?.code).toBe(codeOf())
+}, 120_000)

@@ -2,8 +2,12 @@ import type { Note, NoteResponse } from './notes.ts'
 
 /** What the window may ask the app for. Everything else goes to the engine, through packages/client. */
 export interface Bridge {
-  /** Where the engine listens, started first when it does not run. */
-  engine(): Promise<{ url: string; token: string }>
+  /**
+   * Where the engine listens, started first when it does not run. An engine of another version, like one that still runs
+   * after an update, is started again with this one, unless it runs turns: then `otherVersion` says how many, and only
+   * `restart` starts it again.
+   */
+  engine(restart?: boolean): Promise<{ url: string; token: string } | { otherVersion: number | null }>
   /** A folder the user picks, `null` when they cancel. */
   pickFolder(): Promise<string | null>
   /** Where a new empty folder should be made, named by the user. Nothing is made yet. `null` when they cancel. */
