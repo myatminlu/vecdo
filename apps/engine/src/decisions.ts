@@ -7,6 +7,19 @@ import type { Store } from './store.ts'
 
 /** Never allowed for good, because they can lose data. */
 const ALWAYS_ASKED = new Set<Decision['category']>(['data', 'history'])
+const DONT_SPEND = "Don't spend"
+
+/** "$5", or "$4.50". */
+export const dollars = (usd: number) => `$${Number.isInteger(usd) ? usd : usd.toFixed(2)}`
+
+/** The amount in an answer about spending, also in the user's own words and with Burmese digits. `null`: nothing. */
+export function amountIn(answer: string): number | null {
+  if (answer === DONT_SPEND) return null
+  const digits = answer.replace(/[၀-၉]/g, (digit) => String(digit.charCodeAt(0) - 0x1040))
+  const found = /\d+(?:[.,]\d+)?/.exec(digits)
+  const usd = found ? Math.floor(Number(found[0].replace(',', '.')) * 100) / 100 : 0
+  return usd > 0 ? usd : null
+}
 
 /** Questions of agents that wait for the user. */
 export class Decisions {
@@ -32,6 +45,33 @@ export class Decisions {
   /** Waits until somebody answers, however long that takes. */
   ask(turn: Turn, question: Question): Promise<string> {
     return this.#wait(turn, { category: 'question', ...question })
+  }
+
+  /**
+   * Before a task spends money with an API key, and again when it has spent what was allowed. No estimate, as the owner
+   * decided: a cap, which the user can change by answering with another amount. Gives the amount, `null` for nothing.
+   */
+  async spend(
+    turn: Turn,
+    {
+      id,
+      label,
+      offer,
+      left,
+      budget,
+      allowed,
+    }: { id: string; label: string; offer: number; left: number; budget: number; allowed: number },
+  ): Promise<number | null> {
+    const title =
+      allowed > 0
+        ? `This task has spent the ${dollars(allowed)} allowed with "${label}". Spend up to ${dollars(offer)} more?`
+        : `Use the key "${label}" for this task, up to ${dollars(offer)}?`
+    const detail = `Every message with a key costs money. ${dollars(left)} of ${dollars(budget)} is left this month. Answer with another amount to allow that instead.`
+    const options = [`Spend up to ${dollars(offer)}`, DONT_SPEND].map((option) => ({
+      label: option,
+      description: null,
+    }))
+    return amountIn(await this.#wait(turn, { category: 'spend', title, detail, options, multiple: false }, id))
   }
 
   /**
@@ -112,7 +152,7 @@ export class Decisions {
     return this.#store.getDecision(id)
   }
 
-  #wait(turn: Turn, decision: Pick<Decision, 'category'> & Question, id = randomUUID()): Promise<string> {
+  #wait(turn: Turn, decision: Pick<Decision, 'category'> & Question, id: string = randomUUID()): Promise<string> {
     return new Promise((resolve, reject) => {
       this.#waiting.set(id, { turnId: turn.id, resolve, reject })
       this.#store.addDecision(turn, { id, ...decision })

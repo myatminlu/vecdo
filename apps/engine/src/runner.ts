@@ -17,7 +17,7 @@ import {
 import type { AgentAdapter, AgentRun, Permission, Question, TurnInput } from './adapter.ts'
 import { type CheckResult, detectChecks, runCheck, setupFor } from './checks.ts'
 import type { Context } from './context.ts'
-import type { Decisions } from './decisions.ts'
+import { type Decisions, dollars } from './decisions.ts'
 import type { Guard } from './guard.ts'
 import type { Hub } from './hub.ts'
 import {
@@ -77,6 +77,10 @@ const REVIEW_MS = 20 * 60_000
 const NO_QUESTIONS = 'Do not ask. Decide yourself and say in your answer what you assumed.'
 /** How long the agent of a chat may take for its title. */
 const TITLE_MS = 2 * 60_000
+/** What a task may spend with a key before it asks again, unless the user answers with another amount. */
+const TASK_CAP_USD = 5
+/** Less than half a cent is nothing. */
+const NOTHING_USD = 0.005
 /** How often what is left of an account that works is checked. */
 const CHECK_EVERY_MS = 5 * 60_000
 /** A check that is younger is fresh enough after a turn. */
@@ -650,6 +654,18 @@ export class Runner {
       // A stopped agent often reports a failure. The stop is the real reason.
       if (running.stoppedBy) return end.type === 'turn.finished' ? end : running.stoppedBy
 
+      // A key spends only as much as the user has allowed for this task, and asks at the cap.
+      if (attempt.capped) {
+        const more = await this.#allowSpending(turn, account.id)
+        if (running.stoppedBy) return running.stoppedBy
+        if (!more) {
+          this.#notice(turn, `The task does not spend more with "${account.label}", as you chose.`)
+          return 'user'
+        }
+        input = this.#again(turn, input, worked, 'the user has allowed more money for this task')
+        continue
+      }
+
       if (hung && end.type !== 'turn.finished') {
         const minutes = `${Math.round(this.#silenceMs / 60_000)} minutes`
         if (restarts++ === RESTARTS) {
@@ -700,9 +716,12 @@ export class Runner {
     let worked = false
     let hung = false
     const overBudget = this.#overBudget(input.account.id)
-    if (overBudget) return { end: overBudget, worked, hung }
+    if (overBudget) return { end: overBudget, worked, hung, capped: false }
     const { id, kind, budget, spent } = this.#store.getAccount(input.account.id)
-    const key = kind === 'key' ? { command: this.#secrets.command(id), left: (budget ?? 0) - spent } : null
+    const taskLeft = kind === 'key' ? this.#taskLeft(turn.chatId, id) : Number.POSITIVE_INFINITY
+    if (taskLeft === 0) return { end, worked, hung, capped: true }
+    const monthLeft = (budget ?? 0) - spent
+    const key = kind === 'key' ? { command: this.#secrets.command(id), left: Math.min(monthLeft, taskLeft) } : null
     const busy = new Set<string>()
     const timer = setTimeout(() => {
       if (busy.size > 0) return void timer.refresh()
@@ -739,8 +758,9 @@ export class Runner {
         if (event.type === 'tool.finished') busy.delete(event.id)
         if (!['session.started', 'notice', 'cost', 'context.updated'].includes(event.type)) worked = true
         this.#store.append(turn, event)
-        // Other tasks spend from the same budget.
-        if (event.type === 'cost' && this.#overBudget(id)) running.run?.stop()
+        // Other tasks spend from the same budget, and this task only what the user has allowed.
+        if (event.type === 'cost' && (this.#overBudget(id) || this.#taskLeft(turn.chatId, id) === 0))
+          running.run?.stop()
       }
     } catch (error) {
       end = { type: 'turn.failed', reason: 'crashed', message: error instanceof Error ? error.message : String(error) }
@@ -748,7 +768,37 @@ export class Runner {
     clearTimeout(timer)
     running.run = null
     if (end.type === 'turn.failed') end = this.#overBudget(id) ?? end
-    return { end, worked, hung }
+    // At the cap of the task the CLI stops itself, because it was its budget, or the engine has stopped it.
+    const cliCap = taskLeft < monthLeft && end.type === 'turn.failed' && end.reason === 'limit'
+    const capped =
+      kind === 'key' &&
+      end.type !== 'turn.finished' &&
+      !this.#overBudget(id) &&
+      (cliCap || this.#taskLeft(turn.chatId, id) === 0)
+    return { end, worked, hung, capped }
+  }
+
+  /** What a task may still spend with a key, in US dollars. */
+  #taskLeft(chatId: string, accountId: string): number {
+    const { allowed, spent } = this.#store.taskSpending(chatId, accountId)
+    return allowed - spent < NOTHING_USD ? 0 : allowed - spent
+  }
+
+  /** Asks how much more the task may spend with a key, and keeps the answer. `false`: nothing more. */
+  async #allowSpending(turn: Turn, accountId: string): Promise<boolean> {
+    const { label, budget, spent } = this.#store.getAccount(accountId)
+    const left = Math.max(0, Math.floor(((budget ?? 0) - spent) * 100) / 100)
+    const { allowed } = this.#store.taskSpending(turn.chatId, accountId)
+    const id = randomUUID()
+    const asked = { id, label, offer: Math.min(TASK_CAP_USD, left), left, budget: budget ?? 0, allowed }
+    // A stop of the turn ends the waiting.
+    const usd = await this.#decisions.spend(turn, asked).catch(() => null)
+    if (usd === null || left === 0) return false
+    const granted = Math.min(usd, left)
+    this.#store.allowSpending({ id, chatId: turn.chatId, accountId, usd: granted })
+    if (granted < usd)
+      this.#notice(turn, `Only ${dollars(left)} of "${label}" is left this month, so the task may spend that.`)
+    return true
   }
 
   /** The failure of a turn whose API key has nothing left for this month. */

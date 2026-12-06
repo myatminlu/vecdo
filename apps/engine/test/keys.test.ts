@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto'
 import { mkdirSync, readdirSync, readFileSync, statSync } from 'node:fs'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import type { ChatEvent } from '@vecdo/protocol'
+import type { ChatEvent, Decision } from '@vecdo/protocol'
 import { expect, onTestFinished, test, vi } from 'vitest'
 import { ClaudeAdapter } from '../src/adapters/claude.ts'
 import { echoAdapter } from '../src/adapters/echo.ts'
@@ -36,6 +36,15 @@ async function setup() {
   const engine = await startEngine(dataDir, { claude, echo, codex: echo, antigravity: echo }, { secrets })
   onTestFinished(() => engine.close())
   const client = await connect(engine)
+  /** What the user answers when a task asks how much it may spend with a key. Up to the whole budget, unless a test says. */
+  const spending: { answer: string | null; next: string[] } = { answer: '1000', next: [] }
+  const asked: Decision[] = []
+  client.onDecision((decision) => {
+    if (decision.category !== 'spend' || decision.status !== 'waiting') return
+    asked.push(decision)
+    const answer = spending.next.shift() ?? spending.answer
+    if (answer !== null) void client.request('decision.answer', { id: decision.id, answer })
+  })
   const addKey = (budget: number, secret = GOOD, label = 'Key') =>
     client.request('account.add', { id: randomUUID(), family: 'claude', label, key: { secret, budget } })
   const login = (name: string) => {
@@ -57,7 +66,13 @@ async function setup() {
   }
   const spent = async (id: string) =>
     (await client.request('account.list', {})).find((account) => account.id === id)?.spent
-  return { dataDir, client, guard, kept, addKey, login, task, spent }
+  return { dataDir, client, guard, kept, addKey, login, task, spent, spending, asked }
+}
+
+/** What the CLI was allowed to spend, from its last start. */
+const maxBudget = (guard: { mock: { lastCall?: [string[]] | undefined } }) => {
+  const words = guard.mock.lastCall?.[0] ?? []
+  return words[words.indexOf('--max-budget-usd') + 1]
 }
 
 const costOf = (events: ChatEvent[]) =>
@@ -186,4 +201,90 @@ test('a limit never leads to a key, but a used-up key can lead to a login', asyn
   const { events, end } = await other.say(key, 'spend 0.25 10')
   expect(end).toEqual({ type: 'turn.finished' })
   expect(events.map(({ event }) => event)).toContainEqual({ type: 'account.switched', from: key, to: plan })
+})
+
+test('a task asks before it spends with a key, up to a cap the user can change', async () => {
+  const { guard, addKey, task, spending, asked } = await setup()
+  spending.answer = 'Spend up to $5'
+  const { id } = await addKey(20)
+  const { say } = await task()
+  expect((await say(id, 'a')).end).toEqual({ type: 'turn.finished' })
+  expect(asked).toMatchObject([
+    {
+      ...{ category: 'spend', title: 'Use the key "Key" for this task, up to $5?' },
+      detail:
+        'Every message with a key costs money. $20 of $20 is left this month. Answer with another amount to allow that instead.',
+      options: [{ label: 'Spend up to $5' }, { label: "Don't spend" }],
+    },
+  ])
+  expect(maxBudget(guard)).toBe('5')
+  // The next message of the task spends what is left of it, without asking.
+  expect((await say(id, 'spend 0.5 2')).end).toEqual({ type: 'turn.finished' })
+  expect(asked).toHaveLength(1)
+  expect(Number(maxBudget(guard))).toBe(5)
+  expect((await say(id, 'b')).end).toEqual({ type: 'turn.finished' })
+  expect(Number(maxBudget(guard))).toBeCloseTo(4)
+
+  // Another task asks for itself, and an amount of the user's own counts, also in Burmese digits.
+  spending.answer = '၂.၅ ဒေါ်လာ ထိ'
+  const other = await task()
+  expect((await other.say(id, 'c')).end).toEqual({ type: 'turn.finished' })
+  expect(asked).toHaveLength(2)
+  expect(maxBudget(guard)).toBe('2.5')
+})
+
+test('a task stops at what it may spend and asks again, and does not spend more when the user says no', async () => {
+  const { client, addKey, task, spending, asked } = await setup()
+  const { id } = await addKey(20)
+  const { say } = await task()
+  spending.next = ['1', "Don't spend"]
+  const { events, end } = await say(id, 'spend 0.4 20')
+  expect(end).toEqual({ type: 'turn.stopped', by: 'user' })
+  expect(asked.map(({ title }) => title)).toEqual([
+    'Use the key "Key" for this task, up to $5?',
+    expect.stringMatching(/^This task has spent the \$1 allowed with "Key"\. Spend up to \$5 more\?$/),
+  ])
+  expect(textOf(events)).not.toContain('step 20')
+  expect(events.map(({ event }) => event)).toContainEqual({
+    type: 'notice',
+    text: 'The task does not spend more with "Key", as you chose.',
+  })
+  const [{ spent = 0 } = {}] = await client.request('account.list', {})
+  expect(spent).toBeGreaterThanOrEqual(1)
+  expect(spent).toBeLessThan(2.5) // what was already on the way when it was reached
+
+  // Allowing more lets the same task go on.
+  spending.answer = 'Spend up to $5'
+  const again = await say(id, 'spend 0.1 2')
+  expect(again.end).toEqual({ type: 'turn.finished' })
+  expect(asked).toHaveLength(3)
+})
+
+test('more than is left this month is not allowed, and a turn stopped while it asks spends nothing', async () => {
+  const { client, guard, addKey, task, spending, asked } = await setup()
+  spending.answer = '50'
+  const { id } = await addKey(3)
+  const { say } = await task()
+  const first = await say(id, 'a')
+  expect(asked[0]?.title).toBe('Use the key "Key" for this task, up to $3?')
+  expect(first.events.map(({ event }) => event)).toContainEqual({
+    type: 'notice',
+    text: 'Only $3 of "Key" is left this month, so the task may spend that.',
+  })
+  expect(maxBudget(guard)).toBe('3')
+
+  // Stopped while it waits for the answer: the agent never starts, and nothing is allowed.
+  spending.answer = null
+  guard.mockClear()
+  const { chat } = await newChat(client)
+  const events = await collect(client, chat.id)
+  const turn = { id: randomUUID(), chatId: chat.id, accountId: id, model: 'any', text: 'b' }
+  await client.request('turn.start', turn)
+  await vi.waitFor(() => expect(asked).toHaveLength(2), { timeout: 20_000 })
+  const [listed] = (await client.request('chat.list', {})).filter((c) => c.id === chat.id)
+  expect(listed).toMatchObject({ status: 'waiting', waitingFor: { category: 'spend' } })
+  await client.request('turn.stop', { id: turn.id })
+  await ended(events)
+  expect(events.at(-1)?.event).toEqual({ type: 'turn.stopped', by: 'user' })
+  expect(guard).not.toHaveBeenCalled()
 })

@@ -141,6 +141,10 @@ test('the adapters hear about the chosen programs at the start and whenever they
 
 test('the login, model and effort of the last message are kept for each agent, a key is not', async () => {
   const { client } = await setup()
+  client.onDecision(({ id, status, category }) => {
+    if (status === 'waiting' && category === 'spend')
+      void client.request('decision.answer', { id, answer: 'Spend up to $5' })
+  })
   const login = await addAccount(client, 'echo', 'Parrot', temporaryFolder())
   const key = await client.request('account.add', {
     ...{ id: randomUUID(), family: 'claude', label: 'Key' },

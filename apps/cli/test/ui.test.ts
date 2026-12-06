@@ -449,6 +449,11 @@ test('an API key is shown with its budget and is never used without being chosen
   terminal.type(ENTER)
   await sees('Claude Company · Echo · API key, $10.00 left')
   await send('hello')
+  // The task asks how much it may spend, before anything is spent.
+  await sees(
+    /Use the key "Company" for this task, up to \$5\?\s+Every message[^❯]*❯ 1 {2}Spend up to \$5\s+2 {2}Don't spend/,
+  )
+  terminal.type(ENTER)
   await sees(/Done in \ds · \$1\.50/)
   await sees('API key, $8.50 left')
 })
