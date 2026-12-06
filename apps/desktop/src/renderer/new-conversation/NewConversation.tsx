@@ -1,5 +1,5 @@
 import { createTask } from '@vecdo/client'
-import type { Project, ProjectBranch } from '@vecdo/protocol'
+import type { Account, Project, ProjectBranch } from '@vecdo/protocol'
 import { useEffect, useRef, useState } from 'react'
 import iconBranch from '../assets/icon-branch.svg'
 import iconChevronDown from '../assets/icon-chevron-down.svg'
@@ -108,12 +108,15 @@ export function NewConversation({
     })
   }
 
-  const send = async () => {
+  /** Sends with the choice of the composer, or with another login picked at 0%, which the choice becomes then. */
+  const send = async (other?: Account) => {
     const words = text.trim()
     if (!words || sending) return
     if (!project) return setProblem('Choose a folder for the task first.')
-    if (!account || !choice) return setProblem('Sign in to an account first.')
-    if (left !== null && left <= 0) return setBounces(bounces + 1)
+    const sendWith = other && choice ? { ...choice, account: other } : choice
+    if (!sendWith) return setProblem('Sign in to an account first.')
+    if (!other && left !== null && left <= 0) return setBounces(bounces + 1)
+    if (other) setPicked(pickedOf(sendWith))
     const these = ids.current ?? {
       workspaceId: crypto.randomUUID(),
       chatId: crypto.randomUUID(),
@@ -125,8 +128,8 @@ export function NewConversation({
     try {
       const { chat, workspace } = await createTask(client, project, words, { ...placeParams(place), ids: these })
       await client.request('turn.start', {
-        ...{ id: these.turnId, chatId: chat.id, accountId: account.id },
-        ...{ model: choice.model, effort: choice.effort, text: words },
+        ...{ id: these.turnId, chatId: chat.id, accountId: sendWith.account.id },
+        ...{ model: sendWith.model, effort: sendWith.effort, text: words },
       })
       ids.current = null
       setText('')
@@ -206,8 +209,19 @@ export function NewConversation({
           account={account}
           model={account && choice ? modelLabel(account, choice.model, choice.effort) : null}
           left={left}
-          onSend={send}
+          onSend={() => void send()}
           bounces={bounces}
+          limits={
+            choice && data.settings
+              ? {
+                  model: choice.model,
+                  context: null,
+                  accounts: data.accounts,
+                  settings: data.settings,
+                  onSendWith: (other) => void send(other),
+                }
+              : undefined
+          }
           picker={
             data.settings
               ? {

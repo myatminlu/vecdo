@@ -1,0 +1,154 @@
+import {
+  type Account,
+  type Chat,
+  type LimitWindow,
+  loginsByLeft,
+  nextAccount,
+  percentLeft,
+  runsOutAt,
+  type Settings,
+} from '@vecdo/protocol'
+
+// What Menu / Limits shows, without React, so that tests can check it.
+
+/** Limit / Meter: 50 lines, each one 2%. */
+export const TICKS = 50
+
+/**
+ * Limit / Tick: `left` and `low` are still there, `missing` will not last until the reset at the speed of the use so far,
+ * `gone` is used. What is left starts on the left side, so it always matches the number.
+ */
+export type Tick = 'left' | 'low' | 'missing' | 'gone'
+
+export function meter(left: number, missing = 0, low = false): Tick[] {
+  const there = Math.max(0, Math.min(TICKS, Math.round(left / 2)))
+  const short = Math.max(0, Math.min(TICKS - there, Math.round(missing / 2)))
+  return Array.from({ length: TICKS }, (_, index): Tick => {
+    if (index < there) return low ? 'low' : 'left'
+    return index < there + short ? 'missing' : 'gone'
+  })
+}
+
+/** Limit / Row: a limit of an account, the budget of a key, or the context of a conversation. */
+export interface Row {
+  name: string
+  /** Like "54%" or "$31". */
+  left: string
+  /** It runs out before it resets: amber. */
+  low: boolean
+  ticks: Tick[]
+  /** Under the meter on the left, like "Runs out 3:30 pm". */
+  happens: string
+  /** Under the meter on the right, like "Resets Tue 8:00 am". */
+  when: string
+}
+
+const MINUTE = 60_000
+const DAY = 24 * 60 * MINUTE
+
+const time = (at: number) =>
+  new Date(at).toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit' }).toLowerCase()
+
+/** Like "4:10 pm" today, "Tue 8:00 am" in the next days, else "Dec 12". */
+export function clock(at: number, now = Date.now()): string {
+  const date = new Date(at)
+  if (date.toDateString() === new Date(now).toDateString()) return time(at)
+  if (at - now < 6 * DAY) return `${date.toLocaleDateString('en-US', { weekday: 'short' })} ${time(at)}`
+  return date.toLocaleDateString('en-US', { month: 'short', day: 'numeric' })
+}
+
+/** The name of a period, like "5 hours", "Week" or "Week · Fable" for one that counts only that model. */
+export function periodName({ period, minutes, model }: LimitWindow): string {
+  const hours = minutes && minutes < 24 * 60 ? `${minutes / 60} hours` : null
+  const name = { session: hours ?? 'Session', week: 'Week', month: 'Month', other: hours ?? 'Limit' }[period]
+  return model ? `${name} · ${model}` : name
+}
+
+/** One limit of an account as Limit / Row draws it. */
+export function limitRow(window: LimitWindow, now = Date.now()): Row {
+  const left = Math.max(0, 100 - window.usedPercent)
+  const out = runsOutAt(window, now)
+  const known = window.resetsAt !== null && window.minutes !== null && window.resetsAt > now
+  let missing = 0
+  // A limit that is used up only shows what is gone, like "Used up" of the design.
+  if (left > 0 && out !== null && window.resetsAt !== null && window.minutes !== null) {
+    // At the speed of its use since the period began, what it would still need until the reset.
+    const passed = now - (window.resetsAt - window.minutes * MINUTE)
+    if (passed > 0) missing = Math.max(0, (window.usedPercent / passed) * (window.resetsAt - now) - left)
+  }
+  const low = left <= 0 || out !== null
+  return {
+    name: periodName(window),
+    left: `${Math.round(left)}%`,
+    low,
+    ticks: meter(left, missing, low),
+    happens:
+      left <= 0 ? 'Used up' : out !== null ? `Runs out ${clock(out, now)}` : known ? 'Lasts until it resets' : '',
+    when: window.resetsAt !== null && window.resetsAt > now ? `Resets ${clock(window.resetsAt, now)}` : '',
+  }
+}
+
+/** Like "180k" or "1M". */
+export function tokens(count: number): string {
+  if (count < 1_000) return String(count)
+  if (count < 1_000_000) return `${Math.round(count / 1_000)}k`
+  const millions = count / 1_000_000
+  return `${Number.isInteger(millions) ? millions : millions.toFixed(1)}M`
+}
+
+/** The context window of a conversation, `null` while the CLI has not said how full it is or how big it is. */
+export function contextRow(context: Chat['context']): Row | null {
+  if (!context?.windowTokens) return null
+  const left = Math.max(0, 100 - (context.usedTokens / context.windowTokens) * 100)
+  return {
+    name: 'Context',
+    left: `${Math.round(left)}%`,
+    low: false,
+    ticks: meter(left),
+    happens: `${tokens(context.usedTokens)} of ${tokens(context.windowTokens)} used`,
+    when: 'Summarized when full',
+  }
+}
+
+const dollars = (usd: number) => `$${Number.isInteger(usd) ? usd : usd.toFixed(2)}`
+
+/** What a key may still spend in this calendar month. */
+export function budgetRow({ budget, spent }: Account, now = Date.now()): Row {
+  const cap = budget ?? 0
+  const left = Math.max(0, cap - spent)
+  const percent = cap ? (left / cap) * 100 : 0
+  const next = new Date(now)
+  next.setMonth(next.getMonth() + 1, 1)
+  return {
+    name: 'This month',
+    left: dollars(Math.floor(left * 100) / 100),
+    low: percent <= 10,
+    ticks: meter(percent, 0, percent <= 10),
+    happens: `${dollars(Math.round(spent * 100) / 100)} used so far`,
+    when: `Resets ${next.getDate()} ${next.toLocaleDateString('en-US', { month: 'long' })}`,
+  }
+}
+
+/** What the heading of an account says on the right: its plan, or the budget of a key. */
+export const planOf = (account: Account) =>
+  account.kind === 'key'
+    ? `Up to ${dollars(account.budget ?? 0)} a month`
+    : account.info?.plan
+      ? `${account.info.plan} plan`
+      : ''
+
+/**
+ * Where a task goes when the account is used up: the login of the same agent with the most left, while going on with
+ * another account is turned on. `null`: Vecdo asks the user, as it always does for a key.
+ */
+export function thenOf(accounts: Account[], account: Account, model: string, settings: Pick<Settings, 'autoSwitch'>) {
+  if (account.kind === 'key' || !settings.autoSwitch) return null
+  return nextAccount(accounts, account, model)
+}
+
+/** The other logins of the same agent that have something left, the most first, for "Send it with another account". */
+export function otherLogins(accounts: Account[], account: Account, model: string): Account[] {
+  return loginsByLeft(accounts, account.family, model).filter(
+    (other) => other.id !== account.id && percentLeft(other.info?.limits ?? [], model) > 0,
+  )
+}

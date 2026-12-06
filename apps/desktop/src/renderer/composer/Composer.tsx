@@ -1,4 +1,4 @@
-import { type Account, LOW_LEFT, type Settings } from '@vecdo/protocol'
+import { type Account, type Chat, LOW_LEFT, type Settings } from '@vecdo/protocol'
 import { type KeyboardEvent, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import iconArrowUp from '../assets/icon-arrow-up.svg'
 import iconChevronDown from '../assets/icon-chevron-down.svg'
@@ -7,7 +7,22 @@ import { Icon, Tile } from '../parts/parts.tsx'
 import styles from './Composer.module.css'
 import { type Choice, modelChoices, pickModel } from './choice.ts'
 import { rememberedEffort } from './efforts.ts'
+import { LimitsMenu } from './LimitsMenu.tsx'
 import { ModelMenu } from './ModelMenu.tsx'
+
+/** What the usage button needs to show what is left, and to offer the other logins at 0%. */
+export interface Limits {
+  /** The id of the model of the next message. */
+  model: string
+  context: Chat['context']
+  accounts: Account[]
+  settings: Pick<Settings, 'autoSwitch'>
+  /** Sends the message with another login, from "Send it with another account". */
+  onSendWith: (account: Account) => void
+}
+
+/** How long the usage button jumps before Menu / Limits opens by itself at 0%. */
+const BOUNCE_MS = 450
 
 /** What the account and model button needs to offer the other accounts and models. */
 export interface Picker {
@@ -64,6 +79,8 @@ export interface ComposerProps {
   bounces?: number
   /** Without it the account and model button opens nothing. */
   picker?: Picker
+  /** Without it the usage button opens nothing. */
+  limits?: Limits
 }
 
 /**
@@ -83,10 +100,20 @@ export function Composer({
   onStop,
   bounces = 0,
   picker,
+  limits,
 }: ComposerProps) {
   const input = useRef<HTMLTextAreaElement>(null)
   const accountButton = useRef<HTMLButtonElement>(null)
+  const usageButton = useRef<HTMLButtonElement>(null)
   const [menuOpen, setMenuOpen] = useState(false)
+  const [usage, setUsage] = useState<'limits' | 'usedUp' | null>(null)
+
+  // At 0% Send does not send: the usage jumps, and then Menu / Limits opens with the other logins to send it with.
+  useEffect(() => {
+    if (bounces === 0) return
+    const timer = setTimeout(() => setUsage('usedUp'), BOUNCE_MS)
+    return () => clearTimeout(timer)
+  }, [bounces])
 
   // ⌃⌘1 to ⌃⌘9 choose the model at that place of the menu. The order is the user's, so it never chooses by itself.
   useEffect(() => {
@@ -173,13 +200,35 @@ export function Composer({
         {left !== null && (
           <button
             key={bounces}
+            ref={usageButton}
             type="button"
             className={`${styles.usage} ${left <= LOW_LEFT ? styles.low : ''} ${bounces > 0 ? styles.bounce : ''}`}
             aria-label={`${Math.round(left)}% left`}
+            aria-expanded={usage !== null}
+            onClick={() => limits && setUsage(usage ? null : 'limits')}
           >
             <Ring left={left} />
             <span className={styles.percent}>{Math.round(left)}%</span>
           </button>
+        )}
+        {usage && limits && account && (
+          <LimitsMenu
+            anchor={usageButton}
+            account={account}
+            model={limits.model}
+            context={limits.context}
+            accounts={limits.accounts}
+            settings={limits.settings}
+            usedUp={usage === 'usedUp'}
+            onSendWith={(other) => {
+              setUsage(null)
+              limits.onSendWith(other)
+            }}
+            onClose={() => {
+              setUsage(null)
+              input.current?.focus()
+            }}
+          />
         )}
         {running ? (
           <button type="button" className={styles.send} aria-label="Stop" onClick={onStop}>
