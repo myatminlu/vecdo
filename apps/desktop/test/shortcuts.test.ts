@@ -1,5 +1,6 @@
 import { expect, test } from 'vitest'
 import type { KeyPress } from '../src/renderer/panel/tools.ts'
+import { repositoryName } from '../src/renderer/shell/plan.ts'
 import { keysOf, shortcutOf } from '../src/renderer/shell/shortcuts.ts'
 
 const press = (key: string, code: string, fields: Partial<KeyPress> = {}): KeyPress => ({
@@ -27,4 +28,11 @@ test('the keys of the app, with ⌘ on a Mac and Ctrl elsewhere, also with a Bur
   expect(shortcutOf(press('n', 'KeyN', { metaKey: false }), true)).toBeNull()
   expect(keysOf('⇧⌘[ and ⇧⌘]', false)).toBe('Ctrl+Shift+[ and Ctrl+Shift+]')
   expect(keysOf('⌘K', true)).toBe('⌘K')
+})
+
+test('the folder of a clone is named after the repository', () => {
+  expect(repositoryName('https://github.com/me/shop.git')).toBe('shop')
+  expect(repositoryName('git@github.com:me/shop.git')).toBe('shop')
+  expect(repositoryName('https://github.com/me/shop/')).toBe('shop')
+  expect(repositoryName('')).toBe('')
 })

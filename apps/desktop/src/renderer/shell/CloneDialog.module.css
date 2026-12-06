@@ -1,0 +1,6 @@
+/* The folder the clone goes into, with Choose… next to it. */
+.place {
+  display: flex;
+  align-items: flex-end;
+  gap: 8px;
+}

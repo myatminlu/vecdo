@@ -885,6 +885,15 @@ export const methods = {
    * Adding the same folder again returns the project it already is.
    */
   'project.add': { params: z.object({ id: Id, path: z.string(), create: z.boolean().optional() }), result: Project },
+  /**
+   * Clones a repository from its address, like `https://github.com/me/shop.git` or `git@github.com:me/shop.git`, into a
+   * new folder `path`, and adds it as a project. It takes as long as the download. The same `id` again returns the
+   * project, when the first try has made it.
+   */
+  'project.clone': {
+    params: z.object({ id: Id, url: z.string().trim().min(1).max(2_000), path: z.string().min(1) }),
+    result: Project,
+  },
   'project.list': { params: z.object({}), result: z.array(Project) },
   /** The local branches of a repository, newest first. None for a folder without git. */
   'project.branches': { params: z.object({ projectId: Id }), result: z.array(ProjectBranch) },

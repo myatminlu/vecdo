@@ -1,6 +1,6 @@
 import { execFileSync } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
-import { join } from 'node:path'
+import { basename, dirname, join } from 'node:path'
 import { type ChatEvent, PERMISSION } from '@vecdo/protocol'
 import { expect, onTestFinished, test, vi } from 'vitest'
 import { echoAdapter } from '../src/adapters/echo.ts'
@@ -163,4 +163,25 @@ test('an agent switches the folder of the project to another branch, after the u
   expect(await switched).toBe(`Switched the folder of ${project.name} to release.`)
   expect(git('branch', '--show-current')).toBe('release')
   expect(await here.say(tool('switch_branch', { branch: 'nope' }))).toBe('Failed: There is no branch nope.')
+})
+
+test('an agent clones a repository next to the folder of this project, after the user says yes', async () => {
+  const { client, project, task, answerIn } = await setup()
+  const here = await task('Setup')
+  const url = `file://${project.path}`
+  const cloned = here.say(tool('add_project', { url: `${url}/` }))
+  const asked = await answerIn(here.chat.id, PERMISSION.once)
+  const target = join(dirname(project.path), basename(project.path))
+  expect(asked).toMatchObject({ title: `Clone a repository into ${target}`, detail: `${url}/` })
+  // The folder of this project has that name already, so git refuses, and nothing is made.
+  expect(await cloned).toMatch(/^Failed: .* is there already/)
+  const into = temporaryFolder()
+  const second = here.say(tool('add_project', { url, into }))
+  await answerIn(here.chat.id, PERMISSION.once)
+  expect(await second).toBe(
+    `Cloned ${url} into ${join(into, basename(project.path))}. It is the project ${basename(project.path)} now.`,
+  )
+  expect((await client.request('project.list', {})).map(({ path }) => path)).toContain(
+    join(into, basename(project.path)),
+  )
 })
