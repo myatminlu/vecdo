@@ -3,7 +3,8 @@
 export type Part =
   | { kind: 'paragraph'; lines: string[] }
   | { kind: 'heading'; text: string }
-  | { kind: 'code'; text: string }
+  /** `language`: what the block says after its three backticks, in small letters, like "bash". */
+  | { kind: 'code'; text: string; language: string }
   | { kind: 'list'; ordered: boolean; items: string[] }
   | { kind: 'quote'; lines: string[] }
   | { kind: 'rule' }
@@ -19,9 +20,10 @@ export function parts(text: string): Part[] {
     const line = lines[index] ?? ''
     const previous = found.at(-1)
     if (/^\s*```/.test(line)) {
+      const language = line.trim().slice(3).trim().split(/\s+/)[0]?.toLowerCase() ?? ''
       const code: string[] = []
       for (index++; index < lines.length && !/^\s*```/.test(lines[index] ?? ''); index++) code.push(lines[index] ?? '')
-      found.push({ kind: 'code', text: code.join('\n') })
+      found.push({ kind: 'code', text: code.join('\n'), language })
     } else if (!line.trim()) {
     } else if (/^#{1,6}\s/.test(line)) {
       found.push({ kind: 'heading', text: line.replace(/^#{1,6}\s+/, '').replace(/\s+#+\s*$/, '') })
@@ -46,4 +48,26 @@ export function parts(text: string): Part[] {
     }
   }
   return found
+}
+
+const SHELLS = new Set(['sh', 'bash', 'shell', 'zsh', 'console', 'terminal'])
+/** The first word of a line that a shell runs, for a block that does not say its language. */
+const COMMAND =
+  /^(cd|git|gh|pnpm|npm|npx|yarn|bun|bunx|node|deno|python3?|pip3?|uv|make|docker|brew|curl|ls|cat|mkdir|cp|mv|export|source|cargo|go|swift|xcodebuild|expo|eas|vercel|vecdo)\b/
+
+/**
+ * What a code block of an agent runs in a shell, for its Run button: a block of a shell, or one without a language whose
+ * every line is a command. In a "console" block only the lines after "$ ". `null` for anything else.
+ */
+export function commandIn(part: Part): string | null {
+  if (part.kind !== 'code') return null
+  const lines = part.text.split('\n').filter((line) => line.trim())
+  if (lines.length === 0) return null
+  if (part.language === 'console') {
+    const typed = lines.filter((line) => /^\s*\$ /.test(line)).map((line) => line.replace(/^\s*\$ /, ''))
+    return typed.length > 0 ? typed.join('\n') : null
+  }
+  if (SHELLS.has(part.language)) return lines.join('\n')
+  const commands = lines.every((line) => COMMAND.test(line.trim()) || line.trim().startsWith('#'))
+  return part.language === '' && commands ? lines.join('\n') : null
 }

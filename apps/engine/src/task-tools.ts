@@ -76,6 +76,19 @@ const DEFINED: (Omit<Tool, 'description'> & { name: keyof typeof TASK_TOOLS })[]
     annotations: CHANGES,
   },
   {
+    name: 'switch_branch',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        branch: words('The branch to switch to'),
+        task: words('The id, name or branch of the task whose folder switches. Without it, the folder of the project'),
+        project: words('The name or id of the project. Without it, the one of this task'),
+      },
+      required: ['branch'],
+    },
+    annotations: CHANGES,
+  },
+  {
     name: 'stop_task',
     inputSchema: {
       type: 'object',
@@ -147,6 +160,8 @@ export class TaskTools {
         return this.#message(caller, this.#other(caller, text('task')), text('message'))
       case 'stop_task':
         return this.#stop(caller, this.#other(caller, text('task')))
+      case 'switch_branch':
+        return this.#switchBranch(caller, text('branch'), text('task'), text('project'))
     }
     throw new Refused(`There is no tool ${name}`)
   }
@@ -273,6 +288,24 @@ export class TaskTools {
     await this.#allow(caller, `Stop the task "${workspace.name}"`, short(turn.text))
     await this.#runner.stop(turn.id, 'user')
     return `Stopped "${workspace.name}".`
+  }
+
+  /** The folder of a project or of a task on another branch, after the user has read what that does. */
+  async #switchBranch(caller: Caller, branch: string, task: string, which: string): Promise<string> {
+    if (!branch) throw new Refused('Say which branch.')
+    const found = task ? this.#task(caller, task) : null
+    const project = found
+      ? this.#store.getProject(found.workspace.projectId)
+      : which
+        ? this.#project(which)
+        : this.#store.getProject(caller.projectId)
+    const target = found ? { workspaceId: found.workspace.id, branch } : { projectId: project.id, branch }
+    const where = found ? `the task "${found.workspace.name}"` : `the folder of ${project.name}`
+    const preview = await this.#workspaces.switchPreview(target)
+    if (!preview.canSwitch) throw new Refused(preview.consequences.join(' '))
+    await this.#allow(caller, `Switch ${where} to ${branch}`, preview.consequences.join('\n'))
+    await this.#workspaces.switchBranch(target)
+    return `Switched ${where} to ${branch}.`
   }
 
   /** Asks the user, unless they have allowed the same for this task or for good in this project. */

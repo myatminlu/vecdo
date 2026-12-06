@@ -534,6 +534,20 @@ export const ProjectBranch = z.object({
 })
 export type ProjectBranch = z.infer<typeof ProjectBranch>
 
+/** What switching a folder to another branch does, worked out before it is done. */
+export const BranchSwitch = z.object({
+  /** Whether it can be switched now. */
+  canSwitch: z.boolean(),
+  /** What happens, or why it cannot be switched, a sentence each. */
+  consequences: z.array(z.string()),
+})
+export type BranchSwitch = z.infer<typeof BranchSwitch>
+
+/** The folder of a project, or of a task. */
+const SwitchTarget = z
+  .object({ projectId: Id.optional(), workspaceId: Id.optional(), branch: BranchName })
+  .refine(({ projectId, workspaceId }) => Boolean(projectId) !== Boolean(workspaceId), 'Name a project or a task')
+
 /** A folder with its own branch of a project, so that tasks do not touch each other's files. */
 export const Workspace = z.object({
   id: Id,
@@ -874,6 +888,10 @@ export const methods = {
   'project.list': { params: z.object({}), result: z.array(Project) },
   /** The local branches of a repository, newest first. None for a folder without git. */
   'project.branches': { params: z.object({ projectId: Id }), result: z.array(ProjectBranch) },
+  /** What switching the folder of a project or of a task to another branch would do. Changes nothing. */
+  'branch.preview': { params: SwitchTarget, result: BranchSwitch },
+  /** Switches the folder of a project or of a task to another branch, when the preview allows it. */
+  'branch.switch': { params: SwitchTarget, result: BranchSwitch },
   /**
    * Gives a folder without git a git of its own, when the user says so: `git init` and a first commit with their own git
    * name, without packages like `node_modules`. New tasks then get branches; those of before stay copies, which

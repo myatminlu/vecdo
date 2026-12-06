@@ -17,6 +17,7 @@ import { basename, dirname, join, posix, resolve, sep } from 'node:path'
 import { promisify } from 'node:util'
 import {
   type Applied,
+  type BranchSwitch,
   type FileChange,
   type FileEntry,
   type Params,
@@ -50,6 +51,8 @@ const PNPM_TEMPORARY = ['_tmp_*', '*/_tmp_*', '*/*/_tmp_*', '*/*/*/_tmp_*']
 const FETCH_EVERY_MS = 2 * 60_000
 /** What `git diff-tree` says for a file that is not there. */
 const NONE = /^0+$/
+
+const refused = (why: string): BranchSwitch => ({ canSwitch: false, consequences: [why] })
 
 async function git(cwd: string, ...args: string[]): Promise<string> {
   try {
@@ -121,6 +124,74 @@ export class Workspaces {
       })
     this.#store.setProjectBranch(projectId, branches.find((branch) => branch.current)?.name ?? null)
     return branches.sort((a, b) => b.updatedAt - a.updatedAt || a.name.localeCompare(b.name))
+  }
+
+  /**
+   * What switching the folder of a project or of a task to another branch does, worked out before it is done: what is
+   * not committed, a branch that another folder has, and what happens to the tasks.
+   */
+  async switchPreview({ projectId, workspaceId, branch }: Params<'branch.preview'>): Promise<BranchSwitch> {
+    const workspace = workspaceId ? this.#store.getWorkspace(workspaceId) : null
+    const project = this.#store.getProject(workspace?.projectId ?? projectId ?? '')
+    if (!project.git) return refused(`${project.name} has no git, so it has no branches.`)
+    if (workspace?.copy) return refused('This task works in a copy of a folder without git, which has no branches.')
+    const folder = workspace?.path ?? project.path
+    const current = await git(folder, 'branch', '--show-current').catch(() => '')
+    if (current === branch) return refused(`It is on ${branch} already.`)
+    if (
+      workspace &&
+      this.#store.listChats(workspace.id).some(({ status }) => status === 'running' || status === 'waiting')
+    )
+      return refused('The task works now. Stop it first.')
+    const target = (await this.branches(project.id)).find(({ name }) => name === branch)
+    if (target?.checkedOutIn && target.checkedOutIn !== real(folder)) {
+      const task = target.workspaceId ? this.#store.findWorkspace(target.workspaceId) : undefined
+      return refused(
+        `${branch} is checked out in ${task ? `the task "${task.name}"` : target.checkedOutIn}. Git lets only one folder have a branch.`,
+      )
+    }
+    const remote = await git(project.path, 'rev-parse', '--verify', '--quiet', `refs/remotes/origin/${branch}`).catch(
+      () => '',
+    )
+    if (!target && !remote) return refused(`There is no branch ${branch}.`)
+    const lines: string[] = []
+    if (!target) lines.push(`There is no ${branch} here yet. It is made from origin/${branch}.`)
+    else if (remote) {
+      const behind = Number(
+        await git(project.path, 'rev-list', '--count', `${branch}..origin/${branch}`).catch(() => 0),
+      )
+      if (behind > 0) {
+        lines.push(
+          `${branch} is ${behind} ${behind === 1 ? 'commit' : 'commits'} behind origin/${branch}, as far as the last fetch knows.`,
+        )
+      }
+    }
+    const changed = (await git(folder, 'status', '--porcelain').catch(() => '')).split('\n').filter(Boolean).length
+    lines.push(
+      changed === 0
+        ? 'Nothing is changed without a commit, so nothing is lost.'
+        : `${changed} changed ${changed === 1 ? 'file is' : 'files are'} not committed. They come along to ${branch}; when ${branch} changes the same files, git refuses and nothing changes.`,
+    )
+    lines.push(
+      workspace
+        ? `Its branch ${current || workspace.branch} stays, with its commits. From the next message on, the agent works on ${branch}.`
+        : `Tasks keep working in their own folders and are not touched. New tasks start from ${branch}, unless another branch is chosen.`,
+    )
+    return { canSwitch: true, consequences: lines }
+  }
+
+  /** Switches the folder of a project or of a task to another branch, when the preview allows it. */
+  async switchBranch(params: Params<'branch.switch'>): Promise<BranchSwitch> {
+    const workspace = params.workspaceId ? this.#store.getWorkspace(params.workspaceId) : null
+    const project = this.#store.getProject(workspace?.projectId ?? params.projectId ?? '')
+    return this.#alone(project.id, async () => {
+      const preview = await this.switchPreview(params)
+      if (!preview.canSwitch) throw new RequestError('invalid', preview.consequences.join(' '))
+      await git(workspace?.path ?? project.path, 'switch', params.branch)
+      if (workspace) this.#store.switchWorkspace(workspace.id, params.branch)
+      else this.#store.setProjectBranch(project.id, params.branch)
+      return preview
+    })
   }
 
   /** A folder without git. Nothing is written into it, it never gets git by itself. */

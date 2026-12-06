@@ -1,7 +1,7 @@
-import type { ReactNode } from 'react'
+import { type ReactNode, useState } from 'react'
 import { bridge } from '../engine.ts'
 import styles from './Markdown.module.css'
-import { parts } from './markdown.ts'
+import { commandIn, type Part, parts } from './markdown.ts'
 
 // What agents write is Markdown. This draws the common part of it with React elements only, never as HTML, so nothing
 // an agent writes can run in the window.
@@ -41,8 +41,40 @@ function inline(text: string, key: string): ReactNode[] {
   return nodes
 }
 
-/** Text of an agent, drawn like the answers of the design. */
-export function Markdown({ text }: { text: string }) {
+/** A code block, with Copy, and Run when it is a command for the shell. */
+function CodeBlock({ part, onRun }: { part: Extract<Part, { kind: 'code' }>; onRun?: (command: string) => void }) {
+  const [copied, setCopied] = useState(false)
+  const command = onRun ? commandIn(part) : null
+  const copy = () => {
+    void navigator.clipboard.writeText(part.text).then(() => {
+      setCopied(true)
+      setTimeout(() => setCopied(false), 1500)
+    })
+  }
+  return (
+    <div className={styles.block}>
+      <pre className={styles.code}>{part.text}</pre>
+      <div className={styles.blockActions}>
+        <button type="button" className={styles.blockAction} onClick={copy}>
+          {copied ? 'Copied' : 'Copy'}
+        </button>
+        {command && (
+          <button
+            type="button"
+            className={styles.run}
+            title="Runs it in the terminal of this task, in your own shell"
+            onClick={() => onRun?.(command)}
+          >
+            Run
+          </button>
+        )}
+      </div>
+    </div>
+  )
+}
+
+/** Text of an agent, drawn like the answers of the design. `onRun`: runs a command of a code block in the terminal. */
+export function Markdown({ text, onRun }: { text: string; onRun?: (command: string) => void }) {
   return (
     <div className={styles.text}>
       {parts(text).map((part, index) => {
@@ -57,11 +89,7 @@ export function Markdown({ text }: { text: string }) {
               </p>
             )
           case 'code':
-            return (
-              <pre key={key} className={styles.code}>
-                {part.text}
-              </pre>
-            )
+            return <CodeBlock key={key} part={part} onRun={onRun} />
           case 'list': {
             const List = part.ordered ? 'ol' : 'ul'
             return (

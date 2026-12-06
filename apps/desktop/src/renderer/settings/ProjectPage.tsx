@@ -1,11 +1,12 @@
 import type { Allowed, Project, ProjectChecks } from '@vecdo/protocol'
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { bridge } from '../engine.ts'
 import { Button } from '../parts/parts.tsx'
+import { BranchMenu } from '../shell/BranchMenu.tsx'
 import type { EngineState } from '../state/engine-state.ts'
 import page from './page.module.css'
 import { shortPath } from './plan.ts'
-import { FixedValue, SettingsHeading, SettingsList, SettingsRow } from './rows.tsx'
+import { Choice, FixedValue, SettingsHeading, SettingsList, SettingsRow } from './rows.tsx'
 import styles from './SkillsPage.module.css'
 
 const messageOf = (error: unknown) => (error instanceof Error ? error.message : String(error))
@@ -16,6 +17,8 @@ export function ProjectPage({ state, project }: { state: EngineState; project: P
   const [allowed, setAllowed] = useState<Allowed[] | null>(null)
   const [checks, setChecks] = useState<ProjectChecks | null>(null)
   const [problem, setProblem] = useState<string | null>(null)
+  const [switching, setSwitching] = useState(false)
+  const branchButton = useRef<HTMLButtonElement>(null)
 
   useEffect(() => {
     let gone = false
@@ -48,8 +51,37 @@ export function ProjectPage({ state, project }: { state: EngineState; project: P
         <h1 className={page.title}>{project.name}</h1>
         <p className={page.intro}>
           {shortPath(project.path, bridge?.home ?? null)}
-          {project.branch ? `, on ${project.branch}` : project.git ? '' : ', without git'}
+          {project.git ? '' : ', without git'}
         </p>
+
+        {project.git && (
+          <>
+            <SettingsHeading title="Folder" />
+            <SettingsList label="Folder">
+              <SettingsRow
+                name="Branch"
+                detail="The branch your own folder is on. Tasks work in folders of their own and are not touched."
+                control={
+                  <Choice
+                    ref={branchButton}
+                    label={project.branch ?? 'No branch'}
+                    open={switching}
+                    onClick={() => setSwitching(!switching)}
+                  />
+                }
+              />
+            </SettingsList>
+            {switching && (
+              <BranchMenu
+                client={client}
+                projectId={project.id}
+                target={{ projectId: project.id }}
+                anchor={branchButton}
+                onClose={() => setSwitching(false)}
+              />
+            )}
+          </>
+        )}
 
         <SettingsHeading title="Always allowed in this project" note={allowed ? `${allowed.length}` : undefined} />
         <SettingsList label="Always allowed in this project">

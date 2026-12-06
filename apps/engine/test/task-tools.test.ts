@@ -1,3 +1,4 @@
+import { execFileSync } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
 import { join } from 'node:path'
 import { type ChatEvent, PERMISSION } from '@vecdo/protocol'
@@ -145,4 +146,21 @@ test('an agent tells another task something, and stops it, after the user says y
   await ended(busy.events)
   expect(busy.events.at(-1)?.event).toEqual({ type: 'turn.stopped', by: 'user' })
   expect(await here.say(tool('stop_task', { task: 'busy' }))).toBe('"Busy" does not work now (stopped).')
+})
+
+test('an agent switches the folder of the project to another branch, after the user has read what that does', async () => {
+  const { project, task, answerIn } = await setup()
+  const git = (...args: string[]) =>
+    execFileSync('git', ['-C', project.path, ...args])
+      .toString()
+      .trim()
+  git('branch', 'release')
+  const here = await task('Release')
+  const switched = here.say(tool('switch_branch', { branch: 'release' }))
+  const asked = await answerIn(here.chat.id, PERMISSION.once)
+  expect(asked.title).toBe(`Switch the folder of ${project.name} to release`)
+  expect(asked.detail).toContain('Nothing is changed without a commit, so nothing is lost.')
+  expect(await switched).toBe(`Switched the folder of ${project.name} to release.`)
+  expect(git('branch', '--show-current')).toBe('release')
+  expect(await here.say(tool('switch_branch', { branch: 'nope' }))).toBe('Failed: There is no branch nope.')
 })

@@ -30,6 +30,7 @@ export function Conversation({
   turn,
   folder,
   onContinue,
+  onRun,
 }: {
   blocks: Block[]
   nameOf: NameOf
@@ -39,6 +40,8 @@ export function Conversation({
   folder: string | null
   /** Goes on with a turn that was cut off. `null` when the last turn was not. */
   onContinue: (() => void) | null
+  /** Runs a command of an answer in the terminal of the task. */
+  onRun?: (command: string) => void
 }) {
   const [opened, setOpened] = useState<Set<string>>(new Set())
   const toggle = (key: string) => {
@@ -63,7 +66,7 @@ export function Conversation({
               />
             )
           case 'text':
-            return <Markdown key={block.key} text={block.text} />
+            return <Markdown key={block.key} text={block.text} onRun={onRun} />
           case 'activity': {
             const line = activityLine(block, (id: string) => nameOf(id).name)
             const failed = block.tools.some((tool) => tool.ok === false) || block.checks.some((c) => c.ok === false)

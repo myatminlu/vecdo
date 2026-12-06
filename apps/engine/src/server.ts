@@ -139,6 +139,8 @@ class Connection implements Viewer {
       'project.add': (params) => workspaces.addProject(params),
       'project.list': () => workspaces.listProjects(),
       'project.branches': ({ projectId }) => workspaces.branches(projectId),
+      'branch.preview': (params) => workspaces.switchPreview(params),
+      'branch.switch': (params) => workspaces.switchBranch(params),
       'project.connectGit': ({ id, anyway }) => workspaces.connectGit(id, anyway),
       'workspace.create': (params) => workspaces.create(params),
       'workspace.list': ({ projectId }) => store.listWorkspaces(projectId),

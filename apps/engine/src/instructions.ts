@@ -22,6 +22,8 @@ export const TASK_TOOLS = {
   message_task:
     'Sends a message to another task. When its agent works, it takes the message in at its next step; otherwise it starts working on it. Use it only when the user asks for it. The user is asked first.',
   stop_task: 'Stops the agent of another task. Use it only when the user asks for it. The user is asked first.',
+  switch_branch:
+    "Switches the folder of a project, which is the user's own checkout, or of another task to another branch. Vecdo works out first what happens, like changes that are not committed, and asks the user with that. Use it only when the user asks for it, instead of telling the user to run git checkout.",
 }
 
 const WORK = `You work on your own in a separate git worktree with its own branch. Files, commands, packages and commits in it need no permission, so never ask for that. The settings and hooks of git cannot be changed here, like .git/config, .git/hooks and ~/.gitconfig: when one has to change, ask the user to do it.
@@ -32,7 +34,7 @@ The rules of the repository are in AGENTS.md, and sometimes in CLAUDE.md. Both c
 
 Decide small things yourself. Use your question tool when the request can mean different things with clearly different results, or when a choice is hard to change later. Ask early, give 2 to 4 options, and put "(Recommended)" after the label of the one you recommend: when the user does not answer in time, the work may go on with it. The user may also write their own answer.
 
-When the user asks you to start other tasks, to tell other tasks something or to stop them, use the tools of ${HUB} for the tasks of Vecdo. They show the tasks and accounts too.
+When the user asks you to start other tasks, to tell other tasks something, to stop them or to switch the branch of the project's folder, use the tools of ${HUB} for the tasks of Vecdo. They show the tasks and accounts too.
 
 The user is asked automatically before a command pushes, publishes, deploys, deletes data or deletes git history. Keep such a command separate from others, so that the rest is not held up. When the user does not allow it, do not try to reach the same in another way. Say in your final answer what is left to do.`
 

@@ -458,3 +458,42 @@ test('tasks of folders without git from older versions are copies', () => {
     { id: copied, copy: true },
   ])
 })
+
+test('switching a folder to another branch says first what happens, and refuses what git would refuse', async () => {
+  const { client, repository, project, create } = await setup()
+  git(repository, 'branch', 'feature')
+  writeFileSync(join(repository, 'notes.txt'), 'not committed')
+  const preview = await client.request('branch.preview', { projectId: project.id, branch: 'feature' })
+  expect(preview.canSwitch).toBe(true)
+  expect(preview.consequences).toContain(
+    '1 changed file is not committed. They come along to feature; when feature changes the same files, git refuses and nothing changes.',
+  )
+  expect(preview.consequences.at(-1)).toMatch(/^Tasks keep working in their own folders/)
+
+  // Nothing changed by the preview, then the switch.
+  expect(git(repository, 'branch', '--show-current')).toBe('main')
+  await client.request('branch.switch', { projectId: project.id, branch: 'feature' })
+  expect(git(repository, 'branch', '--show-current')).toBe('feature')
+  expect((await client.request('project.list', {})).find(({ id }) => id === project.id)?.branch).toBe('feature')
+
+  const task = await create('Login')
+  const refusals = async (target: { projectId?: string; workspaceId?: string }, branch: string) =>
+    (await client.request('branch.preview', { ...target, branch })).consequences
+  expect(await refusals({ projectId: project.id }, task.branch)).toEqual([
+    `${task.branch} is checked out in the task "Login". Git lets only one folder have a branch.`,
+  ])
+  expect(await refusals({ projectId: project.id }, 'nope')).toEqual(['There is no branch nope.'])
+  expect(await refusals({ projectId: project.id }, 'feature')).toEqual(['It is on feature already.'])
+  await expect(client.request('branch.switch', { projectId: project.id, branch: 'nope' })).rejects.toMatchObject({
+    code: 'invalid',
+  })
+
+  // A task goes on on another branch; its own branch stays.
+  git(repository, 'switch', '--quiet', 'main')
+  git(repository, 'branch', 'older')
+  await client.request('branch.switch', { workspaceId: task.id, branch: 'older' })
+  expect(git(task.path, 'branch', '--show-current')).toBe('older')
+  const [moved] = await client.request('workspace.list', { projectId: project.id })
+  expect(moved).toMatchObject({ branch: 'older', base: null })
+  expect(git(repository, 'branch', '--list', 'vecdo/login')).toContain('vecdo/login')
+})
