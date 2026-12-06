@@ -7,6 +7,7 @@ import iconBell from '../assets/icon-bell.svg'
 import iconChart from '../assets/icon-chart.svg'
 import iconFolder from '../assets/icon-folder.svg'
 import iconKeyboard from '../assets/icon-keyboard.svg'
+import iconModels from '../assets/icon-models.svg'
 import iconPanelLeft from '../assets/icon-panel-left.svg'
 import iconRepository from '../assets/icon-repository.svg'
 import iconSearch from '../assets/icon-search-14.svg'
@@ -43,6 +44,7 @@ const GROUPS: { title: string; items: Item[] }[] = [
     title: 'Agents and tools',
     items: [
       { key: 'agents', name: 'Agents', icon: iconAgents, page: 'agents' },
+      { key: 'models', name: 'Default models', icon: iconModels, page: 'models' },
       { key: 'skills', name: 'Skills and tools', icon: iconSkills, page: 'skills' },
       { key: 'when', name: 'When to ask', icon: iconShield, page: 'when' },
     ],
