@@ -62,6 +62,8 @@ An agent saying that the tests pass is not enough. After a message in which an a
 
 The checks are found in the project: the script `check` of `package.json`, or else `lint`, `typecheck`, `test` and `build`, run with the package manager of its lock file, and `cargo test`, `go vet` and `go test`, or `make check`. Missing packages are installed first. Agents are told the commands, so that they run them themselves before they end.
 
+Checks that pass say less when the agent has changed what they check. So when a message has changed tests, snapshots, the settings of test runners, linters, type checkers or CI, or the scripts of `package.json`, the chat says which, and the reviewer is asked whether something was made weaker to pass.
+
 ```bash
 vecdo checks                          # what runs for the repository you are in
 vecdo checks set "pnpm check"         # your own, one or more commands
@@ -73,7 +75,7 @@ vecdo checks auto                     # found in the project again
 
 After the checks pass, an agent in a clean session reviews what the message has changed. It gets what you asked for and the diff, it may only look, and it answers that all is well or with the problems it found. The problems go to the agent that did the work, and its fixes have to pass the checks again. A change of only documentation is not reviewed.
 
-At first the agent that did the work reviews, with the same account and model but without the conversation. Another agent finds more, but Vecdo never chooses one by itself:
+At first the agent that did the work reviews, with the same account and model but without the conversation. Another agent finds more, but Vecdo never chooses one by itself. Choose it under "Who reviews" in Settings, or:
 
 ```bash
 vecdo review                          # who reviews

@@ -188,9 +188,28 @@ export const REVIEW_INSTRUCTIONS = `You review a change that another agent has m
 
 You may only look. Do not change, create or delete files, and do not commit. Run only commands that change nothing, like git diff, git log or the tests. When something needs a decision, decide yourself and say what you assumed.`
 
-/** The request for a review. `asked` is what the user asked for. */
-export function reviewRequest(asked: string, change: { patch: string; isCut: boolean; from: string; to: string }) {
+/** A few files, and how many more. */
+const fewOf = (files: string[]) =>
+  files.length <= 5 ? files.join(', ') : `${files.slice(0, 5).join(', ')} and ${files.length - 5} more`
+
+/** For the user, when the checks pass after the agent has changed what they test or run. */
+export const checksPassWith = (files: string[]) =>
+  `The checks pass, but this turn also changed tests or what the checks run: ${fewOf(files)}.`
+
+/**
+ * The request for a review. `asked` is what the user asked for. `checking`: the files of the change that say what is
+ * tested or how it is checked, which an agent could have made weaker so that the checks pass.
+ */
+export function reviewRequest(
+  asked: string,
+  change: { patch: string; isCut: boolean; from: string; to: string },
+  checking: string[] = [],
+) {
   const whole = change.isCut ? ` It is cut here, the whole: git diff ${change.from} ${change.to}` : ''
+  const weaker =
+    checking.length === 0
+      ? ''
+      : `\n\nThe change also changes tests or what the checks run: ${fewOf(checking)}. Make sure they still check as much as before, unless the user asked for something else: no test, assertion or check was removed, skipped, loosened or turned off to make the checks pass.`
   return `The user asked for this:
 ${asked}
 
@@ -199,7 +218,7 @@ This is what the agent has changed in this turn.${whole}
 ${change.patch}
 \`\`\`
 
-Look at the change in the whole repository, not only at these lines. Find real problems: bugs, cases that are missed, security holes, what does not do what was asked, tests that do not test what they claim, and leftovers. Leave out matters of taste.
+Look at the change in the whole repository, not only at these lines. Find real problems: bugs, cases that are missed, security holes, what does not do what was asked, tests that do not test what they claim, and leftovers. Leave out matters of taste.${weaker}
 
 Answer in exactly this form. The first line is "VERDICT: OK" or "VERDICT: CHANGES". After CHANGES, one problem per line, each starting with "- ", the most important first, each with its file and line.`
 }

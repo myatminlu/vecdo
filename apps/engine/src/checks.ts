@@ -1,6 +1,6 @@
 import { spawn } from 'node:child_process'
 import { existsSync, readFileSync } from 'node:fs'
-import { join } from 'node:path'
+import { basename, join } from 'node:path'
 import type { Check } from '@vecdo/protocol'
 import { cleanEnv } from './agent-process.ts'
 import type { Guard } from './guard.ts'
@@ -11,6 +11,66 @@ const TIMEOUT_MS = 20 * 60_000
 const KILL_AFTER_MS = 3_000
 /** How long the rest of the output may take after the check has ended. */
 const AFTER_EXIT_MS = 1_000
+
+/** Folders of tests and snapshots, and of CI. */
+const CHECKING_FOLDER =
+  /(^|\/)(tests?|__tests__|__snapshots__|specs?|e2e|cypress|\.github\/workflows|\.circleci|\.buildkite)\//
+/** Tests by their names, and the settings of test runners, linters, type checkers and CI. */
+const CHECKING_NAME = new RegExp(
+  `^(${[
+    '.+\\.(test|spec)\\.[^/]+',
+    '.+_(test|spec)\\.(go|py|rb|exs?)',
+    'test_.+\\.py',
+    '.+Tests?\\.(java|kt|swift|cs)',
+    'conftest\\.py',
+    '(vitest|jest|playwright|cypress|ava)\\.(config|workspace)\\.[^/]+',
+    'karma\\.conf\\.[^/]+',
+    '\\.mocharc(\\.[^/]+)?',
+    'biome\\.jsonc?',
+    '\\.eslintrc(\\.[^/]+)?',
+    'eslint\\.config\\.[^/]+',
+    '\\.(eslint|prettier|stylelint)ignore',
+    'tsconfig(\\.[^/]+)?\\.json',
+    'pyproject\\.toml',
+    'setup\\.cfg',
+    'tox\\.ini',
+    'pytest\\.ini',
+    '\\.coveragerc',
+    'mypy\\.ini',
+    '\\.flake8',
+    '\\.?ruff\\.toml',
+    'Makefile',
+    'justfile',
+    'Taskfile\\.ya?ml',
+    'turbo\\.json',
+    '\\.golangci\\.ya?ml',
+    'phpunit\\.xml(\\.dist)?',
+    '\\.rspec',
+    '\\.rubocop\\.yml',
+    '\\.gitlab-ci\\.yml',
+    'azure-pipelines\\.yml',
+    'Jenkinsfile',
+    '\\.pre-commit-config\\.yaml',
+    'lefthook\\.ya?ml',
+  ].join('|')})$`,
+)
+
+/**
+ * Whether a file says what is tested or how a change is checked: a test, a snapshot, or the settings of a test runner,
+ * linter, type checker or CI. Checks that pass say less when such a file has changed. `package.json` counts only with
+ * its scripts, see `scriptsOf`.
+ */
+export const isChecking = (path: string) => CHECKING_FOLDER.test(path) || CHECKING_NAME.test(basename(path))
+
+/** The scripts of a `package.json`, to tell whether they have changed. A file that cannot be read differs from all. */
+export function scriptsOf(text: string | null): string {
+  if (text === null) return 'none'
+  try {
+    return JSON.stringify(JSON.parse(text)?.scripts ?? null)
+  } catch {
+    return `unreadable ${text}`
+  }
+}
 
 /** `npm init` writes this as the test of a project that has none. */
 const NO_TEST = /no test specified/

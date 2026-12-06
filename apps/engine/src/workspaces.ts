@@ -303,6 +303,12 @@ export class Workspaces {
     return names.split('\0').filter(Boolean)
   }
 
+  /** A file as it is in a tree of the workspace, or `null` when it is not there. */
+  async fileAt(workspaceId: string, tree: string, file: string): Promise<string | null> {
+    const { path } = this.#store.getWorkspace(workspaceId)
+    return git(path, 'show', `${tree}:${file}`).catch(() => null)
+  }
+
   /** The patch between two trees of the workspace. A very long one is cut. */
   async patchBetween(workspaceId: string, from: string, to: string, length: number) {
     const { path } = this.#store.getWorkspace(workspaceId)
