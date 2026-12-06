@@ -332,6 +332,11 @@ export class Transcript {
       case 'tool.finished':
         if (!event.ok) this.#line(dim(`  ${warn('failed')} ${this.#titles.get(event.id) ?? ''}`))
         break
+      case 'message.added':
+        this.#line(
+          `\n${event.about ? `${dim(describeAbout(event.about))}\n` : ''}${bold(`> ${event.text}`)}\n${dim('Written while it works')}\n`,
+        )
+        break
       case 'account.switched':
         this.#line(warn(`${this.#name(event.from)} reached its limit. ${this.#name(event.to)} goes on.\n`))
         break

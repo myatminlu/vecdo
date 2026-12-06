@@ -195,10 +195,22 @@
   background: var(--action-text);
 }
 
+/* Stop next to Send, while the agent works and a message is written: quieter than Send. */
+.stopBeside {
+  composes: send;
+  background: var(--bg-control);
+}
+
+.stopQuiet {
+  composes: stop;
+  background: var(--text-soft);
+}
+
 .add:focus-visible,
 .account:focus-visible,
 .usage:focus-visible,
-.send:focus-visible {
+.send:focus-visible,
+.stopBeside:focus-visible {
   outline: 2px solid var(--line-focus);
   outline-offset: 2px;
 }

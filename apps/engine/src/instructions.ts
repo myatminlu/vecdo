@@ -110,6 +110,28 @@ export const aboutLines = ({ path, from, to }: About) =>
 export const askedAbout = ({ text, about }: Pick<Turn, 'text' | 'about'>) =>
   about ? `The user has selected ${aboutLines(about)}, numbered as the file is now, and writes:\n\n${text}` : text
 
+const numbered = (texts: string[]) =>
+  texts.length === 1 ? (texts[0] ?? '') : texts.map((text, n) => `${n + 1}. ${text}`).join('\n\n')
+
+/** What the user wrote while the agent worked, when it could not get it during its work. Oldest first. */
+export const writtenMeanwhile = (texts: string[]) =>
+  `While you worked, the user wrote ${texts.length === 1 ? 'this' : 'these messages, oldest first'}. Take ${texts.length === 1 ? 'it' : 'them'} into account and go on:\n\n${numbered(texts)}`
+
+/** The messages that the user added to a turn and its agent has not taken in, as the agent gets them. */
+export function unreadIn(events: TurnEvent[]): string[] {
+  const read = new Set(events.flatMap((event) => (event.type === 'message.read' ? [event.id] : [])))
+  return events
+    .filter((event) => event.type === 'message.added')
+    .filter(({ id }) => !read.has(id))
+    .map(({ text, about }) => askedAbout({ text, about: about ?? null }))
+}
+
+/** Messages of the user during the last turn that its agent never got, because the turn ended before. */
+export const notRead = (texts: string[]) =>
+  note(
+    `While the last turn ran, the user also wrote ${texts.length === 1 ? 'this' : 'these messages'}, which the agent did not get before it ended:\n\n${numbered(texts)}`,
+  )
+
 /** The CLIs keep the instructions of the first message, so a later change has to be said. */
 export const rulesChanged = (rules: Rules) =>
   note(

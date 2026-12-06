@@ -72,6 +72,18 @@
   white-space: nowrap;
 }
 
+/* A message written while the agent works, until it has taken it in. */
+.addedWaiting {
+  composes: meta from "../type.module.css";
+  white-space: nowrap;
+  color: var(--status-running);
+}
+
+.addedUnread {
+  composes: meta quiet from "../type.module.css";
+  text-align: right;
+}
+
 .copy {
   composes: meta quiet from "../type.module.css";
   height: 22px;

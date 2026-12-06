@@ -89,6 +89,12 @@ export class Transcript extends Container {
           this.#tool(`  ${red('└ failed')}${quiet(name)}`)
         }
         break
+      case 'message.added':
+        // Written while the agent works. It takes it in at its next step, which only says so when it ends without.
+        if (event.about) this.#add(new Text(quiet(describeAbout(event.about)), 3, 0))
+        this.#add(spokenText(event.text))
+        this.#add(new Text(quiet('It takes this in at its next step.'), 3, 0))
+        break
       case 'account.switched':
         this.say(`${this.#accountName(event.from)} reached its limit. ${this.#accountName(event.to)} goes on.`, amber)
         break

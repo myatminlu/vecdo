@@ -134,7 +134,8 @@ export function TaskView({
       // While the agent waits for a decision, what the user writes answers it, in their own words.
       if (decision) await client.request('decision.answer', { id: decision.id, answer: words })
       else {
-        if (!other && left !== null && left <= 0) return setBounces(bounces + 1)
+        // While the agent works, the message goes to it, with the account that works.
+        if (!running && !other && left !== null && left <= 0) return setBounces(bounces + 1)
         if (other && next) setPicked(pickedOf({ ...next, account: other }))
         await say(words, other)
       }
@@ -287,7 +288,9 @@ export function TaskView({
             <Composer
               text={text}
               onText={setText}
-              placeholder={decision ? 'Or say what to do instead' : 'Add a follow-up'}
+              placeholder={
+                decision ? 'Or say what to do instead' : running ? 'Tell it more while it works' : 'Add a follow-up'
+              }
               account={next?.account ?? null}
               model={next ? modelLabel(next.account, next.model, next.effort) : null}
               left={left}

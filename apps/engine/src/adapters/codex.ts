@@ -51,7 +51,7 @@ export class CodexAdapter implements AgentAdapter {
 
   run(input: TurnInput): AgentRun {
     let server: AppServer | undefined
-    let interrupt: (() => void) | undefined
+    let thread: Thread | undefined
     const start = () => {
       const settings = [
         ...withoutOwnServers(input.account),
@@ -65,14 +65,15 @@ export class CodexAdapter implements AgentAdapter {
       return server
     }
     return {
-      events: follow(start, input, (stop) => {
-        interrupt = stop
+      events: follow(start, input, (started) => {
+        thread = started
       }),
       stop() {
-        if (!interrupt) server?.process.kill() // it has not heard the message yet
-        interrupt?.()
+        if (!thread) server?.process.kill() // it has not heard the message yet
+        thread?.interrupt()
         setTimeout(() => server?.process.kill(), STOP_GRACE_MS).unref()
       },
+      say: (message) => thread?.add(message) ?? false,
     }
   }
 
@@ -202,7 +203,7 @@ function withoutOwnSkills(account: Account): string[] {
 async function* follow(
   start: () => AppServer,
   input: TurnInput,
-  onInterrupt: (stop: () => void) => void,
+  onThread: (thread: Thread) => void,
 ): AsyncGenerator<AgentEvent> {
   const sessionId = input.session ? bringSession(input.session, input.account) : null
   const server = start()
@@ -247,7 +248,7 @@ async function* follow(
       : await server.call('thread/start', options)
     if (input.session && !sessionId) push([{ type: 'notice', text: CONVERSATION_LOST }])
     thread = new Thread(server, answer.thread.id, input, (event) => push([event]))
-    onInterrupt(() => thread?.interrupt())
+    onThread(thread)
     await thread.say(sessionId ? input.text : input.withoutConversation + input.text)
   }
   let problem: unknown
@@ -282,6 +283,10 @@ class Thread {
   #started = false
   #turnId: string | null = null
   #openQuestions = 0
+  /** Messages of the user that are on their way to Codex. */
+  #adding = 0
+  /** Our turn has ended, so a message would come too late. */
+  #ended = false
 
   constructor(server: AppServer, id: string, input: TurnInput, tell: (event: AgentEvent) => void) {
     this.#server = server
@@ -302,7 +307,36 @@ class Thread {
     if (method !== 'turn/completed') return undefined
     if (params.turn.id !== this.#turnId) return 'goes on' // an answer has already started the next one
     this.#turnId = null
-    return params.turn.status === 'completed' && this.#openQuestions > 0 ? 'goes on' : undefined
+    const waits = params.turn.status === 'completed' && (this.#openQuestions > 0 || this.#adding > 0)
+    this.#ended ||= !waits
+    return waits ? 'goes on' : undefined
+  }
+
+  /** A message of the user while it works. Codex gets it in the turn that runs, or in a new one when that has ended. */
+  add({ id, text }: { id: string; text: string }): boolean {
+    if (this.#ended) return false
+    this.#adding++
+    const give = async () => {
+      const inTime = await this.steer(text).then(
+        () => true,
+        () => false,
+      )
+      if (!inTime) await this.say(text)
+      this.#tell({ type: 'message.read', id })
+      this.#adding--
+      this.#endIfDone(inTime)
+    }
+    give().catch(() => {
+      this.#adding-- // the turn is being stopped, or Codex has ended, which is noticed elsewhere
+    })
+    return true
+  }
+
+  /** Codex used the message or the answer and ended before we heard that it has arrived. */
+  #endIfDone(inTime: boolean): void {
+    if (!inTime || this.#turnId || this.#openQuestions > 0 || this.#adding > 0 || this.#ended) return
+    this.#ended = true
+    this.#tell({ type: 'turn.finished' })
   }
 
   /** Gives the agent a message while it works. Fails when it has just ended. */
@@ -323,7 +357,10 @@ class Thread {
   interrupt(): void {
     if (this.#turnId) {
       this.#server.call('turn/interrupt', { threadId: this.#id, turnId: this.#turnId }).catch(() => {})
-    } else this.#tell({ type: 'turn.failed', reason: 'other', message: 'Interrupted' })
+    } else {
+      this.#ended = true
+      this.#tell({ type: 'turn.failed', reason: 'other', message: 'Interrupted' })
+    }
   }
 
   async #ask({ title, options }: { title: string; options?: string[] }): Promise<void> {
@@ -338,8 +375,7 @@ class Thread {
       )
       if (!inTime) await this.say(text)
       this.#openQuestions--
-      // Codex used the answer and ended before we heard that it has arrived.
-      if (inTime && !this.#turnId && this.#openQuestions === 0) this.#tell({ type: 'turn.finished' })
+      this.#endIfDone(inTime)
     } catch {
       // The turn is being stopped, or Codex has ended. Both are noticed elsewhere.
     }

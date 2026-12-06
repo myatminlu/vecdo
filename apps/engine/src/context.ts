@@ -16,7 +16,7 @@ import { promisify } from 'node:util'
 import { type Check, type ContextFile, type Params, type Project, RequestError, type Turn } from '@vecdo/protocol'
 import { UNGUARDED_GIT } from './guard.ts'
 import { instructions, type Notes, type Rules } from './instructions.ts'
-import { brief, conversation, decisionLog, progress, taskList } from './reports.ts'
+import { addedIn, brief, conversation, decisionLog, progress, taskList } from './reports.ts'
 import type { Store } from './store.ts'
 import { slug } from './workspaces.ts'
 
@@ -67,8 +67,6 @@ export class Context {
     this.#refreshProject(project)
     const turns = this.#store.listTurns(workspaceId)
     const decisions = this.#store.listProjectDecisions(project.id).filter((d) => d.workspaceId === workspaceId)
-    replace(join(folders.task, 'brief.md'), brief(turns, decisions))
-
     const reading = turns.map(async (turn, n) => {
       const { family } = this.#store.getAccount(turn.accountId)
       const next = turns.slice(n + 1).find(({ head }) => head)?.head ?? 'HEAD'
@@ -77,6 +75,8 @@ export class Context {
       return { turn, who: `${family} ${turn.model}`, events: this.#store.readTurn(turn.id), commits }
     })
     const done = await Promise.all(reading)
+    const added = new Map(done.map(({ turn, events }) => [turn.id, addedIn(events)]))
+    replace(join(folders.task, 'brief.md'), brief(turns, decisions, added))
     replace(join(folders.task, 'conversation.md'), conversation(done))
     const changed = await git(workspace.path, 'status', '--porcelain').catch(() => '')
     const now = { branch: workspace.branch, changed: changed.split('\n').filter(Boolean).slice(0, 50) }

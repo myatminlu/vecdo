@@ -115,7 +115,8 @@ test('a chat runs one turn at a time, other chats are not blocked', async () => 
   const { client, chat, turn } = await setup(echoAdapter({ delayMs: 60_000 }))
   const running = turn('a', 'other')
   await client.request('turn.start', running)
-  await expect(client.request('turn.start', turn('b'))).rejects.toMatchObject({ code: 'busy' })
+  // A second message goes to the turn that runs.
+  expect((await client.request('turn.start', turn('b'))).id).toBe(running.id)
   const other = await client.request('chat.create', { ...chat, id: randomUUID(), title: 'Other' })
   expect((await client.request('turn.start', { ...turn('c'), chatId: other.id })).status).toBe('running')
   await client.request('turn.stop', { id: running.id })

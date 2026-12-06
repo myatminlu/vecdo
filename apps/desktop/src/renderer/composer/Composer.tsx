@@ -77,7 +77,7 @@ export interface ComposerProps {
   left: number | null
   /** Amber: little is left, or it runs out before it resets. Without it, at most `LOW_LEFT`. */
   low?: boolean
-  /** An agent works, so Send is Stop. */
+  /** An agent works: Stop, and Send for a message that it takes in at its next step. */
   running?: boolean
   onSend: () => void
   onStop?: () => void
@@ -150,10 +150,11 @@ export function Composer({
     box.style.height = `${box.scrollHeight}px`
   }, [text])
 
+  // While the agent works, a message goes to it, and it takes it in at its next step.
   const keys = (event: KeyboardEvent<HTMLTextAreaElement>) => {
     if (event.key !== 'Enter' || event.shiftKey || event.nativeEvent.isComposing) return
     event.preventDefault()
-    if (!running) onSend()
+    onSend()
   }
 
   return (
@@ -252,12 +253,25 @@ export function Composer({
             }}
           />
         )}
-        {running ? (
-          <button type="button" className={styles.send} aria-label="Stop" onClick={onStop}>
-            <span className={styles.stop} />
+        {running && (
+          <button
+            type="button"
+            className={text.trim() ? styles.stopBeside : styles.send}
+            aria-label="Stop"
+            title="Stop"
+            onClick={onStop}
+          >
+            <span className={text.trim() ? styles.stopQuiet : styles.stop} />
           </button>
-        ) : (
-          <button type="button" className={styles.send} aria-label="Send" onClick={onSend}>
+        )}
+        {(!running || text.trim()) && (
+          <button
+            type="button"
+            className={styles.send}
+            aria-label="Send"
+            title={running ? 'Send. It takes this in at its next step, without stopping.' : 'Send'}
+            onClick={onSend}
+          >
             <Icon src={iconArrowUp} />
           </button>
         )}

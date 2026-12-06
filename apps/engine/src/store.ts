@@ -2,6 +2,7 @@ import { accessSync, constants } from 'node:fs'
 import { isAbsolute } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import {
+  type About,
   type Account,
   type AccountInfo,
   type Allowed,
@@ -574,6 +575,39 @@ export class Store {
     this.#chatChanged(chatId)
     this.#projectUsed(this.getWorkspace(this.getChat(chatId).workspaceId).projectId)
     return turn
+  }
+
+  /** A message of the user for a turn that runs. `null` when the turn has ended meanwhile. */
+  addMessage(turnId: string, { id, text, about }: { id: string; text: string; about: About | null }): Turn | null {
+    const record = this.#db.transaction((tx) => {
+      const turn = tx
+        .select({ chatId: turns.chatId, status: turns.status })
+        .from(turns)
+        .where(eq(turns.id, turnId))
+        .get()
+      if (turn?.status !== 'running') return null
+      const added = { type: 'message.added' as const, id, text }
+      return this.#insertEvent(tx, { id: turnId, chatId: turn.chatId }, about ? { ...added, about } : added)
+    })
+    if (!record) return null
+    this.#publish(record)
+    return this.findTurn(turnId) ?? null
+  }
+
+  /** The turn that got the message with this id while it ran, for a request that is repeated. */
+  findMessage(chatId: string, id: string): Turn | undefined {
+    const row = this.#db
+      .select({ turnId: events.turnId })
+      .from(events)
+      .where(
+        and(
+          eq(events.chatId, chatId),
+          sql`json_extract(${events.event}, '$.type') = 'message.added'`,
+          sql`json_extract(${events.event}, '$.id') = ${id}`,
+        ),
+      )
+      .get()
+    return row && this.findTurn(row.turnId)
   }
 
   /** Adds an event to the log. An event that ends the turn also sets its status. */

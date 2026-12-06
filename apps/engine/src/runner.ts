@@ -32,6 +32,7 @@ import {
   cutOff,
   goOn,
   instructions,
+  notRead,
   REVIEW_INSTRUCTIONS,
   readReview,
   readTitle,
@@ -41,8 +42,10 @@ import {
   TITLE_INSTRUCTIONS,
   titleRequest,
   UNDONE,
+  unreadIn,
   wentOnWithoutYou,
   withoutConversation,
+  writtenMeanwhile,
 } from './instructions.ts'
 import type { Secrets } from './secrets.ts'
 import type { Skills } from './skills.ts'
@@ -53,6 +56,10 @@ export type Adapters = Record<Family, AgentAdapter>
 
 type Running = {
   run: AgentRun | null
+  /** The run of the agent that works on the turn, which gets what the user writes meanwhile. Not a reviewer. */
+  worker: AgentRun | null
+  /** What the user has written while the turn runs, oldest first. */
+  messages: Message[]
   stoppedBy: 'user' | 'engine' | null
   done: Promise<void>
   /** Ends the check that runs now. */
@@ -60,6 +67,9 @@ type Running = {
   /** The changed tests and settings of checks that the user was told about, so that they are told once. */
   toldChecking: string
 }
+
+/** A message of the user while a turn runs. `given`: to the agent that works now, which has not taken it in yet. */
+type Message = { id: string; text: string; given: boolean; read: boolean }
 
 type Session = NonNullable<TurnInput['session']> & { turnId: string }
 
@@ -192,9 +202,13 @@ export class Runner {
   }
 
   start(params: Params<'turn.start'>): Turn {
-    const existing = this.#store.findTurn(params.id)
+    const existing = this.#store.findTurn(params.id) ?? this.#store.findMessage(params.chatId, params.id)
     if (existing) return existing
     if (this.#closing) throw new RequestError('busy', 'The engine is shutting down')
+    // While the agent works, the message goes to it, and it takes it in at its next step.
+    const { lastTurn } = this.#store.getChat(params.chatId)
+    const added = lastTurn?.status === 'running' ? this.#add(lastTurn.id, params) : null
+    if (added) return added
     const account = this.#store.usableAccount(params.accountId)
     const known = account.info?.models.find((m) => m.id === params.model)
     if (params.effort && known && !known.efforts.includes(params.effort)) {
@@ -223,7 +237,10 @@ export class Runner {
       ask: (question: Question) => this.#decisions.ask(turn, question),
       permit: (command: string, folder?: string) => this.#decisions.permit(turn, command, cwd, folder),
     }
-    const running: Running = { run: null, stoppedBy: null, done: Promise.resolve(), check: null, toldChecking: '' }
+    const running: Running = {
+      ...{ run: null, worker: null, messages: [], stoppedBy: null },
+      ...{ done: Promise.resolve(), check: null, toldChecking: '' },
+    }
     this.#running.set(turn.id, running)
     running.done = this.#work(turn, running, { ...input, account, session, text })
       .catch((error) => console.error(`Turn ${turn.id} could not be recorded`, error))
@@ -234,6 +251,35 @@ export class Runner {
         log.end()
       })
     return turn
+  }
+
+  /** Adds a message to a turn that runs. The event is stored first, then the agent gets it. */
+  #add(turnId: string, { id, text, about = null }: Params<'turn.start'>): Turn | null {
+    const running = this.#running.get(turnId)
+    const turn = running && this.#store.addMessage(turnId, { id, text, about })
+    if (!running || !turn) return null
+    running.messages.push({ id, text: askedAbout({ text, about }), given: false, read: false })
+    this.#give(running)
+    return turn
+  }
+
+  /** Gives the agent at work what the user has written meanwhile. What it cannot take now waits for the end of its run. */
+  #give(running: Running): void {
+    const { worker } = running
+    if (!worker?.say) return
+    for (const message of running.messages) {
+      if (!message.given && !message.read) message.given = worker.say({ id: message.id, text: message.text })
+    }
+  }
+
+  /** What the user wrote that no agent has taken in. It goes into the text of the next run, so it counts as read. */
+  #unread(turn: Turn, running: Running): string[] {
+    const unread = running.messages.filter(({ read }) => !read)
+    for (const message of unread) {
+      message.read = true
+      this.#store.append(turn, { type: 'message.read', id: message.id })
+    }
+    return unread.map(({ text }) => text)
   }
 
   /** The checks the user has set for a project, or those found in it. */
@@ -264,10 +310,15 @@ export class Runner {
     const known = turns.findIndex(({ id }) => id === session?.turnId)
     const isBehind = turns.slice(known + 1).some((turn) => turn.chatId === chatId && !this.#isOf(session, turn))
     const rules = session && this.#context.rulesChangedSince(workspaceId, turns[known]?.createdAt ?? 0)
-    const end = this.#store.wasUndone(chatId)
-      ? UNDONE
-      : cutOff(isBehind ? 'The' : 'Your', lastTurn, this.#store.readTurn(lastTurn.id))
-    return (session && isBehind ? wentOnWithoutYou(known + 1) : '') + end + (rules ? rulesChanged(rules) : '')
+    const events = this.#store.readTurn(lastTurn.id)
+    const end = this.#store.wasUndone(chatId) ? UNDONE : cutOff(isBehind ? 'The' : 'Your', lastTurn, events)
+    const unread = unreadIn(events)
+    return (
+      (session && isBehind ? wentOnWithoutYou(known + 1) : '') +
+      end +
+      (unread.length > 0 ? notRead(unread) : '') +
+      (rules ? rulesChanged(rules) : '')
+    )
   }
 
   /** Whether the turn was done by the kind of agent that has this conversation. */
@@ -396,11 +447,25 @@ export class Runner {
     let end = running.stoppedBy ?? (await this.#agents(turn, running, ready))
     // A new project often gets its tests in this turn. Otherwise those of the start count, which the agent cannot weaken.
     const gate = checks.length > 0 ? checks : this.#checksIn(workspaceId)
-    const place = { workspaceId, checks: gate, tree, fresh: checks.length === 0 }
-    if (typeof end !== 'string' && end.type === 'turn.finished' && gate.length > 0) {
-      end = await this.#gate(turn, running, ready, place)
+    let place: Place = { workspaceId, checks: gate, tree, fresh: checks.length === 0 }
+    const finished = () => typeof end !== 'string' && end.type === 'turn.finished'
+    for (;;) {
+      if (finished() && gate.length > 0) end = await this.#gate(turn, running, ready, place)
+      if (finished()) end = await this.#reviewed(turn, running, ready, place)
+      // What the user wrote while the checks or the review ran, or what the agent could not take in while it worked.
+      if (!finished() || running.stoppedBy || running.messages.every(({ read }) => read)) break
+      // Only what the agent changes from now on is checked and reviewed again.
+      const now = await this.#workspaces.tree(workspaceId).catch(() => null)
+      if (running.stoppedBy) {
+        end = running.stoppedBy // what it did not read goes with the next message
+        break
+      }
+      place = { ...place, tree: now }
+      const texts = this.#unread(turn, running)
+      const account = this.#store.getAccount(this.#store.findTurn(turn.id)?.accountId ?? ready.account.id)
+      const session = this.#store.findSession(turn.chatId, account.family) ?? null
+      end = await this.#agents(turn, running, { ...ready, account, session, text: writtenMeanwhile(texts) })
     }
-    if (typeof end !== 'string' && end.type === 'turn.finished') end = await this.#reviewed(turn, running, ready, place)
     // Nothing of an ended turn may still use a tool.
     if (input.hub) this.#hub.close(input.hub.token)
     this.#learn(turn, workspaceId)
@@ -640,7 +705,12 @@ export class Runner {
     const { workspaceId } = this.#store.getChat(turn.chatId)
     const first = this.#store.listTurns(workspaceId).find(({ chatId }) => chatId === turn.chatId)
     const texts = [first ?? turn, turn].filter(({ text }) => text && text !== CONTINUE).map(askedAbout)
-    return [...new Set(texts)].join('\n\nThen the user wrote:\n') || turn.text
+    const added = this.#store
+      .readTurn(turn.id)
+      .flatMap((event) =>
+        event.type === 'message.added' ? [askedAbout({ ...event, about: event.about ?? null })] : [],
+      )
+    return [...new Set([...texts, ...added])].join('\n\nThen the user wrote:\n') || turn.text
   }
 
   /** Removes the files that a reviewer has made, although it may only look. */
@@ -802,15 +872,24 @@ export class Runner {
         ask: (question) => wait(input.ask(question)),
         permit: (command, folder) => wait<Permission>(input.permit(command, folder)),
       })
+      running.worker = running.run
       for await (const event of running.run.events) {
         timer.refresh()
+        // A CLI that has only just started can take messages now.
+        this.#give(running)
         if (event.type === 'turn.finished' || event.type === 'turn.failed') {
           end = event
           break
         }
+        if (event.type === 'message.read') {
+          const message = running.messages.find(({ id }) => id === event.id)
+          if (!message || message.read) continue // the CLI says it more than once, or it is not one of ours
+          message.read = true
+        }
         if (event.type === 'tool.started' && (event.kind === 'command' || event.kind === 'other')) busy.add(event.id)
         if (event.type === 'tool.finished') busy.delete(event.id)
-        if (!['session.started', 'notice', 'cost', 'context.updated'].includes(event.type)) worked = true
+        if (!['session.started', 'notice', 'cost', 'context.updated', 'message.read'].includes(event.type))
+          worked = true
         this.#store.append(turn, event)
         // Other tasks spend from the same budget, and this task only what the user has allowed.
         if (event.type === 'cost' && (this.#overBudget(id) || this.#taskLeft(turn.chatId, id) === 0))
@@ -821,6 +900,9 @@ export class Runner {
     }
     clearTimeout(timer)
     running.run = null
+    running.worker = null
+    // The next run gets what this one did not take in.
+    for (const message of running.messages) message.given &&= message.read
     if (end.type === 'turn.failed') end = this.#overBudget(id) ?? end
     // At the cap of the task the CLI stops itself, because it was its budget, or the engine has stopped it.
     const cliCap = taskLeft < monthLeft && end.type === 'turn.failed' && end.reason === 'limit'

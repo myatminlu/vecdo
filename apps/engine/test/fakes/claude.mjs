@@ -63,8 +63,13 @@ if (option('--session-id') && existsSync(transcript)) {
   process.exit(1)
 }
 
-const end = (result, is_error = false) =>
+/** The message that is answered now. */
+let current = null
+const end = (result, is_error = false) => {
+  lifecycle(current, 'completed')
+  current = null
   say({ type: 'result', subtype: 'success', is_error, result, session_id: session, total_cost_usd: bill() })
+}
 const text = (value) => {
   say({
     type: 'stream_event',
@@ -97,8 +102,47 @@ async function spend(usd, steps) {
   end('ok')
 }
 
+// Like the real one: a message with an id is queued, and its fate reported. One that comes while it works is taken in
+// at the next step, and one that comes during the last step gets a round of its own after the result.
+let working = false
+const queue = []
+function lifecycle(message, state) {
+  if (message?.uuid) say({ type: 'command_lifecycle', command_uuid: message.uuid, state, session_id: session })
+}
+
+/** "steps 3": three steps of the model, each taking a moment. */
+async function steps(count) {
+  working = true
+  const taken = []
+  for (let step = 1; step <= count; step++) {
+    text(`step ${step} `)
+    say({ type: 'user', parent_tool_use_id: null, message: { content: [] } })
+    await new Promise((resolve) => setTimeout(resolve, 500))
+    if (step === count) break
+    for (const message of queue.splice(0)) {
+      taken.push(message)
+      lifecycle(message, 'started')
+      text(`heard ${message.message.content} `)
+    }
+  }
+  for (const message of taken) lifecycle(message, 'completed')
+  end('ok')
+  working = false
+  for (const message of queue.splice(0)) {
+    current = message
+    lifecycle(message, 'started')
+    text(`late ${message.message.content}`)
+    end('ok')
+  }
+}
+
 for await (const line of createInterface({ input: process.stdin })) {
   const message = JSON.parse(line)
+  if (message.type === 'user') lifecycle(message, 'queued')
+  if (message.type === 'user' && working) {
+    queue.push(message)
+    continue
+  }
   if (message.type === 'control_response') {
     asked.get(message.response.request_id)(message.response.response)
     continue
@@ -112,6 +156,8 @@ for await (const line of createInterface({ input: process.stdin })) {
     continue
   }
   const request = message.message.content
+  current = message
+  lifecycle(message, 'started')
   appendFileSync(transcript, '') // the real one keeps every message
   if (existsSync(join(home, 'token-expired'))) {
     // In the data guard, as seen with Claude Code 2.1.337.
@@ -142,6 +188,8 @@ for await (const line of createInterface({ input: process.stdin })) {
   } else if (request.startsWith('spend ')) {
     const [, usd, steps] = request.split(' ').map(Number)
     spend(usd, steps)
+  } else if (request.startsWith('steps ')) {
+    steps(Number(request.slice(6)))
   } else if (request === 'effort') {
     text(option('--effort') ?? 'none')
     end('ok')
