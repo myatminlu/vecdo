@@ -6,7 +6,17 @@ import { startWith } from '../src/tasks.ts'
 /** A login that is signed in, with this much left of its plan. */
 function login(label: string, left: number, family: Family = 'claude'): Account {
   return {
-    ...{ id: randomUUID(), family, label, home: null, kind: 'login', budget: null, spent: 0, createdAt: 0 },
+    ...{
+      id: randomUUID(),
+      family,
+      label,
+      home: null,
+      kind: 'login',
+      budget: null,
+      spent: 0,
+      keyHint: null,
+      createdAt: 0,
+    },
     ...{ checkedAt: 0, removedAt: null },
     info: {
       ...{ signedIn: true, email: null, plan: null },

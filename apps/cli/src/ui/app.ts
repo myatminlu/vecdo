@@ -41,6 +41,7 @@ import {
   describeBudget,
   describeChecks,
   describeContext,
+  describeKey,
   describeLimit,
   describeReview,
   describeServers,
@@ -851,7 +852,7 @@ class App {
     return this.#accounts.map((account) => {
       const { id, info } = account
       if (account.kind === 'key') {
-        const description = `API key, costs money · ${describeBudget(account).text}`
+        const description = `${describeKey(account)}, costs money · ${describeBudget(account).text}`
         return { value: id, label: this.#nameOf(id), description }
       }
       const all = info?.limits ?? []

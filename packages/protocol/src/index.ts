@@ -247,6 +247,8 @@ export const Account = z.object({
   budget: z.number().nullable(),
   /** What was spent with it in this month. */
   spent: z.number(),
+  /** The last 4 letters of an API key, for "ends in 7Qx2". Never more of it. `null` for a login, and for keys of older versions. */
+  keyHint: z.string().nullable(),
   createdAt: z.int(),
   /** The answer of the last check, `null` before the first one. */
   info: AccountInfo.nullable(),
@@ -656,6 +658,8 @@ export const methods = {
   'chat.create': { params: z.object({ id: Id, workspaceId: Id, title: Name }), result: Chat },
   /** Without `workspaceId` the chats of all projects. */
   'chat.list': { params: z.object({ workspaceId: Id.optional() }), result: z.array(Chat) },
+  /** Gives a chat another title, for the sidebar. The branch and folder of its task stay as they are. */
+  'chat.rename': { params: z.object({ id: Id, title: Name }), result: Chat },
   /** Sends every event after `afterSeq`, then keeps sending new ones. */
   'chat.watch': { params: z.object({ chatId: Id, afterSeq: z.int().min(0) }), result: z.object({}) },
   'turn.start': {

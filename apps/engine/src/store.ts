@@ -57,6 +57,7 @@ export interface Found {
 type NewAccount = Pick<Account, 'id' | 'family' | 'label' | 'home'> & {
   /** Only for an API key. */
   budget?: number | undefined
+  keyHint?: string | undefined
 }
 
 /** Agents ask before they push, merge, deploy or publish, until the user turns it off. */
@@ -183,16 +184,25 @@ export class Store {
     return now
   }
 
-  addAccount({ id, family, label, home, budget }: NewAccount): Account {
+  addAccount({ id, family, label, home, budget, keyHint }: NewAccount): Account {
     const twin = this.listAccounts().find((a) => a.id !== id && a.family === family && a.home === home)
     if (twin) throw new RequestError('invalid', `This login was already added as "${twin.label}"`)
     const kind = budget === undefined ? 'login' : 'key'
     this.#db
       .insert(accounts)
-      .values({ id, family, label, home, kind, budget: budget ?? null, createdAt: Date.now() })
+      .values({
+        ...{ id, family, label, home, kind, budget: budget ?? null },
+        ...{ keyHint: keyHint ?? null, createdAt: Date.now() },
+      })
       .onConflictDoNothing()
       .run()
     return this.#accountChanged(id)
+  }
+
+  /** After the key of an account was replaced. */
+  setKeyHint(id: string, keyHint: string): void {
+    this.#db.update(accounts).set({ keyHint }).where(eq(accounts.id, id)).run()
+    this.#accountChanged(id)
   }
 
   #accountChanged(id: string): Account {
@@ -330,6 +340,12 @@ export class Store {
     this.getWorkspace(workspaceId)
     const row = { id, workspaceId, title, createdAt: Date.now(), continues }
     this.#db.insert(chats).values(row).onConflictDoNothing().run()
+    return this.#chatChanged(id)
+  }
+
+  renameChat(id: string, title: string): Chat {
+    this.getChat(id)
+    this.#db.update(chats).set({ title }).where(eq(chats.id, id)).run()
     return this.#chatChanged(id)
   }
 
