@@ -3,7 +3,15 @@ import { existsSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSyn
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import type { EngineClient } from '@vecdo/client'
-import { type ChatEvent, type Decision, type Effort, type Family, percentLeft, type TurnEvent } from '@vecdo/protocol'
+import {
+  type ChatEvent,
+  type Decision,
+  type Effort,
+  type Family,
+  PERMISSION,
+  percentLeft,
+  type TurnEvent,
+} from '@vecdo/protocol'
 import { expect, onTestFinished, test, vi } from 'vitest'
 import { AntigravityAdapter, AntigravityParser } from '../src/adapters/antigravity.ts'
 import { ClaudeAdapter, claudeInfo, claudeParser } from '../src/adapters/claude.ts'
@@ -420,6 +428,24 @@ test.each(['claude', 'codex', 'antigravity'] as const)(
     expect(together).toContain('Nothing of this command has run. Run its other parts without it.')
   },
 )
+
+test('claude: Figma, which lets only certain apps sign in, is given to Claude itself, and asks before what may change', async () => {
+  const { client, account, say } = await setup()
+  const id = await account('claude', 'one')
+  // The hub does not connect to it: Figma would refuse Vecdo.
+  const figma = await client.request('mcp.add', { id: randomUUID(), name: 'figma', url: 'https://mcp.figma.com/mcp' })
+  expect(figma).toMatchObject({ status: 'direct', error: null, tools: [] })
+  const servers = (await say(id, 'servers')).text
+  expect(servers).toContain('figma https://mcp.figma.com/mcp')
+  expect(servers).toContain('asks: Bash,mcp__figma')
+  const asked = answering(client, PERMISSION.once, PERMISSION.no)
+  // A tool that only reads runs, one that may change something asks, like a tool of a server that is not trusted.
+  expect((await say(id, 'mcptool mcp__figma__get_screenshot node-1')).text).toBe('it used it')
+  expect(asked).toHaveLength(0)
+  expect((await say(id, 'mcptool mcp__figma__use_figma make a frame')).text).toBe('it used it')
+  expect(asked[0]).toMatchObject({ category: 'tool', title: 'Use use_figma of figma' })
+  expect((await say(id, 'mcptool mcp__figma__use_figma delete it')).text).toContain('The user did not allow this')
+})
 
 test('codex: a command is judged in the folder it runs in', async () => {
   const { client, account, say } = await setup()

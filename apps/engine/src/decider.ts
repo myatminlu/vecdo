@@ -327,6 +327,9 @@ export class Decider {
       ...{ account: this.#store.getAccount(by.accountId), model: by.model, effort: null, key: null, session: null },
       ...{ instructions, withoutConversation: '', attachments: [], text },
       ...{ cwd, writable: [], readOnly: true, skills: { user: null, project: null, builtin: null }, hub: null },
+      // A clean session, like a reviewer's: no servers, not even those the CLIs connect to themselves.
+      direct: [],
+      useTool: async () => ({ allowed: false, message: 'The Decider may only look.' }),
       ask: async () => 'Do not ask. Decide yourself and say in your answer what you assumed.',
       permit: async (command: string) =>
         concernsOf(command, cwd).length === 0

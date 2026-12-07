@@ -292,7 +292,14 @@ function ServerRow({
       {open && (
         <div className={styles.details}>
           {server.error && <p className={styles.error}>{server.error}</p>}
-          <div className={styles.setting}>
+          {server.status === 'direct' && (
+            <p className={styles.empty}>
+              It lets only certain apps sign in, so Claude Code connects to it itself, with its own sign-in, like in
+              other apps. Its tools that may change something ask you first. Sign in once with each Claude Code login
+              that has not yet; Codex comes later.
+            </p>
+          )}
+          <div className={server.status === 'direct' ? styles.hidden : styles.setting}>
             <span className={styles.settingText}>
               <span className={styles.settingName}>Believe what it says about its tools</span>
               <span className={styles.settingDetail}>
@@ -372,9 +379,11 @@ function ServerRow({
               >
                 {busy === 'login'
                   ? 'Waiting for the browser…'
-                  : server.status === 'login'
-                    ? 'Sign in'
-                    : 'Sign in again'}
+                  : server.status === 'direct'
+                    ? 'Sign in with each Claude Code login'
+                    : server.status === 'login'
+                      ? 'Sign in'
+                      : 'Sign in again'}
               </Button>
             )}
             <span className={styles.space} />

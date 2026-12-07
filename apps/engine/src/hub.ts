@@ -5,6 +5,7 @@ import type { AddressInfo } from 'node:net'
 import { localhostHostValidation, toNodeHandler } from '@modelcontextprotocol/node'
 import { type CallToolResult, createMcpHandler, Server, type Tool } from '@modelcontextprotocol/server'
 import type { Turn } from '@vecdo/protocol'
+import type { DirectServer } from './adapter.ts'
 import type { Decisions } from './decisions.ts'
 import { HUB, SEARCH_HISTORY } from './instructions.ts'
 import { withoutSecrets } from './masking.ts'
@@ -69,6 +70,11 @@ export class Hub {
 
   get url(): string {
     return this.#url
+  }
+
+  /** The servers that the CLIs connect to themselves, which this hub does not. */
+  direct(): DirectServer[] {
+    return this.#servers.direct()
   }
 
   useTasks(tools: TaskTools): void {
@@ -167,7 +173,6 @@ export class Hub {
     const found = this.#names.get(name)
     if (!found) return failure(`There is no tool ${name}`)
     if (asks(found.tool, found.trusted)) {
-      const detail = JSON.stringify(args, null, 2)
       // The server says this tool only reads. Once trusted, all such tools of it run without asking.
       const trust =
         !found.trusted && !asks(found.tool, true)
@@ -176,7 +181,7 @@ export class Hub {
       const permission = await this.#decisions.allowTool(
         caller.turn,
         `Use ${found.tool.name} of ${found.server}`,
-        detail.length > DETAIL_LENGTH ? `${detail.slice(0, DETAIL_LENGTH)}…` : detail,
+        toolDetail(args),
         trust,
       )
       if (!permission.allowed) return failure(permission.message)
@@ -194,6 +199,12 @@ export class Hub {
     )
     return text(lines.join('\n\n'))
   }
+}
+
+/** The arguments of a tool, for its question, cut when they are long. */
+export function toolDetail(args: Record<string, unknown>): string {
+  const detail = JSON.stringify(args, null, 2)
+  return detail.length > DETAIL_LENGTH ? `${detail.slice(0, DETAIL_LENGTH)}…` : detail
 }
 
 const text = (words: string): CallToolResult => ({ content: [{ type: 'text', text: words }] })

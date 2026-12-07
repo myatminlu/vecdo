@@ -42,6 +42,13 @@ export interface TurnInput {
   skills: SkillFolders
   /** The MCP server of the engine, with the key for this turn. The key has to stay out of the arguments of a command. */
   hub: { url: string; token: string } | null
+  /**
+   * Servers that let only certain apps sign in, like Figma. A CLI on their list connects to them itself, with its own
+   * sign-in, as the owner decided; the others leave them out.
+   */
+  direct: DirectServer[]
+  /** Asks the user before a tool of a server in `direct` that may change something. */
+  useTool(server: string, tool: string, input: Record<string, unknown>): Promise<Permission>
   /** The conversation to continue, and the account that used it last. */
   session: { id: string; account: Account } | null
   /** Asks the user and waits for the answer. Fails when the turn is stopped, like `permit`. */
@@ -75,6 +82,12 @@ export interface CliChat {
   file: string | null
 }
 
+/** A server that the CLIs connect to themselves, by its name and address. */
+export interface DirectServer {
+  name: string
+  url: string
+}
+
 /** An MCP server that the user has set up in a CLI, as far as the hub needs it to take it over. */
 export interface CliServer {
   name: string
@@ -106,6 +119,8 @@ export interface AgentAdapter {
    * Only reads, and only what a server needs, so that the hub can take them over when the user wants.
    */
   mcpServers?(account: Account, projects: string[]): Promise<CliServer[]>
+  /** Runs the CLI's own sign-in to a server it connects to itself, in the browser. Not there: the CLI cannot. */
+  mcpLogin?(account: Account, server: DirectServer): Promise<void>
   /** What an API key for this CLI looks like, when it can use one. It then reports `cost` events. */
   readonly keyPattern?: RegExp
   /** The CLI keeps one login for the whole computer, so there can only be one account. */

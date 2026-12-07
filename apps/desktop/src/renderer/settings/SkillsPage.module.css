@@ -310,3 +310,8 @@
   composes: meta from "../type.module.css";
   color: var(--status-waiting);
 }
+
+/* What does not count for a server that the CLIs connect to themselves. */
+.hidden {
+  display: none;
+}
