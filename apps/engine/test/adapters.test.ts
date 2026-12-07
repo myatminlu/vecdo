@@ -1001,6 +1001,27 @@ test('claude: how full the context window is comes with the result, from the las
   ])
 })
 
+test('claude: how full the context window is comes after every request, with the size of the last result', () => {
+  const parse = claudeParser('/work')
+  const said = (input_tokens: number) =>
+    JSON.stringify({ type: 'assistant', message: { model: 'claude-opus-5-5', content: [], usage: { input_tokens } } })
+  const result = JSON.stringify({
+    type: 'result',
+    is_error: false,
+    modelUsage: { 'claude-opus-5-5': { contextWindow: 1_000_000 } },
+  })
+  // The size comes only with the result: before it, the engine keeps the size it knows.
+  expect(parse(said(10_000))).toEqual([{ type: 'context.updated', usedTokens: 10_000, windowTokens: null }])
+  expect(parse(said(10_000))).toEqual([]) // the same request again, as the CLI says each part of an answer
+  expect(parse(said(30_000))).toEqual([{ type: 'context.updated', usedTokens: 30_000, windowTokens: null }])
+  expect(parse(result)).toEqual([
+    { type: 'context.updated', usedTokens: 30_000, windowTokens: 1_000_000 },
+    { type: 'turn.finished' },
+  ])
+  // The next turn of the same run knows the size from the start.
+  expect(parse(said(45_000))).toEqual([{ type: 'context.updated', usedTokens: 45_000, windowTokens: 1_000_000 }])
+})
+
 test('antigravity: how full the context window is comes as an update of the session', () => {
   const parser = new AntigravityParser('/work')
   expect(parser.parse({ sessionUpdate: 'usage_update', used: 52_000, size: 1_048_576 })).toEqual([
@@ -1029,9 +1050,10 @@ test('numbers of a context window that are no numbers of tokens are left out', (
     { type: 'context.updated', usedTokens: 1_000, windowTokens: null },
   ])
   const claude = claudeParser('/work')
-  claude(JSON.stringify({ type: 'assistant', message: { model: 'm', content: [], usage: { input_tokens: 7 } } }))
+  const asked = JSON.stringify({ type: 'assistant', message: { model: 'm', content: [], usage: { input_tokens: 7 } } })
+  expect(claude(asked)).toEqual([{ type: 'context.updated', usedTokens: 7, windowTokens: null }])
+  // Said already, and the result knows no size either.
   expect(claude(JSON.stringify({ type: 'result', is_error: false, modelUsage: { m: null } }))).toEqual([
-    { type: 'context.updated', usedTokens: 7, windowTokens: null },
     { type: 'turn.finished' },
   ])
 })

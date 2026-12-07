@@ -726,7 +726,10 @@ export class Store {
         charged = cost.accountId
       }
       if (event.type === 'context.updated') {
-        const context = { usedTokens: event.usedTokens, windowTokens: event.windowTokens, at: Date.now() }
+        // A CLI that says the size of the window only now and then, like Claude Code with its result, keeps the last one.
+        const before = tx.select({ context: chats.context }).from(chats).where(eq(chats.id, turn.chatId)).get()
+        const windowTokens = event.windowTokens ?? before?.context?.windowTokens ?? null
+        const context = { usedTokens: event.usedTokens, windowTokens, at: Date.now() }
         tx.update(chats).set({ context }).where(eq(chats.id, turn.chatId)).run()
       }
       if (event.type === 'session.started') {
