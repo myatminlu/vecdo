@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto'
 import { existsSync, readFileSync, statSync } from 'node:fs'
 import { isAbsolute, join, relative, resolve } from 'node:path'
 import {
+  type DeciderCouncil,
   type DeciderItem,
   type DeciderMode,
   type DeciderRun,
@@ -9,19 +10,24 @@ import {
   type DeciderTrace,
   type Decision,
   type Family,
+  loginsByLeft,
+  newTaskModel,
   type Turn,
   type TurnEvent,
 } from '@vecdo/protocol'
 import type { AgentAdapter, AgentRun, TurnInput } from './adapter.ts'
 import {
   askedAbout,
+  DECIDER_CHALLENGE_INSTRUCTIONS,
   DECIDER_COMPARE_INSTRUCTIONS,
   DECIDER_INSTRUCTIONS,
   DECIDER_NEXT_INSTRUCTIONS,
   DECIDER_SAME_AGAIN,
+  DECIDER_SKEPTIC_INSTRUCTIONS,
   type DeciderAnswer,
   deciderAdvises,
   deciderAnswered,
+  deciderChallengeRequest,
   deciderCompared,
   deciderComparedNext,
   deciderCompareRequest,
@@ -30,10 +36,13 @@ import {
   deciderLimit,
   deciderNextRequest,
   deciderRequest,
+  deciderSkepticRequest,
   deciderWaits,
   readDecider,
+  readDeciderChallenge,
   readDeciderCompare,
   readDeciderNext,
+  readDeciderSkeptic,
 } from './instructions.ts'
 import { withoutSecrets } from './masking.ts'
 import { concernsOf } from './policy.ts'
@@ -68,6 +77,10 @@ const ASKS =
   /[?？]|\b(let me know|should i|shall i|do you want|would you like|next steps?|which one|your call)\b|လား|မလဲ|ရမလဲ/i
 /** The end of what the agent said, where it asks. */
 const END = 2_000
+/** Below this, a council questions an answer before the Decider gives it itself. */
+const VERY_SURE = 90
+/** Why the user answers when the council could not question an answer. */
+const UNQUESTIONED = 'the council could not question it.'
 
 interface Thinking {
   run: AgentRun | null
@@ -199,6 +212,7 @@ export class Decider {
       this.#store.addDeciderRun({
         ...{ id, chatId: turn.chatId, turnId: turn.id, kind, decisionId, mode, status },
         ...{ topic: null, answer: null, confidence: null, reason: null, leftToUser, trace: null, items: null },
+        council: null,
         ...{ userAnswer: null, agreed: null, accountId: account.id, model, decidedAt: null },
       })
     // A key costs money for every message, and the user did not ask to pay for the Decider.
@@ -281,13 +295,26 @@ export class Decider {
     const topic = DeciderTopic.safeParse(read.topic).data ?? 'other'
     const trace = traceOf(read, input.cwd)
     const words_ = [decision.title, decision.detail ?? '', ...decision.options.map(({ label }) => label)].join(' ')
-    const left = mode === 'on' ? this.#leftToUser(words_, topic, read.confidence, trace.evidence) : null
-    const decides = mode === 'on' && left === null && now.status === 'waiting'
+    let left = mode === 'on' ? this.#leftToUser(words_, topic, read.confidence, trace.evidence) : null
+    // Something big is questioned first, and what the council leaves open goes to the user.
+    let council: DeciderCouncil | null = null
+    if (mode === 'on' && left === null && isBig(answer, read.confidence, trace, decision)) {
+      council = await this.#council(
+        turn,
+        decision.accountId,
+        this.#asked(turn),
+        [{ ask: decision.title, answer, reason: read.reason }],
+        trace.evidence.map(({ claim }) => claim),
+        { decision, answer, text, job },
+      )
+      left = council.verdict
+    }
+    const decides = mode === 'on' && left === null && this.#store.getDecision(decision.id).status === 'waiting'
     const user = now.status === 'answered' && !now.byDecider && !now.byVecdo ? now.answer : null
     const agreed = user === null ? null : sameAnswer(answer, user, decision)
     this.#store.changeDeciderRun(id, {
       ...{ status: decides ? 'decided' : 'advised', topic, answer, confidence: read.confidence },
-      ...{ reason: read.reason || null, leftToUser: left, trace, decidedAt: Date.now() },
+      ...{ reason: read.reason || null, leftToUser: left, trace, council, decidedAt: Date.now() },
       ...(user === null ? {} : { userAnswer: user, agreed }),
     })
     if (user !== null) {
@@ -318,19 +345,38 @@ export class Decider {
       this.#store.changeDeciderRun(id, { status: 'skipped', leftToUser: 'The agent asked nothing.', items: [] })
       return
     }
-    const items: DeciderItem[] = read.map((item) => {
+    let items: DeciderItem[] = read.map((item) => {
       const topic = DeciderTopic.safeParse(item.topic).data ?? 'other'
       const evidence = item.evidence.map(({ claim, source }) => ({ claim, source, checked: found(input.cwd, source) }))
       const left = mode === 'on' ? this.#leftToUser(item.ask, topic, item.confidence, evidence) : null
       return { ...item, topic, evidence, leftToUser: left, user: null, agreed: null }
     })
+    // What it would do itself and is big is questioned first, all together.
+    let council: DeciderCouncil | null = null
+    const big = items.filter(
+      (item) => item.leftToUser === null && (item.topic === 'merge' || item.confidence < VERY_SURE),
+    )
+    if (mode === 'on' && big.length > 0) {
+      const claims = big.flatMap((item) => item.evidence.map(({ claim }) => ({ claim, item: items.indexOf(item) + 1 })))
+      council = await this.#council(
+        ended,
+        ended.accountId,
+        this.#asked(ended),
+        big.map((item) => ({ ...item, item: items.indexOf(item) + 1 })),
+        claims,
+        null,
+      )
+      const open = council
+      const left = (n: number) => (open.verdict === UNQUESTIONED ? UNQUESTIONED : openFor(open, n))
+      items = items.map((item, n) => (big.includes(item) ? { ...item, leftToUser: left(n + 1) } : item))
+    }
     const decided = items.filter(({ leftToUser }) => leftToUser === null)
     const message = deciderGoesOn(items)
     // Only when nobody has written in the chat meanwhile, and nothing runs in it.
     const latest = this.#store.getChat(ended.chatId).lastTurn
     const goesOn = mode === 'on' && decided.length > 0 && latest?.id === ended.id && latest.status !== 'running'
     this.#store.changeDeciderRun(id, {
-      ...{ status: goesOn ? 'decided' : 'advised', items, answer: message, decidedAt: Date.now() },
+      ...{ status: goesOn ? 'decided' : 'advised', items, answer: message, council, decidedAt: Date.now() },
       leftToUser: decided.length === items.length ? null : 'Some of it is for the user.',
     })
     const run = this.#store.getDeciderRun(id)
@@ -345,6 +391,88 @@ export class Decider {
     const left = items.filter(({ leftToUser }) => leftToUser !== null)
     if (left.length > 0) this.#tell(ended.id, deciderLeaves(left))
     if (goesOn) this.#goOn(ended, message)
+  }
+
+  /**
+   * Questions an answer before the Decider gives it itself: questioners from the side of the answer, against it and of
+   * the user, a doubter that checks the claims without seeing the answer, and for a question that waits, a second opinion
+   * that does not see it either. Another agent only when the user allows it, never with a key.
+   */
+  async #council(
+    turn: Turn,
+    accountId: string,
+    asked: string,
+    answers: { ask: string; answer: string; reason: string; item?: number }[],
+    claims: (string | { claim: string; item: number })[],
+    second: { decision: Decision; answer: string; text: string; job: Thinking } | null,
+  ): Promise<DeciderCouncil> {
+    const other = this.#otherAgent(accountId)
+    // A stop of the turn that waits stops them too.
+    const run = async (instructions: string, text: string, by = { accountId, model: null as string | null }) => {
+      const input = this.#input(turn, by.accountId, instructions, text)
+      const key = randomUUID()
+      const job: Thinking = { run: null, turnId: second?.job.turnId ?? null }
+      this.#thinking.set(key, job)
+      try {
+        return await this.#runAgent(by.model ? { ...input, model: by.model } : input, job)
+      } finally {
+        this.#thinking.delete(key)
+      }
+    }
+    const listed = claims.map((claim) => (typeof claim === 'string' ? { claim, item: null } : claim))
+    const [challenged, checked, opinion] = await Promise.all([
+      run(DECIDER_CHALLENGE_INSTRUCTIONS, deciderChallengeRequest(asked, answers)),
+      listed.length === 0
+        ? Promise.resolve(null)
+        : run(
+            DECIDER_SKEPTIC_INSTRUCTIONS,
+            deciderSkepticRequest(listed.map(({ claim }) => claim)),
+            other ?? undefined,
+          ),
+      second ? run(DECIDER_INSTRUCTIONS, second.text, other ?? undefined) : Promise.resolve(null),
+    ])
+    const questions = (challenged === null ? null : readDeciderChallenge(challenged)) ?? []
+    const found = (checked === null ? null : readDeciderSkeptic(checked, listed.length)) ?? []
+    const checks = listed.map(({ claim, item }, n) => ({
+      claim,
+      item,
+      holds: found[n]?.holds ?? null,
+      how: found[n]?.how ?? '',
+    }))
+    const theirs = opinion === null ? null : readDecider(opinion)
+    const secondAnswer = theirs && second ? asOption(theirs.answer, second.decision) : null
+    const council: DeciderCouncil = {
+      second: second
+        ? {
+            ...{ accountId: other?.accountId ?? accountId, model: other?.model ?? turn.model, answer: secondAnswer },
+            agreed: secondAnswer === null ? null : sameAnswer(second.answer, secondAnswer, second.decision),
+          }
+        : null,
+      questions: questions.map((q) => ({ ...q, item: answers.length > 1 || answers[0]?.item ? q.item : null })),
+      checks,
+      verdict: null,
+    }
+    // A council that could not question it does not let the Decider answer itself.
+    const failed =
+      challenged === null || readDeciderChallenge(challenged) === null || (listed.length > 0 && found.length === 0)
+    const silent = second !== null && secondAnswer === null
+    if (failed || silent) return { ...council, verdict: UNQUESTIONED }
+    return { ...council, verdict: openFor(council, null) }
+  }
+
+  /** The login of another agent with the most left, when the user allows other agents. Never a key. */
+  #otherAgent(accountId: string): { accountId: string; model: string } | null {
+    const { decider, defaults } = this.#store.getSettings()
+    if (!decider.otherAgents) return null
+    const own = this.#store.getAccount(accountId)
+    const accounts = this.#store.listAccounts()
+    for (const family of ['claude', 'codex', 'antigravity'] as const) {
+      if (family === own.family) continue
+      const [best] = loginsByLeft(accounts, family, null)
+      const model = best && newTaskModel(best, defaults)
+      if (best && model) return { accountId: best.id, model: model.model }
+    }
+    return null
   }
 
   /** Compares what the Decider answered at the end of a turn with the reply of the user, to learn. */
@@ -436,6 +564,33 @@ export function workSoFar(events: TurnEvent[]): string {
   return [commands.length > 0 ? `It ran:\n${commands.join('\n')}` : '', said.trim() && `It said:\n${said.trim()}`]
     .filter(Boolean)
     .join('\n\n')
+}
+
+/**
+ * Whether an answer is big enough for a council: it cannot be undone, the Decider is not very sure, or it differs from
+ * what the agent recommended.
+ */
+function isBig(answer: string, confidence: number, trace: DeciderTrace, decision: Decision): boolean {
+  const chosen = trace.options.find(({ label }) => plain(label) === plain(answer))
+  const recommended = decision.options.filter((option) => option.recommended).map(({ label }) => label)
+  const differs = recommended.length > 0 && !recommended.some((label) => plain(label) === plain(answer))
+  return chosen?.reversible === false || confidence < VERY_SURE || differs
+}
+
+/**
+ * Why the council leaves something to the user: a second opinion that differs, a claim that does not hold, or a question
+ * that only the user can answer. For one thing of the end of a turn with `item`, `null` for all. `null` when nothing.
+ */
+function openFor(council: DeciderCouncil, item: number | null): string | null {
+  const about = <T extends { item: number | null }>(list: T[]) =>
+    list.filter((entry) => item === null || entry.item === null || entry.item === item)
+  if (item === null && council.second?.agreed === false)
+    return `a second opinion answered differently: ${council.second.answer}.`
+  const wrong = about(council.checks).find(({ holds }) => holds === false)
+  if (wrong) return `a claim did not hold when it was checked: ${wrong.claim}`
+  const open = about(council.questions).find((question) => question.open)
+  if (open) return `only you can answer this: ${open.question}`
+  return null
 }
 
 /** The label without the mark of the recommended option, to compare. */

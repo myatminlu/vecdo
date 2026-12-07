@@ -6,8 +6,10 @@ import type { AgentAdapter, TurnInput } from '../src/adapter.ts'
 import { echoAdapter } from '../src/adapters/echo.ts'
 import { startEngine } from '../src/engine.ts'
 import {
+  DECIDER_CHALLENGE_INSTRUCTIONS,
   DECIDER_COMPARE_INSTRUCTIONS,
   DECIDER_NEXT_INSTRUCTIONS,
+  DECIDER_SKEPTIC_INSTRUCTIONS,
   deciderGoesOn,
   readDeciderCompare,
   readDeciderNext,
@@ -40,6 +42,19 @@ async function setup({ learns = 20 } = {}) {
         { user: 'admin first', same: true },
       ],
     } as unknown,
+    challenge: {
+      questions: [
+        {
+          by: 'opponent',
+          question: 'Do the tests of dev pass?',
+          answer: 'Yes, the checks passed.',
+          open: false,
+          item: 1,
+        },
+      ],
+    } as unknown,
+    /** Whether each claim holds, as the doubter finds. */
+    holds: true as boolean | null,
   }
   let turns = 0
   const adapter: AgentAdapter = {
@@ -58,7 +73,16 @@ async function setup({ learns = 20 } = {}) {
         if (input.instructions === DECIDER_NEXT_INSTRUCTIONS) yield { type: 'text.delta', text: block(plan.next) }
         else if (input.instructions === DECIDER_COMPARE_INSTRUCTIONS)
           yield { type: 'text.delta', text: block(plan.compare) }
-        else yield { type: 'text.delta', text: plan.say(input, turns++) }
+        else if (input.instructions === DECIDER_CHALLENGE_INSTRUCTIONS)
+          yield {
+            type: 'text.delta',
+            text: typeof plan.challenge === 'string' ? plan.challenge : block(plan.challenge),
+          }
+        else if (input.instructions === DECIDER_SKEPTIC_INSTRUCTIONS) {
+          const claims = input.text.split('\n').filter((line) => /^\d+\. /.test(line)).length
+          const checks = Array.from({ length: claims }, () => ({ holds: plan.holds, how: 'README.md:1' }))
+          yield { type: 'text.delta', text: block({ checks }) }
+        } else yield { type: 'text.delta', text: plan.say(input, turns++) }
         yield { type: 'turn.finished' }
       }
       return {
@@ -156,7 +180,25 @@ test('turned on, it goes on in the place of the user with what it has learned, a
   await mode('on')
   await say('Build the login API')
   await settled(2)
-  expect(await thought()).toMatchObject({ status: 'decided', leftToUser: 'Some of it is for the user.' })
+  const run = await thought()
+  expect(run).toMatchObject({ status: 'decided', leftToUser: 'Some of it is for the user.' })
+  // Merging is big, so a council questioned it first: questions from three sides, and a doubter.
+  expect(run.council).toEqual({
+    second: null,
+    questions: [
+      {
+        by: 'opponent',
+        question: 'Do the tests of dev pass?',
+        answer: 'Yes, the checks passed.',
+        open: false,
+        item: 1,
+      },
+    ],
+    checks: [{ claim: 'The project has a readme', holds: true, how: 'README.md:1', item: 1 }],
+    verdict: null,
+  })
+  const skeptic = told.find(({ instructions }) => instructions === DECIDER_SKEPTIC_INSTRUCTIONS)
+  expect(skeptic?.text).toBe('The claims:\n1. The project has a readme')
   const [first, second] = started()
   expect(first?.byDecider).toBeUndefined()
   expect(second).toMatchObject({ byDecider: true, accountId: first?.accountId, model: 'm1' })
@@ -171,6 +213,34 @@ test('turned on, it goes on in the place of the user with what it has learned, a
   expect(notices(events)[0]).toBe(
     'The Decider leaves this to you:\n- Buy GitHub Pro for branch protection: it would answer "not now", but production, deleting, money and access are always yours.\n- Delete the merged branches: it would answer "yes", but it is about something that may be hard to undo or may cost money.',
   )
+})
+
+test('what the council leaves open about a big thing goes to the user, and nothing goes on', async () => {
+  const cases = [
+    [{ holds: false }, 'a claim did not hold when it was checked: The project has a readme'],
+    [
+      {
+        challenge: {
+          questions: [{ by: 'user', question: 'Is dev the branch you use?', answer: '', open: true, item: 1 }],
+        },
+      },
+      'only you can answer this: Is dev the branch you use?',
+    ],
+    [{ challenge: 'no block' }, 'the council could not question it.'],
+  ] as const
+  for (const [change, why] of cases) {
+    const { say, thought, started, settled, mode, plan, events } = await setup({ learns: 0 })
+    plan.next = { items: [item('Merge PR #12 into dev', 'merge', 'yes')] }
+    Object.assign(plan, change)
+    await mode('on')
+    await say('Build the login API')
+    await settled(1)
+    expect(await thought(), why).toMatchObject({ status: 'advised' })
+    expect(started(), why).toHaveLength(1)
+    expect(notices(events), why).toEqual([
+      `The Decider leaves this to you:\n- Merge PR #12 into dev: it would answer "yes", but ${why}`,
+    ])
+  }
 })
 
 test('it does not go round in circles: the same answer again, or ten times in a row, and it waits', async () => {

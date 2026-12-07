@@ -267,8 +267,13 @@ export function describeAsking({ askBefore, answerAfter }: Pick<Settings, 'askBe
 }
 
 /** Whether the Decider answers the questions of agents, and how many a day. For the terminal and the screen. */
-export function describeDecider({ mode, dailyMax }: DeciderSettings): string {
-  const limit = dailyMax === null ? 'It has no limit a day.' : `It makes at most ${dailyMax} decisions a day.`
+export function describeDecider({ mode, dailyMax, otherAgents }: DeciderSettings): string {
+  const limit = [
+    dailyMax === null ? 'It has no limit a day.' : `It makes at most ${dailyMax} decisions a day.`,
+    otherAgents
+      ? 'Its council may ask agents of other families, with your logins.'
+      : 'Its council asks only the agent of the task.',
+  ].join(' ')
   const change = dim('Change it: vecdo decider learn, on, off, or limit 100')
   if (mode === 'off')
     return `The Decider is off: you answer the questions of agents. ${dim('Let it learn how you decide: vecdo decider learn')}`

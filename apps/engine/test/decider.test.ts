@@ -7,7 +7,12 @@ import type { AgentAdapter, TurnInput } from '../src/adapter.ts'
 import { echoAdapter } from '../src/adapters/echo.ts'
 import { asOption, found, sameAnswer, workSoFar } from '../src/decider.ts'
 import { startEngine } from '../src/engine.ts'
-import { DECIDER_INSTRUCTIONS, readDecider } from '../src/instructions.ts'
+import {
+  DECIDER_CHALLENGE_INSTRUCTIONS,
+  DECIDER_INSTRUCTIONS,
+  DECIDER_SKEPTIC_INSTRUCTIONS,
+  readDecider,
+} from '../src/instructions.ts'
 import { addAccount, collect, connect, ended, memorySecrets, newChat, temporaryFolder } from './helpers.ts'
 
 /** What the Decider answers in a test, as its JSON block. */
@@ -45,8 +50,16 @@ async function setup({ learns = 20 } = {}) {
   const plan = {
     question: { title: 'Which test runner?', detail: null as string | null, options: RUNNERS, multiple: false },
     decide: verdict() as Verdict | string,
+    /** What the second opinion of a council answers, after the Decider. The same as the Decider when `null`. */
+    second: null as Verdict | null,
+    challenge: {
+      questions: [{ by: 'user', question: 'Did anyone ask for Jest?', answer: 'No.', open: false }],
+    } as unknown,
+    holds: true as boolean | null,
     hold: false,
   }
+  /** How often the Decider was asked for the newest question: the second time is the second opinion. */
+  let asked = 0
   const adapter: AgentAdapter = {
     ...echoAdapter(),
     keyPattern: /^sk-ant-[\w-]+$/,
@@ -55,8 +68,31 @@ async function setup({ learns = 20 } = {}) {
       let stop = () => {}
       const stopped = new Promise<void>((resolve) => (stop = resolve))
       const deciding = input.instructions === DECIDER_INSTRUCTIONS
+      const block = (data: unknown) => `I looked at it.\n\n\`\`\`json\n${JSON.stringify(data, null, 2)}\n\`\`\``
       const events = async function* (): AsyncGenerator<AgentEvent> {
         yield { type: 'session.started', nativeSessionId: randomUUID() }
+        if (input.instructions === DECIDER_CHALLENGE_INSTRUCTIONS) {
+          yield {
+            type: 'text.delta',
+            text: typeof plan.challenge === 'string' ? plan.challenge : block(plan.challenge),
+          }
+          yield { type: 'turn.finished' }
+          return
+        }
+        if (input.instructions === DECIDER_SKEPTIC_INSTRUCTIONS) {
+          const claims = input.text.split('\n').filter((line) => /^\d+\. /.test(line)).length
+          yield {
+            type: 'text.delta',
+            text: block({ checks: Array.from({ length: claims }, () => ({ holds: plan.holds, how: 'README.md:1' })) }),
+          }
+          yield { type: 'turn.finished' }
+          return
+        }
+        if (deciding && asked++ > 0 && plan.second) {
+          yield { type: 'text.delta', text: block(plan.second) }
+          yield { type: 'turn.finished' }
+          return
+        }
         if (deciding) {
           if (plan.hold) {
             await stopped
@@ -69,6 +105,7 @@ async function setup({ learns = 20 } = {}) {
           return
         }
         yield { type: 'tool.started', id: '1', kind: 'command', title: 'pnpm test' }
+        asked = 0
         const answer = await Promise.race([input.ask(plan.question), stopped.then(() => null)])
         if (answer === null) return
         yield { type: 'text.delta', text: `Going on with ${answer}.` }
@@ -252,6 +289,64 @@ test('when it is not sure, or its reasons are not there, the user answers', asyn
   plan.decide = verdict({ evidence: [{ claim: 'It is in the config', source: 'src/config.ts:3' }] })
   await ask()
   expect(await thought()).toMatchObject({ status: 'decided' })
+})
+
+test('a big answer is questioned first: by a second opinion, by questions from three sides, and by a doubter', async () => {
+  const { ask, mode, thought, plan, told, latest, end, answer } = await setup({ learns: 0 })
+  await mode('on')
+  // Not very sure: big enough for a council.
+  plan.decide = verdict({ confidence: 85 })
+  const question = await ask()
+  const run = await thought()
+  expect(run).toMatchObject({ status: 'decided' })
+  expect(run.council).toEqual({
+    second: { accountId: run.accountId, model: 'm1', answer: 'Vitest (Recommended)', agreed: true },
+    questions: [{ by: 'user', question: 'Did anyone ask for Jest?', answer: 'No.', open: false, item: null }],
+    checks: [{ claim: 'The project is new', holds: true, how: 'README.md:1', item: null }],
+    verdict: null,
+  })
+  await end()
+  expect(latest().find(({ id }) => id === question.id)).toMatchObject({ byDecider: true })
+  const [first, second] = told.filter(({ instructions }) => instructions === DECIDER_INSTRUCTIONS)
+  // The second opinion and the doubter do not see the answer.
+  expect(second?.text).toBe(first?.text)
+  const skeptic = told.find(({ instructions }) => instructions === DECIDER_SKEPTIC_INSTRUCTIONS)
+  expect(skeptic?.text).toBe('The claims:\n1. The project is new')
+  const challenge = told.find(({ instructions }) => instructions === DECIDER_CHALLENGE_INSTRUCTIONS)
+  expect(challenge?.text).toContain('Answer: Vitest (Recommended)')
+  expect(challenge).toMatchObject({ readOnly: true, hub: null, writable: [] })
+
+  // A second opinion that differs leaves it to the user.
+  plan.second = verdict({ answer: 'Jest' })
+  const differs = await ask()
+  expect(await thought()).toMatchObject({
+    status: 'advised',
+    leftToUser: 'a second opinion answered differently: Jest.',
+  })
+  await answer(differs.id, 'Vitest')
+  await end()
+})
+
+test('the council asks agents of other families only when the user allows it, and never a key', async () => {
+  const { client, ask, mode, thought, plan, told } = await setup({ learns: 0 })
+  const codex = await addAccount(client, 'codex', 'Other', temporaryFolder())
+  await client.request('account.check', { id: codex })
+  await client
+    .request('account.add', {
+      ...{ id: randomUUID(), family: 'antigravity', label: 'Key' },
+      key: { secret: 'sk-ant-api03-test-key', budget: 5 },
+    })
+    .catch(() => null)
+  plan.decide = verdict({ confidence: 85 })
+  await mode('on', { otherAgents: true })
+  await ask()
+  await thought()
+  const families = (instructions: string) =>
+    told.filter((input) => input.instructions === instructions).map(({ account }) => account.family)
+  expect(families(DECIDER_INSTRUCTIONS)).toEqual(['claude', 'codex'])
+  expect(families(DECIDER_SKEPTIC_INSTRUCTIONS)).toEqual(['codex'])
+  expect(families(DECIDER_CHALLENGE_INSTRUCTIONS)).toEqual(['claude'])
+  expect(told.every(({ account }) => account.kind === 'login')).toBe(true)
 })
 
 test('an agent with a key gets no Decider, which would cost money, and a day has a limit', async () => {

@@ -581,3 +581,66 @@ export const deciderWaits = (times: number) => `The Decider went on ${times} tim
 
 /** For the user, when the agent says the same as before, so going on would go round in circles. */
 export const DECIDER_SAME_AGAIN = 'The Decider waits for you, because the agent said the same as before.'
+
+/** What the questioners of the council are told: three sides, each with its own questions. */
+export const DECIDER_CHALLENGE_INSTRUCTIONS = `You question an answer that the Decider of Vecdo wants to give in the place of the user, before it is given. Ask from three sides, each with its own questions:
+- advocate: what would make this answer clearly right, and what is the best case for the strongest other option?
+- opponent: imagine it is a month later and the answer turned out wrong. Why? What breaks, who notices, can it be undone?
+- user: what this user would ask, like: is this the root cause or a patch, did anyone ask for it, does it cost money, can it be undone, what does real use show?
+
+Answer each question yourself when you can: read the code and the notes, and run commands that change nothing. You may only look. A question that only the user can answer, like a fact only they know, stays open. Ask what matters, not everything: two or three questions from each side are enough.
+
+End with this JSON block and nothing after it:
+\`\`\`json
+{ "questions": [{ "by": "advocate | opponent | user", "question": "...", "answer": "...", "open": false, "item": null }] }
+\`\`\`
+"item" is the number of the thing a question is about, when there are several, else null.`
+
+/** What the questioners are given: what was asked, and the answer with its reasons. */
+export function deciderChallengeRequest(asked: string, answers: { ask: string; answer: string; reason: string }[]) {
+  const list = answers.map(({ ask, answer, reason }, n) => `${n + 1}. ${ask}\n   Answer: ${answer}\n   Why: ${reason}`)
+  return `What the user asked for:\n${asked}\n\nWhat was asked, and what the Decider wants to answer:\n${list.join('\n')}\n\nThe notes are in .context, like task/brief.md and project/decisions.md.`
+}
+
+/** The questions of the council, read from its JSON block. `null` when there is none that fits. */
+export function readDeciderChallenge(words: string) {
+  const data = lastBlock(words)
+  if (!data || !Array.isArray(data.questions)) return null
+  const sides = ['advocate', 'opponent', 'user'] as const
+  return data.questions
+    .filter((q): q is Record<string, unknown> => typeof q === 'object' && q !== null)
+    .map((q) => ({
+      by: sides.find((side) => side === q.by) ?? 'opponent',
+      question: typeof q.question === 'string' ? q.question.trim() : '',
+      answer: typeof q.answer === 'string' ? q.answer.trim() : '',
+      open: q.open === true,
+      item: typeof q.item === 'number' && Number.isInteger(q.item) ? q.item : null,
+    }))
+    .filter(({ question }) => question)
+}
+
+/** What the doubter of the council is told. It does not see the answer, so that it checks without wanting a result. */
+export const DECIDER_SKEPTIC_INSTRUCTIONS = `You trust no agent. Below are claims that agents have made about a project. Turn each into a question you can check, and check it yourself: in the code, the git history, the notes in .context, and with commands that change nothing. You may only look: do not change, create or delete files. Do not guess. When you cannot check a claim, say so. You are not told what was decided, on purpose.
+
+End with this JSON block and nothing after it, one entry for each claim, in the same order:
+\`\`\`json
+{ "checks": [{ "holds": true, "how": "what you looked at, like git log -3 or src/app.ts:12" }] }
+\`\`\`
+"holds" is true, false, or null when you could not check it.`
+
+/** The claims the doubter checks. */
+export const deciderSkepticRequest = (claims: string[]) =>
+  `The claims:\n${claims.map((claim, n) => `${n + 1}. ${claim}`).join('\n')}`
+
+/** What the doubter found, read from its JSON block. `null` when there is none that fits. */
+export function readDeciderSkeptic(words: string, count: number) {
+  const data = lastBlock(words)
+  if (!data || !Array.isArray(data.checks) || data.checks.length !== count) return null
+  return data.checks.map((check) => {
+    const entry = typeof check === 'object' && check !== null ? (check as Record<string, unknown>) : {}
+    return {
+      holds: typeof entry.holds === 'boolean' ? entry.holds : null,
+      how: typeof entry.how === 'string' ? entry.how.trim() : '',
+    }
+  })
+}

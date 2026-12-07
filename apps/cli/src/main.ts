@@ -125,6 +125,7 @@ ${bold('vecdo')}: run coding agents on all your accounts
   vecdo decider on                        it answers what it has learned from you, and advises you on the rest
   vecdo decider off                       you answer everything (the default)
   vecdo decider limit 100                 at most this many decisions a day. Or: unlimited
+  vecdo decider others on                 its council may ask agents of other families, with your logins. Off: others off
   vecdo decider log                       what it thought, and what you answered
 
   vecdo checks                            the checks Vecdo runs itself after an agent has changed something
@@ -471,7 +472,9 @@ const commands: Record<string, (client: EngineClient, args: string[]) => Promise
       if (dailyMax !== null && !(Number.isInteger(dailyMax) && dailyMax >= 1 && dailyMax <= 10_000))
         throw new Error('Say "vecdo decider limit 100", or "vecdo decider limit unlimited".')
       await client.request('settings.set', { decider: { ...decider, dailyMax } })
-    } else if (action) throw new Error('Say "vecdo decider learn", "on", "off", "limit 100" or "log".')
+    } else if (action === 'others' && (value === 'on' || value === 'off'))
+      await client.request('settings.set', { decider: { ...decider, otherAgents: value === 'on' } })
+    else if (action) throw new Error('Say "vecdo decider learn", "on", "off", "limit 100", "others on" or "log".')
     console.log(describeDecider((await client.request('settings.get', {})).decider))
   },
 

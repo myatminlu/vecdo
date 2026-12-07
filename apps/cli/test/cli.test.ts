@@ -364,6 +364,7 @@ test('the Decider is off at first, learns or is on when the user says, and keeps
   const on = (await vecdo('decider', 'on')).output
   expect(on).toContain('Production, deleting, money and access are always yours.')
   expect((await vecdo('decider', 'limit', 'unlimited')).output).toContain('It has no limit a day.')
+  expect((await vecdo('decider', 'others', 'on')).output).toContain('Its council may ask agents of other families')
   expect((await vecdo('decider', 'limit', '0')).output).toContain('Say "vecdo decider limit 100"')
   expect((await vecdo('decider', 'sometimes')).output).toContain('Say "vecdo decider learn"')
   expect((await vecdo('decider', 'log')).output).toContain('The Decider has not thought about anything yet.')
