@@ -399,6 +399,21 @@ test('agents hear about the other repositories of the product, which they may re
   expect((await say('b')).input.instructions).not.toContain('# Other repositories of this product')
 })
 
+test('a project can be named after its product, and keeps its rules and notes', async () => {
+  const { client, project, task } = await setup()
+  await client.request('context.write', { projectId: project.id, name: 'rules.md', text: 'Never touch the payments.' })
+  const renamed = await client.request('project.rename', { id: project.id, name: '  STF  ' })
+  expect(renamed).toMatchObject({ id: project.id, name: 'STF', path: project.path })
+  expect((await client.request('project.list', {})).find(({ id }) => id === project.id)?.name).toBe('STF')
+  const notes = await client.request('context.read', { projectId: project.id })
+  expect(notes.find(({ name }) => name === 'rules.md')?.text).toBe('Never touch the payments.')
+  const { say } = await task('Login')
+  expect((await say('a')).input.instructions).toContain('Never touch the payments.')
+  await expect(client.request('project.rename', { id: project.id, name: '   ' })).rejects.toMatchObject({
+    code: 'invalid',
+  })
+})
+
 test('after the engine was shut down, the agent hears what may be half done', async () => {
   const { engine, start, task, speaker } = await setup()
   const { chat, say } = await task('Login')

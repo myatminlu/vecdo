@@ -185,8 +185,9 @@ export class Context {
     return { workspace, project, folders: { project: folder, task } }
   }
 
-  #folderOf({ id, name }: Project): string {
-    return join(this.#root, `${slug(name, 'project')}-${id.slice(0, 8)}`)
+  /** By the folder of the project, not its name, which the user can change. Until then they were the same. */
+  #folderOf({ id, path }: Project): string {
+    return join(this.#root, `${slug(basename(path), 'project')}-${id.slice(0, 8)}`)
   }
 
   #rules(project: Project): Rules {

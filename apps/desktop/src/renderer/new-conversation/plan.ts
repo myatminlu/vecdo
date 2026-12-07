@@ -52,14 +52,15 @@ export const pick = (section: 'from' | 'on', branch: ProjectBranch): Place =>
 const nameOf = (path: string) => path.split('/').filter(Boolean).at(-1) ?? path
 
 /**
- * The label of the button of the other repositories that a new task may change too, like "Also changes backend". Those
- * no longer of the project are left out.
+ * The label of the button of the repositories a new task changes: the main one, the folder of the project, and those of
+ * the others that are chosen, like "Only app" or "app + backend". Those no longer of the project are left out.
  */
-export function alsoLabel(chosen: readonly string[], project: Project): string {
+export function repositoriesLabel(chosen: readonly string[], project: Project): string {
+  const main = nameOf(project.path)
   const names = chosen.filter((path) => project.repositories.includes(path)).map(nameOf)
-  if (names.length === 0) return 'Also change…'
-  if (names.length <= 2) return `Also changes ${names.join(' and ')}`
-  return `Also changes ${names.length} repositories`
+  if (names.length === 0) return `Only ${main}`
+  if (names.length === 1) return `${main} + ${names[0]}`
+  return `${main} + ${names.length} more`
 }
 
 /** The other repositories of the project that a new task may change too, without those no longer of the project. */

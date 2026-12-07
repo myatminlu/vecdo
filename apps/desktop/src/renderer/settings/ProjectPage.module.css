@@ -1,0 +1,11 @@
+/* The name of the project, with the button that renames it, in the place of the title of the page. */
+.title {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+
+.title > h1 {
+  flex: 1;
+  min-width: 0;
+}

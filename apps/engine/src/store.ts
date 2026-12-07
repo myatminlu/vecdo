@@ -400,6 +400,12 @@ export class Store {
   }
 
   /** The other repositories of the same product. Clients hear about the change. */
+  renameProject(id: string, name: string): Project {
+    this.getProject(id)
+    this.#db.update(projects).set({ name }).where(eq(projects.id, id)).run()
+    return this.#projectChanged(id)
+  }
+
   setRepositories(id: string, repositories: string[]): Project {
     this.getProject(id)
     this.#db.update(projects).set({ repositories }).where(eq(projects.id, id)).run()

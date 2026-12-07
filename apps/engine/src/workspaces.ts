@@ -363,7 +363,9 @@ export class Workspaces {
     if (!repository) {
       const project = this.#store.getProject(workspace.projectId)
       const { path, branch, base } = workspace
-      return { repository: null, name: project.name, path, workspace, branch, base, queue: project.id }
+      // Named after its repository, like the others, not after the project, which may be named after the product.
+      const name = basename(project.path)
+      return { repository: null, name, path, workspace, branch, base, queue: project.id }
     }
     const other = workspace.repositories.find((known) => known.repository === resolve(repository))
     if (!other) throw new RequestError('not_found', `The task "${workspace.name}" does not change ${repository}`)
