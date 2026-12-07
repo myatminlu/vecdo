@@ -4,6 +4,7 @@ import { bridge } from '../engine.ts'
 import { Button } from '../parts/parts.tsx'
 import { BranchMenu } from '../shell/BranchMenu.tsx'
 import type { EngineState } from '../state/engine-state.ts'
+import { NoteEditor } from './NoteEditor.tsx'
 import page from './page.module.css'
 import { shortPath } from './plan.ts'
 import { Choice, FixedValue, SettingsHeading, SettingsList, SettingsRow } from './rows.tsx'
@@ -11,7 +12,7 @@ import styles from './SkillsPage.module.css'
 
 const messageOf = (error: unknown) => (error instanceof Error ? error.message : String(error))
 
-/** A project: what agents may always do in it without asking, and the checks that run after their work. */
+/** A project: its rules, what agents may always do in it without asking, and the checks that run after their work. */
 export function ProjectPage({ state, project }: { state: EngineState; project: Project }) {
   const { client } = state
   const [allowed, setAllowed] = useState<Allowed[] | null>(null)
@@ -82,6 +83,16 @@ export function ProjectPage({ state, project }: { state: EngineState; project: P
             )}
           </>
         )}
+
+        <SettingsHeading title="Rules of this project" note="Besides AGENTS.md, and never committed" />
+        <NoteEditor
+          key={project.id}
+          client={client}
+          projectId={project.id}
+          name="rules.md"
+          label={`Rules of ${project.name}`}
+          placeholder="For example: The API is in backend/ and the app in mobile/. Ask before you change the database."
+        />
 
         <SettingsHeading title="Always allowed in this project" note={allowed ? `${allowed.length}` : undefined} />
         <SettingsList label="Always allowed in this project">

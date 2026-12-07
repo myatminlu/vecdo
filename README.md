@@ -181,4 +181,4 @@ Every task has notes in `.context`, next to the code but never in a commit. They
 | `task/conversation.md` | Vecdo | Everything that was said, for an agent that was not there. |
 | `task/plan.md`, `task/todo.md` | the agent | How it works on this task, and what is left. |
 
-Your own rules count for every agent: `/rules` for this project, `/rules all` for all, `/style` for how agents talk to you. The `AGENTS.md` and `CLAUDE.md` of a repository count as well, for every agent. Everything is in `~/vecdo/context`.
+Your own rules count for every agent: `/rules` for this project, `/rules all` for all, `/style` for how agents talk to you, like "Always reply in Burmese". In the app they are in Settings › Instructions, and the rules of a project on its page in Settings. The `AGENTS.md` and `CLAUDE.md` of a repository count as well, for every agent. Everything is in `~/vecdo/context`.

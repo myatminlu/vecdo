@@ -18,6 +18,7 @@ export type SettingsPage =
   | 'notifications'
   | 'shortcuts'
   | 'agents'
+  | 'instructions'
   | 'models'
   | 'decider'
   | 'skills'

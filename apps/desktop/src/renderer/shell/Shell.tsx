@@ -19,6 +19,7 @@ import { AgentsPage } from '../settings/AgentsPage.tsx'
 import { DeciderPage } from '../settings/DeciderPage.tsx'
 import { DefaultModelsPage } from '../settings/DefaultModelsPage.tsx'
 import { GeneralPage, WhenToAskPage } from '../settings/GeneralPages.tsx'
+import { InstructionsPage } from '../settings/InstructionsPage.tsx'
 import { NotificationsPage } from '../settings/NotificationsPage.tsx'
 import { ProjectPage } from '../settings/ProjectPage.tsx'
 import type { SettingsPage } from '../settings/plan.ts'
@@ -57,6 +58,7 @@ const SETTINGS_TITLES: Record<Exclude<SettingsPage, `project:${string}`>, string
   notifications: 'Notifications',
   shortcuts: 'Keyboard shortcuts',
   agents: 'Agents',
+  instructions: 'Instructions',
   models: 'Default models',
   decider: 'Decider',
   skills: 'Skills and tools',
@@ -312,6 +314,7 @@ export function Shell({ client }: { client: EngineClient }) {
           {route.kind === 'settings' && data.loaded && route.page === 'skills' && (
             <SkillsPage state={state} data={data} />
           )}
+          {route.kind === 'settings' && route.page === 'instructions' && <InstructionsPage state={state} />}
           {route.kind === 'settings' && route.page === 'notifications' && <NotificationsPage />}
           {route.kind === 'settings' && route.page === 'shortcuts' && <ShortcutsPage />}
           {route.kind === 'settings' &&
