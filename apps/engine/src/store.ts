@@ -176,10 +176,11 @@ export class Store {
   }
 
   changeSettings(changes: Params<'settings.set'>): Settings {
-    const { reviewer, cliPaths = {} } = changes
-    if (reviewer) {
-      const account = this.usableAccount(reviewer.accountId)
-      // A key would be charged for a review the user did not choose to pay for in each task.
+    const { reviewer, decider, cliPaths = {} } = changes
+    // A key would be charged for every review and every decision, which the user did not choose to pay for.
+    for (const agent of [reviewer, decider?.thinker, decider?.second]) {
+      if (!agent) continue
+      const account = this.usableAccount(agent.accountId)
       if (account.kind === 'key') throw new RequestError('invalid', `"${account.label}" is an API key. Choose a login.`)
     }
     for (const [family, path] of Object.entries(cliPaths)) {
@@ -190,7 +191,8 @@ export class Store {
         throw new RequestError('not_found', `There is no program at ${path}`)
       }
     }
-    for (const [key, value] of Object.entries(changes)) {
+    const merged = decider ? { ...changes, decider: { ...this.getSettings().decider, ...decider } } : changes
+    for (const [key, value] of Object.entries(merged)) {
       if (value === undefined) continue
       // Gone is the same as the default.
       if (value === null) this.#db.delete(settings).where(eq(settings.key, key)).run()

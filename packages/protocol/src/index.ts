@@ -504,17 +504,41 @@ export const MENU_MODELS = 5
 export const DeciderMode = z.enum(['off', 'learn', 'on'])
 export type DeciderMode = z.infer<typeof DeciderMode>
 
+/** An agent of the user that the Decider runs: a login and one of its models. Never a key, which costs money. */
+export const DeciderAgent = z.object({ accountId: Id, model: z.string().min(1) })
+export type DeciderAgent = z.infer<typeof DeciderAgent>
+
+/**
+ * How deeply the Decider thinks before it answers itself: `quick` alone, `adaptive` with a council for big decisions,
+ * `deep` with a council every time.
+ */
+export const DeciderDepth = z.enum(['quick', 'adaptive', 'deep'])
+export type DeciderDepth = z.infer<typeof DeciderDepth>
+
 export const DeciderSettings = z.object({
   mode: DeciderMode,
+  /** Who thinks. `null`: the account and the model of the agent that asked, like a reviewer. */
+  thinker: DeciderAgent.nullable(),
+  /**
+   * Who gives the second opinion in big decisions and checks the claims. `null`: the one who thinks, or with
+   * `otherAgents` the login of another family with the most left.
+   */
+  second: DeciderAgent.nullable(),
+  /** Without `second`: ask agents of other families in big decisions, with their logins. Never keys. */
+  otherAgents: z.boolean(),
+  depth: DeciderDepth,
+  /** Less sure than this, in percent, it leaves the question to the user. */
+  sure: z.int().min(50).max(99),
   /** At most this many decisions a day, then the user is asked until the next day. `null`: no limit. */
   dailyMax: z.int().min(1).max(10_000).nullable(),
-  /** Also ask agents of other families in big decisions, with their logins. Never keys, which cost money. */
-  otherAgents: z.boolean(),
 })
 export type DeciderSettings = z.infer<typeof DeciderSettings>
 
 /** As the owner decided: off until the user turns it on, and at most 100 decisions a day. */
-export const DECIDER_DEFAULTS: DeciderSettings = { mode: 'off', dailyMax: 100, otherAgents: false }
+export const DECIDER_DEFAULTS: DeciderSettings = {
+  ...{ mode: 'off', thinker: null, second: null, otherAgents: false },
+  ...{ depth: 'adaptive', sure: 80, dailyMax: 100 },
+}
 
 /**
  * What a question is about. The Decider never answers `release`, `data`, `money` and `access`, and leaves `scope` and
@@ -1094,7 +1118,11 @@ export const methods = {
    */
   'engine.status': { params: z.object({}), result: z.object({ running: z.int().min(0) }) },
   'settings.get': { params: z.object({}), result: Settings },
-  'settings.set': { params: Settings.partial(), result: Settings },
+  /** Only what changes. Of the Decider too, so that one choice leaves the others as they are. */
+  'settings.set': {
+    params: Settings.partial().extend({ decider: DeciderSettings.partial().optional() }),
+    result: Settings,
+  },
   /** Without `home` the account gets a new folder and has to sign in. With `key` it uses an API key instead. */
   'account.add': {
     params: z.object({

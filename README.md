@@ -88,11 +88,11 @@ vecdo review off                      # no reviews; on again with: vecdo review 
 
 ## The Decider
 
-The Decider answers the questions of agents the way you would, so that work goes on without you. Like a reviewer, it works in a clean session with the account and model of the task and may only look. It reads the code and the notes itself, takes what agents say as claims until it has seen them, weighs at least three options, and says how sure it is and what would show that it was wrong. Vecdo checks the files and lines it names, and keeps what it thought, and what you answered, for the Decision Box.
+The Decider answers the questions of agents the way you would, so that work goes on without you. Like a reviewer, it works in a clean session and may only look, with the account and model of the task or those you choose in Settings › Decider, which is better (`vecdo decider by codex/Work`). It reads the code and the notes itself, takes what agents say as claims until it has seen them, weighs at least three options, and says how sure it is and what would show that it was wrong. Vecdo checks the files and lines it names, and keeps what it thought, and what you answered, for the Decision Box.
 
 It answers two kinds of questions: one that an agent asks while it works and waits for, and what an agent asks or offers at the end of its turn, like "1. Merge it into dev? 2. Admin panel or mobile first?". Turned on, it answers the second kind with a message in your place, so the work goes on, and tells you what it leaves to you. It goes on at most 10 times in a row, and stops when the agent says the same again.
 
-Before it answers something big itself, like what it is not very sure about, what cannot be undone, merging, or an answer that differs from what the agent recommended, a council questions it: a second opinion that does not see its answer, questions from the side of the answer, against it and of you, and a doubter that trusts no agent and checks the claims itself in the code. What they leave open goes to you. With other agents allowed (`vecdo decider others on`), the second opinion and the doubter are an agent of another family, with your logins and never a key, so that they do not share the blind spots of the first.
+Before it answers something big itself, like what it is not very sure about, what cannot be undone, merging, or an answer that differs from what the agent recommended, a council questions it: a second opinion that does not see its answer, questions from the side of the answer, against it and of you, and a doubter that trusts no agent and checks the claims itself in the code. What they leave open goes to you. The second opinion and the doubter can be an agent you choose (`vecdo decider second codex/Work`), or another family with the most left (`vecdo decider second others`), with your logins and never a key, so that they do not share the blind spots of the first. How deeply it thinks is yours too: quick, without a council; adaptive, with one for big answers (the default); or deep, with one every time. Less sure than 80% it leaves a question to you, or than the share you choose.
 
 It is off at first. While it learns, it answers only for itself and shows its answer after yours, so that it does not sway you. Turned on, it answers a kind of question only after it has answered 20 of them as you did, nearly always, and advises you on the rest. Production, deleting data or history, money, keys, passwords and accounts are always yours, and so is how your product behaves and looks. It never runs with an API key, and makes at most 100 decisions a day unless you change that. Answering a question gives no permission: the commands that follow still ask when they matter.
 
@@ -101,6 +101,8 @@ You can say 👍 or 👎 to each of its answers in the chat and in the Decision 
 ```bash
 vecdo decider learn                   # it learns how you decide
 vecdo decider on                      # it answers what it has learned, and advises on the rest
+vecdo decider depth deep              # a council for every answer. Or: quick, adaptive
+vecdo decider sure 90                 # less sure than this, it asks you
 vecdo decider limit unlimited         # or a number a day
 vecdo decider log                     # what it thought, and what you answered
 ```

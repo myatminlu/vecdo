@@ -1,4 +1,13 @@
-import type { DeciderMode, DeciderRun, Decision } from '@vecdo/protocol'
+import {
+  type Account,
+  type DeciderAgent,
+  type DeciderDepth,
+  type DeciderMode,
+  type DeciderRun,
+  type DeciderSettings,
+  type Decision,
+  FAMILY_NAMES,
+} from '@vecdo/protocol'
 
 // What the screens show of the Decider, without React, so that tests can check it.
 
@@ -14,6 +23,36 @@ export const MODE_DETAILS: Record<DeciderMode, string> = {
   off: 'You answer the questions of agents yourself.',
   learn: 'It answers only for itself, shows its answer after yours, and learns how you decide.',
   on: 'It answers what it has learned from you, and asks you about anything important, costly or hard to undo.',
+}
+
+export const DEPTH_LABELS: Record<DeciderDepth, string> = { quick: 'Quick', adaptive: 'Adaptive', deep: 'Deep' }
+
+/** What a depth does, in one line under it. */
+export const DEPTH_DETAILS: Record<DeciderDepth, string> = {
+  quick: 'Quick: it answers alone, without a council.',
+  adaptive: 'Adaptive: quickly for small things, with a council for big ones.',
+  deep: 'Deep: a council questions every answer it would give itself.',
+}
+
+/** The choices of "Ask me when it is less sure than", in percent. */
+export const SURE = [70, 80, 90] as const
+
+/** An agent of the user, like "Codex Work, GPT-6.2". */
+export function agentLabel({ accountId, model }: DeciderAgent, accounts: Account[]): string {
+  const account = accounts.find(({ id }) => id === accountId)
+  if (!account) return 'An account that was removed'
+  const name = account.info?.models.find(({ id }) => id === model)?.name ?? model
+  return `${FAMILY_NAMES[account.family]} ${account.label}, ${name}`
+}
+
+/** "Who thinks": the agent the user chose, or the one that asked. */
+export const thinkerLabel = ({ thinker }: DeciderSettings, accounts: Account[]) =>
+  thinker ? agentLabel(thinker, accounts) : 'The agent that asked'
+
+/** "Second opinion": the agent the user chose, another family, or the one who thinks. */
+export function secondLabel({ second, otherAgents }: DeciderSettings, accounts: Account[]): string {
+  if (second) return agentLabel(second, accounts)
+  return otherAgents ? 'Another family, with the most left' : 'The one who thinks'
 }
 
 const newestFirst = (runs: DeciderRun[]) => runs.toSorted((a, b) => b.createdAt - a.createdAt)

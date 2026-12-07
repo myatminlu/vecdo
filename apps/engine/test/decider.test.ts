@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import { mkdirSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
-import type { AgentEvent, ChatEvent, DeciderRun, Decision } from '@vecdo/protocol'
+import { type AgentEvent, type ChatEvent, DECIDER_DEFAULTS, type DeciderRun, type Decision } from '@vecdo/protocol'
 import { expect, onTestFinished, test, vi } from 'vitest'
 import type { AgentAdapter, TurnInput } from '../src/adapter.ts'
 import { echoAdapter } from '../src/adapters/echo.ts'
@@ -173,7 +173,7 @@ const notices = (events: ChatEvent[]) =>
 
 test('off at first: nobody but the user answers', async () => {
   const { client, ask, runs, answer, end } = await setup()
-  expect((await client.request('settings.get', {})).decider).toEqual({ mode: 'off', dailyMax: 100, otherAgents: false })
+  expect((await client.request('settings.get', {})).decider).toEqual(DECIDER_DEFAULTS)
   const question = await ask()
   await answer(question.id, 'Jest')
   await end()
@@ -288,7 +288,7 @@ test('when it is not sure, or its reasons are not there, the user answers', asyn
     return run
   }
   plan.decide = verdict({ confidence: 55 })
-  expect(await asked()).toMatchObject({ status: 'advised', leftToUser: 'it is not sure enough.' })
+  expect(await asked()).toMatchObject({ status: 'advised', leftToUser: 'it is 55% sure, and you asked for 80%.' })
   plan.decide = verdict({ evidence: [{ claim: 'It is in the config', source: 'src/missing.ts:12' }] })
   const missing = await asked()
   expect(missing).toMatchObject({ status: 'advised', leftToUser: 'not all of its reasons could be found.' })
@@ -361,6 +361,67 @@ test('the council asks agents of other families only when the user allows it, an
   expect(families(DECIDER_SKEPTIC_INSTRUCTIONS)).toEqual(['codex'])
   expect(families(DECIDER_CHALLENGE_INSTRUCTIONS)).toEqual(['claude'])
   expect(told.every(({ account }) => account.kind === 'login')).toBe(true)
+})
+
+test('the user chooses who thinks and who gives the second opinion, never a key, and the others stay as they are', async () => {
+  const { client, ask, mode, thought, told, end, accountId } = await setup({ learns: 0 })
+  const thinker = await addAccount(client, 'codex', 'Thinker', temporaryFolder())
+  const second = await addAccount(client, 'claude', 'Second', temporaryFolder())
+  const key = randomUUID()
+  await client.request('account.add', {
+    ...{ id: key, family: 'claude', label: 'Key' },
+    key: { secret: 'sk-ant-api03-test-key', budget: 5 },
+  })
+  // A key costs money for every decision.
+  await expect(mode('on', { thinker: { accountId: key, model: 'm2' } })).rejects.toThrow(/API key/)
+  await expect(mode('on', { second: { accountId: key, model: 'm2' } })).rejects.toThrow(/API key/)
+  await mode('on', { thinker: { accountId: thinker, model: 'c1' }, depth: 'deep' })
+  // One choice leaves the others as they are.
+  await client.request('settings.set', { decider: { second: { accountId: second, model: 's1' } } })
+  expect((await client.request('settings.get', {})).decider).toMatchObject({
+    ...{ mode: 'on', depth: 'deep', thinker: { accountId: thinker, model: 'c1' } },
+    second: { accountId: second, model: 's1' },
+  })
+  await ask()
+  const run = await thought()
+  expect(run).toMatchObject({ status: 'decided', accountId: thinker, model: 'c1' })
+  expect(run.council?.second).toMatchObject({ accountId: second, model: 's1', agreed: true })
+  const by = (instructions: string) =>
+    told.filter((input) => input.instructions === instructions).map(({ account, model }) => `${account.label} ${model}`)
+  expect(by(DECIDER_INSTRUCTIONS)).toEqual(['Thinker c1', 'Second s1'])
+  expect(by(DECIDER_SKEPTIC_INSTRUCTIONS)).toEqual(['Second s1'])
+  expect(by(DECIDER_CHALLENGE_INSTRUCTIONS)).toEqual(['Thinker c1'])
+  await end()
+  // Without the account it chose, the agent that asked thinks, which the user chose for the task.
+  await client.request('account.remove', { id: thinker })
+  await ask('And the linter')
+  expect(await thought()).toMatchObject({ accountId, model: 'm1' })
+  await end()
+})
+
+test("how deeply it thinks and how sure it has to be are the user's choice", async () => {
+  const { ask, mode, thought, plan, told, end, answer } = await setup({ learns: 0 })
+  const councils = () => told.filter(({ instructions }) => instructions === DECIDER_CHALLENGE_INSTRUCTIONS).length
+  await mode('on', { depth: 'quick', sure: 90 })
+  plan.decide = verdict({ confidence: 85 })
+  const unsure = await ask()
+  expect(await thought()).toMatchObject({ status: 'advised', leftToUser: 'it is 85% sure, and you asked for 90%.' })
+  await answer(unsure.id, 'Vitest')
+  await end()
+  // Quick: even an answer that is not very sure is given without a council.
+  await mode('on', { sure: 80 })
+  await ask('Again')
+  expect(await thought()).toMatchObject({ status: 'decided', council: null })
+  await end()
+  expect(councils()).toBe(0)
+  // Deep: even a very sure one is questioned first.
+  await mode('on', { depth: 'deep' })
+  plan.decide = verdict({ confidence: 97 })
+  await ask('And the linter')
+  const deep = await thought()
+  expect(deep).toMatchObject({ status: 'decided', council: { verdict: null } })
+  await end()
+  expect(councils()).toBe(1)
 })
 
 test('the user rates an answer: 👍 counts as the same, 👎 tells the agent what they wanted and counts as not', async () => {

@@ -1,11 +1,14 @@
-import type { DeciderRun, Decision } from '@vecdo/protocol'
+import { type Account, DECIDER_DEFAULTS, type DeciderRun, type Decision } from '@vecdo/protocol'
 import { expect, test } from 'vitest'
 import {
+  agentLabel,
   outcomeOf,
   runOfDecision,
   runOfMessage,
+  secondLabel,
   suggestOn,
   sureOf,
+  thinkerLabel,
   titleOf,
   weekLine,
   whoOf,
@@ -105,4 +108,20 @@ test('while it learns and answers like the user nearly always, the Decision Box 
   expect(suggestOn(runs, 'on')).toBeNull()
   expect(suggestOn(runs.slice(1), 'learn')).toBeNull() // not enough to tell
   expect(suggestOn([...runs, learned(false), learned(false)], 'learn')).toBeNull() // 19 of 22
+})
+
+test('who thinks and who gives the second opinion say the agent, or what happens without a choice', () => {
+  const codex = {
+    ...{ id: 'codex-1', family: 'codex', label: 'Work', kind: 'login' },
+    info: { models: [{ id: 'gpt-6.2', name: 'GPT-6.2' }] },
+  } as Account
+  const accounts = [codex]
+  expect(thinkerLabel(DECIDER_DEFAULTS, accounts)).toBe('The agent that asked')
+  expect(secondLabel(DECIDER_DEFAULTS, accounts)).toBe('The one who thinks')
+  expect(secondLabel({ ...DECIDER_DEFAULTS, otherAgents: true }, accounts)).toBe('Another family, with the most left')
+  const chosen = { accountId: 'codex-1', model: 'gpt-6.2' }
+  expect(thinkerLabel({ ...DECIDER_DEFAULTS, thinker: chosen }, accounts)).toBe('Codex Work, GPT-6.2')
+  expect(secondLabel({ ...DECIDER_DEFAULTS, second: chosen, otherAgents: true }, accounts)).toBe('Codex Work, GPT-6.2')
+  expect(agentLabel({ accountId: 'codex-1', model: 'gpt-7' }, accounts)).toBe('Codex Work, gpt-7')
+  expect(agentLabel({ accountId: 'gone', model: 'gpt-6.2' }, accounts)).toBe('An account that was removed')
 })
