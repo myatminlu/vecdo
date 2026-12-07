@@ -3,6 +3,12 @@ import type { CliServer } from '../adapter.ts'
 
 // The servers of an `mcpServers` object, in the form most CLIs write it. Each adapter knows where its CLI keeps it.
 
+/**
+ * Whether a tool of a server that a CLI connects to itself, like Figma's, only reads, by its name. Those run without
+ * asking, the others ask the user first, like the tools of the hub.
+ */
+export const onlyReads = (tool: string) => /^(get|list|search|read|find|whoami)(_|$)/.test(tool)
+
 /** A JSON file, or `null` when it is not there or not JSON. */
 export function readJson(path: string): Record<string, unknown> | null {
   try {

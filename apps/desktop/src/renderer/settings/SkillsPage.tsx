@@ -294,9 +294,9 @@ function ServerRow({
           {server.error && <p className={styles.error}>{server.error}</p>}
           {server.status === 'direct' && (
             <p className={styles.empty}>
-              It lets only certain apps sign in, so Claude Code connects to it itself, with its own sign-in, like in
-              other apps. Its tools that may change something ask you first. Sign in once with each Claude Code login
-              that has not yet; Codex comes later.
+              It lets only certain apps sign in, so Claude Code and Codex connect to it themselves, each with its own
+              sign-in, like in other apps. Its tools that may change something ask you first. Sign in once with each of
+              their logins that has not yet.
             </p>
           )}
           <div className={server.status === 'direct' ? styles.hidden : styles.setting}>
@@ -380,7 +380,7 @@ function ServerRow({
                 {busy === 'login'
                   ? 'Waiting for the browser…'
                   : server.status === 'direct'
-                    ? 'Sign in with each Claude Code login'
+                    ? 'Sign in with each login'
                     : server.status === 'login'
                       ? 'Sign in'
                       : 'Sign in again'}

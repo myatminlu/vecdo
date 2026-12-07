@@ -213,7 +213,7 @@ export function serverStatus(server: McpServer): { text: string; connected: bool
     case 'failed':
       return { text: 'Not connected', connected: false }
     case 'direct':
-      return { text: 'Through Claude Code', connected: true }
+      return { text: 'Through Claude Code and Codex', connected: true }
   }
 }
 

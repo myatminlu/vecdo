@@ -17,6 +17,8 @@ import {
   type CliServer,
   CONVERSATION_LOST,
   contextUpdated,
+  type DirectServer,
+  type Permission,
   type TurnInput,
 } from '../adapter.ts'
 import { cleanEnv, detectCli, findCli, runLogin } from '../agent-process.ts'
@@ -27,7 +29,7 @@ import { builtinSkills } from '../instructions.ts'
 import { type Json, RpcProcess } from '../rpc-process.ts'
 import { withoutShell, withoutWay } from '../shell.ts'
 import { skillsOf } from '../skills.ts'
-import { textsOf } from './servers.ts'
+import { onlyReads, textsOf } from './servers.ts'
 import { TextBlocks } from './text.ts'
 
 interface Options {
@@ -60,9 +62,10 @@ export class CodexAdapter implements AgentAdapter {
     let thread: Thread | undefined
     const start = () => {
       const settings = [
-        ...withoutOwnServers(input.account),
+        ...withoutOwnServers(input.account, input.direct),
         ...withoutOwnSkills(input.account),
         ...(input.hub ? [hubSetting(input.hub.url)] : []),
+        ...input.direct.map(directSetting),
       ]
       const writable = [...(input.readOnly ? [] : [input.cwd]), ...input.writable, codexHome(input.account)]
       const command = this.#options.guard(this.#command(settings), writable, codexSettings(input.account))
@@ -105,6 +108,14 @@ export class CodexAdapter implements AgentAdapter {
 
   async login(account: Account): Promise<void> {
     await runLogin([...this.#cli(), 'login'], env(account))
+  }
+
+  /**
+   * Codex's own sign-in to a server it connects to itself, like Figma, which keeps the token where Vecdo never sees it.
+   * The server is given for this command only, so the settings of the login stay as they are.
+   */
+  async mcpLogin(account: Account, server: DirectServer): Promise<void> {
+    await runLogin([...this.#cli(), 'mcp', 'login', '-c', directSetting(server), server.name], env(account))
   }
 
   detect() {
@@ -228,16 +239,27 @@ const hubSetting = (url: string) =>
   `mcp_servers.${HUB_NAME}={url=${JSON.stringify(url)}, bearer_token_env_var="${TOKEN_VARIABLE}", ` +
   `tool_timeout_sec=${TOOL_TIMEOUT_SECONDS}, default_tools_approval_mode="approve"}`
 
-/** Every account has to behave the same, so the servers in its own settings are switched off. The hub has the tools. */
-function withoutOwnServers(account: Account): string[] {
+/**
+ * A server that Codex connects to itself, like Figma, which lets only certain apps sign in. Codex asks before each of its
+ * tools, and the adapter answers for those that only read and asks the user about the others.
+ */
+const directSetting = ({ name, url }: DirectServer) =>
+  `mcp_servers.${name}={url=${JSON.stringify(url)}, default_tools_approval_mode="prompt"}`
+
+/**
+ * Every account has to behave the same, so the servers in its own settings are switched off. The hub has the tools, and
+ * Codex connects to the `direct` ones itself.
+ */
+function withoutOwnServers(account: Account, direct: DirectServer[]): string[] {
   let settings = ''
   try {
     settings = readFileSync(join(codexHome(account), 'config.toml'), 'utf8')
   } catch {
     return [] // no settings of its own
   }
-  const names = [...settings.matchAll(/^\s*\[mcp_servers\.([\w-]+)\]/gm)].map(([, name]) => name)
-  return [...new Set(names)].filter((name) => name !== HUB_NAME).map((name) => `mcp_servers.${name}.enabled=false`)
+  const names = [...settings.matchAll(/^\s*\[mcp_servers\.([\w-]+)\]/gm)].flatMap(([, name]) => (name ? [name] : []))
+  const own = new Set([HUB_NAME, ...direct.map(({ name }) => name)])
+  return [...new Set(names)].filter((name) => !own.has(name)).map((name) => `mcp_servers.${name}.enabled=false`)
 }
 
 /**
@@ -438,13 +460,28 @@ class Thread {
   }
 }
 
-/** Codex wants to run a command, change files or ask the user something. */
+/** Codex wants to run a command, change files, use a tool of a server it connects to itself, or ask the user something. */
 async function answerRequest(
   { method, params }: Json,
-  { ask, permit }: TurnInput,
+  { ask, permit, direct, useTool }: TurnInput,
   steer: (text: string) => void,
 ): Promise<Json> {
   switch (method) {
+    case 'mcpServer/elicitation/request': {
+      // Codex asks before a tool of a server it connects to itself. Those that only read run, the others ask the user.
+      // Nothing else a server asks for is answered here.
+      const refused = { action: 'decline', content: null, _meta: null }
+      const meta = params._meta ?? {}
+      const server = String(params.serverName ?? '')
+      const tool = String(meta.tool_name ?? '')
+      const isOwn = meta.codex_approval_kind === 'mcp_tool_call' && direct.some(({ name }) => name === server)
+      if (!isOwn || !tool) return refused
+      const allowed: Permission = { allowed: true }
+      const permission = onlyReads(tool) ? allowed : await useTool(server, tool, meta.tool_params ?? {})
+      if (permission.allowed) return { action: 'accept', content: {}, _meta: null }
+      steer(permission.message) // the answer itself has no place for the reason
+      return refused
+    }
     case 'item/fileChange/requestApproval':
       return { decision: 'accept' }
     case 'item/commandExecution/requestApproval': {

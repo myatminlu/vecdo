@@ -179,7 +179,10 @@ test('a server says if it is connected, and how many tools it has and how many a
   expect(serverStatus(server({}))).toEqual({ text: 'Connected', connected: true })
   expect(serverStatus(server({ status: 'login' })).text).toBe('Sign in needed')
   expect(serverStatus(server({ status: 'failed' })).text).toBe('Not connected')
-  expect(serverStatus(server({ status: 'direct' }))).toEqual({ text: 'Through Claude Code', connected: true })
+  expect(serverStatus(server({ status: 'direct' }))).toEqual({
+    text: 'Through Claude Code and Codex',
+    connected: true,
+  })
   expect(toolsNote(server({ tools }))).toBe('2 tools, 1 ask first')
   expect(toolsNote(server({ tools: tools.map((tool) => ({ ...tool, asks: true })) }))).toBe('2 tools, all ask first')
   expect(toolsNote(server({ tools: tools.slice(0, 1) }))).toBe('1 tool')

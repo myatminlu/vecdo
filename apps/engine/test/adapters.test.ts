@@ -447,6 +447,32 @@ test('claude: Figma, which lets only certain apps sign in, is given to Claude it
   expect((await say(id, 'mcptool mcp__figma__use_figma delete it')).text).toContain('The user did not allow this')
 })
 
+test('codex: Figma, which lets only certain apps sign in, is given to Codex itself, and asks before what may change', async () => {
+  const { client, account, folder, say } = await setup()
+  const id = await account('codex', 'one')
+  // The login has Figma in its own settings, which stays on, unlike its other servers.
+  const own = '[mcp_servers.figma]\nurl = "https://mcp.figma.com/mcp"\n\n[mcp_servers.render]\nurl = "x"\n'
+  writeFileSync(join(folder, 'codex-one/config.toml'), own)
+  const figma = await client.request('mcp.add', { id: randomUUID(), name: 'figma', url: 'https://mcp.figma.com/mcp' })
+  expect((await say(id, 'servers')).text).toBe('figma https://mcp.figma.com/mcp prompt; off: render')
+  const asked = answering(client, PERMISSION.once, PERMISSION.no)
+  // A tool that only reads runs, one that may change something asks, like a tool of a server that is not trusted.
+  expect((await say(id, 'mcptool figma get_screenshot node-1')).text).toBe('it used it')
+  expect(asked).toHaveLength(0)
+  expect((await say(id, 'mcptool figma use_figma make a frame')).text).toBe('it used it')
+  expect(asked[0]).toMatchObject({
+    category: 'tool',
+    title: 'Use use_figma of figma',
+    detail: expect.stringContaining('make a frame'),
+  })
+  expect((await say(id, 'mcptool figma use_figma delete it')).text).toMatch(/^decline: .*The user did not allow this/)
+  // Its own sign-in, with the server given for this command only, so that the settings of the login stay as they are.
+  await client.request('mcp.login', { id: figma.id })
+  expect(readFileSync(join(folder, 'codex-one/mcp-login'), 'utf8')).toBe(
+    '-c mcp_servers.figma={url="https://mcp.figma.com/mcp", default_tools_approval_mode="prompt"} figma',
+  )
+})
+
 test('codex: a command is judged in the folder it runs in', async () => {
   const { client, account, say } = await setup()
   const asked = answering(client, "Don't allow")

@@ -297,11 +297,11 @@ test("the servers of the other agents come in at once: each once, with their key
     ['shop-db', 'Claude Code', false],
     ['node-repl', 'Codex', false],
   ])
-  // Figma lets only certain apps sign in, so Claude Code connects to it itself, as Claude Code.
+  // Figma lets only certain apps sign in, so Claude Code and Codex connect to it themselves, as themselves.
   expect(found[2]).toMatchObject({
     url: 'https://mcp.figma.com/mcp',
     headers: [],
-    note: expect.stringContaining('Claude Code connects to it itself'),
+    note: expect.stringContaining('Claude Code and Codex connect to it themselves'),
   })
   expect(found[1]?.headers).toEqual(['x-api-key']) // Vecdo speaks as itself
   expect(found[3]).toMatchObject({ project: '/Users/me/shop', note: null })

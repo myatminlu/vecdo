@@ -150,7 +150,7 @@ export function describeServers(servers: McpServer[]): string[] {
         : status === 'waiting'
           ? 'connecting'
           : status === 'direct'
-            ? `through Claude Code, with its own sign-in: vecdo mcp login ${name}`
+            ? `through Claude Code and Codex, each with its own sign-in: vecdo mcp login ${name}`
             : (error ?? status)
     const where = folders.length > 0 ? [`  may change files in ${folders.map(home).join(', ')}`] : []
     return [`${name}  ${state}`, `  ${short(command?.join(' ') ?? url ?? '', 100)}`, ...where]
