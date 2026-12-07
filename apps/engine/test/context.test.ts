@@ -168,6 +168,25 @@ test('the notes tell what was asked, done and decided', async () => {
   expect(tasks).toMatch(/`vecdo\/price`, finished, .*: Show the price\n {2}Result: ok\n\n?- `vecdo\/tax`/)
 })
 
+test('a password in a message reaches its agent, but the notes have it hidden', async () => {
+  const { task, project, notes } = await setup()
+  const { workspace, say } = await task('Cart')
+  const { input, events } = await say('Log in as tester@example.com, Pa55word! and check the cart', () =>
+    says('I logged in with password: Pa55word! and the cart works.'),
+  )
+  expect(input.text).toContain('tester@example.com, Pa55word!')
+  expect(noticesIn(events)).toEqual([expect.stringMatching(/^This message seems to have a password in it\. /)])
+  const written: Record<string, string> = {
+    ...(await notes({ workspaceId: workspace.id })),
+    ...(await notes({ projectId: project.id })),
+    'conversation.md': readFileSync(join(workspace.path, '.context/task/conversation.md'), 'utf8'),
+  }
+  for (const [name, text] of Object.entries(written)) expect(text, name).not.toContain('Pa55word!')
+  expect(written['brief.md']).toContain('tester@example.com, [hidden password] and check the cart')
+  expect(written['conversation.md']).toContain('I logged in with password: [hidden password] and the cart works.')
+  expect(noticesIn((await say('Now the checkout')).events)).toEqual([])
+})
+
 test('a question about lines of a file names them for the agent, in the chat and in the notes', async () => {
   const { client, task, inputs, notes, accountId } = await setup()
   const { workspace, chat, say } = await task('Ask')

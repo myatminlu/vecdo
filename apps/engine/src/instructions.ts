@@ -253,6 +253,10 @@ const fewOf = (files: string[]) =>
 export const checksPassWith = (files: string[]) =>
   `The checks pass, but this turn also changed tests or what the checks run: ${fewOf(files)}.`
 
+/** For the user, when a message has a password or a key in it, like a login for testing. */
+export const secretsNotice = (what: string) =>
+  `This message seems to have ${what} in it. The agent of this task gets it as you wrote it, but the notes and the history that other agents and reviewers read have it hidden. If it is a real one, change it when the task no longer needs it.`
+
 /**
  * The request for a review. `asked` is what the user asked for. `checking`: the files of the change that say what is
  * tested or how it is checked, which an agent could have made weaker so that the checks pass.

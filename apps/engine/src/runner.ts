@@ -41,6 +41,7 @@ import {
   reviewFound,
   reviewRequest,
   rulesChanged,
+  secretsNotice,
   TITLE_INSTRUCTIONS,
   titleRequest,
   UNDONE,
@@ -49,6 +50,7 @@ import {
   withoutConversation,
   writtenMeanwhile,
 } from './instructions.ts'
+import { hideSecrets, withoutSecrets } from './masking.ts'
 import type { Secrets } from './secrets.ts'
 import type { Skills } from './skills.ts'
 import type { Store } from './store.ts'
@@ -239,6 +241,7 @@ export class Runner {
       attachedFiles(files)
 
     const turn = this.#store.startTurn(params, files.map(meta))
+    this.#warnOfSecrets(turn, params.text)
     this.#store.noteUse(account, params.model, params.effort ?? null)
     const log = createWriteStream(join(this.#logDir, `${turn.id}.jsonl`), { mode: 0o600 })
     log.on('error', (error) => console.error(`The log of turn ${turn.id} is incomplete`, error))
@@ -273,6 +276,7 @@ export class Runner {
     const running = this.#running.get(turnId)
     const turn = running && this.#store.addMessage(turnId, { id, text, about, attachments: files.map(meta) })
     if (!running || !turn) return null
+    this.#warnOfSecrets(turn, text)
     running.messages.push({ id, text: askedAbout({ text, about }) + attachedFiles(files), given: false, read: false })
     this.#give(running)
     return turn
@@ -421,7 +425,7 @@ export class Runner {
         ...{ account, model: ended.model, effort: low ? 'low' : null, key: null, session: null },
         ...{ writable: [], readOnly: true, hub: null, log: () => {} },
         ...{ instructions: TITLE_INSTRUCTIONS, withoutConversation: '' },
-        text: titleRequest(this.#asked(ended), ended.result),
+        text: titleRequest(this.#asked(ended), ended.result && withoutSecrets(ended.result)),
         attachments: [],
         ask: async () => NO_QUESTIONS,
         permit: async () => ({ allowed: false, message: 'Only answer with the title.' }),
@@ -505,6 +509,14 @@ export class Runner {
 
   #notice(turn: Turn, text: string): void {
     this.#store.append(turn, { type: 'notice', text })
+  }
+
+  /** Tells the user that what they pasted, like a login for testing, is kept from other agents and reviewers. */
+  #warnOfSecrets(turn: Turn, text: string): void {
+    const { kinds } = hideSecrets(text)
+    if (kinds.length === 0) return
+    const what = kinds.length > 1 ? 'a password and a key' : `a ${kinds[0]}`
+    this.#notice(turn, secretsNotice(what))
   }
 
   /** Keeps a copy of the files and gets the notes ready. The work goes on when one of them fails. */
@@ -730,7 +742,7 @@ export class Runner {
       .flatMap((event) =>
         event.type === 'message.added' ? [askedAbout({ ...event, about: event.about ?? null })] : [],
       )
-    return [...new Set([...texts, ...added])].join('\n\nThen the user wrote:\n') || turn.text
+    return withoutSecrets([...new Set([...texts, ...added])].join('\n\nThen the user wrote:\n') || turn.text)
   }
 
   /** Removes the files that a reviewer has made, although it may only look. */

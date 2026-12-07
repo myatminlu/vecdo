@@ -7,6 +7,7 @@ import { type CallToolResult, createMcpHandler, Server, type Tool } from '@model
 import type { Turn } from '@vecdo/protocol'
 import type { Decisions } from './decisions.ts'
 import { HUB, SEARCH_HISTORY } from './instructions.ts'
+import { withoutSecrets } from './masking.ts'
 import { asks, type McpServers, toolName } from './mcp-servers.ts'
 import type { Store } from './store.ts'
 import type { TaskTools } from './task-tools.ts'
@@ -189,7 +190,7 @@ export class Hub {
     const day = (at: number) => new Date(at).toISOString().slice(0, 10)
     const lines = found.map(
       ({ task, branch, at, what, text }) =>
-        `## ${task} (branch ${branch}, ${day(at)}), ${what}:\n${text.slice(0, 1_500)}`,
+        `## ${task} (branch ${branch}, ${day(at)}), ${what}:\n${withoutSecrets(text).slice(0, 1_500)}`,
     )
     return text(lines.join('\n\n'))
   }
