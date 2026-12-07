@@ -117,6 +117,8 @@ export const TurnEvent = z.discriminatedUnion('type', [
     text: z.string(),
     /** Written by the Decider in the place of the user, to go on with what the agent asked at the end of its turn. */
     byDecider: z.boolean().optional(),
+    /** Written by Vecdo, to go on after a limit has reset or after a shutdown, while the user is away. */
+    byVecdo: z.boolean().optional(),
     /** So that the chat shows which lines the message is about. */
     about: About.nullable().optional(),
     /** The files that came with the message. */
@@ -135,6 +137,9 @@ export const TurnEvent = z.discriminatedUnion('type', [
   z.object({ type: z.literal('turn.stopped'), by: z.enum(['user', 'engine']) }),
   // The first account reached its limit, the second one goes on with the same turn.
   z.object({ type: z.literal('account.switched'), from: Id, to: Id }),
+  // A limit stopped the turn. Vecdo goes on with the same login when it resets, at `until`, or when it has checked
+  // again without a time.
+  z.object({ type: z.literal('turn.waits'), accountId: Id, until: z.int().nullable() }),
   /** The files are again what they were before the turn. */
   z.object({ type: z.literal('turn.undone') }),
   z.object({ type: z.literal('decision.asked'), decisionId: Id, title: z.string() }),
@@ -367,6 +372,15 @@ export function ago(at: number, now = Date.now()): string {
 
 /** What is left of a plan or a budget is low from here down, in percent, and shows in amber. */
 export const LOW_LEFT = 10
+
+/** The words of `turn.waits`, like "It goes on by itself at 15:00, when the limit resets." */
+export function goesOnAt(until: number | null, now = Date.now()): string {
+  if (until === null) return 'It goes on by itself when the limit has reset. Vecdo asks again every half hour.'
+  const time = new Date(until).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
+  const day = new Date(until).toDateString() === new Date(now).toDateString()
+  const when = day ? time : `${new Date(until).toLocaleDateString([], { weekday: 'long' })} at ${time}`
+  return `It goes on by itself ${day ? 'at ' : 'on '}${when}, when the limit resets.`
+}
 
 /** What is left for a model, from 0 to 100. The fullest period decides. */
 export function percentLeft(limits: LimitWindow[], model: string | null, now = Date.now()): number {
@@ -733,6 +747,12 @@ export const Settings = z.object({
   autoSwitch: z.boolean(),
   /** After a turn that changed more than documentation and passed the checks, an agent in a clean session reviews it. */
   review: z.boolean(),
+  /** When a limit stops a task, it goes on with the same login when the limit resets. Never with an API key. */
+  goOnAtReset: z.boolean(),
+  /** A task that a shutdown of the engine or the computer cut off goes on when the engine runs again. */
+  goOnAfterRestart: z.boolean(),
+  /** While agents work, or a task waits for a limit, the computer does not go to sleep by itself. */
+  keepAwake: z.boolean(),
   /**
    * Who reviews. `null`: the account and the model of the agent that did the work. Another agent reviews better, but it
    * is only used when the user has chosen it.

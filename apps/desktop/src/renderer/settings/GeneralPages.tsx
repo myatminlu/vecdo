@@ -81,6 +81,42 @@ export function GeneralPage({
             }
           />
         </SettingsList>
+        <SettingsHeading title="While you are away" />
+        <SettingsList>
+          <SettingsRow
+            name="Go on when a limit resets"
+            detail="A task that a limit stopped goes on with the same login when it resets. Never with an API key."
+            control={
+              <Toggle
+                on={settings.goOnAtReset}
+                label="Go on when a limit resets"
+                onChange={(on) => change({ goOnAtReset: on })}
+              />
+            }
+          />
+          <SettingsRow
+            name="Go on after a restart"
+            detail="A task that a shutdown of Vecdo or of the computer cut off goes on when Vecdo runs again."
+            control={
+              <Toggle
+                on={settings.goOnAfterRestart}
+                label="Go on after a restart"
+                onChange={(on) => change({ goOnAfterRestart: on })}
+              />
+            }
+          />
+          <SettingsRow
+            name="Keep the computer awake"
+            detail="While agents work or wait for a limit. It still sleeps when the lid is closed, unless it is plugged in with a screen."
+            control={
+              <Toggle
+                on={settings.keepAwake}
+                label="Keep the computer awake"
+                onChange={(on) => change({ keepAwake: on })}
+              />
+            }
+          />
+        </SettingsList>
         <SettingsHeading title="Changes" />
         <SettingsList>
           <SettingsRow

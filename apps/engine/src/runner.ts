@@ -218,8 +218,11 @@ export class Runner {
     this.#decider = decider
   }
 
-  /** `decider`: the Decider writes in the place of the user, to go on with what the agent asked. */
-  start(params: Params<'turn.start'>, by: 'user' | 'decider' = 'user'): Turn {
+  /**
+   * `decider`: the Decider writes in the place of the user, to go on with what the agent asked. `vecdo`: Vecdo goes on
+   * after a limit or a shutdown.
+   */
+  start(params: Params<'turn.start'>, by: 'user' | 'decider' | 'vecdo' = 'user'): Turn {
     const existing = this.#store.findTurn(params.id) ?? this.#store.findMessage(params.chatId, params.id)
     if (existing) return existing
     if (this.#closing) throw new RequestError('busy', 'The engine is shutting down')
@@ -248,7 +251,7 @@ export class Runner {
       askedAbout({ text: params.text, about: params.about ?? null }) +
       attachedFiles(files)
 
-    const turn = this.#store.startTurn(params, files.map(meta), by === 'decider')
+    const turn = this.#store.startTurn(params, files.map(meta), by)
     this.#warnOfSecrets(turn, params.text)
     if (by === 'user') this.#decider?.heard(turn)
     this.#store.noteUse(account, params.model, params.effort ?? null)

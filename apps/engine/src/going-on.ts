@@ -1,0 +1,240 @@
+import { type ChildProcess, spawn } from 'node:child_process'
+import { randomUUID } from 'node:crypto'
+import { type Account, type ChatEvent, CONTINUE, type Params, percentLeft, type Turn } from '@vecdo/protocol'
+import type { Store } from './store.ts'
+
+// While the user is away, work goes on: a task that a limit stopped goes on with the same login when the limit resets,
+// one that a shutdown cut off goes on when the engine runs again, and the computer stays awake meanwhile. Each only while
+// the user has it on in Settings, never with an API key, and never after the user has written in the chat.
+
+/** Without a time from the CLI, when it checks again whether a limit has reset. */
+const RETRY_MS = 30 * 60_000
+/** After the time of a reset, so that the provider has reset it too. */
+const AFTER_RESET_MS = 60_000
+/** A turn that a shutdown cut off longer ago than this is the user's to go on with. */
+const RECENT_MS = 12 * 60 * 60_000
+/** How often in a row a task goes on after a shutdown before it waits for the user, in case it brings the engine down. */
+const RESTARTS = 2
+/** The longest a timer waits. A later reset is planned again then. */
+const LONGEST_MS = 2 ** 31 - 1
+
+/** Keeps the computer from going to sleep by itself while anything holds it. */
+export interface Awake {
+  hold(key: string): void
+  release(key: string): void
+  /** The setting may have changed. */
+  refresh(): void
+  close(): void
+}
+
+export class GoingOn {
+  readonly #store: Store
+  readonly #check: (accountId: string) => Promise<Account>
+  readonly #start: (params: Params<'turn.start'>) => void
+  readonly #awake: Awake
+  readonly #retryMs: number
+  /** The plans to go on, by chat. */
+  readonly #timers = new Map<string, NodeJS.Timeout>()
+  #closed = false
+
+  constructor(parts: {
+    store: Store
+    /** Asks the CLI what is left of an account, which uses nothing of its plan. */
+    check: (accountId: string) => Promise<Account>
+    /** Starts a turn in the place of the user. */
+    start: (params: Params<'turn.start'>) => void
+    awake: Awake
+    retryMs?: number | undefined
+  }) {
+    this.#store = parts.store
+    this.#check = parts.check
+    this.#start = parts.start
+    this.#awake = parts.awake
+    this.#retryMs = parts.retryMs ?? RETRY_MS
+  }
+
+  /** When the engine has started: what waited for a limit waits again, and what a shutdown cut off goes on. */
+  begin(): void {
+    const { goOnAtReset, goOnAfterRestart } = this.#store.getSettings()
+    for (const { id, lastTurn } of this.#store.listChats()) {
+      if (lastTurn?.status === 'failed' && goOnAtReset) {
+        // A notice may have come after it.
+        const waits = this.#store.readTurn(lastTurn.id).findLast((event) => event.type === 'turn.waits')
+        if (waits?.type === 'turn.waits') this.#plan(lastTurn, waits.until)
+      }
+      if (lastTurn?.status === 'interrupted' && goOnAfterRestart) this.#afterRestart(id, lastTurn)
+    }
+  }
+
+  /** Every event the engine has stored. */
+  heard({ chatId, turnId, event }: ChatEvent): void {
+    if (event.type === 'turn.started') {
+      // Something new happens in the chat, so nothing waits there any more.
+      this.#cancel(chatId)
+      this.#awake.hold(turnId)
+    }
+    if (event.type === 'turn.finished' || event.type === 'turn.failed' || event.type === 'turn.stopped')
+      this.#awake.release(turnId)
+    if (event.type === 'turn.failed' && event.reason === 'limit')
+      void this.#limited(turnId).catch((error) => console.error(`Turn ${turnId} cannot wait for its limit`, error))
+  }
+
+  /** The settings have changed: a plan whose switch is off now ends when it is due, and the computer may sleep again. */
+  refresh(): void {
+    this.#awake.refresh()
+  }
+
+  close(): void {
+    this.#closed = true
+    for (const chatId of [...this.#timers.keys()]) this.#cancel(chatId)
+    this.#awake.close()
+  }
+
+  /** A limit stopped a turn: it waits for the limit of the login that worked last, and says until when. */
+  async #limited(turnId: string): Promise<void> {
+    const turn = this.#store.findTurn(turnId)
+    if (!turn || !this.#store.getSettings().goOnAtReset) return
+    const account = this.#store.getAccount(turn.accountId)
+    // A key costs money, and what it may spend next month is the user's to decide.
+    if (account.kind === 'key' || account.removedAt) return
+    const checked = await this.#check(account.id).catch(() => account)
+    if (this.#closed || this.#store.getChat(turn.chatId).lastTurn?.id !== turn.id) return
+    const until = resetOf(checked, turn.model)
+    this.#store.append(turn, { type: 'turn.waits', accountId: account.id, until })
+    this.#plan(turn, until)
+  }
+
+  #plan(turn: Turn, until: number | null): void {
+    this.#cancel(turn.chatId)
+    const at = until === null ? Date.now() + this.#retryMs : until + Math.min(AFTER_RESET_MS, this.#retryMs)
+    const timer = setTimeout(
+      () => void this.#due(turn.id).catch((error) => console.error(`Turn ${turn.id} could not go on`, error)),
+      Math.min(LONGEST_MS, Math.max(0, at - Date.now())),
+    )
+    this.#timers.set(turn.chatId, timer)
+    this.#awake.hold(waitOf(turn.chatId))
+  }
+
+  #cancel(chatId: string): void {
+    clearTimeout(this.#timers.get(chatId))
+    this.#timers.delete(chatId)
+    this.#awake.release(waitOf(chatId))
+  }
+
+  /** The time of a plan has come: it goes on when the limit has reset and nobody has written in the chat since. */
+  async #due(turnId: string): Promise<void> {
+    const turn = this.#store.findTurn(turnId)
+    if (!turn) return
+    const stillWaits = () =>
+      !this.#closed &&
+      this.#store.getSettings().goOnAtReset &&
+      this.#store.getChat(turn.chatId).lastTurn?.id === turn.id
+    if (!stillWaits()) return this.#cancel(turn.chatId)
+    const account = this.#store.listAccounts().find(({ id }) => id === turn.accountId)
+    if (!account) return this.#cancel(turn.chatId)
+    const checked = await this.#check(account.id).catch(() => null)
+    if (!stillWaits()) return this.#cancel(turn.chatId)
+    const limits = checked?.info?.limits ?? []
+    if (!checked || (limits.length > 0 && percentLeft(limits, turn.model) === 0))
+      return this.#plan(turn, checked ? resetOf(checked, turn.model) : null)
+    this.#cancel(turn.chatId)
+    this.#goOn(turn)
+  }
+
+  /** A shutdown cut a turn off a moment ago: it goes on, unless that keeps happening. */
+  #afterRestart(chatId: string, turn: Turn): void {
+    if (Date.now() - (turn.endedAt ?? turn.createdAt) > RECENT_MS) return
+    const account = this.#store.listAccounts().find(({ id }) => id === turn.accountId)
+    if (!account || account.kind === 'key') return
+    const { workspaceId } = this.#store.getChat(chatId)
+    const turns = this.#store.listTurns(workspaceId).filter((other) => other.chatId === chatId)
+    const cutOff =
+      turns.length - 1 - turns.findLastIndex((other) => other.status !== 'interrupted' || !this.#byVecdo(other))
+    if (cutOff >= RESTARTS) {
+      const text = `The task was cut off ${cutOff} times in a row after it went on by itself, so it waits for you now.`
+      if (this.#store.readTurn(turn.id).at(-1)?.type !== 'notice') this.#store.append(turn, { type: 'notice', text })
+      return
+    }
+    this.#goOn(turn)
+  }
+
+  #byVecdo(turn: Turn): boolean {
+    const [started] = this.#store.readTurn(turn.id)
+    return started?.type === 'turn.started' && started.byVecdo === true
+  }
+
+  /** With the login, model and effort of the turn, like the user's "Continue". */
+  #goOn({ chatId, accountId, model, effort }: Turn): void {
+    try {
+      this.#start({ id: randomUUID(), chatId, accountId, model, effort, text: CONTINUE })
+    } catch (error) {
+      console.error(`Vecdo could not go on in ${chatId}`, error)
+    }
+  }
+}
+
+const waitOf = (chatId: string) => `wait:${chatId}`
+
+/** When the limits of an account that are used up for a model reset, the last of them. `null` when the CLI did not say. */
+export function resetOf(account: Account, model: string, now = Date.now()): number | null {
+  const times = (account.info?.limits ?? [])
+    .filter((w) => w.model === null || model.toLowerCase().includes(w.model.toLowerCase()))
+    .filter((w) => w.usedPercent >= 100 && w.resetsAt !== null && w.resetsAt > now)
+    .map(({ resetsAt }) => resetsAt as number)
+  return times.length > 0 ? Math.max(...times) : null
+}
+
+/**
+ * Keeps the computer awake with the program of its system while anything holds it and the user wants it: caffeinate on
+ * macOS, which ends with the engine, and systemd-inhibit on Linux. Without such a program it does nothing.
+ */
+export function systemAwake(wanted: () => boolean): Awake {
+  const holders = new Set<string>()
+  let child: ChildProcess | null = null
+  const command =
+    process.platform === 'darwin'
+      ? ['/usr/bin/caffeinate', '-i', '-s', '-w', String(process.pid)]
+      : process.platform === 'linux'
+        ? [
+            'systemd-inhibit',
+            '--what=idle:sleep',
+            '--who=Vecdo',
+            '--why=Agents work',
+            'tail',
+            `--pid=${process.pid}`,
+            '-f',
+            '/dev/null',
+          ]
+        : null
+  const update = () => {
+    const awake = holders.size > 0 && wanted()
+    if (awake && !child && command) {
+      const [program = '', ...args] = command
+      const started = spawn(program, args, { stdio: 'ignore' })
+      started.on('error', () => {}) // not on this computer
+      started.on('exit', () => {
+        if (child === started) child = null
+      })
+      child = started
+    }
+    if (!awake && child) {
+      child.kill()
+      child = null
+    }
+  }
+  return {
+    hold(key) {
+      holders.add(key)
+      update()
+    },
+    release(key) {
+      holders.delete(key)
+      update()
+    },
+    refresh: update,
+    close() {
+      holders.clear()
+      update()
+    },
+  }
+}

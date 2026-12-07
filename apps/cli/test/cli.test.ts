@@ -109,6 +109,8 @@ test('a task waits for the user and goes on after the answer', async () => {
 test('work that was cut off goes on with one command', async () => {
   const { vecdo } = setup()
   await vecdo('accounts', 'add', 'echo', 'Parrot', '--default')
+  // Cut off, it waits for "continue" here. That it goes on by itself is tested in the engine.
+  await vecdo('nonstop', 'restart', 'off')
   expect((await vecdo('continue')).output).toContain('Nothing was cut off')
   const cut = [vecdo('new', 'ask One? | Yes'), vecdo('new', 'ask Two? | Yes')]
   const bothWait = async () => expect((await vecdo('decisions')).output).toMatch(/One\?.*Two\?|Two\?.*One\?/s)
@@ -353,6 +355,18 @@ test('when agents ask, and what is always allowed', async () => {
   const ran = await vecdo('new', 'run git push')
   expect(ran.output).toContain('I would run it now: git push')
   expect((await vecdo('allowed', 'remove', '1')).output).toContain('Say the number of one')
+}, 150_000)
+
+test('work goes on while the user is away, until the user says otherwise', async () => {
+  const { vecdo } = setup()
+  const at = (await vecdo('nonstop')).output
+  expect(at).toContain('goes on with the same login when the limit resets. Never with an API key.')
+  expect(at).toContain('goes on when Vecdo runs again.')
+  expect(at).toContain('The computer stays awake while agents work or wait for a limit')
+  expect((await vecdo('nonstop', 'reset', 'off')).output).toContain('A task that a limit stopped waits for you.')
+  expect((await vecdo('nonstop', 'restart', 'off')).output).toContain('waits for you: vecdo continue')
+  expect((await vecdo('nonstop', 'awake', 'off')).output).toContain('The computer may go to sleep while agents work.')
+  expect((await vecdo('nonstop', 'sometimes')).output).toContain('Say "vecdo nonstop reset off"')
 }, 150_000)
 
 test('the Decider is off at first, learns or is on when the user says, and keeps to a limit a day', async () => {

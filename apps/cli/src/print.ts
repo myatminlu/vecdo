@@ -13,6 +13,7 @@ import {
   FAMILY_NAMES,
   type FoundChat,
   type FoundProject,
+  goesOnAt,
   type LimitWindow,
   LOW_LEFT,
   type McpServer,
@@ -299,6 +300,22 @@ ${limit}
 ${change}`
 }
 
+/** What goes on while the user is away, one line each. */
+export function describeNonstop({ goOnAtReset, goOnAfterRestart, keepAwake }: Settings): string[] {
+  return [
+    goOnAtReset
+      ? 'A task that a limit stopped goes on with the same login when the limit resets. Never with an API key.'
+      : 'A task that a limit stopped waits for you.',
+    goOnAfterRestart
+      ? 'A task that a shutdown cut off goes on when Vecdo runs again.'
+      : 'A task that a shutdown cut off waits for you: vecdo continue',
+    keepAwake
+      ? 'The computer stays awake while agents work or wait for a limit, unless its lid is closed.'
+      : 'The computer may go to sleep while agents work.',
+    dim('Change it: vecdo nonstop reset, restart or awake, with on or off'),
+  ]
+}
+
 /** What the Decider thought, the newest last, with the questions and what the user answered. */
 export function describeDeciderLog(runs: DeciderRun[], decisions: Decision[]): string {
   if (runs.length === 0) return 'The Decider has not thought about anything yet.'
@@ -400,7 +417,7 @@ export class Transcript {
       case 'turn.started':
         this.#cost = 0
         this.#line(
-          `\n${event.about ? `${dim(describeAbout(event.about))}\n` : ''}${event.byDecider ? `${dim('The Decider, in your place:')}\n` : ''}${bold(`> ${event.text}`)}\n${dim([this.#name(event.accountId), event.model, event.effort].filter(Boolean).join(', '))}\n`,
+          `\n${event.about ? `${dim(describeAbout(event.about))}\n` : ''}${event.byDecider ? `${dim('The Decider, in your place:')}\n` : ''}${event.byVecdo ? `${dim('Vecdo, while you were away:')}\n` : ''}${bold(`> ${event.text}`)}\n${dim([this.#name(event.accountId), event.model, event.effort].filter(Boolean).join(', '))}\n`,
         )
         break
       case 'text.delta':
@@ -433,6 +450,9 @@ export class Transcript {
         break
       case 'notice':
         this.#line(dim(event.text))
+        break
+      case 'turn.waits':
+        this.#line(warn(goesOnAt(event.until)))
         break
       case 'review.started':
         this.#line(dim(`  Review by ${this.#name(event.accountId)}, ${event.model}, in a clean session`))

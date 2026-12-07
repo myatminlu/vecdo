@@ -18,6 +18,7 @@ import { codeOf } from './code.ts'
 import { Context } from './context.ts'
 import { Decider } from './decider.ts'
 import { Decisions } from './decisions.ts'
+import { type Awake, GoingOn, systemAwake } from './going-on.ts'
 import { type Guard, hostGuard } from './guard.ts'
 import { Hub } from './hub.ts'
 import { Importer } from './importer.ts'
@@ -54,6 +55,10 @@ interface Options {
   minuteMs?: number
   /** How many answers of the user the Decider learns from before it answers a kind of question itself. Fewer in tests. */
   deciderLearns?: number
+  /** What keeps the computer awake while agents work or wait. The program of the system by default. */
+  awake?: Awake
+  /** How long a task waits for a limit to reset when the CLI says no time. Shorter in tests. */
+  goOnRetryMs?: number
 }
 
 /** The last 4 letters of an API key, which the screens show. Never more of it leaves the keychain. */
@@ -220,6 +225,20 @@ export async function startEngine(
   const server = await startServer(parts, token)
   const info: EngineInfo = { url: server.url, token, pid: process.pid, code: codeOf() }
 
+  // Work goes on while the user is away, with the same login: after a limit has reset and after a shutdown.
+  const goingOn = new GoingOn({
+    store,
+    awake: options.awake ?? systemAwake(() => store.getSettings().keepAwake),
+    check: (id) => runner.check(id),
+    start: (params) => runner.start(params, 'vecdo'),
+    retryMs: options.goOnRetryMs,
+  })
+  store.onEvent((event) => goingOn.heard(event))
+  store.onChange((change) => {
+    if (change.kind === 'settings') goingOn.refresh()
+  })
+  goingOn.begin()
+
   // Apps on this computer read this file to find the engine. Replaced in one step, so nobody reads half of it.
   const file = join(dataDir, 'engine.json')
   writeFileSync(`${file}.new`, JSON.stringify(info), { mode: 0o600 })
@@ -232,6 +251,7 @@ export async function startEngine(
       const shells = terminals.closeAll()
       await decider.close()
       await runner.close()
+      goingOn.close()
       await server.close()
       await mcp.close()
       await hub.stop()

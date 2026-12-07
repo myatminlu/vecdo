@@ -180,7 +180,8 @@ export function cutOff(whose: 'Your' | 'The', { status }: Turn, events: TurnEven
   if (status === 'finished' || status === 'running') return ''
   const unknown = unknownResults(events)
   if (status === 'stopped' && !unknown) return '' // the CLIs notice a stop themselves
-  const end = events.at(-1)
+  // Notices and the wait for a limit may come after the failure.
+  const end = events.findLast((event) => event.type === 'turn.failed')
   const why = {
     stopped: 'by the user',
     interrupted: 'because the computer or Vecdo was shut down',
