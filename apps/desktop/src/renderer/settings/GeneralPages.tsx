@@ -1,5 +1,5 @@
 import { type Account, FAMILY_NAMES, type Settings } from '@vecdo/protocol'
-import { useRef, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import iconAgents from '../assets/icon-agents.svg'
 import { MODEL_LOGOS } from '../composer/ModelMenu.tsx'
 import { Menu, type MenuSection } from '../parts/Menu.tsx'
@@ -34,6 +34,25 @@ export function GeneralPage({
   const { problem, change } = useChange(state)
   const [choosing, setChoosing] = useState(false)
   const reviewerChoice = useRef<HTMLButtonElement>(null)
+  /** Whether the engine starts with the session of the user. `null` until the engine has said it. */
+  const [service, setService] = useState<{ supported: boolean; on: boolean } | null>(null)
+  const [serviceProblem, setServiceProblem] = useState<string | null>(null)
+  useEffect(() => {
+    let gone = false
+    state.client.request('service.get', {}).then(
+      (now) => !gone && setService(now),
+      () => {},
+    )
+    return () => {
+      gone = true
+    }
+  }, [state])
+  const startAtLogin = (on: boolean) => {
+    setServiceProblem(null)
+    state.client
+      .request('service.set', { on })
+      .then(setService, (error: unknown) => setServiceProblem(messageOf(error)))
+  }
   const { reviewer } = settings
   const sections: MenuSection[] = [
     {
@@ -105,6 +124,13 @@ export function GeneralPage({
               />
             }
           />
+          {service?.supported && (
+            <SettingsRow
+              name="Start when you log in"
+              detail="Vecdo starts with your computer, and again after a crash, so that work goes on without opening it."
+              control={<Toggle on={service.on} label="Start when you log in" onChange={startAtLogin} />}
+            />
+          )}
           <SettingsRow
             name="Keep the computer awake"
             detail="While agents work or wait for a limit. It still sleeps when the lid is closed, unless it is plugged in with a screen."
@@ -117,6 +143,7 @@ export function GeneralPage({
             }
           />
         </SettingsList>
+        {serviceProblem && <p className={page.problem}>{serviceProblem}</p>}
         <SettingsHeading title="Changes" />
         <SettingsList>
           <SettingsRow

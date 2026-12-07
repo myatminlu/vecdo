@@ -115,7 +115,9 @@ Work goes on day and night, with the logins you chose, and none of it costs mone
 - A task that a shutdown of Vecdo or of your Mac cut off goes on when Vecdo runs again, if that was in the last 12 hours. One that is cut off twice in a row after it went on by itself waits for you.
 - While agents work or wait for a limit, the Mac stays awake (`caffeinate`; `systemd-inhibit` on Linux). Closing the lid still puts it to sleep, unless it is plugged in with a screen.
 
-Each is on at first, and in Settings › General or with `vecdo nonstop reset off`, `restart off` and `awake off`. With the Decider turned on, it answers questions in your place meanwhile.
+- Vecdo can start when you log in, and again after a crash, so that work goes on after a restart without opening it: Settings › General › "Start when you log in", or `vecdo nonstop login on`. It is a LaunchAgent on macOS and a systemd service of the user on Linux. After `vecdo quit` it stays stopped until the next login.
+
+The first three are on at first, and in Settings › General or with `vecdo nonstop reset off`, `restart off` and `awake off`. With the Decider turned on, it answers questions in your place meanwhile.
 
 ## Skills and MCP servers
 

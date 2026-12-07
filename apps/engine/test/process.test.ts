@@ -72,7 +72,8 @@ test('a second engine on the same folder refuses to start, and the first keeps w
   const client = await connect(dataDir, first.child)
   const second = launch(dataDir)
   const [code] = await once(second.child, 'exit')
-  expect(code).not.toBe(0)
+  // Without an error, so that the service of the session does not start it again and again.
+  expect(code).toBe(0)
   expect(second.output()).toContain('Another engine is already using')
   expect(await client.request('account.list', {})).toEqual([])
 }, 30_000)

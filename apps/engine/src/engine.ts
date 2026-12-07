@@ -26,6 +26,7 @@ import { McpServers } from './mcp-servers.ts'
 import { type Adapters, Runner } from './runner.ts'
 import { hostSecrets, type Secrets } from './secrets.ts'
 import { startServer } from './server.ts'
+import type { Service } from './service.ts'
 import { Skills } from './skills.ts'
 import { Store } from './store.ts'
 import { TaskTools } from './task-tools.ts'
@@ -59,6 +60,8 @@ interface Options {
   awake?: Awake
   /** How long a task waits for a limit to reset when the CLI says no time. Shorter in tests. */
   goOnRetryMs?: number
+  /** How the engine starts with the user's session. Not set up in tests. */
+  service?: Service
 }
 
 /** The last 4 letters of an API key, which the screens show. Never more of it leaves the keychain. */
@@ -221,6 +224,7 @@ export async function startEngine(
   const parts = {
     ...{ store, context, decisions, decider, runner, workspaces, skills, mcp, importer, terminals, attachments },
     ...{ addAccount, changeAccount, removeAccount, separateAccount },
+    service: options.service ?? noService,
   }
   const server = await startServer(parts, token)
   const info: EngineInfo = { url: server.url, token, pid: process.pid, code: codeOf() }
@@ -259,6 +263,14 @@ export async function startEngine(
       store.close()
     },
   }
+}
+
+/** Without a program to start, like in tests, the engine does not start with the session. */
+const noService: Service = {
+  get: () => ({ supported: false, on: false }),
+  set: async () => {
+    throw new RequestError('invalid', 'This engine cannot start by itself')
+  },
 }
 
 /** The browser of the user, on macOS and Linux. */
