@@ -2,7 +2,7 @@ import type { ChatEvent, Decision, TurnEvent } from '@vecdo/protocol'
 import { PERMISSION } from '@vecdo/protocol'
 import { expect, test } from 'vitest'
 import { draftsOf, sizeOf, uploadsOf } from '../src/renderer/composer/attachments.ts'
-import { MOST_TABS, withoutTab, withTab } from '../src/renderer/shell/plan.ts'
+import { isDraft, MOST_TABS, projectTabs, sentTab, type Task, withoutTab, withTab } from '../src/renderer/shell/plan.ts'
 import { commandOf, lookOf, otherAnswers, scopeNote, startingScope } from '../src/renderer/task/decisions.ts'
 import { commandIn, parts } from '../src/renderer/task/markdown.ts'
 import {
@@ -298,6 +298,34 @@ test('tabs: an opened task is added once, the first one goes after the most, and
   expect(withoutTab(['a', 'b', 'c'], 'b')).toEqual({ tabs: ['a', 'c'], next: 'c' })
   expect(withoutTab(['a', 'b', 'c'], 'c')).toEqual({ tabs: ['a', 'b'], next: 'b' })
   expect(withoutTab(['a'], 'a')).toEqual({ tabs: [], next: null })
+})
+
+test('a new conversation opens in a tab right after the one shown, and its task takes that place when it is sent', () => {
+  expect(withTab(['a', 'b', 'c'], 'new:1', 'a')).toEqual(['a', 'new:1', 'b', 'c'])
+  expect(withTab(['a', 'b', 'c'], 'new:1', 'c')).toEqual(['a', 'b', 'c', 'new:1'])
+  expect(withTab(['a', 'b'], 'new:1', 'gone')).toEqual(['a', 'b', 'new:1']) // at the end without the one shown
+  // Too many: the one furthest left closes, but never the one shown.
+  const six = ['a', 'b', 'c', 'd', 'e', 'f']
+  expect(withTab(six, 'new:1', 'c')).toEqual(['b', 'c', 'new:1', 'd', 'e', 'f'])
+  expect(withTab(six, 'new:1', 'a')).toEqual(['a', 'new:1', 'c', 'd', 'e', 'f'])
+  expect(withTab(six, 'new:1', 'a')).toHaveLength(MOST_TABS)
+  // Sent: the task stands where its tab was. A task that is open already keeps its own place.
+  expect(sentTab(['a', 'new:1', 'b'], 'new:1', 'task')).toEqual(['a', 'task', 'b'])
+  expect(sentTab(['a', 'new:1', 'task'], 'new:1', 'task')).toEqual(['a', 'task'])
+  expect(isDraft('new:1')).toBe(true)
+  expect(isDraft(crypto.randomUUID())).toBe(false)
+})
+
+test('the tabs above a chat are those of its project, new conversations among them, in their order', () => {
+  const task = (id: string, projectId: string) => ({ workspace: { id, projectId } }) as Task
+  const tasks = [task('a', 'shop'), task('b', 'blog'), task('c', 'shop')]
+  const drafts = [
+    { id: 'new:1', projectId: 'shop' },
+    { id: 'new:2', projectId: 'blog' },
+  ]
+  const tabs = ['a', 'new:2', 'b', 'new:1', 'c', 'gone']
+  expect(projectTabs(tabs, 'shop', tasks, drafts)).toEqual(['a', 'new:1', 'c'])
+  expect(projectTabs(tabs, 'blog', tasks, drafts)).toEqual(['new:2', 'b'])
 })
 
 test('a message says when it was sent', () => {

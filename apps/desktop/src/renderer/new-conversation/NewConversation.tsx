@@ -43,12 +43,14 @@ interface Ids {
 
 /**
  * Screen "6 New conversation": what to do, with which account and model, in which folder and from which branch. Send
- * makes the task, starts its agent and opens it.
+ * makes the task, starts its agent and opens it. `inTab`: only the composer and the branch, for a new conversation in a
+ * tab beside the open tasks of its project, which the tab bar shows already.
  */
 export function NewConversation({
   state,
   data,
   projectId,
+  inTab = false,
   onOpen,
   onAddAccount,
 }: {
@@ -56,6 +58,7 @@ export function NewConversation({
   data: EngineData
   /** The project of the "+" that opened the screen, else the one used last. */
   projectId: string | null
+  inTab?: boolean
   onOpen: (workspaceId: string) => void
   onAddAccount: () => void
 }) {
@@ -206,92 +209,92 @@ export function NewConversation({
     { key: 'on', heading: 'Or work on a branch', searched: true, rows: on.map(branchRow('on')) },
   ]
 
-  return (
-    <div className={styles.page}>
-      <div className={styles.above} />
-      <div className={styles.content}>
-        <h1 className={styles.heading}>What should we work on?</h1>
-        <Composer
-          text={text}
-          onText={setText}
-          placeholder="Describe a task"
-          account={account}
-          model={account && choice ? modelName(account, choice.model) : null}
-          effort={choice?.effort ? EFFORT_NAMES[choice.effort] : null}
-          left={left}
-          low={choice ? isLow(choice.account, choice.model) : false}
-          onSend={() => void send()}
-          files={{
-            drafts,
-            onAdd: (added) =>
-              void draftsOf(added, drafts).then(({ drafts: more, problem: wrong }) => {
-                setDrafts((now) => [...now, ...more])
-                setProblem(wrong)
-              }),
-            onRemove: (id) => setDrafts((now) => now.filter((draft) => draft.id !== id)),
-          }}
-          bounces={bounces}
-          limits={
-            choice && data.settings
-              ? {
-                  model: choice.model,
-                  context: null,
-                  accounts: data.accounts,
-                  settings: data.settings,
-                  onSendWith: (other) => void send(other),
-                }
-              : undefined
-          }
-          picker={
-            data.settings
-              ? {
-                  accounts: data.accounts,
-                  settings: data.settings,
-                  choice,
-                  onChoose: (next) => setPicked(pickedOf(next)),
-                  onAddAccount,
-                  onOrder: (order, chosen) =>
-                    void client
-                      .request('settings.set', chosen ? { menuModels: order } : { modelOrder: order })
-                      .catch((error: unknown) => setProblem(messageOf(error))),
-                }
-              : undefined
-          }
-        />
-        <div className={styles.placeLine}>
-          <button
-            ref={folderButton}
-            type="button"
-            className={styles.place}
-            aria-label={`Folder: ${project?.name ?? 'none'}`}
-            aria-haspopup="menu"
-            aria-expanded={menu === 'folders'}
-            onClick={() => setMenu(menu === 'folders' ? null : 'folders')}
-          >
-            <Icon src={project?.git ? iconRepository : iconFolder} />
-            <span className={styles.placeLabel}>{project?.name ?? 'Choose a folder'}</span>
-            <Icon src={iconChevronDown} size={12} />
-          </button>
-          {project?.git && (
-            <button
-              ref={branchButton}
-              type="button"
-              className={styles.place}
-              aria-label={`Branch: ${placeLabel(place, project)}`}
-              aria-haspopup="menu"
-              aria-expanded={menu === 'branches'}
-              onClick={openBranches}
-            >
-              <Icon src={iconBranch} />
-              <span className={styles.placeLabel}>{placeLabel(place, project)}</span>
-              <Icon src={iconChevronDown} size={12} />
-            </button>
-          )}
-          {project && !project.git && <span className={styles.noGit}>No git · Vecdo keeps the history</span>}
-        </div>
-        {problem && <p className={styles.problem}>{problem}</p>}
-      </div>
-      <div className={styles.below} />
+  const composer = (
+    <Composer
+      text={text}
+      onText={setText}
+      placeholder="Describe a task"
+      account={account}
+      model={account && choice ? modelName(account, choice.model) : null}
+      effort={choice?.effort ? EFFORT_NAMES[choice.effort] : null}
+      left={left}
+      low={choice ? isLow(choice.account, choice.model) : false}
+      onSend={() => void send()}
+      files={{
+        drafts,
+        onAdd: (added) =>
+          void draftsOf(added, drafts).then(({ drafts: more, problem: wrong }) => {
+            setDrafts((now) => [...now, ...more])
+            setProblem(wrong)
+          }),
+        onRemove: (id) => setDrafts((now) => now.filter((draft) => draft.id !== id)),
+      }}
+      bounces={bounces}
+      limits={
+        choice && data.settings
+          ? {
+              model: choice.model,
+              context: null,
+              accounts: data.accounts,
+              settings: data.settings,
+              onSendWith: (other) => void send(other),
+            }
+          : undefined
+      }
+      picker={
+        data.settings
+          ? {
+              accounts: data.accounts,
+              settings: data.settings,
+              choice,
+              onChoose: (next) => setPicked(pickedOf(next)),
+              onAddAccount,
+              onOrder: (order, chosen) =>
+                void client
+                  .request('settings.set', chosen ? { menuModels: order } : { modelOrder: order })
+                  .catch((error: unknown) => setProblem(messageOf(error))),
+            }
+          : undefined
+      }
+    />
+  )
+  const placeLine = (
+    <div className={styles.placeLine}>
+      {!inTab && (
+        <button
+          ref={folderButton}
+          type="button"
+          className={styles.place}
+          aria-label={`Folder: ${project?.name ?? 'none'}`}
+          aria-haspopup="menu"
+          aria-expanded={menu === 'folders'}
+          onClick={() => setMenu(menu === 'folders' ? null : 'folders')}
+        >
+          <Icon src={project?.git ? iconRepository : iconFolder} />
+          <span className={styles.placeLabel}>{project?.name ?? 'Choose a folder'}</span>
+          <Icon src={iconChevronDown} size={12} />
+        </button>
+      )}
+      {project?.git && (
+        <button
+          ref={branchButton}
+          type="button"
+          className={styles.place}
+          aria-label={`Branch: ${placeLabel(place, project)}`}
+          aria-haspopup="menu"
+          aria-expanded={menu === 'branches'}
+          onClick={openBranches}
+        >
+          <Icon src={iconBranch} />
+          <span className={styles.placeLabel}>{placeLabel(place, project)}</span>
+          <Icon src={iconChevronDown} size={12} />
+        </button>
+      )}
+      {project && !project.git && <span className={styles.noGit}>No git · Vecdo keeps the history</span>}
+    </div>
+  )
+  const menus = (
+    <>
       {menu === 'folders' && (
         <Menu anchor={folderButton} search="Search folders" sections={folderSections} onClose={() => setMenu(null)} />
       )}
@@ -309,6 +312,29 @@ export function NewConversation({
           onClose={() => setCloning(false)}
         />
       )}
+    </>
+  )
+
+  if (inTab)
+    return (
+      <>
+        {composer}
+        {placeLine}
+        {problem && <p className={styles.problem}>{problem}</p>}
+        {menus}
+      </>
+    )
+  return (
+    <div className={styles.page}>
+      <div className={styles.above} />
+      <div className={styles.content}>
+        <h1 className={styles.heading}>What should we work on?</h1>
+        {composer}
+        {placeLine}
+        {problem && <p className={styles.problem}>{problem}</p>}
+      </div>
+      <div className={styles.below} />
+      {menus}
     </div>
   )
 }

@@ -26,13 +26,25 @@ import { SettingsSidebar } from '../settings/SettingsSidebar.tsx'
 import { ShortcutsPage } from '../settings/ShortcutsPage.tsx'
 import { SkillsPage } from '../settings/SkillsPage.tsx'
 import { EngineState, useEngineData } from '../state/engine-state.ts'
+import { NewTab } from '../task/NewTab.tsx'
 import { TaskView } from '../task/TaskView.tsx'
 import { BranchMenu } from './BranchMenu.tsx'
 import { CloneDialog } from './CloneDialog.tsx'
-import { type Route, tasksOf, withoutTab, withTab } from './plan.ts'
+import {
+  type DraftTab,
+  draftId,
+  isDraft,
+  projectTabs,
+  type Route,
+  sentTab,
+  tasksOf,
+  withoutTab,
+  withTab,
+} from './plan.ts'
 import styles from './Shell.module.css'
 import { Sidebar } from './Sidebar.tsx'
 import { shortcutOf } from './shortcuts.ts'
+import { TabBar, type TabItem } from './TabBar.tsx'
 import { TitleBar, type TitleBarProps } from './TitleBar.tsx'
 
 const messageOf = (error: unknown) => (error instanceof Error ? error.message : String(error))
@@ -58,7 +70,9 @@ export function Shell({ client }: { client: EngineClient }) {
   const [route, setRoute] = useState<Route>({ kind: 'new', projectId: null })
   /** Where "Back to tasks" of Settings goes. */
   const [beforeSettings, setBeforeSettings] = useState<Route>({ kind: 'new', projectId: null })
+  /** The open tabs of all projects: ids of tasks, and of new conversations in `drafts`. */
   const [tabs, setTabs] = useState<string[]>([])
+  const [drafts, setDrafts] = useState<DraftTab[]>([])
   const [panel, setPanel] = useState<PanelState>(PANEL_START)
   const [searching, setSearching] = useState(false)
   const [problem, setProblem] = useState<string | null>(null)
@@ -95,11 +109,13 @@ export function Shell({ client }: { client: EngineClient }) {
 
   const tasks = tasksOf(data.workspaces, data.chats)
   const task = route.kind === 'task' ? tasks.find(({ workspace }) => workspace.id === route.workspaceId) : undefined
-  const project = task && data.projects.find(({ id }) => id === task.workspace.projectId)
+  const draft = route.kind === 'draft' ? drafts.find(({ id }) => id === route.id) : undefined
+  const projectId = task?.workspace.projectId ?? draft?.projectId
+  const project = projectId ? data.projects.find(({ id }) => id === projectId) : undefined
+  /** The tab shown: a task, or a new conversation of a project that is still there. */
+  const shown = project ? (task?.workspace.id ?? draft?.id ?? null) : null
   /** The tabs above the chat: the open tasks of the project of the one shown. Those of other projects are in the sidebar. */
-  const shownTabs = task
-    ? tabs.filter((id) => tasks.find(({ workspace }) => workspace.id === id)?.workspace.projectId === project?.id)
-    : []
+  const shownTabs = shown && project ? projectTabs(tabs, project.id, tasks, drafts) : []
   const title: TitleBarProps =
     task && project
       ? {
@@ -114,20 +130,28 @@ export function Shell({ client }: { client: EngineClient }) {
           },
           panel: { open: panel.open, onToggle: () => setPanel({ ...panel, open: !panel.open }) },
         }
-      : route.kind === 'accounts'
-        ? { kind: 'page', icon: iconUsers, title: 'Accounts' }
-        : route.kind === 'decisions'
-          ? { kind: 'page', icon: iconInbox, title: 'Decision Box' }
-          : route.kind === 'settings'
-            ? {
-                kind: 'page',
-                icon: iconSettings,
-                parent: 'Settings',
-                title: route.page.startsWith('project:')
-                  ? (data.projects.find(({ id }) => route.page === `project:${id}`)?.name ?? 'Project')
-                  : SETTINGS_TITLES[route.page as Exclude<SettingsPage, `project:${string}`>],
-              }
-            : { kind: 'page', icon: iconSquarePen, title: 'New conversation' }
+      : draft && project
+        ? {
+            kind: 'task',
+            projectIcon: project.git ? iconRepository : iconFolder,
+            project: project.name,
+            title: 'New conversation',
+            branch: null,
+          }
+        : route.kind === 'accounts'
+          ? { kind: 'page', icon: iconUsers, title: 'Accounts' }
+          : route.kind === 'decisions'
+            ? { kind: 'page', icon: iconInbox, title: 'Decision Box' }
+            : route.kind === 'settings'
+              ? {
+                  kind: 'page',
+                  icon: iconSettings,
+                  parent: 'Settings',
+                  title: route.page.startsWith('project:')
+                    ? (data.projects.find(({ id }) => route.page === `project:${id}`)?.name ?? 'Project')
+                    : SETTINGS_TITLES[route.page as Exclude<SettingsPage, `project:${string}`>],
+                }
+              : { kind: 'page', icon: iconSquarePen, title: 'New conversation' }
 
   /** Goes to a place. A task that is opened becomes a tab above the chat. */
   const go = (next: Route) => {
@@ -136,25 +160,49 @@ export function Shell({ client }: { client: EngineClient }) {
     if (next.kind === 'task') setTabs((open) => withTab(open, next.workspaceId))
   }
 
+  /** Shows a tab: a task, or a new conversation. */
+  const openTab = (id: string) =>
+    isDraft(id) ? setRoute({ kind: 'draft', id }) : go({ kind: 'task', workspaceId: id })
+
+  /**
+   * A new conversation in a tab right after the one shown, in its project, like a new tab of a browser. Without a task
+   * shown, the screen New conversation.
+   */
+  const newTab = () => {
+    if (!shown || !project) return go({ kind: 'new', projectId: project?.id ?? null })
+    const id = draftId()
+    const next = withTab(tabs, id, shown)
+    setTabs(next)
+    setDrafts([...drafts.filter((other) => next.includes(other.id)), { id, projectId: project.id }])
+    setRoute({ kind: 'draft', id })
+  }
+
+  /** A new conversation was sent: its task takes the place of its tab. */
+  const sent = (id: string, workspaceId: string) => {
+    setTabs((open) => sentTab(open, id, workspaceId))
+    setDrafts((open) => open.filter((other) => other.id !== id))
+    setRoute({ kind: 'task', workspaceId })
+  }
+
   useNotifications(state, data, go)
 
   // The keys of the app, from anywhere. Writing a message and stopping belong to the task, which handles them.
-  const latest = useRef({ go, route, tabs: shownTabs, project, toggleSidebar })
-  latest.current = { go, route, tabs: shownTabs, project, toggleSidebar }
+  const latest = useRef({ go, openTab, newTab, shown, tabs: shownTabs, toggleSidebar })
+  latest.current = { go, openTab, newTab, shown, tabs: shownTabs, toggleSidebar }
   useEffect(() => {
     const keys = (event: KeyboardEvent) => {
       const shortcut = shortcutOf(event, mac)
       if (!shortcut || shortcut === 'focus' || shortcut === 'stop') return
       event.preventDefault()
       event.stopPropagation()
-      const { go: open, route: now, tabs: opened, project: current, toggleSidebar: toggle } = latest.current
-      const at = now.kind === 'task' ? opened.indexOf(now.workspaceId) : -1
+      const { go: open, openTab: show, newTab: added, shown: now, tabs: opened, toggleSidebar: toggle } = latest.current
+      const at = now ? opened.indexOf(now) : -1
       const tab = (index: number) => {
-        const workspaceId = opened[(index + opened.length) % opened.length]
-        if (workspaceId) open({ kind: 'task', workspaceId })
+        const id = opened[(index + opened.length) % opened.length]
+        if (id) show(id)
       }
       if (shortcut === 'search') setSearching((open) => !open)
-      else if (shortcut === 'new') open({ kind: 'new', projectId: current?.id ?? null })
+      else if (shortcut === 'new') added()
       else if (shortcut === 'settings') open({ kind: 'settings', page: 'general' })
       else if (shortcut === 'decisions') open({ kind: 'decisions' })
       else if (shortcut === 'sidebar') toggle()
@@ -166,13 +214,24 @@ export function Shell({ client }: { client: EngineClient }) {
     return () => window.removeEventListener('keydown', keys, true)
   }, [mac])
 
-  const close = (workspaceId: string) => {
-    const after = withoutTab(shownTabs, workspaceId)
-    setTabs(tabs.filter((id) => id !== workspaceId))
-    if (route.kind === 'task' && route.workspaceId === workspaceId) {
-      setRoute(after.next ? { kind: 'task', workspaceId: after.next } : { kind: 'new', projectId: project?.id ?? null })
-    }
+  const close = (id: string) => {
+    const after = withoutTab(shownTabs, id)
+    setTabs(tabs.filter((other) => other !== id))
+    setDrafts(drafts.filter((other) => other.id !== id))
+    if (shown !== id) return
+    if (after.next) openTab(after.next)
+    else setRoute({ kind: 'new', projectId: project?.id ?? null })
   }
+
+  const tabItems = shownTabs.flatMap((id): TabItem[] => {
+    if (isDraft(id)) return [{ id, title: 'New conversation', account: null, status: null }]
+    const open = tasks.find(({ workspace }) => workspace.id === id)
+    if (!open) return []
+    const turn = open.chat.lastTurn
+    const account = turn ? data.allAccounts.find(({ id: other }) => other === turn.accountId) : undefined
+    return [{ id, title: open.chat.title, account: account ?? null, status: open.chat.status }]
+  })
+  const tabBar = shown && <TabBar tabs={tabItems} selected={shown} onOpen={openTab} onClose={close} onNew={newTab} />
 
   const openFolder = async () => {
     const path = await bridge?.pickFolder()
@@ -221,11 +280,11 @@ export function Shell({ client }: { client: EngineClient }) {
         />
         <main className={styles.panel}>
           {problem && <p className={styles.problem}>{problem}</p>}
-          {route.kind === 'new' && data.loaded && (
+          {(route.kind === 'new' || (route.kind === 'draft' && !shown)) && data.loaded && (
             <NewConversation
               state={state}
               data={data}
-              projectId={route.projectId}
+              projectId={route.kind === 'new' ? route.projectId : null}
               onOpen={(workspaceId) => go({ kind: 'task', workspaceId })}
               onAddAccount={() => go({ kind: 'accounts', adding: true })}
             />
@@ -267,15 +326,23 @@ export function Shell({ client }: { client: EngineClient }) {
           {route.kind === 'settings' && data.settings && route.page === 'decider' && (
             <DeciderPage state={state} settings={data.settings} runs={data.deciderRuns} />
           )}
+          {route.kind === 'draft' && draft && project && data.loaded && (
+            <NewTab
+              key={draft.id}
+              state={state}
+              data={data}
+              projectId={project.id}
+              tabBar={tabBar}
+              onSent={(workspaceId) => sent(draft.id, workspaceId)}
+              onAddAccount={() => go({ kind: 'accounts', adding: true })}
+            />
+          )}
           {route.kind === 'task' && task && (
             <TaskView
               state={state}
               data={data}
               task={task}
-              tabs={shownTabs.flatMap((id) => tasks.find(({ workspace }) => workspace.id === id) ?? [])}
-              onOpen={(workspaceId) => go({ kind: 'task', workspaceId })}
-              onClose={close}
-              onNew={() => go({ kind: 'new', projectId: project?.id ?? null })}
+              tabBar={tabBar}
               onAddAccount={() => go({ kind: 'accounts', adding: true })}
               panel={panel}
               onPanel={setPanel}

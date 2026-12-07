@@ -1,0 +1,67 @@
+/* The tab bar above the chat: the open tasks of the project shown, and the "+" of a new conversation. */
+
+/* Open tasks: 46 high, a line under it. */
+.tabs {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  height: 46px;
+  padding: 0 14px 0 8px;
+  overflow: hidden;
+  border-bottom: 1px solid var(--line-soft);
+}
+
+.tab {
+  flex: 0 1 auto;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  height: 30px;
+  padding: 0 12px 0 10px;
+  border: none;
+  border-radius: 8px;
+  background: transparent;
+}
+
+.tab:hover {
+  background: color-mix(in srgb, var(--bg-control) 60%, transparent);
+}
+
+.selectedTab,
+.selectedTab:hover {
+  background: var(--bg-control);
+}
+
+.tabTitle {
+  composes: ui quiet cut from "../type.module.css";
+}
+
+.selectedTab .tabTitle {
+  font-weight: 500;
+  color: var(--text-main);
+}
+
+/* Right after the last tab, like in a browser. */
+.newTab {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  border: none;
+  border-radius: 8px;
+  background: transparent;
+}
+
+.newTab:hover {
+  background: var(--bg-control);
+}
+
+.tab:focus-visible,
+.newTab:focus-visible {
+  outline: 2px solid var(--line-focus);
+  outline-offset: -2px;
+}

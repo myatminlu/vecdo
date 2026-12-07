@@ -20,6 +20,17 @@ export type Route =
   | { kind: 'decisions' }
   /** A page of Settings, which has a sidebar of its own. */
   | { kind: 'settings'; page: SettingsPage }
+  /** A new conversation in a tab beside the open tasks of its project. */
+  | { kind: 'draft'; id: string }
+
+/** A new conversation in a tab, not sent yet, so only the app knows it. Its id stands among the ids of the tasks. */
+export interface DraftTab {
+  id: string
+  projectId: string
+}
+
+export const isDraft = (id: string) => id.startsWith('new:')
+export const draftId = () => `new:${crypto.randomUUID()}`
 
 /** Every task, each with its newest chat. A workspace whose chat is not made yet is no task yet. */
 export function tasksOf(workspaces: Workspace[], chats: Chat[]): Task[] {
@@ -68,13 +79,36 @@ export function sidebarProjects(projects: Project[], tasks: Task[]): SidebarProj
 /** Whether a task shows its time as running: its agent works, or it waits for the engine to go on. */
 export const isRunning = (chat: Chat) => chat.status === 'running'
 
-/** At most this many tasks are open as tabs above a chat. Opening another one closes the one opened first. */
+/** At most this many tasks are open as tabs above a chat. Opening another one closes the one furthest left. */
 export const MOST_TABS = 6
 
-/** The tabs after a task is opened. */
-export function withTab(tabs: string[], workspaceId: string): string[] {
-  if (tabs.includes(workspaceId)) return tabs
-  return [...tabs, workspaceId].slice(-MOST_TABS)
+/**
+ * The tabs after one is opened: right after `beside`, the tab shown, or else at the end. When there are too many, the
+ * one furthest left closes, but never the one shown.
+ */
+export function withTab(tabs: string[], id: string, beside: string | null = null): string[] {
+  if (tabs.includes(id)) return tabs
+  const at = beside === null ? -1 : tabs.indexOf(beside)
+  const next = at === -1 ? [...tabs, id] : [...tabs.slice(0, at + 1), id, ...tabs.slice(at + 1)]
+  while (next.length > MOST_TABS)
+    next.splice(
+      next.findIndex((other) => other !== id && other !== beside),
+      1,
+    )
+  return next
+}
+
+/** The tabs after a new conversation is sent: its task takes the place of its tab. */
+export const sentTab = (tabs: string[], draft: string, workspaceId: string) =>
+  tabs.includes(workspaceId) ? tabs.filter((id) => id !== draft) : tabs.map((id) => (id === draft ? workspaceId : id))
+
+/** The tabs of one project in their order: its open tasks and its new conversations. */
+export function projectTabs(tabs: string[], projectId: string, tasks: Task[], drafts: DraftTab[]): string[] {
+  return tabs.filter((id) =>
+    isDraft(id)
+      ? drafts.some((draft) => draft.id === id && draft.projectId === projectId)
+      : tasks.some(({ workspace }) => workspace.id === id && workspace.projectId === projectId),
+  )
 }
 
 /** The tabs after one is closed, and the tab next to it, to show instead of it. */
