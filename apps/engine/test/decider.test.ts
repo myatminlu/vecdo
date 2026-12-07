@@ -1,0 +1,363 @@
+import { randomUUID } from 'node:crypto'
+import { mkdirSync, writeFileSync } from 'node:fs'
+import { join } from 'node:path'
+import type { AgentEvent, ChatEvent, DeciderRun, Decision } from '@vecdo/protocol'
+import { expect, onTestFinished, test, vi } from 'vitest'
+import type { AgentAdapter, TurnInput } from '../src/adapter.ts'
+import { echoAdapter } from '../src/adapters/echo.ts'
+import { asOption, found, sameAnswer, workSoFar } from '../src/decider.ts'
+import { startEngine } from '../src/engine.ts'
+import { DECIDER_INSTRUCTIONS, readDecider } from '../src/instructions.ts'
+import { addAccount, collect, connect, ended, memorySecrets, newChat, temporaryFolder } from './helpers.ts'
+
+/** What the Decider answers in a test, as its JSON block. */
+type Verdict = Record<string, unknown>
+
+const verdict = (changes: Verdict = {}): Verdict => ({
+  problem: 'Which test runner the project uses',
+  topic: 'approach',
+  options: [
+    { label: 'Vitest', from: 'agent', for: 'fast', against: 'new', reversible: true },
+    { label: 'Jest', from: 'agent', for: 'known', against: 'slow', reversible: true },
+    { label: 'Vitest now, Jest config kept', from: 'decider', for: 'safe', against: 'two tools', reversible: true },
+  ],
+  evidence: [{ claim: 'The project is new', source: 'README.md:1' }],
+  assumptions: ['The agent ran the tests'],
+  questions: [{ question: 'Did anyone ask for Jest?', answer: 'No' }],
+  answer: 'Vitest',
+  confidence: 90,
+  reason: 'Vitest is the default now and the project has no tests yet.',
+  tripwire: 'Tests that only run in Jest',
+  ...changes,
+})
+
+const RUNNERS = [
+  { label: 'Vitest (Recommended)', description: 'The new default' },
+  { label: 'Jest', description: null },
+]
+
+/**
+ * An engine whose worker asks what `question` says, and whose Decider answers with `decide`. `hold` keeps the Decider
+ * thinking until it is stopped.
+ */
+async function setup({ learns = 20 } = {}) {
+  const told: TurnInput[] = []
+  const plan = {
+    question: { title: 'Which test runner?', detail: null as string | null, options: RUNNERS, multiple: false },
+    decide: verdict() as Verdict | string,
+    hold: false,
+  }
+  const adapter: AgentAdapter = {
+    ...echoAdapter(),
+    keyPattern: /^sk-ant-[\w-]+$/,
+    run(input) {
+      told.push(input)
+      let stop = () => {}
+      const stopped = new Promise<void>((resolve) => (stop = resolve))
+      const deciding = input.instructions === DECIDER_INSTRUCTIONS
+      const events = async function* (): AsyncGenerator<AgentEvent> {
+        yield { type: 'session.started', nativeSessionId: randomUUID() }
+        if (deciding) {
+          if (plan.hold) {
+            await stopped
+            yield { type: 'turn.failed', reason: 'other', message: 'Stopped' }
+            return
+          }
+          const words = typeof plan.decide === 'string' ? plan.decide : JSON.stringify(plan.decide, null, 2)
+          yield { type: 'text.delta', text: `I looked at it.\n\n\`\`\`json\n${words}\n\`\`\`` }
+          yield { type: 'turn.finished' }
+          return
+        }
+        yield { type: 'tool.started', id: '1', kind: 'command', title: 'pnpm test' }
+        const answer = await Promise.race([input.ask(plan.question), stopped.then(() => null)])
+        if (answer === null) return
+        yield { type: 'text.delta', text: `Going on with ${answer}.` }
+        yield { type: 'turn.finished' }
+      }
+      return { events: events(), stop }
+    },
+  }
+  const engine = await startEngine(
+    join(temporaryFolder(), 'data'),
+    { echo: adapter, claude: adapter, codex: adapter, antigravity: adapter },
+    { guard: (command) => command, secrets: memorySecrets(), deciderLearns: learns },
+  )
+  onTestFinished(() => engine.close())
+  const client = await connect(engine)
+  await client.request('settings.set', { review: false })
+  const accountId = await addAccount(client, 'claude', 'Worker', temporaryFolder())
+  const { chat, workspace } = await newChat(client)
+  const events = await collect(client, chat.id)
+  const decisions: Decision[] = []
+  client.onDecision((decision) => decisions.push(decision))
+  let turns = 0
+  /** Starts a turn and waits until its question is asked. */
+  const ask = async (text = 'Set up the tests', by = accountId) => {
+    const known = new Set(decisions.map(({ id }) => id))
+    await client.request('turn.start', { id: randomUUID(), chatId: chat.id, accountId: by, model: 'm1', text })
+    turns++
+    // Turned on, the Decider may have answered it already.
+    const fresh = () => latest().find(({ id, category }) => category === 'question' && !known.has(id))
+    await vi.waitFor(() => expect(fresh()).toBeDefined(), { timeout: 10_000 })
+    return fresh() as Decision
+  }
+  /** The last state of each decision. */
+  const latest = () => [...new Map(decisions.map((d) => [d.id, d])).values()]
+  const runs = (): Promise<DeciderRun[]> => client.request('decider.list', { chatId: chat.id })
+  /** Waits until the Decider is done with its newest run. */
+  const thought = async () => {
+    await vi.waitFor(async () => expect((await runs())[0]?.status).not.toBe('thinking'), { timeout: 10_000 })
+    return (await runs())[0] as DeciderRun
+  }
+  const answer = (id: string, text: string) => client.request('decision.answer', { id, answer: text })
+  const end = () => ended(events, turns)
+  const mode = (to: 'off' | 'learn' | 'on', more = {}) =>
+    client.request('settings.set', { decider: { mode: to, dailyMax: 100, otherAgents: false, ...more } })
+  return { client, plan, told, events, accountId, workspace, ask, latest, runs, thought, answer, end, mode }
+}
+
+/** What the Decider told the user in the chat. */
+const notices = (events: ChatEvent[]) =>
+  events.flatMap(({ event }) => (event.type === 'notice' && event.text.startsWith('The Decider') ? [event.text] : []))
+
+test('off at first: nobody but the user answers', async () => {
+  const { client, ask, runs, answer, end } = await setup()
+  expect((await client.request('settings.get', {})).decider).toEqual({ mode: 'off', dailyMax: 100, otherAgents: false })
+  const question = await ask()
+  await answer(question.id, 'Jest')
+  await end()
+  expect(await runs()).toEqual([])
+})
+
+test('while it learns, it answers only for itself, and tells after the user has answered', async () => {
+  const { ask, mode, thought, answer, end, events, told, latest } = await setup()
+  await mode('learn')
+  const question = await ask('Set up the tests, the login is tester@example.com, Pa55word!')
+  const run = await thought()
+  expect(run).toMatchObject({ mode: 'learn', status: 'advised', topic: 'approach', answer: 'Vitest (Recommended)' })
+  expect(run.trace?.evidence).toEqual([{ claim: 'The project is new', source: 'README.md:1', checked: true }])
+  // Nothing is shown yet, so that its answer does not sway the user's, and the user is not kept waiting.
+  expect(notices(events)).toEqual([])
+  expect(latest().find(({ id }) => id === question.id)).toMatchObject({ status: 'waiting', deciding: false })
+  const decider = told.find(({ instructions }) => instructions === DECIDER_INSTRUCTIONS)
+  expect(decider).toMatchObject({ readOnly: true, session: null, writable: [], hub: null, model: 'm1' })
+  expect(decider?.text).toContain('Which test runner?')
+  expect(decider?.text).toContain('1. Vitest (Recommended) — The new default\n2. Jest')
+  expect(decider?.text).toContain('tester@example.com, [hidden password]')
+  expect(decider?.text).not.toContain('Pa55word!')
+  expect(decider?.text).toContain('It ran:\n- pnpm test')
+
+  await answer(question.id, 'Vitest (Recommended)')
+  await end()
+  expect(notices(events)).toEqual(['The Decider would have answered the same: Vitest (Recommended).'])
+  expect(await thought()).toMatchObject({ userAnswer: 'Vitest (Recommended)', agreed: true })
+})
+
+test('turned on, it leaves a kind of question to the user until it has learned it, then answers it itself', async () => {
+  const { ask, mode, thought, answer, end, events, latest, told, plan } = await setup({ learns: 2 })
+  await mode('on')
+  const first = await ask()
+  expect(await thought()).toMatchObject({ status: 'advised', leftToUser: expect.stringContaining('0 of 0 times') })
+  expect(notices(events).at(-1)).toBe(
+    'The Decider would answer: Vitest (Recommended). Vitest is the default now and the project has no tests yet. It leaves this to you: it has not learned this kind of question from you yet (the same answer 0 of 0 times).',
+  )
+  expect(latest().find(({ id }) => id === first.id)).toMatchObject({ status: 'waiting', deciding: false })
+  await answer(first.id, 'Vitest')
+  await end()
+  expect(await thought()).toMatchObject({ userAnswer: 'Vitest', agreed: true })
+
+  await mode('learn')
+  const second = await ask()
+  await thought()
+  await answer(second.id, 'Vitest (Recommended)')
+  await end()
+
+  await mode('on')
+  const third = await ask()
+  expect(await thought()).toMatchObject({ status: 'decided', leftToUser: null })
+  await end()
+  expect(latest().find(({ id }) => id === third.id)).toMatchObject({
+    ...{ status: 'answered', answer: 'Vitest (Recommended)', byDecider: true, byVecdo: false, deciding: false },
+  })
+  expect(notices(events).at(-1)).toBe(
+    'The Decider answered: Vitest (Recommended). Vitest is the default now and the project has no tests yet.',
+  )
+  // Its own answer is no lesson about the user.
+  expect((await thought()).userAnswer).toBeNull()
+
+  // A user who answers differently teaches it again.
+  plan.decide = verdict({ answer: 'Jest' })
+  await mode('learn')
+  for (let n = 0; n < 2; n++) {
+    const next = await ask()
+    await thought()
+    await answer(next.id, 'Vitest')
+    await end()
+  }
+  await mode('on')
+  await ask()
+  expect(await thought()).toMatchObject({ status: 'advised', leftToUser: expect.stringContaining('2 of 4 times') })
+  expect(told.filter(({ instructions }) => instructions === DECIDER_INSTRUCTIONS).length).toBe(6)
+})
+
+test('production, deleting, money and access are never its own, nor how the product behaves and looks', async () => {
+  const { ask, mode, thought, plan, answer, end } = await setup({ learns: 0 })
+  await mode('on')
+  for (const [topic, why] of [
+    ['money', 'production, deleting, money and access are always yours.'],
+    ['release', 'production, deleting, money and access are always yours.'],
+    ['scope', 'how the product behaves and looks is yours.'],
+    ['taste', 'how the product behaves and looks is yours.'],
+  ] as const) {
+    plan.decide = verdict({ topic })
+    const question = await ask()
+    expect(await thought(), topic).toMatchObject({ status: 'advised', topic, leftToUser: why })
+    await answer(question.id, 'Jest')
+    await end()
+  }
+  // Whatever the Decider calls it.
+  plan.question = { ...plan.question, title: 'Deploy to production now?', options: [] }
+  plan.decide = verdict({ answer: 'Yes' })
+  await ask()
+  expect(await thought()).toMatchObject({
+    status: 'advised',
+    topic: 'approach',
+    leftToUser: expect.stringMatching(/undo/),
+  })
+})
+
+test('when it is not sure, or its reasons are not there, the user answers', async () => {
+  const { ask, mode, thought, plan, workspace, answer, end } = await setup({ learns: 0 })
+  await mode('on')
+  const asked = async () => {
+    const question = await ask()
+    const run = await thought()
+    await answer(question.id, 'Vitest')
+    await end()
+    return run
+  }
+  plan.decide = verdict({ confidence: 55 })
+  expect(await asked()).toMatchObject({ status: 'advised', leftToUser: 'it is not sure enough.' })
+  plan.decide = verdict({ evidence: [{ claim: 'It is in the config', source: 'src/missing.ts:12' }] })
+  const missing = await asked()
+  expect(missing).toMatchObject({ status: 'advised', leftToUser: 'not all of its reasons could be found.' })
+  expect(missing.trace?.evidence[0]?.checked).toBe(false)
+  plan.decide = verdict({ evidence: [] })
+  expect(await asked()).toMatchObject({ leftToUser: 'it gave no reasons that can be checked.' })
+  plan.decide = 'no block at all'
+  expect(await asked()).toMatchObject({ status: 'failed', leftToUser: 'It found no answer.' })
+  // With the reasons in place, it decides.
+  mkdirSync(join(workspace.path, 'src'))
+  writeFileSync(join(workspace.path, 'src/config.ts'), 'a\nb\nc\n')
+  plan.decide = verdict({ evidence: [{ claim: 'It is in the config', source: 'src/config.ts:3' }] })
+  await ask()
+  expect(await thought()).toMatchObject({ status: 'decided' })
+})
+
+test('an agent with a key gets no Decider, which would cost money, and a day has a limit', async () => {
+  const { client, ask, mode, thought, events, runs, answer, end } = await setup({ learns: 0 })
+  await mode('learn', { dailyMax: 1 })
+  const key = (await client.request('account.add', {
+    ...{ id: randomUUID(), family: 'claude', label: 'Key' },
+    key: { secret: 'sk-ant-api03-test-key', budget: 5 },
+  })) as { id: string }
+  client.onDecision(({ id, status, category }) => {
+    if (status === 'waiting' && category === 'spend') void answer(id, 'Spend up to $5.00')
+  })
+  const byKey = await ask('Set up the tests', key.id)
+  expect(await thought()).toMatchObject({ status: 'skipped', leftToUser: expect.stringMatching(/API key/) })
+  await answer(byKey.id, 'Jest')
+  await end()
+
+  const first = await ask()
+  await thought()
+  await answer(first.id, 'Jest')
+  await end()
+  const second = await ask()
+  expect(await thought()).toMatchObject({ status: 'skipped', leftToUser: 'It made its 1 decisions for today.' })
+  await answer(second.id, 'Jest')
+  await end()
+  const third = await ask()
+  await answer(third.id, 'Jest')
+  await end()
+  const limits = notices(events).filter((text) => text.includes('for today'))
+  expect(limits).toEqual([
+    'The Decider has made its 1 decisions for today, so it leaves the rest to you until tomorrow.',
+  ])
+  expect((await runs()).filter(({ status }) => status === 'skipped')).toHaveLength(3)
+})
+
+test('a stopped turn stops the Decider', async () => {
+  const { client, ask, mode, thought, plan, latest } = await setup()
+  await mode('on')
+  plan.hold = true
+  const question = await ask()
+  await vi.waitFor(() => expect(latest().find(({ id }) => id === question.id)?.deciding).toBe(true))
+  await client.request('turn.stop', { id: question.turnId })
+  expect(await thought()).toMatchObject({ status: 'failed', leftToUser: 'It did not finish.' })
+})
+
+test('the answer of the Decider is read from its last JSON block', () => {
+  const block = (data: unknown) => `Thinking.\n\n\`\`\`json\n${JSON.stringify(data)}\n\`\`\``
+  expect(readDecider(block(verdict({ confidence: 140, topic: 'Approach' })))).toMatchObject({
+    ...{ answer: 'Vitest', confidence: 100, topic: 'approach' },
+    evidence: [{ claim: 'The project is new', source: 'README.md:1' }],
+  })
+  expect(readDecider(`${block(verdict({ answer: 'Jest' }))}\n${block(verdict())}`)?.answer).toBe('Vitest')
+  expect(readDecider(`Here: ${JSON.stringify(verdict({ options: 'many' }))}`)).toMatchObject({ options: [] })
+  expect(readDecider(block(verdict({ answer: ' ' })))).toBeNull()
+  expect(readDecider('```json\n{ not json\n```')).toBeNull()
+})
+
+test('answers name the options as the agent wrote them, and are compared like that', () => {
+  const question = {
+    options: [
+      { label: 'Vitest (Recommended)', description: null },
+      { label: 'Jest', description: null },
+      { label: 'Mocha', description: null },
+    ],
+    multiple: false,
+  } as Decision
+  expect(asOption('vitest', question)).toBe('Vitest (Recommended)')
+  expect(asOption('Use both', question)).toBe('Use both')
+  expect(sameAnswer('Vitest', 'Vitest (Recommended)', question)).toBe(true)
+  expect(sameAnswer('Vitest', 'Jest', question)).toBe(false)
+  expect(sameAnswer('Vitest', 'Vitest, but keep the Jest config', question)).toBeNull()
+  expect(sameAnswer('keep it', 'Keep  it', question)).toBe(true)
+  const several = { ...question, multiple: true }
+  expect(asOption('jest, mocha', several)).toBe('Jest, Mocha')
+  expect(sameAnswer('Mocha, Jest', 'Jest, Mocha', several)).toBe(true)
+  expect(sameAnswer('Jest', 'Jest, Mocha', several)).toBe(false)
+})
+
+test('Vecdo checks the files and lines that the Decider names', () => {
+  const cwd = temporaryFolder()
+  mkdirSync(join(cwd, 'app/(home)'), { recursive: true })
+  writeFileSync(join(cwd, 'app/(home)/page.tsx'), 'one\ntwo\n')
+  mkdirSync(join(cwd, '.context/project'), { recursive: true })
+  writeFileSync(join(cwd, '.context/project/decisions.md'), '# Decisions\n')
+  expect(found(cwd, 'app/(home)/page.tsx:2')).toBe(true)
+  expect(found(cwd, '`app/(home)/page.tsx`#L1')).toBe(true)
+  expect(found(cwd, 'app/(home)/page.tsx:40')).toBe(false)
+  expect(found(cwd, 'app/missing.ts:1')).toBe(false)
+  expect(found(cwd, '../outside.ts:1')).toBe(false)
+  expect(found(cwd, 'decisions.md, the newest entry')).toBe(true)
+  expect(found(cwd, 'brief.md')).toBe(false)
+  expect(found(cwd, 'what the user said yesterday')).toBeNull()
+})
+
+test('the Decider hears what the agent did before it asked', () => {
+  const said = workSoFar([
+    ...Array.from({ length: 12 }, (_, n) => ({
+      type: 'tool.started' as const,
+      id: `${n}`,
+      kind: 'command' as const,
+      title: `step ${n}`,
+    })),
+    { type: 'text.delta', text: 'The tests ' },
+    { type: 'text.delta', text: 'need a runner.' },
+  ])
+  expect(said).toBe(
+    `It ran:\n${Array.from({ length: 10 }, (_, n) => `- step ${n + 2}`).join('\n')}\n\nIt said:\nThe tests need a runner.`,
+  )
+})

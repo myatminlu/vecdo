@@ -3,7 +3,7 @@ import type { Note } from '../../shared/notes.ts'
 import { bridge } from '../engine.ts'
 import type { Route } from '../shell/plan.ts'
 import type { EngineData, EngineState } from '../state/engine-state.ts'
-import { answerOf, badgeOf, changesOf, decidedNote, placeOf, type Seen, together } from './plan.ts'
+import { answerOf, badgeOf, changesOf, decidedNote, placeOf, type Seen, together, waitingFor } from './plan.ts'
 import { useNotePrefs } from './prefs.ts'
 
 /** How long a notification waits for others that come with it, like the decisions of several tasks at once. */
@@ -39,7 +39,7 @@ export function useNotifications(state: EngineState, data: EngineData, go: (rout
   // What has changed. The first lists only say how it is.
   useEffect(() => {
     if (!bridge || !data.loaded) return
-    const now: Seen = { waiting: data.waiting, chats: data.chats, accounts: data.accounts }
+    const now: Seen = { waiting: waitingFor(data.waiting), chats: data.chats, accounts: data.accounts }
     const before = seen.current
     seen.current = now
     bridge.badge(badgeOf(now, prefs))

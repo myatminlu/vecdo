@@ -12,6 +12,9 @@ import {
   type ChatEvent,
   type ChatStatus,
   type Check,
+  DECIDER_DEFAULTS,
+  type DeciderRun,
+  type DeciderTopic,
   type Decision,
   type Effort,
   type Family,
@@ -34,6 +37,7 @@ import {
   allowedCommands,
   chats,
   costs,
+  deciderRuns,
   decisions,
   events,
   keyAllowances,
@@ -158,11 +162,13 @@ export class Store {
       modelOrder: [],
       menuModels: [],
       defaults: {},
+      decider: DECIDER_DEFAULTS,
     }
     const stored = Object.fromEntries(changed.map((row) => [row.key, row.value]))
     // A switch that came later is missing in what was stored before.
     const askBefore = { ...ASK_BEFORE, ...(stored.askBefore as object | undefined) }
-    return Settings.parse({ ...defaults, ...stored, askBefore })
+    const decider = { ...DECIDER_DEFAULTS, ...(stored.decider as object | undefined) }
+    return Settings.parse({ ...defaults, ...stored, askBefore, decider })
   }
 
   changeSettings(changes: Params<'settings.set'>): Settings {
@@ -758,12 +764,17 @@ export class Store {
       }))
   }
 
-  /** Returns whether the answer counts. It does not when another client was faster or the turn has ended. */
-  /** `byVecdo`: with the option the agent recommended, because nobody answered in time. */
-  answerDecision(id: string, answer: string, byVecdo = false): boolean {
+  /**
+   * Returns whether the answer counts. It does not when another client was faster or the turn has ended. `vecdo`: with
+   * the option the agent recommended, because nobody answered in time. `decider`: by the Decider.
+   */
+  answerDecision(id: string, answer: string, by: 'user' | 'vecdo' | 'decider' = 'user'): boolean {
     const { changes } = this.#db
       .update(decisions)
-      .set({ status: 'answered', answer, answeredAt: Date.now(), byVecdo })
+      .set({
+        ...{ status: 'answered', answer, answeredAt: Date.now() },
+        ...{ byVecdo: by === 'vecdo', byDecider: by === 'decider', deciding: false },
+      })
       .where(and(eq(decisions.id, id), eq(decisions.status, 'waiting')))
       .run()
     if (changes === 0) return false
@@ -772,6 +783,72 @@ export class Store {
     this.#publishDecision(id)
     this.append(turn, { type: 'decision.answered', decisionId: id, answer })
     return true
+  }
+
+  /** While the Decider thinks about a question that waits. */
+  setDeciding(id: string, deciding: boolean): void {
+    const { changes } = this.#db
+      .update(decisions)
+      .set({ deciding })
+      .where(and(eq(decisions.id, id), eq(decisions.status, 'waiting')))
+      .run()
+    if (changes > 0) this.#publishDecision(id)
+  }
+
+  addDeciderRun(run: Omit<DeciderRun, 'createdAt'>): DeciderRun {
+    const row = { ...run, createdAt: Date.now() }
+    this.#db.insert(deciderRuns).values(row).run()
+    return row
+  }
+
+  changeDeciderRun(id: string, changes: Partial<Omit<DeciderRun, 'id' | 'createdAt'>>): DeciderRun {
+    this.#db.update(deciderRuns).set(changes).where(eq(deciderRuns.id, id)).run()
+    return this.getDeciderRun(id)
+  }
+
+  getDeciderRun(id: string): DeciderRun {
+    return found('decider run', id, this.#db.select().from(deciderRuns).where(eq(deciderRuns.id, id)).get())
+  }
+
+  /** The newest first. */
+  listDeciderRuns({ chatId, decisionId, limit = 100 }: { chatId?: string; decisionId?: string; limit?: number }) {
+    return this.#db
+      .select()
+      .from(deciderRuns)
+      .where(
+        and(
+          chatId ? eq(deciderRuns.chatId, chatId) : undefined,
+          decisionId ? eq(deciderRuns.decisionId, decisionId) : undefined,
+        ),
+      )
+      .orderBy(desc(deciderRuns.createdAt))
+      .limit(limit)
+      .all()
+  }
+
+  /** How many times the Decider has thought since then, to keep to the limit of the day. Not when it did not run. */
+  countDeciderRuns(since: number): number {
+    const [row] = this.#db
+      .select({ count: sql<number>`count(*)`.mapWith(Number) })
+      .from(deciderRuns)
+      .where(and(gte(deciderRuns.createdAt, since), sql`${deciderRuns.status} != 'skipped'`))
+      .all()
+    return row?.count ?? 0
+  }
+
+  /** For each kind of question: how often the Decider answered as the user did, of the times that could be told. */
+  agreementByTopic(): Map<DeciderTopic, { agreed: number; total: number }> {
+    const rows = this.#db
+      .select({
+        topic: deciderRuns.topic,
+        agreed: sql<number>`sum(case when ${deciderRuns.agreed} = 1 then 1 else 0 end)`.mapWith(Number),
+        total: sql<number>`count(*)`.mapWith(Number),
+      })
+      .from(deciderRuns)
+      .where(sql`${deciderRuns.agreed} is not null and ${deciderRuns.topic} is not null`)
+      .groupBy(deciderRuns.topic)
+      .all()
+    return new Map(rows.flatMap(({ topic, agreed, total }) => (topic ? [[topic, { agreed, total }]] : [])))
   }
 
   /** The project that a chat works in. */

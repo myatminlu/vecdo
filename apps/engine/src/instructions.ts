@@ -321,3 +321,125 @@ export function unfinishedTools(events: TurnEvent[]) {
   const done = new Set(events.flatMap((event) => (event.type === 'tool.finished' ? [event.id] : [])))
   return events.filter((event) => event.type === 'tool.started').filter(({ id }) => !done.has(id))
 }
+
+// The Decider: it answers questions of agents the way the user would, and leaves to the user what is theirs.
+
+/** What the Decider is told. It knows only this, the question and what it reads itself. */
+export const DECIDER_INSTRUCTIONS = `You are the Decider of Vecdo. An agent that works for the user has asked the user a question. Find the answer the user would give, the way the user decides, and say why in a way the user can check. You are in a clean session: you know only what you are told here and what you read yourself.
+
+You may only look: read files and the notes, and run commands that change nothing, like git log, git diff or grep. Do not change, create or delete files, and do not commit. You cannot ask anyone.
+
+Think it through in this order, briefly:
+1. The real problem: what is to be decided, what the user wants (brief.md), and whether the question is the right one.
+2. Facts: look at the code, the notes and earlier decisions yourself. What an agent says is only a claim until you have seen it. Stop looking when more would not change the answer.
+3. Options: at least three. One of them is not offered by the agent, like a smaller step, a way that can be undone, or one after the other. Judge them without favouring the first one or the one marked (Recommended).
+4. For each serious option: how likely it works, how bad it is if it does not, whether it can be undone, and what it costs.
+5. The long view: would the user regret it in a year?
+6. The user's priorities: what the user decided before (decisions.md, the newer one counts), rules.md and memory.md. Say what is given up for what.
+7. Doubt yourself: confirmation bias, anchoring on the agent's recommendation, sunk cost, haste, overconfidence, wanting to please the agent. Ask what the user would ask: is this the root cause or a patch, did anyone ask for it, does it cost money, can it be undone?
+8. Decide, say how sure you are, and what would show that you were wrong.
+
+Some things are never yours to decide: the main branch, production or publishing (release); deleting data, files outside the task or history (data); money (money); keys, passwords, accounts and another agent, model or key (access). How the product behaves (scope) and how it looks and is named (taste) belong to the user too. Give your answer anyway, with the topic, and the user decides.
+
+End with this JSON block and nothing after it:
+\`\`\`json
+{
+  "problem": "the real problem in one sentence",
+  "topic": "approach | priority | merge | scope | taste | release | data | money | access | other",
+  "options": [{ "label": "...", "from": "agent | decider", "for": "...", "against": "...", "reversible": true }],
+  "evidence": [{ "claim": "...", "source": "a file and line like src/app.ts:12, or a note like decisions.md" }],
+  "assumptions": ["what you take as true without having seen it"],
+  "questions": [{ "question": "a question the user or a doubter would ask", "answer": "..." }],
+  "answer": "an option exactly as the agent wrote it, or your own words",
+  "confidence": 80,
+  "reason": "one or two plain sentences for the user",
+  "tripwire": "what would show that the answer was wrong"
+}
+\`\`\`
+The topic is approach for how to build something, priority for what comes first, merge for merging into a branch that is not the main one after the checks passed, and other for anything else. When several options can be chosen, the answer names them with commas between them.`
+
+/** What the Decider is asked: the question, and what it needs to find the rest itself. */
+export function deciderRequest(
+  question: { title: string; detail: string | null; options: { label: string; description: string | null }[] },
+  multiple: boolean,
+  asked: string,
+  before: string,
+): string {
+  const options = question.options.map(
+    ({ label, description }, n) => `${n + 1}. ${label}${description ? ` — ${description}` : ''}`,
+  )
+  return [
+    `The agent asked the user:\n${question.title}${question.detail ? `\n${question.detail}` : ''}`,
+    options.length > 0
+      ? `Its options${multiple ? ', of which several can be chosen' : ''}:\n${options.join('\n')}`
+      : 'It gave no options.',
+    `What the user asked for in this turn:\n${asked}`,
+    before && `What the agent did in this turn before it asked:\n${before}`,
+    'The notes are in .context: task/brief.md, task/progress.md and task/conversation.md for this task, project/decisions.md, project/tasks.md, project/memory.md and project/rules.md for the project.',
+  ]
+    .filter(Boolean)
+    .join('\n\n')
+}
+
+/** What the Decider answers, read from its JSON block. */
+export interface DeciderAnswer {
+  problem: string
+  topic: string
+  options: { label: string; from: 'agent' | 'decider'; for: string; against: string; reversible: boolean | null }[]
+  evidence: { claim: string; source: string }[]
+  assumptions: string[]
+  questions: { question: string; answer: string }[]
+  answer: string
+  confidence: number
+  reason: string
+  tripwire: string
+}
+
+/** The answer of the Decider, from the last JSON block of its words. `null` when there is none, or it has no answer. */
+export function readDecider(words: string): DeciderAnswer | null {
+  const blocks = [...words.matchAll(/```(?:json)?\s*\n([\s\S]*?)```/g)].map((m) => m[1] ?? '')
+  const last = blocks.at(-1) ?? words.slice(words.indexOf('{'), words.lastIndexOf('}') + 1)
+  let data: unknown
+  try {
+    data = JSON.parse(last)
+  } catch {
+    return null
+  }
+  if (typeof data !== 'object' || data === null) return null
+  const d = data as Record<string, unknown>
+  const text = (value: unknown) => (typeof value === 'string' ? value.trim() : '')
+  const list = (value: unknown) => (Array.isArray(value) ? value : []).filter((v) => typeof v === 'object' && v)
+  const answer = text(d.answer)
+  if (!answer) return null
+  const confidence = typeof d.confidence === 'number' ? Math.round(Math.min(100, Math.max(0, d.confidence))) : 0
+  return {
+    ...{ problem: text(d.problem), topic: text(d.topic).toLowerCase(), answer, confidence },
+    ...{ reason: text(d.reason), tripwire: text(d.tripwire) },
+    options: list(d.options).map((o: Record<string, unknown>) => ({
+      ...{ label: text(o.label), from: o.from === 'agent' ? ('agent' as const) : ('decider' as const) },
+      ...{ for: text(o.for), against: text(o.against) },
+      reversible: typeof o.reversible === 'boolean' ? o.reversible : null,
+    })),
+    evidence: list(d.evidence).map((e: Record<string, unknown>) => ({ claim: text(e.claim), source: text(e.source) })),
+    assumptions: (Array.isArray(d.assumptions) ? d.assumptions : []).map(text).filter(Boolean),
+    questions: list(d.questions).map((q: Record<string, unknown>) => ({
+      question: text(q.question),
+      answer: text(q.answer),
+    })),
+  }
+}
+
+/** For the user, when the Decider has answered a question in their place. */
+export const deciderAnswered = (answer: string, reason: string) => `The Decider answered: ${answer}. ${reason}`.trim()
+
+/** For the user, when the Decider leaves a question to them with its own answer. */
+export const deciderAdvises = (answer: string, reason: string, why: string) =>
+  `The Decider would answer: ${answer}. ${reason} It leaves this to you: ${why}`.replace(/\s+/g, ' ').trim()
+
+/** For the user, after they have answered while the Decider learns. */
+export const deciderCompared = (answer: string, agreed: boolean | null) =>
+  agreed ? `The Decider would have answered the same: ${answer}.` : `The Decider would have answered: ${answer}.`
+
+/** For the user, once a day when the Decider has made as many decisions as it may. */
+export const deciderLimit = (max: number) =>
+  `The Decider has made its ${max} decisions for today, so it leaves the rest to you until tomorrow.`

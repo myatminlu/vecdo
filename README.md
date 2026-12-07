@@ -86,6 +86,19 @@ vecdo review by same                  # the agent that did the work
 vecdo review off                      # no reviews; on again with: vecdo review on
 ```
 
+## The Decider
+
+The Decider answers the questions of agents the way you would, so that work goes on without you. Like a reviewer, it works in a clean session with the account and model of the task and may only look. It reads the code and the notes itself, takes what agents say as claims until it has seen them, weighs at least three options, and says how sure it is and what would show that it was wrong. Vecdo checks the files and lines it names, and keeps what it thought, and what you answered, for the Decision Box.
+
+It is off at first. While it learns, it answers only for itself and shows its answer after yours, so that it does not sway you. Turned on, it answers a kind of question only after it has answered 20 of them as you did, nearly always, and advises you on the rest. Production, deleting data or history, money, keys, passwords and accounts are always yours, and so is how your product behaves and looks. It never runs with an API key, and makes at most 100 decisions a day unless you change that. Answering a question gives no permission: the commands that follow still ask when they matter.
+
+```bash
+vecdo decider learn                   # it learns how you decide
+vecdo decider on                      # it answers what it has learned, and advises on the rest
+vecdo decider limit unlimited         # or a number a day
+vecdo decider log                     # what it thought, and what you answered
+```
+
 ## Skills and MCP servers
 
 Every agent on every account gets the same ones, so a task can move to another account or agent and still has them.

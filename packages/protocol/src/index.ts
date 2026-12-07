@@ -218,6 +218,10 @@ export const Decision = z.object({
   answeredAt: z.int().nullable(),
   /** Answered by Vecdo with the option the agent recommended, because nobody answered in time (`answerAfter`). */
   byVecdo: z.boolean(),
+  /** Answered by the Decider, the way it has learned the user would. */
+  byDecider: z.boolean(),
+  /** The Decider thinks about it. The app tells the user only when it leaves the question to them. */
+  deciding: z.boolean(),
 })
 export type Decision = z.infer<typeof Decision>
 
@@ -490,6 +494,110 @@ function startingLogin(accounts: Account[], lastUsed: Settings['lastUsed']): Sta
 /** How many models the user can choose for the model menu. */
 export const MENU_MODELS = 5
 
+/**
+ * `off`: the user answers everything. `learn`: the Decider answers for itself, shows it after the user has answered,
+ * and learns from the difference. `on`: it answers the kinds of questions it has learned from the user, and advises the
+ * user on the others.
+ */
+export const DeciderMode = z.enum(['off', 'learn', 'on'])
+export type DeciderMode = z.infer<typeof DeciderMode>
+
+export const DeciderSettings = z.object({
+  mode: DeciderMode,
+  /** At most this many decisions a day, then the user is asked until the next day. `null`: no limit. */
+  dailyMax: z.int().min(1).max(10_000).nullable(),
+  /** Also ask agents of other families in big decisions, with their logins. Never keys, which cost money. */
+  otherAgents: z.boolean(),
+})
+export type DeciderSettings = z.infer<typeof DeciderSettings>
+
+/** As the owner decided: off until the user turns it on, and at most 100 decisions a day. */
+export const DECIDER_DEFAULTS: DeciderSettings = { mode: 'off', dailyMax: 100, otherAgents: false }
+
+/**
+ * What a question is about. The Decider never answers `release`, `data`, `money` and `access`, and leaves `scope` and
+ * `taste` to the user: how the product behaves and looks is theirs.
+ */
+export const DeciderTopic = z.enum([
+  /** How to build something. */
+  'approach',
+  /** What comes first. */
+  'priority',
+  /** Merging into a branch that is not the main one, after the checks have passed. */
+  'merge',
+  /** What the product does: adding, changing or removing what it can do. */
+  'scope',
+  /** How it looks, and the names and words its users see. */
+  'taste',
+  /** The main branch, production, publishing. */
+  'release',
+  /** Deleting data, files outside the task, or history. */
+  'data',
+  /** What costs money. */
+  'money',
+  /** Keys, passwords, accounts, and another agent, model or key. */
+  'access',
+  'other',
+])
+export type DeciderTopic = z.infer<typeof DeciderTopic>
+
+/** How the Decider came to its answer, for "Why". */
+export const DeciderTrace = z.object({
+  /** The real problem, which may differ from the question. */
+  problem: z.string(),
+  options: z.array(
+    z.object({
+      label: z.string(),
+      /** `agent`: offered by the agent that asked. */
+      from: z.enum(['agent', 'decider']),
+      for: z.string(),
+      against: z.string(),
+      reversible: z.boolean().nullable(),
+    }),
+  ),
+  /** `checked`: Vecdo has found what the source names, like the file and the line. `null`: nothing to check. */
+  evidence: z.array(z.object({ claim: z.string(), source: z.string(), checked: z.boolean().nullable() })),
+  /** What it takes as true without having checked it, like what an agent says. */
+  assumptions: z.array(z.string()),
+  /** The questions it asked itself, from the side of the user and of a doubter, with their answers. */
+  questions: z.array(z.object({ question: z.string(), answer: z.string() })),
+  /** What would show that the answer was wrong. */
+  tripwire: z.string(),
+})
+export type DeciderTrace = z.infer<typeof DeciderTrace>
+
+/** One time the Decider thought about a question. */
+export const DeciderRun = z.object({
+  id: Id,
+  chatId: Id,
+  turnId: Id,
+  decisionId: Id.nullable(),
+  /** The mode it ran in. */
+  mode: DeciderMode.exclude(['off']),
+  /**
+   * `thinking`; `decided`: it answered; `advised`: it left the answer to the user, with its own; `failed`: it found no
+   * answer; `skipped`: it did not run, like over the limit of the day.
+   */
+  status: z.enum(['thinking', 'decided', 'advised', 'failed', 'skipped']),
+  topic: DeciderTopic.nullable(),
+  answer: z.string().nullable(),
+  /** How sure it is, from 0 to 100. */
+  confidence: z.int().min(0).max(100).nullable(),
+  /** Why, in plain words. */
+  reason: z.string().nullable(),
+  /** Why it did not answer itself, or did not run. */
+  leftToUser: z.string().nullable(),
+  trace: DeciderTrace.nullable(),
+  /** What the user answered, and whether it is the same. `agreed` is `null` when that cannot be told. */
+  userAnswer: z.string().nullable(),
+  agreed: z.boolean().nullable(),
+  accountId: Id,
+  model: z.string(),
+  createdAt: z.int(),
+  decidedAt: z.int().nullable(),
+})
+export type DeciderRun = z.infer<typeof DeciderRun>
+
 export const Settings = z.object({
   /** When an account reaches its limit, go on with the account of the same family that has the most left. */
   autoSwitch: z.boolean(),
@@ -530,6 +638,7 @@ export const Settings = z.object({
   menuModels: z.array(z.string().min(1).max(200)).max(MENU_MODELS),
   /** "Model for new tasks" of each agent. Without one, the default model of the CLI. */
   defaults: z.partialRecord(Family, z.object({ model: z.string().min(1).max(200), effort: Effort.nullable() })),
+  decider: DeciderSettings,
 })
 export type Settings = z.infer<typeof Settings>
 
@@ -1127,6 +1236,11 @@ export const methods = {
   'mcp.folders': { params: z.object({ id: Id, folders: z.array(z.string().min(1)).max(50) }), result: McpServer },
   /** All chats, oldest first. Without `status` also the old ones. */
   'decision.list': { params: z.object({ status: Decision.shape.status.optional() }), result: z.array(Decision) },
+  /** What the Decider thought, the newest first. */
+  'decider.list': {
+    params: z.object({ chatId: Id.optional(), limit: z.int().min(1).max(500).optional() }),
+    result: z.array(DeciderRun),
+  },
   /** Every client may answer. The first answer counts. */
   'decision.answer': { params: z.object({ id: Id, answer: z.string().trim().min(1) }), result: Decision },
   /** The commands that are always allowed, in one project or in all. The oldest first. */

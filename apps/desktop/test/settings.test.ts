@@ -1,4 +1,4 @@
-import type { Account, Chat, McpServer, Settings } from '@vecdo/protocol'
+import { type Account, type Chat, DECIDER_DEFAULTS, type McpServer, type Settings } from '@vecdo/protocol'
 import { expect, test } from 'vitest'
 import {
   ANSWER_AFTER,
@@ -51,7 +51,7 @@ const account = (fields: Partial<Account>): Account => ({
 const settings = (fields: Partial<Settings> = {}): Settings => ({
   ...{ autoSwitch: false, review: false, reviewer: null, cliPaths: {} },
   ...{ askBefore: { push: true, publish: true, branch: false }, answerAfter: null },
-  ...{ lastUsed: {}, modelOrder: [], menuModels: [], defaults: {} },
+  ...{ lastUsed: {}, modelOrder: [], menuModels: [], defaults: {}, decider: DECIDER_DEFAULTS },
   ...fields,
 })
 

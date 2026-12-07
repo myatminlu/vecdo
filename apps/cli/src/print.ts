@@ -6,6 +6,8 @@ import {
   type Agent,
   ago,
   type ChatEvent,
+  type DeciderRun,
+  type DeciderSettings,
   type Decision,
   FAMILY_NAMES,
   type FoundChat,
@@ -262,6 +264,53 @@ export function describeAsking({ askBefore, answerAfter }: Pick<Settings, 'askBe
       ? `A question waits ${minutes}, then the agent goes on with what it recommends. ${dim('Never: vecdo ask after never')}`
       : `A question waits until you answer. ${dim('To go on with what the agent recommends after a while: vecdo ask after 15')}`,
   ].join('\n')
+}
+
+/** Whether the Decider answers the questions of agents, and how many a day. For the terminal and the screen. */
+export function describeDecider({ mode, dailyMax }: DeciderSettings): string {
+  const limit = dailyMax === null ? 'It has no limit a day.' : `It makes at most ${dailyMax} decisions a day.`
+  const change = dim('Change it: vecdo decider learn, on, off, or limit 100')
+  if (mode === 'off')
+    return `The Decider is off: you answer the questions of agents. ${dim('Let it learn how you decide: vecdo decider learn')}`
+  const never = 'Production, deleting, money and access are always yours.'
+  if (mode === 'learn')
+    return `The Decider learns: it answers the questions of agents only for itself, and shows its answer after yours.
+${limit}
+${change}`
+  return `The Decider is on: it answers the kinds of questions it has learned from you, and advises you on the others. ${never}
+${limit}
+${change}`
+}
+
+/** What the Decider thought, the newest last, with the questions and what the user answered. */
+export function describeDeciderLog(runs: DeciderRun[], decisions: Decision[]): string {
+  if (runs.length === 0) return 'The Decider has not thought about anything yet.'
+  const titles = new Map(decisions.map(({ id, title }) => [id, title]))
+  const time = (at: number) => new Date(at).toTimeString().slice(0, 5)
+  const lines = [...runs].reverse().map((run) => {
+    const question = bold(titles.get(run.decisionId ?? '') ?? 'A question')
+    const sure = run.confidence === null ? '' : ` (${run.confidence}%)`
+    const said = run.answer === null ? '' : ` ${run.answer}${sure}`
+    const what = {
+      thinking: 'Thinks about it.',
+      decided: `Answered:${said}.`,
+      advised: `Would answer:${said}.`,
+      failed: 'Found no answer.',
+      skipped: 'Did not think about it.',
+    }[run.status]
+    const user =
+      run.userAnswer === null
+        ? ''
+        : ` You: ${run.userAnswer}${run.agreed === true ? ', the same' : run.agreed === false ? ', not the same' : ''}.`
+    const left =
+      run.leftToUser && run.status !== 'decided'
+        ? `
+      ${dim(run.leftToUser)}`
+        : ''
+    return `${dim(time(run.createdAt))}  ${question}
+      ${what}${user}${left}`
+  })
+  return lines.join('\n')
 }
 
 /** Whether changes are reviewed, and by whom. For the terminal and the screen. */

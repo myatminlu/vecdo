@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import { existsSync, mkdirSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
-import type { AgentEvent, ChatEvent } from '@vecdo/protocol'
+import { type AgentEvent, type ChatEvent, DECIDER_DEFAULTS } from '@vecdo/protocol'
 import { expect, onTestFinished, test, vi } from 'vitest'
 import type { AgentAdapter, TurnInput } from '../src/adapter.ts'
 import { echoAdapter } from '../src/adapters/echo.ts'
@@ -236,7 +236,7 @@ test('reviews are on at first, and only a login can review', async () => {
   expect(await client.request('settings.get', {})).toEqual({
     ...{ autoSwitch: false, review: true, reviewer: null, cliPaths: {} },
     ...{ askBefore: { push: true, publish: true, branch: false }, answerAfter: null },
-    ...{ lastUsed: {}, modelOrder: [], menuModels: [], defaults: {} },
+    ...{ lastUsed: {}, modelOrder: [], menuModels: [], defaults: {}, decider: DECIDER_DEFAULTS },
   })
   const key = await client.request('account.add', {
     ...{ id: randomUUID(), family: 'claude', label: 'Key' },

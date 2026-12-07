@@ -10,6 +10,7 @@ import {
   placeOf,
   type Seen,
   together,
+  waitingFor,
 } from '../src/renderer/notify/plan.ts'
 
 const [work, personal] = [crypto.randomUUID(), crypto.randomUUID()]
@@ -29,7 +30,7 @@ const chat = (fields: Partial<Chat> = {}): Chat => ({
 const decision = (fields: Partial<Decision> = {}): Decision => ({
   ...{ id: 'decision-1', chatId: 'chat-1', turnId: 'turn-1', accountId: work, category: 'question' },
   ...{ title: 'Which colour for the button?', detail: null, multiple: false, status: 'waiting', answer: null },
-  ...{ createdAt: 0, answeredAt: null, byVecdo: false },
+  ...{ createdAt: 0, answeredAt: null, byVecdo: false, byDecider: false, deciding: false },
   options: [
     { label: 'Teal (Recommended)', description: null },
     { label: 'Red', description: null },
@@ -155,7 +156,19 @@ test('a question that Vecdo answered says what it chose', () => {
     body: 'Login page: Which colour for the button? Teal (Recommended)',
   })
   expect(decidedNote({ ...answered, byVecdo: false }, [chat()], prefs())).toBeNull()
+  expect(decidedNote({ ...answered, byVecdo: false, byDecider: true }, [chat()], prefs())?.title).toBe(
+    'The Decider answered for you',
+  )
   expect(decidedNote(answered, [chat()], prefs({ kinds: { ...DEFAULT_PREFS.kinds, decided: false } }))).toBeNull()
+})
+
+test('a question waits for the Decider first, and is told when the Decider leaves it to the user', () => {
+  const thinking = decision({ deciding: true })
+  expect(changesOf(seen(), seen({ waiting: waitingFor([thinking]) }), prefs()).show).toEqual([])
+  const left = { ...thinking, deciding: false }
+  expect(
+    changesOf(seen({ waiting: waitingFor([thinking]) }), seen({ waiting: waitingFor([left]) }), prefs()).show,
+  ).toEqual([expect.objectContaining({ id: 'decision:chat-1:decision-1', title: 'Login page asks you' })])
 })
 
 test('decisions that come together become one notification', () => {

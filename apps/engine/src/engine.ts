@@ -16,6 +16,7 @@ import { Attachments } from './attachments.ts'
 import { Backups } from './backups.ts'
 import { codeOf } from './code.ts'
 import { Context } from './context.ts'
+import { Decider } from './decider.ts'
 import { Decisions } from './decisions.ts'
 import { type Guard, hostGuard } from './guard.ts'
 import { Hub } from './hub.ts'
@@ -51,6 +52,8 @@ interface Options {
   titles?: boolean
   /** How long a minute of the settings lasts, like "Answer questions after". Shorter in tests. */
   minuteMs?: number
+  /** How many answers of the user the Decider learns from before it answers a kind of question itself. Fewer in tests. */
+  deciderLearns?: number
 }
 
 /** The last 4 letters of an API key, which the screens show. Never more of it leaves the keychain. */
@@ -81,6 +84,9 @@ export async function startEngine(
     if (change.kind === 'settings') useClis(change.settings)
   })
   const decisions = new Decisions(store, { minuteMs: options.minuteMs })
+  const decider = new Decider(store, adapters, { learns: options.deciderLearns })
+  decisions.useDecider(decider)
+  decider.useAnswer((id, answer) => void decisions.answer(id, answer, 'decider'))
   const backups = new Backups(join(dataDir, 'backups'))
   const workspaces = new Workspaces(store, backups, join(dataDir, 'workspaces'), join(dataDir, 'folders'), dataDir)
   const context = new Context(store, join(dataDir, 'context'))
@@ -207,6 +213,7 @@ export async function startEngine(
     async close() {
       rmSync(file, { force: true })
       const shells = terminals.closeAll()
+      decider.close()
       await runner.close()
       await server.close()
       await mcp.close()

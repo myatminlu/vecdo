@@ -25,6 +25,8 @@ import {
   describeBranches,
   describeBudget,
   describeChecks,
+  describeDecider,
+  describeDeciderLog,
   describeFound,
   describeFoundChats,
   describeReview,
@@ -117,6 +119,13 @@ ${bold('vecdo')}: run coding agents on all your accounts
   vecdo review off
   vecdo review by <account> [model]       another agent reviews, which finds more, like: vecdo review by codex/Work
   vecdo review by same                    the agent that did the work reviews
+
+  vecdo decider                           whether the Decider answers the questions of agents the way you would
+  vecdo decider learn                     it answers only for itself, and shows its answer after yours
+  vecdo decider on                        it answers what it has learned from you, and advises you on the rest
+  vecdo decider off                       you answer everything (the default)
+  vecdo decider limit 100                 at most this many decisions a day. Or: unlimited
+  vecdo decider log                       what it thought, and what you answered
 
   vecdo checks                            the checks Vecdo runs itself after an agent has changed something
   vecdo checks set "<command>" ...        your own checks for this repository, like: vecdo checks set "pnpm check"
@@ -442,6 +451,28 @@ const commands: Record<string, (client: EngineClient, args: string[]) => Promise
     } else if (action) throw new Error('Say "vecdo review on", "off", "by <account> [model]" or "by same".')
     const settings = await client.request('settings.get', {})
     console.log(describeReview(settings, await client.request('account.list', {})))
+  },
+
+  async decider(client, [action, value]) {
+    const { decider } = await client.request('settings.get', {})
+    if (action === 'log') {
+      const limit = value === undefined ? 20 : Number(value)
+      if (!(Number.isInteger(limit) && limit >= 1 && limit <= 500)) throw new Error('Say "vecdo decider log 20".')
+      const [runs, decisions] = await Promise.all([
+        client.request('decider.list', { limit }),
+        client.request('decision.list', {}),
+      ])
+      return console.log(describeDeciderLog(runs, decisions))
+    }
+    if (action === 'off' || action === 'learn' || action === 'on')
+      await client.request('settings.set', { decider: { ...decider, mode: action } })
+    else if (action === 'limit') {
+      const dailyMax = value === 'unlimited' ? null : Number(value)
+      if (dailyMax !== null && !(Number.isInteger(dailyMax) && dailyMax >= 1 && dailyMax <= 10_000))
+        throw new Error('Say "vecdo decider limit 100", or "vecdo decider limit unlimited".')
+      await client.request('settings.set', { decider: { ...decider, dailyMax } })
+    } else if (action) throw new Error('Say "vecdo decider learn", "on", "off", "limit 100" or "log".')
+    console.log(describeDecider((await client.request('settings.get', {})).decider))
   },
 
   async checks(client, [action, ...commands]) {

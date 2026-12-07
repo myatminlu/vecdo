@@ -626,6 +626,79 @@ function solidPng(size: number, [red, green, blue]: [number, number, number]): s
 }
 
 /** The real engine in its own process, as `vecdo` starts it. */
+test.runIf(wanted.some(({ family }) => family === 'claude' || family === 'codex'))(
+  'the Decider thinks about a real question in a clean session, and Vecdo can read and check its answer',
+  async () => {
+    const dataDir = mkdtempSync(join(homedir(), 'vecdo-live-'))
+    onTestFinished(() => {
+      forget(dataDir)
+      rmSync(dataDir, { recursive: true, force: true })
+    })
+    const { client } = await launchEngine(dataDir)
+    const decider = { mode: 'learn' as const, dailyMax: 100, otherAgents: false }
+    await client.request('settings.set', { review: false, decider })
+    const git = (cwd: string, ...args: string[]) => execFileSync('git', ['-C', cwd, ...args], { stdio: 'pipe' })
+    const repository = temporaryRepository()
+    const manifest = {
+      name: 'shop',
+      type: 'module',
+      scripts: { test: 'vitest run' },
+      devDependencies: { vitest: '5.1.2' },
+    }
+    writeFileSync(join(repository, 'package.json'), `${JSON.stringify(manifest, null, 2)}\n`)
+    git(repository, 'add', '--all')
+    git(repository, 'commit', '--quiet', '-m', 'Add package.json')
+    const project = await client.request('project.add', { id: randomUUID(), path: repository })
+    const families = wanted
+      .filter(({ family }) => family === 'claude' || family === 'codex')
+      .filter((a, n, all) => all.findIndex((b) => b.family === a.family) === n)
+    for (const { family, home, model } of families) {
+      const params = { id: randomUUID(), family: Family.parse(family), label: family, home }
+      const account = await client.request('account.add', params)
+      const workspace = await client.request('workspace.create', {
+        ...{ id: randomUUID(), projectId: project.id, name: `runner-${family}` },
+      })
+      const chat = await client.request('chat.create', { id: randomUUID(), workspaceId: workspace.id, title: 'runner' })
+      const events = await collect(client, chat.id)
+      let questionId = ''
+      client.onDecision(({ id, status, chatId, category }) => {
+        if (status === 'waiting' && chatId === chat.id && category === 'question') questionId = id
+      })
+      const text =
+        'Ask me which test runner this project should use, Vitest or Jest, as a question with these two options. ' +
+        'Then write test/sum.test.mjs with one small test for the runner I choose, and stop. Do not install anything.'
+      await client.request('turn.start', { id: randomUUID(), chatId: chat.id, accountId: account.id, model, text })
+      await vi.waitFor(() => expect(questionId).not.toBe(''), { timeout: 300_000, interval: 500 })
+      // While it learns, the user answers after it has thought, so that both answers are there.
+      const run = await vi.waitFor(
+        async () => {
+          const [last] = await client.request('decider.list', { chatId: chat.id })
+          expect(last?.status).not.toBe('thinking')
+          return last
+        },
+        { timeout: 360_000, interval: 1_000 },
+      )
+      const report = `${family}: ${JSON.stringify(run, null, 2)}`
+      console.log(report)
+      expect(run?.status, report).toBe('advised')
+      expect(run?.answer, report).toMatch(/vitest|jest/i)
+      expect(run?.trace?.options.length, report).toBeGreaterThanOrEqual(2)
+      expect(run?.trace?.evidence.length, report).toBeGreaterThanOrEqual(1)
+      expect(run?.confidence, report).toBeGreaterThan(0)
+      await client.request('decision.answer', { id: questionId, answer: 'Vitest' })
+      await ended(events, 1, 300_000)
+      const told = events.flatMap(({ event }) => (event.type === 'notice' ? [event.text] : []))
+      expect(
+        told.some((line) => line.startsWith('The Decider would have answered')),
+        told.join('\n'),
+      ).toBe(true)
+      const [after] = await client.request('decider.list', { chatId: chat.id })
+      expect(after?.userAnswer).toBe('Vitest')
+    }
+  },
+  900_000,
+)
+
 async function launchEngine(dataDir: string) {
   const engine = spawn(process.execPath, [fileURLToPath(new URL('../src/main.ts', import.meta.url))], {
     env: { ...process.env, VECDO_HOME: dataDir },
