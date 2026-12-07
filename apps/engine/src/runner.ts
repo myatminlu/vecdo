@@ -19,6 +19,7 @@ import type { AgentAdapter, AgentRun, Permission, Question, TurnInput } from './
 import type { Attachments, Kept } from './attachments.ts'
 import { type CheckResult, detectChecks, isChecking, runCheck, scriptsOf, setupFor } from './checks.ts'
 import type { Context } from './context.ts'
+import type { Decider } from './decider.ts'
 import type { Decisions } from './decisions.ts'
 import type { Guard } from './guard.ts'
 import type { Hub } from './hub.ts'
@@ -134,6 +135,7 @@ export class Runner {
   /** Checks that run now, so that an account is asked only once at a time. */
   readonly #checking = new Map<string, Promise<Account>>()
   readonly #titles: boolean
+  #decider: Decider | null = null
   /** Agents that write the title of a chat now. */
   readonly #titling = new Set<{ run: AgentRun | null; done: Promise<void> }>()
   #closing = false
@@ -211,7 +213,13 @@ export class Runner {
     return checked
   }
 
-  start(params: Params<'turn.start'>): Turn {
+  /** The Decider answers the end of a turn the way the user would, when the user has turned it on. */
+  useDecider(decider: Decider): void {
+    this.#decider = decider
+  }
+
+  /** `decider`: the Decider writes in the place of the user, to go on with what the agent asked. */
+  start(params: Params<'turn.start'>, by: 'user' | 'decider' = 'user'): Turn {
     const existing = this.#store.findTurn(params.id) ?? this.#store.findMessage(params.chatId, params.id)
     if (existing) return existing
     if (this.#closing) throw new RequestError('busy', 'The engine is shutting down')
@@ -240,8 +248,9 @@ export class Runner {
       askedAbout({ text: params.text, about: params.about ?? null }) +
       attachedFiles(files)
 
-    const turn = this.#store.startTurn(params, files.map(meta))
+    const turn = this.#store.startTurn(params, files.map(meta), by === 'decider')
     this.#warnOfSecrets(turn, params.text)
+    if (by === 'user') this.#decider?.heard(turn)
     this.#store.noteUse(account, params.model, params.effort ?? null)
     const log = createWriteStream(join(this.#logDir, `${turn.id}.jsonl`), { mode: 0o600 })
     log.on('error', (error) => console.error(`The log of turn ${turn.id} is incomplete`, error))
@@ -404,6 +413,7 @@ export class Runner {
     }
     this.#checkWorker(turn)
     this.#title(turn, input)
+    if (!this.#closing) this.#decider?.next(this.#store.findTurn(turn.id) ?? turn)
   }
 
   /**

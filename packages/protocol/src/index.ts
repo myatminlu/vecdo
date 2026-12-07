@@ -115,6 +115,8 @@ export const TurnEvent = z.discriminatedUnion('type', [
     model: z.string(),
     effort: Effort.nullable().optional(),
     text: z.string(),
+    /** Written by the Decider in the place of the user, to go on with what the agent asked at the end of its turn. */
+    byDecider: z.boolean().optional(),
     /** So that the chat shows which lines the message is about. */
     about: About.nullable().optional(),
     /** The files that came with the message. */
@@ -566,11 +568,31 @@ export const DeciderTrace = z.object({
 })
 export type DeciderTrace = z.infer<typeof DeciderTrace>
 
+/** One of the things an agent asked or offered at the end of its turn, with the answer of the Decider. */
+export const DeciderItem = z.object({
+  /** What the agent asked or offered, in a few words. */
+  ask: z.string(),
+  topic: DeciderTopic,
+  /** Like yes, no or later, or words of its own. */
+  answer: z.string(),
+  confidence: z.int().min(0).max(100),
+  reason: z.string(),
+  evidence: DeciderTrace.shape.evidence,
+  /** Why the user answers this one. `null` when the Decider may. */
+  leftToUser: z.string().nullable(),
+  /** What the user answered to it, and whether that is the same. `null` when they did not answer it. */
+  user: z.string().nullable(),
+  agreed: z.boolean().nullable(),
+})
+export type DeciderItem = z.infer<typeof DeciderItem>
+
 /** One time the Decider thought about a question. */
 export const DeciderRun = z.object({
   id: Id,
   chatId: Id,
   turnId: Id,
+  /** `question`: a question of an agent, which waits. `next`: what an agent asked or offered at the end of its turn. */
+  kind: z.enum(['question', 'next']),
   decisionId: Id.nullable(),
   /** The mode it ran in. */
   mode: DeciderMode.exclude(['off']),
@@ -588,6 +610,8 @@ export const DeciderRun = z.object({
   /** Why it did not answer itself, or did not run. */
   leftToUser: z.string().nullable(),
   trace: DeciderTrace.nullable(),
+  /** For `next`: each thing the agent asked or offered. `answer` is then what the Decider tells, or would tell, it. */
+  items: z.array(DeciderItem).nullable(),
   /** What the user answered, and whether it is the same. `agreed` is `null` when that cannot be told. */
   userAnswer: z.string().nullable(),
   agreed: z.boolean().nullable(),
@@ -758,6 +782,8 @@ export const Turn = z.object({
   result: z.string().nullable(),
   /** Why a `failed` turn ended, like a limit of every account, for the user. */
   failure: z.object({ reason: FailureReason, message: z.string() }).nullable(),
+  /** Written by the Decider in the place of the user. */
+  byDecider: z.boolean(),
 })
 export type Turn = z.infer<typeof Turn>
 

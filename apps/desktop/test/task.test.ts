@@ -148,6 +148,21 @@ test('a message written while the agent works shows where it was sent, and wheth
   expect(blocks[1]?.type === 'activity' && blocks[1].tools[0]?.ok).toBe(true)
 })
 
+test('a message that the Decider wrote in the place of the user says so', () => {
+  const blocks = transcript(
+    events(
+      { type: 'turn.started', accountId: work, model: 'opus', text: 'Build it' },
+      { type: 'turn.finished' },
+      { type: 'turn.started', accountId: work, model: 'opus', text: '1. Merge: yes.', byDecider: true },
+    ),
+  )
+  const messages = blocks.flatMap((block) => (block.type === 'user' ? [[block.text, block.byDecider ?? false]] : []))
+  expect(messages).toEqual([
+    ['Build it', false],
+    ['1. Merge: yes.', true],
+  ])
+})
+
 test('the clock of a turn counts to a tenth of a second, and commands show without the folder of the task', () => {
   expect([elapsed(0), elapsed(20_049), elapsed(800_050), elapsed(3_735_384)]).toEqual([
     '0.0s',

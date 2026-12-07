@@ -136,6 +136,7 @@ test('the notes of the task have what the user wrote while the agent worked', as
   const turn: Turn = {
     ...{ id: randomUUID(), chatId: chat.id, accountId: echo, model: 'echo', effort: null, text: 'work 4' },
     ...{ about: null, status: 'finished', createdAt: 0, endedAt: 1, head: null, result: null, failure: null },
+    byDecider: false,
   }
   expect(conversation([{ turn, who: 'Echo echo', events: events.map(({ event }) => event), commits: [] }])).toContain(
     '**User, while it worked:** Keep the old API',

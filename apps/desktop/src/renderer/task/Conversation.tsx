@@ -69,6 +69,7 @@ export function Conversation({
                 added={block.added?.state ?? null}
                 attachments={block.attachments ?? []}
                 readAttachment={readAttachment}
+                byDecider={block.byDecider ?? false}
               />
             )
           case 'text':
@@ -202,6 +203,7 @@ function UserMessage({
   added,
   attachments = [],
   readAttachment,
+  byDecider = false,
 }: {
   text: string
   at: number
@@ -209,6 +211,8 @@ function UserMessage({
   added: Added['state'] | null
   attachments?: Attachment[]
   readAttachment?: (id: string) => Promise<{ mediaType: string; data: string }>
+  /** Written by the Decider in the place of the user. */
+  byDecider?: boolean
 }) {
   const [copied, setCopied] = useState(false)
   const copy = () => {
@@ -237,6 +241,7 @@ function UserMessage({
           <p className={styles.bubbleText}>{text}</p>
         </div>
         <div className={styles.metadata}>
+          {byDecider && <span className={styles.byDecider}>The Decider, in your place</span>}
           {added && ADDED[added] && (
             <span className={added === 'waiting' ? styles.addedWaiting : styles.addedUnread}>{ADDED[added]}</span>
           )}

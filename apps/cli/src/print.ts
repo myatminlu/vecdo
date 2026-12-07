@@ -288,6 +288,7 @@ export function describeDeciderLog(runs: DeciderRun[], decisions: Decision[]): s
   const titles = new Map(decisions.map(({ id, title }) => [id, title]))
   const time = (at: number) => new Date(at).toTimeString().slice(0, 5)
   const lines = [...runs].reverse().map((run) => {
+    if (run.kind === 'next') return describeNextRun(run, time(run.createdAt))
     const question = bold(titles.get(run.decisionId ?? '') ?? 'A question')
     const sure = run.confidence === null ? '' : ` (${run.confidence}%)`
     const said = run.answer === null ? '' : ` ${run.answer}${sure}`
@@ -311,6 +312,23 @@ export function describeDeciderLog(runs: DeciderRun[], decisions: Decision[]): s
       ${what}${user}${left}`
   })
   return lines.join('\n')
+}
+
+/** What the Decider answered to the end of a turn, each thing with what the user answered. */
+function describeNextRun(run: DeciderRun, time: string): string {
+  const what = {
+    thinking: 'Thinks about it.',
+    decided: 'Went on in your place.',
+    advised: run.mode === 'learn' ? 'Answered for itself.' : 'Left it to you.',
+    failed: 'Found no answer.',
+    skipped: 'Did not think about it.',
+  }[run.status]
+  const items = (run.items ?? []).map(({ ask, answer, user, agreed }) => {
+    const same = agreed === true ? ', the same' : agreed === false ? ', not the same' : ''
+    return `\n      - ${ask}: ${answer}${user === null ? '' : `. You: ${user}${same}`}`
+  })
+  const left = run.leftToUser && run.status !== 'decided' ? `\n      ${dim(run.leftToUser)}` : ''
+  return `${dim(time)}  ${bold('The end of a turn')}\n      ${what}${items.join('')}${left}`
 }
 
 /** Whether changes are reviewed, and by whom. For the terminal and the screen. */
@@ -365,7 +383,7 @@ export class Transcript {
       case 'turn.started':
         this.#cost = 0
         this.#line(
-          `\n${event.about ? `${dim(describeAbout(event.about))}\n` : ''}${bold(`> ${event.text}`)}\n${dim([this.#name(event.accountId), event.model, event.effort].filter(Boolean).join(', '))}\n`,
+          `\n${event.about ? `${dim(describeAbout(event.about))}\n` : ''}${event.byDecider ? `${dim('The Decider, in your place:')}\n` : ''}${bold(`> ${event.text}`)}\n${dim([this.#name(event.accountId), event.model, event.effort].filter(Boolean).join(', '))}\n`,
         )
         break
       case 'text.delta':

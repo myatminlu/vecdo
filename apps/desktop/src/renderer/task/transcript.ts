@@ -42,6 +42,8 @@ export type Block =
       added?: Added
       /** The files that came with it. */
       attachments?: Attachment[]
+      /** Written by the Decider in the place of the user. */
+      byDecider?: boolean
     }
   /** What the agent said. It grows while the agent writes. */
   | { type: 'text'; key: string; text: string }
@@ -93,7 +95,11 @@ export function transcript(events: ChatEvent[]): Block[] {
     switch (event.type) {
       case 'turn.started':
         startedAt = at
-        blocks.push({ type: 'user', key, text: event.text, about: event.about ?? null, at, ...filesOf(event) })
+        blocks.push({
+          ...{ type: 'user', key, text: event.text, about: event.about ?? null, at },
+          ...(event.byDecider ? { byDecider: true } : {}),
+          ...filesOf(event),
+        })
         break
       case 'message.added': {
         const added: Added = { id: event.id, state: 'waiting' }

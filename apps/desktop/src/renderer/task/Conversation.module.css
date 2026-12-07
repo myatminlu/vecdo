@@ -111,6 +111,13 @@
   white-space: nowrap;
 }
 
+/* A message that the Decider wrote in the place of the user. */
+.byDecider {
+  composes: meta from "../type.module.css";
+  white-space: nowrap;
+  color: var(--status-running);
+}
+
 /* A message written while the agent works, until it has taken it in. */
 .addedWaiting {
   composes: meta from "../type.module.css";

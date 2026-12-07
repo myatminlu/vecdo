@@ -588,14 +588,16 @@ export class Store {
     this.#db.update(turns).set({ head }).where(eq(turns.id, turnId)).run()
   }
 
+  /** `byDecider`: the Decider writes in the place of the user, to go on with what the agent asked. */
   startTurn(
     { id, chatId, accountId, model, effort = null, text, about = null }: Params<'turn.start'>,
     attachments: Attachment[] = [],
+    byDecider = false,
   ): Turn {
     this.getChat(chatId)
     const turn: Turn = {
       ...{ id, chatId, accountId, model, effort, text, about, status: 'running', createdAt: Date.now() },
-      ...{ endedAt: null, head: null, result: null, failure: null },
+      ...{ endedAt: null, head: null, result: null, failure: null, byDecider },
     }
     const record = this.#db.transaction((tx) => {
       const running = tx
@@ -607,6 +609,7 @@ export class Store {
       tx.insert(turns).values(turn).run()
       const started = {
         ...{ type: 'turn.started' as const, accountId, model, effort, text },
+        ...(byDecider ? { byDecider } : {}),
         ...(about ? { about } : {}),
         ...(attachments.length > 0 ? { attachments } : {}),
       }
@@ -836,19 +839,31 @@ export class Store {
     return row?.count ?? 0
   }
 
-  /** For each kind of question: how often the Decider answered as the user did, of the times that could be told. */
+  /**
+   * For each kind of question: how often the Decider answered as the user did, of the times that could be told. The
+   * questions of agents, and each thing they asked at the end of a turn.
+   */
   agreementByTopic(): Map<DeciderTopic, { agreed: number; total: number }> {
+    const counts = new Map<DeciderTopic, { agreed: number; total: number }>()
+    const add = (topic: DeciderTopic, agreed: boolean) => {
+      const count = counts.get(topic) ?? { agreed: 0, total: 0 }
+      counts.set(topic, { agreed: count.agreed + (agreed ? 1 : 0), total: count.total + 1 })
+    }
     const rows = this.#db
       .select({
+        kind: deciderRuns.kind,
         topic: deciderRuns.topic,
-        agreed: sql<number>`sum(case when ${deciderRuns.agreed} = 1 then 1 else 0 end)`.mapWith(Number),
-        total: sql<number>`count(*)`.mapWith(Number),
+        agreed: deciderRuns.agreed,
+        items: deciderRuns.items,
       })
       .from(deciderRuns)
-      .where(sql`${deciderRuns.agreed} is not null and ${deciderRuns.topic} is not null`)
-      .groupBy(deciderRuns.topic)
+      .where(sql`${deciderRuns.agreed} is not null or ${deciderRuns.items} is not null`)
       .all()
-    return new Map(rows.flatMap(({ topic, agreed, total }) => (topic ? [[topic, { agreed, total }]] : [])))
+    for (const { kind, topic, agreed, items } of rows) {
+      if (kind === 'question' && topic && agreed !== null) add(topic, agreed)
+      for (const item of items ?? []) if (item.agreed !== null) add(item.topic, item.agreed)
+    }
+    return counts
   }
 
   /** The project that a chat works in. */
