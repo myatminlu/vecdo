@@ -113,7 +113,7 @@ Work goes on day and night, with the logins you chose, and none of it costs mone
 
 - When a limit stops a task, it waits for that login's limit to reset, which its CLI says, and then goes on by itself, like "Continue". Without a time from the CLI it asks again every half hour. Never with an API key, and not after you have written in the chat. With "Go on with another account at a limit" turned on, another login goes on at once instead.
 - A task that a shutdown of Vecdo or of your Mac cut off goes on when Vecdo runs again, if that was in the last 12 hours. One that is cut off twice in a row after it went on by itself waits for you.
-- While agents work or wait for a limit, the Mac stays awake (`caffeinate`; `systemd-inhibit` on Linux). Closing the lid still puts it to sleep, unless it is plugged in with a screen.
+- While agents work or wait for a limit, the Mac stays awake (`caffeinate`; `systemd-inhibit` on Linux). Closing the lid still puts it to sleep, unless it is plugged in with a screen, or "Even with the lid closed" is on in Settings › General: that sets `pmset disablesleep`, which asks for the password of your Mac, and then it does not sleep by itself at all until you turn it off.
 
 - Vecdo can start when you log in, and again after a crash, so that work goes on after a restart without opening it: Settings › General › "Start when you log in", or `vecdo nonstop login on`. It is a LaunchAgent on macOS and a systemd service of the user on Linux. After `vecdo quit` it stays stopped until the next login.
 

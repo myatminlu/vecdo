@@ -1,10 +1,11 @@
-import { execFileSync } from 'node:child_process'
+import { execFile, execFileSync } from 'node:child_process'
 import { writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { delimiter, join } from 'node:path'
 import { OtherVersion, openEngine, readInfo } from '@vecdo/engine/launch'
 import { app, BrowserWindow, dialog, ipcMain, Notification, shell } from 'electron'
 import type { Note } from '../shared/notes.ts'
+import { lidAwakeScript, sleepDisabledIn } from '../shared/power.ts'
 
 // The desktop app is one window. It is a client of the engine, like the terminal command, and both share one engine.
 
@@ -147,6 +148,22 @@ ipcMain.handle('vecdo:pick-program', async (event, title: unknown) => {
   return picked.canceled ? null : (picked.filePaths[0] ?? null)
 })
 ipcMain.handle('vecdo:open', (_, url: unknown) => openOutside(url))
+
+/** Whether the Mac stays awake with its lid closed, by the setting of pmset. `null` off macOS. */
+function lidAwake(): boolean | null {
+  if (process.platform !== 'darwin') return null
+  try {
+    return sleepDisabledIn(execFileSync('/usr/bin/pmset', ['-g'], { encoding: 'utf8' }))
+  } catch {
+    return null
+  }
+}
+ipcMain.handle('vecdo:lid-awake', async (_, on: unknown) => {
+  if (typeof on !== 'boolean' || process.platform !== 'darwin') return lidAwake()
+  // macOS asks for the password itself. When the user cancels, nothing changes.
+  await new Promise<void>((resolve) => execFile('/usr/bin/osascript', ['-e', lidAwakeScript(on)], () => resolve()))
+  return lidAwake()
+})
 
 /** Notifications that are shown, so that one can be replaced or taken away. A notification that is forgotten closes. */
 const notes = new Map<string, Notification>()

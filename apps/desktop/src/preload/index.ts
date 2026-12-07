@@ -17,6 +17,7 @@ const bridge: Bridge = {
     ipcRenderer.on('vecdo:note', heard)
     return () => ipcRenderer.off('vecdo:note', heard)
   },
+  lidAwake: (on) => ipcRenderer.invoke('vecdo:lid-awake', on),
   platform: process.platform,
   home: process.env.HOME ?? null,
 }
