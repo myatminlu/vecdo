@@ -1,4 +1,4 @@
-import type { About, Attachment, ChatEvent, ToolKind } from '@vecdo/protocol'
+import { type About, type Attachment, type ChatEvent, goesOnAt, type ToolKind } from '@vecdo/protocol'
 
 // What the chat of a task shows, from its stored events. No React here, so that tests can check it.
 
@@ -44,6 +44,8 @@ export type Block =
       attachments?: Attachment[]
       /** Written by the Decider in the place of the user. */
       byDecider?: boolean
+      /** Written by Vecdo, to go on after a limit or a shutdown while the user was away. */
+      byVecdo?: boolean
     }
   /** What the agent said. It grows while the agent writes. */
   | { type: 'text'; key: string; text: string }
@@ -98,6 +100,7 @@ export function transcript(events: ChatEvent[]): Block[] {
         blocks.push({
           ...{ type: 'user', key, text: event.text, about: event.about ?? null, at },
           ...(event.byDecider ? { byDecider: true } : {}),
+          ...(event.byVecdo ? { byVecdo: true } : {}),
           ...filesOf(event),
         })
         break
@@ -167,6 +170,9 @@ export function transcript(events: ChatEvent[]): Block[] {
         break
       case 'notice':
         note(key, { kind: 'notice', text: event.text })
+        break
+      case 'turn.waits':
+        note(key, { kind: 'notice', text: goesOnAt(event.until) })
         break
       case 'turn.failed':
         ended()

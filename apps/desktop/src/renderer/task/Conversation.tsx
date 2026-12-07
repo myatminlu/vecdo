@@ -79,6 +79,7 @@ export function Conversation({
                   attachments={block.attachments ?? []}
                   readAttachment={readAttachment}
                   byDecider={block.byDecider ?? false}
+                  byVecdo={block.byVecdo ?? false}
                 />
                 {run && decider && <DeciderMessage run={run} onRate={decider.onRate} />}
               </div>
@@ -220,6 +221,7 @@ function UserMessage({
   attachments = [],
   readAttachment,
   byDecider = false,
+  byVecdo = false,
 }: {
   text: string
   at: number
@@ -229,6 +231,8 @@ function UserMessage({
   readAttachment?: (id: string) => Promise<{ mediaType: string; data: string }>
   /** Written by the Decider in the place of the user. */
   byDecider?: boolean
+  /** Written by Vecdo, to go on while the user was away. */
+  byVecdo?: boolean
 }) {
   const [copied, setCopied] = useState(false)
   const copy = () => {
@@ -258,6 +262,7 @@ function UserMessage({
         </div>
         <div className={styles.metadata}>
           {byDecider && <span className={styles.byDecider}>The Decider, in your place</span>}
+          {byVecdo && <span className={styles.byDecider}>Vecdo, while you were away</span>}
           {added && ADDED[added] && (
             <span className={added === 'waiting' ? styles.addedWaiting : styles.addedUnread}>{ADDED[added]}</span>
           )}

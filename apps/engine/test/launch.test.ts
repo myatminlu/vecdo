@@ -25,6 +25,8 @@ function pretendOlder(): void {
 
 /** A task of the echo agent that waits for an answer, so that its turn runs. */
 async function waitingTask(client: EngineClient): Promise<void> {
+  // Cut off, it waits here. That it goes on by itself is tested in going-on.test.ts.
+  await client.request('settings.set', { goOnAfterRestart: false })
   const accountId = randomUUID()
   await client.request('account.add', { id: accountId, family: 'echo', label: 'Parrot' })
   const project = await client.request('project.add', { id: randomUUID(), path: temporaryRepository() })

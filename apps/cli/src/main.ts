@@ -30,6 +30,7 @@ import {
   describeDeciderLog,
   describeFound,
   describeFoundChats,
+  describeNonstop,
   describeReview,
   describeServers,
   describeSkills,
@@ -121,6 +122,10 @@ ${bold('vecdo')}: run coding agents on all your accounts
   vecdo review by <account> [model]       another agent reviews, which finds more, like: vecdo review by codex/Work
   vecdo review by same                    the agent that did the work reviews
 
+  vecdo nonstop                           what goes on while you are away: after a limit, after a restart, and awake
+  vecdo nonstop reset off                 a task that a limit stopped waits for you. On: it goes on when the limit resets
+  vecdo nonstop restart off               a task that a shutdown cut off waits for you. On: it goes on when Vecdo runs again
+  vecdo nonstop awake off                 the computer may sleep while agents work or wait. On: it stays awake
   vecdo decider                           whether the Decider answers the questions of agents the way you would
   vecdo decider learn                     it answers only for itself, and shows its answer after yours
   vecdo decider on                        it answers what it has learned from you, and advises you on the rest
@@ -457,6 +462,16 @@ const commands: Record<string, (client: EngineClient, args: string[]) => Promise
     } else if (action) throw new Error('Say "vecdo review on", "off", "by <account> [model]" or "by same".')
     const settings = await client.request('settings.get', {})
     console.log(describeReview(settings, await client.request('account.list', {})))
+  },
+
+  async nonstop(client, [what, value]) {
+    const keys = { reset: 'goOnAtReset', restart: 'goOnAfterRestart', awake: 'keepAwake' } as const
+    if (what) {
+      if (!Object.hasOwn(keys, what) || (value !== 'on' && value !== 'off'))
+        throw new Error('Say "vecdo nonstop reset off", "restart off" or "awake off", or "on".')
+      await client.request('settings.set', { [keys[what as keyof typeof keys]]: value === 'on' })
+    }
+    for (const line of describeNonstop(await client.request('settings.get', {}))) console.log(line)
   },
 
   async decider(client, [action, value, model]) {

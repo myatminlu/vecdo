@@ -382,7 +382,9 @@ test('a folder without git works in copies, and /apply puts the changes of a tas
 })
 
 test('work that was cut off is offered, and rules can be changed', async () => {
-  const { open, restart } = await setup()
+  const { open, restart, connect } = await setup()
+  // Cut off, it is offered here. That it goes on by itself is tested in the engine.
+  await (await connect()).request('settings.set', { goOnAfterRestart: false })
   const first = await open()
   await first.send('ask Which day? | Monday')
   await first.sees('❯ 1  Monday')

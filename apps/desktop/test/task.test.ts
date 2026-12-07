@@ -1,5 +1,5 @@
 import type { ChatEvent, Decision, TurnEvent } from '@vecdo/protocol'
-import { PERMISSION } from '@vecdo/protocol'
+import { goesOnAt, PERMISSION } from '@vecdo/protocol'
 import { expect, test } from 'vitest'
 import { draftsOf, sizeOf, uploadsOf } from '../src/renderer/composer/attachments.ts'
 import { ownCommand } from '../src/renderer/composer/commands.ts'
@@ -370,4 +370,24 @@ test('files of a message: pictures get a preview, and too large ones are refused
 test('/mcp in the composer shows the MCP servers, instead of going to the agent', () => {
   expect([ownCommand('/mcp'), ownCommand('  /MCP '), ownCommand('/mcp figma')]).toEqual(['mcp', 'mcp', 'mcp'])
   expect([ownCommand('/mcpx'), ownCommand('Please look at /mcp'), ownCommand('')]).toEqual([null, null, null])
+})
+
+test('a task that waits for a limit says until when, and the turn Vecdo starts then says so', () => {
+  const now = new Date(2026, 11, 7, 14, 0).getTime()
+  const at = (hours: number, minutes: number, day = 7) => new Date(2026, 11, day, hours, minutes).getTime()
+  expect(goesOnAt(at(15, 30), now)).toMatch(/^It goes on by itself at 0?3:30.?PM|15:30, when the limit resets\.$/)
+  expect(goesOnAt(at(9, 0, 9), now)).toMatch(/^It goes on by itself on Wednesday at .+, when the limit resets\.$/)
+  expect(goesOnAt(null, now)).toBe('It goes on by itself when the limit has reset. Vecdo asks again every half hour.')
+  const blocks = transcript(
+    events(
+      { type: 'turn.started', accountId: work, model: 'm1', text: 'Build it' },
+      { type: 'turn.failed', reason: 'limit', message: 'You have hit your limit' },
+      { type: 'turn.waits', accountId: work, until: null },
+      { type: 'turn.started', accountId: work, model: 'm1', text: 'Go on', byVecdo: true },
+    ),
+  )
+  expect(
+    blocks.flatMap((block) => (block.type === 'note' && block.note.kind === 'notice' ? [block.note.text] : [])),
+  ).toEqual([goesOnAt(null)])
+  expect(blocks.filter((block) => block.type === 'user').map((block) => block.byVecdo ?? false)).toEqual([false, true])
 })

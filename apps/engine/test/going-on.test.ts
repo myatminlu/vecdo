@@ -1,0 +1,269 @@
+import { randomUUID } from 'node:crypto'
+import { join } from 'node:path'
+import { type AccountInfo, type AgentEvent, type ChatEvent, CONTINUE } from '@vecdo/protocol'
+import { expect, onTestFinished, test, vi } from 'vitest'
+import type { AgentAdapter } from '../src/adapter.ts'
+import { echoAdapter } from '../src/adapters/echo.ts'
+import { startEngine } from '../src/engine.ts'
+import { type Awake, resetOf } from '../src/going-on.ts'
+import { addAccount, collect, connect, memorySecrets, newChat, temporaryFolder } from './helpers.ts'
+
+const SECOND = 1_000
+
+/** What the computer was kept awake for. */
+function fakeAwake() {
+  const held = new Set<string>()
+  const awake: Awake = {
+    hold: (key) => held.add(key),
+    release: (key) => held.delete(key),
+    refresh: () => {},
+    close: () => held.clear(),
+  }
+  return { awake, held }
+}
+
+/**
+ * An engine whose agent stops at a limit while `limited`, and whose CLI says how much of the limit is used and when it
+ * resets. `hang`: the agent works until it is stopped, like when the engine shuts down.
+ */
+async function setup({ folder = temporaryFolder(), plan = newPlan() } = {}) {
+  const adapter: AgentAdapter = {
+    ...echoAdapter(),
+    keyPattern: /^sk-ant-[\w-]+$/,
+    async check(): Promise<AccountInfo> {
+      const limits = [
+        { period: 'session' as const, model: null, usedPercent: plan.used, resetsAt: plan.resetsAt, minutes: 300 },
+      ]
+      return { signedIn: true, email: null, plan: 'Max', models: [], limits }
+    },
+    run(input) {
+      plan.told.push(input.text)
+      let stop = () => {}
+      const stopped = new Promise<void>((resolve) => (stop = resolve))
+      const events = async function* (): AsyncGenerator<AgentEvent> {
+        yield { type: 'session.started', nativeSessionId: randomUUID() }
+        if (plan.limited) {
+          yield { type: 'turn.failed', reason: 'limit', message: 'You have hit your limit' }
+          return
+        }
+        if (plan.hang) {
+          await stopped
+          yield { type: 'turn.failed', reason: 'other', message: 'Stopped' }
+          return
+        }
+        yield { type: 'text.delta', text: 'Done.' }
+        yield { type: 'turn.finished' }
+      }
+      return { events: events(), stop }
+    },
+  }
+  const { awake, held } = fakeAwake()
+  const start = () =>
+    startEngine(
+      join(folder, 'data'),
+      { echo: adapter, claude: adapter, codex: adapter, antigravity: adapter },
+      { guard: (command) => command, secrets: memorySecrets(), awake, goOnRetryMs: 300 },
+    )
+  const engine = await start()
+  onTestFinished(() => engine.close())
+  const client = await connect(engine)
+  await client.request('settings.set', { review: false })
+  const accountId = await addAccount(client, 'claude', 'Work', temporaryFolder())
+  const { chat } = await newChat(client)
+  const events = await collect(client, chat.id)
+  const say = (text = 'Build the login') =>
+    client.request('turn.start', { id: randomUUID(), chatId: chat.id, accountId, model: 'm1', text })
+  const started = () => events.filter(({ event }) => event.type === 'turn.started')
+  return { engine, start, client, plan, held, events, chat, accountId, say, started }
+}
+
+/** A reset this long after the message, so that a slow computer has not passed it yet when the engine asks the CLI. */
+const SOON = 4 * SECOND
+/** A reset that does not come while a test runs. */
+const LATER = 60 * 60 * SECOND
+
+function newPlan() {
+  return {
+    limited: true,
+    hang: false,
+    used: 100,
+    resetsAt: (Date.now() + LATER) as number | null,
+    /** What the agent was told in each run. */
+    told: [] as string[],
+  }
+}
+
+const typeOf = ({ event }: ChatEvent) => event.type
+
+test('a limit stops a task: it waits, awake, for the reset of the same login, and then goes on by itself', async () => {
+  const { plan, held, events, say, started, accountId } = await setup()
+  plan.resetsAt = Date.now() + SOON
+  await say()
+  await vi.waitFor(() => expect(events.map(typeOf)).toContain('turn.waits'), { timeout: 10_000 })
+  const waits = events.find(({ event }) => event.type === 'turn.waits')?.event
+  expect(waits).toEqual({ type: 'turn.waits', accountId, until: plan.resetsAt })
+  expect([...held]).toEqual([expect.stringMatching(/^wait:/)])
+  // The limit has reset by the time it is due.
+  plan.limited = false
+  plan.used = 10
+  await vi.waitFor(() => expect(started()).toHaveLength(2), { timeout: 20_000 })
+  const goOn = started()[1]?.event
+  expect(goOn).toMatchObject({ type: 'turn.started', accountId, model: 'm1', text: CONTINUE, byVecdo: true })
+  await vi.waitFor(() => expect(events.map(typeOf).at(-1)).toBe('turn.finished'), { timeout: 10_000 })
+  expect(held.size).toBe(0)
+})
+
+test('still at the limit when it is due, it waits again; without a time, it asks the CLI again later', async () => {
+  const { plan, events, say, started } = await setup()
+  plan.resetsAt = null
+  await say()
+  await vi.waitFor(() => expect(events.map(typeOf)).toContain('turn.waits'), { timeout: 10_000 })
+  expect(events.find(({ event }) => event.type === 'turn.waits')?.event).toMatchObject({ until: null })
+  // Asked again after a while, still used up: nothing starts.
+  await new Promise((resolve) => setTimeout(resolve, 800))
+  expect(started()).toHaveLength(1)
+  plan.limited = false
+  plan.used = 0
+  await vi.waitFor(() => expect(started()).toHaveLength(2), { timeout: 10_000 })
+})
+
+test('nothing goes on after the user has written, with the switch off, or with an API key', async () => {
+  const { client, plan, events, say, started, chat } = await setup()
+  plan.resetsAt = Date.now() + SOON
+  await say()
+  await vi.waitFor(() => expect(events.map(typeOf)).toContain('turn.waits'), { timeout: 10_000 })
+  // The user writes before it is due: their message goes on, and Vecdo does not add another when it is due.
+  plan.limited = false
+  plan.used = 0
+  await say('Do the signup first')
+  await new Promise((resolve) => setTimeout(resolve, SOON + SECOND))
+  expect(started().map(({ event }) => event.type === 'turn.started' && event.text)).toEqual([
+    'Build the login',
+    'Do the signup first',
+  ])
+
+  // Switched off: a limit only stops the task.
+  await client.request('settings.set', { goOnAtReset: false })
+  plan.limited = true
+  await say('And the tests')
+  await vi.waitFor(() => expect(events.filter(({ event }) => event.type === 'turn.failed')).toHaveLength(2), {
+    timeout: 10_000,
+  })
+  await new Promise((resolve) => setTimeout(resolve, 500))
+  expect(events.filter(({ event }) => event.type === 'turn.waits')).toHaveLength(1)
+
+  // A key costs money for every message, and next month's money is the user's to spend.
+  await client.request('settings.set', { goOnAtReset: true })
+  client.onDecision((decision) => {
+    if (decision.category === 'spend' && decision.status === 'waiting')
+      void client.request('decision.answer', { id: decision.id, answer: '1' })
+  })
+  const key = randomUUID()
+  await client.request('account.add', {
+    ...{ id: key, family: 'claude', label: 'Key' },
+    key: { secret: 'sk-ant-api03-test-key', budget: 5 },
+  })
+  await client.request('turn.start', { id: randomUUID(), chatId: chat.id, accountId: key, model: 'm1', text: 'More' })
+  await vi.waitFor(() => expect(events.filter(({ event }) => event.type === 'turn.failed')).toHaveLength(3), {
+    timeout: 10_000,
+  })
+  await new Promise((resolve) => setTimeout(resolve, 500))
+  expect(events.filter(({ event }) => event.type === 'turn.waits')).toHaveLength(1)
+})
+
+test('after a shutdown, what was cut off goes on when the engine runs again', async () => {
+  const folder = temporaryFolder()
+  const plan = newPlan()
+  plan.limited = false
+  plan.hang = true
+  const first = await setup({ folder, plan })
+  await first.say()
+  await vi.waitFor(() => expect(first.plan.told).toHaveLength(1), { timeout: 10_000 })
+  await first.engine.close()
+
+  plan.hang = false
+  const engine = await first.start()
+  onTestFinished(() => engine.close())
+  const client = await connect(engine)
+  const events = await collect(client, first.chat.id)
+  await vi.waitFor(
+    () => {
+      const started = events.flatMap(({ event }) => (event.type === 'turn.started' ? [event] : []))
+      expect(started.at(-1)).toMatchObject({ text: CONTINUE, byVecdo: true })
+      expect(events.map(typeOf).at(-1)).toBe('turn.finished')
+    },
+    { timeout: 10_000 },
+  )
+  // The agent hears that its last turn was cut off.
+  expect(plan.told.at(-1)).toContain('cut off')
+})
+
+test('a task that waits for a limit still waits after a restart, and goes on when the limit has reset', async () => {
+  const folder = temporaryFolder()
+  const first = await setup({ folder })
+  first.plan.resetsAt = Date.now() + SOON
+  await first.say()
+  await vi.waitFor(() => expect(first.events.map(typeOf)).toContain('turn.waits'), { timeout: 10_000 })
+  await first.engine.close()
+
+  first.plan.limited = false
+  first.plan.used = 0
+  const engine = await first.start()
+  onTestFinished(() => engine.close())
+  const client = await connect(engine)
+  const events = await collect(client, first.chat.id)
+  await vi.waitFor(
+    () => {
+      const started = events.flatMap(({ event }) => (event.type === 'turn.started' ? [event] : []))
+      expect(started).toHaveLength(2)
+      expect(started[1]).toMatchObject({ text: CONTINUE, byVecdo: true })
+    },
+    { timeout: 20_000 },
+  )
+})
+
+test('a task that keeps being cut off after it went on by itself waits for the user', async () => {
+  const folder = temporaryFolder()
+  const plan = newPlan()
+  plan.limited = false
+  plan.hang = true
+  let { engine, start, say, chat } = await setup({ folder, plan })
+  await say()
+  await vi.waitFor(() => expect(plan.told).toHaveLength(1), { timeout: 10_000 })
+  for (const runs of [2, 3]) {
+    await engine.close()
+    engine = await start()
+    await vi.waitFor(() => expect(plan.told).toHaveLength(runs), { timeout: 10_000 })
+  }
+  await engine.close()
+  engine = await start()
+  onTestFinished(() => engine.close())
+  const client = await connect(engine)
+  const events = await collect(client, chat.id)
+  await vi.waitFor(
+    () =>
+      expect(events.at(-1)?.event).toMatchObject({ type: 'notice', text: expect.stringMatching(/2 times in a row/) }),
+    { timeout: 10_000 },
+  )
+  expect(plan.told).toHaveLength(3)
+})
+
+test('the reset of a login is the last of its used-up limits that count for the model', () => {
+  const now = 1_000_000
+  const account = (limits: { model: string | null; usedPercent: number; resetsAt: number | null }[]) =>
+    ({ info: { limits } }) as never
+  expect(
+    resetOf(
+      account([
+        { model: null, usedPercent: 100, resetsAt: now + 5_000 },
+        { model: null, usedPercent: 100, resetsAt: now + 9_000 },
+        { model: 'Fable', usedPercent: 100, resetsAt: now + 20_000 },
+        { model: null, usedPercent: 40, resetsAt: now + 30_000 },
+      ]),
+      'claude-opus-5',
+      now,
+    ),
+  ).toBe(now + 9_000)
+  expect(resetOf(account([{ model: null, usedPercent: 100, resetsAt: null }]), 'm', now)).toBeNull()
+  expect(resetOf(account([]), 'm', now)).toBeNull()
+})

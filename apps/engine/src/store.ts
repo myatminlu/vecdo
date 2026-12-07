@@ -158,6 +158,10 @@ export class Store {
     const defaults = {
       autoSwitch: false,
       review: true,
+      // The owner asked for work that goes on day and night. All with the same login, and none of it costs money.
+      goOnAtReset: true,
+      goOnAfterRestart: true,
+      keepAwake: true,
       reviewer: null,
       cliPaths: {},
       askBefore: ASK_BEFORE,
@@ -594,12 +598,16 @@ export class Store {
     this.#db.update(turns).set({ head }).where(eq(turns.id, turnId)).run()
   }
 
-  /** `byDecider`: the Decider writes in the place of the user, to go on with what the agent asked. */
+  /**
+   * `decider`: the Decider writes in the place of the user, to go on with what the agent asked. `vecdo`: Vecdo goes on
+   * after a limit or a shutdown, while the user is away.
+   */
   startTurn(
     { id, chatId, accountId, model, effort = null, text, about = null }: Params<'turn.start'>,
     attachments: Attachment[] = [],
-    byDecider = false,
+    by: 'user' | 'decider' | 'vecdo' = 'user',
   ): Turn {
+    const byDecider = by === 'decider'
     this.getChat(chatId)
     const turn: Turn = {
       ...{ id, chatId, accountId, model, effort, text, about, status: 'running', createdAt: Date.now() },
@@ -616,6 +624,7 @@ export class Store {
       const started = {
         ...{ type: 'turn.started' as const, accountId, model, effort, text },
         ...(byDecider ? { byDecider } : {}),
+        ...(by === 'vecdo' ? { byVecdo: true } : {}),
         ...(about ? { about } : {}),
         ...(attachments.length > 0 ? { attachments } : {}),
       }

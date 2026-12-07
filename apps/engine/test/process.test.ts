@@ -39,6 +39,8 @@ test('history survives a killed engine, and the cut-off turn is marked', async (
   const dataDir = temporaryFolder()
   const first = launch(dataDir)
   let client = await connect(dataDir, first.child)
+  // That it goes on by itself is tested in going-on.test.ts. Here the cut-off turn waits.
+  await client.request('settings.set', { goOnAfterRestart: false })
   const accountId = await addAccount(client, 'echo')
   const { chat, workspace } = await newChat(client)
   const chatId = chat.id
