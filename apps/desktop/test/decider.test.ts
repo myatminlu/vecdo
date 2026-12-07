@@ -4,6 +4,7 @@ import {
   outcomeOf,
   runOfDecision,
   runOfMessage,
+  suggestOn,
   sureOf,
   titleOf,
   weekLine,
@@ -95,4 +96,13 @@ test('the week of the Decider is one line', () => {
     ),
   ).toBe('It answered 2 times · the same as you 1 of 2 times · 2 left to you')
   expect(weekLine([recent({})], now)).toBe('It answered once')
+})
+
+test('while it learns and answers like the user nearly always, the Decision Box suggests to turn it on', () => {
+  const learned = (agreed: boolean) => run({ mode: 'learn', status: 'advised', agreed })
+  const runs = [...Array.from({ length: 19 }, () => learned(true)), learned(false)]
+  expect(suggestOn(runs, 'learn')).toEqual({ agreed: 19, total: 20 })
+  expect(suggestOn(runs, 'on')).toBeNull()
+  expect(suggestOn(runs.slice(1), 'learn')).toBeNull() // not enough to tell
+  expect(suggestOn([...runs, learned(false), learned(false)], 'learn')).toBeNull() // 19 of 22
 })

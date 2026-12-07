@@ -308,3 +308,24 @@ export const events = sqliteTable(
   },
   (t) => [primaryKey({ columns: [t.chatId, t.seq] }), index('event_turn').on(t.turnId)],
 )
+
+/** What the user taught the Decider with a 👎. Forgotten ones keep their row, with `removedAt`. */
+export const deciderLessons = sqliteTable(
+  'decider_lesson',
+  {
+    id: text().primaryKey(),
+    projectId: text('project_id').references(() => projects.id),
+    text: text().notNull(),
+    runId: text('run_id').references(() => deciderRuns.id),
+    createdAt: integer('created_at').notNull(),
+    removedAt: integer('removed_at'),
+  },
+  (t) => [index('decider_lesson_project').on(t.projectId)],
+)
+
+/** The kinds of questions that the Decider has learned to answer by itself, and those the user paused. */
+export const deciderTopics = sqliteTable('decider_topic', {
+  topic: text({ enum: TOPICS }).primaryKey(),
+  earnedAt: integer('earned_at'),
+  paused: integer({ mode: 'boolean' }).notNull().default(false),
+})

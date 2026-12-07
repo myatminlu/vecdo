@@ -208,6 +208,13 @@ class Connection implements Viewer {
       'decision.answer': ({ id, answer }) => decisions.answer(id, answer),
       'decider.list': ({ chatId, decisionId, limit }) => store.listDeciderRuns({ chatId, decisionId, limit }),
       'decider.rate': ({ id, rating, wanted = null, why = null }) => decider.rate(id, rating, wanted, why),
+      'decider.lessons': () => store.listLessons(),
+      'decider.forget': ({ id }) => {
+        store.forgetLesson(id)
+        return {}
+      },
+      'decider.topics': () => store.topicStates(),
+      'decider.pause': ({ topic, paused }) => store.pauseTopic(topic, paused),
       'allowed.list': ({ projectId }) => store.listAllowed(projectId),
       'allowed.remove': ({ id }) => {
         store.removeAllowed(id)

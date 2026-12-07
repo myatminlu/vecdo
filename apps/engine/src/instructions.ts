@@ -364,6 +364,7 @@ export function deciderRequest(
   multiple: boolean,
   asked: string,
   before: string,
+  lessons: string[] = [],
 ): string {
   const options = question.options.map(
     ({ label, description }, n) => `${n + 1}. ${label}${description ? ` — ${description}` : ''}`,
@@ -375,11 +376,28 @@ export function deciderRequest(
       : 'It gave no options.',
     `What the user asked for in this turn:\n${asked}`,
     before && `What the agent did in this turn before it asked:\n${before}`,
+    taught(lessons),
     'The notes are in .context: task/brief.md, task/progress.md and task/conversation.md for this task, project/decisions.md, project/tasks.md, project/memory.md and project/rules.md for the project.',
   ]
     .filter(Boolean)
     .join('\n\n')
 }
+
+/** What the user taught the Decider with a 👎. It weighs more than general rules, the newer one more. */
+const taught = (lessons: string[]) =>
+  lessons.length > 0
+    ? `What the user taught you before, the newest first. It counts more than general rules, and the newer one counts when two contradict each other:\n${lessons.map((lesson) => `- ${lesson}`).join('\n')}`
+    : ''
+
+/** What the Decider learns from a 👎: what was asked, what it answered, what the user wanted, and why. */
+export const lessonOf = (asked: string, answer: string, wanted: string | null, why: string | null) =>
+  [`About "${asked}"`, `the user did not want "${answer}"`, wanted && `but "${wanted}"`, why && `because: ${why}`]
+    .filter(Boolean)
+    .join(', ')
+
+/** For the user, when the Decider answers a kind of question by itself from now on. */
+export const deciderLearned = (kind: string, agreed: number, total: number) =>
+  `The Decider answers "${kind}" by itself from now on: it answered ${agreed} of ${total} such questions like you. You can pause it in the Decision Box.`
 
 /** What the Decider answers, read from its JSON block. */
 export interface DeciderAnswer {
@@ -470,12 +488,15 @@ End with this JSON block and nothing after it. When the message asks or offers n
 \`\`\``
 
 /** What the Decider is asked about the end of a turn. */
-export function deciderNextRequest(asked: string, said: string): string {
+export function deciderNextRequest(asked: string, said: string, lessons: string[] = []): string {
   return [
     `What the user asked for in this turn:\n${asked}`,
     `The agent ended its turn with this message:\n${said}`,
+    taught(lessons),
     'The notes are in .context: task/brief.md, task/progress.md and task/conversation.md for this task, project/decisions.md, project/tasks.md, project/memory.md and project/rules.md for the project.',
-  ].join('\n\n')
+  ]
+    .filter(Boolean)
+    .join('\n\n')
 }
 
 /** One thing the agent asked or offered at the end of its turn, as the Decider answers it. */

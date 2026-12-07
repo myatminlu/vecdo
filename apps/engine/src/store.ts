@@ -13,8 +13,10 @@ import {
   type ChatStatus,
   type Check,
   DECIDER_DEFAULTS,
+  type DeciderLesson,
   type DeciderRun,
-  type DeciderTopic,
+  DeciderTopic,
+  type DeciderTopicState,
   type Decision,
   type Effort,
   type Family,
@@ -37,7 +39,9 @@ import {
   allowedCommands,
   chats,
   costs,
+  deciderLessons,
   deciderRuns,
+  deciderTopics,
   decisions,
   events,
   keyAllowances,
@@ -875,6 +879,84 @@ export class Store {
       for (const item of items ?? []) if (item.agreed !== null) add(item.topic, item.agreed)
     }
     return counts
+  }
+
+  addLesson(lesson: Omit<DeciderLesson, 'createdAt'>): DeciderLesson {
+    const row = { ...lesson, createdAt: Date.now() }
+    this.#db.insert(deciderLessons).values(row).run()
+    return row
+  }
+
+  /** What the Decider has learned, the newest first. With a project: those of it and of every project. */
+  listLessons(projectId?: string, limit = 500): DeciderLesson[] {
+    return this.#db
+      .select({
+        id: deciderLessons.id,
+        projectId: deciderLessons.projectId,
+        text: deciderLessons.text,
+        runId: deciderLessons.runId,
+        createdAt: deciderLessons.createdAt,
+      })
+      .from(deciderLessons)
+      .where(
+        and(
+          isNull(deciderLessons.removedAt),
+          projectId === undefined
+            ? undefined
+            : or(isNull(deciderLessons.projectId), eq(deciderLessons.projectId, projectId)),
+        ),
+      )
+      .orderBy(desc(deciderLessons.createdAt))
+      .limit(limit)
+      .all()
+  }
+
+  forgetLesson(id: string): void {
+    const { changes } = this.#db
+      .update(deciderLessons)
+      .set({ removedAt: Date.now() })
+      .where(and(eq(deciderLessons.id, id), isNull(deciderLessons.removedAt)))
+      .run()
+    if (changes === 0) throw new RequestError('not_found', 'There is no such lesson')
+  }
+
+  /** Each kind of question: how often the Decider answered like the user, since when it answers it, and whether paused. */
+  topicStates(): DeciderTopicState[] {
+    const counts = this.agreementByTopic()
+    const rows = new Map(
+      this.#db
+        .select()
+        .from(deciderTopics)
+        .all()
+        .map((row) => [row.topic, row]),
+    )
+    return DeciderTopic.options.map((topic) => ({
+      topic,
+      ...(counts.get(topic) ?? { agreed: 0, total: 0 }),
+      earnedAt: rows.get(topic)?.earnedAt ?? null,
+      paused: rows.get(topic)?.paused ?? false,
+    }))
+  }
+
+  /** The Decider answers a kind of question by itself from now on. Returns whether that is new. */
+  markEarned(topic: DeciderTopic): boolean {
+    const known = this.#db.select().from(deciderTopics).where(eq(deciderTopics.topic, topic)).get()
+    if (known?.earnedAt) return false
+    this.#db
+      .insert(deciderTopics)
+      .values({ topic, earnedAt: Date.now() })
+      .onConflictDoUpdate({ target: deciderTopics.topic, set: { earnedAt: Date.now() } })
+      .run()
+    return true
+  }
+
+  pauseTopic(topic: DeciderTopic, paused: boolean): DeciderTopicState {
+    this.#db
+      .insert(deciderTopics)
+      .values({ topic, paused })
+      .onConflictDoUpdate({ target: deciderTopics.topic, set: { paused } })
+      .run()
+    return this.topicStates().find((state) => state.topic === topic) as DeciderTopicState
   }
 
   /** The project that a chat works in. */

@@ -210,9 +210,11 @@ test('turned on, it goes on in the place of the user with what it has learned, a
     ]),
   )
   expect(told.at(-1)?.text).toContain('2. Buy GitHub Pro for branch protection: the user decides this one')
-  expect(notices(events)[0]).toBe(
+  // It says once that it answers merging by itself from now on, and what it leaves to the user.
+  expect(notices(events)).toEqual([
+    'The Decider answers "Merging into other branches" by itself from now on: it answered 0 of 0 such questions like you. You can pause it in the Decision Box.',
     'The Decider leaves this to you:\n- Buy GitHub Pro for branch protection: it would answer "not now", but production, deleting, money and access are always yours.\n- Delete the merged branches: it would answer "yes", but it is about something that may be hard to undo or may cost money.',
-  )
+  ])
 })
 
 test('what the council leaves open about a big thing goes to the user, and nothing goes on', async () => {
