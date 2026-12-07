@@ -763,7 +763,10 @@ test('/skills and /mcp show what every agent gets', async () => {
   const { open, connect } = await setup()
   const { sees, send } = await open()
   await send('/skills')
-  await sees(/For all projects, in ~\/.agents\/skills:\s+review {2}Reviews a change\./)
+  // In one column with the names of the skills Vecdo brings along.
+  await sees(
+    /Brought along by Vecdo:\s+bug-fixing .*For all projects, in ~\/.agents\/skills:\s+review +Reviews a change\./s,
+  )
   await send('/mcp')
   await sees('No MCP servers yet. Every agent on every account gets the tools of the ones you add:')
   const notes = fileURLToPath(new URL('../../engine/test/fakes/notes-mcp.mjs', import.meta.url))

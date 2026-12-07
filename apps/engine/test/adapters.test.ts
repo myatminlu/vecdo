@@ -106,7 +106,9 @@ test.each(['claude', 'antigravity'] as const)('%s: the skills of the user and of
   const { account, workspace, say } = await setup()
   mkdirSync(join(workspace.path, '.agents/skills/release'), { recursive: true })
   writeFileSync(join(workspace.path, '.agents/skills/release/SKILL.md'), '---\nname: release\n---\n')
-  expect((await say(await account(family, 'one'), 'skills')).text).toBe('release review')
+  // Vecdo's own come along, as for every agent.
+  const own = 'bug-fixing code-implementation code-quality-check decision-making'
+  expect((await say(await account(family, 'one'), 'skills')).text).toBe(`${own} release review`)
 })
 
 test.each(['claude', 'codex'] as const)('%s: a second account continues the conversation, and back', async (family) => {

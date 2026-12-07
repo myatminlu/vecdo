@@ -1,38 +1,79 @@
-import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs'
-import { join } from 'node:path'
+import { createHash } from 'node:crypto'
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  renameSync,
+  rmSync,
+  statSync,
+  symlinkSync,
+} from 'node:fs'
+import { basename, join } from 'node:path'
+import { fileURLToPath } from 'node:url'
 import type { Skill } from '@vecdo/protocol'
 
 /**
  * Skills follow the open format of agentskills.io: a folder with a `SKILL.md`. Those of the user are in one folder for
- * all projects, those of a project in `.agents/skills` of its repository. Every adapter shows both to its CLI.
+ * all projects, those of a project in `.agents/skills` of its repository, and Vecdo brings some along. Every adapter
+ * shows them to its CLI.
  */
 export interface SkillFolders {
   user: string | null
   project: string | null
+  /** Those Vecdo brings along that the user has not turned off and has no skill of the same name for: links to them. */
+  builtin: string | null
 }
+
+/** The skills Vecdo brings along, next to its sources. */
+export const BUILTIN = fileURLToPath(new URL('../skills/', import.meta.url))
 
 const PROJECT_FOLDER = '.agents/skills'
 const DESCRIPTION_LENGTH = 1_024
 
 export class Skills {
   readonly #user: string | null
+  readonly #builtin: string
+  readonly #linkDir: string | null
+  readonly #off: () => string[]
 
-  /** `user` is the folder with the skills of the user, usually `~/.agents/skills`. */
-  constructor(user: string | null) {
+  /**
+   * `user` is the folder with the skills of the user, usually `~/.agents/skills`. `linkDir` is where the folders of links
+   * to the skills Vecdo brings along are made; without it they are left out. `off` says which of them the user turned off.
+   */
+  constructor(
+    user: string | null,
+    { builtin = BUILTIN, linkDir = null as string | null, off = (): string[] => [] } = {},
+  ) {
     this.#user = user
+    this.#builtin = builtin
+    this.#linkDir = linkDir
+    this.#off = off
   }
 
   /** The folders that exist, for a workspace or a repository. */
   folders(root: string): SkillFolders {
     const project = join(root, PROJECT_FOLDER)
-    return { user: this.#user && isFolder(this.#user) ? this.#user : null, project: isFolder(project) ? project : null }
+    const own = {
+      user: this.#user && isFolder(this.#user) ? this.#user : null,
+      project: isFolder(project) ? project : null,
+    }
+    const taken = new Set(
+      [own.user, own.project].flatMap((folder) => (folder ? skillsIn(folder, 'user') : [])).map(({ name }) => name),
+    )
+    return { ...own, builtin: this.#builtinFolder(taken) }
   }
 
-  /** The skills of the user, and those of the repository when there is one. A skill of the project wins. */
+  /**
+   * The skills Vecdo brings along, also those turned off, those of the user, and those of the repository when there is
+   * one. Of the same name, the user's wins over Vecdo's, and the project's over both.
+   */
   list(root: string | null): Skill[] {
     const { user, project } = root ? this.folders(root) : { user: this.folders('/').user, project: null }
     const all = new Map<string, Skill>()
     for (const [scope, folder] of [
+      ['builtin', isFolder(this.#builtin) ? this.#builtin : null],
       ['user', user],
       ['project', project],
     ] as const) {
@@ -40,7 +81,35 @@ export class Skills {
     }
     return [...all.values()].sort((a, b) => a.name.localeCompare(b.name))
   }
+
+  /** A folder of links to the skills Vecdo brings along that count now. The same choice gives the same folder. */
+  #builtinFolder(taken: Set<string>): string | null {
+    if (!this.#linkDir || !isFolder(this.#builtin)) return null
+    const off = new Set(this.#off())
+    const chosen = skillsIn(this.#builtin, 'builtin').filter(({ name }) => !off.has(name) && !taken.has(name))
+    if (chosen.length === 0) return null
+    const names = chosen.map(({ path }) => basename(path)).sort()
+    const key = createHash('sha256')
+      .update(JSON.stringify([this.#builtin, names]))
+      .digest('hex')
+      .slice(0, 16)
+    const folder = join(this.#linkDir, key)
+    if (isFolder(folder)) return folder
+    // Made aside and moved in one step, so that a turn that starts at the same time never sees half of it.
+    mkdirSync(this.#linkDir, { recursive: true, mode: 0o700 })
+    const making = mkdtempSync(join(this.#linkDir, '.making-'))
+    for (const name of names) symlinkSync(join(this.#builtin, name), join(making, name))
+    try {
+      renameSync(making, folder)
+    } catch {
+      rmSync(making, { recursive: true, force: true }) // made by another turn meanwhile
+    }
+    return folder
+  }
 }
+
+/** The skills in a folder, for those who cannot be shown a folder, like Codex. */
+export const skillsOf = (folder: string | null): Skill[] => (folder ? skillsIn(folder, 'builtin') : [])
 
 function skillsIn(folder: string, scope: Skill['scope']): Skill[] {
   return readdirSync(folder).flatMap((name) => {

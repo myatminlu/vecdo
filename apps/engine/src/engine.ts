@@ -98,7 +98,8 @@ export async function startEngine(
   const backups = new Backups(join(dataDir, 'backups'))
   const workspaces = new Workspaces(store, backups, join(dataDir, 'workspaces'), join(dataDir, 'folders'), dataDir)
   const context = new Context(store, join(dataDir, 'context'))
-  const skills = new Skills(userSkills)
+  // Vecdo's own skills come along for every agent, unless the user turned them off or has one of the same name.
+  const skills = new Skills(userSkills, { linkDir: join(dataDir, 'skills'), off: () => store.getSettings().skillsOff })
   const mcp = new McpServers({
     ...{ store, secrets, adapters, openBrowser, guard, folder: join(dataDir, 'mcp') },
     callbackUrl: () => hub.callbackUrl,

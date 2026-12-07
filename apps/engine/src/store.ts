@@ -162,6 +162,7 @@ export class Store {
       goOnAtReset: true,
       goOnAfterRestart: true,
       keepAwake: true,
+      skillsOff: [],
       reviewer: null,
       cliPaths: {},
       askBefore: ASK_BEFORE,

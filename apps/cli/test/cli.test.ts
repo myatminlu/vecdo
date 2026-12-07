@@ -192,15 +192,24 @@ test('mistakes are explained in one line', async () => {
 
 test('the skills and the MCP servers that every agent gets', async () => {
   const { folder, repository, vecdo } = setup()
-  expect((await vecdo('skills')).output).toContain('No skills yet. Put them in ~/.agents/skills')
+  // Only those Vecdo brings along at first.
+  const own = (await vecdo('skills')).output
+  expect(own).toContain('Brought along by Vecdo:\n  bug-fixing')
+  expect(own).toContain('vecdo skills off <name>')
+  const off = (await vecdo('skills', 'off', 'bug-fixing')).output
+  expect(off).toMatch(/bug-fixing +off/)
+  expect((await vecdo('skills', 'on', 'bug-fixing')).output).not.toMatch(/bug-fixing +off/)
+  expect((await vecdo('skills', 'off', 'review')).output).toContain('Vecdo brings no skill "review"')
   const skill = (where: string, name: string) => {
     mkdirSync(join(where, name), { recursive: true })
     writeFileSync(join(where, name, 'SKILL.md'), `---\nname: ${name}\ndescription: How to ${name}.\n---\n`)
   }
   skill(join(folder, '.agents/skills'), 'review')
   skill(join(repository, '.agents/skills'), 'release')
-  expect((await vecdo('skills')).output).toBe(
-    'For all projects, in ~/.agents/skills:\n  review   How to review.\nFor this project, in .agents/skills:\n  release  How to release.\n',
+  // The names stand in one column with those of Vecdo, the longest of which is code-implementation.
+  const row = (name: string, about: string) => `  ${name.padEnd('code-implementation'.length)}  ${about}`
+  expect((await vecdo('skills')).output).toContain(
+    `For all projects, in ~/.agents/skills:\n${row('review', 'How to review.')}\nFor this project, in .agents/skills:\n${row('release', 'How to release.')}\n`,
   )
 
   expect((await vecdo('mcp')).output).toContain('No MCP servers yet.')

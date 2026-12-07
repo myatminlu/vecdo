@@ -310,8 +310,8 @@ const hubConfig = (url: string) => ({
  * With only the project settings, Claude reads skills from `.claude/skills` of the repository and of every `--add-dir`
  * folder. Each folder of skills gets a folder of ours with such a link in it.
  */
-function showSkills(linkDir: string, { user, project }: SkillFolders): string[] {
-  return [user, project].flatMap((skills) => {
+function showSkills(linkDir: string, { builtin, user, project }: SkillFolders): string[] {
+  return [builtin, user, project].flatMap((skills) => {
     if (!skills) return []
     const folder = join(linkDir, createHash('sha256').update(skills).digest('hex').slice(0, 16))
     const link = join(folder, '.claude', 'skills')
