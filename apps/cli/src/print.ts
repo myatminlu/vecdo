@@ -109,7 +109,7 @@ export function printAccounts(accounts: Account[], notes: Map<string, string>): 
 const short = (text: string, length: number) => (text.length > length ? `${text.slice(0, length - 1)}…` : text)
 
 /** The skills, those for all projects first. Plain lines, for the terminal and the screen. */
-export function describeSkills(skills: Skill[]): string[] {
+export function describeSkills(skills: Skill[], off: string[] = []): string[] {
   if (skills.length === 0) {
     return ['No skills yet. Put them in ~/.agents/skills, or in .agents/skills of a repository.']
   }
@@ -117,12 +117,18 @@ export function describeSkills(skills: Skill[]): string[] {
   const group = (scope: Skill['scope'], title: string) => {
     const some = skills.filter((skill) => skill.scope === scope)
     if (some.length === 0) return []
-    const lines = some.map(({ name, description }) => `  ${name.padEnd(width)}  ${short(description, 80)}`)
+    const lines = some.map(({ name, description }) =>
+      off.includes(name) ? dim(`  ${name.padEnd(width)}  off`) : `  ${name.padEnd(width)}  ${short(description, 80)}`,
+    )
     return [title, ...lines]
   }
   return [
+    ...group('builtin', 'Brought along by Vecdo:'),
     ...group('user', 'For all projects, in ~/.agents/skills:'),
     ...group('project', 'For this project, in .agents/skills:'),
+    ...(skills.some(({ scope }) => scope === 'builtin')
+      ? [dim("Turn one of Vecdo's off or on: vecdo skills off <name>, vecdo skills on <name>")]
+      : []),
   ]
 }
 

@@ -45,7 +45,19 @@ export function SkillsPage({ state, data }: { state: EngineState; data: EngineDa
     }
   }, [client, data.projects])
 
-  const skills = [...(data.skills ?? []).map((skill) => ({ project: null as string | null, skill })), ...projectSkills]
+  // Vecdo's own first, then those for all projects, then those of each project.
+  const order = { builtin: 0, user: 1, project: 2 }
+  const skills = [
+    ...(data.skills ?? []).map((skill) => ({ project: null as string | null, skill })),
+    ...projectSkills,
+  ].toSorted((a, b) => order[a.skill.scope] - order[b.skill.scope])
+  /** One of Vecdo's own skills, on or off for every agent. */
+  const turnSkill = (name: string, on: boolean) => {
+    const others = (data.settings?.skillsOff ?? []).filter((other) => other !== name)
+    client
+      .request('settings.set', { skillsOff: on ? others : [...others, name] })
+      .catch((error: unknown) => setProblem(messageOf(error)))
+  }
 
   return (
     <div className={page.page}>
@@ -109,8 +121,18 @@ export function SkillsPage({ state, data }: { state: EngineState; data: EngineDa
             <SettingsRow
               key={skill.path}
               name={skill.name}
-              detail={skill.description}
-              control={<FixedValue>{project ?? 'All projects'}</FixedValue>}
+              detail={skill.scope === 'builtin' ? `Built-in · ${skill.description}` : skill.description}
+              control={
+                skill.scope === 'builtin' && data.settings ? (
+                  <Toggle
+                    on={!data.settings.skillsOff.includes(skill.name)}
+                    label={`Give agents ${skill.name}`}
+                    onChange={(on) => turnSkill(skill.name, on)}
+                  />
+                ) : (
+                  <FixedValue>{project ?? 'All projects'}</FixedValue>
+                )
+              }
             />
           ))}
           {!allSkills && skills.length > FEW_SKILLS && (

@@ -143,7 +143,8 @@ ${bold('vecdo')}: run coding agents on all your accounts
   vecdo checks auto                       find them in the repository again
   vecdo checks off                        run none
 
-  vecdo skills                            the skills every agent sees, from ~/.agents/skills and the repository
+  vecdo skills                            the skills every agent sees: Vecdo's own, ~/.agents/skills and the repository
+  vecdo skills off <name>                 an agent does not get this skill that Vecdo brings along. On: it does again
   vecdo mcp                               the MCP servers whose tools every agent gets
   vecdo mcp add <name> -- <command>       a server that is a program, like: vecdo mcp add browser -- npx -y chrome-devtools-mcp@latest
   vecdo mcp add <name> --url <address>    a server elsewhere. With --header "Name: value" for a key, kept in the keychain
@@ -535,11 +536,25 @@ const commands: Record<string, (client: EngineClient, args: string[]) => Promise
     for (const line of describeChecks(result)) console.log(line)
   },
 
-  async skills(client) {
+  async skills(client, [action, name]) {
     // In a folder that is not a repository, only those for all projects.
     const project = await projectAt(client, options.project ?? '.').catch(() => null)
     const skills = await client.request('skill.list', project ? { projectId: project.id } : {})
-    for (const line of describeSkills(skills)) console.log(line)
+    let { skillsOff } = await client.request('settings.get', {})
+    if (action === 'off' || action === 'on') {
+      if (!skills.some((skill) => skill.scope === 'builtin' && skill.name === name))
+        throw new Error(
+          `Vecdo brings no skill "${name ?? ''}". It brings: ${skills
+            .filter((s) => s.scope === 'builtin')
+            .map((s) => s.name)
+            .join(', ')}`,
+        )
+      const others = skillsOff.filter((other) => other !== name)
+      skillsOff = (
+        await client.request('settings.set', { skillsOff: action === 'off' ? [...others, name as string] : others })
+      ).skillsOff
+    } else if (action) throw new Error('Say "vecdo skills", "vecdo skills off <name>" or "vecdo skills on <name>".')
+    for (const line of describeSkills(skills, skillsOff)) console.log(line)
   },
 
   async mcp(client, [action, name, ...command]) {

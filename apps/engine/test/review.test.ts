@@ -235,7 +235,7 @@ test('reviews are on at first, and only a login can review', async () => {
   const { client, reviewerId } = await setup(worker)
   expect(await client.request('settings.get', {})).toEqual({
     ...{ autoSwitch: false, review: true, reviewer: null, cliPaths: {} },
-    ...{ goOnAtReset: true, goOnAfterRestart: true, keepAwake: true },
+    ...{ goOnAtReset: true, goOnAfterRestart: true, keepAwake: true, skillsOff: [] },
     ...{ askBefore: { push: true, publish: true, branch: false }, answerAfter: null },
     ...{ lastUsed: {}, modelOrder: [], menuModels: [], defaults: {}, decider: DECIDER_DEFAULTS },
   })

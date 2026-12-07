@@ -99,6 +99,13 @@ const sections = ({ all, project, style }: Rules) => [
   style && `## How to talk to the user\n${style}`,
 ]
 
+/** For an agent whose CLI cannot be shown a folder of skills: the skills of Vecdo, and where they are. */
+export function builtinSkills(skills: { name: string; description: string; path: string }[]): string {
+  if (skills.length === 0) return ''
+  const list = skills.map(({ name, description, path }) => `- ${name}: ${description} (${path}/SKILL.md)`).join('\n')
+  return `\n\n# Skills of Vecdo\nWhen a task fits one of these, read its SKILL.md first and follow it, like your other skills. A skill of the repository or of your own with the same name wins.\n${list}`
+}
+
 // ---- What stands in front of a message ----
 
 const note = (text: string) => `(${text})\n\n`

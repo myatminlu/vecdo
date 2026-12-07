@@ -23,8 +23,10 @@ import { cleanEnv, detectCli, findCli, runLogin } from '../agent-process.ts'
 import { PICTURES } from '../attachments.ts'
 import type { Guard } from '../guard.ts'
 import { HUB_NAME, toolTitle } from '../hub.ts'
+import { builtinSkills } from '../instructions.ts'
 import { type Json, RpcProcess } from '../rpc-process.ts'
 import { withoutShell, withoutWay } from '../shell.ts'
+import { skillsOf } from '../skills.ts'
 import { textsOf } from './servers.ts'
 import { TextBlocks } from './text.ts'
 
@@ -288,7 +290,8 @@ async function* follow(
     const options = {
       cwd: input.cwd,
       model: input.model,
-      developerInstructions: input.instructions,
+      // Codex finds skills only in its own folders, so it hears where Vecdo's are.
+      developerInstructions: input.instructions + builtinSkills(skillsOf(input.skills.builtin)),
       // The guard protects the files. Its sandbox and the one of Codex cannot be used together.
       sandbox: 'danger-full-access',
       // Codex asks us before commands. With the other policies it does not, when there is no sandbox of its own.

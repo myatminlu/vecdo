@@ -32,7 +32,10 @@ try {
       if (existsSync(join(root, folder, name, 'package.json'))) copy(join(folder, name, 'package.json'))
     }
   }
-  for (const part of ['apps/engine/src', 'apps/engine/drizzle', 'packages/protocol/src', 'packages/client/src'])
+  for (const part of [
+    ...['apps/engine/src', 'apps/engine/drizzle', 'apps/engine/skills'],
+    ...['packages/protocol/src', 'packages/client/src'],
+  ])
     copy(part)
   copy('apps/desktop/out')
   run('pnpm', ['install', '--prod', '--frozen-lockfile', '--offline', '--filter', '@vecdo/desktop...'], stage)

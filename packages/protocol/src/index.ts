@@ -753,6 +753,8 @@ export const Settings = z.object({
   goOnAfterRestart: z.boolean(),
   /** While agents work, or a task waits for a limit, the computer does not go to sleep by itself. */
   keepAwake: z.boolean(),
+  /** The skills Vecdo brings along that the user turned off, by name. */
+  skillsOff: z.array(z.string().min(1)).max(100),
   /**
    * Who reviews. `null`: the account and the model of the agent that did the work. Another agent reviews better, but it
    * is only used when the user has chosen it.
@@ -996,8 +998,11 @@ export type ContextFile = z.infer<typeof ContextFile>
 export const Skill = z.object({
   name: z.string(),
   description: z.string(),
-  /** `user`: for all projects, in `~/.agents/skills`. `project`: in `.agents/skills` of the repository. */
-  scope: z.enum(['user', 'project']),
+  /**
+   * `builtin`: one that Vecdo brings along. `user`: for all projects, in `~/.agents/skills`. `project`: in
+   * `.agents/skills` of the repository.
+   */
+  scope: z.enum(['builtin', 'user', 'project']),
   /** The folder with its `SKILL.md`. */
   path: z.string(),
 })

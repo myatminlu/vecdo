@@ -58,7 +58,7 @@ const account = (fields: Partial<Account>): Account => ({
 
 const settings = (fields: Partial<Settings> = {}): Settings => ({
   ...{ autoSwitch: false, review: false, reviewer: null, cliPaths: {} },
-  ...{ goOnAtReset: true, goOnAfterRestart: true, keepAwake: true },
+  ...{ goOnAtReset: true, goOnAfterRestart: true, keepAwake: true, skillsOff: [] },
   ...{ askBefore: { push: true, publish: true, branch: false }, answerAfter: null },
   ...{ lastUsed: {}, modelOrder: [], menuModels: [], defaults: {}, decider: DECIDER_DEFAULTS },
   ...fields,

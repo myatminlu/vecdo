@@ -326,7 +326,7 @@ export class Decider {
     return {
       ...{ account: this.#store.getAccount(by.accountId), model: by.model, effort: null, key: null, session: null },
       ...{ instructions, withoutConversation: '', attachments: [], text },
-      ...{ cwd, writable: [], readOnly: true, skills: { user: null, project: null }, hub: null },
+      ...{ cwd, writable: [], readOnly: true, skills: { user: null, project: null, builtin: null }, hub: null },
       ask: async () => 'Do not ask. Decide yourself and say in your answer what you assumed.',
       permit: async (command: string) =>
         concernsOf(command, cwd).length === 0

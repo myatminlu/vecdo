@@ -80,7 +80,8 @@ export class AntigravityAdapter implements AgentAdapter {
       const hub = input.hub && {
         mcpServers: { [HUB_NAME]: { url: input.hub.url, headers: { Authorization: `Bearer ${input.hub.token}` } } },
       }
-      const skills = input.skills.user ? { entries: [{ path: input.skills.user }] } : null
+      const folders = [input.skills.builtin, input.skills.user].filter((folder) => folder !== null)
+      const skills = folders.length > 0 ? { entries: folders.map((path) => ({ path })) } : null
       writeOrRemove(join(folder, 'config', 'mcp_config.json'), hub)
       writeOrRemove(join(folder, 'config', 'skills.json'), skills)
       const command = [...this.#cli(), '--settings', JSON.stringify(SETTINGS), 'acp', '--gemini-dir', folder]
