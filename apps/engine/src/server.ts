@@ -26,6 +26,7 @@ import type { Decisions } from './decisions.ts'
 import type { Importer } from './importer.ts'
 import type { McpServers } from './mcp-servers.ts'
 import type { Runner } from './runner.ts'
+import type { Service } from './service.ts'
 import type { Skills } from './skills.ts'
 import type { Store } from './store.ts'
 import type { Terminals, Viewer } from './terminals.ts'
@@ -54,6 +55,7 @@ interface Parts {
   importer: Importer
   terminals: Terminals
   attachments: Attachments
+  service: Service
   addAccount(params: Params<'account.add'>): Promise<Account>
   changeAccount(params: Params<'account.change'>): Promise<Account>
   removeAccount(params: Params<'account.remove'>): Promise<Result<'account.remove'>>
@@ -110,8 +112,20 @@ class Connection implements Viewer {
   #watching = false
 
   constructor(socket: WebSocket, engine: Parts, token: string) {
-    const { store, context, decisions, decider, runner, workspaces, skills, mcp, importer, terminals, attachments } =
-      engine
+    const {
+      store,
+      context,
+      decisions,
+      decider,
+      runner,
+      workspaces,
+      skills,
+      mcp,
+      importer,
+      terminals,
+      attachments,
+      service,
+    } = engine
     const { addAccount, changeAccount, removeAccount, separateAccount } = engine
     this.#socket = socket
     this.#store = store
@@ -195,6 +209,8 @@ class Connection implements Viewer {
       'checks.get': ({ projectId }) => runner.checks(projectId),
       'checks.set': ({ projectId, checks }) => runner.setChecks(projectId, checks),
       'skill.list': ({ projectId }) => skills.list(projectId ? store.getProject(projectId).path : null),
+      'service.get': () => service.get(),
+      'service.set': ({ on }) => service.set(on),
       'mcp.list': () => mcp.list(),
       'mcp.add': (params) => mcp.add(params),
       'mcp.found': () => mcp.found(),

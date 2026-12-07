@@ -1163,6 +1163,12 @@ export const methods = {
    */
   'engine.status': { params: z.object({}), result: z.object({ running: z.int().min(0) }) },
   'settings.get': { params: z.object({}), result: Settings },
+  /** Whether the engine starts when the user logs in, and again after a crash, which this system may not offer. */
+  'service.get': { params: z.object({}), result: z.object({ supported: z.boolean(), on: z.boolean() }) },
+  'service.set': {
+    params: z.object({ on: z.boolean() }),
+    result: z.object({ supported: z.boolean(), on: z.boolean() }),
+  },
   /** Only what changes. Of the Decider too, so that one choice leaves the others as they are. */
   'settings.set': {
     params: Settings.partial().extend({ decider: DeciderSettings.partial().optional() }),

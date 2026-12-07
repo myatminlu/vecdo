@@ -1,5 +1,6 @@
 import { homedir } from 'node:os'
 import { join } from 'node:path'
+import { fileURLToPath } from 'node:url'
 import { APP } from '@vecdo/protocol'
 import { AntigravityAdapter } from './adapters/antigravity.ts'
 import { ClaudeAdapter } from './adapters/claude.ts'
@@ -8,6 +9,7 @@ import { echoAdapter } from './adapters/echo.ts'
 import { dataDir } from './data-dir.ts'
 import { startEngine } from './engine.ts'
 import { hostGuard } from './guard.ts'
+import { hostService } from './service.ts'
 
 const guard = hostGuard()
 const adapters = {
@@ -16,12 +18,28 @@ const adapters = {
   antigravity: new AntigravityAdapter({ guard, rootDir: join(dataDir, 'antigravity') }),
   echo: echoAdapter(),
 }
+// As a service of the user's session it starts the same way, with what it needs to find the CLIs.
+const service = hostService({
+  command: [process.execPath, fileURLToPath(import.meta.url)],
+  env: Object.fromEntries(
+    ['PATH', 'VECDO_HOME', 'VECDO_NODE'].flatMap((name) => (process.env[name] ? [[name, process.env[name]]] : [])),
+  ),
+  log: join(dataDir, 'engine.log'),
+})
 // The same folder that Codex reads itself, and that `npx skills` fills.
 const engine = await startEngine(dataDir, adapters, {
   userSkills: join(homedir(), '.agents', 'skills'),
   guard,
   defaultLogins: true,
   titles: true,
+  service,
+}).catch((error: Error) => {
+  // Started by the session while one runs already, like one that the app started: that one goes on.
+  if (/Another engine is already using/.test(error.message)) {
+    console.log(error.message)
+    process.exit(0)
+  }
+  throw error
 })
 console.log(`${APP.name} engine is listening on ${engine.url}, data in ${dataDir}`)
 

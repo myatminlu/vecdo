@@ -301,7 +301,10 @@ ${change}`
 }
 
 /** What goes on while the user is away, one line each. */
-export function describeNonstop({ goOnAtReset, goOnAfterRestart, keepAwake }: Settings): string[] {
+export function describeNonstop(
+  { goOnAtReset, goOnAfterRestart, keepAwake }: Settings,
+  service: { supported: boolean; on: boolean },
+): string[] {
   return [
     goOnAtReset
       ? 'A task that a limit stopped goes on with the same login when the limit resets. Never with an API key.'
@@ -312,7 +315,14 @@ export function describeNonstop({ goOnAtReset, goOnAfterRestart, keepAwake }: Se
     keepAwake
       ? 'The computer stays awake while agents work or wait for a limit, unless its lid is closed.'
       : 'The computer may go to sleep while agents work.',
-    dim('Change it: vecdo nonstop reset, restart or awake, with on or off'),
+    ...(service.supported
+      ? [
+          service.on
+            ? 'Vecdo starts when you log in, and again after a crash.'
+            : 'Vecdo starts when you open it or use vecdo. To start it with the computer: vecdo nonstop login on',
+        ]
+      : []),
+    dim('Change it: vecdo nonstop reset, restart, awake or login, with on or off'),
   ]
 }
 

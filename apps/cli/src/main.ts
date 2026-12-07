@@ -126,6 +126,7 @@ ${bold('vecdo')}: run coding agents on all your accounts
   vecdo nonstop reset off                 a task that a limit stopped waits for you. On: it goes on when the limit resets
   vecdo nonstop restart off               a task that a shutdown cut off waits for you. On: it goes on when Vecdo runs again
   vecdo nonstop awake off                 the computer may sleep while agents work or wait. On: it stays awake
+  vecdo nonstop login on                  Vecdo starts when you log in, and again after a crash. Off: when you use it
   vecdo decider                           whether the Decider answers the questions of agents the way you would
   vecdo decider learn                     it answers only for itself, and shows its answer after yours
   vecdo decider on                        it answers what it has learned from you, and advises you on the rest
@@ -467,11 +468,16 @@ const commands: Record<string, (client: EngineClient, args: string[]) => Promise
   async nonstop(client, [what, value]) {
     const keys = { reset: 'goOnAtReset', restart: 'goOnAfterRestart', awake: 'keepAwake' } as const
     if (what) {
-      if (!Object.hasOwn(keys, what) || (value !== 'on' && value !== 'off'))
-        throw new Error('Say "vecdo nonstop reset off", "restart off" or "awake off", or "on".')
-      await client.request('settings.set', { [keys[what as keyof typeof keys]]: value === 'on' })
+      if (!(Object.hasOwn(keys, what) || what === 'login') || (value !== 'on' && value !== 'off'))
+        throw new Error('Say "vecdo nonstop reset off", "restart off", "awake off" or "login on", or the other.')
+      if (what === 'login') await client.request('service.set', { on: value === 'on' })
+      else await client.request('settings.set', { [keys[what as keyof typeof keys]]: value === 'on' })
     }
-    for (const line of describeNonstop(await client.request('settings.get', {}))) console.log(line)
+    const [settings, service] = await Promise.all([
+      client.request('settings.get', {}),
+      client.request('service.get', {}),
+    ])
+    for (const line of describeNonstop(settings, service)) console.log(line)
   },
 
   async decider(client, [action, value, model]) {
