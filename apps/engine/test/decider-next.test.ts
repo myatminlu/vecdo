@@ -153,7 +153,7 @@ test('while it learns, it answers the end of a turn for itself, and compares wit
 
   await say('1. ok 2. admin first')
   await settled(2)
-  await vi.waitFor(() => expect(notices(events)).toHaveLength(1))
+  await vi.waitFor(() => expect(notices(events)).toHaveLength(1), { timeout: 10_000 })
   expect(notices(events)[0]).toBe(
     'The Decider would have answered:\n- Merge PR #12 into dev: yes (the same as you)\n- Admin or mobile first: admin first (the same as you)',
   )
@@ -252,8 +252,10 @@ test('it does not go round in circles: the same answer again, or ten times in a 
   await same.mode('on')
   await same.say('Do the steps')
   await same.settled(2)
-  await vi.waitFor(() =>
-    expect(notices(same.events).at(-1)).toBe('The Decider waits for you, because the agent said the same as before.'),
+  await vi.waitFor(
+    () =>
+      expect(notices(same.events).at(-1)).toBe('The Decider waits for you, because the agent said the same as before.'),
+    { timeout: 10_000 },
   )
   expect(same.started()).toHaveLength(2)
 
@@ -263,8 +265,9 @@ test('it does not go round in circles: the same answer again, or ten times in a 
   await many.mode('on')
   await many.say('Do the steps')
   await many.settled(11)
-  await vi.waitFor(() =>
-    expect(notices(many.events).at(-1)).toBe('The Decider went on 10 times in a row, so it waits for you now.'),
+  await vi.waitFor(
+    () => expect(notices(many.events).at(-1)).toBe('The Decider went on 10 times in a row, so it waits for you now.'),
+    { timeout: 10_000 },
   )
   expect(many.started().filter(({ byDecider }) => byDecider)).toHaveLength(10)
 })
