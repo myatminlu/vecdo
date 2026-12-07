@@ -42,7 +42,7 @@ import type { Guard } from '../guard.ts'
 import { HUB_NAME, toolTitle } from '../hub.ts'
 import { withoutWay } from '../shell.ts'
 import type { SkillFolders } from '../skills.ts'
-import { readJson, serversOf } from './servers.ts'
+import { onlyReads, readJson, serversOf } from './servers.ts'
 import { TextBlocks } from './text.ts'
 
 interface Options {
@@ -56,8 +56,6 @@ interface Options {
 }
 
 const QUESTION_TOOL = 'AskUserQuestion'
-/** The tools of a server the CLI connects to itself that only read, by their names, which run without asking. */
-const READING = /^(get|list|search|read|find|whoami)(_|$)/
 const STOP_GRACE_MS = 5_000
 const CHECK_TIMEOUT_MS = 20_000
 const TOKEN_VARIABLE = 'VECDO_HUB_TOKEN'
@@ -535,7 +533,7 @@ async function answerRequest({ request_id, request }: ControlRequest, { ask, per
   } else {
     // A tool of a server it connects to itself: those that only read run, the others ask, like the hub's.
     const [, server, tool] = /^mcp__(.+?)__(.+)$/.exec(tool_name) ?? []
-    if (server && tool && direct.some(({ name }) => name === server) && !READING.test(tool)) {
+    if (server && tool && direct.some(({ name }) => name === server) && !onlyReads(tool)) {
       const permission = await useTool(server, tool, input)
       if (!permission.allowed) response = { behavior: 'deny', message: permission.message }
     }

@@ -24,6 +24,11 @@ if (process.argv[2] === 'login') {
   writeFileSync(join(home, 'signed-in'), '')
   process.exit(0)
 }
+// The sign-in to a server it connects to itself, which keeps what it was given.
+if (process.argv[2] === 'mcp' && process.argv[3] === 'login') {
+  writeFileSync(join(home, 'mcp-login'), process.argv.slice(4).join(' '))
+  process.exit(0)
+}
 
 const asked = new Map()
 const askUs = (method, params, then) => {
@@ -143,6 +148,41 @@ const methods = {
           const approval = /default_tools_approval_mode="(\w+)"/.exec(hub)?.[1]
           hubTools(url, { Authorization: `Bearer ${process.env[variable]}` }).then((tools) =>
             answerWith(`off: ${off.join(',')} approval: ${approval} tools: ${tools}`),
+          )
+        }
+      } else if (request === 'servers') {
+        // The servers it connects to itself besides the hub, with how it asks before their tools, and those that are off.
+        const own = settings.flatMap((setting) => {
+          const [, name, url, mode = 'auto'] =
+            /^mcp_servers\.([\w-]+)=\{url="([^"]+)"(?:.*default_tools_approval_mode="(\w+)")?/.exec(setting) ?? []
+          return name && name !== 'vecdo' ? [`${name} ${url} ${mode}`] : []
+        })
+        const off = settings.flatMap(
+          (setting) => /^mcp_servers\.([\w-]+)\.enabled=false$/.exec(setting)?.slice(1) ?? [],
+        )
+        answerWith(`${own.join(', ')}; off: ${off.join(',')}`)
+      } else if (request.startsWith('mcptool ')) {
+        // Like the real one: before a tool of a server that has to ask first, it asks its client, and a refusal fails it.
+        const [, server, tool, ...words] = request.split(' ')
+        const asks = settings.some(
+          (setting) =>
+            setting.startsWith(`mcp_servers.${server}=`) && setting.includes('default_tools_approval_mode="prompt"'),
+        )
+        if (!asks) answerWith('it used it')
+        else {
+          const meta = {
+            codex_approval_kind: 'mcp_tool_call',
+            tool_name: tool,
+            tool_params: { input: words.join(' ') },
+          }
+          const message = `Allow the ${server} MCP server to run tool "${tool}"?`
+          const schema = { type: 'object', properties: {} }
+          askUs(
+            'mcpServer/elicitation/request',
+            { threadId, serverName: server, mode: 'form', message, requestedSchema: schema, _meta: meta },
+            ({ action }) =>
+              // What is said about a refusal comes as another message.
+              setTimeout(() => answerWith(action === 'accept' ? 'it used it' : `${action}: ${steered.join()}`), 100),
           )
         }
       } else if (request === 'skills') {
