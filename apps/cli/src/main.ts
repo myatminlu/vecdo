@@ -7,6 +7,7 @@ import {
   type Account,
   type Chat,
   CONTINUE,
+  type DeciderSettings,
   Effort,
   FAMILY_NAMES,
   Family,
@@ -124,8 +125,11 @@ ${bold('vecdo')}: run coding agents on all your accounts
   vecdo decider learn                     it answers only for itself, and shows its answer after yours
   vecdo decider on                        it answers what it has learned from you, and advises you on the rest
   vecdo decider off                       you answer everything (the default)
+  vecdo decider by <account> [model]      who thinks, best another agent than the one of the task. Or: by task
+  vecdo decider second <account> [model]  who gives the second opinion in big decisions. Or: second same, second others
+  vecdo decider depth adaptive            quick: alone; adaptive: a council for big answers (the default); deep: always
+  vecdo decider sure 80                   less sure than this, in percent, it leaves the question to you
   vecdo decider limit 100                 at most this many decisions a day. Or: unlimited
-  vecdo decider others on                 its council may ask agents of other families, with your logins. Off: others off
   vecdo decider log                       what it thought, and what you answered
 
   vecdo checks                            the checks Vecdo runs itself after an agent has changed something
@@ -455,8 +459,7 @@ const commands: Record<string, (client: EngineClient, args: string[]) => Promise
     console.log(describeReview(settings, await client.request('account.list', {})))
   },
 
-  async decider(client, [action, value]) {
-    const { decider } = await client.request('settings.get', {})
+  async decider(client, [action, value, model]) {
     if (action === 'log') {
       const limit = value === undefined ? 20 : Number(value)
       if (!(Number.isInteger(limit) && limit >= 1 && limit <= 500)) throw new Error('Say "vecdo decider log 20".')
@@ -466,17 +469,38 @@ const commands: Record<string, (client: EngineClient, args: string[]) => Promise
       ])
       return console.log(describeDeciderLog(runs, decisions))
     }
-    if (action === 'off' || action === 'learn' || action === 'on')
-      await client.request('settings.set', { decider: { ...decider, mode: action } })
+    const set = (changes: Partial<DeciderSettings>) => client.request('settings.set', { decider: changes })
+    /** An account and one of its models, like "codex/Work gpt-6.2". */
+    const agent = async () => {
+      const account = pickAccount(await client.request('account.list', {}), value)
+      return { accountId: account.id, model: model ?? (await defaultModel(client, account)).model }
+    }
+    if (action === 'off' || action === 'learn' || action === 'on') await set({ mode: action })
     else if (action === 'limit') {
       const dailyMax = value === 'unlimited' ? null : Number(value)
       if (dailyMax !== null && !(Number.isInteger(dailyMax) && dailyMax >= 1 && dailyMax <= 10_000))
         throw new Error('Say "vecdo decider limit 100", or "vecdo decider limit unlimited".')
-      await client.request('settings.set', { decider: { ...decider, dailyMax } })
-    } else if (action === 'others' && (value === 'on' || value === 'off'))
-      await client.request('settings.set', { decider: { ...decider, otherAgents: value === 'on' } })
-    else if (action) throw new Error('Say "vecdo decider learn", "on", "off", "limit 100", "others on" or "log".')
-    console.log(describeDecider((await client.request('settings.get', {})).decider))
+      await set({ dailyMax })
+    } else if (action === 'by' && value) await set({ thinker: value === 'task' ? null : await agent() })
+    else if (action === 'second' && (value === 'same' || value === 'others'))
+      await set({ second: null, otherAgents: value === 'others' })
+    else if (action === 'second' && value) await set({ second: await agent() })
+    else if (action === 'depth' && (value === 'quick' || value === 'adaptive' || value === 'deep'))
+      await set({ depth: value })
+    else if (action === 'sure') {
+      const sure = Number(value)
+      if (!(Number.isInteger(sure) && sure >= 50 && sure <= 99))
+        throw new Error('Say "vecdo decider sure 80", from 50 to 99.')
+      await set({ sure })
+    } else if (action)
+      throw new Error(
+        'Say "vecdo decider learn", "on", "off", "by <account>", "second <account>", "depth deep", "sure 80", "limit 100" or "log".',
+      )
+    const [settings, accounts] = await Promise.all([
+      client.request('settings.get', {}),
+      client.request('account.list', { removed: true }),
+    ])
+    console.log(describeDecider(settings.decider, accounts))
   },
 
   async checks(client, [action, ...commands]) {

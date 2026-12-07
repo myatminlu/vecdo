@@ -6,6 +6,7 @@ import {
   type Agent,
   ago,
   type ChatEvent,
+  type DeciderAgent,
   type DeciderRun,
   type DeciderSettings,
   type Decision,
@@ -267,14 +268,25 @@ export function describeAsking({ askBefore, answerAfter }: Pick<Settings, 'askBe
 }
 
 /** Whether the Decider answers the questions of agents, and how many a day. For the terminal and the screen. */
-export function describeDecider({ mode, dailyMax, otherAgents }: DeciderSettings): string {
+export function describeDecider(decider: DeciderSettings, accounts: Account[]): string {
+  const { mode, thinker, second, otherAgents, depth, sure, dailyMax } = decider
+  const named = ({ accountId, model }: DeciderAgent) => {
+    const account = accounts.find(({ id }) => id === accountId)
+    return account ? `${account.family} ${account.label} (${model})` : 'an account that was removed'
+  }
+  const council = {
+    quick: 'It thinks alone, without a council.',
+    adaptive: 'A council questions its big answers first.',
+    deep: 'A council questions every answer it gives itself.',
+  }[depth]
   const limit = [
+    `${thinker ? `${named(thinker)} thinks` : 'The agent that asked thinks'}.`,
+    `The second opinion: ${second ? named(second) : otherAgents ? 'an agent of another family, with your logins' : 'the one who thinks'}.`,
+    council,
+    `Less sure than ${sure}%, it leaves the question to you.`,
     dailyMax === null ? 'It has no limit a day.' : `It makes at most ${dailyMax} decisions a day.`,
-    otherAgents
-      ? 'Its council may ask agents of other families, with your logins.'
-      : 'Its council asks only the agent of the task.',
   ].join(' ')
-  const change = dim('Change it: vecdo decider learn, on, off, or limit 100')
+  const change = dim('Change it: vecdo decider learn, on, off, by <account>, second <account>, depth, sure or limit')
   if (mode === 'off')
     return `The Decider is off: you answer the questions of agents. ${dim('Let it learn how you decide: vecdo decider learn')}`
   const never = 'Production, deleting, money and access are always yours.'

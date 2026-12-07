@@ -332,7 +332,7 @@ export function Shell({ client }: { client: EngineClient }) {
             <WhenToAskPage state={state} settings={data.settings} />
           )}
           {route.kind === 'settings' && data.settings && route.page === 'decider' && (
-            <DeciderPage state={state} settings={data.settings} runs={data.deciderRuns} />
+            <DeciderPage state={state} settings={data.settings} accounts={data.accounts} runs={data.deciderRuns} />
           )}
           {route.kind === 'draft' && draft && project && data.loaded && (
             <NewTab
