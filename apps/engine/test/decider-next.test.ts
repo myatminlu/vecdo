@@ -121,7 +121,9 @@ async function setup({ learns = 20 } = {}) {
   }
   const started = () => events.flatMap(({ event }) => (event.type === 'turn.started' ? [event] : []))
   const ends = () => events.filter(({ event }) => event.type === 'turn.finished').length
-  const settled = (count: number) => vi.waitFor(() => expect(ends()).toBe(count), { timeout: 10_000 })
+  // A turn and a run of the Decider each, which a slow computer, like the Macs of GitHub, needs seconds for.
+  const settled = (count: number) =>
+    vi.waitFor(() => expect(ends()).toBe(count), { timeout: Math.max(10_000, count * 4_000) })
   const mode = (to: 'off' | 'learn' | 'on') =>
     client.request('settings.set', { decider: { mode: to, dailyMax: 100, otherAgents: false } })
   return { client, plan, told, events, say, runs, thought, started, settled, mode }
@@ -270,7 +272,7 @@ test('it does not go round in circles: the same answer again, or ten times in a 
     { timeout: 10_000 },
   )
   expect(many.started().filter(({ byDecider }) => byDecider)).toHaveLength(10)
-})
+}, 120_000)
 
 test('an end of a turn that asks nothing is not read, and off reads nothing', async () => {
   const { say, settled, mode, plan, runs } = await setup()
