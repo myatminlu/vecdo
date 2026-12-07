@@ -75,7 +75,7 @@ test('Claude Code: the servers of the login, of the projects, in .mcp.json and o
   expect(JSON.stringify(servers)).not.toContain('someone@example.com') // only the parts about servers
 })
 
-test('names the hub can use, and Figma by the server of its app, without the headers that name another app', () => {
+test('names the hub can use, and servers without the headers that name another app', () => {
   expect([serverName('node_repl'), serverName('My Server!'), serverName('vecdo'), serverName('__')]).toEqual([
     'node-repl',
     'my-server',
@@ -86,7 +86,8 @@ test('names the hub can use, and Figma by the server of its app, without the hea
     ...{ name: 'figma', command: null, url: 'https://mcp.figma.com/mcp' },
     ...{ headers: { 'X-Figma-Plugin-Bundle': 'x' }, env: {}, project: null },
   })
-  expect(figma).toMatchObject({ url: 'http://127.0.0.1:3845/mcp', headers: {} })
+  // Claude Code connects to Figma itself, without the header of Claude's plugin.
+  expect(figma).toMatchObject({ url: 'https://mcp.figma.com/mcp', headers: {} })
   const web = takeOver({
     ...{ name: 'web', command: null, url: 'https://mcp.example.com/mcp', env: {}, project: null },
     headers: { Authorization: 'Bearer b', 'User-Agent': 'codex', 'X-Source': 'codex', 'X-Plugin-Version': '2' },

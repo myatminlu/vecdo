@@ -212,6 +212,8 @@ export function serverStatus(server: McpServer): { text: string; connected: bool
       return { text: 'Connecting…', connected: false }
     case 'failed':
       return { text: 'Not connected', connected: false }
+    case 'direct':
+      return { text: 'Through Claude Code', connected: true }
   }
 }
 

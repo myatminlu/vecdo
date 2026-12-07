@@ -186,6 +186,25 @@ for await (const line of createInterface({ input: process.stdin })) {
       text(behavior === 'allow' ? 'it ran' : reason)
       end('ok')
     })
+  } else if (request === 'servers') {
+    // The servers of --mcp-config, and the tools it asks about first.
+    const config = JSON.parse(option('--mcp-config') ?? '{"mcpServers":{}}')
+    const servers = Object.entries(config.mcpServers).map(([name, { url }]) => `${name} ${url}`)
+    text(`${servers.join(', ')}; asks: ${(settings.permissions?.ask ?? []).join(',')}`)
+    end('ok')
+  } else if (request.startsWith('mcptool ')) {
+    // Like the real one with an "ask" rule: a tool of a server of its own asks before it runs.
+    const [, tool, ...input] = request.split(' ')
+    const ask = settings.permissions?.ask ?? []
+    if (!ask.some((rule) => tool === rule || tool.startsWith(`${rule}__`))) {
+      text('it used it')
+      end('ok')
+    } else {
+      askUs(tool, { input: input.join(' ') }).then(({ behavior, message: reason }) => {
+        text(behavior === 'allow' ? 'it used it' : reason)
+        end('ok')
+      })
+    }
   } else if (key === 'sk-ant-wrong') {
     say({ type: 'system', subtype: 'api_retry', attempt: 3, error_status: 401, error: 'authentication_failed' })
   } else if (request.startsWith('spend ')) {
@@ -208,7 +227,7 @@ for await (const line of createInterface({ input: process.stdin })) {
     const config = JSON.parse(option('--mcp-config') ?? '{"mcpServers":{}}')
     const servers = Object.entries(config.mcpServers)
     const answers = await Promise.all(
-      servers.map(async ([name, { url, headers }]) => {
+      servers.map(async ([name, { url, headers = {} }]) => {
         const real = Object.fromEntries(
           Object.entries(headers).map(([key, value]) => [
             key,

@@ -1,3 +1,4 @@
+import { execFile } from 'node:child_process'
 import { createHash, randomUUID } from 'node:crypto'
 import {
   closeSync,
@@ -32,6 +33,7 @@ import {
   type CliServer,
   CONVERSATION_LOST,
   contextUpdated,
+  type DirectServer,
   type TurnInput,
 } from '../adapter.ts'
 import { AgentProcess, cleanEnv, detectCli, findCli, runLogin } from '../agent-process.ts'
@@ -54,6 +56,8 @@ interface Options {
 }
 
 const QUESTION_TOOL = 'AskUserQuestion'
+/** The tools of a server the CLI connects to itself that only read, by their names, which run without asking. */
+const READING = /^(get|list|search|read|find|whoami)(_|$)/
 const STOP_GRACE_MS = 5_000
 const CHECK_TIMEOUT_MS = 20_000
 const TOKEN_VARIABLE = 'VECDO_HUB_TOKEN'
@@ -96,7 +100,11 @@ export class ClaudeAdapter implements AgentAdapter {
         ...['--permission-mode', 'bypassPermissions', '--permission-prompt-tool', 'stdio'],
         ...[
           '--settings',
-          JSON.stringify({ ...SAFE, ...UNSIGNED, permissions: { ask: ['Bash'] }, ...keySetting(input.key?.command) }),
+          JSON.stringify({
+            ...{ ...SAFE, ...UNSIGNED, ...keySetting(input.key?.command) },
+            // Also the tools of the servers it connects to itself, which the hub cannot ask about.
+            permissions: { ask: ['Bash', ...input.direct.map(({ name }) => `mcp__${name}`)] },
+          }),
         ],
         // A second net. The engine counts what all tasks spend and stops them earlier.
         ...(input.key ? ['--max-budget-usd', String(input.key.left)] : []),
@@ -104,7 +112,7 @@ export class ClaudeAdapter implements AgentAdapter {
         // Every account has to behave the same, so its own settings, skills and servers are left out. The hub and the
         // skills of Vecdo take their place.
         ...['--setting-sources', 'project', '--strict-mcp-config'],
-        ...(input.hub ? ['--mcp-config', JSON.stringify(hubConfig(input.hub.url))] : []),
+        ...(input.hub || input.direct.length > 0 ? ['--mcp-config', JSON.stringify(mcpConfig(input))] : []),
         ...showSkills(this.#options.linkDir, input.skills).flatMap((folder) => ['--add-dir', folder]),
       ]
       const writable = [...(input.readOnly ? [] : [input.cwd]), ...input.writable, history, claudeHome(input.account)]
@@ -176,6 +184,24 @@ export class ClaudeAdapter implements AgentAdapter {
 
   async login(account: Account): Promise<void> {
     await runLogin([...this.#command(), 'auth', 'login'], env(account))
+  }
+
+  /**
+   * Claude's own sign-in to a server it connects to itself, like Figma, which keeps the token in Claude's keychain, where
+   * Vecdo never sees it. Claude signs in only to a server of its settings, so it is added there first when it is missing,
+   * which the first login of a computer often has already.
+   */
+  async mcpLogin(account: Account, { name, url }: DirectServer): Promise<void> {
+    const [cli = '', ...first] = this.#command()
+    const run = (args: string[]) =>
+      new Promise<boolean>((resolve) =>
+        execFile(cli, [...first, ...args], { env: env(account), timeout: CHECK_TIMEOUT_MS }, (error) =>
+          resolve(!error),
+        ),
+      )
+    if (!(await run(['mcp', 'get', name])))
+      await run(['mcp', 'add', '--scope', 'user', '--transport', 'http', name, url])
+    await runLogin([...this.#command(), 'mcp', 'login', name], env(account))
   }
 
   detect() {
@@ -302,8 +328,14 @@ const SAFE = { env: { ANTHROPIC_BASE_URL: 'https://api.anthropic.com' } }
 const UNSIGNED = { attribution: { commit: '', pr: '', sessionUrl: false }, includeCoAuthoredBy: false }
 
 /** The key comes from the environment, because other programs can see the arguments. */
-const hubConfig = (url: string) => ({
-  mcpServers: { [HUB_NAME]: { type: 'http', url, headers: { Authorization: `Bearer \${${TOKEN_VARIABLE}}` } } },
+/** The hub, and the servers that Claude connects to itself, like Figma, which lets only certain apps sign in. */
+const mcpConfig = ({ hub, direct }: TurnInput) => ({
+  mcpServers: {
+    ...(hub
+      ? { [HUB_NAME]: { type: 'http', url: hub.url, headers: { Authorization: `Bearer \${${TOKEN_VARIABLE}}` } } }
+      : {}),
+    ...Object.fromEntries(direct.map(({ name, url }) => [name, { type: 'http', url }])),
+  },
 })
 
 /**
@@ -478,7 +510,7 @@ function requestIn(line: string): ControlRequest | null {
 }
 
 /** Claude wants to use a tool that needs an answer first. */
-async function answerRequest({ request_id, request }: ControlRequest, { ask, permit }: TurnInput) {
+async function answerRequest({ request_id, request }: ControlRequest, { ask, permit, direct, useTool }: TurnInput) {
   if (request.subtype !== 'can_use_tool') {
     return { subtype: 'error', request_id, error: `Not supported by this client: ${request.subtype}` }
   }
@@ -500,6 +532,13 @@ async function answerRequest({ request_id, request }: ControlRequest, { ask, per
   } else if (typeof input.command === 'string') {
     const permission = await permit(input.command)
     if (!permission.allowed) response = { behavior: 'deny', message: permission.message }
+  } else {
+    // A tool of a server it connects to itself: those that only read run, the others ask, like the hub's.
+    const [, server, tool] = /^mcp__(.+?)__(.+)$/.exec(tool_name) ?? []
+    if (server && tool && direct.some(({ name }) => name === server) && !READING.test(tool)) {
+      const permission = await useTool(server, tool, input)
+      if (!permission.allowed) response = { behavior: 'deny', message: permission.message }
+    }
   }
   return { subtype: 'success', request_id, response }
 }

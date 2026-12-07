@@ -22,7 +22,7 @@ import type { Context } from './context.ts'
 import type { Decider } from './decider.ts'
 import type { Decisions } from './decisions.ts'
 import type { Guard } from './guard.ts'
-import type { Hub } from './hub.ts'
+import { type Hub, toolDetail } from './hub.ts'
 import {
   askedAbout,
   attachedFiles,
@@ -262,6 +262,10 @@ export class Runner {
       ...{ model: params.model, effort: params.effort ?? null, cwd, writable, readOnly: false, key: null },
       ...{ instructions: '', withoutConversation: '', skills: this.#skills.folders(cwd) },
       hub: { url: `${this.#hub.url}/mcp`, token },
+      // Like Figma, which lets only certain apps sign in: the CLIs on its list connect themselves.
+      direct: this.#hub.direct(),
+      useTool: (server: string, tool: string, args: Record<string, unknown>) =>
+        this.#decisions.allowTool(turn, `Use ${tool} of ${server}`, toolDetail(args)),
       log: (line: string) => void log.write(`${line}\n`),
       ask: (question: Question) => this.#decisions.ask(turn, question),
       permit: (command: string, folder?: string) => this.#decisions.permit(turn, command, cwd, folder),

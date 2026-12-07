@@ -24,7 +24,7 @@ import {
   type Params,
   RequestError,
 } from '@vecdo/protocol'
-import type { AgentAdapter, CliServer } from './adapter.ts'
+import type { AgentAdapter, CliServer, DirectServer } from './adapter.ts'
 import { cleanEnv } from './agent-process.ts'
 import type { Guard } from './guard.ts'
 import type { Secrets } from './secrets.ts'
@@ -44,13 +44,15 @@ const ERROR_LENGTH = 500
 const NAME_LENGTH = 44
 
 /**
- * Figma lets only the apps on its own list sign in to its server on the web, so the server of the Figma desktop app
- * takes its place. It runs on this computer and needs no sign-in.
+ * Servers that let only certain apps sign in, like Figma, which refuses Vecdo. As the owner decided, the CLIs on their
+ * list connect to them themselves, with their own sign-in, like in other apps that run these CLIs. The hub does not.
  */
-const FIGMA_WEB = /^https:\/\/mcp\.figma\.com\//
+const DIRECT = [/^https:\/\/mcp\.figma\.com\//]
+export const isDirect = (url: string | null) => url !== null && DIRECT.some((address) => address.test(url))
+const DIRECT_NOTE =
+  'Figma lets only certain apps sign in, so Claude Code connects to it itself, with its own Figma sign-in, like in other apps. Its tools that may change something ask you first.'
+/** The server of the Figma desktop app, which needs no sign-in, for those who add it themselves. */
 const FIGMA_APP = 'http://127.0.0.1:3845/mcp'
-const FIGMA_NOTE =
-  'Figma lets only the apps on its list sign in to its server on the web, so Vecdo uses the one of the Figma desktop app. In Figma, open Dev Mode (⇧D) and turn on the desktop MCP server. It needs a Dev or Full seat.'
 /** What helps when a server does not answer, by its address. */
 const HINTS: Record<string, string> = {
   [FIGMA_APP]:
@@ -70,9 +72,8 @@ export function serverName(name: string): string | null {
   return clean && clean !== 'vecdo' ? clean : null
 }
 
-/** How the hub takes over a server of a CLI: Figma by the server of its app, and without the headers of another app. */
+/** How the hub takes over a server of a CLI: without the headers that name another app. */
 export function takeOver(server: CliServer): CliServer {
-  if (server.url && FIGMA_WEB.test(server.url)) return { ...server, url: FIGMA_APP, headers: {} }
   const headers = Object.fromEntries(Object.entries(server.headers).filter(([name]) => !IDENTIFYING.test(name)))
   return { ...server, headers }
 }
@@ -154,12 +155,24 @@ export class McpServers {
 
   /** Connects to every server in the background, so that the first agent does not have to wait. */
   connectAll(): void {
-    for (const server of this.#options.store.listMcpServers()) void this.#connect(server).catch(() => {})
+    for (const server of this.#servers()) void this.#connect(server).catch(() => {})
+  }
+
+  /** The servers that the CLIs connect to themselves. */
+  direct(): DirectServer[] {
+    return this.#options.store
+      .listMcpServers()
+      .flatMap(({ name, url }) => (url !== null && isDirect(url) ? [{ name, url }] : []))
+  }
+
+  /** The servers the hub connects to itself. */
+  #servers(): StoredMcpServer[] {
+    return this.#options.store.listMcpServers().filter(({ url }) => !isDirect(url))
   }
 
   async add(params: Params<'mcp.add'>): Promise<McpServer> {
     const server = await this.#add(params)
-    await this.#connect(server).catch(() => {}) // the description says what went wrong
+    if (!isDirect(server.url)) await this.#connect(server).catch(() => {}) // the description says what went wrong
     return this.#describe(server)
   }
 
@@ -212,7 +225,7 @@ export class McpServers {
         ...{ id, name: this.#freeName(one.name), headers, env },
         ...(command ? { command } : { url: url ?? '' }),
       })
-      void this.#connect(server).catch(() => {}) // the description says what went wrong
+      if (!isDirect(server.url)) void this.#connect(server).catch(() => {}) // the description says what went wrong
       added.push(this.#describe(server))
     }
     return added
@@ -252,7 +265,7 @@ export class McpServers {
         ...{ key, name, command: server.command, url: server.url },
         ...{ headers: Object.keys(server.headers), env: Object.keys(server.env), from: [from] },
         ...{ project: server.project, suggested: server.project === null && !server.ownApp, server },
-        note: server.url === FIGMA_APP ? FIGMA_NOTE : server.ownApp ? ownAppNote(from) : null,
+        note: isDirect(server.url) ? DIRECT_NOTE : server.ownApp ? ownAppNote(from) : null,
       })
     }
     return [...found.values()]
@@ -281,9 +294,19 @@ export class McpServers {
     if (server.url) await this.#options.secrets.saveText(secretOf(id, 'login'), null)
   }
 
-  /** The sign-in of the server in the browser, for servers that want one. */
+  /**
+   * The sign-in of the server in the browser, for servers that want one. To one that the CLIs connect to themselves, each
+   * login of a CLI that can signs in with its own sign-in, one after the other.
+   */
   async login(id: string): Promise<McpServer> {
     const server = this.#options.store.getMcpServer(id)
+    if (server.url && isDirect(server.url)) {
+      const { store, adapters } = this.#options
+      for (const account of store.listAccounts().filter(({ kind }) => kind === 'login')) {
+        await adapters[account.family].mcpLogin?.(account, { name: server.name, url: server.url })
+      }
+      return this.#describe(server)
+    }
     if (!server.url)
       throw new RequestError('invalid', `${server.name} is a program on this computer, it has no sign-in`)
     await this.#disconnect(server.id)
@@ -335,7 +358,7 @@ export class McpServers {
 
   /** The tools of all servers. Waits a moment for servers that are still connecting. */
   async tools(): Promise<{ server: string; id: string; trusted: boolean; tool: Tool }[]> {
-    const servers = this.#options.store.listMcpServers()
+    const servers = this.#servers()
     const ready = servers.map(async (server) => {
       const live = this.#liveOf(server.id)
       const stale = Date.now() - live.listedAt > TOOLS_FRESH_MS
@@ -406,6 +429,7 @@ export class McpServers {
   }
 
   #describe(server: StoredMcpServer): McpServer {
+    if (isDirect(server.url)) return { ...server, status: 'direct', error: null, tools: [] }
     const live = this.#liveOf(server.id)
     const tools = live.tools.map((tool) => ({
       name: toolName(server.name, tool.name),
@@ -530,15 +554,18 @@ const secretOf = (id: string, what: 'headers' | 'login' | 'env') => `mcp.${id}.$
 
 const ownAppNote = (cli: string) => `It belongs to the app of ${cli} and may work only there.`
 
+/** An address without the slash at its end, which does not make another server. */
+const plainUrl = (url: string | null) => url?.replace(/\/+$/, '') ?? null
+
 /** Whether a server in the hub is the same as one of a CLI: the same address, or the same program. */
 const sameServer = (known: StoredMcpServer, server: CliServer) =>
-  (known.url !== null && known.url === server.url) ||
+  (known.url !== null && plainUrl(known.url) === plainUrl(server.url)) ||
   (known.command !== null && JSON.stringify(known.command) === JSON.stringify(server.command))
 
 /** What tells a server of a CLI apart: its name, what it is, and its project. */
 const keyOf = (name: string, server: CliServer) =>
   createHash('sha256')
-    .update(JSON.stringify([name, server.command ?? server.url, server.project]))
+    .update(JSON.stringify([name, server.command ?? plainUrl(server.url), server.project]))
     .digest('hex')
     .slice(0, 16)
 

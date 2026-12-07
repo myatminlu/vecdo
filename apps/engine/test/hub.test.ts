@@ -5,7 +5,7 @@ import { fileURLToPath } from 'node:url'
 import { Client, StreamableHTTPClientTransport } from '@modelcontextprotocol/client'
 import { PERMISSION } from '@vecdo/protocol'
 import { expect, onTestFinished, test, vi } from 'vitest'
-import type { CliServer } from '../src/adapter.ts'
+import type { AgentAdapter, CliServer } from '../src/adapter.ts'
 import { echoAdapter } from '../src/adapters/echo.ts'
 import { startEngine } from '../src/engine.ts'
 import { type Guard, macGuard } from '../src/guard.ts'
@@ -26,10 +26,11 @@ async function setup({
   folder = temporaryFolder(),
   guard = sameCommand() as Guard,
   cli = {} as Partial<Record<'claude' | 'codex', CliServer[]>>,
+  mcpLogin = undefined as AgentAdapter['mcpLogin'],
 } = {}) {
   const echo = echoAdapter({ delayMs: 0 })
   const withServers = (servers: CliServer[] | undefined) =>
-    servers ? { ...echo, mcpServers: async () => servers } : echo
+    servers || mcpLogin ? { ...echo, mcpServers: async () => servers ?? [], mcpLogin } : echo
   const openBrowser = vi.fn(browser)
   const engine = await startEngine(
     join(folder, 'data'),
@@ -261,7 +262,7 @@ test('a server behind a key: the key is in the keychain, not in the database', a
   expect(await say('tool remote__read_notes {}')).toBe('Failed: There is no tool remote__read_notes')
 })
 
-test("the servers of the other agents come in at once: each once, Figma by its app, with their keys and nobody else's name", async () => {
+test("the servers of the other agents come in at once: each once, with their keys and nobody else's name", async () => {
   const notes = await startNotes({ header: 'k-123' })
   const server = (fields: Partial<CliServer> & { name: string }): CliServer => ({
     ...{ command: null, url: null, headers: {}, env: {}, project: null },
@@ -296,11 +297,11 @@ test("the servers of the other agents come in at once: each once, Figma by its a
     ['shop-db', 'Claude Code', false],
     ['node-repl', 'Codex', false],
   ])
-  // Figma lets only the apps on its list sign in on the web, so its desktop app serves instead.
+  // Figma lets only certain apps sign in, so Claude Code connects to it itself, as Claude Code.
   expect(found[2]).toMatchObject({
-    url: 'http://127.0.0.1:3845/mcp',
+    url: 'https://mcp.figma.com/mcp',
     headers: [],
-    note: expect.stringContaining('Dev Mode'),
+    note: expect.stringContaining('Claude Code connects to it itself'),
   })
   expect(found[1]?.headers).toEqual(['x-api-key']) // Vecdo speaks as itself
   expect(found[3]).toMatchObject({ project: '/Users/me/shop', note: null })
@@ -333,6 +334,21 @@ test("the servers of the other agents come in at once: each once, Figma by its a
   expect(await say('tool remote-notes__read_notes {}', PERMISSION.once)).toBe('The launch colour is teal.')
   for (const { id } of await client.request('mcp.list', {})) await client.request('mcp.remove', { id })
   expect(secrets.kept.size).toBe(0)
+})
+
+test('Figma, which refuses Vecdo, is not connected by the hub, and signing in runs the sign-in of each CLI that has one', async () => {
+  const signedIn: string[] = []
+  const { client, task } = await setup({
+    mcpLogin: async (account, { name, url }) => void signedIn.push(`${account.label} ${name} ${url}`),
+  })
+  await addAccount(client, 'claude', 'Work', temporaryFolder())
+  const figma = await client.request('mcp.add', { id: randomUUID(), name: 'figma', url: 'https://mcp.figma.com/mcp' })
+  expect(figma).toMatchObject({ status: 'direct', error: null, tools: [] })
+  // Its tools come from the CLI itself, not from the hub.
+  const { say } = await task()
+  expect(await say('tools')).not.toContain('figma')
+  await client.request('mcp.login', { id: figma.id })
+  expect(signedIn).toEqual(['Work figma https://mcp.figma.com/mcp'])
 })
 
 test('a server with a sign-in: once in the browser, then for every agent and after a restart', async () => {

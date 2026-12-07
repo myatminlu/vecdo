@@ -1079,8 +1079,11 @@ export const McpServer = z.object({
    * in these, which the user gave it.
    */
   folders: z.array(z.string()),
-  /** `login`: the server wants a sign-in in the browser first. `waiting`: not tried yet, or connecting. */
-  status: z.enum(['connected', 'login', 'failed', 'waiting']),
+  /**
+   * `login`: the server wants a sign-in in the browser first. `waiting`: not tried yet, or connecting. `direct`: it lets
+   * only certain apps sign in, like Figma, so the CLIs on its list connect to it themselves, with their own sign-in.
+   */
+  status: z.enum(['connected', 'login', 'failed', 'waiting', 'direct']),
   error: z.string().nullable(),
   tools: z.array(McpTool),
   createdAt: z.int(),
