@@ -50,7 +50,7 @@ const NAME_LENGTH = 44
 const DIRECT = [/^https:\/\/mcp\.figma\.com\//]
 export const isDirect = (url: string | null) => url !== null && DIRECT.some((address) => address.test(url))
 const DIRECT_NOTE =
-  'Figma lets only certain apps sign in, so Claude Code and Codex connect to it themselves, each with its own Figma sign-in, like in other apps. Its tools that may change something ask you first.'
+  'Figma lets only certain apps sign in. Once it is added here, Claude Code and Codex connect to it themselves, each with its own Figma sign-in, like in other apps. Its tools that may change something ask you first.'
 /** The server of the Figma desktop app, which needs no sign-in, for those who add it themselves. */
 const FIGMA_APP = 'http://127.0.0.1:3845/mcp'
 /** What helps when a server does not answer, by its address. */
