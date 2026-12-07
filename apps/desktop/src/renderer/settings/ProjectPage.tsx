@@ -1,6 +1,9 @@
 import type { Allowed, Project, ProjectChecks } from '@vecdo/protocol'
 import { useEffect, useRef, useState } from 'react'
+import iconFolderOpen from '../assets/icon-folder-open.svg'
+import iconRepository from '../assets/icon-repository.svg'
 import { bridge } from '../engine.ts'
+import { Menu, type MenuRow } from '../parts/Menu.tsx'
 import { Button } from '../parts/parts.tsx'
 import { BranchMenu } from '../shell/BranchMenu.tsx'
 import type { EngineState } from '../state/engine-state.ts'
@@ -12,9 +15,46 @@ import styles from './SkillsPage.module.css'
 
 const messageOf = (error: unknown) => (error instanceof Error ? error.message : String(error))
 
-/** A project: its rules, what agents may always do in it without asking, and the checks that run after their work. */
-export function ProjectPage({ state, project }: { state: EngineState; project: Project }) {
+/**
+ * A project: its rules, the other repositories of its product, what agents may always do in it without asking, and the
+ * checks that run after their work.
+ */
+export function ProjectPage({
+  state,
+  project,
+  projects,
+}: {
+  state: EngineState
+  project: Project
+  /** All projects, whose folders can be other repositories of this one's product. */
+  projects: Project[]
+}) {
   const { client } = state
+  const [adding, setAdding] = useState(false)
+  const addButton = useRef<HTMLButtonElement>(null)
+  /** The other repositories of the product after a change, which the engine checks. */
+  const setRepositories = (paths: string[]) => {
+    setProblem(null)
+    client
+      .request('project.repositories', { projectId: project.id, paths })
+      .catch((error: unknown) => setProblem(messageOf(error)))
+  }
+  const addFolder = async () => {
+    const path = await bridge?.pickFolder()
+    if (path) setRepositories([...project.repositories, path])
+  }
+  const candidates: MenuRow[] = [
+    ...projects
+      .filter((other) => other.id !== project.id && !project.repositories.includes(other.path))
+      .map((other) => ({
+        key: other.id,
+        icon: iconRepository,
+        name: other.name,
+        detail: shortPath(other.path, bridge?.home ?? null),
+        onPick: () => setRepositories([...project.repositories, other.path]),
+      })),
+    ...(bridge ? [{ key: 'open', icon: iconFolderOpen, name: 'Open a folder', onPick: () => void addFolder() }] : []),
+  ]
   const [allowed, setAllowed] = useState<Allowed[] | null>(null)
   const [checks, setChecks] = useState<ProjectChecks | null>(null)
   const [problem, setProblem] = useState<string | null>(null)
@@ -93,6 +133,48 @@ export function ProjectPage({ state, project }: { state: EngineState; project: P
           label={`Rules of ${project.name}`}
           placeholder="For example: The API is in backend/ and the app in mobile/. Ask before you change the database."
         />
+
+        <SettingsHeading
+          title="Other repositories of this product"
+          note={`${project.repositories.length}`}
+          action={
+            <Button ref={addButton} look="secondary" onClick={() => setAdding(!adding)}>
+              Add
+            </Button>
+          }
+        />
+        <SettingsList label="Other repositories of this product">
+          {project.repositories.length === 0 && (
+            <p className={styles.empty}>
+              None. When the backend, the web app or the mobile app of the same product is in another repository, add
+              it: agents in the tasks of {project.name} are told where it is and read it, so that both sides fit.
+            </p>
+          )}
+          {project.repositories.map((path) => (
+            <SettingsRow
+              key={path}
+              name={projects.find((other) => other.path === path)?.name ?? path.split('/').at(-1) ?? path}
+              detail={shortPath(path, bridge?.home ?? null)}
+              control={
+                <Button
+                  look="ghost"
+                  onClick={() => setRepositories(project.repositories.filter((other) => other !== path))}
+                >
+                  Remove
+                </Button>
+              }
+            />
+          ))}
+        </SettingsList>
+        {adding && (
+          <Menu
+            anchor={addButton}
+            align="right"
+            search="Search projects"
+            sections={[{ key: 'add', searched: true, rows: candidates }]}
+            onClose={() => setAdding(false)}
+          />
+        )}
 
         <SettingsHeading title="Always allowed in this project" note={allowed ? `${allowed.length}` : undefined} />
         <SettingsList label="Always allowed in this project">

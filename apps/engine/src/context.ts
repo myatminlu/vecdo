@@ -58,7 +58,16 @@ export class Context {
     const notes = await link(workspace.path, folders)
     // Also when the folder got git later: the task still works in a copy.
     const folder = workspace.copy ? project.path : null
-    return { instructions: instructions(notes, this.#rules(project), checks, folder), notes, writable: [folders.task] }
+    const projects = this.#store.listProjects()
+    const repositories = project.repositories.map((path) => ({
+      path,
+      project: projects.find((other) => other.path === path)?.name ?? null,
+    }))
+    return {
+      instructions: instructions(notes, this.#rules(project), checks, folder, repositories),
+      notes,
+      writable: [folders.task],
+    }
   }
 
   /** Writes the notes that are made from the work log. */

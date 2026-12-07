@@ -8,6 +8,7 @@ import {
   realpathSync,
   renameSync,
   rmSync,
+  statSync,
   symlinkSync,
   writeFileSync,
 } from 'node:fs'
@@ -125,6 +126,24 @@ export class Workspaces {
       throw new RequestError('invalid', `The repository could not be cloned: ${said}`)
     }
     return this.addProject({ id, path })
+  }
+
+  /**
+   * The other repositories of the same product as a project, like the backend of an app, so that agents in its tasks can
+   * read them. Each a folder that exists, and none the project's own folder or inside it.
+   */
+  setRepositories(projectId: string, paths: string[]): Project {
+    const project = this.#store.getProject(projectId)
+    const own = resolve(project.path)
+    const chosen = [...new Set(paths.map((path) => resolve(path)))]
+    for (const [given, path] of paths.map((given) => [given, resolve(given)] as const)) {
+      if (!isAbsolute(given)) throw new RequestError('invalid', `Give the whole path of ${given}`)
+      if (!statSync(path, { throwIfNoEntry: false })?.isDirectory())
+        throw new RequestError('not_found', `There is no folder ${given}`)
+      if (path === own || path.startsWith(`${own}${sep}`))
+        throw new RequestError('invalid', `${given} is part of ${project.name} already`)
+    }
+    return this.#store.setRepositories(projectId, chosen)
   }
 
   /** The projects, each with the branch its folder is on now. */

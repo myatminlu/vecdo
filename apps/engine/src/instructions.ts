@@ -54,12 +54,36 @@ export interface Rules {
   style: string
 }
 
-/** Everything an agent is told before the conversation. Each adapter passes it on in the way of its CLI. */
-/** `folder`: the folder of the user, when it has no git and the agent works in a copy of it. */
-export function instructions(notes: Notes | null, rules: Rules, checks: Check[] = [], folder: string | null = null) {
-  const parts = [WORK, folder && aboutFolder(folder), aboutChecks(checks), notes && aboutNotes(notes), RULES]
+/** Another repository of the same product: its folder, and the name of its project in Vecdo when it is one. */
+export interface Repository {
+  path: string
+  project: string | null
+}
+
+/**
+ * Everything an agent is told before the conversation. Each adapter passes it on in the way of its CLI. `folder`: the
+ * folder of the user, when it has no git and the agent works in a copy of it. `repositories`: the other repositories of
+ * the same product.
+ */
+export function instructions(
+  notes: Notes | null,
+  rules: Rules,
+  checks: Check[] = [],
+  folder: string | null = null,
+  repositories: Repository[] = [],
+) {
+  const parts = [
+    ...[WORK, folder && aboutFolder(folder), aboutRepositories(repositories)],
+    ...[aboutChecks(checks), notes && aboutNotes(notes), RULES],
+  ]
   return [...parts, ...sections(rules)].filter(Boolean).join('\n\n')
 }
+
+const aboutRepositories = (repositories: Repository[]) =>
+  repositories.length > 0 &&
+  `# Other repositories of this product
+This project is one part of a product, whose other repositories are below. Read them when the work touches them, like the API this code calls or the app that calls it, so that both sides fit. They are the user's own folders, on whatever branch they are on now: change nothing in them. When one of them has to change too, say what and why in your final answer, and when the user asks for it, start a task there with new_task of ${HUB}.
+${repositories.map(({ path, project }) => `- ${path}${project ? ` (the project "${project}" of Vecdo)` : ''}`).join('\n')}`
 
 const aboutFolder = (folder: string) => `# A folder without git
 The folder of the user, ${folder}, has no git. You work in a copy of it, which Vecdo keeps with a git of its own: commit as usual, there is nothing to push. Change only the copy. The user puts your changes into ${folder} when they are happy with them.`

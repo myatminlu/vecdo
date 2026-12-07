@@ -326,7 +326,7 @@ export function Shell({ client }: { client: EngineClient }) {
             route.page.startsWith('project:') &&
             (() => {
               const shown = data.projects.find(({ id }) => route.page === `project:${id}`)
-              return shown ? <ProjectPage state={state} project={shown} /> : null
+              return shown ? <ProjectPage state={state} project={shown} projects={data.projects} /> : null
             })()}
           {route.kind === 'settings' && data.settings && route.page === 'when' && (
             <WhenToAskPage state={state} settings={data.settings} />

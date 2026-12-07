@@ -366,6 +366,20 @@ test('when agents ask, and what is always allowed', async () => {
   expect((await vecdo('allowed', 'remove', '1')).output).toContain('Say the number of one')
 }, 150_000)
 
+test('a project knows the other repositories of its product, which its agents read', async () => {
+  const { folder, vecdo } = setup()
+  const backend = join(folder, 'shop-api')
+  mkdirSync(backend)
+  expect((await vecdo('repos')).output).toContain(
+    'shop has no other repositories. Add one, like: vecdo repos add ../backend',
+  )
+  const added = (await vecdo('repos', 'add', backend)).output
+  expect(added).toContain('shop is one part of a product.')
+  expect(added).toContain('shop-api')
+  expect((await vecdo('repos', 'add', join(folder, 'missing'))).output).toContain('There is no folder')
+  expect((await vecdo('repos', 'remove', backend)).output).toContain('shop has no other repositories.')
+}, 150_000)
+
 test('work goes on while the user is away, until the user says otherwise', async () => {
   const { vecdo } = setup()
   const at = (await vecdo('nonstop')).output

@@ -1,5 +1,5 @@
 import type { Family } from '@vecdo/protocol'
-import type { ButtonHTMLAttributes, ReactNode } from 'react'
+import type { ButtonHTMLAttributes, ReactNode, Ref } from 'react'
 import logoAntigravity from '../assets/logo-antigravity.svg'
 import logoClaude from '../assets/logo-claude.svg'
 import logoCodex from '../assets/logo-codex.svg'
@@ -14,10 +14,16 @@ import styles from './parts.module.css'
 export function Button({
   look = 'primary',
   children,
+  ref,
   ...button
-}: { look?: 'primary' | 'secondary' | 'ghost'; children: ReactNode } & ButtonHTMLAttributes<HTMLButtonElement>) {
+}: {
+  look?: 'primary' | 'secondary' | 'ghost'
+  children: ReactNode
+  /** For a menu that opens below it. */
+  ref?: Ref<HTMLButtonElement>
+} & ButtonHTMLAttributes<HTMLButtonElement>) {
   return (
-    <button type="button" className={`${styles.button} ${styles[look]}`} {...button}>
+    <button ref={ref} type="button" className={`${styles.button} ${styles[look]}`} {...button}>
       {children}
     </button>
   )

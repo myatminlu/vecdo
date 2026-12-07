@@ -372,6 +372,33 @@ test('agents get the rules, and hear about it once when they change', async () =
   await expect(write('../../engine.json', 'x')).rejects.toMatchObject({ code: 'invalid' })
 })
 
+test('agents hear about the other repositories of the product, which they may read, and the folders are checked', async () => {
+  const { client, task, project } = await setup()
+  const backend = temporaryRepository()
+  const web = await client.request('project.add', { id: randomUUID(), path: temporaryRepository() })
+  const set = (paths: string[]) => client.request('project.repositories', { projectId: project.id, paths })
+  expect((await set([backend, web.path, backend])).repositories).toEqual([backend, web.path])
+  expect((await client.request('project.list', {})).find(({ id }) => id === project.id)?.repositories).toEqual([
+    backend,
+    web.path,
+  ])
+  const { say } = await task('Login')
+  const { instructions } = (await say('a')).input
+  expect(instructions).toContain('# Other repositories of this product')
+  expect(instructions).toContain(`- ${backend}\n`)
+  expect(instructions).toContain(`- ${web.path} (the project "${web.name}" of Vecdo)`)
+  expect(instructions).toContain('change nothing in them')
+
+  // Each a folder that is there, outside the project itself.
+  await expect(set(['backend'])).rejects.toMatchObject({ code: 'invalid', message: 'Give the whole path of backend' })
+  await expect(set([join(backend, 'missing')])).rejects.toMatchObject({ code: 'not_found' })
+  await expect(set([project.path])).rejects.toMatchObject({ code: 'invalid' })
+  mkdirSync(join(project.path, 'inside'))
+  await expect(set([join(project.path, 'inside')])).rejects.toMatchObject({ code: 'invalid' })
+  expect((await set([])).repositories).toEqual([])
+  expect((await say('b')).input.instructions).not.toContain('# Other repositories of this product')
+})
+
 test('after the engine was shut down, the agent hears what may be half done', async () => {
   const { engine, start, task, speaker } = await setup()
   const { chat, say } = await task('Login')
