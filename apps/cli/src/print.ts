@@ -124,10 +124,11 @@ export function describeSkills(skills: Skill[], off: string[] = []): string[] {
   }
   return [
     ...group('builtin', 'Brought along by Vecdo:'),
+    ...group('agent', 'From your other agents, like Claude Code and its plugins:'),
     ...group('user', 'For all projects, in ~/.agents/skills:'),
     ...group('project', 'For this project, in .agents/skills:'),
-    ...(skills.some(({ scope }) => scope === 'builtin')
-      ? [dim("Turn one of Vecdo's off or on: vecdo skills off <name>, vecdo skills on <name>")]
+    ...(skills.some(({ scope }) => scope === 'builtin' || scope === 'agent')
+      ? [dim('Turn one of these off or on: vecdo skills off <name>, vecdo skills on <name>')]
       : []),
   ]
 }

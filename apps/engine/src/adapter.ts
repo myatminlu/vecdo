@@ -18,6 +18,13 @@ export function contextUpdated(used: unknown, size: unknown): AgentEvent[] {
   return [{ type: 'context.updated', usedTokens: used as number, windowTokens }]
 }
 
+/** A folder with skills of another agent, a skill in each folder below it. */
+export interface SkillSource {
+  folder: string
+  /** Like "Claude Code" or "the vercel plugin of Claude Code". */
+  from: string
+}
+
 export interface TurnInput {
   account: Account
   model: string
@@ -121,6 +128,11 @@ export interface AgentAdapter {
   mcpServers?(account: Account, projects: string[]): Promise<CliServer[]>
   /** Runs the CLI's own sign-in to a server it connects to itself, in the browser. Not there: the CLI cannot. */
   mcpLogin?(account: Account, server: DirectServer): Promise<void>
+  /**
+   * The folders where the CLI keeps skills of this login itself, like `~/.claude/skills` and those of its plugins, so that
+   * every agent gets them. Only reads.
+   */
+  skillFolders?(account: Account): SkillSource[]
   /** What an API key for this CLI looks like, when it can use one. It then reports `cost` events. */
   readonly keyPattern?: RegExp
   /** The CLI keeps one login for the whole computer, so there can only be one account. */

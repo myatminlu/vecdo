@@ -182,6 +182,8 @@ export class EngineState {
     // Not needed for the first picture.
     void load('skills', client.request('skill.list', {})).catch(() => {})
     void load('servers', client.request('mcp.list', {})).catch(() => {})
+    // The MCP servers of the user's other agents come in by themselves as soon as the app opens. They come as changes.
+    void client.request('mcp.importFound', {}).catch(() => {})
     void load('deciderRuns', client.request('decider.list', { limit: 300 })).catch(() => {})
     this.#checkLogins()
   }

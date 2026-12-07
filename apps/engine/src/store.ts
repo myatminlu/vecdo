@@ -79,6 +79,9 @@ type NewAccount = Pick<Account, 'id' | 'family' | 'label' | 'home'> & {
 /** Its own branch can be deleted and a pull request closed, so they are not asked at first. */
 const ASK_BEFORE = { push: true, publish: true, branch: false }
 
+/** The key of the servers that the user removed, beside the settings, which `Settings` leaves out. */
+const REMOVED_MCP = 'removedMcpServers'
+
 /** Events after which a chat looks different: another status, decision, account or fullness of the context window. */
 const CHANGES_CHAT = new Set<TurnEvent['type']>([
   'decision.asked',
@@ -179,6 +182,29 @@ export class Store {
     const askBefore = { ...ASK_BEFORE, ...(stored.askBefore as object | undefined) }
     const decider = { ...DECIDER_DEFAULTS, ...(stored.decider as object | undefined) }
     return Settings.parse({ ...defaults, ...stored, askBefore, decider })
+  }
+
+  /**
+   * Servers of the CLIs that the user has removed from Vecdo, by what they are (`mcpFingerprint`), so that the automatic
+   * import does not bring them back. Kept apart from the settings, which clients see.
+   */
+  removedMcpServers(): string[] {
+    const row = this.#db.select().from(settings).where(eq(settings.key, REMOVED_MCP)).get()
+    return Array.isArray(row?.value) ? row.value.filter((item): item is string => typeof item === 'string') : []
+  }
+
+  /** Remembers that the user removed a server of a CLI, or forgets it when they add it again. */
+  rememberMcpRemoved(fingerprint: string, removed: boolean): void {
+    const now = new Set(this.removedMcpServers())
+    if (removed === now.has(fingerprint)) return
+    if (removed) now.add(fingerprint)
+    else now.delete(fingerprint)
+    const value = [...now]
+    this.#db
+      .insert(settings)
+      .values({ key: REMOVED_MCP, value })
+      .onConflictDoUpdate({ target: settings.key, set: { value } })
+      .run()
   }
 
   changeSettings(changes: Params<'settings.set'>): Settings {

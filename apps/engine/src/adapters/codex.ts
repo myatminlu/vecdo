@@ -19,6 +19,7 @@ import {
   contextUpdated,
   type DirectServer,
   type Permission,
+  type SkillSource,
   type TurnInput,
 } from '../adapter.ts'
 import { cleanEnv, detectCli, findCli, runLogin } from '../agent-process.ts'
@@ -108,6 +109,11 @@ export class CodexAdapter implements AgentAdapter {
 
   async login(account: Account): Promise<void> {
     await runLogin([...this.#cli(), 'login'], env(account))
+  }
+
+  /** The skills of the login. Those that Codex brings itself, in `.system`, every login has. */
+  skillFolders(account: Account): SkillSource[] {
+    return [{ folder: join(codexHome(account), 'skills'), from: 'Codex' }]
   }
 
   /**

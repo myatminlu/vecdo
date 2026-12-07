@@ -55,6 +55,7 @@ async function setup() {
       codex: new CodexAdapter({ guard, command: fake('codex') }),
       antigravity: new AntigravityAdapter({
         ...{ guard, rootDir: join(folder, 'data/antigravity'), command: fake('antigravity') },
+        home: join(folder, 'gemini'), // not the one of this computer
       }),
       echo: echoAdapter(),
     },

@@ -32,6 +32,7 @@ const engine = await startEngine(dataDir, adapters, {
   guard,
   defaultLogins: true,
   titles: true,
+  importTools: true,
   service,
 }).catch((error: Error) => {
   // Started by the session while one runs already, like one that the app started: that one goes on.

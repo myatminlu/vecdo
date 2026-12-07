@@ -45,13 +45,13 @@ export function SkillsPage({ state, data }: { state: EngineState; data: EngineDa
     }
   }, [client, data.projects])
 
-  // Vecdo's own first, then those for all projects, then those of each project.
-  const order = { builtin: 0, user: 1, project: 2 }
+  // Vecdo's own first, then those of the other agents, then those for all projects, then those of each project.
+  const order = { builtin: 0, agent: 1, user: 2, project: 3 }
   const skills = [
     ...(data.skills ?? []).map((skill) => ({ project: null as string | null, skill })),
     ...projectSkills,
   ].toSorted((a, b) => order[a.skill.scope] - order[b.skill.scope])
-  /** One of Vecdo's own skills, on or off for every agent. */
+  /** One of Vecdo's own skills, or of the other agents, on or off for every agent. */
   const turnSkill = (name: string, on: boolean) => {
     const others = (data.settings?.skillsOff ?? []).filter((other) => other !== name)
     client
@@ -81,8 +81,8 @@ export function SkillsPage({ state, data }: { state: EngineState; data: EngineDa
           {adding && <AddServer state={state} onDone={() => setAdding(false)} />}
           {!adding && data.servers.length === 0 && (
             <p className={styles.empty}>
-              No MCP servers yet. Every agent on every account gets the tools of those you add, or bring in from your
-              other agents below.
+              No MCP servers yet. Those of your other agents come in by themselves, and every agent on every account
+              gets the tools of those you add.
             </p>
           )}
           {data.servers.map((server) => (
@@ -121,9 +121,15 @@ export function SkillsPage({ state, data }: { state: EngineState; data: EngineDa
             <SettingsRow
               key={skill.path}
               name={skill.name}
-              detail={skill.scope === 'builtin' ? `Built-in · ${skill.description}` : skill.description}
+              detail={
+                skill.scope === 'builtin'
+                  ? `Built-in · ${skill.description}`
+                  : skill.scope === 'agent'
+                    ? `From ${skill.from ?? 'another agent'} · ${skill.description}`
+                    : skill.description
+              }
               control={
-                skill.scope === 'builtin' && data.settings ? (
+                (skill.scope === 'builtin' || skill.scope === 'agent') && data.settings ? (
                   <Toggle
                     on={!data.settings.skillsOff.includes(skill.name)}
                     label={`Give agents ${skill.name}`}

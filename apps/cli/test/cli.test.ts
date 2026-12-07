@@ -199,7 +199,9 @@ test('the skills and the MCP servers that every agent gets', async () => {
   const off = (await vecdo('skills', 'off', 'bug-fixing')).output
   expect(off).toMatch(/bug-fixing +off/)
   expect((await vecdo('skills', 'on', 'bug-fixing')).output).not.toMatch(/bug-fixing +off/)
-  expect((await vecdo('skills', 'off', 'review')).output).toContain('Vecdo brings no skill "review"')
+  expect((await vecdo('skills', 'off', 'review')).output).toContain(
+    'There is no skill "review" of Vecdo or of your other agents',
+  )
   const skill = (where: string, name: string) => {
     mkdirSync(join(where, name), { recursive: true })
     writeFileSync(join(where, name, 'SKILL.md'), `---\nname: ${name}\ndescription: How to ${name}.\n---\n`)

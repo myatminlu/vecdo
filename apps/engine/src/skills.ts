@@ -10,19 +10,23 @@ import {
   statSync,
   symlinkSync,
 } from 'node:fs'
-import { basename, join } from 'node:path'
+import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import type { Skill } from '@vecdo/protocol'
+import type { SkillSource } from './adapter.ts'
 
 /**
  * Skills follow the open format of agentskills.io: a folder with a `SKILL.md`. Those of the user are in one folder for
- * all projects, those of a project in `.agents/skills` of its repository, and Vecdo brings some along. Every adapter
- * shows them to its CLI.
+ * all projects, those of a project in `.agents/skills` of its repository, those of the user's other agents in the
+ * folders of their CLIs, and Vecdo brings some along. Every adapter shows them to its CLI.
  */
 export interface SkillFolders {
   user: string | null
   project: string | null
-  /** Those Vecdo brings along that the user has not turned off and has no skill of the same name for: links to them. */
+  /**
+   * Links to the skills of the user's other agents and to those Vecdo brings along, without those the user has turned off
+   * or has a skill of the same name for.
+   */
   builtin: string | null
 }
 
@@ -37,19 +41,38 @@ export class Skills {
   readonly #builtin: string
   readonly #linkDir: string | null
   readonly #off: () => string[]
+  readonly #others: () => SkillSource[]
 
   /**
    * `user` is the folder with the skills of the user, usually `~/.agents/skills`. `linkDir` is where the folders of links
-   * to the skills Vecdo brings along are made; without it they are left out. `off` says which of them the user turned off.
+   * to the skills of other agents and of Vecdo are made; without it they are left out. `off` says which of them the user
+   * turned off. `others`: the folders of the CLIs with skills of the user's other agents.
    */
   constructor(
     user: string | null,
-    { builtin = BUILTIN, linkDir = null as string | null, off = (): string[] => [] } = {},
+    {
+      builtin = BUILTIN,
+      linkDir = null as string | null,
+      off = (): string[] => [],
+      others = (): SkillSource[] => [],
+    } = {},
   ) {
     this.#user = user
     this.#builtin = builtin
     this.#linkDir = linkDir
     this.#off = off
+    this.#others = others
+  }
+
+  /** The skills of the user's other agents. Of the same name, the first folder wins. */
+  #ofOthers(): Skill[] {
+    const all = new Map<string, Skill>()
+    for (const { folder, from } of this.#others()) {
+      for (const skill of isFolder(folder) ? skillsIn(folder, 'agent') : []) {
+        if (!all.has(skill.name)) all.set(skill.name, { ...skill, from })
+      }
+    }
+    return [...all.values()]
   }
 
   /** The folders that exist, for a workspace or a repository. */
@@ -66,14 +89,16 @@ export class Skills {
   }
 
   /**
-   * The skills Vecdo brings along, also those turned off, those of the user, and those of the repository when there is
-   * one. Of the same name, the user's wins over Vecdo's, and the project's over both.
+   * The skills Vecdo brings along and those of the user's other agents, also those turned off, those of the user, and
+   * those of the repository when there is one. Of the same name, another agent's wins over Vecdo's, the user's over
+   * both, and the project's over all.
    */
   list(root: string | null): Skill[] {
     const { user, project } = root ? this.folders(root) : { user: this.folders('/').user, project: null }
     const all = new Map<string, Skill>()
+    for (const skill of isFolder(this.#builtin) ? skillsIn(this.#builtin, 'builtin') : []) all.set(skill.name, skill)
+    for (const skill of this.#ofOthers()) all.set(skill.name, skill)
     for (const [scope, folder] of [
-      ['builtin', isFolder(this.#builtin) ? this.#builtin : null],
       ['user', user],
       ['project', project],
     ] as const) {
@@ -82,23 +107,28 @@ export class Skills {
     return [...all.values()].sort((a, b) => a.name.localeCompare(b.name))
   }
 
-  /** A folder of links to the skills Vecdo brings along that count now. The same choice gives the same folder. */
+  /**
+   * A folder of links to the skills of the user's other agents and to those Vecdo brings along that count now, each
+   * named like its skill. The same choice gives the same folder.
+   */
   #builtinFolder(taken: Set<string>): string | null {
-    if (!this.#linkDir || !isFolder(this.#builtin)) return null
+    if (!this.#linkDir) return null
     const off = new Set(this.#off())
-    const chosen = skillsIn(this.#builtin, 'builtin').filter(({ name }) => !off.has(name) && !taken.has(name))
+    const others = this.#ofOthers()
+    const theirs = new Set(others.map(({ name }) => name))
+    const own = isFolder(this.#builtin) ? skillsIn(this.#builtin, 'builtin') : []
+    const chosen = [...others, ...own.filter(({ name }) => !theirs.has(name))]
+      .filter(({ name }) => !off.has(name) && !taken.has(name))
+      .map(({ name, path }) => ({ link: linkName(name), path }))
+      .sort((a, b) => a.link.localeCompare(b.link))
     if (chosen.length === 0) return null
-    const names = chosen.map(({ path }) => basename(path)).sort()
-    const key = createHash('sha256')
-      .update(JSON.stringify([this.#builtin, names]))
-      .digest('hex')
-      .slice(0, 16)
+    const key = createHash('sha256').update(JSON.stringify(chosen)).digest('hex').slice(0, 16)
     const folder = join(this.#linkDir, key)
     if (isFolder(folder)) return folder
     // Made aside and moved in one step, so that a turn that starts at the same time never sees half of it.
     mkdirSync(this.#linkDir, { recursive: true, mode: 0o700 })
     const making = mkdtempSync(join(this.#linkDir, '.making-'))
-    for (const name of names) symlinkSync(join(this.#builtin, name), join(making, name))
+    for (const { link, path } of chosen) symlinkSync(path, join(making, link))
     try {
       renameSync(making, folder)
     } catch {
@@ -107,6 +137,9 @@ export class Skills {
     return folder
   }
 }
+
+/** A name for the link to a skill, from its own name, safe as the name of a file. */
+const linkName = (name: string) => name.replace(/[^\w.-]+/g, '-').replace(/^\.+/, '') || 'skill'
 
 /** The skills in a folder, for those who cannot be shown a folder, like Codex. */
 export const skillsOf = (folder: string | null): Skill[] => (folder ? skillsIn(folder, 'builtin') : [])

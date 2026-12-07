@@ -27,6 +27,7 @@ async function setup({
   guard = sameCommand() as Guard,
   cli = {} as Partial<Record<'claude' | 'codex', CliServer[]>>,
   mcpLogin = undefined as AgentAdapter['mcpLogin'],
+  importTools = false,
 } = {}) {
   const echo = echoAdapter({ delayMs: 0 })
   const withServers = (servers: CliServer[] | undefined) =>
@@ -35,7 +36,7 @@ async function setup({
   const engine = await startEngine(
     join(folder, 'data'),
     { echo, claude: withServers(cli.claude), codex: withServers(cli.codex), antigravity: echo },
-    { secrets, openBrowser, guard },
+    { secrets, openBrowser, guard, importTools },
   )
   onTestFinished(() => engine.close())
   const client = await connect(engine)
@@ -334,6 +335,41 @@ test("the servers of the other agents come in at once: each once, with their key
   expect(await say('tool remote-notes__read_notes {}', PERMISSION.once)).toBe('The launch colour is teal.')
   for (const { id } of await client.request('mcp.list', {})) await client.request('mcp.remove', { id })
   expect(secrets.kept.size).toBe(0)
+})
+
+test('the servers of the other agents come in by themselves, and one the user removed stays out until they add it', async () => {
+  const notes = await startNotes({ header: 'k-123' })
+  const server = (fields: Partial<CliServer> & { name: string }): CliServer => ({
+    ...{ command: null, url: null, headers: {}, env: {}, project: null },
+    ...fields,
+  })
+  const { client } = await setup({
+    importTools: true,
+    cli: {
+      claude: [
+        server({ name: 'remote_notes', url: notes.url, headers: { 'x-api-key': 'k-123' } }),
+        server({ name: 'figma', url: 'https://mcp.figma.com/mcp' }),
+        server({ name: 'shop-db', command: ['npx', 'shop-db-mcp'], project: '/Users/me/shop' }),
+      ],
+      codex: [server({ name: 'node_repl', command: ['/Applications/Codex.app/node_repl'], ownApp: true })],
+    },
+  })
+  const names = async () => (await client.request('mcp.list', {})).map(({ name }) => name).sort()
+  // A new login brings its servers: those for every project, not those of one project or of an app.
+  await addAccount(client, 'claude', 'Work', temporaryFolder())
+  await addAccount(client, 'codex', 'Work', temporaryFolder())
+  await vi.waitFor(async () => expect(await names()).toEqual(['figma', 'remote-notes']), { timeout: 20_000 })
+  expect((await client.request('mcp.found', {})).map(({ name }) => name)).toEqual(['shop-db', 'node-repl'])
+  // Removed by the user, it stays out when Vecdo looks again.
+  const figma = (await client.request('mcp.list', {})).find(({ name }) => name === 'figma')
+  await client.request('mcp.remove', { id: figma?.id ?? '' })
+  expect(await client.request('mcp.importFound', {})).toEqual([])
+  expect(await names()).toEqual(['remote-notes'])
+  // Added by the user again, it is in for good.
+  const again = (await client.request('mcp.found', {})).find(({ name }) => name === 'figma')
+  await client.request('mcp.import', { servers: [{ key: again?.key ?? '', id: randomUUID() }] })
+  expect(await client.request('mcp.importFound', {})).toEqual([])
+  expect(await names()).toEqual(['figma', 'remote-notes'])
 })
 
 test('Figma, which refuses Vecdo, is not connected by the hub, and signing in runs the sign-in of each CLI that has one', async () => {
