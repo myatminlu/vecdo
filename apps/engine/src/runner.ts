@@ -37,6 +37,7 @@ import {
   instructions,
   notRead,
   REVIEW_INSTRUCTIONS,
+  type ReviewedChange,
   readReview,
   readTitle,
   reviewFound,
@@ -55,7 +56,7 @@ import { hideSecrets, withoutSecrets } from './masking.ts'
 import type { Secrets } from './secrets.ts'
 import type { Skills } from './skills.ts'
 import type { Store } from './store.ts'
-import { gitCommonDir, type Workspaces } from './workspaces.ts'
+import { gitCommonDir, type TaskFolder, type Trees, type Workspaces } from './workspaces.ts'
 
 export type Adapters = Record<Family, AgentAdapter>
 
@@ -81,16 +82,34 @@ type Session = NonNullable<TurnInput['session']> & { turnId: string }
 /** What the chat keeps of a file: not where it is. */
 const meta = ({ id, name, mediaType, size }: Kept) => ({ id, name, mediaType, size })
 
+/** A folder of the task with the checks that count for it. */
+type Checked = TaskFolder & { checks: Check[] }
+
 /** Where a turn works, the checks it has to pass, and the files when it started. */
 type Place = {
   workspaceId: string
-  checks: Check[]
-  tree: string | null
-  /** The checks were found only after the turn, like in a new project. */
-  fresh: boolean
+  /** The folders of the task, its own first. */
+  folders: (Checked & {
+    /** The checks were found only after the turn, like in a new project. */
+    fresh: boolean
+  })[]
+  /** The files of each folder when the turn started, or after the fixes so far. `null` when they could not be kept. */
+  trees: Trees | null
 }
 
 type Failure = Extract<TurnEvent, { type: 'turn.failed' }>
+
+/** A folder of the task in another repository, with the repository that holds its commits, when it is not broken. */
+function openFolder({ path }: TaskFolder): string[] {
+  try {
+    return [path, gitCommonDir(path)]
+  } catch {
+    return []
+  }
+}
+
+/** A file of a folder of the task, for the user: those of other repositories with the name of the repository. */
+const fileIn = ({ repository, name }: TaskFolder, file: string) => (repository ? `${file} (${name})` : file)
 
 /** Failures that another account may not have. */
 const UNUSABLE = new Set<Failure['reason']>(['limit', 'auth', 'model_unavailable'])
@@ -240,7 +259,10 @@ export class Runner {
     }
     const { workspaceId } = this.#store.getChat(params.chatId)
     const { path: cwd } = this.#store.getWorkspace(workspaceId)
-    const writable = [gitCommonDir(cwd)]
+    const folders = this.#workspaces.folders(workspaceId)
+    // With the repositories that hold their commits. A broken folder of another repository stays closed.
+    const writable = [gitCommonDir(cwd), ...folders.filter(({ repository }) => repository).flatMap(openFolder)]
+    const paths = folders.map(({ path }) => path)
     // A chat that continues one of a CLI takes over that conversation, until it has one of its own.
     const session =
       this.#store.findSession(params.chatId, account.family) ??
@@ -268,7 +290,7 @@ export class Runner {
         this.#decisions.allowTool(turn, `Use ${tool} of ${server}`, toolDetail(args)),
       log: (line: string) => void log.write(`${line}\n`),
       ask: (question: Question) => this.#decisions.ask(turn, question),
-      permit: (command: string, folder?: string) => this.#decisions.permit(turn, command, cwd, folder),
+      permit: (command: string, folder?: string) => this.#decisions.permit(turn, command, paths, folder),
     }
     const running: Running = {
       ...{ run: null, worker: null, messages: [], stoppedBy: null },
@@ -328,10 +350,17 @@ export class Runner {
     return this.checks(projectId)
   }
 
-  /** The checks for a workspace. Those found are looked for in its own files, which the task may have changed. */
-  #checksIn(workspaceId: string): Check[] {
-    const { projectId, path } = this.#store.getWorkspace(workspaceId)
-    return this.#store.getChecks(projectId) ?? detectChecks(path)
+  /**
+   * The checks for each folder of a task: those the user has set for its project, or for the project that another
+   * repository is. Else those found in the folder, which the task may have changed.
+   */
+  #checksIn(workspaceId: string): Checked[] {
+    const { projectId } = this.#store.getWorkspace(workspaceId)
+    const projects = this.#store.listProjects()
+    return this.#workspaces.folders(workspaceId).map((folder) => {
+      const owner = folder.repository ? projects.find(({ path }) => path === folder.repository)?.id : projectId
+      return { ...folder, checks: (owner && this.#store.getChecks(owner)) || detectChecks(folder.path) }
+    })
   }
 
   /** What happened since the agent was last here, to be said in front of the next message. */
@@ -479,25 +508,29 @@ export class Runner {
 
   async #workOn(turn: Turn, running: Running, input: TurnInput): Promise<void> {
     const { workspaceId } = this.#store.getChat(turn.chatId)
-    const checks = this.#checksIn(workspaceId)
-    const { input: ready, tree } = await this.#prepare(turn, workspaceId, input, checks)
+    const start = this.#checksIn(workspaceId)
+    const { input: ready, trees } = await this.#prepare(turn, workspaceId, input, start)
     let end = running.stoppedBy ?? (await this.#agents(turn, running, ready))
     // A new project often gets its tests in this turn. Otherwise those of the start count, which the agent cannot weaken.
-    const gate = checks.length > 0 ? checks : this.#checksIn(workspaceId)
-    let place: Place = { workspaceId, checks: gate, tree, fresh: checks.length === 0 }
+    const folders = this.#checksIn(workspaceId).map((now) => {
+      const before = start.find(({ repository }) => repository === now.repository)
+      return before && before.checks.length > 0 ? { ...before, fresh: false } : { ...now, fresh: true }
+    })
+    let place: Place = { workspaceId, folders, trees }
+    const gated = folders.some(({ checks }) => checks.length > 0)
     const finished = () => typeof end !== 'string' && end.type === 'turn.finished'
     for (;;) {
-      if (finished() && gate.length > 0) end = await this.#gate(turn, running, ready, place)
+      if (finished() && gated) end = await this.#gate(turn, running, ready, place)
       if (finished()) end = await this.#reviewed(turn, running, ready, place)
       // What the user wrote while the checks or the review ran, or what the agent could not take in while it worked.
       if (!finished() || running.stoppedBy || running.messages.every(({ read }) => read)) break
       // Only what the agent changes from now on is checked and reviewed again.
-      const now = await this.#workspaces.tree(workspaceId).catch(() => null)
+      const now = await this.#workspaces.trees(workspaceId).catch(() => null)
       if (running.stoppedBy) {
         end = running.stoppedBy // what it did not read goes with the next message
         break
       }
-      place = { ...place, tree: now }
+      place = { ...place, trees: now }
       const texts = this.#unread(turn, running)
       const account = this.#store.getAccount(this.#store.findTurn(turn.id)?.accountId ?? ready.account.id)
       const session = this.#store.findSession(turn.chatId, account.family) ?? null
@@ -541,13 +574,15 @@ export class Runner {
     turn: Turn,
     workspaceId: string,
     input: TurnInput,
-    checks: Check[],
-  ): Promise<{ input: TurnInput; tree: string | null }> {
+    folders: Checked[],
+  ): Promise<{ input: TurnInput; trees: Trees | null }> {
     await this.#workspaces.head(workspaceId).then(
       (head) => this.#store.setHead(turn.id, head),
       () => {}, // the next step has the same problem and reports it
     )
-    const context = await this.#context.prepare(workspaceId, checks).catch((error) => {
+    const checks = folders.find(({ repository }) => repository === null)?.checks ?? []
+    const more = new Map(folders.flatMap(({ repository, checks }) => (repository ? [[repository, checks]] : [])))
+    const context = await this.#context.prepare(workspaceId, checks, more).catch((error) => {
       this.#notice(turn, `The notes for the agent could not be written: ${(error as Error).message}`)
       const none = { all: '', project: '', style: '' }
       const workspace = this.#store.getWorkspace(workspaceId)
@@ -558,7 +593,7 @@ export class Runner {
         writable: [],
       }
     })
-    const tree = await this.#workspaces.save(workspaceId, turn.id).catch((error) => {
+    const trees = await this.#workspaces.save(workspaceId, turn.id).catch((error) => {
       this.#notice(turn, `This turn cannot be undone: ${(error as Error).message}`)
       return null
     })
@@ -585,7 +620,7 @@ export class Runner {
       withoutConversation: context.notes && earlier.length > 0 ? withoutConversation(context.notes) : '',
       writable: [...input.writable, ...context.writable],
     }
-    return { input: ready, tree }
+    return { input: ready, trees }
   }
 
   /**
@@ -596,20 +631,20 @@ export class Runner {
     turn: Turn,
     running: Running,
     input: TurnInput,
-    { workspaceId, checks, tree, fresh }: Place,
+    { workspaceId, folders, trees }: Place,
   ): Promise<TurnEvent | 'user' | 'engine'> {
     const finished: TurnEvent = { type: 'turn.finished' }
-    const changed = await this.#workspaces.tree(workspaceId).then(
-      (now) => now !== tree,
-      () => true, // better once too often
-    )
-    if (!changed) return finished
+    const setUp = new Set<string>()
     let words = ''
     for (let fixes = 0; ; fixes++) {
-      const failed = await this.#check(turn, running, input.cwd, checks, fixes === 0)
+      // Each folder that the turn has changed, with its own checks.
+      const changed = await this.#changed(workspaceId, folders, trees)
+      if (!changed.some(({ checks }) => checks.length > 0)) return finished
+      const failed = await this.#check(turn, running, changed, setUp)
       if (running.stoppedBy) return running.stoppedBy
       // Checks that the turn has just brought, in a new project, have nothing to compare with.
-      if (failed?.length === 0 && !fresh) await this.#tellChecking(turn, running, workspaceId, tree)
+      const compared = changed.filter(({ fresh }) => !fresh)
+      if (failed?.length === 0) await this.#tellChecking(turn, running, workspaceId, compared, trees)
       if (failed === null || failed.length === 0) return finished
       const names = failed.map(({ name }) => name).join(', ')
       if (fixes > 0 && fixes % FIXES === 0) {
@@ -633,6 +668,19 @@ export class Runner {
     }
   }
 
+  /** The folders whose files differ from `trees`. All of them when the trees could not be kept: better once too often. */
+  async #changed<T extends TaskFolder>(workspaceId: string, folders: T[], trees: Trees | null): Promise<T[]> {
+    const changed: T[] = []
+    for (const folder of folders) {
+      const before = trees?.get(folder.repository)
+      // The task got it only during the turn, so the agent could not change it yet.
+      if (trees && before === undefined) continue
+      const now = await this.#workspaces.tree(workspaceId, folder.repository).catch(() => null)
+      if (now === null || now !== before) changed.push(folder)
+    }
+    return changed
+  }
+
   /**
    * An agent in a clean session reviews what the turn has changed, when it is more than documentation. What it finds goes
    * to the agent that did the work, and its fixes have to pass the checks again.
@@ -645,13 +693,18 @@ export class Runner {
   ): Promise<TurnEvent | 'user' | 'engine'> {
     const finished: TurnEvent = { type: 'turn.finished' }
     const { review, reviewer } = this.#store.getSettings()
-    const { workspaceId, tree } = place
-    if (!review || !tree) return finished
-    const now = await this.#workspaces.tree(workspaceId).catch(() => null)
-    if (!now || now === tree) return finished
-    const files = await this.#workspaces.changedBetween(workspaceId, tree, now)
-    if (files.length === 0) return finished
-    if (files.every((file) => DOCUMENTATION.test(file))) {
+    const { workspaceId, trees } = place
+    if (!review || !trees) return finished
+    const changes: { folder: TaskFolder; from: string; to: string; files: string[] }[] = []
+    for (const folder of place.folders) {
+      const from = trees.get(folder.repository)
+      const to = from && (await this.#workspaces.tree(workspaceId, folder.repository).catch(() => null))
+      if (!from || !to || to === from) continue
+      const files = await this.#workspaces.changedBetween(workspaceId, from, to, folder.repository)
+      if (files.length > 0) changes.push({ folder, from, to, files })
+    }
+    if (changes.length === 0) return finished
+    if (changes.every(({ files }) => files.every((file) => DOCUMENTATION.test(file)))) {
       this.#notice(turn, 'No review, because only documentation was changed.')
       return finished
     }
@@ -660,20 +713,30 @@ export class Runner {
     const account = reviewer ? this.#store.getAccount(reviewer.accountId) : worker
     const model = reviewer?.model ?? input.model
     this.#store.append(turn, { type: 'review.started', accountId: account.id, model })
-    const change = await this.#workspaces.patchBetween(workspaceId, tree, now, REVIEW_PATCH)
-    const checking = await this.#checkingFiles(workspaceId, tree, now, files)
-    const before = new Set(await this.#workspaces.untracked(workspaceId).catch(() => []))
+    const shown: ReviewedChange[] = []
+    const checking: string[] = []
+    for (const { folder, from, to, files } of changes) {
+      const length = Math.floor(REVIEW_PATCH / changes.length)
+      const change = await this.#workspaces.patchBetween(workspaceId, from, to, length, folder.repository)
+      shown.push({ ...folder, ...change, from, to })
+      const found = await this.#checkingFiles(workspaceId, from, to, files, folder.repository)
+      checking.push(...found.map((file) => fileIn(folder, file)))
+    }
+    const before = new Map<string | null, Set<string>>()
+    for (const { repository } of place.folders) {
+      before.set(repository, new Set(await this.#workspaces.untracked(workspaceId, repository).catch(() => [])))
+    }
     // It may run the tests and builds, which write what git ignores. The code stays closed.
     const writable = await this.#workspaces.scratch(workspaceId).catch(() => [])
     const result = await this.#review(turn, running, {
       ...input,
       ...{ account, model, effort: null, session: null, writable, readOnly: true },
       ...{ instructions: REVIEW_INSTRUCTIONS, withoutConversation: '' },
-      text: reviewRequest(this.#asked(turn), { ...change, from: tree, to: now }, checking),
+      text: reviewRequest(this.#asked(turn), shown, checking),
       attachments: [],
       ask: async () => NO_QUESTIONS,
     })
-    await this.#removeNew(turn, workspaceId, before)
+    await this.#removeNew(turn, workspaceId, place.folders, before)
     if (running.stoppedBy) return running.stoppedBy
     if (result.failed !== null) {
       this.#notice(turn, `The review was skipped: ${result.failed}`)
@@ -687,14 +750,20 @@ export class Runner {
     const fix = { account: worker, session, text: reviewFound(findings), attachments: [] }
     const end = await this.#agents(turn, running, { ...input, ...fix })
     if (typeof end === 'string' || end.type !== 'turn.finished') return end
-    return place.checks.length > 0 ? this.#gate(turn, running, input, place) : finished
+    return place.folders.some(({ checks }) => checks.length > 0) ? this.#gate(turn, running, input, place) : finished
   }
 
   /**
    * The changed files that say what is tested or how it is checked: tests, the settings of checks, and a package.json
    * whose scripts have changed.
    */
-  async #checkingFiles(workspaceId: string, from: string, to: string, files: string[]): Promise<string[]> {
+  async #checkingFiles(
+    workspaceId: string,
+    from: string,
+    to: string,
+    files: string[],
+    repository: string | null,
+  ): Promise<string[]> {
     const found: string[] = []
     for (const file of files) {
       if (basename(file) !== 'package.json') {
@@ -702,20 +771,35 @@ export class Runner {
         continue
       }
       const [before, after] = await Promise.all(
-        [from, to].map((tree) => this.#workspaces.fileAt(workspaceId, tree, file)),
+        [from, to].map((tree) => this.#workspaces.fileAt(workspaceId, tree, file, repository)),
       )
       if (scriptsOf(before ?? null) !== scriptsOf(after ?? null)) found.push(file)
     }
     return found
   }
 
-  /** Tells the user when checks pass although the turn has changed what they test or run. Once for the same files. */
-  async #tellChecking(turn: Turn, running: Running, workspaceId: string, tree: string | null): Promise<void> {
-    if (!tree) return
-    const now = await this.#workspaces.tree(workspaceId).catch(() => null)
-    if (!now || now === tree) return
-    const files = await this.#workspaces.changedBetween(workspaceId, tree, now).catch(() => [])
-    const checking = await this.#checkingFiles(workspaceId, tree, now, files).catch(() => [])
+  /**
+   * Tells the user when checks pass although the turn has changed what they test or run, in one of these folders. Once
+   * for the same files.
+   */
+  async #tellChecking(
+    turn: Turn,
+    running: Running,
+    workspaceId: string,
+    folders: TaskFolder[],
+    trees: Trees | null,
+  ): Promise<void> {
+    if (!trees) return
+    const checking: string[] = []
+    for (const folder of folders) {
+      const { repository } = folder
+      const from = trees.get(repository)
+      const now = from && (await this.#workspaces.tree(workspaceId, repository).catch(() => null))
+      if (!from || !now || now === from) continue
+      const files = await this.#workspaces.changedBetween(workspaceId, from, now, repository).catch(() => [])
+      const found = await this.#checkingFiles(workspaceId, from, now, files, repository).catch(() => [])
+      checking.push(...found.map((file) => fileIn(folder, file)))
+    }
     const told = checking.join('\n')
     if (checking.length === 0 || told === running.toldChecking) return
     running.toldChecking = told
@@ -762,51 +846,66 @@ export class Runner {
     return withoutSecrets([...new Set([...texts, ...added])].join('\n\nThen the user wrote:\n') || turn.text)
   }
 
-  /** Removes the files that a reviewer has made, although it may only look. */
-  async #removeNew(turn: Turn, workspaceId: string, before: Set<string>): Promise<void> {
-    const made = (await this.#workspaces.untracked(workspaceId).catch(() => [])).filter((file) => !before.has(file))
-    if (made.length === 0) return
-    const { path } = this.#store.getWorkspace(workspaceId)
-    for (const file of made) rmSync(join(path, file), { force: true })
-    // Left by pnpm when it stopped early: not the reviewer's doing.
-    const own = made.filter((file) => !/(^|\/)_tmp_\d+_[0-9a-f]+$/.test(file))
+  /** Removes the files that a reviewer has made in the folders of the task, although it may only look. */
+  async #removeNew(
+    turn: Turn,
+    workspaceId: string,
+    folders: TaskFolder[],
+    before: Map<string | null, Set<string>>,
+  ): Promise<void> {
+    const own: string[] = []
+    for (const folder of folders) {
+      const known = before.get(folder.repository)
+      if (!known) continue
+      const now = await this.#workspaces.untracked(workspaceId, folder.repository).catch(() => [])
+      const made = now.filter((file) => !known.has(file))
+      for (const file of made) rmSync(join(folder.path, file), { force: true })
+      // Left by pnpm when it stopped early: not the reviewer's doing.
+      own.push(...made.filter((file) => !/(^|\/)_tmp_\d+_[0-9a-f]+$/.test(file)).map((file) => fileIn(folder, file)))
+    }
     if (own.length > 0)
       this.#notice(turn, `The reviewer made files, although it may only look. They were removed: ${own.join(', ')}`)
   }
 
   /**
-   * Runs the checks one after the other, the first time after installing what is missing. `null` when they cannot run on
-   * this computer.
+   * Runs the checks of each folder one after the other, in a folder the first time after installing what is missing.
+   * Those of the other repositories say where they ran, like "test in backend". `null` when they cannot run on this
+   * computer.
    */
   async #check(
     turn: Turn,
     running: Running,
-    cwd: string,
-    checks: Check[],
-    isFirst: boolean,
+    folders: Checked[],
+    setUp: Set<string>,
   ): Promise<(Check & CheckResult)[] | null> {
     const failed: (Check & CheckResult)[] = []
-    const setup = isFirst ? setupFor(cwd) : null
-    for (const check of setup ? [setup, ...checks] : checks) {
-      this.#store.append(turn, { type: 'check.started', name: check.name, command: check.command })
-      running.check = new AbortController()
-      let result: CheckResult
-      try {
-        result = await runCheck(check.command, cwd, this.#guard, [cwd, gitCommonDir(cwd)], running.check.signal)
-      } catch (error) {
-        // Like on a computer without the data guard.
-        const output = (error as Error).message
-        this.#store.append(turn, { type: 'check.finished', name: check.name, ok: false, seconds: 0, output })
-        this.#notice(turn, `The checks cannot run here: ${output}`)
-        return null
-      } finally {
-        running.check = null
+    for (const folder of folders) {
+      if (folder.checks.length === 0) continue
+      const { path } = folder
+      const setup = setUp.has(path) ? null : setupFor(path)
+      setUp.add(path)
+      for (const own of setup ? [setup, ...folder.checks] : folder.checks) {
+        const check = folder.repository ? { ...own, name: `${own.name} in ${folder.name}` } : own
+        this.#store.append(turn, { type: 'check.started', name: check.name, command: check.command })
+        running.check = new AbortController()
+        let result: CheckResult
+        try {
+          result = await runCheck(check.command, path, this.#guard, [path, gitCommonDir(path)], running.check.signal)
+        } catch (error) {
+          // Like on a computer without the data guard.
+          const output = (error as Error).message
+          this.#store.append(turn, { type: 'check.finished', name: check.name, ok: false, seconds: 0, output })
+          this.#notice(turn, `The checks cannot run here: ${output}`)
+          return null
+        } finally {
+          running.check = null
+        }
+        const { ok, seconds, output } = result
+        this.#store.append(turn, { type: 'check.finished', name: check.name, ok, seconds, output: ok ? '' : output })
+        if (running.stoppedBy) return failed
+        if (!ok) failed.push({ ...check, ...result })
+        if (!ok && own === setup) break // without the packages the others fail as well
       }
-      const { ok, seconds, output } = result
-      this.#store.append(turn, { type: 'check.finished', name: check.name, ok, seconds, output: ok ? '' : output })
-      if (running.stoppedBy) return failed
-      if (!ok) failed.push({ ...check, ...result })
-      if (!ok && check === setup) return failed // without the packages the others fail as well
     }
     return failed
   }

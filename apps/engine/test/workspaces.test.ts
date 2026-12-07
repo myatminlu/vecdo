@@ -517,3 +517,85 @@ test('a repository is cloned from its address into a new folder, and becomes a p
   await expect(refused(`file://${join(place, 'nothing')}`, join(place, 'b'))).rejects.toThrow(/could not be cloned/)
   expect(existsSync(join(place, 'b'))).toBe(false) // nothing left of the try
 })
+
+test('a task may change other repositories of its project too, each in a folder and on a branch of its own', async () => {
+  const { dataDir, client, project } = await setup()
+  const backend = temporaryRepository()
+  git(backend, 'branch', 'vecdo/payments') // taken, so the task gets the next name there
+  await client.request('project.repositories', { projectId: project.id, paths: [backend] })
+  const id = randomUUID()
+  const create = () =>
+    client.request('workspace.create', { id, projectId: project.id, name: 'Payments', repositories: [backend] })
+  const task = await create()
+  expect(task.branch).toBe('vecdo/payments')
+  const [other] = task.repositories
+  expect(task.repositories).toHaveLength(1)
+  expect(other).toMatchObject({
+    repository: backend,
+    branch: 'vecdo/payments-2',
+    base: git(backend, 'rev-parse', 'HEAD'),
+  })
+  expect(other?.path.startsWith(join(dataDir, 'workspaces'))).toBe(true)
+  const folder = other?.path ?? ''
+  expect(git(folder, 'branch', '--show-current')).toBe('vecdo/payments-2')
+  // The user's own checkout of it stays as it is.
+  expect(git(backend, 'branch', '--show-current')).toBe('main')
+  expect(git(backend, 'status', '--porcelain')).toBe('')
+
+  // Its changes, files and diffs are those of its folder there, and not of the task's own.
+  writeFileSync(join(folder, 'api.txt'), 'new endpoint\n')
+  const changes = (repository?: string) =>
+    client.request('workspace.changes', { id, ...(repository ? { repository } : {}) }).then(({ files }) => files)
+  expect(await changes(backend)).toEqual([{ path: 'api.txt', status: 'added', from: null, added: 1, removed: 0 }])
+  expect(await changes()).toEqual([])
+  expect((await client.request('workspace.diff', { id, repository: backend })).patch).toContain('+new endpoint')
+  const top = await client.request('workspace.files', { id, repository: backend })
+  expect(top.map(({ name, changed }) => [name, changed])).toEqual([
+    ['README.md', false],
+    ['api.txt', true],
+  ])
+  expect(await client.request('workspace.read', { id, path: 'api.txt', repository: backend })).toEqual({
+    text: 'new endpoint\n',
+    isCut: false,
+  })
+  await expect(client.request('workspace.read', { id, path: 'api.txt' })).rejects.toMatchObject({ code: 'not_found' })
+
+  // Asking again makes nothing twice.
+  expect((await create()).repositories).toEqual(task.repositories)
+  expect((await client.request('workspace.addRepository', { id, repository: backend })).repositories).toEqual(
+    task.repositories,
+  )
+  expect(await client.request('workspace.list', { projectId: project.id })).toHaveLength(1)
+
+  // When it is a project of Vecdo as well, its branch belongs to the task, like the branches of its own tasks.
+  const asProject = await client.request('project.add', { id: randomUUID(), path: backend })
+  const branches = await client.request('project.branches', { projectId: asProject.id })
+  expect(branches.find(({ name }) => name === 'vecdo/payments-2')).toMatchObject({ workspaceId: id })
+})
+
+test('a task changes only other repositories of its project that have git and a commit, checked before it starts', async () => {
+  const { client, project, repository } = await setup()
+  const plain = temporaryFolder()
+  const empty = temporaryFolder()
+  git(empty, 'init', '--quiet')
+  const outer = temporaryRepository()
+  mkdirSync(join(outer, 'inside'))
+  const unknown = temporaryRepository()
+  const paths = [plain, empty, join(outer, 'inside')]
+  await client.request('project.repositories', { projectId: project.id, paths })
+  const make = (repositories: string[]) =>
+    client.request('workspace.create', { id: randomUUID(), projectId: project.id, name: 'Both', repositories })
+  await expect(make([unknown])).rejects.toMatchObject({ code: 'invalid', message: expect.stringMatching(/not one of/) })
+  await expect(make([plain])).rejects.toMatchObject({ message: expect.stringMatching(/has no git/) })
+  await expect(make([empty])).rejects.toMatchObject({ message: expect.stringMatching(/has no commit yet/) })
+  await expect(make([join(outer, 'inside')])).rejects.toMatchObject({ message: expect.stringMatching(/is inside/) })
+  // Nothing was made: no task, and no branch in the project.
+  expect(await client.request('workspace.list', { projectId: project.id })).toEqual([])
+  expect(git(repository, 'branch', '--list', 'vecdo/*')).toBe('')
+
+  const task = await make([])
+  expect(task.repositories).toEqual([])
+  await expect(client.request('workspace.addRepository', { id: task.id, repository: plain })).rejects.toMatchObject({
+    code: 'invalid',
+  })
+})

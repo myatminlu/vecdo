@@ -48,6 +48,28 @@ export function isPicked(place: Place, section: 'from' | 'on', branch: ProjectBr
 export const pick = (section: 'from' | 'on', branch: ProjectBranch): Place =>
   section === 'on' ? { kind: 'on', branch: branch.name } : { kind: 'from', branch: branch.current ? null : branch.name }
 
+/** The last part of a path, like the name of a repository. */
+const nameOf = (path: string) => path.split('/').filter(Boolean).at(-1) ?? path
+
+/**
+ * The label of the button of the other repositories that a new task may change too, like "Also changes backend". Those
+ * no longer of the project are left out.
+ */
+export function alsoLabel(chosen: readonly string[], project: Project): string {
+  const names = chosen.filter((path) => project.repositories.includes(path)).map(nameOf)
+  if (names.length === 0) return 'Also change…'
+  if (names.length <= 2) return `Also changes ${names.join(' and ')}`
+  return `Also changes ${names.length} repositories`
+}
+
+/** The other repositories of the project that a new task may change too, without those no longer of the project. */
+export const alsoChosen = (chosen: readonly string[], project: Project) =>
+  chosen.filter((path) => project.repositories.includes(path))
+
+/** Turns one of the other repositories on or off for a new task. */
+export const toggleAlso = (chosen: readonly string[], path: string) =>
+  chosen.includes(path) ? chosen.filter((other) => other !== path) : [...chosen, path]
+
 const DAY = 24 * 60 * 60 * 1000
 
 /** Like "Today", "Yesterday", "5 days ago" or "1 week ago", by days of the calendar. */

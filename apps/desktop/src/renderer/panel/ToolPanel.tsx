@@ -9,8 +9,9 @@ import { Icon } from '../parts/parts.tsx'
 import { ViewTab } from '../parts/ViewTab.tsx'
 import type { EngineState } from '../state/engine-state.ts'
 import type { CheckStep } from '../task/transcript.ts'
-import { ChangesTool } from './ChangesTool.tsx'
+import { type ChangeGroup, ChangesTool } from './ChangesTool.tsx'
 import { FilesTool } from './FilesTool.tsx'
+import type { TaskFile, TaskFolder } from './files.ts'
 import { NewTabTool } from './NewTabTool.tsx'
 import { TerminalTool } from './TerminalTool.tsx'
 import styles from './ToolPanel.module.css'
@@ -28,6 +29,8 @@ const ICONS: Record<Tool, string> = {
   new: iconNewTab,
 }
 
+type Changes = { files: FileChange[] | null; problem: string | null }
+
 /**
  * Panel: the tools of a task on the right, opened with the panel button of the title bar. Each open tool is a tab:
  * Changes, Files and Terminal, and the plus opens New tab, the list of tools.
@@ -35,6 +38,8 @@ const ICONS: Record<Tool, string> = {
 export function ToolPanel({
   state,
   workspaceId,
+  folders,
+  others,
   version,
   checks,
   opened,
@@ -42,46 +47,66 @@ export function ToolPanel({
   mac,
   onPanel,
   onOpen,
+  onAlso,
 }: {
   state: EngineState
   workspaceId: string
+  /** The folders of the task: its own first, then those of other repositories it may change. */
+  folders: TaskFolder[]
+  /** The other repositories of the project that the task does not change yet. */
+  others: string[]
   /** Goes up when the task may have changed something, so that its changes and files are read again. */
   version: number
   checks: CheckStep[]
   /** The file shown next to Chat. */
-  opened: string | null
+  opened: TaskFile | null
   panel: PanelState
   mac: boolean
   onPanel: (panel: PanelState) => void
-  onOpen: (path: string) => void
+  onOpen: (file: TaskFile) => void
+  onAlso: (repository: string) => void
 }) {
-  const [files, setFiles] = useState<FileChange[] | null>(null)
-  const [problem, setProblem] = useState<string | null>(null)
+  /** The changes of each folder, by its repository, `''` for the task's own. */
+  const [changes, setChanges] = useState<ReadonlyMap<string, Changes>>(new Map())
+  const keyOf = ({ repository }: TaskFolder) => repository ?? ''
+  const shown = folders.map(keyOf).join('\n')
 
   // Another task starts empty, not with the files of the one before.
   // biome-ignore lint/correctness/useExhaustiveDependencies: the task is what clears them
-  useEffect(() => setFiles(null), [workspaceId])
+  useEffect(() => setChanges(new Map()), [workspaceId])
 
   // Again every minute too, because what was merged meanwhile leaves the changes.
-  // biome-ignore lint/correctness/useExhaustiveDependencies: `version` is what makes it read the changes again
+  // biome-ignore lint/correctness/useExhaustiveDependencies: `version` and the folders are what make it read them again
   useEffect(() => {
     let gone = false
-    const read = () =>
-      state.client.request('workspace.changes', { id: workspaceId }).then(
-        (changes) => {
-          if (gone) return
-          setFiles(changes.files)
-          setProblem(null)
-        },
-        (error: unknown) => !gone && setProblem(messageOf(error)),
-      )
-    void read()
+    const set = (folder: TaskFolder, next: Partial<Changes>) =>
+      setChanges((before) => {
+        const known = before.get(keyOf(folder)) ?? { files: null, problem: null }
+        return new Map(before).set(keyOf(folder), { ...known, ...next })
+      })
+    const read = () => {
+      for (const folder of folders) {
+        const params = folder.repository ? { id: workspaceId, repository: folder.repository } : { id: workspaceId }
+        state.client.request('workspace.changes', params).then(
+          (found) => !gone && set(folder, { files: found.files, problem: null }),
+          (error: unknown) => !gone && set(folder, { problem: messageOf(error) }),
+        )
+      }
+    }
+    read()
     const timer = setInterval(read, CHANGES_EVERY_MS)
     return () => {
       gone = true
       clearInterval(timer)
     }
-  }, [state, workspaceId, version])
+  }, [state, workspaceId, version, shown])
+
+  const groups: ChangeGroup[] = folders.map((folder) => ({
+    ...folder,
+    ...(changes.get(keyOf(folder)) ?? { files: null, problem: null }),
+  }))
+  const counted = groups.every(({ files }) => files !== null)
+  const changed = counted ? groups.reduce((sum, { files }) => sum + (files?.length ?? 0), 0) : null
 
   // The terminal takes the keys when the user opens it, not when it comes with another task.
   const seen = useRef(workspaceId)
@@ -91,7 +116,7 @@ export function ToolPanel({
   }, [workspaceId])
 
   const nameOf = (tool: Tool) => {
-    if (tool === 'changes') return files ? `Changes ${files.length}` : 'Changes'
+    if (tool === 'changes') return changed === null ? 'Changes' : `Changes ${changed}`
     return { files: 'Files', terminal: 'Terminal', new: 'New tab' }[tool]
   }
 
@@ -124,15 +149,15 @@ export function ToolPanel({
         </button>
       </div>
       <div className={styles.gap} />
-      {panel.shown === 'changes' && (
-        <ChangesTool files={files} checks={checks} opened={opened} problem={problem} onOpen={onOpen} />
+      {panel.shown === 'changes' && <ChangesTool {...{ groups, checks, opened, others, onOpen, onAlso }} />}
+      {panel.shown === 'files' && (
+        <FilesTool key={workspaceId} {...{ state, workspaceId, folders, version, opened, onOpen }} />
       )}
-      {panel.shown === 'files' && <FilesTool key={workspaceId} {...{ state, workspaceId, version, opened, onOpen }} />}
       {panel.shown === 'terminal' && (
         <TerminalTool key={workspaceId} state={state} workspaceId={workspaceId} focus={!switched} />
       )}
       {panel.shown === 'new' && (
-        <NewTabTool changed={files?.length ?? null} mac={mac} onChoose={(tool) => onPanel(showTool(panel, tool))} />
+        <NewTabTool changed={changed} mac={mac} onChoose={(tool) => onPanel(showTool(panel, tool))} />
       )}
     </aside>
   )

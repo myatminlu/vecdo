@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto'
-import { resolve } from 'node:path'
+import { basename, resolve } from 'node:path'
 import { parseArgs } from 'node:util'
 import type { EngineClient } from '@vecdo/client'
 import { openEngine, stopEngine } from '@vecdo/engine/launch'
@@ -87,6 +87,8 @@ ${bold('vecdo')}: run coding agents on all your accounts
   vecdo new "what to do"                  start a task in the repository you are in, on a new branch
   vecdo new "what to do" --from <branch>  the new branch starts from this one, not from the current one
   vecdo new "what to do" --branch <name>  go on with a branch that is there already, without a new one
+  vecdo new "what to do" --also <folder>  it may change this other repository of the project too, on a branch of its own
+  vecdo also <task> <folder>              let a task change another repository of its project too, from its next message
   vecdo branches                          the branches of the repository, newest first, and who has them
   vecdo tasks                             all tasks
   vecdo say <task> "message"              continue a task
@@ -169,6 +171,7 @@ Options
       --budget <dollars> for "accounts add --key": what may be spent with it in a month
       --from <branch>    for "new": the branch a new task starts from, instead of the current one
       --branch <name>    for "new": go on with this branch, instead of making a new one
+      --also <folder>    for "new": another repository of the project that the task may change too (more than once for several)
       --all              for "edit rules": all projects. For "import": all repositories
       --url <address>    for "mcp add": the address of the server
       --header <header>  for "mcp add": like "Authorization: Bearer ..." (more than once for several)
@@ -193,6 +196,7 @@ const OPTIONS = {
   keep: { type: 'string' },
   from: { type: 'string' },
   branch: { type: 'string' },
+  also: { type: 'string', multiple: true },
   undo: { type: 'boolean' },
   anyway: { type: 'boolean' },
   help: { type: 'boolean', short: 'h' },
@@ -294,7 +298,8 @@ const commands: Record<string, (client: EngineClient, args: string[]) => Promise
     const choice = start.model ? { model: start.model, effort: start.effort } : await defaultModel(client, account)
     const model = options.model ?? choice.model
     const effort = options.effort ? readEffort() : model === choice.model ? choice.effort : null
-    const place = { from: options.from ?? null, branch: options.branch ?? null }
+    const repositories = (options.also ?? []).map((folder) => resolve(folder))
+    const place = { from: options.from ?? null, branch: options.branch ?? null, repositories }
     const { chat, workspace } = await createTask(client, project, text, place)
     console.log(`Task ${bold(taskName(workspace))} in ${project.name}`)
     await run(client, accounts, chat, workspace, { accountId: account.id, model, effort, text })
@@ -629,14 +634,34 @@ const commands: Record<string, (client: EngineClient, args: string[]) => Promise
 
   async diff(client, [name, file]) {
     const { workspace } = await findTask(client, name)
-    const { files } = await client.request('workspace.changes', { id: workspace.id })
-    if (files.length === 0) return console.log('Nothing has changed yet.')
-    const { patch, isCut } = await client.request('workspace.diff', {
-      id: workspace.id,
-      ...(file ? { path: file } : {}),
-    })
-    console.log(patch)
-    if (isCut) console.log(dim(`\nCut. The rest: git -C ${workspace.path} diff ${workspace.base ?? ''}`))
+    // A file is one of the task's own folder. Without one, also what it has changed in other repositories.
+    const others = file ? [] : workspace.repositories
+    let changed = false
+    for (const folder of [null, ...others]) {
+      const where = folder ? { repository: folder.repository } : {}
+      const { files } = await client.request('workspace.changes', { id: workspace.id, ...where })
+      if (files.length === 0) continue
+      const { patch, isCut } = await client.request('workspace.diff', {
+        ...{ id: workspace.id, ...where },
+        ...(file ? { path: file } : {}),
+      })
+      if (folder) console.log(bold(`\nIn ${basename(folder.repository)}, ${home(folder.path)}`))
+      console.log(patch)
+      const [path, base] = folder ? [folder.path, folder.base] : [workspace.path, workspace.base ?? '']
+      if (isCut) console.log(dim(`\nCut. The rest: git -C ${path} diff ${base}`))
+      changed = true
+    }
+    if (!changed) console.log('Nothing has changed yet.')
+  },
+
+  async also(client, [name, folder]) {
+    if (!name || !folder) throw new Error('Say the task and the repository: vecdo also <task> ../backend')
+    const { workspace } = await findTask(client, name)
+    const changed = await client.request('workspace.addRepository', { id: workspace.id, repository: resolve(folder) })
+    const added = changed.repositories.find(({ repository }) => repository === resolve(folder))
+    if (!added) throw new Error(`${taskName(workspace)} cannot change ${folder}.`)
+    console.log(`${taskName(workspace)} may change ${basename(added.repository)} too, from its next message on.`)
+    console.log(dim(`Folder ${added.path}\nBranch ${added.branch}`))
   },
 
   async watch(client, [name]) {
@@ -980,10 +1005,16 @@ function detachOnInterrupt(workspace: Workspace): void {
   })
 }
 
-const printPlace = (workspace: Workspace) =>
-  console.log(
-    dim(`Folder ${workspace.path}\nBranch ${workspace.branch}   Go on: vecdo say ${taskName(workspace)} "..."`),
+const printPlace = (workspace: Workspace) => {
+  const others = workspace.repositories.map(
+    ({ repository, path, branch }) => `\nAlso ${basename(repository)}: ${path}, on ${branch}`,
   )
+  console.log(
+    dim(
+      `Folder ${workspace.path}\nBranch ${workspace.branch}${others.join('')}   Go on: vecdo say ${taskName(workspace)} "..."`,
+    ),
+  )
+}
 
 async function main([name, ...args]: string[]): Promise<void> {
   const isInteractive = process.stdin.isTTY && process.stdout.isTTY

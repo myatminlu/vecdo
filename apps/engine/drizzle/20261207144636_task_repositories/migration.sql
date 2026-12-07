@@ -1,0 +1,1 @@
+ALTER TABLE `workspace` ADD `repositories` text DEFAULT '[]' NOT NULL;

@@ -37,7 +37,14 @@ export interface DoneTurn {
 }
 
 /** What agents have done in a task. */
-export function progress(turns: DoneTurn[], now: { branch: string; changed: string[] }): string {
+/** Where a folder of the task is now: its branch and what is not committed. */
+export interface Now {
+  branch: string
+  changed: string[]
+}
+
+/** `others`: the task's folders of other repositories, by their names. */
+export function progress(turns: DoneTurn[], now: Now, others: (Now & { name: string; path: string })[] = []): string {
   const parts = turns.map(({ turn, who, events, commits }, n) => {
     const detailed = n >= turns.length - DETAILED_TURNS
     const undone = events.some((event) => event.type === 'turn.undone')
@@ -53,8 +60,10 @@ export function progress(turns: DoneTurn[], now: { branch: string; changed: stri
       .filter(Boolean)
       .join('\n')
   })
-  const files = list('Changed and not committed', now.changed) || 'Everything is committed.'
-  return page('What was done in this task', 'Newest last.', [...parts, `## Now\nBranch ${now.branch}\n${files}`])
+  const files = ({ changed }: Now) => list('Changed and not committed', changed) || 'Everything is committed.'
+  const there = others.map((other) => `### ${other.name}, in ${other.path}\nBranch ${other.branch}\n${files(other)}`)
+  const current = [`## Now\nBranch ${now.branch}\n${files(now)}`, ...there].join('\n\n')
+  return page('What was done in this task', 'Newest last.', [...parts, current])
 }
 
 /** Everything that was said in a task, for an agent that was not there. When it gets long, the beginning is left out. */
@@ -145,6 +154,8 @@ export function taskList(tasks: { workspace: Workspace; turns: Turn[] }[]): stri
       const lines = [
         `- \`${workspace.branch}\`, ${last.status}, ${time(last.createdAt)}: ${cut(oneLine(first.text), 200)}`,
       ]
+      const others = workspace.repositories.map(({ repository, branch }) => `${repository} on \`${branch}\``)
+      if (others.length > 0) lines.push(`  Also changes ${others.join(', ')}`)
       if (last.result) lines.push(`  Result: ${cut(oneLine(last.result), 300)}`)
       return [lines.join('\n')]
     })

@@ -139,8 +139,9 @@ export const taskTitle = (text: string) => text.split('\n')[0]?.slice(0, 60).tri
 
 /**
  * Makes the workspace and the chat of a new task, named after the first line of what to do. Its new branch starts from
- * `from`, or from the branch the project is on; with `branch` it goes on with that branch instead. The same `ids` make
- * nothing twice, like when a client tries again after a lost connection.
+ * `from`, or from the branch the project is on; with `branch` it goes on with that branch instead. It may change the
+ * other `repositories` of the project too. The same `ids` make nothing twice, like when a client tries again after a lost
+ * connection.
  */
 export async function createTask(
   client: EngineClient,
@@ -149,13 +150,19 @@ export async function createTask(
   {
     from = null,
     branch = null,
+    repositories = [],
     ids = { workspaceId: crypto.randomUUID(), chatId: crypto.randomUUID() },
-  }: { from?: string | null; branch?: string | null; ids?: { workspaceId: string; chatId: string } } = {},
+  }: {
+    from?: string | null
+    branch?: string | null
+    repositories?: string[]
+    ids?: { workspaceId: string; chatId: string }
+  } = {},
 ): Promise<{ workspace: Workspace; chat: Chat }> {
   const name = taskTitle(text)
   const workspace = await client.request('workspace.create', {
     ...{ id: ids.workspaceId, projectId: project.id, name },
-    ...{ from, branch },
+    ...{ from, branch, ...(repositories.length > 0 ? { repositories } : {}) },
   })
   const chat = await client.request('chat.create', { id: ids.chatId, workspaceId: workspace.id, title: name })
   return { workspace, chat }

@@ -1,7 +1,16 @@
 import type { ChatEvent, FileEntry } from '@vecdo/protocol'
 import { expect, test } from 'vitest'
 import { fileLines } from '../src/renderer/panel/diff.ts'
-import { folderChain, type Listing, treeRows, unread } from '../src/renderer/panel/files.ts'
+import {
+  fileKey,
+  folderChain,
+  foldersOf,
+  isSameFile,
+  type Listing,
+  lastName,
+  treeRows,
+  unread,
+} from '../src/renderer/panel/files.ts'
 import {
   closeTool,
   type KeyPress,
@@ -141,4 +150,18 @@ test('the files are read again after a tool or a turn, not after every word', ()
   expect(filesVersion(events)).toBe(3)
   expect(filesVersion([...events, at(5, { type: 'turn.finished' })])).toBe(5)
   expect(filesVersion(events.slice(0, 2))).toBe(0)
+})
+
+test('the files of a task in other repositories are other files, even with the same path', () => {
+  const own = { repository: null, path: 'src/api.ts' }
+  const there = { repository: '/work/backend', path: 'src/api.ts' }
+  expect(isSameFile(own, { ...own })).toBe(true)
+  expect(isSameFile(own, there)).toBe(false)
+  expect(isSameFile(own, null)).toBe(false)
+  expect(fileKey(own)).not.toBe(fileKey(there))
+  expect(lastName('/work/backend/')).toBe('backend')
+  expect(foldersOf('app', [{ repository: '/work/backend' }])).toEqual([
+    { repository: null, name: 'app' },
+    { repository: '/work/backend', name: 'backend' },
+  ])
 })

@@ -221,7 +221,10 @@ export class TaskTools {
       commits: [],
     }))
     const said = conversation(done)
-    const head = `${workspace.name} (id ${chat.id}): ${chat.status}, branch ${workspace.branch}, in ${workspace.path}`
+    const others = workspace.repositories.map(
+      ({ repository, branch, path }) => `, ${repository} on ${branch} in ${path}`,
+    )
+    const head = `${workspace.name} (id ${chat.id}): ${chat.status}, branch ${workspace.branch}, in ${workspace.path}${others.join('')}`
     return `${head}\n\n${said.length > READ_LENGTH ? `…${said.slice(-READ_LENGTH)}` : said}`
   }
 
