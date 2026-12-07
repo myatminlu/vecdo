@@ -24,6 +24,11 @@ export interface Bridge {
   badge(count: number): void
   /** What the user does with a notification. Gives what stops listening. */
   onNote(listener: (response: NoteResponse) => void): () => void
+  /**
+   * Whether the Mac stays awake also with its lid closed, and with `on` that it should. Changing it asks for the password
+   * of an administrator. `null`: this computer cannot.
+   */
+  lidAwake(on?: boolean): Promise<boolean | null>
   platform: string
   /** The home folder of the user, for paths like ~/Code/shop. */
   home: string | null

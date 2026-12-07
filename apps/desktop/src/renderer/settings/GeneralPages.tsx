@@ -2,6 +2,7 @@ import { type Account, FAMILY_NAMES, type Settings } from '@vecdo/protocol'
 import { useEffect, useRef, useState } from 'react'
 import iconAgents from '../assets/icon-agents.svg'
 import { MODEL_LOGOS } from '../composer/ModelMenu.tsx'
+import { bridge } from '../engine.ts'
 import { Menu, type MenuSection } from '../parts/Menu.tsx'
 import { Toggle } from '../parts/parts.tsx'
 import type { EngineState } from '../state/engine-state.ts'
@@ -47,6 +48,28 @@ export function GeneralPage({
       gone = true
     }
   }, [state])
+  /** Whether the Mac stays awake with its lid closed. `null` off macOS, or until the app has said it. */
+  const [lid, setLid] = useState<boolean | null>(null)
+  useEffect(() => {
+    let gone = false
+    bridge?.lidAwake().then(
+      (now) => !gone && setLid(now),
+      () => {},
+    )
+    return () => {
+      gone = true
+    }
+  }, [])
+  const turnLid = (on: boolean) => {
+    setServiceProblem(null)
+    bridge?.lidAwake(on).then(
+      (now) => {
+        setLid(now)
+        if (now !== on) setServiceProblem('macOS did not change it, so it stays as it was.')
+      },
+      (error: unknown) => setServiceProblem(messageOf(error)),
+    )
+  }
   const startAtLogin = (on: boolean) => {
     setServiceProblem(null)
     state.client
@@ -133,7 +156,11 @@ export function GeneralPage({
           )}
           <SettingsRow
             name="Keep the computer awake"
-            detail="While agents work or wait for a limit. It still sleeps when the lid is closed, unless it is plugged in with a screen."
+            detail={
+              lid === null
+                ? 'While agents work or wait for a limit. With the lid closed it still sleeps, unless it is plugged in with a screen.'
+                : 'While agents work or wait for a limit. With the lid closed it still sleeps, unless the next switch is on.'
+            }
             control={
               <Toggle
                 on={settings.keepAwake}
@@ -142,6 +169,13 @@ export function GeneralPage({
               />
             }
           />
+          {lid !== null && (
+            <SettingsRow
+              name="Even with the lid closed"
+              detail="Asks for the password of your Mac. It then does not sleep by itself at all, also in a bag, until you turn this off. Keep it plugged in."
+              control={<Toggle on={lid} label="Stay awake with the lid closed" onChange={turnLid} />}
+            />
+          )}
         </SettingsList>
         {serviceProblem && <p className={page.problem}>{serviceProblem}</p>}
         <SettingsHeading title="Changes" />
