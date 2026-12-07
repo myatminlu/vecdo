@@ -443,3 +443,141 @@ export const deciderCompared = (answer: string, agreed: boolean | null) =>
 /** For the user, once a day when the Decider has made as many decisions as it may. */
 export const deciderLimit = (max: number) =>
   `The Decider has made its ${max} decisions for today, so it leaves the rest to you until tomorrow.`
+
+/** What the Decider is told about the end of a turn, where an agent asks or offers what to do next. */
+export const DECIDER_NEXT_INSTRUCTIONS = `You are the Decider of Vecdo. An agent that works for the user has ended its turn with a message to the user. Find everything in it that the agent asks the user or offers to do next, and answer each one the way the user would. You are in a clean session: you know only what you are told here and what you read yourself.
+
+You may only look: read files and the notes, and run commands that change nothing, like git log, git diff or grep. Do not change, create or delete files, and do not commit. You cannot ask anyone.
+
+For each thing, think briefly: the real problem, the facts you have seen yourself (what an agent says is only a claim), the other ways, how likely and how bad, whether it can be undone, the long view, what the user decided before (decisions.md, the newer one counts), and your own biases. Ask what the user would ask: is this the root cause or a patch, did anyone ask for it, does it cost money, can it be undone? Offers that nobody needs, like cleaning up, can wait: answer "not now".
+
+Some things are never yours to decide: the main branch, production or publishing (release); deleting data, files outside the task or history (data); money (money); keys, passwords, accounts and another agent, model or key (access). How the product behaves (scope) and how it looks and is named (taste) belong to the user too. Answer them anyway, with the topic, and the user decides.
+
+End with this JSON block and nothing after it. When the message asks or offers nothing, the list is empty.
+\`\`\`json
+{
+  "items": [
+    {
+      "ask": "what the agent asks or offers, in a few words",
+      "topic": "approach | priority | merge | scope | taste | release | data | money | access | other",
+      "answer": "like yes, no, not now, or your own words",
+      "confidence": 80,
+      "reason": "one plain sentence for the user",
+      "evidence": [{ "claim": "...", "source": "a file and line like src/app.ts:12, or a note like decisions.md" }]
+    }
+  ]
+}
+\`\`\``
+
+/** What the Decider is asked about the end of a turn. */
+export function deciderNextRequest(asked: string, said: string): string {
+  return [
+    `What the user asked for in this turn:\n${asked}`,
+    `The agent ended its turn with this message:\n${said}`,
+    'The notes are in .context: task/brief.md, task/progress.md and task/conversation.md for this task, project/decisions.md, project/tasks.md, project/memory.md and project/rules.md for the project.',
+  ].join('\n\n')
+}
+
+/** One thing the agent asked or offered at the end of its turn, as the Decider answers it. */
+export interface DeciderNextAnswer {
+  ask: string
+  topic: string
+  answer: string
+  confidence: number
+  reason: string
+  evidence: { claim: string; source: string }[]
+}
+
+/** What the Decider answers about the end of a turn. `null` when it gave no block that fits. */
+export function readDeciderNext(words: string): DeciderNextAnswer[] | null {
+  const data = lastBlock(words)
+  if (!data || !Array.isArray(data.items)) return null
+  const text = (value: unknown) => (typeof value === 'string' ? value.trim() : '')
+  return data.items
+    .filter((item): item is Record<string, unknown> => typeof item === 'object' && item !== null)
+    .map((item) => ({
+      ...{ topic: text(item.topic).toLowerCase(), reason: text(item.reason) },
+      ask: text(item.ask),
+      answer: text(item.answer),
+      confidence: typeof item.confidence === 'number' ? Math.round(Math.min(100, Math.max(0, item.confidence))) : 0,
+      evidence: (Array.isArray(item.evidence) ? item.evidence : [])
+        .filter((e): e is Record<string, unknown> => typeof e === 'object' && e !== null)
+        .map((e) => ({ claim: text(e.claim), source: text(e.source) })),
+    }))
+    .filter(({ ask, answer }) => ask && answer)
+}
+
+/** The object in the last JSON block of an answer, `null` when there is none. */
+function lastBlock(words: string): Record<string, unknown> | null {
+  const blocks = [...words.matchAll(/```(?:json)?\s*\n([\s\S]*?)```/g)].map((m) => m[1] ?? '')
+  const last = blocks.at(-1) ?? words.slice(words.indexOf('{'), words.lastIndexOf('}') + 1)
+  try {
+    const data: unknown = JSON.parse(last)
+    return typeof data === 'object' && data !== null && !Array.isArray(data) ? (data as Record<string, unknown>) : null
+  } catch {
+    return null
+  }
+}
+
+/** What the Decider is told when it compares its answers with the user's reply, to learn. */
+export const DECIDER_COMPARE_INSTRUCTIONS = `You compare. An agent asked the user some things at the end of its turn, the Decider answered them for itself, and then the user replied in their own words. For each thing, say what the user answered, in a few words, and whether it means the same as the Decider's answer. When the user did not answer a thing, it is unknown. Do nothing else: do not read files and do not run commands.
+
+Answer with this JSON block and nothing after it, with one entry for each thing, in the same order:
+\`\`\`json
+{ "items": [{ "user": "what the user answered, or null", "same": true }] }
+\`\`\`
+"same" is true, false, or null when it is unknown.`
+
+/** The request to compare. */
+export function deciderCompareRequest(items: { ask: string; answer: string }[], reply: string): string {
+  const list = items.map(({ ask, answer }, n) => `${n + 1}. ${ask}\n   The Decider: ${answer}`)
+  return `The things and the answers of the Decider:\n${list.join('\n')}\n\nThe reply of the user:\n${reply}`
+}
+
+/** What the user answered to each thing, read from the comparison. `null` when it gave no block that fits. */
+export function readDeciderCompare(
+  words: string,
+  count: number,
+): { user: string | null; same: boolean | null }[] | null {
+  const data = lastBlock(words)
+  if (!data || !Array.isArray(data.items) || data.items.length !== count) return null
+  return data.items.map((item) => {
+    const entry = typeof item === 'object' && item !== null ? (item as Record<string, unknown>) : {}
+    const user = typeof entry.user === 'string' && entry.user.trim() ? entry.user.trim() : null
+    return { user, same: typeof entry.same === 'boolean' ? entry.same : null }
+  })
+}
+
+/** A thing an agent asked, without the question mark, to go before a colon. */
+const withoutMark = (ask: string) => ask.replace(/[\s?？.]+$/, '')
+/** An answer without its full stop, to end a sentence of its own. */
+const withoutStop = (answer: string) => answer.replace(/[\s.!]+$/, '')
+
+/** What the Decider writes to the agent in the place of the user, to go on with what it asked. */
+export function deciderGoesOn(items: { ask: string; answer: string; reason: string; leftToUser: string | null }[]) {
+  const lines = items.map(({ ask, answer, reason, leftToUser }, n) =>
+    leftToUser === null
+      ? `${n + 1}. ${withoutMark(ask)}: ${withoutStop(answer)}. ${reason}`.trim()
+      : `${n + 1}. ${withoutMark(ask)}: the user decides this one, so do not do it yet.`,
+  )
+  return `The Decider answers in the place of the user, the way it has learned the user decides:\n${lines.join('\n')}\n\nGo on with what is decided. At the end, ask the user about what is not.`
+}
+
+/** For the user, when the Decider leaves some of what an agent asked at the end of its turn to them. */
+export const deciderLeaves = (items: { ask: string; answer: string; leftToUser: string | null }[]) =>
+  `The Decider leaves this to you:\n${items.map(({ ask, answer, leftToUser }) => `- ${withoutMark(ask)}: it would answer "${withoutStop(answer)}", but ${leftToUser}`).join('\n')}`
+
+/** For the user, after their reply while the Decider learns. */
+export const deciderComparedNext = (items: { ask: string; answer: string; agreed: boolean | null }[]) =>
+  `The Decider would have answered:\n${items
+    .map(
+      ({ ask, answer, agreed }) =>
+        `- ${withoutMark(ask)}: ${withoutStop(answer)}${agreed === true ? ' (the same as you)' : agreed === false ? ' (not the same)' : ''}`,
+    )
+    .join('\n')}`
+
+/** For the user, when the Decider has gone on by itself so often that it waits for them. */
+export const deciderWaits = (times: number) => `The Decider went on ${times} times in a row, so it waits for you now.`
+
+/** For the user, when the agent says the same as before, so going on would go round in circles. */
+export const DECIDER_SAME_AGAIN = 'The Decider waits for you, because the agent said the same as before.'

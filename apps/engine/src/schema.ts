@@ -2,6 +2,7 @@ import type {
   About,
   AccountInfo,
   Check,
+  DeciderItem,
   DeciderTrace,
   DecisionOption,
   FailureReason,
@@ -127,6 +128,8 @@ export const turns = sqliteTable(
     result: text(),
     /** Why a failed turn ended, for the user. */
     failure: text({ mode: 'json' }).$type<{ reason: FailureReason; message: string }>(),
+    /** Written by the Decider in the place of the user. */
+    byDecider: integer('by_decider', { mode: 'boolean' }).notNull().default(false),
   },
   (t) => [
     index('turn_chat').on(t.chatId),
@@ -206,6 +209,9 @@ export const deciderRuns = sqliteTable(
     turnId: text('turn_id')
       .notNull()
       .references(() => turns.id),
+    kind: text({ enum: ['question', 'next'] })
+      .notNull()
+      .default('question'),
     decisionId: text('decision_id').references(() => decisions.id),
     mode: text({ enum: ['learn', 'on'] }).notNull(),
     status: text({ enum: ['thinking', 'decided', 'advised', 'failed', 'skipped'] }).notNull(),
@@ -215,6 +221,7 @@ export const deciderRuns = sqliteTable(
     reason: text(),
     leftToUser: text('left_to_user'),
     trace: text({ mode: 'json' }).$type<DeciderTrace>(),
+    items: text({ mode: 'json' }).$type<DeciderItem[]>(),
     userAnswer: text('user_answer'),
     agreed: integer({ mode: 'boolean' }),
     accountId: text('account_id')

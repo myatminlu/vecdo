@@ -18,6 +18,7 @@ const [work, personal] = [crypto.randomUUID(), crypto.randomUUID()]
 const turn = (fields: Partial<Turn> = {}): Turn => ({
   ...{ id: 'turn-1', chatId: 'chat-1', accountId: work, model: 'opus', effort: null, text: 'Fix the login' },
   ...{ about: null, status: 'running', createdAt: 0, endedAt: null, head: null, result: null, failure: null },
+  byDecider: false,
   ...fields,
 })
 

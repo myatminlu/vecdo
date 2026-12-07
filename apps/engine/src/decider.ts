@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto'
 import { existsSync, readFileSync, statSync } from 'node:fs'
 import { isAbsolute, join, relative, resolve } from 'node:path'
 import {
+  type DeciderItem,
   type DeciderMode,
   type DeciderRun,
   DeciderTopic,
@@ -14,23 +15,35 @@ import {
 import type { AgentAdapter, AgentRun, TurnInput } from './adapter.ts'
 import {
   askedAbout,
+  DECIDER_COMPARE_INSTRUCTIONS,
   DECIDER_INSTRUCTIONS,
+  DECIDER_NEXT_INSTRUCTIONS,
+  DECIDER_SAME_AGAIN,
   type DeciderAnswer,
   deciderAdvises,
   deciderAnswered,
   deciderCompared,
+  deciderComparedNext,
+  deciderCompareRequest,
+  deciderGoesOn,
+  deciderLeaves,
   deciderLimit,
+  deciderNextRequest,
   deciderRequest,
+  deciderWaits,
   readDecider,
+  readDeciderCompare,
+  readDeciderNext,
 } from './instructions.ts'
 import { withoutSecrets } from './masking.ts'
 import { concernsOf } from './policy.ts'
 import { addedIn } from './reports.ts'
 import type { Store } from './store.ts'
 
-// The Decider answers the questions of agents the way the user would, so that work goes on without them. It runs in a
-// clean session that may only look, like a reviewer. While it learns, it answers only for itself and compares with the
-// user. Turned on, it answers the kinds of questions it has learned from the user, and advises the user on the others.
+// The Decider answers the questions of agents the way the user would, so that work goes on without them: a question
+// that waits, and what an agent asks or offers at the end of its turn. It runs in a clean session that may only look,
+// like a reviewer. While it learns, it answers only for itself and compares with the user. Turned on, it answers the
+// kinds of questions it has learned from the user, and advises the user on the others.
 
 /** Never the Decider's, as the owner decided: production, deleting, money and access. */
 const NEVER = new Set<DeciderTopic>(['release', 'data', 'money', 'access'])
@@ -48,10 +61,18 @@ const THINK_MS = 5 * 60_000
 /** Of what the agent did before it asked. */
 const COMMANDS = 10
 const WORDS = 1_500
+/** How often it goes on by itself in a chat before it waits for the user. */
+const GOING_ON = 10
+/** Whether the end of a turn asks the user something or offers what to do next. Only then the Decider reads it. */
+const ASKS =
+  /[?？]|\b(let me know|should i|shall i|do you want|would you like|next steps?|which one|your call)\b|လား|မလဲ|ရမလဲ/i
+/** The end of what the agent said, where it asks. */
+const END = 2_000
 
 interface Thinking {
   run: AgentRun | null
-  turnId: string
+  /** The turn that waits for it, which stops it when it is stopped. `null` when no turn waits, like after a turn. */
+  turnId: string | null
 }
 
 /** The whole answer of the agent, in the words it sent. `null` when it failed or took too long. */
@@ -62,7 +83,11 @@ export class Decider {
   readonly #runAgent: RunAgent
   readonly #learns: number
   #answer: (decisionId: string, answer: string) => void = () => {}
+  #goOn: (after: Turn, text: string) => void = () => {}
   readonly #thinking = new Map<string, Thinking>()
+  /** All it does now, which the engine waits for before it closes the database. */
+  readonly #jobs = new Set<Promise<void>>()
+  #closed = false
   /** The day it last told the user about its limit, once a day is enough. */
   #toldLimit = ''
 
@@ -77,47 +102,59 @@ export class Decider {
     this.#answer = answer
   }
 
+  /** How it goes on after a turn, in the place of the user. The runner owns the turns. */
+  useGoOn(goOn: (after: Turn, text: string) => void): void {
+    this.#goOn = goOn
+  }
+
   /** After an agent has asked a question that waits for the user. */
   consider(turn: Turn, decision: Decision): void {
-    const { mode, dailyMax } = this.#store.getSettings().decider
-    if (mode === 'off' || decision.category !== 'question') return
-    const account = this.#store.getAccount(decision.accountId)
-    const model = this.#store.findTurn(turn.id)?.model ?? turn.model
-    const id = randomUUID()
-    const record = (status: DeciderRun['status'], leftToUser: string | null) =>
-      this.#store.addDeciderRun({
-        ...{ id, chatId: turn.chatId, turnId: turn.id, decisionId: decision.id, mode, status },
-        ...{ topic: null, answer: null, confidence: null, reason: null, leftToUser, trace: null },
-        ...{ userAnswer: null, agreed: null, accountId: account.id, model, decidedAt: null },
-      })
-    // A key costs money for every message, and the user did not ask to pay for the Decider.
-    if (account.kind === 'key') return void record('skipped', 'The agent works with an API key, which costs money.')
-    const today = startOfDay()
-    if (dailyMax !== null && this.#store.countDeciderRuns(today) >= dailyMax) {
-      record('skipped', `It made its ${dailyMax} decisions for today.`)
-      const day = new Date(today).toDateString()
-      if (this.#toldLimit !== day) this.#store.append(turn, { type: 'notice', text: deciderLimit(dailyMax) })
-      this.#toldLimit = day
-      return
-    }
-    record('thinking', null)
+    if (decision.category !== 'question') return
+    const started = this.#start('question', turn, decision.accountId, decision.id)
+    if (!started) return
+    const { id, mode, job } = started
     // Turned on, the user hears of the question only if the Decider leaves it to them.
     if (mode === 'on') this.#store.setDeciding(decision.id, true)
-    const job: Thinking = { run: null, turnId: turn.id }
-    this.#thinking.set(id, job)
-    this.#think(id, mode, turn, decision, job)
-      .catch((error) => {
-        console.error(`The Decider could not think about ${decision.id}`, error)
-        this.#store.changeDeciderRun(id, {
-          status: 'failed',
-          leftToUser: 'Something went wrong.',
-          decidedAt: Date.now(),
-        })
-      })
-      .finally(() => {
-        this.#thinking.delete(id)
-        if (mode === 'on') this.#store.setDeciding(decision.id, false)
-      })
+    this.#finish(id, decision.id, this.#think(id, mode, turn, decision, job), () => {
+      if (mode === 'on') this.#store.setDeciding(decision.id, false)
+    })
+  }
+
+  /** After a turn has ended. When the agent asks or offers what to do next, the Decider answers it. */
+  next(ended: Turn): void {
+    const { mode } = this.#store.getSettings().decider
+    if (mode === 'off' || ended.status !== 'finished' || !ended.result) return
+    if (!ASKS.test(ended.result.slice(-END))) return
+    if (this.#store.listDecisions({ status: 'waiting', chatId: ended.chatId }).length > 0) return
+    if (mode === 'on') {
+      const turns = this.#turnsOf(ended.chatId)
+      const streak = turns.length - 1 - turns.findLastIndex((turn) => !turn.byDecider)
+      if (streak >= GOING_ON) {
+        this.#tell(ended.id, deciderWaits(streak))
+        return
+      }
+      const before = turns.at(-2)
+      if (ended.byDecider && before?.result === ended.result) {
+        this.#tell(ended.id, DECIDER_SAME_AGAIN)
+        return
+      }
+    }
+    const started = this.#start('next', ended, ended.accountId, null)
+    if (!started) return
+    this.#finish(started.id, ended.id, this.#thinkNext(started.id, started.mode, ended, started.job))
+  }
+
+  /** After the user has written in a chat. When the Decider had answered the end of the turn before, it learns. */
+  heard(turn: Turn): void {
+    const before = this.#turnsOf(turn.chatId)
+      .filter(({ id }) => id !== turn.id)
+      .at(-1)
+    const [last] = this.#store.listDeciderRuns({ chatId: turn.chatId, limit: 1 })
+    if (!before || last?.kind !== 'next' || last.turnId !== before.id || last.userAnswer !== null) return
+    // When it went on itself, the user did not answer what it answered.
+    if (last.status !== 'advised' && last.status !== 'thinking') return
+    this.#store.changeDeciderRun(last.id, { userAnswer: turn.text })
+    if (last.status === 'advised') this.#compare(last.id, turn)
   }
 
   /** After a question was answered. When it was the user, the Decider learns how far it would have agreed. */
@@ -138,33 +175,101 @@ export class Decider {
     for (const job of this.#thinking.values()) if (job.turnId === turnId) job.run?.stop()
   }
 
-  /** Ends all thinking, when the engine closes. */
-  close(): void {
+  /** Ends all thinking, when the engine closes, and waits until nothing writes any more. */
+  async close(): Promise<void> {
+    this.#closed = true
     for (const job of this.#thinking.values()) job.run?.stop()
+    await Promise.allSettled([...this.#jobs])
+  }
+
+  /** Keeps track of a job, so that closing waits for it. */
+  #track(job: Promise<void>): void {
+    this.#jobs.add(job)
+    void job.finally(() => this.#jobs.delete(job))
+  }
+
+  /** Records that it thinks, or why it does not. `null` when it does not think. */
+  #start(kind: DeciderRun['kind'], turn: Turn, accountId: string, decisionId: string | null) {
+    const { mode, dailyMax } = this.#store.getSettings().decider
+    if (mode === 'off' || this.#closed) return null
+    const account = this.#store.getAccount(accountId)
+    const model = this.#store.findTurn(turn.id)?.model ?? turn.model
+    const id = randomUUID()
+    const record = (status: DeciderRun['status'], leftToUser: string | null) =>
+      this.#store.addDeciderRun({
+        ...{ id, chatId: turn.chatId, turnId: turn.id, kind, decisionId, mode, status },
+        ...{ topic: null, answer: null, confidence: null, reason: null, leftToUser, trace: null, items: null },
+        ...{ userAnswer: null, agreed: null, accountId: account.id, model, decidedAt: null },
+      })
+    // A key costs money for every message, and the user did not ask to pay for the Decider.
+    if (account.kind === 'key') {
+      record('skipped', 'The agent works with an API key, which costs money.')
+      return null
+    }
+    const today = startOfDay()
+    if (dailyMax !== null && this.#store.countDeciderRuns(today) >= dailyMax) {
+      record('skipped', `It made its ${dailyMax} decisions for today.`)
+      const day = new Date(today).toDateString()
+      if (this.#toldLimit !== day) this.#store.append(turn, { type: 'notice', text: deciderLimit(dailyMax) })
+      this.#toldLimit = day
+      return null
+    }
+    record('thinking', null)
+    // A question holds its turn up. The end of a turn holds up nothing, so the end of that turn does not stop it.
+    const job: Thinking = { run: null, turnId: kind === 'question' ? turn.id : null }
+    this.#thinking.set(id, job)
+    return { id, mode, job }
+  }
+
+  /** Keeps a failure, and lets go of the run. */
+  #finish(id: string, about: string, thinking: Promise<void>, after = () => {}): void {
+    const done = thinking
+      .catch((error) => {
+        console.error(`The Decider could not think about ${about}`, error)
+        this.#store.changeDeciderRun(id, {
+          status: 'failed',
+          leftToUser: 'Something went wrong.',
+          decidedAt: Date.now(),
+        })
+      })
+      .finally(() => {
+        this.#thinking.delete(id)
+        after()
+      })
+      .catch((error) => console.error(`What the Decider thought about ${about} could not be kept`, error))
+    this.#track(done)
+  }
+
+  /** The input of a run in a clean session that may only look. */
+  #input(turn: Turn, accountId: string, instructions: string, text: string): TurnInput {
+    const { workspaceId } = this.#store.getChat(turn.chatId)
+    const cwd = this.#store.getWorkspace(workspaceId).path
+    const model = (this.#store.findTurn(turn.id) ?? turn).model
+    return {
+      ...{ account: this.#store.getAccount(accountId), model, effort: null, key: null, session: null },
+      ...{ instructions, withoutConversation: '', attachments: [], text },
+      ...{ cwd, writable: [], readOnly: true, skills: { user: null, project: null }, hub: null },
+      ask: async () => 'Do not ask. Decide yourself and say in your answer what you assumed.',
+      permit: async (command: string) =>
+        concernsOf(command, cwd).length === 0
+          ? { allowed: true }
+          : { allowed: false, message: 'The Decider may only look.' },
+      log: () => {},
+    }
+  }
+
+  /** What the user asked for in a turn, with what they wrote while it ran, without their passwords and keys. */
+  #asked(turn: Turn): string {
+    const started = this.#store.findTurn(turn.id) ?? turn
+    const added = addedIn(this.#store.readTurn(turn.id))
+    return withoutSecrets([askedAbout(started), ...added].join('\n\nThen the user wrote:\n'))
   }
 
   async #think(id: string, mode: DeciderMode, turn: Turn, decision: Decision, job: Thinking): Promise<void> {
-    const { workspaceId } = this.#store.getChat(turn.chatId)
-    const cwd = this.#store.getWorkspace(workspaceId).path
-    const started = this.#store.findTurn(turn.id) ?? turn
-    const events = this.#store.readTurn(turn.id)
-    const asked = [askedAbout(started), ...addedIn(events)].join('\n\nThen the user wrote:\n')
-    const account = this.#store.getAccount(decision.accountId)
-    const words = await this.#runAgent(
-      {
-        ...{ account, model: started.model, effort: null, key: null, session: null },
-        ...{ instructions: DECIDER_INSTRUCTIONS, withoutConversation: '', attachments: [] },
-        text: deciderRequest(decision, decision.multiple, withoutSecrets(asked), withoutSecrets(workSoFar(events))),
-        ...{ cwd, writable: [], readOnly: true, skills: { user: null, project: null }, hub: null },
-        ask: async () => 'Do not ask. Decide yourself and say in your answer what you assumed.',
-        permit: async (command: string) =>
-          concernsOf(command, cwd).length === 0
-            ? { allowed: true }
-            : { allowed: false, message: 'The Decider may only look.' },
-        log: () => {},
-      },
-      job,
-    )
+    const before = withoutSecrets(workSoFar(this.#store.readTurn(turn.id)))
+    const text = deciderRequest(decision, decision.multiple, this.#asked(turn), before)
+    const input = this.#input(turn, decision.accountId, DECIDER_INSTRUCTIONS, text)
+    const words = await this.#runAgent(input, job)
     const read = words === null ? null : readDecider(words)
     const now = this.#store.getDecision(decision.id)
     if (!read) {
@@ -174,8 +279,9 @@ export class Decider {
     }
     const answer = asOption(read.answer, decision)
     const topic = DeciderTopic.safeParse(read.topic).data ?? 'other'
-    const trace = traceOf(read, cwd)
-    const left = mode === 'on' ? this.#leftToUser(decision, topic, read.confidence, trace) : null
+    const trace = traceOf(read, input.cwd)
+    const words_ = [decision.title, decision.detail ?? '', ...decision.options.map(({ label }) => label)].join(' ')
+    const left = mode === 'on' ? this.#leftToUser(words_, topic, read.confidence, trace.evidence) : null
     const decides = mode === 'on' && left === null && now.status === 'waiting'
     const user = now.status === 'answered' && !now.byDecider && !now.byVecdo ? now.answer : null
     const agreed = user === null ? null : sameAnswer(answer, user, decision)
@@ -198,19 +304,100 @@ export class Decider {
     // While it learns, the user answers first, so that its answer does not sway theirs.
   }
 
+  async #thinkNext(id: string, mode: DeciderMode, ended: Turn, job: Thinking): Promise<void> {
+    const text = deciderNextRequest(this.#asked(ended), withoutSecrets(ended.result ?? ''))
+    const input = this.#input(ended, ended.accountId, DECIDER_NEXT_INSTRUCTIONS, text)
+    const words = await this.#runAgent(input, job)
+    const read = words === null ? null : readDeciderNext(words)
+    if (!read) {
+      const left = words === null ? 'It did not finish.' : 'It found no answer.'
+      this.#store.changeDeciderRun(id, { status: 'failed', leftToUser: left, decidedAt: Date.now() })
+      return
+    }
+    if (read.length === 0) {
+      this.#store.changeDeciderRun(id, { status: 'skipped', leftToUser: 'The agent asked nothing.', items: [] })
+      return
+    }
+    const items: DeciderItem[] = read.map((item) => {
+      const topic = DeciderTopic.safeParse(item.topic).data ?? 'other'
+      const evidence = item.evidence.map(({ claim, source }) => ({ claim, source, checked: found(input.cwd, source) }))
+      const left = mode === 'on' ? this.#leftToUser(item.ask, topic, item.confidence, evidence) : null
+      return { ...item, topic, evidence, leftToUser: left, user: null, agreed: null }
+    })
+    const decided = items.filter(({ leftToUser }) => leftToUser === null)
+    const message = deciderGoesOn(items)
+    // Only when nobody has written in the chat meanwhile, and nothing runs in it.
+    const latest = this.#store.getChat(ended.chatId).lastTurn
+    const goesOn = mode === 'on' && decided.length > 0 && latest?.id === ended.id && latest.status !== 'running'
+    this.#store.changeDeciderRun(id, {
+      ...{ status: goesOn ? 'decided' : 'advised', items, answer: message, decidedAt: Date.now() },
+      leftToUser: decided.length === items.length ? null : 'Some of it is for the user.',
+    })
+    const run = this.#store.getDeciderRun(id)
+    if (mode === 'learn') {
+      // The user replied while it thought.
+      if (run.userAnswer !== null) {
+        const reply = this.#turnsOf(ended.chatId).find(({ text: said }) => said === run.userAnswer)
+        if (reply) this.#compare(id, reply)
+      }
+      return
+    }
+    const left = items.filter(({ leftToUser }) => leftToUser !== null)
+    if (left.length > 0) this.#tell(ended.id, deciderLeaves(left))
+    if (goesOn) this.#goOn(ended, message)
+  }
+
+  /** Compares what the Decider answered at the end of a turn with the reply of the user, to learn. */
+  #compare(id: string, reply: Turn): void {
+    const run = this.#store.getDeciderRun(id)
+    const items = run.items ?? []
+    if (items.length === 0) return
+    const text = deciderCompareRequest(items, withoutSecrets(reply.text))
+    const ended = this.#store.findTurn(run.turnId)
+    if (!ended) return
+    const input = this.#input(ended, run.accountId, DECIDER_COMPARE_INSTRUCTIONS, text)
+    const job: Thinking = { run: null, turnId: null }
+    const comparing = this.#runAgent(input, job)
+      .then((words) => {
+        const compared = words === null ? null : readDeciderCompare(words, items.length)
+        if (!compared) return
+        const learned = items.map((item, n) => ({
+          ...item,
+          user: compared[n]?.user ?? null,
+          agreed: compared[n]?.same ?? null,
+        }))
+        const known = learned.filter(({ agreed }) => agreed !== null)
+        const agreed = known.length === 0 ? null : known.every(({ agreed: same }) => same)
+        this.#store.changeDeciderRun(id, { items: learned, agreed })
+        if (run.mode === 'learn') this.#tell(reply.id, deciderComparedNext(learned))
+      })
+      .catch((error) => console.error(`The Decider could not compare ${id}`, error))
+    this.#track(comparing)
+  }
+
   /** Why the user answers, `null` when the Decider may. */
-  #leftToUser(decision: Decision, topic: DeciderTopic, confidence: number, trace: DeciderTrace): string | null {
+  #leftToUser(
+    words: string,
+    topic: DeciderTopic,
+    confidence: number,
+    evidence: DeciderTrace['evidence'],
+  ): string | null {
     if (NEVER.has(topic)) return 'production, deleting, money and access are always yours.'
     if (THEIRS.has(topic)) return 'how the product behaves and looks is yours.'
-    const words = [decision.title, decision.detail ?? '', ...decision.options.map(({ label }) => label)].join(' ')
     if (RISKY.test(words)) return 'it is about something that may be hard to undo or may cost money.'
     if (confidence < SURE) return 'it is not sure enough.'
-    if (trace.evidence.length === 0) return 'it gave no reasons that can be checked.'
-    if (trace.evidence.some(({ checked }) => checked === false)) return 'not all of its reasons could be found.'
+    if (evidence.length === 0) return 'it gave no reasons that can be checked.'
+    if (evidence.some(({ checked }) => checked === false)) return 'not all of its reasons could be found.'
     const { agreed = 0, total = 0 } = this.#store.agreementByTopic().get(topic) ?? {}
     if (total < this.#learns || agreed < total * EARNED.share)
       return `it has not learned this kind of question from you yet (the same answer ${agreed} of ${total} times).`
     return null
+  }
+
+  /** The turns of a chat, the oldest first. */
+  #turnsOf(chatId: string): Turn[] {
+    const { workspaceId } = this.#store.getChat(chatId)
+    return this.#store.listTurns(workspaceId).filter((turn) => turn.chatId === chatId)
   }
 
   #tell(turnId: string, text: string): void {

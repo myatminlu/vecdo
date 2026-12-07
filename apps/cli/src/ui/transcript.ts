@@ -62,6 +62,7 @@ export class Transcript extends Container {
         this.#cost = 0
         // Above the message, like in the composer of the app.
         if (event.about) this.#add(new Text(quiet(describeAbout(event.about)), 3, 0))
+        if (event.byDecider) this.#add(new Text(quiet('The Decider, in your place:'), 3, 0))
         this.#add(spokenText(event.text))
         this.#changeWho(event.accountId, event.model, event.effort)
         break

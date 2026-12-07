@@ -1,5 +1,5 @@
 import { execFile } from 'node:child_process'
-import { randomBytes } from 'node:crypto'
+import { randomBytes, randomUUID } from 'node:crypto'
 import { existsSync, mkdirSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import {
@@ -114,6 +114,15 @@ export async function startEngine(
     ...options,
   })
   hub.useTasks(new TaskTools({ store, workspaces, runner, decisions }))
+  runner.useDecider(decider)
+  // It goes on with the account, model and effort of the turn it answers.
+  decider.useGoOn(({ chatId, accountId, model, effort }, text) => {
+    try {
+      runner.start({ id: randomUUID(), chatId, accountId, model, effort, text }, 'decider')
+    } catch (error) {
+      console.error(`The Decider could not go on in ${chatId}`, error)
+    }
+  })
   const saveKey = async ({ id, family }: Pick<Account, 'id' | 'family'>, secret: string) => {
     const pattern = adapters[family].keyPattern
     if (!pattern) throw new RequestError('invalid', `${FAMILY_NAMES[family]} cannot use an API key here yet`)
@@ -213,7 +222,7 @@ export async function startEngine(
     async close() {
       rmSync(file, { force: true })
       const shells = terminals.closeAll()
-      decider.close()
+      await decider.close()
       await runner.close()
       await server.close()
       await mcp.close()

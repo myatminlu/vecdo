@@ -90,6 +90,8 @@ vecdo review off                      # no reviews; on again with: vecdo review 
 
 The Decider answers the questions of agents the way you would, so that work goes on without you. Like a reviewer, it works in a clean session with the account and model of the task and may only look. It reads the code and the notes itself, takes what agents say as claims until it has seen them, weighs at least three options, and says how sure it is and what would show that it was wrong. Vecdo checks the files and lines it names, and keeps what it thought, and what you answered, for the Decision Box.
 
+It answers two kinds of questions: one that an agent asks while it works and waits for, and what an agent asks or offers at the end of its turn, like "1. Merge it into dev? 2. Admin panel or mobile first?". Turned on, it answers the second kind with a message in your place, so the work goes on, and tells you what it leaves to you. It goes on at most 10 times in a row, and stops when the agent says the same again.
+
 It is off at first. While it learns, it answers only for itself and shows its answer after yours, so that it does not sway you. Turned on, it answers a kind of question only after it has answered 20 of them as you did, nearly always, and advises you on the rest. Production, deleting data or history, money, keys, passwords and accounts are always yours, and so is how your product behaves and looks. It never runs with an API key, and makes at most 100 decisions a day unless you change that. Answering a question gives no permission: the commands that follow still ask when they matter.
 
 ```bash

@@ -699,6 +699,72 @@ test.runIf(wanted.some(({ family }) => family === 'claude' || family === 'codex'
   900_000,
 )
 
+test.runIf(wanted.some(({ family }) => family === 'claude' || family === 'codex'))(
+  'the Decider reads what a real agent asks at the end of its turn, and learns from the reply',
+  async () => {
+    const dataDir = mkdtempSync(join(homedir(), 'vecdo-live-'))
+    onTestFinished(() => {
+      forget(dataDir)
+      rmSync(dataDir, { recursive: true, force: true })
+    })
+    const { client } = await launchEngine(dataDir)
+    const decider = { mode: 'learn' as const, dailyMax: 100, otherAgents: false }
+    await client.request('settings.set', { review: false, decider })
+    const project = await client.request('project.add', { id: randomUUID(), path: temporaryRepository() })
+    const families = wanted
+      .filter(({ family }) => family === 'claude' || family === 'codex')
+      .filter((a, n, all) => all.findIndex((b) => b.family === a.family) === n)
+    for (const { family, home, model } of families) {
+      const params = { id: randomUUID(), family: Family.parse(family), label: family, home }
+      const account = await client.request('account.add', params)
+      const workspace = await client.request('workspace.create', {
+        ...{ id: randomUUID(), projectId: project.id, name: `next-${family}` },
+      })
+      const chat = await client.request('chat.create', { id: randomUUID(), workspaceId: workspace.id, title: 'next' })
+      const events = await collect(client, chat.id)
+      const start = (text: string) =>
+        client.request('turn.start', { id: randomUUID(), chatId: chat.id, accountId: account.id, model, text })
+      await start(
+        'Write sum.mjs that exports sum(a, b). Do not commit. End your answer with exactly these two numbered questions ' +
+          'to me: 1. Should I add a test for it? 2. Should I commit it?',
+      )
+      await ended(events, 1, 300_000)
+      const run = await vi.waitFor(
+        async () => {
+          const [last] = await client.request('decider.list', { chatId: chat.id })
+          expect(last?.kind).toBe('next')
+          expect(last?.status).not.toBe('thinking')
+          return last
+        },
+        { timeout: 360_000, interval: 1_000 },
+      )
+      const report = `${family}: ${JSON.stringify(run, null, 2)}`
+      console.log(report)
+      expect(run?.status, report).toBe('advised')
+      expect(run?.items?.length, report).toBeGreaterThanOrEqual(2)
+      await start('1. yes, add a test 2. no, do not commit yet')
+      await ended(events, 2, 300_000)
+      const learned = await vi.waitFor(
+        async () => {
+          const found = (await client.request('decider.list', { chatId: chat.id })).find(({ id }) => id === run?.id)
+          expect(found?.items?.some(({ agreed }) => agreed !== null)).toBe(true)
+          return found
+        },
+        { timeout: 360_000, interval: 1_000 },
+      )
+      console.log(
+        `${family} learned: ${JSON.stringify(learned?.items?.map(({ ask, answer, user, agreed }) => ({ ask, answer, user, agreed })))}`,
+      )
+      const told = events.flatMap(({ event }) => (event.type === 'notice' ? [event.text] : []))
+      expect(
+        told.some((line) => line.startsWith('The Decider would have answered:')),
+        told.join('\n'),
+      ).toBe(true)
+    }
+  },
+  900_000,
+)
+
 async function launchEngine(dataDir: string) {
   const engine = spawn(process.execPath, [fileURLToPath(new URL('../src/main.ts', import.meta.url))], {
     env: { ...process.env, VECDO_HOME: dataDir },
