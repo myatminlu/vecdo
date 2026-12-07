@@ -1,4 +1,5 @@
 import type { ReactNode } from 'react'
+import type { Command } from '../composer/commands.ts'
 import { NewConversation } from '../new-conversation/NewConversation.tsx'
 import type { EngineData, EngineState } from '../state/engine-state.ts'
 import styles from './TaskView.module.css'
@@ -14,6 +15,7 @@ export function NewTab({
   tabBar,
   onSent,
   onAddAccount,
+  onCommand,
 }: {
   state: EngineState
   data: EngineData
@@ -21,6 +23,7 @@ export function NewTab({
   tabBar: ReactNode
   onSent: (workspaceId: string) => void
   onAddAccount: () => void
+  onCommand: (command: Command) => void
 }) {
   return (
     <div className={styles.view}>
@@ -36,6 +39,7 @@ export function NewTab({
               inTab
               onOpen={onSent}
               onAddAccount={onAddAccount}
+              onCommand={onCommand}
             />
           </div>
         </div>

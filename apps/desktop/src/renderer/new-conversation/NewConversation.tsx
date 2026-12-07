@@ -11,6 +11,7 @@ import iconRepository from '../assets/icon-repository.svg'
 import { type Draft, draftsOf, FILES_ONLY, uploadsOf } from '../composer/attachments.ts'
 import { Composer } from '../composer/Composer.tsx'
 import { type Picked, pickedOf, resolvePicked, startChoice } from '../composer/choice.ts'
+import { type Command, ownCommand } from '../composer/commands.ts'
 import { bridge } from '../engine.ts'
 import { Menu, type MenuSection } from '../parts/Menu.tsx'
 import { Icon } from '../parts/parts.tsx'
@@ -53,6 +54,7 @@ export function NewConversation({
   inTab = false,
   onOpen,
   onAddAccount,
+  onCommand,
 }: {
   state: EngineState
   data: EngineData
@@ -61,6 +63,8 @@ export function NewConversation({
   inTab?: boolean
   onOpen: (workspaceId: string) => void
   onAddAccount: () => void
+  /** What the composer does itself, like "/mcp". */
+  onCommand: (command: Command) => void
 }) {
   const { client } = state
   const [chosen, setChosen] = useState(projectId)
@@ -122,6 +126,11 @@ export function NewConversation({
   const send = async (other?: Account) => {
     const words = text.trim() || (drafts.length > 0 ? FILES_ONLY : '')
     if (!words || sending) return
+    const command = ownCommand(words)
+    if (command) {
+      setText('')
+      return onCommand(command)
+    }
     if (!project) return setProblem('Choose a folder for the task first.')
     const sendWith = other && choice ? { ...choice, account: other } : choice
     if (!sendWith) return setProblem('Sign in to an account first.')

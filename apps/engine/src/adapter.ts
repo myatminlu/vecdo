@@ -75,6 +75,20 @@ export interface CliChat {
   file: string | null
 }
 
+/** An MCP server that the user has set up in a CLI, as far as the hub needs it to take it over. */
+export interface CliServer {
+  name: string
+  /** A program and its arguments. Else `url`. */
+  command: string[] | null
+  url: string | null
+  headers: Record<string, string>
+  env: Record<string, string>
+  /** The folder of the project it was set up for, `null` for all. */
+  project: string | null
+  /** It is a part of the app of the CLI and works only with it. */
+  ownApp?: boolean
+}
+
 /** Everything specific to one CLI stays behind this interface. */
 export interface AgentAdapter {
   /** Where the CLI is installed, and its version. `null` when it is not installed. */
@@ -87,6 +101,11 @@ export interface AgentAdapter {
   adopt?(chat: CliChat, cwd: string): void
   /** Brings the conversations an account had in its old folder to its new one, when the CLI keeps them there. */
   moveSessions?(from: Account, to: Account, sessionIds: string[]): void
+  /**
+   * The MCP servers the user has set up in the CLI for this login: for all projects, and for the folders in `projects`.
+   * Only reads, and only what a server needs, so that the hub can take them over when the user wants.
+   */
+  mcpServers?(account: Account, projects: string[]): Promise<CliServer[]>
   /** What an API key for this CLI looks like, when it can use one. It then reports `cost` events. */
   readonly keyPattern?: RegExp
   /** The CLI keeps one login for the whole computer, so there can only be one account. */

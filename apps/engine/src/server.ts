@@ -197,6 +197,8 @@ class Connection implements Viewer {
       'skill.list': ({ projectId }) => skills.list(projectId ? store.getProject(projectId).path : null),
       'mcp.list': () => mcp.list(),
       'mcp.add': (params) => mcp.add(params),
+      'mcp.found': () => mcp.found(),
+      'mcp.import': ({ servers }) => mcp.import(servers),
       'mcp.login': ({ id }) => mcp.login(id),
       'mcp.trust': ({ id, trusted }) => mcp.trust(id, trusted),
       'mcp.folders': ({ id, folders }) => mcp.folders(id, folders),

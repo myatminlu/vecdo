@@ -38,4 +38,6 @@ export function notesServer(notes = ['The launch colour is teal.'], calls = [], 
   return server
 }
 
-if (process.argv[2] === 'stdio') serveStdio(() => notesServer(undefined, undefined, process.argv[3]))
+// NOTES_FIRST in its environment is its first note, to show that a program gets what its settings give it.
+const first = process.env.NOTES_FIRST ? [process.env.NOTES_FIRST] : undefined
+if (process.argv[2] === 'stdio') serveStdio(() => notesServer(first, undefined, process.argv[3]))

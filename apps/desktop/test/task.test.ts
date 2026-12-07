@@ -2,6 +2,7 @@ import type { ChatEvent, Decision, TurnEvent } from '@vecdo/protocol'
 import { PERMISSION } from '@vecdo/protocol'
 import { expect, test } from 'vitest'
 import { draftsOf, sizeOf, uploadsOf } from '../src/renderer/composer/attachments.ts'
+import { ownCommand } from '../src/renderer/composer/commands.ts'
 import { isDraft, MOST_TABS, projectTabs, sentTab, type Task, withoutTab, withTab } from '../src/renderer/shell/plan.ts'
 import { commandOf, lookOf, otherAnswers, scopeNote, startingScope } from '../src/renderer/task/decisions.ts'
 import { commandIn, parts } from '../src/renderer/task/markdown.ts'
@@ -364,4 +365,9 @@ test('files of a message: pictures get a preview, and too large ones are refused
     events({ type: 'turn.started', accountId: work, model: 'opus', text: 'Look', attachments: [file] }),
   )
   expect(block).toMatchObject({ type: 'user', text: 'Look', attachments: [file] })
+})
+
+test('/mcp in the composer shows the MCP servers, instead of going to the agent', () => {
+  expect([ownCommand('/mcp'), ownCommand('  /MCP '), ownCommand('/mcp figma')]).toEqual(['mcp', 'mcp', 'mcp'])
+  expect([ownCommand('/mcpx'), ownCommand('Please look at /mcp'), ownCommand('')]).toEqual([null, null, null])
 })

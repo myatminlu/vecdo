@@ -8,6 +8,7 @@ import iconRepository from '../assets/icon-repository.svg'
 import iconSettings from '../assets/icon-settings.svg'
 import iconSquarePen from '../assets/icon-square-pen.svg'
 import iconUsers from '../assets/icon-users.svg'
+import type { Command } from '../composer/commands.ts'
 import { DecisionsPage } from '../decisions/DecisionsPage.tsx'
 import { bridge } from '../engine.ts'
 import { NewConversation } from '../new-conversation/NewConversation.tsx'
@@ -186,6 +187,9 @@ export function Shell({ client }: { client: EngineClient }) {
 
   useNotifications(state, data, go)
 
+  /** What the composer does itself: "/mcp" shows the MCP servers, which agents tell people to see that way. */
+  const command = (_: Command) => go({ kind: 'settings', page: 'skills' })
+
   // The keys of the app, from anywhere. Writing a message and stopping belong to the task, which handles them.
   const latest = useRef({ go, openTab, newTab, shown, tabs: shownTabs, toggleSidebar })
   latest.current = { go, openTab, newTab, shown, tabs: shownTabs, toggleSidebar }
@@ -287,6 +291,7 @@ export function Shell({ client }: { client: EngineClient }) {
               projectId={route.kind === 'new' ? route.projectId : null}
               onOpen={(workspaceId) => go({ kind: 'task', workspaceId })}
               onAddAccount={() => go({ kind: 'accounts', adding: true })}
+              onCommand={command}
             />
           )}
           {route.kind === 'accounts' && data.loaded && (
@@ -335,6 +340,7 @@ export function Shell({ client }: { client: EngineClient }) {
               tabBar={tabBar}
               onSent={(workspaceId) => sent(draft.id, workspaceId)}
               onAddAccount={() => go({ kind: 'accounts', adding: true })}
+              onCommand={command}
             />
           )}
           {route.kind === 'task' && task && (
@@ -344,6 +350,7 @@ export function Shell({ client }: { client: EngineClient }) {
               task={task}
               tabBar={tabBar}
               onAddAccount={() => go({ kind: 'accounts', adding: true })}
+              onCommand={command}
               panel={panel}
               onPanel={setPanel}
               mac={mac}

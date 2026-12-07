@@ -4,12 +4,20 @@ import { homedir } from 'node:os'
 import { join, relative } from 'node:path'
 import { promisify } from 'node:util'
 import type { Account, AccountInfo, AgentEvent, LimitWindow, ToolKind } from '@vecdo/protocol'
-import { type AgentAdapter, type AgentRun, CONVERSATION_LOST, contextUpdated, type TurnInput } from '../adapter.ts'
+import {
+  type AgentAdapter,
+  type AgentRun,
+  type CliServer,
+  CONVERSATION_LOST,
+  contextUpdated,
+  type TurnInput,
+} from '../adapter.ts'
 import { cleanEnv, detectCli, findCli } from '../agent-process.ts'
 import type { Guard } from '../guard.ts'
 import { HUB_NAME } from '../hub.ts'
 import { type Json, RpcError, RpcProcess } from '../rpc-process.ts'
 import { withoutWay } from '../shell.ts'
+import { readJson, serversOf } from './servers.ts'
 import { TextBlocks } from './text.ts'
 
 const exec = promisify(execFile)
@@ -115,6 +123,12 @@ export class AntigravityAdapter implements AgentAdapter {
 
   useCli(path: string | null): void {
     this.#chosen = path
+  }
+
+  /** The servers in the settings of the user's own Antigravity, which has one login for the whole computer. */
+  async mcpServers(): Promise<CliServer[]> {
+    const settings = readJson(join(homedir(), '.gemini', 'config', 'mcp_config.json'))
+    return serversOf(settings?.mcpServers, null, { sse: 'url' }).filter(({ name }) => name !== HUB_NAME)
   }
 
   async login(_: Account): Promise<void> {

@@ -29,6 +29,7 @@ import {
   type AgentAdapter,
   type AgentRun,
   type CliChat,
+  type CliServer,
   CONVERSATION_LOST,
   contextUpdated,
   type TurnInput,
@@ -39,6 +40,7 @@ import type { Guard } from '../guard.ts'
 import { HUB_NAME, toolTitle } from '../hub.ts'
 import { withoutWay } from '../shell.ts'
 import type { SkillFolders } from '../skills.ts'
+import { readJson, serversOf } from './servers.ts'
 import { TextBlocks } from './text.ts'
 
 interface Options {
@@ -198,6 +200,29 @@ export class ClaudeAdapter implements AgentAdapter {
       const chat = { sessionId: basename(file, '.jsonl'), title, cwd: about.cwd, updatedAt: statSync(path).mtimeMs }
       return [{ ...chat, file: path }]
     })
+  }
+
+  /**
+   * The servers in the settings of the login: for all projects, for a project, in its `.mcp.json`, and of the plugins
+   * that are switched on. Only the parts about servers are read.
+   */
+  async mcpServers(account: Account, projects: string[]): Promise<CliServer[]> {
+    const home = claudeHome(account)
+    const settings = readJson(account.home ? join(account.home, '.claude.json') : join(homedir(), '.claude.json'))
+    // Claude names a project by the folder it was started in, which may be a link to the one Vecdo knows.
+    const byProject = Object.entries((settings?.projects ?? {}) as Record<string, { mcpServers?: unknown } | undefined>)
+    const ofProject = (project: string) =>
+      byProject
+        .filter(([folder]) => realFolder(folder) === realFolder(project))
+        .flatMap(([, entry]) => serversOf(entry?.mcpServers, project))
+    return [
+      ...serversOf(settings?.mcpServers, null),
+      ...projects.flatMap((project) => [
+        ...ofProject(project),
+        ...serversOf(readJson(join(project, '.mcp.json'))?.mcpServers, project),
+      ]),
+      ...pluginServers(home),
+    ].filter(({ name }) => name !== HUB_NAME)
   }
 
   /** Claude finds a conversation below the name of the folder it works in, which is shared by all accounts. */
@@ -654,6 +679,34 @@ function describeTool(name: string, input: Record<string, unknown>, cwd: string)
 
 function claudeHome(account: Account): string {
   return account.home ?? join(homedir(), '.claude')
+}
+
+/** The folder without links, or as it is when it is not there. */
+function realFolder(folder: string): string {
+  try {
+    return realpathSync(folder)
+  } catch {
+    return folder
+  }
+}
+
+/** What Claude fills in with the folder of a plugin. */
+const PLUGIN_ROOT = ['$', '{CLAUDE_PLUGIN_ROOT}'].join('')
+
+/** The servers of the plugins that are switched on, with the folder of each plugin filled in. */
+function pluginServers(home: string): CliServer[] {
+  const enabled = (readJson(join(home, 'settings.json'))?.enabledPlugins ?? {}) as Record<string, unknown>
+  const installed = (readJson(join(home, 'plugins', 'installed_plugins.json'))?.plugins ?? {}) as Record<
+    string,
+    { installPath?: unknown }[] | undefined
+  >
+  return Object.entries(enabled).flatMap(([plugin, on]) => {
+    const root = installed[plugin]?.[0]?.installPath
+    if (on !== true || typeof root !== 'string') return []
+    const file = readJson(join(root, '.mcp.json'))
+    const servers = file && 'mcpServers' in file ? file.mcpServers : file
+    return serversOf(servers, null, { expand: (text) => text.replaceAll(PLUGIN_ROOT, root) })
+  })
 }
 
 /**

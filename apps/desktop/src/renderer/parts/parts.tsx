@@ -24,11 +24,14 @@ export function Button({
 }
 
 export function CheckBox({
+  id,
   checked,
   disabled = false,
   label,
   onChange,
 }: {
+  /** For a label around a row that names it. */
+  id?: string
   checked: boolean
   disabled?: boolean
   /** For screen readers, when no text next to it says it. */
@@ -37,6 +40,7 @@ export function CheckBox({
 }) {
   return (
     <input
+      id={id}
       type="checkbox"
       className={styles.checkBox}
       checked={checked}
