@@ -355,6 +355,20 @@ test('when agents ask, and what is always allowed', async () => {
   expect((await vecdo('allowed', 'remove', '1')).output).toContain('Say the number of one')
 }, 150_000)
 
+test('the Decider is off at first, learns or is on when the user says, and keeps to a limit a day', async () => {
+  const { vecdo } = setup()
+  expect((await vecdo('decider')).output).toContain('The Decider is off: you answer the questions of agents.')
+  const learning = (await vecdo('decider', 'learn')).output
+  expect(learning).toContain('The Decider learns: it answers the questions of agents only for itself')
+  expect(learning).toContain('It makes at most 100 decisions a day.')
+  const on = (await vecdo('decider', 'on')).output
+  expect(on).toContain('Production, deleting, money and access are always yours.')
+  expect((await vecdo('decider', 'limit', 'unlimited')).output).toContain('It has no limit a day.')
+  expect((await vecdo('decider', 'limit', '0')).output).toContain('Say "vecdo decider limit 100"')
+  expect((await vecdo('decider', 'sometimes')).output).toContain('Say "vecdo decider learn"')
+  expect((await vecdo('decider', 'log')).output).toContain('The Decider has not thought about anything yet.')
+}, 150_000)
+
 test('an account gets another name and is removed, and an old task still names it', async () => {
   const { vecdo } = setup()
   await vecdo('accounts', 'add', 'echo', 'Parrot', '--default')

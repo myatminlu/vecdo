@@ -10,6 +10,7 @@ import {
   type Turn,
 } from '@vecdo/protocol'
 import type { Permission, Question } from './adapter.ts'
+import type { Decider } from './decider.ts'
 import { type Concern, concernsOf } from './policy.ts'
 import { callsIn, withoutShell } from './shell.ts'
 import type { Store } from './store.ts'
@@ -37,14 +38,21 @@ export class Decisions {
     string,
     { turnId: string; resolve: (answer: string) => void; reject: (e: Error) => void; timer?: NodeJS.Timeout }
   >()
+  #decider: Decider | null = null
 
   constructor(store: Store, { minuteMs = 60_000 }: Options = {}) {
     this.#store = store
     this.#minuteMs = minuteMs
   }
 
+  /** The Decider thinks about the questions of agents, when the user has turned it on. */
+  useDecider(decider: Decider): void {
+    this.#decider = decider
+  }
+
   /** Ends the waiting of a turn that is being stopped. */
   cancel(turnId: string): void {
+    this.#decider?.cancel(turnId)
     for (const [id, waiting] of this.#waiting) {
       if (waiting.turnId !== turnId) continue
       clearTimeout(waiting.timer)
@@ -63,6 +71,7 @@ export class Decisions {
     )
     const id = randomUUID()
     const answered = this.#wait(turn, { category: 'question', ...question, options }, id)
+    this.#decider?.consider(turn, this.#store.getDecision(id))
     const recommended = options.filter((option) => option.recommended).map(({ label }) => label)
     const minutes = this.#store.getSettings().answerAfter
     const waiting = this.#waiting.get(id)
@@ -70,7 +79,7 @@ export class Decisions {
       const answer = recommended.join(', ')
       waiting.timer = setTimeout(() => {
         try {
-          this.answer(id, answer, true)
+          this.answer(id, answer, 'vecdo')
         } catch {
           return // answered or stopped in the meantime
         }
@@ -222,9 +231,9 @@ export class Decisions {
     }
   }
 
-  /** `byVecdo`: Vecdo answers with what the agent recommended, because nobody answered in time. */
-  answer(id: string, answer: string, byVecdo = false): Decision {
-    if (!this.#store.answerDecision(id, answer, byVecdo)) {
+  /** `vecdo`: with what the agent recommended, because nobody answered in time. `decider`: by the Decider. */
+  answer(id: string, answer: string, by: 'user' | 'vecdo' | 'decider' = 'user'): Decision {
+    if (!this.#store.answerDecision(id, answer, by)) {
       const { status } = this.#store.getDecision(id)
       throw new RequestError(
         'invalid',
@@ -235,7 +244,9 @@ export class Decisions {
     clearTimeout(waiting?.timer)
     waiting?.resolve(answer)
     this.#waiting.delete(id)
-    return this.#store.getDecision(id)
+    const decision = this.#store.getDecision(id)
+    this.#decider?.answered(decision)
+    return decision
   }
 
   #wait(turn: Turn, decision: Pick<Decision, 'category'> & Question, id: string = randomUUID()): Promise<string> {

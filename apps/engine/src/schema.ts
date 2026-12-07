@@ -1,4 +1,13 @@
-import type { About, AccountInfo, Check, DecisionOption, FailureReason, FoundChat, TurnEvent } from '@vecdo/protocol'
+import type {
+  About,
+  AccountInfo,
+  Check,
+  DeciderTrace,
+  DecisionOption,
+  FailureReason,
+  FoundChat,
+  TurnEvent,
+} from '@vecdo/protocol'
 import { sql } from 'drizzle-orm'
 import { index, integer, primaryKey, real, sqliteTable, text, uniqueIndex } from 'drizzle-orm/sqlite-core'
 
@@ -165,8 +174,57 @@ export const decisions = sqliteTable(
     answeredAt: integer('answered_at'),
     /** Answered by Vecdo with the option the agent recommended, because nobody answered in time. */
     byVecdo: integer('by_vecdo', { mode: 'boolean' }).notNull().default(false),
+    /** Answered by the Decider. */
+    byDecider: integer('by_decider', { mode: 'boolean' }).notNull().default(false),
+    /** The Decider thinks about it. */
+    deciding: integer({ mode: 'boolean' }).notNull().default(false),
   },
   (t) => [index('decision_status').on(t.status), index('decision_chat').on(t.chatId)],
+)
+
+const TOPICS = [
+  'approach',
+  'priority',
+  'merge',
+  'scope',
+  'taste',
+  'release',
+  'data',
+  'money',
+  'access',
+  'other',
+] as const
+
+/** Each time the Decider thought about a question, and what the user answered. Rows are kept for learning. */
+export const deciderRuns = sqliteTable(
+  'decider_run',
+  {
+    id: text().primaryKey(),
+    chatId: text('chat_id')
+      .notNull()
+      .references(() => chats.id),
+    turnId: text('turn_id')
+      .notNull()
+      .references(() => turns.id),
+    decisionId: text('decision_id').references(() => decisions.id),
+    mode: text({ enum: ['learn', 'on'] }).notNull(),
+    status: text({ enum: ['thinking', 'decided', 'advised', 'failed', 'skipped'] }).notNull(),
+    topic: text({ enum: TOPICS }),
+    answer: text(),
+    confidence: integer(),
+    reason: text(),
+    leftToUser: text('left_to_user'),
+    trace: text({ mode: 'json' }).$type<DeciderTrace>(),
+    userAnswer: text('user_answer'),
+    agreed: integer({ mode: 'boolean' }),
+    accountId: text('account_id')
+      .notNull()
+      .references(() => accounts.id),
+    model: text().notNull(),
+    createdAt: integer('created_at').notNull(),
+    decidedAt: integer('decided_at'),
+  },
+  (t) => [index('decider_run_chat').on(t.chatId), index('decider_run_decision').on(t.decisionId)],
 )
 
 /** Commands the user has allowed for good in one project. A command must be exactly the same, a tool the same tool. */

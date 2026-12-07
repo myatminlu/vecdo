@@ -148,12 +148,19 @@ export function changesOf(before: Seen, after: Seen, prefs: NotePrefs): { show: 
   return { show, close }
 }
 
-/** The notification when Vecdo has answered a question for the user, because nobody answered in time. */
+/** What waits for the user: not what the Decider still thinks about, which it may answer itself. */
+export const waitingFor = (decisions: Decision[]) => decisions.filter(({ deciding }) => !deciding)
+
+/**
+ * The notification when a question was answered for the user: by the Decider, or by Vecdo with the option the agent
+ * recommended, because nobody answered in time.
+ */
 export function decidedNote(decision: Decision, chats: Chat[], prefs: NotePrefs): Note | null {
-  if (!prefs.kinds.decided || !decision.byVecdo || decision.status !== 'answered') return null
+  const forUser = decision.byVecdo || decision.byDecider
+  if (!prefs.kinds.decided || !forUser || decision.status !== 'answered') return null
   return {
     id: `decided:${decision.chatId}:${decision.id}`,
-    title: 'Vecdo answered for you',
+    title: decision.byDecider ? 'The Decider answered for you' : 'Vecdo answered for you',
     body: short(`${taskOf(chats, decision.chatId)}: ${decision.title} ${decision.answer ?? ''}`),
     ...{ sound: false, actions: [], reply: false, group: decision.chatId },
   }

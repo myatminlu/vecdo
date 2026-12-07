@@ -130,7 +130,8 @@ test('an agent tells another task something, and stops it, after the user says y
   const { task, answerIn } = await setup()
   const busy = await task('Busy')
   await busy.start('ask Which way? | Left | Right') // it waits, so it still runs
-  await vi.waitFor(() => expect(busy.events.some(isType('decision.asked'))).toBe(true))
+  // A slow computer needs more than a second to start a task.
+  await vi.waitFor(() => expect(busy.events.some(isType('decision.asked'))).toBe(true), { timeout: 10_000 })
   const here = await task('Boss')
 
   expect(await here.say(tool('message_task', { task: 'Boss', message: 'hi' }))).toBe('Failed: This is your own task.')

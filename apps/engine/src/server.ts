@@ -203,6 +203,7 @@ class Connection implements Viewer {
       },
       'decision.list': (params) => store.listDecisions(params),
       'decision.answer': ({ id, answer }) => decisions.answer(id, answer),
+      'decider.list': ({ chatId, limit }) => store.listDeciderRuns({ chatId, limit }),
       'allowed.list': ({ projectId }) => store.listAllowed(projectId),
       'allowed.remove': ({ id }) => {
         store.removeAllowed(id)
