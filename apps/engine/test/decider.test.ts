@@ -13,7 +13,7 @@ import {
   DECIDER_SKEPTIC_INSTRUCTIONS,
   readDecider,
 } from '../src/instructions.ts'
-import { addAccount, collect, connect, ended, memorySecrets, newChat, temporaryFolder } from './helpers.ts'
+import { addAccount, collect, connect, isEnd, memorySecrets, newChat, temporaryFolder } from './helpers.ts'
 
 /** What the Decider answers in a test, as its JSON block. */
 type Verdict = Record<string, unknown>
@@ -104,6 +104,12 @@ async function setup({ learns = 20 } = {}) {
           yield { type: 'turn.finished' }
           return
         }
+        // What the user wanted instead of the Decider's answer: it changes it, and asks nothing.
+        if (input.text.includes('I want this instead')) {
+          yield { type: 'text.delta', text: 'Changed it.' }
+          yield { type: 'turn.finished' }
+          return
+        }
         yield { type: 'tool.started', id: '1', kind: 'command', title: 'pnpm test' }
         asked = 0
         const answer = await Promise.race([input.ask(plan.question), stopped.then(() => null)])
@@ -147,7 +153,15 @@ async function setup({ learns = 20 } = {}) {
     return (await runs())[0] as DeciderRun
   }
   const answer = (id: string, text: string) => client.request('decision.answer', { id, answer: text })
-  const end = () => ended(events, turns)
+  /** Waits until every turn that started has ended, also those the engine started, like a correction. */
+  const end = () =>
+    vi.waitFor(
+      () => {
+        const started = events.filter(({ event }) => event.type === 'turn.started').length
+        expect(events.filter(isEnd)).toHaveLength(Math.max(started, turns))
+      },
+      { timeout: 20_000 },
+    )
   const mode = (to: 'off' | 'learn' | 'on', more = {}) =>
     client.request('settings.set', { decider: { mode: to, dailyMax: 100, otherAgents: false, ...more } })
   return { client, plan, told, events, accountId, workspace, ask, latest, runs, thought, answer, end, mode }
@@ -386,6 +400,59 @@ test('the user rates an answer: 👍 counts as the same, 👎 tells the agent wh
   await client.request('decision.answer', { id: question.id, answer: 'Vitest' })
   const up = await client.request('decider.rate', { id: advised.id, rating: 'up' })
   expect(up).toMatchObject({ rating: 'up', wanted: null, agreed: true, userAnswer: 'Vitest' })
+})
+
+test('a 👎 with what the user wanted and why becomes a lesson of the project, read until it is forgotten', async () => {
+  const { client, ask, mode, thought, end, told, answer, events } = await setup({ learns: 0 })
+  await mode('on')
+  await ask()
+  const decided = await thought()
+  await end()
+  await client.request('decider.rate', { id: decided.id, rating: 'down', wanted: 'Jest', why: 'We use Jest at work' })
+  // The agent hears what the user wanted in a turn of its own.
+  await vi.waitFor(() => expect(events.filter(({ event }) => event.type === 'turn.finished')).toHaveLength(2))
+  const [lesson] = await client.request('decider.lessons', {})
+  expect(lesson).toMatchObject({
+    text: 'About "Which test runner?", the user did not want "Vitest (Recommended)", but "Jest", because: We use Jest at work',
+    runId: decided.id,
+    projectId: expect.any(String),
+  })
+  const latest = () => told.filter(({ instructions }) => instructions === DECIDER_INSTRUCTIONS).at(-1)?.text ?? ''
+  await mode('learn')
+  const next = await ask('And the end-to-end tests')
+  await thought()
+  expect(latest()).toContain(`What the user taught you before, the newest first.`)
+  expect(latest()).toContain(`- ${lesson?.text}`)
+  await answer(next.id, 'Jest')
+  await end()
+
+  await client.request('decider.forget', { id: lesson?.id ?? '' })
+  expect(await client.request('decider.lessons', {})).toEqual([])
+  await ask('And the unit tests')
+  await thought()
+  expect(latest()).not.toContain('taught you')
+})
+
+test('it tells the user once when it answers a kind of question by itself, and a paused kind goes back to them', async () => {
+  const { client, ask, mode, thought, end, events } = await setup({ learns: 0 })
+  await mode('on')
+  for (let n = 0; n < 2; n++) {
+    await ask()
+    expect(await thought()).toMatchObject({ status: 'decided' })
+    await end()
+  }
+  const learned = notices(events).filter((text) => text.includes('by itself from now on'))
+  expect(learned).toEqual([
+    'The Decider answers "How to build something" by itself from now on: it answered 0 of 0 such questions like you. You can pause it in the Decision Box.',
+  ])
+  const approach = (await client.request('decider.topics', {})).find(({ topic }) => topic === 'approach')
+  expect(approach).toMatchObject({ earnedAt: expect.any(Number), paused: false })
+  expect(await client.request('decider.pause', { topic: 'approach', paused: true })).toMatchObject({ paused: true })
+  await ask()
+  expect(await thought()).toMatchObject({
+    status: 'advised',
+    leftToUser: 'you asked it to leave this kind of question to you.',
+  })
 })
 
 test('an agent with a key gets no Decider, which would cost money, and a day has a limit', async () => {

@@ -251,3 +251,46 @@
   padding-left: 10px;
   border-left: 2px solid var(--line-card);
 }
+
+/* What the Decider has learned, above its rows. */
+.suggest {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin: 8px 0 4px;
+  padding: 12px 14px;
+  border: 1px solid var(--status-running);
+  border-radius: 12px;
+  background: var(--bg-raised);
+}
+
+.suggestTitle {
+  composes: uiStrong main from "../type.module.css";
+}
+
+.suggestButtons {
+  display: flex;
+  justify-content: flex-end;
+  gap: 6px;
+}
+
+.learned {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding-top: 10px;
+}
+
+.learnedRow {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-height: 32px;
+  padding: 0 8px 0 16px;
+}
+
+.lesson {
+  composes: meta soft from "../type.module.css";
+  flex: 1;
+  overflow-wrap: anywhere;
+}

@@ -5,6 +5,7 @@ import iconRepository from '../assets/icon-repository.svg'
 import { Icon, Tile } from '../parts/parts.tsx'
 import type { EngineData, EngineState } from '../state/engine-state.ts'
 import { timeOfDay } from '../task/transcript.ts'
+import { DeciderLearned } from './DeciderLearned.tsx'
 import { DeciderLog } from './DeciderLog.tsx'
 import styles from './DecisionsPage.module.css'
 import { byDay, decidedAt, resultOf } from './plan.ts'
@@ -135,6 +136,9 @@ export function DecisionsPage({
             </section>
           ))}
 
+        {tab === 'decider' && data.settings && (
+          <DeciderLearned state={state} mode={data.settings.decider.mode} runs={data.deciderRuns} />
+        )}
         {tab === 'decider' && (
           <DeciderLog
             runs={data.deciderRuns}

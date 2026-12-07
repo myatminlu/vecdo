@@ -543,6 +543,20 @@ export const DeciderTopic = z.enum([
 ])
 export type DeciderTopic = z.infer<typeof DeciderTopic>
 
+/** The kinds of questions in the words of the screens. */
+export const TOPIC_NAMES: Record<DeciderTopic, string> = {
+  approach: 'How to build something',
+  priority: 'What comes first',
+  merge: 'Merging into other branches',
+  scope: 'What the product does',
+  taste: 'How it looks and is named',
+  release: 'Main, production and publishing',
+  data: 'Deleting data',
+  money: 'Money',
+  access: 'Keys and accounts',
+  other: 'Other questions',
+}
+
 /** How the Decider came to its answer, for "Why". */
 export const DeciderTrace = z.object({
   /** The real problem, which may differ from the question. */
@@ -615,6 +629,34 @@ export const DeciderCouncil = z.object({
   verdict: z.string().nullable(),
 })
 export type DeciderCouncil = z.infer<typeof DeciderCouncil>
+
+/**
+ * What the user taught the Decider with a 👎 and the answer they wanted, and why. It counts in one project, and the user
+ * can make it forget. The Decider reads the newest ones each time it thinks.
+ */
+export const DeciderLesson = z.object({
+  id: Id,
+  /** `null`: in every project. */
+  projectId: Id.nullable(),
+  text: z.string(),
+  /** The answer it came from. */
+  runId: Id.nullable(),
+  createdAt: z.int(),
+})
+export type DeciderLesson = z.infer<typeof DeciderLesson>
+
+/** A kind of question that the Decider answers by itself, since it answered enough of them like the user. */
+export const DeciderTopicState = z.object({
+  topic: DeciderTopic,
+  /** How often it answered like the user, of the times that could be told. */
+  agreed: z.int(),
+  total: z.int(),
+  /** Since when it answers it by itself. `null` while it has not learned it. */
+  earnedAt: z.int().nullable(),
+  /** The user wants to answer this kind again. */
+  paused: z.boolean(),
+})
+export type DeciderTopicState = z.infer<typeof DeciderTopicState>
 
 /** One time the Decider thought about a question. */
 export const DeciderRun = z.object({
@@ -1308,6 +1350,14 @@ export const methods = {
     params: z.object({ chatId: Id.optional(), decisionId: Id.optional(), limit: z.int().min(1).max(500).optional() }),
     result: z.array(DeciderRun),
   },
+  /** What the Decider has learned from the user's 👎, the newest first. */
+  'decider.lessons': { params: z.object({}), result: z.array(DeciderLesson) },
+  /** Makes the Decider forget a lesson. */
+  'decider.forget': { params: z.object({ id: Id }), result: z.object({}) },
+  /** The kinds of questions, how often the Decider answered like the user, and which it answers by itself. */
+  'decider.topics': { params: z.object({}), result: z.array(DeciderTopicState) },
+  /** The user answers a kind of question again, or lets the Decider answer it again. */
+  'decider.pause': { params: z.object({ topic: DeciderTopic, paused: z.boolean() }), result: DeciderTopicState },
   /**
    * What the user says of an answer of the Decider. With `down`, the answer they wanted goes to the agent when it already
    * went on with the Decider's, and the Decider learns from it, like from `why`.

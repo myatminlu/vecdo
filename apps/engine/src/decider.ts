@@ -13,6 +13,7 @@ import {
   loginsByLeft,
   newTaskModel,
   RequestError,
+  TOPIC_NAMES,
   type Turn,
   type TurnEvent,
 } from '@vecdo/protocol'
@@ -34,12 +35,14 @@ import {
   deciderCompareRequest,
   deciderCorrected,
   deciderGoesOn,
+  deciderLearned,
   deciderLeaves,
   deciderLimit,
   deciderNextRequest,
   deciderRequest,
   deciderSkepticRequest,
   deciderWaits,
+  lessonOf,
   readDecider,
   readDeciderChallenge,
   readDeciderCompare,
@@ -72,6 +75,8 @@ const THINK_MS = 5 * 60_000
 /** Of what the agent did before it asked. */
 const COMMANDS = 10
 const WORDS = 1_500
+/** How many lessons of the user it reads each time. */
+const LESSONS = 30
 /** How often it goes on by itself in a chat before it waits for the user. */
 const GOING_ON = 10
 /** Whether the end of a turn asks the user something or offers what to do next. Only then the Decider reads it. */
@@ -152,12 +157,17 @@ export class Decider {
       ...{ rating, wanted: rating === 'down' ? wanted : null, why, ratedAt: Date.now() },
       ...learned,
     })
+    const asked = run.decisionId
+      ? this.#store.getDecision(run.decisionId).title
+      : (run.items?.map(({ ask }) => ask).join('; ') ?? 'what the agent asked at the end')
+    // What the user wanted, and why, is what it learns most from, in this project.
+    if (rating === 'down' && (wanted || why)) {
+      const text = lessonOf(asked, run.kind === 'next' ? 'its answers' : run.answer, wanted, why)
+      this.#store.addLesson({ id: randomUUID(), projectId: this.#store.projectOf(run.chatId), text, runId: id })
+    }
     // The agent went on with the Decider's answer, so it hears what the user wanted instead.
     const turn = this.#store.findTurn(run.turnId)
-    if (decided && rating === 'down' && wanted && turn) {
-      const asked = run.decisionId ? this.#store.getDecision(run.decisionId).title : 'what you asked at the end'
-      this.#tellAgent(turn, deciderCorrected(asked, wanted, why))
-    }
+    if (decided && rating === 'down' && wanted && turn) this.#tellAgent(turn, deciderCorrected(asked, wanted, why))
     return rated
   }
 
@@ -322,7 +332,7 @@ export class Decider {
 
   async #think(id: string, mode: DeciderMode, turn: Turn, decision: Decision, job: Thinking): Promise<void> {
     const before = withoutSecrets(workSoFar(this.#store.readTurn(turn.id)))
-    const text = deciderRequest(decision, decision.multiple, this.#asked(turn), before)
+    const text = deciderRequest(decision, decision.multiple, this.#asked(turn), before, this.#lessons(turn.chatId))
     const input = this.#input(turn, decision.accountId, DECIDER_INSTRUCTIONS, text)
     const words = await this.#runAgent(input, job)
     const read = words === null ? null : readDecider(words)
@@ -351,6 +361,7 @@ export class Decider {
       left = council.verdict
     }
     const decides = mode === 'on' && left === null && this.#store.getDecision(decision.id).status === 'waiting'
+    if (decides) this.#learned(topic, turn.id)
     const user = now.status === 'answered' && !now.byDecider && !now.byVecdo ? now.answer : null
     const agreed = user === null ? null : sameAnswer(answer, user, decision)
     this.#store.changeDeciderRun(id, {
@@ -373,7 +384,7 @@ export class Decider {
   }
 
   async #thinkNext(id: string, mode: DeciderMode, ended: Turn, job: Thinking): Promise<void> {
-    const text = deciderNextRequest(this.#asked(ended), withoutSecrets(ended.result ?? ''))
+    const text = deciderNextRequest(this.#asked(ended), withoutSecrets(ended.result ?? ''), this.#lessons(ended.chatId))
     const input = this.#input(ended, ended.accountId, DECIDER_NEXT_INSTRUCTIONS, text)
     const words = await this.#runAgent(input, job)
     const read = words === null ? null : readDeciderNext(words)
@@ -412,6 +423,7 @@ export class Decider {
       items = items.map((item, n) => (big.includes(item) ? { ...item, leftToUser: left(n + 1) } : item))
     }
     const decided = items.filter(({ leftToUser }) => leftToUser === null)
+    if (mode === 'on') for (const topic of new Set(decided.map((item) => item.topic))) this.#learned(topic, ended.id)
     const message = deciderGoesOn(items)
     // Only when nobody has written in the chat meanwhile, and nothing runs in it.
     const latest = this.#store.getChat(ended.chatId).lastTurn
@@ -553,6 +565,8 @@ export class Decider {
   ): string | null {
     if (NEVER.has(topic)) return 'production, deleting, money and access are always yours.'
     if (THEIRS.has(topic)) return 'how the product behaves and looks is yours.'
+    if (this.#store.topicStates().find((state) => state.topic === topic)?.paused)
+      return 'you asked it to leave this kind of question to you.'
     if (RISKY.test(words)) return 'it is about something that may be hard to undo or may cost money.'
     if (confidence < SURE) return 'it is not sure enough.'
     if (evidence.length === 0) return 'it gave no reasons that can be checked.'
@@ -561,6 +575,18 @@ export class Decider {
     if (total < this.#learns || agreed < total * EARNED.share)
       return `it has not learned this kind of question from you yet (the same answer ${agreed} of ${total} times).`
     return null
+  }
+
+  /** What the user taught the Decider for the project of a chat, the newest first, without passwords and keys. */
+  #lessons(chatId: string): string[] {
+    return this.#store.listLessons(this.#store.projectOf(chatId), LESSONS).map(({ text }) => withoutSecrets(text))
+  }
+
+  /** Tells the user once when it answers a kind of question by itself from now on. */
+  #learned(topic: DeciderTopic, turnId: string): void {
+    if (!this.#store.markEarned(topic)) return
+    const { agreed = 0, total = 0 } = this.#store.agreementByTopic().get(topic) ?? {}
+    this.#tell(turnId, deciderLearned(TOPIC_NAMES[topic], agreed, total))
   }
 
   /** The turns of a chat, the oldest first. */

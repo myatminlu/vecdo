@@ -88,3 +88,19 @@ export function weekLine(runs: DeciderRun[], now = Date.now()): string {
     .filter(Boolean)
     .join(' · ')
 }
+
+/** Before it suggests to turn it on: this many answers of the user to compare with, and this share the same. */
+const SUGGEST = { total: 20, share: 0.9 }
+
+/**
+ * While it learns and answers like the user nearly always: how often, so that the Decision Box can suggest to turn it
+ * on. `null` otherwise.
+ */
+export function suggestOn(runs: DeciderRun[], mode: DeciderMode): { agreed: number; total: number } | null {
+  if (mode !== 'learn') return null
+  const compared = runs.filter((run) => run.mode === 'learn' && run.agreed !== null)
+  const agreed = compared.filter((run) => run.agreed).length
+  return compared.length >= SUGGEST.total && agreed >= compared.length * SUGGEST.share
+    ? { agreed, total: compared.length }
+    : null
+}

@@ -96,6 +96,8 @@ Before it answers something big itself, like what it is not very sure about, wha
 
 It is off at first. While it learns, it answers only for itself and shows its answer after yours, so that it does not sway you. Turned on, it answers a kind of question only after it has answered 20 of them as you did, nearly always, and advises you on the rest. Production, deleting data or history, money, keys, passwords and accounts are always yours, and so is how your product behaves and looks. It never runs with an API key, and makes at most 100 decisions a day unless you change that. Answering a question gives no permission: the commands that follow still ask when they matter.
 
+You can say 👍 or 👎 to each of its answers in the chat and in the Decision Box. A 👎 with the answer you wanted, and why if you like, becomes a lesson of the project, which it reads each time it thinks, and an agent that already went on with its answer hears what you wanted. When it starts to answer a kind of question by itself, it tells you once, and you can pause that kind in the Decision Box, where its lessons are too, each with Forget. While it learns, the Decision Box suggests turning it on once it nearly always answered like you. All of it stays on your Mac.
+
 ```bash
 vecdo decider learn                   # it learns how you decide
 vecdo decider on                      # it answers what it has learned, and advises on the rest
