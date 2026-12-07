@@ -644,3 +644,7 @@ export function readDeciderSkeptic(words: string, count: number) {
     }
   })
 }
+
+/** What an agent hears when the user did not want the answer the Decider gave in their place. */
+export const deciderCorrected = (asked: string, wanted: string, why: string | null) =>
+  `The Decider answered "${asked}" in my place, but I want this instead: ${wanted}${why ? `\nWhy: ${why}` : ''}\nChange what you did with its answer.`

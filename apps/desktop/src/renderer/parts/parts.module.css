@@ -131,3 +131,48 @@
   height: 26px;
   border-radius: 7px;
 }
+
+/* Segmented: a few choices side by side, the chosen one filled. Real radio buttons, which cannot be seen. */
+.segmented {
+  flex: none;
+  display: flex;
+  gap: 2px;
+  min-width: 0;
+  margin: 0;
+  padding: 2px;
+  border: none;
+  border-radius: 9px;
+  background: var(--bg-control);
+}
+
+.segment {
+  composes: uiMedium soft from "../type.module.css";
+  display: flex;
+  align-items: center;
+  height: 26px;
+  padding: 0 10px;
+  border-radius: 7px;
+  white-space: nowrap;
+  cursor: default;
+}
+
+.segmentOn {
+  composes: segment;
+  background: var(--action-fill);
+  color: var(--action-text);
+}
+
+.segment:has(:focus-visible) {
+  outline: 2px solid var(--line-focus);
+  outline-offset: 1px;
+}
+
+/* For screen readers only. */
+.hidden {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}

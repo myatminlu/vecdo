@@ -1,0 +1,162 @@
+/* The Decider in the chat: its answer, its advice, and 👍 / 👎. */
+.card {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  max-width: 92%;
+  padding: 12px 14px;
+  border: 1px solid var(--line-card);
+  border-radius: 14px;
+  background: var(--bg-raised);
+}
+
+.top {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.mark {
+  composes: uiMedium from "../type.module.css";
+  color: var(--status-running);
+}
+
+.badge {
+  composes: meta soft from "../type.module.css";
+  padding: 0 7px;
+  border-radius: 6px;
+  background: var(--bg-control);
+  white-space: nowrap;
+}
+
+.question {
+  composes: meta quiet from "../type.module.css";
+}
+
+.answer {
+  composes: uiStrong main from "../type.module.css";
+  overflow-wrap: anywhere;
+}
+
+.reason {
+  composes: meta soft from "../type.module.css";
+  overflow-wrap: anywhere;
+}
+
+.left {
+  composes: meta quiet from "../type.module.css";
+}
+
+.under {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 4px;
+  padding-right: 8px;
+}
+
+.thinking {
+  composes: meta from "../type.module.css";
+  color: var(--status-running);
+}
+
+.advice {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 10px 12px;
+  border: 1px solid var(--line-card);
+  border-radius: 10px;
+  background: var(--bg-panel);
+}
+
+.adviceTitle {
+  composes: uiMedium from "../type.module.css";
+  color: var(--status-running);
+}
+
+/* 👍 / 👎, and with 👎 what the user wanted. */
+.rating {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.thumbs {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.ask {
+  composes: meta quiet from "../type.module.css";
+}
+
+.thumb {
+  display: grid;
+  place-items: center;
+  width: 30px;
+  height: 26px;
+  padding: 0;
+  border: 1px solid transparent;
+  border-radius: 8px;
+  background: var(--bg-control);
+  font-size: 13px;
+}
+
+.thumbOn {
+  composes: thumb;
+  border-color: var(--status-danger);
+}
+
+.thumb:focus-visible {
+  outline: 2px solid var(--line-focus);
+  outline-offset: 2px;
+}
+
+.wanted {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding-top: 8px;
+  border-top: 1px solid var(--line-soft);
+}
+
+.wantedTitle {
+  composes: uiMedium main from "../type.module.css";
+}
+
+.choices {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.input {
+  composes: ui main from "../type.module.css";
+  height: 30px;
+  padding: 0 10px;
+  border: 1px solid var(--line-card);
+  border-radius: 8px;
+  background: var(--bg-window);
+}
+
+.input:focus {
+  outline: none;
+  border-color: var(--line-focus);
+}
+
+.send {
+  display: flex;
+  justify-content: flex-end;
+  gap: 6px;
+}
+
+.rated {
+  composes: meta quiet from "../type.module.css";
+}
+
+.problem {
+  composes: meta from "../type.module.css";
+  color: var(--status-danger);
+}

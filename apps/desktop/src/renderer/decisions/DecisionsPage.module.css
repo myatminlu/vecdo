@@ -158,3 +158,96 @@
   composes: meta from "../type.module.css";
   color: var(--status-danger);
 }
+
+/* Decision Box / Decider: what it did this week, its rows, and why one of them was answered as it was. */
+.week {
+  composes: meta quiet from "../type.module.css";
+  padding: 4px 4px 0;
+}
+
+.deciderItem {
+  display: flex;
+  flex-direction: column;
+}
+
+.who {
+  composes: meta from "../type.module.css";
+  flex: none;
+  width: 58px;
+  color: var(--status-running);
+}
+
+.whoCouncil {
+  composes: who;
+  color: var(--agent-codex, var(--status-running));
+}
+
+.why {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin: 2px 16px 10px;
+  padding: 12px 14px;
+  border: 1px solid var(--line-card);
+  border-radius: 12px;
+  background: var(--bg-raised);
+}
+
+.whyAnswer {
+  composes: uiStrong main from "../type.module.css";
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.badge {
+  composes: meta soft from "../type.module.css";
+  padding: 0 7px;
+  border-radius: 6px;
+  background: var(--bg-control);
+}
+
+.whyTitle {
+  composes: meta quiet from "../type.module.css";
+  padding-top: 4px;
+  text-transform: uppercase;
+  letter-spacing: 0.4px;
+}
+
+.whyLine {
+  composes: meta soft from "../type.module.css";
+  overflow-wrap: anywhere;
+}
+
+.whyQuiet {
+  composes: meta quiet from "../type.module.css";
+}
+
+.yes {
+  color: var(--status-done);
+}
+
+.no {
+  color: var(--status-danger);
+}
+
+.unknown {
+  color: var(--status-waiting);
+}
+
+.more {
+  composes: meta quiet from "../type.module.css";
+  align-self: flex-start;
+  padding: 0;
+  border: none;
+  background: transparent;
+  text-decoration: underline;
+}
+
+.whole {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding-left: 10px;
+  border-left: 2px solid var(--line-card);
+}

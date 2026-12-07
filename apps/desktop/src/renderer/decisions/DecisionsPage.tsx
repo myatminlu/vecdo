@@ -5,6 +5,7 @@ import iconRepository from '../assets/icon-repository.svg'
 import { Icon, Tile } from '../parts/parts.tsx'
 import type { EngineData, EngineState } from '../state/engine-state.ts'
 import { timeOfDay } from '../task/transcript.ts'
+import { DeciderLog } from './DeciderLog.tsx'
 import styles from './DecisionsPage.module.css'
 import { byDay, decidedAt, resultOf } from './plan.ts'
 
@@ -25,7 +26,7 @@ export function DecisionsPage({
   onOpen: (workspaceId: string) => void
 }) {
   const { client } = state
-  const [tab, setTab] = useState<'decided' | 'allowed'>('decided')
+  const [tab, setTab] = useState<'decided' | 'decider' | 'allowed'>('decided')
   const [decided, setDecided] = useState<Decision[] | null>(null)
   const [allowed, setAllowed] = useState<Allowed[] | null>(null)
   const [problem, setProblem] = useState<string | null>(null)
@@ -81,6 +82,15 @@ export function DecisionsPage({
           <button
             type="button"
             role="tab"
+            aria-selected={tab === 'decider'}
+            className={tab === 'decider' ? styles.chipSelected : styles.chip}
+            onClick={() => setTab('decider')}
+          >
+            Decider
+          </button>
+          <button
+            type="button"
+            role="tab"
             aria-selected={tab === 'allowed'}
             className={tab === 'allowed' ? styles.chipSelected : styles.chip}
             onClick={() => setTab('allowed')}
@@ -124,6 +134,16 @@ export function DecisionsPage({
               })}
             </section>
           ))}
+
+        {tab === 'decider' && (
+          <DeciderLog
+            runs={data.deciderRuns}
+            decisions={[...(decided ?? []), ...data.waiting]}
+            onRate={async (run, rating, wanted, why) => {
+              await client.request('decider.rate', { id: run.id, rating, wanted, why })
+            }}
+          />
+        )}
 
         {tab === 'allowed' && allowed?.length === 0 && (
           <p className={styles.empty}>

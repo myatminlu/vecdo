@@ -21,6 +21,7 @@ import {
 import { type WebSocket, WebSocketServer } from 'ws'
 import type { Attachments } from './attachments.ts'
 import type { Context } from './context.ts'
+import type { Decider } from './decider.ts'
 import type { Decisions } from './decisions.ts'
 import type { Importer } from './importer.ts'
 import type { McpServers } from './mcp-servers.ts'
@@ -45,6 +46,7 @@ interface Parts {
   store: Store
   context: Context
   decisions: Decisions
+  decider: Decider
   runner: Runner
   workspaces: Workspaces
   skills: Skills
@@ -108,7 +110,8 @@ class Connection implements Viewer {
   #watching = false
 
   constructor(socket: WebSocket, engine: Parts, token: string) {
-    const { store, context, decisions, runner, workspaces, skills, mcp, importer, terminals, attachments } = engine
+    const { store, context, decisions, decider, runner, workspaces, skills, mcp, importer, terminals, attachments } =
+      engine
     const { addAccount, changeAccount, removeAccount, separateAccount } = engine
     this.#socket = socket
     this.#store = store
@@ -203,7 +206,8 @@ class Connection implements Viewer {
       },
       'decision.list': (params) => store.listDecisions(params),
       'decision.answer': ({ id, answer }) => decisions.answer(id, answer),
-      'decider.list': ({ chatId, limit }) => store.listDeciderRuns({ chatId, limit }),
+      'decider.list': ({ chatId, decisionId, limit }) => store.listDeciderRuns({ chatId, decisionId, limit }),
+      'decider.rate': ({ id, rating, wanted = null, why = null }) => decider.rate(id, rating, wanted, why),
       'allowed.list': ({ projectId }) => store.listAllowed(projectId),
       'allowed.remove': ({ id }) => {
         store.removeAllowed(id)

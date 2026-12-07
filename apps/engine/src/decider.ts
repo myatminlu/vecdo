@@ -12,6 +12,7 @@ import {
   type Family,
   loginsByLeft,
   newTaskModel,
+  RequestError,
   type Turn,
   type TurnEvent,
 } from '@vecdo/protocol'
@@ -31,6 +32,7 @@ import {
   deciderCompared,
   deciderComparedNext,
   deciderCompareRequest,
+  deciderCorrected,
   deciderGoesOn,
   deciderLeaves,
   deciderLimit,
@@ -97,6 +99,7 @@ export class Decider {
   readonly #learns: number
   #answer: (decisionId: string, answer: string) => void = () => {}
   #goOn: (after: Turn, text: string) => void = () => {}
+  #tellAgent: (after: Turn, text: string) => void = () => {}
   readonly #thinking = new Map<string, Thinking>()
   /** All it does now, which the engine waits for before it closes the database. */
   readonly #jobs = new Set<Promise<void>>()
@@ -118,6 +121,44 @@ export class Decider {
   /** How it goes on after a turn, in the place of the user. The runner owns the turns. */
   useGoOn(goOn: (after: Turn, text: string) => void): void {
     this.#goOn = goOn
+  }
+
+  /** How it tells an agent what the user wanted instead, as a message of the user. */
+  useTell(tell: (after: Turn, text: string) => void): void {
+    this.#tellAgent = tell
+  }
+
+  /**
+   * What the user says of an answer: `up`, they would have chosen it; `down`, they would not. It counts like an answer of
+   * the user, so the Decider answers that kind less by itself after a `down`. When the agent already went on with the
+   * answer, it hears what the user wanted instead.
+   */
+  rate(id: string, rating: 'up' | 'down', wanted: string | null, why: string | null): DeciderRun {
+    const run = this.#store.getDeciderRun(id)
+    if (run.answer === null) throw new RequestError('invalid', 'The Decider gave no answer here')
+    const decided = run.status === 'decided'
+    const learned =
+      decided && run.userAnswer === null
+        ? {
+            agreed: rating === 'up',
+            userAnswer: rating === 'up' ? run.answer : wanted,
+            items:
+              run.items?.map((item) =>
+                item.leftToUser === null && item.agreed === null ? { ...item, agreed: rating === 'up' } : item,
+              ) ?? null,
+          }
+        : {}
+    const rated = this.#store.changeDeciderRun(id, {
+      ...{ rating, wanted: rating === 'down' ? wanted : null, why, ratedAt: Date.now() },
+      ...learned,
+    })
+    // The agent went on with the Decider's answer, so it hears what the user wanted instead.
+    const turn = this.#store.findTurn(run.turnId)
+    if (decided && rating === 'down' && wanted && turn) {
+      const asked = run.decisionId ? this.#store.getDecision(run.decisionId).title : 'what you asked at the end'
+      this.#tellAgent(turn, deciderCorrected(asked, wanted, why))
+    }
+    return rated
   }
 
   /** After an agent has asked a question that waits for the user. */

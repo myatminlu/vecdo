@@ -16,6 +16,7 @@ import { PANEL_START, type PanelState, shortcutTool, toggleTool } from '../panel
 import { Menu } from '../parts/Menu.tsx'
 import { SearchBox } from '../search/SearchBox.tsx'
 import { AgentsPage } from '../settings/AgentsPage.tsx'
+import { DeciderPage } from '../settings/DeciderPage.tsx'
 import { DefaultModelsPage } from '../settings/DefaultModelsPage.tsx'
 import { GeneralPage, WhenToAskPage } from '../settings/GeneralPages.tsx'
 import { NotificationsPage } from '../settings/NotificationsPage.tsx'
@@ -45,6 +46,7 @@ const SETTINGS_TITLES: Record<Exclude<SettingsPage, `project:${string}`>, string
   shortcuts: 'Keyboard shortcuts',
   agents: 'Agents',
   models: 'Default models',
+  decider: 'Decider',
   skills: 'Skills and tools',
   when: 'When to ask',
 }
@@ -261,6 +263,9 @@ export function Shell({ client }: { client: EngineClient }) {
             })()}
           {route.kind === 'settings' && data.settings && route.page === 'when' && (
             <WhenToAskPage state={state} settings={data.settings} />
+          )}
+          {route.kind === 'settings' && data.settings && route.page === 'decider' && (
+            <DeciderPage state={state} settings={data.settings} runs={data.deciderRuns} />
           )}
           {route.kind === 'task' && task && (
             <TaskView

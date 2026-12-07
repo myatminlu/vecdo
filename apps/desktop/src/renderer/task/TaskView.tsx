@@ -9,6 +9,8 @@ import iconPlus from '../assets/icon-plus.svg'
 import { type Draft, draftsOf, FILES_ONLY, uploadsOf } from '../composer/attachments.ts'
 import { Composer } from '../composer/Composer.tsx'
 import { type Choice, type Picked, pickedOf, resolvePicked, startChoice } from '../composer/choice.ts'
+import { runOfDecision } from '../decider/plan.ts'
+import type { Rate } from '../decider/Rating.tsx'
 import { bridge } from '../engine.ts'
 import { modelName, usageLeft } from '../new-conversation/plan.ts'
 import { DiffView } from '../panel/DiffView.tsx'
@@ -90,6 +92,10 @@ export function TaskView({
     return { account, name: account?.label ?? 'An account that was removed' }
   }
   const decisions = data.waiting.filter((decision) => decision.chatId === chat.id)
+  /** What the user says of an answer of the Decider. */
+  const rate: Rate = async (run, rating, wanted, why) => {
+    await state.client.request('decider.rate', { id: run.id, rating, wanted, why })
+  }
   const at = Math.min(shown, Math.max(0, decisions.length - 1))
   const decision = decisions[at] ?? null
   // What the user picked in the menu of the composer for this task, else what its last turn used.
@@ -292,6 +298,7 @@ export function TaskView({
               onContinue={goOn}
               onRun={runInTerminal}
               readAttachment={readAttachment}
+              decider={{ chatId: chat.id, runs: data.deciderRuns, onRate: rate }}
             />
             {readProblem && <p className={styles.problem}>{readProblem}</p>}
           </div>
@@ -308,6 +315,7 @@ export function TaskView({
                 onMove={(step) => setShown((at + step + decisions.length) % decisions.length)}
                 onAnswer={answer}
                 folder={task.workspace.path}
+                decider={runOfDecision(data.deciderRuns, decision.id)}
               />
             )}
             <Composer

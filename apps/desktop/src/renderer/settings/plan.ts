@@ -19,6 +19,7 @@ export type SettingsPage =
   | 'shortcuts'
   | 'agents'
   | 'models'
+  | 'decider'
   | 'skills'
   | 'when'
   | `project:${string}`

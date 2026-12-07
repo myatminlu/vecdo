@@ -49,8 +49,8 @@ export type Block =
   | { type: 'text'; key: string; text: string }
   /** Message / Activity: what the agent did between two things it said, with the checks and the review. */
   | { type: 'activity'; key: string; tools: ToolStep[]; checks: CheckStep[]; review: ReviewStep | null }
-  /** A question or a permission that is answered, with the answer of the user. */
-  | { type: 'answer'; key: string; question: string; answer: string; at: number }
+  /** A question or a permission that is answered, with the answer of the user or of the Decider. */
+  | { type: 'answer'; key: string; decisionId: string; question: string; answer: string; at: number }
   /** How long a turn worked, after it finished. */
   | { type: 'worked'; key: string; ms: number }
   /** Message / Note: a quiet line from Vecdo. */
@@ -157,7 +157,10 @@ export function transcript(events: ChatEvent[]): Block[] {
         questions.set(event.decisionId, event.title)
         break
       case 'decision.answered':
-        blocks.push({ type: 'answer', key, question: questions.get(event.decisionId) ?? '', answer: event.answer, at })
+        blocks.push({
+          ...{ type: 'answer', key, decisionId: event.decisionId },
+          ...{ question: questions.get(event.decisionId) ?? '', answer: event.answer, at },
+        })
         break
       case 'account.switched':
         note(key, { kind: 'switched', from: event.from, to: event.to, at })

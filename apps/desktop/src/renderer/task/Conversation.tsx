@@ -1,10 +1,13 @@
-import type { Account, Attachment } from '@vecdo/protocol'
+import type { Account, Attachment, DeciderRun } from '@vecdo/protocol'
 import { useEffect, useRef, useState } from 'react'
 import iconAgents from '../assets/icon-agents.svg'
 import iconChevronRight from '../assets/icon-chevron-right-12.svg'
 import iconFile from '../assets/icon-file-14.svg'
 import iconRunning from '../assets/icon-running.svg'
 import { sizeOf } from '../composer/attachments.ts'
+import { DeciderAnswer, DeciderMessage } from '../decider/DeciderAnswer.tsx'
+import { runOfDecision, runOfMessage } from '../decider/plan.ts'
+import type { Rate } from '../decider/Rating.tsx'
 import { Button, Icon, Tile } from '../parts/parts.tsx'
 import styles from './Conversation.module.css'
 import { Markdown } from './Markdown.tsx'
@@ -33,6 +36,7 @@ export function Conversation({
   onContinue,
   onRun,
   readAttachment,
+  decider,
 }: {
   blocks: Block[]
   nameOf: NameOf
@@ -46,6 +50,8 @@ export function Conversation({
   onRun?: (command: string) => void
   /** The content of a file of a message, for its picture. */
   readAttachment?: (id: string) => Promise<{ mediaType: string; data: string }>
+  /** What the Decider thought in this chat, and how the user rates it. */
+  decider?: { chatId: string; runs: DeciderRun[]; onRate: Rate }
 }) {
   const [opened, setOpened] = useState<Set<string>>(new Set())
   const toggle = (key: string) => {
@@ -59,19 +65,25 @@ export function Conversation({
     <div className={styles.conversation}>
       {blocks.map((block) => {
         switch (block.type) {
-          case 'user':
+          case 'user': {
+            const run = block.byDecider && decider ? runOfMessage(decider.runs, decider.chatId, block.text) : null
             return (
-              <UserMessage
-                key={block.key}
-                text={block.text}
-                at={block.at}
-                reference={block.about && `${block.about.path.split('/').at(-1)} ${block.about.from}–${block.about.to}`}
-                added={block.added?.state ?? null}
-                attachments={block.attachments ?? []}
-                readAttachment={readAttachment}
-                byDecider={block.byDecider ?? false}
-              />
+              <div key={block.key}>
+                <UserMessage
+                  text={block.text}
+                  at={block.at}
+                  reference={
+                    block.about && `${block.about.path.split('/').at(-1)} ${block.about.from}–${block.about.to}`
+                  }
+                  added={block.added?.state ?? null}
+                  attachments={block.attachments ?? []}
+                  readAttachment={readAttachment}
+                  byDecider={block.byDecider ?? false}
+                />
+                {run && decider && <DeciderMessage run={run} onRate={decider.onRate} />}
+              </div>
             )
+          }
           case 'text':
             return <Markdown key={block.key} text={block.text} onRun={onRun} />
           case 'activity': {
@@ -101,13 +113,17 @@ export function Conversation({
                 Worked for {workedFor(block.ms)}
               </p>
             )
-          case 'answer':
+          case 'answer': {
+            const run = decider ? runOfDecision(decider.runs, block.decisionId) : null
+            if (run?.status === 'decided' && decider)
+              return <DeciderAnswer key={block.key} run={run} question={block.question} onRate={decider.onRate} />
             return (
               <div key={block.key} className={styles.answered}>
                 {block.question && <p className={styles.question}>{block.question}</p>}
                 <UserMessage text={block.answer} at={block.at} reference={null} added={null} />
               </div>
             )
+          }
           case 'note': {
             const { note } = block
             if (note.kind === 'switched') {
