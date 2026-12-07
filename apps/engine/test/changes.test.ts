@@ -273,7 +273,7 @@ test('a sign-in is known from a check after it, not from one that started before
   expect((await login).info?.signedIn).toBe(true)
 })
 
-test('a chat keeps how full its context window is, for a client that comes late', async () => {
+test('a chat keeps how full its context window is, for a client that comes late, and the size it knows', async () => {
   const counting: AgentAdapter = {
     ...echoAdapter(),
     run: () => ({
@@ -281,7 +281,8 @@ test('a chat keeps how full its context window is, for a client that comes late'
       events: (async function* (): AsyncGenerator<AgentEvent> {
         yield { type: 'context.updated', usedTokens: 1_200, windowTokens: 200_000 }
         yield { type: 'text.delta', text: 'Done.' }
-        yield { type: 'context.updated', usedTokens: 1_800, windowTokens: 200_000 }
+        // Like Claude Code before its result: the size is not said, so the one known stays.
+        yield { type: 'context.updated', usedTokens: 1_800, windowTokens: null }
         yield { type: 'turn.finished' }
       })(),
     }),

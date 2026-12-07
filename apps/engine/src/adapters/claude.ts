@@ -556,6 +556,21 @@ export function claudeParser(cwd: string): (line: string) => AgentEvent[] {
   /** The last request of the turn: what it sent and got back is what the context window holds now. */
   // biome-ignore lint/suspicious/noExplicitAny: the format belongs to the CLI and changes between versions
   let last: { usage: any; model: string } | undefined
+  /** The size of the window of each model. The CLI says it only with a result, so the requests before use the last. */
+  const windows = new Map<string, number>()
+  /** What was said last about the window, so that the same is not said again. */
+  let told = ''
+  /** How full the context window is after the last request, said after every request, not only at the end. */
+  const context = (): AgentEvent[] => {
+    if (!last) return []
+    // When the CLI names the model in another way, the largest window is the one of the conversation.
+    const size = windows.get(last.model) ?? (windows.size > 0 ? Math.max(...windows.values()) : null)
+    const events = contextUpdated(usedBy(last.usage), size)
+    const now = JSON.stringify(events)
+    if (now === told) return []
+    told = now
+    return events
+  }
 
   return (line) => {
     // biome-ignore lint/suspicious/noExplicitAny: the format belongs to the CLI and changes between versions
@@ -594,15 +609,18 @@ export function claudeParser(cwd: string): (line: string) => AgentEvent[] {
         if (message.message.usage && message.message.model !== '<synthetic>') {
           last = { usage: message.message.usage, model: message.message.model }
         }
-        return message.message.content
-          .filter((c: { type: string }) => c.type === 'tool_use')
-          .flatMap((c: { id: string; name: string; input: Record<string, unknown> }) => {
-            // The user sees the question itself.
-            if (c.name === QUESTION_TOOL) questions.add(c.id)
-            return c.name === QUESTION_TOOL
-              ? []
-              : [{ type: 'tool.started', id: c.id, ...describeTool(c.name, c.input, cwd) }]
-          })
+        return [
+          ...context(),
+          ...message.message.content
+            .filter((c: { type: string }) => c.type === 'tool_use')
+            .flatMap((c: { id: string; name: string; input: Record<string, unknown> }) => {
+              // The user sees the question itself.
+              if (c.name === QUESTION_TOOL) questions.add(c.id)
+              return c.name === QUESTION_TOOL
+                ? []
+                : [{ type: 'tool.started', id: c.id, ...describeTool(c.name, c.input, cwd) }]
+            }),
+        ]
 
       case 'user':
         if (!Array.isArray(message.message.content)) return []
@@ -617,16 +635,21 @@ export function claudeParser(cwd: string): (line: string) => AgentEvent[] {
           }))
 
       case 'result': {
-        const context = contextOf(last, message.modelUsage)
-        // "subtype" is "success" even when the account has reached its limit.
-        if (!message.is_error) return [...context, { type: 'turn.finished' }]
-        if (message.subtype === 'error_max_budget_usd') {
-          return [...context, { type: 'turn.failed', reason: 'limit', message: 'The budget for this month is used up' }]
+        for (const [model, usage] of Object.entries(message.modelUsage ?? {})) {
+          // biome-ignore lint/suspicious/noExplicitAny: the format belongs to the CLI and changes between versions
+          const size = Number((usage as any)?.contextWindow)
+          if (Number.isSafeInteger(size) && size > 0) windows.set(model, size)
         }
-        if (failure) return [...context, failure]
-        const said = String(message.result ?? message.errors ?? 'Unknown error')
+        const said = context()
+        // "subtype" is "success" even when the account has reached its limit.
+        if (!message.is_error) return [...said, { type: 'turn.finished' }]
+        if (message.subtype === 'error_max_budget_usd') {
+          return [...said, { type: 'turn.failed', reason: 'limit', message: 'The budget for this month is used up' }]
+        }
+        if (failure) return [...said, failure]
+        const why = String(message.result ?? message.errors ?? 'Unknown error')
         // Like a login whose token could not be renewed, because the data guard keeps the keychain closed.
-        return [...context, { type: 'turn.failed', reason: LOGIN_PROBLEM.test(said) ? 'auth' : 'other', message: said }]
+        return [...said, { type: 'turn.failed', reason: LOGIN_PROBLEM.test(why) ? 'auth' : 'other', message: why }]
       }
     }
     return []
@@ -635,19 +658,11 @@ export function claudeParser(cwd: string): (line: string) => AgentEvent[] {
 
 const LOGIN_PROBLEM = /Failed to refresh OAuth token|not logged in|please run \/login|claude auth login/i
 
-/**
- * How full the context window is after a turn: what the last request sent, also from the cache, and got back. The size
- * of the window comes with the result, for each model of the turn. When the name of the model is not among them, the
- * largest window is the one of the conversation, because smaller models only help.
- */
+/** What the context window holds after a request: what it sent, also from the cache, and got back. */
 // biome-ignore lint/suspicious/noExplicitAny: the format belongs to the CLI and changes between versions
-function contextOf(last: { usage: any; model: string } | undefined, modelUsage: any): AgentEvent[] {
-  if (!last) return []
+function usedBy(usage: any): number {
   const parts = ['input_tokens', 'cache_creation_input_tokens', 'cache_read_input_tokens', 'output_tokens']
-  const usedTokens = parts.reduce((sum, part) => sum + (Number(last.usage[part]) || 0), 0)
-  const windows: Record<string, { contextWindow?: number } | null> = modelUsage ?? {}
-  const largest = Math.max(0, ...Object.values(windows).map((m) => Number(m?.contextWindow) || 0))
-  return contextUpdated(usedTokens, Number(windows[last.model]?.contextWindow) || largest)
+  return parts.reduce((sum, part) => sum + (Number(usage?.[part]) || 0), 0)
 }
 
 const PERIODS: Record<string, LimitWindow['period']> = { session: 'session', weekly: 'week' }
