@@ -111,9 +111,10 @@ Every agent on every account gets the same ones, so a task can move to another a
 
 **Skills** are folders with a `SKILL.md`, in the open format of [agentskills.io](https://agentskills.io). Those in `~/.agents/skills` count for all projects, those in `.agents/skills` of a repository for that project. `npx skills add` puts them there too. Codex and Antigravity read these folders themselves, and Vecdo shows them to Claude Code. The skills that only one CLI has in its own folder, like `~/.claude/skills`, are not used, so that every agent works the same. `vecdo skills` lists them.
 
-**MCP servers** are added once, to Vecdo:
+**MCP servers** are added once, to Vecdo. Those you already have in Claude Code, Codex or Antigravity come in at once: Settings › Skills and tools lists them, with those for all projects ticked, or `vecdo mcp import`. Their keys come along into the keychain; headers that name another app, like its User-Agent, stay behind, because Vecdo speaks as itself. Figma lets only the apps on its list sign in to its server on the web, so Vecdo uses the server of the Figma desktop app instead: turn it on in Figma's Dev Mode.
 
 ```bash
+vecdo mcp import                                             # the servers of your other agents, for all projects
 vecdo mcp add browser -- npx -y chrome-devtools-mcp@latest   # a program on this computer
 vecdo mcp add docs --url https://mcp.example.com/mcp         # a server elsewhere
 vecdo mcp login docs                                         # sign in once in the browser, if it wants that

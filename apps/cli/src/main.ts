@@ -137,6 +137,7 @@ ${bold('vecdo')}: run coding agents on all your accounts
   vecdo mcp                               the MCP servers whose tools every agent gets
   vecdo mcp add <name> -- <command>       a server that is a program, like: vecdo mcp add browser -- npx -y chrome-devtools-mcp@latest
   vecdo mcp add <name> --url <address>    a server elsewhere. With --header "Name: value" for a key, kept in the keychain
+  vecdo mcp import [name...]              bring in the servers of Claude Code, Codex and Antigravity. Without names those for all projects
   vecdo mcp login <name>                  sign in to a server in the browser, once for all agents and accounts
   vecdo mcp trust <name> [off]            believe what it says about its tools: those it marks as reading run without asking
   vecdo mcp folders <name> [folder...]    where a program may change files besides its own folder. None: nowhere else
@@ -502,6 +503,11 @@ const commands: Record<string, (client: EngineClient, args: string[]) => Promise
       return
     }
     if (action === 'add') return addServer(client, name, command)
+    if (action === 'import')
+      return importServers(
+        client,
+        [name, ...command].filter((word) => word !== undefined),
+      )
     const servers = await client.request('mcp.list', {})
     const server = servers.find((s) => s.name === name)
     if (!server) {
@@ -722,6 +728,32 @@ function pickFound(found: FoundProject[], name: string): FoundProject {
   if (matches.length > 1)
     throw new Error(`Several are called ${name}. Say the folder: ${matches.map(({ path }) => path).join(', ')}`)
   throw new Error(`No repository with chats is called "${name}". See them: vecdo import`)
+}
+
+/**
+ * Brings in the servers the user has set up in their CLIs: the named ones, or else those for all projects that are no
+ * part of another app. Says what else was found.
+ */
+async function importServers(client: EngineClient, names: string[]) {
+  const found = await client.request('mcp.found', {})
+  if (found.length === 0) return console.log('Your other agents have no MCP servers that Vecdo does not have.')
+  const unknown = names.filter((name) => !found.some((server) => server.name === name))
+  if (unknown.length > 0)
+    throw new Error(`Not found: ${unknown.join(', ')}. Found: ${found.map(({ name }) => name).join(', ')}`)
+  const chosen = names.length > 0 ? found.filter(({ name }) => names.includes(name)) : found.filter((s) => s.suggested)
+  if (chosen.length > 0) {
+    const added = await client.request('mcp.import', {
+      servers: chosen.map(({ key }) => ({ key, id: randomUUID() })),
+    })
+    console.log(`Added ${added.map(({ name }) => bold(name)).join(', ')}. They connect now; see them with: vecdo mcp`)
+    for (const { name, note } of chosen) if (note) console.log(`${bold(name)}: ${note}`)
+  }
+  const rest = found.filter((server) => !chosen.includes(server))
+  if (rest.length > 0)
+    console.log(
+      dim(`Also found, for one project or a part of another app: ${rest.map(({ name }) => name).join(', ')}.`),
+      dim('Add one with: vecdo mcp import <name>'),
+    )
 }
 
 async function addServer(client: EngineClient, name = '', command: string[]): Promise<void> {

@@ -15,7 +15,16 @@ import {
   UnauthorizedError,
 } from '@modelcontextprotocol/client'
 import { StdioClientTransport } from '@modelcontextprotocol/client/stdio'
-import { type Change, type McpServer, type Params, RequestError } from '@vecdo/protocol'
+import {
+  AGENT_NAMES,
+  type Change,
+  type Family,
+  type FoundMcpServer,
+  type McpServer,
+  type Params,
+  RequestError,
+} from '@vecdo/protocol'
+import type { AgentAdapter, CliServer } from './adapter.ts'
 import { cleanEnv } from './agent-process.ts'
 import type { Guard } from './guard.ts'
 import type { Secrets } from './secrets.ts'
@@ -33,6 +42,40 @@ const ERROR_LENGTH = 500
 
 /** Agents add their own name in front of a tool, so the whole has to stay short. */
 const NAME_LENGTH = 44
+
+/**
+ * Figma lets only the apps on its own list sign in to its server on the web, so the server of the Figma desktop app
+ * takes its place. It runs on this computer and needs no sign-in.
+ */
+const FIGMA_WEB = /^https:\/\/mcp\.figma\.com\//
+const FIGMA_APP = 'http://127.0.0.1:3845/mcp'
+const FIGMA_NOTE =
+  'Figma lets only the apps on its list sign in to its server on the web, so Vecdo uses the one of the Figma desktop app. In Figma, open Dev Mode (⇧D) and turn on the desktop MCP server. It needs a Dev or Full seat.'
+/** What helps when a server does not answer, by its address. */
+const HINTS: Record<string, string> = {
+  [FIGMA_APP]:
+    'The Figma desktop app does not answer. Open it, go to Dev Mode (⇧D) and turn on the desktop MCP server.',
+}
+
+/** Headers that say which app calls. Vecdo speaks as itself, so it leaves out those another app set up for itself. */
+const IDENTIFYING = /^(user-agent|x-source|x-client[\w-]*|x-[\w-]*plugin[\w-]*)$/i
+
+/** A name the hub can use for a server of a CLI: small letters, digits and hyphens. `null` for the hub's own. */
+export function serverName(name: string): string | null {
+  const clean = name
+    .toLowerCase()
+    .replace(/[^a-z0-9-]+/g, '-')
+    .replace(/^-+|-+$/g, '')
+    .slice(0, 30)
+  return clean && clean !== 'vecdo' ? clean : null
+}
+
+/** How the hub takes over a server of a CLI: Figma by the server of its app, and without the headers of another app. */
+export function takeOver(server: CliServer): CliServer {
+  if (server.url && FIGMA_WEB.test(server.url)) return { ...server, url: FIGMA_APP, headers: {} }
+  const headers = Object.fromEntries(Object.entries(server.headers).filter(([name]) => !IDENTIFYING.test(name)))
+  return { ...server, headers }
+}
 
 /** What agents call a tool of a server: unique and short, like "figma__get_file". */
 export function toolName(server: string, tool: string): string {
@@ -67,6 +110,8 @@ interface Live {
 interface Options {
   store: Store
   secrets: Secrets
+  /** They know the servers the user has set up in their CLIs. */
+  adapters: Record<Family, AgentAdapter>
   /** A server that is a program runs inside it, like the agents. */
   guard: Guard
   /** The folders of the programs, one each. */
@@ -112,25 +157,115 @@ export class McpServers {
     for (const server of this.#options.store.listMcpServers()) void this.#connect(server).catch(() => {})
   }
 
-  async add({ id, name, command, url, headers = {} }: Params<'mcp.add'>): Promise<McpServer> {
+  async add(params: Params<'mcp.add'>): Promise<McpServer> {
+    const server = await this.#add(params)
+    await this.#connect(server).catch(() => {}) // the description says what went wrong
+    return this.#describe(server)
+  }
+
+  async #add({ id, name, command, url, headers = {}, env = {} }: Params<'mcp.add'>): Promise<StoredMcpServer> {
     const all = this.#options.store.listMcpServers()
     const known = all.find((server) => server.id === id)
-    if (known) return this.#describe(known)
+    if (known) return known
     if (all.some((server) => server.name === name))
       throw new RequestError('invalid', `There is a server "${name}" already`)
+    const program = command ? env : {}
     if (Object.keys(headers).length > 0)
       await this.#options.secrets.saveText(secretOf(id, 'headers'), JSON.stringify(headers))
+    if (Object.keys(program).length > 0)
+      await this.#options.secrets.saveText(secretOf(id, 'env'), JSON.stringify(program))
     const server = this.#options.store.addMcpServer({
       id,
       name,
       command: command ?? null,
       url: url ?? null,
       headers: Object.keys(headers),
+      env: Object.keys(program),
     })
     this.version++
     this.#changed(server.id)
-    await this.#connect(server).catch(() => {}) // the description says what went wrong
-    return this.#describe(server)
+    return server
+  }
+
+  /**
+   * The servers the user has set up in their CLIs and not in Vecdo, for all logins: those for all projects, and those of
+   * the projects of Vecdo. One that is set up in several CLIs comes once.
+   */
+  async found(): Promise<FoundMcpServer[]> {
+    return (await this.#found()).map(({ server: _, ...found }) => found)
+  }
+
+  /** Adds servers the user has set up in their CLIs. They connect in the background, so that one slow one holds up none. */
+  async import(chosen: { key: string; id: string }[]): Promise<McpServer[]> {
+    const found = await this.#found()
+    const added: McpServer[] = []
+    for (const { key, id } of chosen) {
+      const known = this.#options.store.listMcpServers().find((server) => server.id === id)
+      if (known) {
+        added.push(this.#describe(known))
+        continue
+      }
+      const one = found.find((server) => server.key === key)
+      if (!one) throw new RequestError('not_found', 'This server is not in the settings of a CLI any more')
+      const { command, url, headers, env } = one.server
+      const server = await this.#add({
+        ...{ id, name: this.#freeName(one.name), headers, env },
+        ...(command ? { command } : { url: url ?? '' }),
+      })
+      void this.#connect(server).catch(() => {}) // the description says what went wrong
+      added.push(this.#describe(server))
+    }
+    return added
+  }
+
+  async #found(): Promise<(FoundMcpServer & { server: CliServer })[]> {
+    const { store, adapters } = this.#options
+    const projects = store.listProjects().map(({ path }) => path)
+    // One look for each folder of a CLI: logins that share it have the same settings.
+    const looked = new Set<string>()
+    const logins = store.listAccounts().filter((account) => {
+      const where = `${account.family}:${account.home ?? ''}`
+      if (account.kind !== 'login' || looked.has(where)) return false
+      looked.add(where)
+      return true
+    })
+    const lists = await Promise.all(
+      logins.map(async (account) => {
+        const servers = (await adapters[account.family].mcpServers?.(account, projects).catch(() => null)) ?? []
+        return servers.map((server) => ({ server: takeOver(server), from: AGENT_NAMES[account.family] }))
+      }),
+    )
+    const known = store.listMcpServers()
+    const found = new Map<string, FoundMcpServer & { server: CliServer }>()
+    for (const { server, from } of lists.flat()) {
+      const name = serverName(server.name)
+      if (!name || known.some((other) => other.name === name || sameServer(other, server))) continue
+      const key = keyOf(name, server)
+      const twin = found.get(key)
+      if (twin) {
+        if (!twin.from.includes(from)) twin.from.push(from)
+        // One CLI knows that it belongs to its app, when another has it too.
+        if (server.ownApp && twin.suggested) Object.assign(twin, { suggested: false, note: ownAppNote(from) })
+        continue
+      }
+      found.set(key, {
+        ...{ key, name, command: server.command, url: server.url },
+        ...{ headers: Object.keys(server.headers), env: Object.keys(server.env), from: [from] },
+        ...{ project: server.project, suggested: server.project === null && !server.ownApp, server },
+        note: server.url === FIGMA_APP ? FIGMA_NOTE : server.ownApp ? ownAppNote(from) : null,
+      })
+    }
+    return [...found.values()]
+  }
+
+  /** The name, or with a number when another server has it, like "figma-2". */
+  #freeName(name: string): string {
+    const taken = new Set(this.#options.store.listMcpServers().map((server) => server.name))
+    if (!taken.has(name)) return name
+    for (let n = 2; ; n++) {
+      const other = `${name.slice(0, 27)}-${n}`
+      if (!taken.has(other)) return other
+    }
   }
 
   async remove(id: string): Promise<void> {
@@ -142,6 +277,7 @@ export class McpServers {
     this.#changed(server.id)
     if (server.command) await rm(this.folderOf(server.id), { recursive: true, force: true, maxRetries: 3 })
     if (server.headers.length > 0) await this.#options.secrets.saveText(secretOf(id, 'headers'), null)
+    if (server.env.length > 0) await this.#options.secrets.saveText(secretOf(id, 'env'), null)
     if (server.url) await this.#options.secrets.saveText(secretOf(id, 'login'), null)
   }
 
@@ -168,6 +304,9 @@ export class McpServers {
       await client.connect(transport)
       await client.close() // signed in already
     } catch (error) {
+      // A server may let only the apps on its own list register for a sign-in.
+      if (refusedApp(error))
+        throw new RequestError('unauthorized', `${server.name} lets only the apps on its own list sign in.`)
       if (!(error instanceof UnauthorizedError)) throw new RequestError('internal', short(error))
       await transport.finishAuth(await code)
     } finally {
@@ -332,7 +471,7 @@ export class McpServers {
           ? `Sign in first: vecdo mcp login ${server.name}`
           : refused
             ? `It did not accept ${server.headers.join(', ')}. Remove it and add it again with the right value.`
-            : short(error, live.stderr),
+            : [HINTS[server.url ?? ''], short(error, live.stderr)].filter(Boolean).join('\n'),
         tools: [],
       })
       tell()
@@ -353,8 +492,11 @@ export class McpServers {
       const folder = this.folderOf(server.id)
       mkdirSync(folder, { recursive: true, mode: 0o700 })
       const [command = '', ...args] = this.#options.guard(server.command, [folder, ...server.folders])
+      const own = server.env.length > 0 ? await this.#options.secrets.readText(secretOf(server.id, 'env')) : null
       const env = Object.fromEntries(
-        Object.entries(cleanEnv({})).filter((entry): entry is [string, string] => entry[1] !== undefined),
+        Object.entries(cleanEnv(own ? JSON.parse(own) : {})).filter(
+          (entry): entry is [string, string] => entry[1] !== undefined,
+        ),
       )
       const transport = new StdioClientTransport({ command, args, env, cwd: folder, stderr: 'pipe' })
       live.stderr = ''
@@ -384,7 +526,27 @@ export class McpServers {
   }
 }
 
-const secretOf = (id: string, what: 'headers' | 'login') => `mcp.${id}.${what}`
+const secretOf = (id: string, what: 'headers' | 'login' | 'env') => `mcp.${id}.${what}`
+
+const ownAppNote = (cli: string) => `It belongs to the app of ${cli} and may work only there.`
+
+/** Whether a server in the hub is the same as one of a CLI: the same address, or the same program. */
+const sameServer = (known: StoredMcpServer, server: CliServer) =>
+  (known.url !== null && known.url === server.url) ||
+  (known.command !== null && JSON.stringify(known.command) === JSON.stringify(server.command))
+
+/** What tells a server of a CLI apart: its name, what it is, and its project. */
+const keyOf = (name: string, server: CliServer) =>
+  createHash('sha256')
+    .update(JSON.stringify([name, server.command ?? server.url, server.project]))
+    .digest('hex')
+    .slice(0, 16)
+
+/** Whether a server refused to let Vecdo register for a sign-in, because only the apps on its list may. */
+const refusedApp = (error: unknown) =>
+  /\b403\b|forbidden|not (an )?(approved|allowed|supported) client|client_name/i.test(
+    error instanceof Error ? error.message : String(error),
+  )
 
 class LoginNeeded extends Error {}
 

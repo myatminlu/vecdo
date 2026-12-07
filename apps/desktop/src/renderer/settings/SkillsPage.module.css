@@ -283,3 +283,30 @@
   composes: way;
   border-color: var(--line-focus);
 }
+
+/* A server of another agent, with a box to add it. */
+.found {
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+  padding: 12px 16px;
+  cursor: pointer;
+}
+
+.found:hover {
+  background: color-mix(in srgb, var(--bg-raised) 70%, transparent);
+}
+
+.foundText {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+/* What the user has to know or do first, like turning on the server of the Figma app. */
+.foundNote {
+  composes: meta from "../type.module.css";
+  color: var(--status-waiting);
+}

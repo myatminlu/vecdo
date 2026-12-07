@@ -1,4 +1,11 @@
-import { type Account, type Chat, DECIDER_DEFAULTS, type McpServer, type Settings } from '@vecdo/protocol'
+import {
+  type Account,
+  type Chat,
+  DECIDER_DEFAULTS,
+  type FoundMcpServer,
+  type McpServer,
+  type Settings,
+} from '@vecdo/protocol'
 import { expect, test } from 'vitest'
 import {
   ANSWER_AFTER,
@@ -8,6 +15,7 @@ import {
   defaultLabel,
   detailsOf,
   effortLabel,
+  foundDetail,
   headerOf,
   headingNote,
   modelsOf,
@@ -159,7 +167,7 @@ test('a command line splits like in a shell, and a header into its name and valu
 
 test('a server says if it is connected, and how many tools it has and how many ask first', () => {
   const server = (fields: Partial<McpServer>): McpServer => ({
-    ...{ id: 'm', name: 'notes', command: ['node', 'notes.js'], url: null, headers: [], status: 'connected' },
+    ...{ id: 'm', name: 'notes', command: ['node', 'notes.js'], url: null, headers: [], env: [], status: 'connected' },
     ...{ trusted: false, folders: [], error: null, createdAt: 0, tools: [] },
     ...fields,
   })
@@ -175,4 +183,18 @@ test('a server says if it is connected, and how many tools it has and how many a
   expect(toolsNote(server({ tools: tools.slice(0, 1) }))).toBe('1 tool')
   expect(toolName(server({}), 'notes__read_notes')).toBe('read_notes')
   expect(toolName(server({}), 'other')).toBe('other')
+})
+
+test('a server of another agent says where it comes from and what it is, with the names of its keys only', () => {
+  const found = (fields: Partial<FoundMcpServer>): FoundMcpServer => ({
+    ...{ key: 'k', name: 'shop', command: null, url: null, headers: [], env: [], from: ['Claude Code'] },
+    ...{ project: null, note: null, suggested: true },
+    ...fields,
+  })
+  const program = found({ command: ['npx', '-y', 'chrome-devtools-mcp'], from: ['Claude Code', 'Codex'] })
+  expect(foundDetail(program, '/Users/me')).toBe('In Claude Code and Codex · npx -y chrome-devtools-mcp')
+  const web = found({ url: 'https://mcp.render.com/mcp', headers: ['Authorization'], from: ['Codex'] })
+  expect(foundDetail(web, '/Users/me')).toBe('In Codex · mcp.render.com, with Authorization')
+  const own = found({ command: ['/Users/me/bin/db-mcp'], project: '/Users/me/shop' })
+  expect(foundDetail(own, '/Users/me')).toBe('In Claude Code, for ~/shop · ~/bin/db-mcp')
 })

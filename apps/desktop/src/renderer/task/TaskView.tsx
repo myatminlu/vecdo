@@ -6,6 +6,7 @@ import iconFile from '../assets/icon-file-14.svg'
 import { type Draft, draftsOf, FILES_ONLY, uploadsOf } from '../composer/attachments.ts'
 import { Composer } from '../composer/Composer.tsx'
 import { type Choice, type Picked, pickedOf, resolvePicked, startChoice } from '../composer/choice.ts'
+import { type Command, ownCommand } from '../composer/commands.ts'
 import { runOfDecision } from '../decider/plan.ts'
 import type { Rate } from '../decider/Rating.tsx'
 import { bridge } from '../engine.ts'
@@ -42,6 +43,7 @@ export function TaskView({
   task,
   tabBar,
   onAddAccount,
+  onCommand,
   panel,
   onPanel,
   mac,
@@ -52,6 +54,8 @@ export function TaskView({
   /** The open tasks of the project as tabs, this one among them. */
   tabBar: ReactNode
   onAddAccount: () => void
+  /** What the composer does itself, like "/mcp". */
+  onCommand: (command: Command) => void
   /** The tool panel on the right, with the same tools for every task. */
   panel: PanelState
   onPanel: (panel: PanelState) => void
@@ -130,6 +134,11 @@ export function TaskView({
   const send = async (other?: Account) => {
     const words = text.trim() || (drafts.length > 0 && !decision ? FILES_ONLY : '')
     if (!words) return
+    const command = ownCommand(words)
+    if (command) {
+      setText('')
+      return onCommand(command)
+    }
     setProblem(null)
     try {
       // While the agent waits for a decision, what the user writes answers it, in their own words.

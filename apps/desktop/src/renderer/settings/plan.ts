@@ -5,6 +5,7 @@ import {
   dollars,
   FAMILY_NAMES,
   type Family,
+  type FoundMcpServer,
   type McpServer,
   type Model,
   type Settings,
@@ -221,6 +222,21 @@ export function toolsNote(server: McpServer): string {
   const tools = count === 1 ? '1 tool' : `${count} tools`
   if (asking === 0) return tools
   return asking === count && count > 1 ? `${tools}, all ask first` : `${tools}, ${asking} ask first`
+}
+
+/**
+ * Where a server of another agent comes from and what it is, like "In Claude Code and Codex, for ~/shop · npx
+ * chrome-devtools-mcp" or "In Codex · mcp.render.com, with Authorization".
+ */
+export function foundDetail(server: FoundMcpServer, home: string | null): string {
+  const from = `In ${server.from.join(' and ')}${server.project ? `, for ${shortPath(server.project, home)}` : ''}`
+  const what = server.command
+    ? server.command.map((word) => (word.startsWith('/') ? shortPath(word, home) : word)).join(' ')
+    : (() => {
+        const url = new URL(server.url ?? 'http://unknown')
+        return `${url.host}${server.headers.length > 0 ? `, with ${server.headers.join(', ')}` : ''}`
+      })()
+  return `${from} · ${what}`
 }
 
 /** The name of a tool as the server calls it, without the name of the server that agents see in front of it. */

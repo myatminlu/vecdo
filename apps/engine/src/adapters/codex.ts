@@ -1,3 +1,4 @@
+import { execFile } from 'node:child_process'
 import { copyFileSync, globSync, mkdirSync, readFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { dirname, join, relative } from 'node:path'
@@ -13,6 +14,7 @@ import {
   type AgentAdapter,
   type AgentRun,
   type CliChat,
+  type CliServer,
   CONVERSATION_LOST,
   contextUpdated,
   type TurnInput,
@@ -23,6 +25,7 @@ import type { Guard } from '../guard.ts'
 import { HUB_NAME, toolTitle } from '../hub.ts'
 import { type Json, RpcProcess } from '../rpc-process.ts'
 import { withoutShell, withoutWay } from '../shell.ts'
+import { textsOf } from './servers.ts'
 import { TextBlocks } from './text.ts'
 
 interface Options {
@@ -112,6 +115,49 @@ export class CodexAdapter implements AgentAdapter {
 
   moveSessions(from: Account, to: Account, sessionIds: string[]): void {
     for (const id of sessionIds) bringSession({ id, account: from }, to)
+  }
+
+  /**
+   * The servers Codex has for the login, as it lists them itself, with those of its plugins. Those that belong to the
+   * Codex app and work only with it are marked, like its browser and computer tools. Codex knows no servers of a project.
+   */
+  async mcpServers(account: Account): Promise<CliServer[]> {
+    const [command = '', ...args] = this.#cli()
+    const listed = await new Promise<string>((resolve) =>
+      execFile(
+        command,
+        [...args, 'mcp', 'list', '--json'],
+        { env: env(account), timeout: CHECK_TIMEOUT_MS, maxBuffer: 10_000_000 },
+        (error, stdout) => resolve(error ? '[]' : String(stdout)),
+      ),
+    )
+    let servers: unknown
+    try {
+      servers = JSON.parse(listed)
+    } catch {
+      return []
+    }
+    if (!Array.isArray(servers)) return []
+    return servers.flatMap((entry: Json): CliServer[] => {
+      const { name, enabled, transport: way } = entry ?? {}
+      if (typeof name !== 'string' || name === HUB_NAME || enabled === false || !way) return []
+      if (way.type === 'stdio' && typeof way.command === 'string') {
+        const env = textsOf(way.env)
+        const ownApp = 'CODEX_HOME' in env || /\/Codex[^/]*\.app\//.test(way.command)
+        const words = Array.isArray(way.args) ? way.args.filter((arg: unknown) => typeof arg === 'string') : []
+        return [{ name, command: [way.command, ...words], url: null, headers: {}, env, project: null, ownApp }]
+      }
+      if (way.type !== 'streamable_http' || typeof way.url !== 'string') return []
+      // What Codex takes from the environment, this computer's environment has too.
+      const headers = textsOf(way.http_headers)
+      for (const [header, variable] of Object.entries(textsOf(way.env_http_headers))) {
+        const value = process.env[variable]
+        if (value) headers[header] = value
+      }
+      const token = typeof way.bearer_token_env_var === 'string' ? process.env[way.bearer_token_env_var] : undefined
+      if (token) headers.Authorization = `Bearer ${token}`
+      return [{ name, command: null, url: way.url, headers, env: {}, project: null }]
+    })
   }
 
   /**

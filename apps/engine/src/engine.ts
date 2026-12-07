@@ -92,7 +92,7 @@ export async function startEngine(
   const context = new Context(store, join(dataDir, 'context'))
   const skills = new Skills(userSkills)
   const mcp = new McpServers({
-    ...{ store, secrets, openBrowser, guard, folder: join(dataDir, 'mcp') },
+    ...{ store, secrets, adapters, openBrowser, guard, folder: join(dataDir, 'mcp') },
     callbackUrl: () => hub.callbackUrl,
   })
   const hub = new Hub({ store, decisions, servers: mcp })

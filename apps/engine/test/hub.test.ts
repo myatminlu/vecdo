@@ -5,6 +5,7 @@ import { fileURLToPath } from 'node:url'
 import { Client, StreamableHTTPClientTransport } from '@modelcontextprotocol/client'
 import { PERMISSION } from '@vecdo/protocol'
 import { expect, onTestFinished, test, vi } from 'vitest'
+import type { CliServer } from '../src/adapter.ts'
 import { echoAdapter } from '../src/adapters/echo.ts'
 import { startEngine } from '../src/engine.ts'
 import { type Guard, macGuard } from '../src/guard.ts'
@@ -16,13 +17,23 @@ const NOTES = [process.execPath, fileURLToPath(new URL('fakes/notes-mcp.mjs', im
 /** The guard of macOS is tested in guard.test.ts and below; most tests only look at what it would guard. */
 const sameCommand = () => vi.fn((command: string[], _writable: string[]) => command)
 
-/** An engine with the echo agent, which uses the tools of the hub when it is told to. */
-async function setup({ secrets = memorySecrets(), folder = temporaryFolder(), guard = sameCommand() as Guard } = {}) {
+/**
+ * An engine with the echo agent, which uses the tools of the hub when it is told to. `cli`: the servers each CLI has in
+ * its own settings.
+ */
+async function setup({
+  secrets = memorySecrets(),
+  folder = temporaryFolder(),
+  guard = sameCommand() as Guard,
+  cli = {} as Partial<Record<'claude' | 'codex', CliServer[]>>,
+} = {}) {
   const echo = echoAdapter({ delayMs: 0 })
+  const withServers = (servers: CliServer[] | undefined) =>
+    servers ? { ...echo, mcpServers: async () => servers } : echo
   const openBrowser = vi.fn(browser)
   const engine = await startEngine(
     join(folder, 'data'),
-    { echo, claude: echo, codex: echo, antigravity: echo },
+    { echo, claude: withServers(cli.claude), codex: withServers(cli.codex), antigravity: echo },
     { secrets, openBrowser, guard },
   )
   onTestFinished(() => engine.close())
@@ -248,6 +259,80 @@ test('a server behind a key: the key is in the keychain, not in the database', a
   expect(await client.request('mcp.list', {})).toEqual([])
   expect(secrets.kept.size).toBe(0)
   expect(await say('tool remote__read_notes {}')).toBe('Failed: There is no tool remote__read_notes')
+})
+
+test("the servers of the other agents come in at once: each once, Figma by its app, with their keys and nobody else's name", async () => {
+  const notes = await startNotes({ header: 'k-123' })
+  const server = (fields: Partial<CliServer> & { name: string }): CliServer => ({
+    ...{ command: null, url: null, headers: {}, env: {}, project: null },
+    ...fields,
+  })
+  const { client, secrets, task } = await setup({
+    cli: {
+      claude: [
+        server({ name: 'notes', command: NOTES, env: { NOTES_FIRST: 'From the settings of the CLI.' } }),
+        server({ name: 'remote_notes', url: notes.url, headers: { 'x-api-key': 'k-123', 'User-Agent': 'claude-cli' } }),
+        server({ name: 'figma', url: 'https://mcp.figma.com/mcp', headers: { 'X-Figma-Plugin-Bundle': 'claude' } }),
+        server({ name: 'shop-db', command: ['npx', 'shop-db-mcp'], project: '/Users/me/shop' }),
+      ],
+      codex: [
+        server({ name: 'figma', url: 'https://mcp.figma.com/mcp/' }),
+        server({
+          name: 'node_repl',
+          command: ['/Applications/Codex.app/node_repl'],
+          env: { CODEX_HOME: '/x' },
+          ownApp: true,
+        }),
+      ],
+    },
+  })
+  await addAccount(client, 'claude', 'Work', temporaryFolder())
+  await addAccount(client, 'codex', 'Work', temporaryFolder())
+  const found = await client.request('mcp.found', {})
+  expect(found.map(({ name, from, suggested }) => [name, from.join(' and '), suggested])).toEqual([
+    ['notes', 'Claude Code', true],
+    ['remote-notes', 'Claude Code', true],
+    ['figma', 'Claude Code and Codex', true],
+    ['shop-db', 'Claude Code', false],
+    ['node-repl', 'Codex', false],
+  ])
+  // Figma lets only the apps on its list sign in on the web, so its desktop app serves instead.
+  expect(found[2]).toMatchObject({
+    url: 'http://127.0.0.1:3845/mcp',
+    headers: [],
+    note: expect.stringContaining('Dev Mode'),
+  })
+  expect(found[1]?.headers).toEqual(['x-api-key']) // Vecdo speaks as itself
+  expect(found[3]).toMatchObject({ project: '/Users/me/shop', note: null })
+  expect(found[4]?.note).toBe('It belongs to the app of Codex and may work only there.')
+  // The values stay in the engine.
+  expect(JSON.stringify(found)).not.toMatch(/k-123|From the settings/)
+
+  const chosen = found.slice(0, 2).map(({ key }) => ({ key, id: randomUUID() }))
+  expect((await client.request('mcp.import', { servers: chosen })).map(({ name }) => name)).toEqual([
+    'notes',
+    'remote-notes',
+  ])
+  // Trying again adds nothing twice.
+  expect(await client.request('mcp.import', { servers: chosen })).toHaveLength(2)
+  await vi.waitFor(
+    async () => {
+      const servers = await client.request('mcp.list', {})
+      expect(servers.map(({ name, status }) => [name, status])).toEqual([
+        ['notes', 'connected'],
+        ['remote-notes', 'connected'],
+      ])
+      expect(servers[0]?.env).toEqual(['NOTES_FIRST'])
+    },
+    { timeout: 20_000 },
+  )
+  expect((await client.request('mcp.found', {})).map(({ name }) => name)).toEqual(['figma', 'shop-db', 'node-repl'])
+  expect([...secrets.kept.values()].join()).toMatch(/k-123.*|From the settings of the CLI\./)
+  const { say } = await task()
+  expect(await say('tool notes__read_notes {}', PERMISSION.once)).toBe('From the settings of the CLI.')
+  expect(await say('tool remote-notes__read_notes {}', PERMISSION.once)).toBe('The launch colour is teal.')
+  for (const { id } of await client.request('mcp.list', {})) await client.request('mcp.remove', { id })
+  expect(secrets.kept.size).toBe(0)
 })
 
 test('a server with a sign-in: once in the browser, then for every agent and after a restart', async () => {

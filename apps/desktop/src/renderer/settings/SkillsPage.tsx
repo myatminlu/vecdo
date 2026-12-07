@@ -1,13 +1,13 @@
-import type { McpServer, Skill } from '@vecdo/protocol'
+import type { FoundMcpServer, McpServer, Skill } from '@vecdo/protocol'
 import { useEffect, useRef, useState } from 'react'
 import dotConnected from '../assets/dot-connected.svg'
 import iconChevronDown from '../assets/icon-chevron-down-14.svg'
 import iconNext from '../assets/icon-next.svg'
 import { bridge } from '../engine.ts'
-import { Button, Icon, Toggle } from '../parts/parts.tsx'
+import { Button, CheckBox, Icon, Toggle } from '../parts/parts.tsx'
 import type { EngineData, EngineState } from '../state/engine-state.ts'
 import page from './page.module.css'
-import { headerOf, serverStatus, shortPath, splitCommand, toolName, toolsNote } from './plan.ts'
+import { foundDetail, headerOf, serverStatus, shortPath, splitCommand, toolName, toolsNote } from './plan.ts'
 import { FixedValue, SettingsHeading, SettingsList, SettingsRow } from './rows.tsx'
 import styles from './SkillsPage.module.css'
 
@@ -69,7 +69,8 @@ export function SkillsPage({ state, data }: { state: EngineState; data: EngineDa
           {adding && <AddServer state={state} onDone={() => setAdding(false)} />}
           {!adding && data.servers.length === 0 && (
             <p className={styles.empty}>
-              No MCP servers yet. Every agent on every account gets the tools of those you add.
+              No MCP servers yet. Every agent on every account gets the tools of those you add, or bring in from your
+              other agents below.
             </p>
           )}
           {data.servers.map((server) => (
@@ -84,6 +85,8 @@ export function SkillsPage({ state, data }: { state: EngineState; data: EngineDa
           ))}
         </SettingsList>
         {problem && <p className={page.problem}>{problem}</p>}
+
+        <FoundServers state={state} servers={data.servers.length} />
 
         <SettingsHeading title="Tools of Vecdo" />
         <SettingsList>
@@ -118,6 +121,95 @@ export function SkillsPage({ state, data }: { state: EngineState; data: EngineDa
         </SettingsList>
       </div>
     </div>
+  )
+}
+
+/**
+ * The servers the user has set up in Claude Code, Codex or Antigravity and not here yet, to bring in at once. Those for
+ * all projects that are no part of another app are ticked. A sign-in, where one is needed, comes after.
+ */
+function FoundServers({ state, servers }: { state: EngineState; servers: number }) {
+  const { client } = state
+  const [found, setFound] = useState<FoundMcpServer[] | null>(null)
+  const [ticked, setTicked] = useState<Set<string>>(new Set())
+  const [busy, setBusy] = useState(false)
+  const [problem, setProblem] = useState<string | null>(null)
+  /** The id of each server, made once, so that trying again adds nothing twice. */
+  const ids = useRef(new Map<string, string>())
+
+  // Again when a server was added or removed, here or elsewhere.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: the number of servers is what changes the list
+  useEffect(() => {
+    let gone = false
+    client.request('mcp.found', {}).then(
+      (list) => {
+        if (gone) return
+        setFound(list)
+        setTicked(new Set(list.filter(({ suggested }) => suggested).map(({ key }) => key)))
+      },
+      () => !gone && setFound([]),
+    )
+    return () => {
+      gone = true
+    }
+  }, [client, servers])
+
+  if (!found || found.length === 0) return null
+  const tick = (key: string, on: boolean) =>
+    setTicked((now) => {
+      const next = new Set(now)
+      if (on) next.add(key)
+      else next.delete(key)
+      return next
+    })
+  const add = async () => {
+    setBusy(true)
+    setProblem(null)
+    const chosen = found
+      .filter(({ key }) => ticked.has(key))
+      .map(({ key }) => {
+        const id = ids.current.get(key) ?? crypto.randomUUID()
+        ids.current.set(key, id)
+        return { key, id }
+      })
+    try {
+      await client.request('mcp.import', { servers: chosen })
+    } catch (error) {
+      setProblem(messageOf(error))
+    } finally {
+      setBusy(false)
+    }
+  }
+  return (
+    <>
+      <SettingsHeading
+        title="From your other agents"
+        note={`${found.length}`}
+        action={
+          <Button look="secondary" onClick={() => void add()} disabled={busy || ticked.size === 0}>
+            {busy ? 'Adding…' : ticked.size === 1 ? 'Add 1 server' : `Add ${ticked.size} servers`}
+          </Button>
+        }
+      />
+      <SettingsList label="From your other agents">
+        {found.map((server) => (
+          <label key={server.key} className={styles.found} htmlFor={`found-${server.key}`}>
+            <CheckBox
+              id={`found-${server.key}`}
+              checked={ticked.has(server.key)}
+              label={`Add ${server.name}`}
+              onChange={(on) => tick(server.key, on)}
+            />
+            <span className={styles.foundText}>
+              <span className={styles.serverName}>{server.name}</span>
+              <span className={styles.serverDetail}>{foundDetail(server, bridge?.home ?? null)}</span>
+              {server.note && <span className={styles.foundNote}>{server.note}</span>}
+            </span>
+          </label>
+        ))}
+      </SettingsList>
+      {problem && <p className={page.problem}>{problem}</p>}
+    </>
   )
 }
 

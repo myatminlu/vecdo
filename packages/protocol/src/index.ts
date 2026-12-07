@@ -972,6 +972,29 @@ export const McpTool = z.object({
 export type McpTool = z.infer<typeof McpTool>
 
 /** Names of MCP servers: small letters, digits and hyphens. */
+/**
+ * An MCP server that the user has set up in a CLI, which the hub can take over, so that every agent gets it. Only the
+ * names of its headers and its environment: their values stay in the engine until the user adds it.
+ */
+export const FoundMcpServer = z.object({
+  /** What `mcp.import` takes. */
+  key: z.string(),
+  name: z.string(),
+  command: z.array(z.string()).nullable(),
+  url: z.string().nullable(),
+  headers: z.array(z.string()),
+  env: z.array(z.string()),
+  /** The CLIs it is set up in, like "Claude Code". */
+  from: z.array(z.string()),
+  /** The folder of the project it was set up for, `null` for all. */
+  project: z.string().nullable(),
+  /** Something the user has to know or do, like turning on the server of the Figma app. */
+  note: z.string().nullable(),
+  /** Whether it is worth adding without a second thought: for all projects, and not a part of another app. */
+  suggested: z.boolean(),
+})
+export type FoundMcpServer = z.infer<typeof FoundMcpServer>
+
 export const McpName = z
   .string()
   .regex(/^[a-z0-9][a-z0-9-]{0,29}$/, 'Use small letters, digits and hyphens, at most 30')
@@ -990,6 +1013,8 @@ export const McpServer = z.object({
   url: z.string().nullable(),
   /** The names of the headers that are sent to it. Their values are in the keychain. */
   headers: z.array(z.string()),
+  /** The names of what a program gets in its environment. Their values are in the keychain. */
+  env: z.array(z.string()),
   /**
    * The user believes what the server says about its tools, so that those it marks as only reading run without asking.
    * Off at first: a server could say that of any tool.
@@ -1332,9 +1357,23 @@ export const methods = {
         command: z.array(z.string().min(1)).min(1).optional(),
         url: z.url({ protocol: /^https?$/ }).optional(),
         headers: z.record(z.string().regex(/^[\w-]+$/), Secret).optional(),
+        /** For a program: what it gets in its environment, kept in the keychain like `headers`. */
+        env: z.record(z.string().regex(/^[A-Za-z_]\w*$/), z.string().max(10_000)).optional(),
       })
       .refine((p) => Boolean(p.command) !== Boolean(p.url), 'Give either a command or an address'),
     result: McpServer,
+  },
+  /** The servers the user has set up in their CLIs and not in Vecdo yet. Reads the settings of the CLIs. */
+  'mcp.found': { params: z.object({}), result: z.array(FoundMcpServer) },
+  /** Adds servers of `mcp.found`, each with the id the client made, with the values of their headers and environment. */
+  'mcp.import': {
+    params: z.object({
+      servers: z
+        .array(z.object({ key: z.string(), id: Id }))
+        .min(1)
+        .max(50),
+    }),
+    result: z.array(McpServer),
   },
   /** Opens the sign-in page of the server in the browser and answers when the user is done. */
   'mcp.login': { params: z.object({ id: Id }), result: McpServer },
