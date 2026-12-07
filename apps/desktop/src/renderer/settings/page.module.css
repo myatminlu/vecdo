@@ -29,3 +29,15 @@
   padding-top: 10px;
   color: var(--status-danger);
 }
+
+/* A quiet line under a list, like what the Decider did this week. */
+.note {
+  composes: meta quiet from "../type.module.css";
+  padding: 8px 4px 0;
+}
+
+/* Space between the intro and a list without a heading. */
+.gap {
+  flex: none;
+  height: 16px;
+}

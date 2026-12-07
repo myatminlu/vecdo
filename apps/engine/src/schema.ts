@@ -224,6 +224,10 @@ export const deciderRuns = sqliteTable(
     trace: text({ mode: 'json' }).$type<DeciderTrace>(),
     items: text({ mode: 'json' }).$type<DeciderItem[]>(),
     council: text({ mode: 'json' }).$type<DeciderCouncil>(),
+    rating: text({ enum: ['up', 'down'] }),
+    wanted: text(),
+    why: text(),
+    ratedAt: integer('rated_at'),
     userAnswer: text('user_answer'),
     agreed: integer({ mode: 'boolean' }),
     accountId: text('account_id')

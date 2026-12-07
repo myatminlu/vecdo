@@ -5,6 +5,7 @@ import type {
   Change,
   Chat,
   ChatEvent,
+  DeciderRun,
   Decision,
   McpServer,
   Project,
@@ -31,6 +32,8 @@ export interface EngineData {
   /** What every agent gets, `null` until known. */
   skills: Skill[] | null
   servers: McpServer[]
+  /** What the Decider thought lately, in no order. */
+  deciderRuns: DeciderRun[]
 }
 
 export const NO_DATA: EngineData = {
@@ -44,6 +47,7 @@ export const NO_DATA: EngineData = {
   waiting: [],
   skills: null,
   servers: [],
+  deciderRuns: [],
 }
 
 /** Puts `item` in place of the one with its id, or adds it at the end. */
@@ -78,6 +82,8 @@ export function applyChange(data: EngineData, change: Change): EngineData {
       return data
     case 'allowed':
       return data
+    case 'decider':
+      return { ...data, deciderRuns: upsert(data.deciderRuns, change.run) }
   }
 }
 
@@ -176,6 +182,7 @@ export class EngineState {
     // Not needed for the first picture.
     void load('skills', client.request('skill.list', {})).catch(() => {})
     void load('servers', client.request('mcp.list', {})).catch(() => {})
+    void load('deciderRuns', client.request('decider.list', { limit: 300 })).catch(() => {})
     this.#checkLogins()
   }
 

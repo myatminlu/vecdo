@@ -79,6 +79,38 @@ export function Toggle({
   )
 }
 
+/** Segmented: one of a few choices, side by side, like Off, Learn and On. */
+export function Segmented<T extends string>({
+  choices,
+  value,
+  label,
+  onChange,
+}: {
+  choices: { value: T; label: string }[]
+  value: T
+  /** For screen readers: what is chosen. */
+  label: string
+  onChange: (value: T) => void
+}) {
+  return (
+    <fieldset className={styles.segmented}>
+      <legend className={styles.hidden}>{label}</legend>
+      {choices.map((choice) => (
+        <label key={choice.value} className={choice.value === value ? styles.segmentOn : styles.segment}>
+          <input
+            type="radio"
+            className={styles.hidden}
+            name={label}
+            checked={choice.value === value}
+            onChange={() => onChange(choice.value)}
+          />
+          {choice.label}
+        </label>
+      ))}
+    </fieldset>
+  )
+}
+
 /** The letter tile of an account, in the colour of its agent. */
 export function Tile({ name, family, size = 'small' }: { name: string; family: Family; size?: 'small' | 'medium' }) {
   const colour = family === 'echo' ? 'api' : family

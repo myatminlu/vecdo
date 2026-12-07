@@ -1,9 +1,10 @@
-import { type Decision, PERMISSION } from '@vecdo/protocol'
+import { type DeciderRun, type Decision, PERMISSION } from '@vecdo/protocol'
 import { useState } from 'react'
 import iconChevronDown from '../assets/icon-chevron-down.svg'
 import iconNext from '../assets/icon-next.svg'
 import iconPrevious from '../assets/icon-previous.svg'
 import iconShield from '../assets/icon-shield.svg'
+import { DeciderAdvice } from '../decider/DeciderAnswer.tsx'
 import { Button, Icon } from '../parts/parts.tsx'
 import styles from './DecisionCard.module.css'
 import { commandOf, lookOf, NOTHING_YET, otherAnswers, SCOPES, scopeNote, startingScope } from './decisions.ts'
@@ -21,8 +22,11 @@ export function DecisionCard({
   onMove,
   onAnswer,
   folder = null,
+  decider = null,
 }: {
   decision: Decision
+  /** What the Decider thinks of it, when it is turned on: that it thinks, or its advice. */
+  decider?: DeciderRun | null
   /** The folder of the task, which the command shows without. */
   folder?: string | null
   /** The name of the account that asks. */
@@ -74,6 +78,7 @@ export function DecisionCard({
         )}
       </div>
       <p className={styles.title}>{decision.title}</p>
+      {decider && <DeciderAdvice run={decider} />}
 
       {look === 'question' || look === 'spend'
         ? decision.detail && <p className={styles.explanation}>{decision.detail}</p>

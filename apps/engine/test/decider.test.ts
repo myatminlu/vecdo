@@ -349,6 +349,45 @@ test('the council asks agents of other families only when the user allows it, an
   expect(told.every(({ account }) => account.kind === 'login')).toBe(true)
 })
 
+test('the user rates an answer: 👍 counts as the same, 👎 tells the agent what they wanted and counts as not', async () => {
+  const { client, ask, mode, thought, end, events } = await setup({ learns: 0 })
+  await mode('on')
+  await ask()
+  const decided = await thought()
+  expect(decided.status).toBe('decided')
+  await end()
+  const before = events.filter(({ event }) => event.type === 'turn.started').length
+  const rated = await client.request('decider.rate', {
+    id: decided.id,
+    rating: 'down',
+    wanted: 'Jest',
+    why: 'We use Jest at work',
+  })
+  expect(rated).toMatchObject({
+    rating: 'down',
+    wanted: 'Jest',
+    why: 'We use Jest at work',
+    agreed: false,
+    userAnswer: 'Jest',
+  })
+  expect(rated.ratedAt).toEqual(expect.any(Number))
+  // The agent went on with the Decider's answer, so it hears what the user wanted instead, as their message.
+  await vi.waitFor(() => expect(events.filter(({ event }) => event.type === 'turn.started').length).toBe(before + 1))
+  const told = events.flatMap(({ event }) => (event.type === 'turn.started' ? [event] : [])).at(-1)
+  expect(told?.text).toBe(
+    'The Decider answered "Which test runner?" in my place, but I want this instead: Jest\nWhy: We use Jest at work\nChange what you did with its answer.',
+  )
+  expect(told?.byDecider).toBeUndefined()
+
+  // 👍 on what it only advised counts for nothing more than the user's own answer, and needs no message.
+  await mode('learn')
+  const question = await ask('And the linter')
+  const advised = await thought()
+  await client.request('decision.answer', { id: question.id, answer: 'Vitest' })
+  const up = await client.request('decider.rate', { id: advised.id, rating: 'up' })
+  expect(up).toMatchObject({ rating: 'up', wanted: null, agreed: true, userAnswer: 'Vitest' })
+})
+
 test('an agent with a key gets no Decider, which would cost money, and a day has a limit', async () => {
   const { client, ask, mode, thought, events, runs, answer, end } = await setup({ learns: 0 })
   await mode('learn', { dailyMax: 1 })

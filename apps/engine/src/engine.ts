@@ -123,6 +123,14 @@ export async function startEngine(
       console.error(`The Decider could not go on in ${chatId}`, error)
     }
   })
+  // What the user wanted instead of an answer of the Decider: a message of theirs, which a running turn takes in.
+  decider.useTell(({ chatId, accountId, model, effort }, text) => {
+    try {
+      runner.start({ id: randomUUID(), chatId, accountId, model, effort, text })
+    } catch (error) {
+      console.error(`What the user wanted could not reach ${chatId}`, error)
+    }
+  })
   const saveKey = async ({ id, family }: Pick<Account, 'id' | 'family'>, secret: string) => {
     const pattern = adapters[family].keyPattern
     if (!pattern) throw new RequestError('invalid', `${FAMILY_NAMES[family]} cannot use an API key here yet`)
@@ -206,7 +214,7 @@ export async function startEngine(
   const importer = new Importer({ store, workspaces, adapters, dataDir, defaultLogins })
   const terminals = new Terminals(store, options.terminals)
   const parts = {
-    ...{ store, context, decisions, runner, workspaces, skills, mcp, importer, terminals, attachments },
+    ...{ store, context, decisions, decider, runner, workspaces, skills, mcp, importer, terminals, attachments },
     ...{ addAccount, changeAccount, removeAccount, separateAccount },
   }
   const server = await startServer(parts, token)

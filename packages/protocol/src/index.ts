@@ -644,6 +644,14 @@ export const DeciderRun = z.object({
   items: z.array(DeciderItem).nullable(),
   /** Who questioned the answer before the Decider answered itself. `null` when it was not big enough for that. */
   council: DeciderCouncil.nullable(),
+  /**
+   * What the user said of it: `up`, it is what they would have chosen; `down`, it is not, with the answer they wanted
+   * and why, which the Decider learns from. `null` until they say.
+   */
+  rating: z.enum(['up', 'down']).nullable(),
+  wanted: z.string().nullable(),
+  why: z.string().nullable(),
+  ratedAt: z.int().nullable(),
   /** What the user answered, and whether it is the same. `agreed` is `null` when that cannot be told. */
   userAnswer: z.string().nullable(),
   agreed: z.boolean().nullable(),
@@ -1019,6 +1027,7 @@ export const Change = z.discriminatedUnion('kind', [
   z.object({ kind: z.literal('mcp'), server: McpServer }),
   z.object({ kind: z.literal('allowed'), allowed: Allowed }),
   z.object({ kind: z.literal('removed'), what: z.enum(['account', 'mcp', 'allowed']), id: Id }),
+  z.object({ kind: z.literal('decider'), run: DeciderRun }),
 ])
 export type Change = z.infer<typeof Change>
 
@@ -1296,8 +1305,21 @@ export const methods = {
   'decision.list': { params: z.object({ status: Decision.shape.status.optional() }), result: z.array(Decision) },
   /** What the Decider thought, the newest first. */
   'decider.list': {
-    params: z.object({ chatId: Id.optional(), limit: z.int().min(1).max(500).optional() }),
+    params: z.object({ chatId: Id.optional(), decisionId: Id.optional(), limit: z.int().min(1).max(500).optional() }),
     result: z.array(DeciderRun),
+  },
+  /**
+   * What the user says of an answer of the Decider. With `down`, the answer they wanted goes to the agent when it already
+   * went on with the Decider's, and the Decider learns from it, like from `why`.
+   */
+  'decider.rate': {
+    params: z.object({
+      id: Id,
+      rating: z.enum(['up', 'down']),
+      wanted: z.string().trim().min(1).max(4_000).nullable().optional(),
+      why: z.string().trim().min(1).max(4_000).nullable().optional(),
+    }),
+    result: DeciderRun,
   },
   /** Every client may answer. The first answer counts. */
   'decision.answer': { params: z.object({ id: Id, answer: z.string().trim().min(1) }), result: Decision },

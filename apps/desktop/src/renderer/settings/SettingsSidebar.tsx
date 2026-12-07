@@ -5,6 +5,7 @@ import iconAppearance from '../assets/icon-appearance.svg'
 import iconArrowLeft from '../assets/icon-arrow-left.svg'
 import iconBell from '../assets/icon-bell.svg'
 import iconChart from '../assets/icon-chart.svg'
+import iconDecider from '../assets/icon-decider.svg'
 import iconFolder from '../assets/icon-folder.svg'
 import iconKeyboard from '../assets/icon-keyboard.svg'
 import iconModels from '../assets/icon-models.svg'
@@ -45,6 +46,7 @@ const GROUPS: { title: string; items: Item[] }[] = [
     items: [
       { key: 'agents', name: 'Agents', icon: iconAgents, page: 'agents' },
       { key: 'models', name: 'Default models', icon: iconModels, page: 'models' },
+      { key: 'decider', name: 'Decider', icon: iconDecider, page: 'decider' },
       { key: 'skills', name: 'Skills and tools', icon: iconSkills, page: 'skills' },
       { key: 'when', name: 'When to ask', icon: iconShield, page: 'when' },
     ],

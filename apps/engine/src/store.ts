@@ -798,15 +798,18 @@ export class Store {
     if (changes > 0) this.#publishDecision(id)
   }
 
-  addDeciderRun(run: Omit<DeciderRun, 'createdAt'>): DeciderRun {
-    const row = { ...run, createdAt: Date.now() }
+  addDeciderRun(run: Omit<DeciderRun, 'createdAt' | 'rating' | 'wanted' | 'why' | 'ratedAt'>): DeciderRun {
+    const row = { ...run, rating: null, wanted: null, why: null, ratedAt: null, createdAt: Date.now() }
     this.#db.insert(deciderRuns).values(row).run()
+    this.#changed({ kind: 'decider', run: row })
     return row
   }
 
   changeDeciderRun(id: string, changes: Partial<Omit<DeciderRun, 'id' | 'createdAt'>>): DeciderRun {
     this.#db.update(deciderRuns).set(changes).where(eq(deciderRuns.id, id)).run()
-    return this.getDeciderRun(id)
+    const run = this.getDeciderRun(id)
+    this.#changed({ kind: 'decider', run })
+    return run
   }
 
   getDeciderRun(id: string): DeciderRun {
@@ -814,7 +817,15 @@ export class Store {
   }
 
   /** The newest first. */
-  listDeciderRuns({ chatId, decisionId, limit = 100 }: { chatId?: string; decisionId?: string; limit?: number }) {
+  listDeciderRuns({
+    chatId,
+    decisionId,
+    limit = 100,
+  }: {
+    chatId?: string | undefined
+    decisionId?: string | undefined
+    limit?: number | undefined
+  }) {
     return this.#db
       .select()
       .from(deciderRuns)
