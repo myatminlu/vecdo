@@ -197,3 +197,5 @@ Every task has notes in `.context`, next to the code but never in a commit. They
 | `task/plan.md`, `task/todo.md` | the agent | How it works on this task, and what is left. |
 
 Your own rules count for every agent: `/rules` for this project, `/rules all` for all, `/style` for how agents talk to you, like "Always reply in Burmese". In the app they are in Settings › Instructions, and the rules of a project on its page in Settings. The `AGENTS.md` and `CLAUDE.md` of a repository count as well, for every agent. Everything is in `~/vecdo/context`.
+
+When a product has several repositories, like a backend, a web app and a mobile app, each project can name the others: on its page in Settings, under "Other repositories of this product", or with `vecdo repos add ../backend`. Agents in its tasks are told where they are and read them when the work touches them, so that both sides fit. They change nothing there; what has to change in another repository they say at the end, or start a task there when you ask. Tasks that change several repositories at once come next.

@@ -347,7 +347,7 @@ export class Store {
   }
 
   /** Adding the same folder again returns the project it already is. */
-  addProject(project: Omit<Project, 'createdAt' | 'usedAt'>): Project {
+  addProject(project: Omit<Project, 'createdAt' | 'usedAt' | 'repositories'>): Project {
     this.#db
       .insert(projects)
       .values({ ...project, createdAt: Date.now() })
@@ -367,8 +367,15 @@ export class Store {
   }
 
   #projects() {
-    const { id, name, path, git, branch, usedAt, createdAt } = projects
-    return this.#db.select({ id, name, path, git, branch, usedAt, createdAt }).from(projects)
+    const { id, name, path, git, branch, usedAt, createdAt, repositories } = projects
+    return this.#db.select({ id, name, path, git, branch, usedAt, createdAt, repositories }).from(projects)
+  }
+
+  /** The other repositories of the same product. Clients hear about the change. */
+  setRepositories(id: string, repositories: string[]): Project {
+    this.getProject(id)
+    this.#db.update(projects).set({ repositories }).where(eq(projects.id, id)).run()
+    return this.#projectChanged(id)
   }
 
   /** The branch the folder of a project is on now. Clients hear about it when it is another one. */

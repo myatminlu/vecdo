@@ -806,6 +806,11 @@ export const Project = z.object({
   /** When a task of it was last made or got a message, for "Recent". `null` before the first. */
   usedAt: z.int().nullable(),
   createdAt: z.int(),
+  /**
+   * The other repositories of the same product, like the backend of an app, as whole paths. Agents in its tasks are told
+   * where they are and may read them.
+   */
+  repositories: z.array(z.string()),
 })
 export type Project = z.infer<typeof Project>
 
@@ -1222,6 +1227,11 @@ export const methods = {
     result: Project,
   },
   'project.list': { params: z.object({}), result: z.array(Project) },
+  /** The other repositories of the same product, each a whole path of a folder, the project's own folder not among them. */
+  'project.repositories': {
+    params: z.object({ projectId: Id, paths: z.array(z.string().min(1)).max(20) }),
+    result: Project,
+  },
   /** The local branches of a repository, newest first. None for a folder without git. */
   'project.branches': { params: z.object({ projectId: Id }), result: z.array(ProjectBranch) },
   /** What switching the folder of a project or of a task to another branch would do. Changes nothing. */

@@ -53,6 +53,8 @@ export const projects = sqliteTable('project', {
   createdAt: integer('created_at').notNull(),
   /** What the user has set. `null`: found in the project. */
   checks: text({ mode: 'json' }).$type<Check[]>(),
+  /** The other repositories of the same product, whole paths. Agents in its tasks may read them. */
+  repositories: text({ mode: 'json' }).$type<string[]>().notNull().default([]),
 })
 
 export const workspaces = sqliteTable(

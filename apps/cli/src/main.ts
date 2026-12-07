@@ -138,6 +138,8 @@ ${bold('vecdo')}: run coding agents on all your accounts
   vecdo decider limit 100                 at most this many decisions a day. Or: unlimited
   vecdo decider log                       what it thought, and what you answered
 
+  vecdo repos                             the other repositories of this project's product, which its agents read
+  vecdo repos add <folder>                like the backend of an app: its agents are told where it is. Or: remove
   vecdo checks                            the checks Vecdo runs itself after an agent has changed something
   vecdo checks set "<command>" ...        your own checks for this repository, like: vecdo checks set "pnpm check"
   vecdo checks auto                       find them in the repository again
@@ -522,6 +524,24 @@ const commands: Record<string, (client: EngineClient, args: string[]) => Promise
       client.request('account.list', { removed: true }),
     ])
     console.log(describeDecider(settings.decider, accounts))
+  },
+
+  async repos(client, [action, folder]) {
+    const project = await projectAt(client, options.project ?? '.')
+    let paths = project.repositories
+    if (action === 'add' || action === 'remove') {
+      if (!folder) throw new Error(`Say which folder: vecdo repos ${action} ../backend`)
+      const path = resolve(folder)
+      const wanted = action === 'add' ? [...paths, path] : paths.filter((other) => other !== path)
+      paths = (await client.request('project.repositories', { projectId: project.id, paths: wanted })).repositories
+    } else if (action)
+      throw new Error('Say "vecdo repos", "vecdo repos add <folder>" or "vecdo repos remove <folder>".')
+    if (paths.length === 0)
+      return console.log(`${project.name} has no other repositories. Add one, like: vecdo repos add ../backend`)
+    console.log(
+      `${bold(project.name)} is one part of a product. Its agents read the others when the work touches them:`,
+    )
+    for (const path of paths) console.log(`  ${home(path)}`)
   },
 
   async checks(client, [action, ...commands]) {

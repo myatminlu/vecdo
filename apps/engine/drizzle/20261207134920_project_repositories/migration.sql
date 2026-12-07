@@ -1,0 +1,1 @@
+ALTER TABLE `project` ADD `repositories` text DEFAULT '[]' NOT NULL;
