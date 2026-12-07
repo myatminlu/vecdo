@@ -7,6 +7,48 @@
   overflow-y: auto;
 }
 
+/* The folders of a task that changes other repositories too, one shown at a time. */
+.folders {
+  flex: none;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  padding: 0 4px 6px;
+}
+
+.folder {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  height: 26px;
+  padding: 0 8px;
+  border: none;
+  border-radius: 6px;
+  background: transparent;
+}
+
+.folder:hover {
+  background: color-mix(in srgb, var(--bg-control) 60%, transparent);
+}
+
+.folderShown {
+  composes: folder;
+}
+
+.folderShown,
+.folderShown:hover {
+  background: var(--bg-control);
+}
+
+.folderName {
+  composes: ui soft cut from "../type.module.css";
+}
+
+.folder:focus-visible {
+  outline: 2px solid var(--line-focus);
+  outline-offset: -2px;
+}
+
 /* Panel / Tree row: 26 high, 8 from the sides, each level 16 more on the left. */
 .row {
   flex: none;

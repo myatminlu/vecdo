@@ -28,7 +28,13 @@ const TerminalSize = z.int().min(2).max(1_000)
 
 /** Lines of a file in a task that a message is about, numbered as the file is now. */
 export const About = z
-  .object({ path: TaskPath, from: z.int().positive(), to: z.int().positive() })
+  .object({
+    path: TaskPath,
+    from: z.int().positive(),
+    to: z.int().positive(),
+    /** A file of the task's folder of this other repository, not of its own. */
+    repository: z.string().optional(),
+  })
   .refine(({ from, to }) => from <= to, 'The first line comes before the last')
 export type About = z.infer<typeof About>
 
@@ -844,6 +850,21 @@ const SwitchTarget = z
   .object({ projectId: Id.optional(), workspaceId: Id.optional(), branch: BranchName })
   .refine(({ projectId, workspaceId }) => Boolean(projectId) !== Boolean(workspaceId), 'Name a project or a task')
 
+/**
+ * Another repository of the product that a task may change too, one of the `repositories` of its project. The task has a
+ * folder and a branch of its own there, like in the repository of its project.
+ */
+export const TaskRepository = z.object({
+  /** The repository, as in `Project.repositories`. */
+  repository: z.string(),
+  /** The task's folder of it. */
+  path: z.string(),
+  branch: z.string(),
+  /** The commit it started from. */
+  base: z.string(),
+})
+export type TaskRepository = z.infer<typeof TaskRepository>
+
 /** A folder with its own branch of a project, so that tasks do not touch each other's files. */
 export const Workspace = z.object({
   id: Id,
@@ -858,6 +879,8 @@ export const Workspace = z.object({
    * It stays one when the folder gets git later.
    */
   copy: z.boolean(),
+  /** The other repositories of the project that the task may change too, in the order they were added. */
+  repositories: z.array(TaskRepository),
   createdAt: z.int(),
 })
 export type Workspace = z.infer<typeof Workspace>
@@ -1264,7 +1287,8 @@ export const methods = {
    * Makes a new branch and folder for a task, from the branch the project is on now, or from `from`. With `branch` the
    * task goes on with a branch that is there already, in a folder of its own, and makes no new one. Git lets only one
    * folder have a branch, so one that is checked out somewhere is refused, with the folder that has it. A folder without
-   * git has no branches.
+   * git has no branches. With `repositories`, the task may change those other repositories of the project too, as with
+   * `workspace.addRepository`.
    */
   'workspace.create': {
     params: z.object({
@@ -1273,29 +1297,42 @@ export const methods = {
       name: Name,
       from: BranchName.nullable().optional(),
       branch: BranchName.nullable().optional(),
+      repositories: z.array(z.string().min(1)).max(20).optional(),
     }),
     result: Workspace,
   },
+  /**
+   * Lets a task change another repository of its project too, from its next message on: it gets a folder of its own
+   * there, on a new branch from the branch the repository is on now. Only a repository with git and a commit can be
+   * changed. One that the task has already stays as it is.
+   */
+  'workspace.addRepository': { params: z.object({ id: Id, repository: z.string().min(1) }), result: Workspace },
   /** Without `projectId` the workspaces of all projects. */
   'workspace.list': { params: z.object({ projectId: Id.optional() }), result: z.array(Workspace) },
-  /** What the task has changed, also what is not committed yet. */
+  /**
+   * What the task has changed, also what is not committed yet. With `repository`, in its folder of that other
+   * repository, like in the four requests below.
+   */
   'workspace.changes': {
-    params: z.object({ id: Id }),
+    params: z.object({ id: Id, repository: z.string().optional() }),
     result: z.object({ base: z.string(), files: z.array(FileChange) }),
   },
   /** The changes as a patch, of one file or of all. A very long one is cut. */
   'workspace.diff': {
-    params: z.object({ id: Id, path: z.string().optional() }),
+    params: z.object({ id: Id, path: z.string().optional(), repository: z.string().optional() }),
     result: z.object({ patch: z.string(), isCut: z.boolean() }),
   },
   /** What is in one folder of a task, folders first, without what `.gitignore` leaves out. Without `path` its top. */
-  'workspace.files': { params: z.object({ id: Id, path: TaskPath.optional() }), result: z.array(FileEntry) },
+  'workspace.files': {
+    params: z.object({ id: Id, path: TaskPath.optional(), repository: z.string().optional() }),
+    result: z.array(FileEntry),
+  },
   /**
    * The text of one file of a task as it is now, `null` for a file that is not text. A very long one is cut. Only what
    * `workspace.files` lists can be read.
    */
   'workspace.read': {
-    params: z.object({ id: Id, path: TaskPath }),
+    params: z.object({ id: Id, path: TaskPath, repository: z.string().optional() }),
     result: z.object({ text: z.string().nullable(), isCut: z.boolean() }),
   },
   /**

@@ -13,6 +13,8 @@ export interface MenuRow {
   /** Quiet, on the right, like the branch of a repository or "No git". */
   detail?: string
   selected?: boolean
+  /** A row that is turned on and off, like one of several choices: the menu stays open after it. */
+  toggles?: boolean
   onPick: () => void
 }
 
@@ -92,7 +94,7 @@ export function Menu({
   const pick = (row: MenuRow | undefined) => {
     if (!row) return
     row.onPick()
-    onClose()
+    if (!row.toggles) onClose()
   }
 
   const keys = (event: KeyboardEvent) => {
@@ -146,20 +148,38 @@ export function Menu({
             {section.note && section.rows.length === 0 && <p className={styles.note}>{section.note}</p>}
             {section.rows.map((row) => {
               const index = rows.indexOf(row)
-              return (
-                <button
-                  key={row.key}
-                  type="button"
-                  role="menuitem"
-                  className={`${styles.row} ${index === at ? styles.highlighted : ''}`}
-                  onMouseEnter={() => setHighlighted(index)}
-                  onClick={() => pick(row)}
-                >
+              const className = `${styles.row} ${index === at ? styles.highlighted : ''}`
+              const inside = (
+                <>
                   <Icon src={row.icon} />
                   <span className={styles.name}>{row.name}</span>
                   <span className={styles.space} />
                   {row.detail && <span className={styles.detail}>{row.detail}</span>}
                   {row.selected ? <Icon src={iconCheck} /> : <span className={styles.noCheck} />}
+                </>
+              )
+              return row.toggles ? (
+                <button
+                  key={row.key}
+                  type="button"
+                  role="menuitemcheckbox"
+                  aria-checked={Boolean(row.selected)}
+                  className={className}
+                  onMouseEnter={() => setHighlighted(index)}
+                  onClick={() => pick(row)}
+                >
+                  {inside}
+                </button>
+              ) : (
+                <button
+                  key={row.key}
+                  type="button"
+                  role="menuitem"
+                  className={className}
+                  onMouseEnter={() => setHighlighted(index)}
+                  onClick={() => pick(row)}
+                >
+                  {inside}
                 </button>
               )
             })}

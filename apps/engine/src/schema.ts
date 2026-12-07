@@ -8,6 +8,7 @@ import type {
   DecisionOption,
   FailureReason,
   FoundChat,
+  TaskRepository,
   TurnEvent,
 } from '@vecdo/protocol'
 import { sql } from 'drizzle-orm'
@@ -70,6 +71,8 @@ export const workspaces = sqliteTable(
     base: text(),
     /** A copy of a folder without git. Filled in for older rows by the migration, from their project. */
     copy: integer({ mode: 'boolean' }).notNull().default(false),
+    /** The other repositories of the project that the task may change too, each with the task's folder of it. */
+    repositories: text({ mode: 'json' }).$type<TaskRepository[]>().notNull().default([]),
     createdAt: integer('created_at').notNull(),
   },
   (t) => [index('workspace_project').on(t.projectId)],

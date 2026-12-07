@@ -7,6 +7,8 @@ import { echoAdapter } from '../../engine/src/adapters/echo.ts'
 import { startEngine } from '../../engine/src/engine.ts'
 import { addAccount, connect, memorySecrets, temporaryFolder, temporaryRepository } from '../../engine/test/helpers.ts'
 import {
+  alsoChosen,
+  alsoLabel,
   branchSections,
   defaultProject,
   FROM_CURRENT,
@@ -16,6 +18,7 @@ import {
   placeLabel,
   placeParams,
   relativeDay,
+  toggleAlso,
   usageLeft,
 } from '../src/renderer/new-conversation/plan.ts'
 import { decisionBox, recentProjects, sidebarProjects, tasksOf } from '../src/renderer/shell/plan.ts'
@@ -30,7 +33,7 @@ const project = (name: string, usedAt: number | null, createdAt = 0): Project =>
 
 const workspace = (of: Project): Workspace => ({
   ...{ id: crypto.randomUUID(), projectId: of.id, name: 'Task', branch: 'vecdo/task', path: '/tmp/task' },
-  ...{ base: null, copy: false, createdAt: 0 },
+  ...{ base: null, copy: false, repositories: [], createdAt: 0 },
 })
 
 const chat = (of: Workspace, title: string, status: Chat['status'], updatedAt: number, createdAt = 0): Chat => ({
@@ -124,6 +127,22 @@ test('the menu of branches: the branch of the project first, no branches of task
   expect(placeParams(onRelease)).toEqual({ from: null, branch: 'release-2.4' })
   expect(isPicked(onRelease, 'on', release, 'main')).toBe(true)
   expect(isPicked(onRelease, 'from', release, 'main')).toBe(false)
+})
+
+test('a new task may change other repositories of the project too, named on their button', () => {
+  const app = { ...project('app', 1), repositories: ['/work/backend', '/work/admin', '/work/docs-site'] }
+  expect(alsoLabel([], app)).toBe('Also change…')
+  const backend = toggleAlso([], '/work/backend')
+  expect(backend).toEqual(['/work/backend'])
+  expect(alsoLabel(backend, app)).toBe('Also changes backend')
+  const both = toggleAlso(backend, '/work/admin')
+  expect(alsoLabel(both, app)).toBe('Also changes backend and admin')
+  expect(alsoLabel(toggleAlso(both, '/work/docs-site'), app)).toBe('Also changes 3 repositories')
+  expect(toggleAlso(both, '/work/backend')).toEqual(['/work/admin'])
+  // One that is no longer of the project is left out.
+  const fewer = { ...app, repositories: ['/work/admin'] }
+  expect(alsoChosen(both, fewer)).toEqual(['/work/admin'])
+  expect(alsoLabel(both, fewer)).toBe('Also changes admin')
 })
 
 const account = (extra: Partial<Account>): Account => ({

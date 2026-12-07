@@ -20,6 +20,8 @@ import { recentProjects } from '../shell/plan.ts'
 import type { EngineData, EngineState } from '../state/engine-state.ts'
 import styles from './NewConversation.module.css'
 import {
+  alsoChosen,
+  alsoLabel,
   branchSections,
   defaultProject,
   FROM_CURRENT,
@@ -30,6 +32,7 @@ import {
   placeLabel,
   placeParams,
   relativeDay,
+  toggleAlso,
   usageLeft,
 } from './plan.ts'
 
@@ -70,7 +73,9 @@ export function NewConversation({
   const [chosen, setChosen] = useState(projectId)
   const [place, setPlace] = useState<Place>(FROM_CURRENT)
   const [text, setText] = useState('')
-  const [menu, setMenu] = useState<'folders' | 'branches' | null>(null)
+  const [menu, setMenu] = useState<'folders' | 'branches' | 'also' | null>(null)
+  /** The other repositories of the project that the task may change too. */
+  const [also, setAlso] = useState<readonly string[]>([])
   const [branches, setBranches] = useState<ProjectBranch[] | null>(null)
   const [sending, setSending] = useState(false)
   const [problem, setProblem] = useState<string | null>(null)
@@ -80,15 +85,16 @@ export function NewConversation({
   const ids = useRef<Ids | null>(null)
   const folderButton = useRef<HTMLButtonElement>(null)
   const branchButton = useRef<HTMLButtonElement>(null)
+  const alsoButton = useRef<HTMLButtonElement>(null)
 
   useEffect(() => setChosen(projectId), [projectId])
   const project = defaultProject(data.projects, chosen)
 
-  // Another folder or branch is another task.
+  // Another folder, branch or repository to change is another task.
   // biome-ignore lint/correctness/useExhaustiveDependencies: these are what make it another task
   useEffect(() => {
     ids.current = null
-  }, [project?.id, place])
+  }, [project?.id, place, also])
 
   // What the user picked in the menu of the composer, else what a new task starts with.
   const [picked, setPicked] = useState<Picked | null>(null)
@@ -99,6 +105,7 @@ export function NewConversation({
   const choose = (next: Project) => {
     setChosen(next.id)
     setPlace(FROM_CURRENT)
+    setAlso([])
     setProblem(null)
   }
 
@@ -145,7 +152,12 @@ export function NewConversation({
     setSending(true)
     setProblem(null)
     try {
-      const { chat, workspace } = await createTask(client, project, words, { ...placeParams(place), ids: these })
+      const repositories = alsoChosen(also, project)
+      const { chat, workspace } = await createTask(client, project, words, {
+        ...placeParams(place),
+        repositories,
+        ids: these,
+      })
       await client.request('turn.start', {
         ...{ id: these.turnId, chatId: chat.id, accountId: sendWith.account.id },
         ...{ model: sendWith.model, effort: sendWith.effort, text: words, attachments: uploadsOf(drafts) },
@@ -216,6 +228,24 @@ export function NewConversation({
       note: branches ? undefined : 'Looking for the branches…',
     },
     { key: 'on', heading: 'Or work on a branch', searched: true, rows: on.map(branchRow('on')) },
+  ]
+
+  const alsoMenu: MenuSection[] = [
+    {
+      key: 'also',
+      heading: 'The task may change these too',
+      searched: true,
+      rows: (project?.repositories ?? []).map((path) => ({
+        key: path,
+        icon: iconRepository,
+        name: path.split('/').filter(Boolean).at(-1) ?? path,
+        // The folder it is in, short enough to leave room for the name.
+        detail: path.split('/').filter(Boolean).at(-2),
+        selected: also.includes(path),
+        toggles: true,
+        onPick: () => setAlso((now) => toggleAlso(now, path)),
+      })),
+    },
   ]
 
   const composer = (
@@ -299,6 +329,22 @@ export function NewConversation({
           <Icon src={iconChevronDown} size={12} />
         </button>
       )}
+      {project && project.repositories.length > 0 && (
+        <button
+          ref={alsoButton}
+          type="button"
+          className={styles.place}
+          aria-label={alsoLabel(also, project)}
+          aria-haspopup="menu"
+          aria-expanded={menu === 'also'}
+          title="Other repositories of this product that the task may change too, each on a branch of its own. It reads the others."
+          onClick={() => setMenu(menu === 'also' ? null : 'also')}
+        >
+          <Icon src={iconRepository} />
+          <span className={styles.placeLabel}>{alsoLabel(also, project)}</span>
+          <Icon src={iconChevronDown} size={12} />
+        </button>
+      )}
       {project && !project.git && <span className={styles.noGit}>No git · Vecdo keeps the history</span>}
     </div>
   )
@@ -309,6 +355,9 @@ export function NewConversation({
       )}
       {menu === 'branches' && (
         <Menu anchor={branchButton} search="Search branches" sections={branchMenu} onClose={() => setMenu(null)} />
+      )}
+      {menu === 'also' && (
+        <Menu anchor={alsoButton} search="Search repositories" sections={alsoMenu} onClose={() => setMenu(null)} />
       )}
       {cloning && (
         <CloneDialog

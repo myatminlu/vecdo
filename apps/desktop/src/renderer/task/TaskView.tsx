@@ -12,6 +12,7 @@ import type { Rate } from '../decider/Rating.tsx'
 import { bridge } from '../engine.ts'
 import { modelName, usageLeft } from '../new-conversation/plan.ts'
 import { DiffView } from '../panel/DiffView.tsx'
+import { fileKey, foldersOf, isSameFile, lastName, type TaskFile } from '../panel/files.ts'
 import { ToolPanel } from '../panel/ToolPanel.tsx'
 import { type PanelState, showTool } from '../panel/tools.ts'
 import { ViewTab } from '../parts/ViewTab.tsx'
@@ -72,8 +73,8 @@ export function TaskView({
   const [bounces, setBounces] = useState(0)
   const turnId = useRef<string | null>(null)
   /** The files opened from the changes as tabs next to Chat, and the one shown; `null` is the chat. */
-  const [files, setFiles] = useState<string[]>([])
-  const [shownFile, setShownFile] = useState<string | null>(null)
+  const [files, setFiles] = useState<TaskFile[]>([])
+  const [shownFile, setShownFile] = useState<TaskFile | null>(null)
   /** The lines of a file that the next message is about. */
   const [about, setAbout] = useState<About | null>(null)
   /** The files of the next message. */
@@ -196,15 +197,28 @@ export function TaskView({
   }
   keys.current = { running, stop }
 
-  const openFile = (path: string) => {
-    setFiles((open) => (open.includes(path) ? open : [...open, path]))
-    setShownFile(path)
+  const openFile = (file: TaskFile) => {
+    setFiles((open) => (open.some((other) => isSameFile(other, file)) ? open : [...open, file]))
+    setShownFile(file)
   }
 
-  const closeFile = (path: string) => {
-    const rest = files.filter((other) => other !== path)
+  const closeFile = (file: TaskFile) => {
+    const rest = files.filter((other) => !isSameFile(other, file))
     setFiles(rest)
-    if (shownFile === path) setShownFile(rest.at(-1) ?? null)
+    if (isSameFile(shownFile, file)) setShownFile(rest.at(-1) ?? null)
+  }
+
+  // The folders of the task, and the other repositories of its project that it may change as well.
+  const project = data.projects.find(({ id }) => id === task.workspace.projectId)
+  const folders = foldersOf(project?.name ?? 'This task', task.workspace.repositories)
+  const others = (project?.repositories ?? []).filter(
+    (path) => !task.workspace.repositories.some(({ repository }) => repository === path),
+  )
+  const also = (repository: string) => {
+    setProblem(null)
+    client
+      .request('workspace.addRepository', { id: task.workspace.id, repository })
+      .catch((error: unknown) => setProblem(messageOf(error)))
   }
 
   const goOn =
@@ -224,15 +238,15 @@ export function TaskView({
           {files.length > 0 && (
             <div className={styles.views} role="tablist">
               <ViewTab icon={iconChat} name="Chat" selected={shownFile === null} onSelect={() => setShownFile(null)} />
-              {files.map((path) => (
+              {files.map((file) => (
                 <ViewTab
-                  key={path}
+                  key={fileKey(file)}
                   icon={iconFile}
-                  name={path.split('/').at(-1) ?? path}
-                  selected={shownFile === path}
-                  title={path}
-                  onSelect={() => setShownFile(path)}
-                  onClose={() => closeFile(path)}
+                  name={lastName(file.path)}
+                  selected={isSameFile(shownFile, file)}
+                  title={file.repository ? `${file.path} in ${lastName(file.repository)}` : file.path}
+                  onSelect={() => setShownFile(file)}
+                  onClose={() => closeFile(file)}
                 />
               ))}
             </div>
@@ -241,7 +255,8 @@ export function TaskView({
             <DiffView
               state={state}
               workspaceId={task.workspace.id}
-              path={shownFile}
+              repository={shownFile.repository}
+              path={shownFile.path}
               version={version}
               onAsk={(lines) => setAbout(lines)}
             />
@@ -352,11 +367,11 @@ export function TaskView({
           <ToolPanel
             state={state}
             workspaceId={task.workspace.id}
-            version={version}
+            {...{ folders, others, version, panel, onPanel, mac }}
             checks={lastChecks(blocks)}
             opened={shownFile}
-            {...{ panel, onPanel, mac }}
             onOpen={openFile}
+            onAlso={also}
           />
         )}
       </div>

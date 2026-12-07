@@ -1,6 +1,7 @@
 import { execFile } from 'node:child_process'
 import {
   appendFileSync,
+  existsSync,
   lstatSync,
   mkdirSync,
   readFileSync,
@@ -48,10 +49,14 @@ export class Context {
     this.#root = root
   }
 
-  /** Brings the notes of a task up to date. Agents may only change those in `writable`. */
+  /**
+   * Brings the notes of a task up to date. Agents may only change those in `writable`. `more`: the checks of the other
+   * repositories that the task may change, by repository.
+   */
   async prepare(
     workspaceId: string,
     checks: Check[] = [],
+    more: Map<string, Check[]> = new Map(),
   ): Promise<{ instructions: string; notes: Notes; writable: string[] }> {
     const { workspace, project, folders } = this.#find(workspaceId)
     await this.refresh(workspaceId)
@@ -59,10 +64,15 @@ export class Context {
     // Also when the folder got git later: the task still works in a copy.
     const folder = workspace.copy ? project.path : null
     const projects = this.#store.listProjects()
-    const repositories = project.repositories.map((path) => ({
-      path,
-      project: projects.find((other) => other.path === path)?.name ?? null,
-    }))
+    const repositories = project.repositories.map((path) => {
+      const task = workspace.repositories.find(({ repository }) => repository === path)
+      const there = task && existsSync(task.path)
+      return {
+        path,
+        project: projects.find((other) => other.path === path)?.name ?? null,
+        task: there ? { path: task.path, branch: task.branch, checks: more.get(path) ?? [] } : null,
+      }
+    })
     return {
       instructions: instructions(notes, this.#rules(project), checks, folder, repositories),
       notes,
@@ -88,9 +98,17 @@ export class Context {
     const added = new Map(done.map(({ turn, events }) => [turn.id, addedIn(events)]))
     replace(join(folders.task, 'brief.md'), brief(turns, decisions, added))
     replace(join(folders.task, 'conversation.md'), conversation(done))
-    const changed = await git(workspace.path, 'status', '--porcelain').catch(() => '')
-    const now = { branch: workspace.branch, changed: changed.split('\n').filter(Boolean).slice(0, 50) }
-    replace(join(folders.task, 'progress.md'), progress(done, now))
+    const changedIn = async (path: string) =>
+      (await git(path, 'status', '--porcelain').catch(() => '')).split('\n').filter(Boolean).slice(0, 50)
+    const now = { branch: workspace.branch, changed: await changedIn(workspace.path) }
+    const there = workspace.repositories.filter(({ path }) => existsSync(path))
+    const others = await Promise.all(
+      there.map(async ({ repository, path, branch }) => ({
+        ...{ name: basename(repository), path, branch },
+        changed: await changedIn(path),
+      })),
+    )
+    replace(join(folders.task, 'progress.md'), progress(done, now, others))
   }
 
   #refreshProject(project: Project): void {

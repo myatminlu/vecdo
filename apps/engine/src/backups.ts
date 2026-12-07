@@ -3,7 +3,7 @@ import { existsSync, renameSync, rmSync } from 'node:fs'
 import { copyFile, mkdir } from 'node:fs/promises'
 import { join, resolve } from 'node:path'
 import { promisify } from 'node:util'
-import { type Project, RequestError, type Workspace } from '@vecdo/protocol'
+import { RequestError } from '@vecdo/protocol'
 import { UNGUARDED_GIT } from './guard.ts'
 
 const exec = promisify(execFile)
@@ -38,6 +38,22 @@ export async function currentTree(path: string, index: string): Promise<string> 
 }
 
 /**
+ * A folder of a task whose copies are kept: its own, or its folder of another repository of its project.
+ */
+export interface Kept {
+  /** The name of the copy of the repository: one for each project, and one for each other repository that tasks change. */
+  backup: string
+  /** The repository with the commits, for a folder without git the one Vecdo keeps. */
+  source: string
+  path: string
+  branch: string
+  /** The task. Its copies are kept under its id. */
+  workspaceId: string
+  /** A name for a file that is only there while the folder is read, a different one for each folder of the task. */
+  scratch: string
+}
+
+/**
  * Copies of the git history and of the files before every turn. They are kept outside the project, in a folder that the
  * data guard closes for agents, so an agent that breaks the repository cannot break them as well.
  */
@@ -49,38 +65,48 @@ export class Backups {
   }
 
   /**
-   * Keeps all branches, and the files of the workspace as they are now, also the ones that were never committed. Returns
-   * the tree of the files. `source` is the repository with the commits, for a folder without git the one Vecdo keeps.
+   * Keeps all branches, and the files of the folder as they are now, also the ones that were never committed. Returns
+   * the tree of the files.
    */
-  async save(project: Project, source: string, workspace: Workspace, name: string): Promise<string> {
-    const backup = await this.#repository(project, source)
-    const { path } = workspace
-    const tree = await currentTree(path, join(this.#root, `${workspace.id}.index`))
+  async save(kept: Kept, name: string): Promise<string> {
+    const backup = await this.#repository(kept)
+    const { path } = kept
+    const tree = await currentTree(path, join(this.#root, `${kept.scratch}.index`))
     const commit = await git(path, ['commit-tree', tree, '-p', 'HEAD', '-m', `Before ${name}`], US)
     // The hooks of the project are for real pushes.
     const branches = '+refs/heads/*:refs/heads/*'
-    await git(path, ['push', '--quiet', '--no-verify', backup, `+${commit}:${refOf(workspace, name)}`, branches])
+    await git(path, ['push', '--quiet', '--no-verify', backup, `+${commit}:${refOf(kept, name)}`, branches])
     return tree
   }
 
-  /** Puts the branch and the files of the workspace back to what `save` has kept under this name. */
-  async restore(project: Project, source: string, workspace: Workspace, name: string): Promise<void> {
-    const { path } = workspace
-    const backup = await this.#repository(project, source)
+  /** Whether `save` has kept something under this name. */
+  async has(kept: Kept, name: string): Promise<boolean> {
+    const backup = join(this.#root, `${kept.backup}.git`)
+    if (!existsSync(backup)) return false
+    return git(backup, ['rev-parse', '--verify', '--quiet', refOf(kept, name)]).then(
+      () => true,
+      () => false,
+    )
+  }
+
+  /** Puts the branch and the files of the folder back to what `save` has kept under this name. */
+  async restore(kept: Kept, name: string): Promise<void> {
+    const { path } = kept
+    const backup = await this.#repository(kept)
     try {
-      await git(path, ['fetch', '--quiet', '--no-tags', backup, refOf(workspace, name)])
+      await git(path, ['fetch', '--quiet', '--no-tags', backup, refOf(kept, name)])
     } catch {
       throw new RequestError('not_found', 'Nothing was kept for this turn')
     }
     const commit = await git(path, ['rev-parse', 'FETCH_HEAD'])
-    await git(path, ['checkout', '--quiet', '--force', workspace.branch])
+    await git(path, ['checkout', '--quiet', '--force', kept.branch])
     await git(path, ['reset', '--quiet', '--hard', commit])
     await git(path, ['clean', '--quiet', '-d', '--force'])
     await git(path, ['reset', '--quiet', '--mixed', `${commit}^`]) // what was not committed then is not committed now
   }
 
-  async #repository(project: Project, source: string): Promise<string> {
-    const backup = join(this.#root, `${project.id}.git`)
+  async #repository({ backup: name, source }: Kept): Promise<string> {
+    const backup = join(this.#root, `${name}.git`)
     if (existsSync(backup)) return backup
     await mkdir(this.#root, { recursive: true, mode: 0o700 })
     const unfinished = `${backup}.new`
@@ -96,4 +122,4 @@ export class Backups {
   }
 }
 
-const refOf = (workspace: Workspace, name: string) => `refs/vecdo/${workspace.id}/${name}`
+const refOf = (kept: Kept, name: string) => `refs/vecdo/${kept.workspaceId}/${name}`

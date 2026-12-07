@@ -5,10 +5,11 @@ import iconChevronDown from '../assets/icon-chevron-down.svg'
 import iconChevronRight from '../assets/icon-chevron-right.svg'
 import iconFile from '../assets/icon-file.svg'
 import iconFolder from '../assets/icon-folder.svg'
+import iconRepository from '../assets/icon-repository.svg'
 import { Icon } from '../parts/parts.tsx'
 import type { EngineState } from '../state/engine-state.ts'
 import styles from './FilesTool.module.css'
-import { treeRows, unread } from './files.ts'
+import { isSameFile, type TaskFile, type TaskFolder, treeRows, unread } from './files.ts'
 
 const messageOf = (error: unknown) => (error instanceof Error ? error.message : String(error))
 
@@ -17,22 +18,70 @@ const INDENT_PX = 16
 
 /**
  * Tool=Files of Panel: the files of the task as a tree, without what `.gitignore` leaves out. A dot marks a file the
- * task changed, and the folders above it. A click on a folder opens it, and on a file shows it as a tab next to Chat.
+ * task changed, and the folders above it. A click on a folder opens it, and on a file shows it as a tab next to Chat. A
+ * task that changes other repositories too shows one folder at a time, with a row of their names above.
  */
 export function FilesTool({
   state,
   workspaceId,
+  folders,
   version,
   opened,
   onOpen,
 }: {
   state: EngineState
   workspaceId: string
+  /** The folders of the task: its own first, then those of other repositories. */
+  folders: TaskFolder[]
   /** Goes up when the task may have changed something, so that the open folders are read again. */
   version: number
   /** The file shown next to Chat. */
-  opened: string | null
-  onOpen: (path: string) => void
+  opened: TaskFile | null
+  onOpen: (file: TaskFile) => void
+}) {
+  const [chosen, setChosen] = useState<string | null>(null)
+  // One that the task no longer has shows its own folder.
+  const repository = folders.some((folder) => folder.repository === chosen) ? chosen : null
+  return (
+    <>
+      {folders.length > 1 && (
+        <div className={styles.folders} role="tablist" aria-label="Folders of the task">
+          {folders.map((folder) => (
+            <button
+              key={folder.repository ?? ''}
+              type="button"
+              role="tab"
+              aria-selected={folder.repository === repository}
+              className={folder.repository === repository ? styles.folderShown : styles.folder}
+              title={folder.repository ?? undefined}
+              onClick={() => setChosen(folder.repository)}
+            >
+              <Icon src={iconRepository} size={14} />
+              <span className={styles.folderName}>{folder.name}</span>
+            </button>
+          ))}
+        </div>
+      )}
+      <FileTree key={repository ?? ''} {...{ state, workspaceId, repository, version, opened, onOpen }} />
+    </>
+  )
+}
+
+/** The files of one folder of the task. */
+function FileTree({
+  state,
+  workspaceId,
+  repository,
+  version,
+  opened,
+  onOpen,
+}: {
+  state: EngineState
+  workspaceId: string
+  repository: string | null
+  version: number
+  opened: TaskFile | null
+  onOpen: (file: TaskFile) => void
 }) {
   const [listing, setListing] = useState<ReadonlyMap<string, readonly FileEntry[]>>(new Map())
   const [open, setOpen] = useState<ReadonlySet<string>>(new Set())
@@ -46,7 +95,8 @@ export function FilesTool({
   const read = (path: string) => {
     if (reading.current.has(path)) return
     reading.current.add(path)
-    state.client.request('workspace.files', path ? { id: workspaceId, path } : { id: workspaceId }).then(
+    const where = { id: workspaceId, ...(repository ? { repository } : {}) }
+    state.client.request('workspace.files', path ? { ...where, path } : where).then(
       (entries) => {
         reading.current.delete(path)
         setListing((before) => new Map(before).set(path, entries))
@@ -91,7 +141,7 @@ export function FilesTool({
       {!listing.has('') && !problem && <p className={styles.quiet}>Reading the files…</p>}
       {listing.get('')?.length === 0 && <p className={styles.quiet}>No files yet</p>}
       {treeRows(listing, open).map((row) => {
-        const selected = row.kind === 'file' && row.path === opened
+        const selected = row.kind === 'file' && isSameFile({ repository, path: row.path }, opened)
         return (
           <button
             key={row.head}
@@ -100,7 +150,7 @@ export function FilesTool({
             style={{ paddingLeft: 8 + row.depth * INDENT_PX }}
             title={row.path}
             aria-expanded={row.kind === 'folder' ? row.open : undefined}
-            onClick={() => (row.kind === 'folder' ? toggle(row.head) : onOpen(row.path))}
+            onClick={() => (row.kind === 'folder' ? toggle(row.head) : onOpen({ repository, path: row.path }))}
           >
             {row.kind === 'folder' ? (
               <Icon src={row.open ? iconChevronDown : iconChevronRight} size={12} />

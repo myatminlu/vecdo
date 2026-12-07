@@ -54,10 +54,14 @@ export interface Rules {
   style: string
 }
 
-/** Another repository of the same product: its folder, and the name of its project in Vecdo when it is one. */
+/**
+ * Another repository of the same product: its folder, and the name of its project in Vecdo when it is one. `task`: the
+ * task's own folder of it, when the task may change it, with its branch and its checks.
+ */
 export interface Repository {
   path: string
   project: string | null
+  task?: { path: string; branch: string; checks: Check[] } | null
 }
 
 /**
@@ -79,11 +83,28 @@ export function instructions(
   return [...parts, ...sections(rules)].filter(Boolean).join('\n\n')
 }
 
-const aboutRepositories = (repositories: Repository[]) =>
-  repositories.length > 0 &&
-  `# Other repositories of this product
-This project is one part of a product, whose other repositories are below. Read them when the work touches them, like the API this code calls or the app that calls it, so that both sides fit. They are the user's own folders, on whatever branch they are on now: change nothing in them. When one of them has to change too, say what and why in your final answer, and when the user asks for it, start a task there with new_task of ${HUB}.
-${repositories.map(({ path, project }) => `- ${path}${project ? ` (the project "${project}" of Vecdo)` : ''}`).join('\n')}`
+function aboutRepositories(repositories: Repository[]): string | false {
+  if (repositories.length === 0) return false
+  const named = ({ path, project }: Repository) => `${path}${project ? ` (the project "${project}" of Vecdo)` : ''}`
+  const changed = repositories.flatMap((repository) =>
+    repository.task ? [{ ...repository, task: repository.task }] : [],
+  )
+  const read = repositories.filter(({ task }) => !task)
+  const checks = (list: Check[]) =>
+    list.length > 0 ? `. Its checks: ${list.map(({ command }) => `\`${command}\``).join(', ')}` : ''
+  return [
+    `# Other repositories of this product
+This project is one part of a product, whose other repositories are below. Read them when the work touches them, like the API this code calls or the app that calls it, so that both sides fit.`,
+    changed.length > 0 &&
+      `This task may change these too. Each has a folder of its own for the task, on a branch of its own: change them only there, never in the repository itself, and commit there as in your workspace. Vecdo runs their checks and reviews them like your workspace, so run their checks there yourself before you end.
+${changed.map((repository) => `- ${named(repository)}: in ${repository.task.path}, on the branch ${repository.task.branch}${checks(repository.task.checks)}`).join('\n')}`,
+    read.length > 0 &&
+      `${changed.length > 0 ? 'The others are' : 'They are'} the user's own folders, on whatever branch they are on now: change nothing in them. When one of them has to change too, say what and why in your final answer: the user can let this task change it as well. When the user asks for it, start a task there with new_task of ${HUB} instead.
+${read.map((repository) => `- ${named(repository)}`).join('\n')}`,
+  ]
+    .filter(Boolean)
+    .join('\n\n')
+}
 
 const aboutFolder = (folder: string) => `# A folder without git
 The folder of the user, ${folder}, has no git. You work in a copy of it, which Vecdo keeps with a git of its own: commit as usual, there is nothing to push. Change only the copy. The user puts your changes into ${folder} when they are happy with them.`
@@ -157,8 +178,10 @@ export const wentOnWithoutYou = (turn: number) =>
   )
 
 /** Which lines of a file a message is about, like "lines 5 to 8 of src/page.tsx". */
-export const aboutLines = ({ path, from, to }: About) =>
-  from === to ? `line ${from} of ${path}` : `lines ${from} to ${to} of ${path}`
+export const aboutLines = ({ path, from, to, repository }: About) => {
+  const file = repository ? `${path} in the task's folder of ${repository}` : path
+  return from === to ? `line ${from} of ${file}` : `lines ${from} to ${to} of ${file}`
+}
 
 /** What the user wrote about lines of a file, as the agent gets it. */
 export const askedAbout = ({ text, about }: Pick<Turn, 'text' | 'about'>) =>
@@ -291,29 +314,51 @@ export const checksPassWith = (files: string[]) =>
 export const secretsNotice = (what: string) =>
   `This message seems to have ${what} in it. The agent of this task gets it as you wrote it, but the notes and the history that other agents and reviewers read have it hidden. If it is a real one, change it when the task no longer needs it.`
 
+/** What a turn has changed in one folder of the task, for a reviewer. `repository` is `null` for the task's own. */
+export interface ReviewedChange {
+  repository: string | null
+  name: string
+  path: string
+  patch: string
+  isCut: boolean
+  from: string
+  to: string
+}
+
 /**
- * The request for a review. `asked` is what the user asked for. `checking`: the files of the change that say what is
- * tested or how it is checked, which an agent could have made weaker so that the checks pass.
+ * The request for a review. `asked` is what the user asked for. `changes`: what the turn has changed in each folder of
+ * the task. `checking`: the files of the change that say what is tested or how it is checked, which an agent could have
+ * made weaker so that the checks pass.
  */
-export function reviewRequest(
-  asked: string,
-  change: { patch: string; isCut: boolean; from: string; to: string },
-  checking: string[] = [],
-) {
-  const whole = change.isCut ? ` It is cut here, the whole: git diff ${change.from} ${change.to}` : ''
+export function reviewRequest(asked: string, changes: ReviewedChange[], checking: string[] = []) {
   const weaker =
     checking.length === 0
       ? ''
       : `\n\nThe change also changes tests or what the checks run: ${fewOf(checking)}. Make sure they still check as much as before, unless the user asked for something else: no test, assertion or check was removed, skipped, loosened or turned off to make the checks pass.`
+  const diff = ({ patch }: ReviewedChange) => `\`\`\`diff\n${patch}\n\`\`\``
+  const [only] = changes
+  const shown =
+    changes.length === 1 && only?.repository === null
+      ? `This is what the agent has changed in this turn.${only.isCut ? ` It is cut here, the whole: git diff ${only.from} ${only.to}` : ''}
+${diff(only)}
+
+Look at the change in the whole repository, not only at these lines.`
+      : `This is what the agent has changed in this turn, in each folder of the task.
+
+${changes
+  .map((change) => {
+    const whole = change.isCut
+      ? ` It is cut here, the whole: git -C ${change.path} diff ${change.from} ${change.to}`
+      : ''
+    return `## ${change.name}, in ${change.path}${whole}\n${diff(change)}`
+  })
+  .join('\n\n')}
+
+Look at the changes in the whole of each repository, not only at these lines, and whether the repositories still fit together.`
   return `The user asked for this:
 ${asked}
 
-This is what the agent has changed in this turn.${whole}
-\`\`\`diff
-${change.patch}
-\`\`\`
-
-Look at the change in the whole repository, not only at these lines. Find real problems: bugs, cases that are missed, security holes, what does not do what was asked, tests that do not test what they claim, and leftovers. Leave out matters of taste.${weaker}
+${shown} Find real problems: bugs, cases that are missed, security holes, what does not do what was asked, tests that do not test what they claim, and leftovers. Leave out matters of taste.${weaker}
 
 Answer in exactly this form. The first line is "VERDICT: OK" or "VERDICT: CHANGES". After CHANGES, one problem per line, each starting with "- ", the most important first, each with its file and line.`
 }

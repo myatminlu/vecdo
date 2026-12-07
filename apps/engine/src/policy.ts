@@ -25,18 +25,25 @@ const MAX_DEPTH = 4
  * history. Everything else an agent does in its workspace needs no permission.
  *
  * Agents are told to ask as well. This catches what they forget, it does not stop someone who hides a command.
- * `folder` is where the command starts, when that is not the workspace itself.
+ * `workspace` is the folder of the task, or all its folders with its own first, when it changes other repositories too.
+ * `folder` is where the command starts, when that is not the task's own folder.
  */
-export function concernOf(command: string, workspace: string, folder = workspace): Concern | null {
+export function concernOf(command: string, workspace: string | readonly string[], folder?: string): Concern | null {
   return concernsOf(command, workspace, folder)[0] ?? null
 }
 
 /** Every concern of a command line, in the order of its parts, so that none hides behind another. */
-export function concernsOf(command: string, workspace: string, folder = workspace, depth = 0): Concern[] {
+export function concernsOf(
+  command: string,
+  workspace: string | readonly string[],
+  folder?: string,
+  depth = 0,
+): Concern[] {
   if (depth > MAX_DEPTH) return []
   const calls = callsIn(command)
   const found: Concern[] = []
-  let at: Place = { workspace, folder }
+  const folders = typeof workspace === 'string' ? [workspace] : workspace
+  let at: Place = { workspace: folders, folder: folder ?? folders[0] ?? '' }
   for (const call of calls) {
     found.push(...concernsOfCall(call, at, depth))
     const [program, target] = call.words
@@ -49,7 +56,8 @@ export function concernsOf(command: string, workspace: string, folder = workspac
 }
 
 interface Place {
-  workspace: string
+  /** The folders of the task, its own first. */
+  workspace: readonly string[]
   folder: string
 }
 
@@ -193,13 +201,16 @@ const when = (...cases: [RegExp, Concern][]): Rule => {
 }
 
 /**
- * Whether a folder is in the checkout that the workspace was made from. That one belongs to the user, and is usually on
- * the main branch.
+ * Whether a folder is in a checkout that a folder of the task was made from. That one belongs to the user, and is usually
+ * on the main branch.
  */
 function isOfUser({ workspace, folder }: Place): boolean {
-  const checkout = /^gitdir: (.+)\/\.git\/worktrees\//.exec(read('.git', workspace) ?? '')?.[1]
   const isInside = (parent: string) => `${real(folder)}${sep}`.startsWith(`${real(parent)}${sep}`)
-  return checkout !== undefined && isInside(checkout) && !isInside(workspace)
+  if (workspace.some(isInside)) return false
+  return workspace.some((task) => {
+    const checkout = /^gitdir: (.+)\/\.git\/worktrees\//.exec(read('.git', task) ?? '')?.[1]
+    return checkout !== undefined && isInside(checkout)
+  })
 }
 
 function real(path: string): string {
@@ -301,13 +312,14 @@ const SHARED =
   /^(main|master|trunk|develop|development|dev|staging|stage|production|prod|release|gh-pages)$|^(release|hotfix)\//
 
 /**
- * The branch that the worktree of the task is on, when the command runs in it and the branch is not one that others
- * work on too, like main or the default branch of the server.
+ * The branch that a worktree of the task is on, when the command runs in it and the branch is not one that others work
+ * on too, like main or the default branch of the server.
  */
 function ownBranch({ workspace, folder }: Place): string | null {
-  if (!`${real(folder)}${sep}`.startsWith(`${real(workspace)}${sep}`)) return null
-  const pointer = /^gitdir: (.+)$/m.exec(read('.git', workspace) ?? '')?.[1]?.trim()
-  const gitDir = pointer ? resolve(workspace, pointer) : join(workspace, '.git')
+  const task = workspace.find((path) => `${real(folder)}${sep}`.startsWith(`${real(path)}${sep}`))
+  if (!task) return null
+  const pointer = /^gitdir: (.+)$/m.exec(read('.git', task) ?? '')?.[1]?.trim()
+  const gitDir = pointer ? resolve(task, pointer) : join(task, '.git')
   const branch = /^ref: refs\/heads\/(.+)$/m.exec(read('HEAD', gitDir) ?? '')?.[1]?.trim()
   if (!branch || SHARED.test(branch)) return null
   const common = resolve(gitDir, read('commondir', gitDir)?.trim() ?? '.')

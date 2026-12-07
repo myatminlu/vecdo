@@ -4,6 +4,7 @@ import type { EngineState } from '../state/engine-state.ts'
 import { ChangedLines } from './ChangesTool.tsx'
 import styles from './DiffView.module.css'
 import { aboutLines, type DiffLine, diffLines, fileLines } from './diff.ts'
+import { lastName } from './files.ts'
 
 const messageOf = (error: unknown) => (error instanceof Error ? error.message : String(error))
 
@@ -24,12 +25,15 @@ interface Shown {
 export function DiffView({
   state,
   workspaceId,
+  repository,
   path,
   version,
   onAsk,
 }: {
   state: EngineState
   workspaceId: string
+  /** The other repository whose folder of the task has the file, `null` for the task's own folder. */
+  repository: string | null
   path: string
   /** Goes up when the task may have changed the file, so that its diff is read again. */
   version: number
@@ -43,10 +47,11 @@ export function DiffView({
   useEffect(() => {
     let gone = false
     const { client } = state
+    const where = { id: workspaceId, path, ...(repository ? { repository } : {}) }
     const read = async (): Promise<Shown> => {
-      const { patch, isCut } = await client.request('workspace.diff', { id: workspaceId, path })
+      const { patch, isCut } = await client.request('workspace.diff', where)
       if (patch !== '') return { lines: diffLines(patch), plain: false, isText: true, isCut }
-      const file = await client.request('workspace.read', { id: workspaceId, path })
+      const file = await client.request('workspace.read', where)
       const isText = file.text !== null
       return { lines: file.text === null ? [] : fileLines(file.text), plain: true, isText, isCut: file.isCut }
     }
@@ -61,11 +66,11 @@ export function DiffView({
     return () => {
       gone = true
     }
-  }, [state, workspaceId, path, version])
+  }, [state, workspaceId, repository, path, version])
 
   // Another file starts without a selection.
-  // biome-ignore lint/correctness/useExhaustiveDependencies: the path is what clears it
-  useEffect(() => setSelected(null), [path])
+  // biome-ignore lint/correctness/useExhaustiveDependencies: the file is what clears it
+  useEffect(() => setSelected(null), [repository, path])
 
   const lines = shown?.lines ?? null
   const plain = shown?.plain ?? false
@@ -80,7 +85,7 @@ export function DiffView({
     <div className={styles.view}>
       <div className={styles.card}>
         <div className={styles.header}>
-          <span className={styles.path}>{path}</span>
+          <span className={styles.path}>{repository ? `${lastName(repository)} · ${path}` : path}</span>
           {shown && !plain && <ChangedLines added={added} removed={removed} />}
         </div>
         <div className={styles.gap} />
@@ -119,7 +124,7 @@ export function DiffView({
                   type="button"
                   className={styles.ask}
                   onClick={() => {
-                    onAsk({ path, ...about })
+                    onAsk({ path, ...about, ...(repository ? { repository } : {}) })
                     setSelected(null)
                   }}
                 >

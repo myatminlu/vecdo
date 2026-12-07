@@ -26,6 +26,7 @@ import {
   RequestError,
   Settings,
   searchWords,
+  type TaskRepository,
   type Turn,
   type TurnEvent,
   type Workspace,
@@ -424,12 +425,26 @@ export class Store {
     this.#db.update(projects).set({ checks }).where(eq(projects.id, projectId)).run()
   }
 
-  addWorkspace(workspace: Omit<Workspace, 'createdAt'>): Workspace {
-    const row = { ...workspace, createdAt: Date.now() }
+  addWorkspace(workspace: Omit<Workspace, 'createdAt' | 'repositories'>): Workspace {
+    const row = { ...workspace, repositories: [], createdAt: Date.now() }
     this.#db.insert(workspaces).values(row).run()
     this.#changed({ kind: 'workspace', workspace: row })
     this.#projectUsed(workspace.projectId)
     return row
+  }
+
+  /** Another repository of the project that a task may change too, with the task's folder of it. Once each. */
+  addTaskRepository(id: string, added: TaskRepository): Workspace {
+    const { repositories } = this.getWorkspace(id)
+    if (repositories.some(({ repository }) => repository === added.repository)) return this.getWorkspace(id)
+    this.#db
+      .update(workspaces)
+      .set({ repositories: [...repositories, added] })
+      .where(eq(workspaces.id, id))
+      .run()
+    const workspace = this.getWorkspace(id)
+    this.#changed({ kind: 'workspace', workspace })
+    return workspace
   }
 
   /** A task that goes on on another branch. What it started from no longer counts. */

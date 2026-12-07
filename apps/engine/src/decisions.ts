@@ -121,9 +121,15 @@ export class Decisions {
 
   /**
    * Lets a command pass, or asks when it cannot be undone or leaves this computer. What the user has turned off in
-   * "When to ask" passes, but only when nothing else in the same line needs a question.
+   * "When to ask" passes, but only when nothing else in the same line needs a question. `workspace`: the folders of the
+   * task, its own first.
    */
-  async permit(turn: Turn, command: string, workspace: string, folder?: string): Promise<Permission> {
+  async permit(
+    turn: Turn,
+    command: string,
+    workspace: string | readonly string[],
+    folder?: string,
+  ): Promise<Permission> {
     const [concern] = concernsOf(command, workspace, folder).filter((concern) => this.#asks(concern))
     if (!concern) return { allowed: true }
     const detail = withoutShell(command)

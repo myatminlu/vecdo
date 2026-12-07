@@ -1,4 +1,5 @@
 import { execFile, spawn } from 'node:child_process'
+import { createHash } from 'node:crypto'
 import {
   appendFileSync,
   chmodSync,
@@ -26,9 +27,10 @@ import {
   type ProjectBranch,
   RequestError,
   type Result,
+  type TaskRepository,
   type Workspace,
 } from '@vecdo/protocol'
-import { type Backups, currentTree, US } from './backups.ts'
+import { type Backups, currentTree, type Kept, US } from './backups.ts'
 import { UNGUARDED_GIT } from './guard.ts'
 import type { Store } from './store.ts'
 
@@ -58,6 +60,30 @@ const CLONE_TIMEOUT_MS = 30 * 60_000
 const NONE = /^0+$/
 
 const refused = (why: string): BranchSwitch => ({ canSwitch: false, consequences: [why] })
+
+/** A folder of a task, for the checks and the review: its own, or its folder of another repository of the project. */
+export interface TaskFolder {
+  /** `null` for the task's own folder. */
+  repository: string | null
+  /** The name of the project, or of the other repository. */
+  name: string
+  path: string
+}
+
+/** The files of each folder of a task as git trees: its own under `null`, the others under their repositories. */
+export type Trees = Map<string | null, string>
+
+/** Where the folder of a task comes from: the project, or another repository of it. */
+type Origin = Pick<Project, 'id' | 'name' | 'path' | 'git' | 'branch'>
+
+/** A folder of a task, with what the engine needs to work with it. */
+interface Part extends TaskFolder {
+  workspace: Workspace
+  branch: string
+  base: string | null
+  /** What waits for the work before it, because git locks the repository. */
+  queue: string
+}
 
 async function git(cwd: string, ...args: string[]): Promise<string> {
   try {
@@ -159,7 +185,14 @@ export class Workspaces {
     if (!project.git) return []
     const format = ['%(refname:short)', '%(committerdate:unix)', '%(worktreepath)', '%(HEAD)'].join('%00')
     const listed = await git(project.path, 'for-each-ref', `--format=${format}`, 'refs/heads/')
-    const tasks = new Map(this.#store.listWorkspaces(projectId).map((workspace) => [workspace.path, workspace.id]))
+    // Also the folders that tasks of other projects have of it, when it is another repository of those.
+    const tasks = new Map(
+      this.#store
+        .listWorkspaces()
+        .flatMap(({ id, path, repositories }) =>
+          [path, ...repositories.map((other) => other.path)].map((p) => [p, id]),
+        ),
+    )
     const branches = listed
       .split('\n')
       .filter(Boolean)
@@ -255,8 +288,110 @@ export class Workspaces {
     return this.#store.addProject({ id, name: basename(folder), path: folder, git: false, branch: null })
   }
 
-  create(params: Params<'workspace.create'>): Promise<Workspace> {
-    return this.#alone(params.projectId, () => this.#create(params))
+  /**
+   * A new task, which may change other repositories of the project too. They are checked before anything is made, and a
+   * repeated request adds what the first one could not.
+   */
+  async create(params: Params<'workspace.create'>): Promise<Workspace> {
+    const project = this.#store.getProject(params.projectId)
+    const others = (params.repositories ?? []).map((path) => this.#another(project, path))
+    for (const repository of others) await changeable(repository)
+    let workspace = await this.#alone(params.projectId, () => this.#create(params))
+    for (const repository of others) workspace = await this.#addRepository(workspace.id, repository)
+    return workspace
+  }
+
+  /** Lets a task change another repository of its project too: it gets a folder there, on a new branch of its own. */
+  async addRepository(id: string, path: string): Promise<Workspace> {
+    const workspace = this.#store.getWorkspace(id)
+    const repository = this.#another(this.#store.getProject(workspace.projectId), path)
+    if (workspace.repositories.some((other) => other.repository === repository)) return workspace
+    await changeable(repository)
+    return this.#addRepository(id, repository)
+  }
+
+  /** One of the other repositories of a project, as the project has it. */
+  #another(project: Project, path: string): string {
+    const repository = resolve(path)
+    if (!project.repositories.includes(repository)) {
+      throw new RequestError(
+        'invalid',
+        `${path} is not one of the other repositories of ${project.name}. Add it on the page of the project first.`,
+      )
+    }
+    return repository
+  }
+
+  #addRepository(id: string, repository: string): Promise<Workspace> {
+    return this.#alone(this.#queueOf(repository), async () => {
+      const workspace = this.#store.getWorkspace(id)
+      if (workspace.repositories.some((other) => other.repository === repository)) return workspace
+      // The same branch name as the task's own, when it is free there.
+      const own = workspace.branch.startsWith('vecdo/') ? workspace.branch.slice('vecdo/'.length) : null
+      const short = own ?? slug(workspace.name, 'task')
+      const folder = join(this.#root, slug(basename(repository), 'repository'))
+      await mkdir(folder, { recursive: true })
+      const taken = new Set((await git(repository, 'branch', '--format=%(refname:short)')).split('\n'))
+      for (let n = 1; ; n++) {
+        const unique = n === 1 ? short : `${short}-${n}`
+        const branch = `vecdo/${unique}`
+        const path = join(realpathSync(folder), unique)
+        if (existsSync(path) || taken.has(branch)) continue
+        await git(repository, 'worktree', 'add', '--quiet', '-b', branch, path, 'HEAD')
+        const base = await git(path, 'rev-parse', 'HEAD')
+        return this.#store.addTaskRepository(id, { repository, path, branch, base })
+      }
+    })
+  }
+
+  /**
+   * Work that git locks, one at a time per repository: with the project of the repository, when it is one as well.
+   */
+  #queueOf(repository: string): string {
+    const same = this.#store.listProjects().find((project) => real(project.path) === real(repository))
+    return same?.id ?? keyOf(repository)
+  }
+
+  /** The folders of a task: its own first, then those of the other repositories it may change that are there. */
+  folders(workspaceId: string): TaskFolder[] {
+    return this.#parts(workspaceId).map(({ repository, name, path }) => ({ repository, name, path }))
+  }
+
+  /** A folder of a task: its own without `repository`, else its folder of that other repository. */
+  #part(workspaceId: string, repository?: string | null): Part {
+    const workspace = this.#store.getWorkspace(workspaceId)
+    if (!repository) {
+      const project = this.#store.getProject(workspace.projectId)
+      const { path, branch, base } = workspace
+      return { repository: null, name: project.name, path, workspace, branch, base, queue: project.id }
+    }
+    const other = workspace.repositories.find((known) => known.repository === resolve(repository))
+    if (!other) throw new RequestError('not_found', `The task "${workspace.name}" does not change ${repository}`)
+    return this.#partOf(workspace, other)
+  }
+
+  #partOf(workspace: Workspace, { repository, path, branch, base }: TaskRepository): Part {
+    return { repository, name: basename(repository), path, workspace, branch, base, queue: this.#queueOf(repository) }
+  }
+
+  /** All folders of a task that are there, its own first. */
+  #parts(workspaceId: string): Part[] {
+    const workspace = this.#store.getWorkspace(workspaceId)
+    const others = workspace.repositories.filter(({ path }) => existsSync(path))
+    return [this.#part(workspaceId), ...others.map((other) => this.#partOf(workspace, other))]
+  }
+
+  /** Where a folder of the task comes from: the project, or the other repository with the branch it is on now. */
+  async #originOf({ workspace, repository, name }: Part): Promise<Origin> {
+    if (!repository) return this.#store.getProject(workspace.projectId)
+    return { id: keyOf(repository), name, path: repository, git: true, branch: await currentBranch(repository) }
+  }
+
+  /** How the backups know a folder of a task. Those of its own folder are named as they were before. */
+  #kept(part: Part): Kept {
+    const { workspace, repository, path, branch } = part
+    const backup = repository ? keyOf(repository) : workspace.projectId
+    return { backup, source: gitCommonDir(path), path, branch, workspaceId: workspace.id, scratch: scratchOf(part) }
   }
 
   /** The commit a workspace is on. */
@@ -264,29 +399,48 @@ export class Workspaces {
     return git(this.#store.getWorkspace(workspaceId).path, 'rev-parse', 'HEAD')
   }
 
-  /** Keeps what the workspace looks like before a turn. Returns the tree of its files. */
-  save(workspaceId: string, turnId: string): Promise<string> {
-    const workspace = this.#store.getWorkspace(workspaceId)
-    const project = this.#store.getProject(workspace.projectId)
-    return this.#alone(project.id, () => this.#backups.save(project, gitCommonDir(workspace.path), workspace, turnId))
+  /** Keeps what the folders of a task look like before a turn. Returns the trees of their files. */
+  async save(workspaceId: string, turnId: string): Promise<Trees> {
+    const trees: Trees = new Map()
+    for (const part of this.#parts(workspaceId)) {
+      trees.set(part.repository, await this.#alone(part.queue, () => this.#backups.save(this.#kept(part), turnId)))
+    }
+    return trees
   }
 
-  /** The files of the workspace as a git tree, also those that are not committed. The same files give the same tree. */
-  tree(workspaceId: string): Promise<string> {
-    const workspace = this.#store.getWorkspace(workspaceId)
-    const index = join(this.#root, `.${workspace.id}.index`)
-    return this.#alone(workspace.projectId, () => currentTree(workspace.path, index))
+  /**
+   * The files of a folder of the task as a git tree, also those that are not committed. The same files give the same
+   * tree. Without `repository` its own folder.
+   */
+  async tree(workspaceId: string, repository?: string | null): Promise<string> {
+    return this.#treeOf(this.#part(workspaceId, repository))
   }
 
-  /** Goes back to what it looked like before the turn. The current state is kept as well. */
-  undo(workspaceId: string, turnId: string): Promise<void> {
-    const workspace = this.#store.getWorkspace(workspaceId)
-    const project = this.#store.getProject(workspace.projectId)
-    return this.#alone(project.id, async () => {
-      const source = gitCommonDir(workspace.path)
-      await this.#backups.save(project, source, workspace, `undo-${turnId}`)
-      await this.#backups.restore(project, source, workspace, turnId)
-    })
+  /** The trees of all folders of the task. */
+  async trees(workspaceId: string): Promise<Trees> {
+    const trees: Trees = new Map()
+    for (const part of this.#parts(workspaceId)) trees.set(part.repository, await this.#treeOf(part))
+    return trees
+  }
+
+  #treeOf(part: Part): Promise<string> {
+    const index = join(this.#root, `.${scratchOf(part)}.index`)
+    return this.#alone(part.queue, () => currentTree(part.path, index))
+  }
+
+  /**
+   * Goes back to what the folders looked like before the turn. Their current state is kept as well. A repository that
+   * the task got after the turn stays as it is.
+   */
+  async undo(workspaceId: string, turnId: string): Promise<void> {
+    for (const part of this.#parts(workspaceId)) {
+      await this.#alone(part.queue, async () => {
+        const kept = this.#kept(part)
+        if (part.repository && !(await this.#backups.has(kept, turnId))) return
+        await this.#backups.save(kept, `undo-${turnId}`)
+        await this.#backups.restore(kept, turnId)
+      })
+    }
   }
 
   /**
@@ -422,53 +576,42 @@ export class Workspaces {
     return { written, removed }
   }
 
-  /** The files that differ between two trees of the workspace. */
-  async changedBetween(workspaceId: string, from: string, to: string): Promise<string[]> {
-    const { path } = this.#store.getWorkspace(workspaceId)
+  /** The files that differ between two trees of a folder of the task, without `repository` its own. */
+  async changedBetween(workspaceId: string, from: string, to: string, repository?: string | null): Promise<string[]> {
+    const { path } = this.#part(workspaceId, repository)
     const names = await git(path, 'diff', '--name-only', '-z', '-M', from, to)
     return names.split('\0').filter(Boolean)
   }
 
-  /** A file as it is in a tree of the workspace, or `null` when it is not there. */
-  async fileAt(workspaceId: string, tree: string, file: string): Promise<string | null> {
-    const { path } = this.#store.getWorkspace(workspaceId)
+  /** A file as it is in a tree of a folder of the task, or `null` when it is not there. */
+  async fileAt(workspaceId: string, tree: string, file: string, repository?: string | null): Promise<string | null> {
+    const { path } = this.#part(workspaceId, repository)
     return git(path, 'show', `${tree}:${file}`).catch(() => null)
   }
 
-  /** The patch between two trees of the workspace. A very long one is cut. */
-  async patchBetween(workspaceId: string, from: string, to: string, length: number) {
-    const { path } = this.#store.getWorkspace(workspaceId)
+  /** The patch between two trees of a folder of the task. A very long one is cut. */
+  async patchBetween(workspaceId: string, from: string, to: string, length: number, repository?: string | null) {
+    const { path } = this.#part(workspaceId, repository)
     const patch = await git(path, 'diff', '-M', from, to)
     return { patch: patch.slice(0, length), isCut: patch.length > length }
   }
 
-  /**
-   * What tools write while they only run tests or builds, which a reviewer may write too: the folders that git ignores,
-   * like node_modules or .next, also before they are made, and the temporary files of pnpm. Never a file of the code,
-   * and never an ignored file like .env.
-   */
+  /** What tools write in the folders of a task while they only run tests or builds, see `scratchIn`. */
   async scratch(workspaceId: string): Promise<string[]> {
-    const { path } = this.#store.getWorkspace(workspaceId)
-    const listed = await git(path, 'ls-files', '--others', '--ignored', '--exclude-standard', '--directory', '-z')
-    const folders = listed.split('\0').filter((entry) => entry.endsWith('/'))
-    const missing = BUILT.filter((name) => !existsSync(join(path, name)))
-    // As folders, which a pattern like "dist/" needs. Exits with 1 when git ignores none of them.
-    const asFolders = missing.map((name) => `${name}/`)
-    const ignored = missing.length > 0 ? await git(path, 'check-ignore', ...asFolders).catch(() => '') : ''
-    const names = [...folders, ...ignored.split('\n')].filter(Boolean).map((folder) => folder.replace(/\/$/, ''))
-    return [...new Set(names)].map((name) => join(path, name)).concat(PNPM_TEMPORARY.map((name) => join(path, name)))
+    const all = await Promise.all(this.folders(workspaceId).map(({ path }) => scratchIn(path)))
+    return all.flat()
   }
 
-  /** Files that git does not know, with their paths in the workspace. */
-  async untracked(workspaceId: string): Promise<string[]> {
-    const { path } = this.#store.getWorkspace(workspaceId)
+  /** Files that git does not know in a folder of the task, with their paths in it. */
+  async untracked(workspaceId: string, repository?: string | null): Promise<string[]> {
+    const { path } = this.#part(workspaceId, repository)
     const files = await git(path, 'ls-files', '--others', '--exclude-standard', '-z')
     return files.split('\0').filter(Boolean)
   }
 
   /** What the task has changed since it started, also what is not committed yet. */
-  changes(id: string): Promise<{ base: string; files: FileChange[] }> {
-    return this.#compare(id, async (path, base, tree) => {
+  changes(id: string, repository?: string): Promise<{ base: string; files: FileChange[] }> {
+    return this.#compare(id, repository, async (path, base, tree) => {
       const [statuses, counts] = await Promise.all([
         git(path, 'diff', '--name-status', '-z', '-M', base, tree),
         git(path, 'diff', '--numstat', '-z', '-M', base, tree),
@@ -478,17 +621,17 @@ export class Workspaces {
   }
 
   /** The changes as a patch, of one file or of all. */
-  diff(id: string, file?: string): Promise<{ patch: string; isCut: boolean }> {
-    return this.#compare(id, async (path, base, tree) => {
+  diff(id: string, file?: string, repository?: string): Promise<{ patch: string; isCut: boolean }> {
+    return this.#compare(id, repository, async (path, base, tree) => {
       const patch = await git(path, 'diff', '-M', base, tree, '--', ...(file ? [file] : []))
       return { patch: patch.slice(0, MAX_PATCH), isCut: patch.length > MAX_PATCH }
     })
   }
 
   /** What is in one folder of the task now, from the same tree as `changes`, so what .gitignore leaves out is not there. */
-  files(id: string, folder?: string): Promise<FileEntry[]> {
+  files(id: string, folder?: string, repository?: string): Promise<FileEntry[]> {
     const inside = inTask(folder)
-    return this.#compare(id, async (path, base, tree) => {
+    return this.#compare(id, repository, async (path, base, tree) => {
       const [entries, changes] = await Promise.all([
         listing(path, tree, inside),
         git(path, 'diff', '--name-only', '-z', '--no-renames', base, tree),
@@ -510,11 +653,11 @@ export class Workspaces {
    * The text of one file of the task now, from the same tree as `files`. So nothing that .gitignore leaves out, like
    * `.env`, nothing in `.git` and nothing outside of the task can be read. `null` for a file that is not text.
    */
-  async read(id: string, file: string): Promise<{ text: string | null; isCut: boolean }> {
+  async read(id: string, file: string, repository?: string): Promise<{ text: string | null; isCut: boolean }> {
     const inside = inTask(file)
-    const { path } = this.#store.getWorkspace(id)
+    const part = this.#part(id, repository)
     const folder = posix.dirname(inside)
-    const entries = await listing(path, await this.tree(id), folder === '.' ? '' : folder).catch((error) => {
+    const entries = await listing(part.path, await this.#treeOf(part), folder === '.' ? '' : folder).catch((error) => {
       if (error instanceof RequestError && error.code === 'not_found') return [] // no such folder, so no such file
       throw error
     })
@@ -522,7 +665,7 @@ export class Workspaces {
     if (!inside || !entry) throw new RequestError('not_found', `The task has no file ${file}`)
     if (entry.type !== 'blob') throw new RequestError('invalid', `${file} is a folder`)
     if (entry.mode === LINK) return { text: null, isCut: false }
-    const { bytes, isCut } = await blobStart(path, entry.sha, MAX_READ)
+    const { bytes, isCut } = await blobStart(part.path, entry.sha, MAX_READ)
     if (bytes.subarray(0, TEXT_CHECK).includes(0)) return { text: null, isCut: false }
     const text = new TextDecoder().decode(bytes)
     // A cut file ends with its last whole line, also when the cut was in the middle of a letter.
@@ -530,24 +673,27 @@ export class Workspaces {
     return { text: isCut && end > 0 ? text.slice(0, end + 1) : text, isCut }
   }
 
-  async #compare<T>(id: string, work: (path: string, base: string, tree: string) => Promise<T>): Promise<T> {
-    const workspace = this.#store.getWorkspace(id)
-    const project = this.#store.getProject(workspace.projectId)
-    this.#fetch(project)
-    return work(workspace.path, await this.#baseOf(workspace, project), await this.tree(id))
+  async #compare<T>(
+    id: string,
+    repository: string | undefined,
+    work: (path: string, base: string, tree: string) => Promise<T>,
+  ): Promise<T> {
+    const part = this.#part(id, repository)
+    const origin = await this.#originOf(part)
+    this.#fetch(origin)
+    return work(part.path, await this.#baseOf(part, origin), await this.#treeOf(part))
   }
 
   /**
    * Where the changes of a task count from: where it started, or later, once the branch it goes into has its work. Like
    * after its pull request was merged and it went on from that branch: then the merged work is not a change any more.
    */
-  async #baseOf(workspace: Workspace, project: Project): Promise<string> {
-    const { path } = workspace
+  async #baseOf({ path, base: start }: Part, origin: Origin): Promise<string> {
     // Workspaces of older versions did not keep where they started.
-    let base = workspace.base ?? (await git(path, 'merge-base', 'HEAD', await git(project.path, 'rev-parse', 'HEAD')))
-    if (!project.git) return base
+    let base = start ?? (await git(path, 'merge-base', 'HEAD', await git(origin.path, 'rev-parse', 'HEAD')))
+    if (!origin.git) return base
     const targets = [
-      ...(project.branch ? [`refs/remotes/origin/${project.branch}`, `refs/heads/${project.branch}`] : []),
+      ...(origin.branch ? [`refs/remotes/origin/${origin.branch}`, `refs/heads/${origin.branch}`] : []),
       'refs/remotes/origin/HEAD',
     ]
     for (const target of targets) {
@@ -559,25 +705,25 @@ export class Workspaces {
   }
 
   /**
-   * Brings the branch that the project is on up to date from the server now and then, in the background, so that what
-   * was merged there leaves the changes of its tasks. Never asks for a password, and a failure, like offline, changes
-   * nothing.
+   * Brings the branch that the project, or another repository of it, is on up to date from the server now and then, in
+   * the background, so that what was merged there leaves the changes of its tasks. Never asks for a password, and a
+   * failure, like offline, changes nothing.
    */
-  #fetch(project: Project): void {
-    if (!project.git || !project.branch) return
-    const last = this.#fetchedAt.get(project.id) ?? 0
+  #fetch(origin: Origin): void {
+    if (!origin.git || !origin.branch) return
+    const last = this.#fetchedAt.get(origin.id) ?? 0
     if (Date.now() - last < FETCH_EVERY_MS) return
-    this.#fetchedAt.set(project.id, Date.now())
-    const args = [...UNGUARDED_GIT, '-C', project.path, 'fetch', '--quiet', '--no-tags', 'origin', project.branch]
+    this.#fetchedAt.set(origin.id, Date.now())
+    const args = [...UNGUARDED_GIT, '-C', origin.path, 'fetch', '--quiet', '--no-tags', 'origin', origin.branch]
     const env = { ...process.env, GIT_TERMINAL_PROMPT: '0' }
     exec('git', args, { env, timeout: 60_000 }).catch(() => {})
   }
 
-  /** One at a time per project, because git locks the repository. */
-  #alone<T>(projectId: string, work: () => Promise<T>): Promise<T> {
-    const before = this.#queue.get(projectId) ?? Promise.resolve()
+  /** One at a time per project or other repository, because git locks the repository. */
+  #alone<T>(queue: string, work: () => Promise<T>): Promise<T> {
+    const before = this.#queue.get(queue) ?? Promise.resolve()
     const result = before.catch(() => {}).then(work)
-    this.#queue.set(projectId, result)
+    this.#queue.set(queue, result)
     return result
   }
 
@@ -681,6 +827,46 @@ type Written = { path: string; sha: string | null; mode: string }
 
 /** Where Vecdo's history of a folder keeps the last apply of a task, as the folder before and after it. */
 const applied = (workspaceId: string) => `refs/vecdo/applied/${workspaceId}`
+
+/** A name for another repository that tasks change, the same each time, for its backups and what git locks. */
+const keyOf = (repository: string) => `repository-${createHash('sha256').update(repository).digest('hex').slice(0, 16)}`
+
+/** A name of its own for each folder of a task, for files that are only there while it is read. */
+const scratchOf = ({ workspace, repository }: Pick<Part, 'workspace' | 'repository'>) =>
+  repository ? `${workspace.id}-${keyOf(repository).slice(-8)}` : workspace.id
+
+/**
+ * Fails unless a task can have a branch of the folder: the top of a git repository with a commit. Agents can still read
+ * a folder that is not.
+ */
+async function changeable(folder: string): Promise<void> {
+  const top = await git(folder, 'rev-parse', '--show-toplevel').catch(() => null)
+  if (top === null) {
+    throw new RequestError('invalid', `${folder} has no git, so a task cannot change it. Agents can still read it.`)
+  }
+  if (real(top) !== real(folder)) {
+    throw new RequestError('invalid', `${folder} is inside the repository ${top}. Add that one as another repository.`)
+  }
+  await git(folder, 'rev-parse', '--verify', 'HEAD').catch(() => {
+    throw new RequestError('invalid', `${folder} has no commit yet, so a task cannot have a branch of it.`)
+  })
+}
+
+/**
+ * What tools write in a folder while they only run tests or builds, which a reviewer may write too: the folders that git
+ * ignores, like node_modules or .next, also before they are made, and the temporary files of pnpm. Never a file of the
+ * code, and never an ignored file like .env.
+ */
+async function scratchIn(path: string): Promise<string[]> {
+  const listed = await git(path, 'ls-files', '--others', '--ignored', '--exclude-standard', '--directory', '-z')
+  const folders = listed.split('\0').filter((entry) => entry.endsWith('/'))
+  const missing = BUILT.filter((name) => !existsSync(join(path, name)))
+  // As folders, which a pattern like "dist/" needs. Exits with 1 when git ignores none of them.
+  const asFolders = missing.map((name) => `${name}/`)
+  const ignored = missing.length > 0 ? await git(path, 'check-ignore', ...asFolders).catch(() => '') : ''
+  const names = [...folders, ...ignored.split('\n')].filter(Boolean).map((folder) => folder.replace(/\/$/, ''))
+  return [...new Set(names)].map((name) => join(path, name)).concat(PNPM_TEMPORARY.map((name) => join(path, name)))
+}
 
 /** `git init` of a folder without git, and a first commit of it as it is, with the user's own git name. */
 async function initGit(project: Project): Promise<void> {

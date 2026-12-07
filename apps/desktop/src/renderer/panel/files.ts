@@ -52,3 +52,32 @@ export function unread(listing: Listing, open: ReadonlySet<string>): string[] {
   if (!listing.has('')) return ['']
   return treeRows(listing, open).flatMap((row) => (row.open && !listing.has(row.path) ? [row.path] : []))
 }
+
+/** A file of a task: of its own folder, or of its folder of another repository of the project. */
+export interface TaskFile {
+  /** `null` for the task's own folder. */
+  repository: string | null
+  path: string
+}
+
+/** Whether two files of a task are the same one. */
+export const isSameFile = (a: TaskFile | null, b: TaskFile | null) =>
+  a !== null && b !== null && a.repository === b.repository && a.path === b.path
+
+/** A key for React that differs for files of the same path in different repositories. */
+export const fileKey = ({ repository, path }: TaskFile) => (repository ? `${repository}\n${path}` : path)
+
+/** The last part of a path, like the name of a repository. */
+export const lastName = (path: string) => path.split('/').filter(Boolean).at(-1) ?? path
+
+/** A folder of a task, for the tool panel: its own first, then those of other repositories, each with its name. */
+export interface TaskFolder {
+  repository: string | null
+  name: string
+}
+
+/** The folders of a task: its own, named like its project, then those of the other repositories it may change. */
+export const foldersOf = (projectName: string, repositories: readonly { repository: string }[]): TaskFolder[] => [
+  { repository: null, name: projectName },
+  ...repositories.map(({ repository }) => ({ repository, name: lastName(repository) })),
+]
