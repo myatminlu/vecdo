@@ -586,6 +586,36 @@ export const DeciderItem = z.object({
 })
 export type DeciderItem = z.infer<typeof DeciderItem>
 
+/**
+ * Before the Decider answers something big itself, others question its answer: a second opinion that does not see it,
+ * questions from the side of the answer, against it and of the user, and a doubter that trusts no agent and checks the
+ * claims itself. What they leave open goes to the user.
+ */
+export const DeciderCouncil = z.object({
+  /** From another agent when the user allows it in the settings. `null` when it was not asked. */
+  second: z
+    .object({ accountId: Id, model: z.string(), answer: z.string().nullable(), agreed: z.boolean().nullable() })
+    .nullable(),
+  questions: z.array(
+    z.object({
+      by: z.enum(['advocate', 'opponent', 'user']),
+      question: z.string(),
+      answer: z.string(),
+      /** Only the user can answer it. */
+      open: z.boolean(),
+      /** For the end of a turn: the thing it is about, from 1. */
+      item: z.int().nullable(),
+    }),
+  ),
+  /** What the doubter found of each claim, without having seen the answer. `holds` is `null` when it could not check. */
+  checks: z.array(
+    z.object({ claim: z.string(), holds: z.boolean().nullable(), how: z.string(), item: z.int().nullable() }),
+  ),
+  /** Why the council leaves it to the user. `null` when nothing is left open. */
+  verdict: z.string().nullable(),
+})
+export type DeciderCouncil = z.infer<typeof DeciderCouncil>
+
 /** One time the Decider thought about a question. */
 export const DeciderRun = z.object({
   id: Id,
@@ -612,6 +642,8 @@ export const DeciderRun = z.object({
   trace: DeciderTrace.nullable(),
   /** For `next`: each thing the agent asked or offered. `answer` is then what the Decider tells, or would tell, it. */
   items: z.array(DeciderItem).nullable(),
+  /** Who questioned the answer before the Decider answered itself. `null` when it was not big enough for that. */
+  council: DeciderCouncil.nullable(),
   /** What the user answered, and whether it is the same. `agreed` is `null` when that cannot be told. */
   userAnswer: z.string().nullable(),
   agreed: z.boolean().nullable(),

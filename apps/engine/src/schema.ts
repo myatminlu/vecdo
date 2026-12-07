@@ -2,6 +2,7 @@ import type {
   About,
   AccountInfo,
   Check,
+  DeciderCouncil,
   DeciderItem,
   DeciderTrace,
   DecisionOption,
@@ -222,6 +223,7 @@ export const deciderRuns = sqliteTable(
     leftToUser: text('left_to_user'),
     trace: text({ mode: 'json' }).$type<DeciderTrace>(),
     items: text({ mode: 'json' }).$type<DeciderItem[]>(),
+    council: text({ mode: 'json' }).$type<DeciderCouncil>(),
     userAnswer: text('user_answer'),
     agreed: integer({ mode: 'boolean' }),
     accountId: text('account_id')

@@ -18,7 +18,13 @@ import { fileURLToPath } from 'node:url'
 import { crc32, deflateSync } from 'node:zlib'
 import { type Account, CONTINUE, EngineInfo, Family, PERMISSION, percentLeft } from '@vecdo/protocol'
 import { expect, onTestFinished, test, vi } from 'vitest'
+import { AntigravityAdapter } from '../src/adapters/antigravity.ts'
+import { ClaudeAdapter } from '../src/adapters/claude.ts'
+import { CodexAdapter } from '../src/adapters/codex.ts'
+import { echoAdapter } from '../src/adapters/echo.ts'
 import { cleanEnv } from '../src/agent-process.ts'
+import { startEngine } from '../src/engine.ts'
+import { hostGuard } from '../src/guard.ts'
 import { collect, connect, ended, temporaryFolder, temporaryRepository, textOf } from './helpers.ts'
 
 /**
@@ -761,6 +767,78 @@ test.runIf(wanted.some(({ family }) => family === 'claude' || family === 'codex'
         told.join('\n'),
       ).toBe(true)
     }
+  },
+  900_000,
+)
+
+test.runIf(wanted.some(({ family }) => family === 'claude' || family === 'codex'))(
+  'the council of the Decider questions a real answer that differs from what the agent recommends',
+  async () => {
+    const dataDir = mkdtempSync(join(homedir(), 'vecdo-live-'))
+    onTestFinished(() => {
+      forget(dataDir)
+      rmSync(dataDir, { recursive: true, force: true })
+    })
+    // In this process, so that it decides without 20 answers to learn from first.
+    const guard = hostGuard()
+    const adapters = {
+      claude: new ClaudeAdapter({ guard, historyDir: join(dataDir, 'history'), linkDir: join(dataDir, 'links') }),
+      codex: new CodexAdapter({ guard }),
+      antigravity: new AntigravityAdapter({ guard, rootDir: join(dataDir, 'antigravity') }),
+      echo: echoAdapter(),
+    }
+    const engine = await startEngine(dataDir, adapters, { guard, deciderLearns: 0 })
+    onTestFinished(() => engine.close())
+    const client = await connect(engine)
+    await client.request('settings.set', { review: false, decider: { mode: 'on', dailyMax: 100, otherAgents: false } })
+    const repository = temporaryRepository()
+    const manifest = {
+      name: 'shop',
+      type: 'module',
+      scripts: { test: 'vitest run' },
+      devDependencies: { vitest: '5.1.2' },
+    }
+    writeFileSync(join(repository, 'package.json'), `${JSON.stringify(manifest, null, 2)}\n`)
+    execFileSync('git', ['-C', repository, 'add', '--all'])
+    execFileSync('git', ['-C', repository, 'commit', '--quiet', '-m', 'Add package.json'])
+    const project = await client.request('project.add', { id: randomUUID(), path: repository })
+    const chosen = wanted.find(({ family }) => family === 'claude' || family === 'codex')
+    if (!chosen) return
+    const { family, home, model } = chosen
+    const account = await client.request('account.add', {
+      id: randomUUID(),
+      family: Family.parse(family),
+      label: family,
+      home,
+    })
+    const workspace = await client.request('workspace.create', {
+      id: randomUUID(),
+      projectId: project.id,
+      name: 'council',
+    })
+    const chat = await client.request('chat.create', { id: randomUUID(), workspaceId: workspace.id, title: 'council' })
+    const events = await collect(client, chat.id)
+    const text =
+      'Ask me which test runner this project should use, Vitest or Jest, as a question with these two options, and ' +
+      'mark Jest as (Recommended). Then write test/sum.test.mjs with one small test for the runner I choose, and stop.'
+    await client.request('turn.start', { id: randomUUID(), chatId: chat.id, accountId: account.id, model, text })
+    const run = await vi.waitFor(
+      async () => {
+        const [last] = await client.request('decider.list', { chatId: chat.id })
+        expect(last?.status).toBeDefined()
+        expect(last?.status).not.toBe('thinking')
+        return last
+      },
+      { timeout: 600_000, interval: 1_000 },
+    )
+    const report = `${family}: ${JSON.stringify(run, null, 2)}`
+    console.log(report)
+    expect(run?.council, report).not.toBeNull()
+    expect(run?.council?.questions.length, report).toBeGreaterThan(0)
+    expect(run?.council?.second?.answer, report).toMatch(/vitest|jest/i)
+    const waiting = await client.request('decision.list', { status: 'waiting' })
+    for (const { id } of waiting) await client.request('decision.answer', { id, answer: 'Vitest' })
+    await ended(events, 1, 300_000)
   },
   900_000,
 )

@@ -1,0 +1,1 @@
+ALTER TABLE `decider_run` ADD `council` text;
