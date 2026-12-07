@@ -1,11 +1,8 @@
 import { type About, type Account, CONTINUE, EFFORT_NAMES } from '@vecdo/protocol'
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { type ReactNode, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { isLow } from '../accounts/plan.ts'
-import dotRunning from '../assets/dot-tab-running.svg'
-import dotWaiting from '../assets/dot-tab-waiting.svg'
 import iconChat from '../assets/icon-chat.svg'
 import iconFile from '../assets/icon-file-14.svg'
-import iconPlus from '../assets/icon-plus.svg'
 import { type Draft, draftsOf, FILES_ONLY, uploadsOf } from '../composer/attachments.ts'
 import { Composer } from '../composer/Composer.tsx'
 import { type Choice, type Picked, pickedOf, resolvePicked, startChoice } from '../composer/choice.ts'
@@ -16,7 +13,6 @@ import { modelName, usageLeft } from '../new-conversation/plan.ts'
 import { DiffView } from '../panel/DiffView.tsx'
 import { ToolPanel } from '../panel/ToolPanel.tsx'
 import { type PanelState, showTool } from '../panel/tools.ts'
-import { Icon, Tile } from '../parts/parts.tsx'
 import { ViewTab } from '../parts/ViewTab.tsx'
 import type { Task } from '../shell/plan.ts'
 import { shortcutOf } from '../shell/shortcuts.ts'
@@ -44,10 +40,7 @@ export function TaskView({
   state,
   data,
   task,
-  tabs,
-  onOpen,
-  onClose,
-  onNew,
+  tabBar,
   onAddAccount,
   panel,
   onPanel,
@@ -56,11 +49,8 @@ export function TaskView({
   state: EngineState
   data: EngineData
   task: Task
-  /** The tasks that are open as tabs, this one among them. */
-  tabs: Task[]
-  onOpen: (workspaceId: string) => void
-  onClose: (workspaceId: string) => void
-  onNew: () => void
+  /** The open tasks of the project as tabs, this one among them. */
+  tabBar: ReactNode
   onAddAccount: () => void
   /** The tool panel on the right, with the same tools for every task. */
   panel: PanelState
@@ -218,38 +208,7 @@ export function TaskView({
 
   return (
     <div className={styles.view}>
-      <div className={styles.tabs} role="tablist">
-        {tabs.map(({ workspace, chat: tab }) => {
-          const account = tab.lastTurn && data.allAccounts.find((a) => a.id === tab.lastTurn?.accountId)
-          const selected = workspace.id === task.workspace.id
-          return (
-            <button
-              key={workspace.id}
-              type="button"
-              role="tab"
-              aria-selected={selected}
-              className={`${styles.tab} ${selected ? styles.selectedTab : ''}`}
-              title="A middle click closes it"
-              onClick={() => onOpen(workspace.id)}
-              onAuxClick={(event) => event.button === 1 && onClose(workspace.id)}
-            >
-              {account && <Tile name={account.label} family={account.family} />}
-              <span className={styles.tabTitle}>{tab.title}</span>
-              {tab.status === 'waiting' && <img src={dotWaiting} width={6} height={6} alt="" />}
-              {tab.status === 'running' && <img src={dotRunning} width={6} height={6} alt="" />}
-            </button>
-          )
-        })}
-        <button
-          type="button"
-          className={styles.newTab}
-          aria-label="New conversation"
-          title="New conversation (⌘N)"
-          onClick={onNew}
-        >
-          <Icon src={iconPlus} />
-        </button>
-      </div>
+      {tabBar}
 
       <div className={styles.body}>
         <div className={styles.task}>
