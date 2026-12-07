@@ -146,6 +146,16 @@ test('the agent that did the work reviews, when nobody else is chosen', async ()
   expect(worker.told[1]?.session).toBeNull()
 })
 
+test('a reviewer does not get the passwords and keys that the user pasted', async () => {
+  const worker = agent((input) => (input.readOnly ? { say: 'VERDICT: OK' } : { files: { 'a.txt': 'x' }, say: 'Done.' }))
+  const { say } = await setup(worker)
+  await say('Log in with password: Pa55word! and write a.txt')
+  expect(worker.told[0]?.text).toContain('password: Pa55word!')
+  const review = worker.told.find((input) => input.readOnly)
+  expect(review?.text).toContain('Log in with password: [hidden password] and write a.txt')
+  expect(review?.text).not.toContain('Pa55word!')
+})
+
 test('changed tests and scripts are told to the user and to the reviewer, new packages are not', async () => {
   let turn = 0
   const scripts = { test: 'vitest run' }

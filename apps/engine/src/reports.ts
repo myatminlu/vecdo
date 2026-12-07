@@ -1,6 +1,7 @@
 import type { Decision, Turn, TurnEvent, Workspace } from '@vecdo/protocol'
 import { CONTINUE } from '@vecdo/protocol'
 import { aboutLines } from './instructions.ts'
+import { withoutSecrets } from './masking.ts'
 
 // The notes that the engine writes from its work log. They are made anew every time, so they are never out of date.
 
@@ -153,8 +154,9 @@ export function taskList(tasks: { workspace: Workspace; turns: Turn[] }[]): stri
   ])
 }
 
+/** Other agents and reviewers read the notes, so passwords and keys that the user pasted are hidden. */
 const page = (title: string, hint: string, parts: string[]) =>
-  `# ${title}\n\nWritten by Vecdo, changes are lost. ${hint}\n\n${parts.join('\n\n')}\n`
+  withoutSecrets(`# ${title}\n\nWritten by Vecdo, changes are lost. ${hint}\n\n${parts.join('\n\n')}\n`)
 
 const list = (title: string, lines: string[]) =>
   lines.length > 0 && `${title}:\n${lines.map((l) => `- ${l}`).join('\n')}`

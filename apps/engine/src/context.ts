@@ -16,6 +16,7 @@ import { promisify } from 'node:util'
 import { type Check, type ContextFile, type Params, type Project, RequestError, type Turn } from '@vecdo/protocol'
 import { UNGUARDED_GIT } from './guard.ts'
 import { instructions, type Notes, type Rules } from './instructions.ts'
+import { withoutSecrets } from './masking.ts'
 import { addedIn, brief, conversation, decisionLog, progress, taskList } from './reports.ts'
 import type { Store } from './store.ts'
 import { slug } from './workspaces.ts'
@@ -117,7 +118,9 @@ export class Context {
     const file = join(folders.task, 'learned.md')
     const memoryFile = join(this.#folderOf(project), 'memory.md')
     const memory = read(memoryFile)
-    const facts = factsIn(read(file)).filter((fact) => !memory.includes(fact))
+    const facts = factsIn(read(file))
+      .map(withoutSecrets)
+      .filter((fact) => !memory.includes(fact))
     const day = new Date().toISOString().slice(0, 10)
     const more = facts.map((fact) => `- ${fact} (${basename(workspace.path)}, ${day})\n`).join('')
     if (Buffer.byteLength(memory + more) > MEMORY_BYTES) return { facts: [], isFull: true }

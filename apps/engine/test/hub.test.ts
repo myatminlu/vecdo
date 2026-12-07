@@ -87,6 +87,11 @@ test('agents find what was asked and decided in other tasks of the project', asy
   expect(login).not.toContain('search_history') // the search itself
   expect(await search('colour')).toContain('decided:\nWhich colour for the button? → Teal')
   expect(await search('something else')).toBe('Nothing with "something else" in this project.')
+  // What the user pasted for one task is not for the agents of others.
+  await first.say('Try the shop with password: Pa55word!')
+  const shop = await search('try the shop')
+  expect(shop).toContain('asked:\nTry the shop with password: [hidden password]')
+  expect(shop).not.toContain('Pa55word!')
 })
 
 test('the app searches what was asked, answered and decided, in one project or in all of them', async () => {

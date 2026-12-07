@@ -142,6 +142,22 @@ test('the notes of the task have what the user wrote while the agent worked', as
   )
 })
 
+test('a key in what the user writes while the agent works is hidden in the notes too', async () => {
+  const { client, account, chat, events, send, seen } = await setup()
+  const echo = await account('echo')
+  await send(echo, 'work 4')
+  await seen((event) => event.type === 'tool.started')
+  const key = `sk-ant-api03-${'k1L2'.repeat(10)}`
+  await send(echo, `Use the key ${key}`)
+  await ended(events)
+  const notices = events.flatMap(({ event }) => (event.type === 'notice' ? [event.text] : []))
+  expect(notices).toEqual([expect.stringMatching(/^This message seems to have a key in it\. /)])
+  const { workspaceId } = (await client.request('chat.list', {})).find(({ id }) => id === chat.id) ?? {}
+  const brief = (await client.request('context.read', { workspaceId })).find(({ name }) => name === 'brief.md')
+  expect(brief?.text).toContain('While it worked: Use the key [hidden key]')
+  expect(brief?.text).not.toContain(key)
+})
+
 test('claude: a message goes to the queue of the CLI, which takes it in at the next step or in a round after', async () => {
   const { account, events, send, seen } = await setup()
   const claude = await account('claude')
