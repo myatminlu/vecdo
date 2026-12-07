@@ -1,0 +1,16 @@
+/* The new name of something, in the place of the old one. */
+.field {
+  composes: uiStrong main from "../type.module.css";
+  width: 100%;
+  padding: 0 4px;
+  margin-left: -4px;
+  border: 1px solid var(--line-focus);
+  border-radius: 6px;
+  outline: none;
+  background: var(--bg-code);
+}
+
+.title {
+  composes: field;
+  font: 600 20px / 28px var(--font-ui);
+}

@@ -1261,6 +1261,11 @@ export const methods = {
     result: Project,
   },
   'project.list': { params: z.object({}), result: z.array(Project) },
+  /**
+   * Gives a project another name, like the name of its product when it has several repositories. Its folder, its notes
+   * and its tasks stay as they are.
+   */
+  'project.rename': { params: z.object({ id: Id, name: Name }), result: Project },
   /** The other repositories of the same product, each a whole path of a folder, the project's own folder not among them. */
   'project.repositories': {
     params: z.object({ projectId: Id, paths: z.array(z.string().min(1)).max(20) }),

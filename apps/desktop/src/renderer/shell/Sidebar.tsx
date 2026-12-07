@@ -234,6 +234,15 @@ function ProjectRows({
           <Icon src={iconPlus} />
         </button>
       </div>
+      {project.repositories.length > 0 && (
+        <div className={styles.repositories} title={[project.path, ...project.repositories].join('\n')}>
+          {[project.path, ...project.repositories].map((path, index) => (
+            <span key={path} className={index === 0 ? styles.mainRepository : styles.repository}>
+              {path.split('/').filter(Boolean).at(-1) ?? path}
+            </span>
+          ))}
+        </div>
+      )}
       {open && tasks.length > 0 && (
         <div className={styles.tasks}>
           {tasks.map(({ workspace, chat }) => (

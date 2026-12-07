@@ -161,6 +161,7 @@ class Connection implements Viewer {
       'project.clone': (params) => workspaces.cloneProject(params),
       'project.list': () => workspaces.listProjects(),
       'project.repositories': ({ projectId, paths }) => workspaces.setRepositories(projectId, paths),
+      'project.rename': ({ id, name }) => store.renameProject(id, name),
       'project.branches': ({ projectId }) => workspaces.branches(projectId),
       'branch.preview': (params) => workspaces.switchPreview(params),
       'branch.switch': (params) => workspaces.switchBranch(params),

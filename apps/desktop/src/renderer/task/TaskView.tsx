@@ -210,7 +210,8 @@ export function TaskView({
 
   // The folders of the task, and the other repositories of its project that it may change as well.
   const project = data.projects.find(({ id }) => id === task.workspace.projectId)
-  const folders = foldersOf(project?.name ?? 'This task', task.workspace.repositories)
+  // Each named after its repository, also the task's own, while the project may be named after its product.
+  const folders = foldersOf(project ? lastName(project.path) : 'This task', task.workspace.repositories)
   const others = (project?.repositories ?? []).filter(
     (path) => !task.workspace.repositories.some(({ repository }) => repository === path),
   )

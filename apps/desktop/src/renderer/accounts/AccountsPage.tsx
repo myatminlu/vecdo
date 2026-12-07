@@ -7,6 +7,7 @@ import iconKey from '../assets/icon-key-18.svg'
 import iconMore from '../assets/icon-more.svg'
 import iconSwitch from '../assets/icon-switch.svg'
 import { Button, Icon, Tile, Toggle } from '../parts/parts.tsx'
+import { RenameField } from '../parts/RenameField.tsx'
 import type { EngineData, EngineState } from '../state/engine-state.ts'
 import styles from './AccountsPage.module.css'
 import { AddAccount } from './AddAccount.tsx'
@@ -159,7 +160,8 @@ function AccountLine({
       <div className={styles.names}>
         {renaming ? (
           <RenameField
-            label={account.label}
+            value={account.label}
+            label="Name of the account"
             onDone={(label) => {
               setRenaming(false)
               if (label && label !== account.label) {
@@ -249,26 +251,6 @@ function AccountLine({
         )}
       </span>
     </div>
-  )
-}
-
-/** The new name of an account, written in its line. Enter keeps it, Escape keeps the old one. */
-function RenameField({ label, onDone }: { label: string; onDone: (label: string | null) => void }) {
-  const [value, setValue] = useState(label)
-  return (
-    <input
-      className={styles.rename}
-      value={value}
-      aria-label="Name of the account"
-      // biome-ignore lint/a11y/noAutofocus: renaming starts in the field
-      autoFocus
-      onChange={(event) => setValue(event.target.value)}
-      onBlur={() => onDone(value.trim() || null)}
-      onKeyDown={(event) => {
-        if (event.key === 'Enter') onDone(value.trim() || null)
-        if (event.key === 'Escape') onDone(null)
-      }}
-    />
   )
 }
 

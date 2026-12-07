@@ -286,6 +286,28 @@
   padding-left: 26px;
 }
 
+/* The repositories of a project that has several, the main one first, under its name. */
+.repositories {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  padding: 0 8px 4px 46px;
+}
+
+.repository {
+  composes: meta soft cut from "../type.module.css";
+  max-width: 100%;
+  padding: 0 6px;
+  border: 1px solid var(--line-soft);
+  border-radius: 6px;
+  background: var(--bg-raised);
+}
+
+.mainRepository {
+  composes: repository;
+  color: var(--text-main);
+}
+
 .task {
   display: flex;
   align-items: center;

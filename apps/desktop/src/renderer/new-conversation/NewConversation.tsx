@@ -21,7 +21,6 @@ import type { EngineData, EngineState } from '../state/engine-state.ts'
 import styles from './NewConversation.module.css'
 import {
   alsoChosen,
-  alsoLabel,
   branchSections,
   defaultProject,
   FROM_CURRENT,
@@ -32,6 +31,7 @@ import {
   placeLabel,
   placeParams,
   relativeDay,
+  repositoriesLabel,
   toggleAlso,
   usageLeft,
 } from './plan.ts'
@@ -233,17 +233,18 @@ export function NewConversation({
   const alsoMenu: MenuSection[] = [
     {
       key: 'also',
-      heading: 'The task may change these too',
+      heading: 'Repositories this task changes',
       searched: true,
-      rows: (project?.repositories ?? []).map((path) => ({
+      rows: [project?.path ?? '', ...(project?.repositories ?? [])].filter(Boolean).map((path, index) => ({
         key: path,
         icon: iconRepository,
         name: path.split('/').filter(Boolean).at(-1) ?? path,
         // The folder it is in, short enough to leave room for the name.
-        detail: path.split('/').filter(Boolean).at(-2),
-        selected: also.includes(path),
+        detail: index === 0 ? 'main' : path.split('/').filter(Boolean).at(-2),
+        // The main one, where the task works, always: only the others can be chosen.
+        selected: index === 0 || also.includes(path),
         toggles: true,
-        onPick: () => setAlso((now) => toggleAlso(now, path)),
+        onPick: () => index > 0 && setAlso((now) => toggleAlso(now, path)),
       })),
     },
   ]
@@ -334,14 +335,14 @@ export function NewConversation({
           ref={alsoButton}
           type="button"
           className={styles.place}
-          aria-label={alsoLabel(also, project)}
+          aria-label={`Repositories: ${repositoriesLabel(also, project)}`}
           aria-haspopup="menu"
           aria-expanded={menu === 'also'}
-          title="Other repositories of this product that the task may change too, each on a branch of its own. It reads the others."
+          title="The repositories of this product that the task changes, each on a branch of its own. Agents read the others."
           onClick={() => setMenu(menu === 'also' ? null : 'also')}
         >
           <Icon src={iconRepository} />
-          <span className={styles.placeLabel}>{alsoLabel(also, project)}</span>
+          <span className={styles.placeLabel}>{repositoriesLabel(also, project)}</span>
           <Icon src={iconChevronDown} size={12} />
         </button>
       )}

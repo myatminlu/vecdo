@@ -5,9 +5,11 @@ import iconRepository from '../assets/icon-repository.svg'
 import { bridge } from '../engine.ts'
 import { Menu, type MenuRow } from '../parts/Menu.tsx'
 import { Button } from '../parts/parts.tsx'
+import { RenameField } from '../parts/RenameField.tsx'
 import { BranchMenu } from '../shell/BranchMenu.tsx'
 import type { EngineState } from '../state/engine-state.ts'
 import { NoteEditor } from './NoteEditor.tsx'
+import own from './ProjectPage.module.css'
 import page from './page.module.css'
 import { shortPath } from './plan.ts'
 import { Choice, FixedValue, SettingsHeading, SettingsList, SettingsRow } from './rows.tsx'
@@ -16,8 +18,8 @@ import styles from './SkillsPage.module.css'
 const messageOf = (error: unknown) => (error instanceof Error ? error.message : String(error))
 
 /**
- * A project: its rules, the other repositories of its product, what agents may always do in it without asking, and the
- * checks that run after their work.
+ * A project, which is a product: its name, its repositories with the main one first, its rules, what agents may always
+ * do in it without asking, and the checks that run after their work.
  */
 export function ProjectPage({
   state,
@@ -59,7 +61,17 @@ export function ProjectPage({
   const [checks, setChecks] = useState<ProjectChecks | null>(null)
   const [problem, setProblem] = useState<string | null>(null)
   const [switching, setSwitching] = useState(false)
+  const [renaming, setRenaming] = useState(false)
   const branchButton = useRef<HTMLButtonElement>(null)
+  const home = bridge?.home ?? null
+  /** The repository the tasks work in, the folder of the project. */
+  const main = project.path.split('/').filter(Boolean).at(-1) ?? project.path
+  const rename = (name: string | null) => {
+    setRenaming(false)
+    if (!name || name === project.name) return
+    setProblem(null)
+    client.request('project.rename', { id: project.id, name }).catch((error: unknown) => setProblem(messageOf(error)))
+  }
 
   useEffect(() => {
     let gone = false
@@ -89,39 +101,89 @@ export function ProjectPage({
   return (
     <div className={page.page}>
       <div className={page.content}>
-        <h1 className={page.title}>{project.name}</h1>
+        <div className={own.title}>
+          {renaming ? (
+            <RenameField value={project.name} label="Name of the project" big onDone={rename} />
+          ) : (
+            <>
+              <h1 className={page.title}>{project.name}</h1>
+              <Button look="ghost" onClick={() => setRenaming(true)}>
+                Rename
+              </Button>
+            </>
+          )}
+        </div>
         <p className={page.intro}>
-          {shortPath(project.path, bridge?.home ?? null)}
-          {project.git ? '' : ', without git'}
+          {project.repositories.length > 0
+            ? `A product of ${project.repositories.length + 1} repositories. Its tasks work in ${main}, and can change the others too.`
+            : `${shortPath(project.path, home)}${project.git ? '' : ', without git'}`}
         </p>
 
-        {project.git && (
-          <>
-            <SettingsHeading title="Folder" />
-            <SettingsList label="Folder">
-              <SettingsRow
-                name="Branch"
-                detail="The branch your own folder is on. Tasks work in folders of their own and are not touched."
-                control={
-                  <Choice
-                    ref={branchButton}
-                    label={project.branch ?? 'No branch'}
-                    open={switching}
-                    onClick={() => setSwitching(!switching)}
-                  />
-                }
-              />
-            </SettingsList>
-            {switching && (
-              <BranchMenu
-                client={client}
-                projectId={project.id}
-                target={{ projectId: project.id }}
-                anchor={branchButton}
-                onClose={() => setSwitching(false)}
-              />
-            )}
-          </>
+        <SettingsHeading
+          title="Repositories"
+          note={`${project.repositories.length + 1}`}
+          action={
+            <Button ref={addButton} look="secondary" onClick={() => setAdding(!adding)}>
+              Add
+            </Button>
+          }
+        />
+        <SettingsList label="Repositories">
+          <SettingsRow
+            name={main}
+            detail={`The main one, ${shortPath(project.path, home)}${project.git ? '' : ', without git'}. Tasks work in folders of their own; yours stays on its branch.`}
+            control={
+              project.git ? (
+                <Choice
+                  ref={branchButton}
+                  label={project.branch ?? 'No branch'}
+                  open={switching}
+                  onClick={() => setSwitching(!switching)}
+                />
+              ) : (
+                <FixedValue>Main</FixedValue>
+              )
+            }
+          />
+          {project.repositories.map((path) => (
+            <SettingsRow
+              key={path}
+              name={projects.find((other) => other.path === path)?.name ?? path.split('/').at(-1) ?? path}
+              detail={`${shortPath(path, home)}. A task can change it too, when you choose it for the task.`}
+              control={
+                <Button
+                  look="ghost"
+                  onClick={() => setRepositories(project.repositories.filter((other) => other !== path))}
+                >
+                  Remove
+                </Button>
+              }
+            />
+          ))}
+          {project.repositories.length === 0 && (
+            <p className={styles.empty}>
+              When the backend, the web app or the mobile app of the same product is in another repository, add it here.
+              Agents read it, and a task can change it too, on a branch of its own.
+            </p>
+          )}
+        </SettingsList>
+        {switching && (
+          <BranchMenu
+            client={client}
+            projectId={project.id}
+            target={{ projectId: project.id }}
+            anchor={branchButton}
+            onClose={() => setSwitching(false)}
+          />
+        )}
+        {adding && (
+          <Menu
+            anchor={addButton}
+            align="right"
+            search="Search projects"
+            sections={[{ key: 'add', searched: true, rows: candidates }]}
+            onClose={() => setAdding(false)}
+          />
         )}
 
         <SettingsHeading title="Rules of this project" note="Besides AGENTS.md, and never committed" />
@@ -133,48 +195,6 @@ export function ProjectPage({
           label={`Rules of ${project.name}`}
           placeholder="For example: The API is in backend/ and the app in mobile/. Ask before you change the database."
         />
-
-        <SettingsHeading
-          title="Other repositories of this product"
-          note={`${project.repositories.length}`}
-          action={
-            <Button ref={addButton} look="secondary" onClick={() => setAdding(!adding)}>
-              Add
-            </Button>
-          }
-        />
-        <SettingsList label="Other repositories of this product">
-          {project.repositories.length === 0 && (
-            <p className={styles.empty}>
-              None. When the backend, the web app or the mobile app of the same product is in another repository, add
-              it: agents in the tasks of {project.name} are told where it is and read it, so that both sides fit.
-            </p>
-          )}
-          {project.repositories.map((path) => (
-            <SettingsRow
-              key={path}
-              name={projects.find((other) => other.path === path)?.name ?? path.split('/').at(-1) ?? path}
-              detail={shortPath(path, bridge?.home ?? null)}
-              control={
-                <Button
-                  look="ghost"
-                  onClick={() => setRepositories(project.repositories.filter((other) => other !== path))}
-                >
-                  Remove
-                </Button>
-              }
-            />
-          ))}
-        </SettingsList>
-        {adding && (
-          <Menu
-            anchor={addButton}
-            align="right"
-            search="Search projects"
-            sections={[{ key: 'add', searched: true, rows: candidates }]}
-            onClose={() => setAdding(false)}
-          />
-        )}
 
         <SettingsHeading title="Always allowed in this project" note={allowed ? `${allowed.length}` : undefined} />
         <SettingsList label="Always allowed in this project">

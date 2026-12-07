@@ -166,17 +166,6 @@
   color: var(--status-waiting);
 }
 
-.rename {
-  composes: uiStrong main from "../type.module.css";
-  width: 100%;
-  padding: 0 4px;
-  margin-left: -4px;
-  border: 1px solid var(--line-focus);
-  border-radius: 6px;
-  outline: none;
-  background: var(--bg-code);
-}
-
 .now {
   flex: none;
   display: flex;
