@@ -62,7 +62,15 @@ interface Options {
   goOnRetryMs?: number
   /** How the engine starts with the user's session. Not set up in tests. */
   service?: Service
+  /**
+   * Bring in the MCP servers of the CLIs by itself: at the start, for a new login and now and then. Not in tests, which
+   * look at the servers that were found.
+   */
+  importTools?: boolean
 }
+
+/** How often the settings of the CLIs are looked at again for new MCP servers. */
+const IMPORT_EVERY_MS = 15 * 60_000
 
 /** The last 4 letters of an API key, which the screens show. Never more of it leaves the keychain. */
 const hintOf = (secret: string) => secret.slice(-4)
@@ -98,8 +106,21 @@ export async function startEngine(
   const backups = new Backups(join(dataDir, 'backups'))
   const workspaces = new Workspaces(store, backups, join(dataDir, 'workspaces'), join(dataDir, 'folders'), dataDir)
   const context = new Context(store, join(dataDir, 'context'))
-  // Vecdo's own skills come along for every agent, unless the user turned them off or has one of the same name.
-  const skills = new Skills(userSkills, { linkDir: join(dataDir, 'skills'), off: () => store.getSettings().skillsOff })
+  // The skills of the user's other agents and Vecdo's own come along for every agent, unless the user turned them off
+  // or has one of the same name. One look for each folder of a CLI: logins that share it have the same skills.
+  const skillSources = () => {
+    const looked = new Set<string>()
+    return store.listAccounts().flatMap((account) => {
+      const where = `${account.family}:${account.home ?? ''}`
+      if (account.kind !== 'login' || looked.has(where)) return []
+      looked.add(where)
+      return adapters[account.family].skillFolders?.(account) ?? []
+    })
+  }
+  const skills = new Skills(userSkills, {
+    ...{ linkDir: join(dataDir, 'skills'), off: () => store.getSettings().skillsOff },
+    others: skillSources,
+  })
   const mcp = new McpServers({
     ...{ store, secrets, adapters, openBrowser, guard, folder: join(dataDir, 'mcp') },
     callbackUrl: () => hub.callbackUrl,
@@ -244,6 +265,21 @@ export async function startEngine(
   })
   goingOn.begin()
 
+  // Every agent gets the MCP servers that the user has set up in their CLIs, without a step of the user.
+  const importTools = () =>
+    void mcp.importFound().catch((error) => console.error('The MCP servers of the CLIs could not be brought in', error))
+  const importing = options.importTools ? setInterval(importTools, IMPORT_EVERY_MS) : null
+  if (options.importTools) {
+    importing?.unref()
+    importTools()
+    const logins = new Set(store.listAccounts().map(({ id }) => id))
+    store.onChange((change) => {
+      if (change.kind !== 'account' || logins.has(change.account.id)) return
+      logins.add(change.account.id)
+      importTools()
+    })
+  }
+
   // Apps on this computer read this file to find the engine. Replaced in one step, so nobody reads half of it.
   const file = join(dataDir, 'engine.json')
   writeFileSync(`${file}.new`, JSON.stringify(info), { mode: 0o600 })
@@ -252,6 +288,7 @@ export async function startEngine(
   return {
     ...info,
     async close() {
+      if (importing) clearInterval(importing)
       rmSync(file, { force: true })
       const shells = terminals.closeAll()
       await decider.close()

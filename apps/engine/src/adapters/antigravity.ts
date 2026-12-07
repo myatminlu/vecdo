@@ -10,6 +10,7 @@ import {
   type CliServer,
   CONVERSATION_LOST,
   contextUpdated,
+  type SkillSource,
   type TurnInput,
 } from '../adapter.ts'
 import { cleanEnv, detectCli, findCli } from '../agent-process.ts'
@@ -28,6 +29,8 @@ interface Options {
   rootDir: string
   /** The CLI to start. Found automatically when empty. */
   command?: string[]
+  /** The folder of the user's own Antigravity, where its skills and servers are. `~/.gemini` by default. */
+  home?: string
 }
 
 const STOP_GRACE_MS = 5_000
@@ -118,6 +121,15 @@ export class AntigravityAdapter implements AgentAdapter {
     }
   }
 
+  /** The skills of the user's own Antigravity, which has one login for the whole computer. */
+  skillFolders(): SkillSource[] {
+    return [{ folder: join(this.#home(), 'skills'), from: 'Antigravity' }]
+  }
+
+  #home(): string {
+    return this.#options.home ?? join(homedir(), '.gemini')
+  }
+
   detect() {
     return detectCli('agy', this.#chosen)
   }
@@ -128,7 +140,7 @@ export class AntigravityAdapter implements AgentAdapter {
 
   /** The servers in the settings of the user's own Antigravity, which has one login for the whole computer. */
   async mcpServers(): Promise<CliServer[]> {
-    const settings = readJson(join(homedir(), '.gemini', 'config', 'mcp_config.json'))
+    const settings = readJson(join(this.#home(), 'config', 'mcp_config.json'))
     return serversOf(settings?.mcpServers, null, { sse: 'url' }).filter(({ name }) => name !== HUB_NAME)
   }
 

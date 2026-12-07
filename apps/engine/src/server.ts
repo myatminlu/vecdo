@@ -216,6 +216,7 @@ class Connection implements Viewer {
       'mcp.list': () => mcp.list(),
       'mcp.add': (params) => mcp.add(params),
       'mcp.found': () => mcp.found(),
+      'mcp.importFound': () => mcp.importFound(),
       'mcp.import': ({ servers }) => mcp.import(servers),
       'mcp.login': ({ id }) => mcp.login(id),
       'mcp.trust': ({ id, trusted }) => mcp.trust(id, trusted),

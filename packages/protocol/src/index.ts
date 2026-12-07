@@ -759,8 +759,8 @@ export const Settings = z.object({
   goOnAfterRestart: z.boolean(),
   /** While agents work, or a task waits for a limit, the computer does not go to sleep by itself. */
   keepAwake: z.boolean(),
-  /** The skills Vecdo brings along that the user turned off, by name. */
-  skillsOff: z.array(z.string().min(1)).max(100),
+  /** The skills of Vecdo and of the user's other agents that the user turned off, by name. */
+  skillsOff: z.array(z.string().min(1)).max(1_000),
   /**
    * Who reviews. `null`: the account and the model of the agent that did the work. Another agent reviews better, but it
    * is only used when the user has chosen it.
@@ -1027,10 +1027,13 @@ export const Skill = z.object({
   name: z.string(),
   description: z.string(),
   /**
-   * `builtin`: one that Vecdo brings along. `user`: for all projects, in `~/.agents/skills`. `project`: in
+   * `builtin`: one that Vecdo brings along. `agent`: one of the user's other agents, like in `~/.claude/skills` or a
+   * plugin of Claude Code, which every agent gets as well. `user`: for all projects, in `~/.agents/skills`. `project`: in
    * `.agents/skills` of the repository.
    */
-  scope: z.enum(['builtin', 'user', 'project']),
+  scope: z.enum(['builtin', 'agent', 'user', 'project']),
+  /** Where a skill of another agent comes from, like "Claude Code" or "the vercel plugin of Claude Code". */
+  from: z.string().optional(),
   /** The folder with its `SKILL.md`. */
   path: z.string(),
 })
@@ -1474,6 +1477,12 @@ export const methods = {
   },
   /** The servers the user has set up in their CLIs and not in Vecdo yet. Reads the settings of the CLIs. */
   'mcp.found': { params: z.object({}), result: z.array(FoundMcpServer) },
+  /**
+   * Adds the servers of `mcp.found` that work in every project and in Vecdo, those `suggested`, except those the user has
+   * removed from Vecdo before. The engine does this by itself when it starts, for a new login and now and then; the app
+   * asks when it opens. Gives what it added.
+   */
+  'mcp.importFound': { params: z.object({}), result: z.array(McpServer) },
   /** Adds servers of `mcp.found`, each with the id the client made, with the values of their headers and environment. */
   'mcp.import': {
     params: z.object({

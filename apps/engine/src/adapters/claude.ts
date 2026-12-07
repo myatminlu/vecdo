@@ -34,6 +34,7 @@ import {
   CONVERSATION_LOST,
   contextUpdated,
   type DirectServer,
+  type SkillSource,
   type TurnInput,
 } from '../adapter.ts'
 import { AgentProcess, cleanEnv, detectCli, findCli, runLogin } from '../agent-process.ts'
@@ -200,6 +201,21 @@ export class ClaudeAdapter implements AgentAdapter {
     if (!(await run(['mcp', 'get', name])))
       await run(['mcp', 'add', '--scope', 'user', '--transport', 'http', name, url])
     await runLogin([...this.#command(), 'mcp', 'login', name], env(account))
+  }
+
+  /** The skills of the login, and those of the plugins the user has turned on, each in the version that is installed. */
+  skillFolders(account: Account): SkillSource[] {
+    const home = claudeHome(account)
+    const on = readJson(join(home, 'settings.json'))?.enabledPlugins
+    const installed = readJson(join(home, 'plugins', 'installed_plugins.json'))?.plugins
+    const plugins = Object.entries(on && typeof on === 'object' ? on : {}).flatMap(([id, enabled]) => {
+      // biome-ignore lint/suspicious/noExplicitAny: the format belongs to the CLI and changes between versions
+      const versions: any = installed && typeof installed === 'object' ? (installed as any)[id] : null
+      const path = Array.isArray(versions) ? versions.at(-1)?.installPath : null
+      if (enabled !== true || typeof path !== 'string') return []
+      return [{ folder: join(path, 'skills'), from: `the ${id.split('@')[0]} plugin of Claude Code` }]
+    })
+    return [{ folder: join(home, 'skills'), from: 'Claude Code' }, ...plugins]
   }
 
   detect() {

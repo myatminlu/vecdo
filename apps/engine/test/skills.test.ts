@@ -2,7 +2,10 @@ import { execFileSync } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
 import { mkdirSync, readdirSync, readlinkSync, symlinkSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
+import type { Account } from '@vecdo/protocol'
 import { expect, onTestFinished, test } from 'vitest'
+import { ClaudeAdapter } from '../src/adapters/claude.ts'
+import { CodexAdapter } from '../src/adapters/codex.ts'
 import { echoAdapter } from '../src/adapters/echo.ts'
 import { startEngine } from '../src/engine.ts'
 import { BUILTIN, frontMatter, Skills } from '../src/skills.ts'
@@ -59,6 +62,81 @@ test('Vecdo brings its own skills along: each can be turned off, and one of the 
   off.push('code-quality-check', 'code-implementation')
   expect(skills.folders(repository).builtin).toBeNull()
   expect(skills.list(repository).filter(({ scope }) => scope === 'builtin')).toHaveLength(2)
+})
+
+test("the skills of the user's other agents come along for every agent, before Vecdo's of the same name", () => {
+  const user = temporaryFolder()
+  const linkDir = temporaryFolder()
+  const claude = temporaryFolder()
+  const plugin = temporaryFolder()
+  skill(claude, 'campus')
+  skill(claude, 'bug-fixing') // like one of Vecdo's own: the user's other agent wins
+  skill(plugin, 'figma-use')
+  skill(plugin, 'campus') // the same name again: the first folder wins
+  const off: string[] = []
+  const others = [
+    { folder: claude, from: 'Claude Code' },
+    { folder: plugin, from: 'the figma plugin of Claude Code' },
+    { folder: join(claude, 'missing'), from: 'Codex' },
+  ]
+  const skills = new Skills(user, { linkDir, off: () => off, others: () => others })
+  expect(skills.list(null).map(({ name, scope, from }) => [name, scope, from ?? null])).toEqual([
+    ['bug-fixing', 'agent', 'Claude Code'],
+    ['campus', 'agent', 'Claude Code'],
+    ['code-implementation', 'builtin', null],
+    ['code-quality-check', 'builtin', null],
+    ['decision-making', 'builtin', null],
+    ['figma-use', 'agent', 'the figma plugin of Claude Code'],
+  ])
+  const given = () => {
+    const folder = skills.folders(temporaryFolder()).builtin ?? ''
+    return readdirSync(folder)
+      .sort()
+      .map((name) => [name, readlinkSync(join(folder, name))])
+  }
+  expect(given()).toEqual([
+    ['bug-fixing', join(claude, 'bug-fixing')],
+    ['campus', join(claude, 'campus')],
+    ['code-implementation', join(BUILTIN, 'code-implementation')],
+    ['code-quality-check', join(BUILTIN, 'code-quality-check')],
+    ['decision-making', join(BUILTIN, 'decision-making')],
+    ['figma-use', join(plugin, 'figma-use')],
+  ])
+  // Turned off, or the user has their own of the same name: agents do not get it from here.
+  off.push('figma-use')
+  skill(user, 'campus')
+  expect(given().map(([name]) => name)).toEqual([
+    'bug-fixing',
+    'code-implementation',
+    'code-quality-check',
+    'decision-making',
+  ])
+})
+
+test('each CLI says where it keeps skills: Claude Code also those of the plugins that are on', () => {
+  const home = temporaryFolder()
+  const figma = join(home, 'plugins/cache/official/figma/2.0.0')
+  writeFileSync(
+    join(home, 'settings.json'),
+    JSON.stringify({ enabledPlugins: { 'figma@official': true, 'vercel@official': false, 'gone@official': true } }),
+  )
+  mkdirSync(join(home, 'plugins'), { recursive: true })
+  writeFileSync(
+    join(home, 'plugins/installed_plugins.json'),
+    JSON.stringify({
+      version: 2,
+      plugins: { 'figma@official': [{ installPath: figma }], 'vercel@official': [{ installPath: join(home, 'v') }] },
+    }),
+  )
+  const claude = new ClaudeAdapter({ guard: (command) => command, historyDir: home, linkDir: home })
+  expect(claude.skillFolders({ family: 'claude', home, kind: 'login' } as Account)).toEqual([
+    { folder: join(home, 'skills'), from: 'Claude Code' },
+    { folder: join(figma, 'skills'), from: 'the figma plugin of Claude Code' },
+  ])
+  const codex = new CodexAdapter({ guard: (command) => command })
+  expect(codex.skillFolders({ family: 'codex', home, kind: 'login' } as Account)).toEqual([
+    { folder: join(home, 'skills'), from: 'Codex' },
+  ])
 })
 
 test('the skills of the user and of a project, where a project skill wins', () => {

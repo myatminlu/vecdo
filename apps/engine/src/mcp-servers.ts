@@ -1,4 +1,4 @@
-import { createHash, randomBytes } from 'node:crypto'
+import { createHash, randomBytes, randomUUID } from 'node:crypto'
 import { mkdirSync, statSync } from 'node:fs'
 import { rm } from 'node:fs/promises'
 import { isAbsolute, join, resolve } from 'node:path'
@@ -129,6 +129,8 @@ export class McpServers {
   /** Sign-ins that wait for the browser, by their `state`. */
   readonly #logins = new Map<string, { resolve(code: string): void; reject(error: Error): void }>()
   readonly #changeListeners = new Set<(change: Change) => void>()
+  /** The automatic import that runs now, which another one joins, so that nothing is added twice. */
+  #importing: Promise<McpServer[]> | null = null
   /** Goes up when a server is added or removed. */
   version = 0
 
@@ -171,6 +173,7 @@ export class McpServers {
   }
 
   async add(params: Params<'mcp.add'>): Promise<McpServer> {
+    this.#options.store.rememberMcpRemoved(mcpFingerprint({ command: params.command, url: params.url }), false)
     const server = await this.#add(params)
     if (!isDirect(server.url)) await this.#connect(server).catch(() => {}) // the description says what went wrong
     return this.#describe(server)
@@ -208,8 +211,28 @@ export class McpServers {
     return (await this.#found()).map(({ server: _, ...found }) => found)
   }
 
-  /** Adds servers the user has set up in their CLIs. They connect in the background, so that one slow one holds up none. */
-  async import(chosen: { key: string; id: string }[]): Promise<McpServer[]> {
+  /**
+   * Adds by itself the servers of the CLIs that work in every project and in Vecdo, so that every agent has the tools of
+   * this computer without a step of the user. One that the user removed stays out, until they add it again themselves.
+   */
+  importFound(): Promise<McpServer[]> {
+    this.#importing ??= (async () => {
+      const removed = new Set(this.#options.store.removedMcpServers())
+      const chosen = (await this.#found())
+        .filter(({ suggested, server }) => suggested && !removed.has(mcpFingerprint(server)))
+        .map(({ key }) => ({ key, id: randomUUID() }))
+      return chosen.length > 0 ? this.import(chosen, false) : []
+    })().finally(() => {
+      this.#importing = null
+    })
+    return this.#importing
+  }
+
+  /**
+   * Adds servers the user has set up in their CLIs. They connect in the background, so that one slow one holds up none.
+   * `chosen`: the user chose them, so one they removed before is no longer kept out.
+   */
+  async import(chosen: { key: string; id: string }[], byUser = true): Promise<McpServer[]> {
     const found = await this.#found()
     const added: McpServer[] = []
     for (const { key, id } of chosen) {
@@ -220,6 +243,7 @@ export class McpServers {
       }
       const one = found.find((server) => server.key === key)
       if (!one) throw new RequestError('not_found', 'This server is not in the settings of a CLI any more')
+      if (byUser) this.#options.store.rememberMcpRemoved(mcpFingerprint(one.server), false)
       const { command, url, headers, env } = one.server
       const server = await this.#add({
         ...{ id, name: this.#freeName(one.name), headers, env },
@@ -283,6 +307,8 @@ export class McpServers {
 
   async remove(id: string): Promise<void> {
     const server = this.#options.store.getMcpServer(id)
+    // So that the automatic import does not bring it back from the settings of a CLI.
+    this.#options.store.rememberMcpRemoved(mcpFingerprint(server), true)
     await this.#disconnect(server.id)
     this.#live.delete(server.id)
     this.#options.store.removeMcpServer(server.id)
@@ -556,6 +582,10 @@ const ownAppNote = (cli: string) => `It belongs to the app of ${cli} and may wor
 
 /** An address without the slash at its end, which does not make another server. */
 const plainUrl = (url: string | null) => url?.replace(/\/+$/, '') ?? null
+
+/** What a server is, its address or its program, the same for one of a CLI and the one it became in Vecdo. */
+export const mcpFingerprint = ({ command, url }: { command?: string[] | null; url?: string | null }) =>
+  command ? JSON.stringify(command) : (plainUrl(url ?? null) ?? '')
 
 /** Whether a server in the hub is the same as one of a CLI: the same address, or the same program. */
 const sameServer = (known: StoredMcpServer, server: CliServer) =>
