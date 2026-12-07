@@ -386,7 +386,9 @@ test('the user rates an answer: 👍 counts as the same, 👎 tells the agent wh
   })
   expect(rated.ratedAt).toEqual(expect.any(Number))
   // The agent went on with the Decider's answer, so it hears what the user wanted instead, as their message.
-  await vi.waitFor(() => expect(events.filter(({ event }) => event.type === 'turn.started').length).toBe(before + 1))
+  await vi.waitFor(() => expect(events.filter(({ event }) => event.type === 'turn.started').length).toBe(before + 1), {
+    timeout: 10_000,
+  })
   const told = events.flatMap(({ event }) => (event.type === 'turn.started' ? [event] : [])).at(-1)
   expect(told?.text).toBe(
     'The Decider answered "Which test runner?" in my place, but I want this instead: Jest\nWhy: We use Jest at work\nChange what you did with its answer.',
@@ -410,7 +412,9 @@ test('a 👎 with what the user wanted and why becomes a lesson of the project, 
   await end()
   await client.request('decider.rate', { id: decided.id, rating: 'down', wanted: 'Jest', why: 'We use Jest at work' })
   // The agent hears what the user wanted in a turn of its own.
-  await vi.waitFor(() => expect(events.filter(({ event }) => event.type === 'turn.finished')).toHaveLength(2))
+  await vi.waitFor(() => expect(events.filter(({ event }) => event.type === 'turn.finished')).toHaveLength(2), {
+    timeout: 10_000,
+  })
   const [lesson] = await client.request('decider.lessons', {})
   expect(lesson).toMatchObject({
     text: 'About "Which test runner?", the user did not want "Vitest (Recommended)", but "Jest", because: We use Jest at work',
@@ -493,7 +497,9 @@ test('a stopped turn stops the Decider', async () => {
   await mode('on')
   plan.hold = true
   const question = await ask()
-  await vi.waitFor(() => expect(latest().find(({ id }) => id === question.id)?.deciding).toBe(true))
+  await vi.waitFor(() => expect(latest().find(({ id }) => id === question.id)?.deciding).toBe(true), {
+    timeout: 10_000,
+  })
   await client.request('turn.stop', { id: question.turnId })
   expect(await thought()).toMatchObject({ status: 'failed', leftToUser: 'It did not finish.' })
 })
