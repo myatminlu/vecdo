@@ -1,4 +1,4 @@
-import { randomUUID } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
 import { existsSync } from 'node:fs'
 import { basename, dirname, isAbsolute, join, resolve } from 'node:path'
 import type { CallToolResult, Tool } from '@modelcontextprotocol/server'
@@ -14,18 +14,21 @@ import {
   type Turn,
   type Workspace,
 } from '@vecdo/protocol'
+import type { Context } from './context.ts'
 import type { Decisions } from './decisions.ts'
 import { repositoryComing, repositoryOpened, TASK_TOOLS } from './instructions.ts'
 import { conversation } from './reports.ts'
 import type { Runner } from './runner.ts'
 import type { Store } from './store.ts'
-import type { Workspaces } from './workspaces.ts'
+import { slug, type Workspaces } from './workspaces.ts'
 
 /** What an agent may choose for a task it starts. Ultracode starts many agents, so only the user turns it on. */
 const AGENT_EFFORTS = Effort.options.filter((effort) => effort !== 'ultracode')
 
 /** At most this many tasks start at once with new_tasks. */
 const MOST_AT_ONCE = 10
+/** The longest page an agent can show, in letters: a page, not a whole site. */
+const MOST_ARTIFACT = 2_000_000
 
 /** The turn that uses a tool, and its project. */
 export interface Caller {
@@ -101,6 +104,22 @@ const DEFINED: (Omit<Tool, 'description'> & { name: keyof typeof TASK_TOOLS })[]
       required: ['tasks'],
     },
     annotations: CHANGES,
+  },
+  {
+    name: 'show_artifact',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        title: words('What the page is, like "Plan of the checkout"'),
+        html: words('A whole HTML page, with its CSS and JavaScript inside it'),
+        markdown: words('Or Markdown, when no HTML is given'),
+        name: words(
+          'Lowercase letters, digits and dashes. The same name again replaces the page. Without it, from the title',
+        ),
+      },
+      required: ['title'],
+    },
+    annotations: READS,
   },
   {
     name: 'message_task',
@@ -207,12 +226,14 @@ export class TaskTools {
   readonly #workspaces: Workspaces
   readonly #runner: Runner
   readonly #decisions: Decisions
+  readonly #context: Context
 
-  constructor(parts: { store: Store; workspaces: Workspaces; runner: Runner; decisions: Decisions }) {
+  constructor(parts: { store: Store; workspaces: Workspaces; runner: Runner; decisions: Decisions; context: Context }) {
     this.#store = parts.store
     this.#workspaces = parts.workspaces
     this.#runner = parts.runner
     this.#decisions = parts.decisions
+    this.#context = parts.context
   }
 
   has(name: string): boolean {
@@ -242,6 +263,8 @@ export class TaskTools {
         })
       case 'new_tasks':
         return this.#newTasks(caller, args.tasks, text('project'), text('from'))
+      case 'show_artifact':
+        return this.#showArtifact(caller, text('title'), text('name'), args.html, args.markdown)
       case 'message_task':
         return this.#message(caller, this.#other(caller, text('task')), text('message'))
       case 'stop_task':
@@ -476,6 +499,23 @@ export class TaskTools {
     if (!folder) throw new Refused(`${name} could not get a folder for this task.`)
     this.#runner.goOnAfter(caller.turn.id, repositoryOpened(name, folder.path, folder.branch))
     return repositoryComing(name, folder.path, folder.branch)
+  }
+
+  /**
+   * A page in the chat that opens beside it, kept in the notes of the project, where every agent of the project can
+   * read it. It changes nothing of the user's, so nobody is asked.
+   */
+  #showArtifact(caller: Caller, title: string, wanted: string, html: unknown, markdown: unknown): string {
+    if (!title) throw new Refused('Say what the page is, with title.')
+    const kind = typeof html === 'string' && html.trim() ? 'html' : 'markdown'
+    const text = kind === 'html' ? (html as string) : typeof markdown === 'string' ? markdown : ''
+    if (!text.trim()) throw new Refused('Give the page as html, or as markdown.')
+    if (text.length > MOST_ARTIFACT) throw new Refused(`The page is too long, at most ${MOST_ARTIFACT} letters.`)
+    // A title in another script, like Burmese, has no letters for a name: its own short hash keeps it apart.
+    const name = slug(wanted || title, '') || `page-${createHash('sha256').update(title).digest('hex').slice(0, 8)}`
+    const file = this.#context.saveArtifact(caller.projectId, name, kind, text)
+    this.#store.append(caller.turn, { type: 'artifact', name, title: title.slice(0, 200), kind })
+    return `The user sees the page "${title}" in the chat now. Agents of this project can read it in the notes: .context/project/${file}.`
   }
 
   /** The folder of a project or of a task on another branch, after the user has read what that does. */

@@ -1,4 +1,4 @@
-import type { Account, Attachment, DeciderRun } from '@vecdo/protocol'
+import type { Account, ArtifactKind, Attachment, DeciderRun } from '@vecdo/protocol'
 import { useEffect, useRef, useState } from 'react'
 import iconAgents from '../assets/icon-agents.svg'
 import iconChevronRight from '../assets/icon-chevron-right-12.svg'
@@ -37,6 +37,7 @@ export function Conversation({
   onRun,
   readAttachment,
   decider,
+  onArtifact,
 }: {
   blocks: Block[]
   nameOf: NameOf
@@ -52,6 +53,8 @@ export function Conversation({
   readAttachment?: (id: string) => Promise<{ mediaType: string; data: string }>
   /** What the Decider thought in this chat, and how the user rates it. */
   decider?: { chatId: string; runs: DeciderRun[]; onRate: Rate }
+  /** Opens a page that the agent showed, beside the chat. */
+  onArtifact?: (artifact: { name: string; title: string; kind: ArtifactKind }) => void
 }) {
   const [opened, setOpened] = useState<Set<string>>(new Set())
   const toggle = (key: string) => {
@@ -108,6 +111,25 @@ export function Conversation({
               </div>
             )
           }
+          case 'artifact':
+            return (
+              <button
+                key={block.key}
+                type="button"
+                className={styles.artifact}
+                title="Open it beside the chat"
+                onClick={() => onArtifact?.(block)}
+              >
+                <span className={styles.artifactIcon}>
+                  <Icon src={iconFile} size={14} />
+                </span>
+                <span className={styles.artifactText}>
+                  <span className={styles.artifactTitle}>{block.title}</span>
+                  <span className={styles.artifactKind}>{block.kind === 'html' ? 'Page' : 'Document'}</span>
+                </span>
+                <span className={styles.artifactOpen}>Open</span>
+              </button>
+            )
           case 'worked':
             return (
               <p key={block.key} className={styles.worked}>

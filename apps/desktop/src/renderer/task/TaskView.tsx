@@ -14,7 +14,7 @@ import type { Rate } from '../decider/Rating.tsx'
 import { bridge } from '../engine.ts'
 import { modelName, usageLeft } from '../new-conversation/plan.ts'
 import { DiffView } from '../panel/DiffView.tsx'
-import { fileKey, foldersOf, isSameFile, lastName, type TaskFile } from '../panel/files.ts'
+import { artifactTab, fileKey, foldersOf, isSameFile, lastName, type TaskFile } from '../panel/files.ts'
 import { ToolPanel } from '../panel/ToolPanel.tsx'
 import { type PanelState, showTool } from '../panel/tools.ts'
 import { Slide } from '../parts/Slide.tsx'
@@ -22,6 +22,7 @@ import { ViewTab } from '../parts/ViewTab.tsx'
 import type { Task } from '../shell/plan.ts'
 import { shortcutOf } from '../shell/shortcuts.ts'
 import { type EngineData, type EngineState, useChatEvents } from '../state/engine-state.ts'
+import { ArtifactView } from './ArtifactView.tsx'
 import { Conversation, type NameOf } from './Conversation.tsx'
 import { DecisionCard } from './DecisionCard.tsx'
 import styles from './TaskView.module.css'
@@ -251,16 +252,31 @@ export function TaskView({
                 <ViewTab
                   key={fileKey(file)}
                   icon={iconFile}
-                  name={lastName(file.path)}
+                  name={file.artifact?.title ?? lastName(file.path)}
                   selected={isSameFile(shownFile, file)}
-                  title={file.repository ? `${file.path} in ${lastName(file.repository)}` : file.path}
+                  title={
+                    file.artifact
+                      ? file.artifact.title
+                      : file.repository
+                        ? `${file.path} in ${lastName(file.repository)}`
+                        : file.path
+                  }
                   onSelect={() => setShownFile(file)}
                   onClose={() => closeFile(file)}
                 />
               ))}
             </div>
           )}
-          {shownFile !== null && (
+          {shownFile?.artifact && (
+            <ArtifactView
+              state={state}
+              projectId={task.workspace.projectId}
+              name={shownFile.artifact.name}
+              title={shownFile.artifact.title}
+              kind={shownFile.artifact.kind}
+            />
+          )}
+          {shownFile !== null && !shownFile.artifact && (
             <DiffView
               state={state}
               workspaceId={task.workspace.id}
@@ -291,6 +307,7 @@ export function TaskView({
               onRun={runInTerminal}
               readAttachment={readAttachment}
               decider={{ chatId: chat.id, runs: data.deciderRuns, onRate: rate }}
+              onArtifact={(artifact) => openFile(artifactTab(artifact))}
             />
             {readProblem && <p className={styles.problem}>{readProblem}</p>}
           </div>

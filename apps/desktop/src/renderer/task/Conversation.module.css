@@ -425,3 +425,66 @@
   height: 1px;
   background: var(--line-card);
 }
+
+/* A page that the agent showed: a card in the chat that opens it beside the chat. */
+.artifact {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  width: min(100%, 440px);
+  padding: 10px 14px 10px 10px;
+  border: 1px solid var(--line-card);
+  border-radius: 12px;
+  background: var(--bg-raised);
+  text-align: left;
+  animation: vecdo-rise var(--motion) var(--ease-out);
+  transition:
+    background-color var(--motion-fast) ease,
+    border-color var(--motion-fast) ease;
+}
+
+.artifact:hover {
+  border-color: var(--line-focus);
+  background: color-mix(in srgb, var(--bg-control) 70%, var(--bg-raised));
+}
+
+.artifact:focus-visible {
+  outline: 2px solid var(--line-focus);
+  outline-offset: 2px;
+}
+
+.artifactIcon {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 36px;
+  height: 36px;
+  border-radius: 9px;
+  background: var(--bg-control);
+}
+
+.artifactText {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.artifactTitle {
+  composes: uiMedium main cut from "../type.module.css";
+}
+
+.artifactKind {
+  composes: meta quiet from "../type.module.css";
+}
+
+.artifactOpen {
+  composes: ui soft from "../type.module.css";
+  flex: none;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .artifact {
+    animation: none;
+  }
+}

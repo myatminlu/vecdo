@@ -1,0 +1,74 @@
+import type { ArtifactKind } from '@vecdo/protocol'
+import { useEffect, useState } from 'react'
+import type { EngineState } from '../state/engine-state.ts'
+import styles from './ArtifactView.module.css'
+import { framed } from './artifact.ts'
+import { Markdown } from './Markdown.tsx'
+
+const messageOf = (error: unknown) => (error instanceof Error ? error.message : String(error))
+
+/**
+ * Artifact: a page that an agent showed, beside the chat. HTML in a frame of its own that reaches nothing outside of
+ * it, Markdown like an answer. It is read from the notes of the project, where every agent of it can read it too.
+ */
+export function ArtifactView({
+  state,
+  projectId,
+  name,
+  title,
+  kind,
+}: {
+  state: EngineState
+  projectId: string
+  name: string
+  title: string
+  kind: ArtifactKind
+}) {
+  const [page, setPage] = useState<{ kind: ArtifactKind; text: string } | null>(null)
+  const [problem, setProblem] = useState<string | null>(null)
+  const [copied, setCopied] = useState(false)
+
+  // biome-ignore lint/correctness/useExhaustiveDependencies: a page shown again under the same name is read again
+  useEffect(() => {
+    let gone = false
+    setProblem(null)
+    state.client.request('artifact.read', { projectId, name }).then(
+      (found) => !gone && setPage(found),
+      (error: unknown) => !gone && setProblem(messageOf(error)),
+    )
+    return () => {
+      gone = true
+    }
+  }, [state, projectId, name, kind, title])
+
+  const copy = () => {
+    if (!page) return
+    void navigator.clipboard.writeText(page.text).then(() => {
+      setCopied(true)
+      setTimeout(() => setCopied(false), 1500)
+    })
+  }
+
+  return (
+    <div className={styles.view}>
+      <div className={styles.bar}>
+        <span className={styles.title}>{title}</span>
+        <span className={styles.kind}>{kind === 'html' ? 'Page' : 'Document'}</span>
+        <span className={styles.space} />
+        <button type="button" className={styles.action} disabled={!page} onClick={copy}>
+          {copied ? 'Copied' : kind === 'html' ? 'Copy the HTML' : 'Copy the Markdown'}
+        </button>
+      </div>
+      {problem && <p className={styles.problem}>{problem}</p>}
+      {page?.kind === 'html' && (
+        <iframe className={styles.frame} title={title} sandbox="allow-scripts" srcDoc={framed(page.text)} />
+      )}
+      {page?.kind === 'markdown' && (
+        <div className={styles.document}>
+          <Markdown text={page.text} />
+        </div>
+      )}
+      {!page && !problem && <p className={styles.note}>Opening the page…</p>}
+    </div>
+  )
+}

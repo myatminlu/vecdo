@@ -1,4 +1,4 @@
-import type { FileEntry } from '@vecdo/protocol'
+import type { ArtifactKind, FileEntry } from '@vecdo/protocol'
 
 // The file tree of the tool panel, without React, so that tests can check it.
 
@@ -58,7 +58,16 @@ export interface TaskFile {
   /** `null` for the task's own folder. */
   repository: string | null
   path: string
+  /** A page that an agent showed, opened beside the chat like a file. Its path is `artifact:` and its name. */
+  artifact?: { name: string; title: string; kind: ArtifactKind }
 }
+
+/** The tab of a page that an agent showed. */
+export const artifactTab = (artifact: { name: string; title: string; kind: ArtifactKind }): TaskFile => ({
+  repository: null,
+  path: `artifact:${artifact.name}`,
+  artifact,
+})
 
 /** Whether two files of a task are the same one. */
 export const isSameFile = (a: TaskFile | null, b: TaskFile | null) =>

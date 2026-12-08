@@ -76,11 +76,7 @@ export function KeepAccounts({
                 <Tile name={account.label} family={account.family} />
                 <span className={styles.name}>{account.label}</span>
                 <span className={styles.email}>
-                  {kept !== undefined
-                    ? kept
-                    : account.info?.email
-                      ? `The terminal is ${account.info.email} now`
-                      : 'The terminal is not signed in'}
+                  {kept !== undefined ? kept : account.info?.email ? `Now ${account.info.email}` : 'Not signed in now'}
                 </span>
                 {kept !== undefined ? (
                   <span className={styles.state}>Kept</span>

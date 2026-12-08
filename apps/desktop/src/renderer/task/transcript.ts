@@ -1,4 +1,11 @@
-import { type About, type Attachment, type ChatEvent, goesOnAt, type ToolKind } from '@vecdo/protocol'
+import {
+  type About,
+  type ArtifactKind,
+  type Attachment,
+  type ChatEvent,
+  goesOnAt,
+  type ToolKind,
+} from '@vecdo/protocol'
 
 // What the chat of a task shows, from its stored events. No React here, so that tests can check it.
 
@@ -55,6 +62,8 @@ export type Block =
   | { type: 'answer'; key: string; decisionId: string; question: string; answer: string; at: number }
   /** How long a turn worked, after it finished. */
   | { type: 'worked'; key: string; ms: number }
+  /** A page that the agent showed, which opens beside the chat. */
+  | { type: 'artifact'; key: string; name: string; title: string; kind: ArtifactKind }
   /** Message / Note: a quiet line from Vecdo. */
   | {
       type: 'note'
@@ -170,6 +179,9 @@ export function transcript(events: ChatEvent[]): Block[] {
         break
       case 'notice':
         note(key, { kind: 'notice', text: event.text })
+        break
+      case 'artifact':
+        blocks.push({ type: 'artifact', key, name: event.name, title: event.title, kind: event.kind })
         break
       case 'turn.waits':
         note(key, { kind: 'notice', text: goesOnAt(event.until) })
