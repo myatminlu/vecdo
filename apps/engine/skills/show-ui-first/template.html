@@ -31,7 +31,7 @@
   .page { min-height: 100%; display: flex; flex-direction: column; gap: 12px; padding: 16px 18px; }
   header { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
   h1 { flex: 1; min-width: 220px; font: 600 15px/22px var(--font); }
-  .seg { display: flex; padding: 2px; border: 1px solid var(--line); border-radius: 9px; }
+  .seg { display: flex; min-width: 0; margin: 0; padding: 2px; border: 1px solid var(--line); border-radius: 9px; }
   .seg button { display: flex; align-items: center; gap: 6px; padding: 3px 10px; border: 0; border-radius: 7px; background: none; color: var(--quiet); font-weight: 500; font-size: 12px; }
   .seg button[aria-pressed="true"] { background: var(--control); color: var(--text); }
   .n { font-weight: 600; font-variant-numeric: tabular-nums; }
@@ -66,20 +66,20 @@
   <header>
     <h1>Orders list — 3 designs</h1>
     <!-- The options: numbered and named, the recommended one marked. Add "0 Now" when something that exists changes. -->
-    <div class="seg" role="group" aria-label="Option" id="options">
+    <fieldset class="seg" aria-label="Option" id="options">
       <button type="button" aria-pressed="true" data-option="1"><span class="n">1</span>Rows<span class="recommended">Recommended</span></button>
       <button type="button" aria-pressed="false" data-option="2"><span class="n">2</span>Cards</button>
       <button type="button" aria-pressed="false" data-option="3"><span class="n">3</span>Table</button>
-    </div>
+    </fieldset>
     <!-- The states the choice depends on. -->
-    <div class="seg" role="group" aria-label="Content" id="content">
+    <fieldset class="seg" aria-label="Content" id="content">
       <button type="button" aria-pressed="true" data-content="full">Orders</button>
       <button type="button" aria-pressed="false" data-content="empty">Empty</button>
-    </div>
-    <div class="seg" role="group" aria-label="Width" id="width">
+    </fieldset>
+    <fieldset class="seg" aria-label="Width" id="width">
       <button type="button" aria-pressed="true" data-width="wide">Wide</button>
       <button type="button" aria-pressed="false" data-width="narrow">Narrow</button>
-    </div>
+    </fieldset>
   </header>
   <p class="about"><b id="name"></b><span id="what"></span></p>
 
