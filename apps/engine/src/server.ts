@@ -211,6 +211,7 @@ class Connection implements Viewer {
       'chat.watch': (params) => this.#watch(params),
       'turn.start': (params) => runner.start(params),
       'attachment.read': ({ id }) => attachments.read(id),
+      'folder.describe': ({ path }) => runner.describeFolder(path),
       'turn.stop': ({ id }) => runner.stop(id, 'user'),
       'turn.undo': ({ id }) => runner.undo(id),
       'context.read': (params) => context.read(params),

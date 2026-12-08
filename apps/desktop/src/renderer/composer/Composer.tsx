@@ -1,4 +1,4 @@
-import { type Account, type Chat, LOW_LEFT, type Settings } from '@vecdo/protocol'
+import { type Account, type Chat, LOW_LEFT, type Settings, type SharedFolder } from '@vecdo/protocol'
 import { type KeyboardEvent, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import iconArrowUp from '../assets/icon-arrow-up.svg'
 import iconChevronDown from '../assets/icon-chevron-down.svg'
@@ -8,8 +8,10 @@ import iconFolder from '../assets/icon-folder-14.svg'
 import iconPlus from '../assets/icon-plus-14.svg'
 import iconSkill from '../assets/icon-skills.svg'
 import iconCommand from '../assets/icon-terminal-14.svg'
+import { bridge } from '../engine.ts'
+import { Menu } from '../parts/Menu.tsx'
 import { Icon, Tile } from '../parts/parts.tsx'
-import { type Draft, sizeOf } from './attachments.ts'
+import { type Draft, folderSummary, sizeOf } from './attachments.ts'
 import styles from './Composer.module.css'
 import { type Choice, pickModel, shownModels } from './choice.ts'
 import { rememberedEffort } from './efforts.ts'
@@ -109,6 +111,16 @@ export interface ComposerProps {
   reference?: { label: string; onRemove: () => void }
   /** The files of the message: added with +, by pasting, or by dropping them on the composer. */
   files?: { drafts: Draft[]; onAdd: (files: File[]) => void; onRemove: (id: string) => void }
+  /**
+   * The folders of the message, which its agent reads where they are: added with + or by dropping them on the
+   * composer, as the owner chose on 2026-12-08.
+   */
+  folders?: {
+    list: SharedFolder[]
+    onAdd: (paths: string[]) => void
+    onRemove: (path: string) => void
+    onPick: () => void
+  }
   /** What "/" and "@" offer. Without it they are only letters. */
   mentions?: Mentions
   /** In a main chat: to whom the message goes, the main chat or one of its tasks, chosen from a menu. */
@@ -138,11 +150,14 @@ export function Composer({
   limits,
   reference,
   files,
+  folders,
   mentions,
   to,
 }: ComposerProps) {
   const input = useRef<HTMLTextAreaElement>(null)
   const filePicker = useRef<HTMLInputElement>(null)
+  const addButton = useRef<HTMLButtonElement>(null)
+  const [adding, setAdding] = useState(false)
   const [dropping, setDropping] = useState(false)
   const low = lowProp ?? (left !== null && left <= LOW_LEFT)
   const accountButton = useRef<HTMLButtonElement>(null)
@@ -280,12 +295,41 @@ export function Composer({
         setDropping(false)
         if (!files || event.dataTransfer.files.length === 0) return
         event.preventDefault()
-        files.onAdd([...event.dataTransfer.files])
+        // A folder comes as a file too: it is added as a folder, which its agent reads where it is.
+        const dropped: File[] = []
+        const paths: string[] = []
+        for (const item of event.dataTransfer.items) {
+          const file = item.kind === 'file' ? item.getAsFile() : null
+          if (!file) continue
+          if (folders && bridge && item.webkitGetAsEntry()?.isDirectory) paths.push(bridge.pathOf(file))
+          else dropped.push(file)
+        }
+        if (paths.length > 0) folders?.onAdd(paths)
+        if (dropped.length > 0) files.onAdd(dropped)
       }}
     >
-      {files && files.drafts.length > 0 && (
+      {((files && files.drafts.length > 0) || (folders && folders.list.length > 0)) && (
         <ul className={styles.drafts} aria-label="Files of the message">
-          {files.drafts.map((draft) => (
+          {folders?.list.map((folder) => (
+            <li key={folder.path} className={styles.draft} title={folder.path}>
+              <span className={styles.draftFolder}>
+                <Icon src={iconFolder} size={14} />
+                <span className={styles.draftText}>
+                  <span className={styles.draftName}>{folder.name}</span>
+                  <span className={styles.draftMeta}>{folderSummary(folder)} · read where it is</span>
+                </span>
+              </span>
+              <button
+                type="button"
+                className={styles.draftRemove}
+                aria-label={`Remove ${folder.name}`}
+                onClick={() => folders.onRemove(folder.path)}
+              >
+                <Icon src={iconRemove} size={12} />
+              </button>
+            </li>
+          ))}
+          {files?.drafts.map((draft) => (
             <li key={draft.id} className={styles.draft} title={`${draft.name}, ${sizeOf(draft.size)}`}>
               {draft.preview ? (
                 <img className={styles.draftPicture} src={draft.preview} alt={draft.name} />
@@ -299,7 +343,7 @@ export function Composer({
                 type="button"
                 className={styles.draftRemove}
                 aria-label={`Remove ${draft.name}`}
-                onClick={() => files.onRemove(draft.id)}
+                onClick={() => files?.onRemove(draft.id)}
               >
                 <Icon src={iconRemove} size={12} />
               </button>
@@ -387,15 +431,55 @@ export function Composer({
       </div>
       <div className={styles.controls}>
         <button
+          ref={addButton}
           type="button"
           className={styles.add}
-          aria-label="Add files"
-          title={files ? 'Add files or pictures. You can also paste or drop them here.' : 'Adding files comes later'}
+          aria-label={folders ? 'Add files or a folder' : 'Add files'}
+          aria-haspopup={folders ? 'menu' : undefined}
+          title={
+            files
+              ? `Add files or pictures${folders ? ', or a folder' : ''}. You can also drop them here.`
+              : 'Adding files comes later'
+          }
           disabled={!files}
-          onClick={() => filePicker.current?.click()}
+          onClick={() => (folders ? setAdding(!adding) : filePicker.current?.click())}
         >
           <Icon src={iconPlus} size={14} />
         </button>
+        {adding && folders && (
+          <Menu
+            anchor={addButton}
+            width={300}
+            sections={[
+              {
+                key: 'add',
+                searched: false,
+                rows: [
+                  {
+                    key: 'files',
+                    icon: iconFile,
+                    name: 'Add files or pictures',
+                    onPick: () => {
+                      setAdding(false)
+                      filePicker.current?.click()
+                    },
+                  },
+                  {
+                    key: 'folder',
+                    icon: iconFolder,
+                    name: 'Add a folder…',
+                    detail: 'Read where it is',
+                    onPick: () => {
+                      setAdding(false)
+                      folders.onPick()
+                    },
+                  },
+                ],
+              },
+            ]}
+            onClose={() => setAdding(false)}
+          />
+        )}
         <input
           ref={filePicker}
           type="file"

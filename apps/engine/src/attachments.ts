@@ -1,5 +1,6 @@
-import { mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs'
-import { basename, join } from 'node:path'
+import { randomUUID } from 'node:crypto'
+import { copyFileSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs'
+import { basename, extname, join } from 'node:path'
 import {
   ATTACHMENT_BYTES,
   type Attachment,
@@ -43,6 +44,24 @@ export class Attachments {
     })
   }
 
+  /**
+   * Keeps a copy of a file that an agent shows the user, like a screenshot of the app it tested, so that the chat still
+   * has it when the agent's file is gone.
+   */
+  keepFile(path: string): Kept {
+    const kind = statSync(path, { throwIfNoEntry: false })
+    if (!kind?.isFile()) throw new RequestError('not_found', `No file ${path}`)
+    if (kind.size > SHOWN_BYTES) throw new RequestError('invalid', `${basename(path)} is larger than 50 MB`)
+    const id = randomUUID()
+    const name = safeName(basename(path))
+    const mediaType = mediaTypeOf(name)
+    const folder = join(this.#root, id)
+    mkdirSync(folder, { recursive: true, mode: 0o700 })
+    copyFileSync(path, join(folder, name))
+    writeFileSync(join(folder, TYPE_FILE), mediaType, { mode: 0o600 })
+    return { id, name, mediaType, size: kind.size, path: join(folder, name) }
+  }
+
   /** Where a kept file is, for a message whose agent did not get it before. */
   pathOf({ id, name }: Pick<Attachment, 'id' | 'name'>): string {
     return join(this.#root, basename(id), safeName(name))
@@ -62,6 +81,41 @@ export class Attachments {
     } catch {}
     return { name: file, mediaType, data: readFileSync(join(folder, file)).toString('base64') }
   }
+}
+
+/** At most this big is a file that an agent shows, like a short video of the app. */
+const SHOWN_BYTES = 50 * 1024 * 1024
+
+/** The media type of a file by its name, for the chat to show it the right way. */
+export function mediaTypeOf(name: string): string {
+  return MEDIA_TYPES[extname(name).slice(1).toLowerCase()] ?? 'application/octet-stream'
+}
+
+const MEDIA_TYPES: Record<string, string> = {
+  png: 'image/png',
+  jpg: 'image/jpeg',
+  jpeg: 'image/jpeg',
+  gif: 'image/gif',
+  webp: 'image/webp',
+  svg: 'image/svg+xml',
+  mp4: 'video/mp4',
+  m4v: 'video/mp4',
+  mov: 'video/quicktime',
+  webm: 'video/webm',
+  mp3: 'audio/mpeg',
+  m4a: 'audio/mp4',
+  wav: 'audio/wav',
+  ogg: 'audio/ogg',
+  aac: 'audio/aac',
+  pdf: 'application/pdf',
+  md: 'text/markdown',
+  txt: 'text/plain',
+  csv: 'text/csv',
+  json: 'application/json',
+  html: 'text/html',
+  xlsx: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+  docx: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+  pptx: 'application/vnd.openxmlformats-officedocument.presentationml.presentation',
 }
 
 /** Beside the file: its media type as the client said it. */

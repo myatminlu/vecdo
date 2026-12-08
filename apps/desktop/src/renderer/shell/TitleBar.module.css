@@ -19,8 +19,11 @@
 
 .parent {
   composes: ui quiet from "../type.module.css";
-  flex: none;
+  flex: 0 1 auto;
+  min-width: 0;
   white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .title {
@@ -99,6 +102,9 @@
 .branchName {
   composes: ui quiet from "../type.module.css";
   white-space: nowrap;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .space {

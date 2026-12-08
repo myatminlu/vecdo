@@ -15,3 +15,6 @@ export const PAGE_SCHEME = 'vecdo-page'
 
 /** How many pages the app keeps for the frames that show them, the newest. */
 export const PAGES_KEPT = 200
+
+/** The kinds of files of a chat that the app serves for the viewer of Chromium: PDFs, recordings, pictures. */
+export const SHOWN_TYPES = /^(application\/pdf|video\/[\w.+-]+|audio\/[\w.+-]+|image\/(png|jpeg|gif|webp))$/

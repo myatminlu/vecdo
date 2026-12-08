@@ -1,5 +1,6 @@
 import { execFileSync } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
+import { rmSync, writeFileSync } from 'node:fs'
 import { basename, dirname, join } from 'node:path'
 import { type ChatEvent, PERMISSION } from '@vecdo/protocol'
 import { expect, onTestFinished, test, vi } from 'vitest'
@@ -189,6 +190,36 @@ test('an agent shows a page in the chat without asking, kept where every agent o
   const burmese = here.events.filter(isType('artifact')).at(-1)?.event
   expect(burmese).toMatchObject({ name: expect.stringMatching(/^page-[0-9a-f]{8}$/), title: 'အစီအစဉ်' })
   expect(await here.say(tool('show_artifact', { title: 'Empty' }))).toContain('Give the page as html, or as markdown')
+})
+
+test('an agent shows a file it made in the chat, like a screenshot of the app it tested, which the chat keeps', async () => {
+  const { client, task } = await setup()
+  const here = await task('Login page')
+  const folder = temporaryFolder()
+  // A tiny PNG, like a screenshot.
+  const png = Buffer.from(
+    'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=',
+    'base64',
+  )
+  writeFileSync(join(folder, 'login.png'), png)
+  expect(await here.say(tool('show_file', { path: join(folder, 'login.png'), title: 'The new login page' }))).toBe(
+    'The user sees login.png in the chat now.',
+  )
+  const shown = here.events.find(isType('file.shown'))?.event
+  expect(shown).toMatchObject({
+    type: 'file.shown',
+    title: 'The new login page',
+    file: { name: 'login.png', mediaType: 'image/png', size: png.length },
+  })
+  // A copy: the chat still has it when the agent's file is gone.
+  rmSync(join(folder, 'login.png'))
+  const id = shown?.type === 'file.shown' ? shown.file.id : ''
+  expect(await client.request('attachment.read', { id })).toEqual({
+    name: 'login.png',
+    mediaType: 'image/png',
+    data: png.toString('base64'),
+  })
+  expect(await here.say(tool('show_file', { path: 'gone.mp4' }))).toContain('No file')
 })
 
 test('agents hand context over as artifacts, and a fresh chat goes on where this task is', async () => {

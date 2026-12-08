@@ -1,3 +1,4 @@
+import type { EngineClient } from '@vecdo/client'
 import type { Account, Project } from '@vecdo/protocol'
 import iconFolder from '../assets/icon-folder.svg'
 import iconRepository from '../assets/icon-repository.svg'
@@ -5,6 +6,7 @@ import { bridge } from '../engine.ts'
 import { Button, Icon, Tile } from '../parts/parts.tsx'
 import type { Task } from '../shell/plan.ts'
 import { timeOfDay } from '../task/transcript.ts'
+import { ConnectGit } from './ConnectGit.tsx'
 import styles from './ProjectHome.module.css'
 import { stateOf, tasksByDay } from './plan.ts'
 
@@ -17,6 +19,7 @@ const shortPath = (path: string) =>
  * something, like the Decision Box, with what waits for the user marked. A click opens a task.
  */
 export function ProjectHome({
+  client,
   project,
   tasks,
   accounts,
@@ -24,6 +27,7 @@ export function ProjectHome({
   onNew,
   onSettings,
 }: {
+  client: EngineClient
   project: Project
   /** The tasks of this project. */
   tasks: Task[]
@@ -49,6 +53,11 @@ export function ProjectHome({
         <p className={styles.path} title={[project.path, ...project.repositories].join('\n')}>
           {[project.path, ...project.repositories].map(shortPath).join(' · ')}
         </p>
+        <ConnectGit
+          client={client}
+          project={project}
+          names={new Map(tasks.map(({ workspace, chat }) => [workspace.id, chat.title]))}
+        />
         {days.length === 0 && <p className={styles.empty}>No tasks yet. Start one with New conversation.</p>}
         {days.map(({ day, tasks: ofDay }) => (
           <section key={day} className={styles.group} aria-label={day}>
@@ -72,7 +81,10 @@ export function ProjectHome({
                   {account ? <Tile name={account.label} family={account.family} /> : <span className={styles.noTile} />}
                   <span className={styles.what}>{task.chat.title}</span>
                   {state.text && <span className={styles[state.tone]}>{state.text}</span>}
-                  {task.workspace.branch && <span className={styles.branch}>{task.workspace.branch}</span>}
+                  {/* A copy of a folder has its branch only in Vecdo's own history, which the user never uses. */}
+                  {task.workspace.branch && !task.workspace.copy && (
+                    <span className={styles.branch}>{task.workspace.branch}</span>
+                  )}
                   <span className={styles.time}>{timeOfDay(task.chat.updatedAt)}</span>
                 </button>
               )

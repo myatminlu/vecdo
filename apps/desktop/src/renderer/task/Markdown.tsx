@@ -1,10 +1,13 @@
-import { type ReactNode, useState } from 'react'
+import { isValidElement, type ReactNode, useState } from 'react'
+import ReactMarkdown, { type Components } from 'react-markdown'
+import remarkGfm from 'remark-gfm'
 import { bridge } from '../engine.ts'
 import styles from './Markdown.module.css'
-import { bareUrl, commandIn, type Part, parts } from './markdown.ts'
+import { bareUrl, commandIn } from './markdown.ts'
 
-// What agents write is Markdown. This draws the common part of it with React elements only, never as HTML, so nothing
-// an agent writes can run in the window.
+// What agents write is Markdown: all of it, with the tables, task lists and the rest of GitHub's Markdown, as the owner
+// asked on 2026-12-08. It is drawn with React elements only, never as HTML, so nothing an agent writes can run in the
+// window, and pictures from the web are not loaded.
 
 /** A link to a page of the web, which opens in the browser: the window never leaves the app. */
 function WebLink({ url, children }: { url: string; children: ReactNode }) {
@@ -43,64 +46,19 @@ export function Linked({ text }: { text: string }) {
   return <>{nodes}</>
 }
 
-/** `code`, **strong**, *emphasis*, [links](https://…) and addresses like https://… or <https://…> inside a line. */
-function inline(text: string, key: string): ReactNode[] {
-  const nodes: ReactNode[] = []
-  const pattern =
-    /`([^`]+)`|\*\*([^*]+)\*\*|__([^_]+)__|\*([^*\s][^*]*)\*|\[([^\]]+)\]\((https?:\/\/[^)\s]+)\)|<(https?:\/\/[^>\s]+)>|(https?:\/\/[^\s<>"'`]+)/g
-  let at = 0
-  for (const match of text.matchAll(pattern)) {
-    const index = match.index ?? 0
-    if (index < at) continue
-    if (index > at) nodes.push(text.slice(at, index))
-    const id = `${key}-${index}`
-    const [whole, code, strong, strongToo, emphasis, label, url, angled, bare] = match
-    let end = index + whole.length
-    if (code !== undefined) nodes.push(<code key={id}>{code}</code>)
-    else if (strong !== undefined || strongToo !== undefined)
-      nodes.push(<strong key={id}>{strong ?? strongToo}</strong>)
-    else if (emphasis !== undefined) nodes.push(<em key={id}>{emphasis}</em>)
-    else if (label !== undefined && url !== undefined)
-      nodes.push(
-        <WebLink key={id} url={url}>
-          {label}
-        </WebLink>,
-      )
-    else if (angled !== undefined)
-      nodes.push(
-        <WebLink key={id} url={angled}>
-          {angled}
-        </WebLink>,
-      )
-    else if (bare !== undefined) {
-      // The full stop or bracket after an address belongs to the sentence.
-      const address = bareUrl(bare)
-      end = index + address.length
-      nodes.push(
-        <WebLink key={id} url={address}>
-          {address}
-        </WebLink>,
-      )
-    }
-    at = end
-  }
-  if (at < text.length) nodes.push(text.slice(at))
-  return nodes
-}
-
 /** A code block, with Copy, and Run when it is a command for the shell. */
-function CodeBlock({ part, onRun }: { part: Extract<Part, { kind: 'code' }>; onRun?: (command: string) => void }) {
+function CodeBlock({ text, language, onRun }: { text: string; language: string; onRun?: (command: string) => void }) {
   const [copied, setCopied] = useState(false)
-  const command = onRun ? commandIn(part) : null
+  const command = onRun ? commandIn({ text, language }) : null
   const copy = () => {
-    void navigator.clipboard.writeText(part.text).then(() => {
+    void navigator.clipboard.writeText(text).then(() => {
       setCopied(true)
       setTimeout(() => setCopied(false), 1500)
     })
   }
   return (
     <div className={styles.block}>
-      <pre className={styles.code}>{part.text}</pre>
+      <pre className={styles.code}>{text}</pre>
       <div className={styles.blockActions}>
         <button type="button" className={styles.blockAction} onClick={copy}>
           {copied ? 'Copied' : 'Copy'}
@@ -120,41 +78,81 @@ function CodeBlock({ part, onRun }: { part: Extract<Part, { kind: 'code' }>; onR
   )
 }
 
+/** An address as it was written, without the %-codes that Markdown puts in for letters like ။. */
+function decoded(url: string): string {
+  try {
+    return decodeURI(url)
+  } catch {
+    return url
+  }
+}
+
+/** The words of a node, for a code block. */
+function textOf(node: ReactNode): string {
+  if (typeof node === 'string' || typeof node === 'number') return String(node)
+  if (Array.isArray(node)) return node.map(textOf).join('')
+  if (isValidElement<{ children?: ReactNode }>(node)) return textOf(node.props.children)
+  return ''
+}
+
+/** How the parts of Markdown are drawn in the chat. */
+function componentsFor(onRun?: (command: string) => void): Components {
+  return {
+    // A block of code comes as <pre><code class="language-…">: drawn with Copy and Run.
+    pre: ({ children }) => {
+      const code = isValidElement<{ className?: string; children?: ReactNode }>(children) ? children.props : null
+      const language = /language-(\S+)/.exec(code?.className ?? '')?.[1]?.toLowerCase() ?? ''
+      return (
+        <CodeBlock text={textOf(code?.children ?? children).replace(/\n$/, '')} language={language} onRun={onRun} />
+      )
+    },
+    a: ({ href, children }) => {
+      if (!href || !/^https?:\/\//i.test(href)) return <span>{children}</span>
+      // An address written in a sentence ends before its full stop or ။, which GitHub's Markdown keeps.
+      const written = textOf(children)
+      const plain = decoded(href)
+      if (written === plain && bareUrl(plain) !== plain) {
+        const address = bareUrl(plain)
+        return (
+          <>
+            <WebLink url={address}>{address}</WebLink>
+            {plain.slice(address.length)}
+          </>
+        )
+      }
+      return <WebLink url={href}>{children}</WebLink>
+    },
+    // Wide tables scroll inside the chat instead of running out of it.
+    table: ({ children }) => (
+      <div className={styles.tableBox}>
+        <table className={styles.table}>{children}</table>
+      </div>
+    ),
+    // Pictures of the web are not loaded: the window loads nothing from outside.
+    img: ({ src, alt }) => {
+      const url = typeof src === 'string' ? src : ''
+      return /^https?:\/\//i.test(url) ? <WebLink url={url}>{alt || url}</WebLink> : <span>{alt}</span>
+    },
+    input: ({ type, checked }) =>
+      type === 'checkbox' ? (
+        <input className={styles.check} type="checkbox" checked={checked ?? false} readOnly />
+      ) : null,
+    h1: ({ children }) => <h3 className={styles.h1}>{children}</h3>,
+    h2: ({ children }) => <h3 className={styles.h2}>{children}</h3>,
+    h3: ({ children }) => <h4 className={styles.heading}>{children}</h4>,
+    h4: ({ children }) => <h4 className={styles.heading}>{children}</h4>,
+    h5: ({ children }) => <h4 className={styles.heading}>{children}</h4>,
+    h6: ({ children }) => <h4 className={styles.heading}>{children}</h4>,
+  }
+}
+
 /** Text of an agent, drawn like the answers of the design. `onRun`: runs a command of a code block in the terminal. */
 export function Markdown({ text, onRun }: { text: string; onRun?: (command: string) => void }) {
   return (
     <div className={styles.text}>
-      {parts(text).map((part, index) => {
-        const key = String(index)
-        switch (part.kind) {
-          case 'paragraph':
-            return <p key={key}>{inline(part.lines.join('\n'), key)}</p>
-          case 'heading':
-            return (
-              <p key={key} className={styles.heading}>
-                {inline(part.text, key)}
-              </p>
-            )
-          case 'code':
-            return <CodeBlock key={key} part={part} onRun={onRun} />
-          case 'list': {
-            const List = part.ordered ? 'ol' : 'ul'
-            return (
-              <List key={key}>
-                {part.items.map((item, itemIndex) => (
-                  // biome-ignore lint/suspicious/noArrayIndexKey: the items of a text have nothing else to tell them apart
-                  <li key={itemIndex}>{inline(item, `${key}-${itemIndex}`)}</li>
-                ))}
-              </List>
-            )
-          }
-          case 'quote':
-            return <blockquote key={key}>{inline(part.lines.join('\n'), key)}</blockquote>
-          case 'rule':
-            return <hr key={key} />
-        }
-        return null
-      })}
+      <ReactMarkdown remarkPlugins={[remarkGfm]} components={componentsFor(onRun)} skipHtml>
+        {text}
+      </ReactMarkdown>
     </div>
   )
 }

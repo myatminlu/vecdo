@@ -6,8 +6,9 @@ import { bridge } from '../engine.ts'
 import { Menu, type MenuRow } from '../parts/Menu.tsx'
 import { Button } from '../parts/parts.tsx'
 import { RenameField } from '../parts/RenameField.tsx'
+import { ConnectGit } from '../project/ConnectGit.tsx'
 import { BranchMenu } from '../shell/BranchMenu.tsx'
-import type { EngineState } from '../state/engine-state.ts'
+import { type EngineState, useEngineData } from '../state/engine-state.ts'
 import { NoteEditor } from './NoteEditor.tsx'
 import own from './ProjectPage.module.css'
 import page from './page.module.css'
@@ -64,6 +65,16 @@ export function ProjectPage({
   const [renaming, setRenaming] = useState(false)
   const branchButton = useRef<HTMLButtonElement>(null)
   const home = bridge?.home ?? null
+  const data = useEngineData(state)
+  /** The names of the tasks of the project, for what connecting git asks about. */
+  const names = new Map(
+    data.workspaces
+      .filter(({ projectId }) => projectId === project.id)
+      .map((workspace) => [
+        workspace.id,
+        data.chats.find(({ workspaceId }) => workspaceId === workspace.id)?.title ?? workspace.name,
+      ]),
+  )
   /** The repository the tasks work in, the folder of the project. */
   const main = project.path.split('/').filter(Boolean).at(-1) ?? project.path
   const rename = (name: string | null) => {
@@ -131,7 +142,11 @@ export function ProjectPage({
         <SettingsList label="Repositories">
           <SettingsRow
             name={main}
-            detail={`The main one, ${shortPath(project.path, home)}${project.git ? '' : ', without git'}. Tasks work in folders of their own; yours stays on its branch.`}
+            detail={
+              project.git
+                ? `The main one, ${shortPath(project.path, home)}. Tasks work in folders of their own; yours stays on its branch.`
+                : `The main one, ${shortPath(project.path, home)}, without a git history yet. Tasks work in copies of it.`
+            }
             control={
               project.git ? (
                 <Choice
@@ -167,6 +182,7 @@ export function ProjectPage({
             </p>
           )}
         </SettingsList>
+        <ConnectGit client={client} project={project} names={names} />
         {switching && (
           <BranchMenu
             client={client}

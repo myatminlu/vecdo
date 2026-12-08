@@ -178,7 +178,18 @@ for await (const line of createInterface({ input: process.stdin })) {
     continue
   }
   say({ type: 'system', subtype: 'init', session_id: session, model: option('--model') })
-  if (request === 'question') {
+  if (request.startsWith('ask ')) {
+    // "ask <question> | <option> | <option>", like a question of the model with its own options.
+    const [question = '', ...labels] = request
+      .slice(4)
+      .split('|')
+      .map((part) => part.trim())
+    const questions = [{ question, header: 'Question', options: labels.map((label) => ({ label })) }]
+    askUs('AskUserQuestion', { questions }).then(({ updatedInput }) => {
+      text(JSON.stringify(updatedInput.answers))
+      end('ok')
+    })
+  } else if (request === 'question') {
     const options = [{ label: 'USD', description: 'Dollars' }, { label: 'EUR' }]
     const questions = [
       { question: 'Which currency?', header: 'Currency', options },
@@ -230,6 +241,26 @@ for await (const line of createInterface({ input: process.stdin })) {
   } else if (request.startsWith('write ')) {
     writeFileSync(join(process.cwd(), request.slice(6)), 'written\n')
     text('wrote')
+    end('ok')
+  } else if (request.startsWith('answer ')) {
+    // "answer <file>": answers with the words of the file as they are, like Markdown with tables.
+    text(readFileSync(request.slice(7).trim(), 'utf8'))
+    end('ok')
+  } else if (request.startsWith('showfile ')) {
+    // "showfile <path> | <title>": shows a file it made with show_file of the hub, like a screenshot of the app.
+    const [path = '', title = ''] = request
+      .slice(9)
+      .split('|')
+      .map((part) => part.trim())
+    const config = JSON.parse(option('--mcp-config') ?? '{"mcpServers":{}}')
+    const hub = config.mcpServers.vecdo
+    const headers = Object.fromEntries(
+      Object.entries(hub?.headers ?? {}).map(([key, value]) => [
+        key,
+        value.replace(/\$\{(\w+)\}/g, (_, v) => process.env[v] ?? ''),
+      ]),
+    )
+    text(hub ? await callHub(hub.url, headers, 'show_file', { path, title }) : 'no hub')
     end('ok')
   } else if (request.startsWith('show ')) {
     // "show <file>": shows the HTML page in the file with show_artifact of the hub, like an agent that draws a screen.

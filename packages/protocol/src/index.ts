@@ -60,6 +60,23 @@ export type AttachmentUpload = z.infer<typeof AttachmentUpload>
 export const Attachment = AttachmentUpload.omit({ data: true }).extend({ size: z.int().min(0) })
 export type Attachment = z.infer<typeof Attachment>
 
+/**
+ * A folder that the user added to a message, which the agent reads where it is, as the owner chose on 2026-12-08.
+ * Nothing of it is copied.
+ */
+export const SharedFolder = z.object({
+  path: z.string(),
+  name: z.string(),
+  /** How many files it holds and how big they are together, without git and installed packages. */
+  files: z.int().min(0),
+  bytes: z.int().min(0),
+  /** It holds more than Vecdo counted. */
+  more: z.boolean(),
+  /** What is at its top, for the chat, the folders first. */
+  entries: z.array(z.object({ name: z.string(), folder: z.boolean(), size: z.int().min(0).nullable() })),
+})
+export type SharedFolder = z.infer<typeof SharedFolder>
+
 // ---- Events ----
 
 /**
@@ -143,6 +160,8 @@ export const TurnEvent = z.discriminatedUnion('type', [
     about: About.nullable().optional(),
     /** The files that came with the message. */
     attachments: z.array(Attachment).optional(),
+    /** The folders that came with the message, which the agent reads where they are. */
+    folders: z.array(SharedFolder).optional(),
   }),
   // A message of the user while the turn runs. The agent takes it in at its next step, without being stopped, and says
   // so with `message.read`. What it has not read when the turn ends, it gets with the next message.
@@ -152,7 +171,11 @@ export const TurnEvent = z.discriminatedUnion('type', [
     text: z.string(),
     about: About.nullable().optional(),
     attachments: z.array(Attachment).optional(),
+    folders: z.array(SharedFolder).optional(),
   }),
+  // A file that the agent showed the user, like a screenshot of the app it tested, a video or a PDF. It is kept with
+  // the files of the chat, which clients read with attachment.read.
+  z.object({ type: z.literal('file.shown'), file: Attachment, title: z.string().nullable() }),
   // "engine" means the engine was shut down or crashed while the turn was running.
   z.object({ type: z.literal('turn.stopped'), by: z.enum(['user', 'engine']) }),
   // The first account reached its limit, the second one goes on with the same turn.
@@ -559,7 +582,7 @@ export const MENU_MODELS = 5
 
 /**
  * `off`: the user answers everything. `learn`: the Decider answers for itself, shows it after the user has answered,
- * and learns from the difference. `on`: it answers the kinds of questions it has learned from the user, and advises the
+ * and learns from the difference. `on`: it answers by its own judgment when it is as sure as the user asked, and advises the
  * user on the others.
  */
 export const DeciderMode = z.enum(['off', 'learn', 'on'])
@@ -736,7 +759,7 @@ export const DeciderTopicState = z.object({
   /** How often it answered like the user, of the times that could be told. */
   agreed: z.int(),
   total: z.int(),
-  /** Since when it answers it by itself. `null` while it has not learned it. */
+  /** Since when it answers it by itself. `null` while it has not answered it by itself. */
   earnedAt: z.int().nullable(),
   /** The user wants to answer this kind again. */
   paused: z.boolean(),
@@ -1506,9 +1529,13 @@ export const methods = {
       about: About.nullable().optional(),
       /** Files that come with the message, like screenshots. Together at most `MESSAGE_ATTACHMENT_BYTES`. */
       attachments: z.array(AttachmentUpload).max(10).optional(),
+      /** Folders on this computer that the agent reads where they are, by their whole paths. */
+      folders: z.array(z.string().min(1).max(4096)).max(10).optional(),
     }),
     result: Turn,
   },
+  /** What is in a folder that the user adds to a message, before it is sent. */
+  'folder.describe': { params: z.object({ path: z.string().min(1).max(4096) }), result: SharedFolder },
   /** The content of a file that came with a message, like for a picture in the chat. */
   'attachment.read': {
     params: z.object({ id: Id }),

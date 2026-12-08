@@ -123,7 +123,9 @@ export class Workspaces {
     const top = await git(path, 'rev-parse', '--show-toplevel').catch(() => null)
     if (top === null) return this.#addFolder(id, realpathSync(path))
     const real = realpathSync(top)
-    await git(real, 'rev-parse', '--verify', 'HEAD') // a branch cannot start from a repository without commits
+    // A branch cannot start from a repository without commits: until its first commit, its tasks work in copies, like
+    // those of a folder without git, and then it is a repository by itself (`#noticeGit`).
+    if (!(await hasCommit(real))) return this.#addFolder(id, real)
     const branch = await currentBranch(real)
     const project = this.#store.addProject({ id, name: basename(real), path: real, git: true, branch })
     // It may have been added before, on another branch.
@@ -177,9 +179,22 @@ export class Workspaces {
 
   /** The projects, each with the branch its folder is on now. */
   async listProjects(): Promise<Project[]> {
-    const repositories = this.#store.listProjects().filter((project) => project.git)
-    for (const { id, path } of repositories) this.#store.setProjectBranch(id, await currentBranch(path))
+    for (const project of this.#store.listProjects()) {
+      if (project.git) this.#store.setProjectBranch(project.id, await currentBranch(project.path))
+      else await this.#noticeGit(project)
+    }
     return this.#store.listProjects()
+  }
+
+  /**
+   * A folder without git that has a repository with a commit now, made by the user or an agent, is a repository from now
+   * on, so that new tasks get branches. Nothing is written into it, and its tasks of before stay copies.
+   */
+  async #noticeGit(project: Project): Promise<Project> {
+    if (project.git || !existsSync(join(project.path, '.git'))) return project
+    const top = await git(project.path, 'rev-parse', '--show-toplevel').catch(() => null)
+    if (top === null || real(top) !== project.path || !(await hasCommit(project.path))) return project
+    return this.#store.connectGit(project.id, await currentBranch(project.path))
   }
 
   /** The local branches of a repository with the folders that have them, newest first. */
@@ -759,7 +774,7 @@ export class Workspaces {
     const { id, projectId, name, from = null, branch = null } = params
     const existing = this.#store.findWorkspace(id)
     if (existing) return existing
-    const project = this.#store.getProject(projectId)
+    const project = await this.#noticeGit(this.#store.getProject(projectId))
     const leadChatId = this.#leadOf(params.leadChatId ?? null)
     if ((from || branch) && !project.git) {
       throw new RequestError('invalid', `${project.name} has no git, so it has no branches`)
@@ -902,6 +917,13 @@ async function scratchIn(path: string): Promise<string[]> {
 }
 
 /** `git init` of a folder without git, and a first commit of it as it is, with the user's own git name. */
+/** Whether a repository has a commit, from which a branch can start. */
+const hasCommit = (repository: string) =>
+  git(repository, 'rev-parse', '--verify', '--quiet', 'HEAD').then(
+    () => true,
+    () => false,
+  )
+
 async function initGit(project: Project): Promise<void> {
   const top = await git(project.path, 'rev-parse', '--show-toplevel').catch(() => null)
   if (top !== null && real(top) !== project.path) {

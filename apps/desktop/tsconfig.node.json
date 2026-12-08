@@ -1,6 +1,6 @@
 {
-  // The app itself, its preload script, and the tests, which run in Node.
+  // The app itself and its preload script, which run in Node. The tests have tsconfig.test.json.
   "extends": "../../tsconfig.base.json",
   "compilerOptions": { "lib": ["ES2024"], "types": ["node"] },
-  "include": ["src/main", "src/preload", "src/shared", "test", "electron.vite.config.ts"]
+  "include": ["src/main", "src/preload", "src/shared", "electron.vite.config.ts"]
 }

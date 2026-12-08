@@ -10,7 +10,7 @@
     "dev": "VECDO_HOME=.data node apps/engine/src/main.ts",
     "lint": "biome check .",
     "format": "biome check --write .",
-    "typecheck": "tsc -p packages && tsc -p apps/engine && tsc -p apps/cli && tsc -p apps/desktop && tsc -p apps/desktop/tsconfig.node.json",
+    "typecheck": "tsc -p packages && tsc -p apps/engine && tsc -p apps/cli && tsc -p apps/desktop && tsc -p apps/desktop/tsconfig.node.json && tsc -p apps/desktop/tsconfig.test.json",
     "test": "vitest run",
     "check": "pnpm lint && pnpm typecheck && pnpm test",
     "check:linux": "scripts/check-linux.sh",

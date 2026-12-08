@@ -9,11 +9,12 @@ import iconFolderOpen from '../assets/icon-folder-open.svg'
 import iconFolderPlus from '../assets/icon-folder-plus.svg'
 import iconPlus from '../assets/icon-plus-14.svg'
 import iconRepository from '../assets/icon-repository.svg'
-import { type Draft, draftsOf, FILES_ONLY, uploadsOf } from '../composer/attachments.ts'
+import { type Draft, draftsOf, FILES_ONLY, FOLDERS_ONLY, uploadsOf } from '../composer/attachments.ts'
 import { Composer } from '../composer/Composer.tsx'
 import { type Picked, pickedOf, resolvePicked, startChoice } from '../composer/choice.ts'
 import { type Command, ownCommand } from '../composer/commands.ts'
 import { useDraft } from '../composer/drafts.ts'
+import { useSharedFolders } from '../composer/folders.ts'
 import { useMentions } from '../composer/useMentions.ts'
 import { bridge } from '../engine.ts'
 import { Menu, type MenuSection } from '../parts/Menu.tsx'
@@ -83,6 +84,7 @@ export function NewConversation({
   const [branches, setBranches] = useState<ProjectBranch[] | null>(null)
   const [sending, setSending] = useState(false)
   const [problem, setProblem] = useState<string | null>(null)
+  const shared = useSharedFolders(client, setProblem)
   const [cloning, setCloning] = useState(false)
   /** The repositories of the user's GitHub account, `null` before the menu of repositories asked for them. */
   const [github, setGithub] = useState<GithubRepo[] | null>(null)
@@ -191,7 +193,7 @@ export function NewConversation({
 
   /** Sends with the choice of the composer, or with another login picked at 0%, which the choice becomes then. */
   const send = async (other?: Account) => {
-    const words = text.trim() || (drafts.length > 0 ? FILES_ONLY : '')
+    const words = text.trim() || (drafts.length > 0 ? FILES_ONLY : shared.folders.length > 0 ? FOLDERS_ONLY : '')
     if (!words || sending) return
     const command = ownCommand(words)
     if (command) {
@@ -221,10 +223,12 @@ export function NewConversation({
       await client.request('turn.start', {
         ...{ id: these.turnId, chatId: chat.id, accountId: sendWith.account.id },
         ...{ model: sendWith.model, effort: sendWith.effort, text: words, attachments: uploadsOf(drafts) },
+        folders: shared.folders.map(({ path }) => path),
       })
       ids.current = null
       setText('')
       setDrafts([])
+      shared.clear()
       onOpen(workspace.id)
     } catch (error) {
       setProblem(messageOf(error))
@@ -377,6 +381,12 @@ export function NewConversation({
             setProblem(wrong)
           }),
         onRemove: (id) => setDrafts((now) => now.filter((draft) => draft.id !== id)),
+      }}
+      folders={{
+        list: shared.folders,
+        onAdd: shared.add,
+        onRemove: shared.remove,
+        onPick: () => void shared.pick(),
       }}
       bounces={bounces}
       limits={

@@ -1,0 +1,58 @@
+/* A folder without a git history: what it means for its tasks, and the button that gives it git. */
+.panel {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  margin: 4px 0 8px;
+  padding: 12px 14px;
+  border: 1px solid var(--line-card);
+  border-radius: 12px;
+  background: var(--bg-raised);
+}
+
+.row {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+}
+
+.words {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.title {
+  composes: uiStrong main from "../type.module.css";
+  margin: 0;
+}
+
+.line {
+  composes: ui soft from "../type.module.css";
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+/* Tasks whose changes are not in the folder yet, asked about before git is connected. */
+.asking {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding-top: 10px;
+  border-top: 1px solid var(--line-soft);
+}
+
+.buttons {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+}
+
+.problem {
+  composes: ui from "../type.module.css";
+  margin: 0;
+  color: var(--status-danger);
+  overflow-wrap: anywhere;
+}

@@ -440,6 +440,7 @@ export function Shell({ client }: { client: EngineClient }) {
               return (
                 <ProjectHome
                   key={home.id}
+                  client={state.client}
                   project={home}
                   tasks={tasks.filter(({ workspace }) => workspace.projectId === home.id)}
                   accounts={data.allAccounts}

@@ -308,7 +308,7 @@ export function describeDecider(decider: DeciderSettings, accounts: Account[]): 
     return `The Decider learns: it answers the questions of agents only for itself, and shows its answer after yours.
 ${limit}
 ${change}`
-  return `The Decider is on: it answers the kinds of questions it has learned from you, and advises you on the others. ${never}
+  return `The Decider is on: it answers the way you would when it is as sure as you asked, and advises you on the rest. ${never}
 ${limit}
 ${change}`
 }

@@ -7,7 +7,7 @@ import { OtherVersion, openEngine, readInfo } from '@vecdo/engine/launch'
 import { app, BrowserWindow, dialog, ipcMain, Notification, protocol, shell } from 'electron'
 import { fileNameOf, opensSafely } from '../shared/files.ts'
 import type { Note } from '../shared/notes.ts'
-import { PAGE_POLICY, PAGE_SCHEME, PAGES_KEPT } from '../shared/page.ts'
+import { PAGE_POLICY, PAGE_SCHEME, PAGES_KEPT, SHOWN_TYPES } from '../shared/page.ts'
 import { lidAwakeScript, sleepDisabledIn } from '../shared/power.ts'
 
 // The desktop app is one window. It is a client of the engine, like the terminal command, and both share one engine.
@@ -77,6 +77,8 @@ function createWindow(): void {
       sandbox: true,
       contextIsolation: true,
       nodeIntegration: false,
+      // The viewer of PDFs of Chromium, for the PDFs of a chat.
+      plugins: true,
     },
   })
   if (CAPTURE) capture(window, CAPTURE)
@@ -154,23 +156,36 @@ ipcMain.handle('vecdo:open', (_, url: unknown) => openOutside(url))
 
 // The pages that agents showed, each at its own address with the policy of a page, the newest kept.
 protocol.registerSchemesAsPrivileged([{ scheme: PAGE_SCHEME, privileges: { standard: true, secure: true } }])
-const pages = new Map<string, string>()
-ipcMain.handle('vecdo:page', (_, html: unknown) => {
-  if (typeof html !== 'string') throw new Error('This is not a page.')
+const pages = new Map<string, { body: string | Buffer; type: string }>()
+const keepPage = (body: string | Buffer, type: string) => {
   const id = randomUUID()
-  pages.set(id, html)
+  pages.set(id, { body, type })
   for (const old of pages.keys()) {
     if (pages.size <= PAGES_KEPT) break
     pages.delete(old)
   }
   return `${PAGE_SCHEME}://page/${id}`
+}
+ipcMain.handle('vecdo:page', (_, html: unknown) => {
+  if (typeof html !== 'string') throw new Error('This is not a page.')
+  return keepPage(html, 'text/html')
+})
+// A PDF or a recording of a chat, for the viewer of Chromium. Never a page, which would run as one.
+ipcMain.handle('vecdo:file', (_, type: unknown, data: unknown) => {
+  if (typeof type !== 'string' || typeof data !== 'string' || !SHOWN_TYPES.test(type)) {
+    throw new Error('This kind of file is not shown here.')
+  }
+  return keepPage(Buffer.from(data, 'base64'), type)
 })
 void app.whenReady().then(() =>
   protocol.handle(PAGE_SCHEME, (request) => {
-    const html = pages.get(new URL(request.url).pathname.slice(1))
-    if (html === undefined) return new Response('This page is no longer here.', { status: 404 })
-    const headers = { 'content-type': 'text/html; charset=utf-8', 'content-security-policy': PAGE_POLICY }
-    return new Response(html, { headers })
+    const kept = pages.get(new URL(request.url).pathname.slice(1))
+    if (kept === undefined) return new Response('This page is no longer here.', { status: 404 })
+    const headers =
+      kept.type === 'text/html'
+        ? { 'content-type': 'text/html; charset=utf-8', 'content-security-policy': PAGE_POLICY }
+        : { 'content-type': kept.type }
+    return new Response(kept.body, { headers })
   }),
 )
 

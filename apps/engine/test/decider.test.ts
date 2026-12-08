@@ -45,7 +45,7 @@ const RUNNERS = [
  * An engine whose worker asks what `question` says, and whose Decider answers with `decide`. `hold` keeps the Decider
  * thinking until it is stopped.
  */
-async function setup({ learns = 20 } = {}) {
+async function setup() {
   const told: TurnInput[] = []
   const plan = {
     question: { title: 'Which test runner?', detail: null as string | null, options: RUNNERS, multiple: false },
@@ -123,7 +123,7 @@ async function setup({ learns = 20 } = {}) {
   const engine = await startEngine(
     join(temporaryFolder(), 'data'),
     { echo: adapter, claude: adapter, codex: adapter, antigravity: adapter },
-    { guard: (command) => command, secrets: memorySecrets(), deciderLearns: learns },
+    { guard: (command) => command, secrets: memorySecrets() },
   )
   onTestFinished(() => engine.close())
   const client = await connect(engine)
@@ -204,75 +204,71 @@ test('while it learns, it answers only for itself, and tells after the user has 
   expect(await thought()).toMatchObject({ userAnswer: 'Vitest (Recommended)', agreed: true })
 })
 
-test('turned on, it leaves a kind of question to the user until it has learned it, then answers it itself', async () => {
-  const { ask, mode, thought, answer, end, events, latest, told, plan } = await setup({ learns: 2 })
-  // Without an option the agent recommends, so that it has to learn the kind first.
+test('turned on, it answers by its own judgment, and leaves to the user what they said is theirs', async () => {
+  const { client, ask, mode, thought, answer, end, events, latest, told, plan } = await setup()
+  // How the user wants to be talked to, which its words follow.
+  await client.request('context.write', { name: 'style.md', text: 'Always reply in Burmese\n' })
+  // Without an option the agent recommends, the first time it sees such a question: its own judgment is enough.
   plan.question = {
     ...plan.question,
     options: RUNNERS.map((option) => ({ ...option, label: option.label.replace(' (Recommended)', '') })),
   }
   await mode('on')
   const first = await ask()
-  expect(await thought()).toMatchObject({ status: 'advised', leftToUser: expect.stringContaining('0 of 0 times') })
-  expect(notices(events).at(-1)).toBe(
-    'The Decider would answer: Vitest. Vitest is the default now and the project has no tests yet. It leaves this to you: it has not learned this kind of question from you yet (the same answer 0 of 0 times).',
-  )
-  expect(latest().find(({ id }) => id === first.id)).toMatchObject({ status: 'waiting', deciding: false })
-  await answer(first.id, 'Vitest')
-  await end()
-  expect(await thought()).toMatchObject({ userAnswer: 'Vitest', agreed: true })
-
-  await mode('learn')
-  const second = await ask()
-  await thought()
-  await answer(second.id, 'Vitest')
-  await end()
-
-  await mode('on')
-  const third = await ask()
   expect(await thought()).toMatchObject({ status: 'decided', leftToUser: null })
   await end()
-  expect(latest().find(({ id }) => id === third.id)).toMatchObject({
+  expect(latest().find(({ id }) => id === first.id)).toMatchObject({
     ...{ status: 'answered', answer: 'Vitest', byDecider: true, byVecdo: false, deciding: false },
   })
-  expect(notices(events).at(-1)).toBe(
+  expect(notices(events)).toContain(
     'The Decider answered: Vitest. Vitest is the default now and the project has no tests yet.',
   )
   // Its own answer is no lesson about the user.
   expect((await thought()).userAnswer).toBeNull()
+  const decider = told.find(({ instructions }) => instructions === DECIDER_INSTRUCTIONS)
+  expect(decider?.text).toContain(
+    'How the user wants to be talked to, also in your JSON block:\nAlways reply in Burmese',
+  )
 
-  // A user who answers differently teaches it again.
-  plan.decide = verdict({ answer: 'Jest' })
-  await mode('learn')
-  for (let n = 0; n < 2; n++) {
-    const next = await ask()
-    await thought()
-    await answer(next.id, 'Vitest')
-    await end()
-  }
-  await mode('on')
-  await ask()
-  expect(await thought()).toMatchObject({ status: 'advised', leftToUser: expect.stringContaining('2 of 4 times') })
-  expect(told.filter(({ instructions }) => instructions === DECIDER_INSTRUCTIONS).length).toBe(6)
+  // What the user said is theirs, it leaves to them, even when it is sure.
+  plan.decide = verdict({ leave: 'you asked to choose the test runner yourself.' })
+  const second = await ask()
+  expect(await thought()).toMatchObject({
+    status: 'advised',
+    leftToUser: 'you asked to choose the test runner yourself.',
+  })
+  expect(notices(events).at(-1)).toBe(
+    'The Decider would answer: Vitest. Vitest is the default now and the project has no tests yet. It leaves this to you: you asked to choose the test runner yourself.',
+  )
+  expect(latest().find(({ id }) => id === second.id)).toMatchObject({ status: 'waiting', deciding: false })
+  await answer(second.id, 'Jest')
+  await end()
+  expect(await thought()).toMatchObject({ userAnswer: 'Jest', agreed: false })
 })
 
-test('production, deleting, money and access are never its own, nor how the product looks; how it behaves only with the agent', async () => {
-  const { ask, mode, thought, plan, answer, end, events } = await setup({ learns: 20 })
+test('production, deleting, money and access are never its own; how the product behaves and looks it decides itself', async () => {
+  const { ask, mode, thought, plan, answer, end, events } = await setup()
   await mode('on')
-  for (const [topic, said, why] of [
-    ['money', 'Vitest', 'production, deleting, money and access are always yours.'],
-    ['release', 'Vitest', 'production, deleting, money and access are always yours.'],
-    ['taste', 'Vitest', 'how the product behaves and looks is yours.'],
-    ['scope', 'Jest', 'how the product behaves and looks is yours.'],
-  ] as const) {
-    plan.decide = verdict({ topic, answer: said })
+  // The topic is what the Decider understood the question is about, in any language, not a list of words. The commands
+  // that follow an answer still ask the user when they matter.
+  for (const topic of ['money', 'release', 'data', 'access'] as const) {
+    plan.decide = verdict({ topic })
     const question = await ask()
-    expect(await thought(), topic).toMatchObject({ status: 'advised', topic, leftToUser: why })
+    expect(await thought(), topic).toMatchObject({
+      status: 'advised',
+      topic,
+      leftToUser: 'production, deleting, money and access are always yours.',
+    })
     await answer(question.id, 'Jest')
     await end()
   }
-  // How it behaves, when the agent recommended the answer it found itself: the two agree and it goes on, also before it
-  // has learned the kind from the user, and then it has still not learned it.
+  for (const topic of ['taste', 'scope'] as const) {
+    plan.decide = verdict({ topic, answer: 'Jest' })
+    await ask()
+    expect(await thought(), topic).toMatchObject({ status: 'decided', topic, leftToUser: null })
+    await end()
+  }
+  // When the agent recommended the answer it found itself, a lower certainty is enough.
   plan.decide = verdict({ topic: 'scope', confidence: 70 })
   await ask()
   expect(await thought()).toMatchObject({ status: 'decided', topic: 'scope', leftToUser: null })
@@ -283,25 +279,13 @@ test('production, deleting, money and access are never its own, nor how the prod
   // Not when it is very unsure.
   plan.decide = verdict({ topic: 'scope', confidence: 40 })
   const unsure = await ask()
-  expect(await thought()).toMatchObject({
-    status: 'advised',
-    leftToUser: 'how the product behaves and looks is yours.',
-  })
+  expect(await thought()).toMatchObject({ status: 'advised', leftToUser: 'it is 40% sure, and you asked for 80%.' })
   await answer(unsure.id, 'Jest')
   await end()
-  // Whatever the Decider calls it.
-  plan.question = { ...plan.question, title: 'Deploy to production now?', options: [] }
-  plan.decide = verdict({ answer: 'Yes' })
-  await ask()
-  expect(await thought()).toMatchObject({
-    status: 'advised',
-    topic: 'approach',
-    leftToUser: expect.stringMatching(/undo/),
-  })
 })
 
 test('when it is not sure, or its reasons are not there, the user answers', async () => {
-  const { ask, mode, thought, plan, workspace, answer, end } = await setup({ learns: 0 })
+  const { ask, mode, thought, plan, workspace, answer, end } = await setup()
   await mode('on')
   const asked = async () => {
     const question = await ask()
@@ -329,7 +313,7 @@ test('when it is not sure, or its reasons are not there, the user answers', asyn
 })
 
 test('a big answer is questioned first: by a second opinion, by questions from three sides, and by a doubter', async () => {
-  const { ask, mode, thought, plan, told, latest, end, answer } = await setup({ learns: 0 })
+  const { ask, mode, thought, plan, told, latest, end, answer } = await setup()
   await mode('on')
   // Not very sure: big enough for a council.
   plan.decide = verdict({ confidence: 85 })
@@ -365,7 +349,7 @@ test('a big answer is questioned first: by a second opinion, by questions from t
 })
 
 test('the council asks agents of other families only when the user allows it, and never a key', async () => {
-  const { client, ask, mode, thought, plan, told } = await setup({ learns: 0 })
+  const { client, ask, mode, thought, plan, told } = await setup()
   const codex = await addAccount(client, 'codex', 'Other', temporaryFolder())
   await client.request('account.check', { id: codex })
   await client
@@ -387,7 +371,7 @@ test('the council asks agents of other families only when the user allows it, an
 })
 
 test('the user chooses who thinks and who gives the second opinion, never a key, and the others stay as they are', async () => {
-  const { client, ask, mode, thought, told, end, accountId } = await setup({ learns: 0 })
+  const { client, ask, mode, thought, told, end, accountId } = await setup()
   const thinker = await addAccount(client, 'codex', 'Thinker', temporaryFolder())
   const second = await addAccount(client, 'claude', 'Second', temporaryFolder())
   const key = randomUUID()
@@ -423,7 +407,7 @@ test('the user chooses who thinks and who gives the second opinion, never a key,
 })
 
 test("how deeply it thinks and how sure it has to be are the user's choice", async () => {
-  const { ask, mode, thought, plan, told, end, answer } = await setup({ learns: 0 })
+  const { ask, mode, thought, plan, told, end, answer } = await setup()
   const councils = () => told.filter(({ instructions }) => instructions === DECIDER_CHALLENGE_INSTRUCTIONS).length
   await mode('on', { depth: 'quick', sure: 90 })
   // Not what the agent recommended, so that only its own bar counts.
@@ -449,7 +433,7 @@ test("how deeply it thinks and how sure it has to be are the user's choice", asy
 })
 
 test('the user rates an answer: 👍 counts as the same, 👎 tells the agent what they wanted and counts as not', async () => {
-  const { client, ask, mode, thought, end, events } = await setup({ learns: 0 })
+  const { client, ask, mode, thought, end, events } = await setup()
   await mode('on')
   await ask()
   const decided = await thought()
@@ -490,7 +474,7 @@ test('the user rates an answer: 👍 counts as the same, 👎 tells the agent wh
 })
 
 test('a 👎 with what the user wanted and why becomes a lesson of the project, read until it is forgotten', async () => {
-  const { client, ask, mode, thought, end, told, answer, events } = await setup({ learns: 0 })
+  const { client, ask, mode, thought, end, told, answer, events } = await setup()
   await mode('on')
   await ask()
   const decided = await thought()
@@ -523,7 +507,7 @@ test('a 👎 with what the user wanted and why becomes a lesson of the project, 
 })
 
 test('it tells the user once when it answers a kind of question by itself, and a paused kind goes back to them', async () => {
-  const { client, ask, mode, thought, end, events } = await setup({ learns: 0 })
+  const { client, ask, mode, thought, end, events } = await setup()
   await mode('on')
   for (let n = 0; n < 2; n++) {
     await ask()
@@ -532,7 +516,7 @@ test('it tells the user once when it answers a kind of question by itself, and a
   }
   const learned = notices(events).filter((text) => text.includes('by itself from now on'))
   expect(learned).toEqual([
-    'The Decider answers "How to build something" by itself from now on: it answered 0 of 0 such questions like you. You can pause it in the Decision Box.',
+    'The Decider answers "How to build something" by itself from now on, as sure as you asked. You can pause it in the Decision Box.',
   ])
   const approach = (await client.request('decider.topics', {})).find(({ topic }) => topic === 'approach')
   expect(approach).toMatchObject({ earnedAt: expect.any(Number), paused: false })
@@ -545,7 +529,7 @@ test('it tells the user once when it answers a kind of question by itself, and a
 })
 
 test('an agent with a key gets no Decider, which would cost money, and a day has a limit', async () => {
-  const { client, ask, mode, thought, events, runs, answer, end } = await setup({ learns: 0 })
+  const { client, ask, mode, thought, events, runs, answer, end } = await setup()
   await mode('learn', { dailyMax: 1 })
   const key = (await client.request('account.add', {
     ...{ id: randomUUID(), family: 'claude', label: 'Key' },

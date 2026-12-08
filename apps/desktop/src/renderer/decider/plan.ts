@@ -22,7 +22,7 @@ export const MODE_LABELS: Record<DeciderMode, string> = { off: 'Off', learn: 'Le
 export const MODE_DETAILS: Record<DeciderMode, string> = {
   off: 'You answer the questions of agents yourself.',
   learn: 'It answers only for itself, shows its answer after yours, and learns how you decide.',
-  on: 'It answers what it has learned from you, and asks you about anything important, costly or hard to undo.',
+  on: 'It answers the way you would when it is as sure as you asked, and leaves production, deleting, money and access to you.',
 }
 
 export const DEPTH_LABELS: Record<DeciderDepth, string> = { quick: 'Quick', adaptive: 'Adaptive', deep: 'Deep' }

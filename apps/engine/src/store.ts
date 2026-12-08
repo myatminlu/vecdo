@@ -25,6 +25,7 @@ import {
   type Project,
   RequestError,
   Settings,
+  type SharedFolder,
   searchWords,
   type TaskRepository,
   type Turn,
@@ -671,6 +672,7 @@ export class Store {
     { id, chatId, accountId, model, effort = null, text, about = null }: Params<'turn.start'>,
     attachments: Attachment[] = [],
     by: 'user' | 'decider' | 'vecdo' = 'user',
+    folders: SharedFolder[] = [],
   ): Turn {
     const byDecider = by === 'decider'
     this.getChat(chatId)
@@ -692,6 +694,7 @@ export class Store {
         ...(by === 'vecdo' ? { byVecdo: true } : {}),
         ...(about ? { about } : {}),
         ...(attachments.length > 0 ? { attachments } : {}),
+        ...(folders.length > 0 ? { folders } : {}),
       }
       return this.#insertEvent(tx, turn, started)
     })
@@ -704,7 +707,13 @@ export class Store {
   /** A message of the user for a turn that runs. `null` when the turn has ended meanwhile. */
   addMessage(
     turnId: string,
-    { id, text, about, attachments }: { id: string; text: string; about: About | null; attachments: Attachment[] },
+    {
+      id,
+      text,
+      about,
+      attachments,
+      folders = [],
+    }: { id: string; text: string; about: About | null; attachments: Attachment[]; folders?: SharedFolder[] },
   ): Turn | null {
     const record = this.#db.transaction((tx) => {
       const turn = tx
@@ -717,6 +726,7 @@ export class Store {
         ...{ type: 'message.added' as const, id, text },
         ...(about ? { about } : {}),
         ...(attachments.length > 0 ? { attachments } : {}),
+        ...(folders.length > 0 ? { folders } : {}),
       }
       return this.#insertEvent(tx, { id: turnId, chatId: turn.chatId }, added)
     })

@@ -1,4 +1,4 @@
-import { ATTACHMENT_BYTES, type AttachmentUpload, MESSAGE_ATTACHMENT_BYTES } from '@vecdo/protocol'
+import { ATTACHMENT_BYTES, type AttachmentUpload, MESSAGE_ATTACHMENT_BYTES, type SharedFolder } from '@vecdo/protocol'
 
 // The files of a message before it is sent, with web APIs only, so that it works the same on a phone.
 
@@ -53,3 +53,14 @@ export const sizeOf = (bytes: number) =>
     : bytes < 1024 * 1024
       ? `${Math.round(bytes / 1024)} KB`
       : `${(bytes / 1024 / 1024).toFixed(1)} MB`
+
+/** The words of a message that only has folders, because a message has to have words. */
+export const FOLDERS_ONLY = 'Read the added folders.'
+
+/** How a folder says what is in it, like "14 files · 3.2 MB". */
+export function folderSummary({ files, bytes, more }: Pick<SharedFolder, 'files' | 'bytes' | 'more'>): string {
+  const count = `${files}${more ? '+' : ''} ${files === 1 && !more ? 'file' : 'files'}`
+  const size =
+    bytes < 1024 * 1024 ? `${Math.max(1, Math.round(bytes / 1024))} KB` : `${(bytes / 1024 / 1024).toFixed(1)} MB`
+  return `${count} · ${size}`
+}

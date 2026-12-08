@@ -1,4 +1,4 @@
-import { contextBridge, type IpcRendererEvent, ipcRenderer } from 'electron'
+import { contextBridge, type IpcRendererEvent, ipcRenderer, webUtils } from 'electron'
 import type { Bridge } from '../shared/bridge.ts'
 import type { NoteResponse } from '../shared/notes.ts'
 
@@ -12,6 +12,8 @@ const bridge: Bridge = {
   openFile: (name, data) => ipcRenderer.invoke('vecdo:open-file', name, data),
   saveFile: (name, data) => ipcRenderer.invoke('vecdo:save-file', name, data),
   page: (html) => ipcRenderer.invoke('vecdo:page', html),
+  file: (mediaType, data) => ipcRenderer.invoke('vecdo:file', mediaType, data),
+  pathOf: (file) => webUtils.getPathForFile(file),
   notify: (note) => ipcRenderer.send('vecdo:notify', note),
   unnotify: (id) => ipcRenderer.send('vecdo:unnotify', id),
   badge: (count) => ipcRenderer.send('vecdo:badge', count),

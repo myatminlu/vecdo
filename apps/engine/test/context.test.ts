@@ -436,6 +436,10 @@ test('every agent understands by itself when the user wants to see it first, and
   expect(input.instructions).toContain('Build only after the user has chosen')
   expect(input.readOnly).toBe(false)
   expect(input.text).not.toContain('read-only')
+  // Like in Conductor: it checks its work itself in a browser and shows the final screenshots.
+  expect(input.instructions).toContain('# Check it yourself')
+  expect(input.instructions).toContain('show them to the user with show_file')
+  expect(input.instructions).toContain('--no-sandbox')
 })
 
 test('after the engine was shut down, the agent hears what may be half done', async () => {

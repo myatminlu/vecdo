@@ -4,6 +4,7 @@ import {
   type Attachment,
   type ChatEvent,
   goesOnAt,
+  type SharedFolder,
   type ToolKind,
 } from '@vecdo/protocol'
 import type { Member } from '../shell/lead.ts'
@@ -51,6 +52,8 @@ export type Block =
       added?: Added
       /** The files that came with it. */
       attachments?: Attachment[]
+      /** The folders that came with it, which its agent reads where they are. */
+      folders?: SharedFolder[]
       /** Written by the Decider in the place of the user. */
       byDecider?: boolean
       /** Written by Vecdo, to go on after a limit or a shutdown while the user was away. */
@@ -66,6 +69,8 @@ export type Block =
   | { type: 'worked'; key: string; ms: number }
   /** A page that the agent showed, which opens beside the chat. */
   | { type: 'artifact'; key: string; name: string; title: string; kind: ArtifactKind }
+  /** A file that the agent showed, like a screenshot of the app it tested, a video or a PDF. */
+  | { type: 'file'; key: string; file: Attachment; title: string | null }
   /** In a main chat: a line of one of its tasks, in the order it happened. */
   | { type: 'member'; key: string; line: FamilyLine }
   /** In a main chat: the tasks it split off at one time, with how each one is now. */
@@ -82,8 +87,10 @@ export type Block =
         | { kind: 'undone' }
     }
 
-const filesOf = ({ attachments }: { attachments?: Attachment[] }) =>
-  attachments && attachments.length > 0 ? { attachments } : {}
+const filesOf = ({ attachments, folders }: { attachments?: Attachment[]; folders?: SharedFolder[] }) => ({
+  ...(attachments && attachments.length > 0 ? { attachments } : {}),
+  ...(folders && folders.length > 0 ? { folders } : {}),
+})
 
 /** The blocks of a chat, from its events in the order of `seq`. */
 export function transcript(events: ChatEvent[]): Block[] {
@@ -188,6 +195,9 @@ export function transcript(events: ChatEvent[]): Block[] {
         break
       case 'artifact':
         blocks.push({ type: 'artifact', key, name: event.name, title: event.title, kind: event.kind })
+        break
+      case 'file.shown':
+        blocks.push({ type: 'file', key, file: event.file, title: event.title })
         break
       case 'turn.waits':
         note(key, { kind: 'notice', text: goesOnAt(event.until) })

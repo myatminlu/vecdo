@@ -67,6 +67,7 @@ export function Rating({ run, options, onRate }: { run: DeciderRun; options: str
                 <Button
                   key={option}
                   look={picked === option ? 'primary' : 'secondary'}
+                  wrap
                   onClick={() => {
                     setPicked(picked === option ? null : option)
                     setOwn('')

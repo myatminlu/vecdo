@@ -14,6 +14,7 @@ import {
   type Turn,
   type Workspace,
 } from '@vecdo/protocol'
+import type { Attachments } from './attachments.ts'
 import type { Context } from './context.ts'
 import type { Decisions } from './decisions.ts'
 import { handedArtifacts, repositoryComing, repositoryOpened, TASK_TOOLS } from './instructions.ts'
@@ -129,6 +130,18 @@ const DEFINED: (Omit<Tool, 'description'> & { name: keyof typeof TASK_TOOLS })[]
         ),
       },
       required: ['title'],
+    },
+    annotations: READS,
+  },
+  {
+    name: 'show_file',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        path: words('The file, with its whole path or its path in the folder of this task'),
+        title: words('What it shows, like "The new login page, after the fix"'),
+      },
+      required: ['path'],
     },
     annotations: READS,
   },
@@ -268,13 +281,22 @@ export class TaskTools {
   readonly #runner: Runner
   readonly #decisions: Decisions
   readonly #context: Context
+  readonly #attachments: Attachments
 
-  constructor(parts: { store: Store; workspaces: Workspaces; runner: Runner; decisions: Decisions; context: Context }) {
+  constructor(parts: {
+    store: Store
+    workspaces: Workspaces
+    runner: Runner
+    decisions: Decisions
+    context: Context
+    attachments: Attachments
+  }) {
     this.#store = parts.store
     this.#workspaces = parts.workspaces
     this.#runner = parts.runner
     this.#decisions = parts.decisions
     this.#context = parts.context
+    this.#attachments = parts.attachments
   }
 
   has(name: string): boolean {
@@ -306,6 +328,8 @@ export class TaskTools {
         return this.#newTasks(caller, args.tasks, text('project'), text('from'))
       case 'show_artifact':
         return this.#showArtifact(caller, text('title'), text('name'), args.html, args.markdown)
+      case 'show_file':
+        return this.#showFile(caller, text('path'), text('title'))
       case 'list_artifacts':
         return this.#listArtifacts(caller, text('project'))
       case 'read_artifact':
@@ -611,6 +635,16 @@ export class TaskTools {
     this.#context.saveArtifact(caller.projectId, { name, kind, text, title: shown, chatId: caller.turn.chatId })
     this.#store.append(caller.turn, { type: 'artifact', name, title: shown, kind })
     return `The user sees the page "${title}" in the chat now, as the artifact ${name}. Agents of this project find it with list_artifacts, and another task gets it when you name it in new_task, new_tasks or message_task.`
+  }
+
+  /** A file of the agent, like a screenshot of the app it tested, in the chat, as a copy that the chat keeps. */
+  #showFile(caller: Caller, path: string, title: string): string {
+    if (!path) throw new Refused('Give the path of the file.')
+    const { path: folder } = this.#store.getWorkspace(this.#store.getChat(caller.turn.chatId).workspaceId)
+    const kept = this.#attachments.keepFile(isAbsolute(path) ? path : join(folder, path))
+    const { path: _copy, ...file } = kept
+    this.#store.append(caller.turn, { type: 'file.shown', file, title: title.slice(0, 200) || null })
+    return `The user sees ${file.name} in the chat now.`
   }
 
   /** The folder of a project or of a task on another branch, after the user has read what that does. */

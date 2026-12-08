@@ -8,7 +8,7 @@ import { sizeOf } from '../composer/attachments.ts'
 import { bridge } from '../engine.ts'
 import { Icon } from './parts.tsx'
 import styles from './Viewer.module.css'
-import { kindOfFile, textOf, zoomed } from './viewer.ts'
+import { bytesOf, kindOfFile, playedType, textOf, zoomed } from './viewer.ts'
 
 /** A file of a message, as the engine keeps it. */
 export interface ViewedFile {
@@ -43,6 +43,9 @@ export function Viewer({
   const file = files[at] ?? files[0]
   const content = file ? loaded.get(file.id) : undefined
   const kind = file ? kindOfFile(file.mediaType, file.name) : 'other'
+  const ready0 = content !== undefined && content !== 'failed' ? content : null
+  const played = usePlayed(kind === 'video' || kind === 'audio' ? ready0 : null, file?.name ?? '')
+  const pdf = usePdf(kind === 'pdf' ? ready0 : null)
 
   const go = (step: 1 | -1) => {
     setAt((now) => (now + step + files.length) % files.length)
@@ -126,6 +129,28 @@ export function Viewer({
         alt={file.name}
       />
     )
+  else if (kind === 'video')
+    shown = played ? (
+      // biome-ignore lint/a11y/useMediaCaption: a recording of the user or an agent has no captions
+      <video className={styles.media} src={played} controls autoPlay />
+    ) : (
+      <p className={styles.quiet}>Loading…</p>
+    )
+  else if (kind === 'audio')
+    shown = (
+      <div className={styles.other}>
+        <Icon src={iconFile} size={28} />
+        <p className={styles.otherName}>{file.name}</p>
+        {/* biome-ignore lint/a11y/useMediaCaption: a recording of the user or an agent has no captions */}
+        {played && <audio className={styles.audio} src={played} controls autoPlay />}
+      </div>
+    )
+  else if (kind === 'pdf')
+    shown = pdf ? (
+      <iframe className={styles.pdf} src={pdf} title={file.name} />
+    ) : (
+      <p className={styles.quiet}>Opening the PDF…</p>
+    )
   else if (kind === 'text') shown = <pre className={styles.text}>{textOf(content.data)}</pre>
   else
     shown = (
@@ -180,7 +205,7 @@ export function Viewer({
               Fit
             </button>
           )}
-          {kind !== 'other' && ready && (
+          {(kind === 'picture' || kind === 'text') && ready && (
             <button type="button" className={styles.tool} onClick={copy}>
               Copy
             </button>
@@ -220,6 +245,36 @@ export function Viewer({
     </div>,
     document.body,
   )
+}
+
+/** A recording to play, as an address of the window that ends with the viewer. */
+function usePlayed(content: { mediaType: string; data: string } | null, name: string): string | null {
+  const [url, setUrl] = useState<string | null>(null)
+  useEffect(() => {
+    if (!content) return setUrl(null)
+    const made = URL.createObjectURL(new Blob([bytesOf(content.data)], { type: playedType(content.mediaType, name) }))
+    setUrl(made)
+    return () => URL.revokeObjectURL(made)
+  }, [content, name])
+  return url
+}
+
+/** A PDF for the viewer of Chromium, at an address of the app. */
+function usePdf(content: { mediaType: string; data: string } | null): string | null {
+  const [url, setUrl] = useState<string | null>(null)
+  useEffect(() => {
+    setUrl(null)
+    if (!content || !bridge) return
+    let gone = false
+    bridge.file('application/pdf', content.data).then(
+      (made) => !gone && setUrl(made),
+      () => {}, // it says that it opens
+    )
+    return () => {
+      gone = true
+    }
+  }, [content])
+  return url
 }
 
 /** A picture as PNG, which the clipboard takes from every kind. */
