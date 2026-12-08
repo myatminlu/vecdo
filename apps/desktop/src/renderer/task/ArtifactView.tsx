@@ -2,8 +2,8 @@ import type { ArtifactKind } from '@vecdo/protocol'
 import { useEffect, useState } from 'react'
 import type { EngineState } from '../state/engine-state.ts'
 import styles from './ArtifactView.module.css'
-import { framed } from './artifact.ts'
 import { Markdown } from './Markdown.tsx'
+import { usePageFrame } from './PagePreview.tsx'
 
 const messageOf = (error: unknown) => (error instanceof Error ? error.message : String(error))
 
@@ -27,6 +27,7 @@ export function ArtifactView({
   const [page, setPage] = useState<{ kind: ArtifactKind; text: string } | null>(null)
   const [problem, setProblem] = useState<string | null>(null)
   const [copied, setCopied] = useState(false)
+  const frame = usePageFrame(page?.kind === 'html' ? page.text : null)
 
   // biome-ignore lint/correctness/useExhaustiveDependencies: a page shown again under the same name is read again
   useEffect(() => {
@@ -60,8 +61,8 @@ export function ArtifactView({
         </button>
       </div>
       {problem && <p className={styles.problem}>{problem}</p>}
-      {page?.kind === 'html' && (
-        <iframe className={styles.frame} title={title} sandbox="allow-scripts" srcDoc={framed(page.text)} />
+      {page?.kind === 'html' && frame && (
+        <iframe className={styles.frame} title={title} sandbox="allow-scripts" {...frame} />
       )}
       {page?.kind === 'markdown' && (
         <div className={styles.document}>

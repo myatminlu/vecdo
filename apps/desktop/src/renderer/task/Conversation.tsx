@@ -16,6 +16,7 @@ import type { Member } from '../shell/lead.ts'
 import styles from './Conversation.module.css'
 import type { FamilyLine } from './family.ts'
 import { Linked, Markdown } from './Markdown.tsx'
+import { PagePreview } from './PagePreview.tsx'
 import {
   type Added,
   type AnswerBlock,
@@ -45,6 +46,7 @@ export function Conversation({
   onContinue,
   onRun,
   readAttachment,
+  readArtifact,
   decider,
   onArtifact,
   onOpenTask,
@@ -65,6 +67,8 @@ export function Conversation({
   onRun?: (command: string) => void
   /** The content of a file of a message, for its picture. */
   readAttachment?: (id: string) => Promise<{ mediaType: string; data: string }>
+  /** A page that an agent showed, to show it live in the chat. */
+  readArtifact?: (name: string) => Promise<{ kind: ArtifactKind; text: string }>
   /** What the Decider thought in this chat, and how the user rates it. */
   decider?: { chatId: string; runs: DeciderRun[]; onRate: Rate }
   /** Opens a page that the agent showed, beside the chat. */
@@ -85,6 +89,10 @@ export function Conversation({
   const byDecider = (block: AnswerBlock) =>
     decider !== null && decider !== undefined && runOfDecision(decider.runs, block.decisionId)?.status === 'decided'
   const shown = withAnswersTogether(blocks, byDecider)
+  // A page shown again under the same name replaces it: only the last one is live, the earlier ones say so.
+  const lastOfPage = new Map(
+    blocks.flatMap((block) => (block.type === 'artifact' ? [[block.name, block.key] as const] : [])),
+  )
 
   return (
     <div className={styles.conversation}>
@@ -136,6 +144,16 @@ export function Conversation({
             )
           }
           case 'artifact':
+            if (block.kind === 'html' && readArtifact && lastOfPage.get(block.name) === block.key)
+              return (
+                <PagePreview
+                  key={block.key}
+                  name={block.name}
+                  title={block.title}
+                  read={readArtifact}
+                  onOpen={() => onArtifact?.(block)}
+                />
+              )
             return (
               <button
                 key={block.key}
@@ -149,7 +167,10 @@ export function Conversation({
                 </span>
                 <span className={styles.artifactText}>
                   <span className={styles.artifactTitle}>{block.title}</span>
-                  <span className={styles.artifactKind}>{block.kind === 'html' ? 'Page' : 'Document'}</span>
+                  <span className={styles.artifactKind}>
+                    {block.kind === 'html' ? 'Page' : 'Document'}
+                    {lastOfPage.get(block.name) !== block.key && ' · shown again below'}
+                  </span>
                 </span>
                 <span className={styles.artifactOpen}>Open</span>
               </button>

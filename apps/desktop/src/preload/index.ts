@@ -11,6 +11,7 @@ const bridge: Bridge = {
   open: (url) => ipcRenderer.invoke('vecdo:open', url),
   openFile: (name, data) => ipcRenderer.invoke('vecdo:open-file', name, data),
   saveFile: (name, data) => ipcRenderer.invoke('vecdo:save-file', name, data),
+  page: (html) => ipcRenderer.invoke('vecdo:page', html),
   notify: (note) => ipcRenderer.send('vecdo:notify', note),
   unnotify: (id) => ipcRenderer.send('vecdo:unnotify', id),
   badge: (count) => ipcRenderer.send('vecdo:badge', count),

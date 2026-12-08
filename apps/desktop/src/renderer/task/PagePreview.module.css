@@ -1,0 +1,129 @@
+/* A page of an agent, live in the chat. */
+.preview {
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  border: 1px solid var(--line-card);
+  border-radius: 12px;
+  background: var(--bg-raised);
+  overflow: hidden;
+  animation: vecdo-rise var(--motion) var(--ease-out);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .preview {
+    animation: none;
+  }
+}
+
+.head,
+.wholeHead {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  height: 38px;
+  padding: 0 8px 0 12px;
+  border-bottom: 1px solid var(--line-soft);
+}
+
+.title {
+  composes: uiMedium main cut from "../type.module.css";
+}
+
+.kind {
+  composes: meta quiet from "../type.module.css";
+  flex: none;
+}
+
+.space {
+  flex: 1;
+}
+
+.action,
+.icon {
+  composes: meta soft from "../type.module.css";
+  flex: none;
+  display: grid;
+  place-items: center;
+  height: 24px;
+  padding: 0 9px;
+  border: none;
+  border-radius: 6px;
+  background: var(--bg-control);
+  font-weight: 500;
+}
+
+.icon {
+  width: 26px;
+  padding: 0;
+  background: transparent;
+}
+
+.icon:disabled {
+  opacity: 0.4;
+}
+
+.action:focus-visible,
+.icon:focus-visible {
+  outline: 2px solid var(--line-focus);
+  outline-offset: 2px;
+}
+
+.action:hover,
+.icon:hover:not(:disabled) {
+  background: var(--line-card);
+  color: var(--text-main);
+}
+
+/* As high as its shape asks for, at most most of the window. */
+.body {
+  display: grid;
+  place-items: center;
+  width: 100%;
+  max-height: 70vh;
+  background: var(--bg-window);
+}
+
+.frame {
+  width: 100%;
+  height: 100%;
+  border: none;
+  background: var(--bg-window);
+}
+
+.note {
+  composes: meta quiet from "../type.module.css";
+}
+
+/* Over the whole window. */
+.whole {
+  position: fixed;
+  inset: 0;
+  z-index: 50;
+  display: flex;
+  flex-direction: column;
+  background: var(--bg-panel);
+  /* Over the bar of the window, whose drag would take the clicks. */
+  -webkit-app-region: no-drag;
+}
+
+.wholeHead {
+  height: 48px;
+  padding: 0 12px 0 20px;
+}
+
+/* Room for the buttons of the window on macOS. */
+.windowButtons {
+  flex: none;
+  width: 60px;
+}
+
+.wholeFrame {
+  flex: 1;
+  min-height: 0;
+  width: 100%;
+  border: none;
+  background: var(--bg-window);
+}

@@ -280,6 +280,10 @@ export function TaskView({
   }, [])
 
   const readAttachment = useCallback((id: string) => client.request('attachment.read', { id }), [client])
+  const readArtifact = useCallback(
+    (name: string) => client.request('artifact.read', { projectId: task.workspace.projectId, name }),
+    [client, task.workspace.projectId],
+  )
 
   /** Runs a command of an answer in the terminal of the task, which the panel shows. The user's own shell. */
   const runInTerminal = (command: string) => {
@@ -422,6 +426,7 @@ export function TaskView({
               onContinue={goOn}
               onRun={runInTerminal}
               readAttachment={readAttachment}
+              readArtifact={readArtifact}
               decider={{ chatId: chat.id, runs: data.deciderRuns, onRate: rate }}
               onArtifact={(artifact) => openFile(artifactTab(artifact))}
               onOpenTask={onOpenTask}

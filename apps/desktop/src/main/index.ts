@@ -1,11 +1,13 @@
 import { execFile, execFileSync } from 'node:child_process'
+import { randomUUID } from 'node:crypto'
 import { mkdtempSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { delimiter, join } from 'node:path'
 import { OtherVersion, openEngine, readInfo } from '@vecdo/engine/launch'
-import { app, BrowserWindow, dialog, ipcMain, Notification, shell } from 'electron'
+import { app, BrowserWindow, dialog, ipcMain, Notification, protocol, shell } from 'electron'
 import { fileNameOf, opensSafely } from '../shared/files.ts'
 import type { Note } from '../shared/notes.ts'
+import { PAGE_POLICY, PAGE_SCHEME, PAGES_KEPT } from '../shared/page.ts'
 import { lidAwakeScript, sleepDisabledIn } from '../shared/power.ts'
 
 // The desktop app is one window. It is a client of the engine, like the terminal command, and both share one engine.
@@ -149,6 +151,28 @@ ipcMain.handle('vecdo:pick-program', async (event, title: unknown) => {
   return picked.canceled ? null : (picked.filePaths[0] ?? null)
 })
 ipcMain.handle('vecdo:open', (_, url: unknown) => openOutside(url))
+
+// The pages that agents showed, each at its own address with the policy of a page, the newest kept.
+protocol.registerSchemesAsPrivileged([{ scheme: PAGE_SCHEME, privileges: { standard: true, secure: true } }])
+const pages = new Map<string, string>()
+ipcMain.handle('vecdo:page', (_, html: unknown) => {
+  if (typeof html !== 'string') throw new Error('This is not a page.')
+  const id = randomUUID()
+  pages.set(id, html)
+  for (const old of pages.keys()) {
+    if (pages.size <= PAGES_KEPT) break
+    pages.delete(old)
+  }
+  return `${PAGE_SCHEME}://page/${id}`
+})
+void app.whenReady().then(() =>
+  protocol.handle(PAGE_SCHEME, (request) => {
+    const html = pages.get(new URL(request.url).pathname.slice(1))
+    if (html === undefined) return new Response('This page is no longer here.', { status: 404 })
+    const headers = { 'content-type': 'text/html; charset=utf-8', 'content-security-policy': PAGE_POLICY }
+    return new Response(html, { headers })
+  }),
+)
 
 /** A file of a message opens in the app of the system for it, from a copy that only the user can read. */
 ipcMain.handle('vecdo:open-file', async (_, name: unknown, data: unknown) => {

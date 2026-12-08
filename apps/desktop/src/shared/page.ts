@@ -1,0 +1,17 @@
+// How a page that an agent showed is served to its frame, without Node.js, so that tests can check it.
+
+/**
+ * What a page may do in its frame: draw with its own CSS, JavaScript, pictures and fonts that it carries, and nothing
+ * else. It loads nothing from the web and cannot reach the app, the files or the engine.
+ */
+export const PAGE_POLICY =
+  "default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; img-src data: blob:; font-src data:; media-src data: blob:"
+
+/**
+ * The scheme of the pages. Their own address gives them their own policy: a page in `srcdoc` would get the policy of the
+ * window too, which runs no script of a page.
+ */
+export const PAGE_SCHEME = 'vecdo-page'
+
+/** How many pages the app keeps for the frames that show them, the newest. */
+export const PAGES_KEPT = 200
