@@ -1,0 +1,1 @@
+ALTER TABLE `workspace` ADD `lead_chat_id` text;

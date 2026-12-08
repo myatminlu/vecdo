@@ -18,16 +18,21 @@ import { DiffView } from '../panel/DiffView.tsx'
 import { artifactTab, fileKey, foldersOf, isSameFile, lastName, type TaskFile } from '../panel/files.ts'
 import { ToolPanel } from '../panel/ToolPanel.tsx'
 import { type PanelState, showTool } from '../panel/tools.ts'
+import { Menu } from '../parts/Menu.tsx'
 import { PixelV } from '../parts/PixelV.tsx'
 import { accountColour, Icon } from '../parts/parts.tsx'
 import { Slide } from '../parts/Slide.tsx'
 import { ViewTab } from '../parts/ViewTab.tsx'
-import type { Task } from '../shell/plan.ts'
+import { stateOf } from '../project/plan.ts'
+import { familyQuestions, leadOf, type Member, membersOf } from '../shell/lead.ts'
+import { type Task, tasksOf } from '../shell/plan.ts'
 import { shortcutOf } from '../shell/shortcuts.ts'
-import { type EngineData, type EngineState, useChatEvents } from '../state/engine-state.ts'
+import { type EngineData, type EngineState, useChatEvents, useChatsEvents } from '../state/engine-state.ts'
 import { ArtifactView } from './ArtifactView.tsx'
 import { Conversation, type NameOf } from './Conversation.tsx'
 import { DecisionCard } from './DecisionCard.tsx'
+import { familyLines, plansOf, splitsOf, withFamily } from './family.ts'
+import { TasksTool } from './TasksTool.tsx'
 import styles from './TaskView.module.css'
 
 /** How wide the tool panel is, as its style says. */
@@ -61,6 +66,7 @@ export function TaskView({
   panel,
   onPanel,
   mac,
+  onOpenTask,
 }: {
   state: EngineState
   data: EngineData
@@ -74,6 +80,8 @@ export function TaskView({
   panel: PanelState
   onPanel: (panel: PanelState) => void
   mac: boolean
+  /** Shows another task, like one of the tasks of this main chat, or the main chat of this task. */
+  onOpenTask: (workspaceId: string) => void
 }) {
   const { client } = state
   const { chat } = task
@@ -104,7 +112,41 @@ export function TaskView({
     const account = data.allAccounts.find((a) => a.id === id) ?? null
     return { account, name: account?.label ?? 'An account that was removed' }
   }
-  const decisions = data.waiting.filter((decision) => decision.chatId === chat.id)
+  // A main chat: the tasks it split off, which it manages, their events, and the lines of them among its own blocks.
+  const all = useMemo(() => tasksOf(data.workspaces, data.chats), [data.workspaces, data.chats])
+  const members = useMemo(() => membersOf(task.workspace.id, all, data.chats), [task.workspace.id, all, data.chats])
+  const memberEvents = useChatsEvents(
+    state,
+    members.map(({ task: member }) => member.chat.id),
+  )
+  const questions = familyQuestions(task.workspace.id, members, data.waiting, data.chats)
+  const questionKey = questions.map(({ decision }) => decision.id).join()
+  // biome-ignore lint/correctness/useExhaustiveDependencies: the questions are in their key
+  const lines = useMemo(() => {
+    const order = new Map(questions.map(({ decision }, n) => [decision.id, n]))
+    return members.flatMap((member) => familyLines(member, memberEvents.get(member.task.chat.id) ?? [], order))
+  }, [members, memberEvents, questionKey])
+  const shownBlocks = useMemo(
+    () => (members.length > 0 ? withFamily(blocks, events, lines, splitsOf(members)) : blocks),
+    [members, blocks, events, lines],
+  )
+  // A task of a main chat: the main chat, and its number there.
+  const leadId = leadOf(task, data.chats)
+  const lead = leadId ? (all.find(({ workspace }) => workspace.id === leadId) ?? null) : null
+  const ownNumber = lead
+    ? membersOf(lead.workspace.id, all, data.chats).find((member) => member.task.workspace.id === task.workspace.id)
+        ?.number
+    : undefined
+  /** To whom the composer sends: a task of this main chat, by its workspace, else the main chat itself. */
+  const [target, setTarget] = useState<string | null>(null)
+  const targetMember = members.find((member) => member.task.workspace.id === target) ?? null
+  const toAnchor = useRef<HTMLElement | null>(null)
+  const [choosingTo, setChoosingTo] = useState(false)
+
+  const ownDecisions = data.waiting.filter((decision) => decision.chatId === chat.id)
+  // In a main chat the questions of its tasks wait here too, the one asked first first.
+  const decisions = members.length > 0 ? questions.map(({ decision }) => decision) : ownDecisions
+  const askerOf = (id: string) => questions.find(({ decision }) => decision.id === id)?.member ?? null
   /** What the user says of an answer of the Decider. */
   const rate: Rate = async (run, rating, wanted, why) => {
     await state.client.request('decider.rate', { id: run.id, rating, wanted, why })
@@ -124,6 +166,7 @@ export function TaskView({
   useLayoutEffect(() => {
     following.current = true
     setAway(false)
+    setTarget(null)
     turnId.current = null
     setFiles([])
     setShownFile(null)
@@ -138,7 +181,19 @@ export function TaskView({
   useLayoutEffect(() => {
     const box = scroller.current
     if (box && following.current) box.scrollTop = box.scrollHeight
-  }, [blocks, decision?.id])
+  }, [shownBlocks, decision?.id])
+
+  // A main chat shows its tasks in the panel, once by itself; after that the user decides.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: when it becomes a main chat, or another one is shown
+  useEffect(() => {
+    if (members.length === 0) return
+    const shownKey = 'vecdo.tasksShown'
+    const shown: unknown = JSON.parse(localStorage.getItem(shownKey) ?? '[]')
+    const ids = Array.isArray(shown) ? shown.filter((id): id is string => typeof id === 'string') : []
+    if (ids.includes(task.workspace.id)) return
+    localStorage.setItem(shownKey, JSON.stringify([...ids, task.workspace.id].slice(-200)))
+    onPanel(showTool(panel, 'tasks'))
+  }, [members.length > 0, task.workspace.id])
 
   const say = async (words: string, account: Account | null = next?.account ?? null) => {
     if (!next || !account) return setProblem('Sign in to an account first.')
@@ -152,6 +207,19 @@ export function TaskView({
     setDrafts([])
   }
 
+  /** A message to a task of this main chat, with the account and model it works with. */
+  const sendTo = async (member: Member, words: string) => {
+    const last = member.task.chat.lastTurn
+    const account = data.accounts.find(({ id }) => id === last?.accountId) ?? next?.account
+    const model = last?.model ?? next?.model
+    if (!account || !model) return setProblem('Sign in to an account first.')
+    await client.request('turn.start', {
+      ...{ id: crypto.randomUUID(), chatId: member.task.chat.id, accountId: account.id, model },
+      ...{ effort: last?.effort ?? null, text: words, attachments: uploadsOf(drafts) },
+    })
+    setDrafts([])
+  }
+
   /** Sends with the choice of the composer, or with another login picked at 0%, which the choice becomes then. */
   const send = async (other?: Account) => {
     const words = text.trim() || (drafts.length > 0 && !decision ? FILES_ONLY : '')
@@ -162,9 +230,14 @@ export function TaskView({
       return onCommand(command)
     }
     setProblem(null)
+    // "@2 …" in a main chat goes to its task 2, like choosing it in To.
+    const named = /^@(\d+)\s+([\s\S]+)$/.exec(words)
+    const addressed = named ? members.find((member) => String(member.number) === named[1]) : undefined
+    const to = decision ? null : (addressed ?? targetMember)
     try {
       // While the agent waits for a decision, what the user writes answers it, in their own words.
       if (decision) await client.request('decision.answer', { id: decision.id, answer: words })
+      else if (to) await sendTo(to, addressed && named ? (named[2] ?? words) : words)
       else {
         // While the agent works, the message goes to it, with the account that works.
         if (!running && !other && left !== null && left <= 0) return setBounces(bounces + 1)
@@ -313,6 +386,18 @@ export function TaskView({
               onAsk={(lines) => setAbout(lines)}
             />
           )}
+          {lead && shownFile === null && (
+            <div className={styles.partOf}>
+              {ownNumber !== undefined && <span className={styles.partNumber}>{ownNumber}</span>}
+              <span className={styles.partText}>
+                Part of <b className={styles.partLead}>{lead.chat.title}</b>. Its questions and messages are there too,
+                in order with the other tasks.
+              </span>
+              <button type="button" className={styles.partOpen} onClick={() => onOpenTask(lead.workspace.id)}>
+                Open the main chat
+              </button>
+            </div>
+          )}
           <div
             ref={scroller}
             className={shownFile === null ? styles.scroll : styles.hidden}
@@ -321,16 +406,16 @@ export function TaskView({
               const below = box.scrollHeight - box.scrollTop - box.clientHeight
               following.current = below < FOLLOW_PX
               if (below > LATEST_PX === away) return
-              if (!away) seen.current = blocks.length
+              if (!away) seen.current = shownBlocks.length
               setAway(!away)
             }}
           >
             <Conversation
-              blocks={blocks}
+              blocks={shownBlocks}
               nameOf={nameOf}
               turn={
                 chat.lastTurn?.status === 'running'
-                  ? { since: chat.lastTurn.createdAt, waiting: decisions.length > 0, colour: workingColour }
+                  ? { since: chat.lastTurn.createdAt, waiting: ownDecisions.length > 0, colour: workingColour }
                   : null
               }
               folder={task.workspace.path}
@@ -339,6 +424,8 @@ export function TaskView({
               readAttachment={readAttachment}
               decider={{ chatId: chat.id, runs: data.deciderRuns, onRate: rate }}
               onArtifact={(artifact) => openFile(artifactTab(artifact))}
+              onOpenTask={onOpenTask}
+              onQuestion={(order) => setShown(order)}
             />
             {readProblem && <p className={styles.problem}>{readProblem}</p>}
           </div>
@@ -346,9 +433,9 @@ export function TaskView({
           <div className={styles.dock}>
             {away && shownFile === null && (
               <LatestTab
-                fresh={Math.max(0, blocks.length - seen.current)}
+                fresh={Math.max(0, shownBlocks.length - seen.current)}
                 working={chat.lastTurn?.status === 'running'}
-                waiting={decisions.length > 0}
+                waiting={ownDecisions.length > 0}
                 colour={workingColour}
                 onClick={toLatest}
               />
@@ -358,7 +445,10 @@ export function TaskView({
                 key={decision.id}
                 decision={decision}
                 account={nameOf(decision.accountId).name}
-                task={chat.title}
+                task={(() => {
+                  const asker = askerOf(decision.id)
+                  return asker ? `${asker.number} · ${asker.task.chat.title}` : chat.title
+                })()}
                 position={at + 1}
                 count={decisions.length}
                 onMove={(step) => setShown((at + step + decisions.length) % decisions.length)}
@@ -382,6 +472,18 @@ export function TaskView({
               onSend={() => void send()}
               onStop={stop}
               mentions={mentions}
+              to={
+                members.length > 0 && !decision
+                  ? {
+                      label: targetMember ? targetMember.task.chat.title : 'Main chat',
+                      number: targetMember?.number ?? null,
+                      onChoose: (anchor) => {
+                        toAnchor.current = anchor
+                        setChoosingTo(!choosingTo)
+                      },
+                    }
+                  : undefined
+              }
               files={{
                 drafts,
                 onAdd: (added) =>
@@ -428,6 +530,40 @@ export function TaskView({
               }
             />
             {problem && <p className={styles.problem}>{problem}</p>}
+            {choosingTo && (
+              <Menu
+                anchor={toAnchor}
+                width={300}
+                sections={[
+                  {
+                    key: 'main',
+                    searched: false,
+                    rows: [
+                      {
+                        key: 'main',
+                        name: 'Main chat',
+                        detail: 'its own agent',
+                        selected: target === null,
+                        onPick: () => setTarget(null),
+                      },
+                    ],
+                  },
+                  {
+                    key: 'tasks',
+                    heading: 'Or one of its tasks',
+                    searched: false,
+                    rows: members.map((member) => ({
+                      key: member.task.workspace.id,
+                      name: `${member.number} · ${member.task.chat.title}`,
+                      detail: member.task.chat.status === 'finished' ? 'Done' : stateOf(member.task).text,
+                      selected: target === member.task.workspace.id,
+                      onPick: () => setTarget(member.task.workspace.id),
+                    })),
+                  },
+                ]}
+                onClose={() => setChoosingTo(false)}
+              />
+            )}
           </div>
         </div>
         <Slide open={panel.open} side="right" width={PANEL_WIDTH}>
@@ -439,6 +575,38 @@ export function TaskView({
             opened={shownFile}
             onOpen={openFile}
             onAlso={also}
+            tasks={
+              members.length > 0
+                ? {
+                    count: members.length,
+                    view: (
+                      <TasksTool
+                        members={members}
+                        questions={questions}
+                        plans={plansOf(blocks, events, lines)}
+                        doing={doingOf(members, lines)}
+                        onOpen={onOpenTask}
+                        onMessage={(member) => {
+                          setTarget(member.task.workspace.id)
+                          document.querySelector<HTMLTextAreaElement>('textarea[data-composer]')?.focus()
+                        }}
+                        onStop={(member) => {
+                          const turn = member.task.chat.lastTurn
+                          if (turn?.status === 'running')
+                            client
+                              .request('turn.stop', { id: turn.id })
+                              .catch((error: unknown) => setProblem(messageOf(error)))
+                        }}
+                        onAnswer={(order) => {
+                          setShown(order)
+                          toLatest()
+                        }}
+                        onPlan={(plan) => openFile(artifactTab(plan))}
+                      />
+                    ),
+                  }
+                : undefined
+            }
           />
         </Slide>
       </div>
@@ -476,5 +644,17 @@ function LatestTab({
       {fresh > 0 && <span className={styles.fresh}>{fresh} new</span>}
       <Icon src={iconArrowDown} size={12} />
     </button>
+  )
+}
+
+/** What each task of a main chat does now or said last, for its card in the panel. */
+function doingOf(members: Member[], lines: ReturnType<typeof familyLines>): ReadonlyMap<string, string> {
+  return new Map(
+    members.map(({ task: member, number }) => {
+      if (member.chat.status === 'running') return [member.workspace.id, 'Working on it']
+      const said = lines.findLast((line) => line.member === number && line.kind === 'said')
+      const first = said?.kind === 'said' ? said.text.split('\n').find((part) => part.trim()) : undefined
+      return [member.workspace.id, first?.replace(/[#*`>_]/g, '').trim() ?? '']
+    }),
   )
 }

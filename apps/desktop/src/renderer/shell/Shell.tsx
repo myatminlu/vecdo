@@ -428,6 +428,7 @@ export function Shell({ client }: { client: EngineClient }) {
               panel={panel}
               onPanel={setPanel}
               mac={mac}
+              onOpenTask={openTab}
             />
           )}
           {route.kind === 'task' && !task && data.loaded && <p className={styles.gone}>This task is gone.</p>}

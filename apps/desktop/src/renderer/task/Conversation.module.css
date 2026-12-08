@@ -475,3 +475,211 @@
     animation: none;
   }
 }
+
+/*
+ * A main chat: the lines of its tasks among its own, each with the number of its task in the colour of how the task is
+ * now, and the cards of what it split off.
+ */
+.number {
+  composes: code from "../type.module.css";
+  flex: none;
+  display: inline-grid;
+  place-items: center;
+  min-width: 20px;
+  height: 20px;
+  padding: 0 5px;
+  border-radius: 6px;
+  background: var(--bg-control);
+  color: var(--text-soft);
+  font-weight: 600;
+  font-size: 11px;
+}
+
+.number.waiting {
+  background: color-mix(in srgb, var(--status-waiting) 16%, transparent);
+  color: var(--status-waiting);
+}
+
+.number.running {
+  background: color-mix(in srgb, var(--status-running) 16%, transparent);
+  color: var(--status-running);
+}
+
+.number.done {
+  background: color-mix(in srgb, var(--status-done) 14%, transparent);
+  color: var(--status-done);
+}
+
+.number.failed {
+  background: color-mix(in srgb, var(--status-danger) 14%, transparent);
+  color: var(--status-danger);
+}
+
+.split {
+  display: flex;
+  flex-direction: column;
+  border: 1px solid var(--line-card);
+  border-radius: 12px;
+  background: var(--bg-raised);
+  overflow: hidden;
+}
+
+.splitHead {
+  composes: meta quiet from "../type.module.css";
+  padding: 8px 12px;
+  border-bottom: 1px solid var(--line-soft);
+}
+
+.splitRow {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  padding: 8px 12px;
+  border: none;
+  background: transparent;
+  text-align: left;
+}
+
+.splitRow + .splitRow {
+  border-top: 1px solid var(--line-soft);
+}
+
+.splitRow:hover {
+  background: var(--bg-control);
+}
+
+.splitTitle {
+  composes: ui main cut from "../type.module.css";
+  flex: 1;
+  min-width: 0;
+}
+
+.splitState {
+  composes: meta quiet from "../type.module.css";
+  flex: none;
+}
+
+.splitState.waiting {
+  color: var(--status-waiting);
+}
+
+.splitState.running {
+  color: var(--status-running);
+}
+
+.splitState.done {
+  color: var(--status-done);
+}
+
+.splitState.failed {
+  color: var(--status-danger);
+}
+
+.memberLine {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+}
+
+.memberBody {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.memberWho {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.memberTitle {
+  composes: meta soft cut from "../type.module.css";
+  min-width: 0;
+  font-weight: 500;
+}
+
+.memberTime {
+  composes: meta quiet from "../type.module.css";
+  flex: none;
+  margin-left: auto;
+}
+
+/* What a task said at the end of a turn: its first lines, the rest in the task. */
+.memberSaid {
+  max-height: 168px;
+  overflow: hidden;
+  mask-image: linear-gradient(to bottom, black 120px, transparent);
+}
+
+.memberTo {
+  composes: meta quiet from "../type.module.css";
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.memberAsks {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex: 1;
+  min-width: 0;
+  padding: 8px 12px;
+  border: 1px solid var(--line-waiting);
+  border-radius: 10px;
+  background: color-mix(in srgb, var(--status-waiting) 5%, transparent);
+  text-align: left;
+}
+
+.order {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 20px;
+  height: 20px;
+  border-radius: 50%;
+  background: var(--status-waiting);
+  color: var(--bg-window);
+  font: 700 11px / 1 var(--font-ui);
+}
+
+.memberQuestion {
+  composes: uiMedium main cut from "../type.module.css";
+  min-width: 0;
+}
+
+.memberHint {
+  composes: meta quiet from "../type.module.css";
+  flex: none;
+  margin-left: auto;
+}
+
+.memberAnswered {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex: 1;
+  min-width: 0;
+  padding: 6px 10px;
+  border-radius: 9px;
+  background: var(--bg-raised);
+}
+
+.memberArrow {
+  composes: meta quiet from "../type.module.css";
+  flex: none;
+}
+
+.memberAnswer {
+  composes: ui soft cut from "../type.module.css";
+  min-width: 0;
+}
+
+.memberEnded {
+  composes: meta quiet from "../type.module.css";
+  padding-top: 1px;
+}

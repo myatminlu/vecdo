@@ -455,9 +455,10 @@ export class TaskTools {
     // "this": where this task is, to go on with its work in a fresh chat.
     const here = this.#store.getWorkspace(this.#store.getChat(caller.turn.chatId).workspaceId)
     const from = asked.from === 'this' ? here.branch : asked.from || null
+    // The new task belongs to the chat that split it off, which manages it.
     const create = methods['workspace.create'].params.safeParse({
       ...{ id: randomUUID(), projectId: project.id, name },
-      ...{ from },
+      ...{ from, leadChatId: caller.turn.chatId },
     })
     if (!create.success) throw new Refused(`This does not work as a task: ${create.error.issues[0]?.message}`)
     return { project, account, model, effort, name, create: create.data, modelName: known?.name ?? model }

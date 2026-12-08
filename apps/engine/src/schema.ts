@@ -75,6 +75,8 @@ export const workspaces = sqliteTable(
     copy: integer({ mode: 'boolean' }).notNull().default(false),
     /** The other repositories of the project that the task may change too, each with the task's folder of it. */
     repositories: text({ mode: 'json' }).$type<TaskRepository[]>().notNull().default([]),
+    /** The main chat that split this task off and manages it, `null` for a task of its own. */
+    leadChatId: text('lead_chat_id'),
     createdAt: integer('created_at').notNull(),
   },
   (t) => [index('workspace_project').on(t.projectId)],

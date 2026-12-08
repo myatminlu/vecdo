@@ -232,8 +232,27 @@ test('an agent splits a job into several tasks with one question, and they work 
   expect(asked.detail).toContain('1. "Login", Echo Work')
   expect(asked.detail).toContain('2. "Payments", Echo Work')
   expect(await said).toContain('Started the task "Payments"')
-  const names = (await client.request('workspace.list', { projectId: project.id })).map(({ name }) => name)
-  expect(names).toEqual(expect.arrayContaining(['Plan', 'Login', 'Payments']))
+  const workspaces = await client.request('workspace.list', { projectId: project.id })
+  expect(workspaces.map(({ name }) => name)).toEqual(expect.arrayContaining(['Plan', 'Login', 'Payments']))
+  // They belong to the chat that split them off, which manages them; that chat is a task of its own.
+  const lead = (name: string) => workspaces.find((workspace) => workspace.name === name)?.leadChatId
+  expect([lead('Login'), lead('Payments'), lead('Plan')]).toEqual([here.chat.id, here.chat.id, null])
+  // A task that one of them starts belongs to the same main chat, so that one chat manages all of them.
+  const login = workspaces.find(({ name }) => name === 'Login')
+  const [loginChat] = await client.request('chat.list', { workspaceId: login?.id })
+  if (!loginChat) throw new Error('Login has no chat')
+  const loginEvents = await collect(client, loginChat.id)
+  await ended(loginEvents, 1)
+  await client.request('turn.start', {
+    ...{ id: randomUUID(), chatId: loginChat.id, accountId: loginChat.lastTurn?.accountId ?? '', model: 'echo' },
+    text: tool('new_task', { task: 'Write the tests of the login page', name: 'Login tests' }),
+  })
+  await answerIn(loginChat.id, PERMISSION.once)
+  await ended(loginEvents, 2)
+  const tests = (await client.request('workspace.list', { projectId: project.id })).find(
+    ({ name }) => name === 'Login tests',
+  )
+  expect(tests?.leadChatId).toBe(here.chat.id)
   // Too many at once, or without what to do, is refused before anyone is asked.
   const many = Array.from({ length: 11 }, (_, n) => ({ task: `Step ${n}` }))
   expect(await here.say(tool('new_tasks', { tasks: many }))).toContain('At most 10 tasks at once')

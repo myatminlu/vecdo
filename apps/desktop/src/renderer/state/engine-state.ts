@@ -13,7 +13,7 @@ import type {
   Skill,
   Workspace,
 } from '@vecdo/protocol'
-import { useCallback, useSyncExternalStore } from 'react'
+import { useCallback, useRef, useSyncExternalStore } from 'react'
 
 /** What the screens show of the engine. Its changes keep it up to date, so nothing is asked twice. */
 export interface EngineData {
@@ -286,6 +286,37 @@ export function useEngineData(state: EngineState): EngineData {
 }
 
 /** The events of a chat, drawn again when new ones come. */
+/**
+ * The events of several chats, like those of the tasks of a main chat, by chat. They are followed like the events of the
+ * chat that is shown, and the map stays the same object until one of the chats gets an event.
+ */
+export function useChatsEvents(state: EngineState, chatIds: string[]): ReadonlyMap<string, ChatEvent[]> {
+  const key = chatIds.join(',')
+  // biome-ignore lint/correctness/useExhaustiveDependencies: the ids are in the key
+  const subscribe = useCallback(
+    (listener: () => void) => {
+      const stops = chatIds.map((id) => state.subscribeEvents(id, listener))
+      return () => {
+        for (const stop of stops) stop()
+      }
+    },
+    [state, key],
+  )
+  const last = useRef<{ key: string; lists: ChatEvent[][]; map: ReadonlyMap<string, ChatEvent[]> }>({
+    ...{ key: '', lists: [] },
+    map: new Map(),
+  })
+  const snapshot = () => {
+    const lists = chatIds.map((id) => state.events(id))
+    const before = last.current
+    if (before.key === key && lists.every((list, n) => list === before.lists[n])) return before.map
+    const map = new Map(chatIds.map((id, n) => [id, lists[n] ?? []]))
+    last.current = { key, lists, map }
+    return map
+  }
+  return useSyncExternalStore(subscribe, snapshot)
+}
+
 export function useChatEvents(state: EngineState, chatId: string): { events: ChatEvent[]; problem: string | null } {
   const subscribe = useCallback((listener: () => void) => state.subscribeEvents(chatId, listener), [state, chatId])
   const events = useSyncExternalStore(subscribe, () => state.events(chatId))

@@ -1,5 +1,6 @@
 import type { FileChange } from '@vecdo/protocol'
-import { useEffect, useRef, useState } from 'react'
+import { type ReactNode, useEffect, useRef, useState } from 'react'
+import iconTasks from '../assets/icon-agents.svg'
 import iconFile from '../assets/icon-file-14.svg'
 import iconFolder from '../assets/icon-folder-14.svg'
 import iconNewTab from '../assets/icon-new-tab-14.svg'
@@ -26,6 +27,7 @@ const ICONS: Record<Tool, string> = {
   changes: iconFile,
   files: iconFolder,
   terminal: iconTerminal,
+  tasks: iconTasks,
   new: iconNewTab,
 }
 
@@ -48,6 +50,7 @@ export function ToolPanel({
   onPanel,
   onOpen,
   onAlso,
+  tasks,
 }: {
   state: EngineState
   workspaceId: string
@@ -65,6 +68,8 @@ export function ToolPanel({
   onPanel: (panel: PanelState) => void
   onOpen: (file: TaskFile) => void
   onAlso: (repository: string) => void
+  /** In a main chat: its tasks and its plans and designs, for the tab Tasks. Elsewhere there is no such tab. */
+  tasks?: { count: number; view: ReactNode }
 }) {
   /** The changes of each folder, by its repository, `''` for the task's own. */
   const [changes, setChanges] = useState<ReadonlyMap<string, Changes>>(new Map())
@@ -117,8 +122,12 @@ export function ToolPanel({
 
   const nameOf = (tool: Tool) => {
     if (tool === 'changes') return changed === null ? 'Changes' : `Changes ${changed}`
+    if (tool === 'tasks') return `Tasks ${tasks?.count ?? ''}`.trim()
     return { files: 'Files', terminal: 'Terminal', new: 'New tab' }[tool]
   }
+  // Tasks only in a main chat; in another task the panel shows the tool before it instead.
+  const tools = panel.tools.filter((tool) => tool !== 'tasks' || tasks)
+  const shownTool = panel.shown === 'tasks' && !tasks ? (tools[0] ?? 'new') : panel.shown
 
   const close = (tool: Tool) => {
     // The shell of the task ends with its tab; another tool or task only hides it.
@@ -129,13 +138,13 @@ export function ToolPanel({
   return (
     <aside className={styles.panel} aria-label="Tool panel">
       <div className={styles.tabs} role="tablist">
-        {panel.tools.map((tool) => (
+        {tools.map((tool) => (
           <ViewTab
             key={tool}
             icon={ICONS[tool]}
             name={nameOf(tool)}
-            selected={tool === panel.shown}
-            shortcut={tool === 'new' ? undefined : shortcutLabel(tool, true)}
+            selected={tool === shownTool}
+            shortcut={tool === 'new' || tool === 'tasks' ? undefined : shortcutLabel(tool, true)}
             onSelect={() => onPanel(showTool(panel, tool))}
             onClose={() => close(tool)}
           />
@@ -150,14 +159,15 @@ export function ToolPanel({
         </button>
       </div>
       <div className={styles.gap} />
-      {panel.shown === 'changes' && <ChangesTool {...{ groups, checks, opened, others, onOpen, onAlso }} />}
-      {panel.shown === 'files' && (
+      {shownTool === 'tasks' && tasks?.view}
+      {shownTool === 'changes' && <ChangesTool {...{ groups, checks, opened, others, onOpen, onAlso }} />}
+      {shownTool === 'files' && (
         <FilesTool key={workspaceId} {...{ state, workspaceId, folders, version, opened, onOpen }} />
       )}
-      {panel.shown === 'terminal' && (
+      {shownTool === 'terminal' && (
         <TerminalTool key={workspaceId} state={state} workspaceId={workspaceId} focus={!switched} />
       )}
-      {panel.shown === 'new' && (
+      {shownTool === 'new' && (
         <NewTabTool changed={changed} mac={mac} onChoose={(tool) => onPanel(showTool(panel, tool))} />
       )}
     </aside>

@@ -9,7 +9,10 @@ import { runOfDecision, runOfMessage } from '../decider/plan.ts'
 import type { Rate } from '../decider/Rating.tsx'
 import { PixelV } from '../parts/PixelV.tsx'
 import { Button, Icon, Tile } from '../parts/parts.tsx'
+import { stateOf } from '../project/plan.ts'
+import type { Member } from '../shell/lead.ts'
 import styles from './Conversation.module.css'
+import type { FamilyLine } from './family.ts'
 import { Linked, Markdown } from './Markdown.tsx'
 import {
   type Added,
@@ -38,6 +41,8 @@ export function Conversation({
   readAttachment,
   decider,
   onArtifact,
+  onOpenTask,
+  onQuestion,
 }: {
   blocks: Block[]
   nameOf: NameOf
@@ -58,6 +63,10 @@ export function Conversation({
   decider?: { chatId: string; runs: DeciderRun[]; onRate: Rate }
   /** Opens a page that the agent showed, beside the chat. */
   onArtifact?: (artifact: { name: string; title: string; kind: ArtifactKind }) => void
+  /** In a main chat: opens one of its tasks by itself. */
+  onOpenTask?: (workspaceId: string) => void
+  /** In a main chat: shows the question at this place among those that wait, above the composer. */
+  onQuestion?: (order: number) => void
 }) {
   const [opened, setOpened] = useState<Set<string>>(new Set())
   const toggle = (key: string) => {
@@ -133,6 +142,10 @@ export function Conversation({
                 <span className={styles.artifactOpen}>Open</span>
               </button>
             )
+          case 'member':
+            return <MemberLine key={block.key} line={block.line} onArtifact={onArtifact} onQuestion={onQuestion} />
+          case 'split':
+            return <SplitCard key={block.key} members={block.members} onOpen={onOpenTask} />
           case 'worked':
             return (
               <p key={block.key} className={styles.worked}>
@@ -440,4 +453,145 @@ function FileOfMessage({
       <span className={styles.fileSize}>{sizeOf(file.size)}</span>
     </span>
   )
+}
+
+/** The number of a task of a main chat, in the colour of how it is now. */
+function TaskNumber({ member, tone }: { member: number; tone: 'waiting' | 'running' | 'failed' | 'done' | 'quiet' }) {
+  return <span className={`${styles.number} ${styles[tone]}`}>{member}</span>
+}
+
+const toneOf = (task: Member['task']): 'waiting' | 'running' | 'failed' | 'done' | 'quiet' => {
+  const { tone } = stateOf(task)
+  return task.chat.status === 'finished' ? 'done' : tone
+}
+
+/** In a main chat: the tasks it split off at one time, each with how it is now. A click opens one. */
+function SplitCard({ members, onOpen }: { members: Member[]; onOpen?: (workspaceId: string) => void }) {
+  return (
+    <div className={styles.split}>
+      <p className={styles.splitHead}>
+        Split into {members.length === 1 ? 'a task' : `${members.length} tasks`}, managed from here
+      </p>
+      {members.map((member) => {
+        const tone = toneOf(member.task)
+        const { text } = stateOf(member.task)
+        return (
+          <button
+            key={member.task.workspace.id}
+            type="button"
+            className={styles.splitRow}
+            title="Open this task by itself"
+            onClick={() => onOpen?.(member.task.workspace.id)}
+          >
+            <TaskNumber member={member.number} tone={tone} />
+            <span className={styles.splitTitle}>{member.task.chat.title}</span>
+            <span className={`${styles.splitState} ${styles[tone]}`}>{tone === 'done' ? 'Done' : text}</span>
+          </button>
+        )
+      })}
+    </div>
+  )
+}
+
+/** In a main chat: what one of its tasks said, was told or asked, or showed, with its number. */
+function MemberLine({
+  line,
+  onArtifact,
+  onQuestion,
+}: {
+  line: FamilyLine
+  onArtifact?: (artifact: { name: string; title: string; kind: ArtifactKind }) => void
+  onQuestion?: (order: number) => void
+}) {
+  const who = (
+    <span className={styles.memberWho}>
+      <span className={styles.memberTitle}>{line.title}</span>
+      <span className={styles.memberTime}>{timeOfDay(line.at)}</span>
+    </span>
+  )
+  switch (line.kind) {
+    case 'to':
+      return (
+        <div className={styles.you}>
+          <span className={styles.memberTo}>
+            To <TaskNumber member={line.member} tone="quiet" /> {line.title}
+          </span>
+          <div className={styles.userMessage}>
+            <div className={styles.bubble}>
+              <p className={styles.bubbleText}>
+                <Linked text={line.text} />
+              </p>
+            </div>
+          </div>
+        </div>
+      )
+    case 'asked':
+      return (
+        <div className={styles.memberLine}>
+          <TaskNumber member={line.member} tone="waiting" />
+          <button type="button" className={styles.memberAsks} onClick={() => onQuestion?.(line.order)}>
+            <span className={styles.order}>{line.order + 1}</span>
+            <span className={styles.memberQuestion}>{line.question}</span>
+            <span className={styles.memberHint}>{line.order === 0 ? 'answer it below' : 'waits'}</span>
+          </button>
+        </div>
+      )
+    case 'answered':
+      return (
+        <div className={styles.memberLine}>
+          <TaskNumber member={line.member} tone="quiet" />
+          <p className={styles.memberAnswered}>
+            <span className={styles.memberQuestion}>{line.question}</span>
+            <span className={styles.memberArrow}>→</span>
+            <span className={styles.memberAnswer}>{line.answer}</span>
+            <span className={styles.memberTime}>{timeOfDay(line.at)}</span>
+          </p>
+        </div>
+      )
+    case 'artifact':
+      return (
+        <div className={styles.memberLine}>
+          <TaskNumber member={line.member} tone="quiet" />
+          <div className={styles.memberBody}>
+            {who}
+            <button
+              type="button"
+              className={styles.artifact}
+              title="Open it beside the chat"
+              onClick={() => onArtifact?.({ name: line.name, title: line.artifact, kind: line.artifactKind })}
+            >
+              <span className={styles.artifactIcon}>
+                <Icon src={iconFile} size={14} />
+              </span>
+              <span className={styles.artifactText}>
+                <span className={styles.artifactTitle}>{line.artifact}</span>
+                <span className={styles.artifactKind}>{line.artifactKind === 'html' ? 'Page' : 'Document'}</span>
+              </span>
+              <span className={styles.artifactOpen}>Open</span>
+            </button>
+          </div>
+        </div>
+      )
+    case 'ended':
+      return (
+        <div className={styles.memberLine}>
+          <TaskNumber member={line.member} tone={line.how === 'failed' ? 'failed' : 'quiet'} />
+          <p className={styles.memberEnded}>
+            {line.title} {line.how === 'failed' ? `stopped by a problem: ${line.text}` : 'was stopped'}
+          </p>
+        </div>
+      )
+    case 'said':
+      return (
+        <div className={styles.memberLine}>
+          <TaskNumber member={line.member} tone="quiet" />
+          <div className={styles.memberBody}>
+            {who}
+            <div className={styles.memberSaid}>
+              <Markdown text={line.text} />
+            </div>
+          </div>
+        </div>
+      )
+  }
 }

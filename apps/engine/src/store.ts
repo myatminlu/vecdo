@@ -464,8 +464,10 @@ export class Store {
     this.#db.update(projects).set({ checks }).where(eq(projects.id, projectId)).run()
   }
 
-  addWorkspace(workspace: Omit<Workspace, 'createdAt' | 'repositories'>): Workspace {
-    const row = { ...workspace, repositories: [], createdAt: Date.now() }
+  addWorkspace(
+    workspace: Omit<Workspace, 'createdAt' | 'repositories' | 'leadChatId'> & { leadChatId?: string | null },
+  ): Workspace {
+    const row = { ...workspace, repositories: [], leadChatId: workspace.leadChatId ?? null, createdAt: Date.now() }
     this.#db.insert(workspaces).values(row).run()
     this.#changed({ kind: 'workspace', workspace: row })
     this.#projectUsed(workspace.projectId)

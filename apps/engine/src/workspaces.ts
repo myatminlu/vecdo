@@ -746,10 +746,21 @@ export class Workspaces {
     return result
   }
 
-  async #create({ id, projectId, name, from = null, branch = null }: Params<'workspace.create'>): Promise<Workspace> {
+  /**
+   * The main chat a new task belongs to: the chat it was split off from, or the main chat that chat belongs to itself,
+   * so that all the tasks of one piece of work are managed from one chat.
+   */
+  #leadOf(chatId: string | null): string | null {
+    if (!chatId) return null
+    return this.#store.getWorkspace(this.#store.getChat(chatId).workspaceId).leadChatId ?? chatId
+  }
+
+  async #create(params: Params<'workspace.create'>): Promise<Workspace> {
+    const { id, projectId, name, from = null, branch = null } = params
     const existing = this.#store.findWorkspace(id)
     if (existing) return existing
     const project = this.#store.getProject(projectId)
+    const leadChatId = this.#leadOf(params.leadChatId ?? null)
     if ((from || branch) && !project.git) {
       throw new RequestError('invalid', `${project.name} has no git, so it has no branches`)
     }
@@ -777,7 +788,10 @@ export class Workspaces {
       if (branch) await git(source, 'worktree', 'add', '--quiet', path, branch)
       else await git(source, 'worktree', 'add', '--quiet', '-b', own, path, start)
       const base = await git(path, 'rev-parse', 'HEAD')
-      return this.#store.addWorkspace({ id, projectId, name, branch: branch ?? own, path, base, copy: !project.git })
+      return this.#store.addWorkspace({
+        ...{ id, projectId, name, branch: branch ?? own, path, base },
+        ...{ copy: !project.git, leadChatId },
+      })
     }
   }
 
