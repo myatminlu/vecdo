@@ -82,6 +82,9 @@ type Running = {
   showFirst: boolean
 }
 
+/** The agent that writes the title of a chat. */
+type Titling = { chatId: string; run: AgentRun | null; done: Promise<void> }
+
 /** A message of the user while a turn runs. `given`: to the agent that works now, which has not taken it in yet. */
 type Message = { id: string; text: string; given: boolean; read: boolean }
 
@@ -166,7 +169,7 @@ export class Runner {
   /** What a turn goes on with by itself when it ends, see `goOnAfter`. */
   readonly #goOnAfter = new Map<string, string>()
   /** Agents that write the title of a chat now. */
-  readonly #titling = new Set<{ run: AgentRun | null; done: Promise<void> }>()
+  readonly #titling = new Set<Titling>()
   #closing = false
 
   constructor(parts: {
@@ -333,7 +336,9 @@ export class Runner {
     }
     this.#running.set(turn.id, running)
     const attachments = files.map(({ name, mediaType, path, size }) => ({ name, mediaType, path, size }))
-    running.done = this.#work(turn, running, { ...input, account, session, text, attachments })
+    const turnInput: TurnInput = { ...input, account, session, text, attachments }
+    if (by === 'user') this.#title(turn, turnInput, 'started')
+    running.done = this.#work(turn, running, turnInput)
       .catch((error) => console.error(`Turn ${turn.id} could not be recorded`, error))
       .finally(() => {
         this.#running.delete(turn.id)
@@ -502,7 +507,7 @@ export class Runner {
       clearInterval(fresh)
     }
     this.#checkWorker(turn)
-    this.#title(turn, input)
+    this.#title(turn, input, 'ended')
     const goOn = this.#goOnAfter.get(turn.id)
     this.#goOnAfter.delete(turn.id)
     const ended = this.#store.findTurn(turn.id) ?? turn
@@ -519,25 +524,28 @@ export class Runner {
   }
 
   /**
-   * The first short title of a chat, which its agent writes after the first answer, as the owner decided: with the same
-   * account and model, in a clean session that may only answer. Never with a key, which costs money, and never after the
-   * user or the agent has given the chat a title.
+   * The first short title of a chat, which its agent writes as soon as the user has sent the first message, as the owner
+   * decided on 2026-12-08, and again after an answer when that did not work: with the same account and model, in a clean
+   * session that may only answer, while the turn runs. Never with a key, which costs money, and never after the user or
+   * the agent has given the chat a title.
    */
-  #title(turn: Turn, input: TurnInput): void {
+  #title(turn: Turn, input: TurnInput, when: 'started' | 'ended'): void {
     if (!this.#titles || this.#closing || !this.#store.untitled(turn.chatId)) return
-    const ended = this.#store.findTurn(turn.id)
-    if (ended?.status !== 'finished') return
-    const account = this.#store.getAccount(ended.accountId)
+    if ([...this.#titling].some(({ chatId }) => chatId === turn.chatId)) return
+    const now = this.#store.findTurn(turn.id)
+    if (!now || (when === 'ended' && now.status !== 'finished')) return
+    const account = this.#store.getAccount(now.accountId)
     if (account.kind === 'key' || account.removedAt) return
-    const low = account.info?.models.find((m) => m.id === ended.model)?.efforts.includes('low')
-    const title: { run: AgentRun | null; done: Promise<void> } = { run: null, done: Promise.resolve() }
+    const low = account.info?.models.find((m) => m.id === now.model)?.efforts.includes('low')
+    const title: Titling = { chatId: turn.chatId, run: null, done: Promise.resolve() }
+    const answer = when === 'ended' && now.result ? withoutSecrets(now.result) : null
     const ask = async () => {
       const text = await this.#answer(title, {
         ...input,
-        ...{ account, model: ended.model, effort: low ? 'low' : null, key: null, session: null },
+        ...{ account, model: now.model, effort: low ? 'low' : null, key: null, session: null },
         ...{ writable: [], readOnly: true, hub: null, log: () => {} },
         ...{ instructions: TITLE_INSTRUCTIONS, withoutConversation: '' },
-        text: titleRequest(this.#asked(ended), ended.result && withoutSecrets(ended.result)),
+        text: titleRequest(this.#asked(now), answer),
         attachments: [],
         ask: async () => NO_QUESTIONS,
         permit: async () => ({ allowed: false, message: 'Only answer with the title.' }),
