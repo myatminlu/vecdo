@@ -162,6 +162,7 @@ class Connection implements Viewer {
       'account.remove': (params) => removeAccount(params),
       'account.check': ({ id }) => runner.check(id),
       'account.login': ({ id }) => runner.login(id),
+      'account.follow': ({ id }) => runner.follow(id),
       'account.separate': (params) => separateAccount(params),
       'project.add': (params) => workspaces.addProject(params),
       'project.clone': (params) => workspaces.cloneProject(params),

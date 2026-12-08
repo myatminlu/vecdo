@@ -1,5 +1,5 @@
 import { createTask } from '@vecdo/client'
-import { type Account, EFFORT_NAMES, type Project, type ProjectBranch } from '@vecdo/protocol'
+import { type Account, ago, EFFORT_NAMES, type GithubRepo, type Project, type ProjectBranch } from '@vecdo/protocol'
 import { useEffect, useRef, useState } from 'react'
 import { isLow } from '../accounts/plan.ts'
 import iconBranch from '../assets/icon-branch.svg'
@@ -7,6 +7,7 @@ import iconChevronDown from '../assets/icon-chevron-down.svg'
 import iconFolder from '../assets/icon-folder.svg'
 import iconFolderOpen from '../assets/icon-folder-open.svg'
 import iconFolderPlus from '../assets/icon-folder-plus.svg'
+import iconPlus from '../assets/icon-plus-14.svg'
 import iconRepository from '../assets/icon-repository.svg'
 import { type Draft, draftsOf, FILES_ONLY, uploadsOf } from '../composer/attachments.ts'
 import { Composer } from '../composer/Composer.tsx'
@@ -17,7 +18,7 @@ import { bridge } from '../engine.ts'
 import { Menu, type MenuSection } from '../parts/Menu.tsx'
 import { Icon } from '../parts/parts.tsx'
 import { CloneDialog } from '../shell/CloneDialog.tsx'
-import { recentProjects } from '../shell/plan.ts'
+import { recentProjects, repositoryName } from '../shell/plan.ts'
 import type { EngineData, EngineState } from '../state/engine-state.ts'
 import styles from './NewConversation.module.css'
 import {
@@ -81,6 +82,11 @@ export function NewConversation({
   const [sending, setSending] = useState(false)
   const [problem, setProblem] = useState<string | null>(null)
   const [cloning, setCloning] = useState(false)
+  /** The repositories of the user's GitHub account, `null` before the menu of repositories asked for them. */
+  const [github, setGithub] = useState<GithubRepo[] | null>(null)
+  const [githubProblem, setGithubProblem] = useState<string | null>(null)
+  /** The addresses of the repositories that are being cloned for this product now. */
+  const [cloningNow, setCloningNow] = useState<string[]>([])
   const [drafts, setDrafts] = useState<Draft[]>([])
   const [bounces, setBounces] = useState(0)
   const ids = useRef<Ids | null>(null)
@@ -117,6 +123,56 @@ export function NewConversation({
       choose(await client.request('project.add', { id: crypto.randomUUID(), path, create }))
     } catch (error) {
       setProblem(messageOf(error))
+    }
+  }
+
+  /** The menu of repositories, which asks for those of the GitHub account the first time. */
+  const openRepositories = () => {
+    if (menu === 'also') return setMenu(null)
+    setMenu('also')
+    if (github !== null) return
+    setGithubProblem(null)
+    client.request('github.repos', {}).then(setGithub, (error: unknown) => {
+      setGithub([])
+      setGithubProblem(messageOf(error))
+    })
+  }
+
+  /** Another repository of this product, like its backend, which this task then changes too. */
+  const addRepository = async (path: string | null) => {
+    if (!project || !path) return
+    setProblem(null)
+    try {
+      await client.request('project.repositories', { projectId: project.id, paths: [...project.repositories, path] })
+      setAlso((now) =>
+        toggleAlso(
+          now.filter((other) => other !== path),
+          path,
+        ),
+      )
+    } catch (error) {
+      setProblem(messageOf(error))
+    }
+  }
+
+  /** A repository of the GitHub account, cloned next to the folder of the project as another repository of it. */
+  const cloneRepository = async (repo: GithubRepo) => {
+    if (!project || cloningNow.includes(repo.url)) return
+    const path = `${project.path.replace(/\/[^/]+$/, '')}/${repositoryName(repo.url)}`
+    setProblem(null)
+    setCloningNow((now) => [...now, repo.url])
+    try {
+      await client.request('project.clone', { id: crypto.randomUUID(), url: repo.url, path, repositoryOf: project.id })
+      setAlso((now) =>
+        toggleAlso(
+          now.filter((other) => other !== path),
+          path,
+        ),
+      )
+    } catch (error) {
+      setProblem(messageOf(error))
+    } finally {
+      setCloningNow((now) => now.filter((url) => url !== repo.url))
     }
   }
 
@@ -232,6 +288,11 @@ export function NewConversation({
     { key: 'on', heading: 'Or work on a branch', searched: true, rows: on.map(branchRow('on')) },
   ]
 
+  // Where the folders of this product are, so that a repository of GitHub that is one of them is not offered twice.
+  const parent = project ? project.path.replace(/\/[^/]+$/, '') : ''
+  const ofProduct = new Set([project?.path ?? '', ...(project?.repositories ?? [])])
+  const onMac = recentProjects(data.projects).filter((other) => other.git && !ofProduct.has(other.path))
+  const known = new Set(data.projects.map(({ path }) => path))
   const alsoMenu: MenuSection[] = [
     {
       key: 'also',
@@ -248,6 +309,49 @@ export function NewConversation({
         toggles: true,
         onPick: () => index > 0 && setAlso((now) => toggleAlso(now, path)),
       })),
+    },
+    {
+      key: 'mac',
+      heading: 'Add from this Mac',
+      searched: true,
+      rows: onMac.map((other) => ({
+        key: `mac:${other.id}`,
+        icon: iconPlus,
+        name: other.name,
+        detail: other.path.split('/').filter(Boolean).at(-2),
+        toggles: true,
+        onPick: () => void addRepository(other.path),
+      })),
+    },
+    {
+      key: 'folder',
+      searched: false,
+      rows: bridge
+        ? [
+            {
+              key: 'folder',
+              icon: iconFolderOpen,
+              name: 'Add a folder…',
+              onPick: () => void bridge?.pickFolder().then(addRepository),
+            },
+          ]
+        : [],
+    },
+    {
+      key: 'github',
+      heading: 'Clone from GitHub',
+      searched: true,
+      note: github === null ? 'Looking at your repositories…' : (githubProblem ?? undefined),
+      rows: (github ?? [])
+        .filter((repo) => !known.has(`${parent}/${repositoryName(repo.url)}`))
+        .map((repo) => ({
+          key: `github:${repo.url}`,
+          icon: iconPlus,
+          name: repo.name,
+          detail: cloningNow.includes(repo.url) ? 'Cloning…' : repo.private ? 'Private' : ago(repo.pushedAt),
+          toggles: true,
+          onPick: () => void cloneRepository(repo),
+        })),
     },
   ]
 
@@ -333,19 +437,25 @@ export function NewConversation({
           <Icon src={iconChevronDown} size={12} />
         </button>
       )}
-      {project && project.repositories.length > 0 && (
+      {project?.git && (
         <button
           ref={alsoButton}
           type="button"
           className={styles.place}
-          aria-label={`Repositories: ${repositoriesLabel(also, project)}`}
+          aria-label={
+            project.repositories.length > 0
+              ? `Repositories: ${repositoriesLabel(also, project)}`
+              : 'Add another repository of this product'
+          }
           aria-haspopup="menu"
           aria-expanded={menu === 'also'}
           title="The repositories of this product that the task changes, each on a branch of its own. Agents read the others."
-          onClick={() => setMenu(menu === 'also' ? null : 'also')}
+          onClick={openRepositories}
         >
-          <Icon src={iconRepository} />
-          <span className={styles.placeLabel}>{repositoriesLabel(also, project)}</span>
+          {project.repositories.length > 0 ? <Icon src={iconRepository} /> : <Icon src={iconPlus} size={14} />}
+          <span className={styles.placeLabel}>
+            {project.repositories.length > 0 ? repositoriesLabel(also, project) : 'Repository'}
+          </span>
           <Icon src={iconChevronDown} size={12} />
         </button>
       )}

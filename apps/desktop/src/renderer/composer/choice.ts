@@ -3,6 +3,7 @@ import {
   type Effort,
   type Family,
   LOW_LEFT,
+  loginChanged,
   loginsByLeft,
   MENU_MODELS,
   type Model,
@@ -191,6 +192,7 @@ export function leftLabel(account: Account, model: string | null): { text: strin
     return { text: `$${Math.floor(left)}`, low: left <= ((account.budget ?? 0) * LOW_LEFT) / 100 }
   }
   if (!account.info?.signedIn) return { text: 'Not signed in', low: true }
+  if (loginChanged(account)) return { text: 'Someone else now', low: true }
   const left = Math.round(percentLeft(account.info.limits, model))
   return { text: `${left}%`, low: left <= LOW_LEFT }
 }

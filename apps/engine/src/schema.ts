@@ -36,6 +36,8 @@ export const accounts = sqliteTable('account', {
   keyHint: text('key_hint'),
   createdAt: integer('created_at').notNull(),
   info: text({ mode: 'json' }).$type<AccountInfo>(),
+  /** Who the account is, see `Account.email`. */
+  email: text(),
   checkedAt: integer('checked_at'),
   /** Turns, costs and decisions keep referring to a removed account. */
   removedAt: integer('removed_at'),

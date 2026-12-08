@@ -163,12 +163,18 @@ export class GoingOn {
     return started?.type === 'turn.started' && started.byVecdo === true
   }
 
-  /** With the login, model and effort of the turn, like the user's "Continue". */
-  #goOn({ chatId, accountId, model, effort }: Turn): void {
+  /**
+   * With the login, model and effort of the turn, like the user's "Continue". When that cannot start, like with a login
+   * that is someone else now, the chat says why, so that the user is not left waiting.
+   */
+  #goOn(turn: Turn): void {
+    const { chatId, accountId, model, effort } = turn
     try {
       this.#start({ id: randomUUID(), chatId, accountId, model, effort, text: CONTINUE })
     } catch (error) {
       console.error(`Vecdo could not go on in ${chatId}`, error)
+      const text = `Vecdo could not go on by itself: ${error instanceof Error ? error.message : String(error)}`
+      if (this.#store.readTurn(turn.id).at(-1)?.type !== 'notice') this.#store.append(turn, { type: 'notice', text })
     }
   }
 }

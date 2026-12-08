@@ -218,6 +218,10 @@
   border-radius: 4px;
 }
 
+.disclosure {
+  transition: transform var(--motion-fast) var(--ease-out);
+}
+
 .folded {
   transform: rotate(-90deg);
 }
@@ -241,9 +245,36 @@
 .projectHeader {
   display: flex;
   align-items: center;
-  gap: 6px;
+  gap: 2px;
   height: 32px;
   padding-right: 8px;
+  border-radius: 8px;
+  transition: background-color var(--motion-fast) ease;
+}
+
+.projectHeader:hover {
+  background: color-mix(in srgb, var(--bg-control) 45%, transparent);
+}
+
+/* Its page is shown. */
+.shownProject,
+.shownProject:hover {
+  background: var(--bg-control);
+}
+
+/* The arrow folds its tasks away; the name opens its page. */
+.projectChevron {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 20px;
+  height: 24px;
+  padding: 0;
+  border-radius: 6px;
+}
+
+.projectChevron:hover {
+  background: var(--bg-control);
 }
 
 .projectFold {
@@ -253,7 +284,7 @@
   gap: 6px;
   min-width: 0;
   height: 100%;
-  padding: 0;
+  padding: 0 0 0 2px;
   border-radius: 6px;
 }
 
@@ -278,12 +309,21 @@
   background: var(--line-card);
 }
 
-/* The tasks of a project: one line each, the whole title on hover, a dot while one runs or waits. */
+/* The tasks of a project: one line each, the whole title on hover, a dot while one runs or waits. They drop out of
+   the project when it is unfolded. */
 .tasks {
   display: flex;
   flex-direction: column;
   gap: 1px;
   padding-left: 26px;
+  transform-origin: top;
+  animation: vecdo-drop var(--motion-fast) var(--ease-out);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .tasks {
+    animation: none;
+  }
 }
 
 /* The repositories of a project that has several, the main one first, under its name. */

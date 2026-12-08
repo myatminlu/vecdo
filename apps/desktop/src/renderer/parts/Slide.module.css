@@ -1,0 +1,54 @@
+/* A side panel that slides: its room grows or shrinks, and what is in it moves a little and fades. */
+.slide {
+  flex: none;
+  display: flex;
+  height: 100%;
+  min-height: 0;
+  overflow: hidden;
+  transition: width var(--motion) var(--ease-out);
+}
+
+.slide[data-side="right"] {
+  justify-content: flex-start;
+}
+
+.slide[data-side="left"] {
+  justify-content: flex-end;
+}
+
+.inside {
+  flex: none;
+  display: flex;
+  height: 100%;
+  min-height: 0;
+  opacity: 0;
+  transition:
+    opacity var(--motion) var(--ease-out),
+    transform var(--motion) var(--ease-out);
+}
+
+.slide[data-side="left"] .inside {
+  transform: translateX(-12px);
+}
+
+.slide[data-side="right"] .inside {
+  transform: translateX(12px);
+}
+
+.slide[data-shown] .inside {
+  opacity: 1;
+  transform: none;
+}
+
+/* The inside takes the whole height, like the panel it holds. */
+.inside > * {
+  flex: 1;
+  min-width: 0;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .slide,
+  .inside {
+    transition: none;
+  }
+}

@@ -8,6 +8,7 @@ import {
   type Decision,
   type Effort,
   type Family,
+  loginChanged,
   PERMISSION,
   percentLeft,
   type TurnEvent,
@@ -578,6 +579,25 @@ test.each([
       await expect(client.request('turn.start', turn)).rejects.toThrow('has no effort "high"')
   },
 )
+
+test('a login that its CLI has for someone else now is not used, until the user takes that one', async () => {
+  const { folder, client, account, chat, events } = await setup()
+  const id = await account('claude', 'terminal')
+  expect(await client.request('account.check', { id })).toMatchObject({ email: 'someone@example.com' })
+  // The terminal signs in with another login in the same folder.
+  writeFileSync(join(folder, 'claude-terminal', 'email'), 'other@example.com')
+  const changed = await client.request('account.check', { id })
+  expect(changed).toMatchObject({ email: 'someone@example.com', info: { email: 'other@example.com' } })
+  expect(loginChanged(changed)).toBe('other@example.com')
+  const turn = { chatId: chat.id, accountId: id, model: 'opus', text: 'a' }
+  await expect(client.request('turn.start', { ...turn, id: randomUUID() })).rejects.toThrow(
+    'signed in as other@example.com now',
+  )
+  // "Use it here": the account is that login from now on.
+  expect(await client.request('account.follow', { id })).toMatchObject({ email: 'other@example.com' })
+  await client.request('turn.start', { ...turn, id: randomUUID() })
+  await ended(events)
+})
 
 test('claude: ultracode only where its CLI runs it, and an agent cannot choose it for a task', async () => {
   const { client, account, chat } = await setup()

@@ -1,4 +1,4 @@
-/* Decision of the design: Push, Data, Question and Spend. */
+/* Decision of the design: Push, Data, Question and Spend. It rises into place when the agent asks. */
 .card {
   display: flex;
   flex-direction: column;
@@ -8,6 +8,13 @@
   border: 1px solid var(--line-waiting);
   border-radius: 14px;
   background: var(--bg-raised);
+  animation: vecdo-rise var(--motion) var(--ease-out);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .card {
+    animation: none;
+  }
 }
 
 .header {

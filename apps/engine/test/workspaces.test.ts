@@ -518,6 +518,19 @@ test('a repository is cloned from its address into a new folder, and becomes a p
   expect(existsSync(join(place, 'b'))).toBe(false) // nothing left of the try
 })
 
+test('a repository is cloned as another repository of a project, like its backend, not as a project of its own', async () => {
+  const { client, repository, project } = await setup()
+  const place = temporaryFolder()
+  const path = join(place, 'backend')
+  const clone = () =>
+    client.request('project.clone', { id: randomUUID(), url: `file://${repository}`, path, repositoryOf: project.id })
+  const owner = await clone()
+  expect(owner).toMatchObject({ id: project.id, repositories: [path] })
+  expect(git(path, 'log', '--oneline').split('\n')).toHaveLength(1)
+  expect((await clone()).repositories).toEqual([path]) // again: nothing more
+  expect((await client.request('project.list', {})).map(({ id }) => id)).toEqual([project.id])
+})
+
 test('a task may change other repositories of its project too, each in a folder and on a branch of its own', async () => {
   const { dataDir, client, project } = await setup()
   const backend = temporaryRepository()

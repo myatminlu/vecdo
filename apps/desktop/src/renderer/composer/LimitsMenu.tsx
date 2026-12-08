@@ -1,13 +1,10 @@
 import { type Account, type Chat, percentLeft, type Settings } from '@vecdo/protocol'
-import { type RefObject, useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { type RefObject, useEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { Tile } from '../parts/parts.tsx'
+import { usePlacement } from '../parts/placement.ts'
 import styles from './LimitsMenu.module.css'
 import { budgetRow, contextRow, limitRow, otherLogins, planOf, type Row, thenOf } from './limits.ts'
-
-const GAP = 6
-const MARGIN = 16
-const WIDTH = 330
 
 /**
  * Menu / Limits: what is left of the conversation's context and of the account in use, and where the task goes when the
@@ -36,25 +33,10 @@ export function LimitsMenu({
   onClose: () => void
 }) {
   const menu = useRef<HTMLDivElement>(null)
-  const [place, setPlace] = useState<{ top: number; left: number } | null>(null)
   const others = usedUp ? otherLogins(accounts, account, model) : []
   const [highlighted, setHighlighted] = useState(0)
 
-  useLayoutEffect(() => {
-    const measure = () => {
-      const button = anchor.current?.getBoundingClientRect()
-      const height = menu.current?.offsetHeight ?? 0
-      if (!button) return
-      const up = button.top - GAP - height >= MARGIN
-      setPlace({
-        left: Math.max(MARGIN, Math.min(button.right - WIDTH, window.innerWidth - MARGIN - WIDTH)),
-        top: up ? button.top - GAP - height : Math.min(button.bottom + GAP, window.innerHeight - MARGIN - height),
-      })
-    }
-    measure()
-    window.addEventListener('resize', measure)
-    return () => window.removeEventListener('resize', measure)
-  }, [anchor])
+  const placement = usePlacement(anchor, menu, { align: 'right', content: usedUp ? 'used up' : '' })
 
   useEffect(() => {
     const outside = (event: MouseEvent) => {
@@ -91,13 +73,7 @@ export function LimitsMenu({
   const then = usedUp ? null : thenOf(accounts, account, model, settings)
 
   return createPortal(
-    <div
-      ref={menu}
-      className={styles.menu}
-      style={place ? { top: place.top, left: place.left } : { visibility: 'hidden' }}
-      role="dialog"
-      aria-label="What is left"
-    >
+    <div ref={menu} className={styles.menu} {...placement} role="dialog" aria-label="What is left">
       {conversation && (
         <>
           <p className={styles.quiet}>This conversation</p>

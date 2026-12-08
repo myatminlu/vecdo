@@ -1,6 +1,6 @@
 import { expect, test } from 'vitest'
 import type { KeyPress } from '../src/renderer/panel/tools.ts'
-import { githubRows, repositoryName } from '../src/renderer/shell/plan.ts'
+import { githubRows, movedTabs, repositoryName } from '../src/renderer/shell/plan.ts'
 import { keysOf, shortcutOf } from '../src/renderer/shell/shortcuts.ts'
 
 const press = (key: string, code: string, fields: Partial<KeyPress> = {}): KeyPress => ({
@@ -59,4 +59,10 @@ test('the repositories of the GitHub account are found by any words of their nam
   expect(githubRows(repos, 'SHOP', now).map((row) => row.name)).toEqual(['me/shop', 'me/shop-api'])
   expect(githubRows(repos, 'web shop', now).map((row) => row.name)).toEqual(['me/shop'])
   expect(githubRows(repos, 'nothing', now)).toEqual([])
+})
+
+test('dragging the tabs of one project keeps the tabs of the others where they are', () => {
+  const tabs = ['a1', 'b1', 'a2', 'b2', 'a3']
+  expect(movedTabs(tabs, ['a3', 'a1', 'a2'])).toEqual(['a3', 'b1', 'a1', 'b2', 'a2'])
+  expect(movedTabs(tabs, ['b2', 'b1'])).toEqual(['a1', 'b2', 'a2', 'b1', 'a3'])
 })

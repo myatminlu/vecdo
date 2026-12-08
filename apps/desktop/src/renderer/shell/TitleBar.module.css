@@ -58,6 +58,39 @@
   background: var(--bg-control);
 }
 
+/* The project of a task: a click opens its page, with its tasks by day. */
+.projectButton {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  height: 26px;
+  margin-left: -6px;
+  padding: 0 6px;
+  border: none;
+  border-radius: 8px;
+  background: transparent;
+  -webkit-app-region: no-drag;
+  transition: background-color var(--motion-fast) ease;
+}
+
+.projectButton:hover {
+  background: var(--bg-control);
+}
+
+.projectButton:focus-visible {
+  outline: 2px solid var(--line-focus);
+  outline-offset: -2px;
+}
+
+/* Its new name, where the title was. */
+.rename {
+  flex: 1;
+  min-width: 0;
+  -webkit-app-region: no-drag;
+}
+
 .branchButton:focus-visible {
   outline: 2px solid var(--line-focus);
   outline-offset: -2px;

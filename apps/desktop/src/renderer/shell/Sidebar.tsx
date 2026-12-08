@@ -62,6 +62,7 @@ export function Sidebar({
   const projects = sidebarProjects(data.projects, tasks)
   const tools = data.skills && data.skills.length + data.servers.reduce((sum, s) => sum + s.tools.length, 0)
   const selected = route.kind === 'task' ? route.workspaceId : null
+  const shownProject = route.kind === 'project' ? route.projectId : null
 
   const fold = (projectId: string) => {
     const next = new Set(closed)
@@ -178,6 +179,7 @@ export function Sidebar({
                 item={item}
                 open={!closed.has(item.project.id)}
                 selected={selected}
+                shown={shownProject === item.project.id}
                 onFold={() => fold(item.project.id)}
                 onRoute={onRoute}
               />
@@ -207,20 +209,36 @@ function ProjectRows({
   item: { project, tasks, count },
   open,
   selected,
+  shown,
   onFold,
   onRoute,
 }: {
   item: SidebarProject
   open: boolean
   selected: string | null
+  /** Its page is shown. */
+  shown: boolean
   onFold: () => void
   onRoute: (route: Route) => void
 }) {
   return (
     <div className={styles.project}>
-      <div className={styles.projectHeader}>
-        <button type="button" className={styles.projectFold} aria-expanded={open} onClick={onFold}>
+      <div className={`${styles.projectHeader} ${shown ? styles.shownProject : ''}`}>
+        <button
+          type="button"
+          className={styles.projectChevron}
+          aria-expanded={open}
+          aria-label={open ? `Fold ${project.name}` : `Unfold ${project.name}`}
+          onClick={onFold}
+        >
           <Icon src={open ? iconChevronDown : iconChevronRight} size={12} />
+        </button>
+        <button
+          type="button"
+          className={styles.projectFold}
+          title={`The tasks of ${project.name} by day`}
+          onClick={() => onRoute({ kind: 'project', projectId: project.id })}
+        >
           <Icon src={project.git ? iconRepository : iconFolder} />
           <span className={styles.projectName}>{project.name}</span>
           <span className={styles.quiet}>{count}</span>

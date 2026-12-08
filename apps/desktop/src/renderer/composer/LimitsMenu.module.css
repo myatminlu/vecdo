@@ -1,4 +1,4 @@
-/* Menu / Limits: 330 wide, above the usage button. It fades in and rises 6 px. */
+/* Menu / Limits: 330 wide, next to the usage button. It appears like every popup, see `data-popup`. */
 .menu {
   position: fixed;
   z-index: 10;
@@ -11,20 +11,6 @@
   border-radius: 14px;
   background: var(--bg-raised);
   filter: drop-shadow(0 16px 20px rgb(0 0 0 / 0.55));
-  animation: rise 0.2s ease-out;
-}
-
-@keyframes rise {
-  from {
-    opacity: 0;
-    transform: translateY(6px);
-  }
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .menu {
-    animation: none;
-  }
 }
 
 .quiet {

@@ -1,14 +1,14 @@
 import type { EngineClient } from '@vecdo/client'
 import type { BranchSwitch, ProjectBranch } from '@vecdo/protocol'
-import { type RefObject, useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { type RefObject, useEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import iconBranch from '../assets/icon-branch-14.svg'
 import { Menu, type MenuSection } from '../parts/Menu.tsx'
 import { Button } from '../parts/parts.tsx'
+import { usePlacement } from '../parts/placement.ts'
 import styles from './BranchMenu.module.css'
 
 const messageOf = (error: unknown) => (error instanceof Error ? error.message : String(error))
-const GAP = 6
 
 /** The folder that switches: the one of a project, which is the user's own checkout, or the one of a task. */
 export type BranchTarget = { projectId: string } | { workspaceId: string }
@@ -97,12 +97,7 @@ function SwitchCard({
   const [preview, setPreview] = useState<BranchSwitch | null>(null)
   const [busy, setBusy] = useState(false)
   const [problem, setProblem] = useState<string | null>(null)
-  const [place, setPlace] = useState<{ top: number; left: number } | null>(null)
-
-  useLayoutEffect(() => {
-    const box = anchor.current?.getBoundingClientRect()
-    if (box) setPlace({ top: box.bottom + GAP, left: Math.min(box.left, window.innerWidth - 360 - 16) })
-  }, [anchor])
+  const placement = usePlacement(anchor, card, { content: preview ? 'seen' : problem ? 'problem' : '' })
 
   // By its value, because the screen makes the target anew each time it draws.
   const where = JSON.stringify(target)
@@ -142,9 +137,8 @@ function SwitchCard({
     }
   }
 
-  if (!place) return null
   return createPortal(
-    <div ref={card} className={styles.card} style={place} role="dialog" aria-label={`Switch to ${branch}`}>
+    <div ref={card} className={styles.card} {...placement} role="dialog" aria-label={`Switch to ${branch}`}>
       <p className={styles.title}>Switch to {branch}?</p>
       {preview === null && !problem && <p className={styles.note}>Looking at what that does…</p>}
       {preview && (

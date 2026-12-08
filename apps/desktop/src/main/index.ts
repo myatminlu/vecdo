@@ -61,7 +61,7 @@ async function engine(restart = false): Promise<{ url: string; token: string } |
 
 /** Only pages of the web open, and in the browser, never in the window. */
 function openOutside(url: unknown): void {
-  if (typeof url === 'string' && url.startsWith('https://')) void shell.openExternal(url)
+  if (typeof url === 'string' && /^https?:\/\/\S+$/.test(url)) void shell.openExternal(url)
 }
 
 function createWindow(): void {

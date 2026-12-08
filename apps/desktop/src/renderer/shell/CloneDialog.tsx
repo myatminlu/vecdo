@@ -64,8 +64,8 @@ export function CloneDialog({
   }
 
   return createPortal(
-    <div className={dialog.dim}>
-      <div className={dialog.dialog} role="dialog" aria-modal aria-label="Clone a repository">
+    <div className={dialog.dim} data-dim>
+      <div className={dialog.dialog} data-dialog role="dialog" aria-modal aria-label="Clone a repository">
         <h2 className={dialog.title}>Clone a repository</h2>
         <label className={dialog.field}>
           <span className={dialog.label}>Address</span>

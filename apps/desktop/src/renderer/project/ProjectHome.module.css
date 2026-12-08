@@ -1,0 +1,149 @@
+/* The page of a project: like the Decision Box, a column 740 wide with the tasks by day. */
+.page {
+  flex: 1;
+  min-height: 0;
+  padding: 28px 24px 40px;
+  overflow-y: auto;
+  animation: vecdo-fade var(--motion-fast) ease-out;
+}
+
+.content {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  width: 740px;
+  max-width: 100%;
+  margin: 0 auto;
+}
+
+.top {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.title {
+  composes: pageTitle main cut from "../type.module.css";
+  margin: 0;
+}
+
+.space {
+  flex: 1;
+}
+
+.path {
+  composes: meta quiet cut from "../type.module.css";
+  padding-bottom: 6px;
+}
+
+.empty {
+  composes: reading quiet from "../type.module.css";
+  padding-top: 24px;
+}
+
+/* The tasks of one day. */
+.group {
+  display: flex;
+  flex-direction: column;
+  padding-top: 14px;
+}
+
+.heading {
+  display: flex;
+  align-items: center;
+  padding: 0 4px 2px;
+}
+
+.headingTitle {
+  composes: uiMedium main from "../type.module.css";
+  flex: 1;
+}
+
+.headingNote {
+  composes: meta quiet from "../type.module.css";
+}
+
+.gap {
+  flex: none;
+  height: 6px;
+}
+
+/* One task: who worked on it, its title, what it does now, its branch and when. A click opens it. */
+.row {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  width: 100%;
+  height: 36px;
+  padding: 0 16px;
+  border: none;
+  border-radius: 8px;
+  background: transparent;
+  text-align: left;
+  transition: background-color var(--motion-fast) ease;
+}
+
+.row:hover {
+  background: color-mix(in srgb, var(--bg-control) 60%, transparent);
+}
+
+.row:focus-visible {
+  outline: 2px solid var(--line-focus);
+  outline-offset: -2px;
+}
+
+.noTile {
+  flex: none;
+  width: 18px;
+  height: 18px;
+}
+
+.what {
+  composes: ui soft cut from "../type.module.css";
+  flex: 1;
+}
+
+.branch {
+  composes: meta quiet cut from "../type.module.css";
+  flex: none;
+  max-width: 200px;
+}
+
+.quiet,
+.waiting,
+.running,
+.failed {
+  composes: meta from "../type.module.css";
+  flex: none;
+  white-space: nowrap;
+}
+
+.quiet {
+  color: var(--text-quiet);
+}
+
+.waiting {
+  color: var(--status-waiting);
+}
+
+.running {
+  color: var(--status-running);
+}
+
+.failed {
+  color: var(--status-danger);
+}
+
+.time {
+  composes: ui quiet from "../type.module.css";
+  flex: none;
+  width: 66px;
+  text-align: right;
+  white-space: nowrap;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .page {
+    animation: none;
+  }
+}

@@ -178,3 +178,16 @@ test('a dragged row lands before the first one whose middle it has not passed, a
   expect(landingOf(rows, 3, 1)).toBe(-64)
   expect(landingOf(rows, 2, 2)).toBe(0)
 })
+
+test('a login that is someone else now, like after a sign-in in the terminal, is never chosen by itself', () => {
+  const moved = account('Terminal', 'claude', [opus], 90, { email: 'first@example.com' })
+  const now = { ...moved, info: moved.info ? { ...moved.info, email: 'second@example.com' } : null }
+  expect(leftLabel(now, 'opus')).toEqual({ text: 'Someone else now', low: true })
+  expect(pickModel(null, [now, personal], modelChoices([now, personal], [])[0] ?? never(), undefined)?.account).toBe(
+    personal,
+  )
+})
+
+function never(): never {
+  throw new Error('A model was expected')
+}

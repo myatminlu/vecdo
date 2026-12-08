@@ -21,6 +21,7 @@ import {
   toggleAlso,
   usageLeft,
 } from '../src/renderer/new-conversation/plan.ts'
+import { stateOf, tasksByDay } from '../src/renderer/project/plan.ts'
 import { decisionBox, recentProjects, sidebarProjects, tasksOf } from '../src/renderer/shell/plan.ts'
 import { EngineState } from '../src/renderer/state/engine-state.ts'
 
@@ -236,4 +237,25 @@ test('the state follows the engine: its lists first, then every change and decis
 
   await client.request('account.rename', { id: accountId, label: 'Parrot 2' })
   await vi.waitFor(() => expect(state.get().accounts[0]?.label).toBe('Parrot 2'))
+})
+
+test('the page of a project has its tasks by the day they last did something, and says which wait or work', () => {
+  const now = new Date(2026, 11, 8, 12).getTime()
+  const shop = project('shop', null)
+  const task = (title: string, status: Chat['status'], at: number) => {
+    const of = workspace(shop)
+    return { workspace: of, chat: chat(of, title, status, at) }
+  }
+  const tasks = [
+    task('Older', 'finished', new Date(2026, 11, 6, 9).getTime()),
+    task('Morning', 'waiting', new Date(2026, 11, 8, 9).getTime()),
+    task('Yesterday', 'failed', new Date(2026, 11, 7, 20).getTime()),
+    task('Now', 'running', new Date(2026, 11, 8, 11).getTime()),
+  ]
+  expect(tasksByDay(tasks, now).map(({ day, tasks: of }) => [day, of.map(({ chat: c }) => c.title)])).toEqual([
+    ['Today', ['Now', 'Morning']],
+    ['Yesterday', ['Yesterday']],
+    ['Dec 6', ['Older']],
+  ])
+  expect(tasks.map((one) => stateOf(one).text)).toEqual(['', 'Waits for you', 'Stopped by a problem', 'Working'])
 })

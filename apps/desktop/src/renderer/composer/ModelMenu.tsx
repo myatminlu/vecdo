@@ -10,6 +10,7 @@ import modelAntigravity from '../assets/model-antigravity.svg'
 import modelClaude from '../assets/model-claude.svg'
 import modelCodex from '../assets/model-codex.svg'
 import { Icon, Tile } from '../parts/parts.tsx'
+import { GAP, MARGIN, usePlacement } from '../parts/placement.ts'
 import { useSortable } from '../parts/sortable.ts'
 import {
   accountGroups,
@@ -36,8 +37,6 @@ export const MODEL_LOGOS: Partial<Record<Family, string>> = {
   antigravity: modelAntigravity,
 }
 
-const GAP = 6
-const MARGIN = 16
 /** The menu of models next to the main one is at most this tall, and scrolls. */
 const MOST_SIDE_HEIGHT = 420
 /** The rows below the models, in this order: who runs it, which model, and how much it thinks. */
@@ -45,30 +44,6 @@ const SIDES = ['account', 'model', 'effort'] as const
 type SideName = (typeof SIDES)[number]
 /** How long the pointer rests on a row before its menu opens, so that passing over it on the way opens nothing. */
 const HOVER_MS = 120
-
-/** Where a menu goes next to its button: below it when it fits, else above it. */
-function usePlace(anchor: RefObject<HTMLElement | null>, menu: RefObject<HTMLElement | null>) {
-  const [place, setPlace] = useState<{ top: number; left: number; maxHeight: number } | null>(null)
-  useLayoutEffect(() => {
-    const measure = () => {
-      const button = anchor.current?.getBoundingClientRect()
-      const height = menu.current?.offsetHeight ?? 0
-      if (!button) return
-      const below = window.innerHeight - button.bottom - GAP - MARGIN
-      const above = button.top - GAP - MARGIN
-      const down = height <= below || below >= above
-      setPlace({
-        left: Math.max(MARGIN, Math.min(button.left, window.innerWidth - MARGIN - (menu.current?.offsetWidth ?? 0))),
-        top: down ? button.bottom + GAP : Math.max(MARGIN, button.top - GAP - Math.min(height, above)),
-        maxHeight: down ? below : above,
-      })
-    }
-    measure()
-    window.addEventListener('resize', measure)
-    return () => window.removeEventListener('resize', measure)
-  }, [anchor, menu])
-  return place
-}
 
 /**
  * Menu / Models: the models the user chose for the menu, else all of them, in the order the user gave them, with the
@@ -102,7 +77,7 @@ export function ModelMenu({
     model: useRef<HTMLButtonElement>(null),
     effort: useRef<HTMLButtonElement>(null),
   }
-  const place = usePlace(anchor, menu)
+  const placement = usePlacement(anchor, menu)
   const [words, setWords] = useState('')
   const [highlighted, setHighlighted] = useState(-1)
   const [side, setSide] = useState<SideName | null>(null)
@@ -244,14 +219,7 @@ export function ModelMenu({
 
   return createPortal(
     <>
-      <div
-        ref={menu}
-        data-model-menu
-        className={styles.menu}
-        style={place ? { top: place.top, left: place.left, maxHeight: place.maxHeight } : { visibility: 'hidden' }}
-        role="menu"
-        onKeyDown={keys}
-      >
+      <div ref={menu} data-model-menu className={styles.menu} {...placement} role="menu" onKeyDown={keys}>
         <label className={`${styles.search} ${wanted ? styles.typed : ''}`}>
           <Icon src={iconSearch} size={14} />
           <input
@@ -432,8 +400,11 @@ function Side({
       ref={side}
       data-model-menu
       className={`${styles.side} ${tall ? styles.tall : ''}`}
+      data-popup={place ? 'side' : undefined}
       style={
-        place ? { top: place.top, left: place.left, width, maxHeight } : { visibility: 'hidden', width, maxHeight }
+        place
+          ? { top: place.top, left: place.left, width, maxHeight }
+          : { opacity: 0, pointerEvents: 'none', width, maxHeight }
       }
       role="menu"
     >

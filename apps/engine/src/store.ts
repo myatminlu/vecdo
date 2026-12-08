@@ -291,9 +291,16 @@ export class Store {
   }
 
   /** A check that ends after the account was removed changes nothing, so it does not come back. */
-  saveAccountInfo(id: string, info: AccountInfo): Account {
+  /**
+   * The answer of a check. The first one that is signed in says who the account is; later ones never change that, so
+   * that another login in the terminal does not quietly become this account. `taken`: the user chose this login, by a
+   * sign-in through Vecdo or by taking over the terminal's, so it is who the account is from now on.
+   */
+  saveAccountInfo(id: string, info: AccountInfo, taken = false): Account {
     const usable = and(eq(accounts.id, id), isNull(accounts.removedAt))
-    const { changes } = this.#db.update(accounts).set({ info, checkedAt: Date.now() }).where(usable).run()
+    const before = this.getAccount(id)
+    const email = info.signedIn && info.email && (taken || !before.email) ? info.email : before.email
+    const { changes } = this.#db.update(accounts).set({ info, email, checkedAt: Date.now() }).where(usable).run()
     return changes > 0 ? this.#accountChanged(id) : this.getAccount(id)
   }
 
