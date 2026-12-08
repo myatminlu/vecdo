@@ -79,6 +79,9 @@
 .rowName {
   composes: ui soft from "../type.module.css";
   white-space: nowrap;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .number {
@@ -101,6 +104,9 @@
 .happens {
   composes: meta soft from "../type.module.css";
   white-space: nowrap;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .lowHappens {

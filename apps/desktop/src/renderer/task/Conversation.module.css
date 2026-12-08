@@ -239,6 +239,9 @@
 .referenceText {
   composes: meta main from "../type.module.css";
   white-space: nowrap;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 /* Message / Metadata */

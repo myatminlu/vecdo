@@ -33,6 +33,9 @@
 .referenceText {
   composes: meta main from "../type.module.css";
   white-space: nowrap;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 /* In a main chat: to whom the message goes. */
@@ -135,8 +138,11 @@
 
 .accountName {
   composes: uiMedium main from "../type.module.css";
-  flex: none;
+  flex: 0 1 auto;
+  min-width: 0;
   white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .model {

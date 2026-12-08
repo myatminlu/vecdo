@@ -149,6 +149,7 @@ export function DecisionCard({
             <Button
               key={option.label}
               look={picked.includes(option.label) ? 'primary' : 'secondary'}
+              wrap
               title={option.description ?? undefined}
               onClick={() => choose(option.label)}
             >
@@ -188,7 +189,7 @@ export function DecisionCard({
                 <Button
                   key={option.label}
                   look="ghost"
-                  title={option.description ?? undefined}
+                  title={option.description ?? option.label}
                   onClick={() => onAnswer(option.label)}
                 >
                   {option.label === PERMISSION.everything ? 'Bypass all permissions' : option.label}

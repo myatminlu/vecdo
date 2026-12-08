@@ -13,17 +13,25 @@ import styles from './parts.module.css'
 
 export function Button({
   look = 'primary',
+  wrap = false,
   children,
   ref,
   ...button
 }: {
   look?: 'primary' | 'secondary' | 'ghost'
+  /** Its words wrap, for a long label like an option of an agent. Else a label that does not fit ends with "…". */
+  wrap?: boolean
   children: ReactNode
   /** For a menu that opens below it. */
   ref?: Ref<HTMLButtonElement>
 } & ButtonHTMLAttributes<HTMLButtonElement>) {
   return (
-    <button ref={ref} type="button" className={`${styles.button} ${styles[look]}`} {...button}>
+    <button
+      ref={ref}
+      type="button"
+      className={`${styles.button} ${styles[look]}${wrap ? ` ${styles.wrap}` : ''}`}
+      {...button}
+    >
       {children}
     </button>
   )

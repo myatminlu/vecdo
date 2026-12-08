@@ -178,7 +178,15 @@ for await (const line of createInterface({ input: process.stdin })) {
     continue
   }
   say({ type: 'system', subtype: 'init', session_id: session, model: option('--model') })
-  if (request === 'question') {
+  if (request.startsWith('ask ')) {
+    // "ask <question> | <option> | <option>", like a question of the model with its own options.
+    const [question = '', ...labels] = request.slice(4).split('|').map((part) => part.trim())
+    const questions = [{ question, header: 'Question', options: labels.map((label) => ({ label })) }]
+    askUs('AskUserQuestion', { questions }).then(({ updatedInput }) => {
+      text(JSON.stringify(updatedInput.answers))
+      end('ok')
+    })
+  } else if (request === 'question') {
     const options = [{ label: 'USD', description: 'Dollars' }, { label: 'EUR' }]
     const questions = [
       { question: 'Which currency?', header: 'Currency', options },
