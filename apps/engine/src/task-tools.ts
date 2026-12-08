@@ -8,6 +8,7 @@ import {
   Effort,
   FAMILY_NAMES,
   methods,
+  type Params,
   type Project,
   percentLeft,
   type Turn,
@@ -22,6 +23,9 @@ import type { Workspaces } from './workspaces.ts'
 
 /** What an agent may choose for a task it starts. Ultracode starts many agents, so only the user turns it on. */
 const AGENT_EFFORTS = Effort.options.filter((effort) => effort !== 'ultracode')
+
+/** At most this many tasks start at once with new_tasks. */
+const MOST_AT_ONCE = 10
 
 /** The turn that uses a tool, and its project. */
 export interface Caller {
@@ -68,6 +72,33 @@ const DEFINED: (Omit<Tool, 'description'> & { name: keyof typeof TASK_TOOLS })[]
         from: words('The branch its own branch starts from. Without it, the branch the project is on'),
       },
       required: ['task'],
+    },
+    annotations: CHANGES,
+  },
+  {
+    name: 'new_tasks',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        tasks: {
+          type: 'array',
+          maxItems: MOST_AT_ONCE,
+          items: {
+            type: 'object',
+            properties: {
+              task: words('What this task should do: its first message, complete in itself'),
+              name: words('A short name, also for its branch. Without it, the first line of the task'),
+              account: words('The name or id of the account that works on it. Without it, the one of this task'),
+              model: words('The id of the model. Without it, the one of this task, or the default of the account'),
+              effort: { type: 'string', enum: AGENT_EFFORTS },
+            },
+            required: ['task'],
+          },
+        },
+        project: words('The name or id of the project. Without it, the one of this task'),
+        from: words('The branch their own branches start from. Without it, the branch the project is on'),
+      },
+      required: ['tasks'],
     },
     annotations: CHANGES,
   },
@@ -130,6 +161,28 @@ const DEFINED: (Omit<Tool, 'description'> & { name: keyof typeof TASK_TOOLS })[]
 ]
 const TOOLS: Tool[] = DEFINED.map((tool) => ({ ...tool, description: TASK_TOOLS[tool.name] }))
 
+/** What an agent asks of a new task, as the tool gave it. */
+interface Asked {
+  task: string
+  name: string
+  project: string
+  account: string
+  model: string
+  effort: string
+  from: string
+}
+
+/** A new task as it will be made, once the user allows it. */
+interface Plan {
+  project: Project
+  account: Account
+  model: string
+  effort: Effort | null
+  name: string
+  create: Params<'workspace.create'>
+  modelName: string
+}
+
 /** A task as agents see it: the workspace with its chat. */
 type Task = { workspace: Workspace; chat: Chat }
 
@@ -187,6 +240,8 @@ export class TaskTools {
           ...{ task: text('task'), name: text('name'), project: text('project'), account: text('account') },
           ...{ model: text('model'), effort: text('effort'), from: text('from') },
         })
+      case 'new_tasks':
+        return this.#newTasks(caller, args.tasks, text('project'), text('from'))
       case 'message_task':
         return this.#message(caller, this.#other(caller, text('task')), text('message'))
       case 'stop_task':
@@ -263,18 +318,55 @@ export class TaskTools {
       .join('\n')
   }
 
-  async #newTask(
-    caller: Caller,
-    asked: {
-      task: string
-      name: string
-      project: string
-      account: string
-      model: string
-      effort: string
-      from: string
-    },
-  ): Promise<string> {
+  async #newTask(caller: Caller, asked: Asked): Promise<string> {
+    const plan = this.#plan(caller, asked)
+    const where = asked.from ? `, from ${asked.from}` : ''
+    await this.#allow(
+      caller,
+      `Start a new task with ${plan.account.label} · ${plan.modelName}${plan.effort ? ` · ${plan.effort}` : ''}`,
+      `"${plan.name}" in ${plan.project.name}${where}:\n\n${asked.task}`,
+    )
+    return this.#begin(plan, asked.task)
+  }
+
+  /** Several tasks at once, asked once for all of them, which then work beside each other. */
+  async #newTasks(caller: Caller, given: unknown, project: string, from: string): Promise<string> {
+    if (!Array.isArray(given) || given.length === 0) throw new Refused('Say the tasks, each with what it should do.')
+    if (given.length > MOST_AT_ONCE) throw new Refused(`At most ${MOST_AT_ONCE} tasks at once.`)
+    const asked = given.map((one): Asked => {
+      const text = (key: string) => {
+        const value = (one as Record<string, unknown> | null)?.[key]
+        return typeof value === 'string' ? value.trim() : ''
+      }
+      return {
+        ...{ task: text('task'), name: text('name'), project, account: text('account') },
+        ...{ model: text('model'), effort: text('effort'), from },
+      }
+    })
+    const plans = asked.map((one, n) => {
+      try {
+        return this.#plan(caller, one)
+      } catch (error) {
+        throw error instanceof Refused ? new Refused(`Task ${n + 1}: ${error.message}`) : error
+      }
+    })
+    const lines = plans.map(
+      (plan, n) =>
+        `${n + 1}. "${plan.name}", ${plan.account.label} · ${plan.modelName}: ${asked[n]?.task.split('\n')[0]}`,
+    )
+    const [first] = plans
+    await this.#allow(
+      caller,
+      `Start ${plans.length} tasks${first ? ` in ${first.project.name}` : ''}`,
+      `${lines.join('\n')}${from ? `\n\nEach on a branch from ${from}.` : ''}`,
+    )
+    const started: string[] = []
+    for (const [n, plan] of plans.entries()) started.push(await this.#begin(plan, asked[n]?.task ?? ''))
+    return started.join('\n')
+  }
+
+  /** What a new task would be, before the user is asked: its project, account, model, effort and name. */
+  #plan(caller: Caller, asked: Asked): Plan {
     if (!asked.task) throw new Refused('Say what the new task should do.')
     const project = asked.project ? this.#project(asked.project) : this.#store.getProject(caller.projectId)
     const own = this.#store.getAccount(this.#store.findTurn(caller.turn.id)?.accountId ?? caller.turn.accountId)
@@ -294,16 +386,15 @@ export class TaskTools {
       ...{ from: asked.from || null },
     })
     if (!create.success) throw new Refused(`This does not work as a task: ${create.error.issues[0]?.message}`)
-    const modelName = known?.name ?? model
-    const where = asked.from ? `, from ${asked.from}` : ''
-    await this.#allow(
-      caller,
-      `Start a new task with ${account.label} · ${modelName}${effort ? ` · ${effort}` : ''}`,
-      `"${name}" in ${project.name}${where}:\n\n${asked.task}`,
-    )
-    const workspace = await this.#workspaces.create(create.data)
+    return { project, account, model, effort, name, create: create.data, modelName: known?.name ?? model }
+  }
+
+  /** Makes a task that the user has allowed, and starts its agent. */
+  async #begin(plan: Plan, text: string): Promise<string> {
+    const { account, model, effort, name, create, modelName } = plan
+    const workspace = await this.#workspaces.create(create)
     const chat = this.#store.createChat({ id: randomUUID(), workspaceId: workspace.id, title: name })
-    this.#runner.start({ id: randomUUID(), chatId: chat.id, accountId: account.id, model, effort, text: asked.task })
+    this.#runner.start({ id: randomUUID(), chatId: chat.id, accountId: account.id, model, effort, text })
     return `Started the task "${name}" (id ${chat.id}) on the branch ${workspace.branch}, with ${account.label} and ${modelName}. It works on its own beside this one; read_task shows how it goes.`
   }
 

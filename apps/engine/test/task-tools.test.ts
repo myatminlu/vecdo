@@ -166,6 +166,29 @@ test('an agent switches the folder of the project to another branch, after the u
   expect(await here.say(tool('switch_branch', { branch: 'nope' }))).toBe('Failed: There is no branch nope.')
 })
 
+test('an agent splits a job into several tasks with one question, and they work beside each other', async () => {
+  const { client, project, task, answerIn } = await setup()
+  const here = await task('Plan')
+  const tasks = [
+    { task: 'Build the login page', name: 'Login' },
+    { task: 'Add the payments API', name: 'Payments' },
+  ]
+  const said = here.say(tool('new_tasks', { tasks }))
+  const asked = await answerIn(here.chat.id, PERMISSION.once)
+  expect(asked.title).toBe(`Start 2 tasks in ${project.name}`)
+  expect(asked.detail).toContain('1. "Login", Echo Work')
+  expect(asked.detail).toContain('2. "Payments", Echo Work')
+  expect(await said).toContain('Started the task "Payments"')
+  const names = (await client.request('workspace.list', { projectId: project.id })).map(({ name }) => name)
+  expect(names).toEqual(expect.arrayContaining(['Plan', 'Login', 'Payments']))
+  // Too many at once, or without what to do, is refused before anyone is asked.
+  const many = Array.from({ length: 11 }, (_, n) => ({ task: `Step ${n}` }))
+  expect(await here.say(tool('new_tasks', { tasks: many }))).toContain('At most 10 tasks at once')
+  expect(await here.say(tool('new_tasks', { tasks: [{ name: 'Empty' }] }))).toContain(
+    'Task 1: Say what the new task should do',
+  )
+})
+
 test('an agent changes another project too, after the user says yes, and goes on in a turn where it can', async () => {
   const { client, project, task, answerIn } = await setup()
   const frontend = await client.request('project.add', { id: randomUUID(), path: temporaryRepository() })
