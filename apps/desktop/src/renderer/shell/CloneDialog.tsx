@@ -1,18 +1,18 @@
 import type { EngineClient } from '@vecdo/client'
-import type { Project } from '@vecdo/protocol'
-import { useState } from 'react'
+import type { GithubRepo, Project } from '@vecdo/protocol'
+import { useEffect, useState } from 'react'
 import { createPortal } from 'react-dom'
 import dialog from '../accounts/AddAccount.module.css'
 import { bridge } from '../engine.ts'
 import { Button } from '../parts/parts.tsx'
 import styles from './CloneDialog.module.css'
-import { repositoryName } from './plan.ts'
+import { githubRows, repositoryName } from './plan.ts'
 
 const messageOf = (error: unknown) => (error instanceof Error ? error.message : String(error))
 
 /**
- * A repository from its address, cloned into a new folder that the user chooses, which then is a project. Next to the
- * folder of the newest project at first, like ~/Code.
+ * A repository from its address, or picked from those of the user's GitHub account, cloned into a new folder that the
+ * user chooses, which then is a project. Next to the folder of the newest project at first, like ~/Code.
  */
 export function CloneDialog({
   client,
@@ -31,6 +31,22 @@ export function CloneDialog({
   const [name, setName] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
   const [problem, setProblem] = useState<string | null>(null)
+  /** The repositories of the user's GitHub account, `null` while they load. */
+  const [repos, setRepos] = useState<GithubRepo[] | null>(null)
+  const [reposProblem, setReposProblem] = useState<string | null>(null)
+  const [words, setWords] = useState('')
+
+  useEffect(() => {
+    let gone = false
+    client.request('github.repos', {}).then(
+      (found) => !gone && setRepos(found),
+      (error: unknown) => !gone && setReposProblem(messageOf(error)),
+    )
+    return () => {
+      gone = true
+    }
+  }, [client])
+  const rows = githubRows(repos ?? [], words)
   const folder = name ?? repositoryName(url)
   const path = parent && folder ? `${parent}/${folder}` : ''
   const shown = bridge?.home && path.startsWith(`${bridge.home}/`) ? `~${path.slice(bridge.home.length)}` : path
@@ -66,6 +82,43 @@ export function CloneDialog({
             />
           </span>
         </label>
+        <div className={dialog.field}>
+          <span className={dialog.label}>Your repositories on GitHub</span>
+          <div className={styles.repos}>
+            <input
+              className={styles.search}
+              value={words}
+              placeholder="Search repositories"
+              aria-label="Search your repositories on GitHub"
+              spellCheck={false}
+              onChange={(event) => setWords(event.target.value)}
+            />
+            <div className={styles.list} role="listbox" aria-label="Your repositories on GitHub">
+              {reposProblem && <p className={styles.quiet}>{reposProblem}</p>}
+              {!reposProblem && repos === null && <p className={styles.quiet}>Looking at your repositories…</p>}
+              {repos !== null && rows.length === 0 && (
+                <p className={styles.quiet}>No repository is called like that.</p>
+              )}
+              {rows.map((repo) => (
+                <button
+                  key={repo.name}
+                  type="button"
+                  role="option"
+                  aria-selected={repo.url === url}
+                  className={repo.url === url ? styles.repoChosen : styles.repo}
+                  title={repo.description ?? repo.name}
+                  onClick={() => {
+                    setUrl(repo.url)
+                    setName(null)
+                  }}
+                >
+                  <span className={styles.repoName}>{repo.name}</span>
+                  <span className={styles.repoDetail}>{repo.detail}</span>
+                </button>
+              ))}
+            </div>
+          </div>
+        </div>
         <div className={styles.place}>
           <label className={`${dialog.field} ${dialog.grow}`}>
             <span className={dialog.label}>In</span>

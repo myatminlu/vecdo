@@ -1,4 +1,4 @@
-import type { Chat, Project, Workspace } from '@vecdo/protocol'
+import { ago, type Chat, type GithubRepo, type Project, searchWords, type Workspace } from '@vecdo/protocol'
 
 // What the sidebar shows, from the data of the engine. No React here, so that tests can check it.
 
@@ -126,3 +126,21 @@ export const repositoryName = (url: string) =>
     .split(/[/:]/)
     .at(-1)
     ?.replace(/\.git$/, '') ?? ''
+
+/** A repository of the user's GitHub account in the clone dialog. */
+export interface GithubRow extends GithubRepo {
+  /** Quiet, on the right, like "Private · 3d". */
+  detail: string
+}
+
+/** At most this many repositories are shown at once. More words find the others. */
+export const MOST_GITHUB_ROWS = 200
+
+/** The repositories whose name or description has all the words, as they came: the last pushed to first. */
+export function githubRows(repos: GithubRepo[], words: string, now = Date.now()): GithubRow[] {
+  const wanted = searchWords(words.toLowerCase())
+  return repos
+    .filter((repo) => wanted.every((word) => `${repo.name} ${repo.description ?? ''}`.toLowerCase().includes(word)))
+    .slice(0, MOST_GITHUB_ROWS)
+    .map((repo) => ({ ...repo, detail: [...(repo.private ? ['Private'] : []), ago(repo.pushedAt, now)].join(' · ') }))
+}

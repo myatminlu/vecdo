@@ -23,6 +23,7 @@ import type { Attachments } from './attachments.ts'
 import type { Context } from './context.ts'
 import type { Decider } from './decider.ts'
 import type { Decisions } from './decisions.ts'
+import type { GitHub } from './github.ts'
 import type { Importer } from './importer.ts'
 import type { McpServers } from './mcp-servers.ts'
 import type { Runner } from './runner.ts'
@@ -56,6 +57,7 @@ interface Parts {
   terminals: Terminals
   attachments: Attachments
   service: Service
+  github: GitHub
   addAccount(params: Params<'account.add'>): Promise<Account>
   changeAccount(params: Params<'account.change'>): Promise<Account>
   removeAccount(params: Params<'account.remove'>): Promise<Result<'account.remove'>>
@@ -125,6 +127,7 @@ class Connection implements Viewer {
       terminals,
       attachments,
       service,
+      github,
     } = engine
     const { addAccount, changeAccount, removeAccount, separateAccount } = engine
     this.#socket = socket
@@ -160,6 +163,7 @@ class Connection implements Viewer {
       'project.add': (params) => workspaces.addProject(params),
       'project.clone': (params) => workspaces.cloneProject(params),
       'project.list': () => workspaces.listProjects(),
+      'github.repos': ({ refresh }) => github.repos(refresh),
       'project.repositories': ({ projectId, paths }) => workspaces.setRepositories(projectId, paths),
       'project.rename': ({ id, name }) => store.renameProject(id, name),
       'project.branches': ({ projectId }) => workspaces.branches(projectId),
