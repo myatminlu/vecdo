@@ -46,6 +46,7 @@ async function setup({ folder = temporaryFolder(), plan = newPlan() } = {}) {
           yield { type: 'turn.failed', reason: 'limit', message: 'You have hit your limit' }
           return
         }
+        if (plan.asks) void input.permit(plan.asks).catch(() => {})
         if (plan.hang) {
           await stopped
           yield { type: 'turn.failed', reason: 'other', message: 'Stopped' }
@@ -90,6 +91,8 @@ function newPlan() {
     resetsAt: (Date.now() + LATER) as number | null,
     /** What the agent was told in each run. */
     told: [] as string[],
+    /** A command it asks to run before it hangs, which the user does not answer. */
+    asks: null as string | null,
   }
 }
 
@@ -196,6 +199,30 @@ test('after a shutdown, what was cut off goes on when the engine runs again', as
   )
   // The agent hears that its last turn was cut off.
   expect(plan.told.at(-1)).toContain('cut off')
+})
+
+test('cut off while it waited for the user, it hears what nobody answered and asks it again', async () => {
+  const folder = temporaryFolder()
+  const plan = newPlan()
+  plan.limited = false
+  plan.hang = true
+  plan.asks = 'git push origin main'
+  const first = await setup({ folder, plan })
+  await first.say()
+  await vi.waitFor(() => expect(first.events.map(typeOf)).toContain('decision.asked'), { timeout: 10_000 })
+  await first.engine.close()
+
+  plan.hang = false
+  plan.asks = null
+  const engine = await first.start()
+  onTestFinished(() => engine.close())
+  const client = await connect(engine)
+  const events = await collect(client, first.chat.id)
+  await vi.waitFor(() => expect(events.map(typeOf).at(-1)).toBe('turn.finished'), { timeout: 10_000 })
+  const told = plan.told.at(-1) ?? ''
+  expect(told).toContain('which nobody answered')
+  expect(told).toContain('Do that step again now, so that the user is asked again here')
+  expect(told).toMatch(/- .*push/i)
 })
 
 test('a task that waits for a limit still waits after a restart, and goes on when the limit has reset', async () => {

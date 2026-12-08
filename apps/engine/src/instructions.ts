@@ -281,7 +281,24 @@ export function cutOff(whose: 'Your' | 'The', { status }: Turn, events: TurnEven
     interrupted: 'because the computer or Vecdo was shut down',
     failed: `by an error: ${end?.type === 'turn.failed' ? end.message : 'unknown'}`,
   }[status]
-  return note(`${whose} last turn was cut off ${why}.${unknown}`)
+  // The user stopped it on purpose; otherwise what waited for them is asked again.
+  const waited = status === 'stopped' ? '' : unanswered(events)
+  return note(`${whose} last turn was cut off ${why}.${unknown}${waited}`)
+}
+
+/**
+ * What a turn asked the user and nobody answered before it was cut off, like a permission for a tool: the agent does
+ * that step again, so that the user is asked again, and goes on from there.
+ */
+function unanswered(events: TurnEvent[]): string {
+  const asked = new Map<string, string>()
+  for (const event of events) {
+    if (event.type === 'decision.asked') asked.set(event.decisionId, event.title)
+    if (event.type === 'decision.answered') asked.delete(event.decisionId)
+  }
+  if (asked.size === 0) return ''
+  const titles = [...asked.values()].map((title) => `\n- ${title.slice(0, 500)}`)
+  return ` It happened while you waited for the user to answer this, which nobody answered, so that step did not happen. Do that step again now, so that the user is asked again here, and go on from there after the answer:${titles.join('')}\n`
 }
 
 // ---- The checks of the quality gate ----
