@@ -1,8 +1,12 @@
 import type { FileChange } from '@vecdo/protocol'
 import iconCheck from '../assets/icon-check-16.svg'
+import iconCopy from '../assets/icon-copy.svg'
 import iconFile from '../assets/icon-file.svg'
+import iconFolderOpen from '../assets/icon-folder-open.svg'
 import iconPlus from '../assets/icon-plus.svg'
 import { Icon } from '../parts/parts.tsx'
+import { useRowMenu } from '../parts/useRowMenu.tsx'
+import { REVEAL_LABEL, useOnDisk } from '../task/places.tsx'
 import type { CheckStep } from '../task/transcript.ts'
 import styles from './ChangesTool.module.css'
 import { nameAndFolder, totals } from './diff.ts'
@@ -115,6 +119,8 @@ function ChangedFiles({
 }) {
   const { files, problem, repository } = group
   const sum = totals(files ?? [])
+  const onDisk = useOnDisk()
+  const rowMenu = useRowMenu()
   const prefix = named ? `${group.name} · ` : ''
   return (
     <>
@@ -136,23 +142,63 @@ function ChangedFiles({
       {files?.map((file) => {
         const { name, folder } = nameAndFolder(file.path)
         const selected = isSameFile({ repository, path: file.path }, opened)
+        const open = () => onOpen({ repository, path: file.path })
         return (
-          <button
-            key={file.path}
-            type="button"
-            className={`${styles.file} ${selected ? styles.selected : ''}`}
-            title={file.from ? `${file.from} → ${file.path}` : file.path}
-            onClick={() => onOpen({ repository, path: file.path })}
-          >
-            <Icon src={iconFile} />
-            <span className={styles.text}>
-              <span className={selected ? styles.nameSelected : styles.name}>{name}</span>
-              <span className={styles.folder}>{file.status === 'deleted' ? `${folder} · deleted` : folder}</span>
-            </span>
-            <ChangedLines added={file.added} removed={file.removed} />
-          </button>
+          <div key={file.path} className={styles.fileLine}>
+            <button
+              type="button"
+              className={`${styles.file} ${selected ? styles.selected : ''}`}
+              title={file.from ? `${file.from} → ${file.path}` : file.path}
+              onClick={open}
+              onContextMenu={(event) => {
+                event.preventDefault()
+                rowMenu.open(
+                  file.path,
+                  [
+                    { key: 'open', icon: iconFile, name: 'Open', onPick: open },
+                    ...(onDisk
+                      ? [
+                          {
+                            key: 'reveal',
+                            icon: iconFolderOpen,
+                            name: REVEAL_LABEL,
+                            onPick: () => onDisk.reveal(repository, file.path),
+                          },
+                          {
+                            key: 'copy',
+                            icon: iconCopy,
+                            name: 'Copy path',
+                            onPick: () => onDisk.copyPath(repository, file.path),
+                          },
+                        ]
+                      : []),
+                  ],
+                  event.currentTarget,
+                )
+              }}
+            >
+              <Icon src={iconFile} />
+              <span className={styles.text}>
+                <span className={selected ? styles.nameSelected : styles.name}>{name}</span>
+                <span className={styles.folder}>{file.status === 'deleted' ? `${folder} · deleted` : folder}</span>
+              </span>
+              <ChangedLines added={file.added} removed={file.removed} />
+            </button>
+            {onDisk && (
+              <button
+                type="button"
+                className={styles.reveal}
+                title={REVEAL_LABEL}
+                aria-label={`${REVEAL_LABEL}: ${file.path}`}
+                onClick={() => onDisk.reveal(repository, file.path)}
+              >
+                <Icon src={iconFolderOpen} size={14} />
+              </button>
+            )}
+          </div>
         )
       })}
+      {rowMenu.menu}
     </>
   )
 }

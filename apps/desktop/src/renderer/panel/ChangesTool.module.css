@@ -134,3 +134,34 @@
   outline: 2px solid var(--line-focus);
   outline-offset: -2px;
 }
+
+/* A changed file with Show in Finder over its numbers, while the pointer is on it. */
+.fileLine {
+  position: relative;
+}
+
+.reveal {
+  position: absolute;
+  top: 50%;
+  right: 6px;
+  display: grid;
+  place-items: center;
+  width: 26px;
+  height: 26px;
+  padding: 0;
+  border: none;
+  border-radius: 6px;
+  background: var(--bg-control);
+  opacity: 0;
+  transform: translateY(-50%);
+  transition: opacity var(--motion-fast) ease;
+}
+
+.fileLine:hover .reveal,
+.reveal:focus-visible {
+  opacity: 1;
+}
+
+.reveal:hover {
+  background: var(--line-card);
+}

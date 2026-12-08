@@ -1,6 +1,9 @@
 import type { About } from '@vecdo/protocol'
 import { useEffect, useState } from 'react'
+import iconFolderOpen from '../assets/icon-folder-open.svg'
+import { Icon } from '../parts/parts.tsx'
 import type { EngineState } from '../state/engine-state.ts'
+import { REVEAL_LABEL, useOnDisk } from '../task/places.tsx'
 import { ChangedLines } from './ChangesTool.tsx'
 import styles from './DiffView.module.css'
 import { aboutLines, type DiffLine, diffLines, fileLines } from './diff.ts'
@@ -15,7 +18,12 @@ interface Shown {
   plain: boolean
   isText: boolean
   isCut: boolean
+  /** A picture, like a render or a screenshot the agent made, shown as it is. */
+  picture?: { mediaType: string; data: string } | null
 }
+
+/** Files that are shown as pictures, by the end of their names. */
+const PICTURE = /\.(png|jpe?g|gif|webp|avif|bmp|ico)$/i
 
 /**
  * The diff of one file of a task, as a tab next to Chat: Review / File header and its Diff lines. A file the task has
@@ -40,6 +48,7 @@ export function DiffView({
   onAsk: (about: About) => void
 }) {
   const [shown, setShown] = useState<Shown | null>(null)
+  const onDisk = useOnDisk()
   const [problem, setProblem] = useState<string | null>(null)
   const [selected, setSelected] = useState<{ from: number; to: number } | null>(null)
 
@@ -49,6 +58,10 @@ export function DiffView({
     const { client } = state
     const where = { id: workspaceId, path, ...(repository ? { repository } : {}) }
     const read = async (): Promise<Shown> => {
+      if (PICTURE.test(path)) {
+        const file = await client.request('workspace.read', where)
+        if (file.picture) return { lines: [], plain: true, isText: false, isCut: false, picture: file.picture }
+      }
       const { patch, isCut } = await client.request('workspace.diff', where)
       if (patch !== '') return { lines: diffLines(patch), plain: false, isText: true, isCut }
       const file = await client.request('workspace.read', where)
@@ -87,6 +100,12 @@ export function DiffView({
         <div className={styles.header}>
           <span className={styles.path}>{repository ? `${lastName(repository)} · ${path}` : path}</span>
           {shown && !plain && <ChangedLines added={added} removed={removed} />}
+          {onDisk && (
+            <button type="button" className={styles.reveal} onClick={() => onDisk.reveal(repository, path)}>
+              <Icon src={iconFolderOpen} size={14} />
+              <span>{REVEAL_LABEL}</span>
+            </button>
+          )}
         </div>
         <div className={styles.gap} />
         {problem && <p className={styles.note}>{problem}</p>}
@@ -94,7 +113,14 @@ export function DiffView({
         {shown && !plain && lines?.length === 0 && (
           <p className={styles.note}>Nothing changed in this file, or it is not text.</p>
         )}
-        {shown && !shown.isText && <p className={styles.note}>This file is not text.</p>}
+        {shown?.picture && (
+          <img
+            className={styles.picture}
+            src={`data:${shown.picture.mediaType};base64,${shown.picture.data}`}
+            alt={lastName(path)}
+          />
+        )}
+        {shown && !shown.isText && !shown.picture && <p className={styles.note}>This file is not text.</p>}
         <div>
           {lines?.map((line, index) => (
             // biome-ignore lint/suspicious/noArrayIndexKey: the lines of a diff are its places

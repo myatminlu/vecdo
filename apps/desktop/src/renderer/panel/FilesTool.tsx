@@ -3,11 +3,16 @@ import { useEffect, useRef, useState } from 'react'
 import dotChanged from '../assets/dot-changed.svg'
 import iconChevronDown from '../assets/icon-chevron-down.svg'
 import iconChevronRight from '../assets/icon-chevron-right.svg'
+import iconCopy from '../assets/icon-copy.svg'
 import iconFile from '../assets/icon-file.svg'
 import iconFolder from '../assets/icon-folder.svg'
+import iconFolderOpen from '../assets/icon-folder-open.svg'
 import iconRepository from '../assets/icon-repository.svg'
+import type { MenuRow } from '../parts/Menu.tsx'
 import { Icon } from '../parts/parts.tsx'
+import { useRowMenu } from '../parts/useRowMenu.tsx'
 import type { EngineState } from '../state/engine-state.ts'
+import { REVEAL_LABEL, useOnDisk } from '../task/places.tsx'
 import styles from './FilesTool.module.css'
 import { isSameFile, type TaskFile, type TaskFolder, treeRows, unread } from './files.ts'
 
@@ -28,6 +33,7 @@ export function FilesTool({
   version,
   opened,
   onOpen,
+  revealed = null,
 }: {
   state: EngineState
   workspaceId: string
@@ -38,8 +44,15 @@ export function FilesTool({
   /** The file shown next to Chat. */
   opened: TaskFile | null
   onOpen: (file: TaskFile) => void
+  /** A folder to show open and lit, like one a command of the agent worked in. */
+  revealed?: Revealed | null
 }) {
   const [chosen, setChosen] = useState<string | null>(null)
+  // A folder of another repository shows that repository's files.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: each time a folder is to be shown, also the same again
+  useEffect(() => {
+    if (revealed) setChosen(revealed.repository)
+  }, [revealed?.at])
   // One that the task no longer has shows its own folder.
   const repository = folders.some((folder) => folder.repository === chosen) ? chosen : null
   return (
@@ -62,9 +75,20 @@ export function FilesTool({
           ))}
         </div>
       )}
-      <FileTree key={repository ?? ''} {...{ state, workspaceId, repository, version, opened, onOpen }} />
+      <FileTree
+        key={repository ?? ''}
+        {...{ state, workspaceId, repository, version, opened, onOpen }}
+        revealed={revealed?.repository === repository ? revealed : null}
+      />
     </>
   )
+}
+
+/** A folder to show among the files: its repository, its path, and when it was asked, to show it again. */
+interface Revealed {
+  repository: string | null
+  path: string
+  at: number
 }
 
 /** The files of one folder of the task. */
@@ -75,6 +99,7 @@ function FileTree({
   version,
   opened,
   onOpen,
+  revealed,
 }: {
   state: EngineState
   workspaceId: string
@@ -82,6 +107,7 @@ function FileTree({
   version: number
   opened: TaskFile | null
   onOpen: (file: TaskFile) => void
+  revealed: Revealed | null
 }) {
   const [listing, setListing] = useState<ReadonlyMap<string, readonly FileEntry[]>>(new Map())
   const [open, setOpen] = useState<ReadonlySet<string>>(new Set())
@@ -128,6 +154,21 @@ function FileTree({
     for (const path of [...shown.keys(), ...unread(shown, opened)]) read(path)
   }, [version])
 
+  const onDisk = useOnDisk()
+  const rowMenu = useRowMenu()
+  // A folder to show opens with the folders above it, is lit for a moment, and comes into view.
+  const [lit, setLit] = useState<string | null>(null)
+  const litRow = useRef<HTMLButtonElement | null>(null)
+  // biome-ignore lint/correctness/useExhaustiveDependencies: each time a folder is to be shown, also the same again
+  useEffect(() => {
+    if (!revealed) return
+    const parts = revealed.path.split('/')
+    setOpen((before) => new Set([...before, ...parts.map((_, n) => parts.slice(0, n + 1).join('/'))]))
+    setLit(revealed.path)
+    const timer = setTimeout(() => setLit(null), 2600)
+    return () => clearTimeout(timer)
+  }, [revealed?.at])
+
   const toggle = (head: string) =>
     setOpen((before) => {
       const after = new Set(before)
@@ -135,35 +176,80 @@ function FileTree({
       return after
     })
 
+  const rows = treeRows(listing, open)
+  // The deepest folder shown on the way to it, while the folders below are still read.
+  const shownLit = lit
+    ? rows.filter((row) => row.kind === 'folder' && (lit === row.path || lit.startsWith(`${row.path}/`))).at(-1)
+    : undefined
+  // biome-ignore lint/correctness/useExhaustiveDependencies: a deeper row may come once its folder is read
+  useEffect(() => {
+    litRow.current?.scrollIntoView({ block: 'nearest' })
+  }, [shownLit?.path])
+
   return (
     <div className={styles.tool}>
       {problem && <p className={styles.problem}>{problem}</p>}
       {!listing.has('') && !problem && <p className={styles.quiet}>Reading the files…</p>}
       {listing.get('')?.length === 0 && <p className={styles.quiet}>No files yet</p>}
-      {treeRows(listing, open).map((row) => {
+      {rows.map((row) => {
         const selected = row.kind === 'file' && isSameFile({ repository, path: row.path }, opened)
+        const isLit = row === shownLit
+        const open = () => onOpen({ repository, path: row.path })
+        const diskRows: MenuRow[] = onDisk
+          ? [
+              {
+                key: 'reveal',
+                icon: iconFolderOpen,
+                name: REVEAL_LABEL,
+                onPick: () => onDisk.reveal(repository, row.path),
+              },
+              { key: 'copy', icon: iconCopy, name: 'Copy path', onPick: () => onDisk.copyPath(repository, row.path) },
+            ]
+          : []
         return (
-          <button
-            key={row.head}
-            type="button"
-            className={selected ? styles.rowSelected : styles.row}
-            style={{ paddingLeft: 8 + row.depth * INDENT_PX }}
-            title={row.path}
-            aria-expanded={row.kind === 'folder' ? row.open : undefined}
-            onClick={() => (row.kind === 'folder' ? toggle(row.head) : onOpen({ repository, path: row.path }))}
-          >
-            {row.kind === 'folder' ? (
-              <Icon src={row.open ? iconChevronDown : iconChevronRight} size={12} />
-            ) : (
-              <span className={styles.noArrow} />
+          <div key={row.head} className={styles.rowLine}>
+            <button
+              ref={isLit ? litRow : undefined}
+              type="button"
+              className={isLit ? styles.rowLit : selected ? styles.rowSelected : styles.row}
+              style={{ paddingLeft: 8 + row.depth * INDENT_PX }}
+              title={row.path}
+              aria-expanded={row.kind === 'folder' ? row.open : undefined}
+              onClick={() => (row.kind === 'folder' ? toggle(row.head) : open())}
+              onContextMenu={(event) => {
+                event.preventDefault()
+                const rows: MenuRow[] =
+                  row.kind === 'file'
+                    ? [{ key: 'open', icon: iconFile, name: 'Open', onPick: open }, ...diskRows]
+                    : diskRows
+                if (rows.length > 0) rowMenu.open(row.head, rows, event.currentTarget)
+              }}
+            >
+              {row.kind === 'folder' ? (
+                <Icon src={row.open ? iconChevronDown : iconChevronRight} size={12} />
+              ) : (
+                <span className={styles.noArrow} />
+              )}
+              <Icon src={row.kind === 'folder' ? iconFolder : iconFile} size={14} />
+              <span className={selected ? styles.nameSelected : styles.name}>{row.name}</span>
+              <span className={styles.space} />
+              {row.changed && <img src={dotChanged} width={6} height={6} alt="Changed" />}
+            </button>
+            {onDisk && (
+              <button
+                type="button"
+                className={styles.reveal}
+                title={REVEAL_LABEL}
+                aria-label={`${REVEAL_LABEL}: ${row.path}`}
+                onClick={() => onDisk.reveal(repository, row.path)}
+              >
+                <Icon src={iconFolderOpen} size={14} />
+              </button>
             )}
-            <Icon src={row.kind === 'folder' ? iconFolder : iconFile} size={14} />
-            <span className={selected ? styles.nameSelected : styles.name}>{row.name}</span>
-            <span className={styles.space} />
-            {row.changed && <img src={dotChanged} width={6} height={6} alt="Changed" />}
-          </button>
+          </div>
         )
       })}
+      {rowMenu.menu}
     </div>
   )
 }

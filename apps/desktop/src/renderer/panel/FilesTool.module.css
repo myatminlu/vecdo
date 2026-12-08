@@ -77,6 +77,30 @@
   background: var(--bg-control);
 }
 
+/* A folder that a command of the agent worked in, shown from the chat: lit for a moment. */
+.rowLit {
+  composes: row;
+  animation: vecdo-lit 2.6s ease-out;
+}
+
+@keyframes vecdo-lit {
+  0%,
+  60% {
+    background: color-mix(in srgb, var(--status-running) 22%, transparent);
+  }
+
+  100% {
+    background: transparent;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .rowLit {
+    animation: none;
+    background: var(--bg-control);
+  }
+}
+
 /* A file has no arrow, so that its icon stands under the icons of the folders. */
 .noArrow {
   flex: none;
@@ -105,4 +129,36 @@
   composes: meta from "../type.module.css";
   padding: 6px 8px;
   color: var(--status-danger);
+}
+
+/* A row of the tree with Show in Finder at its end, while the pointer is on it. */
+.rowLine {
+  position: relative;
+  flex: none;
+}
+
+.reveal {
+  position: absolute;
+  top: 50%;
+  right: 4px;
+  display: grid;
+  place-items: center;
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  border: none;
+  border-radius: 5px;
+  background: var(--bg-control);
+  opacity: 0;
+  transform: translateY(-50%);
+  transition: opacity var(--motion-fast) ease;
+}
+
+.rowLine:hover .reveal,
+.reveal:focus-visible {
+  opacity: 1;
+}
+
+.reveal:hover {
+  background: var(--line-card);
 }

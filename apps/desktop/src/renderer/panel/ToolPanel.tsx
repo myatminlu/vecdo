@@ -51,6 +51,7 @@ export function ToolPanel({
   onOpen,
   onAlso,
   tasks,
+  revealed = null,
 }: {
   state: EngineState
   workspaceId: string
@@ -68,6 +69,8 @@ export function ToolPanel({
   onPanel: (panel: PanelState) => void
   onOpen: (file: TaskFile) => void
   onAlso: (repository: string) => void
+  /** A folder to show open and lit among the files, like one a command of the agent worked in. */
+  revealed?: { repository: string | null; path: string; at: number } | null
   /** In a main chat: its tasks and its plans and designs, for the tab Tasks. Elsewhere there is no such tab. */
   tasks?: { count: number; view: ReactNode }
 }) {
@@ -162,7 +165,7 @@ export function ToolPanel({
       {shownTool === 'tasks' && tasks?.view}
       {shownTool === 'changes' && <ChangesTool {...{ groups, checks, opened, others, onOpen, onAlso }} />}
       {shownTool === 'files' && (
-        <FilesTool key={workspaceId} {...{ state, workspaceId, folders, version, opened, onOpen }} />
+        <FilesTool key={workspaceId} {...{ state, workspaceId, folders, version, opened, onOpen, revealed }} />
       )}
       {shownTool === 'terminal' && (
         <TerminalTool key={workspaceId} state={state} workspaceId={workspaceId} focus={!switched} />

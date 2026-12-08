@@ -242,6 +242,25 @@ for await (const line of createInterface({ input: process.stdin })) {
     writeFileSync(join(process.cwd(), request.slice(6)), 'written\n')
     text('wrote')
     end('ok')
+  } else if (request.startsWith('uses ')) {
+    // "uses <file>": uses the tools that the file lists as JSON, like [{"name": "Read", "input": {"file_path": "a.ts"}}],
+    // one after the other, and then says what the file's "said" is.
+    const { tools, said = 'done' } = JSON.parse(readFileSync(request.slice(5), 'utf8'))
+    tools.forEach(({ name, input, failed = false }, n) => {
+      const id = `use-${n}`
+      say({
+        type: 'assistant',
+        parent_tool_use_id: null,
+        message: { content: [{ type: 'tool_use', id, name, input }] },
+      })
+      say({
+        type: 'user',
+        parent_tool_use_id: null,
+        message: { content: [{ type: 'tool_result', tool_use_id: id, is_error: failed }] },
+      })
+    })
+    text(said)
+    end('ok')
   } else if (request.startsWith('answer ')) {
     // "answer <file>": answers with the words of the file as they are, like Markdown with tables.
     text(readFileSync(request.slice(7).trim(), 'utf8'))

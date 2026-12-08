@@ -154,7 +154,7 @@ test('the files of a task of a folder without git leave out what its history lea
     { name: 'january.md', kind: 'file', changed: false },
   ])
   const read = (path: string) => client.request('workspace.read', { id: workspace.id, path })
-  expect(await read('notes/ideas.txt')).toEqual({ text: 'More ideas', isCut: false })
+  expect(await read('notes/ideas.txt')).toEqual({ text: 'More ideas', isCut: false, picture: null })
   await expect(read('node_modules/pkg/index.js')).rejects.toThrow('The task has no file')
 })
 

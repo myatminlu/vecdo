@@ -1551,7 +1551,12 @@ export const methods = {
    */
   'workspace.read': {
     params: z.object({ id: Id, path: TaskPath, repository: z.string().optional() }),
-    result: z.object({ text: z.string().nullable(), isCut: z.boolean() }),
+    result: z.object({
+      text: z.string().nullable(),
+      isCut: z.boolean(),
+      /** A picture, like a render or a screenshot an agent made, as base64: `null` for anything else. */
+      picture: z.object({ mediaType: z.string(), data: z.string() }).nullable().optional(),
+    }),
   },
   /**
    * A shell of the user in the folder of a task, for the terminal of the tool panel. Its output comes as

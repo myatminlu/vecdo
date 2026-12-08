@@ -1,11 +1,11 @@
 import { execFile, execFileSync } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
-import { mkdtempSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdtempSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
-import { delimiter, join } from 'node:path'
+import { delimiter, isAbsolute, join, normalize } from 'node:path'
 import { OtherVersion, openEngine, readInfo } from '@vecdo/engine/launch'
 import { app, BrowserWindow, dialog, ipcMain, Notification, protocol, shell } from 'electron'
-import { fileNameOf, opensSafely } from '../shared/files.ts'
+import { fileNameOf, opensSafely, shownPath } from '../shared/files.ts'
 import type { Note } from '../shared/notes.ts'
 import { PAGE_POLICY, PAGE_SCHEME, PAGES_KEPT, SHOWN_TYPES } from '../shared/page.ts'
 import { lidAwakeScript, sleepDisabledIn } from '../shared/power.ts'
@@ -198,6 +198,16 @@ ipcMain.handle('vecdo:open-file', async (_, name: unknown, data: unknown) => {
   const path = join(mkdtempSync(join(app.getPath('temp'), 'vecdo-file-')), file)
   writeFileSync(path, Buffer.from(data, 'base64'), { mode: 0o600 })
   return (await shell.openPath(path)) || null
+})
+
+/**
+ * A file or folder of a task, selected in Finder or the file manager. Only a whole path, and only shown, never opened;
+ * for one that is gone, the nearest folder above it that is there.
+ */
+ipcMain.handle('vecdo:reveal', (_, path: unknown) => {
+  if (typeof path !== 'string' || !isAbsolute(path)) return
+  const shown = shownPath(normalize(path), existsSync)
+  if (shown) shell.showItemInFolder(shown)
 })
 
 /** A copy of a file of a message, where the user chooses. */

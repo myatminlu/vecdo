@@ -284,16 +284,33 @@ test('a file of a task is read as it is now, and nothing that git leaves out', a
   const { id, path } = await create('Read')
   writeFileSync(join(path, 'README.md'), '# Changed, not committed\n')
   writeFileSync(join(path, '.env'), 'SECRET=1\n')
-  writeFileSync(join(path, 'picture.png'), Buffer.from([137, 80, 78, 71, 0, 1, 2]))
+  const png = Buffer.from([137, 80, 78, 71, 0, 1, 2])
+  writeFileSync(join(path, 'picture.png'), png)
+  writeFileSync(join(path, 'data.bin'), Buffer.from([0, 1, 2, 3]))
   writeFileSync(join(path, 'long.txt'), 'ä line of text\n'.repeat(40_000))
   symlinkSync('README.md', join(path, 'link'))
 
   expect(await client.request('workspace.read', { id, path: 'README.md' })).toEqual({
     text: '# Changed, not committed\n',
     isCut: false,
+    picture: null,
   })
-  expect(await client.request('workspace.read', { id, path: 'picture.png' })).toEqual({ text: null, isCut: false })
-  expect(await client.request('workspace.read', { id, path: 'link' })).toEqual({ text: null, isCut: false })
+  // A picture, like a render the agent made, comes as it is, to be shown.
+  expect(await client.request('workspace.read', { id, path: 'picture.png' })).toEqual({
+    text: null,
+    isCut: false,
+    picture: { mediaType: 'image/png', data: png.toString('base64') },
+  })
+  expect(await client.request('workspace.read', { id, path: 'data.bin' })).toEqual({
+    text: null,
+    isCut: false,
+    picture: null,
+  })
+  expect(await client.request('workspace.read', { id, path: 'link' })).toEqual({
+    text: null,
+    isCut: false,
+    picture: null,
+  })
   // A long file ends with its last whole line.
   const long = await client.request('workspace.read', { id, path: 'long.txt' })
   expect(long.isCut).toBe(true)
@@ -609,6 +626,7 @@ test('a task may change other repositories of its project too, each in a folder 
   expect(await client.request('workspace.read', { id, path: 'api.txt', repository: backend })).toEqual({
     text: 'new endpoint\n',
     isCut: false,
+    picture: null,
   })
   await expect(client.request('workspace.read', { id, path: 'api.txt' })).rejects.toMatchObject({ code: 'not_found' })
 
