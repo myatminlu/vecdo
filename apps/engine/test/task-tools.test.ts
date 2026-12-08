@@ -191,6 +191,34 @@ test('an agent shows a page in the chat without asking, kept where every agent o
   expect(await here.say(tool('show_artifact', { title: 'Empty' }))).toContain('Give the page as html, or as markdown')
 })
 
+test('agents hand context over as artifacts, and a fresh chat goes on where this task is', async () => {
+  const { client, project, task, answerIn } = await setup()
+  const here = await task('Plan')
+  await here.say(
+    tool('show_artifact', { title: 'Handoff of the checkout', name: 'handoff', markdown: '# Next: payments' }),
+  )
+  expect(await here.say(tool('list_artifacts'))).toMatch(
+    /^- handoff: "Handoff of the checkout", Markdown, shown by "Plan"/,
+  )
+  expect(await here.say(tool('read_artifact', { name: 'handoff' }))).toContain('# Next: payments')
+  expect(await here.say(tool('read_artifact', { name: 'nothing' }))).toContain('There is no artifact nothing')
+  // A new chat that goes on with this work: from this task's branch, told to read the handoff first.
+  const said = here.say(tool('new_task', { task: 'Go on with the payments', from: 'this', artifacts: ['handoff'] }))
+  const asked = await answerIn(here.chat.id, PERMISSION.once)
+  expect(asked.detail).toContain(`from ${here.workspace.branch}`)
+  expect(asked.detail).toContain('Read these artifacts first, which another agent left for this:')
+  expect(await said).toContain('Started the task "Go on with the payments"')
+  const next = (await client.request('workspace.list', { projectId: project.id })).find((w) =>
+    w.name.startsWith('Go on'),
+  )
+  const chat = (await client.request('chat.list', { workspaceId: next?.id })).at(0)
+  expect(chat?.lastTurn?.text).toContain('/artifacts/handoff.md')
+  // An artifact that is not there stops it before anyone is asked.
+  expect(await here.say(tool('new_task', { task: 'More', artifacts: ['nothing'] }))).toContain(
+    'There is no artifact nothing in this project',
+  )
+})
+
 test('an agent splits a job into several tasks with one question, and they work beside each other', async () => {
   const { client, project, task, answerIn } = await setup()
   const here = await task('Plan')
