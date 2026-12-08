@@ -1,4 +1,4 @@
-import { type Account, FAMILY_NAMES, loginChanged } from '@vecdo/protocol'
+import { type Account, AGENT_NAMES, FAMILY_NAMES, loginChanged } from '@vecdo/protocol'
 import { type RefObject, useEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import headingAntigravity from '../assets/heading-antigravity.svg'
@@ -13,7 +13,7 @@ import { RenameField } from '../parts/RenameField.tsx'
 import type { EngineData, EngineState } from '../state/engine-state.ts'
 import styles from './AccountsPage.module.css'
 import { AddAccount } from './AddAccount.tsx'
-import { BARS, type Group, groupsOf, lineOf } from './plan.ts'
+import { BARS, type Group, groupsOf, isShared, lineOf, planAndEmail } from './plan.ts'
 
 const messageOf = (error: unknown) => (error instanceof Error ? error.message : String(error))
 
@@ -177,7 +177,7 @@ function AccountLine({
           ) : (
             <p className={styles.name}>{account.label}</p>
           )}
-          <p className={line.signedIn ? styles.plan : styles.planOut}>{busy ?? line.plan}</p>
+          <p className={line.signedIn ? styles.plan : styles.planOut}>{busy ?? planAndEmail(line)}</p>
         </div>
         <div className={styles.now}>
           {line.signedIn ? (
@@ -260,6 +260,23 @@ function AccountLine({
           )}
         </span>
       </div>
+      {!changed && isShared(account) && (
+        <div className={styles.shared}>
+          <p className={styles.sharedText}>
+            It uses the login of {AGENT_NAMES[account.family]} in your terminal
+            {account.info?.email ? `, ${account.info.email} now,` : ','} so a sign-in there changes it. Give it a folder
+            of its own and sign in once more as the account it should be.
+          </p>
+          <Button
+            look="secondary"
+            onClick={() =>
+              void run('Signing in in its own folder…', () => client.request('account.separate', { id: account.id }))
+            }
+          >
+            Keep it as it is
+          </Button>
+        </div>
+      )}
       {changed && (
         <div className={styles.changed} role="alert">
           <p className={styles.changedText}>

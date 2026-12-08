@@ -4,7 +4,6 @@ import { existsSync, mkdirSync, renameSync, rmSync, writeFileSync } from 'node:f
 import { join } from 'node:path'
 import {
   type Account,
-  type AccountInfo,
   type EngineInfo,
   FAMILY_NAMES,
   Family,
@@ -34,18 +33,6 @@ import { Skills } from './skills.ts'
 import { Store } from './store.ts'
 import { TaskTools } from './task-tools.ts'
 import { Terminals } from './terminals.ts'
-
-/**
- * Why a new sign-in of an account is not taken: the browser signed in as someone else than who the account is. `null`
- * when it is the same login, or when Vecdo does not know who the account is yet.
- */
-export function otherSignIn(
-  account: Pick<Account, 'label' | 'email'>,
-  info: Pick<AccountInfo, 'email'>,
-): string | null {
-  if (!account.email || !info.email || info.email === account.email) return null
-  return `The browser signed in as ${info.email}, but ${account.label} is ${account.email}. Sign out of the website in the browser, then try again and sign in as ${account.email}.`
-}
 
 import { Workspaces } from './workspaces.ts'
 
@@ -254,9 +241,8 @@ export async function startEngine(
     await adapter.login(moved)
     const info = await adapter.check(moved, null)
     if (!info.signedIn) throw new RequestError('unauthorized', `${account.label} is not signed in in its own folder`)
-    // It stays who it was: a browser that is signed in as someone else would make it another account.
-    const someoneElse = otherSignIn(account, info)
-    if (someoneElse) throw new RequestError('invalid', someoneElse)
+    // Whoever signs in is who it is from now on: the email Vecdo had for a login of the terminal may be the terminal's
+    // other login, and the user sees in the list who it is now.
     adapter.moveSessions?.(account, moved, store.sessionsOf(id, account.family))
     store.moveAccount(id, folder)
     // Signed in on purpose in its own folder: that login is who the account is now.

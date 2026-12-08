@@ -146,6 +146,25 @@
   border-top: 1px solid var(--line-soft);
 }
 
+/* It shares the login of the terminal: quiet, with the way to keep it as it is. */
+.shared {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  margin: 0 12px 12px;
+  padding: 10px 12px 10px 14px;
+  border: 1px solid var(--line-card);
+  border-radius: 10px;
+  background: color-mix(in srgb, var(--bg-control) 45%, transparent);
+  animation: vecdo-fade var(--motion-fast) ease-out;
+}
+
+.sharedText {
+  composes: ui soft from "../type.module.css";
+  flex: 1;
+  min-width: 0;
+}
+
 /* Its CLI is signed in as someone else now: what the account is, and the two ways on. */
 .changed {
   display: flex;

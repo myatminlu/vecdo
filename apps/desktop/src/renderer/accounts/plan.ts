@@ -39,6 +39,8 @@ export function isLow(account: Account, model: string | null, now = Date.now()):
 export interface Line {
   /** Like "Max plan", "Up to $50 a month" or "Not signed in". */
   plan: string
+  /** The email of the login, like "me@example.com", so that two accounts that are the same login are seen. */
+  email: string
   /** How many of the five bars are there. */
   bars: number
   /** Like "12%" or "$31". */
@@ -71,6 +73,7 @@ export function lineOf(account: Account, chats: Chat[], now = Date.now()): Line 
     const percent = account.budget ? (Math.max(0, account.budget - account.spent) / account.budget) * 100 : 0
     return {
       plan: `Up to $${account.budget ?? 0} a month`,
+      email: '',
       bars: Math.ceil(percent / (100 / BARS)),
       left: budget.left,
       low: budget.low,
@@ -81,7 +84,8 @@ export function lineOf(account: Account, chats: Chat[], now = Date.now()): Line 
     }
   }
   if (!account.info?.signedIn) {
-    return { plan: 'Not signed in', bars: 0, left: '', low: true, resets: '', week: '–', working, signedIn: false }
+    const signedOut = { plan: 'Not signed in', email: '', bars: 0, left: '', low: true, resets: '', week: '–' }
+    return { ...signedOut, working, signedIn: false }
   }
   const model = modelOf(account)
   const limits = account.info.limits
@@ -91,10 +95,9 @@ export function lineOf(account: Account, chats: Chat[], now = Date.now()): Line 
     .filter((w) => w.resetsAt !== null && w.resetsAt > now)
     .toSorted((a, b) => b.usedPercent - a.usedPercent)[0]
   const week = limits.find((w) => w.period === 'week' && w.model === null)
-  // Who it is, so that two accounts that are the same login are seen.
-  const plan = [account.info.plan ? `${account.info.plan} plan` : '', account.info.email ?? ''].filter(Boolean)
   return {
-    plan: plan.join(' · '),
+    plan: account.info.plan ? `${account.info.plan} plan` : '',
+    email: account.info.email ?? '',
     bars: Math.ceil(left / (100 / BARS)),
     left: `${Math.round(left)}%`,
     low: isLow(account, model, now),
@@ -117,3 +120,9 @@ export const sharedLogins = (accounts: Account[]) =>
       account.removedAt === null &&
       account.family !== 'antigravity',
   )
+
+/** Whether an account shares the login of the terminal's CLI, which the terminal can change. */
+export const isShared = (account: Account) => sharedLogins([account]).length === 1
+
+/** The plan and the email of a line, like "Ultra plan · me@example.com". */
+export const planAndEmail = (line: Line) => [line.plan, line.email].filter(Boolean).join(' · ')

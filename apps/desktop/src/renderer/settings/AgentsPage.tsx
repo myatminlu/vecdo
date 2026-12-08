@@ -9,7 +9,7 @@ import {
 } from '@vecdo/protocol'
 import { useEffect, useRef, useState } from 'react'
 import { AddAccount, type Kind } from '../accounts/AddAccount.tsx'
-import { lineOf } from '../accounts/plan.ts'
+import { isShared, lineOf } from '../accounts/plan.ts'
 import dotConnected from '../assets/dot-connected.svg'
 import headingAntigravity from '../assets/heading-antigravity.svg'
 import headingClaude from '../assets/heading-claude.svg'
@@ -230,7 +230,14 @@ function AccountRow({
       <button type="button" className={styles.accountHead} aria-expanded={open} onClick={onToggle}>
         <Tile name={account.label} family={key ? 'echo' : account.family} size="medium" />
         <span className={styles.accountText}>
-          <span className={styles.accountName}>{account.label}</span>
+          <span className={styles.accountName}>
+            {account.label}
+            {isShared(account) && (
+              <span className={styles.terminalBadge} title="It uses the login of your terminal, which can change it">
+                Terminal login
+              </span>
+            )}
+          </span>
           <span className={styles.accountDetail}>{secondLine(account)}</span>
         </span>
         <span className={styles.status}>
@@ -317,6 +324,16 @@ function AccountRow({
                 onClick={() => void act('login', () => client.request('account.login', { id: account.id }))}
               >
                 {busy === 'login' ? 'Waiting for the browser…' : 'Sign in again'}
+              </Button>
+            )}
+            {isShared(account) && (
+              <Button
+                look="secondary"
+                disabled={busy !== null}
+                title="Gives it a folder of its own, so that a sign-in in your terminal never changes it. You sign in once more."
+                onClick={() => void act('keep', () => client.request('account.separate', { id: account.id }))}
+              >
+                {busy === 'keep' ? 'Waiting for the browser…' : 'Keep it as it is'}
               </Button>
             )}
             <span className={styles.space} />

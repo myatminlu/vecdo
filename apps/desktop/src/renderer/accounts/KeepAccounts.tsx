@@ -30,26 +30,32 @@ export function KeepAccounts({
   accounts: Account[]
   onClose: () => void
 }) {
-  const shared = sharedLogins(accounts)
+  // The ones that were shared when it opened, also after they got their own folder, to say so.
+  const [shown] = useState(() => sharedLogins(accounts))
   const [busy, setBusy] = useState<string | null>(null)
-  const [done, setDone] = useState<string[]>([])
+  /** Who each one is after its own sign-in, by id. */
+  const [done, setDone] = useState<Record<string, string>>({})
   const [problem, setProblem] = useState<string | null>(null)
-  const left = shared.filter(({ id }) => !done.includes(id))
+  const left = shown.filter(({ id }) => !(id in done))
 
-  const keep = async () => {
+  /** One account: its own folder, and a sign-in there. `false` when it did not work. */
+  const keepOne = async (account: Account): Promise<boolean> => {
     setProblem(null)
-    for (const account of left) {
-      setBusy(account.id)
-      try {
-        await client.request('account.separate', { id: account.id })
-        setDone((now) => [...now, account.id])
-      } catch (error) {
-        setProblem(`${account.label}: ${messageOf(error)}`)
-        setBusy(null)
-        return
-      }
+    setBusy(account.id)
+    try {
+      const kept = await client.request('account.separate', { id: account.id })
+      setDone((now) => ({ ...now, [account.id]: kept.info?.email ?? '' }))
+      return true
+    } catch (error) {
+      setProblem(`${account.label}: ${messageOf(error)}`)
+      return false
+    } finally {
+      setBusy(null)
     }
-    setBusy(null)
+  }
+
+  const keepAll = async () => {
+    for (const account of left) if (!(await keepOne(account))) return
     onClose()
   }
 
@@ -58,41 +64,62 @@ export function KeepAccounts({
       <div className={dialog.dialog} data-dialog role="dialog" aria-modal aria-label="Keep your accounts as they are">
         <h2 className={dialog.title}>Keep your accounts as they are</h2>
         <p className={styles.text}>
-          These accounts use the login of {[...new Set(shared.map(({ family }) => AGENT_NAMES[family]))].join(' and ')}{' '}
-          in your terminal, so they change whenever you sign in with another account there. Vecdo gives each a folder of
-          its own, and then nothing in the terminal changes them.
+          These accounts use the login of {[...new Set(shown.map(({ family }) => AGENT_NAMES[family]))].join(' and ')}{' '}
+          in your terminal, so they change whenever you sign in with another account there. Keep each with a folder of
+          its own, one at a time or all at once, and then nothing in the terminal changes them.
         </p>
         <ul className={styles.list}>
-          {shared.map((account) => (
-            <li key={account.id} className={styles.row}>
-              <Tile name={account.label} family={account.family} />
-              <span className={styles.name}>{account.label}</span>
-              <span className={styles.email}>{account.email ?? account.info?.email ?? ''}</span>
-              <span className={styles.state}>
-                {done.includes(account.id) ? 'Done' : busy === account.id ? 'Sign in in the browser…' : ''}
-              </span>
-            </li>
-          ))}
+          {shown.map((account) => {
+            const kept = done[account.id]
+            return (
+              <li key={account.id} className={styles.row}>
+                <Tile name={account.label} family={account.family} />
+                <span className={styles.name}>{account.label}</span>
+                <span className={styles.email}>
+                  {kept !== undefined
+                    ? kept
+                    : account.info?.email
+                      ? `The terminal is ${account.info.email} now`
+                      : 'The terminal is not signed in'}
+                </span>
+                {kept !== undefined ? (
+                  <span className={styles.state}>Kept</span>
+                ) : busy === account.id ? (
+                  <span className={styles.state}>Sign in in the browser…</span>
+                ) : (
+                  <Button look="secondary" disabled={busy !== null} onClick={() => void keepOne(account)}>
+                    Keep
+                  </Button>
+                )}
+              </li>
+            )
+          })}
         </ul>
         <p className={styles.note}>
-          Your browser opens once for each. Sign in there as the same account; Vecdo never sees your password.
+          Your browser opens once for each. Sign in there as the account it should be; Vecdo never sees your password.
         </p>
         {problem && <p className={dialog.problem}>{problem}</p>}
         <div className={dialog.buttons}>
           <span className={dialog.note} />
-          <Button
-            look="secondary"
-            disabled={busy !== null}
-            onClick={() => {
-              localStorage.setItem(LATER_KEY, String(Date.now()))
-              onClose()
-            }}
-          >
-            Later
-          </Button>
-          <Button disabled={busy !== null || left.length === 0} onClick={() => void keep()}>
-            {busy ? 'Signing in…' : problem ? 'Try again' : 'Keep them'}
-          </Button>
+          {left.length > 0 && (
+            <Button
+              look="secondary"
+              disabled={busy !== null}
+              onClick={() => {
+                localStorage.setItem(LATER_KEY, String(Date.now()))
+                onClose()
+              }}
+            >
+              Later
+            </Button>
+          )}
+          {left.length === 0 ? (
+            <Button onClick={onClose}>Done</Button>
+          ) : (
+            <Button disabled={busy !== null} onClick={() => void keepAll()}>
+              {left.length === shown.length ? 'Keep all' : `Keep the other ${left.length}`}
+            </Button>
+          )}
         </div>
       </div>
     </div>,
