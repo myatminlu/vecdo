@@ -166,6 +166,29 @@ test('an agent switches the folder of the project to another branch, after the u
   expect(await here.say(tool('switch_branch', { branch: 'nope' }))).toBe('Failed: There is no branch nope.')
 })
 
+test('an agent changes another project too, after the user says yes, and goes on in a turn where it can', async () => {
+  const { client, project, task, answerIn } = await setup()
+  const frontend = await client.request('project.add', { id: randomUUID(), path: temporaryRepository() })
+  const here = await task('Payments')
+  const said = here.say(tool('change_repository', { repository: frontend.name }))
+  const asked = await answerIn(here.chat.id, PERMISSION.once)
+  expect(asked).toMatchObject({ title: `Change ${frontend.name} too` })
+  expect(await said).toContain(`${frontend.name} has a folder for this task now`)
+  // It goes on by itself, now that the guard can open the folder.
+  await vi.waitFor(() => expect(here.events.filter(isType('turn.started'))).toHaveLength(2), { timeout: 20_000 })
+  const next = here.events.filter(isType('turn.started'))[1]?.event
+  expect(next).toMatchObject({ byVecdo: true, text: expect.stringContaining(`You can change ${frontend.name} now`) })
+  const [workspace] = await client.request('workspace.list', { projectId: project.id })
+  expect(workspace?.repositories.map(({ repository }) => repository)).toEqual([frontend.path])
+  const product = (await client.request('project.list', {})).find(({ id }) => id === project.id)
+  expect(product?.repositories).toEqual([frontend.path])
+  await vi.waitFor(() => expect(here.events.filter(isType('turn.finished'))).toHaveLength(2), { timeout: 20_000 })
+  // Again: nothing more is made, and nobody is asked.
+  expect(await here.say(tool('change_repository', { repository: frontend.name }))).toContain(
+    `This task changes ${frontend.name} already`,
+  )
+})
+
 test('an agent clones a repository next to the folder of this project, after the user says yes', async () => {
   const { client, project, task, answerIn } = await setup()
   const here = await task('Setup')

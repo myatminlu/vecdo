@@ -151,7 +151,7 @@ test('a server that is a program: its tools are named after it, and one that may
   expect((await say('tools')).split(' ')).toEqual([
     'search_history',
     ...['list_projects', 'list_tasks', 'read_task', 'list_accounts', 'new_task', 'message_task', 'add_project'],
-    ...['switch_branch', 'stop_task'],
+    ...['change_repository', 'switch_branch', 'stop_task'],
     'notes__read_notes',
     'notes__add_note',
     'notes__delete_notes',

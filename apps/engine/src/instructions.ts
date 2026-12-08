@@ -24,6 +24,8 @@ export const TASK_TOOLS = {
   stop_task: 'Stops the agent of another task. Use it only when the user asks for it. The user is asked first.',
   add_project:
     'Adds a folder on this computer as a project of Vecdo, or clones a repository from its address into a new folder and adds that. Without a folder for the clone, it goes next to the folder of this project. Use it only when the user asks for it. The user is asked first.',
+  change_repository:
+    'Lets this task change another repository too, like the frontend while it works on the backend: another project of Vecdo, a repository of this product, or the whole path of a repository on this computer. It gets a folder of its own on a branch of this task, where commits, pull requests and merges go like in the folder of the task. The user is asked first. The folder can be changed from the next turn, which starts by itself when this one ends.',
   switch_branch:
     "Switches the folder of a project, which is the user's own checkout, or of another task to another branch. Vecdo works out first what happens, like changes that are not committed, and asks the user with that. Use it only when the user asks for it, instead of telling the user to run git checkout.",
 }
@@ -778,3 +780,11 @@ export function readDeciderSkeptic(words: string, count: number) {
 /** What an agent hears when the user did not want the answer the Decider gave in their place. */
 export const deciderCorrected = (asked: string, wanted: string, why: string | null) =>
   `The Decider answered "${asked}" in my place, but I want this instead: ${wanted}${why ? `\nWhy: ${why}` : ''}\nChange what you did with its answer.`
+
+/** What the agent is told when a repository was opened for its task: in the result of the tool, during its turn. */
+export const repositoryComing = (name: string, path: string, branch: string) =>
+  `${name} has a folder for this task now: ${path}, on the branch ${branch}. Its files can be changed from your next turn, which starts by itself when this one ends. End this turn now, and say what you will change there.`
+
+/** The message of the turn that goes on after a repository was opened for the task. */
+export const repositoryOpened = (name: string, path: string, branch: string) =>
+  `You can change ${name} now: its folder for this task is ${path}, on the branch ${branch}. Go on with the task.`

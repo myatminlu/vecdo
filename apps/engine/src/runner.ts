@@ -157,6 +157,8 @@ export class Runner {
   readonly #checking = new Map<string, Promise<Account>>()
   readonly #titles: boolean
   #decider: Decider | null = null
+  /** What a turn goes on with by itself when it ends, see `goOnAfter`. */
+  readonly #goOnAfter = new Map<string, string>()
   /** Agents that write the title of a chat now. */
   readonly #titling = new Set<{ run: AgentRun | null; done: Promise<void> }>()
   #closing = false
@@ -464,6 +466,14 @@ export class Runner {
     return turn
   }
 
+  /**
+   * When `turnId` ends well, its task goes on by itself in a new turn with `text`, with the same account, model and
+   * effort, like after a repository was opened for it, whose folder the guard opens only when a turn starts.
+   */
+  goOnAfter(turnId: string, text: string): void {
+    this.#goOnAfter.set(turnId, text)
+  }
+
   /** Every turn gets exactly one end event, whatever the agents do. */
   async #work(turn: Turn, running: Running, input: TurnInput): Promise<void> {
     // Clients show what is left without asking all the time.
@@ -476,7 +486,18 @@ export class Runner {
     }
     this.#checkWorker(turn)
     this.#title(turn, input)
-    if (!this.#closing) this.#decider?.next(this.#store.findTurn(turn.id) ?? turn)
+    const goOn = this.#goOnAfter.get(turn.id)
+    this.#goOnAfter.delete(turn.id)
+    const ended = this.#store.findTurn(turn.id) ?? turn
+    if (goOn && !this.#closing && ended.status === 'finished') {
+      try {
+        const { chatId, accountId, model, effort } = ended
+        return void this.start({ id: randomUUID(), chatId, accountId, model, effort, text: goOn }, 'vecdo')
+      } catch (error) {
+        console.error(`Turn ${turn.id} could not go on`, error)
+      }
+    }
+    if (!this.#closing) this.#decider?.next(ended)
   }
 
   /**
