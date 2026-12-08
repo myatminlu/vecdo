@@ -180,7 +180,10 @@ for await (const line of createInterface({ input: process.stdin })) {
   say({ type: 'system', subtype: 'init', session_id: session, model: option('--model') })
   if (request.startsWith('ask ')) {
     // "ask <question> | <option> | <option>", like a question of the model with its own options.
-    const [question = '', ...labels] = request.slice(4).split('|').map((part) => part.trim())
+    const [question = '', ...labels] = request
+      .slice(4)
+      .split('|')
+      .map((part) => part.trim())
     const questions = [{ question, header: 'Question', options: labels.map((label) => ({ label })) }]
     askUs('AskUserQuestion', { questions }).then(({ updatedInput }) => {
       text(JSON.stringify(updatedInput.answers))
@@ -238,6 +241,10 @@ for await (const line of createInterface({ input: process.stdin })) {
   } else if (request.startsWith('write ')) {
     writeFileSync(join(process.cwd(), request.slice(6)), 'written\n')
     text('wrote')
+    end('ok')
+  } else if (request.startsWith('answer ')) {
+    // "answer <file>": answers with the words of the file as they are, like Markdown with tables.
+    text(readFileSync(request.slice(7).trim(), 'utf8'))
     end('ok')
   } else if (request.startsWith('show ')) {
     // "show <file>": shows the HTML page in the file with show_artifact of the hub, like an agent that draws a screen.

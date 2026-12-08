@@ -8,7 +8,7 @@ declare global {
 }
 
 /** The app, through the preload script. `null` when the page runs in a browser, to try the screens while building them. */
-export const bridge: Bridge | null = window.vecdo ?? null
+export const bridge: Bridge | null = typeof window === 'undefined' ? null : (window.vecdo ?? null)
 
 /** The engine runs another version of Vecdo, with turns that a restart would stop. `null`: it cannot say how many. */
 export class OtherVersionError extends Error {

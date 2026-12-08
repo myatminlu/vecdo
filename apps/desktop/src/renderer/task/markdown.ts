@@ -1,53 +1,9 @@
-// The blocks of the Markdown that agents write, without React, so that tests can check them.
+// What the chat needs of the Markdown that agents write, without React, so that tests can check it.
 
-export type Part =
-  | { kind: 'paragraph'; lines: string[] }
-  | { kind: 'heading'; text: string }
-  /** `language`: what the block says after its three backticks, in small letters, like "bash". */
-  | { kind: 'code'; text: string; language: string }
-  | { kind: 'list'; ordered: boolean; items: string[] }
-  | { kind: 'quote'; lines: string[] }
-  | { kind: 'rule' }
-
-const BULLET = /^\s*[-*+]\s+(.*)$/
-const NUMBERED = /^\s*\d+[.)]\s+(.*)$/
-
-/** The blocks of a Markdown text. A code block that is not closed yet, while the agent writes, runs to the end. */
-export function parts(text: string): Part[] {
-  const found: Part[] = []
-  const lines = text.replace(/\r\n/g, '\n').split('\n')
-  for (let index = 0; index < lines.length; index++) {
-    const line = lines[index] ?? ''
-    const previous = found.at(-1)
-    if (/^\s*```/.test(line)) {
-      const language = line.trim().slice(3).trim().split(/\s+/)[0]?.toLowerCase() ?? ''
-      const code: string[] = []
-      for (index++; index < lines.length && !/^\s*```/.test(lines[index] ?? ''); index++) code.push(lines[index] ?? '')
-      found.push({ kind: 'code', text: code.join('\n'), language })
-    } else if (!line.trim()) {
-    } else if (/^#{1,6}\s/.test(line)) {
-      found.push({ kind: 'heading', text: line.replace(/^#{1,6}\s+/, '').replace(/\s+#+\s*$/, '') })
-    } else if (/^\s*([-*_])(\s*\1){2,}\s*$/.test(line)) {
-      found.push({ kind: 'rule' })
-    } else if (BULLET.test(line) || NUMBERED.test(line)) {
-      const ordered = !BULLET.test(line)
-      const item = (BULLET.exec(line) ?? NUMBERED.exec(line))?.[1] ?? ''
-      if (previous?.kind === 'list' && previous.ordered === ordered) previous.items.push(item)
-      else found.push({ kind: 'list', ordered, items: [item] })
-    } else if (/^\s*>/.test(line)) {
-      const quoted = line.replace(/^\s*>\s?/, '')
-      if (previous?.kind === 'quote') previous.lines.push(quoted)
-      else found.push({ kind: 'quote', lines: [quoted] })
-    } else if (previous?.kind === 'paragraph' && lines[index - 1]?.trim()) {
-      previous.lines.push(line)
-    } else if (previous?.kind === 'list' && /^\s{2,}\S/.test(line) && lines[index - 1]?.trim()) {
-      // The next line of the same item.
-      previous.items[previous.items.length - 1] += ` ${line.trim()}`
-    } else {
-      found.push({ kind: 'paragraph', lines: [line] })
-    }
-  }
-  return found
+/** A block of code that an agent wrote. `language`: what it says after its three backticks, in small letters. */
+export interface Code {
+  text: string
+  language: string
 }
 
 const SHELLS = new Set(['sh', 'bash', 'shell', 'zsh', 'console', 'terminal'])
@@ -59,8 +15,7 @@ const COMMAND =
  * What a code block of an agent runs in a shell, for its Run button: a block of a shell, or one without a language whose
  * every line is a command. In a "console" block only the lines after "$ ". `null` for anything else.
  */
-export function commandIn(part: Part): string | null {
-  if (part.kind !== 'code') return null
+export function commandIn(part: Code): string | null {
   const lines = part.text.split('\n').filter((line) => line.trim())
   if (lines.length === 0) return null
   if (part.language === 'console') {

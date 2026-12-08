@@ -14,7 +14,7 @@ import {
   scopeNote,
   startingScope,
 } from '../src/renderer/task/decisions.ts'
-import { commandIn, parts } from '../src/renderer/task/markdown.ts'
+import { commandIn } from '../src/renderer/task/markdown.ts'
 import {
   activityLine,
   answerWords,
@@ -261,38 +261,6 @@ test('a long command of a permission starts with its first lines, without the fo
     start: 'git push…',
     cut: false,
   })
-})
-
-test('Markdown of agents becomes paragraphs, headings, lists, quotes and code', () => {
-  const text = [
-    '# Done',
-    'The build passes',
-    'again.',
-    '',
-    '- one',
-    '- two',
-    '  more of two',
-    '1. first',
-    '> said',
-    '---',
-    '```ts',
-    'const a = 1',
-    '',
-    'const b = 2',
-    '```',
-    '```',
-    'not closed yet',
-  ].join('\n')
-  expect(parts(text)).toEqual([
-    { kind: 'heading', text: 'Done' },
-    { kind: 'paragraph', lines: ['The build passes', 'again.'] },
-    { kind: 'list', ordered: false, items: ['one', 'two more of two'] },
-    { kind: 'list', ordered: true, items: ['first'] },
-    { kind: 'quote', lines: ['said'] },
-    { kind: 'rule' },
-    { kind: 'code', text: 'const a = 1\n\nconst b = 2', language: 'ts' },
-    { kind: 'code', text: 'not closed yet', language: '' },
-  ])
 })
 
 test('a code block of an agent gets Run when it is a command for the shell', () => {
