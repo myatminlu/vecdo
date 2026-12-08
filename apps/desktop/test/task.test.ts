@@ -225,7 +225,8 @@ test('"Always in this project" comes first when the engine suggests it, and says
   expect(startingScope(suggested)).toBe(PERMISSION.always)
   expect(scopeNote(suggested, PERMISSION.always)).toBe('Also later in this project: gh pr merge')
   expect(scopeNote(suggested, PERMISSION.once)).toBeNull()
-  expect(otherAnswers(asked)).toEqual([])
+  // One click allows everything else in the task too, next to Don't allow.
+  expect(otherAnswers(asked).map(({ label }) => label)).toEqual([PERMISSION.everything])
   const tool = decision('tool', [PERMISSION.once, PERMISSION.forTask, PERMISSION.always, 'Trust notes', PERMISSION.no])
   expect(otherAnswers(tool).map(({ label }) => label)).toEqual(['Trust notes'])
 })
