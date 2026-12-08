@@ -10,7 +10,13 @@ import { mentionsIn } from '../src/instructions.ts'
 import { addAccount, collect, connect, ended, temporaryFolder, temporaryRepository, textOf } from './helpers.ts'
 
 test('"@" finds files and the folders they are in: by their name first, then by the path, then by its letters', () => {
-  const files = ['src/app/page.tsx', 'src/app/layout.tsx', 'src/components/Page.tsx', 'README.md', 'docs/package-guide.md']
+  const files = [
+    'src/app/page.tsx',
+    'src/app/layout.tsx',
+    'src/components/Page.tsx',
+    'README.md',
+    'docs/package-guide.md',
+  ]
   expect(scoreOf('src/app/page.tsx', 'page.tsx')).toBe(0)
   expect(scoreOf('src/app/page.tsx', 'pag')).toBe(1)
   expect(scoreOf('src/app/page.tsx', 'age')).toBe(2)

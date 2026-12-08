@@ -18,7 +18,7 @@ import {
   shortcutOf,
   startChoice,
 } from '../src/renderer/composer/choice.ts'
-import { landingOf, placeOf, shiftsOf } from '../src/renderer/parts/sortable.ts'
+import { landingOf, placeOf, shiftsOf } from '../src/renderer/parts/sorting.ts'
 
 const model = (id: string, name: string, extra: Partial<Model> = {}): Model => ({
   ...{ id, name, isDefault: false, efforts: ['low', 'medium', 'high'], defaultEffort: 'medium' },
