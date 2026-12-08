@@ -933,6 +933,11 @@ export const Workspace = z.object({
   copy: z.boolean(),
   /** The other repositories of the project that the task may change too, in the order they were added. */
   repositories: z.array(TaskRepository),
+  /**
+   * The main chat that split this task off, from which its questions, messages, plans and designs are managed too.
+   * `null` for a task of its own. A task that such a task starts belongs to the same main chat.
+   */
+  leadChatId: Id.nullable(),
   createdAt: z.int(),
 })
 export type Workspace = z.infer<typeof Workspace>
@@ -1379,6 +1384,8 @@ export const methods = {
       from: BranchName.nullable().optional(),
       branch: BranchName.nullable().optional(),
       repositories: z.array(z.string().min(1)).max(20).optional(),
+      /** The main chat the task belongs to, or the main chat of the task of that chat. */
+      leadChatId: Id.nullable().optional(),
     }),
     result: Workspace,
   },
