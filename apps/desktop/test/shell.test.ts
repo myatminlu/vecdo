@@ -26,11 +26,13 @@ import { decisionBoxOf } from '../src/renderer/shell/lead.ts'
 import {
   DEFAULT_VIEW,
   isDefaultView,
+  keptNote,
   keptView,
   orderedProjects,
   type ProjectSort,
   recentProjects,
   type SidebarView,
+  sidebarOf,
   sidebarProjects,
   taskGroups,
   tasksOf,
@@ -42,12 +44,12 @@ const MINUTE = 60_000
 
 const project = (name: string, usedAt: number | null, createdAt = 0): Project => ({
   ...{ id: crypto.randomUUID(), name, path: `/Users/me/${name}`, git: true, branch: 'main' },
-  ...{ usedAt, createdAt, repositories: [] },
+  ...{ usedAt, createdAt, repositories: [], hiddenAt: null },
 })
 
 const workspace = (of: Project): Workspace => ({
   ...{ id: crypto.randomUUID(), projectId: of.id, name: 'Task', branch: 'vecdo/task', path: '/tmp/task' },
-  ...{ base: null, copy: false, repositories: [], leadChatId: null, createdAt: 0 },
+  ...{ base: null, copy: false, repositories: [], leadChatId: null, createdAt: 0, archivedAt: null },
 })
 
 const chat = (of: Workspace, title: string, status: Chat['status'], updatedAt: number, createdAt = 0): Chat => ({
@@ -256,6 +258,47 @@ test('the state follows the engine: its lists first, then every change and decis
   await client.request('account.rename', { id: accountId, label: 'Parrot 2' })
   await vi.waitFor(() => expect(state.get().accounts[0]?.label).toBe('Parrot 2'))
 })
+
+test('the state follows archived, deleted and hidden: the sidebar lists neither, and a removed project goes', async () => {
+  const client = await engine()
+  const state = new EngineState(client)
+  onTestFinished(() => state.stop())
+  await state.start()
+  const shop = await client.request('project.add', { id: crypto.randomUUID(), path: temporaryRepository() })
+  const notes = await client.request('project.add', { id: crypto.randomUUID(), path: temporaryRepository() })
+  const kept = await createTask(client, shop, 'Kept')
+  const old = await createTask(client, shop, 'Old')
+  const gone = await createTask(client, shop, 'Gone')
+  const other = await createTask(client, notes, 'Notes')
+  await vi.waitFor(() => expect(tasksOf(state.get().workspaces, state.get().chats)).toHaveLength(4))
+
+  await client.request('workspace.archive', { id: old.workspace.id })
+  await client.request('workspace.delete', { id: gone.workspace.id })
+  await client.request('project.hide', { id: notes.id, hidden: true })
+  await vi.waitFor(() => {
+    const { projects, workspaces, chats } = state.get()
+    const all = tasksOf(workspaces, chats)
+    expect(all.map(({ chat }) => chat.title).sort()).toEqual(['Kept', 'Notes', 'Old'])
+    const shown = sidebarOf(projects, all)
+    expect(shown.listed.map(({ id }) => id)).toEqual([shop.id])
+    expect(shown.hidden.map(({ id }) => id)).toEqual([notes.id])
+    expect(shown.tasks.map(({ workspace }) => workspace.id)).toEqual([kept.workspace.id])
+  })
+  expect(chatsOf(state, other.workspace.id)).toHaveLength(1)
+
+  await client.request('project.remove', { id: notes.id })
+  await vi.waitFor(() => expect(state.get().projects.map(({ id }) => id)).toEqual([shop.id]))
+  expect(chatsOf(state, other.workspace.id)).toEqual([])
+  expect(keptNote(['vecdo/pay'])).toBe(
+    'vecdo/pay stays in the repository, because it has commits that are not merged anywhere.',
+  )
+  expect(keptNote(['vecdo/a', 'vecdo/b'])).toBe(
+    'vecdo/a, vecdo/b stay in the repository, because they have commits that are not merged anywhere.',
+  )
+})
+
+const chatsOf = (state: EngineState, workspaceId: string) =>
+  state.get().chats.filter((chat) => chat.workspaceId === workspaceId)
 
 test('the page of a project has its tasks by the day they last did something, and says which wait or work', () => {
   const now = new Date(2026, 11, 8, 12).getTime()

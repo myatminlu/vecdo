@@ -883,6 +883,8 @@ export const Project = z.object({
    * where they are and may read them.
    */
   repositories: z.array(z.string()),
+  /** Since when the sidebar leaves it out (`project.hide`). Its tasks go on, and their questions still come. */
+  hiddenAt: z.int().nullable(),
 })
 export type Project = z.infer<typeof Project>
 
@@ -964,8 +966,64 @@ export const Workspace = z.object({
    */
   leadChatId: Id.nullable(),
   createdAt: z.int(),
+  /**
+   * Since when it is archived (`workspace.archive`): out of the sidebar and its folders removed, with its chats, its
+   * branches and what was not committed kept, until `workspace.restore`. `null` while it is in use.
+   */
+  archivedAt: z.int().nullable(),
 })
 export type Workspace = z.infer<typeof Workspace>
+
+/** What a task takes on the disk, for the page of the storage. */
+export const TaskStorage = z.object({
+  workspaceId: Id,
+  /** Its folders, with what was installed and built in them. */
+  bytes: z.int(),
+  /** Of that, what git ignores and an install or a build makes again, like node_modules, .next or dist. */
+  built: z.int(),
+  /** It works or waits for the user now, so nothing of it is cleaned. */
+  busy: z.boolean(),
+})
+export type TaskStorage = z.infer<typeof TaskStorage>
+
+/** What a project takes on the disk besides its own folder, which is the user's. */
+export const ProjectStorage = z.object({
+  projectId: Id,
+  /** Its tasks that have folders, the biggest first. Archived ones have none. */
+  tasks: z.array(TaskStorage),
+  /** Copies of its history and files before every turn, for Undo. */
+  backups: z.int(),
+  /** Vecdo's own history of a folder without git. */
+  history: z.int(),
+})
+export type ProjectStorage = z.infer<typeof ProjectStorage>
+
+/** What Vecdo's own folder takes on the disk, measured when it is asked for. */
+export const Storage = z.object({
+  /** Where Vecdo keeps its data, like ~/vecdo. */
+  folder: z.string(),
+  bytes: z.int(),
+  /** What is free on that disk. `null` when the system does not say. */
+  free: z.int().nullable(),
+  projects: z.array(ProjectStorage),
+  /** The files of messages and those that agents showed. */
+  attachments: z.int(),
+  database: z.int(),
+  /** Copies of the database, like those made before an update, which Vecdo does not read. */
+  copies: z.int(),
+  /** What agents said in each turn, for finding problems. */
+  logs: z.int(),
+  /** Of that, the logs older than a week. */
+  oldLogs: z.int(),
+  /** The rest, like the folders of accounts, the conversations of the CLIs, skills and MCP servers. */
+  other: z.int(),
+  measuredAt: z.int(),
+})
+export type Storage = z.infer<typeof Storage>
+
+/** What `storage.clean` frees, each without losing work. */
+export const StorageClean = z.enum(['built', 'copies', 'logs', 'backups', 'unused'])
+export type StorageClean = z.infer<typeof StorageClean>
 
 /** What the user calls a task: the name of its branch, without the `vecdo/` of the branches that Vecdo makes. */
 export const taskName = (workspace: Workspace) => workspace.branch.replace(/^vecdo\//, '')
@@ -1262,7 +1320,8 @@ export const Change = z.discriminatedUnion('kind', [
   z.object({ kind: z.literal('chat'), chat: Chat }),
   z.object({ kind: z.literal('mcp'), server: McpServer }),
   z.object({ kind: z.literal('allowed'), allowed: Allowed }),
-  z.object({ kind: z.literal('removed'), what: z.enum(['account', 'mcp', 'allowed']), id: Id }),
+  /** Gone for good: a project that Vecdo forgot, or a task that was deleted, with its chats. */
+  z.object({ kind: z.literal('removed'), what: z.enum(['account', 'mcp', 'allowed', 'project', 'workspace']), id: Id }),
   z.object({ kind: z.literal('decider'), run: DeciderRun }),
 ])
 export type Change = z.infer<typeof Change>
@@ -1394,6 +1453,14 @@ export const methods = {
       left: z.array(z.object({ workspaceId: Id, files: z.array(z.string()) })),
     }),
   },
+  /** Leaves a project out of the sidebar, or shows it again. Its tasks go on, and their questions still come. */
+  'project.hide': { params: z.object({ id: Id, hidden: z.boolean() }), result: Project },
+  /**
+   * Vecdo forgets a project and deletes its tasks like `workspace.delete`, with Vecdo's own copies of the folder. The
+   * folder itself, and the rules of the project, stay as they are: adding the folder again brings the project back without
+   * its tasks. Refused while a task of it works or waits for the user. `kept`: branches that stay, see `workspace.delete`.
+   */
+  'project.remove': { params: z.object({ id: Id }), result: z.object({ kept: z.array(z.string()) }) },
   /**
    * Makes a new branch and folder for a task, from the branch the project is on now, or from `from`. With `branch` the
    * task goes on with a branch that is there already, in a folder of its own, and makes no new one. Git lets only one
@@ -1421,7 +1488,32 @@ export const methods = {
    */
   'workspace.addRepository': { params: z.object({ id: Id, repository: z.string().min(1) }), result: Workspace },
   /** Without `projectId` the workspaces of all projects. */
+  /**
+   * Archives a task: it leaves the sidebar and its folders are removed, which frees the disk. Its chats, its branches and
+   * what was not committed are kept, and `workspace.restore` brings them back. Refused while it works or waits for the user.
+   */
+  'workspace.archive': { params: z.object({ id: Id }), result: Workspace },
+  /** Brings an archived task back: its folders on their branches again, with what was not committed when it was archived. */
+  'workspace.restore': { params: z.object({ id: Id }), result: Workspace },
+  /**
+   * Deletes a task for good: its chats, its folders and Vecdo's copies of them. A branch that Vecdo made for it goes too,
+   * unless it has commits that are merged nowhere: then it stays, and `kept` names it. What its turns cost stays in the
+   * usage. Refused while it works or waits for the user.
+   */
+  'workspace.delete': { params: z.object({ id: Id }), result: z.object({ kept: z.array(z.string()) }) },
   'workspace.list': { params: z.object({ projectId: Id.optional() }), result: z.array(Workspace) },
+  /** What Vecdo's own folder takes on the disk: by project and task, and the rest. It measures, which takes a moment. */
+  'storage.get': { params: z.object({}), result: Storage },
+  /**
+   * Frees the disk without losing work. `built`: what git ignores and an install or a build makes again, in the folders
+   * of tasks that do not work or wait now, all or those of `workspaceIds`. `copies`: copies of the database that Vecdo
+   * does not read. `logs`: logs older than a week. `backups`: what deleted tasks left in the backups. `unused`: archives
+   * the tasks that nobody has used for 30 days, all or those of `workspaceIds`. Returns how much was freed.
+   */
+  'storage.clean': {
+    params: z.object({ what: StorageClean, workspaceIds: z.array(Id).optional() }),
+    result: z.object({ freed: z.int() }),
+  },
   /**
    * What the task has changed, also what is not committed yet. With `repository`, in its folder of that other
    * repository, like in the four requests below.

@@ -30,6 +30,7 @@ import { hostSecrets, type Secrets } from './secrets.ts'
 import { startServer } from './server.ts'
 import type { Service } from './service.ts'
 import { Skills } from './skills.ts'
+import { StorageOfData } from './storage.ts'
 import { Store } from './store.ts'
 import { TaskTools } from './task-tools.ts'
 import { Terminals } from './terminals.ts'
@@ -61,6 +62,8 @@ interface Options {
   awake?: Awake
   /** How long a task waits for a limit to reset when the CLI says no time. Shorter in tests. */
   goOnRetryMs?: number
+  /** After how long nobody has used a task it counts as unused for the storage. 30 days but in tests. */
+  unusedMs?: number
   /** How the engine starts with the user's session. Not set up in tests. */
   service?: Service
   /**
@@ -251,8 +254,30 @@ export async function startEngine(
   const token = randomBytes(32).toString('base64url')
   const importer = new Importer({ store, workspaces, adapters, dataDir, defaultLogins })
   const terminals = new Terminals(store, options.terminals)
+  // The shells of a task end before its folders go. A deleted task takes its notes and the files of its chats along.
+  workspaces.useLeaving(async (workspace, deleted) => {
+    await terminals.closeTask(workspace.id)
+    if (!deleted) return
+    attachments.forget(store.attachmentsOf(workspace.id))
+    context.forgetTask(workspace.id)
+    for (const turn of store.listTurns(workspace.id)) rmSync(join(logDir, `${turn.id}.jsonl`), { force: true })
+  })
+  const storage = new StorageOfData(dataDir, store, workspaces, { unusedMs: options.unusedMs })
   const parts = {
-    ...{ store, context, decisions, decider, runner, workspaces, skills, mcp, importer, terminals, attachments },
+    ...{
+      store,
+      context,
+      decisions,
+      decider,
+      runner,
+      workspaces,
+      skills,
+      mcp,
+      importer,
+      terminals,
+      attachments,
+      storage,
+    },
     ...{ addAccount, changeAccount, removeAccount, separateAccount },
     service: options.service ?? noService,
     github: new GitHub(options.githubCommand),

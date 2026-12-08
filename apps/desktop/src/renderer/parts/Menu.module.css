@@ -88,6 +88,12 @@
   composes: uiMedium main cut from "../type.module.css";
 }
 
+/* A row that cannot be undone, like Delete. */
+.dangerName {
+  composes: uiMedium cut from "../type.module.css";
+  color: var(--status-danger);
+}
+
 /* Seen, but it does nothing now, like Reset to defaults while nothing was changed. */
 .row:disabled .name {
   color: var(--text-quiet);

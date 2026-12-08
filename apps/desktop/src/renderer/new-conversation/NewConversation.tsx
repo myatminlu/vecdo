@@ -237,20 +237,28 @@ export function NewConversation({
     }
   }
 
+  const folderRow = (p: Project) => ({
+    key: p.id,
+    icon: p.git ? iconRepository : iconFolder,
+    name: p.name,
+    detail: p.git ? (p.branch ?? undefined) : 'No git',
+    selected: p.id === project?.id,
+    onPick: () => choose(p),
+  })
+  // Hidden from the sidebar, a project can still have new tasks, from a list of its own.
+  const hiddenProjects = recentProjects(data.projects).filter(({ hiddenAt }) => hiddenAt !== null)
   const folderSections: MenuSection[] = [
     {
       key: 'recent',
       heading: 'Recent',
       searched: true,
-      rows: recentProjects(data.projects).map((p) => ({
-        key: p.id,
-        icon: p.git ? iconRepository : iconFolder,
-        name: p.name,
-        detail: p.git ? (p.branch ?? undefined) : 'No git',
-        selected: p.id === project?.id,
-        onPick: () => choose(p),
-      })),
+      rows: recentProjects(data.projects)
+        .filter(({ hiddenAt }) => hiddenAt === null)
+        .map(folderRow),
     },
+    ...(hiddenProjects.length > 0
+      ? [{ key: 'hidden', heading: 'Hidden from the sidebar', searched: true, rows: hiddenProjects.map(folderRow) }]
+      : []),
     {
       key: 'add',
       searched: false,

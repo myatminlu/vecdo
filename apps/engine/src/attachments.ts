@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto'
-import { copyFileSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs'
+import { copyFileSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { basename, extname, join } from 'node:path'
 import {
   ATTACHMENT_BYTES,
@@ -65,6 +65,11 @@ export class Attachments {
   /** Where a kept file is, for a message whose agent did not get it before. */
   pathOf({ id, name }: Pick<Attachment, 'id' | 'name'>): string {
     return join(this.#root, basename(id), safeName(name))
+  }
+
+  /** Removes the files of chats that are deleted. */
+  forget(ids: string[]): void {
+    for (const id of ids) rmSync(join(this.#root, basename(id)), { recursive: true, force: true })
   }
 
   read(id: string): { name: string; mediaType: string; data: string } {

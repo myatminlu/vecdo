@@ -268,7 +268,11 @@ export class Runner {
     if (existing) return existing
     if (this.#closing) throw new RequestError('busy', 'The engine is shutting down')
     // While the agent works, the message goes to it, and it takes it in at its next step.
-    const { lastTurn } = this.#store.getChat(params.chatId)
+    const { lastTurn, workspaceId: taskId } = this.#store.getChat(params.chatId)
+    const task = this.#store.getWorkspace(taskId)
+    if (task.archivedAt !== null) {
+      throw new RequestError('invalid', `"${task.name}" is archived. Restore it to go on, and its folder comes back.`)
+    }
     const working = lastTurn?.status === 'running' ? this.#running.get(lastTurn.id) : undefined
     // The folders are looked at and the files kept before the message is stored.
     const shared = (params.folders ?? []).map((path) => this.describeFolder(path))

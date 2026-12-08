@@ -10,14 +10,16 @@ import iconFilter from '../assets/icon-filter-14.svg'
 import iconFolder from '../assets/icon-folder.svg'
 import iconFolderPlus from '../assets/icon-folder-plus.svg'
 import iconInbox from '../assets/icon-inbox.svg'
+import iconMore from '../assets/icon-more.svg'
 import iconPanelLeft from '../assets/icon-panel-left.svg'
 import iconPlus from '../assets/icon-plus.svg'
 import iconRepository from '../assets/icon-repository.svg'
 import iconSearch from '../assets/icon-search.svg'
 import iconSettings from '../assets/icon-settings.svg'
+import iconShow from '../assets/icon-show.svg'
 import iconSkills from '../assets/icon-skills.svg'
 import iconUsers from '../assets/icon-users.svg'
-import { Menu, type MenuSection } from '../parts/Menu.tsx'
+import { Menu, type MenuRow, type MenuSection } from '../parts/Menu.tsx'
 import { accountColour, Icon } from '../parts/parts.tsx'
 import { useSortable } from '../parts/sortable.ts'
 import { TaskMark } from '../parts/TaskMark.tsx'
@@ -36,6 +38,7 @@ import {
   type SidebarProject,
   type SidebarView,
   SORTS,
+  sidebarOf,
   sidebarProjects,
   type Task,
   taskGroups,
@@ -90,6 +93,9 @@ export function Sidebar({
   onAddProject,
   onSearch,
   onHide,
+  taskActions,
+  projectActions,
+  onShowProject,
 }: {
   data: EngineData
   tasks: Task[]
@@ -101,23 +107,39 @@ export function Sidebar({
   onSearch: () => void
   /** Hides the sidebar, until the button of the title bar or ⌘B shows it again. */
   onHide: () => void
+  /** What can be done with a task, like Archive, in its menu: ··· on hover, or a right click. */
+  taskActions: (task: Task) => MenuRow[]
+  /** What can be done with a project, like Hide from the sidebar, in its menu. */
+  projectActions: (project: Project, tasks: number) => MenuRow[]
+  /** Shows a hidden project in the sidebar again. */
+  onShowProject: (projectId: string) => void
 }) {
   const [closed, setClosed] = useState(readClosed)
   const [projectsOpen, setProjectsOpen] = useState(true)
   const [kept, setKept] = useState(readView)
   const [viewing, setViewing] = useState(false)
   const viewButton = useRef<HTMLButtonElement>(null)
+  /** The menu of a task or a project, under the row it belongs to. */
+  const [rowMenu, setRowMenu] = useState<{ key: string; rows: MenuRow[] } | null>(null)
+  const rowAnchor = useRef<HTMLElement | null>(null)
+  const openMenu = (key: string, rows: MenuRow[], anchor: HTMLElement) => {
+    rowAnchor.current = anchor
+    setRowMenu(rowMenu?.key === key ? null : { key, rows })
+  }
+  // What questions wait for comes from every task, also of a hidden project.
   const waiting = decisionBoxOf(tasks, data.chats, data.waiting)
+  // Hidden projects and archived tasks are out of the lists, until the user wants them again.
+  const { listed, hidden, tasks: inSidebar } = sidebarOf(data.projects, tasks)
   /** The colour of the agent of a chat's last turn, for Pixel V while it works. */
   const colourOf = (chat: Chat) => {
     const account = data.accounts.find(({ id }) => id === chat.lastTurn?.accountId)
     return account ? accountColour(account) : 'var(--status-running)'
   }
-  const view = viewOf(kept, data.projects)
+  const view = viewOf(kept, listed)
   const byProject = view.group === 'project'
-  const projects = sidebarProjects(data.projects, tasks, view, data.chats)
-  const groups = byProject ? [] : taskGroups(tasks, view)
-  const filtered = data.projects.find(({ id }) => id === view.project) ?? null
+  const projects = sidebarProjects(listed, inSidebar, view, data.chats)
+  const groups = byProject ? [] : taskGroups(inSidebar, view)
+  const filtered = listed.find(({ id }) => id === view.project) ?? null
   const keepView = (next: SidebarView) => {
     setKept(next)
     localStorage.setItem(VIEW_KEY, JSON.stringify(next))
@@ -284,9 +306,16 @@ export function Sidebar({
               anchor={viewButton}
               align="right"
               width={248}
-              sections={viewMenu(view, data.projects, keepView, () => {
-                if (viewButton.current) onAddProject(viewButton.current)
-              })}
+              sections={viewMenu(
+                view,
+                listed,
+                keepView,
+                () => {
+                  if (viewButton.current) onAddProject(viewButton.current)
+                },
+                hidden,
+                onShowProject,
+              )}
               onClose={() => setViewing(false)}
             />
           )}
@@ -311,6 +340,16 @@ export function Sidebar({
                     colourOf={colourOf}
                     onFold={() => fold(id)}
                     onRoute={onRoute}
+                    menuOpen={rowMenu?.key}
+                    onMenu={(key, anchor) =>
+                      openMenu(
+                        key,
+                        key === item.project.id
+                          ? projectActions(item.project, item.count)
+                          : taskActions(inSidebar.find(({ workspace }) => workspace.id === key) as Task),
+                        anchor,
+                      )
+                    }
                   />
                 </div>,
               ]
@@ -330,10 +369,33 @@ export function Sidebar({
                     selected={selected === task.workspace.id}
                     colour={colourOf(task.chat)}
                     onRoute={onRoute}
+                    menuOpen={rowMenu?.key === task.workspace.id}
+                    onMenu={(anchor) => openMenu(task.workspace.id, taskActions(task), anchor)}
                   />
                 ))}
               </div>
             ))}
+          {rowMenu && (
+            <Menu
+              anchor={rowAnchor}
+              align="right"
+              width={264}
+              sections={[
+                {
+                  key: 'actions',
+                  searched: false,
+                  rows: rowMenu.rows.map((row) => ({
+                    ...row,
+                    onPick: () => {
+                      setRowMenu(null)
+                      row.onPick?.()
+                    },
+                  })),
+                },
+              ]}
+              onClose={() => setRowMenu(null)}
+            />
+          )}
           {projectsOpen && !byProject && groups.length === 0 && (
             <p className={styles.noTasks}>{filtered ? `No tasks in ${filtered.name} yet` : 'No tasks yet'}</p>
           )}
@@ -369,6 +431,8 @@ function ProjectRows({
   colourOf,
   onFold,
   onRoute,
+  menuOpen,
+  onMenu,
 }: {
   item: SidebarProject
   open: boolean
@@ -383,6 +447,10 @@ function ProjectRows({
   colourOf: (chat: Chat) => string
   onFold: () => void
   onRoute: (route: Route) => void
+  /** The project or the task whose menu is open, by its id. */
+  menuOpen: string | undefined
+  /** Opens the menu of the project, or of one of its tasks, by its id, under `anchor`. */
+  onMenu: (key: string, anchor: HTMLElement) => void
 }) {
   return (
     <div className={styles.project}>
@@ -408,9 +476,24 @@ function ProjectRows({
           className={styles.projectFold}
           title={`The tasks of ${project.name} by day`}
           onClick={() => onRoute({ kind: 'project', projectId: project.id })}
+          onContextMenu={(event) => {
+            event.preventDefault()
+            onMenu(project.id, event.currentTarget.parentElement ?? event.currentTarget)
+          }}
         >
           <span className={styles.projectName}>{project.name}</span>
           <span className={styles.quiet}>{count}</span>
+        </button>
+        <button
+          type="button"
+          className={styles.rowMore}
+          aria-label={`What to do with ${project.name}`}
+          aria-haspopup="menu"
+          aria-expanded={menuOpen === project.id}
+          onPointerDown={(event) => event.stopPropagation()}
+          onClick={(event) => onMenu(project.id, event.currentTarget)}
+        >
+          <Icon src={iconMore} size={14} />
         </button>
         <button
           type="button"
@@ -444,6 +527,8 @@ function ProjectRows({
                   waiting={own.length > 0 ? questionsIn(task.workspace.id, own) : 0}
                   colour={colourOf(task.chat)}
                   onRoute={onRoute}
+                  menuOpen={menuOpen === task.workspace.id}
+                  onMenu={(anchor) => onMenu(task.workspace.id, anchor)}
                 />
                 {own.length > 0 && (
                   <div className={styles.members}>
@@ -485,6 +570,8 @@ function TaskRow({
   waiting = 0,
   colour,
   onRoute,
+  menuOpen,
+  onMenu,
 }: {
   task: Task
   project: string | null
@@ -494,22 +581,41 @@ function TaskRow({
   /** The colour of its agent, for Pixel V while it works. */
   colour: string
   onRoute: (route: Route) => void
+  menuOpen: boolean
+  /** Opens its menu, like Archive and Delete, under `anchor`. */
+  onMenu: (anchor: HTMLElement) => void
 }) {
   return (
-    <button
-      type="button"
-      title={project ? `${chat.title}\n${project}` : chat.title}
-      className={`${styles.task} ${project ? styles.taskOfProject : ''} ${selected ? styles.selectedTask : ''}`}
-      onClick={() => onRoute({ kind: 'task', workspaceId: workspace.id })}
-    >
-      <TaskMark status={chat.status} colour={colour} />
-      <span className={styles.taskText}>
-        <span className={styles.taskTitle}>{chat.title}</span>
-        {project && <span className={styles.taskProject}>{project}</span>}
-      </span>
-      {waiting > 0 && <span className={styles.waitingCount}>{waiting}</span>}
-      <span className={isRunning(chat) ? styles.running : styles.time}>{ago(chat.updatedAt)}</span>
-    </button>
+    <div className={`${styles.taskLine} ${menuOpen ? styles.taskLineOpen : ''}`}>
+      <button
+        type="button"
+        title={project ? `${chat.title}\n${project}` : chat.title}
+        className={`${styles.task} ${project ? styles.taskOfProject : ''} ${selected ? styles.selectedTask : ''}`}
+        onClick={() => onRoute({ kind: 'task', workspaceId: workspace.id })}
+        onContextMenu={(event) => {
+          event.preventDefault()
+          onMenu(event.currentTarget.parentElement ?? event.currentTarget)
+        }}
+      >
+        <TaskMark status={chat.status} colour={colour} />
+        <span className={styles.taskText}>
+          <span className={styles.taskTitle}>{chat.title}</span>
+          {project && <span className={styles.taskProject}>{project}</span>}
+        </span>
+        {waiting > 0 && <span className={styles.waitingCount}>{waiting}</span>}
+        <span className={isRunning(chat) ? styles.running : styles.time}>{ago(chat.updatedAt)}</span>
+      </button>
+      <button
+        type="button"
+        className={styles.taskMore}
+        aria-label={`What to do with ${chat.title}`}
+        aria-haspopup="menu"
+        aria-expanded={menuOpen}
+        onClick={(event) => onMenu(event.currentTarget.parentElement ?? event.currentTarget)}
+      >
+        <Icon src={iconMore} size={14} />
+      </button>
+    </div>
   )
 }
 
@@ -522,6 +628,8 @@ function viewMenu(
   projects: Project[],
   keep: (view: SidebarView) => void,
   onAddProject: () => void,
+  hidden: Project[],
+  onShow: (projectId: string) => void,
 ): MenuSection[] {
   const byProject = view.group === 'project'
   // Your own order is one of projects: tasks under other headings go by when they did something then.
@@ -633,7 +741,35 @@ function viewMenu(
     {
       key: 'add',
       searched: false,
-      rows: [{ key: 'project', icon: iconFolderPlus, name: 'New project', onPick: onAddProject }],
+      rows: [
+        { key: 'project', icon: iconFolderPlus, name: 'New project', onPick: onAddProject },
+        ...(hidden.length > 0
+          ? [
+              {
+                key: 'hidden',
+                icon: iconShow,
+                name: 'Hidden projects',
+                detail: `${hidden.length}`,
+                opens: {
+                  width: 240,
+                  sections: [
+                    {
+                      key: 'hidden',
+                      heading: 'Show in the sidebar again',
+                      searched: false,
+                      rows: recentProjects(hidden).map((project) => ({
+                        key: project.id,
+                        icon: project.git ? iconRepository : iconFolder,
+                        name: project.name,
+                        onPick: () => onShow(project.id),
+                      })),
+                    },
+                  ],
+                },
+              },
+            ]
+          : []),
+      ],
     },
     {
       key: 'reset',

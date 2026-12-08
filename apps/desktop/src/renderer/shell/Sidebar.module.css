@@ -571,3 +571,64 @@
   color: var(--status-waiting);
   font: 500 11px / 18px var(--font-ui);
 }
+
+/*
+ * The ··· of a project and of a task, with what can be done with them, like Archive. It shows while the pointer is on the
+ * row or its menu is open; a right click on the row opens the same menu.
+ */
+.sidebar .rowMore {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 18px;
+  height: 18px;
+  margin-right: 4px;
+  padding: 0;
+  border-radius: var(--radius-small);
+  opacity: 0;
+  transition: opacity var(--motion-fast) ease;
+}
+
+.projectHeader:hover .rowMore,
+.sidebar .rowMore:focus-visible,
+.sidebar .rowMore[aria-expanded="true"] {
+  opacity: 1;
+}
+
+.sidebar .rowMore:hover {
+  background: var(--bg-control);
+}
+
+.taskLine {
+  position: relative;
+}
+
+.sidebar .taskMore {
+  position: absolute;
+  top: 7px;
+  right: 6px;
+  display: grid;
+  place-items: center;
+  width: 18px;
+  height: 18px;
+  padding: 0;
+  border-radius: var(--radius-small);
+  opacity: 0;
+  transition: opacity var(--motion-fast) ease;
+}
+
+.taskLineOpen .taskMore,
+.sidebar .taskMore:focus-visible,
+.taskLine:hover .taskMore {
+  opacity: 1;
+}
+
+.sidebar .taskMore:hover {
+  background: var(--line-card);
+}
+
+/* The time makes room for the ···. */
+.taskLine:hover .task > :last-child,
+.taskLineOpen .task > :last-child {
+  visibility: hidden;
+}

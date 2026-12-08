@@ -64,7 +64,9 @@ export class Terminals {
 
   /** Opening it again, also from another client, gives the same shell and what it has shown lately. */
   open({ id, workspaceId, cols, rows }: Params<'terminal.open'>, viewer: Viewer): { output: string } {
-    const { path } = this.#store.getWorkspace(workspaceId)
+    const { path, name, archivedAt } = this.#store.getWorkspace(workspaceId)
+    if (archivedAt !== null)
+      throw new RequestError('invalid', `"${name}" is archived. Restore it to open a terminal in it.`)
     const known = this.#open.get(id)
     if (known && known.workspaceId !== workspaceId) {
       throw new RequestError('invalid', `Terminal ${id} belongs to another task`)
@@ -95,6 +97,13 @@ export class Terminals {
     terminal.closing = setTimeout(() => terminal.pty.kill('SIGKILL'), KILL_AFTER_MS)
     terminal.closing.unref()
     terminal.pty.kill()
+  }
+
+  /** Ends the shells of a task, before its folder goes. Waits until they have ended. */
+  async closeTask(workspaceId: string): Promise<void> {
+    const ofTask = [...this.#open].filter(([, terminal]) => terminal.workspaceId === workspaceId)
+    for (const [id] of ofTask) this.close(id)
+    await Promise.all(ofTask.map(([, terminal]) => terminal.ended))
   }
 
   /** A client has gone. Its terminals keep running for a while, so that it can open them again. */

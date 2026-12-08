@@ -49,6 +49,24 @@ export function tasksOf(workspaces: Workspace[], chats: Chat[]): Task[] {
   })
 }
 
+/**
+ * What the sidebar lists: the projects that are not hidden, and their tasks that are not archived. The hidden projects
+ * come back from its menu.
+ */
+export function sidebarOf(projects: Project[], tasks: Task[]): { listed: Project[]; hidden: Project[]; tasks: Task[] } {
+  const listed = projects.filter(({ hiddenAt }) => hiddenAt === null)
+  const shown = new Set(listed.map(({ id }) => id))
+  return {
+    listed,
+    hidden: projects.filter(({ hiddenAt }) => hiddenAt !== null),
+    tasks: tasks.filter(({ workspace }) => workspace.archivedAt === null && shown.has(workspace.projectId)),
+  }
+}
+
+/** Branches that stay after a delete, said once. */
+export const keptNote = (kept: string[]) =>
+  `${kept.join(', ')} ${kept.length === 1 ? 'stays' : 'stay'} in the repository, because ${kept.length === 1 ? 'it has' : 'they have'} commits that are not merged anywhere.`
+
 /** The projects that were used last first, then the newest. Like "Recent" in the menu of folders. */
 export function recentProjects(projects: Project[]): Project[] {
   return projects.toSorted((a, b) => (b.usedAt ?? 0) - (a.usedAt ?? 0) || b.createdAt - a.createdAt)

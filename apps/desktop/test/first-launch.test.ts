@@ -64,9 +64,23 @@ test('projects come newest first, and those of the last week or added already ar
 
   // A picked folder is added at once, so it is known whether it has git, and it comes first.
   const picked = { id: crypto.randomUUID(), name: 'notes', path: '/Users/me/notes', git: false }
-  const withNotes = withPicked(projects, { ...picked, branch: null, usedAt: null, createdAt: 0, repositories: [] })
+  const withNotes = withPicked(projects, {
+    ...picked,
+    branch: null,
+    usedAt: null,
+    createdAt: 0,
+    repositories: [],
+    hiddenAt: null,
+  })
   expect(withNotes[0]).toMatchObject({ name: 'notes', git: false, use: true, added: true, lastUsedAt: null })
-  const again = withPicked(withNotes, { ...picked, branch: null, usedAt: null, createdAt: 0, repositories: [] })
+  const again = withPicked(withNotes, {
+    ...picked,
+    branch: null,
+    usedAt: null,
+    createdAt: 0,
+    repositories: [],
+    hiddenAt: null,
+  })
   expect(again).toHaveLength(4)
   expect(shortPath('/Users/me/Code/shop', '/Users/me')).toBe('~/Code/shop')
   expect(shortPath('/Users/meg/shop', '/Users/me')).toBe('/Users/meg/shop')

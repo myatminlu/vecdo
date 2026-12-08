@@ -105,6 +105,26 @@ export class Backups {
     await git(path, ['reset', '--quiet', '--mixed', `${commit}^`]) // what was not committed then is not committed now
   }
 
+  /** The commit the folder was on when `save` kept this name, `null` when nothing was kept under it. */
+  async headOf(kept: Kept, name: string): Promise<string | null> {
+    const backup = join(this.#root, `${kept.backup}.git`)
+    if (!existsSync(backup)) return null
+    return git(backup, ['rev-parse', '--verify', '--quiet', `${refOf(kept, name)}^`]).catch(() => null)
+  }
+
+  /** Forgets what was kept of a task that is deleted. Its commits go when git cleans up. */
+  async forget(kept: Kept): Promise<void> {
+    const backup = join(this.#root, `${kept.backup}.git`)
+    if (!existsSync(backup)) return
+    const refs = await git(backup, ['for-each-ref', '--format=%(refname)', `refs/vecdo/${kept.workspaceId}/`])
+    for (const ref of refs.split('\n').filter(Boolean)) await git(backup, ['update-ref', '-d', ref])
+  }
+
+  /** Forgets all that was kept of a project that Vecdo forgets. */
+  drop(backup: string): void {
+    rmSync(join(this.#root, `${backup}.git`), { recursive: true, force: true })
+  }
+
   async #repository({ backup: name, source }: Kept): Promise<string> {
     const backup = join(this.#root, `${name}.git`)
     if (existsSync(backup)) return backup

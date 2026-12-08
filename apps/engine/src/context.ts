@@ -272,6 +272,11 @@ export class Context {
     return join(this.#root, `${slug(basename(path), 'project')}-${id.slice(0, 8)}`)
   }
 
+  /** Removes the notes of a task that is deleted. Those of its project stay. */
+  forgetTask(workspaceId: string): void {
+    rmSync(this.#find(workspaceId).folders.task, { recursive: true, force: true })
+  }
+
   /** How the user wants to be talked to, like "Always reply in Burmese", for the Decider too. */
   style(): string {
     return read(join(this.#root, 'style.md')).trim()

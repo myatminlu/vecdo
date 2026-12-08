@@ -147,3 +147,65 @@
     animation: none;
   }
 }
+
+/* The ··· of the project and of an archived task. */
+.more {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 30px;
+  height: 30px;
+  padding: 0;
+  border: none;
+  border-radius: 8px;
+  background: transparent;
+}
+
+.more:hover,
+.more[aria-expanded="true"] {
+  background: var(--bg-control);
+}
+
+/* The archived tasks: folded at the end, a click on the heading shows them. */
+.archivedHeading {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  padding: 2px 4px;
+  border: none;
+  border-radius: 6px;
+  background: transparent;
+  text-align: left;
+}
+
+.archivedHeading:hover {
+  background: color-mix(in srgb, var(--bg-control) 45%, transparent);
+}
+
+.folded,
+.unfolded {
+  display: grid;
+  place-items: center;
+  transition: transform var(--motion-fast) ease;
+}
+
+.folded {
+  transform: rotate(-90deg);
+}
+
+.archivedNote {
+  composes: meta quiet from "../type.module.css";
+  margin: 4px 4px 6px;
+}
+
+.archivedRow {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.archivedRow .row {
+  flex: 1;
+  min-width: 0;
+}

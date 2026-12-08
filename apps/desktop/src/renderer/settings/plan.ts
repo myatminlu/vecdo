@@ -17,6 +17,7 @@ import {
 export type SettingsPage =
   | 'general'
   | 'notifications'
+  | 'storage'
   | 'shortcuts'
   | 'agents'
   | 'instructions'

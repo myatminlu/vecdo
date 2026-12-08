@@ -4,7 +4,7 @@ import iconFolderOpen from '../assets/icon-folder-open.svg'
 import iconRepository from '../assets/icon-repository.svg'
 import { bridge } from '../engine.ts'
 import { Menu, type MenuRow } from '../parts/Menu.tsx'
-import { Button } from '../parts/parts.tsx'
+import { Button, Toggle } from '../parts/parts.tsx'
 import { RenameField } from '../parts/RenameField.tsx'
 import { ConnectGit } from '../project/ConnectGit.tsx'
 import { BranchMenu } from '../shell/BranchMenu.tsx'
@@ -26,11 +26,14 @@ export function ProjectPage({
   state,
   project,
   projects,
+  projectActions,
 }: {
   state: EngineState
   project: Project
   /** All projects, whose folders can be other repositories of this one's product. */
   projects: Project[]
+  /** Hide from the sidebar, Show again and Remove from Vecdo, which asks first. */
+  projectActions: (project: Project, tasks: number) => MenuRow[]
 }) {
   const { client } = state
   const [adding, setAdding] = useState(false)
@@ -235,6 +238,41 @@ export function ProjectPage({
           ))}
         </SettingsList>
         {problem && <p className={page.problem}>{problem}</p>}
+
+        <SettingsHeading title="In Vecdo" />
+        <SettingsList label="In Vecdo">
+          <SettingsRow
+            name="Show in the sidebar"
+            detail="Hidden, it is only in Hidden projects of the sidebar's menu. Its tasks go on, and their questions still come."
+            control={
+              <Toggle
+                on={project.hiddenAt === null}
+                label="Show in the sidebar"
+                onChange={(on) =>
+                  void client
+                    .request('project.hide', { id: project.id, hidden: !on })
+                    .catch((error: unknown) => setProblem(messageOf(error)))
+                }
+              />
+            }
+          />
+          <SettingsRow
+            name="Remove from Vecdo"
+            detail={`Vecdo forgets it and deletes its tasks with their chats. ${shortPath(project.path, home)} stays as it is.`}
+            control={
+              <Button
+                look="ghost"
+                onClick={() =>
+                  projectActions(project, names.size)
+                    .find(({ key }) => key === 'remove')
+                    ?.onPick?.()
+                }
+              >
+                Remove…
+              </Button>
+            }
+          />
+        </SettingsList>
 
         <SettingsHeading title="Checks" note={checks?.automatic ? 'Found in the project' : 'Set by you'} />
         <SettingsList label="Checks">

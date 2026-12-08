@@ -12,14 +12,14 @@ const MINUTE = 60_000
 
 const project: Project = {
   ...{ id: crypto.randomUUID(), name: 'shop', path: '/Users/me/shop', git: true, branch: 'main' },
-  ...{ usedAt: 1, createdAt: 0, repositories: [] },
+  ...{ usedAt: 1, createdAt: 0, repositories: [], hiddenAt: null },
 }
 
 /** A task with one chat. `lead`: the chat of its main chat. */
 function task(title: string, status: Chat['status'], createdAt: number, lead: Chat | null = null): Task {
   const workspace: Workspace = {
     ...{ id: crypto.randomUUID(), projectId: project.id, name: title, branch: `vecdo/${title}`, path: `/tmp/${title}` },
-    ...{ base: null, copy: false, repositories: [], leadChatId: lead?.id ?? null, createdAt },
+    ...{ base: null, copy: false, repositories: [], leadChatId: lead?.id ?? null, createdAt, archivedAt: null },
   }
   const chat: Chat = {
     ...{ id: crypto.randomUUID(), workspaceId: workspace.id, title, createdAt, lastTurn: null, lastSeq: 0, status },

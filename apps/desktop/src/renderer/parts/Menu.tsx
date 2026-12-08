@@ -22,6 +22,8 @@ export interface MenuRow {
   disabled?: boolean
   /** Opens a menu beside this one, with a chevron, instead of doing something. */
   opens?: SideMenu
+  /** Cannot be undone, like Delete: its name is red. */
+  danger?: boolean
   onPick?: () => void
 }
 
@@ -349,7 +351,7 @@ function Panel({
               const inside = (
                 <>
                   {row.icon && <Icon src={row.icon} />}
-                  <span className={styles.name}>{row.name}</span>
+                  <span className={row.danger ? styles.dangerName : styles.name}>{row.name}</span>
                   <span className={styles.space} />
                   {row.detail && <span className={styles.detail}>{row.detail}</span>}
                   {row.opens ? (

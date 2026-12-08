@@ -58,6 +58,10 @@ export const projects = sqliteTable('project', {
   checks: text({ mode: 'json' }).$type<Check[]>(),
   /** The other repositories of the same product, whole paths. Agents in its tasks may read them. */
   repositories: text({ mode: 'json' }).$type<string[]>().notNull().default([]),
+  /** Since when the sidebar leaves it out, as the user asked. Its tasks go on. */
+  hiddenAt: integer('hidden_at'),
+  /** Since when Vecdo has forgotten it, with its tasks. The row stays for what its tasks cost. */
+  removedAt: integer('removed_at'),
 })
 
 export const workspaces = sqliteTable(
@@ -78,6 +82,10 @@ export const workspaces = sqliteTable(
     /** The main chat that split this task off and manages it, `null` for a task of its own. */
     leadChatId: text('lead_chat_id'),
     createdAt: integer('created_at').notNull(),
+    /** Since when it is archived: out of the sidebar, its folder removed, what it had kept in the backups. */
+    archivedAt: integer('archived_at'),
+    /** Since when it is deleted, with its chats. The rows stay for what its turns cost, their events go. */
+    deletedAt: integer('deleted_at'),
   },
   (t) => [index('workspace_project').on(t.projectId)],
 )
