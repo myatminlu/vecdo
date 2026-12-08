@@ -170,7 +170,7 @@ test('while it learns, it answers the end of a turn for itself, and compares wit
 })
 
 test('turned on, it goes on in the place of the user with what it has learned, and leaves the rest to them', async () => {
-  const { say, thought, events, started, settled, mode, plan, told } = await setup({ learns: 0 })
+  const { client, say, thought, events, started, settled, mode, plan, told } = await setup({ learns: 0 })
   plan.next = {
     items: [
       item('Merge PR #12 into dev', 'merge', 'yes'),
@@ -181,7 +181,10 @@ test('turned on, it goes on in the place of the user with what it has learned, a
   plan.say = (_input, turn) => (turn === 0 ? ASKS : 'Merged it. Nothing else to do.')
   await mode('on')
   await say('Build the login API')
+  const sent = (await client.request('settings.get', {})).lastUsed
   await settled(2)
+  // A new conversation starts with what the user sent last, not with what the Decider went on with.
+  expect((await client.request('settings.get', {})).lastUsed).toEqual(sent)
   const run = await thought()
   expect(run).toMatchObject({ status: 'decided', leftToUser: 'Some of it is for the user.' })
   // Merging is big, so a council questioned it first: questions from three sides, and a doubter.

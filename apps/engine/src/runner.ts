@@ -308,7 +308,8 @@ export class Runner {
     const turn = this.#store.startTurn(params, files.map(meta), by, shared)
     this.#warnOfSecrets(turn, params.text)
     if (by === 'user') this.#decider?.heard(turn)
-    this.#store.noteUse(account, params.model, params.effort ?? null)
+    // Only what the user sends is what a new conversation starts with, not what the Decider or Vecdo goes on with.
+    if (by === 'user') this.#store.noteUse(account, params.model, params.effort ?? null)
     const log = createWriteStream(join(this.#logDir, `${turn.id}.jsonl`), { mode: 0o600 })
     log.on('error', (error) => console.error(`The log of turn ${turn.id} is incomplete`, error))
     const token = this.#hub.open(turn)
