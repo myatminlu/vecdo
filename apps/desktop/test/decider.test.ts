@@ -99,6 +99,10 @@ test('the week of the Decider is one line', () => {
     ),
   ).toBe('It answered 2 times · the same as you 1 of 2 times · 2 left to you')
   expect(weekLine([recent({})], now)).toBe('It answered once')
+  // Without answers of its own, the line still starts like a sentence.
+  expect(weekLine([recent({ status: 'advised', agreed: true }), recent({ status: 'advised' })], now)).toBe(
+    'The same as you 1 of 1 time · 2 left to you',
+  )
 })
 
 test('while it learns and answers like the user nearly always, the Decision Box suggests to turn it on', () => {

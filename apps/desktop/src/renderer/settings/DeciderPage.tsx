@@ -4,10 +4,11 @@ import {
   type DeciderDepth,
   type DeciderMode,
   type DeciderRun,
+  type Decision,
   FAMILY_NAMES,
   type Settings,
 } from '@vecdo/protocol'
-import { useRef, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import iconAgents from '../assets/icon-agents.svg'
 import { MODEL_LOGOS } from '../composer/ModelMenu.tsx'
 import {
@@ -20,14 +21,14 @@ import {
   SURE,
   secondLabel,
   thinkerLabel,
-  weekLine,
 } from '../decider/plan.ts'
+import { DeciderLog } from '../decisions/DeciderLog.tsx'
 import { Menu, type MenuRow, type MenuSection } from '../parts/Menu.tsx'
 import { Segmented } from '../parts/parts.tsx'
 import type { EngineState } from '../state/engine-state.ts'
 import page from './page.module.css'
 import { reviewerChoices } from './plan.ts'
-import { Choice, SettingsList, SettingsRow } from './rows.tsx'
+import { Choice, SettingsHeading, SettingsList, SettingsRow } from './rows.tsx'
 
 const messageOf = (error: unknown) => (error instanceof Error ? error.message : String(error))
 
@@ -53,8 +54,8 @@ function agentSections(
 }
 
 /**
- * Settings / Decider: how it works, who thinks and questions it, how deeply, how sure it has to be, and how often.
- * What it decides it learns from the user's answers and ratings, out of sight.
+ * Settings / Decider: how it works, who thinks and questions it, how deeply, how sure it has to be, and how often. Under
+ * them, what it thought and decided, the newest first, like in the Decision Box, where the user rates its answers.
  */
 export function DeciderPage({
   state,
@@ -69,6 +70,19 @@ export function DeciderPage({
 }) {
   const [problem, setProblem] = useState<string | null>(null)
   const [menu, setMenu] = useState<'thinker' | 'second' | null>(null)
+  /** The questions the runs were about, for their titles. Read again when it has thought about another one. */
+  const [decisions, setDecisions] = useState<Decision[]>([])
+  // biome-ignore lint/correctness/useExhaustiveDependencies: a new run is what makes it read the questions again
+  useEffect(() => {
+    let gone = false
+    state.client.request('decision.list', {}).then(
+      (all) => !gone && setDecisions(all),
+      () => {},
+    )
+    return () => {
+      gone = true
+    }
+  }, [state, runs.length])
   const thinkerChoice = useRef<HTMLButtonElement>(null)
   const secondChoice = useRef<HTMLButtonElement>(null)
   const { decider } = settings
@@ -197,7 +211,14 @@ export function DeciderPage({
             }
           />
         </SettingsList>
-        <p className={page.note}>{weekLine(runs)}</p>
+        <SettingsHeading title="What it decided" note={`${runs.filter(({ status }) => status !== 'skipped').length}`} />
+        <DeciderLog
+          runs={runs}
+          decisions={decisions}
+          onRate={async (run, rating, wanted, why) => {
+            await state.client.request('decider.rate', { id: run.id, rating, wanted, why })
+          }}
+        />
         {problem && <p className={page.problem}>{problem}</p>}
       </div>
       {menu === 'thinker' && (

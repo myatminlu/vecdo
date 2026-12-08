@@ -18,7 +18,7 @@ export function DeciderLog({ runs, decisions, onRate }: { runs: DeciderRun[]; de
   if (shown.length === 0)
     return (
       <p className={styles.empty}>
-        The Decider has not thought about anything yet. Turn it on in Settings, under Decider.
+        The Decider has not thought about anything yet. What it thinks and decides comes here.
       </p>
     )
   const days = new Map<string, DeciderRun[]>()

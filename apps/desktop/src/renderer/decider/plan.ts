@@ -119,13 +119,15 @@ export function weekOf(runs: DeciderRun[], now = Date.now()) {
 export function weekLine(runs: DeciderRun[], now = Date.now()): string {
   const { answered, leftToYou, compared, same } = weekOf(runs, now)
   if (answered === 0 && compared === 0 && leftToYou === 0) return 'Nothing yet this week.'
-  return [
+  const line = [
     answered > 0 && `It answered ${answered === 1 ? 'once' : `${answered} times`}`,
-    compared > 0 && `the same as you ${same} of ${compared} times`,
+    compared > 0 && `the same as you ${same} of ${compared} ${compared === 1 ? 'time' : 'times'}`,
     leftToYou > 0 && `${leftToYou} left to you`,
   ]
     .filter(Boolean)
     .join(' · ')
+  // Whatever comes first starts the sentence.
+  return `${line.charAt(0).toUpperCase()}${line.slice(1)}`
 }
 
 /** Before it suggests to turn it on: this many answers of the user to compare with, and this share the same. */
