@@ -196,18 +196,6 @@
   transform: rotate(90deg);
 }
 
-.spinner {
-  flex: none;
-  display: block;
-  animation: spin 1s linear infinite;
-}
-
-@keyframes spin {
-  to {
-    transform: rotate(360deg);
-  }
-}
-
 /*
  * The steps of an opened activity: one row each, with whether it worked, and the whole command when a row is opened.
  * They drop out of the line that opened them.
@@ -383,7 +371,6 @@
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .spinner,
   .markRunning,
   .workingText {
     animation: none;
