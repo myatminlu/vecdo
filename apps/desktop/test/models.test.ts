@@ -10,6 +10,7 @@ import {
   menuOf,
   modelChoices,
   modelForAccount,
+  modelsOfAccount,
   moved,
   pickedOf,
   pickModel,
@@ -17,6 +18,7 @@ import {
   shortcutOf,
   startChoice,
 } from '../src/renderer/composer/choice.ts'
+import { landingOf, placeOf, shiftsOf } from '../src/renderer/parts/sortable.ts'
 
 const model = (id: string, name: string, extra: Partial<Model> = {}): Model => ({
   ...{ id, name, isDefault: false, efforts: ['low', 'medium', 'high'], defaultEffort: 'medium' },
@@ -96,9 +98,14 @@ test('the accounts of a model are its logins and keys, with what is left of each
   expect(modelForAccount(codex, models, undefined, settings)?.key).toBe('codex:gpt')
 })
 
-test('the menu shows the models the user chose, with the one in use, and the others under More models', () => {
+test('the menu shows the models the user chose, with the one in use, else the first five', () => {
   const models = modelChoices(accounts, [])
-  expect(menuOf(models, [], undefined)).toEqual({ main: models, more: [] }) // nothing chosen: all
+  expect(menuOf(models, [], undefined)).toEqual({ main: models, more: [] }) // nothing chosen: the first five
+  const many = Array.from({ length: 8 }, (_, n) => model(`m${n}`, `Model ${n}`, { isDefault: n === 6 }))
+  const all = modelChoices([account('Big', 'claude', many, 50)], [])
+  // The usual model of the agent comes first, and the menu stays short.
+  expect(menuOf(all, [], undefined).main.map(({ model }) => model.id)).toEqual(['m6', 'm0', 'm1', 'm2', 'm3'])
+  expect(menuOf(all, [], all.at(-1)).main.map(({ model }) => model.id)).toEqual(['m6', 'm0', 'm1', 'm2', 'm3', 'm7'])
   const chosen = menuOf(models, ['codex:gpt', 'claude:opus'], undefined)
   expect(chosen.main.map(({ key }) => key)).toEqual(['codex:gpt', 'claude:opus'])
   expect(chosen.more.map(({ key }) => key)).toEqual(['claude:sonnet'])
@@ -140,4 +147,34 @@ test('a pick is kept by the id of its account, and a new task starts with the ru
   expect(startChoice(accounts, settings)).toEqual({ account: personal, model: 'opus', effort: null })
   expect(startChoice([key], settings)).toBeNull()
   expect(startChoice(accounts, null)).toBeNull()
+})
+
+test('Model has only the models of the chosen account, those its CLI calls older last', () => {
+  const old = model('opus-4', 'Opus 4', { older: true })
+  const mixed = account('Claude Old', 'claude', [old, opus, sonnet], 50)
+  const choices = modelChoices([mixed, codex], [])
+  expect(modelsOfAccount(mixed, choices).map(({ model }) => model.name)).toEqual(['Opus 5.5', 'Sonnet 5.5', 'Opus 4'])
+  expect(modelsOfAccount(codex, choices).map(({ model }) => model.name)).toEqual(['GPT-6.2 Sol'])
+  // A key that has not said its models yet may run every model of its agent.
+  expect(modelsOfAccount(key, modelChoices([work, codex], [])).map(({ key }) => key)).toEqual([
+    'claude:opus',
+    'claude:sonnet',
+  ])
+})
+
+test('a dragged row lands before the first one whose middle it has not passed, and the others make room', () => {
+  const rows = [0, 32, 64, 96].map((start) => ({ start, size: 30 })) // 30 high, 2 apart
+  expect(placeOf(rows, 0, 3)).toBe(0)
+  expect(placeOf(rows, 0, 20)).toBe(0)
+  expect(placeOf(rows, 0, 40)).toBe(1)
+  expect(placeOf(rows, 0, 100)).toBe(3)
+  expect(placeOf(rows, 3, -40)).toBe(2)
+  expect(placeOf(rows, 3, -100)).toBe(0)
+  expect(shiftsOf(rows, 0, 2)).toEqual([0, -32, -32, 0])
+  expect(shiftsOf(rows, 3, 1)).toEqual([0, 32, 32, 0])
+  expect(shiftsOf(rows, 1, 1)).toEqual([0, 0, 0, 0])
+  // Let go, it glides to where the last one it passed was.
+  expect(landingOf(rows, 0, 2)).toBe(64)
+  expect(landingOf(rows, 3, 1)).toBe(-64)
+  expect(landingOf(rows, 2, 2)).toBe(0)
 })

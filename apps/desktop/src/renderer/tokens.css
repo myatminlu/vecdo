@@ -56,6 +56,13 @@ body {
   overflow: hidden;
 }
 
+/* While something is dragged to another place: no text is selected, and the pointer holds it everywhere. */
+body[data-dragging],
+body[data-dragging] * {
+  cursor: grabbing;
+  user-select: none;
+}
+
 p {
   margin: 0;
 }

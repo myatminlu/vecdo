@@ -22,6 +22,7 @@ import {
   type Account,
   type AccountInfo,
   type AgentEvent,
+  type Effort,
   efforts,
   type LimitWindow,
   type ToolKind,
@@ -92,7 +93,8 @@ export class ClaudeAdapter implements AgentAdapter {
           '--include-partial-messages',
         ],
         ...['--model', input.model],
-        ...(input.effort ? ['--effort', input.effort] : []),
+        // Ultracode is a setting of the session in Claude Code, and its agents work at extra high.
+        ...(input.effort ? ['--effort', input.effort === 'ultracode' ? 'xhigh' : input.effort] : []),
         ...[known ? '--resume' : '--session-id', sessionId],
         // The guard protects the files, so everything is allowed. Only commands come to us first, even when the
         // project or the account allows them.
@@ -101,6 +103,7 @@ export class ClaudeAdapter implements AgentAdapter {
           '--settings',
           JSON.stringify({
             ...{ ...SAFE, ...UNSIGNED, ...keySetting(input.key?.command) },
+            ...(input.effort === 'ultracode' ? { ultracode: true } : {}),
             // Also the tools of the servers it connects to itself, which the hub cannot ask about.
             permissions: { ask: ['Bash', ...input.direct.map(({ name }) => `mcp__${name}`)] },
           }),
@@ -166,7 +169,7 @@ export class ClaudeAdapter implements AgentAdapter {
     const timer = setTimeout(() => process.kill(), CHECK_TIMEOUT_MS)
     // biome-ignore lint/suspicious/noExplicitAny: the format belongs to the CLI and changes between versions
     const answers = new Map<string, any>()
-    const questions = ['initialize', 'get_usage']
+    const questions = ['initialize', 'get_usage', 'get_settings']
     for (const subtype of questions)
       process.send({ type: 'control_request', request_id: subtype, request: { subtype } })
     for await (const line of process.lines) {
@@ -178,7 +181,7 @@ export class ClaudeAdapter implements AgentAdapter {
     }
     clearTimeout(timer)
     if (!answers.get('initialize')) throw new Error(process.stderr.trim() || 'Claude did not answer')
-    return claudeInfo(answers.get('initialize'), answers.get('get_usage'))
+    return claudeInfo(answers.get('initialize'), answers.get('get_usage'), answers.get('get_settings'))
   }
 
   async login(account: Account): Promise<void> {
@@ -685,12 +688,17 @@ const PERIODS: Record<string, LimitWindow['period']> = { session: 'session', wee
 /** The CLI does not say how long its periods are. */
 const MINUTES: Record<string, number> = { session: 5 * 60, weekly: 7 * 24 * 60 }
 
-/** Translates the answers to the questions "initialize" and "get_usage". */
+/**
+ * Translates the answers to the questions "initialize", "get_usage" and "get_settings". Claude Code runs a model with
+ * ultracode when it also runs it at extra high, and while its workflows are on for the login, which "get_settings" says
+ * for the model of the login. An older CLI does not know the question, and then there is no ultracode.
+ */
 // biome-ignore lint/suspicious/noExplicitAny: the format belongs to the CLI and changes between versions
-export function claudeInfo({ account, models }: any, usage: any): AccountInfo {
+export function claudeInfo({ account, models }: any, usage: any, settings?: any): AccountInfo {
   // biome-ignore lint/suspicious/noExplicitAny: see above
   type Json = any
   const standard = models.find((m: Json) => m.value === 'default')?.resolvedModel
+  const workflows = settings?.applied?.ultracodeAvailable === true
   return {
     signedIn: Boolean(account) && account.tokenSource !== 'none',
     email: account?.email ?? null,
@@ -699,8 +707,9 @@ export function claudeInfo({ account, models }: any, usage: any): AccountInfo {
       .filter((m: Json) => m.value !== 'default')
       .map((m: Json) => ({
         ...{ id: m.value, name: m.displayName, isDefault: m.resolvedModel === standard },
-        efforts: efforts(m.supportedEffortLevels),
+        efforts: withUltracode(efforts(m.supportedEffortLevels), workflows),
         defaultEffort: null, // the CLI chooses one when there is no flag
+        ...(m.overflow === true ? { older: true } : {}),
       })),
     limits: (usage?.rate_limits?.limits ?? [])
       .filter((l: Json) => !l.scope?.surface) // limits of other apps, not of the CLI
@@ -713,6 +722,10 @@ export function claudeInfo({ account, models }: any, usage: any): AccountInfo {
       })),
   }
 }
+
+/** The levels of a model, with ultracode after them when the CLI can run it. */
+const withUltracode = (levels: Effort[], workflows: boolean): Effort[] =>
+  workflows && levels.includes('xhigh') ? [...levels, 'ultracode'] : levels
 
 const FAILURES: Record<string, Extract<AgentEvent, { type: 'turn.failed' }>['reason']> = {
   rate_limit: 'limit',
