@@ -208,7 +208,10 @@
   }
 }
 
-/* The steps of an opened activity: one row each, with whether it worked, and the whole command when a row is opened. */
+/*
+ * The steps of an opened activity: one row each, with whether it worked, and the whole command when a row is opened.
+ * They drop out of the line that opened them.
+ */
 .steps {
   display: flex;
   flex-direction: column;
@@ -217,6 +220,14 @@
   border: 1px solid var(--line-soft);
   border-radius: 10px;
   background: color-mix(in srgb, var(--bg-raised) 55%, transparent);
+  transform-origin: top;
+  animation: vecdo-drop var(--motion-fast) var(--ease-out);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .steps {
+    animation: none;
+  }
 }
 
 .step,
