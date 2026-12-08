@@ -1,0 +1,39 @@
+import type { ChatStatus } from '@vecdo/protocol'
+import iconDone from '../assets/icon-done-12.svg'
+import iconProblem from '../assets/icon-problem-12.svg'
+import { PixelV } from './PixelV.tsx'
+import { Icon } from './parts.tsx'
+import styles from './TaskMark.module.css'
+
+/** What each status is called, for the pointer resting on its mark. */
+const NAMES: Partial<Record<ChatStatus, string>> = {
+  running: 'Working',
+  waiting: 'Waits for you',
+  finished: 'Done',
+  stopped: 'Stopped',
+  interrupted: 'Stopped',
+  failed: 'Stopped by a problem',
+}
+
+/**
+ * How a task is, in front of it in the lists of tasks, as the user chose from designs: Pixel V in the colour of its
+ * agent while it works, and still marks for the rest — a dot while it waits for the user, a check when it is done, a
+ * square when it was stopped, a ring with a stroke when a problem stopped it.
+ */
+export function TaskMark({ status, colour }: { status: ChatStatus; colour: string }) {
+  return (
+    <span className={styles.mark} title={NAMES[status]}>
+      {status === 'running' ? (
+        <PixelV colour={colour} size={12} />
+      ) : status === 'waiting' ? (
+        <span className={styles.waits} />
+      ) : status === 'finished' ? (
+        <Icon src={iconDone} size={12} />
+      ) : status === 'failed' ? (
+        <Icon src={iconProblem} size={12} />
+      ) : status === 'stopped' || status === 'interrupted' ? (
+        <span className={styles.stopped} />
+      ) : null}
+    </span>
+  )
+}

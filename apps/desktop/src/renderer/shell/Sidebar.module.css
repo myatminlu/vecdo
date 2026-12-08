@@ -306,18 +306,43 @@
   background: var(--bg-control);
 }
 
-/* The arrow folds its tasks away; the name opens its page. */
-.projectChevron {
+/*
+ * Its icon folds its tasks away: while the pointer is on the project, an arrow stands in the place of the icon, as the
+ * user asked. The name opens its page.
+ */
+.projectToggle {
   flex: none;
   display: grid;
   place-items: center;
-  width: 20px;
-  height: 24px;
+  width: 28px;
+  height: 26px;
   padding: 0;
   border-radius: 6px;
 }
 
-.projectChevron:hover {
+.projectIcon,
+.projectArrow {
+  grid-area: 1 / 1;
+  display: grid;
+  place-items: center;
+  transition: opacity var(--motion-fast) ease;
+}
+
+.projectArrow {
+  opacity: 0;
+}
+
+.projectHeader:hover .projectIcon,
+.projectToggle:focus-visible .projectIcon {
+  opacity: 0;
+}
+
+.projectHeader:hover .projectArrow,
+.projectToggle:focus-visible .projectArrow {
+  opacity: 1;
+}
+
+.sidebar .projectToggle:hover {
   background: var(--bg-control);
 }
 
@@ -328,7 +353,7 @@
   gap: 6px;
   min-width: 0;
   height: 100%;
-  padding: 0 0 0 2px;
+  padding: 0;
   border-radius: 6px;
 }
 
@@ -353,13 +378,12 @@
   background: var(--line-card);
 }
 
-/* The tasks of a project: one line each, the whole title on hover, a dot while one runs or waits. They drop out of
-   the project when it is unfolded. */
+/* The tasks of a project: one line each, the whole title on hover, its mark under the icon of the project and its title
+   under the name. They drop out of the project when it is unfolded. */
 .tasks {
   display: flex;
   flex-direction: column;
   gap: 1px;
-  padding-left: 26px;
   transform-origin: top;
   animation: vecdo-drop var(--motion-fast) var(--ease-out);
 }
@@ -375,7 +399,7 @@
   display: flex;
   flex-wrap: wrap;
   gap: 4px;
-  padding: 0 8px 4px 46px;
+  padding: 0 8px 4px 30px;
 }
 
 .repository {
@@ -395,41 +419,11 @@
 .task {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: 10px;
   width: 100%;
   height: 32px;
   padding: 0 10px 0 8px;
   border-radius: var(--radius-small);
-}
-
-.dotNone,
-.dotRunning,
-.dotWaiting {
-  flex: none;
-  width: 6px;
-  height: 6px;
-  border-radius: 50%;
-}
-
-.dotRunning {
-  background: var(--status-running);
-  animation: breathe 1.6s ease-in-out infinite;
-}
-
-.dotWaiting {
-  background: var(--status-waiting);
-}
-
-@keyframes breathe {
-  50% {
-    opacity: 0.4;
-  }
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .dotRunning {
-    animation: none;
-  }
 }
 
 .sidebar .selectedTask,
@@ -539,7 +533,7 @@
   display: flex;
   flex-direction: column;
   gap: 1px;
-  margin-left: 11px;
+  margin-left: 14px;
   padding-left: 8px;
   border-left: 1px solid var(--line-card);
 }
@@ -566,30 +560,6 @@
   background: var(--bg-control);
   font-weight: 600;
   font-size: 10px;
-}
-
-.waits {
-  background: color-mix(in srgb, var(--status-waiting) 16%, transparent);
-  color: var(--status-waiting);
-}
-
-.works {
-  background: color-mix(in srgb, var(--status-running) 16%, transparent);
-  color: var(--status-running);
-}
-
-.done {
-  background: color-mix(in srgb, var(--status-done) 14%, transparent);
-  color: var(--status-done);
-}
-
-.failedMember {
-  background: color-mix(in srgb, var(--status-danger) 14%, transparent);
-  color: var(--status-danger);
-}
-
-.idle {
-  color: var(--text-quiet);
 }
 
 /* How many questions wait in a main chat and in its tasks. */
