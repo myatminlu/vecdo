@@ -1,0 +1,44 @@
+.text {
+  composes: reading soft from "../type.module.css";
+}
+
+.list {
+  display: flex;
+  flex-direction: column;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  border: 1px solid var(--line-card);
+  border-radius: 10px;
+}
+
+.row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  height: 40px;
+  padding: 0 12px;
+}
+
+.row + .row {
+  border-top: 1px solid var(--line-soft);
+}
+
+.name {
+  composes: uiMedium main from "../type.module.css";
+  flex: none;
+}
+
+.email {
+  composes: ui quiet cut from "../type.module.css";
+  flex: 1;
+}
+
+.state {
+  composes: meta soft from "../type.module.css";
+  flex: none;
+}
+
+.note {
+  composes: meta quiet from "../type.module.css";
+}

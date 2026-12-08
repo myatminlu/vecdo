@@ -1,6 +1,8 @@
 import type { EngineClient } from '@vecdo/client'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { AccountsPage } from '../accounts/AccountsPage.tsx'
+import { KeepAccounts, keepAccountsDue } from '../accounts/KeepAccounts.tsx'
+import { sharedLogins } from '../accounts/plan.ts'
 import iconBranch from '../assets/icon-branch-14.svg'
 import iconClose from '../assets/icon-close-12.svg'
 import iconFolder from '../assets/icon-folder.svg'
@@ -92,6 +94,8 @@ export function Shell({ client }: { client: EngineClient }) {
   const [searching, setSearching] = useState(false)
   const [problem, setProblem] = useState<string | null>(null)
   const [sidebar, setSidebar] = useState(() => localStorage.getItem(SIDEBAR_KEY) !== 'hidden')
+  /** Once a start, when accounts share the login of the terminal: Vecdo gives them folders of their own. */
+  const [keeping, setKeeping] = useState<boolean | null>(null)
   /** The branch of the title bar while its menu is open. */
   const branchAnchor = useRef<HTMLElement | null>(null)
   const [branchMenu, setBranchMenu] = useState<string | null>(null)
@@ -121,6 +125,11 @@ export function Shell({ client }: { client: EngineClient }) {
     window.addEventListener('keydown', keys, true)
     return () => window.removeEventListener('keydown', keys, true)
   }, [inTask, mac])
+
+  useEffect(() => {
+    if (keeping !== null || !data.loaded || data.accounts.length === 0) return
+    setKeeping(sharedLogins(data.accounts).length > 0 && keepAccountsDue())
+  }, [data.loaded, data.accounts, keeping])
 
   const tasks = tasksOf(data.workspaces, data.chats)
   const task = route.kind === 'task' ? tasks.find(({ workspace }) => workspace.id === route.workspaceId) : undefined
@@ -317,6 +326,7 @@ export function Shell({ client }: { client: EngineClient }) {
   return (
     <div className={styles.shell}>
       <ShortcutHints mac={mac} />
+      {keeping && <KeepAccounts client={client} accounts={data.accounts} onClose={() => setKeeping(false)} />}
       {route.kind === 'settings' ? (
         <SettingsSidebar
           page={route.page}

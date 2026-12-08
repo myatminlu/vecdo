@@ -104,3 +104,16 @@ export function lineOf(account: Account, chats: Chat[], now = Date.now()): Line 
     signedIn: true,
   }
 }
+
+/**
+ * The logins that share the folder of the terminal's CLI, which change whenever the terminal signs in with another
+ * login. Antigravity has one login for the whole computer, so it is not among them.
+ */
+export const sharedLogins = (accounts: Account[]) =>
+  accounts.filter(
+    (account) =>
+      account.kind === 'login' &&
+      account.home === null &&
+      account.removedAt === null &&
+      account.family !== 'antigravity',
+  )

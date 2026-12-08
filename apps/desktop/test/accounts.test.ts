@@ -1,6 +1,6 @@
 import type { Account, Chat, Family, LimitWindow } from '@vecdo/protocol'
 import { expect, test } from 'vitest'
-import { groupsOf, isLow, lineOf, workingOn } from '../src/renderer/accounts/plan.ts'
+import { groupsOf, isLow, lineOf, sharedLogins, workingOn } from '../src/renderer/accounts/plan.ts'
 
 const MINUTE = 60_000
 const now = new Date(2026, 11, 6, 15, 0).getTime()
@@ -92,4 +92,12 @@ test('a line says the email of the login, so that two accounts that are the same
   const work = login('Work', 'claude', [])
   const withEmail = { ...work, info: work.info ? { ...work.info, email: 'me@example.com' } : null }
   expect(lineOf(withEmail, [], now).plan).toBe('Max plan · me@example.com')
+})
+
+test('the logins that share the folder of the terminal are those Vecdo offers to keep as they are', () => {
+  const terminal = login('Terminal', 'claude', [])
+  const own = login('Own', 'claude', [], { home: '/vecdo/accounts/own' })
+  const antigravity = login('One', 'antigravity', [])
+  const key = login('Key', 'claude', [], { kind: 'key', home: '/vecdo/accounts/key' })
+  expect(sharedLogins([terminal, own, antigravity, key]).map(({ label }) => label)).toEqual(['Terminal'])
 })
