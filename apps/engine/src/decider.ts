@@ -63,8 +63,14 @@ import type { Store } from './store.ts'
 
 /** Never the Decider's, as the owner decided: production, deleting, money and access. */
 const NEVER = new Set<DeciderTopic>(['release', 'data', 'money', 'access'])
-/** How the product behaves and looks belongs to the user. */
+/**
+ * How the product behaves and looks belongs to the user. How it behaves the Decider answers only when the agent
+ * recommended the same answer that it found itself, as the owner decided on 2026-12-08; how it looks stays the user's,
+ * who sees the options on a page.
+ */
 const THEIRS = new Set<DeciderTopic>(['scope', 'taste'])
+/** How sure it has to be at least when it agrees with the answer the agent recommended. */
+const AGREED_SURE = 60
 /** Before it answers a kind of question itself, the user has answered that many, and that share like the Decider. */
 const EARNED = { total: 20, share: 0.9 }
 /** A question about one of these is left to the user, whatever topic the Decider sees in it. */
@@ -370,7 +376,13 @@ export class Decider {
     const topic = DeciderTopic.safeParse(read.topic).data ?? 'other'
     const trace = traceOf(read, input.cwd)
     const words_ = [decision.title, decision.detail ?? '', ...decision.options.map(({ label }) => label)].join(' ')
+    // The agent marked the option it recommends; the Decider found its answer on its own.
+    const recommended = decision.options.find(({ label }) => /\(recommended\)/i.test(label))?.label
+    const agrees = recommended !== undefined && sameAnswer(answer, recommended, decision) === true
     let left = mode === 'on' ? this.#leftToUser(words_, topic, read.confidence, trace.evidence, sure) : null
+    const byAgreement =
+      left !== null && agrees && this.#agreesEnough(words_, topic, read.confidence, trace.evidence, sure)
+    if (byAgreement) left = null
     // Something big is questioned first, or everything when it thinks deeply, and what the council leaves open goes
     // to the user.
     let council: DeciderCouncil | null = null
@@ -387,7 +399,8 @@ export class Decider {
       left = council.verdict
     }
     const decides = mode === 'on' && left === null && this.#store.getDecision(decision.id).status === 'waiting'
-    if (decides) this.#learned(topic, turn.id)
+    // Answered because the agent recommended it too, it has not learned the kind from the user yet.
+    if (decides && !byAgreement) this.#learned(topic, turn.id)
     const user = now.status === 'answered' && !now.byDecider && !now.byVecdo ? now.answer : null
     const agreed = user === null ? null : sameAnswer(answer, user, decision)
     this.#store.changeDeciderRun(id, {
@@ -401,7 +414,7 @@ export class Decider {
     }
     if (now.status !== 'waiting') return // dropped, or answered by Vecdo after waiting too long
     if (decides) {
-      this.#tell(turn.id, deciderAnswered(answer, read.reason))
+      this.#tell(turn.id, deciderAnswered(answer, read.reason, byAgreement))
       this.#answer(decision.id, answer)
     } else if (mode === 'on') {
       this.#tell(turn.id, deciderAdvises(answer, read.reason, left ?? ''))
@@ -611,6 +624,25 @@ export class Decider {
     if (total < this.#learns || agreed < total * EARNED.share)
       return `it has not learned this kind of question from you yet (the same answer ${agreed} of ${total} times).`
     return null
+  }
+
+  /**
+   * Whether it answers because the agent recommended the same answer that it found on its own, with reasons that could
+   * be checked: two that agree go on, also before it has learned the kind of question, and also about how the product
+   * behaves. Never about production, deleting, money and access, how the product looks, a kind the user paused, or
+   * something risky.
+   */
+  #agreesEnough(
+    words: string,
+    topic: DeciderTopic,
+    confidence: number,
+    evidence: DeciderTrace['evidence'],
+    sure: number,
+  ): boolean {
+    if (NEVER.has(topic) || topic === 'taste' || RISKY.test(words)) return false
+    if (this.#store.topicStates().find((state) => state.topic === topic)?.paused) return false
+    if (evidence.length === 0 || evidence.some(({ checked }) => checked === false)) return false
+    return confidence >= Math.min(sure, AGREED_SURE)
   }
 
   /** What the user taught the Decider for the project of a chat, the newest first, without passwords and keys. */

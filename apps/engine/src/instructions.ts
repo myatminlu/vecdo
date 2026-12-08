@@ -567,7 +567,8 @@ export function readDecider(words: string): DeciderAnswer | null {
 }
 
 /** For the user, when the Decider has answered a question in their place. */
-export const deciderAnswered = (answer: string, reason: string) => `The Decider answered: ${answer}. ${reason}`.trim()
+export const deciderAnswered = (answer: string, reason: string, recommended = false) =>
+  `The Decider answered: ${answer}${recommended ? ', as the agent recommended' : ''}. ${reason}`.trim()
 
 /** For the user, when the Decider leaves a question to them with its own answer. */
 export const deciderAdvises = (answer: string, reason: string, why: string) =>
