@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto'
-import { basename, dirname, join } from 'node:path'
+import { existsSync } from 'node:fs'
+import { basename, dirname, isAbsolute, join, resolve } from 'node:path'
 import type { CallToolResult, Tool } from '@modelcontextprotocol/server'
 import {
   type Account,
@@ -13,7 +14,7 @@ import {
   type Workspace,
 } from '@vecdo/protocol'
 import type { Decisions } from './decisions.ts'
-import { TASK_TOOLS } from './instructions.ts'
+import { repositoryComing, repositoryOpened, TASK_TOOLS } from './instructions.ts'
 import { conversation } from './reports.ts'
 import type { Runner } from './runner.ts'
 import type { Store } from './store.ts'
@@ -88,6 +89,19 @@ const DEFINED: (Omit<Tool, 'description'> & { name: keyof typeof TASK_TOOLS })[]
         url: words('The address of a repository to clone, like https://github.com/me/shop.git'),
         into: words('The folder that the clone goes into, in a new folder named after the repository'),
       },
+    },
+    annotations: CHANGES,
+  },
+  {
+    name: 'change_repository',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        repository: words(
+          'The name or id of another project of Vecdo, the name of a repository of this product, or the whole path of a repository',
+        ),
+      },
+      required: ['repository'],
     },
     annotations: CHANGES,
   },
@@ -179,6 +193,8 @@ export class TaskTools {
         return this.#stop(caller, this.#other(caller, text('task')))
       case 'add_project':
         return this.#addProject(caller, text('path'), text('url'), text('into'))
+      case 'change_repository':
+        return this.#changeRepository(caller, text('repository'))
       case 'switch_branch':
         return this.#switchBranch(caller, text('branch'), text('task'), text('project'))
     }
@@ -325,6 +341,50 @@ export class TaskTools {
     await this.#allow(caller, `Add the folder ${path} as a project`, path)
     const project = await this.#workspaces.addProject({ id: randomUUID(), path })
     return `Added ${project.path} as the project ${project.name}.`
+  }
+
+  /**
+   * Another repository that this task changes too, like the frontend while it works on the backend: it becomes one of
+   * the product, and the task gets a folder of it on a branch of its own. The guard opens a folder only when a turn
+   * starts, so the task goes on by itself in a new turn when this one ends.
+   */
+  async #changeRepository(caller: Caller, which: string): Promise<string> {
+    if (!which.trim()) throw new Refused('Say which repository: another project, or its whole path.')
+    const project = this.#store.getProject(caller.projectId)
+    const { workspaceId } = this.#store.getChat(caller.turn.chatId)
+    const wanted = which.trim()
+    const named = (name: string) => name.toLowerCase() === wanted.toLowerCase()
+    const other = this.#store.listProjects().find((p) => p.id !== project.id && (p.id === wanted || named(p.name)))
+    const path = other
+      ? other.path
+      : (project.repositories.find((repository) => named(basename(repository))) ??
+        (isAbsolute(wanted) && existsSync(wanted) ? resolve(wanted) : null))
+    if (!path) {
+      const names = this.#store
+        .listProjects()
+        .filter((p) => p.id !== project.id)
+        .map(({ name }) => name)
+      throw new Refused(
+        `There is no project or repository called ${which}. The other projects: ${names.join(', ') || 'none'}.`,
+      )
+    }
+    if (resolve(path) === resolve(project.path)) throw new Refused('That is the repository of this task already.')
+    const name = other?.name ?? basename(path)
+    const already = this.#store.getWorkspace(workspaceId).repositories.find((r) => r.repository === resolve(path))
+    if (already) return `This task changes ${name} already, in ${already.path} on the branch ${already.branch}.`
+    await this.#allow(
+      caller,
+      `Change ${name} too`,
+      `${path}\nThis task gets a folder of it on a branch of its own, where it can commit, push and open pull requests.`,
+    )
+    if (!project.repositories.includes(resolve(path))) {
+      this.#workspaces.setRepositories(project.id, [...project.repositories, path])
+    }
+    const workspace = await this.#workspaces.addRepository(workspaceId, path)
+    const folder = workspace.repositories.find((r) => r.repository === resolve(path))
+    if (!folder) throw new Refused(`${name} could not get a folder for this task.`)
+    this.#runner.goOnAfter(caller.turn.id, repositoryOpened(name, folder.path, folder.branch))
+    return repositoryComing(name, folder.path, folder.branch)
   }
 
   /** The folder of a project or of a task on another branch, after the user has read what that does. */

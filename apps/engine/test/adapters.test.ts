@@ -18,7 +18,7 @@ import { AntigravityAdapter, AntigravityParser } from '../src/adapters/antigravi
 import { ClaudeAdapter, claudeInfo, claudeParser } from '../src/adapters/claude.ts'
 import { CodexAdapter, codexParser } from '../src/adapters/codex.ts'
 import { echoAdapter } from '../src/adapters/echo.ts'
-import { startEngine } from '../src/engine.ts'
+import { otherSignIn, startEngine } from '../src/engine.ts'
 import {
   addAccount,
   collect,
@@ -35,7 +35,7 @@ const fake = (name: string) => [process.execPath, fileURLToPath(new URL(`fakes/$
 
 /** The engine's own tools in the hub, before those of the servers of the user. */
 const OWN_TOOLS =
-  'search_history list_projects list_tasks read_task list_accounts new_task message_task add_project switch_branch stop_task'
+  'search_history list_projects list_tasks read_task list_accounts new_task message_task add_project change_repository switch_branch stop_task'
 
 /** An engine with stand-ins for the CLIs, and a skill of the user. */
 async function setup() {
@@ -643,6 +643,16 @@ test.each(['claude', 'codex'] as const)(
     expect((await client.request('account.separate', { id })).home).toBe(separated.home) // asked again
   },
 )
+
+test('a login gets a folder of its own only as who it was, not as whoever the browser is signed in as', () => {
+  const first = { label: 'First', email: 'someone@example.com' }
+  expect(otherSignIn(first, { email: 'someone@example.com' })).toBeNull()
+  expect(otherSignIn(first, { email: 'other@example.com' })).toBe(
+    'The browser signed in as other@example.com, but First is someone@example.com. Sign out of the website in the browser, then try again and sign in as someone@example.com.',
+  )
+  // Before Vecdo knows who it is, any login is taken.
+  expect(otherSignIn({ label: 'New', email: null }, { email: 'other@example.com' })).toBeNull()
+})
 
 test('only a login that shares the folder of the CLI can get one of its own', async () => {
   const { client } = await setup()

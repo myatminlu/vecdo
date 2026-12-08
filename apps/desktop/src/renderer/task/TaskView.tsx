@@ -7,6 +7,7 @@ import { type Draft, draftsOf, FILES_ONLY, uploadsOf } from '../composer/attachm
 import { Composer } from '../composer/Composer.tsx'
 import { type Choice, type Picked, pickedOf, resolvePicked, startChoice } from '../composer/choice.ts'
 import { type Command, ownCommand } from '../composer/commands.ts'
+import { useDraft } from '../composer/drafts.ts'
 import { useMentions } from '../composer/useMentions.ts'
 import { runOfDecision } from '../decider/plan.ts'
 import type { Rate } from '../decider/Rating.tsx'
@@ -74,7 +75,8 @@ export function TaskView({
   const { events, problem: readProblem } = useChatEvents(state, chat.id)
   const blocks = useMemo(() => transcript(events), [events])
   const version = useMemo(() => filesVersion(events), [events])
-  const [text, setText] = useState('')
+  // What is typed and not sent yet stays with the chat, also when another one is shown or its tab is closed.
+  const [text, setText] = useDraft(`chat:${chat.id}`)
   const [problem, setProblem] = useState<string | null>(null)
   const [shown, setShown] = useState(0)
   const [bounces, setBounces] = useState(0)
@@ -115,7 +117,6 @@ export function TaskView({
     setAbout(null)
     setDrafts([])
     setPicked(null)
-    setText('')
     setProblem(null)
     setShown(0)
   }, [chat.id])

@@ -1,6 +1,6 @@
 import type { Account, Chat, Family, LimitWindow } from '@vecdo/protocol'
 import { expect, test } from 'vitest'
-import { groupsOf, isLow, lineOf, workingOn } from '../src/renderer/accounts/plan.ts'
+import { groupsOf, isLow, lineOf, sharedLogins, workingOn } from '../src/renderer/accounts/plan.ts'
 
 const MINUTE = 60_000
 const now = new Date(2026, 11, 6, 15, 0).getTime()
@@ -86,4 +86,18 @@ test('what is left is low at 10% or less, or when it runs out before it resets',
   expect(isLow(login('B', 'claude', [session(50, 30)]), 'opus', now)).toBe(false)
   expect(isLow(login('C', 'claude', [session(88)]), 'opus', now)).toBe(true)
   expect(isLow(login('D', 'claude', [week(20)]), 'opus', now)).toBe(false)
+})
+
+test('a line says the email of the login, so that two accounts that are the same login are seen', () => {
+  const work = login('Work', 'claude', [])
+  const withEmail = { ...work, info: work.info ? { ...work.info, email: 'me@example.com' } : null }
+  expect(lineOf(withEmail, [], now).plan).toBe('Max plan · me@example.com')
+})
+
+test('the logins that share the folder of the terminal are those Vecdo offers to keep as they are', () => {
+  const terminal = login('Terminal', 'claude', [])
+  const own = login('Own', 'claude', [], { home: '/vecdo/accounts/own' })
+  const antigravity = login('One', 'antigravity', [])
+  const key = login('Key', 'claude', [], { kind: 'key', home: '/vecdo/accounts/key' })
+  expect(sharedLogins([terminal, own, antigravity, key]).map(({ label }) => label)).toEqual(['Terminal'])
 })

@@ -11,6 +11,7 @@ export function ViewTab({
   name,
   selected,
   title,
+  shortcut,
   onSelect,
   onClose,
 }: {
@@ -18,6 +19,8 @@ export function ViewTab({
   name: string
   selected: boolean
   title?: string
+  /** Its key, like "⇧⌘D", shown while ⌘ is held. */
+  shortcut?: string
   onSelect: () => void
   onClose?: () => void
 }) {
@@ -27,6 +30,7 @@ export function ViewTab({
         type="button"
         role="tab"
         aria-selected={selected}
+        data-shortcut={shortcut}
         className={styles.button}
         title={title ?? (onClose ? 'A middle click closes it' : undefined)}
         onClick={onSelect}

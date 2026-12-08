@@ -15,7 +15,7 @@ import type { TaskFile, TaskFolder } from './files.ts'
 import { NewTabTool } from './NewTabTool.tsx'
 import { TerminalTool } from './TerminalTool.tsx'
 import styles from './ToolPanel.module.css'
-import { closeTool, type PanelState, showTool, type Tool } from './tools.ts'
+import { closeTool, type PanelState, shortcutLabel, showTool, type Tool } from './tools.ts'
 
 /** How often the changes of a task are read again while the panel shows them. */
 const CHANGES_EVERY_MS = 60_000
@@ -135,6 +135,7 @@ export function ToolPanel({
             icon={ICONS[tool]}
             name={nameOf(tool)}
             selected={tool === panel.shown}
+            shortcut={tool === 'new' ? undefined : shortcutLabel(tool, true)}
             onSelect={() => onPanel(showTool(panel, tool))}
             onClose={() => close(tool)}
           />

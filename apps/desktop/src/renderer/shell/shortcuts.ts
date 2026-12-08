@@ -12,6 +12,8 @@ export type Shortcut =
   | 'stop'
   | 'previousTab'
   | 'nextTab'
+  /** Settings, Keyboard shortcuts: all of them. */
+  | 'shortcuts'
   | { tab: number }
 
 /** What a key press does, or `null`. By the place of a key too, for a keyboard that writes another script, like Burmese. */
@@ -30,6 +32,7 @@ export function shortcutOf(event: KeyPress, mac: boolean): Shortcut | null {
   if (is('b')) return 'sidebar'
   if (is('l')) return 'focus'
   if (event.code === 'Comma' || event.key === ',') return 'settings'
+  if (event.code === 'Slash' || event.key === '/') return 'shortcuts'
   if (event.code === 'Period' || event.key === '.') return 'stop'
   const digit = /^Digit([1-9])$/.exec(event.code)?.[1] ?? (/^[1-9]$/.test(event.key) ? event.key : null)
   return digit ? { tab: Number(digit) } : null
@@ -51,8 +54,16 @@ export const SHORTCUTS: { name: string; keys: string }[] = [
   { name: 'Changes', keys: '⇧⌘D' },
   { name: 'Files', keys: '⇧⌘F' },
   { name: 'Terminal', keys: '⌘J' },
+  { name: 'The keys of what is on the screen', keys: 'Hold ⌘' },
+  { name: 'All keyboard shortcuts, this page', keys: '⌘/' },
 ]
 
 /** The keys as this computer writes them: Ctrl+ instead of ⌘ outside a Mac. */
 export const keysOf = (keys: string, mac: boolean) =>
-  mac ? keys : keys.replace(/⇧⌘/g, 'Ctrl+Shift+').replace(/⌘/g, 'Ctrl+').replace(/⇧/g, 'Shift+')
+  mac
+    ? keys
+    : keys
+        .replace(/⌘(?=\s|$)/g, 'Ctrl')
+        .replace(/⇧⌘/g, 'Ctrl+Shift+')
+        .replace(/⌘/g, 'Ctrl+')
+        .replace(/⇧/g, 'Shift+')

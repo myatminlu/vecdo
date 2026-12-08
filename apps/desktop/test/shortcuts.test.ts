@@ -66,3 +66,10 @@ test('dragging the tabs of one project keeps the tabs of the others where they a
   expect(movedTabs(tabs, ['a3', 'a1', 'a2'])).toEqual(['a3', 'b1', 'a1', 'b2', 'a2'])
   expect(movedTabs(tabs, ['b2', 'b1'])).toEqual(['a1', 'b2', 'a2', 'b1', 'a3'])
 })
+
+test('⌘/ opens all the keyboard shortcuts, and "Hold ⌘" is "Hold Ctrl" outside a Mac', () => {
+  expect(shortcutOf(press('/', 'Slash'), true)).toBe('shortcuts')
+  expect(keysOf('Hold ⌘', false)).toBe('Hold Ctrl')
+  expect(keysOf('⇧⌘D', false)).toBe('Ctrl+Shift+D')
+  expect(keysOf('⌘1', true)).toBe('⌘1')
+})

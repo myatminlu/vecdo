@@ -1,0 +1,62 @@
+/* The keys of the buttons on the screen, while ⌘ or Ctrl is held: over everything, and never in the way of the pointer. */
+.layer {
+  position: fixed;
+  inset: 0;
+  z-index: 50;
+  pointer-events: none;
+}
+
+/* At the right end of its button, inside it. */
+.hint {
+  composes: meta from "../type.module.css";
+  position: fixed;
+  padding: 1px 6px;
+  border: 1px solid var(--line-focus);
+  border-radius: 6px;
+  background: var(--bg-control);
+  color: var(--text-main);
+  font-weight: 500;
+  white-space: nowrap;
+  transform: translate(calc(-100% - 6px), -50%);
+  box-shadow: 0 4px 12px rgb(0 0 0 / 0.5);
+  animation: vecdo-fade var(--motion-fast) ease-out;
+}
+
+/* On the middle of a small button. */
+.centred {
+  composes: hint;
+  transform: translate(-50%, -50%);
+}
+
+/* How to see all of them, at the top of the window, where it covers no composer. */
+.all {
+  composes: ui soft from "../type.module.css";
+  position: fixed;
+  top: 64px;
+  left: 50%;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 14px;
+  border: 1px solid var(--line-card);
+  border-radius: 10px;
+  background: var(--bg-raised);
+  transform: translateX(-50%);
+  box-shadow: 0 10px 28px rgb(0 0 0 / 0.55);
+  animation: vecdo-drop var(--motion-fast) var(--ease-out);
+}
+
+.allKeys {
+  composes: meta main from "../type.module.css";
+  padding: 1px 6px;
+  border: 1px solid var(--line-focus);
+  border-radius: 6px;
+  background: var(--bg-control);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .hint,
+  .all {
+    animation: none;
+  }
+}
