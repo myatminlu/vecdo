@@ -8,6 +8,7 @@ import {
   dollars,
   FAMILY_NAMES,
   type Family,
+  loginChanged,
   nextAccount,
   type Params,
   type ProjectChecks,
@@ -230,7 +231,15 @@ export class Runner {
     await this.#adapters[account.family].login(account)
     const checked = await this.check(id)
     if (!checked.info?.signedIn) throw new RequestError('unauthorized', `${account.label} is still not signed in`)
-    return checked
+    // Signed in through Vecdo on purpose: this is who the account is now.
+    return checked.info ? this.#store.saveAccountInfo(id, checked.info, true) : checked
+  }
+
+  /** "Use it here": the account is the login its CLI has now, after the terminal signed in with another one. */
+  async follow(id: string): Promise<Account> {
+    const checked = await this.check(id)
+    if (!checked.info?.signedIn) throw new RequestError('unauthorized', `${checked.label} is not signed in`)
+    return this.#store.saveAccountInfo(id, checked.info, true)
   }
 
   /** The Decider answers the end of a turn the way the user would, when the user has turned it on. */
@@ -254,6 +263,13 @@ export class Runner {
     const added = lastTurn && working ? this.#add(lastTurn.id, params, files) : null
     if (added) return added
     const account = this.#store.usableAccount(params.accountId)
+    const changed = loginChanged(account)
+    if (changed) {
+      throw new RequestError(
+        'invalid',
+        `${account.label} is ${account.email}, but its CLI is signed in as ${changed} now, like after a sign-in in the terminal. Choose in Accounts: use ${changed} here, or keep ${account.email} in a folder of its own.`,
+      )
+    }
     const known = account.info?.models.find((m) => m.id === params.model)
     if (params.effort && known && !known.efforts.includes(params.effort)) {
       throw new RequestError('invalid', `${known.name} has no effort "${params.effort}"`)

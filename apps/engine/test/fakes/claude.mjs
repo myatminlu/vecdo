@@ -23,12 +23,15 @@ const settings = JSON.parse(args.includes('--settings') ? args[args.indexOf('--s
 const key = settings.apiKeyHelper && execSync(settings.apiKeyHelper).toString().trim()
 const bill = () => (existsSync(`${transcript}.cost`) ? Number(readFileSync(`${transcript}.cost`, 'utf8')) : 0)
 
+// Who is signed in: someone else after a sign-in in the terminal, when the folder says so.
+const email = existsSync(join(home, 'email')) ? readFileSync(join(home, 'email'), 'utf8').trim() : 'someone@example.com'
+
 const answers = {
   initialize: () => ({
     account: key
       ? { tokenSource: 'apiKeyHelper' }
       : signedIn
-        ? { email: 'someone@example.com', subscriptionType: 'Claude Max' }
+        ? { email, subscriptionType: 'Claude Max' }
         : { tokenSource: 'none' },
     models: [
       { value: 'default', resolvedModel: 'claude-opus-5-5', displayName: 'Default (recommended)' },

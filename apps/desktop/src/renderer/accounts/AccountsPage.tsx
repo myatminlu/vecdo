@@ -1,4 +1,4 @@
-import { type Account, FAMILY_NAMES } from '@vecdo/protocol'
+import { type Account, FAMILY_NAMES, loginChanged } from '@vecdo/protocol'
 import { useEffect, useRef, useState } from 'react'
 import headingAntigravity from '../assets/heading-antigravity.svg'
 import headingClaude from '../assets/heading-claude.svg'
@@ -154,102 +154,142 @@ function AccountLine({
     }
   }
 
+  const changed = loginChanged(account)
   return (
-    <div className={styles.line}>
-      <Tile name={account.label} family={account.kind === 'key' ? 'echo' : account.family} size="medium" />
-      <div className={styles.names}>
-        {renaming ? (
-          <RenameField
-            value={account.label}
-            label="Name of the account"
-            onDone={(label) => {
-              setRenaming(false)
-              if (label && label !== account.label) {
-                void run('Renaming…', () => client.request('account.rename', { id: account.id, label }))
-              }
-            }}
-          />
-        ) : (
-          <p className={styles.name}>{account.label}</p>
-        )}
-        <p className={line.signedIn ? styles.plan : styles.planOut}>{busy ?? line.plan}</p>
-      </div>
-      <div className={styles.now}>
-        {line.signedIn ? (
-          <>
-            <span className={styles.level} aria-hidden>
-              {Array.from({ length: BARS }, (_, index) => (
-                <span
-                  // biome-ignore lint/suspicious/noArrayIndexKey: the bars of a level are its places
-                  key={index}
-                  className={index < line.bars ? (line.low ? styles.barLow : styles.bar) : styles.barGone}
-                />
-              ))}
-            </span>
-            <span className={line.low ? styles.leftLow : styles.left}>{line.left}</span>
-            <span className={styles.resets}>{line.resets}</span>
-          </>
-        ) : (
-          <Button
-            look="secondary"
-            onClick={() => run('Signing in…', () => client.request('account.login', { id: account.id }))}
+    <div className={styles.entry}>
+      <div className={styles.line}>
+        <Tile name={account.label} family={account.kind === 'key' ? 'echo' : account.family} size="medium" />
+        <div className={styles.names}>
+          {renaming ? (
+            <RenameField
+              value={account.label}
+              label="Name of the account"
+              onDone={(label) => {
+                setRenaming(false)
+                if (label && label !== account.label) {
+                  void run('Renaming…', () => client.request('account.rename', { id: account.id, label }))
+                }
+              }}
+            />
+          ) : (
+            <p className={styles.name}>{account.label}</p>
+          )}
+          <p className={line.signedIn ? styles.plan : styles.planOut}>{busy ?? line.plan}</p>
+        </div>
+        <div className={styles.now}>
+          {line.signedIn ? (
+            <>
+              <span className={styles.level} aria-hidden>
+                {Array.from({ length: BARS }, (_, index) => (
+                  <span
+                    // biome-ignore lint/suspicious/noArrayIndexKey: the bars of a level are its places
+                    key={index}
+                    className={index < line.bars ? (line.low ? styles.barLow : styles.bar) : styles.barGone}
+                  />
+                ))}
+              </span>
+              <span className={line.low ? styles.leftLow : styles.left}>{line.left}</span>
+              <span className={styles.resets}>{line.resets}</span>
+            </>
+          ) : (
+            <Button
+              look="secondary"
+              onClick={() => run('Signing in…', () => client.request('account.login', { id: account.id }))}
+            >
+              Sign in
+            </Button>
+          )}
+        </div>
+        <span className={styles.week}>{line.week}</span>
+        <span className={line.working === 'None' ? styles.notWorking : styles.working}>{line.working}</span>
+        <span className={styles.moreWrap}>
+          <button
+            type="button"
+            className={styles.more}
+            aria-label={`More for ${account.label}`}
+            onClick={() => setMenu(!menu)}
           >
-            Sign in
-          </Button>
-        )}
+            <Icon src={iconMore} />
+          </button>
+          {menu && (
+            <LineMenu
+              onClose={() => setMenu(false)}
+              items={[
+                { label: 'Rename', run: () => setRenaming(true) },
+                ...(account.kind === 'login'
+                  ? [
+                      {
+                        label: 'Ask what is left now',
+                        run: () => void run('Asking…', () => client.request('account.check', { id: account.id })),
+                      },
+                      {
+                        label: 'Sign in again',
+                        run: () => void run('Signing in…', () => client.request('account.login', { id: account.id })),
+                      },
+                    ]
+                  : []),
+                // The first login of the computer shares the folder of the user's own CLI.
+                ...(account.kind === 'login' && account.home === null && account.family !== 'antigravity'
+                  ? [
+                      {
+                        label: 'Give it a folder of its own',
+                        title: `Its agents then never reach the settings of your own ${FAMILY_NAMES[account.family]}. You sign in once more, in the browser.`,
+                        disabled: line.working !== 'None',
+                        run: () =>
+                          void run('Signing in in its own folder…', () =>
+                            client.request('account.separate', { id: account.id }),
+                          ),
+                      },
+                    ]
+                  : []),
+                {
+                  label: line.working === 'None' ? 'Remove' : 'Remove (it works on a task)',
+                  danger: true,
+                  disabled: line.working !== 'None',
+                  run: () => void run('Removing…', () => client.request('account.remove', { id: account.id })),
+                },
+              ]}
+            />
+          )}
+        </span>
       </div>
-      <span className={styles.week}>{line.week}</span>
-      <span className={line.working === 'None' ? styles.notWorking : styles.working}>{line.working}</span>
-      <span className={styles.moreWrap}>
-        <button
-          type="button"
-          className={styles.more}
-          aria-label={`More for ${account.label}`}
-          onClick={() => setMenu(!menu)}
-        >
-          <Icon src={iconMore} />
-        </button>
-        {menu && (
-          <LineMenu
-            onClose={() => setMenu(false)}
-            items={[
-              { label: 'Rename', run: () => setRenaming(true) },
-              ...(account.kind === 'login'
-                ? [
-                    {
-                      label: 'Ask what is left now',
-                      run: () => void run('Asking…', () => client.request('account.check', { id: account.id })),
-                    },
-                    {
-                      label: 'Sign in again',
-                      run: () => void run('Signing in…', () => client.request('account.login', { id: account.id })),
-                    },
-                  ]
-                : []),
-              // The first login of the computer shares the folder of the user's own CLI.
-              ...(account.kind === 'login' && account.home === null && account.family !== 'antigravity'
-                ? [
-                    {
-                      label: 'Give it a folder of its own',
-                      title: `Its agents then never reach the settings of your own ${FAMILY_NAMES[account.family]}. You sign in once more, in the browser.`,
-                      disabled: line.working !== 'None',
-                      run: () =>
-                        void run('Signing in in its own folder…', () =>
-                          client.request('account.separate', { id: account.id }),
-                        ),
-                    },
-                  ]
-                : []),
-              {
-                label: line.working === 'None' ? 'Remove' : 'Remove (it works on a task)',
-                danger: true,
-                disabled: line.working !== 'None',
-                run: () => void run('Removing…', () => client.request('account.remove', { id: account.id })),
-              },
-            ]}
-          />
-        )}
-      </span>
+      {changed && (
+        <div className={styles.changed} role="alert">
+          <p className={styles.changedText}>
+            {account.home === null ? `Its ${FAMILY_NAMES[account.family]} is signed in as ` : 'It is signed in as '}
+            <strong>{changed}</strong>
+            {account.home === null ? ' now, like after a sign-in in your terminal. ' : ' now. '}
+            This account is <strong>{account.email}</strong>, so Vecdo does not use it until you choose.
+          </p>
+          <span className={styles.changedButtons}>
+            {account.home === null && account.family !== 'antigravity' && (
+              <Button
+                look="secondary"
+                title="You sign in as this account once more, in the browser, in a folder of its own. Your terminal keeps its own login."
+                onClick={() =>
+                  void run('Signing in in its own folder…', () =>
+                    client.request('account.separate', { id: account.id }),
+                  )
+                }
+              >
+                Keep {account.email}
+              </Button>
+            )}
+            {account.home !== null && (
+              <Button
+                look="secondary"
+                title="Sign in as this account again, in the browser"
+                onClick={() => void run('Signing in…', () => client.request('account.login', { id: account.id }))}
+              >
+                Sign in as {account.email}
+              </Button>
+            )}
+            <Button onClick={() => void run('Taking it…', () => client.request('account.follow', { id: account.id }))}>
+              Use {changed} here
+            </Button>
+          </span>
+        </div>
+      )}
     </div>
   )
 }

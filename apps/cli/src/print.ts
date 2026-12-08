@@ -16,6 +16,7 @@ import {
   goesOnAt,
   type LimitWindow,
   LOW_LEFT,
+  loginChanged,
   type McpServer,
   type ProjectBranch,
   type ProjectChecks,
@@ -96,7 +97,10 @@ export function printAccounts(accounts: Account[], notes: Map<string, string>): 
       const { text, isLow } = describeBudget(account)
       console.log(`${name}  ${dim(describeKey(account))} ${isLow ? warn(text) : text}`)
     } else if (!info?.signedIn) console.log(`${name}  ${warn('not signed in')}`)
-    else {
+    else if (loginChanged(account)) {
+      // Like after a sign-in in the terminal: Vecdo does not use it until the user chooses in the app.
+      console.log(`${name}  ${warn(`is ${account.email}, but signed in as ${loginChanged(account)} now`)}`)
+    } else {
       const limits = info.limits.map((window) => {
         const { left, text, resets, runsOut } = describeLimit(window)
         return `${left <= LOW_LEFT ? warn(text) : text} ${dim([runsOut, resets].filter(Boolean).join(', '))}`

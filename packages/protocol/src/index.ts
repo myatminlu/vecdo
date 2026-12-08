@@ -372,6 +372,12 @@ export const Account = z.object({
   createdAt: z.int(),
   /** The answer of the last check, `null` before the first one. */
   info: AccountInfo.nullable(),
+  /**
+   * Who this account is: the email of its first check that was signed in, or of a sign-in through Vecdo, or the one the
+   * user took over from the terminal. A login in the CLI's own folder (`home` is `null`) follows whatever the terminal
+   * signs in with; when that is someone else, `loginChanged` says so, and Vecdo does not use it until the user decides.
+   */
+  email: z.string().nullable().optional(),
   checkedAt: z.int().nullable(),
   /** When it was removed from Vecdo. Its old turns still name it, so it stays findable by its id. */
   removedAt: z.int().nullable(),
@@ -424,12 +430,24 @@ export function runsOutAt({ usedPercent, resetsAt, minutes }: LimitWindow, now =
 }
 
 /**
+ * The email a login is signed in with now, when that is not who the account is, like after the terminal signed in with
+ * another login in the CLI's own folder. `null` while it is the same one.
+ */
+export function loginChanged(account: Account): string | null {
+  const now = account.info?.signedIn ? account.info.email : null
+  return account.kind === 'login' && account.email && now && now !== account.email ? now : null
+}
+
+/**
  * The logins of a family that are signed in and can be used, the one with the most left for the model first. Those with
- * as much left keep their order, which is the order of the accounts page. Never an API key, because it costs money.
+ * as much left keep their order, which is the order of the accounts page. Never an API key, because it costs money, and
+ * never one that is someone else now.
  */
 export function loginsByLeft(accounts: Account[], family: Family, model: string | null, now = Date.now()): Account[] {
   return accounts
-    .filter((a) => a.kind === 'login' && a.family === family && a.removedAt === null && a.info?.signedIn)
+    .filter(
+      (a) => a.kind === 'login' && a.family === family && a.removedAt === null && a.info?.signedIn && !loginChanged(a),
+    )
     .map((account) => ({ account, left: percentLeft(account.info?.limits ?? [], model, now) }))
     .sort((a, b) => b.left - a.left)
     .map(({ account }) => account)
@@ -1271,6 +1289,11 @@ export const methods = {
   'account.check': { params: z.object({ id: Id }), result: Account },
   /** Opens the sign-in page of the CLI in the browser and answers when the user is done. */
   'account.login': { params: z.object({ id: Id }), result: Account },
+  /**
+   * The account is the login the CLI has now, after the terminal signed in with another one in the CLI's own folder:
+   * "Use it here". Its chats go on with that login.
+   */
+  'account.follow': { params: z.object({ id: Id }), result: Account },
   /**
    * Gives a login that shares the folder of the user's own CLI (`home` is `null`) a folder of its own, with a sign-in of
    * its own there, which opens the browser. Its agents then never reach the user's own CLI settings.

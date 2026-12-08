@@ -242,7 +242,8 @@ export async function startEngine(
     if (!info.signedIn) throw new RequestError('unauthorized', `${account.label} is not signed in in its own folder`)
     adapter.moveSessions?.(account, moved, store.sessionsOf(id, account.family))
     store.moveAccount(id, folder)
-    return store.saveAccountInfo(id, info)
+    // Signed in on purpose in its own folder: that login is who the account is now.
+    return store.saveAccountInfo(id, info, true)
   }
   const token = randomBytes(32).toString('base64url')
   const importer = new Importer({ store, workspaces, adapters, dataDir, defaultLogins })
