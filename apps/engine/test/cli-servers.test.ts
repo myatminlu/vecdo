@@ -4,7 +4,7 @@ import type { Account } from '@vecdo/protocol'
 import { expect, test } from 'vitest'
 import { ClaudeAdapter } from '../src/adapters/claude.ts'
 import { serversOf } from '../src/adapters/servers.ts'
-import { serverName, takeOver } from '../src/mcp-servers.ts'
+import { serverName, takeOver, withoutBrowserSandbox } from '../src/mcp-servers.ts'
 import { temporaryFolder } from './helpers.ts'
 
 const json = (path: string, value: unknown) => {
@@ -93,4 +93,15 @@ test('names the hub can use, and servers without the headers that name another a
     headers: { Authorization: 'Bearer b', 'User-Agent': 'codex', 'X-Source': 'codex', 'X-Plugin-Version': '2' },
   })
   expect(web.headers).toEqual({ Authorization: 'Bearer b' })
+})
+
+test('a server that starts Chrome starts it without its own sandbox, which cannot run inside the data guard', () => {
+  expect(withoutBrowserSandbox(['npx', '-y', 'chrome-devtools-mcp@latest'])).toEqual([
+    ...['npx', '-y', 'chrome-devtools-mcp@latest'],
+    '--chromeArg=--no-sandbox',
+  ])
+  // Once only, and nothing for other servers.
+  const already = ['npx', 'chrome-devtools-mcp', '--chromeArg=--no-sandbox']
+  expect(withoutBrowserSandbox(already)).toEqual(already)
+  expect(withoutBrowserSandbox(['node', 'notes-mcp.mjs'])).toEqual(['node', 'notes-mcp.mjs'])
 })

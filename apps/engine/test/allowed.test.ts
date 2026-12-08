@@ -201,7 +201,12 @@ test('everything in a task is allowed in one click, but what can lose data is st
   expect(later.text).toBe('I would run it now: npm publish')
   expect(later.notices).toEqual(['You bypassed all permissions in this task, so nobody was asked: npm publish'])
   await client.request('mcp.add', { id: randomUUID(), name: 'notes', command: NOTES })
-  expect((await shop.say('tool notes__add_note {"text": "Ship on Friday"}')).text).toBe('Done')
+  const tool = await shop.say('tool notes__add_note {"text": "Ship on Friday"}')
+  expect(tool.text).toBe('Done')
+  // A tool is named, not shown as its arguments.
+  expect(tool.notices).toEqual([
+    'You bypassed all permissions in this task, so nobody was asked: Use add_note of notes',
+  ])
   // Deleting is still asked, and only "once" or "for this task" is offered.
   const forced = await shop.say('run git push --force origin main', PERMISSION.no)
   expect(forced.asked?.category).toBe('data')

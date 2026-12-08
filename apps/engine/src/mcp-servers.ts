@@ -541,10 +541,13 @@ export class McpServers {
       // its own, where it starts, and in those the user gave it.
       const folder = this.folderOf(server.id)
       mkdirSync(folder, { recursive: true, mode: 0o700 })
-      const [command = '', ...args] = this.#options.guard(server.command, [folder, ...server.folders])
+      const [command = '', ...args] = this.#options.guard(withoutBrowserSandbox(server.command), [
+        folder,
+        ...server.folders,
+      ])
       const own = server.env.length > 0 ? await this.#options.secrets.readText(secretOf(server.id, 'env')) : null
       const env = Object.fromEntries(
-        Object.entries(cleanEnv(own ? JSON.parse(own) : {})).filter(
+        Object.entries(cleanEnv({ ...BROWSER_ENV, ...(own ? JSON.parse(own) : {}) })).filter(
           (entry): entry is [string, string] => entry[1] !== undefined,
         ),
       )
@@ -721,4 +724,18 @@ const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms).u
 function short(error: unknown, said = ''): string {
   const message = (error instanceof Error ? error.message : String(error)).slice(0, ERROR_LENGTH)
   return said.trim() ? `${message}\n${said.trim()}` : message
+}
+
+/**
+ * Chrome cannot start its own sandbox inside the data guard, which is a sandbox already: its pages crashed at once
+ * ("Requesting main frame too early!") and macOS said that Chrome quit. The servers that start Chrome are told to start
+ * it without its own sandbox; the guard still holds it. Playwright's server reads it from its environment.
+ */
+const BROWSER_ENV = { PLAYWRIGHT_MCP_SANDBOX: 'false' }
+
+/** chrome-devtools-mcp takes it as a flag for Chrome. */
+export function withoutBrowserSandbox(command: string[]): string[] {
+  if (!command.some((part) => part.includes('chrome-devtools-mcp'))) return command
+  if (command.some((part) => part.includes('--no-sandbox'))) return command
+  return [...command, '--chromeArg=--no-sandbox']
 }

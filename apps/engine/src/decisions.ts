@@ -194,7 +194,9 @@ export class Decisions {
     // The user bypassed all permissions in this task: only what can lose data is still asked, and money has its own
     // question. Also the answer of older versions, which said "Allow everything in this task".
     if (!ALWAYS_ASKED.has(category) && before.some((d) => d.answer && BYPASS_ANSWERS.has(d.answer))) {
-      const text = `You bypassed all permissions in this task, so nobody was asked: ${decision.detail ?? title}`
+      // A tool says what it is by its name; its arguments, like {} or a long JSON, say nothing to the user.
+      const what = category === 'tool' ? title : (decision.detail ?? title)
+      const text = `You bypassed all permissions in this task, so nobody was asked: ${what}`
       this.#store.append(turn, { type: 'notice', text })
       return { allowed: true }
     }
@@ -206,7 +208,7 @@ export class Decisions {
         ? this.#store.findAllowed(projectId, { category, title, detail: decision.detail })
         : undefined)
     if (allowed) {
-      const text = `It is always allowed in this project, so nobody was asked: ${allowed.detail ?? title}`
+      const text = `It is always allowed in this project, so nobody was asked: ${category === 'tool' ? title : (allowed.detail ?? title)}`
       this.#store.append(turn, { type: 'notice', text })
       return { allowed: true }
     }
