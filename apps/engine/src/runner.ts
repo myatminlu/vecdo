@@ -35,6 +35,7 @@ import {
   cutOff,
   goOn,
   instructions,
+  mentionsIn,
   notRead,
   REVIEW_INSTRUCTIONS,
   type ReviewedChange,
@@ -271,6 +272,7 @@ export class Runner {
     const text =
       this.#before(params.chatId, session) +
       askedAbout({ text: params.text, about: params.about ?? null }) +
+      this.#mentions(params.text, cwd) +
       attachedFiles(files)
 
     const turn = this.#store.startTurn(params, files.map(meta), by)
@@ -309,13 +311,22 @@ export class Runner {
     return turn
   }
 
+  /** What the agent is told about the skills and MCP servers that a message names with "/" and "@". */
+  #mentions(text: string, cwd: string): string {
+    if (!/(^|\s)[/@]\w/.test(text)) return ''
+    const servers = this.#store.listMcpServers().map(({ name }) => name)
+    return mentionsIn(text, this.#skills.list(cwd), servers)
+  }
+
   /** Adds a message to a turn that runs. The event is stored first, then the agent gets it. */
   #add(turnId: string, { id, text, about = null }: Params<'turn.start'>, files: Kept[]): Turn | null {
     const running = this.#running.get(turnId)
     const turn = running && this.#store.addMessage(turnId, { id, text, about, attachments: files.map(meta) })
     if (!running || !turn) return null
     this.#warnOfSecrets(turn, text)
-    running.messages.push({ id, text: askedAbout({ text, about }) + attachedFiles(files), given: false, read: false })
+    const { path: cwd } = this.#store.getWorkspace(this.#store.getChat(turn.chatId).workspaceId)
+    const said = askedAbout({ text, about }) + this.#mentions(text, cwd) + attachedFiles(files)
+    running.messages.push({ id, text: said, given: false, read: false })
     this.#give(running)
     return turn
   }

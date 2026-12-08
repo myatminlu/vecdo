@@ -4,7 +4,10 @@ import iconArrowUp from '../assets/icon-arrow-up.svg'
 import iconChevronDown from '../assets/icon-chevron-down.svg'
 import iconRemove from '../assets/icon-close-12.svg'
 import iconFile from '../assets/icon-file-14.svg'
+import iconFolder from '../assets/icon-folder-14.svg'
 import iconPlus from '../assets/icon-plus-14.svg'
+import iconSkill from '../assets/icon-skills.svg'
+import iconCommand from '../assets/icon-terminal-14.svg'
 import { Icon, Tile } from '../parts/parts.tsx'
 import { type Draft, sizeOf } from './attachments.ts'
 import styles from './Composer.module.css'
@@ -12,6 +15,17 @@ import { type Choice, pickModel, shownModels } from './choice.ts'
 import { rememberedEffort } from './efforts.ts'
 import { LimitsMenu } from './LimitsMenu.tsx'
 import { ModelMenu } from './ModelMenu.tsx'
+import { inserted, type Suggestion, typedAt } from './mentions.ts'
+import type { Mentions } from './useMentions.ts'
+
+/** The icon of each kind of row of "/" and "@". */
+const ROW_ICONS: Record<Suggestion['kind'], string> = {
+  command: iconCommand,
+  skill: iconSkill,
+  tool: iconSkill,
+  file: iconFile,
+  folder: iconFolder,
+}
 
 /** What the usage button needs to show what is left, and to offer the other logins at 0%. */
 export interface Limits {
@@ -95,12 +109,15 @@ export interface ComposerProps {
   reference?: { label: string; onRemove: () => void }
   /** The files of the message: added with +, by pasting, or by dropping them on the composer. */
   files?: { drafts: Draft[]; onAdd: (files: File[]) => void; onRemove: (id: string) => void }
+  /** What "/" and "@" offer. Without it they are only letters. */
+  mentions?: Mentions
 }
 
 /**
  * Composer of the design, the same on every screen: the message, a button to add files, the account and the model, what
  * is left, and Send or Stop. Enter sends, Shift+Enter starts a new line, and Enter that ends a word being typed in an
- * input method, like for Burmese, does not send.
+ * input method, like for Burmese, does not send. "/" offers the commands and the skills, "@" the MCP servers and the
+ * files and folders, like in Claude Code and Codex: the arrows move, Enter or Tab puts one in, Escape closes the list.
  */
 export function Composer({
   text,
@@ -119,6 +136,7 @@ export function Composer({
   limits,
   reference,
   files,
+  mentions,
 }: ComposerProps) {
   const input = useRef<HTMLTextAreaElement>(null)
   const filePicker = useRef<HTMLInputElement>(null)
@@ -128,6 +146,65 @@ export function Composer({
   const usageButton = useRef<HTMLButtonElement>(null)
   const [menuOpen, setMenuOpen] = useState(false)
   const [usage, setUsage] = useState<'limits' | 'usedUp' | null>(null)
+  const [cursor, setCursor] = useState(0)
+  const [rows, setRows] = useState<Suggestion[]>([])
+  const [highlighted, setHighlighted] = useState(0)
+  /** Where the word starts whose list was closed with Escape, so that it stays closed while it is typed. */
+  const [dismissed, setDismissed] = useState<number | null>(null)
+  /** Where the cursor goes once a row is put into the message. */
+  const nextCursor = useRef<number | null>(null)
+  const list = useRef<HTMLDivElement>(null)
+  const typed = mentions ? typedAt(text, Math.min(cursor, text.length)) : null
+  const showing = typed && typed.start !== dismissed && rows.length > 0 ? typed : null
+  const typedKey = typed ? `${typed.sign}${typed.start}:${typed.words}` : ''
+
+  // The rows of what is typed after "/" or "@", a moment later for files, which the engine looks for.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: a new word asks again, nothing else
+  useEffect(() => {
+    if (!mentions || !typed) return setRows([])
+    let gone = false
+    const timer = setTimeout(
+      () =>
+        void mentions.rows(typed).then((found) => {
+          if (gone) return
+          setRows(found)
+          setHighlighted(0)
+        }),
+      typed.sign === '@' ? 80 : 0,
+    )
+    return () => {
+      gone = true
+      clearTimeout(timer)
+    }
+  }, [typedKey, mentions])
+
+  useEffect(() => {
+    list.current?.querySelector(`[data-index="${highlighted}"]`)?.scrollIntoView({ block: 'nearest' })
+  }, [highlighted])
+
+  // biome-ignore lint/correctness/useExhaustiveDependencies: the cursor moves once the new text is in the box
+  useLayoutEffect(() => {
+    const at = nextCursor.current
+    if (at === null || !input.current) return
+    nextCursor.current = null
+    input.current.setSelectionRange(at, at)
+    setCursor(at)
+  }, [text])
+
+  /** Puts a row into the message in the place of the typed word. "/model" opens the menu of models instead. */
+  const pick = (row: Suggestion) => {
+    if (!typed) return
+    if (row.kind === 'command' && row.name === 'model') {
+      nextCursor.current = typed.start
+      onText(text.slice(0, typed.start) + text.slice(typed.end).replace(/^ /, ''))
+      setRows([])
+      if (picker) setMenuOpen(true)
+      return
+    }
+    const next = inserted(text, typed, row)
+    nextCursor.current = next.cursor
+    onText(next.text)
+  }
 
   // At 0% Send does not send: the usage jumps, and then Menu / Limits opens with the other logins to send it with.
   useEffect(() => {
@@ -162,6 +239,25 @@ export function Composer({
 
   // While the agent works, a message goes to it, and it takes it in at its next step.
   const keys = (event: KeyboardEvent<HTMLTextAreaElement>) => {
+    if (showing && !event.nativeEvent.isComposing) {
+      if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+        event.preventDefault()
+        const step = event.key === 'ArrowDown' ? 1 : -1
+        setHighlighted((highlighted + step + rows.length) % rows.length)
+        return
+      }
+      if ((event.key === 'Enter' && !event.shiftKey) || event.key === 'Tab') {
+        event.preventDefault()
+        const row = rows[highlighted]
+        if (row) pick(row)
+        return
+      }
+      if (event.key === 'Escape') {
+        event.preventDefault()
+        setDismissed(showing.start)
+        return
+      }
+    }
     if (event.key !== 'Enter' || event.shiftKey || event.nativeEvent.isComposing) return
     event.preventDefault()
     onSend()
@@ -208,6 +304,36 @@ export function Composer({
           ))}
         </ul>
       )}
+      {showing && (
+        <div
+          ref={list}
+          className={styles.suggestions}
+          role="listbox"
+          aria-label={showing.sign === '/' ? 'Commands and skills' : 'Tools, files and folders'}
+        >
+          {rows.map((row, index) => (
+            <button
+              key={`${row.kind}:${row.name}`}
+              type="button"
+              role="option"
+              data-index={index}
+              aria-selected={index === highlighted}
+              className={`${styles.suggestion} ${index === highlighted ? styles.suggestionOn : ''}`}
+              // The keys stay in the message.
+              onMouseDown={(event) => event.preventDefault()}
+              onMouseEnter={() => setHighlighted(index)}
+              onClick={() => pick(row)}
+            >
+              <Icon src={ROW_ICONS[row.kind]} size={14} />
+              <span className={styles.suggestionName}>
+                {showing.sign}
+                {row.name}
+              </span>
+              {row.detail && <span className={styles.suggestionDetail}>{row.detail}</span>}
+            </button>
+          ))}
+        </div>
+      )}
       <div className={styles.input}>
         {reference && (
           <span className={styles.reference}>
@@ -228,7 +354,11 @@ export function Composer({
           aria-label={placeholder}
           // biome-ignore lint/a11y/noAutofocus: the box is what this screen is for
           autoFocus
-          onChange={(event) => onText(event.target.value)}
+          onChange={(event) => {
+            onText(event.target.value)
+            setCursor(event.target.selectionStart)
+          }}
+          onSelect={(event) => setCursor(event.currentTarget.selectionStart)}
           onKeyDown={keys}
           onPaste={(event) => {
             const pasted = [...event.clipboardData.files]

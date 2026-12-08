@@ -23,6 +23,7 @@ import type { Attachments } from './attachments.ts'
 import type { Context } from './context.ts'
 import type { Decider } from './decider.ts'
 import type { Decisions } from './decisions.ts'
+import type { FileFinder } from './find-files.ts'
 import type { GitHub } from './github.ts'
 import type { Importer } from './importer.ts'
 import type { McpServers } from './mcp-servers.ts'
@@ -58,6 +59,7 @@ interface Parts {
   attachments: Attachments
   service: Service
   github: GitHub
+  finder: FileFinder
   addAccount(params: Params<'account.add'>): Promise<Account>
   changeAccount(params: Params<'account.change'>): Promise<Account>
   removeAccount(params: Params<'account.remove'>): Promise<Result<'account.remove'>>
@@ -128,6 +130,7 @@ class Connection implements Viewer {
       attachments,
       service,
       github,
+      finder,
     } = engine
     const { addAccount, changeAccount, removeAccount, separateAccount } = engine
     this.#socket = socket
@@ -176,6 +179,7 @@ class Connection implements Viewer {
       'workspace.changes': ({ id, repository }) => workspaces.changes(id, repository),
       'workspace.diff': ({ id, path, repository }) => workspaces.diff(id, path, repository),
       'workspace.files': ({ id, path, repository }) => workspaces.files(id, path, repository),
+      'files.find': ({ projectId, workspaceId, query }) => finder.find(projectId, workspaceId, query),
       'workspace.read': ({ id, path, repository }) => workspaces.read(id, path, repository),
       'workspace.apply': ({ id, keep }) => workspaces.apply(id, keep),
       'workspace.unapply': ({ id, keep }) => workspaces.unapply(id, keep),

@@ -7,6 +7,7 @@ import { type Draft, draftsOf, FILES_ONLY, uploadsOf } from '../composer/attachm
 import { Composer } from '../composer/Composer.tsx'
 import { type Choice, type Picked, pickedOf, resolvePicked, startChoice } from '../composer/choice.ts'
 import { type Command, ownCommand } from '../composer/commands.ts'
+import { useMentions } from '../composer/useMentions.ts'
 import { runOfDecision } from '../decider/plan.ts'
 import type { Rate } from '../decider/Rating.tsx'
 import { bridge } from '../engine.ts'
@@ -64,6 +65,7 @@ export function TaskView({
 }) {
   const { client } = state
   const { chat } = task
+  const mentions = useMentions(client, task.workspace.projectId, task.workspace.id, data.settings?.skillsOff)
   const { events, problem: readProblem } = useChatEvents(state, chat.id)
   const blocks = useMemo(() => transcript(events), [events])
   const version = useMemo(() => filesVersion(events), [events])
@@ -316,6 +318,7 @@ export function TaskView({
               running={running && !decision}
               onSend={() => void send()}
               onStop={stop}
+              mentions={mentions}
               files={{
                 drafts,
                 onAdd: (added) =>
