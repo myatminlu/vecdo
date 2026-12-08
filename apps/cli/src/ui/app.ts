@@ -290,9 +290,13 @@ class App {
       return [` ${isHighlighted ? strongBlue(`❯ ${text}`) : `  ${text}`}`, ...about]
     })
     const title = new Text(strongAmber(decision.title), 1, 0).render(width)
-    const detail = decision.detail ? new Text(decision.detail, 1, 0).render(width).slice(0, 12) : []
+    // What the agent says its command does, before the command.
+    const about = decision.about ? new Text(decision.about, 1, 0).render(width).slice(0, 4) : []
+    const detail = decision.detail
+      ? new Text(decision.about ? quiet(decision.detail) : decision.detail, 1, 0).render(width).slice(0, 12)
+      : []
     const several = decision.multiple ? [quiet('   Several are possible, like 1,3')] : []
-    return ['', ...title, ...detail, ...options, ...several]
+    return ['', ...title, ...about, ...detail, ...options, ...several]
   }
 
   #footer(width: number): string[] {

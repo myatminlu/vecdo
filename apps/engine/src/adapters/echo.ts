@@ -70,8 +70,10 @@ export function echoAdapter({ delayMs = 50 } = {}): AgentAdapter {
             const choices = options.map((label) => ({ label, description: null }))
             text = `You said: ${await ask({ title, detail: null, options: choices, multiple: false })}`
           } else if (verb === 'run') {
-            const permission = await permit(rest)
-            text = permission.allowed ? `I would run it now: ${rest}` : permission.message
+            // "run <command> — <what it does>", like the words of a real agent about its command.
+            const [command = '', about = null] = rest.split(' — ')
+            const permission = await permit(command, undefined, about)
+            text = permission.allowed ? `I would run it now: ${command}` : permission.message
           } else if (verb === 'tool' || verb === 'tools') {
             text = await useHub(hub, verb === 'tools' ? null : rest)
           } else if (verb === 'hub') {

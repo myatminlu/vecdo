@@ -528,7 +528,9 @@ function describeEnd(
   return warn(event.by === 'user' ? 'Stopped.' : 'Cut off, because the engine was stopped.') + spent
 }
 
-export function printDecision({ detail, options, multiple }: Decision): void {
+export function printDecision({ about, detail, options, multiple }: Decision): void {
+  // What the agent says its command does, before the command.
+  if (about) console.log(about)
   if (detail) console.log(dim(detail))
   for (const [n, { label, description }] of options.entries()) {
     console.log(`  ${n + 1}  ${label}${description ? dim(`  ${description}`) : ''}`)

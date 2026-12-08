@@ -25,13 +25,28 @@ export function commandOf(detail: string, folder: string | null) {
   return { text, lines: lines.length, start: `${start}…`, cut: start.length < text.length }
 }
 
-/** What the footer of a permission says, before anything has happened. */
-export const NOTHING_YET: Partial<Record<Decision['category'], string>> = {
-  push: 'Nothing has been pushed yet.',
-  publish: 'Nothing has been published yet.',
-  deploy: 'Nothing has been deployed yet.',
-  secret: 'Nothing has been read yet.',
-  tool: 'The tool has not been used yet.',
+/** What a permission can bring about, under what the agent wants to do, so that the user knows what they decide. */
+export const CONSEQUENCES: Partial<Record<Decision['category'], string>> = {
+  push: 'It goes to the server, where others can see it.',
+  publish: 'People can get it, and it cannot be fully taken back.',
+  deploy: 'It changes what runs somewhere else, which Vecdo cannot undo.',
+  data: 'Vecdo cannot undo this: what it changes or deletes may be gone.',
+  history: 'It changes the history of git, from which Vecdo undoes.',
+  secret: 'The command gets a password or key from the keychain.',
+  tool: 'A tool of an MCP server, which may change something.',
+}
+
+/** The first line of a command, for the folded row under what the agent says it does. */
+export function firstLineOf(command: string): string {
+  const [first = ''] = command.split('\n')
+  return first.length > 120 ? `${first.slice(0, 119)}…` : first
+}
+
+/** What the own answer of a card asks for. */
+export function ownAnswerHint(decision: Decision): string {
+  if (decision.category === 'question') return 'Or write your own answer…'
+  if (decision.category === 'spend') return 'Or write another amount…'
+  return 'Or tell it what to do instead…'
 }
 
 /**

@@ -77,6 +77,36 @@
   }
 }
 
+/* In place of the composer while a decision waits, which is answered in its card. */
+.waits {
+  composes: meta quiet from "../type.module.css";
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  min-height: 36px;
+  padding: 0 12px;
+  border: 1px dashed var(--line-card);
+  border-radius: 12px;
+}
+
+.waitsStop {
+  composes: meta soft from "../type.module.css";
+  padding: 2px 8px;
+  border: none;
+  border-radius: 6px;
+  background: var(--bg-control);
+}
+
+.waitsStop:hover {
+  color: var(--text-main);
+}
+
+.waitsStop:focus-visible {
+  outline: 2px solid var(--line-focus);
+  outline-offset: 2px;
+}
+
 /* Something the engine could not do. Not in the design. */
 .problem {
   composes: meta from "../type.module.css";

@@ -457,78 +457,89 @@ export function TaskView({
                 decider={runOfDecision(data.deciderRuns, decision.id)}
               />
             )}
-            <Composer
-              text={text}
-              onText={setText}
-              placeholder={
-                decision ? 'Or say what to do instead' : running ? 'Tell it more while it works' : 'Add a follow-up'
-              }
-              account={next?.account ?? null}
-              model={next ? modelName(next.account, next.model) : null}
-              effort={next?.effort ? EFFORT_NAMES[next.effort] : null}
-              left={left}
-              low={next ? isLow(next.account, next.model) : false}
-              running={running && !decision}
-              onSend={() => void send()}
-              onStop={stop}
-              mentions={mentions}
-              to={
-                members.length > 0 && !decision
-                  ? {
-                      label: targetMember ? targetMember.task.chat.title : 'Main chat',
-                      number: targetMember?.number ?? null,
-                      onChoose: (anchor) => {
-                        toAnchor.current = anchor
-                        setChoosingTo(!choosingTo)
-                      },
-                    }
-                  : undefined
-              }
-              files={{
-                drafts,
-                onAdd: (added) =>
-                  void draftsOf(added, drafts).then(({ drafts: more, problem: wrong }) => {
-                    setDrafts((now) => [...now, ...more])
-                    setProblem(wrong)
-                  }),
-                onRemove: (id) => setDrafts((now) => now.filter((draft) => draft.id !== id)),
-              }}
-              reference={
-                about
-                  ? {
-                      label: `${about.path.split('/').at(-1)} ${about.from}–${about.to}`,
-                      onRemove: () => setAbout(null),
-                    }
-                  : undefined
-              }
-              bounces={bounces}
-              limits={
-                next && data.settings
-                  ? {
-                      model: next.model,
-                      context: chat.context,
-                      accounts: data.accounts,
-                      settings: data.settings,
-                      onSendWith: (other) => void send(other),
-                    }
-                  : undefined
-              }
-              picker={
-                data.settings
-                  ? {
-                      accounts: data.accounts,
-                      settings: data.settings,
-                      choice: next,
-                      onChoose: (choice) => setPicked(pickedOf(choice)),
-                      onAddAccount,
-                      onOrder: (order, chosen) =>
-                        void client
-                          .request('settings.set', chosen ? { menuModels: order } : { modelOrder: order })
-                          .catch((error: unknown) => setProblem(messageOf(error))),
-                    }
-                  : undefined
-              }
-            />
+            {decision ? (
+              // While a decision waits, it is answered in its card, also in the user's own words.
+              <div className={styles.waits}>
+                <span>The composer comes back once you answer.</span>
+                {/* The chat says it waits, but its turn still runs. */}
+                {chat.lastTurn?.status === 'running' && (
+                  <button type="button" className={styles.waitsStop} onClick={stop}>
+                    Stop the task
+                  </button>
+                )}
+              </div>
+            ) : (
+              <Composer
+                text={text}
+                onText={setText}
+                placeholder={running ? 'Tell it more while it works' : 'Add a follow-up'}
+                account={next?.account ?? null}
+                model={next ? modelName(next.account, next.model) : null}
+                effort={next?.effort ? EFFORT_NAMES[next.effort] : null}
+                left={left}
+                low={next ? isLow(next.account, next.model) : false}
+                running={running}
+                onSend={() => void send()}
+                onStop={stop}
+                mentions={mentions}
+                to={
+                  members.length > 0 && !decision
+                    ? {
+                        label: targetMember ? targetMember.task.chat.title : 'Main chat',
+                        number: targetMember?.number ?? null,
+                        onChoose: (anchor) => {
+                          toAnchor.current = anchor
+                          setChoosingTo(!choosingTo)
+                        },
+                      }
+                    : undefined
+                }
+                files={{
+                  drafts,
+                  onAdd: (added) =>
+                    void draftsOf(added, drafts).then(({ drafts: more, problem: wrong }) => {
+                      setDrafts((now) => [...now, ...more])
+                      setProblem(wrong)
+                    }),
+                  onRemove: (id) => setDrafts((now) => now.filter((draft) => draft.id !== id)),
+                }}
+                reference={
+                  about
+                    ? {
+                        label: `${about.path.split('/').at(-1)} ${about.from}–${about.to}`,
+                        onRemove: () => setAbout(null),
+                      }
+                    : undefined
+                }
+                bounces={bounces}
+                limits={
+                  next && data.settings
+                    ? {
+                        model: next.model,
+                        context: chat.context,
+                        accounts: data.accounts,
+                        settings: data.settings,
+                        onSendWith: (other) => void send(other),
+                      }
+                    : undefined
+                }
+                picker={
+                  data.settings
+                    ? {
+                        accounts: data.accounts,
+                        settings: data.settings,
+                        choice: next,
+                        onChoose: (choice) => setPicked(pickedOf(choice)),
+                        onAddAccount,
+                        onOrder: (order, chosen) =>
+                          void client
+                            .request('settings.set', chosen ? { menuModels: order } : { modelOrder: order })
+                            .catch((error: unknown) => setProblem(messageOf(error))),
+                      }
+                    : undefined
+                }
+              />
+            )}
             {problem && <p className={styles.problem}>{problem}</p>}
             {choosingTo && (
               <Menu

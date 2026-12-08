@@ -4,7 +4,16 @@ import { expect, test } from 'vitest'
 import { draftsOf, sizeOf, uploadsOf } from '../src/renderer/composer/attachments.ts'
 import { ownCommand } from '../src/renderer/composer/commands.ts'
 import { isDraft, MOST_TABS, projectTabs, sentTab, type Task, withoutTab, withTab } from '../src/renderer/shell/plan.ts'
-import { commandOf, lookOf, otherAnswers, scopeNote, startingScope } from '../src/renderer/task/decisions.ts'
+import {
+  CONSEQUENCES,
+  commandOf,
+  firstLineOf,
+  lookOf,
+  otherAnswers,
+  ownAnswerHint,
+  scopeNote,
+  startingScope,
+} from '../src/renderer/task/decisions.ts'
 import { commandIn, parts } from '../src/renderer/task/markdown.ts'
 import {
   activityLine,
@@ -392,4 +401,15 @@ test('a task that waits for a limit says until when, and the turn Vecdo starts t
     blocks.flatMap((block) => (block.type === 'note' && block.note.kind === 'notice' ? [block.note.text] : [])),
   ).toEqual([goesOnAt(null)])
   expect(blocks.filter((block) => block.type === 'user').map((block) => block.byVecdo ?? false)).toEqual([false, true])
+})
+
+test('a card says what every kind of permission can bring about, the first line of its command, and what to write', () => {
+  for (const category of ['push', 'publish', 'deploy', 'data', 'history', 'secret', 'tool'] as const) {
+    expect(CONSEQUENCES[category]).toMatch(/\.$/)
+  }
+  expect(firstLineOf('git commit -m "Price"\ngit push')).toBe('git commit -m "Price"')
+  expect(firstLineOf('x'.repeat(200))).toHaveLength(120)
+  expect(ownAnswerHint(decision('question', []))).toBe('Or write your own answer…')
+  expect(ownAnswerHint(decision('spend', []))).toBe('Or write another amount…')
+  expect(ownAnswerHint(decision('push', [PERMISSION.once]))).toBe('Or tell it what to do instead…')
 })
