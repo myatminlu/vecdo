@@ -1,5 +1,6 @@
 import { type Account, FAMILY_NAMES, loginChanged } from '@vecdo/protocol'
-import { useEffect, useRef, useState } from 'react'
+import { type RefObject, useEffect, useRef, useState } from 'react'
+import { createPortal } from 'react-dom'
 import headingAntigravity from '../assets/heading-antigravity.svg'
 import headingClaude from '../assets/heading-claude.svg'
 import headingCodex from '../assets/heading-codex.svg'
@@ -7,6 +8,7 @@ import iconKey from '../assets/icon-key-18.svg'
 import iconMore from '../assets/icon-more.svg'
 import iconSwitch from '../assets/icon-switch.svg'
 import { Button, Icon, Tile, Toggle } from '../parts/parts.tsx'
+import { usePlacement } from '../parts/placement.ts'
 import { RenameField } from '../parts/RenameField.tsx'
 import type { EngineData, EngineState } from '../state/engine-state.ts'
 import styles from './AccountsPage.module.css'
@@ -139,6 +141,7 @@ function AccountLine({
   const { client } = state
   const line = lineOf(account, data.chats)
   const [menu, setMenu] = useState(false)
+  const moreButton = useRef<HTMLButtonElement>(null)
   const [renaming, setRenaming] = useState(false)
   const [busy, setBusy] = useState<string | null>(null)
 
@@ -204,15 +207,19 @@ function AccountLine({
         <span className={line.working === 'None' ? styles.notWorking : styles.working}>{line.working}</span>
         <span className={styles.moreWrap}>
           <button
+            ref={moreButton}
             type="button"
             className={styles.more}
             aria-label={`More for ${account.label}`}
+            aria-haspopup="menu"
+            aria-expanded={menu}
             onClick={() => setMenu(!menu)}
           >
             <Icon src={iconMore} />
           </button>
           {menu && (
             <LineMenu
+              anchor={moreButton}
               onClose={() => setMenu(false)}
               items={[
                 { label: 'Rename', run: () => setRenaming(true) },
@@ -296,17 +303,22 @@ function AccountLine({
 
 /** The small menu of "…". Removing is asked again in the menu, because the key of an API key leaves the keychain. */
 function LineMenu({
+  anchor,
   items,
   onClose,
 }: {
+  /** The "…" that opened it, which it opens next to, like every menu. */
+  anchor: RefObject<HTMLElement | null>
   items: { label: string; run: () => void; danger?: boolean; disabled?: boolean; title?: string }[]
   onClose: () => void
 }) {
   const menu = useRef<HTMLDivElement>(null)
   const [sure, setSure] = useState<string | null>(null)
+  const placement = usePlacement(anchor, menu, { align: 'right' })
   useEffect(() => {
     const outside = (event: MouseEvent) => {
-      if (!menu.current?.contains(event.target as Node)) onClose()
+      const target = event.target as Node
+      if (!menu.current?.contains(target) && !anchor.current?.contains(target)) onClose()
     }
     const onEscape = (event: KeyboardEvent) => event.key === 'Escape' && onClose()
     document.addEventListener('mousedown', outside)
@@ -315,9 +327,9 @@ function LineMenu({
       document.removeEventListener('mousedown', outside)
       document.removeEventListener('keydown', onEscape)
     }
-  }, [onClose])
-  return (
-    <div ref={menu} className={styles.lineMenu} role="menu">
+  }, [anchor, onClose])
+  return createPortal(
+    <div ref={menu} className={styles.lineMenu} {...placement} role="menu">
       {items.map((item) => (
         <button
           key={item.label}
@@ -335,6 +347,7 @@ function LineMenu({
           {item.danger && sure === item.label ? `${item.label}: are you sure?` : item.label}
         </button>
       ))}
-    </div>
+    </div>,
+    document.body,
   )
 }
