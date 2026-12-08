@@ -1,4 +1,4 @@
-import { ago, type Project } from '@vecdo/protocol'
+import { ago, type Chat, type Project } from '@vecdo/protocol'
 import { useRef, useState } from 'react'
 import dotWaiting from '../assets/dot-waiting.svg'
 import iconChart from '../assets/icon-chart.svg'
@@ -18,8 +18,9 @@ import iconSettings from '../assets/icon-settings.svg'
 import iconSkills from '../assets/icon-skills.svg'
 import iconUsers from '../assets/icon-users.svg'
 import { Menu, type MenuSection } from '../parts/Menu.tsx'
-import { Icon } from '../parts/parts.tsx'
+import { accountColour, Icon } from '../parts/parts.tsx'
 import { useSortable } from '../parts/sortable.ts'
+import { TaskMark } from '../parts/TaskMark.tsx'
 import type { EngineData } from '../state/engine-state.ts'
 import { decisionBoxOf, familyQuestions, type Member } from './lead.ts'
 import {
@@ -107,6 +108,11 @@ export function Sidebar({
   const [viewing, setViewing] = useState(false)
   const viewButton = useRef<HTMLButtonElement>(null)
   const waiting = decisionBoxOf(tasks, data.chats, data.waiting)
+  /** The colour of the agent of a chat's last turn, for Pixel V while it works. */
+  const colourOf = (chat: Chat) => {
+    const account = data.accounts.find(({ id }) => id === chat.lastTurn?.accountId)
+    return account ? accountColour(account) : 'var(--status-running)'
+  }
   const view = viewOf(kept, data.projects)
   const byProject = view.group === 'project'
   const projects = sidebarProjects(data.projects, tasks, view, data.chats)
@@ -302,6 +308,7 @@ export function Sidebar({
                     shown={shownProject === id}
                     drag={sortable.handle(id)}
                     questionsIn={(lead, members) => familyQuestions(lead, members, data.waiting, data.chats).length}
+                    colourOf={colourOf}
                     onFold={() => fold(id)}
                     onRoute={onRoute}
                   />
@@ -321,6 +328,7 @@ export function Sidebar({
                       filtered ? null : (data.projects.find(({ id }) => id === task.workspace.projectId)?.name ?? null)
                     }
                     selected={selected === task.workspace.id}
+                    colour={colourOf(task.chat)}
                     onRoute={onRoute}
                   />
                 ))}
@@ -358,6 +366,7 @@ function ProjectRows({
   shown,
   drag,
   questionsIn,
+  colourOf,
   onFold,
   onRoute,
 }: {
@@ -370,21 +379,29 @@ function ProjectRows({
   drag: { onPointerDown: (event: React.PointerEvent) => void }
   /** How many questions wait in a main chat and in its tasks. */
   questionsIn: (lead: string, members: Member[]) => number
+  /** The colour of the agent of a chat, for Pixel V while it works. */
+  colourOf: (chat: Chat) => string
   onFold: () => void
   onRoute: (route: Route) => void
 }) {
   return (
     <div className={styles.project}>
       <div className={`${styles.projectHeader} ${shown ? styles.shownProject : ''}`} {...drag}>
+        {/* Its icon, which becomes the arrow that folds its tasks away while the pointer is on the project. */}
         <button
           type="button"
-          className={styles.projectChevron}
+          className={styles.projectToggle}
           onPointerDown={(event) => event.stopPropagation()}
           aria-expanded={open}
           aria-label={open ? `Fold ${project.name}` : `Unfold ${project.name}`}
           onClick={onFold}
         >
-          <Icon src={open ? iconChevronDown : iconChevronRight} size={12} />
+          <span className={styles.projectIcon}>
+            <Icon src={project.git ? iconRepository : iconFolder} />
+          </span>
+          <span className={styles.projectArrow}>
+            <Icon src={open ? iconChevronDown : iconChevronRight} size={12} />
+          </span>
         </button>
         <button
           type="button"
@@ -392,7 +409,6 @@ function ProjectRows({
           title={`The tasks of ${project.name} by day`}
           onClick={() => onRoute({ kind: 'project', projectId: project.id })}
         >
-          <Icon src={project.git ? iconRepository : iconFolder} />
           <span className={styles.projectName}>{project.name}</span>
           <span className={styles.quiet}>{count}</span>
         </button>
@@ -426,6 +442,7 @@ function ProjectRows({
                   project={null}
                   selected={selected === task.workspace.id}
                   waiting={own.length > 0 ? questionsIn(task.workspace.id, own) : 0}
+                  colour={colourOf(task.chat)}
                   onRoute={onRoute}
                 />
                 {own.length > 0 && (
@@ -438,7 +455,8 @@ function ProjectRows({
                         className={`${styles.member} ${selected === member.workspace.id ? styles.selectedTask : ''}`}
                         onClick={() => onRoute({ kind: 'task', workspaceId: member.workspace.id })}
                       >
-                        <span className={`${styles.memberNumber} ${styles[memberTone(member)]}`}>{number}</span>
+                        <TaskMark status={member.chat.status} colour={colourOf(member.chat)} />
+                        <span className={styles.memberNumber}>{number}</span>
                         <span className={styles.taskTitle}>{member.chat.title}</span>
                         <span className={isRunning(member.chat) ? styles.running : styles.time}>
                           {ago(member.chat.updatedAt)}
@@ -465,6 +483,7 @@ function TaskRow({
   project,
   selected,
   waiting = 0,
+  colour,
   onRoute,
 }: {
   task: Task
@@ -472,6 +491,8 @@ function TaskRow({
   selected: boolean
   /** A main chat: how many questions wait in it and in its tasks. */
   waiting?: number
+  /** The colour of its agent, for Pixel V while it works. */
+  colour: string
   onRoute: (route: Route) => void
 }) {
   return (
@@ -481,9 +502,7 @@ function TaskRow({
       className={`${styles.task} ${project ? styles.taskOfProject : ''} ${selected ? styles.selectedTask : ''}`}
       onClick={() => onRoute({ kind: 'task', workspaceId: workspace.id })}
     >
-      <span
-        className={chat.status === 'waiting' ? styles.dotWaiting : isRunning(chat) ? styles.dotRunning : styles.dotNone}
-      />
+      <TaskMark status={chat.status} colour={colour} />
       <span className={styles.taskText}>
         <span className={styles.taskTitle}>{chat.title}</span>
         {project && <span className={styles.taskProject}>{project}</span>}
@@ -492,16 +511,6 @@ function TaskRow({
       <span className={isRunning(chat) ? styles.running : styles.time}>{ago(chat.updatedAt)}</span>
     </button>
   )
-}
-
-/** The colour of the number of a task of a main chat: how it is now. */
-function memberTone(task: Task): 'waits' | 'works' | 'done' | 'failedMember' | 'idle' {
-  const { status } = task.chat
-  if (status === 'waiting') return 'waits'
-  if (status === 'running') return 'works'
-  if (status === 'finished') return 'done'
-  if (status === 'failed') return 'failedMember'
-  return 'idle'
 }
 
 /**

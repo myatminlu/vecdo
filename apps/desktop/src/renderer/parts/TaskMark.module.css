@@ -1,0 +1,24 @@
+/* The mark of a task in a list: always 12 square, so that the titles after it line up. */
+.mark {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 12px;
+  height: 12px;
+}
+
+/* It waits for the user. */
+.waits {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--status-waiting);
+}
+
+/* The user or the engine stopped it. */
+.stopped {
+  width: 6px;
+  height: 6px;
+  border-radius: 1.5px;
+  background: var(--text-quiet);
+}
