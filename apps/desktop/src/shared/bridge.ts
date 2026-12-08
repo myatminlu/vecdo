@@ -16,6 +16,19 @@ export interface Bridge {
   pickProgram(title: string): Promise<string | null>
   /** Opens a page of the web in the browser. */
   open(url: string): Promise<void>
+  /**
+   * Opens a file of a message, given as base64, in the app of the system for it, like a spreadsheet in Excel, from a copy
+   * in a folder of its own. Only documents, pictures and media, never something that runs. Says why it did not open, or
+   * `null`.
+   */
+  openFile(name: string, data: string): Promise<string | null>
+  /** Saves a copy of a file of a message, given as base64, where the user chooses. `false` when they cancel. */
+  saveFile(name: string, data: string): Promise<boolean>
+  /**
+   * The address of a page that an agent showed, for a frame of its own, with the policy of a page, so that its scripts
+   * run and it still reaches nothing outside of it.
+   */
+  page(html: string): Promise<string>
   /** Shows a notification of the system, unless the window is in front. */
   notify(note: Note): void
   /** Takes a notification away, like when what it asked was answered in the window. */

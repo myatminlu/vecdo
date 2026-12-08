@@ -6,7 +6,8 @@
   width: 740px;
   max-width: 100%;
   margin: 0 auto;
-  padding: 26px 0 4px;
+  /* At its end, the last words stop above the gradient over the composer. */
+  padding: 26px 0 52px;
 }
 
 /* Message / User, Bubble */
@@ -50,6 +51,42 @@
   gap: 8px;
 }
 
+/* A picture opens in the viewer, which a hover says. */
+.pictureButton {
+  position: relative;
+  display: block;
+  padding: 0;
+  border: none;
+  border-radius: 12px;
+  background: transparent;
+  cursor: zoom-in;
+}
+
+.pictureButton:disabled {
+  cursor: default;
+}
+
+.view {
+  composes: meta from "../type.module.css";
+  position: absolute;
+  right: 8px;
+  bottom: 8px;
+  padding: 1px 8px;
+  border-radius: 8px;
+  background: rgb(0 0 0 / 0.6);
+  color: #fff;
+  opacity: 0;
+  transition: opacity var(--motion-fast) var(--ease-out);
+}
+
+.pictureButton:focus-visible .view {
+  opacity: 1;
+}
+
+.pictureButton:not(:disabled):hover .view {
+  opacity: 1;
+}
+
 .filePicture {
   display: block;
   max-width: 240px;
@@ -79,6 +116,26 @@
 .fileSize {
   composes: meta quiet from "../type.module.css";
   flex: none;
+}
+
+.fileOpen {
+  composes: meta soft from "../type.module.css";
+  flex: none;
+  margin-left: 4px;
+}
+
+.pictureButton:focus-visible,
+.file:focus-visible {
+  outline: 2px solid var(--line-focus);
+  outline-offset: 2px;
+}
+
+.file:not(:disabled) {
+  cursor: pointer;
+}
+
+.file:not(:disabled):hover {
+  border-color: var(--line-focus);
 }
 
 /* Reference chip, without Remove in a sent message. */
@@ -155,6 +212,65 @@
   max-width: 80%;
   padding-right: 8px;
   text-align: right;
+}
+
+/* The answers to questions asked one after another, in one card on the side of the user. */
+.answers {
+  align-self: flex-end;
+  width: min(92%, 620px);
+  border: 1px solid var(--line-card);
+  border-radius: 14px;
+  background: var(--bg-raised);
+  overflow: hidden;
+}
+
+.answersHead {
+  composes: meta quiet from "../type.module.css";
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 8px 14px;
+  border-bottom: 1px solid var(--line-soft);
+  font-weight: 500;
+}
+
+.answersTime {
+  margin-left: auto;
+  font-weight: 400;
+}
+
+.answerRow {
+  display: grid;
+  grid-template-columns: 18px 1fr;
+  gap: 2px 8px;
+  padding: 9px 14px;
+}
+
+.answerRow + .answerRow {
+  border-top: 1px solid var(--line-soft);
+}
+
+.answerNumber {
+  composes: meta quiet from "../type.module.css";
+  grid-row: span 2;
+  padding-top: 1px;
+  font-variant-numeric: tabular-nums;
+}
+
+.answerQuestion {
+  composes: ui quiet from "../type.module.css";
+  overflow-wrap: anywhere;
+}
+
+.answerWords {
+  composes: uiMedium main from "../type.module.css";
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+
+.answerRecommended {
+  color: var(--text-quiet);
+  font-weight: 400;
 }
 
 /* Message / Activity: what the agent did, closed to one line, with a chevron that opens its steps. */

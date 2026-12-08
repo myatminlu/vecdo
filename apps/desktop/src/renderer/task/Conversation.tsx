@@ -9,20 +9,27 @@ import { runOfDecision, runOfMessage } from '../decider/plan.ts'
 import type { Rate } from '../decider/Rating.tsx'
 import { PixelV } from '../parts/PixelV.tsx'
 import { Button, Icon, Tile } from '../parts/parts.tsx'
+import { Viewer } from '../parts/Viewer.tsx'
+import { kindOfFile } from '../parts/viewer.ts'
 import { stateOf } from '../project/plan.ts'
 import type { Member } from '../shell/lead.ts'
 import styles from './Conversation.module.css'
 import type { FamilyLine } from './family.ts'
 import { Linked, Markdown } from './Markdown.tsx'
+import { PagePreview } from './PagePreview.tsx'
 import {
   type Added,
+  type AnswerBlock,
   activityLine,
+  answerWords,
   type Block,
   doingLine,
   elapsed,
   sentAt,
   type ToolStep,
   timeOfDay,
+  timesOf,
+  withAnswersTogether,
   withoutFolder,
   workedFor,
 } from './transcript.ts'
@@ -39,6 +46,7 @@ export function Conversation({
   onContinue,
   onRun,
   readAttachment,
+  readArtifact,
   decider,
   onArtifact,
   onOpenTask,
@@ -59,6 +67,8 @@ export function Conversation({
   onRun?: (command: string) => void
   /** The content of a file of a message, for its picture. */
   readAttachment?: (id: string) => Promise<{ mediaType: string; data: string }>
+  /** A page that an agent showed, to show it live in the chat. */
+  readArtifact?: (name: string) => Promise<{ kind: ArtifactKind; text: string }>
   /** What the Decider thought in this chat, and how the user rates it. */
   decider?: { chatId: string; runs: DeciderRun[]; onRate: Rate }
   /** Opens a page that the agent showed, beside the chat. */
@@ -75,11 +85,21 @@ export function Conversation({
     setOpened(next)
   }
   const lastKey = blocks.at(-1)?.key
+  // An answer of the Decider keeps its own look, with how it was decided.
+  const byDecider = (block: AnswerBlock) =>
+    decider !== null && decider !== undefined && runOfDecision(decider.runs, block.decisionId)?.status === 'decided'
+  const shown = withAnswersTogether(blocks, byDecider)
+  // A page shown again under the same name replaces it: only the last one is live, the earlier ones say so.
+  const lastOfPage = new Map(
+    blocks.flatMap((block) => (block.type === 'artifact' ? [[block.name, block.key] as const] : [])),
+  )
 
   return (
     <div className={styles.conversation}>
-      {blocks.map((block) => {
+      {shown.map((block) => {
         switch (block.type) {
+          case 'answers':
+            return <AnswersCard key={block.key} answers={block.answers} />
           case 'user': {
             const run = block.byDecider && decider ? runOfMessage(decider.runs, decider.chatId, block.text) : null
             return (
@@ -124,6 +144,16 @@ export function Conversation({
             )
           }
           case 'artifact':
+            if (block.kind === 'html' && readArtifact && lastOfPage.get(block.name) === block.key)
+              return (
+                <PagePreview
+                  key={block.key}
+                  name={block.name}
+                  title={block.title}
+                  read={readArtifact}
+                  onOpen={() => onArtifact?.(block)}
+                />
+              )
             return (
               <button
                 key={block.key}
@@ -137,7 +167,10 @@ export function Conversation({
                 </span>
                 <span className={styles.artifactText}>
                   <span className={styles.artifactTitle}>{block.title}</span>
-                  <span className={styles.artifactKind}>{block.kind === 'html' ? 'Page' : 'Document'}</span>
+                  <span className={styles.artifactKind}>
+                    {block.kind === 'html' ? 'Page' : 'Document'}
+                    {lastOfPage.get(block.name) !== block.key && ' · shown again below'}
+                  </span>
                 </span>
                 <span className={styles.artifactOpen}>Open</span>
               </button>
@@ -273,6 +306,7 @@ function UserMessage({
   byVecdo?: boolean
 }) {
   const [copied, setCopied] = useState(false)
+  const [viewing, setViewing] = useState<number | null>(null)
   const copy = () => {
     void navigator.clipboard.writeText(text).then(() => {
       setCopied(true)
@@ -284,10 +318,18 @@ function UserMessage({
       <div className={styles.userMessage}>
         {attachments.length > 0 && (
           <div className={styles.files}>
-            {attachments.map((file) => (
-              <FileOfMessage key={file.id} file={file} read={readAttachment} />
+            {attachments.map((file, index) => (
+              <FileOfMessage
+                key={file.id}
+                file={file}
+                read={readAttachment}
+                onView={readAttachment ? () => setViewing(index) : undefined}
+              />
             ))}
           </div>
+        )}
+        {viewing !== null && readAttachment && (
+          <Viewer files={attachments} start={viewing} read={readAttachment} onClose={() => setViewing(null)} />
         )}
         <div className={styles.bubble}>
           {reference && (
@@ -313,6 +355,42 @@ function UserMessage({
         </div>
       </div>
     </div>
+  )
+}
+
+/** The answers of the user to questions asked one after another, in one card, numbered like the questions. */
+function AnswersCard({ answers }: { answers: AnswerBlock[] }) {
+  const [copied, setCopied] = useState(false)
+  const copy = () => {
+    const text = answers.map(({ question, answer }, index) => `${index + 1}. ${question}\n${answer}`).join('\n\n')
+    void navigator.clipboard.writeText(text).then(() => {
+      setCopied(true)
+      setTimeout(() => setCopied(false), 1500)
+    })
+  }
+  return (
+    <section className={styles.answers} aria-label="Your answers">
+      <div className={styles.answersHead}>
+        <span>Your answers · {answers.length} questions</span>
+        <span className={styles.answersTime}>{timesOf(answers[0]?.at ?? 0, answers.at(-1)?.at ?? 0)}</span>
+        <button type="button" className={styles.copy} onClick={copy}>
+          {copied ? 'Copied' : 'Copy'}
+        </button>
+      </div>
+      {answers.map(({ key, question, answer }, index) => {
+        const { words, recommended } = answerWords(answer)
+        return (
+          <div key={key} className={styles.answerRow}>
+            <span className={styles.answerNumber}>{index + 1}</span>
+            {question && <span className={styles.answerQuestion}>{question}</span>}
+            <span className={styles.answerWords}>
+              <Linked text={words} />
+              {recommended && <span className={styles.answerRecommended}> · recommended</span>}
+            </span>
+          </div>
+        )
+      })}
+    </section>
   )
 }
 
@@ -427,12 +505,15 @@ function Steps({
 function FileOfMessage({
   file,
   read,
+  onView,
 }: {
   file: Attachment
   read?: (id: string) => Promise<{ mediaType: string; data: string }>
+  /** Opens it in the viewer. */
+  onView?: () => void
 }) {
   const [picture, setPicture] = useState<string | null>(null)
-  const isPicture = /^image\/(png|jpeg|gif|webp)$/.test(file.mediaType)
+  const isPicture = kindOfFile(file.mediaType, file.name) === 'picture'
   useEffect(() => {
     if (!isPicture || !read) return
     let gone = false
@@ -445,13 +526,24 @@ function FileOfMessage({
     }
   }, [file.id, isPicture, read])
   return picture ? (
-    <img className={styles.filePicture} src={picture} alt={file.name} title={file.name} />
+    <button
+      type="button"
+      className={styles.pictureButton}
+      title={file.name}
+      disabled={!onView}
+      aria-label={`View ${file.name}`}
+      onClick={onView}
+    >
+      <img className={styles.filePicture} src={picture} alt={file.name} />
+      <span className={styles.view}>View</span>
+    </button>
   ) : (
-    <span className={styles.file} title={file.name}>
+    <button type="button" className={styles.file} title={file.name} disabled={!onView} onClick={onView}>
       <Icon src={iconFile} size={14} />
       <span className={styles.fileName}>{file.name}</span>
       <span className={styles.fileSize}>{sizeOf(file.size)}</span>
-    </span>
+      {onView && <span className={styles.fileOpen}>Open</span>}
+    </button>
   )
 }
 

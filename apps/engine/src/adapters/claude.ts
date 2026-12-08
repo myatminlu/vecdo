@@ -547,7 +547,9 @@ async function answerRequest({ request_id, request }: ControlRequest, { ask, per
     )
     response = { behavior: 'allow', updatedInput: { ...input, answers } }
   } else if (typeof input.command === 'string') {
-    const permission = await permit(input.command)
+    // Claude Code says in "description" what the command does.
+    const about = typeof input.description === 'string' ? input.description : null
+    const permission = await permit(input.command, undefined, about)
     if (!permission.allowed) response = { behavior: 'deny', message: permission.message }
   } else {
     // A tool of a server it connects to itself: those that only read run, the others ask, like the hub's.

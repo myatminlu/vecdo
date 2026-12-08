@@ -1,0 +1,259 @@
+/* The viewer of the files of a message, over the whole window. */
+.viewer {
+  position: fixed;
+  inset: 0;
+  z-index: 50;
+  display: flex;
+  flex-direction: column;
+  background: rgb(8 8 10 / 0.92);
+  -webkit-backdrop-filter: blur(10px);
+  backdrop-filter: blur(10px);
+  animation: vecdo-fade var(--motion-fast) var(--ease-out);
+  /* Over the bar of the window, whose drag would take the clicks. */
+  -webkit-app-region: no-drag;
+}
+
+/* Room for the buttons of the window on macOS. */
+.windowButtons {
+  flex: none;
+  width: 60px;
+}
+
+@keyframes vecdo-fade {
+  from {
+    opacity: 0;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .viewer {
+    animation: none;
+  }
+}
+
+.top {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+  height: 52px;
+  padding: 0 16px 0 24px;
+  color: #ddd;
+}
+
+.name {
+  composes: uiMedium cut from "../type.module.css";
+  color: #eee;
+}
+
+.facts,
+.said {
+  composes: ui from "../type.module.css";
+  flex: none;
+  color: #999;
+  white-space: nowrap;
+}
+
+.tools {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-left: auto;
+}
+
+.tool,
+.zoomButton,
+.close {
+  composes: ui from "../type.module.css";
+  display: grid;
+  place-items: center;
+  height: 28px;
+  padding: 0 10px;
+  border: none;
+  border-radius: 7px;
+  background: rgb(255 255 255 / 0.1);
+  color: #eee;
+  white-space: nowrap;
+}
+
+.zoomButton {
+  width: 28px;
+  padding: 0;
+  font-size: 15px;
+}
+
+.close {
+  width: 28px;
+  padding: 0;
+}
+
+.tool:hover,
+.zoomButton:hover,
+.close:hover {
+  background: rgb(255 255 255 / 0.18);
+}
+
+.primary {
+  composes: tool;
+  background: #ededf0;
+  color: #0c0c0e;
+}
+
+.primary:hover {
+  background: #fff;
+}
+
+.zoom {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+}
+
+.percent {
+  composes: ui from "../type.module.css";
+  min-width: 44px;
+  color: #ddd;
+  text-align: center;
+  font-variant-numeric: tabular-nums;
+}
+
+/* The icons are grey for the window; lighter on the dark of the viewer. */
+.close img,
+.previous img,
+.next img {
+  filter: brightness(1.7);
+}
+
+.stage {
+  flex: 1;
+  min-height: 0;
+  display: grid;
+  place-items: center;
+  padding: 8px 72px 40px;
+}
+
+/* Bigger than the window, the picture scrolls. */
+.stageScrolls {
+  composes: stage;
+  display: block;
+  overflow: auto;
+  text-align: center;
+}
+
+.fit {
+  max-width: 100%;
+  max-height: 100%;
+  object-fit: contain;
+  border-radius: 4px;
+}
+
+.zoomed {
+  max-width: none;
+  border-radius: 4px;
+}
+
+.text {
+  composes: code from "../type.module.css";
+  align-self: stretch;
+  justify-self: stretch;
+  max-width: 980px;
+  width: 100%;
+  margin: 0 auto;
+  padding: 16px 20px;
+  overflow: auto;
+  border-radius: 10px;
+  background: var(--bg-raised);
+  color: var(--text-main);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.other {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+  padding: 32px 40px;
+  border-radius: 14px;
+  background: var(--bg-raised);
+  text-align: center;
+}
+
+.other > img {
+  filter: brightness(1.4);
+}
+
+.otherName {
+  composes: uiStrong main from "../type.module.css";
+  font-size: 15px;
+}
+
+.otherButtons {
+  display: flex;
+  gap: 8px;
+  margin-top: 8px;
+}
+
+.quiet {
+  composes: ui from "../type.module.css";
+  color: #999;
+}
+
+.previous,
+.next {
+  position: absolute;
+  top: 50%;
+  display: grid;
+  place-items: center;
+  width: 40px;
+  height: 40px;
+  border: none;
+  border-radius: 20px;
+  background: rgb(255 255 255 / 0.1);
+  transform: translateY(-50%);
+}
+
+.previous {
+  left: 16px;
+}
+
+.next {
+  right: 16px;
+}
+
+.previous:hover,
+.next:hover {
+  background: rgb(255 255 255 / 0.2);
+}
+
+.dots {
+  position: absolute;
+  bottom: 16px;
+  left: 50%;
+  display: flex;
+  gap: 6px;
+  transform: translateX(-50%);
+}
+
+.dot,
+.dotOn {
+  width: 6px;
+  height: 6px;
+  border-radius: 3px;
+  background: rgb(255 255 255 / 0.3);
+}
+
+.dotOn {
+  background: #fff;
+}
+
+.tool:focus-visible,
+.zoomButton:focus-visible,
+.close:focus-visible,
+.previous:focus-visible,
+.next:focus-visible {
+  outline: 2px solid #fff;
+  outline-offset: 2px;
+}

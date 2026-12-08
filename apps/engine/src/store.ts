@@ -796,11 +796,15 @@ export class Store {
   /** Clients hear about the decision before anything that names it. */
   addDecision(
     turn: Pick<Turn, 'id' | 'chatId' | 'accountId'>,
-    decision: Pick<Decision, 'id' | 'category' | 'title' | 'detail' | 'options' | 'multiple'>,
+    decision: Pick<Decision, 'id' | 'category' | 'title' | 'detail' | 'options' | 'multiple'> &
+      Partial<Pick<Decision, 'about'>>,
   ): void {
     // At a limit, another account may have gone on with the turn.
     const accountId = this.findTurn(turn.id)?.accountId ?? turn.accountId
-    const row = { ...decision, chatId: turn.chatId, turnId: turn.id, accountId, status: 'waiting' as const }
+    const row = {
+      ...{ ...decision, about: decision.about ?? null },
+      ...{ chatId: turn.chatId, turnId: turn.id, accountId, status: 'waiting' as const },
+    }
     this.#db
       .insert(decisions)
       .values({ ...row, createdAt: Date.now() })

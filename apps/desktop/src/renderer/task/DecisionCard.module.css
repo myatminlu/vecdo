@@ -55,12 +55,66 @@
   white-space: nowrap;
 }
 
-/* Card title */
+/* What kind of decision it is, the question of Vecdo, above what the agent says it wants to do. */
+.kind {
+  composes: uiMedium from "../type.module.css";
+  align-self: flex-start;
+  max-width: 100%;
+  padding: 1px 8px;
+  border-radius: 9px;
+  background: color-mix(in oklab, var(--status-waiting) 14%, transparent);
+  color: var(--status-waiting);
+  font-size: 12px;
+  line-height: 18px;
+  overflow-wrap: anywhere;
+}
+
+/* Card title: what the agent wants to do, in its own words, or the question. */
 .title {
   font: 600 16px / 24px var(--font-ui);
   letter-spacing: -0.16px;
   color: var(--text-main);
   overflow-wrap: anywhere;
+}
+
+/* What it can bring about. */
+.consequence {
+  composes: ui soft from "../type.module.css";
+  margin-top: -4px;
+}
+
+/* The command, folded under what the agent says it does: its first line. */
+.folded {
+  composes: ui quiet from "../type.module.css";
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  padding: 0;
+  border: none;
+  background: transparent;
+  text-align: left;
+}
+
+.folded:hover {
+  color: var(--text-main);
+}
+
+.foldedCommand {
+  composes: code soft from "../type.module.css";
+  min-width: 0;
+  padding: 1px 6px;
+  border-radius: 5px;
+  background: var(--bg-code);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.commandLinks {
+  display: flex;
+  gap: 14px;
+  margin: -2px 12px 8px;
 }
 
 .commandBox {
@@ -89,7 +143,6 @@
 .more {
   composes: meta quiet from "../type.module.css";
   align-self: flex-start;
-  margin: -2px 12px 8px;
   padding: 0;
   border: none;
   background: transparent;
@@ -152,6 +205,69 @@
 
 .scope:focus-within,
 .pagerButton:focus-visible {
+  outline: 2px solid var(--line-focus);
+  outline-offset: 2px;
+}
+
+/* The answer of the user in their own words, in the card. */
+.own {
+  display: flex;
+  align-items: flex-end;
+  gap: 8px;
+  padding: 6px 6px 6px 12px;
+  border: 1px solid var(--line-card);
+  border-radius: 10px;
+  background: var(--bg-window);
+}
+
+.own:focus-within {
+  border-color: var(--line-focus);
+}
+
+.ownField {
+  composes: reading main from "../type.module.css";
+  flex: 1;
+  min-width: 0;
+  max-height: 120px;
+  padding: 4px 0;
+  border: none;
+  background: transparent;
+  resize: none;
+  field-sizing: content;
+  outline: none;
+}
+
+.ownField::placeholder {
+  color: var(--text-quiet);
+}
+
+.ownIdle,
+.ownSend {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  border: none;
+  border-radius: 14px;
+  background: var(--bg-control);
+  opacity: 0.6;
+}
+
+.ownSend {
+  background: var(--action-fill);
+  opacity: 1;
+}
+
+/* The arrow is drawn dark, for the light button. */
+.ownIdle img {
+  filter: invert(1);
+}
+
+.ownIdle:focus-visible,
+.ownSend:focus-visible,
+.folded:focus-visible {
   outline: 2px solid var(--line-focus);
   outline-offset: 2px;
 }

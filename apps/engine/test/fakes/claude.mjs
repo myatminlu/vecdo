@@ -4,7 +4,7 @@ import { execSync, spawn } from 'node:child_process'
 import { appendFileSync, existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { createInterface } from 'node:readline'
-import { hubTools, skillsIn } from './agent-tools.mjs'
+import { callHub, hubTools, skillsIn } from './agent-tools.mjs'
 
 const home = process.env.CLAUDE_CONFIG_DIR
 const args = process.argv.slice(2)
@@ -189,7 +189,9 @@ for await (const line of createInterface({ input: process.stdin })) {
       end('ok')
     })
   } else if (request.startsWith('run ')) {
-    askUs('Bash', { command: request.slice(4) }).then(({ behavior, message: reason }) => {
+    // "run <command> — <what it does>", like the description that Claude Code gives its commands.
+    const [command, description] = request.slice(4).split(' — ')
+    askUs('Bash', { command, ...(description ? { description } : {}) }).then(({ behavior, message: reason }) => {
       text(behavior === 'allow' ? 'it ran' : reason)
       end('ok')
     })
@@ -228,6 +230,20 @@ for await (const line of createInterface({ input: process.stdin })) {
   } else if (request.startsWith('write ')) {
     writeFileSync(join(process.cwd(), request.slice(6)), 'written\n')
     text('wrote')
+    end('ok')
+  } else if (request.startsWith('show ')) {
+    // "show <file>": shows the HTML page in the file with show_artifact of the hub, like an agent that draws a screen.
+    const html = readFileSync(request.slice(5).trim(), 'utf8')
+    const title = /<title>([^<]*)<\/title>/i.exec(html)?.[1] ?? 'Page'
+    const config = JSON.parse(option('--mcp-config') ?? '{"mcpServers":{}}')
+    const hub = config.mcpServers.vecdo
+    const headers = Object.fromEntries(
+      Object.entries(hub?.headers ?? {}).map(([key, value]) => [
+        key,
+        value.replace(/\$\{(\w+)\}/g, (_, v) => process.env[v] ?? ''),
+      ]),
+    )
+    text(hub ? await callHub(hub.url, headers, 'show_artifact', { title, html }) : 'no hub')
     end('ok')
   } else if (request === 'hub') {
     // Like the real one: only the servers of --mcp-config, with ${VARIABLES} from the environment.

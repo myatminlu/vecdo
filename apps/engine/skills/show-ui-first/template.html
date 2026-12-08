@@ -1,0 +1,145 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="embed-aspect" content="16:9">
+<title>Orders list — 3 designs</title>
+<style>
+  /*
+   * A page to choose a design: the title, numbered options with one recommended, a line about the shown option, switches
+   * for its states, and the screen itself. Replace the example (an orders list) with the real screen, in the product's
+   * own colours, fonts and spacing from its code. Everything stays in this one file: Vecdo loads nothing from the web.
+   */
+  :root {
+    /* The product's own tokens go here. */
+    --page: #0c0c0e;
+    --surface: #17171a;
+    --control: #202024;
+    --line: #2a2a30;
+    --text: #ededf0;
+    --soft: #b4b4bd;
+    --quiet: #8e8e98;
+    --accent: #e5906e;
+    --font: "Inter", system-ui, -apple-system, "Segoe UI", "Noto Sans Myanmar", sans-serif;
+    color-scheme: dark;
+  }
+  * { box-sizing: border-box; margin: 0; }
+  html, body { height: 100%; }
+  body { background: var(--page); color: var(--text); font: 400 13px/20px var(--font); -webkit-font-smoothing: antialiased; }
+  button { font: inherit; color: inherit; cursor: pointer; }
+
+  .page { min-height: 100%; display: flex; flex-direction: column; gap: 12px; padding: 16px 18px; }
+  header { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
+  h1 { flex: 1; min-width: 220px; font: 600 15px/22px var(--font); }
+  .seg { display: flex; min-width: 0; margin: 0; padding: 2px; border: 1px solid var(--line); border-radius: 9px; }
+  .seg button { display: flex; align-items: center; gap: 6px; padding: 3px 10px; border: 0; border-radius: 7px; background: none; color: var(--quiet); font-weight: 500; font-size: 12px; }
+  .seg button[aria-pressed="true"] { background: var(--control); color: var(--text); }
+  .n { font-weight: 600; font-variant-numeric: tabular-nums; }
+  .recommended { padding: 0 6px; border-radius: 10px; background: var(--text); color: var(--page); font-size: 10px; line-height: 16px; }
+  .about { display: flex; gap: 10px; color: var(--soft); font-size: 12px; line-height: 19px; }
+  .about b { flex: none; color: var(--text); font-weight: 500; }
+
+  /* The screen: draw the real surroundings around the part that changes. */
+  .screen { flex: 1; min-height: 260px; border: 1px solid var(--line); border-radius: 12px; background: var(--surface); overflow: hidden; transition: max-width 200ms ease; }
+  .screen.narrow { max-width: 420px; }
+  .shows { display: none; }
+  .option-1 .on-1, .option-2 .on-2, .option-3 .on-3 { display: block; }
+
+  /* Example content, to replace. */
+  .list { display: flex; flex-direction: column; padding: 8px; gap: 4px; }
+  .row { display: flex; align-items: center; gap: 10px; padding: 10px 12px; border-radius: 8px; }
+  .row:hover { background: var(--control); }
+  .row b { font-weight: 500; }
+  .row .meta { margin-left: auto; color: var(--quiet); font-size: 12px; }
+  .dot { width: 8px; height: 8px; border-radius: 4px; background: var(--accent); }
+  .cards { display: grid; grid-template-columns: repeat(auto-fill, minmax(160px, 1fr)); gap: 10px; padding: 12px; }
+  .card { display: flex; flex-direction: column; gap: 6px; padding: 12px; border: 1px solid var(--line); border-radius: 10px; }
+  .card span { color: var(--quiet); font-size: 12px; }
+  table { width: 100%; border-collapse: collapse; }
+  th, td { padding: 9px 14px; text-align: left; border-bottom: 1px solid var(--line); }
+  th { color: var(--quiet); font-weight: 500; font-size: 12px; }
+  .empty { padding: 40px; color: var(--quiet); text-align: center; }
+</style>
+</head>
+<body>
+<div class="page">
+  <header>
+    <h1>Orders list — 3 designs</h1>
+    <!-- The options: numbered and named, the recommended one marked. Add "0 Now" when something that exists changes. -->
+    <fieldset class="seg" aria-label="Option" id="options">
+      <button type="button" aria-pressed="true" data-option="1"><span class="n">1</span>Rows<span class="recommended">Recommended</span></button>
+      <button type="button" aria-pressed="false" data-option="2"><span class="n">2</span>Cards</button>
+      <button type="button" aria-pressed="false" data-option="3"><span class="n">3</span>Table</button>
+    </fieldset>
+    <!-- The states the choice depends on. -->
+    <fieldset class="seg" aria-label="Content" id="content">
+      <button type="button" aria-pressed="true" data-content="full">Orders</button>
+      <button type="button" aria-pressed="false" data-content="empty">Empty</button>
+    </fieldset>
+    <fieldset class="seg" aria-label="Width" id="width">
+      <button type="button" aria-pressed="true" data-width="wide">Wide</button>
+      <button type="button" aria-pressed="false" data-width="narrow">Narrow</button>
+    </fieldset>
+  </header>
+  <p class="about"><b id="name"></b><span id="what"></span></p>
+
+  <div class="screen option-1" id="screen">
+    <div class="shows on-1"><div class="list" data-list="rows"></div></div>
+    <div class="shows on-2"><div class="cards" data-list="cards"></div></div>
+    <div class="shows on-3"><table><thead><tr><th>Order</th><th>Customer</th><th>Total</th></tr></thead><tbody data-list="table"></tbody></table></div>
+  </div>
+</div>
+
+<script>
+  // What each option does and what it costs, in one line, in the user's language.
+  const ABOUT = {
+    1: ['1 Rows', 'One line for each order, the newest first. Calm and quick to scan; less room for details.'],
+    2: ['2 Cards', 'A card for each order, with room for a picture. Fewer orders fit on the screen.'],
+    3: ['3 Table', 'Columns to compare totals. Best on a wide window; on a narrow one it scrolls sideways.'],
+  }
+  // Real content from the product: long names and other languages show where a layout breaks.
+  const ORDERS = [
+    ['#1042', 'Aung Kyaw Moe', '45,000 Ks'],
+    ['#1041', 'ဒေါ်ခင်မာလာ ကုန်သွယ်ရေး', '128,500 Ks'],
+    ['#1040', 'Northwind Trading Company Limited', '9,800 Ks'],
+  ]
+
+  const screen = document.getElementById('screen')
+  let content = 'full'
+  function draw() {
+    const orders = content === 'empty' ? [] : ORDERS
+    const nothing = '<p class="empty">No orders yet.</p>'
+    document.querySelector('[data-list="rows"]').innerHTML = orders.length
+      ? orders.map(([id, who, total]) => `<div class="row"><span class="dot"></span><b>${id}</b><span>${who}</span><span class="meta">${total}</span></div>`).join('')
+      : nothing
+    document.querySelector('[data-list="cards"]').innerHTML = orders.length
+      ? orders.map(([id, who, total]) => `<div class="card"><b>${id}</b><span>${who}</span><b>${total}</b></div>`).join('')
+      : nothing
+    document.querySelector('[data-list="table"]').innerHTML = orders.length
+      ? orders.map(([id, who, total]) => `<tr><td>${id}</td><td>${who}</td><td>${total}</td></tr>`).join('')
+      : `<tr><td colspan="3">${nothing}</td></tr>`
+  }
+
+  function choose(group, onChoose) {
+    document.getElementById(group).addEventListener('click', (event) => {
+      const button = event.target.closest('button')
+      if (!button) return
+      for (const other of event.currentTarget.querySelectorAll('button')) other.setAttribute('aria-pressed', String(other === button))
+      onChoose(button.dataset)
+    })
+  }
+  function show(option) {
+    screen.classList.remove('option-1', 'option-2', 'option-3')
+    screen.classList.add(`option-${option}`)
+    const [name, what] = ABOUT[option]
+    document.getElementById('name').textContent = name
+    document.getElementById('what').textContent = what
+  }
+  choose('options', ({ option }) => show(option))
+  choose('content', (data) => { content = data.content; draw() })
+  choose('width', ({ width }) => screen.classList.toggle('narrow', width === 'narrow'))
+  draw()
+  show('1')
+</script>
+</body>
+</html>

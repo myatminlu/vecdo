@@ -30,7 +30,8 @@ const chat = (fields: Partial<Chat> = {}): Chat => ({
 
 const decision = (fields: Partial<Decision> = {}): Decision => ({
   ...{ id: 'decision-1', chatId: 'chat-1', turnId: 'turn-1', accountId: work, category: 'question' },
-  ...{ title: 'Which colour for the button?', detail: null, multiple: false, status: 'waiting', answer: null },
+  ...{ title: 'Which colour for the button?', detail: null, about: null, multiple: false, status: 'waiting' },
+  answer: null,
   ...{ createdAt: 0, answeredAt: null, byVecdo: false, byDecider: false, deciding: false },
   options: [
     { label: 'Teal (Recommended)', description: null },

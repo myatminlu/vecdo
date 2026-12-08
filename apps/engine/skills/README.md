@@ -8,3 +8,7 @@ They come from [vector-skills](https://github.com/myatminlu/vector-skills) at 91
 - `bug-fixing`: reproduce, find the root cause, fix it at the right layer, and look for the same defect elsewhere.
 - `code-quality-check`: a review with evidence, findings by severity and a verdict.
 - `decision-making`: weigh options, likelihood, consequence and reversibility, and say what is assumed.
+
+Vecdo's own, as the owner asked on 2026-12-08:
+
+- `show-ui-first`: before a screen is built or changed, draw it as a live page in the product's own style, with numbered options and a recommendation, show it with `show_artifact` and let the user choose. `template.html` is where such a page starts. Turned off, agents still show a screen first when the user asks for it.

@@ -9,7 +9,7 @@ import {
 } from '@vecdo/protocol'
 import { useEffect, useRef, useState } from 'react'
 import { AddAccount, type Kind } from '../accounts/AddAccount.tsx'
-import { isShared, lineOf } from '../accounts/plan.ts'
+import { isShared, lineOf, weekOf } from '../accounts/plan.ts'
 import dotConnected from '../assets/dot-connected.svg'
 import headingAntigravity from '../assets/heading-antigravity.svg'
 import headingClaude from '../assets/heading-claude.svg'
@@ -60,7 +60,10 @@ const MODEL_ICONS: Record<Family, string> = {
   echo: modelClaude,
 }
 
-/** Screens "10 to 13 Settings, Agents": the accounts of each agent and of the API keys, and what counts for all of them. */
+/**
+ * Screens "10 to 13 Settings, Agents", called Accounts since 2026-12-08 like the page of the sidebar, as the owner asked:
+ * the accounts of each agent and of the API keys, with what is left of their week, and what counts for all of them.
+ */
 export function AgentsPage({ state, data }: { state: EngineState; data: EngineData }) {
   const { client } = state
   const [tab, setTab] = useState<AgentTab>('claude')
@@ -93,7 +96,7 @@ export function AgentsPage({ state, data }: { state: EngineState; data: EngineDa
   return (
     <div className={page.page}>
       <div className={page.content}>
-        <h1 className={page.title}>Agents</h1>
+        <h1 className={page.title}>Accounts</h1>
         <div className={styles.tabs} role="tablist">
           {agentTabs(data.accounts).map((each) => (
             <button
@@ -203,6 +206,7 @@ function AccountRow({
   const [sure, setSure] = useState(false)
   const [newKey, setNewKey] = useState<string | null>(null)
   const line = lineOf(account, data.chats)
+  const week = weekOf(account)
   const status = statusOf(account)
   const key = account.kind === 'key'
   const macOS = (bridge?.platform ?? 'darwin') === 'darwin'
@@ -240,6 +244,7 @@ function AccountRow({
           </span>
           <span className={styles.accountDetail}>{secondLine(account)}</span>
         </span>
+        {week && <Week left={week.left} resets={week.resets} low={week.low} />}
         <span className={styles.status}>
           {key ? (
             <>
@@ -352,6 +357,27 @@ function AccountRow({
         </div>
       )}
     </div>
+  )
+}
+
+/** How much of the week an account has left, with a meter, and when it starts again. */
+function Week({ left, resets, low }: { left: number; resets: string; low: boolean }) {
+  const ticks = Math.round(left / 5)
+  return (
+    <span className={styles.week} title={`${left}% of this week is left${resets ? `, it ${resets}` : ''}`}>
+      <span className={styles.weekTop}>
+        <span>This week</span>
+        <span className={low ? styles.weekLow : styles.weekLeft}>{left}%</span>
+        <span>left</span>
+        {resets && <span className={styles.weekResets}>{resets}</span>}
+      </span>
+      <span className={styles.weekMeter} aria-hidden>
+        {Array.from({ length: 20 }, (_, index) => (
+          // biome-ignore lint/suspicious/noArrayIndexKey: the ticks of a meter are its places
+          <span key={index} className={index < ticks ? (low ? styles.tickLow : styles.tick) : styles.tickGone} />
+        ))}
+      </span>
+    </span>
   )
 }
 

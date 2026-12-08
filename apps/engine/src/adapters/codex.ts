@@ -491,7 +491,9 @@ async function answerRequest(
     case 'item/fileChange/requestApproval':
       return { decision: 'accept' }
     case 'item/commandExecution/requestApproval': {
-      const permission = await permit(params.command ?? '', params.cwd ?? undefined)
+      // Codex gives a reason only sometimes, like when the command needs the network.
+      const about = typeof params.reason === 'string' ? params.reason : null
+      const permission = await permit(params.command ?? '', params.cwd ?? undefined, about)
       if (permission.allowed) return { decision: 'accept' }
       steer(permission.message) // the answer itself has no place for the reason
       return { decision: 'decline' }

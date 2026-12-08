@@ -1,17 +1,30 @@
 import { type DeciderRun, type Decision, PERMISSION } from '@vecdo/protocol'
 import { useState } from 'react'
+import iconArrowUp from '../assets/icon-arrow-up.svg'
 import iconChevronDown from '../assets/icon-chevron-down.svg'
+import iconChevronRight from '../assets/icon-chevron-right-12.svg'
 import iconNext from '../assets/icon-next.svg'
 import iconPrevious from '../assets/icon-previous.svg'
 import iconShield from '../assets/icon-shield.svg'
 import { DeciderAdvice } from '../decider/DeciderAnswer.tsx'
 import { Button, Icon } from '../parts/parts.tsx'
 import styles from './DecisionCard.module.css'
-import { commandOf, lookOf, NOTHING_YET, otherAnswers, SCOPES, scopeNote, startingScope } from './decisions.ts'
+import {
+  CONSEQUENCES,
+  commandOf,
+  firstLineOf,
+  lookOf,
+  otherAnswers,
+  ownAnswerHint,
+  SCOPES,
+  scopeNote,
+  startingScope,
+} from './decisions.ts'
 
 /**
- * Decision of the design: one request from one agent, above the composer. The user can always answer in their own words
- * too, in the composer under it.
+ * Decision of the design, as the owner chose on 2026-12-08: one request from one agent, in place of the composer. It
+ * says first what the agent wants to do, in its own words, what kind of decision it is and what it can bring about, with
+ * the command folded under it. The user can always answer in their own words, in the field at its end.
  */
 export function DecisionCard({
   decision,
@@ -39,11 +52,30 @@ export function DecisionCard({
   onAnswer: (answer: string) => void
 }) {
   const look = lookOf(decision)
+  const permission = look === 'scoped' || look === 'once'
   const offered = SCOPES.filter((scope) => decision.options.some((option) => option.label === scope.answer))
   const [scope, setScope] = useState<string>(() => startingScope(decision))
   const [picked, setPicked] = useState<string[]>([])
   const [whole, setWhole] = useState(false)
   const command = decision.detail === null ? null : commandOf(decision.detail, folder)
+  // What the agent says the command does comes first; the command opens under it.
+  const about = permission ? decision.about : null
+  const [open, setOpen] = useState(about === null)
+  const consequence = permission ? CONSEQUENCES[decision.category] : undefined
+  const note =
+    look === 'question'
+      ? decision.options.length > 0
+        ? decision.multiple
+          ? 'Pick one or more.'
+          : null
+        : null
+      : look === 'spend'
+        ? 'Nothing more is spent before you answer.'
+        : look === 'once'
+          ? 'Asked every time, because it can lose data.'
+          : scope === PERMISSION.always
+            ? scopeNote(decision, scope)
+            : null
 
   const choose = (label: string) => {
     if (!decision.multiple) return onAnswer(label)
@@ -54,9 +86,7 @@ export function DecisionCard({
     <section className={styles.card} aria-label={decision.title}>
       <div className={styles.header}>
         <Icon src={iconShield} size={14} />
-        <span className={styles.who}>
-          {look === 'question' ? `${account} has a question` : `${account} needs a decision`}
-        </span>
+        <span className={styles.who}>{account} asks you</span>
         <span className={styles.task}>{task}</span>
         {count > 1 && (
           <span className={styles.pager}>
@@ -77,23 +107,41 @@ export function DecisionCard({
           </span>
         )}
       </div>
-      <p className={styles.title}>{decision.title}</p>
+      {about && <span className={styles.kind}>{decision.title}</span>}
+      <p className={styles.title}>{about ?? decision.title}</p>
+      {consequence && <p className={styles.consequence}>{consequence}</p>}
       {decider && <DeciderAdvice run={decider} />}
 
       {look === 'question' || look === 'spend'
         ? decision.detail && <p className={styles.explanation}>{decision.detail}</p>
-        : command && (
+        : command &&
+          (open ? (
             <div className={styles.commandBox}>
               <pre className={whole ? styles.commandWhole : styles.command}>
                 {whole || !command.cut ? command.text : command.start}
               </pre>
-              {command.cut && (
-                <button type="button" className={styles.more} onClick={() => setWhole(!whole)}>
-                  {whole ? 'Show less' : `Show all ${command.lines} lines`}
-                </button>
+              {(command.cut || about) && (
+                <span className={styles.commandLinks}>
+                  {command.cut && (
+                    <button type="button" className={styles.more} onClick={() => setWhole(!whole)}>
+                      {whole ? 'Show less' : `Show all ${command.lines} lines`}
+                    </button>
+                  )}
+                  {about && (
+                    <button type="button" className={styles.more} onClick={() => setOpen(false)}>
+                      Hide the command
+                    </button>
+                  )}
+                </span>
               )}
             </div>
-          )}
+          ) : (
+            <button type="button" className={styles.folded} onClick={() => setOpen(true)}>
+              <Icon src={iconChevronRight} size={12} />
+              <span>Command</span>
+              <code className={styles.foldedCommand}>{firstLineOf(command.text)}</code>
+            </button>
+          ))}
 
       {look === 'question' && decision.options.length > 0 && (
         <div className={styles.choices}>
@@ -110,68 +158,101 @@ export function DecisionCard({
         </div>
       )}
 
-      <div className={styles.footer}>
-        <p className={styles.note}>
-          {look === 'question'
-            ? decision.options.length === 0
-              ? 'Write your answer below.'
-              : decision.multiple
-                ? 'Pick one or more, or write your own answer below.'
-                : 'Pick one or write your own answer below.'
-            : look === 'spend'
-              ? 'Nothing more is spent before you answer.'
-              : look === 'once'
-                ? 'Asked every time, because it can lose data.'
-                : (scopeNote(decision, scope) ?? NOTHING_YET[decision.category] ?? 'Nothing has run yet.')}
-        </p>
-        {look === 'question' && decision.multiple && picked.length > 0 && (
-          <Button onClick={() => onAnswer(picked.join(', '))}>Answer</Button>
-        )}
-        {look === 'scoped' && (
-          <label className={styles.scope}>
-            <span className={styles.scopeLabel}>{offered.find((choice) => choice.answer === scope)?.label}</span>
-            <Icon src={iconChevronDown} size={12} />
-            <select
-              className={styles.scopeSelect}
-              aria-label="How long it lasts"
-              value={scope}
-              onChange={(event) => setScope(event.target.value)}
-            >
-              {offered.map((choice) => (
-                <option key={choice.answer} value={choice.answer}>
-                  {choice.label}
-                </option>
+      {(permission || look === 'spend' || note || (look === 'question' && picked.length > 0)) && (
+        <div className={styles.footer}>
+          {look === 'scoped' && (
+            <label className={styles.scope}>
+              <span className={styles.scopeLabel}>{offered.find((choice) => choice.answer === scope)?.label}</span>
+              <Icon src={iconChevronDown} size={12} />
+              <select
+                className={styles.scopeSelect}
+                aria-label="How long it lasts"
+                value={scope}
+                onChange={(event) => setScope(event.target.value)}
+              >
+                {offered.map((choice) => (
+                  <option key={choice.answer} value={choice.answer}>
+                    {choice.label}
+                  </option>
+                ))}
+              </select>
+            </label>
+          )}
+          <p className={styles.note}>{note}</p>
+          {look === 'question' && decision.multiple && picked.length > 0 && (
+            <Button onClick={() => onAnswer(picked.join(', '))}>Answer</Button>
+          )}
+          {permission && (
+            <>
+              {otherAnswers(decision).map((option) => (
+                <Button
+                  key={option.label}
+                  look="ghost"
+                  title={option.description ?? undefined}
+                  onClick={() => onAnswer(option.label)}
+                >
+                  {option.label === PERMISSION.everything ? 'Bypass all permissions' : option.label}
+                </Button>
               ))}
-            </select>
-          </label>
-        )}
-        {(look === 'scoped' || look === 'once') && (
-          <>
-            {otherAnswers(decision).map((option) => (
+              <Button look="ghost" onClick={() => onAnswer(PERMISSION.no)}>
+                Don’t allow
+              </Button>
+              <Button onClick={() => onAnswer(look === 'once' ? PERMISSION.once : scope)}>
+                {look === 'once' ? 'Allow once' : 'Allow'}
+              </Button>
+            </>
+          )}
+          {look === 'spend' &&
+            decision.options.toReversed().map((option, index) => (
               <Button
                 key={option.label}
-                look="ghost"
-                title={option.description ?? undefined}
+                look={index === 0 ? 'ghost' : 'primary'}
                 onClick={() => onAnswer(option.label)}
               >
-                {option.label === PERMISSION.everything ? 'Bypass all permissions' : option.label}
+                {option.label}
               </Button>
             ))}
-            <Button look="ghost" onClick={() => onAnswer(PERMISSION.no)}>
-              Don’t allow
-            </Button>
-            <Button onClick={() => onAnswer(look === 'once' ? PERMISSION.once : scope)}>
-              {look === 'once' ? 'Allow once' : 'Allow'}
-            </Button>
-          </>
-        )}
-        {look === 'spend' &&
-          decision.options.toReversed().map((option, index) => (
-            <Button key={option.label} look={index === 0 ? 'ghost' : 'primary'} onClick={() => onAnswer(option.label)}>
-              {option.label}
-            </Button>
-          ))}
-      </div>
+        </div>
+      )}
+
+      <OwnAnswer hint={ownAnswerHint(decision)} onAnswer={onAnswer} />
     </section>
+  )
+}
+
+/** The answer of the user in their own words, in the card, so that they see that they can write one. */
+function OwnAnswer({ hint, onAnswer }: { hint: string; onAnswer: (answer: string) => void }) {
+  const [words, setWords] = useState('')
+  const send = () => {
+    if (!words.trim()) return
+    onAnswer(words.trim())
+    setWords('')
+  }
+  return (
+    <form
+      className={styles.own}
+      onSubmit={(event) => {
+        event.preventDefault()
+        send()
+      }}
+    >
+      <textarea
+        className={styles.ownField}
+        data-composer
+        rows={1}
+        placeholder={hint}
+        aria-label={hint}
+        value={words}
+        onChange={(event) => setWords(event.target.value)}
+        onKeyDown={(event) => {
+          if (event.key !== 'Enter' || event.shiftKey || event.nativeEvent.isComposing) return
+          event.preventDefault()
+          send()
+        }}
+      />
+      <button type="submit" className={words.trim() ? styles.ownSend : styles.ownIdle} aria-label="Send this answer">
+        <Icon src={iconArrowUp} size={14} />
+      </button>
+    </form>
   )
 }
