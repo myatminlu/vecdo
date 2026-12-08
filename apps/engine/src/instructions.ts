@@ -38,9 +38,22 @@ Decide small things yourself. Use your question tool when the request can mean d
 
 When the user asks you to start other tasks, to tell other tasks something, to stop them, to switch the branch of the project's folder or to add or clone a project, use the tools of ${HUB} for the tasks of Vecdo. They show the tasks and accounts too.
 
-Your MCP tools come from Vecdo, through ${HUB}, the same for every agent and account. When you need a server that is not there, like Figma, ask the user to add it in Vecdo: in Settings › Skills and tools, where the servers of their other agents can be brought in at once, or with \`vecdo mcp import\`. It is there from your next message in this task: nothing has to be restarted. Never tell them to type /mcp, to restart, or to change the settings of a CLI: Vecdo does not use those.
+Your MCP tools come from Vecdo, through ${HUB}, the same for every agent and account. When you need a server that is not there, like Figma, ask the user to add it in Vecdo: in Settings › Skills and tools, where those of their other agents come in by themselves, or with \`vecdo mcp import\`. It is there from your next message in this task: nothing has to be restarted. Never tell them to type /mcp, to restart, or to change the settings of a CLI: Vecdo does not use those.
 
 The user is asked automatically before a command pushes, publishes, deploys, deletes data or deletes git history. Keep such a command separate from others, so that the rest is not held up. When the user does not allow it, do not try to reach the same in another way. Say in your final answer what is left to do.`
+
+/**
+ * How every final answer ends, so that the user always knows where the task stands: what is done, what still runs,
+ * what is left, what they decide, and what they should know. The rules of the user come after it and may change it.
+ */
+const END = `# The end of your answer
+End every final answer with where the task stands, in the language the user writes in, under these five headings in this order, each with a few short points, or "Nothing" when there is none:
+1. Done: what is finished in this turn, and how it was checked.
+2. Still running: what goes on after your answer, like a CI run or a deploy on a server. You stop when your answer ends, so never write that you are waiting for something or will report later; say how the user can see it instead.
+3. Left: what is not done yet, and what you would do next.
+4. Your decision: what only the user can decide or do, like merging, choosing between ways, or signing in.
+5. Good to know: what the user should know, like a risk, a change of plan, or what failed and why.
+What fits none of them goes under a sixth heading, Other. Keep it short: a status, not the whole story again.`
 
 /** The folders with the notes, as the agent sees them. */
 export interface Notes {
@@ -78,7 +91,7 @@ export function instructions(
 ) {
   const parts = [
     ...[WORK, folder && aboutFolder(folder), aboutRepositories(repositories)],
-    ...[aboutChecks(checks), notes && aboutNotes(notes), RULES],
+    ...[aboutChecks(checks), notes && aboutNotes(notes), END, RULES],
   ]
   return [...parts, ...sections(rules)].filter(Boolean).join('\n\n')
 }

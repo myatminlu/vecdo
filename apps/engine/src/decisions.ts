@@ -186,6 +186,12 @@ export class Decisions {
     const before = this.#store.listDecisions({ status: 'answered', chatId: turn.chatId })
     if (before.some((d) => isSame(d) && d.answer === PERMISSION.forTask)) return { allowed: true }
     const { category, title } = decision
+    // The user allowed everything in this task: only what can lose data is still asked, and money has its own question.
+    if (!ALWAYS_ASKED.has(category) && before.some((d) => d.answer === PERMISSION.everything)) {
+      const text = `You allowed everything in this task, so nobody was asked: ${decision.detail ?? title}`
+      this.#store.append(turn, { type: 'notice', text })
+      return { allowed: true }
+    }
     const projectId = this.#store.projectOf(turn.chatId)
     // Before, "Always" allowed only exactly the same command. Those rules still count.
     const allowed =
@@ -207,7 +213,7 @@ export class Decisions {
     const suggested = canAlways && times >= SUGGEST_AFTER
     const covers = rule === null ? 'this tool' : rule
     const options: DecisionOption[] = Object.values(PERMISSION)
-      .filter((label) => canAlways || label !== PERMISSION.always)
+      .filter((label) => label !== PERMISSION.everything && (canAlways || label !== PERMISSION.always))
       .map((label) =>
         label === PERMISSION.always
           ? {
@@ -219,6 +225,14 @@ export class Decisions {
       )
     // Before "Don't allow", the last one.
     if (extra) options.splice(options.length - 1, 0, { label: extra.label, description: extra.description })
+    if (canAlways) {
+      const everything = {
+        label: PERMISSION.everything,
+        description:
+          'This and every later tool and command of this task, without asking. What can lose data or rewrite the history of git is still asked, and so is spending money.',
+      }
+      options.splice(options.length - 1, 0, everything)
+    }
     const id = randomUUID()
     const answer = await this.#wait(turn, { ...decision, options, multiple: false }, id)
     if (extra && answer === extra.label) {
@@ -230,6 +244,7 @@ export class Decisions {
       return { allowed: true }
     }
     if (answer === PERMISSION.once || answer === PERMISSION.forTask) return { allowed: true }
+    if (answer === PERMISSION.everything && canAlways) return { allowed: true }
     const words = answer === PERMISSION.no ? '' : ` They said: ${answer}`
     return {
       allowed: false,

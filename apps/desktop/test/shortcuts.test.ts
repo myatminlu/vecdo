@@ -1,6 +1,6 @@
 import { expect, test } from 'vitest'
 import type { KeyPress } from '../src/renderer/panel/tools.ts'
-import { repositoryName } from '../src/renderer/shell/plan.ts'
+import { githubRows, repositoryName } from '../src/renderer/shell/plan.ts'
 import { keysOf, shortcutOf } from '../src/renderer/shell/shortcuts.ts'
 
 const press = (key: string, code: string, fields: Partial<KeyPress> = {}): KeyPress => ({
@@ -35,4 +35,28 @@ test('the folder of a clone is named after the repository', () => {
   expect(repositoryName('git@github.com:me/shop.git')).toBe('shop')
   expect(repositoryName('https://github.com/me/shop/')).toBe('shop')
   expect(repositoryName('')).toBe('')
+})
+
+test('the repositories of the GitHub account are found by any words of their name or description', () => {
+  const now = Date.UTC(2026, 11, 8)
+  const repo = (name: string, description: string | null, days: number, secret = false) => ({
+    name,
+    description,
+    private: secret,
+    pushedAt: now - days * 86_400_000,
+    url: `https://github.com/${name}.git`,
+  })
+  const repos = [
+    repo('me/shop', 'The web app of the shop', 1, true),
+    repo('me/shop-api', null, 3),
+    repo('team/docs', null, 20),
+  ]
+  expect(githubRows(repos, '', now).map((row) => [row.name, row.detail])).toEqual([
+    ['me/shop', 'Private · 1d'],
+    ['me/shop-api', '3d'],
+    ['team/docs', '3w'],
+  ])
+  expect(githubRows(repos, 'SHOP', now).map((row) => row.name)).toEqual(['me/shop', 'me/shop-api'])
+  expect(githubRows(repos, 'web shop', now).map((row) => row.name)).toEqual(['me/shop'])
+  expect(githubRows(repos, 'nothing', now)).toEqual([])
 })

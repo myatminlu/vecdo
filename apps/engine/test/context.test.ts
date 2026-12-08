@@ -414,6 +414,17 @@ test('a project can be named after its product, and keeps its rules and notes', 
   })
 })
 
+test('every final answer ends with where the task stands, which the rules of the user can change', async () => {
+  const { task } = await setup()
+  const { say } = await task('Login')
+  const { instructions } = (await say('a')).input
+  const headings = ['1. Done:', '2. Still running:', '3. Left:', '4. Your decision:', '5. Good to know:']
+  for (const heading of headings) expect(instructions).toContain(heading)
+  expect(instructions).toContain('never write that you are waiting for something')
+  // Before the rules of the user, which come last and win.
+  expect(instructions.indexOf('# The end of your answer')).toBeLessThan(instructions.indexOf('# Rules of the user'))
+})
+
 test('after the engine was shut down, the agent hears what may be half done', async () => {
   const { engine, start, task, speaker } = await setup()
   const { chat, say } = await task('Login')

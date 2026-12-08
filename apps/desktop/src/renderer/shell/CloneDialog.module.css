@@ -4,3 +4,76 @@
   align-items: flex-end;
   gap: 8px;
 }
+
+/* The repositories of the user's GitHub account: a search field, then a list that scrolls. */
+.repos {
+  display: flex;
+  flex-direction: column;
+  border: 1px solid var(--line-card);
+  border-radius: 8px;
+  background: var(--bg-code);
+  overflow: hidden;
+}
+
+.search {
+  composes: ui main from "../type.module.css";
+  height: 34px;
+  padding: 0 10px;
+  border: none;
+  border-bottom: 1px solid var(--line-soft);
+  outline: none;
+  background: transparent;
+}
+
+.list {
+  display: flex;
+  flex-direction: column;
+  max-height: 208px;
+  padding: 4px;
+  overflow-y: auto;
+}
+
+.repo {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 30px;
+  padding: 0 8px;
+  border: none;
+  border-radius: 6px;
+  background: transparent;
+  text-align: left;
+}
+
+.repo:hover {
+  background: color-mix(in srgb, var(--bg-control) 60%, transparent);
+}
+
+.repoChosen {
+  composes: repo;
+}
+
+.repoChosen,
+.repoChosen:hover {
+  background: var(--bg-control);
+}
+
+.repoName {
+  composes: ui main cut from "../type.module.css";
+  flex: 1;
+}
+
+.repoDetail {
+  composes: meta quiet from "../type.module.css";
+  flex: none;
+}
+
+.quiet {
+  composes: meta quiet from "../type.module.css";
+  padding: 6px 8px;
+}
+
+.repo:focus-visible {
+  outline: 2px solid var(--line-focus);
+  outline-offset: -2px;
+}

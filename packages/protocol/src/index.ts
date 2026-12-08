@@ -248,6 +248,11 @@ export const PERMISSION = {
   once: 'Allow',
   forTask: 'Allow for this task',
   always: 'Always allow in this project',
+  /**
+   * This, and every later tool and command of the task, in one click. What can lose data, rewrite the history of git or
+   * spend money is still asked.
+   */
+  everything: 'Allow everything in this task',
   no: "Don't allow",
 } as const
 
@@ -822,6 +827,19 @@ export const Project = z.object({
 })
 export type Project = z.infer<typeof Project>
 
+/** A repository that the user's GitHub account can reach, to clone. */
+export const GithubRepo = z.object({
+  /** Like "me/shop". */
+  name: z.string(),
+  private: z.boolean(),
+  /** When it was last pushed to, for the newest first. */
+  pushedAt: z.int(),
+  /** The address to clone it from. */
+  url: z.string(),
+  description: z.string().nullable(),
+})
+export type GithubRepo = z.infer<typeof GithubRepo>
+
 /** A local branch of a repository, for the menu of branches. */
 export const ProjectBranch = z.object({
   name: z.string(),
@@ -1261,6 +1279,12 @@ export const methods = {
     result: Project,
   },
   'project.list': { params: z.object({}), result: z.array(Project) },
+  /**
+   * The repositories that the user's GitHub account can reach, the newest first, to pick one to clone. They come from the
+   * GitHub CLI, \`gh\`, which keeps the sign-in: Vecdo never sees the token. Kept a few minutes, unless \`refresh\`.
+   * \`unauthorized\` when gh is not signed in, \`not_found\` when it is not installed.
+   */
+  'github.repos': { params: z.object({ refresh: z.boolean().optional() }), result: z.array(GithubRepo) },
   /**
    * Gives a project another name, like the name of its product when it has several repositories. Its folder, its notes
    * and its tasks stay as they are.

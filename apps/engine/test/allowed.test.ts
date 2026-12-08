@@ -59,7 +59,13 @@ test('what is always allowed runs without asking in its project, also with other
   const { client, changes, task } = await setup()
   const shop = await task()
   const first = await shop.say('run git push origin main', PERMISSION.always)
-  expect(labels(first.asked)).toEqual(['Allow', 'Allow for this task', 'Always allow in this project', "Don't allow"])
+  expect(labels(first.asked)).toEqual([
+    'Allow',
+    'Allow for this task',
+    'Always allow in this project',
+    'Allow everything in this task',
+    "Don't allow",
+  ])
   expect(first.asked?.options[2]?.description).toBe('Also later in this project: git push to main')
   expect(first.text).toBe('I would run it now: git push origin main')
   const [allowed] = await client.request('allowed.list', { projectId: shop.project.id })
@@ -183,6 +189,26 @@ test('pushing and publishing run without asking once the user turns that off, de
   await client.request('settings.set', { askBefore: { push: false, publish: false, branch: false } })
   expect((await shop.say('run npm publish')).text).toBe('I would run it now: npm publish')
   expect((await shop.say('run git push --force origin main', PERMISSION.no)).asked?.category).toBe('data')
+})
+
+test('everything in a task is allowed in one click, but what can lose data is still asked', async () => {
+  const { client, task } = await setup()
+  const shop = await task()
+  const first = await shop.say('run git push origin main', PERMISSION.everything)
+  expect(first.text).toBe('I would run it now: git push origin main')
+  // Later commands and tools of the same task run without a question, and the chat says why.
+  const later = await shop.say('run npm publish')
+  expect(later.text).toBe('I would run it now: npm publish')
+  expect(later.notices).toEqual(['You allowed everything in this task, so nobody was asked: npm publish'])
+  await client.request('mcp.add', { id: randomUUID(), name: 'notes', command: NOTES })
+  expect((await shop.say('tool notes__add_note {"text": "Ship on Friday"}')).text).toBe('Done')
+  // Deleting is still asked, and only "once" or "for this task" is offered.
+  const forced = await shop.say('run git push --force origin main', PERMISSION.no)
+  expect(forced.asked?.category).toBe('data')
+  expect(labels(forced.asked)).toEqual(['Allow', 'Allow for this task', "Don't allow"])
+  // Another task asks again.
+  const other = await task()
+  expect((await other.say('run git push origin main', PERMISSION.once)).asked?.title).toBe('Push to the server?')
 })
 
 test('a tool that is always allowed is that tool, whatever it is given', async () => {

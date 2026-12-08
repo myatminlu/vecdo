@@ -228,14 +228,21 @@ test('the question about a tool that says it only reads offers to trust its serv
   expect(await say('tool notes__read_notes {}', 'Trust notes')).toBe('The launch colour is teal.')
   const answered = await client.request('decision.list', { status: 'answered' })
   expect(answered.map(({ options }) => options.map(({ label }) => label))).toEqual([
-    ['Allow', 'Allow for this task', 'Always allow in this project', 'Trust notes', "Don't allow"],
+    [
+      'Allow',
+      'Allow for this task',
+      'Always allow in this project',
+      'Trust notes',
+      'Allow everything in this task',
+      "Don't allow",
+    ],
   ])
   expect((await client.request('mcp.list', {}))[0]?.trusted).toBe(true)
   // It reads without asking from now on. A tool that may change something still asks, without that offer.
   expect(await say('tool notes__read_notes {}')).toBe('The launch colour is teal.')
   await say('tool notes__add_note {"text": "Ship"}', PERMISSION.once)
   const labels = (await client.request('decision.list', { status: 'answered' })).map(({ options }) => options.length)
-  expect(labels).toEqual([5, 4])
+  expect(labels).toEqual([6, 5])
 })
 
 test('a server behind a key: the key is in the keychain, not in the database', async () => {

@@ -18,6 +18,7 @@ import { codeOf } from './code.ts'
 import { Context } from './context.ts'
 import { Decider } from './decider.ts'
 import { Decisions } from './decisions.ts'
+import { GitHub } from './github.ts'
 import { type Awake, GoingOn, systemAwake } from './going-on.ts'
 import { type Guard, hostGuard } from './guard.ts'
 import { Hub } from './hub.ts'
@@ -67,6 +68,8 @@ interface Options {
    * look at the servers that were found.
    */
   importTools?: boolean
+  /** The GitHub CLI, which lists the repositories of the user. `gh` by default. */
+  githubCommand?: string[]
 }
 
 /** How often the settings of the CLIs are looked at again for new MCP servers. */
@@ -247,6 +250,7 @@ export async function startEngine(
     ...{ store, context, decisions, decider, runner, workspaces, skills, mcp, importer, terminals, attachments },
     ...{ addAccount, changeAccount, removeAccount, separateAccount },
     service: options.service ?? noService,
+    github: new GitHub(options.githubCommand),
   }
   const server = await startServer(parts, token)
   const info: EngineInfo = { url: server.url, token, pid: process.pid, code: codeOf() }
