@@ -1,4 +1,5 @@
 import { ago, type Chat, type GithubRepo, type Project, searchWords, type Workspace } from '@vecdo/protocol'
+import { dayLabel } from '../decisions/plan.ts'
 
 // What the sidebar shows, from the data of the engine. No React here, so that tests can check it.
 
@@ -65,34 +66,87 @@ export interface SidebarProject {
   count: number
 }
 
-/** How the sidebar orders the projects: the one used last first, by name, or as the user dragged them. */
-export type ProjectSort = 'recent' | 'name' | 'manual'
+/** How the sidebar shows the tasks: under their projects, by day, by what they do, or in one list. */
+export type Grouping = 'project' | 'date' | 'status' | 'none'
 
-export interface ProjectOrder {
+export const GROUPINGS: readonly Grouping[] = ['project', 'date', 'status', 'none']
+
+/** What the sidebar orders by: when it was used last, when it was made, its name, or as the user dragged the projects. */
+export type ProjectSort = 'recent' | 'created' | 'name' | 'manual'
+
+export const SORTS: readonly ProjectSort[] = ['recent', 'created', 'name', 'manual']
+
+/** How the user set up the sidebar, in the menu of its heading. Kept in the window, like the folded projects. */
+export interface SidebarView {
+  group: Grouping
   sort: ProjectSort
-  /** The ids in the order the user dragged them. New projects come first, like in Recent. */
+  /** The other way round: the oldest first, or Z to A. Your own order has no other way round. */
+  reversed: boolean
+  /** The ids of the projects in the order the user dragged them. New projects come first, like in Recent. */
   manual: string[]
+  /** Only the tasks of this project, else of all. */
+  project: string | null
 }
 
-export const RECENT_FIRST: ProjectOrder = { sort: 'recent', manual: [] }
+export const DEFAULT_VIEW: SidebarView = {
+  group: 'project',
+  sort: 'recent',
+  reversed: false,
+  manual: [],
+  project: null,
+}
+
+/** Whether the view is the one Vecdo starts with, for Reset to defaults. The own order of the projects is kept. */
+export const isDefaultView = (view: SidebarView) =>
+  view.group === 'project' && view.sort === 'recent' && !view.reversed && view.project === null
+
+/** The view kept in the window, also one from before there were more ways than an order. Anything else is the default. */
+export function keptView(kept: unknown): SidebarView {
+  if (!kept || typeof kept !== 'object') return DEFAULT_VIEW
+  const view = kept as Partial<Record<keyof SidebarView, unknown>>
+  const one = <T extends string>(value: unknown, all: readonly T[], otherwise: T): T =>
+    all.includes(value as T) ? (value as T) : otherwise
+  return {
+    group: one(view.group, GROUPINGS, 'project'),
+    sort: one(view.sort, SORTS, 'recent'),
+    reversed: view.reversed === true,
+    manual: Array.isArray(view.manual) ? view.manual.filter((id): id is string => typeof id === 'string') : [],
+    project: typeof view.project === 'string' ? view.project : null,
+  }
+}
+
+/** The view as it can be shown: a project that is gone filters nothing any more. */
+export function viewOf(view: SidebarView, projects: Project[]): SidebarView {
+  return view.project && !projects.some(({ id }) => id === view.project) ? { ...view, project: null } : view
+}
 
 /** The projects in the order the user chose for the sidebar. */
-export function orderedProjects(projects: Project[], order: ProjectOrder): Project[] {
-  if (order.sort === 'name') return projects.toSorted((a, b) => a.name.localeCompare(b.name))
-  const recent = recentProjects(projects)
-  if (order.sort === 'recent') return recent
-  const place = (id: string) => order.manual.indexOf(id)
-  const fresh = recent.filter(({ id }) => place(id) === -1)
-  const placed = projects.filter(({ id }) => place(id) !== -1).toSorted((a, b) => place(a.id) - place(b.id))
-  return [...fresh, ...placed]
+export function orderedProjects(
+  projects: Project[],
+  view: Pick<SidebarView, 'sort' | 'reversed' | 'manual'>,
+): Project[] {
+  if (view.sort === 'manual') {
+    const place = (id: string) => view.manual.indexOf(id)
+    const fresh = recentProjects(projects).filter(({ id }) => place(id) === -1)
+    const placed = projects.filter(({ id }) => place(id) !== -1).toSorted((a, b) => place(a.id) - place(b.id))
+    return [...fresh, ...placed]
+  }
+  const sorted =
+    view.sort === 'name'
+      ? projects.toSorted((a, b) => a.name.localeCompare(b.name))
+      : view.sort === 'created'
+        ? projects.toSorted((a, b) => b.createdAt - a.createdAt)
+        : recentProjects(projects)
+  return view.reversed ? sorted.toReversed() : sorted
 }
 
 export function sidebarProjects(
   projects: Project[],
   tasks: Task[],
-  order: ProjectOrder = RECENT_FIRST,
+  view: SidebarView = DEFAULT_VIEW,
 ): SidebarProject[] {
-  return orderedProjects(projects, order).map((project) => {
+  const shown = view.project ? projects.filter(({ id }) => id === view.project) : projects
+  return orderedProjects(shown, view).map((project) => {
     const own = tasks.filter(({ workspace }) => workspace.projectId === project.id)
     return {
       project,
@@ -102,6 +156,63 @@ export function sidebarProjects(
       count: own.length,
     }
   })
+}
+
+/** Tasks under one heading of the sidebar, when they are not under their projects. */
+export interface TaskGroup {
+  key: string
+  /** Like "Today" or "Working". None for the one list of all tasks. */
+  name: string | null
+  tasks: Task[]
+}
+
+/** The headings by what the tasks do, in this order. Those that wait for the user are in the Decision Box. */
+const STATUS_GROUPS: { name: string; statuses: Chat['status'][] }[] = [
+  { name: 'Working', statuses: ['running'] },
+  { name: 'Stopped by a problem', statuses: ['failed'] },
+  { name: 'Done', statuses: ['finished'] },
+  { name: 'Stopped', statuses: ['stopped', 'interrupted'] },
+  { name: 'Not started', statuses: ['new'] },
+]
+
+/** The order of the tasks under a heading. Your own order is for projects: tasks go by when they did something. */
+function taskOrder(view: Pick<SidebarView, 'sort' | 'reversed'>): (a: Task, b: Task) => number {
+  const by =
+    view.sort === 'name'
+      ? (a: Task, b: Task) => a.chat.title.localeCompare(b.chat.title)
+      : view.sort === 'created'
+        ? (a: Task, b: Task) => b.workspace.createdAt - a.workspace.createdAt
+        : (a: Task, b: Task) => b.chat.updatedAt - a.chat.updatedAt
+  return view.reversed && view.sort !== 'manual' ? (a, b) => by(b, a) : by
+}
+
+/**
+ * The tasks of the sidebar when they are not under their projects: by the day they last did something (or were made,
+ * when they are sorted so), by what they do, or in one list. Those that wait for the user are in the Decision Box.
+ */
+export function taskGroups(tasks: Task[], view: SidebarView, now = Date.now()): TaskGroup[] {
+  const shown = tasks.filter(
+    ({ chat, workspace }) => chat.status !== 'waiting' && (!view.project || workspace.projectId === view.project),
+  )
+  const order = taskOrder(view)
+  if (view.group === 'status')
+    return STATUS_GROUPS.flatMap(({ name, statuses }) => {
+      const own = shown.filter(({ chat }) => statuses.includes(chat.status))
+      return own.length > 0 ? [{ key: name, name, tasks: own.toSorted(order) }] : []
+    })
+  if (view.group === 'date') {
+    const at = (task: Task) => (view.sort === 'created' ? task.workspace.createdAt : task.chat.updatedAt)
+    const oldestFirst = view.reversed && (view.sort === 'recent' || view.sort === 'created')
+    const days: TaskGroup[] = []
+    for (const task of shown.toSorted((a, b) => (oldestFirst ? at(a) - at(b) : at(b) - at(a)))) {
+      const day = dayLabel(at(task), now)
+      const last = days.at(-1)
+      if (last?.key === day) last.tasks.push(task)
+      else days.push({ key: day, name: day, tasks: [task] })
+    }
+    return days.map((day) => ({ ...day, tasks: day.tasks.toSorted(order) }))
+  }
+  return shown.length > 0 ? [{ key: 'all', name: null, tasks: shown.toSorted(order) }] : []
 }
 
 /** Whether a task shows its time as running: its agent works, or it waits for the engine to go on. */

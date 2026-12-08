@@ -1,10 +1,12 @@
-import { ago } from '@vecdo/protocol'
+import { ago, type Project } from '@vecdo/protocol'
 import { useRef, useState } from 'react'
 import dotWaiting from '../assets/dot-waiting.svg'
 import iconChart from '../assets/icon-chart.svg'
 import iconChevronDown from '../assets/icon-chevron-down.svg'
 import iconChevronRight from '../assets/icon-chevron-right.svg'
+import iconClose from '../assets/icon-close-12.svg'
 import iconDisclosure from '../assets/icon-disclosure.svg'
+import iconFilter from '../assets/icon-filter-14.svg'
 import iconFolder from '../assets/icon-folder.svg'
 import iconFolderPlus from '../assets/icon-folder-plus.svg'
 import iconInbox from '../assets/icon-inbox.svg'
@@ -14,22 +16,29 @@ import iconRepository from '../assets/icon-repository.svg'
 import iconSearch from '../assets/icon-search.svg'
 import iconSettings from '../assets/icon-settings.svg'
 import iconSkills from '../assets/icon-skills.svg'
-import iconSort from '../assets/icon-sort-14.svg'
 import iconUsers from '../assets/icon-users.svg'
-import { Menu } from '../parts/Menu.tsx'
+import { Menu, type MenuSection } from '../parts/Menu.tsx'
 import { Icon } from '../parts/parts.tsx'
 import { useSortable } from '../parts/sortable.ts'
 import type { EngineData } from '../state/engine-state.ts'
 import {
+  DEFAULT_VIEW,
   decisionBox,
+  type Grouping,
+  isDefaultView,
   isRunning,
-  type ProjectOrder,
+  keptView,
+  orderedProjects,
   type ProjectSort,
-  RECENT_FIRST,
   type Route,
+  recentProjects,
   type SidebarProject,
+  type SidebarView,
+  SORTS,
   sidebarProjects,
   type Task,
+  taskGroups,
+  viewOf,
 } from './plan.ts'
 import styles from './Sidebar.module.css'
 
@@ -38,26 +47,28 @@ const LATER = 'Comes later'
 /** The projects whose tasks the user has folded away, kept in this window between starts. */
 const CLOSED_KEY = 'vecdo.sidebar.closed'
 
-/** How the user orders the projects, kept in this window like the folded ones. */
+/** How the user groups, sorts and filters the sidebar, kept in this window like the folded projects. */
+const VIEW_KEY = 'vecdo.sidebar.view'
+/** Where only the order of the projects was kept, before the sidebar could be grouped and filtered too. */
 const ORDER_KEY = 'vecdo.sidebar.order'
 
-function readOrder(): ProjectOrder {
+function readView(): SidebarView {
   try {
-    const kept = JSON.parse(localStorage.getItem(ORDER_KEY) ?? 'null') as Partial<ProjectOrder> | null
-    const sort: ProjectSort = kept?.sort === 'name' || kept?.sort === 'manual' ? kept.sort : 'recent'
-    const manual = Array.isArray(kept?.manual) ? kept.manual.filter((id) => typeof id === 'string') : []
-    return { sort, manual }
+    return keptView(JSON.parse(localStorage.getItem(VIEW_KEY) ?? localStorage.getItem(ORDER_KEY) ?? 'null'))
   } catch {
-    return RECENT_FIRST
+    return DEFAULT_VIEW
   }
 }
 
-/** The ways to order the projects, in the menu of the Projects heading. */
-const SORTS: { sort: ProjectSort; name: string }[] = [
-  { sort: 'recent', name: 'Used last first' },
-  { sort: 'name', name: 'By name' },
-  { sort: 'manual', name: 'As I drag them' },
-]
+const GROUP_NAMES: Record<Grouping, string> = { project: 'Project', date: 'Date', status: 'Status', none: 'None' }
+const SORT_NAMES: Record<ProjectSort, string> = {
+  recent: 'Last used',
+  created: 'Date created',
+  name: 'Name',
+  manual: 'Your order',
+}
+/** The two ways round of an order, in the words that fit it. */
+const directions = (sort: ProjectSort) => (sort === 'name' ? ['A to Z', 'Z to A'] : ['Newest first', 'Oldest first'])
 
 function readClosed(): Set<string> {
   try {
@@ -92,20 +103,24 @@ export function Sidebar({
 }) {
   const [closed, setClosed] = useState(readClosed)
   const [projectsOpen, setProjectsOpen] = useState(true)
-  const [order, setOrder] = useState(readOrder)
-  const [sorting, setSorting] = useState(false)
-  const sortButton = useRef<HTMLButtonElement>(null)
+  const [kept, setKept] = useState(readView)
+  const [viewing, setViewing] = useState(false)
+  const viewButton = useRef<HTMLButtonElement>(null)
   const waiting = decisionBox(tasks)
-  const projects = sidebarProjects(data.projects, tasks, order)
-  const keepOrder = (next: ProjectOrder) => {
-    setOrder(next)
-    localStorage.setItem(ORDER_KEY, JSON.stringify(next))
+  const view = viewOf(kept, data.projects)
+  const byProject = view.group === 'project'
+  const projects = sidebarProjects(data.projects, tasks, view)
+  const groups = byProject ? [] : taskGroups(tasks, view)
+  const filtered = data.projects.find(({ id }) => id === view.project) ?? null
+  const keepView = (next: SidebarView) => {
+    setKept(next)
+    localStorage.setItem(VIEW_KEY, JSON.stringify(next))
   }
   // Dragging a project puts the projects in the user's own order.
   const sortable = useSortable({
     axis: 'y',
     keys: projects.map(({ project }) => project.id),
-    onMove: (manual) => keepOrder({ sort: 'manual', manual }),
+    onMove: (manual) => keepView({ ...view, sort: 'manual', reversed: false, manual }),
   })
   const tools = data.skills && data.skills.length + data.servers.reduce((sum, s) => sum + s.tools.length, 0)
   const selected = route.kind === 'task' ? route.workspaceId : null
@@ -209,31 +224,44 @@ export function Sidebar({
           ))}
         </section>
 
-        <section className={styles.projects} aria-label="Projects">
+        <section className={styles.projects} aria-label={byProject ? 'Projects' : 'Tasks'}>
           <div className={styles.projectsHeader}>
             <button
               type="button"
               className={`${styles.disclosure} ${projectsOpen ? '' : styles.folded}`}
               aria-expanded={projectsOpen}
-              aria-label="Projects"
+              aria-label={byProject ? 'Projects' : 'Tasks'}
               onClick={() => setProjectsOpen(!projectsOpen)}
             >
               <Icon src={iconDisclosure} size={12} />
             </button>
-            <span className={styles.quiet}>Projects</span>
-            <span className={styles.quiet}>{data.projects.length}</span>
+            <span className={styles.quiet}>{byProject ? 'Projects' : 'Tasks'}</span>
+            <span className={styles.quiet}>
+              {byProject ? projects.length : groups.reduce((sum, group) => sum + group.tasks.length, 0)}
+            </span>
+            {filtered && (
+              <button
+                type="button"
+                className={styles.filter}
+                title="Show all projects again"
+                onClick={() => keepView({ ...view, project: null })}
+              >
+                <span className={styles.filterName}>{filtered.name}</span>
+                <Icon src={iconClose} size={12} />
+              </button>
+            )}
             <span className={styles.space} />
             <button
-              ref={sortButton}
+              ref={viewButton}
               type="button"
               className={styles.iconButton}
-              aria-label="Order of the projects"
+              aria-label="Group, sort and filter"
               aria-haspopup="menu"
-              aria-expanded={sorting}
-              title="Order of the projects"
-              onClick={() => setSorting(!sorting)}
+              aria-expanded={viewing}
+              title="Group, sort and filter"
+              onClick={() => setViewing(!viewing)}
             >
-              <Icon src={iconSort} size={14} />
+              <Icon src={iconFilter} size={14} />
             </button>
             <button
               type="button"
@@ -245,33 +273,19 @@ export function Sidebar({
               <Icon src={iconFolderPlus} />
             </button>
           </div>
-          {sorting && (
+          {viewing && (
             <Menu
-              anchor={sortButton}
+              anchor={viewButton}
               align="right"
-              sections={[
-                {
-                  key: 'sort',
-                  heading: 'Order of the projects',
-                  searched: false,
-                  rows: SORTS.map(({ sort, name }) => ({
-                    key: sort,
-                    icon: iconSort,
-                    name,
-                    selected: order.sort === sort,
-                    onPick: () =>
-                      keepOrder({
-                        sort,
-                        // Starting the own order from what is shown now, until the user drags.
-                        manual: sort === 'manual' && order.manual.length === 0 ? sortable.order : order.manual,
-                      }),
-                  })),
-                },
-              ]}
-              onClose={() => setSorting(false)}
+              width={248}
+              sections={viewMenu(view, data.projects, keepView, () => {
+                if (viewButton.current) onAddProject(viewButton.current)
+              })}
+              onClose={() => setViewing(false)}
             />
           )}
           {projectsOpen &&
+            byProject &&
             sortable.order.flatMap((id) => {
               const item = projects.find(({ project }) => project.id === id)
               if (!item) return []
@@ -293,6 +307,27 @@ export function Sidebar({
                 </div>,
               ]
             })}
+          {projectsOpen &&
+            !byProject &&
+            groups.map((group) => (
+              <div key={group.key} className={styles.group}>
+                {group.name && <p className={styles.groupName}>{group.name}</p>}
+                {group.tasks.map((task) => (
+                  <TaskRow
+                    key={task.workspace.id}
+                    task={task}
+                    project={
+                      filtered ? null : (data.projects.find(({ id }) => id === task.workspace.projectId)?.name ?? null)
+                    }
+                    selected={selected === task.workspace.id}
+                    onRoute={onRoute}
+                  />
+                ))}
+              </div>
+            ))}
+          {projectsOpen && !byProject && groups.length === 0 && (
+            <p className={styles.noTasks}>{filtered ? `No tasks in ${filtered.name} yet` : 'No tasks yet'}</p>
+          )}
         </section>
       </div>
 
@@ -378,25 +413,188 @@ function ProjectRows({
       )}
       {open && tasks.length > 0 && (
         <div className={styles.tasks}>
-          {tasks.map(({ workspace, chat }) => (
-            <button
-              key={workspace.id}
-              type="button"
-              title={chat.title}
-              className={`${styles.task} ${selected === workspace.id ? styles.selectedTask : ''}`}
-              onClick={() => onRoute({ kind: 'task', workspaceId: workspace.id })}
-            >
-              <span
-                className={
-                  chat.status === 'waiting' ? styles.dotWaiting : isRunning(chat) ? styles.dotRunning : styles.dotNone
-                }
-              />
-              <span className={styles.taskTitle}>{chat.title}</span>
-              <span className={isRunning(chat) ? styles.running : styles.time}>{ago(chat.updatedAt)}</span>
-            </button>
+          {tasks.map((task) => (
+            <TaskRow
+              key={task.workspace.id}
+              task={task}
+              project={null}
+              selected={selected === task.workspace.id}
+              onRoute={onRoute}
+            />
           ))}
         </div>
       )}
     </div>
   )
+}
+
+/**
+ * Sidebar / Task of the design: a dot while it runs or waits, its title, and when it last did something. Under a heading
+ * of all projects, the name of its project is under its title.
+ */
+function TaskRow({
+  task: { workspace, chat },
+  project,
+  selected,
+  onRoute,
+}: {
+  task: Task
+  project: string | null
+  selected: boolean
+  onRoute: (route: Route) => void
+}) {
+  return (
+    <button
+      type="button"
+      title={project ? `${chat.title}\n${project}` : chat.title}
+      className={`${styles.task} ${project ? styles.taskOfProject : ''} ${selected ? styles.selectedTask : ''}`}
+      onClick={() => onRoute({ kind: 'task', workspaceId: workspace.id })}
+    >
+      <span
+        className={chat.status === 'waiting' ? styles.dotWaiting : isRunning(chat) ? styles.dotRunning : styles.dotNone}
+      />
+      <span className={styles.taskText}>
+        <span className={styles.taskTitle}>{chat.title}</span>
+        {project && <span className={styles.taskProject}>{project}</span>}
+      </span>
+      <span className={isRunning(chat) ? styles.running : styles.time}>{ago(chat.updatedAt)}</span>
+    </button>
+  )
+}
+
+/**
+ * The menu of the heading, like the sidebars of Claude and Conductor: Group by, Sort by and Filter by project open a
+ * menu beside it with a check at what is chosen, then New project and Reset to defaults.
+ */
+function viewMenu(
+  view: SidebarView,
+  projects: Project[],
+  keep: (view: SidebarView) => void,
+  onAddProject: () => void,
+): MenuSection[] {
+  const byProject = view.group === 'project'
+  // Your own order is one of projects: tasks under other headings go by when they did something then.
+  const sort = !byProject && view.sort === 'manual' ? 'recent' : view.sort
+  const sorts = byProject ? SORTS : SORTS.filter((s) => s !== 'manual')
+  const group = (group: Grouping) => ({
+    key: group,
+    name: GROUP_NAMES[group],
+    selected: view.group === group,
+    onPick: () => keep({ ...view, group }),
+  })
+  const filtered = projects.find(({ id }) => id === view.project)
+  return [
+    {
+      key: 'view',
+      searched: false,
+      rows: [
+        {
+          key: 'group',
+          name: 'Group by',
+          detail: GROUP_NAMES[view.group],
+          opens: {
+            width: 180,
+            sections: [
+              { key: 'groups', searched: false, rows: (['project', 'date', 'status'] as const).map(group) },
+              { key: 'none', searched: false, rows: [group('none')] },
+            ],
+          },
+        },
+        {
+          key: 'sort',
+          name: 'Sort by',
+          detail: SORT_NAMES[sort],
+          opens: {
+            width: 190,
+            sections: [
+              {
+                key: 'sorts',
+                searched: false,
+                rows: sorts.map((next) => ({
+                  key: next,
+                  name: SORT_NAMES[next],
+                  selected: sort === next,
+                  onPick: () =>
+                    keep({
+                      ...view,
+                      sort: next,
+                      // A new order starts the usual way round; your own one from what is shown now.
+                      reversed: false,
+                      manual:
+                        next === 'manual' && view.manual.length === 0
+                          ? orderedProjects(projects, view).map(({ id }) => id)
+                          : view.manual,
+                    }),
+                })),
+              },
+              ...(sort === 'manual'
+                ? []
+                : [
+                    {
+                      key: 'direction',
+                      searched: false,
+                      rows: directions(sort).map((name, index) => ({
+                        key: name,
+                        name,
+                        selected: view.reversed === (index === 1),
+                        onPick: () => keep({ ...view, reversed: index === 1 }),
+                      })),
+                    },
+                  ]),
+            ],
+          },
+        },
+        {
+          key: 'filter',
+          name: 'Filter by project',
+          detail: filtered?.name ?? 'All',
+          opens: {
+            width: 240,
+            search: 'Search projects',
+            sections: [
+              {
+                key: 'all',
+                searched: false,
+                rows: [
+                  {
+                    key: 'all',
+                    name: 'All projects',
+                    selected: !filtered,
+                    onPick: () => keep({ ...view, project: null }),
+                  },
+                ],
+              },
+              {
+                key: 'projects',
+                searched: true,
+                rows: recentProjects(projects).map((project) => ({
+                  key: project.id,
+                  name: project.name,
+                  selected: filtered?.id === project.id,
+                  onPick: () => keep({ ...view, project: project.id }),
+                })),
+              },
+            ],
+          },
+        },
+      ],
+    },
+    {
+      key: 'add',
+      searched: false,
+      rows: [{ key: 'project', icon: iconFolderPlus, name: 'New project', onPick: onAddProject }],
+    },
+    {
+      key: 'reset',
+      searched: false,
+      rows: [
+        {
+          key: 'reset',
+          name: 'Reset to defaults',
+          disabled: isDefaultView(view),
+          onPick: () => keep({ ...DEFAULT_VIEW, manual: view.manual }),
+        },
+      ],
+    },
+  ]
 }

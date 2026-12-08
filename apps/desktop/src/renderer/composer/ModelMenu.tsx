@@ -1,5 +1,5 @@
 import { type Account, EFFORT_NAMES, type Effort, FAMILY_NAMES, type Family, type Settings } from '@vecdo/protocol'
-import { type KeyboardEvent, type RefObject, useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { type KeyboardEvent, type RefObject, useEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import iconCheck from '../assets/icon-check-16.svg'
 import iconDrag from '../assets/icon-drag.svg'
@@ -10,7 +10,7 @@ import modelAntigravity from '../assets/model-antigravity.svg'
 import modelClaude from '../assets/model-claude.svg'
 import modelCodex from '../assets/model-codex.svg'
 import { Icon, Tile } from '../parts/parts.tsx'
-import { GAP, MARGIN, usePlacement } from '../parts/placement.ts'
+import { MARGIN, usePlacement, useSidePlacement } from '../parts/placement.ts'
 import { useSortable } from '../parts/sortable.ts'
 import {
   accountGroups,
@@ -92,9 +92,10 @@ export function ModelMenu({
       setSideFocus(false)
     }, HOVER_MS)
   }
+  // A click opens it also when the pointer has just opened it by resting on the row, and does not close it again.
   const open = (which: SideName | null) => {
     clearTimeout(hover.current)
-    setSide(side === which ? null : which)
+    setSide(which)
     setSideFocus(true)
   }
   useEffect(() => () => clearTimeout(hover.current), [])
@@ -382,30 +383,15 @@ function Side({
   children: React.ReactNode
 }) {
   const side = useRef<HTMLDivElement>(null)
-  const [place, setPlace] = useState<{ top: number; left: number } | null>(null)
+  const place = useSidePlacement(beside, row, side, 'last')
   const maxHeight = Math.min(tall ? MOST_SIDE_HEIGHT : Number.POSITIVE_INFINITY, window.innerHeight - 2 * MARGIN)
-  // Measured once when it opens: a search in it keeps its place.
-  useLayoutEffect(() => {
-    const menu = beside.current?.getBoundingClientRect()
-    const opener = row.current?.getBoundingClientRect()
-    const height = side.current?.offsetHeight ?? 0
-    if (!menu || !opener) return
-    const right = menu.right + GAP
-    const left = right + width + MARGIN > window.innerWidth ? menu.left - GAP - width : right
-    const top = Math.max(MARGIN, Math.min(opener.bottom + 8 - height, window.innerHeight - MARGIN - height))
-    setPlace({ top, left })
-  }, [beside, row, width])
   return (
     <div
       ref={side}
       data-model-menu
       className={`${styles.side} ${tall ? styles.tall : ''}`}
-      data-popup={place ? 'side' : undefined}
-      style={
-        place
-          ? { top: place.top, left: place.left, width, maxHeight }
-          : { opacity: 0, pointerEvents: 'none', width, maxHeight }
-      }
+      {...place}
+      style={{ ...place.style, width, maxHeight }}
       role="menu"
     >
       {children}
@@ -447,6 +433,11 @@ function ModelList({
   const [words, setWords] = useState('')
   const [highlighted, setHighlighted] = useState(-1)
   const list = useRef<HTMLDivElement>(null)
+  const field = useRef<HTMLInputElement>(null)
+  // Opened by the pointer resting on its row, and then clicked: the keys go to it now.
+  useEffect(() => {
+    if (focus) field.current?.focus()
+  }, [focus])
   const wanted = words.trim().toLowerCase()
   const found = wanted ? models.filter((m) => findsModel(m, wanted, FAMILY_NAMES[m.family])) : models
   const firstOlder = found.findIndex(({ model }) => model.older)
@@ -474,6 +465,7 @@ function ModelList({
       <label className={`${styles.search} ${wanted ? styles.typed : ''}`}>
         <Icon src={iconSearch} size={14} />
         <input
+          ref={field}
           className={styles.searchInput}
           placeholder="Search models"
           aria-label="Search the models of the account"

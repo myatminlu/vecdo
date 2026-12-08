@@ -1,22 +1,28 @@
-import { type KeyboardEvent, type RefObject, useEffect, useRef, useState } from 'react'
+import { type CSSProperties, type KeyboardEvent, type RefObject, useEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import iconCheck from '../assets/icon-check-16.svg'
+import iconNext from '../assets/icon-next.svg'
 import iconSearch from '../assets/icon-search-14.svg'
 import styles from './Menu.module.css'
 import { Icon } from './parts.tsx'
-import { usePlacement } from './placement.ts'
+import { usePlacement, useSidePlacement } from './placement.ts'
 
 /** A row of a menu: Menu / Place of the design. */
 export interface MenuRow {
   key: string
-  icon: string
+  /** Rows of choices, like those of Sort by in the sidebar, have none. */
+  icon?: string
   name: string
-  /** Quiet, on the right, like the branch of a repository or "No git". */
+  /** Quiet, on the right, like the branch of a repository, "No git", or what a row that opens a menu is set to now. */
   detail?: string
   selected?: boolean
   /** A row that is turned on and off, like one of several choices: the menu stays open after it. */
   toggles?: boolean
-  onPick: () => void
+  /** Seen, but it does nothing now, like Reset to defaults while nothing was changed. */
+  disabled?: boolean
+  /** Opens a menu beside this one, with a chevron, instead of doing something. */
+  opens?: SideMenu
+  onPick?: () => void
 }
 
 export interface MenuSection {
@@ -29,16 +35,30 @@ export interface MenuSection {
   note?: string
 }
 
+/** A menu beside another one, like Sort by of the sidebar: rows of choices, with a search for a long list. */
+export interface SideMenu {
+  sections: MenuSection[]
+  /** The words in its empty search field. Without them there is no search. */
+  search?: string
+  /** 200 when not given. */
+  width?: number
+}
+
+/** How long the pointer rests on a row before its menu opens, so that passing over it on the way opens nothing. */
+const HOVER_MS = 120
+
 /**
  * A menu next to a button, like the folders and branches under the composer: a search field, then sections of rows with
- * a line between them. It opens below the button, or above it at the bottom of the window. The arrow keys and Enter
- * choose, Escape and a click elsewhere close it.
+ * a line between them. It opens below the button, or above it at the bottom of the window. A row with a chevron opens a
+ * menu beside it, when it is clicked, chosen with the keys, or when the pointer rests on it. The arrow keys and Enter
+ * choose, the right and left arrows go into the menu beside it and back, Escape and a click elsewhere close it.
  */
 export function Menu({
   anchor,
   align = 'left',
   search,
   sections,
+  width,
   onClose,
 }: {
   anchor: RefObject<HTMLElement | null>
@@ -47,26 +67,186 @@ export function Menu({
   /** The words in the empty search field. Without them there is no search, like for a few actions. */
   search?: string
   sections: MenuSection[]
+  /** 300 when not given, like the menus of folders and branches. */
+  width?: number
   onClose: () => void
 }) {
   const menu = useRef<HTMLDivElement>(null)
-  const [words, setWords] = useState('')
-  /** The row under the pointer or chosen with the keys. None at first, like in the design; a search picks its first row. */
-  const [highlighted, setHighlighted] = useState(-1)
-  // Without a search the menu itself takes the keys, for the arrows.
-  // biome-ignore lint/correctness/useExhaustiveDependencies: only when it opens
-  useEffect(() => {
-    if (search === undefined) menu.current?.focus()
-  }, [])
+  const sideBox = useRef<HTMLDivElement>(null)
+  /**
+   * The row whose menu is open beside this one. `focus`: the keys go into it, after a click or a key. `keys`: it was
+   * opened with a key, so that its chosen row is lit for the arrows; a click leaves that to the pointer.
+   */
+  const [side, setSide] = useState<{ key: string; focus: boolean; keys: boolean } | null>(null)
+  const openers = useRef(new Map<string, HTMLElement>())
+  const hover = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
+  useEffect(() => () => clearTimeout(hover.current), [])
 
   useEffect(() => {
     const outside = (event: MouseEvent) => {
       const target = event.target as Node
-      if (!menu.current?.contains(target) && !anchor.current?.contains(target)) onClose()
+      const inside = [menu, sideBox, anchor].some((box) => box.current?.contains(target))
+      if (!inside) onClose()
     }
     document.addEventListener('mousedown', outside)
     return () => document.removeEventListener('mousedown', outside)
   }, [anchor, onClose])
+
+  // Measured again when rows come, like branches that are still being looked for.
+  const placement = usePlacement(anchor, menu, {
+    align,
+    content: sections.map((section) => `${section.rows.length}${section.note ?? ''}`).join(),
+  })
+
+  /** Opens the menu of a row after the pointer has rested on it a moment, or closes the open one (`null`). */
+  const rest = (key: string | null) => {
+    clearTimeout(hover.current)
+    hover.current = setTimeout(() => setSide(key ? { key, focus: false, keys: false } : null), HOVER_MS)
+  }
+  const open = (key: string, keys: boolean) => {
+    clearTimeout(hover.current)
+    setSide({ key, focus: true, keys })
+  }
+  const back = () => {
+    setSide(null)
+    const field = menu.current?.querySelector('input')
+    if (field) field.focus()
+    else menu.current?.focus()
+  }
+  const opened = side && sections.flatMap((section) => section.rows).find((row) => row.key === side.key)
+
+  return createPortal(
+    <>
+      <Panel
+        box={menu}
+        place={placement}
+        width={width}
+        search={search}
+        sections={sections}
+        focusFirst={false}
+        opened={side?.key ?? null}
+        openers={openers.current}
+        onOpen={open}
+        onRest={rest}
+        onEscape={() => (side ? setSide(null) : onClose())}
+        onClose={onClose}
+      />
+      {opened?.opens && (
+        <Side
+          key={opened.key}
+          beside={menu}
+          box={sideBox}
+          opener={openers.current.get(opened.key) ?? null}
+          menu={opened.opens}
+          focus={side?.focus ?? false}
+          keys={side?.keys ?? false}
+          onEnter={() => clearTimeout(hover.current)}
+          onBack={back}
+          onClose={onClose}
+        />
+      )}
+    </>,
+    document.body,
+  )
+}
+
+/** The menu beside the main one, its first row level with the row that opened it. */
+function Side({
+  beside,
+  box,
+  opener,
+  menu,
+  focus,
+  keys,
+  onEnter,
+  onBack,
+  onClose,
+}: {
+  beside: RefObject<HTMLElement | null>
+  box: RefObject<HTMLDivElement | null>
+  opener: HTMLElement | null
+  menu: SideMenu
+  /** Opened with a click or a key: the keys go into it. Only the pointer resting on its row leaves them where they are. */
+  focus: boolean
+  /** Opened with a key: its chosen row is lit, for the arrows. */
+  keys: boolean
+  onEnter: () => void
+  onBack: () => void
+  onClose: () => void
+}) {
+  const place = useSidePlacement(beside, opener, box)
+  // biome-ignore lint/correctness/useExhaustiveDependencies: only when it opens
+  useEffect(() => {
+    if (focus && menu.search === undefined) box.current?.focus()
+  }, [])
+  return (
+    <Panel
+      box={box}
+      place={place}
+      width={menu.width ?? 200}
+      search={menu.search}
+      sections={menu.sections}
+      focusFirst={keys}
+      autoFocus={focus}
+      onEnter={onEnter}
+      onBack={onBack}
+      onEscape={onBack}
+      onClose={onClose}
+    />
+  )
+}
+
+/** The box of a menu with its search and its rows, which takes the keys while the focus is in it. */
+function Panel({
+  box,
+  place,
+  width,
+  search,
+  sections,
+  focusFirst,
+  autoFocus = true,
+  opened = null,
+  openers,
+  onOpen,
+  onRest,
+  onEnter,
+  onBack,
+  onEscape,
+  onClose,
+}: {
+  box: RefObject<HTMLDivElement | null>
+  place: { style: CSSProperties; 'data-popup'?: string }
+  width?: number
+  search?: string
+  sections: MenuSection[]
+  /** Starts on its chosen row, else its first, as when it was opened with the keys. */
+  focusFirst: boolean
+  autoFocus?: boolean
+  /** The row whose menu is open beside it, which looks chosen meanwhile. */
+  opened?: string | null
+  openers?: Map<string, HTMLElement>
+  /** `keys`: opened with a key rather than a click. */
+  onOpen?: (key: string, keys: boolean) => void
+  onRest?: (key: string | null) => void
+  onEnter?: () => void
+  /** Back to the menu it is beside, with the left arrow. */
+  onBack?: () => void
+  onEscape: () => void
+  onClose: () => void
+}) {
+  const [words, setWords] = useState('')
+  const all = sections.flatMap((section) => section.rows)
+  /** The row under the pointer or chosen with the keys. None at first, like in the design; a search picks its first row. */
+  const [highlighted, setHighlighted] = useState(() => {
+    if (!focusFirst) return -1
+    const chosen = all.findIndex((row) => row.selected && !row.disabled)
+    return chosen === -1 ? all.findIndex((row) => !row.disabled) : chosen
+  })
+  // Without a search the menu itself takes the keys, for the arrows.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: only when it opens
+  useEffect(() => {
+    if (search === undefined && autoFocus && !onBack) box.current?.focus()
+  }, [])
 
   const wanted = words.trim().toLowerCase()
   const shown = sections
@@ -79,35 +259,57 @@ export function Menu({
   const nothing = wanted !== '' && !shown.some((section) => section.searched && section.rows.length > 0)
   const rows = shown.flatMap((section) => section.rows)
   const at = Math.min(highlighted, rows.length - 1)
-  // Measured again when rows come, like branches that are still being looked for.
-  const placement = usePlacement(anchor, menu, {
-    align,
-    content: sections.map((section) => `${section.rows.length}${section.note ?? ''}`).join(),
-  })
 
-  const pick = (row: MenuRow | undefined) => {
-    if (!row) return
-    row.onPick()
+  const pick = (row: MenuRow | undefined, keys = false) => {
+    if (!row || row.disabled) return
+    if (row.opens) return onOpen?.(row.key, keys)
+    row.onPick?.()
     if (!row.toggles) onClose()
+  }
+
+  /** The next row that can be chosen, down or up from `from`, round the ends. */
+  const next = (from: number, step: 1 | -1) => {
+    for (let i = 1; i <= rows.length; i++) {
+      const index = (from + step * i + rows.length * 2) % rows.length
+      if (!rows[index]?.disabled) return index
+    }
+    return -1
   }
 
   const keys = (event: KeyboardEvent) => {
     if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
       event.preventDefault()
       if (rows.length === 0) return
-      const down = event.key === 'ArrowDown'
-      setHighlighted(at === -1 ? (down ? 0 : rows.length - 1) : (at + (down ? 1 : -1) + rows.length) % rows.length)
+      const step = event.key === 'ArrowDown' ? 1 : -1
+      setHighlighted(next(at === -1 ? (step === 1 ? -1 : rows.length) : at, step))
+      onRest?.(null)
+    } else if (event.key === 'ArrowRight' && rows[at]?.opens) {
+      event.preventDefault()
+      onOpen?.(rows[at].key, true)
+    } else if (event.key === 'ArrowLeft' && onBack && !words) {
+      event.preventDefault()
+      onBack()
     } else if (event.key === 'Enter') {
       event.preventDefault()
-      pick(rows[at])
+      pick(rows[at === -1 && wanted ? next(-1, 1) : at], true)
     } else if (event.key === 'Escape') {
       event.preventDefault()
-      onClose()
+      event.stopPropagation()
+      onEscape()
     }
   }
 
-  return createPortal(
-    <div ref={menu} className={styles.menu} {...placement} role="menu" tabIndex={-1} onKeyDown={keys}>
+  return (
+    <div
+      ref={box}
+      className={styles.menu}
+      {...place}
+      style={{ ...place.style, width }}
+      role="menu"
+      tabIndex={-1}
+      onKeyDown={keys}
+      onMouseEnter={onEnter}
+    >
       {search !== undefined && (
         <label className={styles.search}>
           <Icon src={iconSearch} size={14} />
@@ -116,7 +318,7 @@ export function Menu({
             placeholder={search}
             value={words}
             // biome-ignore lint/a11y/noAutofocus: a menu that opens is where the keys go
-            autoFocus
+            autoFocus={autoFocus}
             onChange={(event) => {
               setWords(event.target.value)
               setHighlighted(event.target.value.trim() ? 0 : -1)
@@ -137,16 +339,48 @@ export function Menu({
             {section.note && section.rows.length === 0 && <p className={styles.note}>{section.note}</p>}
             {section.rows.map((row) => {
               const index = rows.indexOf(row)
-              const className = `${styles.row} ${index === at ? styles.highlighted : ''}`
+              const lit = index === at || opened === row.key
+              const className = `${styles.row} ${lit && !row.disabled ? styles.highlighted : ''}`
+              const enter = () => {
+                if (row.disabled) return
+                setHighlighted(index)
+                onRest?.(row.opens ? row.key : null)
+              }
               const inside = (
                 <>
-                  <Icon src={row.icon} />
+                  {row.icon && <Icon src={row.icon} />}
                   <span className={styles.name}>{row.name}</span>
                   <span className={styles.space} />
                   {row.detail && <span className={styles.detail}>{row.detail}</span>}
-                  {row.selected ? <Icon src={iconCheck} /> : <span className={styles.noCheck} />}
+                  {row.opens ? (
+                    <Icon src={iconNext} size={14} />
+                  ) : row.selected ? (
+                    <Icon src={iconCheck} />
+                  ) : (
+                    <span className={styles.noCheck} />
+                  )}
                 </>
               )
+              if (row.opens)
+                return (
+                  <button
+                    key={row.key}
+                    ref={(node) => {
+                      if (node) openers?.set(row.key, node)
+                      else openers?.delete(row.key)
+                    }}
+                    type="button"
+                    role="menuitem"
+                    aria-haspopup="menu"
+                    aria-expanded={opened === row.key}
+                    className={className}
+                    disabled={row.disabled}
+                    onMouseEnter={enter}
+                    onClick={() => pick(row)}
+                  >
+                    {inside}
+                  </button>
+                )
               return row.toggles ? (
                 <button
                   key={row.key}
@@ -154,7 +388,8 @@ export function Menu({
                   role="menuitemcheckbox"
                   aria-checked={Boolean(row.selected)}
                   className={className}
-                  onMouseEnter={() => setHighlighted(index)}
+                  disabled={row.disabled}
+                  onMouseEnter={enter}
                   onClick={() => pick(row)}
                 >
                   {inside}
@@ -165,7 +400,8 @@ export function Menu({
                   type="button"
                   role="menuitem"
                   className={className}
-                  onMouseEnter={() => setHighlighted(index)}
+                  disabled={row.disabled}
+                  onMouseEnter={enter}
                   onClick={() => pick(row)}
                 >
                   {inside}
@@ -175,7 +411,6 @@ export function Menu({
           </div>
         ))}
       </div>
-    </div>,
-    document.body,
+    </div>
   )
 }

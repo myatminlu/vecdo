@@ -22,7 +22,20 @@ import {
   usageLeft,
 } from '../src/renderer/new-conversation/plan.ts'
 import { stateOf, tasksByDay } from '../src/renderer/project/plan.ts'
-import { decisionBox, orderedProjects, recentProjects, sidebarProjects, tasksOf } from '../src/renderer/shell/plan.ts'
+import {
+  DEFAULT_VIEW,
+  decisionBox,
+  isDefaultView,
+  keptView,
+  orderedProjects,
+  type ProjectSort,
+  recentProjects,
+  type SidebarView,
+  sidebarProjects,
+  taskGroups,
+  tasksOf,
+  viewOf,
+} from '../src/renderer/shell/plan.ts'
 import { EngineState } from '../src/renderer/state/engine-state.ts'
 
 const MINUTE = 60_000
@@ -260,21 +273,103 @@ test('the page of a project has its tasks by the day they last did something, an
   expect(tasks.map((one) => stateOf(one).text)).toEqual(['', 'Waits for you', 'Stopped by a problem', 'Working'])
 })
 
-test('the projects of the sidebar go by the one used last, by name, or as the user dragged them', () => {
-  const shop = project('shop', 30)
-  const api = project('api', 20)
+test('the projects of the sidebar go by the one used last, when they were made, by name, or as dragged, either way', () => {
+  const shop = project('shop', 30, 1)
+  const api = project('api', 20, 3)
   const docs = project('Docs', null, 5)
   const all = [shop, api, docs]
   const names = (projects: Project[]) => projects.map(({ name }) => name)
-  expect(names(orderedProjects(all, { sort: 'recent', manual: [] }))).toEqual(['shop', 'api', 'Docs'])
-  expect(names(orderedProjects(all, { sort: 'name', manual: [] }))).toEqual(['api', 'Docs', 'shop'])
-  expect(names(orderedProjects(all, { sort: 'manual', manual: [docs.id, shop.id] }))).toEqual(['api', 'Docs', 'shop'])
+  const order = (sort: ProjectSort, reversed = false, manual: string[] = []) =>
+    names(orderedProjects(all, { sort, reversed, manual }))
+  expect(order('recent')).toEqual(['shop', 'api', 'Docs'])
+  expect(order('recent', true)).toEqual(['Docs', 'api', 'shop'])
+  expect(order('created')).toEqual(['Docs', 'api', 'shop'])
+  expect(order('created', true)).toEqual(['shop', 'api', 'Docs'])
+  expect(order('name')).toEqual(['api', 'Docs', 'shop'])
+  expect(order('name', true)).toEqual(['shop', 'Docs', 'api'])
+  // The own order has no other way round.
+  expect(order('manual', true, [docs.id, shop.id])).toEqual(['api', 'Docs', 'shop'])
   // A project that is new to the own order comes first, where it is seen.
   const fresh = project('new', 40)
-  expect(names(orderedProjects([...all, fresh], { sort: 'manual', manual: [docs.id, shop.id, api.id] }))).toEqual([
+  const manual = [docs.id, shop.id, api.id]
+  expect(names(orderedProjects([...all, fresh], { sort: 'manual', reversed: false, manual }))).toEqual([
     'new',
     'Docs',
     'shop',
     'api',
   ])
+})
+
+test('the sidebar keeps how it was set up, also the order of before, and a project that is gone filters nothing', () => {
+  expect(keptView({ sort: 'name', manual: ['a', 1] })).toEqual({ ...DEFAULT_VIEW, sort: 'name', manual: ['a'] })
+  expect(keptView('nonsense')).toEqual(DEFAULT_VIEW)
+  expect(keptView({ group: 'cards', sort: 'size', reversed: 'yes', project: 3 })).toEqual(DEFAULT_VIEW)
+  const kept = keptView({ group: 'date', sort: 'created', reversed: true, manual: [], project: 'gone' })
+  expect(kept).toEqual({ group: 'date', sort: 'created', reversed: true, manual: [], project: 'gone' })
+  const shop = project('shop', 1)
+  expect(viewOf(kept, [shop]).project).toBeNull()
+  expect(viewOf({ ...kept, project: shop.id }, [shop]).project).toBe(shop.id)
+  // Reset to defaults keeps the own order of the projects.
+  expect(isDefaultView(DEFAULT_VIEW)).toBe(true)
+  expect(isDefaultView({ ...DEFAULT_VIEW, manual: [shop.id] })).toBe(true)
+  expect(isDefaultView(kept)).toBe(false)
+})
+
+test('the tasks of the sidebar can go by day, by what they do, or in one list, of one project or of all', () => {
+  const now = new Date(2026, 11, 8, 12).getTime()
+  const day = (date: number, hour: number) => new Date(2026, 11, date, hour).getTime()
+  const [shop, docs] = [project('shop', 2), project('docs', 1)]
+  const task = (of: Project, title: string, status: Chat['status'], at: number, made: number) => {
+    const place = { ...workspace(of), createdAt: made }
+    return { workspace: place, chat: chat(place, title, status, at) }
+  }
+  const tasks = [
+    task(shop, 'Coupons', 'running', day(8, 11), day(1, 9)),
+    task(docs, 'Translate', 'finished', day(8, 9), day(7, 9)),
+    task(shop, 'Login', 'failed', day(7, 20), day(8, 8)),
+    task(docs, 'Upgrade', 'waiting', day(8, 10), day(8, 7)),
+    task(shop, 'Archive', 'stopped', day(6, 9), day(6, 8)),
+  ]
+  const shown = (view: Partial<SidebarView>) =>
+    taskGroups(tasks, { ...DEFAULT_VIEW, ...view }, now).map(({ name, tasks: of }) => [
+      name,
+      of.map(({ chat: c }) => c.title),
+    ])
+  // The one that waits for the user is in the Decision Box.
+  expect(shown({ group: 'date' })).toEqual([
+    ['Today', ['Coupons', 'Translate']],
+    ['Yesterday', ['Login']],
+    ['Dec 6', ['Archive']],
+  ])
+  expect(shown({ group: 'date', reversed: true })).toEqual([
+    ['Dec 6', ['Archive']],
+    ['Yesterday', ['Login']],
+    ['Today', ['Translate', 'Coupons']],
+  ])
+  // Sorted by when they were made, their days are those too.
+  expect(shown({ group: 'date', sort: 'created' })).toEqual([
+    ['Today', ['Login']],
+    ['Yesterday', ['Translate']],
+    ['Dec 6', ['Archive']],
+    ['Dec 1', ['Coupons']],
+  ])
+  expect(shown({ group: 'status' })).toEqual([
+    ['Working', ['Coupons']],
+    ['Stopped by a problem', ['Login']],
+    ['Done', ['Translate']],
+    ['Stopped', ['Archive']],
+  ])
+  expect(shown({ group: 'none', sort: 'name' })).toEqual([[null, ['Archive', 'Coupons', 'Login', 'Translate']]])
+  expect(shown({ group: 'none', sort: 'name', reversed: true })).toEqual([
+    [null, ['Translate', 'Login', 'Coupons', 'Archive']],
+  ])
+  // The own order is one of projects: tasks go by when they did something then.
+  expect(shown({ group: 'none', sort: 'manual', reversed: true })).toEqual([
+    [null, ['Coupons', 'Translate', 'Login', 'Archive']],
+  ])
+  expect(shown({ group: 'none', project: docs.id })).toEqual([[null, ['Translate']]])
+  expect(shown({ group: 'status', project: 'nothing' })).toEqual([])
+  // Under their projects, a filter leaves only its project, with all its tasks counted.
+  const filtered = sidebarProjects([shop, docs], tasks, { ...DEFAULT_VIEW, project: docs.id })
+  expect(filtered.map(({ project: of, count }) => [of.name, count])).toEqual([['docs', 2]])
 })

@@ -1,4 +1,4 @@
-/* Menu / Folders and Menu / Branches of the design: 300 wide, under their button. */
+/* Menu / Folders and Menu / Branches of the design: 300 wide, under their button, unless a menu asks for another width. */
 .menu {
   position: fixed;
   z-index: 10;
@@ -86,6 +86,11 @@
 
 .name {
   composes: uiMedium main cut from "../type.module.css";
+}
+
+/* Seen, but it does nothing now, like Reset to defaults while nothing was changed. */
+.row:disabled .name {
+  color: var(--text-quiet);
 }
 
 .space {

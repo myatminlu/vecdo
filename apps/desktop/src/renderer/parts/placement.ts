@@ -1,47 +1,30 @@
 import { type CSSProperties, type RefObject, useLayoutEffect, useState } from 'react'
+import { type Placement, placementOf, sidePlacementOf } from './placing.ts'
 
-// Where a menu or a card opens next to the button that opened it. One rule for all of them: below the button when it
-// fits there, else above it when there is more room there, never out of the window. Before this, each one had its own,
-// and the menus under the composer always opened below, also at the bottom of the window, where they were cut off.
+export { GAP, MARGIN, MENU_INSET } from './placing.ts'
 
-/** How far from its button a popup opens. */
-export const GAP = 6
-/** How close to the edges of the window it may reach. */
-export const MARGIN = 16
-
-export interface Box {
-  top: number
-  bottom: number
-  left: number
-  right: number
-}
-
-export interface Placement {
-  above: boolean
-  /** Its top when it is below the button, so that it grows down, away from the button. */
-  top?: number
-  /** From the bottom of the window when it is above the button, so that it grows up, away from the button. */
-  bottom?: number
-  left: number
-  /** The room it has. More rows than fit scroll. */
-  maxHeight: number
-}
-
-/** Where a popup of `size` goes next to `button` in a window of `view`, lined up with the left or right edge of it. */
-export function placementOf(
-  button: Box,
-  size: { width: number; height: number },
-  view: { width: number; height: number },
-  align: 'left' | 'right' = 'left',
-): Placement {
-  const below = view.height - button.bottom - GAP - MARGIN
-  const above = button.top - GAP - MARGIN
-  const up = size.height > below && above > below
-  const wanted = align === 'right' ? button.right - size.width : button.left
-  const left = Math.max(MARGIN, Math.min(wanted, view.width - MARGIN - size.width))
-  return up
-    ? { above: true, bottom: view.height - button.top + GAP, left, maxHeight: Math.max(0, above) }
-    : { above: false, top: button.bottom + GAP, left, maxHeight: Math.max(0, below) }
+/**
+ * Places a menu beside another by `sidePlacementOf`, measured once when it opens, so that a search in it keeps its place.
+ * Until then it is there but not seen, like every popup, and then slides out of the other one.
+ */
+export function useSidePlacement(
+  beside: RefObject<HTMLElement | null>,
+  row: RefObject<HTMLElement | null> | HTMLElement | null,
+  side: RefObject<HTMLElement | null>,
+  level: 'first' | 'last' = 'first',
+): { style: CSSProperties; 'data-popup'?: 'side' } {
+  const [place, setPlace] = useState<{ top: number; left: number } | null>(null)
+  const opener = row && 'current' in row ? row.current : row
+  useLayoutEffect(() => {
+    const menu = beside.current?.getBoundingClientRect()
+    const box = side.current
+    if (!menu || !opener || !box) return
+    const size = { width: box.offsetWidth, height: box.offsetHeight }
+    const view = { width: window.innerWidth, height: window.innerHeight }
+    setPlace(sidePlacementOf(menu, opener.getBoundingClientRect(), size, view, level))
+  }, [beside, opener, side, level])
+  if (!place) return { style: { opacity: 0, pointerEvents: 'none' } }
+  return { style: { top: place.top, left: place.left }, 'data-popup': 'side' }
 }
 
 /**
