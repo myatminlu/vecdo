@@ -32,10 +32,11 @@ export interface Task {
 export const projectAt = (client: EngineClient, folder: string): Promise<Project> =>
   client.request('project.add', { id: randomUUID(), path: resolve(folder) })
 
-/** All tasks, oldest first. */
+/** All tasks that are not archived, oldest first. An archived one is still found by its name. */
 export async function listTasks(client: EngineClient): Promise<Task[]> {
   const [workspaces, chats] = await Promise.all([client.request('workspace.list', {}), client.request('chat.list', {})])
   return workspaces.flatMap((workspace) => {
+    if (workspace.archivedAt !== null) return []
     const chat = chats.findLast((c) => c.workspaceId === workspace.id)
     return chat ? [{ workspace, chat }] : []
   })

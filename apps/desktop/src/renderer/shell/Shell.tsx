@@ -145,23 +145,35 @@ export function Shell({ client }: { client: EngineClient }) {
   const shown = project ? (task?.workspace.id ?? draft?.id ?? null) : null
   /** The tabs above the chat: the open tasks of the project of the one shown. Those of other projects are in the sidebar. */
   const shownTabs = shown && project ? projectTabs(tabs, project.id, tasks, drafts) : []
-  // A task that leaves the sidebar leaves the tabs. Shown, its project's page shows where it went.
+  // A task that leaves the sidebar leaves the tabs. Shown, its project's page shows where it went. The route is read
+  // when the engine has answered, which may be a while after the menu was used.
   const taskGone = (workspaceId: string) => {
     const gone = tasks.find(({ workspace }) => workspace.id === workspaceId)
     setTabs((open) => open.filter((id) => id !== workspaceId))
-    if (route.kind === 'task' && route.workspaceId === workspaceId) {
-      setRoute(gone ? { kind: 'project', projectId: gone.workspace.projectId } : { kind: 'new', projectId: null })
-    }
+    setRoute((now) =>
+      now.kind === 'task' && now.workspaceId === workspaceId
+        ? gone
+          ? { kind: 'project', projectId: gone.workspace.projectId }
+          : { kind: 'new', projectId: null }
+        : now,
+    )
   }
   const projectGone = (projectId: string) => {
     const ofProject = new Set(
       tasks.filter(({ workspace }) => workspace.projectId === projectId).map(({ workspace }) => workspace.id),
     )
-    setTabs((open) => open.filter((id) => !ofProject.has(id)))
+    const drafted = new Set(drafts.filter((draft) => draft.projectId === projectId).map(({ id }) => id))
+    setTabs((open) => open.filter((id) => !ofProject.has(id) && !drafted.has(id)))
     setDrafts((open) => open.filter((draft) => draft.projectId !== projectId))
-    if (project?.id === projectId || (route.kind === 'project' && route.projectId === projectId)) {
-      setRoute({ kind: 'new', projectId: null })
-    }
+    setRoute((now) =>
+      (now.kind === 'task' && ofProject.has(now.workspaceId)) ||
+      (now.kind === 'draft' && drafted.has(now.id)) ||
+      (now.kind === 'project' && now.projectId === projectId) ||
+      (now.kind === 'new' && now.projectId === projectId) ||
+      (now.kind === 'settings' && now.page === `project:${projectId}`)
+        ? { kind: 'new', projectId: null }
+        : now,
+    )
   }
   const manage = useManage({
     client,
