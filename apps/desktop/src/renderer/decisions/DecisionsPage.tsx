@@ -119,7 +119,7 @@ export function DecisionsPage({
                     type="button"
                     className={styles.row}
                     disabled={!workspaceId}
-                    title={decision.detail ?? decision.title}
+                    title={[decision.about && decision.title, decision.detail].filter(Boolean).join('\n') || undefined}
                     onClick={() => workspaceId && onOpen(workspaceId)}
                   >
                     {account ? (
@@ -127,7 +127,8 @@ export function DecisionsPage({
                     ) : (
                       <span className={styles.noTile} />
                     )}
-                    <span className={styles.what}>{decision.title}</span>
+                    {/* What the agent said its command does, when it said it, else the question. */}
+                    <span className={styles.what}>{decision.about ?? decision.title}</span>
                     <span className={styles.result}>{resultOf(decision)}</span>
                     <span className={styles.time}>{timeOfDay(decidedAt(decision))}</span>
                   </button>
