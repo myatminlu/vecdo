@@ -57,8 +57,6 @@ interface Options {
   titles?: boolean
   /** How long a minute of the settings lasts, like "Answer questions after". Shorter in tests. */
   minuteMs?: number
-  /** How many answers of the user the Decider learns from before it answers a kind of question itself. Fewer in tests. */
-  deciderLearns?: number
   /** What keeps the computer awake while agents work or wait. The program of the system by default. */
   awake?: Awake
   /** How long a task waits for a limit to reset when the CLI says no time. Shorter in tests. */
@@ -105,7 +103,8 @@ export async function startEngine(
     if (change.kind === 'settings') useClis(change.settings)
   })
   const decisions = new Decisions(store, { minuteMs: options.minuteMs })
-  const decider = new Decider(store, adapters, { learns: options.deciderLearns })
+  // Its words follow how the user wants to be talked to, like in Burmese, from the notes made below.
+  const decider = new Decider(store, adapters, { style: () => context.style() })
   decisions.useDecider(decider)
   decider.useAnswer((id, answer) => void decisions.answer(id, answer, 'decider'))
   const backups = new Backups(join(dataDir, 'backups'))

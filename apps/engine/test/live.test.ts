@@ -787,7 +787,7 @@ test.runIf(wanted.some(({ family }) => family === 'claude' || family === 'codex'
       antigravity: new AntigravityAdapter({ guard, rootDir: join(dataDir, 'antigravity') }),
       echo: echoAdapter(),
     }
-    const engine = await startEngine(dataDir, adapters, { guard, deciderLearns: 0 })
+    const engine = await startEngine(dataDir, adapters, { guard })
     onTestFinished(() => engine.close())
     const client = await connect(engine)
     await client.request('settings.set', { review: false, decider: { mode: 'on', dailyMax: 100, otherAgents: false } })

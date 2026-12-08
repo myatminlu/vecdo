@@ -272,6 +272,11 @@ export class Context {
     return join(this.#root, `${slug(basename(path), 'project')}-${id.slice(0, 8)}`)
   }
 
+  /** How the user wants to be talked to, like "Always reply in Burmese", for the Decider too. */
+  style(): string {
+    return read(join(this.#root, 'style.md')).trim()
+  }
+
   #rules(project: Project): Rules {
     return {
       all: read(join(this.#root, 'rules.md')).trim(),

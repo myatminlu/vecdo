@@ -57,7 +57,9 @@ export function DeciderLearned({ state, mode, runs }: { state: EngineState; mode
           <p className={styles.suggestTitle}>
             It answered like you {suggestion.agreed} of {suggestion.total} times while it learned.
           </p>
-          <p className={styles.whyLine}>Turn it on, and it answers what it has learned, and asks you about the rest.</p>
+          <p className={styles.whyLine}>
+            Turn it on, and it answers the way you would when it is as sure as you asked, and asks you about the rest.
+          </p>
           <div className={styles.suggestButtons}>
             <Button look="ghost" onClick={() => setLater(true)}>
               Later
@@ -84,8 +86,8 @@ export function DeciderLearned({ state, mode, runs }: { state: EngineState; mode
               <span className={styles.what}>
                 {TOPIC_NAMES[topic]}
                 <span className={styles.whyQuiet}>
-                  {' '}
-                  · like you {agreed} of {total} times{paused ? ' · paused' : ''}
+                  {total > 0 ? ` · like you ${agreed} of ${total} times` : ''}
+                  {paused ? ' · paused' : ''}
                 </span>
               </span>
               <button

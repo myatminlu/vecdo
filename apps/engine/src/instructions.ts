@@ -506,7 +506,9 @@ Think it through in this order, briefly:
 7. Doubt yourself: confirmation bias, anchoring on the agent's recommendation, sunk cost, haste, overconfidence, wanting to please the agent. Ask what the user would ask: is this the root cause or a patch, did anyone ask for it, does it cost money, can it be undone?
 8. Decide, say how sure you are, and what would show that you were wrong.
 
-Some things are never yours to decide: the main branch, production or publishing (release); deleting data, files outside the task or history (data); money (money); keys, passwords, accounts and another agent, model or key (access). How the product behaves (scope) and how it looks and is named (taste) belong to the user too, and so does whatever the user said they want to see or choose themselves first, like the options of a design (taste). Give your answer anyway, with the topic, and the user decides.
+Some things are never yours to decide: the main branch, production or publishing (release); deleting data, files outside the task or history (data); money (money); keys, passwords, accounts and another agent, model or key (access). Give your answer anyway, with the topic, and the user decides. Everything else, also how the product behaves and how it looks, decide the way the user would, by your own judgment, and say honestly how sure you are: the user said how sure you have to be. Leave a question to the user only when it is theirs by what they said or decided, like options of a design they asked to see and choose themselves: then say why in "leave", in a few words like "you asked to choose the design yourself".
+
+Write "problem", "reason", "tripwire" and "leave" the way the user wants to be talked to, in their language, when the request says how.
 
 End with this JSON block and nothing after it:
 \`\`\`json
@@ -520,7 +522,8 @@ End with this JSON block and nothing after it:
   "answer": "an option exactly as the agent wrote it, or your own words",
   "confidence": 80,
   "reason": "one or two plain sentences for the user",
-  "tripwire": "what would show that the answer was wrong"
+  "tripwire": "what would show that the answer was wrong",
+  "leave": null
 }
 \`\`\`
 The topic is approach for how to build something, priority for what comes first, merge for merging into a branch that is not the main one after the checks passed, and other for anything else. When several options can be chosen, the answer names them with commas between them.`
@@ -532,6 +535,7 @@ export function deciderRequest(
   asked: string,
   before: string,
   lessons: string[] = [],
+  style = '',
 ): string {
   const options = question.options.map(
     ({ label, description }, n) => `${n + 1}. ${label}${description ? ` — ${description}` : ''}`,
@@ -544,6 +548,7 @@ export function deciderRequest(
     `What the user asked for in this turn:\n${asked}`,
     before && `What the agent did in this turn before it asked:\n${before}`,
     taught(lessons),
+    style && `How the user wants to be talked to, also in your JSON block:\n${style}`,
     'The notes are in .context: task/brief.md, task/progress.md and task/conversation.md for this task, project/decisions.md, project/tasks.md, project/memory.md and project/rules.md for the project.',
   ]
     .filter(Boolean)
@@ -563,8 +568,8 @@ export const lessonOf = (asked: string, answer: string, wanted: string | null, w
     .join(', ')
 
 /** For the user, when the Decider answers a kind of question by itself from now on. */
-export const deciderLearned = (kind: string, agreed: number, total: number) =>
-  `The Decider answers "${kind}" by itself from now on: it answered ${agreed} of ${total} such questions like you. You can pause it in the Decision Box.`
+export const deciderLearned = (kind: string) =>
+  `The Decider answers "${kind}" by itself from now on, as sure as you asked. You can pause it in the Decision Box.`
 
 /** What the Decider answers, read from its JSON block. */
 export interface DeciderAnswer {
@@ -578,6 +583,8 @@ export interface DeciderAnswer {
   confidence: number
   reason: string
   tripwire: string
+  /** Why the user decides this one themselves, by what they said or decided. `null` when the Decider may. */
+  leave: string | null
 }
 
 /** The answer of the Decider, from the last JSON block of its words. `null` when there is none, or it has no answer. */
@@ -599,7 +606,7 @@ export function readDecider(words: string): DeciderAnswer | null {
   const confidence = typeof d.confidence === 'number' ? Math.round(Math.min(100, Math.max(0, d.confidence))) : 0
   return {
     ...{ problem: text(d.problem), topic: text(d.topic).toLowerCase(), answer, confidence },
-    ...{ reason: text(d.reason), tripwire: text(d.tripwire) },
+    ...{ reason: text(d.reason), tripwire: text(d.tripwire), leave: text(d.leave) || null },
     options: list(d.options).map((o: Record<string, unknown>) => ({
       ...{ label: text(o.label), from: o.from === 'agent' ? ('agent' as const) : ('decider' as const) },
       ...{ for: text(o.for), against: text(o.against) },
@@ -637,7 +644,7 @@ You may only look: read files and the notes, and run commands that change nothin
 
 For each thing, think briefly: the real problem, the facts you have seen yourself (what an agent says is only a claim), the other ways, how likely and how bad, whether it can be undone, the long view, what the user decided before (decisions.md, the newer one counts), and your own biases. Ask what the user would ask: is this the root cause or a patch, did anyone ask for it, does it cost money, can it be undone? Offers that nobody needs, like cleaning up, can wait: answer "not now".
 
-Some things are never yours to decide: the main branch, production or publishing (release); deleting data, files outside the task or history (data); money (money); keys, passwords, accounts and another agent, model or key (access). How the product behaves (scope) and how it looks and is named (taste) belong to the user too. Answer them anyway, with the topic, and the user decides.
+Some things are never yours to decide: the main branch, production or publishing (release); deleting data, files outside the task or history (data); money (money); keys, passwords, accounts and another agent, model or key (access). Answer them anyway, with the topic, and the user decides. Everything else, also how the product behaves and looks, decide the way the user would, by your own judgment, and say honestly how sure you are. Leave a thing to the user only when it is theirs by what they said or decided, and say why in "leave", in a few words like "you asked to choose the design yourself". Write "reason" and "leave" the way the user wants to be talked to, when the request says how.
 
 End with this JSON block and nothing after it. When the message asks or offers nothing, the list is empty.
 \`\`\`json
@@ -649,18 +656,20 @@ End with this JSON block and nothing after it. When the message asks or offers n
       "answer": "like yes, no, not now, or your own words",
       "confidence": 80,
       "reason": "one plain sentence for the user",
-      "evidence": [{ "claim": "...", "source": "a file and line like src/app.ts:12, or a note like decisions.md" }]
+      "evidence": [{ "claim": "...", "source": "a file and line like src/app.ts:12, or a note like decisions.md" }],
+      "leave": null
     }
   ]
 }
 \`\`\``
 
 /** What the Decider is asked about the end of a turn. */
-export function deciderNextRequest(asked: string, said: string, lessons: string[] = []): string {
+export function deciderNextRequest(asked: string, said: string, lessons: string[] = [], style = ''): string {
   return [
     `What the user asked for in this turn:\n${asked}`,
     `The agent ended its turn with this message:\n${said}`,
     taught(lessons),
+    style && `How the user wants to be talked to, also in your JSON block:\n${style}`,
     'The notes are in .context: task/brief.md, task/progress.md and task/conversation.md for this task, project/decisions.md, project/tasks.md, project/memory.md and project/rules.md for the project.',
   ]
     .filter(Boolean)
@@ -675,6 +684,8 @@ export interface DeciderNextAnswer {
   confidence: number
   reason: string
   evidence: { claim: string; source: string }[]
+  /** Why the user decides this one themselves. `null` when the Decider may. */
+  leave: string | null
 }
 
 /** What the Decider answers about the end of a turn. `null` when it gave no block that fits. */
@@ -685,7 +696,7 @@ export function readDeciderNext(words: string): DeciderNextAnswer[] | null {
   return data.items
     .filter((item): item is Record<string, unknown> => typeof item === 'object' && item !== null)
     .map((item) => ({
-      ...{ topic: text(item.topic).toLowerCase(), reason: text(item.reason) },
+      ...{ topic: text(item.topic).toLowerCase(), reason: text(item.reason), leave: text(item.leave) || null },
       ask: text(item.ask),
       answer: text(item.answer),
       confidence: typeof item.confidence === 'number' ? Math.round(Math.min(100, Math.max(0, item.confidence))) : 0,
@@ -749,7 +760,7 @@ export function deciderGoesOn(items: { ask: string; answer: string; reason: stri
       ? `${n + 1}. ${withoutMark(ask)}: ${withoutStop(answer)}. ${reason}`.trim()
       : `${n + 1}. ${withoutMark(ask)}: the user decides this one, so do not do it yet.`,
   )
-  return `The Decider answers in the place of the user, the way it has learned the user decides:\n${lines.join('\n')}\n\nGo on with what is decided. At the end, ask the user about what is not.`
+  return `The Decider answers in the place of the user, the way the user would:\n${lines.join('\n')}\n\nGo on with what is decided. At the end, ask the user about what is not.`
 }
 
 /** For the user, when the Decider leaves some of what an agent asked at the end of its turn to them. */

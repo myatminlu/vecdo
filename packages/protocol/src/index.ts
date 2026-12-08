@@ -582,7 +582,7 @@ export const MENU_MODELS = 5
 
 /**
  * `off`: the user answers everything. `learn`: the Decider answers for itself, shows it after the user has answered,
- * and learns from the difference. `on`: it answers the kinds of questions it has learned from the user, and advises the
+ * and learns from the difference. `on`: it answers by its own judgment when it is as sure as the user asked, and advises the
  * user on the others.
  */
 export const DeciderMode = z.enum(['off', 'learn', 'on'])
@@ -759,7 +759,7 @@ export const DeciderTopicState = z.object({
   /** How often it answered like the user, of the times that could be told. */
   agreed: z.int(),
   total: z.int(),
-  /** Since when it answers it by itself. `null` while it has not learned it. */
+  /** Since when it answers it by itself. `null` while it has not answered it by itself. */
   earnedAt: z.int().nullable(),
   /** The user wants to answer this kind again. */
   paused: z.boolean(),

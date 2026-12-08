@@ -58,24 +58,17 @@ import type { Store } from './store.ts'
 
 // The Decider answers the questions of agents the way the user would, so that work goes on without them: a question
 // that waits, and what an agent asks or offers at the end of its turn. It runs in a clean session that may only look,
-// like a reviewer. While it learns, it answers only for itself and compares with the user. Turned on, it answers the
-// kinds of questions it has learned from the user, and advises the user on the others.
+// like a reviewer. While it learns, it answers only for itself and compares with the user. Turned on, it answers by its
+// own judgment when it is as sure as the user asked, in the words the user wants, and advises the user on the rest.
 
 /** Never the Decider's, as the owner decided: production, deleting, money and access. */
 const NEVER = new Set<DeciderTopic>(['release', 'data', 'money', 'access'])
 /**
- * How the product behaves and looks belongs to the user. How it behaves the Decider answers only when the agent
- * recommended the same answer that it found itself, as the owner decided on 2026-12-08; how it looks stays the user's,
- * who sees the options on a page.
+ * The rest the Decider decides by its own judgment, as sure as the user asked, as the owner decided on 2026-12-08: no
+ * list of topics or words keeps it from how the product behaves or looks. With the answer the agent recommended, a
+ * lower certainty is enough. What the user said is theirs, the Decider leaves to them by itself (`leave`).
  */
-const THEIRS = new Set<DeciderTopic>(['scope', 'taste'])
-/** How sure it has to be at least when it agrees with the answer the agent recommended. */
 const AGREED_SURE = 60
-/** Before it answers a kind of question itself, the user has answered that many, and that share like the Decider. */
-const EARNED = { total: 20, share: 0.9 }
-/** A question about one of these is left to the user, whatever topic the Decider sees in it. */
-const RISKY =
-  /\b(deploy\w*|production|prod|publish\w*|release|delete\w*|drop|wipe|truncate|force[- ]push|reset --hard|rm -rf|pay|payments?|price|pricing|billing|charge\w*|credits?|subscriptions?|api[ _-]?keys?|tokens?|passwords?|secrets?|licen[cs]e)\b/i
 /** How long it may think. */
 const THINK_MS = 5 * 60_000
 /** Of what the agent did before it asked. */
@@ -107,7 +100,7 @@ type RunAgent = (input: TurnInput, job: Thinking) => Promise<string | null>
 export class Decider {
   readonly #store: Store
   readonly #runAgent: RunAgent
-  readonly #learns: number
+  readonly #style: () => string
   #answer: (decisionId: string, answer: string) => void = () => {}
   #goOn: (after: Turn, text: string) => void = () => {}
   #tellAgent: (after: Turn, text: string) => void = () => {}
@@ -118,10 +111,15 @@ export class Decider {
   /** The day it last told the user about its limit, once a day is enough. */
   #toldLimit = ''
 
-  constructor(store: Store, adapters: Record<Family, AgentAdapter>, { learns = EARNED.total } = {}) {
+  /** `style`: how the user wants to be talked to, which its words follow, like in Burmese. */
+  constructor(
+    store: Store,
+    adapters: Record<Family, AgentAdapter>,
+    { style = () => '' }: { style?: () => string } = {},
+  ) {
     this.#store = store
     this.#runAgent = (input, job) => run(adapters[input.account.family], input, job)
-    this.#learns = learns
+    this.#style = style
   }
 
   /** How it answers a question. The decisions own the waiting agents, and they call `answered` back. */
@@ -362,7 +360,14 @@ export class Decider {
   ): Promise<void> {
     const { depth, sure } = this.#store.getSettings().decider
     const before = withoutSecrets(workSoFar(this.#store.readTurn(turn.id)))
-    const text = deciderRequest(decision, decision.multiple, this.#asked(turn), before, this.#lessons(turn.chatId))
+    const text = deciderRequest(
+      decision,
+      decision.multiple,
+      this.#asked(turn),
+      before,
+      this.#lessons(turn.chatId),
+      this.#style(),
+    )
     const input = this.#input(turn, by, DECIDER_INSTRUCTIONS, text)
     const words = await this.#runAgent(input, job)
     const read = words === null ? null : readDecider(words)
@@ -375,13 +380,12 @@ export class Decider {
     const answer = asOption(read.answer, decision)
     const topic = DeciderTopic.safeParse(read.topic).data ?? 'other'
     const trace = traceOf(read, input.cwd)
-    const words_ = [decision.title, decision.detail ?? '', ...decision.options.map(({ label }) => label)].join(' ')
     // The agent marked the option it recommends; the Decider found its answer on its own.
     const recommended = decision.options.find(({ label }) => /\(recommended\)/i.test(label))?.label
     const agrees = recommended !== undefined && sameAnswer(answer, recommended, decision) === true
-    let left = mode === 'on' ? this.#leftToUser(words_, topic, read.confidence, trace.evidence, sure) : null
+    let left = mode === 'on' ? this.#leftToUser(topic, read.confidence, trace.evidence, sure, read.leave) : null
     const byAgreement =
-      left !== null && agrees && this.#agreesEnough(words_, topic, read.confidence, trace.evidence, sure)
+      left !== null && !read.leave && agrees && this.#agreesEnough(topic, read.confidence, trace.evidence, sure)
     if (byAgreement) left = null
     // Something big is questioned first, or everything when it thinks deeply, and what the council leaves open goes
     // to the user.
@@ -399,7 +403,7 @@ export class Decider {
       left = council.verdict
     }
     const decides = mode === 'on' && left === null && this.#store.getDecision(decision.id).status === 'waiting'
-    // Answered because the agent recommended it too, it has not learned the kind from the user yet.
+    // Answered only because the agent recommended it too, it does not answer the kind by itself yet.
     if (decides && !byAgreement) this.#learned(topic, turn.id)
     const user = now.status === 'answered' && !now.byDecider && !now.byVecdo ? now.answer : null
     const agreed = user === null ? null : sameAnswer(answer, user, decision)
@@ -424,7 +428,12 @@ export class Decider {
 
   async #thinkNext(id: string, mode: DeciderMode, ended: Turn, job: Thinking, by: DeciderAgent): Promise<void> {
     const { depth, sure } = this.#store.getSettings().decider
-    const text = deciderNextRequest(this.#asked(ended), withoutSecrets(ended.result ?? ''), this.#lessons(ended.chatId))
+    const text = deciderNextRequest(
+      this.#asked(ended),
+      withoutSecrets(ended.result ?? ''),
+      this.#lessons(ended.chatId),
+      this.#style(),
+    )
     const input = this.#input(ended, by, DECIDER_NEXT_INSTRUCTIONS, text)
     const words = await this.#runAgent(input, job)
     const read = words === null ? null : readDeciderNext(words)
@@ -440,7 +449,7 @@ export class Decider {
     let items: DeciderItem[] = read.map((item) => {
       const topic = DeciderTopic.safeParse(item.topic).data ?? 'other'
       const evidence = item.evidence.map(({ claim, source }) => ({ claim, source, checked: found(input.cwd, source) }))
-      const left = mode === 'on' ? this.#leftToUser(item.ask, topic, item.confidence, evidence, sure) : null
+      const left = mode === 'on' ? this.#leftToUser(topic, item.confidence, evidence, sure, item.leave) : null
       return { ...item, topic, evidence, leftToUser: left, user: null, agreed: null }
     })
     // What it would do itself and is big is questioned first, all together. Thinking deeply, all of it.
@@ -606,23 +615,20 @@ export class Decider {
 
   /** Why the user answers, `null` when the Decider may. */
   #leftToUser(
-    words: string,
     topic: DeciderTopic,
     confidence: number,
     evidence: DeciderTrace['evidence'],
     sure: number,
+    leave: string | null = null,
   ): string | null {
     if (NEVER.has(topic)) return 'production, deleting, money and access are always yours.'
-    if (THEIRS.has(topic)) return 'how the product behaves and looks is yours.'
     if (this.#store.topicStates().find((state) => state.topic === topic)?.paused)
       return 'you asked it to leave this kind of question to you.'
-    if (RISKY.test(words)) return 'it is about something that may be hard to undo or may cost money.'
+    // The user said or decided that this one is theirs, which the Decider judged itself.
+    if (leave) return leave
     if (confidence < sure) return `it is ${confidence}% sure, and you asked for ${sure}%.`
     if (evidence.length === 0) return 'it gave no reasons that can be checked.'
     if (evidence.some(({ checked }) => checked === false)) return 'not all of its reasons could be found.'
-    const { agreed = 0, total = 0 } = this.#store.agreementByTopic().get(topic) ?? {}
-    if (total < this.#learns || agreed < total * EARNED.share)
-      return `it has not learned this kind of question from you yet (the same answer ${agreed} of ${total} times).`
     return null
   }
 
@@ -632,14 +638,8 @@ export class Decider {
    * behaves. Never about production, deleting, money and access, how the product looks, a kind the user paused, or
    * something risky.
    */
-  #agreesEnough(
-    words: string,
-    topic: DeciderTopic,
-    confidence: number,
-    evidence: DeciderTrace['evidence'],
-    sure: number,
-  ): boolean {
-    if (NEVER.has(topic) || topic === 'taste' || RISKY.test(words)) return false
+  #agreesEnough(topic: DeciderTopic, confidence: number, evidence: DeciderTrace['evidence'], sure: number): boolean {
+    if (NEVER.has(topic)) return false
     if (this.#store.topicStates().find((state) => state.topic === topic)?.paused) return false
     if (evidence.length === 0 || evidence.some(({ checked }) => checked === false)) return false
     return confidence >= Math.min(sure, AGREED_SURE)
@@ -653,8 +653,7 @@ export class Decider {
   /** Tells the user once when it answers a kind of question by itself from now on. */
   #learned(topic: DeciderTopic, turnId: string): void {
     if (!this.#store.markEarned(topic)) return
-    const { agreed = 0, total = 0 } = this.#store.agreementByTopic().get(topic) ?? {}
-    this.#tell(turnId, deciderLearned(TOPIC_NAMES[topic], agreed, total))
+    this.#tell(turnId, deciderLearned(TOPIC_NAMES[topic]))
   }
 
   /** The turns of a chat, the oldest first. */

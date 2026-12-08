@@ -131,7 +131,7 @@ ${bold('vecdo')}: run coding agents on all your accounts
   vecdo nonstop login on                  Vecdo starts when you log in, and again after a crash. Off: when you use it
   vecdo decider                           whether the Decider answers the questions of agents the way you would
   vecdo decider learn                     it answers only for itself, and shows its answer after yours
-  vecdo decider on                        it answers what it has learned from you, and advises you on the rest
+  vecdo decider on                        it answers the way you would when sure enough, and advises you on the rest
   vecdo decider off                       you answer everything (the default)
   vecdo decider by <account> [model]      who thinks, best another agent than the one of the task. Or: by task
   vecdo decider second <account> [model]  who gives the second opinion in big decisions. Or: second same, second others

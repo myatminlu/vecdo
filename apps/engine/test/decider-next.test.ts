@@ -29,7 +29,7 @@ const item = (ask: string, topic: string, answer: string, more = {}) => ({
 const block = (data: unknown) => `I read it.\n\n\`\`\`json\n${JSON.stringify(data, null, 2)}\n\`\`\``
 
 /** An engine whose worker ends its turns with what `say` gives, and whose Decider answers with `next` and `compare`. */
-async function setup({ learns = 20 } = {}) {
+async function setup() {
   const told: TurnInput[] = []
   const plan = {
     say: (_input: TurnInput, _turn: number): string => ASKS,
@@ -96,7 +96,7 @@ async function setup({ learns = 20 } = {}) {
   const engine = await startEngine(
     join(temporaryFolder(), 'data'),
     { echo: adapter, claude: adapter, codex: adapter, antigravity: adapter },
-    { guard: (command) => command, secrets: memorySecrets(), deciderLearns: learns },
+    { guard: (command) => command, secrets: memorySecrets() },
   )
   onTestFinished(() => engine.close())
   const client = await connect(engine)
@@ -169,13 +169,14 @@ test('while it learns, it answers the end of a turn for itself, and compares wit
   ])
 })
 
-test('turned on, it goes on in the place of the user with what it has learned, and leaves the rest to them', async () => {
-  const { client, say, thought, events, started, settled, mode, plan, told } = await setup({ learns: 0 })
+test('turned on, it goes on in the place of the user by its own judgment, and leaves the rest to them', async () => {
+  const { client, say, thought, events, started, settled, mode, plan, told } = await setup()
   plan.next = {
     items: [
       item('Merge PR #12 into dev', 'merge', 'yes'),
       item('Buy GitHub Pro for branch protection', 'money', 'not now'),
-      item('Delete the merged branches', 'other', 'yes'),
+      item('Delete the merged branches', 'data', 'yes'),
+      item('Show the new login page', 'taste', 'yes', { leave: 'you want to see the pages and choose yourself.' }),
     ],
   }
   plan.say = (_input, turn) => (turn === 0 ? ASKS : 'Merged it. Nothing else to do.')
@@ -211,14 +212,15 @@ test('turned on, it goes on in the place of the user with what it has learned, a
     deciderGoesOn([
       { ask: 'Merge PR #12 into dev', answer: 'yes', reason: 'Because of Merge PR #12 into dev.', leftToUser: null },
       { ask: 'Buy GitHub Pro for branch protection', answer: 'not now', reason: '', leftToUser: 'money' },
-      { ask: 'Delete the merged branches', answer: 'yes', reason: '', leftToUser: 'risky' },
+      { ask: 'Delete the merged branches', answer: 'yes', reason: '', leftToUser: 'data' },
+      { ask: 'Show the new login page', answer: 'yes', reason: '', leftToUser: 'theirs' },
     ]),
   )
   expect(told.at(-1)?.text).toContain('2. Buy GitHub Pro for branch protection: the user decides this one')
   // It says once that it answers merging by itself from now on, and what it leaves to the user.
   expect(notices(events)).toEqual([
-    'The Decider answers "Merging into other branches" by itself from now on: it answered 0 of 0 such questions like you. You can pause it in the Decision Box.',
-    'The Decider leaves this to you:\n- Buy GitHub Pro for branch protection: it would answer "not now", but production, deleting, money and access are always yours.\n- Delete the merged branches: it would answer "yes", but it is about something that may be hard to undo or may cost money.',
+    'The Decider answers "Merging into other branches" by itself from now on, as sure as you asked. You can pause it in the Decision Box.',
+    'The Decider leaves this to you:\n- Buy GitHub Pro for branch protection: it would answer "not now", but production, deleting, money and access are always yours.\n- Delete the merged branches: it would answer "yes", but production, deleting, money and access are always yours.\n- Show the new login page: it would answer "yes", but you want to see the pages and choose yourself.',
   ])
 })
 
@@ -236,7 +238,7 @@ test('what the council leaves open about a big thing goes to the user, and nothi
     [{ challenge: 'no block' }, 'the council could not question it.'],
   ] as const
   for (const [change, why] of cases) {
-    const { say, thought, started, settled, mode, plan, events } = await setup({ learns: 0 })
+    const { say, thought, started, settled, mode, plan, events } = await setup()
     plan.next = { items: [item('Merge PR #12 into dev', 'merge', 'yes')] }
     Object.assign(plan, change)
     await mode('on')
@@ -251,7 +253,7 @@ test('what the council leaves open about a big thing goes to the user, and nothi
 })
 
 test('it does not go round in circles: the same answer again, or ten times in a row, and it waits', async () => {
-  const same = await setup({ learns: 0 })
+  const same = await setup()
   same.plan.say = () => 'Step done. Should I go on with the next step?'
   same.plan.next = { items: [item('Go on with the next step', 'approach', 'yes')] }
   await same.mode('on')
@@ -264,7 +266,7 @@ test('it does not go round in circles: the same answer again, or ten times in a 
   )
   expect(same.started()).toHaveLength(2)
 
-  const many = await setup({ learns: 0 })
+  const many = await setup()
   many.plan.say = (_input, turn) => `Step ${turn + 1} done. Should I go on with the next step?`
   many.plan.next = { items: [item('Go on with the next step', 'approach', 'yes')] }
   await many.mode('on')
@@ -301,6 +303,7 @@ test('the answers about the end of a turn and the comparison are read from their
       confidence: 100,
       reason: 'Because of A.',
       evidence: [{ claim: 'The project has a readme', source: 'README.md:1' }],
+      leave: null,
     },
   ])
   expect(readDeciderNext(block({ items: [] }))).toEqual([])
