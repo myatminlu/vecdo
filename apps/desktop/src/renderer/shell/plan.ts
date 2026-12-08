@@ -65,8 +65,34 @@ export interface SidebarProject {
   count: number
 }
 
-export function sidebarProjects(projects: Project[], tasks: Task[]): SidebarProject[] {
-  return recentProjects(projects).map((project) => {
+/** How the sidebar orders the projects: the one used last first, by name, or as the user dragged them. */
+export type ProjectSort = 'recent' | 'name' | 'manual'
+
+export interface ProjectOrder {
+  sort: ProjectSort
+  /** The ids in the order the user dragged them. New projects come first, like in Recent. */
+  manual: string[]
+}
+
+export const RECENT_FIRST: ProjectOrder = { sort: 'recent', manual: [] }
+
+/** The projects in the order the user chose for the sidebar. */
+export function orderedProjects(projects: Project[], order: ProjectOrder): Project[] {
+  if (order.sort === 'name') return projects.toSorted((a, b) => a.name.localeCompare(b.name))
+  const recent = recentProjects(projects)
+  if (order.sort === 'recent') return recent
+  const place = (id: string) => order.manual.indexOf(id)
+  const fresh = recent.filter(({ id }) => place(id) === -1)
+  const placed = projects.filter(({ id }) => place(id) !== -1).toSorted((a, b) => place(a.id) - place(b.id))
+  return [...fresh, ...placed]
+}
+
+export function sidebarProjects(
+  projects: Project[],
+  tasks: Task[],
+  order: ProjectOrder = RECENT_FIRST,
+): SidebarProject[] {
+  return orderedProjects(projects, order).map((project) => {
     const own = tasks.filter(({ workspace }) => workspace.projectId === project.id)
     return {
       project,

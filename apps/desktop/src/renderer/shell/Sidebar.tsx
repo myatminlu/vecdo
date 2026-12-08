@@ -1,5 +1,5 @@
 import { ago } from '@vecdo/protocol'
-import { useState } from 'react'
+import { useRef, useState } from 'react'
 import dotWaiting from '../assets/dot-waiting.svg'
 import iconChart from '../assets/icon-chart.svg'
 import iconChevronDown from '../assets/icon-chevron-down.svg'
@@ -14,16 +14,50 @@ import iconRepository from '../assets/icon-repository.svg'
 import iconSearch from '../assets/icon-search.svg'
 import iconSettings from '../assets/icon-settings.svg'
 import iconSkills from '../assets/icon-skills.svg'
+import iconSort from '../assets/icon-sort-14.svg'
 import iconUsers from '../assets/icon-users.svg'
+import { Menu } from '../parts/Menu.tsx'
 import { Icon } from '../parts/parts.tsx'
+import { useSortable } from '../parts/sortable.ts'
 import type { EngineData } from '../state/engine-state.ts'
-import { decisionBox, isRunning, type Route, type SidebarProject, sidebarProjects, type Task } from './plan.ts'
+import {
+  decisionBox,
+  isRunning,
+  type ProjectOrder,
+  type ProjectSort,
+  RECENT_FIRST,
+  type Route,
+  type SidebarProject,
+  sidebarProjects,
+  type Task,
+} from './plan.ts'
 import styles from './Sidebar.module.css'
 
 const LATER = 'Comes later'
 
 /** The projects whose tasks the user has folded away, kept in this window between starts. */
 const CLOSED_KEY = 'vecdo.sidebar.closed'
+
+/** How the user orders the projects, kept in this window like the folded ones. */
+const ORDER_KEY = 'vecdo.sidebar.order'
+
+function readOrder(): ProjectOrder {
+  try {
+    const kept = JSON.parse(localStorage.getItem(ORDER_KEY) ?? 'null') as Partial<ProjectOrder> | null
+    const sort: ProjectSort = kept?.sort === 'name' || kept?.sort === 'manual' ? kept.sort : 'recent'
+    const manual = Array.isArray(kept?.manual) ? kept.manual.filter((id) => typeof id === 'string') : []
+    return { sort, manual }
+  } catch {
+    return RECENT_FIRST
+  }
+}
+
+/** The ways to order the projects, in the menu of the Projects heading. */
+const SORTS: { sort: ProjectSort; name: string }[] = [
+  { sort: 'recent', name: 'Used last first' },
+  { sort: 'name', name: 'By name' },
+  { sort: 'manual', name: 'As I drag them' },
+]
 
 function readClosed(): Set<string> {
   try {
@@ -58,8 +92,21 @@ export function Sidebar({
 }) {
   const [closed, setClosed] = useState(readClosed)
   const [projectsOpen, setProjectsOpen] = useState(true)
+  const [order, setOrder] = useState(readOrder)
+  const [sorting, setSorting] = useState(false)
+  const sortButton = useRef<HTMLButtonElement>(null)
   const waiting = decisionBox(tasks)
-  const projects = sidebarProjects(data.projects, tasks)
+  const projects = sidebarProjects(data.projects, tasks, order)
+  const keepOrder = (next: ProjectOrder) => {
+    setOrder(next)
+    localStorage.setItem(ORDER_KEY, JSON.stringify(next))
+  }
+  // Dragging a project puts the projects in the user's own order.
+  const sortable = useSortable({
+    axis: 'y',
+    keys: projects.map(({ project }) => project.id),
+    onMove: (manual) => keepOrder({ sort: 'manual', manual }),
+  })
   const tools = data.skills && data.skills.length + data.servers.reduce((sum, s) => sum + s.tools.length, 0)
   const selected = route.kind === 'task' ? route.workspaceId : null
   const shownProject = route.kind === 'project' ? route.projectId : null
@@ -177,6 +224,18 @@ export function Sidebar({
             <span className={styles.quiet}>{data.projects.length}</span>
             <span className={styles.space} />
             <button
+              ref={sortButton}
+              type="button"
+              className={styles.iconButton}
+              aria-label="Order of the projects"
+              aria-haspopup="menu"
+              aria-expanded={sorting}
+              title="Order of the projects"
+              onClick={() => setSorting(!sorting)}
+            >
+              <Icon src={iconSort} size={14} />
+            </button>
+            <button
               type="button"
               className={styles.iconButton}
               aria-label="Add a project"
@@ -186,18 +245,54 @@ export function Sidebar({
               <Icon src={iconFolderPlus} />
             </button>
           </div>
+          {sorting && (
+            <Menu
+              anchor={sortButton}
+              align="right"
+              sections={[
+                {
+                  key: 'sort',
+                  heading: 'Order of the projects',
+                  searched: false,
+                  rows: SORTS.map(({ sort, name }) => ({
+                    key: sort,
+                    icon: iconSort,
+                    name,
+                    selected: order.sort === sort,
+                    onPick: () =>
+                      keepOrder({
+                        sort,
+                        // Starting the own order from what is shown now, until the user drags.
+                        manual: sort === 'manual' && order.manual.length === 0 ? sortable.order : order.manual,
+                      }),
+                  })),
+                },
+              ]}
+              onClose={() => setSorting(false)}
+            />
+          )}
           {projectsOpen &&
-            projects.map((item) => (
-              <ProjectRows
-                key={item.project.id}
-                item={item}
-                open={!closed.has(item.project.id)}
-                selected={selected}
-                shown={shownProject === item.project.id}
-                onFold={() => fold(item.project.id)}
-                onRoute={onRoute}
-              />
-            ))}
+            sortable.order.flatMap((id) => {
+              const item = projects.find(({ project }) => project.id === id)
+              if (!item) return []
+              return [
+                <div
+                  key={id}
+                  {...sortable.item(id)}
+                  className={sortable.isDragged(id) ? styles.draggedProject : undefined}
+                >
+                  <ProjectRows
+                    item={item}
+                    open={!closed.has(id)}
+                    selected={selected}
+                    shown={shownProject === id}
+                    drag={sortable.handle(id)}
+                    onFold={() => fold(id)}
+                    onRoute={onRoute}
+                  />
+                </div>,
+              ]
+            })}
         </section>
       </div>
 
@@ -225,6 +320,7 @@ function ProjectRows({
   open,
   selected,
   shown,
+  drag,
   onFold,
   onRoute,
 }: {
@@ -233,15 +329,18 @@ function ProjectRows({
   selected: string | null
   /** Its page is shown. */
   shown: boolean
+  /** Pressing its header and moving drags it to another place. */
+  drag: { onPointerDown: (event: React.PointerEvent) => void }
   onFold: () => void
   onRoute: (route: Route) => void
 }) {
   return (
     <div className={styles.project}>
-      <div className={`${styles.projectHeader} ${shown ? styles.shownProject : ''}`}>
+      <div className={`${styles.projectHeader} ${shown ? styles.shownProject : ''}`} {...drag}>
         <button
           type="button"
           className={styles.projectChevron}
+          onPointerDown={(event) => event.stopPropagation()}
           aria-expanded={open}
           aria-label={open ? `Fold ${project.name}` : `Unfold ${project.name}`}
           onClick={onFold}
@@ -262,6 +361,7 @@ function ProjectRows({
           type="button"
           className={styles.addTask}
           aria-label={`New task in ${project.name}`}
+          onPointerDown={(event) => event.stopPropagation()}
           onClick={() => onRoute({ kind: 'new', projectId: project.id })}
         >
           <Icon src={iconPlus} />
