@@ -30,6 +30,7 @@ import type { McpServers } from './mcp-servers.ts'
 import type { Runner } from './runner.ts'
 import type { Service } from './service.ts'
 import type { Skills } from './skills.ts'
+import type { StorageOfData } from './storage.ts'
 import type { Store } from './store.ts'
 import type { Terminals, Viewer } from './terminals.ts'
 import type { Workspaces } from './workspaces.ts'
@@ -57,6 +58,7 @@ interface Parts {
   importer: Importer
   terminals: Terminals
   attachments: Attachments
+  storage: StorageOfData
   service: Service
   github: GitHub
   finder: FileFinder
@@ -128,6 +130,7 @@ class Connection implements Viewer {
       importer,
       terminals,
       attachments,
+      storage,
       service,
       github,
       finder,
@@ -179,6 +182,8 @@ class Connection implements Viewer {
       'workspace.archive': ({ id }) => workspaces.archive(id),
       'workspace.restore': ({ id }) => workspaces.restore(id),
       'workspace.delete': ({ id }) => workspaces.delete(id),
+      'storage.get': () => storage.measure(),
+      'storage.clean': async ({ what, workspaceIds }) => ({ freed: await storage.clean(what, workspaceIds) }),
       'workspace.create': (params) => workspaces.create(params),
       'workspace.addRepository': ({ id, repository }) => workspaces.addRepository(id, repository),
       'workspace.list': ({ projectId }) => store.listWorkspaces(projectId),

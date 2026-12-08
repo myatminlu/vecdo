@@ -47,7 +47,18 @@ const FOLDER = 'vecdo/folder'
 /** Left out of the history of a folder without git, like the packages of a project, which a task installs itself. */
 const LEFT_OUT = ['node_modules/', '.venv/', 'venv/', '__pycache__/', '.next/', '.turbo/', '.cache/', '.pnpm-store/']
 /** Folders that builds and tools make, which a reviewer may write when git ignores them. */
-const BUILT = ['node_modules', '.turbo', '.next', '.nuxt', '.svelte-kit', '.output', '.expo', '.cache', 'dist', 'build']
+export const BUILT = [
+  'node_modules',
+  '.turbo',
+  '.next',
+  '.nuxt',
+  '.svelte-kit',
+  '.output',
+  '.expo',
+  '.cache',
+  'dist',
+  'build',
+]
 /** The temporary files that pnpm makes and removes in the folder it runs in, a few folders deep. */
 const PNPM_TEMPORARY = ['_tmp_*', '*/_tmp_*', '*/*/_tmp_*', '*/*/*/_tmp_*']
 /** How often the branch that tasks merge into is fetched, at most, so that the changes of a task leave out what is merged. */
@@ -1103,7 +1114,6 @@ async function scratchIn(path: string): Promise<string[]> {
   return [...new Set(names)].map((name) => join(path, name)).concat(PNPM_TEMPORARY.map((name) => join(path, name)))
 }
 
-/** `git init` of a folder without git, and a first commit of it as it is, with the user's own git name. */
 /** Whether a repository has a commit, from which a branch can start. */
 const hasCommit = (repository: string) =>
   git(repository, 'rev-parse', '--verify', '--quiet', 'HEAD').then(
@@ -1111,6 +1121,7 @@ const hasCommit = (repository: string) =>
     () => false,
   )
 
+/** `git init` of a folder without git, and a first commit of it as it is, with the user's own git name. */
 async function initGit(project: Project): Promise<void> {
   const top = await git(project.path, 'rev-parse', '--show-toplevel').catch(() => null)
   if (top !== null && real(top) !== project.path) {

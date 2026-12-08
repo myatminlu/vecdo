@@ -16,6 +16,7 @@ import iconSearch from '../assets/icon-search-14.svg'
 import iconSettings from '../assets/icon-settings.svg'
 import iconShield from '../assets/icon-shield-16.svg'
 import iconSkills from '../assets/icon-skills.svg'
+import iconStorage from '../assets/icon-storage.svg'
 import { Icon } from '../parts/parts.tsx'
 import shell from '../shell/Sidebar.module.css'
 import type { SettingsPage } from './plan.ts'
@@ -39,6 +40,7 @@ const GROUPS: { title: string; items: Item[] }[] = [
       { key: 'appearance', name: 'Appearance', icon: iconAppearance, page: null },
       { key: 'keys', name: 'Keyboard shortcuts', icon: iconKeyboard, page: 'shortcuts' },
       { key: 'notifications', name: 'Notifications', icon: iconBell, page: 'notifications' },
+      { key: 'storage', name: 'Storage', icon: iconStorage, page: 'storage' },
       { key: 'usage', name: 'Usage', icon: iconChart, page: null },
     ],
   },

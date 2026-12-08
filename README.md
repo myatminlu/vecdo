@@ -69,6 +69,8 @@ In the app, ··· on a task in the sidebar, or a right click, has **Archive** a
 
 A task that works or waits for you is not archived or deleted: stop it first.
 
+**Settings › Storage** shows what Vecdo's own folder takes on the disk, largest first, by project and by task, and frees it without losing work: what an install or a build makes again (like `node_modules`, `.next` or `dist`, only what git ignores, and never in a task that works now), tasks nobody used for 30 days (archived), copies of the database, logs older than a week, and what deleted tasks left in the backups. The folders of your projects are yours, and are never counted or touched.
+
 ## Checks
 
 An agent saying that the tests pass is not enough. After a message in which an agent has changed something, Vecdo runs the checks of the project itself, in the data guard, and shows each result in the chat. What fails goes back to the agent, with the end of the output. After three tries you decide whether it goes on, also in your own words.
