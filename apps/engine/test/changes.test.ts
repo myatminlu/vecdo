@@ -276,10 +276,10 @@ test('a sign-in is known from a check after it, not from one that started before
 test('a chat keeps how full its context window is, for a client that comes late, and the size it knows', async () => {
   const counting: AgentAdapter = {
     ...echoAdapter(),
-    run: () => ({
+    run: (input) => ({
       stop() {},
       events: (async function* (): AsyncGenerator<AgentEvent> {
-        yield { type: 'context.updated', usedTokens: 1_200, windowTokens: 200_000 }
+        if (input.text.includes('Count')) yield { type: 'context.updated', usedTokens: 1_200, windowTokens: 200_000 }
         yield { type: 'text.delta', text: 'Done.' }
         // Like Claude Code before its result: the size is not said, so the one known stays.
         yield { type: 'context.updated', usedTokens: 1_800, windowTokens: null }
@@ -300,4 +300,16 @@ test('a chat keeps how full its context window is, for a client that comes late,
   await until(() => expect(used()).toEqual([null, null, 1_200, 1_800, 1_800]))
   const [late] = await client.request('chat.list', {})
   expect(late?.context).toEqual({ usedTokens: 1_800, windowTokens: 200_000, at: expect.any(Number) })
+
+  // A new chat of the same model knows the size before its CLI says it; one of another model does not.
+  const sizeIn = async (model: string) => {
+    const { chat: next } = await newChat(client)
+    const heard = await collect(client, next.id)
+    await client.request('turn.start', { id: randomUUID(), chatId: next.id, accountId, model, text: 'Go on' })
+    await ended(heard)
+    const all = await client.request('chat.list', {})
+    return all.find(({ id }) => id === next.id)?.context?.windowTokens
+  }
+  expect(await sizeIn('m')).toBe(200_000)
+  expect(await sizeIn('other')).toBeNull()
 })

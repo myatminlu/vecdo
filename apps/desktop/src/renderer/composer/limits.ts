@@ -34,6 +34,8 @@ export interface Row {
   name: string
   /** Like "54%" or "$31". */
   left: string
+  /** What `left` says: "left", or "used" when the whole is not known, like a context window whose size the CLI has not said yet. */
+  word?: 'left' | 'used'
   /** It runs out before it resets: amber. */
   low: boolean
   ticks: Tick[]
@@ -96,9 +98,16 @@ export function tokens(count: number): string {
   return `${Number.isInteger(millions) ? millions : millions.toFixed(1)}M`
 }
 
-/** The context window of a conversation, `null` while the CLI has not said how full it is or how big it is. */
+/**
+ * The context window of a conversation, `null` while the CLI has not said how full it is. Without its size, only what is
+ * used, without a meter.
+ */
 export function contextRow(context: Chat['context']): Row | null {
-  if (!context?.windowTokens) return null
+  if (!context) return null
+  if (!context.windowTokens) {
+    const used = tokens(context.usedTokens)
+    return { name: 'Context', left: used, word: 'used', low: false, ticks: [], happens: `${used} used`, when: '' }
+  }
   const left = Math.max(0, 100 - (context.usedTokens / context.windowTokens) * 100)
   return {
     name: 'Context',

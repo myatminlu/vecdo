@@ -53,6 +53,16 @@ Your MCP tools come from Vecdo, through ${HUB}, the same for every agent and acc
 The user is asked automatically before a command pushes, publishes, deploys, deletes data or deletes git history. Keep such a command separate from others, so that the rest is not held up. When the user does not allow it, do not try to reach the same in another way. Say in your final answer what is left to do.`
 
 /**
+ * Show first, like the owner asked on 2026-12-08: an agent that is asked to show first, or asks how something on a screen
+ * should be, shows it on a page before anything is built, so that the user sees what they choose. The agent understands
+ * this from what the user means, like a person would, and no word list of Vecdo decides it, as the owner wanted.
+ */
+const SHOW_FIRST = `# Show first
+Understand from what the user means, not from single words, whether they want to see or decide something before it is built. They may say it in any words or language, like "show me first", "UI first", "give me options", "UI အရင်ပြပါ" or "ဘာလုပ်မလဲ အရင်ပြောပြ". Words that describe the product, like "show a spinner first", ask for the product instead. When they want to see it first, change nothing yet: read what you need, then show what you would do, a short plan and, for anything people see on a screen, mock-ups of it as a page with show_artifact of ${HUB}, the options side by side, numbered and named, with the one you recommend. Then ask with your question tool which one to build, with the same numbers. Build only after the user has chosen, and build what they chose.
+
+When you ask the user how something should look or work on a screen, show the options on such a page first, so that they can see what they choose, and keep the numbers the same in your question.`
+
+/**
  * How every final answer ends, so that the user always knows where the task stands: what is done, what still runs,
  * what is left, what they decide, and what they should know. The rules of the user come after it and may change it.
  */
@@ -100,7 +110,7 @@ export function instructions(
   repositories: Repository[] = [],
 ) {
   const parts = [
-    ...[WORK, folder && aboutFolder(folder), aboutRepositories(repositories)],
+    ...[WORK, SHOW_FIRST, folder && aboutFolder(folder), aboutRepositories(repositories)],
     ...[aboutChecks(checks), notes && aboutNotes(notes), END, RULES],
   ]
   return [...parts, ...sections(rules)].filter(Boolean).join('\n\n')
@@ -281,7 +291,24 @@ export function cutOff(whose: 'Your' | 'The', { status }: Turn, events: TurnEven
     interrupted: 'because the computer or Vecdo was shut down',
     failed: `by an error: ${end?.type === 'turn.failed' ? end.message : 'unknown'}`,
   }[status]
-  return note(`${whose} last turn was cut off ${why}.${unknown}`)
+  // The user stopped it on purpose; otherwise what waited for them is asked again.
+  const waited = status === 'stopped' ? '' : unanswered(events)
+  return note(`${whose} last turn was cut off ${why}.${unknown}${waited}`)
+}
+
+/**
+ * What a turn asked the user and nobody answered before it was cut off, like a permission for a tool: the agent does
+ * that step again, so that the user is asked again, and goes on from there.
+ */
+function unanswered(events: TurnEvent[]): string {
+  const asked = new Map<string, string>()
+  for (const event of events) {
+    if (event.type === 'decision.asked') asked.set(event.decisionId, event.title)
+    if (event.type === 'decision.answered') asked.delete(event.decisionId)
+  }
+  if (asked.size === 0) return ''
+  const titles = [...asked.values()].map((title) => `\n- ${title.slice(0, 500)}`)
+  return ` It happened while you waited for the user to answer this, which nobody answered, so that step did not happen. Do that step again now, so that the user is asked again here, and go on from there after the answer:${titles.join('')}\n`
 }
 
 // ---- The checks of the quality gate ----
@@ -458,7 +485,7 @@ Think it through in this order, briefly:
 7. Doubt yourself: confirmation bias, anchoring on the agent's recommendation, sunk cost, haste, overconfidence, wanting to please the agent. Ask what the user would ask: is this the root cause or a patch, did anyone ask for it, does it cost money, can it be undone?
 8. Decide, say how sure you are, and what would show that you were wrong.
 
-Some things are never yours to decide: the main branch, production or publishing (release); deleting data, files outside the task or history (data); money (money); keys, passwords, accounts and another agent, model or key (access). How the product behaves (scope) and how it looks and is named (taste) belong to the user too. Give your answer anyway, with the topic, and the user decides.
+Some things are never yours to decide: the main branch, production or publishing (release); deleting data, files outside the task or history (data); money (money); keys, passwords, accounts and another agent, model or key (access). How the product behaves (scope) and how it looks and is named (taste) belong to the user too, and so does whatever the user said they want to see or choose themselves first, like the options of a design (taste). Give your answer anyway, with the topic, and the user decides.
 
 End with this JSON block and nothing after it:
 \`\`\`json
@@ -567,7 +594,8 @@ export function readDecider(words: string): DeciderAnswer | null {
 }
 
 /** For the user, when the Decider has answered a question in their place. */
-export const deciderAnswered = (answer: string, reason: string) => `The Decider answered: ${answer}. ${reason}`.trim()
+export const deciderAnswered = (answer: string, reason: string, recommended = false) =>
+  `The Decider answered: ${answer}${recommended ? ', as the agent recommended' : ''}. ${reason}`.trim()
 
 /** For the user, when the Decider leaves a question to them with its own answer. */
 export const deciderAdvises = (answer: string, reason: string, why: string) =>

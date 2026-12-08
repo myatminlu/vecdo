@@ -64,7 +64,11 @@ test('the context of a conversation, and the budget of a key', () => {
     happens: '180k of 1M used',
     when: 'Summarized when full',
   })
-  expect(contextRow({ usedTokens: 180_000, windowTokens: null, at: now })).toBeNull()
+  // Before the CLI has said the size: what is used, without a meter.
+  expect(contextRow({ usedTokens: 312_371, windowTokens: null, at: now })).toMatchObject({
+    ...{ left: '312k', word: 'used', ticks: [] },
+    happens: '312k used',
+  })
   expect(contextRow(null)).toBeNull()
   expect(tokens(950)).toBe('950')
   expect(tokens(1_500_000)).toBe('1.5M')

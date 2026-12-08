@@ -148,15 +148,17 @@ function LimitRow({ row }: { row: Row }) {
         <span className={styles.rowName}>{row.name}</span>
         <span className={styles.number}>
           <span className={row.low ? styles.lowValue : styles.value}>{row.left}</span>
-          <span className={styles.quiet}>left</span>
+          <span className={styles.quiet}>{row.word ?? 'left'}</span>
         </span>
       </div>
-      <div className={styles.meter} aria-hidden>
-        {row.ticks.map((tick, index) => (
-          // biome-ignore lint/suspicious/noArrayIndexKey: the ticks of a meter are its places
-          <span key={index} className={styles[tick]} />
-        ))}
-      </div>
+      {row.ticks.length > 0 && (
+        <div className={styles.meter} aria-hidden>
+          {row.ticks.map((tick, index) => (
+            // biome-ignore lint/suspicious/noArrayIndexKey: the ticks of a meter are its places
+            <span key={index} className={styles[tick]} />
+          ))}
+        </div>
+      )}
       <div className={styles.bottom}>
         <span className={row.low ? styles.lowHappens : styles.happens}>{row.happens}</span>
         <span className={styles.quiet}>{row.when}</span>
