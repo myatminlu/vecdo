@@ -24,8 +24,8 @@
 }
 
 /*
- * Dock: 740 wide, 8 px between the decision and the composer. Above them it keeps room for the tab to the latest
- * message, so that the tab covers none of the chat, with a little space between it and the composer.
+ * Dock: 740 wide, 8 px between the decision and the composer, which stay where they are, as the owner chose on
+ * 2026-12-08. The chat ends at their top edge.
  */
 .dock {
   position: relative;
@@ -36,14 +36,32 @@
   width: 740px;
   max-width: calc(100% - 48px);
   margin: 0 auto;
-  padding: 40px 0 12px;
+  padding: 0 0 12px;
 }
 
-/* The tab to the latest message, in the middle of the room above the composer. */
+/* Under the chat, its last lines fade out above the composer through a transparent gradient, like Antigravity's. */
+.dockUnderChat {
+  composes: dock;
+}
+
+.dockUnderChat::before {
+  content: "";
+  position: absolute;
+  left: -24px;
+  right: -24px;
+  bottom: 100%;
+  z-index: 1;
+  height: 64px;
+  background: linear-gradient(to bottom, transparent, var(--bg-panel));
+  pointer-events: none;
+}
+
+/* The tab to the latest message floats over the end of the chat, above the composer, with nothing behind it. */
 .latest {
   composes: uiMedium from "../type.module.css";
   position: absolute;
-  top: 4px;
+  z-index: 2;
+  top: -40px;
   left: 0;
   right: 0;
   display: flex;

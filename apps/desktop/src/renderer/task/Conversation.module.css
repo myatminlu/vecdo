@@ -6,7 +6,8 @@
   width: 740px;
   max-width: 100%;
   margin: 0 auto;
-  padding: 26px 0 4px;
+  /* At its end, the last words stop above the gradient over the composer. */
+  padding: 26px 0 52px;
 }
 
 /* Message / User, Bubble */

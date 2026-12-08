@@ -430,7 +430,7 @@ export function TaskView({
             {readProblem && <p className={styles.problem}>{readProblem}</p>}
           </div>
 
-          <div className={styles.dock}>
+          <div className={shownFile === null ? styles.dockUnderChat : styles.dock}>
             {away && shownFile === null && (
               <LatestTab
                 fresh={Math.max(0, shownBlocks.length - seen.current)}
@@ -627,7 +627,8 @@ export function TaskView({
 
 /**
  * The tab above the composer while the user reads higher up: back to the latest message, with Pixel V while the agent
- * works and how many messages came since. It stands in room kept free above the composer, so it covers no words.
+ * works and how many messages came since. It floats over the end of the chat, above the composer, with nothing behind
+ * it, as the owner chose on 2026-12-08.
  */
 function LatestTab({
   fresh,
