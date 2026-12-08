@@ -1,6 +1,14 @@
 import type { Account, Chat, Family, LimitWindow } from '@vecdo/protocol'
 import { expect, test } from 'vitest'
-import { groupsOf, isLow, lineOf, planAndEmail, sharedLogins, workingOn } from '../src/renderer/accounts/plan.ts'
+import {
+  groupsOf,
+  isLow,
+  lineOf,
+  planAndEmail,
+  sharedLogins,
+  weekOf,
+  workingOn,
+} from '../src/renderer/accounts/plan.ts'
 
 const MINUTE = 60_000
 const now = new Date(2026, 11, 6, 15, 0).getTime()
@@ -103,4 +111,16 @@ test('the logins that share the folder of the terminal are those Vecdo offers to
   const antigravity = login('One', 'antigravity', [])
   const key = login('Key', 'claude', [], { kind: 'key', home: '/vecdo/accounts/key' })
   expect(sharedLogins([terminal, own, antigravity, key]).map(({ label }) => label)).toEqual(['Terminal'])
+})
+
+test('a row in Settings says what is left of the week and when it starts again, also for a week that has passed', () => {
+  expect(weekOf(login('Work', 'claude', [session(88), week(46)]), now)).toEqual({
+    ...{ left: 54, low: false },
+    resets: 'resets Wed 3:00 pm',
+  })
+  expect(weekOf(login('Busy', 'claude', [week(95)]), now)).toMatchObject({ left: 5, low: true })
+  const passed: LimitWindow = { ...week(100), resetsAt: now - MINUTE }
+  expect(weekOf(login('New week', 'claude', [passed]), now)).toEqual({ left: 100, low: false, resets: '' })
+  expect(weekOf(login('Only a session', 'claude', [session(10)]), now)).toBeNull()
+  expect(weekOf(login('Key', 'claude', [], { kind: 'key', budget: 5, info: null }), now)).toBeNull()
 })

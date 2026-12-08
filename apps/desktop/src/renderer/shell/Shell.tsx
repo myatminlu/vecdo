@@ -72,7 +72,7 @@ const SETTINGS_TITLES: Record<Exclude<SettingsPage, `project:${string}`>, string
   general: 'General',
   notifications: 'Notifications',
   shortcuts: 'Keyboard shortcuts',
-  agents: 'Agents',
+  agents: 'Accounts',
   instructions: 'Instructions',
   models: 'Default models',
   decider: 'Decider',

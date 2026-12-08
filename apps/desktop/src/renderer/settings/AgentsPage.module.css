@@ -140,6 +140,60 @@
   background: var(--line-card);
 }
 
+/* What is left of the week, and when it starts again. */
+.week {
+  flex: none;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  width: 250px;
+}
+
+.weekTop {
+  composes: meta quiet from "../type.module.css";
+  display: flex;
+  align-items: baseline;
+  gap: 5px;
+  white-space: nowrap;
+}
+
+.weekLeft {
+  composes: uiStrong main from "../type.module.css";
+  font-size: 12px;
+  line-height: 18px;
+}
+
+.weekLow {
+  composes: weekLeft;
+  color: var(--status-waiting);
+}
+
+.weekResets {
+  margin-left: auto;
+}
+
+.weekMeter {
+  display: flex;
+  gap: 2px;
+  height: 8px;
+}
+
+.tick {
+  flex: 1;
+  border-radius: 1px;
+  background: var(--text-soft);
+}
+
+.tickLow {
+  composes: tick;
+  background: var(--status-waiting);
+}
+
+.tickGone {
+  composes: tick;
+  background: var(--line-card);
+}
+
 .plan {
   composes: ui quiet cut from "../type.module.css";
   flex: none;

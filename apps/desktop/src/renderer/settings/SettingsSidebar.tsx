@@ -43,9 +43,9 @@ const GROUPS: { title: string; items: Item[] }[] = [
     ],
   },
   {
-    title: 'Agents and tools',
+    title: 'Accounts and tools',
     items: [
-      { key: 'agents', name: 'Agents', icon: iconAgents, page: 'agents' },
+      { key: 'agents', name: 'Accounts', icon: iconAgents, page: 'agents' },
       { key: 'instructions', name: 'Instructions', icon: iconChat, page: 'instructions' },
       { key: 'models', name: 'Default models', icon: iconModels, page: 'models' },
       { key: 'decider', name: 'Decider', icon: iconDecider, page: 'decider' },

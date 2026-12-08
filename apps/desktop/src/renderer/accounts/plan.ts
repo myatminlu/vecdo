@@ -59,6 +59,20 @@ export interface Line {
 const modelOf = (account: Account) =>
   account.info?.models.find((m) => m.isDefault)?.id ?? account.info?.models[0]?.id ?? null
 
+/**
+ * What is left of the week of an account and when it starts again, for its row in Settings. `null` for a key and
+ * while its CLI has not said. A week that has passed is whole again.
+ */
+export function weekOf(account: Account, now = Date.now()): { left: number; resets: string; low: boolean } | null {
+  if (account.kind === 'key' || !account.info?.signedIn) return null
+  const week = account.info.limits.find((window) => window.period === 'week' && window.model === null)
+  if (!week) return null
+  const over = week.resetsAt !== null && week.resetsAt <= now
+  const left = over ? 100 : Math.round(Math.max(0, 100 - week.usedPercent))
+  const resets = !over && week.resetsAt !== null ? `resets ${clock(week.resetsAt, now)}` : ''
+  return { left, resets, low: left <= LOW_LEFT }
+}
+
 /** An account works on the chats that run or wait for the user with its id in their last turn. */
 export const workingOn = (account: Account, chats: Chat[]) =>
   chats.filter(
