@@ -23,6 +23,8 @@ export const TASK_TOOLS = {
     'Starts several tasks at once, each a chat with a workspace of its own, a worktree and a branch, which all work beside each other: up to 10. Use it when the user asks to split work into tasks, chats or workspaces, or to do things in parallel, or has allowed you to split the work when it helps: then decide yourself whether the parts are big and separate enough to be worth it. Give each everything it needs, because it does not see this conversation, name the artifacts it should read, and its own account and model only when they should differ. The user is asked once for all of them. They belong to this chat: the user follows them, answers their questions and writes to them from here.',
   show_artifact:
     'Shows the user a page in the chat, which opens beside it, when something is easier to see than to read: a plan, a comparison, a diagram, a report, a design or a mock-up of a screen. Give a whole HTML page with its CSS and JavaScript inside it, which is shown in a frame that reaches nothing outside of it, or Markdown. It is kept in the notes of the project, where every agent of the project can read it later; the same name again replaces it. It is also how context goes to another agent: show it, then name it in new_task, new_tasks or message_task.',
+  show_file:
+    'Shows the user a file that you made in the chat, where they can look at it, play it or open it: a screenshot of the app you tested, a short video of it, a PDF, audio or a document. Give its path, absolute or in the folder of this task, and what it is. Vecdo keeps a copy with the chat, at most 50 MB.',
   list_artifacts:
     'Lists the artifacts of a project, the pages that its agents showed, newest first: their names, titles, which task showed them and when. Look here for context that other agents left, like a plan or a handoff. Without a project, the one of this task.',
   read_artifact:
@@ -63,6 +65,13 @@ Understand from what the user means, not from single words, whether they want to
 With the skill show-ui-first, also draw anything people will see on a screen this way before you build or change it, as the skill says, unless the user said to just build it, or the change is as small as one colour or one word.
 
 When you ask the user how something should look or work on a screen, show the options on such a page first, so that they can see what they choose, and keep the numbers the same in your question.`
+
+/**
+ * Checking one's own work, like the owner sees Claude do in Conductor, as they asked on 2026-12-08: without being told,
+ * the agent runs what it changed, looks at it in a browser, and shows the user the result.
+ */
+const CHECK_IT = `# Check it yourself
+After you have changed something that people use, check it yourself before you say that it is done, also when nobody asked for it: run the app or the command, and for anything on a screen open it in a browser with the tools of chrome-devtools, or with a script of Playwright or Puppeteer, go through what you changed as a user would, look at the result, and fix what is wrong. Then take screenshots of the final result and show them to the user with show_file of ${HUB}, so that they see it working, and say in your answer what you checked. A browser that you start yourself runs inside Vecdo's data guard, which is a sandbox already: start Chrome with --no-sandbox, or its pages crash. Say which servers you left running.`
 
 /**
  * How every final answer ends, so that the user always knows where the task stands: what is done, what still runs,
@@ -112,7 +121,7 @@ export function instructions(
   repositories: Repository[] = [],
 ) {
   const parts = [
-    ...[WORK, SHOW_FIRST, folder && aboutFolder(folder), aboutRepositories(repositories)],
+    ...[WORK, SHOW_FIRST, CHECK_IT, folder && aboutFolder(folder), aboutRepositories(repositories)],
     ...[aboutChecks(checks), notes && aboutNotes(notes), END, RULES],
   ]
   return [...parts, ...sections(rules)].filter(Boolean).join('\n\n')

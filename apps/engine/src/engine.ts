@@ -149,7 +149,7 @@ export async function startEngine(
     dataDir,
     ...options,
   })
-  hub.useTasks(new TaskTools({ store, workspaces, runner, decisions, context }))
+  hub.useTasks(new TaskTools({ store, workspaces, runner, decisions, context, attachments }))
   runner.useDecider(decider)
   // It goes on with the account, model and effort of the turn it answers.
   decider.useGoOn(({ chatId, accountId, model, effort }, text) => {

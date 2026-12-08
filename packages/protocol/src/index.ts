@@ -173,6 +173,9 @@ export const TurnEvent = z.discriminatedUnion('type', [
     attachments: z.array(Attachment).optional(),
     folders: z.array(SharedFolder).optional(),
   }),
+  // A file that the agent showed the user, like a screenshot of the app it tested, a video or a PDF. It is kept with
+  // the files of the chat, which clients read with attachment.read.
+  z.object({ type: z.literal('file.shown'), file: Attachment, title: z.string().nullable() }),
   // "engine" means the engine was shut down or crashed while the turn was running.
   z.object({ type: z.literal('turn.stopped'), by: z.enum(['user', 'engine']) }),
   // The first account reached its limit, the second one goes on with the same turn.
