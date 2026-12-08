@@ -134,7 +134,11 @@ test('a repository with a commit is a project, a folder without git too, and eac
   expect(await add(plain)).toEqual(folder)
   const empty = temporaryFolder()
   git(empty, 'init', '--quiet') // a branch cannot start from a repository without commits
-  await expect(add(empty)).rejects.toMatchObject({ code: 'invalid' })
+  // In words for the user, not those of git, with what to do.
+  await expect(add(empty)).rejects.toMatchObject({
+    code: 'invalid',
+    message: expect.stringMatching(/is a git repository without a commit yet.*Make its first commit/),
+  })
 })
 
 test('a moved project gives a clear error', async () => {

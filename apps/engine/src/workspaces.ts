@@ -123,7 +123,13 @@ export class Workspaces {
     const top = await git(path, 'rev-parse', '--show-toplevel').catch(() => null)
     if (top === null) return this.#addFolder(id, realpathSync(path))
     const real = realpathSync(top)
-    await git(real, 'rev-parse', '--verify', 'HEAD') // a branch cannot start from a repository without commits
+    // A branch cannot start from a repository without commits; git's own words would say nothing to the user.
+    await git(real, 'rev-parse', '--verify', 'HEAD').catch(() => {
+      throw new RequestError(
+        'invalid',
+        `${basename(real)} is a git repository without a commit yet, so a task cannot have a branch of it. Make its first commit, or add the folder to a message to read it where it is.`,
+      )
+    })
     const branch = await currentBranch(real)
     const project = this.#store.addProject({ id, name: basename(real), path: real, git: true, branch })
     // It may have been added before, on another branch.
