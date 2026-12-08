@@ -293,6 +293,16 @@ export function TaskView({
     [client, task.workspace.projectId],
   )
 
+  /** Starts an answer to a point that the agent left to the user, after what is typed already. */
+  const replyTo = (point: string) => {
+    setText(`${text.trim() ? `${text.trimEnd()}\n` : ''}${point} — `)
+    requestAnimationFrame(() => {
+      const composer = document.querySelector<HTMLTextAreaElement>('textarea[data-composer]')
+      composer?.focus()
+      composer?.setSelectionRange(composer.value.length, composer.value.length)
+    })
+  }
+
   /** Runs a command of an answer in the terminal of the task, which the panel shows. The user's own shell. */
   const runInTerminal = (command: string) => {
     const workspaceId = task.workspace.id
@@ -433,6 +443,7 @@ export function TaskView({
               folder={task.workspace.path}
               onContinue={goOn}
               onRun={runInTerminal}
+              onReply={replyTo}
               readAttachment={readAttachment}
               readArtifact={readArtifact}
               decider={{ chatId: chat.id, runs: data.deciderRuns, onRate: rate }}

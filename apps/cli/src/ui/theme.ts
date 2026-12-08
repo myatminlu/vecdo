@@ -12,7 +12,7 @@ import {
 const mode = getTerminalColorMode()
 
 const style = (options: TextStyle) => (text: string) => (process.env.NO_COLOR ? text : styleText(text, options, mode))
-const colored = (fg: string, options: TextStyle = {}) => style({ fg: parseColor(fg), ...options })
+export const colored = (fg: string, options: TextStyle = {}) => style({ fg: parseColor(fg), ...options })
 
 // The colours of the app: quiet greys, blue for what runs, amber for what waits for the user.
 const BLUE: Color = parseColor('#7C9BFF')

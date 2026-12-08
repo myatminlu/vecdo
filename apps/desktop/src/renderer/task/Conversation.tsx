@@ -47,6 +47,7 @@ export function Conversation({
   folder,
   onContinue,
   onRun,
+  onReply,
   readAttachment,
   readArtifact,
   decider,
@@ -67,6 +68,8 @@ export function Conversation({
   onContinue: (() => void) | null
   /** Runs a command of an answer in the terminal of the task. */
   onRun?: (command: string) => void
+  /** Starts an answer to a point that the user decides, from the status at the end of an answer. */
+  onReply?: (point: string) => void
   /** The content of a file of a message, for its picture. */
   readAttachment?: (id: string) => Promise<{ mediaType: string; data: string }>
   /** A page that an agent showed, to show it live in the chat. */
@@ -124,7 +127,7 @@ export function Conversation({
             )
           }
           case 'text':
-            return <Markdown key={block.key} text={block.text} onRun={onRun} />
+            return <Markdown key={block.key} text={block.text} onRun={onRun} onReply={onReply} />
           case 'activity': {
             const line = activityLine(block, (id: string) => nameOf(id).name)
             const failed = block.tools.some((tool) => tool.ok === false) || block.checks.some((c) => c.ok === false)

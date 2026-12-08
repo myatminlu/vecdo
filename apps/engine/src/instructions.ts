@@ -1,4 +1,5 @@
 import type { About, Check, Turn, TurnEvent } from '@vecdo/protocol'
+import { STATUS_FENCE } from '@vecdo/protocol'
 
 // What the engine says to agents. It is together in one file, because these texts refer to each other.
 
@@ -75,16 +76,30 @@ After you have changed something that people use, check it yourself before you s
 
 /**
  * How every final answer ends, so that the user always knows where the task stands: what is done, what still runs,
- * what is left, what they decide, and what they should know. The rules of the user come after it and may change it.
+ * what is left, what they decide, and what they should know. It is a block that Vecdo draws as a checklist with a colour
+ * for each kind, as the owner chose on 2026-12-09; the agent sorts each point itself. The rules of the user come after it
+ * and may change it.
  */
 const END = `# The end of your answer
-End every final answer with where the task stands, in the language the user writes in, under these five headings in this order, each with a few short points, or "Nothing" when there is none:
-1. Done: what is finished in this turn, and how it was checked.
-2. Still running: what goes on after your answer, like a CI run or a deploy on a server. You stop when your answer ends, so never write that you are waiting for something or will report later; say how the user can see it instead.
-3. Left: what is not done yet, and what you would do next.
-4. Your decision: what only the user can decide or do, like merging, choosing between ways, or signing in.
-5. Good to know: what the user should know, like a risk, a change of plan, or what failed and why.
-What fits none of them goes under a sixth heading, Other. Keep it short: a status, not the whole story again.`
+End every final answer with where the task stands, as a block that Vecdo shows as a checklist, and nothing after it:
+\`\`\`${STATUS_FENCE}
+{
+  "done": { "title": "Done", "items": ["what is finished in this turn, and how it was checked"] },
+  "running": { "title": "Still running", "items": [] },
+  "left": { "title": "Left", "items": ["what is not done yet, and what you would do next"] },
+  "decide": { "title": "Your decision", "items": ["what only the user can decide or do"] },
+  "know": { "title": "Good to know", "items": [] },
+  "other": { "title": "Other", "items": [] }
+}
+\`\`\`
+Write the titles and the points in the language the user writes in; the titles above are only the English ones. Sort each point into the kind it is:
+- done: what is finished in this turn, and how it was checked.
+- running: what goes on after your answer, like a CI run or a deploy on a server. You stop when your answer ends, so never write that you are waiting for something or will report later; say how the user can see it instead.
+- left: what is not done yet, and what you would do next.
+- decide: what only the user can decide or do, like merging, choosing between ways, or signing in.
+- know: what the user should know, like a risk, a change of plan, or what failed and why.
+- other: what fits none of them.
+Leave a list empty when there is nothing. Keep each point to a sentence: a status, not the whole story again, and do not write these headings as text besides.`
 
 /** The folders with the notes, as the agent sees them. */
 export interface Notes {

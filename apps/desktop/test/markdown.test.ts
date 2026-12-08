@@ -59,3 +59,26 @@ test('links open in the browser, an address ends before its full stop, and nothi
   expect(html).not.toContain('<img')
   expect(html).not.toContain('javascript:')
 })
+
+test('the status at the end of an answer is a checklist, with Reply on what the user decides', () => {
+  const status = {
+    done: { title: 'ဘာတွေပြီးသွားပြီလဲ', items: ['Login page'] },
+    running: { title: 'ဘာတွေလုပ်နေလဲ', items: [] },
+    decide: { title: 'ဘာတွေဆုံးဖြတ်ပေးရမလဲ', items: ['PR #12 ကို merge လုပ်မလား'] },
+  }
+  const answer = `It works now.\n\n\`\`\`vecdo-status\n${JSON.stringify(status, null, 2)}\n\`\`\``
+  const html = drawn(answer)
+  expect(html).toContain('aria-label="Where the task stands"')
+  expect(html).toContain('data-kind="done"')
+  expect(html).toContain('ဘာတွေပြီးသွားပြီလဲ')
+  expect(html).toContain('PR #12 ကို merge လုပ်မလား')
+  expect(html).not.toContain('data-kind="running"') // nothing still runs
+  expect(html).not.toContain('&quot;items&quot;') // no JSON
+  // Reply only with a composer to answer in.
+  expect(html).not.toContain('>Reply<')
+  const withReply = renderToStaticMarkup(createElement(Markdown, { text: answer, onReply: () => {} }))
+  expect(withReply.match(/>Reply</g)).toHaveLength(1)
+  // Half written, it waits; whole but not a status, it is shown as it was written.
+  expect(drawn('Done.\n\n```vecdo-status\n{"done": {"items": ["Lo')).toContain('Writing where the task stands')
+  expect(drawn('```vecdo-status\n{"name": "x"}\n```')).toContain('&quot;name&quot;')
+})
