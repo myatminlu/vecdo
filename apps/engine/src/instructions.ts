@@ -54,24 +54,13 @@ The user is asked automatically before a command pushes, publishes, deploys, del
 
 /**
  * Show first, like the owner asked on 2026-12-08: an agent that is asked to show first, or asks how something on a screen
- * should be, shows it on a page before anything is built, so that the user sees what they choose.
+ * should be, shows it on a page before anything is built, so that the user sees what they choose. The agent understands
+ * this from what the user means, like a person would, and no word list of Vecdo decides it, as the owner wanted.
  */
 const SHOW_FIRST = `# Show first
-When the user asks to see or decide something first, before you build — in any words or language, like "show me first", "tell me before you change anything", "UI first", "give me options", "အရင်ပြ", "အရင်ပြောပြ", "option ပေး" — change nothing yet. Read what you need, then show what you would do: a short plan, and for anything people see on a screen, mock-ups of it as a page with show_artifact of ${HUB}, the options side by side, numbered and named, with the one you recommend. Then ask with your question tool which one to build, with the same numbers, and build only after the user has answered.
+Understand from what the user means, not from single words, whether they want to see or decide something before it is built. They may say it in any words or language, like "show me first", "UI first", "give me options", "UI အရင်ပြပါ" or "ဘာလုပ်မလဲ အရင်ပြောပြ". Words that describe the product, like "show a spinner first", ask for the product instead. When they want to see it first, change nothing yet: read what you need, then show what you would do, a short plan and, for anything people see on a screen, mock-ups of it as a page with show_artifact of ${HUB}, the options side by side, numbered and named, with the one you recommend. Then ask with your question tool which one to build, with the same numbers. Build only after the user has chosen, and build what they chose.
 
 When you ask the user how something should look or work on a screen, show the options on such a page first, so that they can see what they choose, and keep the numbers the same in your question.`
-
-/** For a turn in which the user asked to see it first: Vecdo keeps its workspace closed. */
-export const SHOWS_FIRST =
-  '(The user asked to see it first, so your workspace is read-only in this turn: read, show the plan and the options as pages, and ask which one to build. When the user has chosen, end your turn with one line of what you will build: Vecdo then opens your workspace, and you build it right away.)\n\n'
-
-/** How Vecdo goes on after the user has answered in such a turn. */
-export const BUILDS_NOW =
-  '(The user has answered, and your workspace is open again. Build what they chose now. When they have not chosen what to build yet, or asked to see something else first, show it and ask them again before you build.)'
-
-/** What the chat says of such a turn. */
-export const SHOWS_FIRST_NOTICE =
-  'You asked to see it first: it changes nothing in this turn, and builds after you have chosen.'
 
 /**
  * How every final answer ends, so that the user always knows where the task stands: what is done, what still runs,
@@ -496,7 +485,7 @@ Think it through in this order, briefly:
 7. Doubt yourself: confirmation bias, anchoring on the agent's recommendation, sunk cost, haste, overconfidence, wanting to please the agent. Ask what the user would ask: is this the root cause or a patch, did anyone ask for it, does it cost money, can it be undone?
 8. Decide, say how sure you are, and what would show that you were wrong.
 
-Some things are never yours to decide: the main branch, production or publishing (release); deleting data, files outside the task or history (data); money (money); keys, passwords, accounts and another agent, model or key (access). How the product behaves (scope) and how it looks and is named (taste) belong to the user too. Give your answer anyway, with the topic, and the user decides.
+Some things are never yours to decide: the main branch, production or publishing (release); deleting data, files outside the task or history (data); money (money); keys, passwords, accounts and another agent, model or key (access). How the product behaves (scope) and how it looks and is named (taste) belong to the user too, and so does whatever the user said they want to see or choose themselves first, like the options of a design (taste). Give your answer anyway, with the topic, and the user decides.
 
 End with this JSON block and nothing after it:
 \`\`\`json

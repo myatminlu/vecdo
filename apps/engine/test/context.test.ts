@@ -425,6 +425,19 @@ test('every final answer ends with where the task stands, which the rules of the
   expect(instructions.indexOf('# The end of your answer')).toBeLessThan(instructions.indexOf('# Rules of the user'))
 })
 
+test('every agent understands by itself when the user wants to see it first, and shows options on a page', async () => {
+  const { task } = await setup()
+  const { say } = await task('Login')
+  const { input } = await say('UI အရင်ပြပါ')
+  // Its model decides from what the user means; Vecdo does not change the message or close the workspace for it.
+  expect(input.instructions).toContain('# Show first')
+  expect(input.instructions).toContain('Understand from what the user means, not from single words')
+  expect(input.instructions).toContain('show_artifact')
+  expect(input.instructions).toContain('Build only after the user has chosen')
+  expect(input.readOnly).toBe(false)
+  expect(input.text).not.toContain('read-only')
+})
+
 test('after the engine was shut down, the agent hears what may be half done', async () => {
   const { engine, start, task, speaker } = await setup()
   const { chat, say } = await task('Login')
