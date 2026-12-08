@@ -69,6 +69,8 @@ export type Block =
   | { type: 'worked'; key: string; ms: number }
   /** A page that the agent showed, which opens beside the chat. */
   | { type: 'artifact'; key: string; name: string; title: string; kind: ArtifactKind }
+  /** A file that the agent showed, like a screenshot of the app it tested, a video or a PDF. */
+  | { type: 'file'; key: string; file: Attachment; title: string | null }
   /** In a main chat: a line of one of its tasks, in the order it happened. */
   | { type: 'member'; key: string; line: FamilyLine }
   /** In a main chat: the tasks it split off at one time, with how each one is now. */
@@ -193,6 +195,9 @@ export function transcript(events: ChatEvent[]): Block[] {
         break
       case 'artifact':
         blocks.push({ type: 'artifact', key, name: event.name, title: event.title, kind: event.kind })
+        break
+      case 'file.shown':
+        blocks.push({ type: 'file', key, file: event.file, title: event.title })
         break
       case 'turn.waits':
         note(key, { kind: 'notice', text: goesOnAt(event.until) })

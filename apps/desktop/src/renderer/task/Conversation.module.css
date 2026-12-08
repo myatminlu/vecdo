@@ -118,6 +118,86 @@
   flex: none;
 }
 
+/* What a file is, like PDF or ♪, in the place of its icon. */
+.fileBadge {
+  composes: meta soft from "../type.module.css";
+  flex: none;
+  display: grid;
+  place-items: center;
+  min-width: 22px;
+  height: 18px;
+  padding: 0 4px;
+  border-radius: 4px;
+  background: var(--bg-control);
+  font-size: 10px;
+  font-weight: 600;
+}
+
+/* A recording: a dark frame with Play, which plays it in the viewer. */
+.videoCard {
+  position: relative;
+  display: grid;
+  place-items: center;
+  width: 260px;
+  height: 146px;
+  padding: 0;
+  border: 1px solid var(--line-card);
+  border-radius: 12px;
+  background: linear-gradient(160deg, #1d1d22, #0c0c0e);
+  cursor: pointer;
+}
+
+.videoCard:disabled {
+  cursor: default;
+}
+
+.play {
+  display: grid;
+  place-items: center;
+  width: 44px;
+  height: 44px;
+  border-radius: 22px;
+  background: rgb(255 255 255 / 0.14);
+  color: #fff;
+  font-size: 16px;
+  transition: background var(--motion-fast) var(--ease-out);
+}
+
+.videoCard:not(:disabled):hover .play {
+  background: rgb(255 255 255 / 0.24);
+}
+
+.videoName {
+  composes: meta cut from "../type.module.css";
+  position: absolute;
+  left: 10px;
+  right: 64px;
+  bottom: 8px;
+  color: #ddd;
+  text-align: left;
+}
+
+.videoSize {
+  composes: meta from "../type.module.css";
+  position: absolute;
+  right: 10px;
+  bottom: 8px;
+  color: #999;
+}
+
+/* A file of the agent, on its side of the chat. */
+.agentFile {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 6px;
+}
+
+.agentFileTitle {
+  composes: ui soft from "../type.module.css";
+  margin: 0;
+}
+
 .fileOpen {
   composes: meta soft from "../type.module.css";
   flex: none;

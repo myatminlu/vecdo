@@ -178,6 +178,8 @@ export function Conversation({
                 <span className={styles.artifactOpen}>Open</span>
               </button>
             )
+          case 'file':
+            return <AgentFile key={block.key} file={block.file} title={block.title} read={readAttachment} />
           case 'member':
             return <MemberLine key={block.key} line={block.line} onArtifact={onArtifact} onQuestion={onQuestion} />
           case 'split':
@@ -522,7 +524,8 @@ function FileOfMessage({
   onView?: () => void
 }) {
   const [picture, setPicture] = useState<string | null>(null)
-  const isPicture = kindOfFile(file.mediaType, file.name) === 'picture'
+  const kind = kindOfFile(file.mediaType, file.name)
+  const isPicture = kind === 'picture'
   useEffect(() => {
     if (!isPicture || !read) return
     let gone = false
@@ -546,13 +549,52 @@ function FileOfMessage({
       <img className={styles.filePicture} src={picture} alt={file.name} />
       <span className={styles.view}>View</span>
     </button>
+  ) : kind === 'video' ? (
+    // A recording plays in the viewer: its card shows what it is, without loading it with every chat.
+    <button
+      type="button"
+      className={styles.videoCard}
+      title={file.name}
+      disabled={!onView}
+      aria-label={`Play ${file.name}`}
+      onClick={onView}
+    >
+      <span className={styles.play} aria-hidden>
+        ▶
+      </span>
+      <span className={styles.videoName}>{file.name}</span>
+      <span className={styles.videoSize}>{sizeOf(file.size)}</span>
+    </button>
   ) : (
     <button type="button" className={styles.file} title={file.name} disabled={!onView} onClick={onView}>
-      <Icon src={iconFile} size={14} />
+      <span className={styles.fileBadge}>{BADGES[kind] ?? <Icon src={iconFile} size={14} />}</span>
       <span className={styles.fileName}>{file.name}</span>
       <span className={styles.fileSize}>{sizeOf(file.size)}</span>
-      {onView && <span className={styles.fileOpen}>Open</span>}
+      {onView && <span className={styles.fileOpen}>{kind === 'audio' ? 'Play' : 'Open'}</span>}
     </button>
+  )
+}
+
+/** What a file is, on its card, in the place of the icon. */
+const BADGES: Partial<Record<ReturnType<typeof kindOfFile>, string>> = { audio: '♪', pdf: 'PDF' }
+
+/** A file that the agent showed, like a screenshot of the app it tested, with what it shows. */
+function AgentFile({
+  file,
+  title,
+  read,
+}: {
+  file: Attachment
+  title: string | null
+  read?: (id: string) => Promise<{ mediaType: string; data: string }>
+}) {
+  const [viewing, setViewing] = useState(false)
+  return (
+    <div className={styles.agentFile}>
+      {title && <p className={styles.agentFileTitle}>{title}</p>}
+      <FileOfMessage file={file} read={read} onView={read ? () => setViewing(true) : undefined} />
+      {viewing && read && <Viewer files={[file]} start={0} read={read} onClose={() => setViewing(false)} />}
+    </div>
   )
 }
 

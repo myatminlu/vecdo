@@ -1,0 +1,6 @@
+{
+  // The tests, which run in Node and draw parts of the window as HTML, so they know both.
+  "extends": "../../tsconfig.base.json",
+  "compilerOptions": { "lib": ["ES2024", "DOM", "DOM.Iterable"], "types": ["node", "vite/client"], "jsx": "react-jsx" },
+  "include": ["test", "src/renderer", "src/shared"]
+}

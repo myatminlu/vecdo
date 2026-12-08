@@ -1,15 +1,22 @@
 import { expect, test } from 'vitest'
-import { kindOfFile, textOf, ZOOMS, zoomed } from '../src/renderer/parts/viewer.ts'
+import { kindOfFile, playedType, textOf, ZOOMS, zoomed } from '../src/renderer/parts/viewer.ts'
 import { fileNameOf, opensSafely } from '../src/shared/files.ts'
 
-test('the viewer shows pictures and texts itself, and leaves other files to their apps', () => {
+test('the viewer shows pictures, recordings, PDFs and texts itself, and leaves other files to their apps', () => {
   expect(kindOfFile('image/png', 'Screenshot.png')).toBe('picture')
   expect(kindOfFile('image/svg+xml', 'logo.svg')).toBe('picture')
   expect(kindOfFile('text/csv', 'orders.csv')).toBe('text')
   expect(kindOfFile('application/json', 'data.json')).toBe('text')
   expect(kindOfFile('application/octet-stream', 'notes.md')).toBe('text')
   expect(kindOfFile('application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', 'orders.xlsx')).toBe('other')
-  expect(kindOfFile('application/pdf', 'brief.pdf')).toBe('other')
+  expect(kindOfFile('application/pdf', 'brief.pdf')).toBe('pdf')
+  expect(kindOfFile('video/mp4', 'login.mp4')).toBe('video')
+  expect(kindOfFile('application/octet-stream', 'Screen Recording.mov')).toBe('video')
+  expect(kindOfFile('audio/mpeg', 'voice note.mp3')).toBe('audio')
+  expect(kindOfFile('application/octet-stream', 'call.m4a')).toBe('audio')
+  // A recording that did not say its type plays with the type of its name.
+  expect(playedType('application/octet-stream', 'Screen Recording.mov')).toBe('video/quicktime')
+  expect(playedType('audio/mpeg', 'x.mp3')).toBe('audio/mpeg')
   expect(textOf(btoa(String.fromCharCode(...new TextEncoder().encode('ဆရာ, hello'))))).toBe('ဆရာ, hello')
 })
 

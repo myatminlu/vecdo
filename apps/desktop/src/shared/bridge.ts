@@ -29,6 +29,8 @@ export interface Bridge {
    * run and it still reaches nothing outside of it.
    */
   page(html: string): Promise<string>
+  /** The address of a PDF or a recording of a chat, given as base64, for the viewer of Chromium in a frame. */
+  file(mediaType: string, data: string): Promise<string>
   /** Where a file or folder that the user dropped is on this computer. */
   pathOf(file: File): string
   /** Shows a notification of the system, unless the window is in front. */
