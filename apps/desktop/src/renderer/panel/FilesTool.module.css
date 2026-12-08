@@ -77,6 +77,30 @@
   background: var(--bg-control);
 }
 
+/* A folder that a command of the agent worked in, shown from the chat: lit for a moment. */
+.rowLit {
+  composes: row;
+  animation: vecdo-lit 2.6s ease-out;
+}
+
+@keyframes vecdo-lit {
+  0%,
+  60% {
+    background: color-mix(in srgb, var(--status-running) 22%, transparent);
+  }
+
+  100% {
+    background: transparent;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .rowLit {
+    animation: none;
+    background: var(--bg-control);
+  }
+}
+
 /* A file has no arrow, so that its icon stands under the icons of the folders. */
 .noArrow {
   flex: none;

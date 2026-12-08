@@ -30,6 +30,7 @@ import {
   type TaskRepository,
   type Workspace,
 } from '@vecdo/protocol'
+import { mediaTypeOf } from './attachments.ts'
 import { type Backups, currentTree, type Kept, US } from './backups.ts'
 import { UNGUARDED_GIT } from './guard.ts'
 import type { Store } from './store.ts'
@@ -40,6 +41,8 @@ const SLUG_LENGTH = 24
 const MAX_PATCH = 400_000
 /** Bytes of a file that `read` gives at most. */
 const MAX_READ = 400_000
+/** The largest picture of a task that is shown, like a render or a screenshot. */
+const MAX_PICTURE = 20 * 1024 * 1024
 /** Where git looks for a zero byte to tell that a file is not text. */
 const TEXT_CHECK = 8_000
 /** The branch in Vecdo's history of a folder without git that has the folder as it was each time. */
@@ -885,7 +888,11 @@ export class Workspaces {
    * The text of one file of the task now, from the same tree as `files`. So nothing that .gitignore leaves out, like
    * `.env`, nothing in `.git` and nothing outside of the task can be read. `null` for a file that is not text.
    */
-  async read(id: string, file: string, repository?: string): Promise<{ text: string | null; isCut: boolean }> {
+  async read(
+    id: string,
+    file: string,
+    repository?: string,
+  ): Promise<{ text: string | null; isCut: boolean; picture: { mediaType: string; data: string } | null }> {
     const inside = inTask(file)
     const part = this.#readable(id, repository)
     const folder = posix.dirname(inside)
@@ -896,13 +903,21 @@ export class Workspaces {
     const entry = entries.find(({ name }) => name === posix.basename(inside))
     if (!inside || !entry) throw new RequestError('not_found', `The task has no file ${file}`)
     if (entry.type !== 'blob') throw new RequestError('invalid', `${file} is a folder`)
-    if (entry.mode === LINK) return { text: null, isCut: false }
+    if (entry.mode === LINK) return { text: null, isCut: false, picture: null }
+    // A picture, like a render an agent made, is shown as it is, up to a size.
+    const mediaType = mediaTypeOf(inside)
+    if (mediaType.startsWith('image/') && mediaType !== 'image/svg+xml') {
+      const size = Number(await git(part.path, 'cat-file', '-s', entry.sha).catch(() => Number.POSITIVE_INFINITY))
+      if (size > MAX_PICTURE) return { text: null, isCut: false, picture: null }
+      const data = (await blob(part.path, entry.sha)).toString('base64')
+      return { text: null, isCut: false, picture: { mediaType, data } }
+    }
     const { bytes, isCut } = await blobStart(part.path, entry.sha, MAX_READ)
-    if (bytes.subarray(0, TEXT_CHECK).includes(0)) return { text: null, isCut: false }
+    if (bytes.subarray(0, TEXT_CHECK).includes(0)) return { text: null, isCut: false, picture: null }
     const text = new TextDecoder().decode(bytes)
     // A cut file ends with its last whole line, also when the cut was in the middle of a letter.
     const end = text.lastIndexOf('\n')
-    return { text: isCut && end > 0 ? text.slice(0, end + 1) : text, isCut }
+    return { text: isCut && end > 0 ? text.slice(0, end + 1) : text, isCut, picture: null }
   }
 
   async #compare<T>(

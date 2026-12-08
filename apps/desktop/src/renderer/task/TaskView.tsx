@@ -333,6 +333,18 @@ export function TaskView({
     setShownFile(file)
   }
 
+  /** The folders of the task on the disk, its own first, for the files and folders of the steps of agents. */
+  const places = [
+    { repository: null, path: task.workspace.path },
+    ...task.workspace.repositories.map(({ repository, path }) => ({ repository, path })),
+  ]
+  /** A folder that a command worked in, shown open and lit among the files of the panel. */
+  const [revealed, setRevealed] = useState<{ repository: string | null; path: string; at: number } | null>(null)
+  const showFolder = (place: { repository: string | null; path: string }) => {
+    onPanel(showTool(panel, 'files'))
+    setRevealed({ ...place, at: Date.now() })
+  }
+
   const closeFile = (file: TaskFile) => {
     const rest = files.filter((other) => !isSameFile(other, file))
     setFiles(rest)
@@ -444,6 +456,9 @@ export function TaskView({
               onContinue={goOn}
               onRun={runInTerminal}
               onReply={replyTo}
+              places={places}
+              onOpenFile={openFile}
+              onShowFolder={showFolder}
               readAttachment={readAttachment}
               readArtifact={readArtifact}
               decider={{ chatId: chat.id, runs: data.deciderRuns, onRate: rate }}
@@ -623,6 +638,7 @@ export function TaskView({
             state={state}
             workspaceId={task.workspace.id}
             {...{ folders, others, version, panel, onPanel, mac }}
+            revealed={revealed}
             checks={lastChecks(blocks)}
             opened={shownFile}
             onOpen={openFile}

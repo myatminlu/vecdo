@@ -28,6 +28,7 @@ export function FilesTool({
   version,
   opened,
   onOpen,
+  revealed = null,
 }: {
   state: EngineState
   workspaceId: string
@@ -38,8 +39,15 @@ export function FilesTool({
   /** The file shown next to Chat. */
   opened: TaskFile | null
   onOpen: (file: TaskFile) => void
+  /** A folder to show open and lit, like one a command of the agent worked in. */
+  revealed?: Revealed | null
 }) {
   const [chosen, setChosen] = useState<string | null>(null)
+  // A folder of another repository shows that repository's files.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: each time a folder is to be shown, also the same again
+  useEffect(() => {
+    if (revealed) setChosen(revealed.repository)
+  }, [revealed?.at])
   // One that the task no longer has shows its own folder.
   const repository = folders.some((folder) => folder.repository === chosen) ? chosen : null
   return (
@@ -62,9 +70,20 @@ export function FilesTool({
           ))}
         </div>
       )}
-      <FileTree key={repository ?? ''} {...{ state, workspaceId, repository, version, opened, onOpen }} />
+      <FileTree
+        key={repository ?? ''}
+        {...{ state, workspaceId, repository, version, opened, onOpen }}
+        revealed={revealed?.repository === repository ? revealed : null}
+      />
     </>
   )
+}
+
+/** A folder to show among the files: its repository, its path, and when it was asked, to show it again. */
+interface Revealed {
+  repository: string | null
+  path: string
+  at: number
 }
 
 /** The files of one folder of the task. */
@@ -75,6 +94,7 @@ function FileTree({
   version,
   opened,
   onOpen,
+  revealed,
 }: {
   state: EngineState
   workspaceId: string
@@ -82,6 +102,7 @@ function FileTree({
   version: number
   opened: TaskFile | null
   onOpen: (file: TaskFile) => void
+  revealed: Revealed | null
 }) {
   const [listing, setListing] = useState<ReadonlyMap<string, readonly FileEntry[]>>(new Map())
   const [open, setOpen] = useState<ReadonlySet<string>>(new Set())
@@ -128,6 +149,19 @@ function FileTree({
     for (const path of [...shown.keys(), ...unread(shown, opened)]) read(path)
   }, [version])
 
+  // A folder to show opens with the folders above it, is lit for a moment, and comes into view.
+  const [lit, setLit] = useState<string | null>(null)
+  const litRow = useRef<HTMLButtonElement | null>(null)
+  // biome-ignore lint/correctness/useExhaustiveDependencies: each time a folder is to be shown, also the same again
+  useEffect(() => {
+    if (!revealed) return
+    const parts = revealed.path.split('/')
+    setOpen((before) => new Set([...before, ...parts.map((_, n) => parts.slice(0, n + 1).join('/'))]))
+    setLit(revealed.path)
+    const timer = setTimeout(() => setLit(null), 2600)
+    return () => clearTimeout(timer)
+  }, [revealed?.at])
+
   const toggle = (head: string) =>
     setOpen((before) => {
       const after = new Set(before)
@@ -135,18 +169,30 @@ function FileTree({
       return after
     })
 
+  const rows = treeRows(listing, open)
+  // The deepest folder shown on the way to it, while the folders below are still read.
+  const shownLit = lit
+    ? rows.filter((row) => row.kind === 'folder' && (lit === row.path || lit.startsWith(`${row.path}/`))).at(-1)
+    : undefined
+  // biome-ignore lint/correctness/useExhaustiveDependencies: a deeper row may come once its folder is read
+  useEffect(() => {
+    litRow.current?.scrollIntoView({ block: 'nearest' })
+  }, [shownLit?.path])
+
   return (
     <div className={styles.tool}>
       {problem && <p className={styles.problem}>{problem}</p>}
       {!listing.has('') && !problem && <p className={styles.quiet}>Reading the files…</p>}
       {listing.get('')?.length === 0 && <p className={styles.quiet}>No files yet</p>}
-      {treeRows(listing, open).map((row) => {
+      {rows.map((row) => {
         const selected = row.kind === 'file' && isSameFile({ repository, path: row.path }, opened)
+        const isLit = row === shownLit
         return (
           <button
             key={row.head}
+            ref={isLit ? litRow : undefined}
             type="button"
-            className={selected ? styles.rowSelected : styles.row}
+            className={isLit ? styles.rowLit : selected ? styles.rowSelected : styles.row}
             style={{ paddingLeft: 8 + row.depth * INDENT_PX }}
             title={row.path}
             aria-expanded={row.kind === 'folder' ? row.open : undefined}

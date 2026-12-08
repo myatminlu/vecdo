@@ -568,6 +568,65 @@
   user-select: text;
 }
 
+/* A file that a step read or edited in the task: a click opens it beside the chat. */
+.stepLink {
+  composes: code soft from "../type.module.css";
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  text-align: left;
+  text-decoration: underline;
+  text-decoration-color: transparent;
+  text-underline-offset: 3px;
+  transition: text-decoration-color var(--motion-fast) ease;
+}
+
+.step:hover .stepLink {
+  color: var(--text-main);
+  text-decoration-color: var(--text-quiet);
+}
+
+/* A command with the folder it went to beside it, which shows among the files. */
+.stepLine {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+}
+
+.stepLine .step {
+  flex: 1;
+}
+
+.stepFolder {
+  composes: meta soft from "../type.module.css";
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  max-width: 220px;
+  height: 24px;
+  padding: 0 8px;
+  border: 1px solid var(--line-soft);
+  border-radius: 6px;
+  background: transparent;
+}
+
+.stepFolder:hover {
+  border-color: var(--line-card);
+  background: var(--bg-control);
+  color: var(--text-main);
+}
+
+.stepFolderName {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  min-width: 0;
+}
+
 .stepWhole {
   composes: code soft from "../type.module.css";
   flex: 1;

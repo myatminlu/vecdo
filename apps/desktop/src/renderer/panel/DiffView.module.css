@@ -137,3 +137,14 @@
   flex: none;
   width: 16px;
 }
+
+/* A picture of the task, like a render: as large as the tab allows, never larger than it is. */
+.picture {
+  display: block;
+  max-width: 100%;
+  height: auto;
+  margin: 4px auto 12px;
+  border: 1px solid var(--line-soft);
+  border-radius: 8px;
+  background: repeating-conic-gradient(#1b1b1f 0% 25%, #141417 0% 50%) 50% / 16px 16px;
+}

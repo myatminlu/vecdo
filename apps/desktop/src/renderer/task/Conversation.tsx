@@ -1,5 +1,5 @@
 import type { Account, ArtifactKind, Attachment, DeciderRun, SharedFolder } from '@vecdo/protocol'
-import { useEffect, useRef, useState } from 'react'
+import { createContext, useContext, useEffect, useRef, useState } from 'react'
 import iconAgents from '../assets/icon-agents.svg'
 import iconChevronRight from '../assets/icon-chevron-right-12.svg'
 import iconFile from '../assets/icon-file-14.svg'
@@ -9,6 +9,7 @@ import { DeciderAnswer, DeciderMessage } from '../decider/DeciderAnswer.tsx'
 import { runOfDecision, runOfMessage } from '../decider/plan.ts'
 import type { Rate } from '../decider/Rating.tsx'
 import { bridge } from '../engine.ts'
+import type { TaskFile } from '../panel/files.ts'
 import { PixelV } from '../parts/PixelV.tsx'
 import { Button, Icon, Tile } from '../parts/parts.tsx'
 import { Viewer } from '../parts/Viewer.tsx'
@@ -19,6 +20,7 @@ import styles from './Conversation.module.css'
 import type { FamilyLine } from './family.ts'
 import { Linked, Markdown } from './Markdown.tsx'
 import { PagePreview } from './PagePreview.tsx'
+import { fileOfStep, folderOfStep, type PlaceInTask, type TaskPlace } from './steps.ts'
 import {
   type Added,
   type AnswerBlock,
@@ -48,6 +50,9 @@ export function Conversation({
   onContinue,
   onRun,
   onReply,
+  places = [],
+  onOpenFile,
+  onShowFolder,
   readAttachment,
   readArtifact,
   decider,
@@ -70,6 +75,12 @@ export function Conversation({
   onRun?: (command: string) => void
   /** Starts an answer to a point that the user decides, from the status at the end of an answer. */
   onReply?: (point: string) => void
+  /** The folders of the task on the disk, its own first, so that the files and folders of its steps can be shown. */
+  places?: TaskPlace[]
+  /** Opens a file that a step read or edited beside the chat. */
+  onOpenFile?: (file: TaskFile) => void
+  /** Shows a folder that a command worked in among the files of the task. */
+  onShowFolder?: (place: PlaceInTask) => void
   /** The content of a file of a message, for its picture. */
   readAttachment?: (id: string) => Promise<{ mediaType: string; data: string }>
   /** A page that an agent showed, to show it live in the chat. */
@@ -100,146 +111,155 @@ export function Conversation({
   )
 
   return (
-    <div className={styles.conversation}>
-      {shown.map((block) => {
-        switch (block.type) {
-          case 'answers':
-            return <AnswersCard key={block.key} answers={block.answers} />
-          case 'user': {
-            const run = block.byDecider && decider ? runOfMessage(decider.runs, decider.chatId, block.text) : null
-            return (
-              <div key={block.key}>
-                <UserMessage
-                  text={block.text}
-                  at={block.at}
-                  reference={
-                    block.about && `${block.about.path.split('/').at(-1)} ${block.about.from}–${block.about.to}`
-                  }
-                  added={block.added?.state ?? null}
-                  attachments={block.attachments ?? []}
-                  folders={block.folders ?? []}
-                  readAttachment={readAttachment}
-                  byDecider={block.byDecider ?? false}
-                  byVecdo={block.byVecdo ?? false}
-                />
-                {run && decider && <DeciderMessage run={run} onRate={decider.onRate} />}
-              </div>
-            )
-          }
-          case 'text':
-            return <Markdown key={block.key} text={block.text} onRun={onRun} onReply={onReply} />
-          case 'activity': {
-            const line = activityLine(block, (id: string) => nameOf(id).name)
-            const failed = block.tools.some((tool) => tool.ok === false) || block.checks.some((c) => c.ok === false)
-            return (
-              <div key={block.key} className={styles.activityBlock}>
+    <StepPlaces.Provider value={{ places, onOpenFile, onShowFolder }}>
+      <div className={styles.conversation}>
+        {shown.map((block) => {
+          switch (block.type) {
+            case 'answers':
+              return <AnswersCard key={block.key} answers={block.answers} />
+            case 'user': {
+              const run = block.byDecider && decider ? runOfMessage(decider.runs, decider.chatId, block.text) : null
+              return (
+                <div key={block.key}>
+                  <UserMessage
+                    text={block.text}
+                    at={block.at}
+                    reference={
+                      block.about && `${block.about.path.split('/').at(-1)} ${block.about.from}–${block.about.to}`
+                    }
+                    added={block.added?.state ?? null}
+                    attachments={block.attachments ?? []}
+                    folders={block.folders ?? []}
+                    readAttachment={readAttachment}
+                    byDecider={block.byDecider ?? false}
+                    byVecdo={block.byVecdo ?? false}
+                  />
+                  {run && decider && <DeciderMessage run={run} onRate={decider.onRate} />}
+                </div>
+              )
+            }
+            case 'text':
+              return <Markdown key={block.key} text={block.text} onRun={onRun} onReply={onReply} />
+            case 'activity': {
+              const line = activityLine(block, (id: string) => nameOf(id).name)
+              const failed = block.tools.some((tool) => tool.ok === false) || block.checks.some((c) => c.ok === false)
+              return (
+                <div key={block.key} className={styles.activityBlock}>
+                  <button
+                    type="button"
+                    className={styles.activity}
+                    aria-expanded={opened.has(block.key)}
+                    onClick={() => toggle(block.key)}
+                  >
+                    {failed && <span className={styles.markFailed} />}
+                    <span className={styles.activityText}>{line || 'Working'}</span>
+                    <span className={opened.has(block.key) ? styles.chevronOpen : styles.chevron}>
+                      <Icon src={iconChevronRight} size={12} />
+                    </span>
+                  </button>
+                  {opened.has(block.key) && <Steps block={block} nameOf={nameOf} folder={folder} />}
+                </div>
+              )
+            }
+            case 'artifact':
+              if (block.kind === 'html' && readArtifact && lastOfPage.get(block.name) === block.key)
+                return (
+                  <PagePreview
+                    key={block.key}
+                    name={block.name}
+                    title={block.title}
+                    read={readArtifact}
+                    onOpen={() => onArtifact?.(block)}
+                  />
+                )
+              return (
                 <button
-                  type="button"
-                  className={styles.activity}
-                  aria-expanded={opened.has(block.key)}
-                  onClick={() => toggle(block.key)}
-                >
-                  {failed && <span className={styles.markFailed} />}
-                  <span className={styles.activityText}>{line || 'Working'}</span>
-                  <span className={opened.has(block.key) ? styles.chevronOpen : styles.chevron}>
-                    <Icon src={iconChevronRight} size={12} />
-                  </span>
-                </button>
-                {opened.has(block.key) && <Steps block={block} nameOf={nameOf} folder={folder} />}
-              </div>
-            )
-          }
-          case 'artifact':
-            if (block.kind === 'html' && readArtifact && lastOfPage.get(block.name) === block.key)
-              return (
-                <PagePreview
                   key={block.key}
-                  name={block.name}
-                  title={block.title}
-                  read={readArtifact}
-                  onOpen={() => onArtifact?.(block)}
-                />
-              )
-            return (
-              <button
-                key={block.key}
-                type="button"
-                className={styles.artifact}
-                title="Open it beside the chat"
-                onClick={() => onArtifact?.(block)}
-              >
-                <span className={styles.artifactIcon}>
-                  <Icon src={iconFile} size={14} />
-                </span>
-                <span className={styles.artifactText}>
-                  <span className={styles.artifactTitle}>{block.title}</span>
-                  <span className={styles.artifactKind}>
-                    {block.kind === 'html' ? 'Page' : 'Document'}
-                    {lastOfPage.get(block.name) !== block.key && ' · shown again below'}
+                  type="button"
+                  className={styles.artifact}
+                  title="Open it beside the chat"
+                  onClick={() => onArtifact?.(block)}
+                >
+                  <span className={styles.artifactIcon}>
+                    <Icon src={iconFile} size={14} />
                   </span>
-                </span>
-                <span className={styles.artifactOpen}>Open</span>
-              </button>
-            )
-          case 'file':
-            return <AgentFile key={block.key} file={block.file} title={block.title} read={readAttachment} />
-          case 'member':
-            return <MemberLine key={block.key} line={block.line} onArtifact={onArtifact} onQuestion={onQuestion} />
-          case 'split':
-            return <SplitCard key={block.key} members={block.members} onOpen={onOpenTask} />
-          case 'worked':
-            return (
-              <p key={block.key} className={styles.worked}>
-                Worked for {workedFor(block.ms)}
-              </p>
-            )
-          case 'answer': {
-            const run = decider ? runOfDecision(decider.runs, block.decisionId) : null
-            if (run?.status === 'decided' && decider)
-              return <DeciderAnswer key={block.key} run={run} question={block.question} onRate={decider.onRate} />
-            return (
-              <div key={block.key} className={styles.answered}>
-                {block.question && <p className={styles.question}>{block.question}</p>}
-                <UserMessage text={block.answer} at={block.at} reference={null} added={null} />
-              </div>
-            )
-          }
-          case 'note': {
-            const { note } = block
-            if (note.kind === 'switched') {
-              const from = nameOf(note.from)
-              const to = nameOf(note.to)
+                  <span className={styles.artifactText}>
+                    <span className={styles.artifactTitle}>{block.title}</span>
+                    <span className={styles.artifactKind}>
+                      {block.kind === 'html' ? 'Page' : 'Document'}
+                      {lastOfPage.get(block.name) !== block.key && ' · shown again below'}
+                    </span>
+                  </span>
+                  <span className={styles.artifactOpen}>Open</span>
+                </button>
+              )
+            case 'file':
+              return <AgentFile key={block.key} file={block.file} title={block.title} read={readAttachment} />
+            case 'member':
+              return <MemberLine key={block.key} line={block.line} onArtifact={onArtifact} onQuestion={onQuestion} />
+            case 'split':
+              return <SplitCard key={block.key} members={block.members} onOpen={onOpenTask} />
+            case 'worked':
               return (
-                <Note key={block.key} account={to.account}>
-                  {`${from.name} reached its limit at ${timeOfDay(note.at)}. Continued on ${to.name} with the full history.`}
+                <p key={block.key} className={styles.worked}>
+                  Worked for {workedFor(block.ms)}
+                </p>
+              )
+            case 'answer': {
+              const run = decider ? runOfDecision(decider.runs, block.decisionId) : null
+              if (run?.status === 'decided' && decider)
+                return <DeciderAnswer key={block.key} run={run} question={block.question} onRate={decider.onRate} />
+              return (
+                <div key={block.key} className={styles.answered}>
+                  {block.question && <p className={styles.question}>{block.question}</p>}
+                  <UserMessage text={block.answer} at={block.at} reference={null} added={null} />
+                </div>
+              )
+            }
+            case 'note': {
+              const { note } = block
+              if (note.kind === 'switched') {
+                const from = nameOf(note.from)
+                const to = nameOf(note.to)
+                return (
+                  <Note key={block.key} account={to.account}>
+                    {`${from.name} reached its limit at ${timeOfDay(note.at)}. Continued on ${to.name} with the full history.`}
+                  </Note>
+                )
+              }
+              if (note.kind === 'notice') return <Note key={block.key}>{note.text}</Note>
+              if (note.kind === 'undone') {
+                return <Note key={block.key}>Undone. The files are as they were before the last message.</Note>
+              }
+              if (note.kind === 'failed') {
+                return (
+                  <Note key={block.key} tone="danger">
+                    {note.reason === 'limit' ? `${note.message} Choose another account and send again.` : note.message}
+                  </Note>
+                )
+              }
+              if (note.by === 'user') return <Note key={block.key}>Stopped.</Note>
+              return (
+                <Note key={block.key} tone="amber" action={block.key === lastKey ? onContinue : null}>
+                  Cut off, because the engine was stopped.
                 </Note>
               )
             }
-            if (note.kind === 'notice') return <Note key={block.key}>{note.text}</Note>
-            if (note.kind === 'undone') {
-              return <Note key={block.key}>Undone. The files are as they were before the last message.</Note>
-            }
-            if (note.kind === 'failed') {
-              return (
-                <Note key={block.key} tone="danger">
-                  {note.reason === 'limit' ? `${note.message} Choose another account and send again.` : note.message}
-                </Note>
-              )
-            }
-            if (note.by === 'user') return <Note key={block.key}>Stopped.</Note>
-            return (
-              <Note key={block.key} tone="amber" action={block.key === lastKey ? onContinue : null}>
-                Cut off, because the engine was stopped.
-              </Note>
-            )
           }
-        }
-        return null
-      })}
-      {turn && <Working blocks={blocks} turn={turn} folder={folder} nameOf={nameOf} />}
-    </div>
+          return null
+        })}
+        {turn && <Working blocks={blocks} turn={turn} folder={folder} nameOf={nameOf} />}
+      </div>
+    </StepPlaces.Provider>
   )
 }
+
+/** The folders of the task and what a click on a file or a folder of a step does, for the steps deep in the chat. */
+const StepPlaces = createContext<{
+  places: TaskPlace[]
+  onOpenFile?: ((file: TaskFile) => void) | undefined
+  onShowFolder?: ((place: PlaceInTask) => void) | undefined
+}>({ places: [] })
 
 /**
  * The line at the end while a turn runs: Pixel V in the colour of the agent, the clock of how long the turn has worked,
@@ -450,18 +470,46 @@ const VERBS: Record<ToolStep['kind'], string> = {
 /** Whether a step runs, worked or failed. */
 const markOf = (ok: boolean | null) => (ok === null ? styles.markRunning : ok ? styles.markDone : styles.markFailed)
 
-/** One step of an activity: whether it worked, what it did, and the whole of it when it is opened. */
+/**
+ * One step of an activity: whether it worked and what it did. A file it read or edited in the task opens beside the
+ * chat with a click; a command opens to show all of it, and the folder it went to with cd shows among the files.
+ */
 function Step({ tool, folder }: { tool: ToolStep; folder: string | null }) {
   const [whole, setWhole] = useState(false)
+  const { places, onOpenFile, onShowFolder } = useContext(StepPlaces)
   const text = withoutFolder(tool.title, folder)
+  const file = onOpenFile ? fileOfStep(tool, places) : null
+  if (file) {
+    return (
+      <button type="button" className={styles.step} title={`Open ${file.path}`} onClick={() => onOpenFile?.(file)}>
+        <span className={markOf(tool.ok)} />
+        <span className={styles.stepVerb}>{VERBS[tool.kind]}</span>
+        <code className={styles.stepLink}>{text.split('\n')[0]}</code>
+      </button>
+    )
+  }
+  const into = onShowFolder ? folderOfStep(tool, places) : null
   return (
-    <button type="button" className={styles.step} aria-expanded={whole} onClick={() => setWhole(!whole)}>
-      <span className={markOf(tool.ok)} />
-      <span className={styles.stepVerb}>{VERBS[tool.kind]}</span>
-      <code className={whole ? styles.stepWhole : styles.stepText} title={whole ? undefined : text}>
-        {whole ? text : text.split('\n')[0]}
-      </code>
-    </button>
+    <div className={styles.stepLine}>
+      <button type="button" className={styles.step} aria-expanded={whole} onClick={() => setWhole(!whole)}>
+        <span className={markOf(tool.ok)} />
+        <span className={styles.stepVerb}>{VERBS[tool.kind]}</span>
+        <code className={whole ? styles.stepWhole : styles.stepText} title={whole ? undefined : text}>
+          {whole ? text : text.split('\n')[0]}
+        </code>
+      </button>
+      {into && (
+        <button
+          type="button"
+          className={styles.stepFolder}
+          title={`Show ${into.path} in Files`}
+          onClick={() => onShowFolder?.(into)}
+        >
+          <Icon src={iconFolder} size={14} />
+          <span className={styles.stepFolderName}>{into.path}</span>
+        </button>
+      )}
+    </div>
   )
 }
 
