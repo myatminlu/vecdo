@@ -76,7 +76,14 @@ export function Sidebar({
       <div className={styles.windowBar}>
         {macOS && <span className={styles.windowButtons} />}
         <p className={styles.appName}>Vecdo</p>
-        <button type="button" className={styles.hide} aria-label="Hide the sidebar" title="⌘B" onClick={onHide}>
+        <button
+          type="button"
+          className={styles.hide}
+          aria-label="Hide the sidebar"
+          title="⌘B"
+          data-shortcut="⌘B"
+          onClick={onHide}
+        >
           <Icon src={iconPanelLeft} />
         </button>
       </div>
@@ -86,6 +93,7 @@ export function Sidebar({
           type="button"
           className={styles.search}
           title={macOS ? 'Search (⌘K)' : 'Search (Ctrl+K)'}
+          data-shortcut="⌘K"
           onClick={onSearch}
         >
           <Icon src={iconSearch} />
@@ -94,6 +102,7 @@ export function Sidebar({
         <button
           type="button"
           className={`${styles.menuRow} ${route.kind === 'new' ? styles.selected : ''}`}
+          data-shortcut="⌘N"
           onClick={() => onRoute({ kind: 'new', projectId: null })}
         >
           <Icon src={iconPlus} />
@@ -125,7 +134,12 @@ export function Sidebar({
             <Icon src={iconInbox} size={14} />
             <span className={styles.boxTitle}>Decision Box</span>
             <span className={styles.boxCount}>{waiting.length}</span>
-            <button type="button" className={styles.open} onClick={() => onRoute({ kind: 'decisions' })}>
+            <button
+              type="button"
+              className={styles.open}
+              data-shortcut="⌘I"
+              onClick={() => onRoute({ kind: 'decisions' })}
+            >
               Open
             </button>
           </div>
@@ -191,6 +205,7 @@ export function Sidebar({
         <button
           type="button"
           className={styles.footerSettings}
+          data-shortcut="⌘,"
           onClick={() => onRoute({ kind: 'settings', page: 'general' })}
         >
           <Icon src={iconSettings} />

@@ -49,6 +49,7 @@ import {
   withTab,
 } from './plan.ts'
 import styles from './Shell.module.css'
+import { ShortcutHints } from './ShortcutHints.tsx'
 import { Sidebar } from './Sidebar.tsx'
 import { shortcutOf } from './shortcuts.ts'
 import { TabBar, type TabItem } from './TabBar.tsx'
@@ -258,6 +259,7 @@ export function Shell({ client }: { client: EngineClient }) {
       if (shortcut === 'search') setSearching((open) => !open)
       else if (shortcut === 'new') added()
       else if (shortcut === 'settings') open({ kind: 'settings', page: 'general' })
+      else if (shortcut === 'shortcuts') open({ kind: 'settings', page: 'shortcuts' })
       else if (shortcut === 'decisions') open({ kind: 'decisions' })
       else if (shortcut === 'sidebar') toggle()
       else if (shortcut === 'previousTab') tab(at - 1)
@@ -314,6 +316,7 @@ export function Shell({ client }: { client: EngineClient }) {
 
   return (
     <div className={styles.shell}>
+      <ShortcutHints mac={mac} />
       {route.kind === 'settings' ? (
         <SettingsSidebar
           page={route.page}

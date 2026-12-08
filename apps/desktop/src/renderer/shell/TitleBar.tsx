@@ -52,7 +52,13 @@ export function TitleBar(props: TitleBarProps) {
   return (
     <header className={props.sidebar?.macOS ? styles.barAlone : styles.bar}>
       {props.sidebar && (
-        <button type="button" className={styles.action} aria-label="Show the sidebar" onClick={props.sidebar.onShow}>
+        <button
+          type="button"
+          className={styles.action}
+          aria-label="Show the sidebar"
+          data-shortcut="⌘B"
+          onClick={props.sidebar.onShow}
+        >
           <Icon src={iconPanelLeft} />
         </button>
       )}

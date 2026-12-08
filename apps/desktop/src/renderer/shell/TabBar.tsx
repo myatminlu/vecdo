@@ -39,7 +39,7 @@ export function TabBar({
   const sortable = useSortable({ axis: 'x', keys: tabs.map(({ id }) => id), onMove })
   return (
     <div className={styles.tabs} role="tablist">
-      {sortable.order.flatMap((key) => {
+      {sortable.order.flatMap((key, place) => {
         const tab = tabs.find(({ id }) => id === key)
         if (!tab) return []
         const { id, title, account, status } = tab
@@ -51,6 +51,7 @@ export function TabBar({
             role="tab"
             tabIndex={0}
             aria-selected={id === selected}
+            data-shortcut={place < 9 ? `⌘${place + 1}` : undefined}
             className={`${styles.tab} ${id === selected ? styles.selectedTab : ''} ${sortable.isDragged(id) ? styles.dragged : ''}`}
             title={title}
             onClick={() => onOpen(id)}
@@ -88,6 +89,7 @@ export function TabBar({
         className={styles.newTab}
         aria-label="New conversation"
         title="New conversation, beside this one (⌘N)"
+        data-shortcut="⌘N"
         onClick={onNew}
       >
         <Icon src={iconPlus} />

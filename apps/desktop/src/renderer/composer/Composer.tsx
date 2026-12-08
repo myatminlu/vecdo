@@ -347,6 +347,7 @@ export function Composer({
         <textarea
           ref={input}
           data-composer
+          data-shortcut="⌘L"
           className={styles.message}
           rows={1}
           value={text}
@@ -462,6 +463,7 @@ export function Composer({
             className={text.trim() ? styles.stopBeside : styles.send}
             aria-label="Stop"
             title="Stop"
+            data-shortcut="⌘."
             onClick={onStop}
           >
             <span className={text.trim() ? styles.stopQuiet : styles.stop} />
