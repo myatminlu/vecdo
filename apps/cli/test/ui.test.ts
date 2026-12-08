@@ -399,7 +399,9 @@ test('work that was cut off is offered, and rules can be changed', async () => {
   await send('/rules')
   await sees('Saved the rules for shop.')
   await send('/notes')
-  await sees('brief.md')
+  // The notes are longer than the screen, with the question that nobody answered.
+  await sees('progress.md')
+  expect(await text(true)).toContain('brief.md')
   await send('/undo')
   await sees('Undone.')
   terminal.type('?')
