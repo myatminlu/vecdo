@@ -23,8 +23,12 @@
   background: var(--line-card);
 }
 
-/* Dock: 740 wide, 8 px between the decision and the composer. */
+/*
+ * Dock: 740 wide, 8 px between the decision and the composer. Above them it keeps room for the tab to the latest
+ * message, so that the tab covers none of the chat, with a little space between it and the composer.
+ */
 .dock {
+  position: relative;
   flex: none;
   display: flex;
   flex-direction: column;
@@ -32,7 +36,45 @@
   width: 740px;
   max-width: calc(100% - 48px);
   margin: 0 auto;
-  padding-bottom: 12px;
+  padding: 40px 0 12px;
+}
+
+/* The tab to the latest message, in the middle of the room above the composer. */
+.latest {
+  composes: uiMedium from "../type.module.css";
+  position: absolute;
+  top: 4px;
+  left: 0;
+  right: 0;
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  width: max-content;
+  height: 26px;
+  margin: 0 auto;
+  padding: 0 11px;
+  border: 1px solid var(--line-card);
+  border-radius: 13px;
+  background: var(--bg-raised);
+  color: var(--text-soft);
+  font-size: 12px;
+  box-shadow: 0 6px 16px rgb(0 0 0 / 0.4);
+  animation: vecdo-rise var(--motion-fast) var(--ease-out);
+}
+
+.latest:hover {
+  background: var(--bg-control);
+  color: var(--text-main);
+}
+
+.fresh {
+  color: var(--status-running);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .latest {
+    animation: none;
+  }
 }
 
 /* Something the engine could not do. Not in the design. */
