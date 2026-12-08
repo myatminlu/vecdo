@@ -135,3 +135,13 @@ test('a title of the user stays, keys write none, and when the first try did not
   await failing.say('fail')
   await until(async () => expect(await failing.title()).toBe('အကောင့်ဝင်တာ ပြင်ခြင်း'))
 })
+
+test('a title is the first line of the answer, without marks around it, and short', () => {
+  expect(readTitle('Title: **Upgrade Next.js**\nMore words')).toBe('Upgrade Next.js')
+  expect(readTitle('\n\n  `Fix the build`.  ')).toBe('Fix the build')
+  expect(readTitle('“Login ပြင်ခြင်း”')).toBe('Login ပြင်ခြင်း')
+  expect(readTitle('A title that goes on and on with many more words than any list of chats can show')).toBe(
+    'A title that goes on and on with many more words than any…',
+  )
+  expect(readTitle('  \n "" ')).toBeNull()
+})
