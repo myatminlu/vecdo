@@ -1,0 +1,65 @@
+import { type ReactNode, useEffect, useState } from 'react'
+import { createPortal } from 'react-dom'
+import styles from './Confirm.module.css'
+import { Button } from './parts.tsx'
+
+const messageOf = (error: unknown) => (error instanceof Error ? error.message : String(error))
+
+/**
+ * Asks before something that cannot be undone, like deleting a task: what happens, and a button that says it. The
+ * dialog stays while it is done, and says what went wrong. Esc or Cancel closes it.
+ */
+export function Confirm({
+  title,
+  children,
+  action,
+  onConfirm,
+  onClose,
+}: {
+  title: string
+  /** What happens, in a few sentences. */
+  children: ReactNode
+  /** The words of the button, like "Delete". */
+  action: string
+  /** Done when it resolves; an error is shown in the dialog. */
+  onConfirm: () => Promise<unknown>
+  onClose: () => void
+}) {
+  const [busy, setBusy] = useState(false)
+  const [problem, setProblem] = useState<string | null>(null)
+  useEffect(() => {
+    const key = (event: KeyboardEvent) => {
+      if (event.key === 'Escape' && !busy) onClose()
+    }
+    document.addEventListener('keydown', key)
+    return () => document.removeEventListener('keydown', key)
+  }, [busy, onClose])
+
+  const confirm = () => {
+    setBusy(true)
+    setProblem(null)
+    onConfirm().then(onClose, (error: unknown) => {
+      setBusy(false)
+      setProblem(messageOf(error))
+    })
+  }
+  return createPortal(
+    <div className={styles.dim} data-dim>
+      <div className={styles.dialog} role="alertdialog" aria-modal aria-label={title}>
+        <h2 className={styles.title}>{title}</h2>
+        <div className={styles.text}>{children}</div>
+        {problem && <p className={styles.problem}>{problem}</p>}
+        <div className={styles.buttons}>
+          <Button look="ghost" disabled={busy} onClick={onClose}>
+            Cancel
+          </Button>
+          {/* The dialog asks one thing, and Enter answers it. */}
+          <Button look="danger" disabled={busy} onClick={confirm} autoFocus>
+            {busy ? `${action}…` : action}
+          </Button>
+        </div>
+      </div>
+    </div>,
+    document.body,
+  )
+}

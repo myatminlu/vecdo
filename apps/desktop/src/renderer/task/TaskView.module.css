@@ -217,3 +217,22 @@
 .partOpen:hover {
   background: var(--line-card);
 }
+
+/* Instead of the composer, in an archived task: what was kept, and Restore. */
+.archived {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  min-height: 52px;
+  padding: 10px 12px 10px 16px;
+  border: 1px solid var(--line-card);
+  border-radius: 14px;
+  background: var(--bg-raised);
+}
+
+.archivedText {
+  composes: ui soft from "../type.module.css";
+  flex: 1;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}

@@ -79,6 +79,19 @@ export function applyChange(data: EngineData, change: Change): EngineData {
     case 'removed':
       if (change.what === 'account') return { ...data, accounts: without(data.accounts, change.id) }
       if (change.what === 'mcp') return { ...data, servers: without(data.servers, change.id) }
+      if (change.what === 'project') {
+        // Its tasks were deleted before it, each with a change of its own.
+        return { ...data, projects: without(data.projects, change.id) }
+      }
+      if (change.what === 'workspace') {
+        const gone = new Set(data.chats.filter(({ workspaceId }) => workspaceId === change.id).map(({ id }) => id))
+        return {
+          ...data,
+          workspaces: without(data.workspaces, change.id),
+          chats: data.chats.filter(({ id }) => !gone.has(id)),
+          waiting: data.waiting.filter(({ chatId }) => !gone.has(chatId)),
+        }
+      }
       return data
     case 'allowed':
       return data

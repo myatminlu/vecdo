@@ -21,7 +21,7 @@ import { ToolPanel } from '../panel/ToolPanel.tsx'
 import { type PanelState, showTool } from '../panel/tools.ts'
 import { Menu } from '../parts/Menu.tsx'
 import { PixelV } from '../parts/PixelV.tsx'
-import { accountColour, Icon } from '../parts/parts.tsx'
+import { accountColour, Button, Icon } from '../parts/parts.tsx'
 import { Slide } from '../parts/Slide.tsx'
 import { ViewTab } from '../parts/ViewTab.tsx'
 import { stateOf } from '../project/plan.ts'
@@ -470,7 +470,17 @@ export function TaskView({
                 decider={runOfDecision(data.deciderRuns, decision.id)}
               />
             )}
-            {decision ? (
+            {task.workspace.archivedAt !== null ? (
+              <ArchivedBar
+                at={task.workspace.archivedAt}
+                onRestore={() =>
+                  client.request('workspace.restore', { id: task.workspace.id }).then(
+                    () => undefined,
+                    (error: unknown) => setProblem(messageOf(error)),
+                  )
+                }
+              />
+            ) : decision ? (
               // While a decision waits, it is answered in its card, also in the user's own words.
               <div className={styles.waits}>
                 <span>The composer comes back once you answer.</span>
@@ -596,7 +606,8 @@ export function TaskView({
             )}
           </div>
         </div>
-        <Slide open={panel.open} side="right" width={PANEL_WIDTH}>
+        {/* An archived task has no folder to look into until it is restored. */}
+        <Slide open={panel.open && task.workspace.archivedAt === null} side="right" width={PANEL_WIDTH}>
           <ToolPanel
             state={state}
             workspaceId={task.workspace.id}
@@ -687,5 +698,30 @@ function doingOf(members: Member[], lines: ReturnType<typeof familyLines>): Read
       const first = said?.kind === 'said' ? said.text.split('\n').find((part) => part.trim()) : undefined
       return [member.workspace.id, first?.replace(/[#*`>_]/g, '').trim() ?? '']
     }),
+  )
+}
+
+/**
+ * Instead of the composer, in a task that is archived: since when, what was kept, and Restore, which brings its folder
+ * back so that it can go on.
+ */
+function ArchivedBar({ at, onRestore }: { at: number; onRestore: () => Promise<void> }) {
+  const [restoring, setRestoring] = useState(false)
+  const day = new Date(at).toLocaleDateString(undefined, { month: 'short', day: 'numeric' })
+  return (
+    <div className={styles.archived}>
+      <span className={styles.archivedText}>
+        Archived on {day}. Its folder was removed to free the disk; its chat, branch and changes are kept.
+      </span>
+      <Button
+        disabled={restoring}
+        onClick={() => {
+          setRestoring(true)
+          void onRestore().finally(() => setRestoring(false))
+        }}
+      >
+        {restoring ? 'Restoring…' : 'Restore'}
+      </Button>
+    </div>
   )
 }

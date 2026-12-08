@@ -11,9 +11,10 @@ export type Place = { kind: 'from'; branch: string | null } | { kind: 'on'; bran
 
 export const FROM_CURRENT: Place = { kind: 'from', branch: null }
 
-/** The project asked for, while it is there, else the one used last. */
+/** The project asked for, while it is there, else the one used last that is not hidden from the sidebar. */
 export function defaultProject(projects: Project[], wanted: string | null): Project | null {
-  return projects.find((p) => p.id === wanted) ?? recentProjects(projects)[0] ?? null
+  const recent = recentProjects(projects)
+  return projects.find((p) => p.id === wanted) ?? recent.find(({ hiddenAt }) => hiddenAt === null) ?? recent[0] ?? null
 }
 
 /** The label of the branch button under the composer, like "New branch from main". */

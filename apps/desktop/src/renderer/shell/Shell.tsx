@@ -38,6 +38,7 @@ import { NewTab } from '../task/NewTab.tsx'
 import { TaskView } from '../task/TaskView.tsx'
 import { BranchMenu } from './BranchMenu.tsx'
 import { CloneDialog } from './CloneDialog.tsx'
+import { useManage } from './manage.tsx'
 import {
   type DraftTab,
   draftId,
@@ -93,6 +94,8 @@ export function Shell({ client }: { client: EngineClient }) {
   const [panel, setPanel] = useState<PanelState>(PANEL_START)
   const [searching, setSearching] = useState(false)
   const [problem, setProblem] = useState<string | null>(null)
+  /** Something to know after an action that is no problem, like a branch that stays after a delete. */
+  const [note, setNote] = useState<string | null>(null)
   const [sidebar, setSidebar] = useState(() => localStorage.getItem(SIDEBAR_KEY) !== 'hidden')
   /** Once a start, when accounts share the login of the terminal: Vecdo gives them folders of their own. */
   const [keeping, setKeeping] = useState<boolean | null>(null)
@@ -140,6 +143,32 @@ export function Shell({ client }: { client: EngineClient }) {
   const shown = project ? (task?.workspace.id ?? draft?.id ?? null) : null
   /** The tabs above the chat: the open tasks of the project of the one shown. Those of other projects are in the sidebar. */
   const shownTabs = shown && project ? projectTabs(tabs, project.id, tasks, drafts) : []
+  // A task that leaves the sidebar leaves the tabs. Shown, its project's page shows where it went.
+  const taskGone = (workspaceId: string) => {
+    const gone = tasks.find(({ workspace }) => workspace.id === workspaceId)
+    setTabs((open) => open.filter((id) => id !== workspaceId))
+    if (route.kind === 'task' && route.workspaceId === workspaceId) {
+      setRoute(gone ? { kind: 'project', projectId: gone.workspace.projectId } : { kind: 'new', projectId: null })
+    }
+  }
+  const projectGone = (projectId: string) => {
+    const ofProject = new Set(
+      tasks.filter(({ workspace }) => workspace.projectId === projectId).map(({ workspace }) => workspace.id),
+    )
+    setTabs((open) => open.filter((id) => !ofProject.has(id)))
+    setDrafts((open) => open.filter((draft) => draft.projectId !== projectId))
+    if (project?.id === projectId || (route.kind === 'project' && route.projectId === projectId)) {
+      setRoute({ kind: 'new', projectId: null })
+    }
+  }
+  const manage = useManage({
+    client,
+    onProblem: setProblem,
+    onNote: setNote,
+    onTaskGone: taskGone,
+    onProjectGone: projectGone,
+  })
+
   const title: TitleBarProps =
     task && project
       ? {
@@ -181,8 +210,13 @@ export function Shell({ client }: { client: EngineClient }) {
               onPick: () => go({ kind: 'project', projectId: project.id }),
             },
             { key: 'close', icon: iconClose, name: 'Close the tab', onPick: () => close(task.workspace.id) },
+            ...manage.taskRows(task),
           ],
-          panel: { open: panel.open, onToggle: () => setPanel({ ...panel, open: !panel.open }) },
+          // An archived task has no folder to look into.
+          panel:
+            task.workspace.archivedAt === null
+              ? { open: panel.open, onToggle: () => setPanel({ ...panel, open: !panel.open }) }
+              : undefined,
         }
       : draft && project
         ? {
@@ -347,6 +381,13 @@ export function Shell({ client }: { client: EngineClient }) {
             onAddProject={addProject}
             onSearch={() => setSearching(true)}
             onHide={toggleSidebar}
+            taskActions={manage.taskRows}
+            projectActions={manage.projectRows}
+            onShowProject={(id) =>
+              void client
+                .request('project.hide', { id, hidden: false })
+                .catch((error: unknown) => setProblem(messageOf(error)))
+            }
           />
         </Slide>
       )}
@@ -357,6 +398,15 @@ export function Shell({ client }: { client: EngineClient }) {
         />
         <main className={styles.panel}>
           {problem && <p className={styles.problem}>{problem}</p>}
+          {note && (
+            <p className={styles.note}>
+              {note}{' '}
+              <button type="button" className={styles.noteClose} onClick={() => setNote(null)}>
+                OK
+              </button>
+            </p>
+          )}
+          {manage.dialog}
           {(route.kind === 'new' || (route.kind === 'draft' && !shown)) && data.loaded && (
             <NewConversation
               state={state}
@@ -397,7 +447,14 @@ export function Shell({ client }: { client: EngineClient }) {
             route.page.startsWith('project:') &&
             (() => {
               const shown = data.projects.find(({ id }) => route.page === `project:${id}`)
-              return shown ? <ProjectPage state={state} project={shown} projects={data.projects} /> : null
+              return shown ? (
+                <ProjectPage
+                  state={state}
+                  project={shown}
+                  projects={data.projects}
+                  projectActions={manage.projectRows}
+                />
+              ) : null
             })()}
           {route.kind === 'settings' && data.settings && route.page === 'when' && (
             <WhenToAskPage state={state} settings={data.settings} />
@@ -444,6 +501,8 @@ export function Shell({ client }: { client: EngineClient }) {
                   project={home}
                   tasks={tasks.filter(({ workspace }) => workspace.projectId === home.id)}
                   accounts={data.allAccounts}
+                  taskActions={manage.taskRows}
+                  projectActions={manage.projectRows}
                   onOpen={(workspaceId) => go({ kind: 'task', workspaceId })}
                   onNew={() => go({ kind: 'new', projectId: home.id })}
                   onSettings={() => go({ kind: 'settings', page: `project:${home.id}` })}

@@ -27,6 +27,12 @@
   color: var(--text-main);
 }
 
+/* What cannot be undone, like deleting a task. */
+.danger {
+  background: var(--status-danger);
+  color: #1a0b0a;
+}
+
 /* A button with a long label, like an option of an agent: its words wrap, and it grows as high as they need. */
 .wrap {
   height: auto;

@@ -1,0 +1,123 @@
+import type { EngineClient } from '@vecdo/client'
+import type { Project } from '@vecdo/protocol'
+import { type ReactNode, useState } from 'react'
+import iconArchive from '../assets/icon-archive.svg'
+import iconHide from '../assets/icon-hide.svg'
+import iconRestore from '../assets/icon-restore.svg'
+import iconShow from '../assets/icon-show.svg'
+import iconTrash from '../assets/icon-trash.svg'
+import { bridge } from '../engine.ts'
+import { Confirm } from '../parts/Confirm.tsx'
+import type { MenuRow } from '../parts/Menu.tsx'
+import { shortPath } from '../settings/plan.ts'
+import { keptNote, type Task } from './plan.ts'
+
+const messageOf = (error: unknown) => (error instanceof Error ? error.message : String(error))
+
+/** What waits for the user's yes: deleting a task, or having Vecdo forget a project. */
+type Asking = { kind: 'delete'; task: Task } | { kind: 'remove'; project: Project; tasks: number }
+
+/**
+ * What the user does to have a task or a project out of the way, from the sidebar, the ··· menu of a task and the page
+ * of a project: archive a task and restore it, delete it, hide a project from the sidebar or have Vecdo forget it. What
+ * cannot be undone is asked first, with what happens to the folder and the branch.
+ */
+export function useManage({
+  client,
+  onProblem,
+  onNote,
+  onTaskGone,
+  onProjectGone,
+}: {
+  client: EngineClient
+  onProblem: (problem: string) => void
+  /** Something to know that is no problem, like a branch that stays. */
+  onNote: (note: string) => void
+  /** A task left the sidebar: archived or deleted. Its tab closes. */
+  onTaskGone: (workspaceId: string) => void
+  onProjectGone: (projectId: string) => void
+}): {
+  taskRows: (task: Task) => MenuRow[]
+  projectRows: (project: Project, tasks: number) => MenuRow[]
+  dialog: ReactNode
+} {
+  const [asking, setAsking] = useState<Asking | null>(null)
+  const run = (request: Promise<unknown>) => void request.catch((error: unknown) => onProblem(messageOf(error)))
+
+  const taskRows = (task: Task): MenuRow[] => {
+    const { id } = task.workspace
+    const remove: MenuRow = {
+      key: 'delete',
+      icon: iconTrash,
+      name: 'Delete…',
+      danger: true,
+      onPick: () => setAsking({ kind: 'delete', task }),
+    }
+    if (task.workspace.archivedAt !== null) {
+      const restore = () => run(client.request('workspace.restore', { id }))
+      return [{ key: 'restore', icon: iconRestore, name: 'Restore', onPick: restore }, remove]
+    }
+    const archive = () => run(client.request('workspace.archive', { id }).then(() => onTaskGone(id)))
+    return [{ key: 'archive', icon: iconArchive, name: 'Archive', onPick: archive }, remove]
+  }
+
+  const projectRows = (project: Project, tasks: number): MenuRow[] => {
+    const hide = (hidden: boolean) => run(client.request('project.hide', { id: project.id, hidden }))
+    return [
+      project.hiddenAt === null
+        ? { key: 'hide', icon: iconHide, name: 'Hide from the sidebar', onPick: () => hide(true) }
+        : { key: 'show', icon: iconShow, name: 'Show in the sidebar', onPick: () => hide(false) },
+      {
+        key: 'remove',
+        icon: iconTrash,
+        name: 'Remove from Vecdo…',
+        danger: true,
+        onPick: () => setAsking({ kind: 'remove', project, tasks }),
+      },
+    ]
+  }
+
+  const close = () => setAsking(null)
+  let dialog: ReactNode = null
+  if (asking?.kind === 'delete') {
+    const { workspace, chat } = asking.task
+    const confirm = async () => {
+      const { kept } = await client.request('workspace.delete', { id: workspace.id })
+      onTaskGone(workspace.id)
+      if (kept.length > 0) onNote(keptNote(kept))
+    }
+    dialog = (
+      <Confirm title={`Delete "${chat.title}"?`} action="Delete" onConfirm={confirm} onClose={close}>
+        <p>Its chat and its folder are deleted, with the changes that are not committed. This cannot be undone.</p>
+        <p>
+          {workspace.copy
+            ? 'Changes that are not put into the folder yet are lost.'
+            : `Its branch ${workspace.branch} goes too, unless it has commits that are not merged anywhere: then it stays in the repository.`}
+        </p>
+        <p>To keep it and free the disk anyway, archive it instead.</p>
+      </Confirm>
+    )
+  } else if (asking?.kind === 'remove') {
+    const { project, tasks } = asking
+    const confirm = async () => {
+      const { kept } = await client.request('project.remove', { id: project.id })
+      onProjectGone(project.id)
+      if (kept.length > 0) onNote(keptNote(kept))
+    }
+    const folder = shortPath(project.path, bridge?.home ?? null)
+    dialog = (
+      <Confirm title={`Remove ${project.name} from Vecdo?`} action="Remove" onConfirm={confirm} onClose={close}>
+        <p>
+          Vecdo forgets it
+          {tasks > 0 ? ` and deletes its ${tasks === 1 ? 'task' : `${tasks} tasks`}, with their chats and folders` : ''}
+          .
+        </p>
+        <p>
+          Your folder {folder} stays as it is, with its files{project.git ? ' and its git history' : ''}. Adding it
+          again brings the project back, without these tasks.
+        </p>
+      </Confirm>
+    )
+  }
+  return { taskRows, projectRows, dialog }
+}

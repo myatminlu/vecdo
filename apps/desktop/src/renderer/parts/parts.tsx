@@ -18,7 +18,7 @@ export function Button({
   ref,
   ...button
 }: {
-  look?: 'primary' | 'secondary' | 'ghost'
+  look?: 'primary' | 'secondary' | 'ghost' | 'danger'
   /** Its words wrap, for a long label like an option of an agent. Else a label that does not fit ends with "…". */
   wrap?: boolean
   children: ReactNode

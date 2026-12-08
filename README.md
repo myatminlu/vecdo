@@ -58,6 +58,17 @@ vecdo chats open 3                    # go on with one of them as a task
 
 A chat goes on in a folder and branch of its own, like every task, and the agent has the whole conversation. The chat itself stays where it is, Vecdo only reads it. Its login has to be an account of Vecdo, `vecdo accounts add claude "Main" --default` for the one you already have. Chats of Antigravity do not come along yet.
 
+## Out of the way
+
+In the app, ··· on a task in the sidebar, or a right click, has **Archive** and **Delete**, and ··· on a project has **Hide from the sidebar** and **Remove from Vecdo**.
+
+- **Archive** frees the disk and loses nothing: the folder of the task goes, and its chat, its branch and what was not committed are kept. The page of the project lists it under Archived, and **Restore** brings the folder back as it was. A branch that you went on with meanwhile stays as you left it.
+- **Delete** asks first. The chat, the folder and the files of the chat go. The branch Vecdo made goes too, unless it has commits that are merged nowhere: then it stays, and Vecdo says so. What the task cost stays in the usage.
+- **Hide from the sidebar** keeps everything: its tasks go on and their questions still come. Hidden projects are in the menu of the sidebar, to show again.
+- **Remove from Vecdo** asks first, and deletes the tasks of the project. Your folder, its git history and the rules of the project stay as they are, and adding the folder again brings the project back.
+
+A task that works or waits for you is not archived or deleted: stop it first.
+
 ## Checks
 
 An agent saying that the tests pass is not enough. After a message in which an agent has changed something, Vecdo runs the checks of the project itself, in the data guard, and shows each result in the chat. What fails goes back to the agent, with the end of the output. After three tries you decide whether it goes on, also in your own words.
