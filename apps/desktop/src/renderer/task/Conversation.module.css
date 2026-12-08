@@ -588,6 +588,30 @@
   text-decoration-color: var(--text-quiet);
 }
 
+/* Shows the file or folder of a step in Finder: there while the pointer is on the step. */
+.stepReveal {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  border: none;
+  border-radius: 6px;
+  background: transparent;
+  opacity: 0;
+  transition: opacity var(--motion-fast) ease;
+}
+
+.stepLine:hover .stepReveal,
+.stepReveal:focus-visible {
+  opacity: 1;
+}
+
+.stepReveal:hover {
+  background: var(--bg-control);
+}
+
 /* A command with the folder it went to beside it, which shows among the files. */
 .stepLine {
   display: flex;

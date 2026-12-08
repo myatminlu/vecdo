@@ -130,3 +130,35 @@
   padding: 6px 8px;
   color: var(--status-danger);
 }
+
+/* A row of the tree with Show in Finder at its end, while the pointer is on it. */
+.rowLine {
+  position: relative;
+  flex: none;
+}
+
+.reveal {
+  position: absolute;
+  top: 50%;
+  right: 4px;
+  display: grid;
+  place-items: center;
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  border: none;
+  border-radius: 5px;
+  background: var(--bg-control);
+  opacity: 0;
+  transform: translateY(-50%);
+  transition: opacity var(--motion-fast) ease;
+}
+
+.rowLine:hover .reveal,
+.reveal:focus-visible {
+  opacity: 1;
+}
+
+.reveal:hover {
+  background: var(--line-card);
+}

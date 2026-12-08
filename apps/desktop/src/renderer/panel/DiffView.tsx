@@ -1,6 +1,9 @@
 import type { About } from '@vecdo/protocol'
 import { useEffect, useState } from 'react'
+import iconFolderOpen from '../assets/icon-folder-open.svg'
+import { Icon } from '../parts/parts.tsx'
 import type { EngineState } from '../state/engine-state.ts'
+import { REVEAL_LABEL, useOnDisk } from '../task/places.tsx'
 import { ChangedLines } from './ChangesTool.tsx'
 import styles from './DiffView.module.css'
 import { aboutLines, type DiffLine, diffLines, fileLines } from './diff.ts'
@@ -45,6 +48,7 @@ export function DiffView({
   onAsk: (about: About) => void
 }) {
   const [shown, setShown] = useState<Shown | null>(null)
+  const onDisk = useOnDisk()
   const [problem, setProblem] = useState<string | null>(null)
   const [selected, setSelected] = useState<{ from: number; to: number } | null>(null)
 
@@ -96,6 +100,12 @@ export function DiffView({
         <div className={styles.header}>
           <span className={styles.path}>{repository ? `${lastName(repository)} · ${path}` : path}</span>
           {shown && !plain && <ChangedLines added={added} removed={removed} />}
+          {onDisk && (
+            <button type="button" className={styles.reveal} onClick={() => onDisk.reveal(repository, path)}>
+              <Icon src={iconFolderOpen} size={14} />
+              <span>{REVEAL_LABEL}</span>
+            </button>
+          )}
         </div>
         <div className={styles.gap} />
         {problem && <p className={styles.note}>{problem}</p>}

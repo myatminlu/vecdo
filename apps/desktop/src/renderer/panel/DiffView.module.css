@@ -148,3 +148,24 @@
   border-radius: 8px;
   background: repeating-conic-gradient(#1b1b1f 0% 25%, #141417 0% 50%) 50% / 16px 16px;
 }
+
+/* Show in Finder, at the end of the header of a file. */
+.reveal {
+  composes: meta soft from "../type.module.css";
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  height: 26px;
+  margin-left: 12px;
+  padding: 0 9px;
+  border: 1px solid var(--line-soft);
+  border-radius: 6px;
+  background: transparent;
+}
+
+.reveal:hover {
+  border-color: var(--line-card);
+  background: var(--bg-control);
+  color: var(--text-main);
+}

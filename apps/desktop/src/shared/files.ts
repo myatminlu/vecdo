@@ -24,3 +24,17 @@ export function opensSafely(name: string): boolean {
   const extension = /\.([a-z0-9]+)$/i.exec(fileNameOf(name))?.[1]?.toLowerCase()
   return extension !== undefined && OPENS.has(extension)
 }
+
+/**
+ * What is shown in Finder for a path of a task: the path itself, or for one that is gone, like a file the task deleted,
+ * the nearest folder above it that is there. `null` for a path that is not whole, or when nothing of it is there.
+ */
+export function shownPath(path: string, isThere: (path: string) => boolean): string | null {
+  if (!path.startsWith('/') && !/^[A-Za-z]:[\\/]/.test(path)) return null
+  const parts = path.split(/[\\/]+/)
+  for (let end = parts.length; end > 1; end--) {
+    const candidate = parts.slice(0, end).join(path.includes('\\') ? '\\' : '/')
+    if (candidate && isThere(candidate)) return candidate
+  }
+  return null
+}

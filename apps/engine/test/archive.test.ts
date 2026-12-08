@@ -83,8 +83,10 @@ test('a task is not archived or deleted while it waits for the user', async () =
   const { client, task, say } = await setup()
   const { workspace, chat } = await task('Colours')
   await say(chat.id, 'ask Which one? | Red | Blue')
-  await vi.waitFor(async () =>
-    expect((await client.request('chat.list', { workspaceId: workspace.id }))[0]?.status).toBe('waiting'),
+  // When many tests run at once, an agent takes a while to ask.
+  await vi.waitFor(
+    async () => expect((await client.request('chat.list', { workspaceId: workspace.id }))[0]?.status).toBe('waiting'),
+    { timeout: 10_000 },
   )
   await expect(client.request('workspace.archive', { id: workspace.id })).rejects.toMatchObject({
     code: 'busy',
@@ -184,7 +186,9 @@ test('a hidden project shows again when asked, and a removed one is forgotten wi
   const { chat, events } = await task('Waits')
   await task('Done')
   await say(chat.id, 'ask Go on? | Yes | No')
-  await vi.waitFor(async () => expect((await client.request('decision.list', { status: 'waiting' })).length).toBe(1))
+  await vi.waitFor(async () => expect((await client.request('decision.list', { status: 'waiting' })).length).toBe(1), {
+    timeout: 10_000,
+  })
   await expect(client.request('project.remove', { id: project.id })).rejects.toMatchObject({ code: 'busy' })
   const [question] = await client.request('decision.list', { status: 'waiting' })
   await client.request('decision.answer', { id: question?.id ?? '', answer: 'Yes' })

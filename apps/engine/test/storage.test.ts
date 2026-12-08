@@ -88,7 +88,10 @@ test('a task that works or waits keeps its folder as it is', async () => {
   const { workspace, chat } = await task('Waits')
   big(join(workspace.path, 'node_modules', 'a.js'), 100)
   await say(chat.id, 'ask Go on? | Yes | No')
-  await vi.waitFor(async () => expect((await client.request('decision.list', { status: 'waiting' })).length).toBe(1))
+  // When many tests run at once, an agent takes a while to ask.
+  await vi.waitFor(async () => expect((await client.request('decision.list', { status: 'waiting' })).length).toBe(1), {
+    timeout: 10_000,
+  })
   const measured = await client.request('storage.get', {})
   expect(measured.projects[0]?.tasks[0]).toMatchObject({ workspaceId: workspace.id, busy: true })
   expect(await client.request('storage.clean', { what: 'built' })).toEqual({ freed: 0 })

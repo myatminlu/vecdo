@@ -33,6 +33,7 @@ import { ArtifactView } from './ArtifactView.tsx'
 import { Conversation, type NameOf } from './Conversation.tsx'
 import { DecisionCard } from './DecisionCard.tsx'
 import { familyLines, plansOf, splitsOf, withFamily } from './family.ts'
+import { TaskPlaces } from './places.tsx'
 import { TasksTool } from './TasksTool.tsx'
 import styles from './TaskView.module.css'
 
@@ -374,311 +375,318 @@ export function TaskView({
       : null
 
   return (
-    <div className={styles.view}>
-      {tabBar}
+    <TaskPlaces.Provider value={places}>
+      <div className={styles.view}>
+        {tabBar}
 
-      <div className={styles.body}>
-        <div className={styles.task}>
-          {files.length > 0 && (
-            <div className={styles.views} role="tablist">
-              <ViewTab icon={iconChat} name="Chat" selected={shownFile === null} onSelect={() => setShownFile(null)} />
-              {files.map((file) => (
+        <div className={styles.body}>
+          <div className={styles.task}>
+            {files.length > 0 && (
+              <div className={styles.views} role="tablist">
                 <ViewTab
-                  key={fileKey(file)}
-                  icon={iconFile}
-                  name={file.artifact?.title ?? lastName(file.path)}
-                  selected={isSameFile(shownFile, file)}
-                  title={
-                    file.artifact
-                      ? file.artifact.title
-                      : file.repository
-                        ? `${file.path} in ${lastName(file.repository)}`
-                        : file.path
-                  }
-                  onSelect={() => setShownFile(file)}
-                  onClose={() => closeFile(file)}
+                  icon={iconChat}
+                  name="Chat"
+                  selected={shownFile === null}
+                  onSelect={() => setShownFile(null)}
                 />
-              ))}
+                {files.map((file) => (
+                  <ViewTab
+                    key={fileKey(file)}
+                    icon={iconFile}
+                    name={file.artifact?.title ?? lastName(file.path)}
+                    selected={isSameFile(shownFile, file)}
+                    title={
+                      file.artifact
+                        ? file.artifact.title
+                        : file.repository
+                          ? `${file.path} in ${lastName(file.repository)}`
+                          : file.path
+                    }
+                    onSelect={() => setShownFile(file)}
+                    onClose={() => closeFile(file)}
+                  />
+                ))}
+              </div>
+            )}
+            {shownFile?.artifact && (
+              <ArtifactView
+                state={state}
+                projectId={task.workspace.projectId}
+                name={shownFile.artifact.name}
+                title={shownFile.artifact.title}
+                kind={shownFile.artifact.kind}
+              />
+            )}
+            {shownFile !== null && !shownFile.artifact && (
+              <DiffView
+                state={state}
+                workspaceId={task.workspace.id}
+                repository={shownFile.repository}
+                path={shownFile.path}
+                version={version}
+                onAsk={(lines) => setAbout(lines)}
+              />
+            )}
+            {lead && shownFile === null && (
+              <div className={styles.partOf}>
+                {ownNumber !== undefined && <span className={styles.partNumber}>{ownNumber}</span>}
+                <span className={styles.partText}>
+                  Part of <b className={styles.partLead}>{lead.chat.title}</b>. Its questions and messages are there
+                  too, in order with the other tasks.
+                </span>
+                <button type="button" className={styles.partOpen} onClick={() => onOpenTask(lead.workspace.id)}>
+                  Open the main chat
+                </button>
+              </div>
+            )}
+            <div
+              ref={scroller}
+              className={shownFile === null ? styles.scroll : styles.hidden}
+              onScroll={(event) => {
+                const box = event.currentTarget
+                const below = box.scrollHeight - box.scrollTop - box.clientHeight
+                following.current = below < FOLLOW_PX
+                if (below > LATEST_PX === away) return
+                if (!away) seen.current = shownBlocks.length
+                setAway(!away)
+              }}
+            >
+              <Conversation
+                blocks={shownBlocks}
+                nameOf={nameOf}
+                turn={
+                  chat.lastTurn?.status === 'running'
+                    ? { since: chat.lastTurn.createdAt, waiting: ownDecisions.length > 0, colour: workingColour }
+                    : null
+                }
+                folder={task.workspace.path}
+                onContinue={goOn}
+                onRun={runInTerminal}
+                onReply={replyTo}
+                places={places}
+                onOpenFile={openFile}
+                onShowFolder={showFolder}
+                readAttachment={readAttachment}
+                readArtifact={readArtifact}
+                decider={{ chatId: chat.id, runs: data.deciderRuns, onRate: rate }}
+                onArtifact={(artifact) => openFile(artifactTab(artifact))}
+                onOpenTask={onOpenTask}
+                onQuestion={(order) => setShown(order)}
+              />
+              {readProblem && <p className={styles.problem}>{readProblem}</p>}
             </div>
-          )}
-          {shownFile?.artifact && (
-            <ArtifactView
-              state={state}
-              projectId={task.workspace.projectId}
-              name={shownFile.artifact.name}
-              title={shownFile.artifact.title}
-              kind={shownFile.artifact.kind}
-            />
-          )}
-          {shownFile !== null && !shownFile.artifact && (
-            <DiffView
+
+            <div className={shownFile === null ? styles.dockUnderChat : styles.dock}>
+              {away && shownFile === null && (
+                <LatestTab
+                  fresh={Math.max(0, shownBlocks.length - seen.current)}
+                  working={chat.lastTurn?.status === 'running'}
+                  waiting={ownDecisions.length > 0}
+                  colour={workingColour}
+                  onClick={toLatest}
+                />
+              )}
+              {decision && (
+                <DecisionCard
+                  key={decision.id}
+                  decision={decision}
+                  account={nameOf(decision.accountId).name}
+                  task={(() => {
+                    const asker = askerOf(decision.id)
+                    return asker ? `${asker.number} · ${asker.task.chat.title}` : chat.title
+                  })()}
+                  position={at + 1}
+                  count={decisions.length}
+                  onMove={(step) => setShown((at + step + decisions.length) % decisions.length)}
+                  onAnswer={answer}
+                  folder={task.workspace.path}
+                  decider={runOfDecision(data.deciderRuns, decision.id)}
+                />
+              )}
+              {task.workspace.archivedAt !== null ? (
+                <ArchivedBar
+                  at={task.workspace.archivedAt}
+                  onRestore={() =>
+                    client.request('workspace.restore', { id: task.workspace.id }).then(
+                      () => undefined,
+                      (error: unknown) => setProblem(messageOf(error)),
+                    )
+                  }
+                />
+              ) : decision ? (
+                // While a decision waits, it is answered in its card, also in the user's own words.
+                <div className={styles.waits}>
+                  <span>The composer comes back once you answer.</span>
+                  {/* The chat says it waits, but its turn still runs. */}
+                  {chat.lastTurn?.status === 'running' && (
+                    <button type="button" className={styles.waitsStop} onClick={stop}>
+                      Stop the task
+                    </button>
+                  )}
+                </div>
+              ) : (
+                <Composer
+                  text={text}
+                  onText={setText}
+                  placeholder={running ? 'Tell it more while it works' : 'Add a follow-up'}
+                  account={next?.account ?? null}
+                  model={next ? modelName(next.account, next.model) : null}
+                  effort={next?.effort ? EFFORT_NAMES[next.effort] : null}
+                  left={left}
+                  low={next ? isLow(next.account, next.model) : false}
+                  running={running}
+                  onSend={() => void send()}
+                  onStop={stop}
+                  mentions={mentions}
+                  to={
+                    members.length > 0 && !decision
+                      ? {
+                          label: targetMember ? targetMember.task.chat.title : 'Main chat',
+                          number: targetMember?.number ?? null,
+                          onChoose: (anchor) => {
+                            toAnchor.current = anchor
+                            setChoosingTo(!choosingTo)
+                          },
+                        }
+                      : undefined
+                  }
+                  files={{
+                    drafts,
+                    onAdd: (added) =>
+                      void draftsOf(added, drafts).then(({ drafts: more, problem: wrong }) => {
+                        setDrafts((now) => [...now, ...more])
+                        setProblem(wrong)
+                      }),
+                    onRemove: (id) => setDrafts((now) => now.filter((draft) => draft.id !== id)),
+                  }}
+                  folders={{
+                    list: shared.folders,
+                    onAdd: shared.add,
+                    onRemove: shared.remove,
+                    onPick: () => void shared.pick(),
+                  }}
+                  reference={
+                    about
+                      ? {
+                          label: `${about.path.split('/').at(-1)} ${about.from}–${about.to}`,
+                          onRemove: () => setAbout(null),
+                        }
+                      : undefined
+                  }
+                  bounces={bounces}
+                  limits={
+                    next && data.settings
+                      ? {
+                          model: next.model,
+                          context: chat.context,
+                          accounts: data.accounts,
+                          settings: data.settings,
+                          onSendWith: (other) => void send(other),
+                        }
+                      : undefined
+                  }
+                  picker={
+                    data.settings
+                      ? {
+                          accounts: data.accounts,
+                          settings: data.settings,
+                          choice: next,
+                          onChoose: (choice) => setPicked(pickedOf(choice)),
+                          onAddAccount,
+                          onOrder: (order, chosen) =>
+                            void client
+                              .request('settings.set', chosen ? { menuModels: order } : { modelOrder: order })
+                              .catch((error: unknown) => setProblem(messageOf(error))),
+                        }
+                      : undefined
+                  }
+                />
+              )}
+              {problem && <p className={styles.problem}>{problem}</p>}
+              {choosingTo && (
+                <Menu
+                  anchor={toAnchor}
+                  width={300}
+                  sections={[
+                    {
+                      key: 'main',
+                      searched: false,
+                      rows: [
+                        {
+                          key: 'main',
+                          name: 'Main chat',
+                          detail: 'its own agent',
+                          selected: target === null,
+                          onPick: () => setTarget(null),
+                        },
+                      ],
+                    },
+                    {
+                      key: 'tasks',
+                      heading: 'Or one of its tasks',
+                      searched: false,
+                      rows: members.map((member) => ({
+                        key: member.task.workspace.id,
+                        name: `${member.number} · ${member.task.chat.title}`,
+                        detail: member.task.chat.status === 'finished' ? 'Done' : stateOf(member.task).text,
+                        selected: target === member.task.workspace.id,
+                        onPick: () => setTarget(member.task.workspace.id),
+                      })),
+                    },
+                  ]}
+                  onClose={() => setChoosingTo(false)}
+                />
+              )}
+            </div>
+          </div>
+          {/* An archived task has no folder to look into until it is restored. */}
+          <Slide open={panel.open && task.workspace.archivedAt === null} side="right" width={PANEL_WIDTH}>
+            <ToolPanel
               state={state}
               workspaceId={task.workspace.id}
-              repository={shownFile.repository}
-              path={shownFile.path}
-              version={version}
-              onAsk={(lines) => setAbout(lines)}
-            />
-          )}
-          {lead && shownFile === null && (
-            <div className={styles.partOf}>
-              {ownNumber !== undefined && <span className={styles.partNumber}>{ownNumber}</span>}
-              <span className={styles.partText}>
-                Part of <b className={styles.partLead}>{lead.chat.title}</b>. Its questions and messages are there too,
-                in order with the other tasks.
-              </span>
-              <button type="button" className={styles.partOpen} onClick={() => onOpenTask(lead.workspace.id)}>
-                Open the main chat
-              </button>
-            </div>
-          )}
-          <div
-            ref={scroller}
-            className={shownFile === null ? styles.scroll : styles.hidden}
-            onScroll={(event) => {
-              const box = event.currentTarget
-              const below = box.scrollHeight - box.scrollTop - box.clientHeight
-              following.current = below < FOLLOW_PX
-              if (below > LATEST_PX === away) return
-              if (!away) seen.current = shownBlocks.length
-              setAway(!away)
-            }}
-          >
-            <Conversation
-              blocks={shownBlocks}
-              nameOf={nameOf}
-              turn={
-                chat.lastTurn?.status === 'running'
-                  ? { since: chat.lastTurn.createdAt, waiting: ownDecisions.length > 0, colour: workingColour }
-                  : null
+              {...{ folders, others, version, panel, onPanel, mac }}
+              revealed={revealed}
+              checks={lastChecks(blocks)}
+              opened={shownFile}
+              onOpen={openFile}
+              onAlso={also}
+              tasks={
+                members.length > 0
+                  ? {
+                      count: members.length,
+                      view: (
+                        <TasksTool
+                          members={members}
+                          questions={questions}
+                          plans={plansOf(blocks, events, lines)}
+                          doing={doingOf(members, lines)}
+                          onOpen={onOpenTask}
+                          onMessage={(member) => {
+                            setTarget(member.task.workspace.id)
+                            document.querySelector<HTMLTextAreaElement>('textarea[data-composer]')?.focus()
+                          }}
+                          onStop={(member) => {
+                            const turn = member.task.chat.lastTurn
+                            if (turn?.status === 'running')
+                              client
+                                .request('turn.stop', { id: turn.id })
+                                .catch((error: unknown) => setProblem(messageOf(error)))
+                          }}
+                          onAnswer={(order) => {
+                            setShown(order)
+                            toLatest()
+                          }}
+                          onPlan={(plan) => openFile(artifactTab(plan))}
+                        />
+                      ),
+                    }
+                  : undefined
               }
-              folder={task.workspace.path}
-              onContinue={goOn}
-              onRun={runInTerminal}
-              onReply={replyTo}
-              places={places}
-              onOpenFile={openFile}
-              onShowFolder={showFolder}
-              readAttachment={readAttachment}
-              readArtifact={readArtifact}
-              decider={{ chatId: chat.id, runs: data.deciderRuns, onRate: rate }}
-              onArtifact={(artifact) => openFile(artifactTab(artifact))}
-              onOpenTask={onOpenTask}
-              onQuestion={(order) => setShown(order)}
             />
-            {readProblem && <p className={styles.problem}>{readProblem}</p>}
-          </div>
-
-          <div className={shownFile === null ? styles.dockUnderChat : styles.dock}>
-            {away && shownFile === null && (
-              <LatestTab
-                fresh={Math.max(0, shownBlocks.length - seen.current)}
-                working={chat.lastTurn?.status === 'running'}
-                waiting={ownDecisions.length > 0}
-                colour={workingColour}
-                onClick={toLatest}
-              />
-            )}
-            {decision && (
-              <DecisionCard
-                key={decision.id}
-                decision={decision}
-                account={nameOf(decision.accountId).name}
-                task={(() => {
-                  const asker = askerOf(decision.id)
-                  return asker ? `${asker.number} · ${asker.task.chat.title}` : chat.title
-                })()}
-                position={at + 1}
-                count={decisions.length}
-                onMove={(step) => setShown((at + step + decisions.length) % decisions.length)}
-                onAnswer={answer}
-                folder={task.workspace.path}
-                decider={runOfDecision(data.deciderRuns, decision.id)}
-              />
-            )}
-            {task.workspace.archivedAt !== null ? (
-              <ArchivedBar
-                at={task.workspace.archivedAt}
-                onRestore={() =>
-                  client.request('workspace.restore', { id: task.workspace.id }).then(
-                    () => undefined,
-                    (error: unknown) => setProblem(messageOf(error)),
-                  )
-                }
-              />
-            ) : decision ? (
-              // While a decision waits, it is answered in its card, also in the user's own words.
-              <div className={styles.waits}>
-                <span>The composer comes back once you answer.</span>
-                {/* The chat says it waits, but its turn still runs. */}
-                {chat.lastTurn?.status === 'running' && (
-                  <button type="button" className={styles.waitsStop} onClick={stop}>
-                    Stop the task
-                  </button>
-                )}
-              </div>
-            ) : (
-              <Composer
-                text={text}
-                onText={setText}
-                placeholder={running ? 'Tell it more while it works' : 'Add a follow-up'}
-                account={next?.account ?? null}
-                model={next ? modelName(next.account, next.model) : null}
-                effort={next?.effort ? EFFORT_NAMES[next.effort] : null}
-                left={left}
-                low={next ? isLow(next.account, next.model) : false}
-                running={running}
-                onSend={() => void send()}
-                onStop={stop}
-                mentions={mentions}
-                to={
-                  members.length > 0 && !decision
-                    ? {
-                        label: targetMember ? targetMember.task.chat.title : 'Main chat',
-                        number: targetMember?.number ?? null,
-                        onChoose: (anchor) => {
-                          toAnchor.current = anchor
-                          setChoosingTo(!choosingTo)
-                        },
-                      }
-                    : undefined
-                }
-                files={{
-                  drafts,
-                  onAdd: (added) =>
-                    void draftsOf(added, drafts).then(({ drafts: more, problem: wrong }) => {
-                      setDrafts((now) => [...now, ...more])
-                      setProblem(wrong)
-                    }),
-                  onRemove: (id) => setDrafts((now) => now.filter((draft) => draft.id !== id)),
-                }}
-                folders={{
-                  list: shared.folders,
-                  onAdd: shared.add,
-                  onRemove: shared.remove,
-                  onPick: () => void shared.pick(),
-                }}
-                reference={
-                  about
-                    ? {
-                        label: `${about.path.split('/').at(-1)} ${about.from}–${about.to}`,
-                        onRemove: () => setAbout(null),
-                      }
-                    : undefined
-                }
-                bounces={bounces}
-                limits={
-                  next && data.settings
-                    ? {
-                        model: next.model,
-                        context: chat.context,
-                        accounts: data.accounts,
-                        settings: data.settings,
-                        onSendWith: (other) => void send(other),
-                      }
-                    : undefined
-                }
-                picker={
-                  data.settings
-                    ? {
-                        accounts: data.accounts,
-                        settings: data.settings,
-                        choice: next,
-                        onChoose: (choice) => setPicked(pickedOf(choice)),
-                        onAddAccount,
-                        onOrder: (order, chosen) =>
-                          void client
-                            .request('settings.set', chosen ? { menuModels: order } : { modelOrder: order })
-                            .catch((error: unknown) => setProblem(messageOf(error))),
-                      }
-                    : undefined
-                }
-              />
-            )}
-            {problem && <p className={styles.problem}>{problem}</p>}
-            {choosingTo && (
-              <Menu
-                anchor={toAnchor}
-                width={300}
-                sections={[
-                  {
-                    key: 'main',
-                    searched: false,
-                    rows: [
-                      {
-                        key: 'main',
-                        name: 'Main chat',
-                        detail: 'its own agent',
-                        selected: target === null,
-                        onPick: () => setTarget(null),
-                      },
-                    ],
-                  },
-                  {
-                    key: 'tasks',
-                    heading: 'Or one of its tasks',
-                    searched: false,
-                    rows: members.map((member) => ({
-                      key: member.task.workspace.id,
-                      name: `${member.number} · ${member.task.chat.title}`,
-                      detail: member.task.chat.status === 'finished' ? 'Done' : stateOf(member.task).text,
-                      selected: target === member.task.workspace.id,
-                      onPick: () => setTarget(member.task.workspace.id),
-                    })),
-                  },
-                ]}
-                onClose={() => setChoosingTo(false)}
-              />
-            )}
-          </div>
+          </Slide>
         </div>
-        {/* An archived task has no folder to look into until it is restored. */}
-        <Slide open={panel.open && task.workspace.archivedAt === null} side="right" width={PANEL_WIDTH}>
-          <ToolPanel
-            state={state}
-            workspaceId={task.workspace.id}
-            {...{ folders, others, version, panel, onPanel, mac }}
-            revealed={revealed}
-            checks={lastChecks(blocks)}
-            opened={shownFile}
-            onOpen={openFile}
-            onAlso={also}
-            tasks={
-              members.length > 0
-                ? {
-                    count: members.length,
-                    view: (
-                      <TasksTool
-                        members={members}
-                        questions={questions}
-                        plans={plansOf(blocks, events, lines)}
-                        doing={doingOf(members, lines)}
-                        onOpen={onOpenTask}
-                        onMessage={(member) => {
-                          setTarget(member.task.workspace.id)
-                          document.querySelector<HTMLTextAreaElement>('textarea[data-composer]')?.focus()
-                        }}
-                        onStop={(member) => {
-                          const turn = member.task.chat.lastTurn
-                          if (turn?.status === 'running')
-                            client
-                              .request('turn.stop', { id: turn.id })
-                              .catch((error: unknown) => setProblem(messageOf(error)))
-                        }}
-                        onAnswer={(order) => {
-                          setShown(order)
-                          toLatest()
-                        }}
-                        onPlan={(plan) => openFile(artifactTab(plan))}
-                      />
-                    ),
-                  }
-                : undefined
-            }
-          />
-        </Slide>
       </div>
-    </div>
+    </TaskPlaces.Provider>
   )
 }
 

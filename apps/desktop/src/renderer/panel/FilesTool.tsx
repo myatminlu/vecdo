@@ -3,11 +3,16 @@ import { useEffect, useRef, useState } from 'react'
 import dotChanged from '../assets/dot-changed.svg'
 import iconChevronDown from '../assets/icon-chevron-down.svg'
 import iconChevronRight from '../assets/icon-chevron-right.svg'
+import iconCopy from '../assets/icon-copy.svg'
 import iconFile from '../assets/icon-file.svg'
 import iconFolder from '../assets/icon-folder.svg'
+import iconFolderOpen from '../assets/icon-folder-open.svg'
 import iconRepository from '../assets/icon-repository.svg'
+import type { MenuRow } from '../parts/Menu.tsx'
 import { Icon } from '../parts/parts.tsx'
+import { useRowMenu } from '../parts/useRowMenu.tsx'
 import type { EngineState } from '../state/engine-state.ts'
+import { REVEAL_LABEL, useOnDisk } from '../task/places.tsx'
 import styles from './FilesTool.module.css'
 import { isSameFile, type TaskFile, type TaskFolder, treeRows, unread } from './files.ts'
 
@@ -149,6 +154,8 @@ function FileTree({
     for (const path of [...shown.keys(), ...unread(shown, opened)]) read(path)
   }, [version])
 
+  const onDisk = useOnDisk()
+  const rowMenu = useRowMenu()
   // A folder to show opens with the folders above it, is lit for a moment, and comes into view.
   const [lit, setLit] = useState<string | null>(null)
   const litRow = useRef<HTMLButtonElement | null>(null)
@@ -187,29 +194,62 @@ function FileTree({
       {rows.map((row) => {
         const selected = row.kind === 'file' && isSameFile({ repository, path: row.path }, opened)
         const isLit = row === shownLit
+        const open = () => onOpen({ repository, path: row.path })
+        const diskRows: MenuRow[] = onDisk
+          ? [
+              {
+                key: 'reveal',
+                icon: iconFolderOpen,
+                name: REVEAL_LABEL,
+                onPick: () => onDisk.reveal(repository, row.path),
+              },
+              { key: 'copy', icon: iconCopy, name: 'Copy path', onPick: () => onDisk.copyPath(repository, row.path) },
+            ]
+          : []
         return (
-          <button
-            key={row.head}
-            ref={isLit ? litRow : undefined}
-            type="button"
-            className={isLit ? styles.rowLit : selected ? styles.rowSelected : styles.row}
-            style={{ paddingLeft: 8 + row.depth * INDENT_PX }}
-            title={row.path}
-            aria-expanded={row.kind === 'folder' ? row.open : undefined}
-            onClick={() => (row.kind === 'folder' ? toggle(row.head) : onOpen({ repository, path: row.path }))}
-          >
-            {row.kind === 'folder' ? (
-              <Icon src={row.open ? iconChevronDown : iconChevronRight} size={12} />
-            ) : (
-              <span className={styles.noArrow} />
+          <div key={row.head} className={styles.rowLine}>
+            <button
+              ref={isLit ? litRow : undefined}
+              type="button"
+              className={isLit ? styles.rowLit : selected ? styles.rowSelected : styles.row}
+              style={{ paddingLeft: 8 + row.depth * INDENT_PX }}
+              title={row.path}
+              aria-expanded={row.kind === 'folder' ? row.open : undefined}
+              onClick={() => (row.kind === 'folder' ? toggle(row.head) : open())}
+              onContextMenu={(event) => {
+                event.preventDefault()
+                const rows: MenuRow[] =
+                  row.kind === 'file'
+                    ? [{ key: 'open', icon: iconFile, name: 'Open', onPick: open }, ...diskRows]
+                    : diskRows
+                if (rows.length > 0) rowMenu.open(row.head, rows, event.currentTarget)
+              }}
+            >
+              {row.kind === 'folder' ? (
+                <Icon src={row.open ? iconChevronDown : iconChevronRight} size={12} />
+              ) : (
+                <span className={styles.noArrow} />
+              )}
+              <Icon src={row.kind === 'folder' ? iconFolder : iconFile} size={14} />
+              <span className={selected ? styles.nameSelected : styles.name}>{row.name}</span>
+              <span className={styles.space} />
+              {row.changed && <img src={dotChanged} width={6} height={6} alt="Changed" />}
+            </button>
+            {onDisk && (
+              <button
+                type="button"
+                className={styles.reveal}
+                title={REVEAL_LABEL}
+                aria-label={`${REVEAL_LABEL}: ${row.path}`}
+                onClick={() => onDisk.reveal(repository, row.path)}
+              >
+                <Icon src={iconFolderOpen} size={14} />
+              </button>
             )}
-            <Icon src={row.kind === 'folder' ? iconFolder : iconFile} size={14} />
-            <span className={selected ? styles.nameSelected : styles.name}>{row.name}</span>
-            <span className={styles.space} />
-            {row.changed && <img src={dotChanged} width={6} height={6} alt="Changed" />}
-          </button>
+          </div>
         )
       })}
+      {rowMenu.menu}
     </div>
   )
 }

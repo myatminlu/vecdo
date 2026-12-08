@@ -626,6 +626,7 @@ test('a task may change other repositories of its project too, each in a folder 
   expect(await client.request('workspace.read', { id, path: 'api.txt', repository: backend })).toEqual({
     text: 'new endpoint\n',
     isCut: false,
+    picture: null,
   })
   await expect(client.request('workspace.read', { id, path: 'api.txt' })).rejects.toMatchObject({ code: 'not_found' })
 

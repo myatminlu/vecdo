@@ -2,16 +2,20 @@ import type { Account, ArtifactKind, Attachment, DeciderRun, SharedFolder } from
 import { createContext, useContext, useEffect, useRef, useState } from 'react'
 import iconAgents from '../assets/icon-agents.svg'
 import iconChevronRight from '../assets/icon-chevron-right-12.svg'
+import iconCopy from '../assets/icon-copy.svg'
 import iconFile from '../assets/icon-file-14.svg'
 import iconFolder from '../assets/icon-folder-14.svg'
+import iconFolderOpen from '../assets/icon-folder-open.svg'
 import { folderSummary, sizeOf } from '../composer/attachments.ts'
 import { DeciderAnswer, DeciderMessage } from '../decider/DeciderAnswer.tsx'
 import { runOfDecision, runOfMessage } from '../decider/plan.ts'
 import type { Rate } from '../decider/Rating.tsx'
 import { bridge } from '../engine.ts'
 import type { TaskFile } from '../panel/files.ts'
+import type { MenuRow } from '../parts/Menu.tsx'
 import { PixelV } from '../parts/PixelV.tsx'
 import { Button, Icon, Tile } from '../parts/parts.tsx'
+import { useRowMenu } from '../parts/useRowMenu.tsx'
 import { Viewer } from '../parts/Viewer.tsx'
 import { kindOfFile } from '../parts/viewer.ts'
 import { stateOf } from '../project/plan.ts'
@@ -20,6 +24,7 @@ import styles from './Conversation.module.css'
 import type { FamilyLine } from './family.ts'
 import { Linked, Markdown } from './Markdown.tsx'
 import { PagePreview } from './PagePreview.tsx'
+import { REVEAL_LABEL, useOnDisk } from './places.tsx'
 import { fileOfStep, folderOfStep, type PlaceInTask, type TaskPlace } from './steps.ts'
 import {
   type Added,
@@ -477,15 +482,54 @@ const markOf = (ok: boolean | null) => (ok === null ? styles.markRunning : ok ? 
 function Step({ tool, folder }: { tool: ToolStep; folder: string | null }) {
   const [whole, setWhole] = useState(false)
   const { places, onOpenFile, onShowFolder } = useContext(StepPlaces)
+  const onDisk = useOnDisk()
+  const rowMenu = useRowMenu()
   const text = withoutFolder(tool.title, folder)
   const file = onOpenFile ? fileOfStep(tool, places) : null
-  if (file) {
-    return (
-      <button type="button" className={styles.step} title={`Open ${file.path}`} onClick={() => onOpenFile?.(file)}>
-        <span className={markOf(tool.ok)} />
-        <span className={styles.stepVerb}>{VERBS[tool.kind]}</span>
-        <code className={styles.stepLink}>{text.split('\n')[0]}</code>
+  /** Show in Finder and Copy path of a file or folder of the task, when the app is around the window. */
+  const diskRows = (repository: string | null, path: string): MenuRow[] =>
+    onDisk
+      ? [
+          { key: 'reveal', icon: iconFolderOpen, name: REVEAL_LABEL, onPick: () => onDisk.reveal(repository, path) },
+          { key: 'copy', icon: iconCopy, name: 'Copy path', onPick: () => onDisk.copyPath(repository, path) },
+        ]
+      : []
+  const reveal = (repository: string | null, path: string) =>
+    onDisk && (
+      <button
+        type="button"
+        className={styles.stepReveal}
+        title={REVEAL_LABEL}
+        aria-label={`${REVEAL_LABEL}: ${path}`}
+        onClick={() => onDisk.reveal(repository, path)}
+      >
+        <Icon src={iconFolderOpen} size={14} />
       </button>
+    )
+  if (file) {
+    const rows: MenuRow[] = [
+      { key: 'open', icon: iconFile, name: 'Open', onPick: () => onOpenFile?.(file) },
+      ...diskRows(file.repository, file.path),
+    ]
+    return (
+      <div className={styles.stepLine}>
+        <button
+          type="button"
+          className={styles.step}
+          title={`Open ${file.path}`}
+          onClick={() => onOpenFile?.(file)}
+          onContextMenu={(event) => {
+            event.preventDefault()
+            rowMenu.open(tool.id, rows, event.currentTarget)
+          }}
+        >
+          <span className={markOf(tool.ok)} />
+          <span className={styles.stepVerb}>{VERBS[tool.kind]}</span>
+          <code className={styles.stepLink}>{text.split('\n')[0]}</code>
+        </button>
+        {reveal(file.repository, file.path)}
+        {rowMenu.menu}
+      </div>
     )
   }
   const into = onShowFolder ? folderOfStep(tool, places) : null
@@ -504,11 +548,24 @@ function Step({ tool, folder }: { tool: ToolStep; folder: string | null }) {
           className={styles.stepFolder}
           title={`Show ${into.path} in Files`}
           onClick={() => onShowFolder?.(into)}
+          onContextMenu={(event) => {
+            event.preventDefault()
+            rowMenu.open(
+              tool.id,
+              [
+                { key: 'files', icon: iconFolder, name: 'Show in Files', onPick: () => onShowFolder?.(into) },
+                ...diskRows(into.repository, into.path),
+              ],
+              event.currentTarget,
+            )
+          }}
         >
           <Icon src={iconFolder} size={14} />
           <span className={styles.stepFolderName}>{into.path}</span>
         </button>
       )}
+      {into && reveal(into.repository, into.path)}
+      {rowMenu.menu}
     </div>
   )
 }

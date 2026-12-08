@@ -1,6 +1,8 @@
 import { expect, test } from 'vitest'
+import { diskPathOf } from '../src/renderer/task/places.tsx'
 import { fileOfStep, folderOfStep, placeOf, resolvePath, type TaskPlace } from '../src/renderer/task/steps.ts'
 import type { ToolStep } from '../src/renderer/task/transcript.ts'
+import { shownPath } from '../src/shared/files.ts'
 
 // The files and folders of the steps of an agent, which a click shows: inside the task only.
 
@@ -54,4 +56,16 @@ test('the folder a command goes to first is shown, when it is in the task and no
   expect(folderOfStep(step('command', 'cd . && ls'), places)).toBeNull()
   expect(folderOfStep(step('command', 'ls water_bottle'), places)).toBeNull()
   expect(folderOfStep(step('read', 'cd x'), places)).toBeNull()
+})
+
+test('a file or folder of the task is found on the disk, and one that is gone shows the folder above it', () => {
+  expect(diskPathOf(places, null, 'water_bottle/ui')).toBe('/Users/me/vecdo/workspaces/shop/login/water_bottle/ui')
+  expect(diskPathOf(places, null, '')).toBe('/Users/me/vecdo/workspaces/shop/login')
+  expect(diskPathOf(places, '/Users/me/Code/api', 'src/app.ts')).toBe('/Users/me/vecdo/workspaces/api/login/src/app.ts')
+  expect(diskPathOf(places, '/Users/me/Code/web', 'x')).toBeNull()
+  const there = new Set(['/Users', '/Users/me', '/Users/me/task', '/Users/me/task/src'])
+  expect(shownPath('/Users/me/task/src', (path) => there.has(path))).toBe('/Users/me/task/src')
+  expect(shownPath('/Users/me/task/src/deleted.ts', (path) => there.has(path))).toBe('/Users/me/task/src')
+  expect(shownPath('relative/path', () => true)).toBeNull()
+  expect(shownPath('/nowhere/at/all', () => false)).toBeNull()
 })

@@ -22,6 +22,11 @@ export interface Bridge {
    * `null`.
    */
   openFile(name: string, data: string): Promise<string | null>
+  /**
+   * Shows a file or a folder of a task in Finder, or in the file manager of Windows and Linux, selected. Only shows it,
+   * never opens it. One that is gone, like a file the task deleted, shows the nearest folder that is there.
+   */
+  reveal(path: string): Promise<void>
   /** Saves a copy of a file of a message, given as base64, where the user chooses. `false` when they cancel. */
   saveFile(name: string, data: string): Promise<boolean>
   /**
