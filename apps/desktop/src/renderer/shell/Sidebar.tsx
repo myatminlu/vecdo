@@ -21,7 +21,7 @@ import { Menu, type MenuSection } from '../parts/Menu.tsx'
 import { Icon } from '../parts/parts.tsx'
 import { useSortable } from '../parts/sortable.ts'
 import type { EngineData } from '../state/engine-state.ts'
-import { decisionBoxOf } from './lead.ts'
+import { decisionBoxOf, familyQuestions, type Member } from './lead.ts'
 import {
   DEFAULT_VIEW,
   type Grouping,
@@ -301,6 +301,7 @@ export function Sidebar({
                     selected={selected}
                     shown={shownProject === id}
                     drag={sortable.handle(id)}
+                    questionsIn={(lead, members) => familyQuestions(lead, members, data.waiting, data.chats).length}
                     onFold={() => fold(id)}
                     onRoute={onRoute}
                   />
@@ -356,6 +357,7 @@ function ProjectRows({
   selected,
   shown,
   drag,
+  questionsIn,
   onFold,
   onRoute,
 }: {
@@ -366,6 +368,8 @@ function ProjectRows({
   shown: boolean
   /** Pressing its header and moving drags it to another place. */
   drag: { onPointerDown: (event: React.PointerEvent) => void }
+  /** How many questions wait in a main chat and in its tasks. */
+  questionsIn: (lead: string, members: Member[]) => number
   onFold: () => void
   onRoute: (route: Route) => void
 }) {
@@ -421,10 +425,7 @@ function ProjectRows({
                   task={task}
                   project={null}
                   selected={selected === task.workspace.id}
-                  waiting={
-                    own.filter(({ task: member }) => member.chat.status === 'waiting').length +
-                    (task.chat.status === 'waiting' ? 1 : 0)
-                  }
+                  waiting={own.length > 0 ? questionsIn(task.workspace.id, own) : 0}
                   onRoute={onRoute}
                 />
                 {own.length > 0 && (
