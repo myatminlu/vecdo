@@ -63,7 +63,7 @@ test('what is always allowed runs without asking in its project, also with other
     'Allow',
     'Allow for this task',
     'Always allow in this project',
-    'Allow everything in this task',
+    'Bypass all permissions in this task',
     "Don't allow",
   ])
   expect(first.asked?.options[2]?.description).toBe('Also later in this project: git push to main')
@@ -199,7 +199,7 @@ test('everything in a task is allowed in one click, but what can lose data is st
   // Later commands and tools of the same task run without a question, and the chat says why.
   const later = await shop.say('run npm publish')
   expect(later.text).toBe('I would run it now: npm publish')
-  expect(later.notices).toEqual(['You allowed everything in this task, so nobody was asked: npm publish'])
+  expect(later.notices).toEqual(['You bypassed all permissions in this task, so nobody was asked: npm publish'])
   await client.request('mcp.add', { id: randomUUID(), name: 'notes', command: NOTES })
   expect((await shop.say('tool notes__add_note {"text": "Ship on Friday"}')).text).toBe('Done')
   // Deleting is still asked, and only "once" or "for this task" is offered.

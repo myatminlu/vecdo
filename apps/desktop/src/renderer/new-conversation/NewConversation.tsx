@@ -13,6 +13,7 @@ import { type Draft, draftsOf, FILES_ONLY, uploadsOf } from '../composer/attachm
 import { Composer } from '../composer/Composer.tsx'
 import { type Picked, pickedOf, resolvePicked, startChoice } from '../composer/choice.ts'
 import { type Command, ownCommand } from '../composer/commands.ts'
+import { useDraft } from '../composer/drafts.ts'
 import { useMentions } from '../composer/useMentions.ts'
 import { bridge } from '../engine.ts'
 import { Menu, type MenuSection } from '../parts/Menu.tsx'
@@ -74,7 +75,8 @@ export function NewConversation({
   const { client } = state
   const [chosen, setChosen] = useState(projectId)
   const [place, setPlace] = useState<Place>(FROM_CURRENT)
-  const [text, setText] = useState('')
+  // What is typed and not sent yet stays: on this screen, and in a new tab of each project.
+  const [text, setText] = useDraft(inTab ? `new:${projectId ?? 'none'}` : 'new')
   const [menu, setMenu] = useState<'folders' | 'branches' | 'also' | null>(null)
   /** The other repositories of the project that the task may change too. */
   const [also, setAlso] = useState<readonly string[]>([])

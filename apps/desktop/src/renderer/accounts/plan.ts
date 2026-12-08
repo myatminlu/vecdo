@@ -91,8 +91,10 @@ export function lineOf(account: Account, chats: Chat[], now = Date.now()): Line 
     .filter((w) => w.resetsAt !== null && w.resetsAt > now)
     .toSorted((a, b) => b.usedPercent - a.usedPercent)[0]
   const week = limits.find((w) => w.period === 'week' && w.model === null)
+  // Who it is, so that two accounts that are the same login are seen.
+  const plan = [account.info.plan ? `${account.info.plan} plan` : '', account.info.email ?? ''].filter(Boolean)
   return {
-    plan: account.info.plan ? `${account.info.plan} plan` : '',
+    plan: plan.join(' · '),
     bars: Math.ceil(left / (100 / BARS)),
     left: `${Math.round(left)}%`,
     low: isLow(account, model, now),

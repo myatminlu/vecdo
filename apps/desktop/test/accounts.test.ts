@@ -87,3 +87,9 @@ test('what is left is low at 10% or less, or when it runs out before it resets',
   expect(isLow(login('C', 'claude', [session(88)]), 'opus', now)).toBe(true)
   expect(isLow(login('D', 'claude', [week(20)]), 'opus', now)).toBe(false)
 })
+
+test('a line says the email of the login, so that two accounts that are the same login are seen', () => {
+  const work = login('Work', 'claude', [])
+  const withEmail = { ...work, info: work.info ? { ...work.info, email: 'me@example.com' } : null }
+  expect(lineOf(withEmail, [], now).plan).toBe('Max plan · me@example.com')
+})

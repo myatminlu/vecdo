@@ -154,7 +154,7 @@ export function DecisionCard({
                 title={option.description ?? undefined}
                 onClick={() => onAnswer(option.label)}
               >
-                {option.label === PERMISSION.everything ? 'Allow everything' : option.label}
+                {option.label === PERMISSION.everything ? 'Bypass all permissions' : option.label}
               </Button>
             ))}
             <Button look="ghost" onClick={() => onAnswer(PERMISSION.no)}>

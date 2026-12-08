@@ -233,7 +233,7 @@ test('the question about a tool that says it only reads offers to trust its serv
       'Allow for this task',
       'Always allow in this project',
       'Trust notes',
-      'Allow everything in this task',
+      'Bypass all permissions in this task',
       "Don't allow",
     ],
   ])

@@ -13,6 +13,10 @@ import type { Permission, Question } from './adapter.ts'
 import type { Decider } from './decider.ts'
 import { type Concern, concernsOf } from './policy.ts'
 import { callsIn, withoutShell } from './shell.ts'
+
+/** The answers that bypass all permissions of a task, also the one of older versions. */
+const BYPASS_ANSWERS = new Set<string>([PERMISSION.everything, 'Allow everything in this task'])
+
 import type { Store } from './store.ts'
 
 /** Never allowed for good, because they can lose data. */
@@ -186,9 +190,10 @@ export class Decisions {
     const before = this.#store.listDecisions({ status: 'answered', chatId: turn.chatId })
     if (before.some((d) => isSame(d) && d.answer === PERMISSION.forTask)) return { allowed: true }
     const { category, title } = decision
-    // The user allowed everything in this task: only what can lose data is still asked, and money has its own question.
-    if (!ALWAYS_ASKED.has(category) && before.some((d) => d.answer === PERMISSION.everything)) {
-      const text = `You allowed everything in this task, so nobody was asked: ${decision.detail ?? title}`
+    // The user bypassed all permissions in this task: only what can lose data is still asked, and money has its own
+    // question. Also the answer of older versions, which said "Allow everything in this task".
+    if (!ALWAYS_ASKED.has(category) && before.some((d) => d.answer && BYPASS_ANSWERS.has(d.answer))) {
+      const text = `You bypassed all permissions in this task, so nobody was asked: ${decision.detail ?? title}`
       this.#store.append(turn, { type: 'notice', text })
       return { allowed: true }
     }

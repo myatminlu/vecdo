@@ -256,9 +256,9 @@ export const PERMISSION = {
   always: 'Always allow in this project',
   /**
    * This, and every later tool and command of the task, in one click. What can lose data, rewrite the history of git or
-   * spend money is still asked.
+   * spend money is still asked. Older versions said "Allow everything in this task".
    */
-  everything: 'Allow everything in this task',
+  everything: 'Bypass all permissions in this task',
   no: "Don't allow",
 } as const
 
