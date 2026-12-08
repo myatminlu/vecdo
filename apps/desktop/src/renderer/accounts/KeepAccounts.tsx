@@ -58,10 +58,9 @@ export function KeepAccounts({
       <div className={dialog.dialog} data-dialog role="dialog" aria-modal aria-label="Keep your accounts as they are">
         <h2 className={dialog.title}>Keep your accounts as they are</h2>
         <p className={styles.text}>
-          These accounts use the login of the{' '}
-          {[...new Set(shared.map(({ family }) => AGENT_NAMES[family]))].join(' and ')} in your terminal, so they change
-          whenever you sign in with another account there. Vecdo gives each a folder of its own, and then nothing in the
-          terminal changes them.
+          These accounts use the login of {[...new Set(shared.map(({ family }) => AGENT_NAMES[family]))].join(' and ')}{' '}
+          in your terminal, so they change whenever you sign in with another account there. Vecdo gives each a folder of
+          its own, and then nothing in the terminal changes them.
         </p>
         <ul className={styles.list}>
           {shared.map((account) => (
