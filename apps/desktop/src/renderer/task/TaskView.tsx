@@ -17,6 +17,7 @@ import { DiffView } from '../panel/DiffView.tsx'
 import { artifactTab, fileKey, foldersOf, isSameFile, lastName, type TaskFile } from '../panel/files.ts'
 import { ToolPanel } from '../panel/ToolPanel.tsx'
 import { type PanelState, showTool } from '../panel/tools.ts'
+import { accountColour } from '../parts/parts.tsx'
 import { Slide } from '../parts/Slide.tsx'
 import { ViewTab } from '../parts/ViewTab.tsx'
 import type { Task } from '../shell/plan.ts'
@@ -108,6 +109,9 @@ export function TaskView({
   const next = resolvePicked(picked, data.accounts) ?? nextTurnOf(task, data)
   const left = next ? usageLeft(next.account, next.model) : null
   const running = chat.status === 'running'
+  // Pixel V of a running turn takes the colour of the agent of its account, the colour of running when it is gone.
+  const worker = data.accounts.find(({ id }) => id === chat.lastTurn?.accountId)
+  const workingColour = worker ? accountColour(worker) : 'var(--status-running)'
 
   // biome-ignore lint/correctness/useExhaustiveDependencies: another task starts at its end
   useLayoutEffect(() => {
@@ -299,7 +303,7 @@ export function TaskView({
               nameOf={nameOf}
               turn={
                 chat.lastTurn?.status === 'running'
-                  ? { since: chat.lastTurn.createdAt, waiting: decisions.length > 0 }
+                  ? { since: chat.lastTurn.createdAt, waiting: decisions.length > 0, colour: workingColour }
                   : null
               }
               folder={task.workspace.path}

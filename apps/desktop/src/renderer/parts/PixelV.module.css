@@ -1,0 +1,195 @@
+/*
+ * Pixel V: eight steps of 120 ms. The light goes down the left side of the V and up the right, then back, with a tail of
+ * two blocks, and flashes at each end. Each place of the V holds its brightness for a whole step, like blocks do.
+ */
+.mark {
+  --flash: color-mix(in oklab, var(--mark) 55%, white);
+  flex: none;
+  display: block;
+  overflow: visible;
+}
+
+.mark rect {
+  fill: var(--mark);
+}
+
+/* The blocks of the grid that are not the V. */
+.off {
+  opacity: 0.06;
+}
+
+.v0,
+.v1,
+.v2,
+.v3,
+.v4 {
+  opacity: 0.16;
+  animation: 960ms step-end infinite;
+}
+
+.v0 {
+  animation-name: v0;
+}
+
+.v1 {
+  animation-name: v1;
+}
+
+.v2 {
+  animation-name: v2;
+}
+
+.v3 {
+  animation-name: v3;
+}
+
+.v4 {
+  animation-name: v4;
+}
+
+@keyframes v0 {
+  0% {
+    opacity: 1;
+    fill: var(--flash);
+  }
+  12.5% {
+    opacity: 0.55;
+    fill: var(--mark);
+  }
+  25% {
+    opacity: 0.3;
+  }
+  37.5%,
+  100% {
+    opacity: 0.16;
+  }
+}
+
+@keyframes v1 {
+  0% {
+    opacity: 0.55;
+  }
+  12.5% {
+    opacity: 1;
+  }
+  25% {
+    opacity: 0.55;
+  }
+  37.5% {
+    opacity: 0.3;
+  }
+  50% {
+    opacity: 0.16;
+  }
+  87.5%,
+  100% {
+    opacity: 1;
+  }
+}
+
+@keyframes v2 {
+  0% {
+    opacity: 0.3;
+  }
+  12.5% {
+    opacity: 0.16;
+  }
+  25% {
+    opacity: 1;
+  }
+  37.5% {
+    opacity: 0.55;
+  }
+  50% {
+    opacity: 0.3;
+  }
+  62.5% {
+    opacity: 0.16;
+  }
+  75% {
+    opacity: 1;
+  }
+  87.5%,
+  100% {
+    opacity: 0.55;
+  }
+}
+
+@keyframes v3 {
+  0% {
+    opacity: 0.16;
+  }
+  37.5% {
+    opacity: 1;
+  }
+  50% {
+    opacity: 0.55;
+  }
+  62.5% {
+    opacity: 1;
+  }
+  75% {
+    opacity: 0.55;
+  }
+  87.5%,
+  100% {
+    opacity: 0.3;
+  }
+}
+
+@keyframes v4 {
+  0% {
+    opacity: 0.16;
+  }
+  50% {
+    opacity: 1;
+    fill: var(--flash);
+  }
+  62.5% {
+    opacity: 0.55;
+    fill: var(--mark);
+  }
+  75% {
+    opacity: 0.3;
+  }
+  87.5%,
+  100% {
+    opacity: 0.16;
+  }
+}
+
+/* While the turn waits for the user: the whole V, still, breathing. */
+.waiting {
+  animation: breathe 1.8s ease-in-out infinite;
+}
+
+.waiting .v0,
+.waiting .v1,
+.waiting .v2,
+.waiting .v3,
+.waiting .v4 {
+  opacity: 0.85;
+  animation: none;
+}
+
+@keyframes breathe {
+  50% {
+    opacity: 0.45;
+  }
+}
+
+/* For those who asked their system for less motion: the V stands lit. */
+@media (prefers-reduced-motion: reduce) {
+  .v0,
+  .v1,
+  .v2,
+  .v3,
+  .v4 {
+    opacity: 0.85;
+    animation: none;
+  }
+
+  .waiting {
+    animation: none;
+  }
+}

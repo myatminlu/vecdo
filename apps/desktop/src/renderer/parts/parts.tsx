@@ -1,4 +1,4 @@
-import type { Family } from '@vecdo/protocol'
+import type { Account, Family } from '@vecdo/protocol'
 import type { ButtonHTMLAttributes, ReactNode, Ref } from 'react'
 import logoAntigravity from '../assets/logo-antigravity.svg'
 import logoClaude from '../assets/logo-claude.svg'
@@ -121,13 +121,20 @@ export function Segmented<T extends string>({
   )
 }
 
+/** The colour of an agent, `tint` for the ground of its tiles. Keys and the echo agent of the tests have the colour of API keys. */
+export const agentColour = (family: Family, tint = false) =>
+  `var(--agent-${family === 'echo' ? 'api' : family}${tint ? '-tint' : ''})`
+
+/** The colour of the agent of an account: its family, or that of API keys for a key. */
+export const accountColour = (account: Pick<Account, 'family' | 'kind'>) =>
+  agentColour(account.kind === 'key' ? 'echo' : account.family)
+
 /** The letter tile of an account, in the colour of its agent. */
 export function Tile({ name, family, size = 'small' }: { name: string; family: Family; size?: 'small' | 'medium' }) {
-  const colour = family === 'echo' ? 'api' : family
   return (
     <span
       className={`${styles.tile} ${size === 'medium' ? styles.mediumTile : ''}`}
-      style={{ background: `var(--agent-${colour}-tint)`, color: `var(--agent-${colour})` }}
+      style={{ background: agentColour(family, true), color: agentColour(family) }}
       aria-hidden
     >
       {name.trim().charAt(0).toUpperCase() || '?'}

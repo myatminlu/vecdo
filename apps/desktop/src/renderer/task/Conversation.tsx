@@ -3,11 +3,11 @@ import { useEffect, useRef, useState } from 'react'
 import iconAgents from '../assets/icon-agents.svg'
 import iconChevronRight from '../assets/icon-chevron-right-12.svg'
 import iconFile from '../assets/icon-file-14.svg'
-import iconRunning from '../assets/icon-running.svg'
 import { sizeOf } from '../composer/attachments.ts'
 import { DeciderAnswer, DeciderMessage } from '../decider/DeciderAnswer.tsx'
 import { runOfDecision, runOfMessage } from '../decider/plan.ts'
 import type { Rate } from '../decider/Rating.tsx'
+import { PixelV } from '../parts/PixelV.tsx'
 import { Button, Icon, Tile } from '../parts/parts.tsx'
 import styles from './Conversation.module.css'
 import { Linked, Markdown } from './Markdown.tsx'
@@ -41,8 +41,11 @@ export function Conversation({
 }: {
   blocks: Block[]
   nameOf: NameOf
-  /** The turn that runs now, since when, and whether it waits for the user. `null` when none runs. */
-  turn: { since: number; waiting: boolean } | null
+  /**
+   * The turn that runs now, since when, whether it waits for the user, and the colour of the agent that runs it. `null`
+   * when none runs.
+   */
+  turn: { since: number; waiting: boolean; colour: string } | null
   /** The folder of the task, which commands show without. */
   folder: string | null
   /** Goes on with a turn that was cut off. `null` when the last turn was not. */
@@ -185,8 +188,8 @@ export function Conversation({
 }
 
 /**
- * The line at the end while a turn runs: what the agent does now, with a clock of how long the turn has worked. The
- * clock counts on every frame without drawing the chat again.
+ * The line at the end while a turn runs: Pixel V in the colour of the agent, the clock of how long the turn has worked,
+ * and what the agent does now. The clock counts on every frame without drawing the chat again.
  */
 function Working({
   blocks,
@@ -195,7 +198,7 @@ function Working({
   nameOf,
 }: {
   blocks: Block[]
-  turn: { since: number; waiting: boolean }
+  turn: { since: number; waiting: boolean; colour: string }
   folder: string | null
   nameOf: NameOf
 }) {
@@ -218,7 +221,7 @@ function Working({
   const label = turn.waiting ? 'Waiting for you' : doing || (last?.type === 'text' ? 'Writing' : 'Thinking')
   return (
     <div className={styles.working} aria-live="polite">
-      <img className={styles.spinner} src={iconRunning} width={14} height={14} alt="" />
+      <PixelV colour={turn.colour} waiting={turn.waiting} />
       <span ref={clock} className={styles.clock}>
         {elapsed(Date.now() - turn.since)}
       </span>
