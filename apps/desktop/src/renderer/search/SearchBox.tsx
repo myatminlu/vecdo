@@ -98,8 +98,8 @@ export function SearchBox({
   }
 
   return (
-    <div className={styles.dim}>
-      <div ref={box} className={styles.box} role="dialog" aria-modal aria-label="Search" onKeyDown={keys}>
+    <div className={styles.dim} data-dim>
+      <div ref={box} className={styles.box} data-dialog role="dialog" aria-modal aria-label="Search" onKeyDown={keys}>
         <label className={styles.field}>
           <Icon src={iconSearch} />
           <input

@@ -56,6 +56,81 @@ body {
   overflow: hidden;
 }
 
+/*
+ * Motion, the same everywhere: a popup drops from its button or rises to it, a menu beside another slides out of it, a
+ * dialog fades in over the dimmed app, a panel slides. Quick, so that nothing waits for it, and none for those who asked
+ * their system for less motion.
+ */
+:root {
+  --ease-out: cubic-bezier(0.2, 0, 0, 1);
+  --motion-fast: 140ms;
+  --motion: 220ms;
+}
+
+@keyframes vecdo-drop {
+  from {
+    opacity: 0;
+    transform: translateY(-4px) scale(0.98);
+  }
+}
+
+@keyframes vecdo-rise {
+  from {
+    opacity: 0;
+    transform: translateY(4px) scale(0.98);
+  }
+}
+
+@keyframes vecdo-slide-out {
+  from {
+    opacity: 0;
+    transform: translateX(-4px);
+  }
+}
+
+@keyframes vecdo-fade {
+  from {
+    opacity: 0;
+  }
+}
+
+@keyframes vecdo-dialog {
+  from {
+    opacity: 0;
+    transform: translateY(8px) scale(0.98);
+  }
+}
+
+[data-popup="below"] {
+  transform-origin: top;
+  animation: vecdo-drop var(--motion-fast) var(--ease-out);
+}
+
+[data-popup="above"] {
+  transform-origin: bottom;
+  animation: vecdo-rise var(--motion-fast) var(--ease-out);
+}
+
+[data-popup="side"] {
+  animation: vecdo-slide-out var(--motion-fast) var(--ease-out);
+}
+
+[data-dim] {
+  animation: vecdo-fade var(--motion-fast) ease-out;
+}
+
+[data-dialog] {
+  animation: vecdo-dialog var(--motion) var(--ease-out);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  [data-popup],
+  [data-dim],
+  [data-dialog] {
+    animation: none;
+  }
+}
+
 /* While something is dragged to another place: no text is selected, and the pointer holds it everywhere. */
 body[data-dragging],
 body[data-dragging] * {

@@ -1,41 +1,88 @@
 import { type ReactNode, useState } from 'react'
 import { bridge } from '../engine.ts'
 import styles from './Markdown.module.css'
-import { commandIn, type Part, parts } from './markdown.ts'
+import { bareUrl, commandIn, type Part, parts } from './markdown.ts'
 
 // What agents write is Markdown. This draws the common part of it with React elements only, never as HTML, so nothing
 // an agent writes can run in the window.
 
-/** `code`, **strong**, *emphasis* and [links](https://…) inside a line. */
+/** A link to a page of the web, which opens in the browser: the window never leaves the app. */
+function WebLink({ url, children }: { url: string; children: ReactNode }) {
+  return (
+    <a
+      className={styles.link}
+      href={url}
+      title={url}
+      onClick={(event) => {
+        event.preventDefault()
+        if (bridge) void bridge.open(url)
+        else window.open(url, '_blank', 'noopener')
+      }}
+    >
+      {children}
+    </a>
+  )
+}
+
+/** Text as it was written, like a message of the user or a note, with its addresses of the web as links. */
+export function Linked({ text }: { text: string }) {
+  const nodes: ReactNode[] = []
+  let at = 0
+  for (const match of text.matchAll(/https?:\/\/[^\s<>"'`]+/g)) {
+    const index = match.index ?? 0
+    const address = bareUrl(match[0])
+    if (index > at) nodes.push(text.slice(at, index))
+    nodes.push(
+      <WebLink key={index} url={address}>
+        {address}
+      </WebLink>,
+    )
+    at = index + address.length
+  }
+  if (at < text.length) nodes.push(text.slice(at))
+  return <>{nodes}</>
+}
+
+/** `code`, **strong**, *emphasis*, [links](https://…) and addresses like https://… or <https://…> inside a line. */
 function inline(text: string, key: string): ReactNode[] {
   const nodes: ReactNode[] = []
-  const pattern = /`([^`]+)`|\*\*([^*]+)\*\*|__([^_]+)__|\*([^*\s][^*]*)\*|\[([^\]]+)\]\((https?:\/\/[^)\s]+)\)/g
+  const pattern =
+    /`([^`]+)`|\*\*([^*]+)\*\*|__([^_]+)__|\*([^*\s][^*]*)\*|\[([^\]]+)\]\((https?:\/\/[^)\s]+)\)|<(https?:\/\/[^>\s]+)>|(https?:\/\/[^\s<>"'`]+)/g
   let at = 0
   for (const match of text.matchAll(pattern)) {
     const index = match.index ?? 0
+    if (index < at) continue
     if (index > at) nodes.push(text.slice(at, index))
     const id = `${key}-${index}`
-    const [, code, strong, strongToo, emphasis, label, url] = match
+    const [whole, code, strong, strongToo, emphasis, label, url, angled, bare] = match
+    let end = index + whole.length
     if (code !== undefined) nodes.push(<code key={id}>{code}</code>)
     else if (strong !== undefined || strongToo !== undefined)
       nodes.push(<strong key={id}>{strong ?? strongToo}</strong>)
     else if (emphasis !== undefined) nodes.push(<em key={id}>{emphasis}</em>)
-    else if (label !== undefined && url !== undefined) {
+    else if (label !== undefined && url !== undefined)
       nodes.push(
-        <a
-          key={id}
-          href={url}
-          onClick={(event) => {
-            // The window never leaves the app: pages of the web open in the browser.
-            event.preventDefault()
-            void bridge?.open(url)
-          }}
-        >
+        <WebLink key={id} url={url}>
           {label}
-        </a>,
+        </WebLink>,
+      )
+    else if (angled !== undefined)
+      nodes.push(
+        <WebLink key={id} url={angled}>
+          {angled}
+        </WebLink>,
+      )
+    else if (bare !== undefined) {
+      // The full stop or bracket after an address belongs to the sentence.
+      const address = bareUrl(bare)
+      end = index + address.length
+      nodes.push(
+        <WebLink key={id} url={address}>
+          {address}
+        </WebLink>,
       )
     }
-    at = index + match[0].length
+    at = end
   }
   if (at < text.length) nodes.push(text.slice(at))
   return nodes

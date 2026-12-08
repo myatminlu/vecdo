@@ -16,6 +16,7 @@ import { DiffView } from '../panel/DiffView.tsx'
 import { fileKey, foldersOf, isSameFile, lastName, type TaskFile } from '../panel/files.ts'
 import { ToolPanel } from '../panel/ToolPanel.tsx'
 import { type PanelState, showTool } from '../panel/tools.ts'
+import { Slide } from '../parts/Slide.tsx'
 import { ViewTab } from '../parts/ViewTab.tsx'
 import type { Task } from '../shell/plan.ts'
 import { shortcutOf } from '../shell/shortcuts.ts'
@@ -23,6 +24,10 @@ import { type EngineData, type EngineState, useChatEvents } from '../state/engin
 import { Conversation, type NameOf } from './Conversation.tsx'
 import { DecisionCard } from './DecisionCard.tsx'
 import styles from './TaskView.module.css'
+
+/** How wide the tool panel is, as its style says. */
+const PANEL_WIDTH = 340
+
 import { filesVersion, lastChecks, transcript } from './transcript.ts'
 
 const messageOf = (error: unknown) => (error instanceof Error ? error.message : String(error))
@@ -367,7 +372,7 @@ export function TaskView({
             {problem && <p className={styles.problem}>{problem}</p>}
           </div>
         </div>
-        {panel.open && (
+        <Slide open={panel.open} side="right" width={PANEL_WIDTH}>
           <ToolPanel
             state={state}
             workspaceId={task.workspace.id}
@@ -377,7 +382,7 @@ export function TaskView({
             onOpen={openFile}
             onAlso={also}
           />
-        )}
+        </Slide>
       </div>
     </div>
   )

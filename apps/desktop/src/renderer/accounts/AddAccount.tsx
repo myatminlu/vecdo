@@ -89,8 +89,8 @@ export function AddAccount({
 
   const agent = AGENT_NAMES[familyOf(kind)]
   return createPortal(
-    <div className={styles.dim}>
-      <div className={styles.dialog} role="dialog" aria-modal aria-label="Add an account">
+    <div className={styles.dim} data-dim>
+      <div className={styles.dialog} data-dialog role="dialog" aria-modal aria-label="Add an account">
         <h2 className={styles.title}>Add an account</h2>
         <div className={styles.choices}>
           {CHOICES.map((choice) => (

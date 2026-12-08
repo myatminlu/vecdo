@@ -1,9 +1,10 @@
-import { type KeyboardEvent, type RefObject, useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { type KeyboardEvent, type RefObject, useEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import iconCheck from '../assets/icon-check-16.svg'
 import iconSearch from '../assets/icon-search-14.svg'
 import styles from './Menu.module.css'
 import { Icon } from './parts.tsx'
+import { usePlacement } from './placement.ts'
 
 /** A row of a menu: Menu / Place of the design. */
 export interface MenuRow {
@@ -28,14 +29,10 @@ export interface MenuSection {
   note?: string
 }
 
-/** How far below its button a menu opens. */
-const GAP = 6
-/** How close to the bottom of the window a menu may reach. */
-const MARGIN = 16
-
 /**
- * A menu under a button, like the folders and branches under the composer: a search field, then sections of rows with a
- * line between them. The arrow keys and Enter choose, Escape and a click elsewhere close it.
+ * A menu next to a button, like the folders and branches under the composer: a search field, then sections of rows with
+ * a line between them. It opens below the button, or above it at the bottom of the window. The arrow keys and Enter
+ * choose, Escape and a click elsewhere close it.
  */
 export function Menu({
   anchor,
@@ -47,8 +44,8 @@ export function Menu({
   anchor: RefObject<HTMLElement | null>
   /** Which edge of the button the menu lines up with. A button at the right of a page opens it to the left. */
   align?: 'left' | 'right'
-  /** The words in the empty search field. */
-  search: string
+  /** The words in the empty search field. Without them there is no search, like for a few actions. */
+  search?: string
   sections: MenuSection[]
   onClose: () => void
 }) {
@@ -56,19 +53,11 @@ export function Menu({
   const [words, setWords] = useState('')
   /** The row under the pointer or chosen with the keys. None at first, like in the design; a search picks its first row. */
   const [highlighted, setHighlighted] = useState(-1)
-  const [place, setPlace] = useState<{ top: number; left?: number; right?: number } | null>(null)
-
-  useLayoutEffect(() => {
-    const measure = () => {
-      const box = anchor.current?.getBoundingClientRect()
-      if (!box) return
-      const top = box.bottom + GAP
-      setPlace(align === 'right' ? { top, right: window.innerWidth - box.right } : { top, left: box.left })
-    }
-    measure()
-    window.addEventListener('resize', measure)
-    return () => window.removeEventListener('resize', measure)
-  }, [anchor, align])
+  // Without a search the menu itself takes the keys, for the arrows.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: only when it opens
+  useEffect(() => {
+    if (search === undefined) menu.current?.focus()
+  }, [])
 
   useEffect(() => {
     const outside = (event: MouseEvent) => {
@@ -90,6 +79,11 @@ export function Menu({
   const nothing = wanted !== '' && !shown.some((section) => section.searched && section.rows.length > 0)
   const rows = shown.flatMap((section) => section.rows)
   const at = Math.min(highlighted, rows.length - 1)
+  // Measured again when rows come, like branches that are still being looked for.
+  const placement = usePlacement(anchor, menu, {
+    align,
+    content: sections.map((section) => `${section.rows.length}${section.note ?? ''}`).join(),
+  })
 
   const pick = (row: MenuRow | undefined) => {
     if (!row) return
@@ -112,29 +106,24 @@ export function Menu({
     }
   }
 
-  if (!place) return null
   return createPortal(
-    <div
-      ref={menu}
-      className={styles.menu}
-      style={{ ...place, maxHeight: window.innerHeight - place.top - MARGIN }}
-      role="menu"
-      onKeyDown={keys}
-    >
-      <label className={styles.search}>
-        <Icon src={iconSearch} size={14} />
-        <input
-          className={styles.searchInput}
-          placeholder={search}
-          value={words}
-          // biome-ignore lint/a11y/noAutofocus: a menu that opens is where the keys go
-          autoFocus
-          onChange={(event) => {
-            setWords(event.target.value)
-            setHighlighted(event.target.value.trim() ? 0 : -1)
-          }}
-        />
-      </label>
+    <div ref={menu} className={styles.menu} {...placement} role="menu" tabIndex={-1} onKeyDown={keys}>
+      {search !== undefined && (
+        <label className={styles.search}>
+          <Icon src={iconSearch} size={14} />
+          <input
+            className={styles.searchInput}
+            placeholder={search}
+            value={words}
+            // biome-ignore lint/a11y/noAutofocus: a menu that opens is where the keys go
+            autoFocus
+            onChange={(event) => {
+              setWords(event.target.value)
+              setHighlighted(event.target.value.trim() ? 0 : -1)
+            }}
+          />
+        </label>
+      )}
       <div className={styles.rows}>
         {nothing && <p className={styles.note}>Nothing is called like that</p>}
         {shown.map((section, index) => (

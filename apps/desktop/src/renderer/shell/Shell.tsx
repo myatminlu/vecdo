@@ -1,6 +1,8 @@
 import type { EngineClient } from '@vecdo/client'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { AccountsPage } from '../accounts/AccountsPage.tsx'
+import iconBranch from '../assets/icon-branch-14.svg'
+import iconClose from '../assets/icon-close-12.svg'
 import iconFolder from '../assets/icon-folder.svg'
 import iconFolderOpen from '../assets/icon-folder-open.svg'
 import iconInbox from '../assets/icon-inbox.svg'
@@ -15,6 +17,8 @@ import { NewConversation } from '../new-conversation/NewConversation.tsx'
 import { useNotifications } from '../notify/useNotifications.ts'
 import { PANEL_START, type PanelState, shortcutTool, toggleTool } from '../panel/tools.ts'
 import { Menu } from '../parts/Menu.tsx'
+import { Slide } from '../parts/Slide.tsx'
+import { ProjectHome } from '../project/ProjectHome.tsx'
 import { SearchBox } from '../search/SearchBox.tsx'
 import { AgentsPage } from '../settings/AgentsPage.tsx'
 import { DeciderPage } from '../settings/DeciderPage.tsx'
@@ -36,6 +40,7 @@ import {
   type DraftTab,
   draftId,
   isDraft,
+  movedTabs,
   projectTabs,
   type Route,
   sentTab,
@@ -50,6 +55,12 @@ import { TabBar, type TabItem } from './TabBar.tsx'
 import { TitleBar, type TitleBarProps } from './TitleBar.tsx'
 
 const messageOf = (error: unknown) => (error instanceof Error ? error.message : String(error))
+
+/** Puts a text on the clipboard, like a branch name or a path. */
+const copy = (text: string | null) => void (text && navigator.clipboard.writeText(text))
+
+/** How wide the sidebar is, as its style says. */
+const SIDEBAR_WIDTH = 272
 
 /** Whether the sidebar is hidden, kept on this computer like the folded projects. */
 const SIDEBAR_KEY = 'vecdo.sidebar'
@@ -131,6 +142,36 @@ export function Shell({ client }: { client: EngineClient }) {
             branchAnchor.current = anchor
             setBranchMenu(task.workspace.id)
           },
+          onProject: () => go({ kind: 'project', projectId: project.id }),
+          onRename: (name) =>
+            void client
+              .request('chat.rename', { id: task.chat.id, title: name })
+              .catch((error: unknown) => setProblem(messageOf(error))),
+          more: [
+            ...(task.workspace.branch && !task.workspace.copy
+              ? [
+                  {
+                    key: 'branch',
+                    icon: iconBranch,
+                    name: 'Copy the branch name',
+                    onPick: () => copy(task.workspace.branch),
+                  },
+                ]
+              : []),
+            {
+              key: 'path',
+              icon: iconFolder,
+              name: 'Copy the path of its folder',
+              onPick: () => copy(task.workspace.path),
+            },
+            {
+              key: 'project',
+              icon: project.git ? iconRepository : iconFolder,
+              name: `The tasks of ${project.name}`,
+              onPick: () => go({ kind: 'project', projectId: project.id }),
+            },
+            { key: 'close', icon: iconClose, name: 'Close the tab', onPick: () => close(task.workspace.id) },
+          ],
           panel: { open: panel.open, onToggle: () => setPanel({ ...panel, open: !panel.open }) },
         }
       : draft && project
@@ -140,21 +181,28 @@ export function Shell({ client }: { client: EngineClient }) {
             project: project.name,
             title: 'New conversation',
             branch: null,
+            onProject: () => go({ kind: 'project', projectId: project.id }),
+            more: [{ key: 'close', icon: iconClose, name: 'Close the tab', onPick: () => close(draft.id) }],
           }
-        : route.kind === 'accounts'
-          ? { kind: 'page', icon: iconUsers, title: 'Accounts' }
-          : route.kind === 'decisions'
-            ? { kind: 'page', icon: iconInbox, title: 'Decision Box' }
-            : route.kind === 'settings'
-              ? {
-                  kind: 'page',
-                  icon: iconSettings,
-                  parent: 'Settings',
-                  title: route.page.startsWith('project:')
-                    ? (data.projects.find(({ id }) => route.page === `project:${id}`)?.name ?? 'Project')
-                    : SETTINGS_TITLES[route.page as Exclude<SettingsPage, `project:${string}`>],
-                }
-              : { kind: 'page', icon: iconSquarePen, title: 'New conversation' }
+        : route.kind === 'project'
+          ? (() => {
+              const home = data.projects.find(({ id }) => id === route.projectId)
+              return { kind: 'page', icon: home?.git ? iconRepository : iconFolder, title: home?.name ?? 'Project' }
+            })()
+          : route.kind === 'accounts'
+            ? { kind: 'page', icon: iconUsers, title: 'Accounts' }
+            : route.kind === 'decisions'
+              ? { kind: 'page', icon: iconInbox, title: 'Decision Box' }
+              : route.kind === 'settings'
+                ? {
+                    kind: 'page',
+                    icon: iconSettings,
+                    parent: 'Settings',
+                    title: route.page.startsWith('project:')
+                      ? (data.projects.find(({ id }) => route.page === `project:${id}`)?.name ?? 'Project')
+                      : SETTINGS_TITLES[route.page as Exclude<SettingsPage, `project:${string}`>],
+                  }
+                : { kind: 'page', icon: iconSquarePen, title: 'New conversation' }
 
   /** Goes to a place. A task that is opened becomes a tab above the chat. */
   const go = (next: Route) => {
@@ -237,7 +285,16 @@ export function Shell({ client }: { client: EngineClient }) {
     const account = turn ? data.allAccounts.find(({ id: other }) => other === turn.accountId) : undefined
     return [{ id, title: open.chat.title, account: account ?? null, status: open.chat.status }]
   })
-  const tabBar = shown && <TabBar tabs={tabItems} selected={shown} onOpen={openTab} onClose={close} onNew={newTab} />
+  const tabBar = shown && (
+    <TabBar
+      tabs={tabItems}
+      selected={shown}
+      onOpen={openTab}
+      onClose={close}
+      onMove={(order) => setTabs((open) => movedTabs(open, order))}
+      onNew={newTab}
+    />
+  )
 
   const openFolder = async () => {
     const path = await bridge?.pickFolder()
@@ -266,7 +323,7 @@ export function Shell({ client }: { client: EngineClient }) {
           onBack={() => go(beforeSettings)}
         />
       ) : (
-        sidebar && (
+        <Slide open={sidebar} side="left" width={SIDEBAR_WIDTH}>
           <Sidebar
             data={data}
             tasks={tasks}
@@ -277,7 +334,7 @@ export function Shell({ client }: { client: EngineClient }) {
             onSearch={() => setSearching(true)}
             onHide={toggleSidebar}
           />
-        )
+        </Slide>
       )}
       <div className={styles.main}>
         <TitleBar
@@ -360,6 +417,23 @@ export function Shell({ client }: { client: EngineClient }) {
             />
           )}
           {route.kind === 'task' && !task && data.loaded && <p className={styles.gone}>This task is gone.</p>}
+          {route.kind === 'project' &&
+            data.loaded &&
+            (() => {
+              const home = data.projects.find(({ id }) => id === route.projectId)
+              if (!home) return <p className={styles.gone}>This project is gone.</p>
+              return (
+                <ProjectHome
+                  key={home.id}
+                  project={home}
+                  tasks={tasks.filter(({ workspace }) => workspace.projectId === home.id)}
+                  accounts={data.allAccounts}
+                  onOpen={(workspaceId) => go({ kind: 'task', workspaceId })}
+                  onNew={() => go({ kind: 'new', projectId: home.id })}
+                  onSettings={() => go({ kind: 'settings', page: `project:${home.id}` })}
+                />
+              )
+            })()}
           {adding === 'menu' && (
             <Menu
               anchor={addAnchor}

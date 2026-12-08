@@ -241,9 +241,36 @@
 .projectHeader {
   display: flex;
   align-items: center;
-  gap: 6px;
+  gap: 2px;
   height: 32px;
   padding-right: 8px;
+  border-radius: 8px;
+  transition: background-color var(--motion-fast) ease;
+}
+
+.projectHeader:hover {
+  background: color-mix(in srgb, var(--bg-control) 45%, transparent);
+}
+
+/* Its page is shown. */
+.shownProject,
+.shownProject:hover {
+  background: var(--bg-control);
+}
+
+/* The arrow folds its tasks away; the name opens its page. */
+.projectChevron {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 20px;
+  height: 24px;
+  padding: 0;
+  border-radius: 6px;
+}
+
+.projectChevron:hover {
+  background: var(--bg-control);
 }
 
 .projectFold {
@@ -253,7 +280,7 @@
   gap: 6px;
   min-width: 0;
   height: 100%;
-  padding: 0;
+  padding: 0 0 0 2px;
   border-radius: 6px;
 }
 

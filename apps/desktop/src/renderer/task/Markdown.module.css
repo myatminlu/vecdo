@@ -51,13 +51,31 @@
   font-weight: 600;
 }
 
-.text a {
+/* A link: its own colour and a soft line under it, so that it is seen as one, and a long address breaks anywhere. */
+.link {
   color: var(--status-running);
-  text-decoration: none;
+  text-decoration: underline;
+  text-decoration-color: color-mix(in srgb, var(--status-running) 40%, transparent);
+  text-decoration-thickness: 1px;
+  text-underline-offset: 3px;
+  overflow-wrap: anywhere;
+  cursor: pointer;
+  border-radius: 3px;
+  transition:
+    color 120ms ease,
+    text-decoration-color 120ms ease,
+    background-color 120ms ease;
 }
 
-.text a:hover {
-  text-decoration: underline;
+.link:hover {
+  color: color-mix(in srgb, var(--status-running) 80%, white);
+  text-decoration-color: currentColor;
+  background-color: color-mix(in srgb, var(--status-running) 10%, transparent);
+}
+
+.link:focus-visible {
+  outline: 2px solid var(--line-focus);
+  outline-offset: 1px;
 }
 
 .heading {

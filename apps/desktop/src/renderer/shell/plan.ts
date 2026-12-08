@@ -22,6 +22,8 @@ export type Route =
   | { kind: 'settings'; page: SettingsPage }
   /** A new conversation in a tab beside the open tasks of its project. */
   | { kind: 'draft'; id: string }
+  /** The page of a project: its tasks by day. */
+  | { kind: 'project'; projectId: string }
 
 /** A new conversation in a tab, not sent yet, so only the app knows it. Its id stands among the ids of the tasks. */
 export interface DraftTab {
@@ -109,6 +111,13 @@ export function projectTabs(tabs: string[], projectId: string, tasks: Task[], dr
       ? drafts.some((draft) => draft.id === id && draft.projectId === projectId)
       : tasks.some(({ workspace }) => workspace.id === id && workspace.projectId === projectId),
   )
+}
+
+/** All open tabs after those of one project were dragged into `order`: theirs take their places in it, the others stay. */
+export function movedTabs(tabs: string[], order: string[]): string[] {
+  const moving = new Set(order)
+  const next = [...order]
+  return tabs.map((id) => (moving.has(id) ? (next.shift() ?? id) : id))
 }
 
 /** The tabs after one is closed, and the tab next to it, to show instead of it. */

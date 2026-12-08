@@ -10,7 +10,7 @@ import { runOfDecision, runOfMessage } from '../decider/plan.ts'
 import type { Rate } from '../decider/Rating.tsx'
 import { Button, Icon, Tile } from '../parts/parts.tsx'
 import styles from './Conversation.module.css'
-import { Markdown } from './Markdown.tsx'
+import { Linked, Markdown } from './Markdown.tsx'
 import {
   type Added,
   activityLine,
@@ -258,7 +258,9 @@ function UserMessage({
               <span className={styles.referenceText}>{reference}</span>
             </span>
           )}
-          <p className={styles.bubbleText}>{text}</p>
+          <p className={styles.bubbleText}>
+            <Linked text={text} />
+          </p>
         </div>
         <div className={styles.metadata}>
           {byDecider && <span className={styles.byDecider}>The Decider, in your place</span>}
@@ -293,7 +295,9 @@ function Note({
       <span className={styles.noteIcon}>
         {account ? <Tile name={account.label} family={account.family} /> : <Icon src={iconAgents} />}
       </span>
-      <span className={`${styles.sentence} ${tone === 'quiet' ? '' : styles[tone]}`}>{children}</span>
+      <span className={`${styles.sentence} ${tone === 'quiet' ? '' : styles[tone]}`}>
+        <Linked text={children} />
+      </span>
       {action && (
         <Button look="secondary" onClick={action}>
           Continue

@@ -71,3 +71,19 @@ export function commandIn(part: Part): string | null {
   const commands = lines.every((line) => COMMAND.test(line.trim()) || line.trim().startsWith('#'))
   return part.language === '' && commands ? lines.join('\n') : null
 }
+
+/**
+ * An address written in a sentence, without what follows it in the sentence: a full stop, a comma, a closing bracket that
+ * was not opened in it, or the Burmese ။ and ၊.
+ */
+export function bareUrl(written: string): string {
+  let url = written
+  for (;;) {
+    const last = url.at(-1) ?? ''
+    const opened = (open: string, close: string) => url.split(open).length - 1 >= url.split(close).length - 1
+    if ('.,;:!?\'"။၊'.includes(last)) url = url.slice(0, -1)
+    else if (last === ')' && !opened('(', ')')) url = url.slice(0, -1)
+    else if (last === ']' && !opened('[', ']')) url = url.slice(0, -1)
+    else return url
+  }
+}
