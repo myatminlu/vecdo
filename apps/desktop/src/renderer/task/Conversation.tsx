@@ -1,12 +1,14 @@
-import type { Account, ArtifactKind, Attachment, DeciderRun } from '@vecdo/protocol'
+import type { Account, ArtifactKind, Attachment, DeciderRun, SharedFolder } from '@vecdo/protocol'
 import { useEffect, useRef, useState } from 'react'
 import iconAgents from '../assets/icon-agents.svg'
 import iconChevronRight from '../assets/icon-chevron-right-12.svg'
 import iconFile from '../assets/icon-file-14.svg'
-import { sizeOf } from '../composer/attachments.ts'
+import iconFolder from '../assets/icon-folder-14.svg'
+import { folderSummary, sizeOf } from '../composer/attachments.ts'
 import { DeciderAnswer, DeciderMessage } from '../decider/DeciderAnswer.tsx'
 import { runOfDecision, runOfMessage } from '../decider/plan.ts'
 import type { Rate } from '../decider/Rating.tsx'
+import { bridge } from '../engine.ts'
 import { PixelV } from '../parts/PixelV.tsx'
 import { Button, Icon, Tile } from '../parts/parts.tsx'
 import { Viewer } from '../parts/Viewer.tsx'
@@ -112,6 +114,7 @@ export function Conversation({
                   }
                   added={block.added?.state ?? null}
                   attachments={block.attachments ?? []}
+                  folders={block.folders ?? []}
                   readAttachment={readAttachment}
                   byDecider={block.byDecider ?? false}
                   byVecdo={block.byVecdo ?? false}
@@ -290,6 +293,7 @@ function UserMessage({
   reference,
   added,
   attachments = [],
+  folders = [],
   readAttachment,
   byDecider = false,
   byVecdo = false,
@@ -299,6 +303,8 @@ function UserMessage({
   reference: string | null
   added: Added['state'] | null
   attachments?: Attachment[]
+  /** The folders that came with it, which its agent reads where they are. */
+  folders?: SharedFolder[]
   readAttachment?: (id: string) => Promise<{ mediaType: string; data: string }>
   /** Written by the Decider in the place of the user. */
   byDecider?: boolean
@@ -316,6 +322,9 @@ function UserMessage({
   return (
     <div className={styles.you}>
       <div className={styles.userMessage}>
+        {folders.map((folder) => (
+          <FolderCard key={folder.path} folder={folder} />
+        ))}
         {attachments.length > 0 && (
           <div className={styles.files}>
             {attachments.map((file, index) => (
@@ -544,6 +553,44 @@ function FileOfMessage({
       <span className={styles.fileSize}>{sizeOf(file.size)}</span>
       {onView && <span className={styles.fileOpen}>Open</span>}
     </button>
+  )
+}
+
+/** A folder of a message, which its agent read where it is, with what is at its top. */
+function FolderCard({ folder }: { folder: SharedFolder }) {
+  const [open, setOpen] = useState(false)
+  const home = (bridge?.home ?? '').replace(/\/$/, '')
+  const path = home && folder.path.startsWith(`${home}/`) ? `~${folder.path.slice(home.length)}` : folder.path
+  return (
+    <section className={styles.folderCard} aria-label={folder.name}>
+      <div className={styles.folderHead}>
+        <span className={styles.folderIcon}>
+          <Icon src={iconFolder} size={16} />
+        </span>
+        <span className={styles.folderText}>
+          <span className={styles.folderName}>{folder.name}</span>
+          <span className={styles.folderFacts} title={folder.path}>
+            {path} · {folderSummary(folder)}
+          </span>
+        </span>
+        {folder.entries.length > 0 && (
+          <button type="button" className={styles.folderFiles} aria-expanded={open} onClick={() => setOpen(!open)}>
+            {open ? 'Hide' : 'Files'}
+          </button>
+        )}
+      </div>
+      {open && (
+        <ul className={styles.folderList}>
+          {folder.entries.map((entry) => (
+            <li key={entry.name} className={styles.folderEntry}>
+              <Icon src={entry.folder ? iconFolder : iconFile} size={14} />
+              <span className={styles.folderEntryName}>{entry.name}</span>
+              <span className={styles.folderEntrySize}>{entry.size === null ? '' : sizeOf(entry.size)}</span>
+            </li>
+          ))}
+        </ul>
+      )}
+    </section>
   )
 }
 

@@ -4,11 +4,12 @@ import { isLow } from '../accounts/plan.ts'
 import iconArrowDown from '../assets/icon-arrow-down-12.svg'
 import iconChat from '../assets/icon-chat.svg'
 import iconFile from '../assets/icon-file-14.svg'
-import { type Draft, draftsOf, FILES_ONLY, uploadsOf } from '../composer/attachments.ts'
+import { type Draft, draftsOf, FILES_ONLY, FOLDERS_ONLY, uploadsOf } from '../composer/attachments.ts'
 import { Composer } from '../composer/Composer.tsx'
 import { type Choice, type Picked, pickedOf, resolvePicked, startChoice } from '../composer/choice.ts'
 import { type Command, ownCommand } from '../composer/commands.ts'
 import { useDraft } from '../composer/drafts.ts'
+import { useSharedFolders } from '../composer/folders.ts'
 import { useMentions } from '../composer/useMentions.ts'
 import { runOfDecision } from '../decider/plan.ts'
 import type { Rate } from '../decider/Rating.tsx'
@@ -92,6 +93,7 @@ export function TaskView({
   // What is typed and not sent yet stays with the chat, also when another one is shown or its tab is closed.
   const [text, setText] = useDraft(`chat:${chat.id}`)
   const [problem, setProblem] = useState<string | null>(null)
+  const shared = useSharedFolders(client, setProblem)
   const [shown, setShown] = useState(0)
   const [bounces, setBounces] = useState(0)
   const turnId = useRef<string | null>(null)
@@ -172,6 +174,7 @@ export function TaskView({
     setShownFile(null)
     setAbout(null)
     setDrafts([])
+    shared.clear()
     setPicked(null)
     setProblem(null)
     setShown(0)
@@ -201,10 +204,12 @@ export function TaskView({
     await client.request('turn.start', {
       ...{ id: turnId.current, chatId: chat.id, accountId: account.id },
       ...{ model: next.model, effort: next.effort, text: words, about, attachments: uploadsOf(drafts) },
+      folders: shared.folders.map(({ path }) => path),
     })
     turnId.current = null
     setAbout(null)
     setDrafts([])
+    shared.clear()
   }
 
   /** A message to a task of this main chat, with the account and model it works with. */
@@ -216,13 +221,16 @@ export function TaskView({
     await client.request('turn.start', {
       ...{ id: crypto.randomUUID(), chatId: member.task.chat.id, accountId: account.id, model },
       ...{ effort: last?.effort ?? null, text: words, attachments: uploadsOf(drafts) },
+      folders: shared.folders.map(({ path }) => path),
     })
     setDrafts([])
+    shared.clear()
   }
 
   /** Sends with the choice of the composer, or with another login picked at 0%, which the choice becomes then. */
   const send = async (other?: Account) => {
-    const words = text.trim() || (drafts.length > 0 && !decision ? FILES_ONLY : '')
+    const words =
+      text.trim() || (decision ? '' : drafts.length > 0 ? FILES_ONLY : shared.folders.length > 0 ? FOLDERS_ONLY : '')
     if (!words) return
     const command = ownCommand(words)
     if (command) {
@@ -507,6 +515,12 @@ export function TaskView({
                       setProblem(wrong)
                     }),
                   onRemove: (id) => setDrafts((now) => now.filter((draft) => draft.id !== id)),
+                }}
+                folders={{
+                  list: shared.folders,
+                  onAdd: shared.add,
+                  onRemove: shared.remove,
+                  onPick: () => void shared.pick(),
                 }}
                 reference={
                   about

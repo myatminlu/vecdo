@@ -29,6 +29,8 @@ export interface Bridge {
    * run and it still reaches nothing outside of it.
    */
   page(html: string): Promise<string>
+  /** Where a file or folder that the user dropped is on this computer. */
+  pathOf(file: File): string
   /** Shows a notification of the system, unless the window is in front. */
   notify(note: Note): void
   /** Takes a notification away, like when what it asked was answered in the window. */

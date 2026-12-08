@@ -4,6 +4,7 @@ import {
   type Attachment,
   type ChatEvent,
   goesOnAt,
+  type SharedFolder,
   type ToolKind,
 } from '@vecdo/protocol'
 import type { Member } from '../shell/lead.ts'
@@ -51,6 +52,8 @@ export type Block =
       added?: Added
       /** The files that came with it. */
       attachments?: Attachment[]
+      /** The folders that came with it, which its agent reads where they are. */
+      folders?: SharedFolder[]
       /** Written by the Decider in the place of the user. */
       byDecider?: boolean
       /** Written by Vecdo, to go on after a limit or a shutdown while the user was away. */
@@ -82,8 +85,10 @@ export type Block =
         | { kind: 'undone' }
     }
 
-const filesOf = ({ attachments }: { attachments?: Attachment[] }) =>
-  attachments && attachments.length > 0 ? { attachments } : {}
+const filesOf = ({ attachments, folders }: { attachments?: Attachment[]; folders?: SharedFolder[] }) => ({
+  ...(attachments && attachments.length > 0 ? { attachments } : {}),
+  ...(folders && folders.length > 0 ? { folders } : {}),
+})
 
 /** The blocks of a chat, from its events in the order of `seq`. */
 export function transcript(events: ChatEvent[]): Block[] {

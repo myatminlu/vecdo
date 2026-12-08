@@ -301,6 +301,31 @@
   background: var(--bg-raised);
 }
 
+/* A folder of the message, which its agent reads where it is. */
+.draftFolder {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  max-width: 300px;
+  height: 40px;
+  padding: 0 28px 0 10px;
+  border: 1px solid var(--line-card);
+  border-radius: 10px;
+  background: var(--bg-raised);
+}
+
+.draftText {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.draftMeta {
+  composes: meta quiet cut from "../type.module.css";
+  font-size: 11px;
+  line-height: 15px;
+}
+
 .draftName {
   composes: meta main cut from "../type.module.css";
 }

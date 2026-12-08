@@ -138,6 +138,93 @@
   border-color: var(--line-focus);
 }
 
+/* A folder of a message, which its agent read where it is. */
+.folderCard {
+  width: min(100%, 420px);
+  border: 1px solid var(--line-card);
+  border-radius: 12px;
+  background: var(--bg-raised);
+  overflow: hidden;
+}
+
+.folderHead {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 9px 10px 9px 12px;
+}
+
+.folderIcon {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 32px;
+  height: 32px;
+  border-radius: 8px;
+  background: var(--bg-control);
+}
+
+.folderText {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.folderName {
+  composes: uiMedium main cut from "../type.module.css";
+}
+
+.folderFacts {
+  composes: meta quiet cut from "../type.module.css";
+}
+
+.folderFiles {
+  composes: meta soft from "../type.module.css";
+  flex: none;
+  height: 24px;
+  padding: 0 9px;
+  border: none;
+  border-radius: 6px;
+  background: var(--bg-control);
+  font-weight: 500;
+}
+
+.folderFiles:hover {
+  color: var(--text-main);
+}
+
+.folderFiles:focus-visible {
+  outline: 2px solid var(--line-focus);
+  outline-offset: 2px;
+}
+
+.folderList {
+  max-height: 220px;
+  margin: 0;
+  padding: 4px 12px 10px 54px;
+  overflow-y: auto;
+  border-top: 1px solid var(--line-soft);
+  list-style: none;
+}
+
+.folderEntry {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  height: 24px;
+}
+
+.folderEntryName {
+  composes: meta soft cut from "../type.module.css";
+  flex: 1;
+}
+
+.folderEntrySize {
+  composes: meta quiet from "../type.module.css";
+  flex: none;
+}
+
 /* Reference chip, without Remove in a sent message. */
 .reference {
   display: flex;
