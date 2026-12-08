@@ -12,6 +12,8 @@ export type Shortcut =
   | 'stop'
   | 'previousTab'
   | 'nextTab'
+  /** The end of the chat, after reading higher up. */
+  | 'latest'
   /** Settings, Keyboard shortcuts: all of them. */
   | 'shortcuts'
   | { tab: number }
@@ -34,6 +36,7 @@ export function shortcutOf(event: KeyPress, mac: boolean): Shortcut | null {
   if (event.code === 'Comma' || event.key === ',') return 'settings'
   if (event.code === 'Slash' || event.key === '/') return 'shortcuts'
   if (event.code === 'Period' || event.key === '.') return 'stop'
+  if (event.code === 'ArrowDown' || event.key === 'ArrowDown') return 'latest'
   const digit = /^Digit([1-9])$/.exec(event.code)?.[1] ?? (/^[1-9]$/.test(event.key) ? event.key : null)
   return digit ? { tab: Number(digit) } : null
 }
@@ -51,6 +54,7 @@ export const SHORTCUTS: { name: string; keys: string }[] = [
   { name: 'Send it', keys: 'Return' },
   { name: 'A new line in it', keys: '⇧Return' },
   { name: 'Stop the agent', keys: '⌘.' },
+  { name: 'Go to the latest message', keys: '⌘↓' },
   { name: 'Changes', keys: '⇧⌘D' },
   { name: 'Files', keys: '⇧⌘F' },
   { name: 'Terminal', keys: '⌘J' },

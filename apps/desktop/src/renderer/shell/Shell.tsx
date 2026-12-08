@@ -250,13 +250,14 @@ export function Shell({ client }: { client: EngineClient }) {
   /** What the composer does itself: "/mcp" shows the MCP servers, which agents tell people to see that way. */
   const command = (_: Command) => go({ kind: 'settings', page: 'skills' })
 
-  // The keys of the app, from anywhere. Writing a message and stopping belong to the task, which handles them.
+  // The keys of the app, from anywhere. Writing a message, stopping and going to the latest message belong to the task,
+  // which handles them.
   const latest = useRef({ go, openTab, newTab, shown, tabs: shownTabs, toggleSidebar })
   latest.current = { go, openTab, newTab, shown, tabs: shownTabs, toggleSidebar }
   useEffect(() => {
     const keys = (event: KeyboardEvent) => {
       const shortcut = shortcutOf(event, mac)
-      if (!shortcut || shortcut === 'focus' || shortcut === 'stop') return
+      if (!shortcut || shortcut === 'focus' || shortcut === 'stop' || shortcut === 'latest') return
       event.preventDefault()
       event.stopPropagation()
       const { go: open, openTab: show, newTab: added, shown: now, tabs: opened, toggleSidebar: toggle } = latest.current

@@ -19,6 +19,8 @@ test('the keys of the app, with ⌘ on a Mac and Ctrl elsewhere, also with a Bur
   expect(shortcutOf(press('b', 'KeyB'), true)).toBe('sidebar')
   expect(shortcutOf(press('l', 'KeyL'), true)).toBe('focus')
   expect(shortcutOf(press('.', 'Period'), true)).toBe('stop')
+  expect(shortcutOf(press('ArrowDown', 'ArrowDown'), true)).toBe('latest')
+  expect(shortcutOf(press('ArrowDown', 'ArrowDown', { metaKey: false, ctrlKey: true }), false)).toBe('latest')
   expect(shortcutOf(press('3', 'Digit3'), true)).toEqual({ tab: 3 })
   expect(shortcutOf(press('{', 'BracketLeft', { shiftKey: true }), true)).toBe('previousTab')
   expect(shortcutOf(press('}', 'BracketRight', { shiftKey: true }), true)).toBe('nextTab')

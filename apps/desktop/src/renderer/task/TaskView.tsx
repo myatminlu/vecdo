@@ -1,6 +1,7 @@
 import { type About, type Account, CONTINUE, EFFORT_NAMES } from '@vecdo/protocol'
 import { type ReactNode, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { isLow } from '../accounts/plan.ts'
+import iconArrowDown from '../assets/icon-arrow-down-12.svg'
 import iconChat from '../assets/icon-chat.svg'
 import iconFile from '../assets/icon-file-14.svg'
 import { type Draft, draftsOf, FILES_ONLY, uploadsOf } from '../composer/attachments.ts'
@@ -17,7 +18,8 @@ import { DiffView } from '../panel/DiffView.tsx'
 import { artifactTab, fileKey, foldersOf, isSameFile, lastName, type TaskFile } from '../panel/files.ts'
 import { ToolPanel } from '../panel/ToolPanel.tsx'
 import { type PanelState, showTool } from '../panel/tools.ts'
-import { accountColour } from '../parts/parts.tsx'
+import { PixelV } from '../parts/PixelV.tsx'
+import { accountColour, Icon } from '../parts/parts.tsx'
 import { Slide } from '../parts/Slide.tsx'
 import { ViewTab } from '../parts/ViewTab.tsx'
 import type { Task } from '../shell/plan.ts'
@@ -37,6 +39,8 @@ const messageOf = (error: unknown) => (error instanceof Error ? error.message : 
 
 /** How close to the end the chat must be shown to follow what comes in. */
 const FOLLOW_PX = 48
+/** Further up than this, a tab above the composer leads back to the latest message. */
+const LATEST_PX = 160
 
 /** The account, model and effort of the next message of a task: those of its last turn, else what a new task starts with. */
 export function nextTurnOf(task: Task, data: EngineData): Choice | null {
@@ -92,6 +96,9 @@ export function TaskView({
   const [drafts, setDrafts] = useState<Draft[]>([])
   const scroller = useRef<HTMLDivElement>(null)
   const following = useRef(true)
+  /** Whether the user reads higher up, and how many blocks the chat had then: those after them are new to the user. */
+  const [away, setAway] = useState(false)
+  const seen = useRef(0)
 
   const nameOf: NameOf = (id) => {
     const account = data.allAccounts.find((a) => a.id === id) ?? null
@@ -116,6 +123,7 @@ export function TaskView({
   // biome-ignore lint/correctness/useExhaustiveDependencies: another task starts at its end
   useLayoutEffect(() => {
     following.current = true
+    setAway(false)
     turnId.current = null
     setFiles([])
     setShownFile(null)
@@ -176,12 +184,19 @@ export function TaskView({
       .request('decision.answer', { id: decision.id, answer: words })
       .catch((error: unknown) => setProblem(messageOf(error)))
 
-  // ⌘L writes a message, ⌘. stops the agent.
-  const keys = useRef({ running, stop: () => {} })
+  // ⌘L writes a message, ⌘. stops the agent, ⌘↓ goes to the latest message.
+  const keys = useRef({ running, stop: () => {}, latest: () => {} })
   useEffect(() => {
     const mac = (bridge?.platform ?? 'darwin') === 'darwin'
     const press = (event: KeyboardEvent) => {
       const shortcut = shortcutOf(event, mac)
+      if (shortcut === 'latest') {
+        // In a field with words, ⌘↓ goes to the end of the words, as everywhere else.
+        const field = document.activeElement
+        if ((field instanceof HTMLTextAreaElement || field instanceof HTMLInputElement) && field.value) return
+        event.preventDefault()
+        return keys.current.latest()
+      }
       if (shortcut !== 'focus' && (shortcut !== 'stop' || !keys.current.running)) return
       event.preventDefault()
       if (shortcut === 'focus') document.querySelector<HTMLTextAreaElement>('textarea[data-composer]')?.focus()
@@ -208,7 +223,15 @@ export function TaskView({
     const turn = chat.lastTurn
     if (turn) client.request('turn.stop', { id: turn.id }).catch((error: unknown) => setProblem(messageOf(error)))
   }
-  keys.current = { running, stop }
+  /** Back to the end of the chat, which it follows again from there. */
+  const toLatest = () => {
+    const box = scroller.current
+    if (!box) return
+    following.current = true
+    const still = window.matchMedia('(prefers-reduced-motion: reduce)').matches
+    box.scrollTo({ top: box.scrollHeight, behavior: still ? 'auto' : 'smooth' })
+  }
+  keys.current = { running, stop, latest: toLatest }
 
   const openFile = (file: TaskFile) => {
     setFiles((open) => (open.some((other) => isSameFile(other, file)) ? open : [...open, file]))
@@ -295,7 +318,11 @@ export function TaskView({
             className={shownFile === null ? styles.scroll : styles.hidden}
             onScroll={(event) => {
               const box = event.currentTarget
-              following.current = box.scrollHeight - box.scrollTop - box.clientHeight < FOLLOW_PX
+              const below = box.scrollHeight - box.scrollTop - box.clientHeight
+              following.current = below < FOLLOW_PX
+              if (below > LATEST_PX === away) return
+              if (!away) seen.current = blocks.length
+              setAway(!away)
             }}
           >
             <Conversation
@@ -317,6 +344,15 @@ export function TaskView({
           </div>
 
           <div className={styles.dock}>
+            {away && shownFile === null && (
+              <LatestTab
+                fresh={Math.max(0, blocks.length - seen.current)}
+                working={chat.lastTurn?.status === 'running'}
+                waiting={decisions.length > 0}
+                colour={workingColour}
+                onClick={toLatest}
+              />
+            )}
             {decision && (
               <DecisionCard
                 key={decision.id}
@@ -407,5 +443,38 @@ export function TaskView({
         </Slide>
       </div>
     </div>
+  )
+}
+
+/**
+ * The tab above the composer while the user reads higher up: back to the latest message, with Pixel V while the agent
+ * works and how many messages came since. It stands in room kept free above the composer, so it covers no words.
+ */
+function LatestTab({
+  fresh,
+  working,
+  waiting,
+  colour,
+  onClick,
+}: {
+  fresh: number
+  working: boolean
+  waiting: boolean
+  colour: string
+  onClick: () => void
+}) {
+  return (
+    <button
+      type="button"
+      className={styles.latest}
+      title="Go to the latest message"
+      data-shortcut="⌘↓"
+      onClick={onClick}
+    >
+      {working && <PixelV colour={colour} waiting={waiting} size={12} />}
+      <span>{waiting ? 'Waits for you' : working ? 'Working' : 'Latest'}</span>
+      {fresh > 0 && <span className={styles.fresh}>{fresh} new</span>}
+      <Icon src={iconArrowDown} size={12} />
+    </button>
   )
 }
