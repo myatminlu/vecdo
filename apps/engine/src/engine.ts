@@ -251,6 +251,13 @@ export async function startEngine(
   const token = randomBytes(32).toString('base64url')
   const importer = new Importer({ store, workspaces, adapters, dataDir, defaultLogins })
   const terminals = new Terminals(store, options.terminals)
+  // The shells of a task end before its folders go. A deleted task takes its notes and the files of its chats along.
+  workspaces.useLeaving(async (workspace, deleted) => {
+    await terminals.closeTask(workspace.id)
+    if (!deleted) return
+    attachments.forget(store.attachmentsOf(workspace.id))
+    context.forgetTask(workspace.id)
+  })
   const parts = {
     ...{ store, context, decisions, decider, runner, workspaces, skills, mcp, importer, terminals, attachments },
     ...{ addAccount, changeAccount, removeAccount, separateAccount },

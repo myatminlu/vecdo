@@ -60,6 +60,8 @@ const CLONE_TIMEOUT_MS = 30 * 60_000
 const NONE = /^0+$/
 
 const refused = (why: string): BranchSwitch => ({ canSwitch: false, consequences: [why] })
+/** What the backups keep of a task when it is archived. */
+const ARCHIVED = 'archived'
 
 /** A folder of a task, for the checks and the review: its own, or its folder of another repository of the project. */
 export interface TaskFolder {
@@ -107,6 +109,13 @@ export class Workspaces {
   readonly #folders: string
   readonly #dataDir: string
   readonly #queue = new Map<string, Promise<unknown>>()
+  /** What goes before the folders of a task, like its shells, and when it is deleted what only its chats had. */
+  #leaving: (workspace: Workspace, deleted: boolean) => Promise<void> = async () => {}
+
+  /** What ends before the folders of a task go, and what goes with a deleted task besides its folders. */
+  useLeaving(leaving: (workspace: Workspace, deleted: boolean) => Promise<void>): void {
+    this.#leaving = leaving
+  }
 
   constructor(store: Store, backups: Backups, root: string, folders: string, dataDir: string) {
     this.#store = store
@@ -565,6 +574,184 @@ export class Workspaces {
     })
   }
 
+  /**
+   * Archives a task: its folders are removed, which frees the disk, and their branches stay. What was not committed is
+   * kept in the backups first, so that `restore` brings it back. Not while a chat of the task works or waits.
+   */
+  async archive(id: string): Promise<Workspace> {
+    const workspace = this.#store.getWorkspace(id)
+    if (workspace.archivedAt !== null) return workspace
+    this.#notBusy(workspace)
+    await this.#leaving(workspace, false)
+    for (const part of this.#allParts(workspace)) {
+      await this.#alone(part.queue, async () => {
+        if (!existsSync(part.path)) return
+        await this.#backups.save(this.#keptAt(part), ARCHIVED)
+        await this.#removeFolder(part)
+      })
+    }
+    return this.#store.archiveWorkspace(id, Date.now())
+  }
+
+  /**
+   * Brings an archived task back: each folder on its branch again, with what was not committed then. A branch that was
+   * deleted meanwhile starts again where it was. One that has moved on stays as it is now, and what was not committed then
+   * stays in the backups, so that nothing newer is lost.
+   */
+  async restore(id: string): Promise<Workspace> {
+    const workspace = this.#store.getWorkspace(id)
+    if (workspace.archivedAt === null) return workspace
+    for (const part of this.#allParts(workspace)) {
+      await this.#alone(part.queue, async () => {
+        if (existsSync(part.path)) return
+        const source = this.#sourceOf(part)
+        const kept = this.#keptAt(part)
+        const then = await this.#backups.headOf(kept, ARCHIVED)
+        const now = await git(source, 'rev-parse', '--verify', '--quiet', `refs/heads/${part.branch}`).catch(() => null)
+        if (now === null && then === null) {
+          throw new RequestError('not_found', `The branch ${part.branch} of "${workspace.name}" is gone`)
+        }
+        if (now === null) await git(source, 'branch', part.branch, then as string)
+        await mkdir(dirname(part.path), { recursive: true })
+        await git(source, 'worktree', 'add', '--quiet', part.path, part.branch).catch((error: Error) => {
+          throw new RequestError(
+            'busy',
+            /already (checked out|used by worktree)/.test(error.message)
+              ? `${part.branch} is checked out in another folder. Git lets only one folder have a branch: switch that folder to another branch first.`
+              : error.message,
+          )
+        })
+        if (then !== null && (now === null || now === then)) await this.#backups.restore(kept, ARCHIVED)
+      })
+    }
+    return this.#store.archiveWorkspace(id, null)
+  }
+
+  /**
+   * Deletes a task: its folders, what the backups kept of it, and its chats. A branch that Vecdo made for it goes too when
+   * it has nothing of its own that is merged nowhere, else it stays and is named. A branch of the user that the task went
+   * on with is never deleted.
+   */
+  async delete(id: string): Promise<{ kept: string[] }> {
+    const workspace = this.#store.getWorkspace(id)
+    this.#notBusy(workspace)
+    await this.#leaving(workspace, true)
+    const kept: string[] = []
+    for (const part of this.#allParts(workspace)) {
+      await this.#alone(part.queue, async () => {
+        if (existsSync(part.path)) await this.#removeFolder(part)
+        await this.#backups.forget(this.#keptAt(part))
+        if (!(await this.#deleteBranch(part))) kept.push(part.branch)
+      })
+    }
+    this.#store.deleteWorkspace(id)
+    return { kept }
+  }
+
+  /**
+   * Vecdo forgets a project: its tasks are deleted, and Vecdo's own copies of its folder go. The folder itself, and the
+   * notes of the project with its rules, are never touched.
+   */
+  async removeProject(id: string): Promise<{ kept: string[] }> {
+    const project = this.#store.getProject(id)
+    if (this.#store.busyChats(id).length > 0) {
+      throw new RequestError('busy', `A task of ${project.name} works or waits for you now. Stop it first.`)
+    }
+    const kept: string[] = []
+    for (const workspace of this.#store.listWorkspaces(id)) kept.push(...(await this.delete(workspace.id)).kept)
+    await this.#alone(id, async () => {
+      rmSync(join(this.#folders, `${id}.git`), { recursive: true, force: true })
+      this.#backups.drop(id)
+    })
+    this.#store.removeProject(id)
+    return { kept }
+  }
+
+  #notBusy(workspace: Workspace): void {
+    if (this.#store.listChats(workspace.id).some(({ status }) => status === 'running' || status === 'waiting')) {
+      throw new RequestError('busy', `"${workspace.name}" works or waits for you now. Stop it first.`)
+    }
+  }
+
+  /** A folder of a task to look at, which an archived task does not have. */
+  #readable(id: string, repository?: string | null): Part {
+    const part = this.#part(id, repository)
+    if (part.workspace.archivedAt !== null) {
+      throw new RequestError('invalid', `"${part.workspace.name}" is archived. Restore it to see its files.`)
+    }
+    return part
+  }
+
+  /** All folders of a task, also those that are not there, like those of an archived one. */
+  #allParts(workspace: Workspace): Part[] {
+    return [this.#part(workspace.id), ...workspace.repositories.map((other) => this.#partOf(workspace, other))]
+  }
+
+  /** The repository a folder of a task is a worktree of: for a copy, Vecdo's history of the folder. */
+  #sourceOf({ workspace, repository }: Part): string {
+    if (repository) return repository
+    return workspace.copy
+      ? join(this.#folders, `${workspace.projectId}.git`)
+      : this.#store.getProject(workspace.projectId).path
+  }
+
+  /** How the backups know a folder of a task, also when the folder is not there. */
+  #keptAt(part: Part): Kept {
+    if (existsSync(part.path)) return this.#kept(part)
+    const backup = part.repository ? keyOf(part.repository) : part.workspace.projectId
+    const { path, branch, workspace } = part
+    return { backup, source: this.#sourceOf(part), path, branch, workspaceId: workspace.id, scratch: scratchOf(part) }
+  }
+
+  /** Removes a folder of a task, which is always one of Vecdo's own, and what git knows of it. */
+  async #removeFolder(part: Part): Promise<void> {
+    const source = this.#sourceOf(part)
+    await git(source, 'worktree', 'remove', '--force', '--force', part.path).catch(() => {})
+    if (`${resolve(part.path)}${sep}`.startsWith(`${resolve(this.#root)}${sep}`)) {
+      rmSync(part.path, { recursive: true, force: true })
+    }
+    await git(source, 'worktree', 'prune').catch(() => {})
+  }
+
+  /**
+   * Deletes the branch of a folder of a deleted task when nothing is lost by it. Returns whether it is gone. The branch of
+   * a copy is Vecdo's own; a branch of the user's, or one that another task has, is left alone and not named.
+   */
+  async #deleteBranch(part: Part): Promise<boolean> {
+    const source = this.#sourceOf(part)
+    const head = await git(source, 'rev-parse', '--verify', '--quiet', `refs/heads/${part.branch}`).catch(() => null)
+    if (head === null) return true
+    if (part.workspace.copy && !part.repository) {
+      await git(source, 'branch', '-D', part.branch)
+      for (const ref of (await git(source, 'for-each-ref', '--format=%(refname)', applied(part.workspace.id))).split(
+        '\n',
+      )) {
+        if (ref) await git(source, 'update-ref', '-d', ref)
+      }
+      return true
+    }
+    const shared = this.#store
+      .listWorkspaces()
+      .some(
+        (other) =>
+          other.id !== part.workspace.id &&
+          [this.#part(other.id), ...other.repositories.map((more) => this.#partOf(other, more))].some(
+            (folder) => folder.branch === part.branch && this.#sourceOf(folder) === source,
+          ),
+      )
+    if (!part.branch.startsWith('vecdo/') || shared) return true
+    // Nothing of its own: it is where it started.
+    if (head === part.base)
+      return git(source, 'branch', '-D', part.branch).then(
+        () => true,
+        () => false,
+      )
+    return git(source, 'branch', '-d', part.branch).then(
+      () => true,
+      () => false,
+    )
+  }
+
   /** A task that works in a copy of a folder without git, with its project. */
   #copy(id: string): { workspace: Workspace; project: Project } {
     const workspace = this.#store.getWorkspace(id)
@@ -689,7 +876,7 @@ export class Workspaces {
    */
   async read(id: string, file: string, repository?: string): Promise<{ text: string | null; isCut: boolean }> {
     const inside = inTask(file)
-    const part = this.#part(id, repository)
+    const part = this.#readable(id, repository)
     const folder = posix.dirname(inside)
     const entries = await listing(part.path, await this.#treeOf(part), folder === '.' ? '' : folder).catch((error) => {
       if (error instanceof RequestError && error.code === 'not_found') return [] // no such folder, so no such file
@@ -712,7 +899,7 @@ export class Workspaces {
     repository: string | undefined,
     work: (path: string, base: string, tree: string) => Promise<T>,
   ): Promise<T> {
-    const part = this.#part(id, repository)
+    const part = this.#readable(id, repository)
     const origin = await this.#originOf(part)
     this.#fetch(origin)
     return work(part.path, await this.#baseOf(part, origin), await this.#treeOf(part))

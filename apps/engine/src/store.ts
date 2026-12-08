@@ -33,7 +33,25 @@ import {
   type Workspace,
 } from '@vecdo/protocol'
 import Database from 'better-sqlite3'
-import { and, asc, desc, eq, gt, gte, isNull, type like, max, or, sql, sum } from 'drizzle-orm'
+import {
+  and,
+  asc,
+  desc,
+  eq,
+  getTableColumns,
+  gt,
+  gte,
+  inArray,
+  isNotNull,
+  isNull,
+  type like,
+  max,
+  notInArray,
+  or,
+  type SQL,
+  sql,
+  sum,
+} from 'drizzle-orm'
 import { drizzle } from 'drizzle-orm/better-sqlite3'
 import { migrate } from 'drizzle-orm/better-sqlite3/migrator'
 import {
@@ -383,28 +401,60 @@ export class Store {
   }
 
   /** Adding the same folder again returns the project it already is. */
-  addProject(project: Omit<Project, 'createdAt' | 'usedAt' | 'repositories'>): Project {
+  /**
+   * Adds a folder once. Added again, a project that Vecdo had forgotten comes back without its tasks, and one that was
+   * hidden shows again, since the user asked for it.
+   */
+  addProject(project: Omit<Project, 'createdAt' | 'usedAt' | 'repositories' | 'hiddenAt'>): Project {
     this.#db
       .insert(projects)
       .values({ ...project, createdAt: Date.now() })
       .onConflictDoNothing()
       .run()
-    const added = found('project', project.path, this.#projects().where(eq(projects.path, project.path)).get())
+    this.#db
+      .update(projects)
+      .set({ removedAt: null, hiddenAt: null })
+      .where(and(eq(projects.path, project.path), or(isNotNull(projects.removedAt), isNotNull(projects.hiddenAt))))
+      .run()
+    const added = found('project', project.path, this.#projects(eq(projects.path, project.path)).get())
     this.#changed({ kind: 'project', project: added })
     return added
   }
 
   getProject(id: string): Project {
-    return found('project', id, this.#projects().where(eq(projects.id, id)).get())
+    return found('project', id, this.#projects(eq(projects.id, id)).get())
   }
 
   listProjects(): Project[] {
     return this.#projects().orderBy(asc(projects.createdAt)).all()
   }
 
-  #projects() {
-    const { id, name, path, git, branch, usedAt, createdAt, repositories } = projects
-    return this.#db.select({ id, name, path, git, branch, usedAt, createdAt, repositories }).from(projects)
+  /** The projects Vecdo knows, without those it has forgotten. */
+  #projects(where?: SQL) {
+    const { id, name, path, git, branch, usedAt, createdAt, repositories, hiddenAt } = projects
+    return this.#db
+      .select({ id, name, path, git, branch, usedAt, createdAt, repositories, hiddenAt })
+      .from(projects)
+      .where(and(isNull(projects.removedAt), where))
+  }
+
+  /** Leaves a project out of the sidebar, or shows it again. */
+  hideProject(id: string, hidden: boolean): Project {
+    const { hiddenAt } = this.getProject(id)
+    if (hidden === (hiddenAt !== null)) return this.getProject(id)
+    this.#db
+      .update(projects)
+      .set({ hiddenAt: hidden ? Date.now() : null })
+      .where(eq(projects.id, id))
+      .run()
+    return this.#projectChanged(id)
+  }
+
+  /** Vecdo forgets a project, whose tasks are deleted already. The row stays for what they cost. */
+  removeProject(id: string): void {
+    this.getProject(id)
+    this.#db.update(projects).set({ removedAt: Date.now() }).where(eq(projects.id, id)).run()
+    this.#changed({ kind: 'removed', what: 'project', id })
   }
 
   /** The other repositories of the same product. Clients hear about the change. */
@@ -466,9 +516,14 @@ export class Store {
   }
 
   addWorkspace(
-    workspace: Omit<Workspace, 'createdAt' | 'repositories' | 'leadChatId'> & { leadChatId?: string | null },
+    workspace: Omit<Workspace, 'createdAt' | 'repositories' | 'leadChatId' | 'archivedAt'> & {
+      leadChatId?: string | null
+    },
   ): Workspace {
-    const row = { ...workspace, repositories: [], leadChatId: workspace.leadChatId ?? null, createdAt: Date.now() }
+    const row = {
+      ...{ ...workspace, repositories: [], leadChatId: workspace.leadChatId ?? null },
+      ...{ createdAt: Date.now(), archivedAt: null },
+    }
     this.#db.insert(workspaces).values(row).run()
     this.#changed({ kind: 'workspace', workspace: row })
     this.#projectUsed(workspace.projectId)
@@ -499,7 +554,7 @@ export class Store {
   }
 
   findWorkspace(id: string): Workspace | undefined {
-    return this.#db.select().from(workspaces).where(eq(workspaces.id, id)).get()
+    return this.#workspaces(eq(workspaces.id, id)).get()
   }
 
   getWorkspace(id: string): Workspace {
@@ -507,12 +562,60 @@ export class Store {
   }
 
   listWorkspaces(projectId?: string): Workspace[] {
-    return this.#db
-      .select()
-      .from(workspaces)
-      .where(projectId ? eq(workspaces.projectId, projectId) : undefined)
+    return this.#workspaces(projectId ? eq(workspaces.projectId, projectId) : undefined)
       .orderBy(asc(workspaces.createdAt))
       .all()
+  }
+
+  /** The tasks that are not deleted. */
+  #workspaces(where?: SQL) {
+    const { deletedAt: _, ...columns } = getTableColumns(workspaces)
+    return this.#db
+      .select(columns)
+      .from(workspaces)
+      .where(and(isNull(workspaces.deletedAt), where))
+  }
+
+  /** The ids of the files of a task's chats: those of messages and those that agents showed. */
+  attachmentsOf(workspaceId: string): string[] {
+    const ofTask = this.#db.select({ id: chats.id }).from(chats).where(eq(chats.workspaceId, workspaceId))
+    const kinds = sql`json_extract(${events.event}, '$.type') in ('turn.started', 'message.added', 'file.shown')`
+    const rows = this.#db
+      .select({ event: events.event })
+      .from(events)
+      .where(and(inArray(events.chatId, ofTask), kinds))
+      .all()
+    return rows.flatMap(({ event }) =>
+      event.type === 'file.shown'
+        ? [event.file.id]
+        : event.type === 'turn.started' || event.type === 'message.added'
+          ? (event.attachments ?? []).map(({ id }) => id)
+          : [],
+    )
+  }
+
+  /** Archives a task, or brings it back with `null`. */
+  archiveWorkspace(id: string, at: number | null): Workspace {
+    this.getWorkspace(id)
+    this.#db.update(workspaces).set({ archivedAt: at }).where(eq(workspaces.id, id)).run()
+    const workspace = this.getWorkspace(id)
+    this.#changed({ kind: 'workspace', workspace })
+    return workspace
+  }
+
+  /**
+   * Deletes a task with its chats: what they said goes, the rows of their turns stay for what they cost, without their
+   * words.
+   */
+  deleteWorkspace(id: string): void {
+    this.getWorkspace(id)
+    const ofTask = this.#db.select({ id: chats.id }).from(chats).where(eq(chats.workspaceId, id))
+    this.#db.transaction((tx) => {
+      tx.update(workspaces).set({ deletedAt: Date.now() }).where(eq(workspaces.id, id)).run()
+      tx.delete(events).where(inArray(events.chatId, ofTask)).run()
+      tx.update(turns).set({ text: '', result: null }).where(inArray(turns.chatId, ofTask)).run()
+    })
+    this.#changed({ kind: 'removed', what: 'workspace', id })
   }
 
   createChat({ id, workspaceId, title }: Params<'chat.create'>, continues: FoundChat | null = null): Chat {
@@ -541,8 +644,21 @@ export class Store {
   }
 
   findChat(id: string): Chat | undefined {
-    const row = this.#db.select().from(chats).where(eq(chats.id, id)).get()
+    const row = this.#db
+      .select()
+      .from(chats)
+      .where(and(eq(chats.id, id), notInArray(chats.id, this.#deletedChats())))
+      .get()
     return row && this.#withActivity(row)
+  }
+
+  /** The chats of deleted tasks, which are gone for everyone. */
+  #deletedChats() {
+    return this.#db
+      .select({ id: chats.id })
+      .from(chats)
+      .innerJoin(workspaces, eq(chats.workspaceId, workspaces.id))
+      .where(isNotNull(workspaces.deletedAt))
   }
 
   getChat(id: string): Chat {
@@ -600,7 +716,9 @@ export class Store {
     return this.#db
       .select()
       .from(chats)
-      .where(workspaceId ? eq(chats.workspaceId, workspaceId) : undefined)
+      .where(
+        and(workspaceId ? eq(chats.workspaceId, workspaceId) : undefined, notInArray(chats.id, this.#deletedChats())),
+      )
       .orderBy(asc(chats.createdAt))
       .all()
       .map((chat) => this.#withActivity(chat))
@@ -835,6 +953,7 @@ export class Store {
         and(
           filter.status ? eq(decisions.status, filter.status) : undefined,
           filter.chatId ? eq(decisions.chatId, filter.chatId) : undefined,
+          notInArray(decisions.chatId, this.#deletedChats()),
         ),
       )
       .orderBy(asc(decisions.createdAt))
@@ -933,6 +1052,7 @@ export class Store {
         and(
           chatId ? eq(deciderRuns.chatId, chatId) : undefined,
           decisionId ? eq(deciderRuns.decisionId, decisionId) : undefined,
+          notInArray(deciderRuns.chatId, this.#deletedChats()),
         ),
       )
       .orderBy(desc(deciderRuns.createdAt))
@@ -1142,7 +1262,11 @@ export class Store {
     const pattern = (word: string) => `%${word.replace(/[\\%_]/g, '\\$&')}%`
     const all = (column: Parameters<typeof like>[0]) =>
       and(...words.map((word) => sql`${column} like ${pattern(word)} escape '\\'`))
-    const ofProject = projectId === null ? undefined : eq(workspaces.projectId, projectId)
+    // Deleted tasks are gone for agents too.
+    const ofProject = and(
+      isNull(workspaces.deletedAt),
+      projectId === null ? undefined : eq(workspaces.projectId, projectId),
+    )
     const notAsking = besides === null ? undefined : sql`${turns.id} != ${besides}`
     const turnRows = this.#db
       .select({ turn: turns, workspace: workspaces })
