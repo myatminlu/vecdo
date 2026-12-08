@@ -27,6 +27,7 @@ import { type Hub, toolDetail } from './hub.ts'
 import {
   askedAbout,
   attachedFiles,
+  BUILDS_NOW,
   CHECKS_AGAIN,
   CHECKS_STOP,
   checksFailed,
@@ -45,6 +46,8 @@ import {
   reviewFound,
   reviewRequest,
   rulesChanged,
+  SHOWS_FIRST,
+  SHOWS_FIRST_NOTICE,
   secretsNotice,
   TITLE_INSTRUCTIONS,
   titleRequest,
@@ -56,6 +59,7 @@ import {
 } from './instructions.ts'
 import { hideSecrets, withoutSecrets } from './masking.ts'
 import type { Secrets } from './secrets.ts'
+import { asksToSeeFirst } from './show-first.ts'
 import type { Skills } from './skills.ts'
 import type { Store } from './store.ts'
 import { gitCommonDir, type TaskFolder, type Trees, type Workspaces } from './workspaces.ts'
@@ -74,6 +78,8 @@ type Running = {
   check: AbortController | null
   /** The changed tests and settings of checks that the user was told about, so that they are told once. */
   toldChecking: string
+  /** The user asked to see it first: the turn only reads and shows, and goes on to build after the user has answered. */
+  showFirst: boolean
 }
 
 /** A message of the user while a turn runs. `given`: to the agent that works now, which has not taken it in yet. */
@@ -287,13 +293,17 @@ export class Runner {
       this.#store.findSession(params.chatId, account.family) ??
       this.#store.continued(params.chatId, account.family) ??
       null
+    // Asked to see it first, the turn only reads and shows: its workspace stays closed until the user has chosen.
+    const showFirst = by === 'user' && asksToSeeFirst(params.text)
     const text =
       this.#before(params.chatId, session) +
+      (showFirst ? SHOWS_FIRST : '') +
       askedAbout({ text: params.text, about: params.about ?? null }) +
       this.#mentions(params.text, cwd) +
       attachedFiles(files)
 
     const turn = this.#store.startTurn(params, files.map(meta), by)
+    if (showFirst) this.#store.append(turn, { type: 'notice', text: SHOWS_FIRST_NOTICE })
     this.#warnOfSecrets(turn, params.text)
     if (by === 'user') this.#decider?.heard(turn)
     this.#store.noteUse(account, params.model, params.effort ?? null)
@@ -301,7 +311,8 @@ export class Runner {
     log.on('error', (error) => console.error(`The log of turn ${turn.id} is incomplete`, error))
     const token = this.#hub.open(turn)
     const input = {
-      ...{ model: params.model, effort: params.effort ?? null, cwd, writable, readOnly: false, key: null },
+      ...{ model: params.model, effort: params.effort ?? null, cwd, key: null },
+      ...(showFirst ? { writable: [], readOnly: true } : { writable, readOnly: false }),
       ...{ instructions: '', withoutConversation: '', skills: this.#skills.folders(cwd) },
       hub: { url: `${this.#hub.url}/mcp`, token },
       // Like Figma, which lets only certain apps sign in: the CLIs on its list connect themselves.
@@ -309,12 +320,16 @@ export class Runner {
       useTool: (server: string, tool: string, args: Record<string, unknown>) =>
         this.#decisions.allowTool(turn, `Use ${tool} of ${server}`, toolDetail(args)),
       log: (line: string) => void log.write(`${line}\n`),
-      ask: (question: Question) => this.#decisions.ask(turn, question),
+      ask: async (question: Question) => {
+        const answer = await this.#decisions.ask(turn, question, { byUser: showFirst })
+        if (showFirst) this.goOnAfter(turn.id, BUILDS_NOW)
+        return answer
+      },
       permit: (command: string, folder?: string) => this.#decisions.permit(turn, command, paths, folder),
     }
     const running: Running = {
       ...{ run: null, worker: null, messages: [], stoppedBy: null },
-      ...{ done: Promise.resolve(), check: null, toldChecking: '' },
+      ...{ done: Promise.resolve(), check: null, toldChecking: '', showFirst },
     }
     this.#running.set(turn.id, running)
     const attachments = files.map(({ name, mediaType, path, size }) => ({ name, mediaType, path, size }))
@@ -345,6 +360,8 @@ export class Runner {
     const { path: cwd } = this.#store.getWorkspace(this.#store.getChat(turn.chatId).workspaceId)
     const said = askedAbout({ text, about }) + this.#mentions(text, cwd) + attachedFiles(files)
     running.messages.push({ id, text: said, given: false, read: false })
+    // What the user writes while it only shows may be what to build, which it can only do after this turn.
+    if (running.showFirst) this.goOnAfter(turnId, BUILDS_NOW)
     this.#give(running)
     return turn
   }
@@ -497,7 +514,8 @@ export class Runner {
         console.error(`Turn ${turn.id} could not go on`, error)
       }
     }
-    if (!this.#closing) this.#decider?.next(ended)
+    // Who asked to see it first chooses themselves.
+    if (!this.#closing && !running.showFirst) this.#decider?.next(ended)
   }
 
   /**

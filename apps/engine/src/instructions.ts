@@ -53,6 +53,27 @@ Your MCP tools come from Vecdo, through ${HUB}, the same for every agent and acc
 The user is asked automatically before a command pushes, publishes, deploys, deletes data or deletes git history. Keep such a command separate from others, so that the rest is not held up. When the user does not allow it, do not try to reach the same in another way. Say in your final answer what is left to do.`
 
 /**
+ * Show first, like the owner asked on 2026-12-08: an agent that is asked to show first, or asks how something on a screen
+ * should be, shows it on a page before anything is built, so that the user sees what they choose.
+ */
+const SHOW_FIRST = `# Show first
+When the user asks to see or decide something first, before you build — in any words or language, like "show me first", "tell me before you change anything", "UI first", "give me options", "အရင်ပြ", "အရင်ပြောပြ", "option ပေး" — change nothing yet. Read what you need, then show what you would do: a short plan, and for anything people see on a screen, mock-ups of it as a page with show_artifact of ${HUB}, the options side by side, numbered and named, with the one you recommend. Then ask with your question tool which one to build, with the same numbers, and build only after the user has answered.
+
+When you ask the user how something should look or work on a screen, show the options on such a page first, so that they can see what they choose, and keep the numbers the same in your question.`
+
+/** For a turn in which the user asked to see it first: Vecdo keeps its workspace closed. */
+export const SHOWS_FIRST =
+  '(The user asked to see it first, so your workspace is read-only in this turn: read, show the plan and the options as pages, and ask which one to build. When the user has chosen, end your turn with one line of what you will build: Vecdo then opens your workspace, and you build it right away.)\n\n'
+
+/** How Vecdo goes on after the user has answered in such a turn. */
+export const BUILDS_NOW =
+  '(The user has answered, and your workspace is open again. Build what they chose now. When they have not chosen what to build yet, or asked to see something else first, show it and ask them again before you build.)'
+
+/** What the chat says of such a turn. */
+export const SHOWS_FIRST_NOTICE =
+  'You asked to see it first: it changes nothing in this turn, and builds after you have chosen.'
+
+/**
  * How every final answer ends, so that the user always knows where the task stands: what is done, what still runs,
  * what is left, what they decide, and what they should know. The rules of the user come after it and may change it.
  */
@@ -100,7 +121,7 @@ export function instructions(
   repositories: Repository[] = [],
 ) {
   const parts = [
-    ...[WORK, folder && aboutFolder(folder), aboutRepositories(repositories)],
+    ...[WORK, SHOW_FIRST, folder && aboutFolder(folder), aboutRepositories(repositories)],
     ...[aboutChecks(checks), notes && aboutNotes(notes), END, RULES],
   ]
   return [...parts, ...sections(rules)].filter(Boolean).join('\n\n')
