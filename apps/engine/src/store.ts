@@ -556,7 +556,8 @@ export class Store {
     return { id: from.sessionId, account: this.getAccount(from.accountId), turnId: '' }
   }
 
-  #withActivity({ continues, titledAt: _, ...chat }: typeof chats.$inferSelect): Chat {
+  #withActivity({ continues, titledAt: _, context: own, ...chat }: typeof chats.$inferSelect): Chat {
+    const context = own && { usedTokens: own.usedTokens, windowTokens: own.windowTokens, at: own.at }
     const ofChat = eq(turns.chatId, chat.id)
     const lastTurn = this.#db.select().from(turns).where(ofChat).orderBy(desc(turns.createdAt)).limit(1).get() ?? null
     const last = this.#db
@@ -589,7 +590,7 @@ export class Store {
       ...{ path: continues.path, updatedAt: continues.updatedAt },
     }
     return {
-      ...{ ...chat, lastTurn, lastSeq: last?.seq ?? 0, status, waitingFor: waiting ?? null },
+      ...{ ...chat, context, lastTurn, lastSeq: last?.seq ?? 0, status, waitingFor: waiting ?? null },
       ...{ updatedAt: Math.max(...times.map((time) => time ?? 0)), continues: about },
     }
   }
@@ -767,10 +768,13 @@ export class Store {
         charged = cost.accountId
       }
       if (event.type === 'context.updated') {
-        // A CLI that says the size of the window only now and then, like Claude Code with its result, keeps the last one.
-        const before = tx.select({ context: chats.context }).from(chats).where(eq(chats.id, turn.chatId)).get()
-        const windowTokens = event.windowTokens ?? before?.context?.windowTokens ?? null
-        const context = { usedTokens: event.usedTokens, windowTokens, at: Date.now() }
+        // A CLI that says the size of the window only now and then, like Claude Code with its result, keeps the last one
+        // of the model, and a new chat starts with the one that the model has in another chat.
+        const model = tx.select({ model: turns.model }).from(turns).where(eq(turns.id, turn.id)).get()?.model ?? null
+        const before = tx.select({ context: chats.context }).from(chats).where(eq(chats.id, turn.chatId)).get()?.context
+        const same = before?.windowTokens && (!before.model || before.model === model) ? before.windowTokens : null
+        const windowTokens = event.windowTokens ?? same ?? (model === null ? null : windowOf(tx, model))
+        const context = { usedTokens: event.usedTokens, windowTokens, at: Date.now(), model }
         tx.update(chats).set({ context }).where(eq(chats.id, turn.chatId)).run()
       }
       if (event.type === 'session.started') {
@@ -1223,6 +1227,20 @@ export class Store {
 }
 
 /** What the agent said after the last thing it did. */
+/** The size of the context window of a model, from the chat that used it last. `null` when no chat knows it. */
+function windowOf(tx: Pick<ReturnType<typeof drizzle>, 'select'>, model: string): number | null {
+  const size = sql<number | null>`json_extract(${chats.context}, '$.windowTokens')`
+  const row = tx
+    .select({ size })
+    .from(chats)
+    .where(and(sql`json_extract(${chats.context}, '$.model') = ${model}`, sql`${size} > 0`))
+    .orderBy(desc(sql`json_extract(${chats.context}, '$.at')`))
+    .limit(1)
+    .get()
+  // SQLite may give a big integer, which JSON cannot hold.
+  return row?.size == null ? null : Number(row.size)
+}
+
 function lastWords(events: TurnEvent[]): string | null {
   const words: string[] = []
   for (const event of events.toReversed()) {

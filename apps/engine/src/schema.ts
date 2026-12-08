@@ -93,8 +93,13 @@ export const chats = sqliteTable(
     createdAt: integer('created_at').notNull(),
     /** The chat of a CLI that this one continues. Its first turn takes over that conversation. */
     continues: text({ mode: 'json' }).$type<FoundChat>(),
-    /** The newest `context.updated` of the chat. */
-    context: text({ mode: 'json' }).$type<{ usedTokens: number; windowTokens: number | null; at: number }>(),
+    /** The newest `context.updated` of the chat, with the model of its turn. Older rows have no model. */
+    context: text({ mode: 'json' }).$type<{
+      usedTokens: number
+      windowTokens: number | null
+      at: number
+      model?: string | null
+    }>(),
     /** When the user or its agent gave it its title. Its agent writes one only before that. */
     titledAt: integer('titled_at'),
   },
