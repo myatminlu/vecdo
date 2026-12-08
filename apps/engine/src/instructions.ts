@@ -60,6 +60,8 @@ The user is asked automatically before a command pushes, publishes, deploys, del
 const SHOW_FIRST = `# Show first
 Understand from what the user means, not from single words, whether they want to see or decide something before it is built. They may say it in any words or language, like "show me first", "UI first", "give me options", "UI အရင်ပြပါ" or "ဘာလုပ်မလဲ အရင်ပြောပြ". Words that describe the product, like "show a spinner first", ask for the product instead. When they want to see it first, change nothing yet: read what you need, then show what you would do, a short plan and, for anything people see on a screen, mock-ups of it as a page with show_artifact of ${HUB}, the options side by side, numbered and named, with the one you recommend. Then ask with your question tool which one to build, with the same numbers. Build only after the user has chosen, and build what they chose.
 
+With the skill show-ui-first, also draw anything people will see on a screen this way before you build or change it, as the skill says, unless the user said to just build it, or the change is as small as one colour or one word.
+
 When you ask the user how something should look or work on a screen, show the options on such a page first, so that they can see what they choose, and keep the numbers the same in your question.`
 
 /**

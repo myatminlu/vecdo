@@ -39,7 +39,7 @@ test('Vecdo brings its own skills along: each can be turned off, and one of the 
   const skills = new Skills(user, { linkDir, off: () => off })
   const linked = (folder: string | null) =>
     folder ? readdirSync(folder).map((name) => [name, readlinkSync(join(folder, name)) === join(BUILTIN, name)]) : []
-  const all = ['bug-fixing', 'code-implementation', 'code-quality-check', 'decision-making']
+  const all = ['bug-fixing', 'code-implementation', 'code-quality-check', 'decision-making', 'show-ui-first']
   expect(linked(skills.folders(repository).builtin)).toEqual(all.map((name) => [name, true]))
   // The same choice is the same folder, so that every turn does not make another one.
   expect(skills.folders(repository).builtin).toBe(skills.folders(temporaryFolder()).builtin)
@@ -51,17 +51,19 @@ test('Vecdo brings its own skills along: each can be turned off, and one of the 
   expect(linked(skills.folders(repository).builtin).map(([name]) => name)).toEqual([
     'code-implementation',
     'code-quality-check',
+    'show-ui-first',
   ])
   expect(skills.list(repository).map(({ name, scope }) => [name, scope])).toEqual([
     ['bug-fixing', 'user'],
     ['code-implementation', 'builtin'],
     ['code-quality-check', 'builtin'],
     ['decision-making', 'project'],
+    ['show-ui-first', 'builtin'],
   ])
   // Turned off, it is not shown to agents, but still listed, so that it can be turned on again.
-  off.push('code-quality-check', 'code-implementation')
+  off.push('code-quality-check', 'code-implementation', 'show-ui-first')
   expect(skills.folders(repository).builtin).toBeNull()
-  expect(skills.list(repository).filter(({ scope }) => scope === 'builtin')).toHaveLength(2)
+  expect(skills.list(repository).filter(({ scope }) => scope === 'builtin')).toHaveLength(3)
 })
 
 test("the skills of the user's other agents come along for every agent, before Vecdo's of the same name", () => {
@@ -87,6 +89,7 @@ test("the skills of the user's other agents come along for every agent, before V
     ['code-quality-check', 'builtin', null],
     ['decision-making', 'builtin', null],
     ['figma-use', 'agent', 'the figma plugin of Claude Code'],
+    ['show-ui-first', 'builtin', null],
   ])
   const given = () => {
     const folder = skills.folders(temporaryFolder()).builtin ?? ''
@@ -101,6 +104,7 @@ test("the skills of the user's other agents come along for every agent, before V
     ['code-quality-check', join(BUILTIN, 'code-quality-check')],
     ['decision-making', join(BUILTIN, 'decision-making')],
     ['figma-use', join(plugin, 'figma-use')],
+    ['show-ui-first', join(BUILTIN, 'show-ui-first')],
   ])
   // Turned off, or the user has their own of the same name: agents do not get it from here.
   off.push('figma-use')
@@ -110,6 +114,7 @@ test("the skills of the user's other agents come along for every agent, before V
     'code-implementation',
     'code-quality-check',
     'decision-making',
+    'show-ui-first',
   ])
 })
 
@@ -191,7 +196,7 @@ test('clients see the skills of the user and of each project', async () => {
   const project = await client.request('project.add', { id: randomUUID(), path: repository })
   // Vecdo's own come along too.
   const own = ['bug-fixing', 'code-implementation', 'code-quality-check', 'decision-making']
-  expect((await client.request('skill.list', {})).map(({ name }) => name)).toEqual([...own, 'review'])
+  expect((await client.request('skill.list', {})).map(({ name }) => name)).toEqual([...own, 'review', 'show-ui-first'])
   const all = (await client.request('skill.list', { projectId: project.id })).filter(({ scope }) => scope !== 'builtin')
   expect(all).toEqual([
     {
