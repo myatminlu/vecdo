@@ -22,7 +22,7 @@ import {
   usageLeft,
 } from '../src/renderer/new-conversation/plan.ts'
 import { stateOf, tasksByDay } from '../src/renderer/project/plan.ts'
-import { decisionBox, recentProjects, sidebarProjects, tasksOf } from '../src/renderer/shell/plan.ts'
+import { decisionBox, orderedProjects, recentProjects, sidebarProjects, tasksOf } from '../src/renderer/shell/plan.ts'
 import { EngineState } from '../src/renderer/state/engine-state.ts'
 
 const MINUTE = 60_000
@@ -258,4 +258,23 @@ test('the page of a project has its tasks by the day they last did something, an
     ['Dec 6', ['Older']],
   ])
   expect(tasks.map((one) => stateOf(one).text)).toEqual(['', 'Waits for you', 'Stopped by a problem', 'Working'])
+})
+
+test('the projects of the sidebar go by the one used last, by name, or as the user dragged them', () => {
+  const shop = project('shop', 30)
+  const api = project('api', 20)
+  const docs = project('Docs', null, 5)
+  const all = [shop, api, docs]
+  const names = (projects: Project[]) => projects.map(({ name }) => name)
+  expect(names(orderedProjects(all, { sort: 'recent', manual: [] }))).toEqual(['shop', 'api', 'Docs'])
+  expect(names(orderedProjects(all, { sort: 'name', manual: [] }))).toEqual(['api', 'Docs', 'shop'])
+  expect(names(orderedProjects(all, { sort: 'manual', manual: [docs.id, shop.id] }))).toEqual(['api', 'Docs', 'shop'])
+  // A project that is new to the own order comes first, where it is seen.
+  const fresh = project('new', 40)
+  expect(names(orderedProjects([...all, fresh], { sort: 'manual', manual: [docs.id, shop.id, api.id] }))).toEqual([
+    'new',
+    'Docs',
+    'shop',
+    'api',
+  ])
 })

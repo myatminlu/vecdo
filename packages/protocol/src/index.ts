@@ -95,6 +95,12 @@ export const FailureReason = z.enum(['limit', 'auth', 'model_unavailable', 'cras
 export type FailureReason = z.infer<typeof FailureReason>
 
 /** What an agent can report during a turn, the same for every agent family. */
+/** The name of an artifact, which is the name of its file in the notes of the project. */
+export const ArtifactName = z.string().regex(/^[a-z0-9][a-z0-9-]{0,79}$/, 'Lowercase letters, digits and dashes')
+/** A whole HTML page, shown in a frame of its own that reaches nothing, or Markdown, shown like an answer. */
+export const ArtifactKind = z.enum(['html', 'markdown'])
+export type ArtifactKind = z.infer<typeof ArtifactKind>
+
 export const AgentEvent = z.discriminatedUnion('type', [
   // The account has taken up the conversation, a new one or one that another account has started.
   z.object({ type: z.literal('session.started'), nativeSessionId: z.string() }),
@@ -105,6 +111,8 @@ export const AgentEvent = z.discriminatedUnion('type', [
   z.object({ type: z.literal('cost'), usd: z.number().positive() }),
   // Something the user should know, while the work goes on.
   z.object({ type: z.literal('notice'), text: z.string() }),
+  // A page that an agent shows the user, like a plan or a report, kept in the notes of the project (`artifact.read`).
+  z.object({ type: z.literal('artifact'), name: ArtifactName, title: z.string(), kind: ArtifactKind }),
   // How full the context window of the model is now. `windowTokens` is `null` when the CLI does not say its size.
   z.object({
     type: z.literal('context.updated'),
@@ -1399,6 +1407,11 @@ export const methods = {
   'workspace.files': {
     params: z.object({ id: Id, path: TaskPath.optional(), repository: z.string().optional() }),
     result: z.array(FileEntry),
+  },
+  /** The text of an artifact that an agent of the project showed, as it is now. */
+  'artifact.read': {
+    params: z.object({ projectId: Id, name: ArtifactName }),
+    result: z.object({ kind: ArtifactKind, text: z.string() }),
   },
   /**
    * Files and folders whose paths fit what the user typed after "@" in a message, the best first, at most 50: of the

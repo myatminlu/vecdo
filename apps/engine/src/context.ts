@@ -14,12 +14,24 @@ import {
 } from 'node:fs'
 import { basename, dirname, join, resolve } from 'node:path'
 import { promisify } from 'node:util'
-import { type Check, type ContextFile, type Params, type Project, RequestError, type Turn } from '@vecdo/protocol'
+import {
+  type ArtifactKind,
+  type Check,
+  type ContextFile,
+  type Params,
+  type Project,
+  RequestError,
+  type Turn,
+} from '@vecdo/protocol'
 import { UNGUARDED_GIT } from './guard.ts'
 import { instructions, type Notes, type Rules } from './instructions.ts'
 import { withoutSecrets } from './masking.ts'
 import { addedIn, brief, conversation, decisionLog, progress, taskList } from './reports.ts'
 import type { Store } from './store.ts'
+
+/** The file of each kind of artifact. */
+const ARTIFACT_FILES: Record<ArtifactKind, string> = { html: 'html', markdown: 'md' }
+
 import { slug } from './workspaces.ts'
 
 const exec = promisify(execFile)
@@ -183,6 +195,29 @@ export class Context {
     // With the id, because the name is free again after a task was removed.
     const task = join(folder, 'tasks', `${basename(workspace.path)}-${workspace.id.slice(0, 8)}`)
     return { workspace, project, folders: { project: folder, task } }
+  }
+
+  /**
+   * An artifact that an agent shows the user, kept in the notes of its project, where every agent of the project can
+   * read it, as `.context/project/artifacts/` of its task. The same name again replaces it.
+   */
+  saveArtifact(projectId: string, name: string, kind: ArtifactKind, text: string): string {
+    const folder = join(this.#folderOf(this.#store.getProject(projectId)), 'artifacts')
+    mkdirSync(folder, { recursive: true, mode: 0o700 })
+    const file = join(folder, `${name}.${ARTIFACT_FILES[kind]}`)
+    // One name is one artifact, also when it is shown as the other kind now.
+    for (const other of Object.values(ARTIFACT_FILES)) rmSync(join(folder, `${name}.${other}`), { force: true })
+    writeFileSync(file, text, { mode: 0o600 })
+    return `artifacts/${basename(file)}`
+  }
+
+  readArtifact(projectId: string, name: string): { kind: ArtifactKind; text: string } {
+    const folder = join(this.#folderOf(this.#store.getProject(projectId)), 'artifacts')
+    for (const [kind, extension] of Object.entries(ARTIFACT_FILES) as [ArtifactKind, string][]) {
+      const file = join(folder, `${name}.${extension}`)
+      if (existsSync(file)) return { kind, text: readFileSync(file, 'utf8') }
+    }
+    throw new RequestError('not_found', `There is no artifact ${name}`)
   }
 
   /** By the folder of the project, not its name, which the user can change. Until then they were the same. */

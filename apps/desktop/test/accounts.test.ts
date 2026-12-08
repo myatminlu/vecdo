@@ -1,6 +1,6 @@
 import type { Account, Chat, Family, LimitWindow } from '@vecdo/protocol'
 import { expect, test } from 'vitest'
-import { groupsOf, isLow, lineOf, sharedLogins, workingOn } from '../src/renderer/accounts/plan.ts'
+import { groupsOf, isLow, lineOf, planAndEmail, sharedLogins, workingOn } from '../src/renderer/accounts/plan.ts'
 
 const MINUTE = 60_000
 const now = new Date(2026, 11, 6, 15, 0).getTime()
@@ -45,6 +45,7 @@ test('a line says what is left now and this week, when it resets, and how many t
   const chats = [chat(work.id, 'running'), chat(work.id, 'waiting'), chat(work.id, 'finished')]
   expect(lineOf(work, chats, now)).toEqual({
     plan: 'Max plan',
+    email: '',
     bars: 1,
     left: '12%',
     low: true,
@@ -70,6 +71,7 @@ test('a line says what is left now and this week, when it resets, and how many t
   const key = login('Main', 'claude', [], { kind: 'key', budget: 50, spent: 19, info: null })
   expect(lineOf(key, [chat(key.id, 'running')], now)).toEqual({
     plan: 'Up to $50 a month',
+    email: '',
     bars: 4,
     left: '$31',
     low: false,
@@ -91,7 +93,8 @@ test('what is left is low at 10% or less, or when it runs out before it resets',
 test('a line says the email of the login, so that two accounts that are the same login are seen', () => {
   const work = login('Work', 'claude', [])
   const withEmail = { ...work, info: work.info ? { ...work.info, email: 'me@example.com' } : null }
-  expect(lineOf(withEmail, [], now).plan).toBe('Max plan · me@example.com')
+  expect(lineOf(withEmail, [], now)).toMatchObject({ plan: 'Max plan', email: 'me@example.com' })
+  expect(planAndEmail(lineOf(withEmail, [], now))).toBe('Max plan · me@example.com')
 })
 
 test('the logins that share the folder of the terminal are those Vecdo offers to keep as they are', () => {

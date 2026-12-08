@@ -1,0 +1,90 @@
+/* A page that an agent showed, beside the chat: a bar with what it is, then the page itself. */
+.view {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  animation: vecdo-fade var(--motion-fast) ease-out;
+}
+
+.bar {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  height: 44px;
+  padding: 0 16px;
+  border-bottom: 1px solid var(--line-soft);
+}
+
+.title {
+  composes: uiMedium main cut from "../type.module.css";
+  min-width: 0;
+}
+
+.kind {
+  composes: meta soft from "../type.module.css";
+  flex: none;
+  padding: 0 7px;
+  border: 1px solid var(--line-card);
+  border-radius: 6px;
+}
+
+.space {
+  flex: 1;
+}
+
+.action {
+  composes: ui soft from "../type.module.css";
+  flex: none;
+  height: 28px;
+  padding: 0 10px;
+  border: 1px solid var(--line-card);
+  border-radius: 8px;
+  background: transparent;
+}
+
+.action:hover:enabled {
+  background: var(--bg-control);
+}
+
+/* The page draws itself, on white like a page of the web unless it says otherwise. */
+.frame {
+  flex: 1;
+  width: 100%;
+  min-height: 0;
+  border: none;
+  background: white;
+}
+
+.document {
+  flex: 1;
+  min-height: 0;
+  padding: 28px 32px 40px;
+  overflow-y: auto;
+}
+
+.document > * {
+  max-width: 760px;
+  margin: 0 auto;
+}
+
+.note,
+.problem {
+  composes: meta from "../type.module.css";
+  padding: 16px;
+}
+
+.note {
+  color: var(--text-quiet);
+}
+
+.problem {
+  color: var(--status-danger);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .view {
+    animation: none;
+  }
+}

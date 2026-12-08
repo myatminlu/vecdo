@@ -19,6 +19,10 @@ export const TASK_TOOLS = {
     'Lists the accounts of the user that can work on tasks, with their models and how much of their usage is left.',
   new_task:
     'Starts a new task in Vecdo: a worktree and branch of its own, and an agent that works on it beside this one. Use it only when the user asks for it, and give it everything it needs, because it knows nothing of this conversation. The user is asked first. Without an account and model, those of this task.',
+  new_tasks:
+    'Starts several tasks at once, each with a chat, worktree and branch of its own, which all work beside each other: up to 10, like when the user asks to split a job into tasks or to do things in parallel. Give each everything it needs, because it knows nothing of this conversation, and its own account and model only when they should differ. The user is asked once for all of them.',
+  show_artifact:
+    'Shows the user a page in the chat, which opens beside it, when something is easier to see than to read: a plan, a comparison, a diagram, a report, a design or a mock-up of a screen. Give a whole HTML page with its CSS and JavaScript inside it, which is shown in a frame that reaches nothing outside of it, or Markdown. It is kept in the notes of the project, where every agent of the project can read it later; the same name again replaces it.',
   message_task:
     'Sends a message to another task. When its agent works, it takes the message in at its next step; otherwise it starts working on it. Use it only when the user asks for it. The user is asked first.',
   stop_task: 'Stops the agent of another task. Use it only when the user asks for it. The user is asked first.',

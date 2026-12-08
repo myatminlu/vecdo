@@ -242,6 +242,17 @@
   gap: 2px;
 }
 
+/* A project that is dragged lifts above the others, which glide out of its way. */
+.draggedProject {
+  border-radius: 8px;
+  background: var(--bg-raised);
+  box-shadow: 0 10px 24px rgb(0 0 0 / 0.55);
+}
+
+.projectHeader {
+  touch-action: none;
+}
+
 .projectHeader {
   display: flex;
   align-items: center;

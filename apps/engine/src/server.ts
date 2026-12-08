@@ -181,6 +181,7 @@ class Connection implements Viewer {
       'workspace.diff': ({ id, path, repository }) => workspaces.diff(id, path, repository),
       'workspace.files': ({ id, path, repository }) => workspaces.files(id, path, repository),
       'files.find': ({ projectId, workspaceId, query }) => finder.find(projectId, workspaceId, query),
+      'artifact.read': ({ projectId, name }) => context.readArtifact(projectId, name),
       'workspace.read': ({ id, path, repository }) => workspaces.read(id, path, repository),
       'workspace.apply': ({ id, keep }) => workspaces.apply(id, keep),
       'workspace.unapply': ({ id, keep }) => workspaces.unapply(id, keep),

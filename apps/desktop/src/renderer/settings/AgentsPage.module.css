@@ -78,6 +78,20 @@
 
 .accountName {
   composes: uiStrong main cut from "../type.module.css";
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+/* It uses the login of the terminal, which can change it. */
+.terminalBadge {
+  composes: meta soft from "../type.module.css";
+  flex: none;
+  padding: 0 7px;
+  border: 1px solid var(--line-card);
+  border-radius: 6px;
+  background: var(--bg-control);
+  font-weight: 400;
 }
 
 .accountDetail {
