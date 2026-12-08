@@ -132,13 +132,48 @@ test('a repository with a commit is a project, a folder without git too, and eac
   const folder = await add(plain)
   expect(folder).toMatchObject({ path: plain, git: false })
   expect(await add(plain)).toEqual(folder)
+})
+
+test('a repository without a commit opens like a folder, and is a repository once it has its first commit', async () => {
+  const { client } = await setup()
   const empty = temporaryFolder()
   git(empty, 'init', '--quiet') // a branch cannot start from a repository without commits
-  // In words for the user, not those of git, with what to do.
-  await expect(add(empty)).rejects.toMatchObject({
-    code: 'invalid',
-    message: expect.stringMatching(/is a git repository without a commit yet.*Make its first commit/),
-  })
+  git(empty, 'config', 'user.name', 'Test')
+  git(empty, 'config', 'user.email', 'test@example.com')
+  writeFileSync(join(empty, 'notes.md'), 'Plans\n')
+  const project = await client.request('project.add', { id: randomUUID(), path: empty })
+  expect(project).toMatchObject({ path: empty, git: false, branch: null })
+  // Its tasks work in copies, without the git folder of the repository.
+  const copy = await client.request('workspace.create', { id: randomUUID(), projectId: project.id, name: 'Plan' })
+  expect(copy.copy).toBe(true)
+  expect(readdirSync(copy.path).filter((name) => name !== '.git' && name !== '.context')).toEqual(['notes.md'])
+  expect(git(copy.path, 'rev-parse', '--git-dir')).not.toBe(join(empty, '.git'))
+
+  // The user or an agent makes its first commit: from then on, new tasks get branches; the copy stays one.
+  git(empty, 'add', '--all')
+  git(empty, 'commit', '--quiet', '-m', 'First commit')
+  const [listed] = (await client.request('project.list', {})).filter(({ id }) => id === project.id)
+  expect(listed).toMatchObject({ git: true, branch: git(empty, 'branch', '--show-current') })
+  const task = await client.request('workspace.create', { id: randomUUID(), projectId: project.id, name: 'Build' })
+  expect(task).toMatchObject({ copy: false, branch: 'vecdo/build' })
+  expect(
+    (await client.request('workspace.list', { projectId: project.id })).find(({ id }) => id === copy.id)?.copy,
+  ).toBe(true)
+})
+
+test('a folder that got its first commit is noticed when a task starts, before the project list is read', async () => {
+  const { client } = await setup()
+  const folder = temporaryFolder()
+  writeFileSync(join(folder, 'app.js'), 'run()\n')
+  const project = await client.request('project.add', { id: randomUUID(), path: folder })
+  expect(project.git).toBe(false)
+  git(folder, 'init', '--quiet')
+  git(folder, 'config', 'user.name', 'Test')
+  git(folder, 'config', 'user.email', 'test@example.com')
+  git(folder, 'add', '--all')
+  git(folder, 'commit', '--quiet', '-m', 'First commit')
+  const task = await client.request('workspace.create', { id: randomUUID(), projectId: project.id, name: 'Fix' })
+  expect(task).toMatchObject({ copy: false, branch: 'vecdo/fix' })
 })
 
 test('a moved project gives a clear error', async () => {
