@@ -31,6 +31,18 @@ import type { Store } from './store.ts'
 
 /** The file of each kind of artifact. */
 const ARTIFACT_FILES: Record<ArtifactKind, string> = { html: 'html', markdown: 'md' }
+/** What each artifact of a project is, next to them. */
+const INDEX = 'index.json'
+
+/** An artifact of a project as other agents find it. */
+export interface ArtifactEntry {
+  name: string
+  title: string
+  kind: ArtifactKind
+  /** The chat that showed it. */
+  chatId: string
+  at: number
+}
 
 import { slug } from './workspaces.ts'
 
@@ -199,25 +211,60 @@ export class Context {
 
   /**
    * An artifact that an agent shows the user, kept in the notes of its project, where every agent of the project can
-   * read it, as `.context/project/artifacts/` of its task. The same name again replaces it.
+   * read it, as `.context/project/artifacts/` of its task. The same name again replaces it. The index next to the pages
+   * says what each is, which chat showed it and when, for other agents that look for context.
    */
-  saveArtifact(projectId: string, name: string, kind: ArtifactKind, text: string): string {
-    const folder = join(this.#folderOf(this.#store.getProject(projectId)), 'artifacts')
+  saveArtifact(
+    projectId: string,
+    page: { name: string; kind: ArtifactKind; text: string; title: string; chatId: string },
+  ): string {
+    const folder = this.#artifacts(projectId)
     mkdirSync(folder, { recursive: true, mode: 0o700 })
-    const file = join(folder, `${name}.${ARTIFACT_FILES[kind]}`)
+    const file = join(folder, `${page.name}.${ARTIFACT_FILES[page.kind]}`)
     // One name is one artifact, also when it is shown as the other kind now.
-    for (const other of Object.values(ARTIFACT_FILES)) rmSync(join(folder, `${name}.${other}`), { force: true })
-    writeFileSync(file, text, { mode: 0o600 })
-    return `artifacts/${basename(file)}`
+    for (const other of Object.values(ARTIFACT_FILES)) rmSync(join(folder, `${page.name}.${other}`), { force: true })
+    writeFileSync(file, page.text, { mode: 0o600 })
+    const index = this.#index(folder)
+    index[page.name] = { title: page.title, kind: page.kind, chatId: page.chatId, at: Date.now() }
+    writeFileSync(join(folder, INDEX), JSON.stringify(index, null, 2), { mode: 0o600 })
+    return file
   }
 
   readArtifact(projectId: string, name: string): { kind: ArtifactKind; text: string } {
-    const folder = join(this.#folderOf(this.#store.getProject(projectId)), 'artifacts')
-    for (const [kind, extension] of Object.entries(ARTIFACT_FILES) as [ArtifactKind, string][]) {
+    const file = this.artifactFile(projectId, name)
+    return { kind: file.endsWith('.md') ? 'markdown' : 'html', text: readFileSync(file, 'utf8') }
+  }
+
+  /** The whole path of the file of an artifact, which every agent can read. */
+  artifactFile(projectId: string, name: string): string {
+    const folder = this.#artifacts(projectId)
+    for (const extension of Object.values(ARTIFACT_FILES)) {
       const file = join(folder, `${name}.${extension}`)
-      if (existsSync(file)) return { kind, text: readFileSync(file, 'utf8') }
+      if (existsSync(file)) return file
     }
     throw new RequestError('not_found', `There is no artifact ${name}`)
+  }
+
+  /** The artifacts of a project, the newest first. */
+  listArtifacts(projectId: string): ArtifactEntry[] {
+    const folder = this.#artifacts(projectId)
+    return Object.entries(this.#index(folder))
+      .filter(([name, entry]) => existsSync(join(folder, `${name}.${ARTIFACT_FILES[entry.kind]}`)))
+      .map(([name, entry]) => ({ name, ...entry }))
+      .sort((a, b) => b.at - a.at)
+  }
+
+  #artifacts(projectId: string): string {
+    return join(this.#folderOf(this.#store.getProject(projectId)), 'artifacts')
+  }
+
+  #index(folder: string): Record<string, Omit<ArtifactEntry, 'name'>> {
+    try {
+      const kept: unknown = JSON.parse(readFileSync(join(folder, INDEX), 'utf8'))
+      return typeof kept === 'object' && kept !== null ? (kept as Record<string, Omit<ArtifactEntry, 'name'>>) : {}
+    } catch {
+      return {}
+    }
   }
 
   /** By the folder of the project, not its name, which the user can change. Until then they were the same. */

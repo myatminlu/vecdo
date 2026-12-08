@@ -16,7 +16,7 @@ import {
 } from '@vecdo/protocol'
 import type { Context } from './context.ts'
 import type { Decisions } from './decisions.ts'
-import { repositoryComing, repositoryOpened, TASK_TOOLS } from './instructions.ts'
+import { handedArtifacts, repositoryComing, repositoryOpened, TASK_TOOLS } from './instructions.ts'
 import { conversation } from './reports.ts'
 import type { Runner } from './runner.ts'
 import type { Store } from './store.ts'
@@ -29,6 +29,15 @@ const AGENT_EFFORTS = Effort.options.filter((effort) => effort !== 'ultracode')
 const MOST_AT_ONCE = 10
 /** The longest page an agent can show, in letters: a page, not a whole site. */
 const MOST_ARTIFACT = 2_000_000
+/** The most of an artifact that read_artifact gives at once. */
+const MOST_READ = 200_000
+/** How a tool takes the artifacts that another task should read. */
+const ARTIFACT_NAMES = {
+  type: 'array',
+  maxItems: 10,
+  items: { type: 'string' },
+  description: 'The names of artifacts of this project that it should read first',
+}
 
 /** The turn that uses a tool, and its project. */
 export interface Caller {
@@ -73,6 +82,7 @@ const DEFINED: (Omit<Tool, 'description'> & { name: keyof typeof TASK_TOOLS })[]
         model: words('The id of the model. Without it, the one of this task, or the default of the account'),
         effort: { type: 'string', enum: AGENT_EFFORTS },
         from: words('The branch its own branch starts from. Without it, the branch the project is on'),
+        artifacts: ARTIFACT_NAMES,
       },
       required: ['task'],
     },
@@ -94,6 +104,7 @@ const DEFINED: (Omit<Tool, 'description'> & { name: keyof typeof TASK_TOOLS })[]
               account: words('The name or id of the account that works on it. Without it, the one of this task'),
               model: words('The id of the model. Without it, the one of this task, or the default of the account'),
               effort: { type: 'string', enum: AGENT_EFFORTS },
+              artifacts: ARTIFACT_NAMES,
             },
             required: ['task'],
           },
@@ -122,10 +133,34 @@ const DEFINED: (Omit<Tool, 'description'> & { name: keyof typeof TASK_TOOLS })[]
     annotations: READS,
   },
   {
+    name: 'list_artifacts',
+    inputSchema: {
+      type: 'object',
+      properties: { project: words('The name or id of the project. Without it, the one of this task') },
+    },
+    annotations: READS,
+  },
+  {
+    name: 'read_artifact',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        name: words('The name of the artifact'),
+        project: words('The name or id of the project. Without it, the one of this task'),
+      },
+      required: ['name'],
+    },
+    annotations: READS,
+  },
+  {
     name: 'message_task',
     inputSchema: {
       type: 'object',
-      properties: { task: words('The id, name or branch of the task'), message: words('What to tell it') },
+      properties: {
+        task: words('The id, name or branch of the task'),
+        message: words('What to tell it'),
+        artifacts: ARTIFACT_NAMES,
+      },
       required: ['task', 'message'],
     },
     annotations: CHANGES,
@@ -189,7 +224,13 @@ interface Asked {
   model: string
   effort: string
   from: string
+  /** The names of artifacts of the caller's project that the new task reads first. */
+  artifacts: string[]
 }
+
+/** The names of artifacts as a tool got them. */
+const names = (given: unknown): string[] =>
+  Array.isArray(given) ? given.filter((name): name is string => typeof name === 'string' && name.trim() !== '') : []
 
 /** A new task as it will be made, once the user allows it. */
 interface Plan {
@@ -259,14 +300,18 @@ export class TaskTools {
       case 'new_task':
         return this.#newTask(caller, {
           ...{ task: text('task'), name: text('name'), project: text('project'), account: text('account') },
-          ...{ model: text('model'), effort: text('effort'), from: text('from') },
+          ...{ model: text('model'), effort: text('effort'), from: text('from'), artifacts: names(args.artifacts) },
         })
       case 'new_tasks':
         return this.#newTasks(caller, args.tasks, text('project'), text('from'))
       case 'show_artifact':
         return this.#showArtifact(caller, text('title'), text('name'), args.html, args.markdown)
+      case 'list_artifacts':
+        return this.#listArtifacts(caller, text('project'))
+      case 'read_artifact':
+        return this.#readArtifact(caller, text('name'), text('project'))
       case 'message_task':
-        return this.#message(caller, this.#other(caller, text('task')), text('message'))
+        return this.#message(caller, this.#other(caller, text('task')), text('message'), names(args.artifacts))
       case 'stop_task':
         return this.#stop(caller, this.#other(caller, text('task')))
       case 'add_project':
@@ -343,13 +388,14 @@ export class TaskTools {
 
   async #newTask(caller: Caller, asked: Asked): Promise<string> {
     const plan = this.#plan(caller, asked)
-    const where = asked.from ? `, from ${asked.from}` : ''
+    const text = asked.task + this.#handed(caller, asked.artifacts)
+    const where = plan.create.from ? `, from ${plan.create.from}` : ''
     await this.#allow(
       caller,
       `Start a new task with ${plan.account.label} · ${plan.modelName}${plan.effort ? ` · ${plan.effort}` : ''}`,
-      `"${plan.name}" in ${plan.project.name}${where}:\n\n${asked.task}`,
+      `"${plan.name}" in ${plan.project.name}${where}:\n\n${text}`,
     )
-    return this.#begin(plan, asked.task)
+    return this.#begin(plan, text)
   }
 
   /** Several tasks at once, asked once for all of them, which then work beside each other. */
@@ -364,6 +410,7 @@ export class TaskTools {
       return {
         ...{ task: text('task'), name: text('name'), project, account: text('account') },
         ...{ model: text('model'), effort: text('effort'), from },
+        artifacts: names((one as Record<string, unknown> | null)?.artifacts),
       }
     })
     const plans = asked.map((one, n) => {
@@ -373,6 +420,7 @@ export class TaskTools {
         throw error instanceof Refused ? new Refused(`Task ${n + 1}: ${error.message}`) : error
       }
     })
+    const texts = asked.map((one) => one.task + this.#handed(caller, one.artifacts))
     const lines = plans.map(
       (plan, n) =>
         `${n + 1}. "${plan.name}", ${plan.account.label} · ${plan.modelName}: ${asked[n]?.task.split('\n')[0]}`,
@@ -384,7 +432,7 @@ export class TaskTools {
       `${lines.join('\n')}${from ? `\n\nEach on a branch from ${from}.` : ''}`,
     )
     const started: string[] = []
-    for (const [n, plan] of plans.entries()) started.push(await this.#begin(plan, asked[n]?.task ?? ''))
+    for (const [n, plan] of plans.entries()) started.push(await this.#begin(plan, texts[n] ?? ''))
     return started.join('\n')
   }
 
@@ -404,9 +452,12 @@ export class TaskTools {
     const known = models.find((m) => m.id === model)
     if (effort && known && !known.efforts.includes(effort)) throw new Refused(`${known.name} has no effort "${effort}"`)
     const name = (asked.name || asked.task.split('\n')[0] || '').slice(0, 60).trim()
+    // "this": where this task is, to go on with its work in a fresh chat.
+    const here = this.#store.getWorkspace(this.#store.getChat(caller.turn.chatId).workspaceId)
+    const from = asked.from === 'this' ? here.branch : asked.from || null
     const create = methods['workspace.create'].params.safeParse({
       ...{ id: randomUUID(), projectId: project.id, name },
-      ...{ from: asked.from || null },
+      ...{ from },
     })
     if (!create.success) throw new Refused(`This does not work as a task: ${create.error.issues[0]?.message}`)
     return { project, account, model, effort, name, create: create.data, modelName: known?.name ?? model }
@@ -421,8 +472,9 @@ export class TaskTools {
     return `Started the task "${name}" (id ${chat.id}) on the branch ${workspace.branch}, with ${account.label} and ${modelName}. It works on its own beside this one; read_task shows how it goes.`
   }
 
-  async #message(caller: Caller, { workspace, chat }: Task, message: string): Promise<string> {
-    if (!message) throw new Refused('Say what to tell the task.')
+  async #message(caller: Caller, { workspace, chat }: Task, said: string, artifacts: string[] = []): Promise<string> {
+    if (!said) throw new Refused('Say what to tell the task.')
+    const message = said + this.#handed(caller, artifacts)
     const turn = chat.lastTurn
     const own = this.#store.findTurn(caller.turn.id) ?? caller.turn
     const accountId = turn?.accountId ?? own.accountId
@@ -501,6 +553,47 @@ export class TaskTools {
     return repositoryComing(name, folder.path, folder.branch)
   }
 
+  /** What another task is told of the artifacts of this project that it should read, with their whole paths. */
+  #handed(caller: Caller, wanted: string[]): string {
+    if (wanted.length === 0) return ''
+    const known = this.#context.listArtifacts(caller.projectId)
+    const pages = wanted.map((name) => {
+      const entry = known.find((one) => one.name === name.trim())
+      if (!entry) {
+        const all = known.map((one) => one.name).join(', ') || 'none'
+        throw new Refused(`There is no artifact ${name} in this project. Its artifacts: ${all}.`)
+      }
+      return { title: entry.title, file: this.#context.artifactFile(caller.projectId, entry.name) }
+    })
+    return handedArtifacts(pages)
+  }
+
+  #listArtifacts(caller: Caller, which: string): string {
+    const project = which ? this.#project(which) : this.#store.getProject(caller.projectId)
+    const pages = this.#context.listArtifacts(project.id)
+    if (pages.length === 0) return `${project.name} has no artifacts yet.`
+    const chats = this.#store.listChats()
+    return pages
+      .map(({ name, title, kind, chatId, at }) => {
+        const by = chats.find(({ id }) => id === chatId)?.title ?? 'a task that is gone'
+        const when = new Date(at).toISOString().slice(0, 16).replace('T', ' ')
+        return `- ${name}: "${title}", ${kind === 'html' ? 'a page' : 'Markdown'}, shown by "${by}" at ${when} UTC`
+      })
+      .join('\n')
+  }
+
+  #readArtifact(caller: Caller, name: string, which: string): string {
+    if (!name) throw new Refused('Say which artifact.')
+    const project = which ? this.#project(which) : this.#store.getProject(caller.projectId)
+    let text: string
+    try {
+      text = this.#context.readArtifact(project.id, name).text
+    } catch {
+      throw new Refused(`There is no artifact ${name} in ${project.name}. list_artifacts shows its artifacts.`)
+    }
+    return text.length > MOST_READ ? `${text.slice(0, MOST_READ)}\n\n[The rest is cut.]` : text
+  }
+
   /**
    * A page in the chat that opens beside it, kept in the notes of the project, where every agent of the project can
    * read it. It changes nothing of the user's, so nobody is asked.
@@ -513,9 +606,10 @@ export class TaskTools {
     if (text.length > MOST_ARTIFACT) throw new Refused(`The page is too long, at most ${MOST_ARTIFACT} letters.`)
     // A title in another script, like Burmese, has no letters for a name: its own short hash keeps it apart.
     const name = slug(wanted || title, '') || `page-${createHash('sha256').update(title).digest('hex').slice(0, 8)}`
-    const file = this.#context.saveArtifact(caller.projectId, name, kind, text)
-    this.#store.append(caller.turn, { type: 'artifact', name, title: title.slice(0, 200), kind })
-    return `The user sees the page "${title}" in the chat now. Agents of this project can read it in the notes: .context/project/${file}.`
+    const shown = title.slice(0, 200)
+    this.#context.saveArtifact(caller.projectId, { name, kind, text, title: shown, chatId: caller.turn.chatId })
+    this.#store.append(caller.turn, { type: 'artifact', name, title: shown, kind })
+    return `The user sees the page "${title}" in the chat now, as the artifact ${name}. Agents of this project find it with list_artifacts, and another task gets it when you name it in new_task, new_tasks or message_task.`
   }
 
   /** The folder of a project or of a task on another branch, after the user has read what that does. */

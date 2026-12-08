@@ -18,13 +18,17 @@ export const TASK_TOOLS = {
   list_accounts:
     'Lists the accounts of the user that can work on tasks, with their models and how much of their usage is left.',
   new_task:
-    'Starts a new task in Vecdo: a worktree and branch of its own, and an agent that works on it beside this one. Use it only when the user asks for it, and give it everything it needs, because it knows nothing of this conversation. The user is asked first. Without an account and model, those of this task.',
+    'Starts a new task in Vecdo. A task is a chat with a workspace of its own, a worktree and a branch, and an agent that works on it beside this one. Use it when the user asks for a new task, chat or workspace, or has allowed you to split the work when it helps. To go on with this work in a fresh chat, give from "this", so that its branch starts where this task is. Give it everything it needs, because it does not see this conversation, and name the artifacts it should read. The user is asked first. Without an account and model, those of this task.',
   new_tasks:
-    'Starts several tasks at once, each with a chat, worktree and branch of its own, which all work beside each other: up to 10, like when the user asks to split a job into tasks or to do things in parallel. Give each everything it needs, because it knows nothing of this conversation, and its own account and model only when they should differ. The user is asked once for all of them.',
+    'Starts several tasks at once, each a chat with a workspace of its own, a worktree and a branch, which all work beside each other: up to 10. Use it when the user asks to split work into tasks, chats or workspaces, or to do things in parallel, or has allowed you to split the work when it helps: then decide yourself whether the parts are big and separate enough to be worth it. Give each everything it needs, because it does not see this conversation, name the artifacts it should read, and its own account and model only when they should differ. The user is asked once for all of them.',
   show_artifact:
-    'Shows the user a page in the chat, which opens beside it, when something is easier to see than to read: a plan, a comparison, a diagram, a report, a design or a mock-up of a screen. Give a whole HTML page with its CSS and JavaScript inside it, which is shown in a frame that reaches nothing outside of it, or Markdown. It is kept in the notes of the project, where every agent of the project can read it later; the same name again replaces it.',
+    'Shows the user a page in the chat, which opens beside it, when something is easier to see than to read: a plan, a comparison, a diagram, a report, a design or a mock-up of a screen. Give a whole HTML page with its CSS and JavaScript inside it, which is shown in a frame that reaches nothing outside of it, or Markdown. It is kept in the notes of the project, where every agent of the project can read it later; the same name again replaces it. It is also how context goes to another agent: show it, then name it in new_task, new_tasks or message_task.',
+  list_artifacts:
+    'Lists the artifacts of a project, the pages that its agents showed, newest first: their names, titles, which task showed them and when. Look here for context that other agents left, like a plan or a handoff. Without a project, the one of this task.',
+  read_artifact:
+    'Reads an artifact of a project as its agent showed it, like the plan or the handoff that another agent left. Without a project, the one of this task.',
   message_task:
-    'Sends a message to another task. When its agent works, it takes the message in at its next step; otherwise it starts working on it. Use it only when the user asks for it. The user is asked first.',
+    'Sends a message to another task, with the artifacts it should read. When its agent works, it takes the message in at its next step; otherwise it starts working on it. Use it when the user asks for it, or to tell a task that this one started what it needs. The user is asked first.',
   stop_task: 'Stops the agent of another task. Use it only when the user asks for it. The user is asked first.',
   add_project:
     'Adds a folder on this computer as a project of Vecdo, or clones a repository from its address into a new folder and adds that. Without a folder for the clone, it goes next to the folder of this project. Use it only when the user asks for it. The user is asked first.',
@@ -792,3 +796,9 @@ export const repositoryComing = (name: string, path: string, branch: string) =>
 /** The message of the turn that goes on after a repository was opened for the task. */
 export const repositoryOpened = (name: string, path: string, branch: string) =>
   `You can change ${name} now: its folder for this task is ${path}, on the branch ${branch}. Go on with the task.`
+
+/** The artifacts that another agent handed to a task with its message, as the agent of that task gets them. */
+export const handedArtifacts = (pages: { title: string; file: string }[]) =>
+  pages.length === 0
+    ? ''
+    : `\n\nRead these artifacts first, which another agent left for this:\n${pages.map(({ title, file }) => `- "${title}": ${file}`).join('\n')}`
