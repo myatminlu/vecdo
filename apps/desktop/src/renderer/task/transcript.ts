@@ -342,6 +342,50 @@ export function withoutFolder(command: string, folder: string | null): string {
 
 const escaped = (text: string) => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
 
+/** An answer of the user to a question or a permission. */
+export type AnswerBlock = Extract<Block, { type: 'answer' }>
+
+/** What the chat shows: its blocks, with answers that follow each other in one card. */
+export type Shown = Block | { type: 'answers'; key: string; answers: AnswerBlock[] }
+
+/**
+ * Answers that follow each other, like those to the questions an agent asked at once, become one card, as the owner
+ * chose on 2026-12-08. `alone`: an answer that keeps its own look, like one of the Decider.
+ */
+export function withAnswersTogether(blocks: Block[], alone: (block: AnswerBlock) => boolean): Shown[] {
+  const shown: Shown[] = []
+  for (const block of blocks) {
+    const last = shown.at(-1)
+    if (block.type === 'answer' && !alone(block)) {
+      if (last?.type === 'answers') {
+        last.answers.push(block)
+        continue
+      }
+      if (last?.type === 'answer' && !alone(last)) {
+        shown[shown.length - 1] = { type: 'answers', key: last.key, answers: [last, block] }
+        continue
+      }
+    }
+    shown.push(block)
+  }
+  return shown
+}
+
+/** An answer without the mark of the option the agent recommended, and whether it had it. */
+export function answerWords(answer: string): { words: string; recommended: boolean } {
+  const words = answer.replace(/\s*\(recommended\)\s*$/i, '')
+  return { words, recommended: words !== answer }
+}
+
+/** Like "7:06 pm", or "7:06 – 7:09 pm" for a while. */
+export function timesOf(first: number, last: number): string {
+  const [from, to] = [timeOfDay(first), timeOfDay(last)]
+  if (from === to) return from
+  const [fromTime, fromHalf] = from.split(' ')
+  const [toTime, toHalf] = to.split(' ')
+  return fromHalf === toHalf ? `${fromTime} – ${toTime} ${toHalf}` : `${from} – ${to}`
+}
+
 /** Like "1:20 pm". */
 export const timeOfDay = (at: number) =>
   new Date(at).toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit' }).toLowerCase()

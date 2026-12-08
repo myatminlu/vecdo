@@ -17,11 +17,15 @@ import {
 import { commandIn, parts } from '../src/renderer/task/markdown.ts'
 import {
   activityLine,
+  answerWords,
+  type Block,
   doingLine,
   elapsed,
   list,
   sentAt,
+  timesOf,
   transcript,
+  withAnswersTogether,
   withoutFolder,
   workedFor,
 } from '../src/renderer/task/transcript.ts'
@@ -412,4 +416,36 @@ test('a card says what every kind of permission can bring about, the first line 
   expect(ownAnswerHint(decision('question', []))).toBe('Or write your own answer…')
   expect(ownAnswerHint(decision('spend', []))).toBe('Or write another amount…')
   expect(ownAnswerHint(decision('push', [PERMISSION.once]))).toBe('Or tell it what to do instead…')
+})
+
+test('answers that follow each other are one card, without those of the Decider, and say what was recommended', () => {
+  const answer = (key: string, words: string): Block => ({
+    ...{ type: 'answer', key, decisionId: key, question: `Question ${key}?`, answer: words },
+    at: new Date(2026, 11, 8, 19, 6 + Number(key)).getTime(),
+  })
+  const text: Block = { type: 'text', key: 't', text: 'Four questions.' }
+  const shown = withAnswersTogether(
+    [
+      text,
+      answer('1', 'Staff account (Recommended)'),
+      answer('2', 'Inline'),
+      answer('3', 'No'),
+      text,
+      answer('4', 'Yes'),
+    ],
+    (block) => block.key === '3',
+  )
+  expect(shown.map((block) => (block.type === 'answers' ? block.answers.map(({ key }) => key) : block.key))).toEqual([
+    't',
+    ['1', '2'],
+    '3',
+    't',
+    '4',
+  ])
+  expect(answerWords('Staff account (Recommended)')).toEqual({ words: 'Staff account', recommended: true })
+  expect(answerWords('No')).toEqual({ words: 'No', recommended: false })
+  const at = (hour: number, minute: number) => new Date(2026, 11, 8, hour, minute).getTime()
+  expect(timesOf(at(19, 6), at(19, 6))).toBe('7:06 pm')
+  expect(timesOf(at(19, 6), at(19, 9))).toBe('7:06 – 7:09 pm')
+  expect(timesOf(at(11, 58), at(12, 2))).toBe('11:58 am – 12:02 pm')
 })

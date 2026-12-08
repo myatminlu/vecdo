@@ -16,13 +16,17 @@ import type { FamilyLine } from './family.ts'
 import { Linked, Markdown } from './Markdown.tsx'
 import {
   type Added,
+  type AnswerBlock,
   activityLine,
+  answerWords,
   type Block,
   doingLine,
   elapsed,
   sentAt,
   type ToolStep,
   timeOfDay,
+  timesOf,
+  withAnswersTogether,
   withoutFolder,
   workedFor,
 } from './transcript.ts'
@@ -75,11 +79,17 @@ export function Conversation({
     setOpened(next)
   }
   const lastKey = blocks.at(-1)?.key
+  // An answer of the Decider keeps its own look, with how it was decided.
+  const byDecider = (block: AnswerBlock) =>
+    decider !== null && decider !== undefined && runOfDecision(decider.runs, block.decisionId)?.status === 'decided'
+  const shown = withAnswersTogether(blocks, byDecider)
 
   return (
     <div className={styles.conversation}>
-      {blocks.map((block) => {
+      {shown.map((block) => {
         switch (block.type) {
+          case 'answers':
+            return <AnswersCard key={block.key} answers={block.answers} />
           case 'user': {
             const run = block.byDecider && decider ? runOfMessage(decider.runs, decider.chatId, block.text) : null
             return (
@@ -313,6 +323,42 @@ function UserMessage({
         </div>
       </div>
     </div>
+  )
+}
+
+/** The answers of the user to questions asked one after another, in one card, numbered like the questions. */
+function AnswersCard({ answers }: { answers: AnswerBlock[] }) {
+  const [copied, setCopied] = useState(false)
+  const copy = () => {
+    const text = answers.map(({ question, answer }, index) => `${index + 1}. ${question}\n${answer}`).join('\n\n')
+    void navigator.clipboard.writeText(text).then(() => {
+      setCopied(true)
+      setTimeout(() => setCopied(false), 1500)
+    })
+  }
+  return (
+    <section className={styles.answers} aria-label="Your answers">
+      <div className={styles.answersHead}>
+        <span>Your answers · {answers.length} questions</span>
+        <span className={styles.answersTime}>{timesOf(answers[0]?.at ?? 0, answers.at(-1)?.at ?? 0)}</span>
+        <button type="button" className={styles.copy} onClick={copy}>
+          {copied ? 'Copied' : 'Copy'}
+        </button>
+      </div>
+      {answers.map(({ key, question, answer }, index) => {
+        const { words, recommended } = answerWords(answer)
+        return (
+          <div key={key} className={styles.answerRow}>
+            <span className={styles.answerNumber}>{index + 1}</span>
+            {question && <span className={styles.answerQuestion}>{question}</span>}
+            <span className={styles.answerWords}>
+              <Linked text={words} />
+              {recommended && <span className={styles.answerRecommended}> · recommended</span>}
+            </span>
+          </div>
+        )
+      })}
+    </section>
   )
 }
 
