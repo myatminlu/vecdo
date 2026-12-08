@@ -114,3 +114,58 @@
 .hidden {
   display: none;
 }
+
+/* A task of a main chat, shown by itself: which main chat manages it, and the way back there. */
+.partOf {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 740px;
+  max-width: calc(100% - 48px);
+  margin: 12px auto 0;
+  padding: 8px 10px 8px 12px;
+  border: 1px solid var(--line-card);
+  border-radius: 10px;
+  background: var(--bg-raised);
+}
+
+.partNumber {
+  composes: code soft from "../type.module.css";
+  flex: none;
+  display: grid;
+  place-items: center;
+  min-width: 20px;
+  height: 20px;
+  padding: 0 5px;
+  border-radius: 6px;
+  background: var(--bg-control);
+  font-weight: 600;
+  font-size: 11px;
+}
+
+.partText {
+  composes: ui soft from "../type.module.css";
+  flex: 1;
+  min-width: 0;
+}
+
+.partLead {
+  color: var(--text-main);
+  font-weight: 500;
+}
+
+.partOpen {
+  composes: meta main from "../type.module.css";
+  flex: none;
+  height: 26px;
+  padding: 0 10px;
+  border: none;
+  border-radius: 7px;
+  background: var(--bg-control);
+  font-weight: 500;
+}
+
+.partOpen:hover {
+  background: var(--line-card);
+}

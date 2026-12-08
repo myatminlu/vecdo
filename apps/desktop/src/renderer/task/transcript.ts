@@ -6,6 +6,8 @@ import {
   goesOnAt,
   type ToolKind,
 } from '@vecdo/protocol'
+import type { Member } from '../shell/lead.ts'
+import type { FamilyLine } from './family.ts'
 
 // What the chat of a task shows, from its stored events. No React here, so that tests can check it.
 
@@ -64,6 +66,10 @@ export type Block =
   | { type: 'worked'; key: string; ms: number }
   /** A page that the agent showed, which opens beside the chat. */
   | { type: 'artifact'; key: string; name: string; title: string; kind: ArtifactKind }
+  /** In a main chat: a line of one of its tasks, in the order it happened. */
+  | { type: 'member'; key: string; line: FamilyLine }
+  /** In a main chat: the tasks it split off at one time, with how each one is now. */
+  | { type: 'split'; key: string; members: Member[] }
   /** Message / Note: a quiet line from Vecdo. */
   | {
       type: 'note'

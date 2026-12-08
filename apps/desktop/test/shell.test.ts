@@ -22,9 +22,9 @@ import {
   usageLeft,
 } from '../src/renderer/new-conversation/plan.ts'
 import { stateOf, tasksByDay } from '../src/renderer/project/plan.ts'
+import { decisionBoxOf } from '../src/renderer/shell/lead.ts'
 import {
   DEFAULT_VIEW,
-  decisionBox,
   isDefaultView,
   keptView,
   orderedProjects,
@@ -76,7 +76,9 @@ test('a task is a workspace with its newest chat, and one that waits moves to th
     'Upgrade Next.js',
     'Translate pages',
   ])
-  expect(decisionBox(tasks).map(({ chat }) => chat.title)).toEqual(['Upgrade Next.js', 'Translate pages'])
+  // A task that waits for the user leaves its project for the Decision Box, until it is answered. Newest first.
+  const box = decisionBoxOf(tasks, chats, [])
+  expect(box.map(({ task: { chat: waiting } }) => waiting.title)).toEqual(['Upgrade Next.js', 'Translate pages'])
   const sidebar = sidebarProjects([docs, shop], tasks)
   expect(sidebar.map(({ project, tasks, count }) => [project.name, tasks.map((t) => t.chat.title), count])).toEqual([
     ['shop', ['Coupon codes', 'Fix the login test'], 3],
@@ -242,7 +244,10 @@ test('the state follows the engine: its lists first, then every change and decis
   await vi.waitFor(() => expect(state.get().waiting).toHaveLength(1), { timeout: 20_000 })
   const [question] = state.get().waiting
   expect(question?.title).toBe('Which colour?')
-  await vi.waitFor(() => expect(decisionBox(tasksOf(state.get().workspaces, state.get().chats))).toHaveLength(1))
+  await vi.waitFor(() => {
+    const { workspaces, chats, waiting } = state.get()
+    expect(decisionBoxOf(tasksOf(workspaces, chats), chats, waiting)).toHaveLength(1)
+  })
 
   await client.request('decision.answer', { id: question?.id ?? '', answer: 'Blue' })
   await vi.waitFor(() => expect(state.get().waiting).toEqual([]))

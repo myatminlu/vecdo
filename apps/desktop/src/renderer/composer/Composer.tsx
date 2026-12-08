@@ -111,6 +111,8 @@ export interface ComposerProps {
   files?: { drafts: Draft[]; onAdd: (files: File[]) => void; onRemove: (id: string) => void }
   /** What "/" and "@" offer. Without it they are only letters. */
   mentions?: Mentions
+  /** In a main chat: to whom the message goes, the main chat or one of its tasks, chosen from a menu. */
+  to?: { label: string; number: number | null; onChoose: (anchor: HTMLElement) => void }
 }
 
 /**
@@ -137,6 +139,7 @@ export function Composer({
   reference,
   files,
   mentions,
+  to,
 }: ComposerProps) {
   const input = useRef<HTMLTextAreaElement>(null)
   const filePicker = useRef<HTMLInputElement>(null)
@@ -335,6 +338,19 @@ export function Composer({
         </div>
       )}
       <div className={styles.input}>
+        {to && (
+          <button
+            type="button"
+            className={styles.to}
+            title="Send it to the main chat or to one of its tasks"
+            aria-haspopup="menu"
+            onClick={(event) => to.onChoose(event.currentTarget)}
+          >
+            {to.number !== null && <span className={styles.toNumber}>{to.number}</span>}
+            <span className={styles.toName}>{to.label}</span>
+            <Icon src={iconChevronDown} size={12} />
+          </button>
+        )}
         {reference && (
           <span className={styles.reference}>
             <Icon src={iconFile} size={14} />

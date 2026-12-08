@@ -1,7 +1,10 @@
 // The tabs of the tool panel and their shortcuts, without React, so that tests can check them.
 
-/** A tool of the panel. New tab is the list of tools that the plus opens. */
-export type Tool = 'changes' | 'files' | 'terminal' | 'new'
+/**
+ * A tool of the panel. New tab is the list of tools that the plus opens. Tasks is there only in a main chat: its tasks
+ * with how each one is now, and its plans and designs.
+ */
+export type Tool = 'changes' | 'files' | 'terminal' | 'tasks' | 'new'
 
 /** The tool panel: whether it is open, its tabs, and the one shown. The same tools for every task. */
 export interface PanelState {
@@ -41,7 +44,7 @@ export function toggleTool(panel: PanelState, tool: Tool): PanelState {
 }
 
 /** The tools of New tab, Browser among them, which comes later. */
-export type Listed = Exclude<Tool, 'new'> | 'browser'
+export type Listed = Exclude<Tool, 'new' | 'tasks'> | 'browser'
 
 const KEYS: Record<Listed, { key: string; shift: boolean }> = {
   changes: { key: 'd', shift: true },
@@ -68,7 +71,7 @@ export interface KeyPress {
 }
 
 /** What a key opens: ⌘ on a Mac and Ctrl elsewhere, with Shift for some. Browser has no tool yet, so it opens nothing. */
-export function shortcutTool(event: KeyPress, mac: boolean): Exclude<Tool, 'new'> | null {
+export function shortcutTool(event: KeyPress, mac: boolean): Exclude<Tool, 'new' | 'tasks'> | null {
   if (event.altKey || (mac ? !event.metaKey || event.ctrlKey : !event.ctrlKey || event.metaKey)) return null
   for (const tool of ['changes', 'files', 'terminal'] as const) {
     const { key, shift } = KEYS[tool]

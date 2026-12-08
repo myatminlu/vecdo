@@ -21,9 +21,9 @@ import { Menu, type MenuSection } from '../parts/Menu.tsx'
 import { Icon } from '../parts/parts.tsx'
 import { useSortable } from '../parts/sortable.ts'
 import type { EngineData } from '../state/engine-state.ts'
+import { decisionBoxOf } from './lead.ts'
 import {
   DEFAULT_VIEW,
-  decisionBox,
   type Grouping,
   isDefaultView,
   isRunning,
@@ -106,10 +106,10 @@ export function Sidebar({
   const [kept, setKept] = useState(readView)
   const [viewing, setViewing] = useState(false)
   const viewButton = useRef<HTMLButtonElement>(null)
-  const waiting = decisionBox(tasks)
+  const waiting = decisionBoxOf(tasks, data.chats, data.waiting)
   const view = viewOf(kept, data.projects)
   const byProject = view.group === 'project'
-  const projects = sidebarProjects(data.projects, tasks, view)
+  const projects = sidebarProjects(data.projects, tasks, view, data.chats)
   const groups = byProject ? [] : taskGroups(tasks, view)
   const filtered = data.projects.find(({ id }) => id === view.project) ?? null
   const keepView = (next: SidebarView) => {
@@ -205,7 +205,7 @@ export function Sidebar({
               Open
             </button>
           </div>
-          {waiting.map(({ workspace, chat }) => (
+          {waiting.map(({ task: { workspace, chat }, need, updatedAt }) => (
             <button
               key={workspace.id}
               type="button"
@@ -216,9 +216,9 @@ export function Sidebar({
               <span className={styles.boxText}>
                 <span className={styles.boxTop}>
                   <span className={styles.boxTask}>{chat.title}</span>
-                  <span className={styles.time}>{ago(chat.updatedAt)}</span>
+                  <span className={styles.time}>{ago(updatedAt)}</span>
                 </span>
-                <span className={styles.need}>{chat.waitingFor?.title}</span>
+                <span className={styles.need}>{need}</span>
               </span>
             </button>
           ))}
@@ -351,7 +351,7 @@ export function Sidebar({
 
 /** Sidebar / Project of the design, Expanded or Collapsed, with its tasks (Sidebar / Task). */
 function ProjectRows({
-  item: { project, tasks, count },
+  item: { project, tasks, members, count },
   open,
   selected,
   shown,
@@ -413,15 +413,42 @@ function ProjectRows({
       )}
       {open && tasks.length > 0 && (
         <div className={styles.tasks}>
-          {tasks.map((task) => (
-            <TaskRow
-              key={task.workspace.id}
-              task={task}
-              project={null}
-              selected={selected === task.workspace.id}
-              onRoute={onRoute}
-            />
-          ))}
+          {tasks.map((task) => {
+            const own = members.get(task.workspace.id) ?? []
+            return (
+              <div key={task.workspace.id} className={styles.taskAndMembers}>
+                <TaskRow
+                  task={task}
+                  project={null}
+                  selected={selected === task.workspace.id}
+                  waiting={
+                    own.filter(({ task: member }) => member.chat.status === 'waiting').length +
+                    (task.chat.status === 'waiting' ? 1 : 0)
+                  }
+                  onRoute={onRoute}
+                />
+                {own.length > 0 && (
+                  <div className={styles.members}>
+                    {own.map(({ task: member, number }) => (
+                      <button
+                        key={member.workspace.id}
+                        type="button"
+                        title={member.chat.title}
+                        className={`${styles.member} ${selected === member.workspace.id ? styles.selectedTask : ''}`}
+                        onClick={() => onRoute({ kind: 'task', workspaceId: member.workspace.id })}
+                      >
+                        <span className={`${styles.memberNumber} ${styles[memberTone(member)]}`}>{number}</span>
+                        <span className={styles.taskTitle}>{member.chat.title}</span>
+                        <span className={isRunning(member.chat) ? styles.running : styles.time}>
+                          {ago(member.chat.updatedAt)}
+                        </span>
+                      </button>
+                    ))}
+                  </div>
+                )}
+              </div>
+            )
+          })}
         </div>
       )}
     </div>
@@ -436,11 +463,14 @@ function TaskRow({
   task: { workspace, chat },
   project,
   selected,
+  waiting = 0,
   onRoute,
 }: {
   task: Task
   project: string | null
   selected: boolean
+  /** A main chat: how many questions wait in it and in its tasks. */
+  waiting?: number
   onRoute: (route: Route) => void
 }) {
   return (
@@ -457,9 +487,20 @@ function TaskRow({
         <span className={styles.taskTitle}>{chat.title}</span>
         {project && <span className={styles.taskProject}>{project}</span>}
       </span>
+      {waiting > 0 && <span className={styles.waitingCount}>{waiting}</span>}
       <span className={isRunning(chat) ? styles.running : styles.time}>{ago(chat.updatedAt)}</span>
     </button>
   )
+}
+
+/** The colour of the number of a task of a main chat: how it is now. */
+function memberTone(task: Task): 'waits' | 'works' | 'done' | 'failedMember' | 'idle' {
+  const { status } = task.chat
+  if (status === 'waiting') return 'waits'
+  if (status === 'running') return 'works'
+  if (status === 'finished') return 'done'
+  if (status === 'failed') return 'failedMember'
+  return 'idle'
 }
 
 /**

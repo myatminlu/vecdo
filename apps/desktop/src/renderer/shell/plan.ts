@@ -1,5 +1,6 @@
 import { ago, type Chat, type GithubRepo, type Project, searchWords, type Workspace } from '@vecdo/protocol'
 import { dayLabel } from '../decisions/plan.ts'
+import { leadOf, type Member, membersByLead } from './lead.ts'
 
 // What the sidebar shows, from the data of the engine. No React here, so that tests can check it.
 
@@ -53,15 +54,15 @@ export function recentProjects(projects: Project[]): Project[] {
   return projects.toSorted((a, b) => (b.usedAt ?? 0) - (a.usedAt ?? 0) || b.createdAt - a.createdAt)
 }
 
-/** A task that waits for the user leaves its project for the Decision Box, until it is answered. Newest first. */
-export function decisionBox(tasks: Task[]): Task[] {
-  return tasks.filter(({ chat }) => chat.status === 'waiting').toSorted((a, b) => b.chat.updatedAt - a.chat.updatedAt)
-}
-
 export interface SidebarProject {
   project: Project
-  /** Its tasks that do not wait for the user, the one that did something last first. */
+  /**
+   * Its tasks that do not wait for the user, the one that did something last first. A main chat stays here also while
+   * it waits, with the tasks it split off under it, which are not here by themselves.
+   */
   tasks: Task[]
+  /** The tasks of each main chat among them, by its workspace, numbered in the order they were made. */
+  members: ReadonlyMap<string, Member[]>
   /** All its tasks, also those in the Decision Box. */
   count: number
 }
@@ -144,15 +145,23 @@ export function sidebarProjects(
   projects: Project[],
   tasks: Task[],
   view: SidebarView = DEFAULT_VIEW,
+  chats: Chat[] = [],
 ): SidebarProject[] {
   const shown = view.project ? projects.filter(({ id }) => id === view.project) : projects
+  const byLead = membersByLead(tasks, chats)
+  // A task of a main chat that is there sits under it; one whose main chat is gone stands by itself.
+  const isMember = (task: Task) => {
+    const lead = leadOf(task, chats)
+    return lead !== null && tasks.some(({ workspace }) => workspace.id === lead)
+  }
   return orderedProjects(shown, view).map((project) => {
     const own = tasks.filter(({ workspace }) => workspace.projectId === project.id)
     return {
       project,
       tasks: own
-        .filter(({ chat }) => chat.status !== 'waiting')
+        .filter((task) => !isMember(task) && (task.chat.status !== 'waiting' || byLead.has(task.workspace.id)))
         .toSorted((a, b) => b.chat.updatedAt - a.chat.updatedAt),
+      members: new Map([...byLead].filter(([lead]) => own.some(({ workspace }) => workspace.id === lead))),
       count: own.length,
     }
   })

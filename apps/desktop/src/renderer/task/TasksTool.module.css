@@ -1,0 +1,173 @@
+/* The tab Tasks of the tool panel in a main chat. */
+.tool {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 4px 12px 12px;
+  overflow-y: auto;
+}
+
+.heading {
+  composes: meta quiet from "../type.module.css";
+  padding: 0 2px;
+}
+
+.later {
+  margin-top: 8px;
+}
+
+.none {
+  composes: meta quiet from "../type.module.css";
+  padding: 0 2px;
+}
+
+.card {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 10px 12px;
+  border: 1px solid var(--line-soft);
+  border-radius: 12px;
+  background: var(--bg-raised);
+}
+
+/* A task that waits for the user. */
+.asks {
+  border-color: var(--line-waiting);
+}
+
+.top {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.number {
+  composes: code from "../type.module.css";
+  flex: none;
+  display: grid;
+  place-items: center;
+  min-width: 20px;
+  height: 20px;
+  padding: 0 5px;
+  border-radius: 6px;
+  background: var(--bg-control);
+  color: var(--text-soft);
+  font-weight: 600;
+  font-size: 11px;
+}
+
+.title {
+  composes: uiMedium main cut from "../type.module.css";
+  flex: 1;
+  min-width: 0;
+}
+
+.state {
+  composes: meta quiet from "../type.module.css";
+  flex: none;
+}
+
+.waiting {
+  color: var(--status-waiting);
+}
+
+.running {
+  color: var(--status-running);
+}
+
+.done {
+  color: var(--status-done);
+}
+
+.failed {
+  color: var(--status-danger);
+}
+
+.number.waiting {
+  background: color-mix(in srgb, var(--status-waiting) 16%, transparent);
+}
+
+.number.running {
+  background: color-mix(in srgb, var(--status-running) 16%, transparent);
+}
+
+.number.done {
+  background: color-mix(in srgb, var(--status-done) 14%, transparent);
+}
+
+.number.failed {
+  background: color-mix(in srgb, var(--status-danger) 14%, transparent);
+}
+
+.now {
+  composes: meta soft from "../type.module.css";
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+
+.actions {
+  display: flex;
+  gap: 6px;
+  margin-top: 4px;
+}
+
+.action,
+.answer {
+  composes: meta from "../type.module.css";
+  height: 24px;
+  padding: 0 9px;
+  border: none;
+  border-radius: 7px;
+  background: var(--bg-control);
+  color: var(--text-soft);
+  font-weight: 500;
+}
+
+.action:hover {
+  background: var(--line-card);
+  color: var(--text-main);
+}
+
+.answer {
+  background: color-mix(in srgb, var(--status-waiting) 16%, transparent);
+  color: var(--status-waiting);
+}
+
+.answer:hover {
+  background: color-mix(in srgb, var(--status-waiting) 24%, transparent);
+}
+
+.plan {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  min-width: 0;
+  padding: 7px 8px;
+  border: none;
+  border-radius: 8px;
+  background: transparent;
+  text-align: left;
+}
+
+.plan:hover {
+  background: var(--bg-control);
+}
+
+.planTitle {
+  composes: ui main cut from "../type.module.css";
+  flex: 1;
+  min-width: 0;
+}
+
+.planFrom {
+  composes: meta quiet from "../type.module.css";
+  flex: none;
+  white-space: nowrap;
+}

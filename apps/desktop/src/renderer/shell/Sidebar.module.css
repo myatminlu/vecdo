@@ -527,3 +527,77 @@
   padding: 0;
   border-radius: 6px;
 }
+
+/* A main chat with the tasks it split off under it, numbered in the order they were made. */
+.taskAndMembers {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+
+.members {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  margin-left: 11px;
+  padding-left: 8px;
+  border-left: 1px solid var(--line-card);
+}
+
+.member {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  height: 28px;
+  padding: 0 10px 0 6px;
+  border-radius: var(--radius-small);
+}
+
+.memberNumber {
+  composes: code soft from "../type.module.css";
+  flex: none;
+  display: grid;
+  place-items: center;
+  min-width: 18px;
+  height: 18px;
+  padding: 0 4px;
+  border-radius: 5px;
+  background: var(--bg-control);
+  font-weight: 600;
+  font-size: 10px;
+}
+
+.waits {
+  background: color-mix(in srgb, var(--status-waiting) 16%, transparent);
+  color: var(--status-waiting);
+}
+
+.works {
+  background: color-mix(in srgb, var(--status-running) 16%, transparent);
+  color: var(--status-running);
+}
+
+.done {
+  background: color-mix(in srgb, var(--status-done) 14%, transparent);
+  color: var(--status-done);
+}
+
+.failedMember {
+  background: color-mix(in srgb, var(--status-danger) 14%, transparent);
+  color: var(--status-danger);
+}
+
+.idle {
+  color: var(--text-quiet);
+}
+
+/* How many questions wait in a main chat and in its tasks. */
+.waitingCount {
+  flex: none;
+  padding: 0 6px;
+  border-radius: 9px;
+  background: color-mix(in srgb, var(--status-waiting) 14%, transparent);
+  color: var(--status-waiting);
+  font: 500 11px / 18px var(--font-ui);
+}
