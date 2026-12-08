@@ -62,13 +62,18 @@ export type Attachment = z.infer<typeof Attachment>
 
 // ---- Events ----
 
-/** How much a model thinks. More is better, and uses up a plan faster. */
-export const Effort = z.enum(['low', 'medium', 'high', 'xhigh', 'max'])
+/**
+ * How much a model thinks. More is better, and uses up a plan faster. `ultracode`: Claude Code's own, where the model
+ * plans a big task and many agents work on its parts together, each at extra high. Only the user turns it on.
+ */
+export const Effort = z.enum(['low', 'medium', 'high', 'xhigh', 'max', 'ultracode'])
 export type Effort = z.infer<typeof Effort>
 
-/** The levels among words that a CLI reports, in its order. Unknown words are left out. */
+/** The levels among words that a CLI reports, in its order. Unknown words are left out, and so is `ultracode`. */
 export const efforts = (words: unknown): Effort[] =>
-  Array.isArray(words) ? words.filter((word): word is Effort => Effort.safeParse(word).success) : []
+  Array.isArray(words)
+    ? words.filter((word): word is Effort => word !== 'ultracode' && Effort.safeParse(word).success)
+    : []
 
 export const EFFORT_NAMES: Record<Effort, string> = {
   low: 'Low',
@@ -76,6 +81,7 @@ export const EFFORT_NAMES: Record<Effort, string> = {
   high: 'High',
   xhigh: 'Extra high',
   max: 'Max',
+  ultracode: 'Ultracode',
 }
 
 export const ToolKind = z.enum(['command', 'read', 'edit', 'search', 'web', 'other'])
@@ -334,6 +340,8 @@ export const Model = z.object({
   efforts: z.array(Effort).default([]),
   /** `null` when the CLI does not say. */
   defaultEffort: Effort.nullable().default(null),
+  /** The CLI counts it among its older models, which a menu shows after the others. */
+  older: z.boolean().optional(),
 })
 export type Model = z.infer<typeof Model>
 
@@ -924,6 +932,10 @@ export const FileEntry = z.object({
 })
 export type FileEntry = z.infer<typeof FileEntry>
 
+/** A file or folder of a task or a project, by its path in it, for "@" in a message. */
+export const FoundPath = z.object({ path: z.string(), kind: z.enum(['file', 'folder']) })
+export type FoundPath = z.infer<typeof FoundPath>
+
 /** A file that a task has changed, compared with the commit it started from. */
 export const FileChange = z.object({
   path: z.string(),
@@ -1358,6 +1370,14 @@ export const methods = {
   'workspace.files': {
     params: z.object({ id: Id, path: TaskPath.optional(), repository: z.string().optional() }),
     result: z.array(FileEntry),
+  },
+  /**
+   * Files and folders whose paths fit what the user typed after "@" in a message, the best first, at most 50: of the
+   * task, as it is now, or of the folder of the project before it has a task. Never what `.gitignore` leaves out.
+   */
+  'files.find': {
+    params: z.object({ projectId: Id, workspaceId: Id.optional(), query: z.string().max(200) }),
+    result: z.array(FoundPath),
   },
   /**
    * The text of one file of a task as it is now, `null` for a file that is not text. A very long one is cut. Only what

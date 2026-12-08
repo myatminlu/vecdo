@@ -42,6 +42,10 @@ const answers = {
       { value: 'haiku', resolvedModel: 'claude-haiku-5-5', displayName: 'Haiku 5.5' },
     ],
   }),
+  // Ultracode is on for the login unless its folder says otherwise, like with an older CLI.
+  get_settings: () => ({
+    applied: { model: 'claude-opus-5-5', ultracodeAvailable: !home.endsWith('-no-ultracode') },
+  }),
   get_usage: () => {
     // Outside the data guard the CLI can save a renewed login, unless the login is gone.
     if (!existsSync(join(home, 'stays-expired'))) rmSync(join(home, 'token-expired'), { force: true })
@@ -216,7 +220,7 @@ for await (const line of createInterface({ input: process.stdin })) {
   } else if (request.startsWith('steps ')) {
     steps(Number(request.slice(6)))
   } else if (request === 'effort') {
-    text(option('--effort') ?? 'none')
+    text(`${option('--effort') ?? 'none'}${settings.ultracode ? ' with ultracode' : ''}`)
     end('ok')
   } else if (request.startsWith('write ')) {
     writeFileSync(join(process.cwd(), request.slice(6)), 'written\n')

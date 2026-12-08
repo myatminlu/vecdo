@@ -418,6 +418,20 @@ export class Workspaces {
     return this.#treeOf(this.#part(workspaceId, repository))
   }
 
+  /** Every file of the task's own folder as it is now, by its path in it, without what .gitignore leaves out. */
+  async paths(workspaceId: string): Promise<string[]> {
+    const part = this.#part(workspaceId)
+    const tree = await this.#treeOf(part)
+    const { stdout } = await exec(
+      'git',
+      [...UNGUARDED_GIT, '-C', part.path, 'ls-tree', '-r', '-z', '--name-only', tree],
+      {
+        maxBuffer: 256 * 1024 * 1024,
+      },
+    )
+    return stdout.split('\0').filter(Boolean)
+  }
+
   /** The trees of all folders of the task. */
   async trees(workspaceId: string): Promise<Trees> {
     const trees: Trees = new Map()

@@ -548,7 +548,7 @@ test.each([
 })
 
 test.each([
-  ['claude', 'opus', ['low', 'medium', 'high', 'xhigh', 'max'], null, 'none'],
+  ['claude', 'opus', ['low', 'medium', 'high', 'xhigh', 'max', 'ultracode'], null, 'none'],
   ['codex', 'gpt-6.2-sol', ['low', 'medium', 'xhigh'], 'medium', 'medium'],
 ] as const)(
   '%s: the effort levels come from the CLI, and the chosen one is used',
@@ -567,6 +567,8 @@ test.each([
     }
     const chosen = await say('xhigh')
     expect(chosen.text).toBe('xhigh')
+    // Ultracode is a setting of the session in Claude Code, at extra high.
+    if (levels.includes('ultracode' as never)) expect((await say('ultracode')).text).toBe('xhigh with ultracode')
     expect(events.find((e) => e.turnId === chosen.id)?.event).toMatchObject({ type: 'turn.started', effort: 'xhigh' })
     expect((await say(null)).text).toBe(without) // Codex would keep the last one otherwise
     const [last] = (await client.request('chat.list', {})).map((c) => c.lastTurn)
@@ -576,6 +578,15 @@ test.each([
       await expect(client.request('turn.start', turn)).rejects.toThrow('has no effort "high"')
   },
 )
+
+test('claude: ultracode only where its CLI runs it, and an agent cannot choose it for a task', async () => {
+  const { client, account, chat } = await setup()
+  const id = await account('claude', 'no-ultracode')
+  const { info } = await client.request('account.check', { id })
+  expect(info?.models.find((m) => m.id === 'opus')?.efforts).toEqual(['low', 'medium', 'high', 'xhigh', 'max'])
+  const turn = { id: randomUUID(), chatId: chat.id, accountId: id, model: 'opus', text: 'a' }
+  await expect(client.request('turn.start', { ...turn, effort: 'ultracode' })).rejects.toThrow('no effort "ultracode"')
+})
 
 test.each(['claude', 'codex'] as const)('%s: signing in happens in the CLI', async (family) => {
   const { client, account, say } = await setup()

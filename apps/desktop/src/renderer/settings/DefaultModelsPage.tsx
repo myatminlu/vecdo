@@ -2,10 +2,11 @@ import { EFFORT_NAMES, FAMILY_NAMES, MENU_MODELS, type Settings } from '@vecdo/p
 import { useState } from 'react'
 import iconCheck from '../assets/icon-check-16.svg'
 import iconRemove from '../assets/icon-close-12.svg'
-import { effortFor, type ModelChoice, modelChoices, moved, shortcutOf } from '../composer/choice.ts'
+import { effortFor, type ModelChoice, modelChoices, shortcutOf } from '../composer/choice.ts'
 import { rememberedEffort } from '../composer/efforts.ts'
 import { MODEL_LOGOS } from '../composer/ModelMenu.tsx'
 import { Icon } from '../parts/parts.tsx'
+import { useSortable } from '../parts/sortable.ts'
 import type { EngineData, EngineState } from '../state/engine-state.ts'
 import styles from './DefaultModelsPage.module.css'
 import page from './page.module.css'
@@ -19,7 +20,6 @@ const messageOf = (error: unknown) => (error instanceof Error ? error.message : 
  */
 export function DefaultModelsPage({ state, data }: { state: EngineState; data: EngineData }) {
   const [problem, setProblem] = useState<string | null>(null)
-  const [drag, setDrag] = useState<{ from: number; over: number } | null>(null)
   const settings = data.settings as Settings
   const models = modelChoices(data.accounts, settings.modelOrder)
   const chosen = settings.menuModels.flatMap((key) => models.find((model) => model.key === key) ?? [])
@@ -32,11 +32,9 @@ export function DefaultModelsPage({ state, data }: { state: EngineState; data: E
     if (chosen.includes(model)) save(chosen.filter((each) => each !== model).map(({ key }) => key))
     else if (!full) save([...chosen.map(({ key }) => key), model.key])
   }
-  // While a card is dragged, the others make room where it would land.
-  const shown =
-    drag && drag.from !== drag.over
-      ? moved(chosen, drag.from, drag.over).flatMap((key) => chosen.find((model) => model.key === key) ?? [])
-      : chosen
+  // While a card is dragged, the others glide out of the way where it would land.
+  const sortable = useSortable({ axis: 'x', keys: chosen.map(({ key }) => key), onMove: (order) => save(order) })
+  const shown = sortable.order.flatMap((key) => chosen.find((model) => model.key === key) ?? [])
   const families = [...new Set(models.map(({ family }) => family))]
 
   return (
@@ -63,24 +61,10 @@ export function DefaultModelsPage({ state, data }: { state: EngineState; data: E
             return (
               <li
                 key={model.key}
-                className={styles.card}
-                draggable
+                {...sortable.item(model.key)}
+                {...sortable.handle(model.key)}
+                className={`${styles.card} ${sortable.isDragged(model.key) ? styles.dragged : ''}`}
                 title="Drag to change the order"
-                onDragStart={(event) => {
-                  event.dataTransfer.effectAllowed = 'move'
-                  setDrag({ from: index, over: index })
-                }}
-                onDragOver={(event) => {
-                  if (!drag || index >= chosen.length) return
-                  event.preventDefault()
-                  if (drag.over !== index) setDrag({ ...drag, over: index })
-                }}
-                onDrop={(event) => {
-                  event.preventDefault()
-                  if (drag && drag.from !== drag.over) save(moved(chosen, drag.from, drag.over))
-                  setDrag(null)
-                }}
-                onDragEnd={() => setDrag(null)}
               >
                 <div className={styles.cardTop}>
                   {MODEL_LOGOS[model.family] ? (

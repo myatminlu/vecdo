@@ -4,6 +4,7 @@ import {
   type Family,
   LOW_LEFT,
   loginsByLeft,
+  MENU_MODELS,
   type Model,
   modelKey,
   newTaskModel,
@@ -55,7 +56,10 @@ export interface ModelChoice {
 
 const FAMILIES: Family[] = ['claude', 'codex', 'antigravity', 'echo']
 
-/** Every model that the accounts offer, in the order the user gave them, then the others as the CLIs list them. */
+/**
+ * Every model that the accounts offer, in the order the user gave them, then the others: the usual model of each agent
+ * first, then as the CLIs list them.
+ */
 export function modelChoices(accounts: Account[], order: string[]): ModelChoice[] {
   const found = new Map<string, ModelChoice>()
   for (const family of FAMILIES) {
@@ -67,16 +71,16 @@ export function modelChoices(accounts: Account[], order: string[]): ModelChoice[
       }
     }
   }
-  const place = (key: string) => {
+  const place = ({ key, model }: ModelChoice) => {
     const at = order.indexOf(key)
-    return at === -1 ? Number.MAX_SAFE_INTEGER : at
+    return at !== -1 ? at : model.isDefault ? order.length : order.length + 1
   }
-  return [...found.values()].toSorted((a, b) => place(a.key) - place(b.key))
+  return [...found.values()].toSorted((a, b) => place(a) - place(b))
 }
 
 /**
- * The models the menu shows and those under "More models": the ones the user chose for it, in their order, with the one
- * in use when it is not among them. All of them when none were chosen.
+ * The models the menu shows, and the others: the ones the user chose for it, in their order, with the one in use when it
+ * is not among them. Before the user has chosen, the first `MENU_MODELS` of all, so that the menu stays short.
  */
 export function menuOf(
   models: ModelChoice[],
@@ -84,8 +88,8 @@ export function menuOf(
   current: ModelChoice | undefined,
 ): { main: ModelChoice[]; more: ModelChoice[] } {
   const picked = chosen.flatMap((key) => models.find((m) => m.key === key) ?? [])
-  if (picked.length === 0) return { main: models, more: [] }
-  const main = current && !picked.includes(current) ? [...picked, current] : picked
+  const first = picked.length > 0 ? picked : models.slice(0, MENU_MODELS)
+  const main = current && !first.includes(current) ? [...first, current] : first
   return { main, more: models.filter((model) => !main.includes(model)) }
 }
 
@@ -109,6 +113,12 @@ const offers = (account: Account, choice: ModelChoice) =>
   account.family === choice.family &&
   account.removedAt === null &&
   (account.info?.models.some((m) => m.id === choice.model.id) ?? account.kind === 'key')
+
+/** The models an account runs, for Menu / Model: those its CLI counts among the older ones last. */
+export function modelsOfAccount(account: Account, models: ModelChoice[]): ModelChoice[] {
+  const able = models.filter((model) => offers(account, model))
+  return [...able.filter(({ model }) => !model.older), ...able.filter(({ model }) => model.older)]
+}
 
 /** Every account for the menu of accounts: the logins of each agent, then all API keys. */
 export function accountGroups(accounts: Account[]): { family: Family | 'keys'; accounts: Account[] }[] {

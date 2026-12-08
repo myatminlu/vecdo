@@ -123,7 +123,7 @@ export const turns = sqliteTable(
       .notNull()
       .references(() => accounts.id),
     model: text().notNull(),
-    effort: text({ enum: ['low', 'medium', 'high', 'xhigh', 'max'] }),
+    effort: text({ enum: ['low', 'medium', 'high', 'xhigh', 'max', 'ultracode'] }),
     text: text().notNull(),
     /** The lines of a file that the message is about. */
     about: text({ mode: 'json' }).$type<About>(),

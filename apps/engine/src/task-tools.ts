@@ -19,6 +19,9 @@ import type { Runner } from './runner.ts'
 import type { Store } from './store.ts'
 import type { Workspaces } from './workspaces.ts'
 
+/** What an agent may choose for a task it starts. Ultracode starts many agents, so only the user turns it on. */
+const AGENT_EFFORTS = Effort.options.filter((effort) => effort !== 'ultracode')
+
 /** The turn that uses a tool, and its project. */
 export interface Caller {
   turn: Turn
@@ -60,7 +63,7 @@ const DEFINED: (Omit<Tool, 'description'> & { name: keyof typeof TASK_TOOLS })[]
         project: words('The name or id of the project. Without it, the one of this task'),
         account: words('The name or id of the account that works on it. Without it, the one of this task'),
         model: words('The id of the model. Without it, the one of this task, or the default of the account'),
-        effort: { type: 'string', enum: Effort.options },
+        effort: { type: 'string', enum: AGENT_EFFORTS },
         from: words('The branch its own branch starts from. Without it, the branch the project is on'),
       },
       required: ['task'],
@@ -122,7 +125,8 @@ class Refused extends Error {}
 const parseEffort = (text: string): Effort | null => {
   if (!text) return null
   const effort = Effort.safeParse(text.toLowerCase())
-  if (!effort.success) throw new Refused(`The effort is one of: ${Effort.options.join(', ')}`)
+  if (!effort.success || effort.data === 'ultracode')
+    throw new Refused(`The effort is one of: ${AGENT_EFFORTS.join(', ')}`)
   return effort.data
 }
 

@@ -18,6 +18,7 @@ import { codeOf } from './code.ts'
 import { Context } from './context.ts'
 import { Decider } from './decider.ts'
 import { Decisions } from './decisions.ts'
+import { FileFinder } from './find-files.ts'
 import { GitHub } from './github.ts'
 import { type Awake, GoingOn, systemAwake } from './going-on.ts'
 import { type Guard, hostGuard } from './guard.ts'
@@ -251,6 +252,7 @@ export async function startEngine(
     ...{ addAccount, changeAccount, removeAccount, separateAccount },
     service: options.service ?? noService,
     github: new GitHub(options.githubCommand),
+    finder: new FileFinder(store, workspaces),
   }
   const server = await startServer(parts, token)
   const info: EngineInfo = { url: server.url, token, pid: process.pid, code: codeOf() }

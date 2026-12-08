@@ -12,6 +12,7 @@ import { type Draft, draftsOf, FILES_ONLY, uploadsOf } from '../composer/attachm
 import { Composer } from '../composer/Composer.tsx'
 import { type Picked, pickedOf, resolvePicked, startChoice } from '../composer/choice.ts'
 import { type Command, ownCommand } from '../composer/commands.ts'
+import { useMentions } from '../composer/useMentions.ts'
 import { bridge } from '../engine.ts'
 import { Menu, type MenuSection } from '../parts/Menu.tsx'
 import { Icon } from '../parts/parts.tsx'
@@ -89,6 +90,7 @@ export function NewConversation({
 
   useEffect(() => setChosen(projectId), [projectId])
   const project = defaultProject(data.projects, chosen)
+  const mentions = useMentions(client, project?.id ?? null, null, data.settings?.skillsOff)
 
   // Another folder, branch or repository to change is another task.
   // biome-ignore lint/correctness/useExhaustiveDependencies: these are what make it another task
@@ -254,6 +256,7 @@ export function NewConversation({
       text={text}
       onText={setText}
       placeholder="Describe a task"
+      mentions={mentions}
       account={account}
       model={account && choice ? modelName(account, choice.model) : null}
       effort={choice?.effort ? EFFORT_NAMES[choice.effort] : null}

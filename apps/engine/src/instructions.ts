@@ -200,6 +200,23 @@ export const aboutLines = ({ path, from, to, repository }: About) => {
 export const askedAbout = ({ text, about }: Pick<Turn, 'text' | 'about'>) =>
   about ? `The user has selected ${aboutLines(about)}, numbered as the file is now, and writes:\n\n${text}` : text
 
+/**
+ * The skills and MCP servers that the user names in a message with "/" and "@", like in Claude Code and Codex, said to
+ * every agent in the same way, since not every CLI knows them by these signs. Files and folders with "@" are paths in
+ * the folder of the task, which every agent can read.
+ */
+export function mentionsIn(text: string, skills: { name: string; path: string }[], servers: string[]): string {
+  const said = new Set([...text.matchAll(/(?:^|\s)([/@][\w.:-]+)/g)].map(([, word]) => word?.replace(/[.:]+$/, '')))
+  const named = skills.filter(({ name }) => said.has(`/${name}`))
+  const tools = servers.filter((name) => said.has(`@${name}`))
+  if (named.length === 0 && tools.length === 0) return ''
+  const lines = [
+    ...named.map(({ name, path }) => `- The skill "${name}": read ${path}/SKILL.md first, and follow it.`),
+    ...tools.map((name) => `- The tools of the MCP server "${name}".`),
+  ]
+  return `\n\nThe user names these in the message, to be used for it:\n${lines.join('\n')}`
+}
+
 const numbered = (texts: string[]) =>
   texts.length === 1 ? (texts[0] ?? '') : texts.map((text, n) => `${n + 1}. ${text}`).join('\n\n')
 

@@ -104,6 +104,30 @@
   display: grid;
   place-items: center;
   cursor: grab;
+  touch-action: none;
+}
+
+/* The row that is dragged lifts above the others, which glide out of its way. */
+.dragged,
+.dragged:hover {
+  background: var(--bg-control);
+  box-shadow: 0 8px 20px rgb(0 0 0 / 0.45);
+}
+
+/* A menu next to the main one with many rows: at most so tall, and only its rows scroll, under its search. */
+.tall {
+  overflow: hidden;
+}
+
+.sideRows {
+  flex: 1;
+  min-height: 0;
+  padding-top: 6px;
+  overflow-y: auto;
+}
+
+.side > .sideRows:first-child {
+  padding-top: 0;
 }
 
 .noLogo {
