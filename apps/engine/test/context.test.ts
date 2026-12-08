@@ -3,7 +3,7 @@ import { randomUUID } from 'node:crypto'
 import { existsSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import type { EngineClient } from '@vecdo/client'
-import { type AgentEvent, CONTINUE, type TurnEvent } from '@vecdo/protocol'
+import { type AgentEvent, CONTINUE, readStatus, STATUS_KINDS, type TurnEvent } from '@vecdo/protocol'
 import { expect, onTestFinished, test, vi } from 'vitest'
 import type { AgentAdapter, TurnInput } from '../src/adapter.ts'
 import { echoAdapter } from '../src/adapters/echo.ts'
@@ -414,12 +414,15 @@ test('a project can be named after its product, and keeps its rules and notes', 
   })
 })
 
-test('every final answer ends with where the task stands, which the rules of the user can change', async () => {
+test('every final answer ends with where the task stands, as a status block, which the rules of the user can change', async () => {
   const { task } = await setup()
   const { say } = await task('Login')
   const { instructions } = (await say('a')).input
-  const headings = ['1. Done:', '2. Still running:', '3. Left:', '4. Your decision:', '5. Good to know:']
-  for (const heading of headings) expect(instructions).toContain(heading)
+  // The example of the block is a status that Vecdo reads, with every kind in its order.
+  const example = /```vecdo-status\n([\s\S]*?)\n```/.exec(instructions)?.[1] ?? ''
+  expect(readStatus(example)?.map(({ kind }) => kind)).toEqual(['done', 'left', 'decide'])
+  for (const kind of STATUS_KINDS) expect(instructions).toContain(`- ${kind}: `)
+  expect(instructions).toContain('in the language the user writes in')
   expect(instructions).toContain('never write that you are waiting for something')
   // Before the rules of the user, which come last and win.
   expect(instructions.indexOf('# The end of your answer')).toBeLessThan(instructions.indexOf('# Rules of the user'))

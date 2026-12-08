@@ -18,6 +18,11 @@
   --status-running: #7fa7f8;
   --status-done: #4cc38a;
   --status-danger: #f2716b;
+  /* The kinds of points of a status at the end of an answer, besides done and the quiet grey of what is left. */
+  --status-progress: #e8c547;
+  --status-decide: #f97316;
+  --status-info: #7fa7f8;
+  --status-other: #e879c6;
   --diff-added: #11231b;
   --diff-removed: #2a1618;
   --agent-claude: #e5906e;

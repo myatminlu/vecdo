@@ -1,8 +1,17 @@
 import { Container, Markdown, Spacer, Text } from '@earendil-works/pi-tui'
-import { type ChatEvent, EFFORT_NAMES, type Effort, goesOnAt, type TurnEvent } from '@vecdo/protocol'
+import {
+  type ChatEvent,
+  EFFORT_NAMES,
+  type Effort,
+  findStatus,
+  goesOnAt,
+  shownSoFar,
+  type TurnEvent,
+} from '@vecdo/protocol'
 import { describeAbout, dollars, lastLines, VERBS } from '../print.ts'
+import { STATUS_COLOURS, statusText } from '../status.ts'
 import { Lines, spokenText } from './parts.ts'
-import { amber, blue, bold, green, markdownTheme, quiet, red } from './theme.ts'
+import { amber, blue, bold, colored, green, markdownTheme, quiet, red } from './theme.ts'
 
 /**
  * What was said and done. New things are only added at the end, because what has left the screen belongs to the
@@ -10,7 +19,8 @@ import { amber, blue, bold, green, markdownTheme, quiet, red } from './theme.ts'
  */
 export class Transcript extends Container {
   readonly #accountName: (id: string) => string
-  #text: { component: Markdown; text: string } | null = null
+  /** What the agent says now, and the checklist of its status once that is whole. */
+  #text: { component: Markdown; text: string; status: Text | null } | null = null
   #last: 'tool' | 'other' = 'other'
   readonly #tools = new Map<string, string>()
   readonly #questions = new Map<string, string>()
@@ -55,7 +65,10 @@ export class Transcript extends Container {
   }
 
   show({ event, at }: Pick<ChatEvent, 'event' | 'at'>): void {
-    if (event.type !== 'text.delta') this.#text = null
+    if (event.type !== 'text.delta' && this.#text) {
+      this.#showText(true)
+      this.#text = null
+    }
     switch (event.type) {
       case 'turn.started': {
         this.#startedAt = at
@@ -71,10 +84,11 @@ export class Transcript extends Container {
       case 'text.delta':
         if (this.#text) {
           this.#text.text += event.text
-          this.#text.component.setText(this.#text.text)
+          this.#showText(false)
         } else if (event.text.trim()) {
-          this.#text = { component: new Markdown(event.text, 2, 0, markdownTheme), text: event.text }
+          this.#text = { component: new Markdown('', 2, 0, markdownTheme), text: event.text, status: null }
           this.#add(this.#text.component)
+          this.#showText(false)
         }
         break
       case 'tool.started': {
@@ -187,6 +201,27 @@ export class Transcript extends Container {
     this.#last = 'tool'
   }
 
+  /**
+   * What the agent says, as Markdown, with its status as a checklist in colour under it once the block is whole. Until
+   * then the block is held back; when it ends and cannot be read, it is shown as it was written.
+   */
+  #showText(ended: boolean): void {
+    const said = this.#text
+    if (!said) return
+    const found = findStatus(said.text)
+    if (found?.end != null && found.status) {
+      said.component.setText(`${said.text.slice(0, found.start)}${said.text.slice(found.end)}`.trimEnd())
+      const rows = statusText(found.status, (kind, words) => STATUS_PAINT[kind](words))
+      if (said.status) said.status.setText(rows)
+      else {
+        said.status = new Text(rows, 2, 0)
+        this.#add(said.status)
+      }
+      return
+    }
+    said.component.setText(ended ? said.text : said.text.slice(0, shownSoFar(said.text)))
+  }
+
   #add(component: Text | Markdown | Lines): void {
     this.addChild(new Spacer(1))
     this.addChild(component)
@@ -198,3 +233,8 @@ export function duration(ms: number): string {
   const seconds = Math.max(0, Math.round(ms / 1_000))
   return seconds < 60 ? `${seconds}s` : `${Math.floor(seconds / 60)}m ${seconds % 60}s`
 }
+
+/** The colours of the kinds of a status, the same as in the app. */
+const STATUS_PAINT = Object.fromEntries(
+  Object.entries(STATUS_COLOURS).map(([kind, colour]) => [kind, colored(colour)]),
+) as Record<keyof typeof STATUS_COLOURS, (text: string) => string>

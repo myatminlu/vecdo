@@ -1,0 +1,47 @@
+import { expect, test } from 'vitest'
+import { findStatus, readStatus, STATUS_TITLES, shownSoFar } from '../src/index.ts'
+
+// Where a task stands, at the end of an answer: a block the agent sorts itself, which clients draw as a checklist.
+
+const status = {
+  done: { title: 'ဘာတွေပြီးသွားပြီလဲ', items: ['Login page', '  '] },
+  running: { title: 'ဘာတွေလုပ်နေလဲ', items: [] },
+  decide: { title: 'ဘာတွေဆုံးဖြတ်ပေးရမလဲ', items: ['PR #12 ကို merge လုပ်မလား'] },
+  left: ['Password reset'],
+  know: { items: ['Login ၅ ကြိမ်မှားရင် ၁၅ မိနစ် ပိတ်တယ်'] },
+}
+
+test('a status is read in the order of the kinds, without the empty ones, in the words of the agent', () => {
+  expect(readStatus(JSON.stringify(status))).toEqual([
+    { kind: 'done', title: 'ဘာတွေပြီးသွားပြီလဲ', items: ['Login page'] },
+    { kind: 'left', title: STATUS_TITLES.left, items: ['Password reset'] },
+    { kind: 'decide', title: 'ဘာတွေဆုံးဖြတ်ပေးရမလဲ', items: ['PR #12 ကို merge လုပ်မလား'] },
+    { kind: 'know', title: STATUS_TITLES.know, items: ['Login ၅ ကြိမ်မှားရင် ၁၅ မိနစ် ပိတ်တယ်'] },
+  ])
+  expect(readStatus('{"done": {"items": [')).toBeNull() // still being written
+  expect(readStatus('{"name": "something else"}')).toBeNull()
+  expect(readStatus('[1, 2]')).toBeNull()
+  expect(readStatus('{"done": {"items": []}}')).toEqual([])
+})
+
+test('the block is found at the end of an answer, also while it is still being written', () => {
+  const block = `\`\`\`vecdo-status\n${JSON.stringify(status)}\n\`\`\``
+  const answer = `It works now.\n\n${block}\n`
+  expect(findStatus(answer)).toMatchObject({ start: answer.indexOf('```'), end: answer.length })
+  expect(findStatus(answer)?.status?.map(({ kind }) => kind)).toEqual(['done', 'left', 'decide', 'know'])
+  const half = answer.slice(0, answer.indexOf('"decide"'))
+  expect(findStatus(half)).toEqual({ start: answer.indexOf('```'), end: null, status: null })
+  expect(findStatus('A code block:\n```json\n{"done": []}\n```')).toBeNull()
+  // A block that cannot be read is found too, to be shown as it was written.
+  expect(findStatus('```vecdo-status\n{ not json\n```')).toEqual({ start: 0, end: 30, status: null })
+})
+
+test('streamed text waits where a status block begins, or may begin', () => {
+  expect(shownSoFar('It works now.\n')).toBe(14)
+  expect(shownSoFar('It works now.\n``')).toBe(14)
+  expect(shownSoFar('It works now.\n```vec')).toBe(14)
+  expect(shownSoFar('It works now.\n```vecdo-status\n{"done"')).toBe(14)
+  // Another block goes on as it comes.
+  expect(shownSoFar('Run:\n```bash\npnpm test')).toBe(22)
+  expect(shownSoFar('Costs 3 `x`')).toBe(11)
+})

@@ -1,9 +1,11 @@
+import { readStatus, STATUS_FENCE } from '@vecdo/protocol'
 import { isValidElement, type ReactNode, useState } from 'react'
 import ReactMarkdown, { type Components } from 'react-markdown'
 import remarkGfm from 'remark-gfm'
 import { bridge } from '../engine.ts'
 import styles from './Markdown.module.css'
 import { bareUrl, commandIn } from './markdown.ts'
+import { StatusCard, StatusComing } from './StatusCard.tsx'
 
 // What agents write is Markdown: all of it, with the tables, task lists and the rest of GitHub's Markdown, as the owner
 // asked on 2026-12-08. It is drawn with React elements only, never as HTML, so nothing an agent writes can run in the
@@ -96,15 +98,21 @@ function textOf(node: ReactNode): string {
 }
 
 /** How the parts of Markdown are drawn in the chat. */
-function componentsFor(onRun?: (command: string) => void): Components {
+function componentsFor(onRun?: (command: string) => void, onReply?: (point: string) => void): Components {
   return {
     // A block of code comes as <pre><code class="language-…">: drawn with Copy and Run.
     pre: ({ children }) => {
       const code = isValidElement<{ className?: string; children?: ReactNode }>(children) ? children.props : null
       const language = /language-(\S+)/.exec(code?.className ?? '')?.[1]?.toLowerCase() ?? ''
-      return (
-        <CodeBlock text={textOf(code?.children ?? children).replace(/\n$/, '')} language={language} onRun={onRun} />
-      )
+      const text = textOf(code?.children ?? children).replace(/\n$/, '')
+      // Where the task stands, which the agent ends its answer with: a checklist. Half written, it is not shown yet;
+      // whole but not a status, it is shown as it was written.
+      if (language === STATUS_FENCE) {
+        const status = readStatus(text)
+        if (status) return status.length > 0 ? <StatusCard status={status} onReply={onReply} /> : null
+        if (!text.trimEnd().endsWith('}')) return <StatusComing />
+      }
+      return <CodeBlock text={text} language={language} onRun={onRun} />
     },
     a: ({ href, children }) => {
       if (!href || !/^https?:\/\//i.test(href)) return <span>{children}</span>
@@ -146,11 +154,22 @@ function componentsFor(onRun?: (command: string) => void): Components {
   }
 }
 
-/** Text of an agent, drawn like the answers of the design. `onRun`: runs a command of a code block in the terminal. */
-export function Markdown({ text, onRun }: { text: string; onRun?: (command: string) => void }) {
+/**
+ * Text of an agent, drawn like the answers of the design. `onRun`: runs a command of a code block in the terminal.
+ * `onReply`: starts an answer to a point the user decides, from the status at the end.
+ */
+export function Markdown({
+  text,
+  onRun,
+  onReply,
+}: {
+  text: string
+  onRun?: (command: string) => void
+  onReply?: (point: string) => void
+}) {
   return (
     <div className={styles.text}>
-      <ReactMarkdown remarkPlugins={[remarkGfm]} components={componentsFor(onRun)} skipHtml>
+      <ReactMarkdown remarkPlugins={[remarkGfm]} components={componentsFor(onRun, onReply)} skipHtml>
         {text}
       </ReactMarkdown>
     </div>

@@ -13,6 +13,7 @@ import {
   FAMILY_NAMES,
   type FoundChat,
   type FoundProject,
+  findStatus,
   goesOnAt,
   type LimitWindow,
   LOW_LEFT,
@@ -24,10 +25,13 @@ import {
   runsOutAt,
   type Settings,
   type Skill,
+  type StatusKind,
+  shownSoFar,
   type TurnEvent,
   type Workspace,
 } from '@vecdo/protocol'
 import { readAnswer } from './answer.ts'
+import { STATUS_COLOURS, statusText, trueColour } from './status.ts'
 import { taskName } from './tasks.ts'
 
 export const dim = (text: string) => styleText('dim', text)
@@ -425,6 +429,10 @@ export const VERBS = { command: 'Run', read: 'Read', edit: 'Edit', search: 'Sear
 export class Transcript {
   readonly #accounts: Map<string, Account>
   #midLine = false
+  /** What the agent says now, how much of it is shown, and whether its status is shown already. */
+  #said = ''
+  #printed = 0
+  #statusShown = false
   #cost = 0
   readonly #titles = new Map<string, string>()
 
@@ -433,6 +441,7 @@ export class Transcript {
   }
 
   show({ event }: ChatEvent): void {
+    if (event.type !== 'text.delta') this.#endSaid()
     switch (event.type) {
       case 'cost':
         this.#cost += event.usd
@@ -444,8 +453,8 @@ export class Transcript {
         )
         break
       case 'text.delta':
-        process.stdout.write(event.text)
-        this.#midLine = !event.text.endsWith('\n')
+        this.#said += event.text
+        this.#showSaid(false)
         break
       case 'tool.started': {
         const title = `${VERBS[event.kind]} ${event.title.split('\n')[0]}`.slice(0, 150)
@@ -499,6 +508,42 @@ export class Transcript {
       case 'turn.stopped':
         this.#line(`\n${describeEnd(event, this.#cost)}`)
     }
+  }
+
+  /**
+   * Writes what the agent says as it comes, but its status block only once it is whole, as a checklist in colour. Text
+   * that may still become such a block waits for the next piece.
+   */
+  #showSaid(ended: boolean): void {
+    const text = this.#said
+    const found = findStatus(text)
+    if (found && found.end !== null && !this.#statusShown) {
+      this.#write(text.slice(this.#printed, Math.max(this.#printed, found.start)))
+      const colours = process.stdout.isTTY === true && !process.env.NO_COLOR
+      const paint = (kind: StatusKind, words: string) => trueColour(STATUS_COLOURS[kind], words, colours)
+      this.#line(found.status ? statusText(found.status, paint) : text.slice(found.start, found.end).trimEnd())
+      this.#printed = found.end
+      this.#statusShown = true
+    }
+    const until = ended || this.#statusShown ? text.length : shownSoFar(text)
+    if (until > this.#printed) {
+      this.#write(text.slice(this.#printed, until))
+      this.#printed = until
+    }
+  }
+
+  /** What the agent said is over: what was held back is written as it is. */
+  #endSaid(): void {
+    if (this.#said) this.#showSaid(true)
+    this.#said = ''
+    this.#printed = 0
+    this.#statusShown = false
+  }
+
+  #write(text: string): void {
+    if (!text) return
+    process.stdout.write(text)
+    this.#midLine = !text.endsWith('\n')
   }
 
   #name(accountId: string): string {

@@ -1,0 +1,80 @@
+import type { ChatEvent, TurnEvent } from '@vecdo/protocol'
+import { expect, test, vi } from 'vitest'
+import { Transcript as Printer } from '../src/print.ts'
+import { Transcript as Screen } from '../src/ui/transcript.ts'
+
+// The status at the end of an answer, in the terminal: a checklist in colour once it is whole, never its JSON, also
+// while the answer comes in small pieces.
+
+const status = {
+  done: { title: 'ဘာတွေပြီးသွားပြီလဲ', items: ['Login page'] },
+  running: { title: 'ဘာတွေလုပ်နေလဲ', items: [] },
+  decide: { title: 'ဘာတွေဆုံးဖြတ်ပေးရမလဲ', items: ['PR #12 ကို merge လုပ်မလား'] },
+}
+const answer = `It works now.\n\n\`\`\`vecdo-status\n${JSON.stringify(status, null, 2)}\n\`\`\`\n`
+/** The answer in pieces of a few letters, like the CLIs send it. */
+const pieces = answer.match(/[\s\S]{1,7}/g) ?? []
+const ANSI = new RegExp(`${String.fromCharCode(27)}\\[[0-9;]*m`, 'g')
+
+const event = (seq: number, at: TurnEvent): ChatEvent => ({ chatId: 'chat', seq, turnId: 'turn', at: seq, event: at })
+
+test('vecdo new prints the status as a checklist once it is whole', () => {
+  const written: string[] = []
+  const write = vi.spyOn(process.stdout, 'write').mockImplementation((chunk) => {
+    written.push(String(chunk))
+    return true
+  })
+  const log = vi.spyOn(console, 'log').mockImplementation((...words: unknown[]) => {
+    written.push(`${words.join(' ')}\n`)
+  })
+  try {
+    const printer = new Printer([])
+    pieces.forEach((text, n) => {
+      printer.show(event(n + 1, { type: 'text.delta', text }))
+      // Nothing of the block shows before it is whole.
+      expect(written.join('')).not.toContain('```')
+    })
+    printer.show(event(pieces.length + 1, { type: 'turn.finished' }))
+  } finally {
+    write.mockRestore()
+    log.mockRestore()
+  }
+  const out = written.join('').replace(ANSI, '')
+  expect(out).toContain('It works now.')
+  expect(out).toContain('✓ ဘာတွေပြီးသွားပြီလဲ\n  ✓ Login page\n\n! ဘာတွေဆုံးဖြတ်ပေးရမလဲ\n  ! PR #12 ကို merge လုပ်မလား')
+  expect(out).not.toContain('ဘာတွေလုပ်နေလဲ') // nothing still runs
+  expect(out).not.toContain('"items"')
+})
+
+test('a block that ends without being read is printed as it was written', () => {
+  const written: string[] = []
+  const write = vi.spyOn(process.stdout, 'write').mockImplementation((chunk) => {
+    written.push(String(chunk))
+    return true
+  })
+  const log = vi.spyOn(console, 'log').mockImplementation((...words: unknown[]) => {
+    written.push(`${words.join(' ')}\n`)
+  })
+  try {
+    const printer = new Printer([])
+    printer.show(event(1, { type: 'text.delta', text: 'Half:\n```vecdo-status\n{"done": {"items": ["Lo' }))
+    printer.show(event(2, { type: 'turn.stopped', by: 'user' }))
+  } finally {
+    write.mockRestore()
+    log.mockRestore()
+  }
+  expect(written.join('')).toContain('```vecdo-status\n{"done": {"items": ["Lo')
+})
+
+test('the screen of vecdo shows the answer as Markdown and its status as a checklist under it', () => {
+  const screen = new Screen(() => 'Parrot')
+  for (const text of pieces) screen.show({ event: { type: 'text.delta', text }, at: 0 })
+  const lines = screen
+    .render(80)
+    .map((line) => line.replace(ANSI, '').trimEnd())
+    .join('\n')
+  expect(lines).toContain('It works now.')
+  expect(lines).toContain('✓ ဘာတွေပြီးသွားပြီလဲ')
+  expect(lines).toContain('! PR #12 ကို merge လုပ်မလား')
+  expect(lines).not.toContain('vecdo-status')
+})

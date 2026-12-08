@@ -1,0 +1,137 @@
+/* Where the task stands, at the end of an answer: a section for each kind, with the icon and the colour of the kind. */
+.card {
+  display: flex;
+  flex-direction: column;
+  margin: 10px 0 2px;
+  border: 1px solid var(--line-card);
+  border-radius: 12px;
+  background: var(--bg-raised);
+}
+
+.section {
+  --kind: var(--text-quiet);
+  padding: 8px 14px 9px;
+}
+
+.section + .section {
+  border-top: 1px solid var(--line-soft);
+}
+
+.section[data-kind="done"] {
+  --kind: var(--status-done);
+}
+
+.section[data-kind="running"] {
+  --kind: var(--status-progress);
+}
+
+.section[data-kind="decide"] {
+  --kind: var(--status-decide);
+}
+
+.section[data-kind="know"] {
+  --kind: var(--status-info);
+}
+
+.section[data-kind="other"] {
+  --kind: var(--status-other);
+}
+
+.head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 0 0 3px;
+}
+
+.title {
+  composes: uiStrong main from "../type.module.css";
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.count {
+  composes: meta from "../type.module.css";
+  flex: none;
+  padding: 0 6px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--kind) 18%, transparent);
+  color: var(--kind);
+  font-weight: 500;
+  line-height: 17px;
+}
+
+.icon {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 16px;
+  height: 16px;
+  color: var(--kind);
+}
+
+.icon svg {
+  width: 16px;
+  height: 16px;
+}
+
+.section[data-kind="running"] .icon svg {
+  animation: vecdo-turn 2.4s linear infinite;
+}
+
+@keyframes vecdo-turn {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .section[data-kind="running"] .icon svg {
+    animation: none;
+  }
+}
+
+.items {
+  display: flex;
+  flex-direction: column;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.item {
+  display: flex;
+  align-items: flex-start;
+  gap: 9px;
+  padding: 3px 0 3px 2px;
+}
+
+.item .icon {
+  margin-top: 2px;
+}
+
+.text {
+  composes: reading soft from "../type.module.css";
+  flex: 1;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.reply {
+  composes: meta main from "../type.module.css";
+  flex: none;
+  padding: 1px 8px;
+  border: 1px solid var(--line-card);
+  border-radius: 6px;
+  background: var(--bg-control);
+  font-weight: 500;
+}
+
+.reply:hover {
+  border-color: var(--status-decide);
+}
+
+.coming {
+  composes: meta quiet from "../type.module.css";
+  margin: 10px 0 2px;
+}
