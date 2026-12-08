@@ -1284,10 +1284,16 @@ export const methods = {
   /**
    * Clones a repository from its address, like `https://github.com/me/shop.git` or `git@github.com:me/shop.git`, into a
    * new folder `path`, and adds it as a project. It takes as long as the download. The same `id` again returns the
-   * project, when the first try has made it.
+   * project, when the first try has made it. With `repositoryOf` it becomes another repository of that project instead,
+   * like the backend of an app, and the result is that project; the same `path` again returns it as well.
    */
   'project.clone': {
-    params: z.object({ id: Id, url: z.string().trim().min(1).max(2_000), path: z.string().min(1) }),
+    params: z.object({
+      id: Id,
+      url: z.string().trim().min(1).max(2_000),
+      path: z.string().min(1),
+      repositoryOf: Id.optional(),
+    }),
     result: Project,
   },
   'project.list': { params: z.object({}), result: z.array(Project) },

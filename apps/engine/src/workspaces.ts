@@ -134,7 +134,9 @@ export class Workspaces {
    * Clones a repository into a new folder and adds it. Git asks nobody for a password here: a repository that needs a
    * login works when git has one already, like in the keychain or with an SSH key.
    */
-  async cloneProject({ id, url, path }: Params<'project.clone'>): Promise<Project> {
+  async cloneProject({ id, url, path, repositoryOf }: Params<'project.clone'>): Promise<Project> {
+    const owner = repositoryOf ? this.#store.getProject(repositoryOf) : null
+    if (owner?.repositories.includes(resolve(path))) return owner // the same request again
     const known = this.#store.listProjects().find((project) => project.id === id)
     if (known) return known
     if (!CLONE_URL.test(url)) throw new RequestError('invalid', `This is not the address of a repository: ${url}`)
@@ -151,6 +153,7 @@ export class Workspaces {
       const said = (error as { stderr?: string }).stderr?.trim() || String(error)
       throw new RequestError('invalid', `The repository could not be cloned: ${said}`)
     }
+    if (owner) return this.setRepositories(owner.id, [...owner.repositories, path])
     return this.addProject({ id, path })
   }
 
