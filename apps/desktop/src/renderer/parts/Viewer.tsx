@@ -1,0 +1,237 @@
+import { type ReactNode, useEffect, useRef, useState } from 'react'
+import { createPortal } from 'react-dom'
+import iconClose from '../assets/icon-close.svg'
+import iconFile from '../assets/icon-file-14.svg'
+import iconNext from '../assets/icon-next.svg'
+import iconPrevious from '../assets/icon-previous.svg'
+import { sizeOf } from '../composer/attachments.ts'
+import { bridge } from '../engine.ts'
+import { Icon } from './parts.tsx'
+import styles from './Viewer.module.css'
+import { kindOfFile, textOf, zoomed } from './viewer.ts'
+
+/** A file of a message, as the engine keeps it. */
+export interface ViewedFile {
+  id: string
+  name: string
+  mediaType: string
+  size: number
+}
+
+type Loaded = { mediaType: string; data: string } | 'failed'
+
+/**
+ * The viewer of the files of a message, over the whole window, as the owner chose on 2026-12-08: a picture with its
+ * zoom, a text to read, or another file, which opens in its own app. Esc closes it, the arrows go to the other files.
+ */
+export function Viewer({
+  files,
+  start,
+  read,
+  onClose,
+}: {
+  files: ViewedFile[]
+  start: number
+  read: (id: string) => Promise<{ mediaType: string; data: string }>
+  onClose: () => void
+}) {
+  const [at, setAt] = useState(start)
+  const [zoom, setZoom] = useState<number | 'fit'>('fit')
+  const [loaded, setLoaded] = useState<ReadonlyMap<string, Loaded>>(new Map())
+  const [said, setSaid] = useState<string | null>(null)
+  const picture = useRef<HTMLImageElement>(null)
+  const file = files[at] ?? files[0]
+  const content = file ? loaded.get(file.id) : undefined
+  const kind = file ? kindOfFile(file.mediaType, file.name) : 'other'
+
+  const go = (step: 1 | -1) => {
+    setAt((now) => (now + step + files.length) % files.length)
+    setZoom('fit')
+    setSaid(null)
+  }
+  /** The zoom now, also while the picture fits the window. */
+  const percent = () => {
+    if (zoom !== 'fit') return zoom
+    const shown = picture.current
+    return shown?.naturalWidth ? (shown.clientWidth / shown.naturalWidth) * 100 : 100
+  }
+  const zoomBy = (step: 1 | -1) => setZoom(zoomed(percent(), step))
+
+  useEffect(() => {
+    if (!file || loaded.has(file.id)) return
+    let gone = false
+    read(file.id).then(
+      ({ mediaType, data }) => !gone && setLoaded((now) => new Map(now).set(file.id, { mediaType, data })),
+      () => !gone && setLoaded((now) => new Map(now).set(file.id, 'failed')),
+    )
+    return () => {
+      gone = true
+    }
+  }, [file, loaded, read])
+
+  const keys = useRef({ onClose, go, zoomBy, setZoom })
+  keys.current = { onClose, go, zoomBy, setZoom }
+  useEffect(() => {
+    const press = (event: KeyboardEvent) => {
+      const { onClose: close, go: move, zoomBy: by, setZoom: set } = keys.current
+      const action =
+        event.key === 'Escape'
+          ? close
+          : event.key === 'ArrowRight' && files.length > 1
+            ? () => move(1)
+            : event.key === 'ArrowLeft' && files.length > 1
+              ? () => move(-1)
+              : event.key === '+' || event.key === '='
+                ? () => by(1)
+                : event.key === '-'
+                  ? () => by(-1)
+                  : event.key === '0'
+                    ? () => set('fit')
+                    : null
+      if (!action) return
+      // Before the window's own keys, like Esc that closes a panel.
+      event.preventDefault()
+      event.stopPropagation()
+      action()
+    }
+    document.addEventListener('keydown', press, true)
+    return () => document.removeEventListener('keydown', press, true)
+  }, [files.length])
+
+  if (!file) return null
+  const ready = content !== undefined && content !== 'failed' ? content : null
+  const run = (work: Promise<unknown>) => work.catch((error: unknown) => setSaid(String(error)))
+  const copy = () => {
+    if (!ready) return
+    if (kind === 'text') return run(navigator.clipboard.writeText(textOf(ready.data)).then(() => setSaid('Copied.')))
+    run(pictureBlob(ready).then((blob) => navigator.clipboard.write([new ClipboardItem({ [blob.type]: blob })]))).then(
+      () => setSaid('Copied.'),
+    )
+  }
+  const openInApp = () =>
+    ready && bridge && run(bridge.openFile(file.name, ready.data).then((problem) => setSaid(problem)))
+  const save = () =>
+    ready && bridge && run(bridge.saveFile(file.name, ready.data).then((saved) => setSaid(saved ? 'Saved.' : null)))
+
+  let shown: ReactNode
+  if (content === undefined) shown = <p className={styles.quiet}>Loading…</p>
+  else if (content === 'failed') shown = <p className={styles.quiet}>This file could not be read.</p>
+  else if (kind === 'picture')
+    shown = (
+      <img
+        ref={picture}
+        className={zoom === 'fit' ? styles.fit : styles.zoomed}
+        style={zoom === 'fit' ? undefined : { width: `${((picture.current?.naturalWidth ?? 0) * zoom) / 100}px` }}
+        src={`data:${content.mediaType};base64,${content.data}`}
+        alt={file.name}
+      />
+    )
+  else if (kind === 'text') shown = <pre className={styles.text}>{textOf(content.data)}</pre>
+  else
+    shown = (
+      <div className={styles.other}>
+        <Icon src={iconFile} size={28} />
+        <p className={styles.otherName}>{file.name}</p>
+        <p className={styles.quiet}>Vecdo cannot show this kind of file. It opens in its own app.</p>
+        {bridge && (
+          <span className={styles.otherButtons}>
+            <button type="button" className={styles.primary} onClick={openInApp}>
+              Open in app
+            </button>
+            <button type="button" className={styles.tool} onClick={save}>
+              Save a copy
+            </button>
+          </span>
+        )}
+      </div>
+    )
+
+  return createPortal(
+    // biome-ignore lint/a11y: a click beside the file closes it, and so does Esc
+    <div
+      className={styles.viewer}
+      role="dialog"
+      aria-modal="true"
+      aria-label={file.name}
+      onClick={(event) => event.target === event.currentTarget && onClose()}
+    >
+      <div className={styles.top}>
+        {(bridge?.platform ?? 'darwin') === 'darwin' && <span className={styles.windowButtons} />}
+        <span className={styles.name}>{file.name}</span>
+        <span className={styles.facts}>
+          {files.length > 1 ? `${at + 1} of ${files.length} · ` : ''}
+          {sizeOf(file.size)}
+        </span>
+        {said && <span className={styles.said}>{said}</span>}
+        <span className={styles.tools}>
+          {kind === 'picture' && ready && (
+            <span className={styles.zoom}>
+              <button type="button" className={styles.zoomButton} aria-label="Smaller" onClick={() => zoomBy(-1)}>
+                −
+              </button>
+              <span className={styles.percent}>{zoom === 'fit' ? 'Fit' : `${zoom}%`}</span>
+              <button type="button" className={styles.zoomButton} aria-label="Bigger" onClick={() => zoomBy(1)}>
+                +
+              </button>
+            </span>
+          )}
+          {kind === 'picture' && ready && zoom !== 'fit' && (
+            <button type="button" className={styles.tool} onClick={() => setZoom('fit')}>
+              Fit
+            </button>
+          )}
+          {kind !== 'other' && ready && (
+            <button type="button" className={styles.tool} onClick={copy}>
+              Copy
+            </button>
+          )}
+          {kind !== 'other' && ready && bridge && (
+            <button type="button" className={styles.tool} onClick={openInApp}>
+              Open in app
+            </button>
+          )}
+          <button type="button" className={styles.close} aria-label="Close" onClick={onClose}>
+            <Icon src={iconClose} size={16} />
+          </button>
+        </span>
+      </div>
+      {/* biome-ignore lint/a11y: a click beside the file closes it, and so does Esc */}
+      <div
+        className={zoom === 'fit' ? styles.stage : styles.stageScrolls}
+        onClick={(event) => event.target === event.currentTarget && onClose()}
+      >
+        {shown}
+      </div>
+      {files.length > 1 && (
+        <>
+          <button type="button" className={styles.previous} aria-label="The file before" onClick={() => go(-1)}>
+            <Icon src={iconPrevious} size={18} />
+          </button>
+          <button type="button" className={styles.next} aria-label="The next file" onClick={() => go(1)}>
+            <Icon src={iconNext} size={18} />
+          </button>
+          <span className={styles.dots} aria-hidden>
+            {files.map((each, index) => (
+              <span key={each.id} className={index === at ? styles.dotOn : styles.dot} />
+            ))}
+          </span>
+        </>
+      )}
+    </div>,
+    document.body,
+  )
+}
+
+/** A picture as PNG, which the clipboard takes from every kind. */
+async function pictureBlob({ mediaType, data }: { mediaType: string; data: string }): Promise<Blob> {
+  const image = new Image()
+  image.src = `data:${mediaType};base64,${data}`
+  await image.decode()
+  const canvas = document.createElement('canvas')
+  canvas.width = image.naturalWidth
+  canvas.height = image.naturalHeight
+  canvas.getContext('2d')?.drawImage(image, 0, 0)
+  return new Promise((resolve, reject) =>
+    canvas.toBlob((blob) => (blob ? resolve(blob) : reject(new Error('The picture could not be copied'))), 'image/png'),
+  )
+}

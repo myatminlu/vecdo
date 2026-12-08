@@ -9,6 +9,8 @@ import { runOfDecision, runOfMessage } from '../decider/plan.ts'
 import type { Rate } from '../decider/Rating.tsx'
 import { PixelV } from '../parts/PixelV.tsx'
 import { Button, Icon, Tile } from '../parts/parts.tsx'
+import { Viewer } from '../parts/Viewer.tsx'
+import { kindOfFile } from '../parts/viewer.ts'
 import { stateOf } from '../project/plan.ts'
 import type { Member } from '../shell/lead.ts'
 import styles from './Conversation.module.css'
@@ -283,6 +285,7 @@ function UserMessage({
   byVecdo?: boolean
 }) {
   const [copied, setCopied] = useState(false)
+  const [viewing, setViewing] = useState<number | null>(null)
   const copy = () => {
     void navigator.clipboard.writeText(text).then(() => {
       setCopied(true)
@@ -294,10 +297,18 @@ function UserMessage({
       <div className={styles.userMessage}>
         {attachments.length > 0 && (
           <div className={styles.files}>
-            {attachments.map((file) => (
-              <FileOfMessage key={file.id} file={file} read={readAttachment} />
+            {attachments.map((file, index) => (
+              <FileOfMessage
+                key={file.id}
+                file={file}
+                read={readAttachment}
+                onView={readAttachment ? () => setViewing(index) : undefined}
+              />
             ))}
           </div>
+        )}
+        {viewing !== null && readAttachment && (
+          <Viewer files={attachments} start={viewing} read={readAttachment} onClose={() => setViewing(null)} />
         )}
         <div className={styles.bubble}>
           {reference && (
@@ -473,12 +484,15 @@ function Steps({
 function FileOfMessage({
   file,
   read,
+  onView,
 }: {
   file: Attachment
   read?: (id: string) => Promise<{ mediaType: string; data: string }>
+  /** Opens it in the viewer. */
+  onView?: () => void
 }) {
   const [picture, setPicture] = useState<string | null>(null)
-  const isPicture = /^image\/(png|jpeg|gif|webp)$/.test(file.mediaType)
+  const isPicture = kindOfFile(file.mediaType, file.name) === 'picture'
   useEffect(() => {
     if (!isPicture || !read) return
     let gone = false
@@ -491,13 +505,24 @@ function FileOfMessage({
     }
   }, [file.id, isPicture, read])
   return picture ? (
-    <img className={styles.filePicture} src={picture} alt={file.name} title={file.name} />
+    <button
+      type="button"
+      className={styles.pictureButton}
+      title={file.name}
+      disabled={!onView}
+      aria-label={`View ${file.name}`}
+      onClick={onView}
+    >
+      <img className={styles.filePicture} src={picture} alt={file.name} />
+      <span className={styles.view}>View</span>
+    </button>
   ) : (
-    <span className={styles.file} title={file.name}>
+    <button type="button" className={styles.file} title={file.name} disabled={!onView} onClick={onView}>
       <Icon src={iconFile} size={14} />
       <span className={styles.fileName}>{file.name}</span>
       <span className={styles.fileSize}>{sizeOf(file.size)}</span>
-    </span>
+      {onView && <span className={styles.fileOpen}>Open</span>}
+    </button>
   )
 }
 

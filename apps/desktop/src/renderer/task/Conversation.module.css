@@ -50,6 +50,42 @@
   gap: 8px;
 }
 
+/* A picture opens in the viewer, which a hover says. */
+.pictureButton {
+  position: relative;
+  display: block;
+  padding: 0;
+  border: none;
+  border-radius: 12px;
+  background: transparent;
+  cursor: zoom-in;
+}
+
+.pictureButton:disabled {
+  cursor: default;
+}
+
+.view {
+  composes: meta from "../type.module.css";
+  position: absolute;
+  right: 8px;
+  bottom: 8px;
+  padding: 1px 8px;
+  border-radius: 8px;
+  background: rgb(0 0 0 / 0.6);
+  color: #fff;
+  opacity: 0;
+  transition: opacity var(--motion-fast) var(--ease-out);
+}
+
+.pictureButton:focus-visible .view {
+  opacity: 1;
+}
+
+.pictureButton:not(:disabled):hover .view {
+  opacity: 1;
+}
+
 .filePicture {
   display: block;
   max-width: 240px;
@@ -79,6 +115,26 @@
 .fileSize {
   composes: meta quiet from "../type.module.css";
   flex: none;
+}
+
+.fileOpen {
+  composes: meta soft from "../type.module.css";
+  flex: none;
+  margin-left: 4px;
+}
+
+.pictureButton:focus-visible,
+.file:focus-visible {
+  outline: 2px solid var(--line-focus);
+  outline-offset: 2px;
+}
+
+.file:not(:disabled) {
+  cursor: pointer;
+}
+
+.file:not(:disabled):hover {
+  border-color: var(--line-focus);
 }
 
 /* Reference chip, without Remove in a sent message. */

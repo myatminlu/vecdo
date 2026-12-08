@@ -1,9 +1,10 @@
 import { execFile, execFileSync } from 'node:child_process'
-import { writeFileSync } from 'node:fs'
+import { mkdtempSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { delimiter, join } from 'node:path'
 import { OtherVersion, openEngine, readInfo } from '@vecdo/engine/launch'
 import { app, BrowserWindow, dialog, ipcMain, Notification, shell } from 'electron'
+import { fileNameOf, opensSafely } from '../shared/files.ts'
 import type { Note } from '../shared/notes.ts'
 import { lidAwakeScript, sleepDisabledIn } from '../shared/power.ts'
 
@@ -148,6 +149,30 @@ ipcMain.handle('vecdo:pick-program', async (event, title: unknown) => {
   return picked.canceled ? null : (picked.filePaths[0] ?? null)
 })
 ipcMain.handle('vecdo:open', (_, url: unknown) => openOutside(url))
+
+/** A file of a message opens in the app of the system for it, from a copy that only the user can read. */
+ipcMain.handle('vecdo:open-file', async (_, name: unknown, data: unknown) => {
+  if (typeof name !== 'string' || typeof data !== 'string') return 'This is not a file.'
+  const file = fileNameOf(name)
+  if (!opensSafely(file))
+    return 'This kind of file could run something, so Vecdo does not open it. Save a copy instead.'
+  const path = join(mkdtempSync(join(app.getPath('temp'), 'vecdo-file-')), file)
+  writeFileSync(path, Buffer.from(data, 'base64'), { mode: 0o600 })
+  return (await shell.openPath(path)) || null
+})
+
+/** A copy of a file of a message, where the user chooses. */
+ipcMain.handle('vecdo:save-file', async (event, name: unknown, data: unknown) => {
+  if (typeof name !== 'string' || typeof data !== 'string') return false
+  const defaultPath = join(app.getPath('downloads'), fileNameOf(name))
+  const window = BrowserWindow.fromWebContents(event.sender)
+  const chosen = window
+    ? await dialog.showSaveDialog(window, { defaultPath })
+    : await dialog.showSaveDialog({ defaultPath })
+  if (chosen.canceled || !chosen.filePath) return false
+  writeFileSync(chosen.filePath, Buffer.from(data, 'base64'))
+  return true
+})
 
 /** Whether the Mac stays awake with its lid closed, by the setting of pmset. `null` off macOS. */
 function lidAwake(): boolean | null {
