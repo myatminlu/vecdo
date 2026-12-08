@@ -146,6 +146,7 @@ export async function startEngine(
     hub,
     guard,
     logDir,
+    dataDir,
     ...options,
   })
   hub.useTasks(new TaskTools({ store, workspaces, runner, decisions, context }))

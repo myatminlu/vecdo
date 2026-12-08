@@ -13,6 +13,7 @@ import {
   type Params,
   type ProjectChecks,
   RequestError,
+  type SharedFolder,
   type Turn,
   type TurnEvent,
 } from '@vecdo/protocol'
@@ -46,6 +47,7 @@ import {
   reviewRequest,
   rulesChanged,
   secretsNotice,
+  sharedFolders,
   TITLE_INSTRUCTIONS,
   titleRequest,
   UNDONE,
@@ -56,6 +58,7 @@ import {
 } from './instructions.ts'
 import { hideSecrets, withoutSecrets } from './masking.ts'
 import type { Secrets } from './secrets.ts'
+import { sharedFolder } from './shared-folders.ts'
 import type { Skills } from './skills.ts'
 import type { Store } from './store.ts'
 import { gitCommonDir, type TaskFolder, type Trees, type Workspaces } from './workspaces.ts'
@@ -154,6 +157,7 @@ export class Runner {
   readonly #guard: Guard
   readonly #attachments: Attachments
   readonly #logDir: string
+  readonly #dataDir: string
   readonly #silenceMs: number
   readonly #running = new Map<string, Running>()
   /** Checks that run now, so that an account is asked only once at a time. */
@@ -179,6 +183,8 @@ export class Runner {
     guard: Guard
     attachments: Attachments
     logDir: string
+    /** The data of Vecdo, which a folder added to a message must not hold. */
+    dataDir: string
     silenceMs?: number | undefined
     /** Whether the agent of a chat writes its first title. Off in tests, whose agents are pretended. */
     titles?: boolean | undefined
@@ -194,6 +200,7 @@ export class Runner {
     this.#guard = parts.guard
     this.#attachments = parts.attachments
     this.#logDir = parts.logDir
+    this.#dataDir = parts.dataDir
     this.#silenceMs = parts.silenceMs ?? SILENCE_MS
     this.#titles = parts.titles ?? false
   }
@@ -263,9 +270,10 @@ export class Runner {
     // While the agent works, the message goes to it, and it takes it in at its next step.
     const { lastTurn } = this.#store.getChat(params.chatId)
     const working = lastTurn?.status === 'running' ? this.#running.get(lastTurn.id) : undefined
-    // The files are kept before the message is stored.
+    // The folders are looked at and the files kept before the message is stored.
+    const shared = (params.folders ?? []).map((path) => this.describeFolder(path))
     const files = this.#attachments.keep(params.attachments ?? [])
-    const added = lastTurn && working ? this.#add(lastTurn.id, params, files) : null
+    const added = lastTurn && working ? this.#add(lastTurn.id, params, files, shared) : null
     if (added) return added
     const account = this.#store.usableAccount(params.accountId)
     const changed = loginChanged(account)
@@ -294,9 +302,10 @@ export class Runner {
       this.#before(params.chatId, session) +
       askedAbout({ text: params.text, about: params.about ?? null }) +
       this.#mentions(params.text, cwd) +
-      attachedFiles(files)
+      attachedFiles(files) +
+      sharedFolders(shared)
 
-    const turn = this.#store.startTurn(params, files.map(meta), by)
+    const turn = this.#store.startTurn(params, files.map(meta), by, shared)
     this.#warnOfSecrets(turn, params.text)
     if (by === 'user') this.#decider?.heard(turn)
     this.#store.noteUse(account, params.model, params.effort ?? null)
@@ -343,13 +352,18 @@ export class Runner {
   }
 
   /** Adds a message to a turn that runs. The event is stored first, then the agent gets it. */
-  #add(turnId: string, { id, text, about = null }: Params<'turn.start'>, files: Kept[]): Turn | null {
+  #add(
+    turnId: string,
+    { id, text, about = null }: Params<'turn.start'>,
+    files: Kept[],
+    folders: SharedFolder[],
+  ): Turn | null {
     const running = this.#running.get(turnId)
-    const turn = running && this.#store.addMessage(turnId, { id, text, about, attachments: files.map(meta) })
+    const turn = running && this.#store.addMessage(turnId, { id, text, about, attachments: files.map(meta), folders })
     if (!running || !turn) return null
     this.#warnOfSecrets(turn, text)
     const { path: cwd } = this.#store.getWorkspace(this.#store.getChat(turn.chatId).workspaceId)
-    const said = askedAbout({ text, about }) + this.#mentions(text, cwd) + attachedFiles(files)
+    const said = askedAbout({ text, about }) + this.#mentions(text, cwd) + attachedFiles(files) + sharedFolders(folders)
     running.messages.push({ id, text: said, given: false, read: false })
     this.#give(running)
     return turn
@@ -470,6 +484,11 @@ export class Runner {
     await this.#workspaces.undo(chat.workspaceId, turnId)
     this.#store.append(turn, { type: 'turn.undone' })
     return turn
+  }
+
+  /** A folder that the user adds to a message, which its agent reads where it is. */
+  describeFolder(path: string): SharedFolder {
+    return sharedFolder(path, this.#dataDir)
   }
 
   /**

@@ -254,6 +254,15 @@ export function attachedFiles(files: { name: string; path: string }[]): string {
   return `\n\nThe user attached ${those}, which are kept outside the project. Read ${them} with your tools when you need to, and copy into the project only what the task needs:\n${list}`
 }
 
+/** The folders that the user added to a message, which the agent reads where they are, as the owner chose. */
+export function sharedFolders(folders: { path: string; files: number; more: boolean }[]): string {
+  if (folders.length === 0) return ''
+  const one = folders.length === 1
+  const list = folders.map(({ path, files, more }) => `- ${path} (${files}${more ? '+' : ''} files)`).join('\n')
+  const [those, where, them] = one ? ['this folder', 'it is', 'it'] : ['these folders', 'they are', 'them']
+  return `\n\nThe user added ${those} to read where ${where}, outside the project:\n${list}\nRead in ${them} what you need, with your tools. ${one ? 'It is' : 'They are'} not part of this task, so change nothing there; when the user wants ${them} changed, say that ${one ? 'it' : 'they'} can be added as a project.`
+}
+
 /** The messages that the user added to a turn and its agent has not taken in, as the agent gets them. */
 export function unreadIn(events: TurnEvent[], pathOf: (file: { id: string; name: string }) => string): string[] {
   const read = new Set(events.flatMap((event) => (event.type === 'message.read' ? [event.id] : [])))
@@ -261,9 +270,10 @@ export function unreadIn(events: TurnEvent[], pathOf: (file: { id: string; name:
     .filter((event) => event.type === 'message.added')
     .filter(({ id }) => !read.has(id))
     .map(
-      ({ text, about, attachments = [] }) =>
+      ({ text, about, attachments = [], folders = [] }) =>
         askedAbout({ text, about: about ?? null }) +
-        attachedFiles(attachments.map((file) => ({ name: file.name, path: pathOf(file) }))),
+        attachedFiles(attachments.map((file) => ({ name: file.name, path: pathOf(file) }))) +
+        sharedFolders(folders),
     )
 }
 
