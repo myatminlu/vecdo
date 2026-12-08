@@ -69,13 +69,14 @@ async function work(sessionId, request) {
     tool(toolCallId, 'completed')
     text(JSON.stringify(content))
   } else if (request.startsWith('run ')) {
-    const CommandLine = request.slice(4)
+    // "run <command> — <what it does>", which it says in the title, or else the command again.
+    const [CommandLine, about] = request.slice(4).split(' — ')
     const toolCall = {
       toolCallId: 'c',
       name: 'run_command',
       args: { CommandLine },
       kind: 'execute',
-      title: CommandLine,
+      title: about ?? CommandLine,
     }
     update(sessionId, 'tool_call', { ...toolCall, status: 'in_progress' })
     const options = [

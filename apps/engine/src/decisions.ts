@@ -133,6 +133,7 @@ export class Decisions {
     command: string,
     workspace: string | readonly string[],
     folder?: string,
+    about: string | null = null,
   ): Promise<Permission> {
     const [concern] = concernsOf(command, workspace, folder).filter((concern) => this.#asks(concern))
     if (!concern) return { allowed: true }
@@ -142,7 +143,7 @@ export class Decisions {
     // The same question, not everything of its kind: allowing a push does not allow merging a pull request.
     const isSame = (earlier: Decision) => earlier.category === concern.category && earlier.title === concern.title
     const { category, title, rule = detail } = concern
-    return this.#allow(turn, { category, title, detail }, rule, isSame, others)
+    return this.#allow(turn, { category, title, detail, about: aboutOf(about) }, rule, isSame, others)
   }
 
   /**
@@ -162,7 +163,7 @@ export class Decisions {
         'Believe what it says about its tools: those it marks as only reading run without asking from now on.',
       chosen: trust.trust,
     }
-    return this.#allow(turn, { category: 'tool', title, detail }, null, isSame, '', extra)
+    return this.#allow(turn, { category: 'tool', title, detail, about: null }, null, isSame, '', extra)
   }
 
   /** Whether the user wants to be asked about this. Deleting and spending money are always asked. */
@@ -181,7 +182,7 @@ export class Decisions {
    */
   async #allow(
     turn: Turn,
-    decision: Pick<Decision, 'category' | 'title' | 'detail'>,
+    decision: Pick<Decision, 'category' | 'title' | 'detail' | 'about'>,
     rule: string | null,
     isSame: (earlier: Decision) => boolean,
     afterRefusal: string,
@@ -275,10 +276,21 @@ export class Decisions {
     return decision
   }
 
-  #wait(turn: Turn, decision: Pick<Decision, 'category'> & Question, id: string = randomUUID()): Promise<string> {
+  #wait(
+    turn: Turn,
+    decision: Pick<Decision, 'category'> & Question & Partial<Pick<Decision, 'about'>>,
+    id: string = randomUUID(),
+  ): Promise<string> {
     return new Promise((resolve, reject) => {
       this.#waiting.set(id, { turnId: turn.id, resolve, reject })
       this.#store.addDecision(turn, { id, ...decision })
     })
   }
+}
+
+/** The words of an agent about its command, as one short line. `null` when it said nothing. */
+export function aboutOf(words: string | null | undefined): string | null {
+  const line = words?.replace(/\s+/g, ' ').trim()
+  if (!line) return null
+  return line.length > 300 ? `${line.slice(0, 299).trimEnd()}…` : line
 }

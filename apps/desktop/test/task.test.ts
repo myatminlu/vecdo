@@ -190,7 +190,8 @@ test('the clock of a turn counts to a tenth of a second, and commands show witho
 
 const decision = (category: Decision['category'], options: string[]): Decision => ({
   ...{ id: crypto.randomUUID(), chatId, turnId, accountId: work, category, title: 'Push to the server?' },
-  ...{ detail: 'git push', options: options.map((label) => ({ label, description: null })), multiple: false },
+  ...{ detail: 'git push', about: null, options: options.map((label) => ({ label, description: null })) },
+  multiple: false,
   ...{ status: 'waiting', answer: null, createdAt: 0, answeredAt: null, byVecdo: false },
   ...{ byDecider: false, deciding: false },
 })

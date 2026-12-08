@@ -189,7 +189,9 @@ for await (const line of createInterface({ input: process.stdin })) {
       end('ok')
     })
   } else if (request.startsWith('run ')) {
-    askUs('Bash', { command: request.slice(4) }).then(({ behavior, message: reason }) => {
+    // "run <command> — <what it does>", like the description that Claude Code gives its commands.
+    const [command, description] = request.slice(4).split(' — ')
+    askUs('Bash', { command, ...(description ? { description } : {}) }).then(({ behavior, message: reason }) => {
       text(behavior === 'allow' ? 'it ran' : reason)
       end('ok')
     })

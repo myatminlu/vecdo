@@ -60,8 +60,11 @@ export interface TurnInput {
   session: { id: string; account: Account } | null
   /** Asks the user and waits for the answer. Fails when the turn is stopped, like `permit`. */
   ask(question: Question): Promise<string>
-  /** To be called before every command the agent runs. Asks the user only when it matters. */
-  permit(command: string, folder?: string): Promise<Permission>
+  /**
+   * To be called before every command the agent runs. Asks the user only when it matters. `about`: what the agent says
+   * the command does, in its own words, which the user reads first.
+   */
+  permit(command: string, folder?: string, about?: string | null): Promise<Permission>
   /** Keeps what the CLI said, word for word, for finding mistakes in an adapter. */
   log(line: string): void
 }

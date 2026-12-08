@@ -283,7 +283,10 @@ async function answerRequest({ method, params }: Json, { ask, permit }: TurnInpu
       return { outcome: { outcome: 'selected', optionId: option.optionId } }
     }
     if (kind !== 'execute') return choose('allow_once') // the guard protects the files
-    const permission = await permit(args?.CommandLine ?? title ?? '', args?.Cwd)
+    // Its title may say what the command does, or be the command again.
+    const command = args?.CommandLine ?? title ?? ''
+    const about = typeof title === 'string' && title.trim() && title.trim() !== command.trim() ? title : null
+    const permission = await permit(command, args?.Cwd, about)
     if (permission.allowed) return choose('allow_once')
     refusals.push(permission.message)
     return choose('reject_once')

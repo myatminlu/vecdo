@@ -128,8 +128,10 @@ const methods = {
           (a) => answerWith(JSON.stringify(a.answers)),
         )
       } else if (request.startsWith('run ')) {
-        const [, cwd = null, command] = /^run (?:in (\S+): )?(.*)$/s.exec(request)
-        askUs('item/commandExecution/requestApproval', { command, cwd }, ({ decision }) =>
+        const [, cwd = null, line] = /^run (?:in (\S+): )?(.*)$/s.exec(request)
+        // "run <command> — <why>", like the reason that Codex gives sometimes.
+        const [command, reason = null] = line.split(' — ')
+        askUs('item/commandExecution/requestApproval', { command, cwd, reason }, ({ decision }) =>
           // What is said about a refusal comes as another message.
           setTimeout(() => answerWith(decision === 'accept' ? 'it ran' : `${decision}: ${steered.join()}`), 100),
         )

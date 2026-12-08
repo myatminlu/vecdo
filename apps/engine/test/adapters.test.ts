@@ -421,8 +421,10 @@ test.each(['claude', 'codex', 'antigravity'] as const)(
     // A push of its own branch needs no question, one to main does.
     expect((await say(id, 'run git push')).text).toBe('it ran')
     expect(asked).toHaveLength(0)
-    expect((await say(id, 'run git push origin main')).text).toBe('it ran')
+    // With what the agent says the command does, which the user reads first.
+    expect((await say(id, 'run git push origin main — Push the price fix to main')).text).toBe('it ran')
     expect(asked[0]).toMatchObject({ category: 'push', title: 'Push to the server?', detail: 'git push origin main' })
+    expect(asked[0]?.about).toBe('Push the price fix to main')
     const refused = (await say(id, 'run git push origin main')).text
     expect(refused).toContain('The user did not allow this. They said: Not before Monday')
     expect(refused).not.toContain('Nothing of this command has run')

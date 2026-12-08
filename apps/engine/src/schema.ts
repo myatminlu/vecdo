@@ -184,6 +184,8 @@ export const decisions = sqliteTable(
     category: text({ enum: CATEGORIES }).notNull(),
     title: text().notNull(),
     detail: text(),
+    /** What the agent says the command does, in its own words. */
+    about: text(),
     options: text({ mode: 'json' }).$type<DecisionOption[]>().notNull(),
     multiple: integer({ mode: 'boolean' }).notNull(),
     status: text({ enum: ['waiting', 'answered', 'dropped'] }).notNull(),

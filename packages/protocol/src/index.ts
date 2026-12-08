@@ -234,6 +234,8 @@ export const Decision = z.object({
   title: z.string(),
   /** For a permission the whole command. */
   detail: z.string().nullable(),
+  /** For a permission, what the agent says the command does, in its own words. `null` when it said nothing. */
+  about: z.string().nullable().default(null),
   /** Suggestions. The user can always write something else. */
   options: z.array(DecisionOption),
   /** Several options can be chosen. The answer names them with commas between them. */
