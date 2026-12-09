@@ -5,6 +5,7 @@ import {
   isLow,
   lineOf,
   planAndEmail,
+  resetOf,
   sharedLogins,
   weekOf,
   workingOn,
@@ -123,4 +124,31 @@ test('a row in Settings says what is left of the week and when it starts again, 
   expect(weekOf(login('New week', 'claude', [passed]), now)).toEqual({ left: 100, low: false, resets: '' })
   expect(weekOf(login('Only a session', 'claude', [session(10)]), now)).toBeNull()
   expect(weekOf(login('Key', 'claude', [], { kind: 'key', budget: 5, info: null }), now)).toBeNull()
+})
+
+test('the account picker says when the limit with the least left resets: a time today, a day and a time later', () => {
+  // The five hours are fuller than the week, so they run out first, at 4:10 pm today.
+  expect(resetOf(login('Work', 'claude', [session(88), week(46)]), 'opus', now)).toBe('4:10 pm')
+  // The week is fuller: it resets on Wednesday.
+  expect(resetOf(login('Busy', 'claude', [session(10), week(81)]), 'opus', now)).toBe('Wed 3:00 pm')
+  // Both used up: the account works again only when the later one has reset.
+  expect(resetOf(login('Out', 'claude', [session(100), week(100)]), 'opus', now)).toBe('Wed 3:00 pm')
+  // A limit of another model does not count, and one that has passed is whole again.
+  const fable: LimitWindow = { ...week(90), model: 'Fable' }
+  const passed: LimitWindow = { ...session(100), resetsAt: now - MINUTE }
+  expect(resetOf(login('Other model', 'claude', [session(20), fable, passed]), 'opus', now)).toBe('4:10 pm')
+  expect(resetOf(login('Other model', 'claude', [session(20), fable]), 'claude-fable-5-2', now)).toBe('Wed 3:00 pm')
+  // Nothing used, or no time from the CLI: a dash.
+  expect(resetOf(login('Fresh', 'antigravity', [session(0), week(0)]), 'gemini', now)).toBe('—')
+  expect(resetOf(login('No time', 'codex', [{ ...session(30), resetsAt: null }]), 'gpt', now)).toBe('—')
+  expect(resetOf(login('No limits', 'codex', []), 'gpt', now)).toBe('—')
+  // A login that cannot be used says why instead.
+  const out = login('Signed out', 'claude', [session(10)])
+  expect(resetOf({ ...out, info: out.info && { ...out.info, signedIn: false } }, 'opus', now)).toBeNull()
+  const other = login('Someone else', 'claude', [session(10)], { email: 'me@example.com' })
+  expect(resetOf({ ...other, info: other.info && { ...other.info, email: 'you@example.com' } }, 'opus', now)).toBeNull()
+  // A key starts its budget again on the first of the next month, once some of it is spent.
+  const key = login('Key', 'claude', [], { kind: 'key', budget: 20, spent: 4, info: null })
+  expect(resetOf(key, 'opus', now)).toBe('Jan 1')
+  expect(resetOf({ ...key, spent: 0 }, 'opus', now)).toBe('—')
 })
