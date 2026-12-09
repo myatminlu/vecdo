@@ -153,6 +153,8 @@ test('a server that is a program: its tools are named after it, and one that may
     ...['list_projects', 'list_tasks', 'read_task', 'list_accounts', 'new_task', 'new_tasks', 'show_artifact'],
     ...['show_file', 'list_artifacts', 'read_artifact', 'message_task', 'add_project'],
     ...['run_outside_guard', 'change_repository', 'switch_branch', 'stop_task'],
+    ...['browser_open', 'browser_look', 'browser_click', 'browser_type', 'browser_press', 'browser_scroll'],
+    ...['browser_history', 'browser_screenshot', 'browser_logs', 'browser_run', 'browser_wait'],
     'notes__read_notes',
     'notes__add_note',
     'notes__delete_notes',
