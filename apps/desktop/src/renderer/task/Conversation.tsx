@@ -60,6 +60,7 @@ export function Conversation({
   jobs = null,
   onStop,
   folder,
+  computer = false,
   onContinue,
   onRun,
   onReply,
@@ -88,6 +89,8 @@ export function Conversation({
   onStop?: () => void
   /** The folder of the task, which commands show without. */
   folder: string | null
+  /** A chat of This computer, whose Undo puts back only the files of its own folder. */
+  computer?: boolean
   /** Goes on with a turn that was cut off. `null` when the last turn was not. */
   onContinue: (() => void) | null
   /** Runs a command of an answer in the terminal of the task. */
@@ -277,7 +280,13 @@ export function Conversation({
               }
               if (note.kind === 'notice') return <Note key={block.key}>{note.text}</Note>
               if (note.kind === 'undone') {
-                return <Note key={block.key}>Undone. The files are as they were before the last message.</Note>
+                return (
+                  <Note key={block.key}>
+                    {computer
+                      ? 'Undone. The files of its own folder are as they were before the last message. What it did on this computer stays as it is.'
+                      : 'Undone. The files are as they were before the last message.'}
+                  </Note>
+                )
               }
               if (note.kind === 'failed') {
                 return (

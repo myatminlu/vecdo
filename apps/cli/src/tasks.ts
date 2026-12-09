@@ -1,4 +1,6 @@
 import { randomUUID } from 'node:crypto'
+import { realpathSync } from 'node:fs'
+import { homedir } from 'node:os'
 import { resolve } from 'node:path'
 import type { EngineClient } from '@vecdo/client'
 import {
@@ -28,9 +30,23 @@ export interface Task {
   workspace: Workspace
 }
 
-/** The repository of a folder, or the folder itself when it has no git. Adding it again changes nothing. */
-export const projectAt = (client: EngineClient, folder: string): Promise<Project> =>
-  client.request('project.add', { id: randomUUID(), path: resolve(folder) })
+/**
+ * The repository of a folder, or the folder itself when it has no git. Adding it again changes nothing. The home folder,
+ * which is no project, is This computer: chats about anything and about the computer itself.
+ */
+export function projectAt(client: EngineClient, folder: string): Promise<Project> {
+  const path = resolve(folder)
+  if (isHome(path)) return client.request('project.computer', { id: randomUUID() })
+  return client.request('project.add', { id: randomUUID(), path })
+}
+
+function isHome(path: string): boolean {
+  try {
+    return realpathSync(path) === realpathSync(homedir())
+  } catch {
+    return false
+  }
+}
 
 /** All tasks that are not archived, oldest first. An archived one is still found by its name. */
 export async function listTasks(client: EngineClient): Promise<Task[]> {

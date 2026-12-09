@@ -1,10 +1,8 @@
 import type { Storage, StorageClean } from '@vecdo/protocol'
 import { useCallback, useEffect, useState } from 'react'
 import iconDisclosure from '../assets/icon-disclosure.svg'
-import iconFolder from '../assets/icon-folder.svg'
-import iconRepository from '../assets/icon-repository.svg'
 import { bridge } from '../engine.ts'
-import { Button, Icon } from '../parts/parts.tsx'
+import { Button, Icon, projectIcon } from '../parts/parts.tsx'
 import { tasksOf } from '../shell/plan.ts'
 import { type EngineState, useEngineData } from '../state/engine-state.ts'
 import page from './page.module.css'
@@ -181,7 +179,7 @@ export function StoragePage({ state }: { state: EngineState }) {
                       <span className={open ? own.unfolded : own.folded}>
                         <Icon src={iconDisclosure} size={12} />
                       </span>
-                      <Icon src={project.git ? iconRepository : iconFolder} />
+                      <Icon src={projectIcon(project)} />
                       <span className={own.projectName}>{project.name}</span>
                       <span className={own.track}>
                         <span className={own.fill} style={{ width: `${Math.max(1, (bytes / largest) * 100)}%` }} />

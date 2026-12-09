@@ -533,7 +533,7 @@ export class Store {
           .select()
           .from(projects)
           .all()
-          .map(({ id, name, git }) => [id, { name, git }]),
+          .map(({ id, name, git, computer }) => [id, { name, git, computer }]),
       ),
       only: accountId ?? null,
     })
@@ -621,7 +621,10 @@ export class Store {
    * Adds a folder once. Added again, a project that Vecdo had forgotten comes back without its tasks, and one that was
    * hidden shows again, since the user asked for it.
    */
-  addProject(project: Omit<Project, 'createdAt' | 'usedAt' | 'repositories' | 'hiddenAt' | 'access'>): Project {
+  addProject(
+    project: Omit<Project, 'createdAt' | 'usedAt' | 'repositories' | 'hiddenAt' | 'access' | 'computer'> &
+      Partial<Pick<Project, 'computer'>>,
+  ): Project {
     this.#db
       .insert(projects)
       .values({ ...project, createdAt: Date.now() })
@@ -647,9 +650,9 @@ export class Store {
 
   /** The projects Vecdo knows, without those it has forgotten. */
   #projects(where?: SQL) {
-    const { id, name, path, git, branch, usedAt, createdAt, repositories, hiddenAt, access } = projects
+    const { id, name, path, git, branch, usedAt, createdAt, repositories, hiddenAt, access, computer } = projects
     return this.#db
-      .select({ id, name, path, git, branch, usedAt, createdAt, repositories, hiddenAt, access })
+      .select({ id, name, path, git, branch, usedAt, createdAt, repositories, hiddenAt, access, computer })
       .from(projects)
       .where(and(isNull(projects.removedAt), where))
   }
@@ -701,6 +704,12 @@ export class Store {
     const before = this.getProject(id)
     if (before.branch === branch) return before
     this.#db.update(projects).set({ branch }).where(eq(projects.id, id)).run()
+    return this.#projectChanged(id)
+  }
+
+  /** Everyday of before is This computer now, with its folder, tasks and notes. */
+  becomeComputer(id: string): Project {
+    this.#db.update(projects).set({ computer: true, name: 'This computer' }).where(eq(projects.id, id)).run()
     return this.#projectChanged(id)
   }
 
@@ -1212,12 +1221,12 @@ export class Store {
   addDecision(
     turn: Pick<Turn, 'id' | 'chatId' | 'accountId'>,
     decision: Pick<Decision, 'id' | 'category' | 'title' | 'detail' | 'options' | 'multiple'> &
-      Partial<Pick<Decision, 'about'>>,
+      Partial<Pick<Decision, 'about' | 'trash'>>,
   ): void {
     // At a limit, another account may have gone on with the turn.
     const accountId = this.findTurn(turn.id)?.accountId ?? turn.accountId
     const row = {
-      ...{ ...decision, about: decision.about ?? null },
+      ...{ ...decision, about: decision.about ?? null, trash: decision.trash ?? null },
       ...{ chatId: turn.chatId, turnId: turn.id, accountId, status: 'waiting' as const },
     }
     this.#db

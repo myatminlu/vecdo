@@ -1,10 +1,8 @@
 import { type Account, ago, type LimitCheck, type LimitWindow, type Usage, type UsageAmount } from '@vecdo/protocol'
 import { type ReactNode, useEffect, useMemo, useRef, useState } from 'react'
 import iconDisclosure from '../assets/icon-disclosure.svg'
-import iconFolder from '../assets/icon-folder.svg'
-import iconRepository from '../assets/icon-repository.svg'
 import { budgetRow, clock, limitRow } from '../composer/limits.ts'
-import { AgentLogo, Button, Icon, Segmented, Tile } from '../parts/parts.tsx'
+import { AgentLogo, Button, Icon, projectIcon, Segmented, Tile } from '../parts/parts.tsx'
 import { type EngineState, useEngineData } from '../state/engine-state.ts'
 import page from './page.module.css'
 import { secondLine } from './plan.ts'
@@ -652,7 +650,7 @@ function Projects({
               <span className={open ? own.unfolded : own.folded}>
                 <Icon src={iconDisclosure} size={12} />
               </span>
-              <Icon src={project.git ? iconRepository : iconFolder} />
+              <Icon src={projectIcon(project)} />
               <span className={own.name}>{project.name}</span>
               <Stack amount={project.amount} metric={metric} largest={largest} />
               <Figures amount={project.amount} keys={keys} />

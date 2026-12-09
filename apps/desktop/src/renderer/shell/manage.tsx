@@ -24,12 +24,15 @@ type Asking = { kind: 'delete'; task: Task } | { kind: 'remove'; project: Projec
  */
 export function useManage({
   client,
+  projects,
   onProblem,
   onNote,
   onTaskGone,
   onProjectGone,
 }: {
   client: EngineClient
+  /** The projects of the tasks, for what deleting one of them takes with it. */
+  projects: readonly Project[]
   onProblem: (problem: string) => void
   /** Something to know that is no problem, like a branch that stays. */
   onNote: (note: string) => void
@@ -81,6 +84,8 @@ export function useManage({
   let dialog: ReactNode = null
   if (asking?.kind === 'delete') {
     const { workspace, chat } = asking.task
+    // A chat of This computer has no folder of the user, only its own.
+    const computer = projects.find(({ id }) => id === workspace.projectId)?.computer ?? false
     const confirm = async () => {
       const { kept } = await client.request('workspace.delete', { id: workspace.id })
       onTaskGone(workspace.id)
@@ -89,11 +94,13 @@ export function useManage({
     dialog = (
       <Confirm title={`Delete "${chat.title}"?`} action="Delete" onConfirm={confirm} onClose={close}>
         <p>Its chat and its folder are deleted, with the changes that are not committed. This cannot be undone.</p>
-        <p>
-          {workspace.copy
-            ? 'Changes that are not put into the folder yet are lost.'
-            : `Its branch ${workspace.branch} goes too, unless it has commits that are not merged anywhere: then it stays in the repository.`}
-        </p>
+        {!computer && (
+          <p>
+            {workspace.copy
+              ? 'Changes that are not put into the folder yet are lost.'
+              : `Its branch ${workspace.branch} goes too, unless it has commits that are not merged anywhere: then it stays in the repository.`}
+          </p>
+        )}
         <p>To keep it and free the disk anyway, archive it instead.</p>
       </Confirm>
     )
@@ -113,8 +120,9 @@ export function useManage({
           .
         </p>
         <p>
-          Your folder {folder} stays as it is, with its files{project.git ? ' and its git history' : ''}. Adding it
-          again brings the project back, without these tasks.
+          {project.computer
+            ? 'Your files stay as they are. A new chat about this computer brings it back, without these chats.'
+            : `Your folder ${folder} stays as it is, with its files${project.git ? ' and its git history' : ''}. Adding it again brings the project back, without these tasks.`}
         </p>
       </Confirm>
     )

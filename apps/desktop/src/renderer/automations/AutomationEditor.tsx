@@ -11,6 +11,7 @@ import { isLow } from '../accounts/plan.ts'
 import iconArrowUp from '../assets/icon-arrow-up.svg'
 import iconBranch from '../assets/icon-branch.svg'
 import iconChevronDown from '../assets/icon-chevron-down.svg'
+import iconComputer from '../assets/icon-computer.svg'
 import iconFolder from '../assets/icon-folder.svg'
 import iconMore from '../assets/icon-more.svg'
 import iconPlus from '../assets/icon-plus-14.svg'
@@ -22,7 +23,7 @@ import { bridge } from '../engine.ts'
 import { modelName, relativeDay, usageLeft } from '../new-conversation/plan.ts'
 import { Confirm } from '../parts/Confirm.tsx'
 import { Menu, type MenuSection } from '../parts/Menu.tsx'
-import { Button, Icon, Toggle } from '../parts/parts.tsx'
+import { Button, Icon, projectIcon, Toggle } from '../parts/parts.tsx'
 import { TaskMark } from '../parts/TaskMark.tsx'
 import { useRowMenu } from '../parts/useRowMenu.tsx'
 import { shortPath } from '../settings/plan.ts'
@@ -33,8 +34,8 @@ import { AutomationNotes } from './AutomationNotes.tsx'
 import {
   type AutomationForm,
   canUse,
+  computerOf,
   EVENT_CHIPS,
-  everydayOf,
   formOf,
   GITHUB_EVENTS,
   GITHUB_FIRST,
@@ -64,7 +65,7 @@ const TIMES = Array.from({ length: 96 }, (_, quarter) => {
 /**
  * Screen "New automation", and the page of one automation, as the owner chose on 2026-12-09 (option 1 of "automations",
  * tab 3, and "automations-daily", tab 4): its name, when it runs, what it may do, and what each run does in the composer
- * of a new conversation, with its account and model, and below it the folder, Everyday for work without code, and the
+ * of a new conversation, with its account and model, and below it the folder, This computer for work without code, and the
  * branch. Only logins: a key costs money with every run. A new one can start from a recipe. Of one that exists: on or
  * off, Run now, Delete, the notes its runs keep, and all its runs by day.
  */
@@ -112,10 +113,10 @@ export function AutomationEditor({
   const serverButton = useRef<HTMLButtonElement>(null)
   const more = useRowMenu(200)
 
-  const everyday = everydayOf(data.projects)
+  const computer = computerOf(data.projects)
   const project = data.projects.find(({ id: projectId }) => projectId === form.projectId) ?? null
-  // Everyday before Vecdo has made it: a folder without git.
-  const git = !form.everyday && (project?.git ?? false)
+  // This computer before Vecdo has made it: no folder and no git.
+  const git = !form.computer && (project?.git ?? false)
   // A folder without git has no branch for code.
   const mode = git || form.mode !== 'code' ? form.mode : 'ask'
   // Only logins run automations, never an API key (6A).
@@ -145,7 +146,7 @@ export function AutomationEditor({
     const prompt = form.prompt.trim()
     if (!name) return setProblem('Give it a name.')
     if (!prompt) return setProblem('Say what each run should do.')
-    if (!project && !form.everyday) return setProblem('Choose a folder for its runs.')
+    if (!project && !form.computer) return setProblem('Choose a folder for its runs.')
     if (form.trigger.kind === 'service' && !form.trigger.serverId) {
       const { name: service } = serviceOf(form.trigger.event)
       return setProblem(`Add ${service} in Settings › MCP and skills first, then choose it here.`)
@@ -154,8 +155,8 @@ export function AutomationEditor({
     setSaving(true)
     setProblem(null)
     try {
-      // Everyday is made the first time an automation goes there.
-      const place = form.everyday ? await client.request('project.everyday', { id: crypto.randomUUID() }) : project
+      // This computer is made the first time something goes there.
+      const place = form.computer ? await client.request('project.computer', { id: crypto.randomUUID() }) : project
       if (!place) return
       const automation = await client.request('automation.save', {
         ...{ id: id ?? newId.current, projectId: place.id, name, prompt, mode },
@@ -185,18 +186,18 @@ export function AutomationEditor({
 
   const folderSections: MenuSection[] = [
     {
-      key: 'everyday',
+      key: 'computer',
       searched: true,
       rows: [
         {
-          key: 'everyday',
-          icon: iconFolder,
-          name: 'Everyday',
-          detail: everyday ? 'For work without code' : 'For work without code · made when you create it',
-          selected: form.everyday || (everyday !== null && everyday.id === project?.id),
+          key: 'computer',
+          icon: iconComputer,
+          name: 'This computer',
+          detail: 'No folder',
+          selected: form.computer || (computer !== null && computer.id === project?.id),
           onPick: () =>
             setForm({
-              ...{ ...form, projectId: everyday?.id ?? null, everyday: everyday === null, from: null },
+              ...{ ...form, projectId: computer?.id ?? null, computer: computer === null, from: null },
               mode: form.mode === 'code' ? 'ask' : form.mode,
             }),
         },
@@ -207,16 +208,16 @@ export function AutomationEditor({
       heading: 'Recent',
       searched: true,
       rows: recentProjects(data.projects)
-        .filter((other) => other.id !== everyday?.id)
+        .filter((other) => other.id !== computer?.id)
         .map((other) => ({
           key: other.id,
-          icon: other.git ? iconRepository : iconFolder,
+          icon: projectIcon(other),
           name: other.name,
           detail: other.git ? (other.branch ?? undefined) : 'No git',
-          selected: !form.everyday && other.id === project?.id,
+          selected: !form.computer && other.id === project?.id,
           onPick: () =>
             setForm({
-              ...{ ...form, projectId: other.id, everyday: false, from: null },
+              ...{ ...form, projectId: other.id, computer: false, from: null },
               mode: other.git || form.mode !== 'code' ? form.mode : 'ask',
             }),
         })),
@@ -288,7 +289,8 @@ export function AutomationEditor({
     if (free) setForm({ ...form, times: [...form.times, free].toSorted() })
   }
   const fromLabel = form.from ?? project?.branch ?? 'the branch of the folder'
-  const placeName = form.everyday ? 'Everyday' : (project?.name ?? 'Choose a folder')
+  const placeName = form.computer ? 'This computer' : (project?.name ?? 'Choose a folder')
+  const placeIcon = form.computer ? iconComputer : project ? projectIcon(project) : iconFolder
   /** Changes the branch or the label of a trigger of GitHub. */
   const setTrigger = (changes: { branch?: string | null; label?: string | null }) =>
     form.trigger.kind === 'github' && setForm({ ...form, trigger: { ...form.trigger, ...changes } })
@@ -730,7 +732,7 @@ export function AutomationEditor({
               aria-expanded={menu === 'folders'}
               onClick={() => setMenu(menu === 'folders' ? null : 'folders')}
             >
-              <Icon src={git ? iconRepository : iconFolder} />
+              <Icon src={placeIcon} />
               <span className={styles.placeLabel}>{placeName}</span>
               <Icon src={iconChevronDown} size={12} />
             </button>
@@ -748,7 +750,12 @@ export function AutomationEditor({
                 <Icon src={iconChevronDown} size={12} />
               </button>
             )}
-            {(project || form.everyday) && !git && (
+            {(form.computer || project?.computer) && (
+              <span className={styles.noGit}>
+                No folder, no git · it reads this computer, and asks before it changes it
+              </span>
+            )}
+            {project && !project.computer && !form.computer && !git && (
               <span className={styles.noGit}>No git · each run works in a copy</span>
             )}
           </div>
