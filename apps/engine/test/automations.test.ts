@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import { join } from 'node:path'
 import type { Params } from '@vecdo/protocol'
+import Database from 'better-sqlite3'
 import { expect, onTestFinished, test, vi } from 'vitest'
 import type { AgentAdapter } from '../src/adapter.ts'
 import { echoAdapter } from '../src/adapters/echo.ts'
@@ -14,8 +15,7 @@ const WEEKDAYS = { days: [1, 2, 3, 4, 5], times: ['09:00'] }
 const A_WHILE = 300
 
 /** An engine whose automations look at a clock that the test sets, and whose agent repeats what it is told. */
-async function setup() {
-  const clock = { now: at(9, 8) }
+async function setup(dataDir = join(temporaryFolder(), 'data'), clock = { now: at(9, 8) }) {
   const told: string[] = []
   const echo = echoAdapter({ delayMs: 5 })
   const adapter: AgentAdapter = {
@@ -28,15 +28,19 @@ async function setup() {
     },
   }
   const engine = await startEngine(
-    join(temporaryFolder(), 'data'),
+    dataDir,
     { echo: adapter, claude: adapter, codex: adapter, antigravity: adapter },
     { guard: (command) => command, secrets: memorySecrets(), automations: { tickMs: 40, now: () => clock.now } },
   )
   onTestFinished(() => engine.close())
   const client = await connect(engine)
   await client.request('settings.set', { review: false })
-  const accountId = await addAccount(client, 'echo', 'Main')
-  const project = await client.request('project.add', { id: randomUUID(), path: temporaryRepository() })
+  const accountId =
+    (await client.request('account.list', {})).find(({ label }) => label === 'Main')?.id ??
+    (await addAccount(client, 'echo', 'Main'))
+  const project =
+    (await client.request('project.list', {}))[0] ??
+    (await client.request('project.add', { id: randomUUID(), path: temporaryRepository() }))
   const save = (changes: Partial<Params<'automation.save'>> = {}) =>
     client.request('automation.save', {
       ...{ id: randomUUID(), projectId: project.id, name: 'Dependency check', schedule: WEEKDAYS },
@@ -44,7 +48,7 @@ async function setup() {
       ...changes,
     })
   const runs = (id: string) => client.request('automation.runs', { id })
-  return { client, clock, told, accountId, project, save, runs }
+  return { engine, dataDir, client, clock, told, accountId, project, save, runs }
 }
 
 test('an automation runs at its times as a task of its own, and once for all the times that passed while the computer slept', async () => {
@@ -150,4 +154,32 @@ test('only logins run automations, and Vecdo turns one off when its run cannot s
 
   await client.request('automation.remove', { id: ofOther.id })
   expect((await client.request('automation.list', {})).map(({ name }) => name)).toEqual(['Nightly test sweep'])
+})
+
+test('a run whose task was being made when the engine ended is made with the same ids when it runs again', async () => {
+  const first = await setup()
+  const automation = await first.save()
+  await first.engine.close()
+  // What the engine had stored when it ended: the run of 9:00, with the ids its task is made with.
+  const ids = { run: randomUUID(), workspace: randomUUID(), chat: randomUUID(), turn: randomUUID() }
+  const db = new Database(join(first.dataDir, 'data.db'))
+  db.prepare(
+    `insert into automation_run (id, automation_id, due_at, status, workspace_id, chat_id, turn_id, created_at)
+     values (?, ?, ?, 'starting', ?, ?, ?, ?)`,
+  ).run(ids.run, automation.id, at(9, 9), ids.workspace, ids.chat, ids.turn, at(9, 9))
+  db.close()
+
+  const { client, runs } = await setup(first.dataDir, { now: at(9, 9, 1) })
+  await vi.waitFor(async () => expect((await runs(automation.id))[0]?.status).toBe('started'))
+  await new Promise((resolve) => setTimeout(resolve, A_WHILE))
+  expect(await runs(automation.id)).toEqual([expect.objectContaining({ id: ids.run, workspaceId: ids.workspace })])
+  const [chat] = await client.request('chat.list', { workspaceId: ids.workspace })
+  expect(chat).toMatchObject({ id: ids.chat, title: 'Dependency check', lastTurn: { id: ids.turn } })
+})
+
+test('a project that Vecdo forgets takes its automations along', async () => {
+  const { client, project, save } = await setup()
+  await save()
+  await client.request('project.remove', { id: project.id })
+  expect(await client.request('automation.list', {})).toEqual([])
 })
