@@ -5,9 +5,15 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { EngineClient } from '@vecdo/client'
 import type { ChatEvent, EngineInfo, Family } from '@vecdo/protocol'
-import { expect, onTestFinished, vi } from 'vitest'
+import { expect, onTestFinished, test, vi } from 'vitest'
 import { realPath } from '../src/platform.ts'
 import type { Secrets } from '../src/secrets.ts'
+
+/**
+ * A test of something that does not work on Windows yet. Vecdo for Windows is built step by step: each such test runs
+ * there again once its part works, so that the job on Windows checks everything else meanwhile.
+ */
+export const notOnWindowsYet = test.skipIf(process.platform === 'win32')
 
 export function temporaryFolder(): string {
   const folder = realPath(mkdtempSync(join(tmpdir(), 'vecdo-')))
