@@ -1,0 +1,263 @@
+/* Theme: three pictures of the window side by side, chosen with real radio buttons that cannot be seen. */
+.themes {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 16px;
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  border: none;
+}
+
+.hidden {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+.theme {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  min-width: 0;
+  cursor: default;
+}
+
+.themeChosen {
+  composes: theme;
+}
+
+/* The picture: 132 high, with a line around it; the chosen one with a ring in the colour of a main button. */
+.picture {
+  position: relative;
+  display: block;
+  height: 132px;
+  overflow: hidden;
+  border: 1px solid var(--line-card);
+  border-radius: 12px;
+}
+
+.themeChosen .picture {
+  box-shadow:
+    0 0 0 2px var(--bg-panel),
+    0 0 0 4px var(--action-fill);
+}
+
+.theme:has(:focus-visible) .picture {
+  outline: 2px solid var(--line-focus);
+  outline-offset: 5px;
+}
+
+/* System: the dark window over the right of the light one, cut on a slant like the choice of macOS. */
+.darkHalf {
+  position: absolute;
+  inset: 0;
+  clip-path: polygon(58% 0, 100% 0, 100% 100%, 42% 100%);
+}
+
+.caption {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.radio {
+  flex: none;
+  width: 16px;
+  height: 16px;
+  border: 1px solid var(--line-focus);
+  border-radius: 50%;
+}
+
+.themeChosen .radio {
+  border: none;
+  background: var(--action-fill);
+  box-shadow:
+    inset 0 0 0 5px var(--action-fill),
+    inset 0 0 0 8px var(--action-text);
+}
+
+.name {
+  composes: uiMedium main from "../type.module.css";
+  flex: none;
+}
+
+.detail {
+  composes: meta quiet cut from "../type.module.css";
+}
+
+/*
+ * A window of Vecdo in small, drawn with the tokens of its own theme (`data-theme`): the sidebar on the window, and the
+ * panel with a message, an answer and the composer with Send in Ember.
+ */
+.window {
+  position: absolute;
+  inset: 0;
+  display: block;
+  background: var(--bg-window);
+}
+
+.lights {
+  position: absolute;
+  top: 9px;
+  left: 10px;
+  display: flex;
+  gap: 3px;
+}
+
+.lights > span {
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  background: #ff5f57;
+}
+
+.lights > span + span {
+  background: #febc2e;
+}
+
+.lights > span + span + span {
+  background: #28c840;
+}
+
+.side {
+  position: absolute;
+  top: 24px;
+  left: 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  width: 52px;
+}
+
+.sideBrand {
+  display: flex;
+  align-items: center;
+  gap: 3px;
+}
+
+.sideMark {
+  width: 8px;
+  height: 8px;
+  border-radius: 2px;
+  background: var(--brand-ember);
+}
+
+.sideWord {
+  width: 22px;
+  height: 5px;
+  border-radius: 3px;
+  background: var(--text-main);
+}
+
+.sideSelected {
+  height: 9px;
+  border-radius: 3px;
+  background: var(--brand-ember-tint);
+}
+
+.sideRow,
+.sideRowShort {
+  width: 44px;
+  height: 4px;
+  border-radius: 2px;
+  background: var(--line-card);
+}
+
+.sideRowShort {
+  width: 34px;
+}
+
+.panel {
+  position: absolute;
+  top: 8px;
+  right: 8px;
+  bottom: 8px;
+  left: 72px;
+  display: block;
+  border: 1px solid var(--line-soft);
+  border-radius: 7px;
+  background: var(--bg-panel);
+}
+
+.bubble {
+  position: absolute;
+  top: 12px;
+  right: 10px;
+  width: 44%;
+  height: 12px;
+  border-radius: 6px;
+  background: var(--bg-control);
+}
+
+.line,
+.lineShort {
+  position: relative;
+  top: 34px;
+  display: block;
+  width: 62%;
+  height: 4px;
+  margin: 0 0 5px 10px;
+  border-radius: 2px;
+  background: var(--text-soft);
+  opacity: 0.6;
+}
+
+.lineShort {
+  width: 46%;
+}
+
+.composer {
+  position: absolute;
+  right: 10px;
+  bottom: 9px;
+  left: 10px;
+  height: 20px;
+  border: 1px solid var(--line-card);
+  border-radius: 7px;
+  background: var(--bg-raised);
+}
+
+.send {
+  position: absolute;
+  top: 4px;
+  right: 4px;
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  background: var(--brand-ember);
+}
+
+/* What the chosen size looks like: a message and an answer, as large as in the chat. */
+.sample {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 16px 16px 18px;
+}
+
+.sampleMessage {
+  align-self: flex-end;
+  max-width: 78%;
+  padding: 8px 14px;
+  border-radius: 14px;
+  background: var(--bg-control);
+  color: var(--text-main);
+  font: 400 var(--chat-size) / var(--bubble-line) var(--font-ui);
+}
+
+.sampleAnswer {
+  color: var(--text-main);
+  font: 400 var(--chat-size) / var(--chat-line) var(--font-ui);
+}
+
+.sampleCode {
+  padding: 1px 4px;
+  border-radius: 4px;
+  background: var(--bg-control);
+  font: 400 var(--chat-code) / var(--chat-code-line) var(--font-code);
+}

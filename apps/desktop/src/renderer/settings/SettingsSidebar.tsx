@@ -38,7 +38,7 @@ const GROUPS: { title: string; items: Item[] }[] = [
     title: 'Vecdo',
     items: [
       { key: 'general', name: 'General', icon: iconSettings, page: 'general' },
-      { key: 'appearance', name: 'Appearance', icon: iconAppearance, page: null },
+      { key: 'appearance', name: 'Appearance', icon: iconAppearance, page: 'appearance' },
       { key: 'keys', name: 'Keyboard shortcuts', icon: iconKeyboard, page: 'shortcuts' },
       { key: 'notifications', name: 'Notifications', icon: iconBell, page: 'notifications' },
       { key: 'storage', name: 'Storage', icon: iconStorage, page: 'storage' },

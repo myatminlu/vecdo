@@ -124,6 +124,43 @@
   color-scheme: light;
 }
 
+/*
+ * What is read in the chat, as large as chosen in Settings › Appearance: what agents say, the messages of the user, the
+ * composer and the questions of agents. Default is the design: 14 on lines of 22, and of 26 in the bubble, which gives
+ * Burmese room for what it writes above and below its letters. The other sizes keep these proportions.
+ */
+:root {
+  --chat-size: 14px;
+  --chat-line: 22px;
+  --bubble-line: 26px;
+  --chat-code: 12px;
+  --chat-code-line: 18px;
+}
+
+:root[data-text="small"] {
+  --chat-size: 13px;
+  --chat-line: 20px;
+  --bubble-line: 24px;
+  --chat-code: 11px;
+  --chat-code-line: 17px;
+}
+
+:root[data-text="large"] {
+  --chat-size: 16px;
+  --chat-line: 25px;
+  --bubble-line: 30px;
+  --chat-code: 14px;
+  --chat-code-line: 21px;
+}
+
+:root[data-text="larger"] {
+  --chat-size: 18px;
+  --chat-line: 28px;
+  --bubble-line: 33px;
+  --chat-code: 15px;
+  --chat-code-line: 23px;
+}
+
 :root {
   --radius-small: 6px;
 
@@ -154,7 +191,7 @@ body {
 /*
  * Motion, the same everywhere: a popup drops from its button or rises to it, a menu beside another slides out of it, a
  * dialog fades in over the dimmed app, a panel slides. Quick, so that nothing waits for it, and none for those who asked
- * their system for less motion.
+ * for less motion, in Settings › Appearance or on their Mac: then the root has `data-motion="less"`.
  */
 :root {
   --ease-out: cubic-bezier(0.2, 0, 0, 1);
@@ -218,12 +255,10 @@ body {
   animation: vecdo-dialog var(--motion) var(--ease-out);
 }
 
-@media (prefers-reduced-motion: reduce) {
-  [data-popup],
-  [data-dim],
-  [data-dialog] {
-    animation: none;
-  }
+:root[data-motion="less"] [data-popup],
+:root[data-motion="less"] [data-dim],
+:root[data-motion="less"] [data-dialog] {
+  animation: none;
 }
 
 /* While something is dragged to another place: no text is selected, and the pointer holds it everywhere. */

@@ -94,11 +94,9 @@
   }
 }
 
-@media (prefers-reduced-motion: reduce) {
-  .rowLit {
-    animation: none;
-    background: var(--bg-control);
-  }
+:root[data-motion="less"] .rowLit {
+  animation: none;
+  background: var(--bg-control);
 }
 
 /* A file has no arrow, so that its icon stands under the icons of the folders. */

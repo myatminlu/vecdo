@@ -178,18 +178,16 @@
   }
 }
 
-/* For those who asked their system for less motion: the V stands lit. */
-@media (prefers-reduced-motion: reduce) {
-  .v0,
-  .v1,
-  .v2,
-  .v3,
-  .v4 {
-    opacity: 0.85;
-    animation: none;
-  }
+/* For those who asked for less motion, in Settings › Appearance or on their Mac: the V stands lit. */
+:root[data-motion="less"] .v0,
+:root[data-motion="less"] .v1,
+:root[data-motion="less"] .v2,
+:root[data-motion="less"] .v3,
+:root[data-motion="less"] .v4 {
+  opacity: 0.85;
+  animation: none;
+}
 
-  .waiting {
-    animation: none;
-  }
+:root[data-motion="less"] .waiting {
+  animation: none;
 }

@@ -34,9 +34,9 @@
   background: var(--bg-control);
 }
 
-/* Burmese needs more room between the lines than Latin letters: the design gives the bubble 26 px. */
+/* Burmese needs more room between the lines than Latin letters: the design gives the bubble 26 px at 14. */
 .bubbleText {
-  font: 400 14px / 26px var(--font-ui);
+  font: 400 var(--chat-size) / var(--bubble-line) var(--font-ui);
   color: var(--text-main);
   white-space: pre-wrap;
   overflow-wrap: anywhere;
@@ -498,10 +498,8 @@
   animation: vecdo-drop var(--motion-fast) var(--ease-out);
 }
 
-@media (prefers-reduced-motion: reduce) {
-  .steps {
-    animation: none;
-  }
+:root[data-motion="less"] .steps {
+  animation: none;
 }
 
 .step,
@@ -742,11 +740,9 @@
   margin-top: -4px;
 }
 
-@media (prefers-reduced-motion: reduce) {
-  .markRunning,
-  .workingText {
-    animation: none;
-  }
+:root[data-motion="less"] .markRunning,
+:root[data-motion="less"] .workingText {
+  animation: none;
 }
 
 /* Message / Note */
@@ -842,10 +838,8 @@
   flex: none;
 }
 
-@media (prefers-reduced-motion: reduce) {
-  .artifact {
-    animation: none;
-  }
+:root[data-motion="less"] .artifact {
+  animation: none;
 }
 
 /*
