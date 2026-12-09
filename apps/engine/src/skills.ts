@@ -1,19 +1,10 @@
 import { createHash } from 'node:crypto'
-import {
-  existsSync,
-  mkdirSync,
-  mkdtempSync,
-  readdirSync,
-  readFileSync,
-  renameSync,
-  rmSync,
-  statSync,
-  symlinkSync,
-} from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, statSync } from 'node:fs'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import type { Skill } from '@vecdo/protocol'
 import type { SkillSource } from './adapter.ts'
+import { linkFolder } from './platform.ts'
 
 /**
  * Skills follow the open format of agentskills.io: a folder with a `SKILL.md`. Those of the user are in one folder for
@@ -128,7 +119,7 @@ export class Skills {
     // Made aside and moved in one step, so that a turn that starts at the same time never sees half of it.
     mkdirSync(this.#linkDir, { recursive: true, mode: 0o700 })
     const making = mkdtempSync(join(this.#linkDir, '.making-'))
-    for (const { link, path } of chosen) symlinkSync(path, join(making, link))
+    for (const { link, path } of chosen) linkFolder(path, join(making, link))
     try {
       renameSync(making, folder)
     } catch {

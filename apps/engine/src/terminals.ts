@@ -4,6 +4,7 @@ import { basename } from 'node:path'
 import { type Params, RequestError } from '@vecdo/protocol'
 import { type IPty, spawn } from 'node-pty'
 import { cleanEnv } from './agent-process.ts'
+import { findOnPath, isWindows } from './platform.ts'
 import type { Store } from './store.ts'
 
 /** What a terminal has shown lately, for a client that opens it again. Not stored. */
@@ -40,8 +41,12 @@ interface Terminal {
   ended: Promise<void>
 }
 
-/** The shell of the user, as a login shell, which reads the profile of the user like a terminal app does. */
+/**
+ * The shell of the user, as a login shell, which reads the profile of the user like a terminal app does. On Windows
+ * PowerShell, the newer one when it is installed, like Windows Terminal opens it.
+ */
 export function userShell(): string[] {
+  if (isWindows) return [findOnPath('pwsh.exe') ?? 'powershell.exe', '-NoLogo']
   const shell = process.env.SHELL || userInfo().shell || '/bin/sh'
   return ['bash', 'zsh', 'fish', 'sh', 'ksh', 'dash', 'tcsh', 'csh'].includes(basename(shell)) ? [shell, '-l'] : [shell]
 }
@@ -193,8 +198,9 @@ function keepEnd(output: string): string {
 /** Without the settings of the engine and the agents. A login shell reads those of the user again. */
 function environment(): Record<string, string> {
   const extra: Record<string, string> = { TERM: 'xterm-256color', COLORTERM: 'truecolor', TERM_PROGRAM: 'Vecdo' }
-  // Apps that macOS starts have no language, and without UTF-8 the shell breaks letters like Burmese ones.
-  if (!(process.env.LANG || process.env.LC_ALL || process.env.LC_CTYPE)) {
+  // Apps that macOS starts have no language, and without UTF-8 the shell breaks letters like Burmese ones. Windows has
+  // none of these.
+  if (!isWindows && !(process.env.LANG || process.env.LC_ALL || process.env.LC_CTYPE)) {
     extra.LANG = process.platform === 'darwin' ? 'en_US.UTF-8' : 'C.UTF-8'
   }
   const env = cleanEnv(extra)

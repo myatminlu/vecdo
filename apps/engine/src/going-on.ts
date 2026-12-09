@@ -192,7 +192,8 @@ export function resetOf(account: Account, model: string, now = Date.now()): numb
 
 /**
  * Keeps the computer awake with the program of its system while anything holds it and the user wants it: caffeinate on
- * macOS, which ends with the engine, and systemd-inhibit on Linux. Without such a program it does nothing.
+ * macOS, which ends with the engine, systemd-inhibit on Linux, and PowerShell on Windows, which tells Windows that the
+ * system is needed until the engine ends. Without such a program it does nothing.
  */
 export function systemAwake(wanted: () => boolean): Awake {
   const holders = new Set<string>()
@@ -211,12 +212,14 @@ export function systemAwake(wanted: () => boolean): Awake {
             '-f',
             '/dev/null',
           ]
-        : null
+        : process.platform === 'win32'
+          ? ['powershell.exe', '-NoProfile', '-NonInteractive', '-EncodedCommand', awakeOnWindows(process.pid)]
+          : null
   const update = () => {
     const awake = holders.size > 0 && wanted()
     if (awake && !child && command) {
       const [program = '', ...args] = command
-      const started = spawn(program, args, { stdio: 'ignore' })
+      const started = spawn(program, args, { stdio: 'ignore', windowsHide: true })
       started.on('error', () => {}) // not on this computer
       started.on('exit', () => {
         if (child === started) child = null
@@ -243,4 +246,17 @@ export function systemAwake(wanted: () => boolean): Awake {
       update()
     },
   }
+}
+
+/**
+ * PowerShell that keeps Windows awake while the process `pid` runs: ES_SYSTEM_REQUIRED with ES_CONTINUOUS, again every
+ * half minute, until it ends, or until the engine ends this PowerShell. Encoded, so that no quotes are in the way.
+ */
+function awakeOnWindows(pid: number): string {
+  const script = [
+    '$power = Add-Type -Name Power -Namespace Vecdo -PassThru -MemberDefinition \'[DllImport("kernel32.dll")] public static extern uint SetThreadExecutionState(uint flags);\'',
+    `$engine = Get-Process -Id ${pid} -ErrorAction SilentlyContinue`,
+    'while ($engine -and -not $engine.HasExited) { [void]$power::SetThreadExecutionState([uint32]2147483649); Start-Sleep -Seconds 30 }',
+  ].join('\n')
+  return Buffer.from(script, 'utf16le').toString('base64')
 }

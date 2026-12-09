@@ -19,6 +19,7 @@ import type { Attachments } from './attachments.ts'
 import type { Context } from './context.ts'
 import type { Decisions } from './decisions.ts'
 import { handedArtifacts, repositoryComing, repositoryOpened, TASK_TOOLS } from './instructions.ts'
+import { inShell, isWindows, killTree, SHELL_OPTIONS } from './platform.ts'
 import { conversation } from './reports.ts'
 import type { Runner } from './runner.ts'
 import type { Store } from './store.ts'
@@ -794,10 +795,9 @@ function runOutside(
   ended: () => boolean,
 ): Promise<{ output: string; code: number | null; stopped: 'time' | 'turn' | null }> {
   return new Promise((done) => {
-    const shell = process.platform === 'win32' ? 'cmd.exe' : '/bin/sh'
-    const args = process.platform === 'win32' ? ['/d', '/s', '/c', command] : ['-c', command]
+    const [shell = '', ...args] = inShell(command)
     // In a group of its own, so that a stop also ends what it started.
-    const child = spawn(shell, args, { cwd, env: process.env, detached: process.platform !== 'win32' })
+    const child = spawn(shell, args, { cwd, env: process.env, detached: !isWindows, ...SHELL_OPTIONS })
     let output = ''
     const keep = (chunk: Buffer) => {
       output = (output + chunk.toString('utf8')).slice(-OUTSIDE_OUTPUT * 2)
@@ -807,10 +807,7 @@ function runOutside(
     let stopped: 'time' | 'turn' | null = null
     const stop = (why: 'time' | 'turn') => {
       stopped ??= why
-      try {
-        if (child.pid && process.platform !== 'win32') process.kill(-child.pid, 'SIGKILL')
-        else child.kill('SIGKILL')
-      } catch {}
+      killTree(child, 'SIGKILL')
     }
     const timer = setTimeout(() => stop('time'), OUTSIDE_MINUTES * 60_000)
     const watch = setInterval(() => ended() && stop('turn'), 1000)

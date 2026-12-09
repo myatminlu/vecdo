@@ -1,10 +1,11 @@
 import { execFile } from 'node:child_process'
 import { existsSync, readdirSync, rmSync, statSync } from 'node:fs'
-import { readdir, statfs } from 'node:fs/promises'
+import { lstat, readdir, statfs } from 'node:fs/promises'
 import { join, relative, resolve, sep } from 'node:path'
 import { promisify } from 'node:util'
 import type { Chat, ProjectStorage, Storage, StorageClean, TaskStorage, Workspace } from '@vecdo/protocol'
 import { UNGUARDED_GIT } from './guard.ts'
+import { isWindows } from './platform.ts'
 import type { Store } from './store.ts'
 import { BUILT, type Workspaces } from './workspaces.ts'
 
@@ -214,15 +215,29 @@ export async function builtIn(folder: string): Promise<string[]> {
   return found.filter((path) => ignored.has(relative(folder, path)))
 }
 
-/** The size of a folder or a file on the disk, as `du` measures it, 0 when it is not there. */
+/**
+ * The size of a folder or a file on the disk, as `du` measures it, 0 when it is not there. Windows has no `du`: there the
+ * sizes of the files are added up, without following links, like `du`.
+ */
 export async function sizeOf(path: string): Promise<number> {
   if (!existsSync(path)) return 0
+  if (isWindows) return await sizeOfFiles(path)
   // du says what it could read when it cannot read everything, and exits with 1.
   const { stdout } = await exec('du', ['-sk', '--', path], { maxBuffer: 1024 * 1024 }).catch(
     (error: { stdout?: string }) => ({ stdout: error.stdout ?? '' }),
   )
   const kilobytes = Number.parseInt(stdout, 10)
   return Number.isFinite(kilobytes) ? kilobytes * 1024 : 0
+}
+
+async function sizeOfFiles(path: string): Promise<number> {
+  const found = await lstat(path).catch(() => null)
+  if (!found || found.isSymbolicLink()) return 0
+  if (!found.isDirectory()) return found.size
+  const entries = await readdir(path).catch(() => [])
+  let total = 0
+  for (const entry of entries) total += await sizeOfFiles(join(path, entry))
+  return total
 }
 
 /** The sizes of several, each measured by itself, so that a file linked from two of them counts in both. */

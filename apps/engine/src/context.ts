@@ -5,11 +5,9 @@ import {
   lstatSync,
   mkdirSync,
   readFileSync,
-  readlinkSync,
   renameSync,
   rmSync,
   statSync,
-  symlinkSync,
   writeFileSync,
 } from 'node:fs'
 import { basename, dirname, join, resolve } from 'node:path'
@@ -26,6 +24,7 @@ import {
 import { UNGUARDED_GIT } from './guard.ts'
 import { instructions, type Notes, type Rules } from './instructions.ts'
 import { withoutSecrets } from './masking.ts'
+import { linkFolder, linkTargetOf, samePath } from './platform.ts'
 import { addedIn, brief, conversation, decisionLog, progress, taskList } from './reports.ts'
 import type { Store } from './store.ts'
 
@@ -304,8 +303,8 @@ async function link(workspace: string, folders: Notes): Promise<Notes> {
     if (lstatSync(parent).isSymbolicLink()) return folders
     for (const name of ['project', 'task'] as const) {
       const path = join(workspace, inside[name])
-      if (!lstatSync(path, { throwIfNoEntry: false })) symlinkSync(folders[name], path)
-      else if (readlinkSync(path) !== folders[name]) return folders
+      if (!lstatSync(path, { throwIfNoEntry: false })) linkFolder(folders[name], path)
+      else if (!samePath(linkTargetOf(path), folders[name])) return folders
     }
     return inside
   } catch {

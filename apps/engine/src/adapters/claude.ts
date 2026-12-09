@@ -9,12 +9,10 @@ import {
   mkdirSync,
   openSync,
   readFileSync,
-  readlinkSync,
   readSync,
   realpathSync,
   rmSync,
   statSync,
-  symlinkSync,
 } from 'node:fs'
 import { homedir, tmpdir } from 'node:os'
 import { basename, dirname, join, relative } from 'node:path'
@@ -45,6 +43,7 @@ import { PICTURES } from '../attachments.ts'
 import type { Guard } from '../guard.ts'
 import { HUB_NAME, toolTitle } from '../hub.ts'
 import { BACKGROUND } from '../instructions.ts'
+import { linkFolder, linkTargetOf, samePath } from '../platform.ts'
 import { withoutWay } from '../shell.ts'
 import type { SkillFolders } from '../skills.ts'
 import { onlyReads, readJson, serversOf } from './servers.ts'
@@ -377,10 +376,10 @@ function showSkills(linkDir: string, { builtin, user, project }: SkillFolders): 
     const link = join(folder, '.claude', 'skills')
     mkdirSync(dirname(link), { recursive: true, mode: 0o700 })
     const there = lstatSync(link, { throwIfNoEntry: false })
-    if (there?.isSymbolicLink() && readlinkSync(link) === skills) return [folder]
+    if (there?.isSymbolicLink() && samePath(linkTargetOf(link), skills)) return [folder]
     if (there) rmSync(link, { recursive: true, force: true })
     try {
-      symlinkSync(skills, link)
+      linkFolder(skills, link)
     } catch (error) {
       if ((error as { code?: string }).code !== 'EEXIST') throw error // another turn was faster
     }
@@ -971,7 +970,7 @@ function shareHistory(historyDir: string, { account, cwd }: TurnInput): string {
   const link = join(claudeHome(account), 'projects', name)
   mkdirSync(dirname(link), { recursive: true, mode: 0o700 })
   const there = lstatSync(link, { throwIfNoEntry: false })
-  if (!there) symlinkSync(shared, link)
+  if (!there) linkFolder(shared, link)
   else if (realpathSync(link) !== realpathSync(shared)) {
     throw new Error(
       `${account.label} already has conversations for this folder in ${link}. Move them away to continue.`,
