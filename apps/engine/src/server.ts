@@ -169,15 +169,27 @@ class Connection implements Viewer {
       'engine.status': () => ({ running: store.runningTurns() }),
       'settings.get': () => store.getSettings(),
       'settings.set': (params) => store.changeSettings(params),
-      'account.add': (params) => addAccount(params),
+      'account.add': async (params) => {
+        const added = await addAccount(params)
+        mcp.accountsChanged()
+        return added
+      },
       'account.change': (params) => changeAccount(params),
       'account.list': ({ removed }) => store.listAccounts({ removed }),
       'account.rename': ({ id, label }) => store.renameAccount(id, label),
-      'account.remove': (params) => removeAccount(params),
+      'account.remove': async (params) => {
+        const removed = await removeAccount(params)
+        mcp.accountsChanged(params.id)
+        return removed
+      },
       'account.check': ({ id }) => runner.check(id),
       'account.login': ({ id }) => runner.login(id),
       'account.follow': ({ id }) => runner.follow(id),
-      'account.separate': (params) => separateAccount(params),
+      'account.separate': async (params) => {
+        const separate = await separateAccount(params)
+        mcp.accountsChanged(params.id) // its new folder has signed in to nothing yet
+        return separate
+      },
       'project.add': (params) => workspaces.addProject(params),
       'project.clone': (params) => workspaces.cloneProject(params),
       'project.list': () => workspaces.listProjects(),
@@ -271,7 +283,12 @@ class Connection implements Viewer {
       'mcp.found': () => mcp.found(),
       'mcp.importFound': () => mcp.importFound(),
       'mcp.import': ({ servers }) => mcp.import(servers),
-      'mcp.login': ({ id }) => mcp.login(id),
+      'mcp.login': ({ id, accountId }) => mcp.login(id, accountId),
+      'mcp.stopLogin': ({ id, all }) => {
+        mcp.stopLogin(id, all)
+        return {}
+      },
+      'mcp.check': ({ id }) => mcp.check(id),
       'mcp.trust': ({ id, trusted }) => mcp.trust(id, trusted),
       'mcp.folders': ({ id, folders }) => mcp.folders(id, folders),
       'mcp.remove': async ({ id }) => {

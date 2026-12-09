@@ -29,6 +29,7 @@ import type { Decisions } from './decisions.ts'
 import type { Guard } from './guard.ts'
 import { type Hub, toolDetail } from './hub.ts'
 import {
+  aboutSignIns,
   andList,
   askedAbout,
   attachedFiles,
@@ -377,6 +378,7 @@ export class Runner {
         readOnly
           ? { allowed: false, message: onlyReports(`use ${tool} of ${server}`) }
           : this.#decisions.allowTool(turn, `Use ${tool} of ${server}`, toolDetail(args)),
+      signedIn: (server: string, signedIn: boolean) => this.#hub.heard(account.id, server, signedIn),
       log: (line: string) => void log.write(`${line}\n`),
       ask: (question: Question) => this.#decisions.ask(turn, question),
       permit: (command: string, folder?: string, about?: string | null) =>
@@ -785,9 +787,10 @@ export class Runner {
         `${name} does not have the conversation itself. It goes on from the notes, the files and the branch.`,
       )
     }
+    const signedOut = this.#hub.signedOut(input.account.id).map(({ name }) => name)
     const ready = {
       ...input,
-      instructions: context.instructions,
+      instructions: context.instructions + aboutSignIns(signedOut, input.account.label),
       withoutConversation: context.notes && earlier.length > 0 ? withoutConversation(context.notes) : '',
       writable: [...input.writable, ...context.writable],
     }

@@ -95,6 +95,16 @@ export class Hub {
     return this.#servers.direct()
   }
 
+  /** What a CLI said, at the start of a turn, about the sign-in of its login to a server it connects to itself. */
+  heard(accountId: string, server: string, signedIn: boolean): void {
+    this.#servers.heard(accountId, server, signedIn)
+  }
+
+  /** The servers that the CLIs connect to themselves, to which this login is known not to be signed in. */
+  signedOut(accountId: string): DirectServer[] {
+    return this.#servers.signedOut(accountId)
+  }
+
   useTasks(tools: TaskTools): void {
     this.#tasks = tools
   }
