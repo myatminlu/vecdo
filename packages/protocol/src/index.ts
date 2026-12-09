@@ -164,6 +164,51 @@ export const AgentEvent = z.discriminatedUnion('type', [
 ])
 export type AgentEvent = z.infer<typeof AgentEvent>
 
+/**
+ * One thing that the engine verifies before it merges what the Decider decided to merge: `checks`, Vecdo's own checks of
+ * the task; `review`, a review of all that the pull request brings into the main branch; `github`, the checks of the
+ * pull request on GitHub; `local`, the CI of the project on this computer, only when the one on GitHub could not run;
+ * `conflicts`, whether GitHub can merge it; `merge`, the merge itself. `not-run`: GitHub could not run its checks, like
+ * at the limit of its minutes, which is no failure of the code.
+ */
+export const MergeStep = z.object({
+  kind: z.enum(['checks', 'review', 'github', 'local', 'conflicts', 'merge']),
+  state: z.enum(['waiting', 'running', 'ok', 'failed', 'not-run']),
+  /** What it found, in a few words, like "lint, typecheck and test pass" or "3 of 5 checks done". */
+  text: z.string(),
+})
+export type MergeStep = z.infer<typeof MergeStep>
+
+/**
+ * A pull request of a task that the Decider decided to merge, as the user allowed in its settings (`merge`), and what
+ * became of it. The engine merges it only when every step is green, on exactly the commit `sha`, as the owner decided on
+ * 2026-12-10.
+ */
+export const DeciderMerge = z.object({
+  number: z.int().positive(),
+  title: z.string(),
+  url: z.string(),
+  /** The branch of the task. */
+  head: z.string(),
+  /** The main branch of the repository that it goes into: its default branch on GitHub, like main. */
+  base: z.string(),
+  /** The commit that is verified, and the only one that may be merged. */
+  sha: z.string(),
+  /**
+   * `checking`: the engine verifies it, or waits for GitHub; `merged`; `fixing`: something to fix was found, which goes
+   * to the agent, and the Decider decides again later; `left`: left to the user, see `why`.
+   */
+  state: z.enum(['checking', 'merged', 'fixing', 'left']),
+  steps: z.array(MergeStep),
+  /** Why it was not merged. */
+  why: z.string().nullable(),
+  /** How GitHub merged it: with a merge commit, squashed or rebased. */
+  method: z.enum(['merge', 'squash', 'rebase']).nullable(),
+  /** When it was merged, or not. `null` while it is checked. */
+  at: z.int().nullable(),
+})
+export type DeciderMerge = z.infer<typeof DeciderMerge>
+
 /** Agent events plus the ones only the engine writes. */
 export const TurnEvent = z.discriminatedUnion('type', [
   ...AgentEvent.options,
@@ -224,6 +269,9 @@ export const TurnEvent = z.discriminatedUnion('type', [
     /** The problems it found, one per line. */
     findings: z.string(),
   }),
+  // A merge that the Decider decided, as the engine verifies and does it: the whole of it again each time it changes,
+  // so that a client shows the newest of a run as one card, and a terminal adds a line.
+  z.object({ type: z.literal('merge'), runId: Id, merge: DeciderMerge }),
   // The engine runs a check of the project itself, after the agent has changed something.
   z.object({ type: z.literal('check.started'), name: z.string(), command: z.string() }),
   z.object({
@@ -669,31 +717,40 @@ export const DeciderSettings = z.object({
   sure: z.int().min(50).max(99),
   /** At most this many decisions a day, then the user is asked until the next day. `null`: no limit. */
   dailyMax: z.int().min(1).max(10_000).nullable(),
+  /**
+   * It may merge the pull request of a task into the main branch of its repository, as the owner decided on 2026-12-10.
+   * The engine merges it only when every check is green: its own checks of the task, a review of all that the pull
+   * request brings in, and the checks on GitHub, which it verifies itself. Off until the user turns it on.
+   */
+  merge: z.boolean(),
 })
 export type DeciderSettings = z.infer<typeof DeciderSettings>
 
-/** As the owner decided: off until the user turns it on, and at most 100 decisions a day. */
+/** As the owner decided: off until the user turns it on, at most 100 decisions a day, and no merging into main. */
 export const DECIDER_DEFAULTS: DeciderSettings = {
   ...{ mode: 'off', thinker: null, second: null, otherAgents: false },
-  ...{ depth: 'adaptive', sure: 80, dailyMax: 100 },
+  ...{ depth: 'adaptive', sure: 80, dailyMax: 100, merge: false },
 }
 
 /**
- * What a question is about. The Decider never answers `release`, `data`, `money` and `access`, and leaves `scope` and
- * `taste` to the user: how the product behaves and looks is theirs.
+ * What a question is about. The Decider never answers `release`, `data`, `money` and `access`. Merging the pull request
+ * of a task into the main branch is `merge` only when the user allowed it (`DeciderSettings.merge`), else `release`.
  */
 export const DeciderTopic = z.enum([
   /** How to build something. */
   'approach',
   /** What comes first. */
   'priority',
-  /** Merging into a branch that is not the main one, after the checks have passed. */
+  /**
+   * Merging the work of the task into another branch: into the main branch only its own pull request, and only when the
+   * user allowed it, which the engine then does itself when every check is green.
+   */
   'merge',
   /** What the product does: adding, changing or removing what it can do. */
   'scope',
   /** How it looks, and the names and words its users see. */
   'taste',
-  /** The main branch, production, publishing. */
+  /** Production and publishing, and the main branch otherwise. */
   'release',
   /** Deleting data, files outside the task, or history. */
   'data',
@@ -709,7 +766,7 @@ export type DeciderTopic = z.infer<typeof DeciderTopic>
 export const TOPIC_NAMES: Record<DeciderTopic, string> = {
   approach: 'How to build something',
   priority: 'What comes first',
-  merge: 'Merging into other branches',
+  merge: 'Merging pull requests',
   scope: 'What the product does',
   taste: 'How it looks and is named',
   release: 'Main, production and publishing',
@@ -848,6 +905,8 @@ export const DeciderRun = z.object({
   items: z.array(DeciderItem).nullable(),
   /** Who questioned the answer before the Decider answered itself. `null` when it was not big enough for that. */
   council: DeciderCouncil.nullable(),
+  /** The pull request of the task that it decided to merge, and what became of it. `null` when it merged nothing. */
+  merge: DeciderMerge.nullable().default(null),
   /**
    * What the user said of it: `up`, it is what they would have chosen; `down`, it is not, with the answer they wanted
    * and why, which the Decider learns from. `null` until they say.
@@ -1698,6 +1757,19 @@ export type Check = z.infer<typeof Check>
 export const ProjectChecks = z.object({ checks: z.array(Check), automatic: z.boolean() })
 export type ProjectChecks = z.infer<typeof ProjectChecks>
 
+/** A command of the CI of a project on this computer. `container`: it starts a container itself, like with Docker. */
+export const CiCommand = Check.extend({ container: z.boolean() })
+export type CiCommand = z.infer<typeof CiCommand>
+
+/**
+ * The CI of a project on this computer, which the engine runs on exactly the commit it would merge, when the Decider
+ * decided to merge and the CI on GitHub could not run, like at the limit of its minutes, as the owner decided on
+ * 2026-12-10. In the folder of the task, in the data guard unless the project has Full access. `automatic`: the user set
+ * none, so the checks of its tasks count, which have passed on that commit already.
+ */
+export const LocalCi = z.object({ commands: z.array(CiCommand), automatic: z.boolean() })
+export type LocalCi = z.infer<typeof LocalCi>
+
 // ---- The browser of the app ----
 
 /** Pages of the web, and the empty page: what the browser of the app opens. Never files, scripts or pages of the browser. */
@@ -2224,6 +2296,13 @@ export const methods = {
   'checks.set': {
     params: z.object({ projectId: Id, checks: z.array(Check).max(20).nullable() }),
     result: ProjectChecks,
+  },
+  /** The CI of a project on this computer, see `LocalCi`. */
+  'ci.get': { params: z.object({ projectId: Id }), result: LocalCi },
+  /** `null` or none: the checks of its tasks count again. */
+  'ci.set': {
+    params: z.object({ projectId: Id, commands: z.array(CiCommand).max(10).nullable() }),
+    result: LocalCi,
   },
   /** The skills of the user, and with `projectId` also those of the project. A project skill wins over one of the same name. */
   'skill.list': { params: z.object({ projectId: Id.optional() }), result: z.array(Skill) },

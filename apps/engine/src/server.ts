@@ -287,6 +287,8 @@ class Connection implements Viewer {
       'import.open': (params) => importer.open(params),
       'checks.get': ({ projectId }) => runner.checks(projectId),
       'checks.set': ({ projectId, checks }) => runner.setChecks(projectId, checks),
+      'ci.get': ({ projectId }) => runner.localCi(projectId),
+      'ci.set': ({ projectId, commands }) => runner.setLocalCi(projectId, commands),
       'skill.list': ({ projectId }) => skills.list(projectId ? store.getProject(projectId).path : null),
       'skill.look': ({ id, source, projectId }) => installer.look(id, source, projectId),
       'skill.add': async ({ id, names, projectId, copy }) => {

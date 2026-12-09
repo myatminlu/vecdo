@@ -20,6 +20,7 @@ import {
   goesOnAt,
   type LimitWindow,
   LOW_LEFT,
+  type LocalCi,
   loginChanged,
   type McpLogin,
   type McpServer,
@@ -358,7 +359,7 @@ export function describeAsking({ askBefore, answerAfter }: Pick<Settings, 'askBe
 
 /** Whether the Decider answers the questions of agents, and how many a day. For the terminal and the screen. */
 export function describeDecider(decider: DeciderSettings, accounts: Account[]): string {
-  const { mode, thinker, second, otherAgents, depth, sure, dailyMax } = decider
+  const { mode, thinker, second, otherAgents, depth, sure, dailyMax, merge } = decider
   const named = ({ accountId, model }: DeciderAgent) => {
     const account = accounts.find(({ id }) => id === accountId)
     return account ? `${account.family} ${account.label} (${model})` : 'an account that was removed'
@@ -374,8 +375,13 @@ export function describeDecider(decider: DeciderSettings, accounts: Account[]): 
     council,
     `Less sure than ${sure}%, it leaves the question to you.`,
     dailyMax === null ? 'It has no limit a day.' : `It makes at most ${dailyMax} decisions a day.`,
+    merge
+      ? 'It may merge the pull request of a task into main, which Vecdo does only when everything is green.'
+      : 'It never merges into main.',
   ].join(' ')
-  const change = dim('Change it: vecdo decider learn, on, off, by <account>, second <account>, depth, sure or limit')
+  const change = dim(
+    'Change it: vecdo decider learn, on, off, by <account>, second <account>, depth, sure, limit or merge on/off',
+  )
   if (mode === 'off')
     return `The Decider is off: you answer the questions of agents. ${dim('Let it learn how you decide: vecdo decider learn')}`
   const never = 'Production, deleting, money and access are always yours.'
@@ -483,6 +489,25 @@ export function describeChecks({ checks, automatic }: ProjectChecks): string[] {
   return [
     `${from}. They run after an agent has changed something, and what fails goes back to the agent:`,
     ...checks.map(({ name, command }) => (name === command ? `  ${command}` : `  ${name}: ${command}`)),
+  ]
+}
+
+/** The CI of a project on this computer, which stands in when GitHub could not run its own before a merge. */
+export function describeCi({ commands, automatic }: LocalCi): string[] {
+  const when =
+    'It runs only before a merge of the Decider, when GitHub could not run its CI, on exactly the commit it merges.'
+  if (automatic)
+    return [
+      `The checks of this repository are its CI on this computer. ${when}`,
+      ...commands.map(({ name, command }) => (name === command ? `  ${command}` : `  ${name}: ${command}`)),
+      dim('Your own: vecdo ci set "pnpm check" --container "pnpm check:slow"'),
+    ]
+  return [
+    `Set by you. ${when}`,
+    ...commands.map(
+      ({ command, container }) => `  ${command}${container ? dim('  (in a container, needs Docker)') : ''}`,
+    ),
+    dim('The checks again: vecdo ci auto'),
   ]
 }
 
