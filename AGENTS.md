@@ -8,7 +8,7 @@ Read `README.md` for the layout. Run `pnpm check` before you say something is do
 - `packages/*` use web APIs only, because they also run on a phone.
 - An event is stored before it is sent. `seq` has no gaps inside a chat.
 - Clients create the ids. Repeating a request must not repeat the work.
-- The app never reads or stores Claude, ChatGPT or Google login tokens. Sign-in happens in the official CLIs.
+- The app never reads or stores Claude, ChatGPT or Google login tokens. Sign-in happens in the official CLIs. One exception, as the owner decided on 2026-12-09: the token of a Google MCP server that the user connects for mail and calendar, which signs in with an OAuth client of the user's own Google Cloud project and only scopes that read. It is kept in the keychain, never given to an agent or written anywhere else, and it is not the Google login of Antigravity, which stays in its CLI.
 - Plans, models and limits come from the official CLIs too. Nothing is sent to a provider in another way.
 - Going on with another account at a limit stays off until the user turns it on. Another family, another model or an API key is never chosen without asking. Nothing that costs money, like the AI credits of Antigravity, is used without asking either.
 - Agents start through the data guard in `apps/engine/src/guard.ts`. A command that it blocks runs outside it only through the tool `run_outside_guard`, after the user said yes. Only in a project that the user gave Full access, as the owner decided on 2026-12-09, agents and checks run without the guard, like in the user's own terminal, and only deleting data, rewriting git history and spending money are still asked. Reviewers and the Decider always run in it.

@@ -344,11 +344,11 @@ export const SERVICES: {
   },
   {
     ...{ name: 'Gmail', glyph: '@', colour: 'var(--status-running)', events: ['gmailNewMail'] },
-    ...{ where: { gmailNewMail: 'A search, like from:@customer.com' }, server: /gmail|mail/i, soon: true },
+    ...{ where: { gmailNewMail: 'A search, like from:@customer.com' }, server: /gmail|mail/i },
   },
   {
     ...{ name: 'Google Calendar', glyph: '▤', colour: 'var(--status-done)', events: ['calendarSoon'] },
-    ...{ where: {}, server: /calendar/i, soon: true },
+    ...{ where: {}, server: /calendar/i },
   },
 ]
 
