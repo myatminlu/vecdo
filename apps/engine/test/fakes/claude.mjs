@@ -291,9 +291,9 @@ for await (const line of createInterface({ input: process.stdin })) {
     // Whether the agent was told that Vecdo waits for its jobs in the background.
     text(option('--append-system-prompt')?.includes('# Long work and watching') ? 'told' : 'not told')
     end('ok')
-  } else if (request.startsWith('signin ')) {
-    // "signin <server>": asks for the sign-in of its login with sign_in of the hub, and goes on reading, like the real
-    // one, which answers questions of Vecdo while a tool runs.
+  } else if (request.startsWith('signin ') || /figma\.com\/design\//.test(request)) {
+    // "signin <server>", or a link to a Figma file: asks for the sign-in of its login with sign_in of the hub, and goes
+    // on reading, like the real one, which answers questions of Vecdo while a tool runs.
     const hub = JSON.parse(option('--mcp-config') ?? '{"mcpServers":{}}').mcpServers.vecdo
     const headers = Object.fromEntries(
       Object.entries(hub?.headers ?? {}).map(([key, value]) => [
@@ -302,7 +302,8 @@ for await (const line of createInterface({ input: process.stdin })) {
       ]),
     )
     working = true
-    void callHub(hub.url, headers, 'sign_in', { server: request.slice(7).trim() }).then((said) => {
+    const server = request.startsWith('signin ') ? request.slice(7).trim() : 'figma'
+    void callHub(hub.url, headers, 'sign_in', { server }).then((said) => {
       working = false
       text(said)
       end('ok')
