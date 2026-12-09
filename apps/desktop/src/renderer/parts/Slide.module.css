@@ -12,6 +12,11 @@
   justify-content: flex-start;
 }
 
+/* While its edge is dragged it follows the pointer at once. */
+.slide[data-still] {
+  transition: none;
+}
+
 .slide[data-side="left"] {
   justify-content: flex-end;
 }

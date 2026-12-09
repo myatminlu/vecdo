@@ -8,6 +8,18 @@
   background: var(--bg-raised);
   overflow: hidden;
   animation: vecdo-rise var(--motion) var(--ease-out);
+  transition: opacity var(--motion-fast) ease;
+}
+
+/* While the panel shows it beside the chat it stays where it is, quieter, and whole again under the pointer. */
+.beside {
+  composes: preview;
+  opacity: 0.55;
+}
+
+.beside:hover,
+.beside:focus-within {
+  opacity: 1;
 }
 
 @media (prefers-reduced-motion: reduce) {

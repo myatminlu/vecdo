@@ -3,7 +3,16 @@ import { goesOnAt, PERMISSION } from '@vecdo/protocol'
 import { expect, test } from 'vitest'
 import { draftsOf, sizeOf, uploadsOf } from '../src/renderer/composer/attachments.ts'
 import { ownCommand } from '../src/renderer/composer/commands.ts'
-import { isDraft, MOST_TABS, projectTabs, sentTab, type Task, withoutTab, withTab } from '../src/renderer/shell/plan.ts'
+import {
+  isDraft,
+  MOST_TABS,
+  projectTabs,
+  sentTab,
+  type Task,
+  tabMark,
+  withoutTab,
+  withTab,
+} from '../src/renderer/shell/plan.ts'
 import {
   CONSEQUENCES,
   commandOf,
@@ -282,6 +291,30 @@ test('tabs: an opened task is added once, the first one goes after the most, and
   expect(withoutTab(['a', 'b', 'c'], 'b')).toEqual({ tabs: ['a', 'c'], next: 'c' })
   expect(withoutTab(['a', 'b', 'c'], 'c')).toEqual({ tabs: ['a', 'b'], next: 'b' })
   expect(withoutTab(['a'], 'a')).toEqual({ tabs: [], next: null })
+})
+
+test('a tab shows Pixel V while its agent works, and else a dot only for what the user has not seen yet', () => {
+  const claude = 'var(--agent-claude)'
+  // Pixel V in the colour of its agent while it works, also when it is shown.
+  expect(tabMark({ status: 'running', lastSeq: 9, readSeq: 2 }, claude, false)).toEqual({
+    kind: 'working',
+    colour: claude,
+  })
+  expect(tabMark({ status: 'running', lastSeq: 9, readSeq: 9 }, claude, true)).toEqual({
+    kind: 'working',
+    colour: claude,
+  })
+  // Something new: blue, amber when it asks the user something.
+  expect(tabMark({ status: 'finished', lastSeq: 9, readSeq: 4 }, claude, false)).toEqual({ kind: 'answer' })
+  expect(tabMark({ status: 'failed', lastSeq: 9, readSeq: 4 }, claude, false)).toEqual({ kind: 'answer' })
+  expect(tabMark({ status: 'waiting', lastSeq: 9, readSeq: 4 }, claude, false)).toEqual({ kind: 'question' })
+  // Seen: nothing, also a question that still waits, and while it is shown in front before the engine has kept it.
+  expect(tabMark({ status: 'finished', lastSeq: 9, readSeq: 9 }, claude, false)).toBeNull()
+  expect(tabMark({ status: 'waiting', lastSeq: 9, readSeq: 9 }, claude, false)).toBeNull()
+  expect(tabMark({ status: 'finished', lastSeq: 9, readSeq: 4 }, claude, true)).toBeNull()
+  expect(tabMark({ status: 'new', lastSeq: 0, readSeq: 0 }, claude, false)).toBeNull()
+  // An engine that does not keep what was seen: no dots.
+  expect(tabMark({ status: 'finished', lastSeq: 9, readSeq: undefined }, claude, false)).toBeNull()
 })
 
 test('a new conversation opens in a tab right after the one shown, and its task takes that place when it is sent', () => {

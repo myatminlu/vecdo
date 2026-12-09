@@ -1,4 +1,7 @@
-/* The tab bar above the chat: the open tasks of the project shown, and the "+" of a new conversation. */
+/*
+ * The tab bar above the chat: the open tasks of the project shown, which scroll sideways when they do not fit, and the
+ * "+" of a new conversation at its right end, as the owner chose on 2026-12-09.
+ */
 
 /* Open tasks: 46 high, a line under it. */
 .tabs {
@@ -7,18 +10,57 @@
   align-items: center;
   gap: 4px;
   height: 46px;
-  padding: 0 14px 0 8px;
-  overflow: hidden;
+  padding: 0 8px;
   border-bottom: 1px solid var(--line-soft);
 }
 
+/* The tabs side by side, as high as the bar so that a tab that is dragged keeps its shadow. */
+.strip {
+  position: relative;
+  flex: 1;
+  align-self: stretch;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+  overflow-x: auto;
+  overflow-y: hidden;
+  overscroll-behavior-x: contain;
+  scrollbar-width: none;
+  --fade-before: 0px;
+  --fade-after: 0px;
+}
+
+.strip::-webkit-scrollbar {
+  display: none;
+}
+
+/* Soft edges where more tabs are hidden. */
+.strip[data-more-before] {
+  --fade-before: 24px;
+}
+
+.strip[data-more-after] {
+  --fade-after: 32px;
+}
+
+.strip[data-more-before],
+.strip[data-more-after] {
+  mask-image: linear-gradient(
+    to right,
+    transparent,
+    #000 var(--fade-before),
+    #000 calc(100% - var(--fade-after)),
+    transparent
+  );
+}
+
 .tab {
-  flex: 0 1 auto;
+  flex: none;
   display: flex;
   align-items: center;
   gap: 8px;
-  min-width: 0;
-  max-width: 260px;
+  max-width: 220px;
   height: 30px;
   padding: 0 4px 0 10px;
   border: none;
@@ -37,9 +79,61 @@
   box-shadow: 0 6px 16px rgb(0 0 0 / 0.45);
 }
 
-/* Its ×: always on the tab shown, on the others under the pointer. */
-.close {
+.tab:hover {
+  background: color-mix(in srgb, var(--bg-control) 60%, transparent);
+}
+
+.selectedTab,
+.selectedTab:hover {
+  background: var(--bg-control);
+}
+
+.tabTitle {
+  composes: ui quiet cut from "../type.module.css";
+}
+
+.selectedTab .tabTitle {
+  font-weight: 500;
+  color: var(--text-main);
+}
+
+/* After the title: what the tab has, and its × in the same place while the pointer is on the tab. */
+.slot {
   flex: none;
+  display: grid;
+  place-items: center;
+  width: 20px;
+  height: 20px;
+}
+
+.slot > * {
+  grid-area: 1 / 1;
+}
+
+.mark {
+  display: grid;
+  place-items: center;
+  transition: opacity var(--motion-fast) ease;
+}
+
+/* Something new that the user has not seen: blue, or amber when it asks them something. */
+.answer,
+.question {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+}
+
+.answer {
+  background: var(--status-running);
+}
+
+.question {
+  background: var(--status-waiting);
+}
+
+/* Its ×: only while the pointer is on the tab, also on the tab shown, or while the keys are on it. */
+.close {
   display: grid;
   place-items: center;
   width: 20px;
@@ -64,30 +158,16 @@
   outline-offset: -2px;
 }
 
-.selectedTab .close,
 .tab:hover .close {
   opacity: 1;
 }
 
-.tab:hover {
-  background: color-mix(in srgb, var(--bg-control) 60%, transparent);
+.tab:hover .mark,
+.slot:has(.close:focus-visible) .mark {
+  opacity: 0;
 }
 
-.selectedTab,
-.selectedTab:hover {
-  background: var(--bg-control);
-}
-
-.tabTitle {
-  composes: ui quiet cut from "../type.module.css";
-}
-
-.selectedTab .tabTitle {
-  font-weight: 500;
-  color: var(--text-main);
-}
-
-/* Right after the last tab, like in a browser. */
+/* At the right end, also when the tabs scroll. */
 .newTab {
   flex: none;
   display: grid;
@@ -108,4 +188,10 @@
 .newTab:focus-visible {
   outline: 2px solid var(--line-focus);
   outline-offset: -2px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .tab {
+    animation: none;
+  }
 }

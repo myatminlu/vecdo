@@ -1,8 +1,20 @@
+/*
+ * The chat with its tabs on the left, and the tool panel on the right from the top, with its tabs on the same line, as
+ * the owner chose on 2026-12-09. `--panel-width` says how wide the panel is, also while its edge is dragged.
+ */
+.beside {
+  flex: 1;
+  display: flex;
+  min-width: 0;
+  min-height: 0;
+}
+
 /* Screen 1: the open tasks, the chat that scrolls, and the dock with the decision and the composer. */
 .view {
   flex: 1;
   display: flex;
   flex-direction: column;
+  min-width: 0;
   min-height: 0;
 }
 
@@ -132,7 +144,7 @@
   color: var(--status-danger);
 }
 
-/* The chat or a file on the left, and the tool panel on the right when it is open. */
+/* The chat or a file, under the tabs. */
 .body {
   flex: 1;
   display: flex;

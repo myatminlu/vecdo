@@ -35,19 +35,22 @@ export function usePageFrame(html: string | null): { src: string } | { srcDoc: s
 
 /**
  * A page that an agent showed, live in the chat like in Conductor, as the owner chose on 2026-12-08: it can be tried where
- * it is, opened beside the chat, or over the whole window. It starts only when it comes into view, so that a long chat
- * does not run all its pages at once.
+ * it is, opened beside the chat in the tool panel, or over the whole window. It starts only when it comes into view, so
+ * that a long chat does not run all its pages at once. While the panel shows it, it stays here, quieter.
  */
 export function PagePreview({
   name,
   title,
   read,
+  beside = false,
   onOpen,
 }: {
   name: string
   title: string
   read: (name: string) => Promise<{ kind: ArtifactKind; text: string }>
-  /** Opens it beside the chat. */
+  /** The panel beside the chat shows it now. */
+  beside?: boolean
+  /** Opens it beside the chat, as a tab of the tool panel. */
   onOpen: () => void
 }) {
   const box = useRef<HTMLElement>(null)
@@ -80,7 +83,7 @@ export function PagePreview({
   }, [seen, read, name])
 
   return (
-    <section ref={box} className={styles.preview} aria-label={title}>
+    <section ref={box} className={beside ? styles.beside : styles.preview} aria-label={title}>
       <div className={styles.head}>
         <Icon src={iconFile} size={14} />
         <span className={styles.title}>{title}</span>

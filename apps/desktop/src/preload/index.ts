@@ -24,6 +24,12 @@ const bridge: Bridge = {
     ipcRenderer.on('vecdo:note', heard)
     return () => ipcRenderer.off('vecdo:note', heard)
   },
+  onFront: (listener) => {
+    const heard = (_: IpcRendererEvent, front: boolean) => listener(front)
+    ipcRenderer.on('vecdo:front', heard)
+    void ipcRenderer.invoke('vecdo:front').then(listener)
+    return () => ipcRenderer.off('vecdo:front', heard)
+  },
   lidAwake: (on) => ipcRenderer.invoke('vecdo:lid-awake', on),
   browser: {
     go: (tab, url) => ipcRenderer.send('vecdo:browser-go', tab, url),
