@@ -301,7 +301,7 @@ export function AutomationEditor({
           key: 'github',
           icon: iconRepository,
           name: 'GitHub',
-          detail: 'In the repository of the project',
+          detail: 'Its repository',
           selected: form.trigger.kind === 'github',
           onPick: () => form.trigger.kind !== 'github' && setForm({ ...form, trigger: GITHUB_FIRST }),
         },
@@ -309,7 +309,7 @@ export function AutomationEditor({
           key: 'folder',
           icon: iconFolder,
           name: 'A folder',
-          detail: 'When files change in it',
+          detail: 'Files that change',
           selected: form.trigger.kind === 'folder',
           onPick: () => form.trigger.kind !== 'folder' && setForm({ ...form, trigger: { kind: 'folder', path: null } }),
         },
@@ -326,11 +326,7 @@ export function AutomationEditor({
           key: service.name,
           name: service.name,
           disabled: service.soon,
-          detail: service.soon
-            ? 'Comes with the next update'
-            : serverId
-              ? undefined
-              : 'Add it in Settings › MCP and skills',
+          detail: service.soon ? 'Soon' : serverId ? undefined : 'Add its MCP server first',
           selected: form.trigger.kind === 'service' && service.events.includes(form.trigger.event),
           onPick: () => setForm({ ...form, trigger: { kind: 'service', serverId, event, where: null } }),
         }
@@ -821,7 +817,7 @@ export function AutomationEditor({
         <Menu anchor={branchButton} search="Search branches" sections={branchSections} onClose={() => setMenu(null)} />
       )}
       {menu === 'source' && (
-        <Menu anchor={sourceButton} width={260} sections={sourceSections} onClose={() => setMenu(null)} />
+        <Menu anchor={sourceButton} width={320} sections={sourceSections} onClose={() => setMenu(null)} />
       )}
       {menu === 'event' && (
         <Menu anchor={eventButton} width={340} sections={eventSections} onClose={() => setMenu(null)} />
