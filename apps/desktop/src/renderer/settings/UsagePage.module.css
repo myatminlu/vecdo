@@ -1,0 +1,506 @@
+/* Settings › Usage: where the work went on top, then what each login has left, then the API keys. */
+.top {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.space {
+  flex: 1;
+}
+
+.quiet {
+  composes: meta quiet from "../type.module.css";
+}
+
+.empty {
+  composes: ui quiet from "../type.module.css";
+  margin: 0;
+  padding: 16px;
+}
+
+.cut {
+  composes: cut from "../type.module.css";
+}
+
+/* The controls on the right of a heading: days or months, the period and its arrows, a chip, a grouping. */
+.controls {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.period {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+}
+
+.periodName {
+  composes: uiMedium main from "../type.module.css";
+  min-width: 112px;
+  text-align: center;
+  white-space: nowrap;
+}
+
+.arrow {
+  display: grid;
+  place-items: center;
+  width: 26px;
+  height: 26px;
+  padding: 0;
+  border: none;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--text-soft);
+  font-size: 15px;
+}
+
+.arrow:disabled {
+  color: var(--line-focus);
+}
+
+.arrow:hover:not(:disabled) {
+  background: var(--bg-control);
+}
+
+.chip {
+  composes: meta main from "../type.module.css";
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 24px;
+  padding: 0 4px 0 9px;
+  border-radius: 12px;
+  background: var(--bg-control);
+  font-weight: 500;
+  white-space: nowrap;
+}
+
+.chipClose {
+  display: grid;
+  place-items: center;
+  width: 18px;
+  height: 18px;
+  padding: 0;
+  border: none;
+  border-radius: 9px;
+  background: transparent;
+  color: var(--text-soft);
+}
+
+.chipClose:hover {
+  background: var(--line-card);
+}
+
+/* The card of the work: its totals, which of them the chart shows, and the chart. */
+.card {
+  display: flex;
+  flex-direction: column;
+  padding: 16px;
+  border: 1px solid var(--line-card);
+  border-radius: 12px;
+}
+
+.stats {
+  display: flex;
+  align-items: flex-end;
+  gap: 28px;
+}
+
+.stat,
+.statOn,
+.statFixed {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  padding: 0 0 6px;
+  border: none;
+  border-bottom: 2px solid transparent;
+  background: transparent;
+  text-align: left;
+}
+
+.stat:hover {
+  border-bottom-color: var(--line-card);
+}
+
+.statOn {
+  border-bottom-color: var(--action-fill);
+}
+
+.statValue {
+  font: 600 16px / 24px var(--font-ui);
+  letter-spacing: -0.16px;
+  color: var(--text-main);
+  font-variant-numeric: tabular-nums;
+}
+
+.statName {
+  composes: meta quiet from "../type.module.css";
+  white-space: nowrap;
+}
+
+.legend {
+  composes: meta soft from "../type.module.css";
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 16px;
+  margin-top: 12px;
+}
+
+.legendItem {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  white-space: nowrap;
+}
+
+.swatch {
+  flex: none;
+  display: inline-block;
+  width: 8px;
+  height: 8px;
+  border-radius: 2px;
+}
+
+.note {
+  composes: meta quiet from "../type.module.css";
+  margin-top: 6px;
+}
+
+.chart {
+  position: relative;
+  margin-top: 10px;
+}
+
+.chart svg {
+  display: block;
+}
+
+.grid {
+  stroke: var(--line-soft);
+}
+
+.base {
+  stroke: var(--line-card);
+}
+
+.axis {
+  font: 400 11px var(--font-ui);
+  fill: var(--text-quiet);
+}
+
+.axisNow {
+  font: 600 11px var(--font-ui);
+  fill: var(--text-main);
+}
+
+.zero {
+  fill: var(--line-card);
+}
+
+.hit {
+  fill: transparent;
+}
+
+.hitOn,
+.hit:hover {
+  fill: rgb(255 255 255 / 0.035);
+}
+
+/* The tooltip of a bar, like every popup. */
+.tip {
+  position: absolute;
+  z-index: 2;
+  padding: 10px 12px;
+  border: 1px solid var(--line-card);
+  border-radius: 10px;
+  background: var(--bg-raised);
+  filter: drop-shadow(0 12px 16px rgb(0 0 0 / 0.55));
+  pointer-events: none;
+}
+
+.tipTitle {
+  composes: uiStrong main from "../type.module.css";
+  margin-bottom: 6px;
+}
+
+.tipRow {
+  composes: meta soft from "../type.module.css";
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.tipValue {
+  margin-left: auto;
+  color: var(--text-main);
+  font-variant-numeric: tabular-nums;
+}
+
+.tipFoot {
+  composes: meta quiet from "../type.module.css";
+  margin-top: 6px;
+  padding-top: 6px;
+  border-top: 1px solid var(--line-card);
+}
+
+/* By project, account or model: a name, a thin bar that grows from the left, the numbers. */
+.project {
+  display: flex;
+  flex-direction: column;
+}
+
+.row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  min-height: 52px;
+  padding: 0 16px;
+  border: none;
+  background: transparent;
+  text-align: left;
+}
+
+button.row:hover {
+  background: color-mix(in srgb, var(--bg-control) 45%, transparent);
+}
+
+.name {
+  composes: uiMedium main cut from "../type.module.css";
+  flex: 0 1 220px;
+}
+
+.who {
+  flex: 0 0 168px;
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.whoName {
+  composes: uiMedium main cut from "../type.module.css";
+}
+
+.whoDetail {
+  composes: meta quiet cut from "../type.module.css";
+}
+
+.logo {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 26px;
+}
+
+.track {
+  flex: 1;
+  display: flex;
+  height: 6px;
+  overflow: hidden;
+  border-radius: 0 3px 3px 0;
+  background: var(--line-soft);
+}
+
+.fill {
+  flex: none;
+  height: 100%;
+}
+
+.value {
+  composes: ui soft from "../type.module.css";
+  flex: 0 0 208px;
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.folded,
+.unfolded {
+  flex: none;
+  display: grid;
+  place-items: center;
+  transition: transform var(--motion-fast) ease;
+}
+
+.folded {
+  transform: rotate(-90deg);
+}
+
+.tasks {
+  display: flex;
+  flex-direction: column;
+  padding: 0 16px 10px 52px;
+}
+
+.task {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 44px;
+  border-top: 1px solid var(--line-soft);
+}
+
+.taskName {
+  composes: ui main cut from "../type.module.css";
+  flex: 1;
+}
+
+.tiles {
+  flex: none;
+  display: flex;
+  gap: 4px;
+}
+
+.taskValue {
+  composes: meta soft from "../type.module.css";
+  flex: 0 0 208px;
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+/* Limits now: a login with its limits side by side, which unfolds to the line of its week. */
+.login {
+  display: flex;
+  flex-direction: column;
+}
+
+.loginHead {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  width: 100%;
+  min-height: 66px;
+  padding: 12px 16px;
+  border: none;
+  background: transparent;
+  text-align: left;
+}
+
+.loginHead:hover {
+  background: color-mix(in srgb, var(--bg-control) 45%, transparent);
+}
+
+.limits {
+  flex: 1;
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 20px;
+  min-width: 0;
+}
+
+.limit,
+.keyLimit {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  min-width: 0;
+}
+
+.keyLimit {
+  flex: 0 0 300px;
+}
+
+.limitTop {
+  composes: meta quiet from "../type.module.css";
+  display: flex;
+  align-items: baseline;
+  gap: 5px;
+  white-space: nowrap;
+}
+
+.limitLeft {
+  composes: uiStrong main from "../type.module.css";
+  font-size: 12px;
+  line-height: 18px;
+}
+
+.limitLow {
+  composes: limitLeft;
+  color: var(--status-waiting);
+}
+
+.limitWhen {
+  composes: meta quiet cut from "../type.module.css";
+}
+
+.limitWhenLow {
+  composes: limitWhen;
+  color: var(--status-waiting);
+}
+
+.meter {
+  display: flex;
+  gap: 2px;
+  height: 8px;
+}
+
+.tick,
+.tickLow,
+.tickGone {
+  flex: 1;
+  border-radius: 1px;
+}
+
+.tick {
+  background: var(--text-soft);
+}
+
+.tickLow {
+  background: var(--status-waiting);
+}
+
+.tickGone {
+  background: var(--line-card);
+}
+
+.week {
+  display: grid;
+  grid-template-columns: 520px minmax(0, 1fr);
+  gap: 24px;
+  align-items: start;
+  padding: 4px 16px 16px 54px;
+}
+
+.weekEmpty {
+  composes: meta quiet from "../type.module.css";
+  padding: 0 16px 16px 54px;
+}
+
+.weekNotes {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding-top: 4px;
+}
+
+.weekText {
+  composes: meta soft from "../type.module.css";
+}
+
+.weekQuiet {
+  composes: meta quiet from "../type.module.css";
+}
+
+.strong {
+  font-weight: 500;
+  color: var(--text-main);
+}
+
+/* An API key: what is left of its budget this month. */
+.keyRow {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-height: 62px;
+  padding: 10px 16px;
+}
+
+.keyRow .who {
+  flex: 1;
+}

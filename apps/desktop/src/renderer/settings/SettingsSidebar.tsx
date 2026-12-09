@@ -42,7 +42,7 @@ const GROUPS: { title: string; items: Item[] }[] = [
       { key: 'keys', name: 'Keyboard shortcuts', icon: iconKeyboard, page: 'shortcuts' },
       { key: 'notifications', name: 'Notifications', icon: iconBell, page: 'notifications' },
       { key: 'storage', name: 'Storage', icon: iconStorage, page: 'storage' },
-      { key: 'usage', name: 'Usage', icon: iconChart, page: null },
+      { key: 'usage', name: 'Usage', icon: iconChart, page: 'usage' },
     ],
   },
   {

@@ -47,8 +47,6 @@ import {
 } from './plan.ts'
 import styles from './Sidebar.module.css'
 
-const LATER = 'Comes later'
-
 /** The projects whose tasks the user has folded away, kept in this window between starts. */
 const CLOSED_KEY = 'vecdo.sidebar.closed'
 
@@ -416,7 +414,13 @@ export function Sidebar({
           <Icon src={iconSettings} />
           <span className={styles.menuName}>Settings</span>
         </button>
-        <button type="button" className={styles.iconButton} aria-label="Usage" title={LATER}>
+        <button
+          type="button"
+          className={styles.iconButton}
+          aria-label="Usage"
+          title="Usage"
+          onClick={() => onRoute({ kind: 'settings', page: 'usage' })}
+        >
           <Icon src={iconChart} />
         </button>
       </div>
