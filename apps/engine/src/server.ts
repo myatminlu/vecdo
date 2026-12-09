@@ -233,6 +233,7 @@ class Connection implements Viewer {
       'chat.create': (params) => store.createChat(params),
       'chat.list': ({ workspaceId }) => store.listChats(workspaceId),
       'chat.rename': ({ id, title }) => store.renameChat(id, title),
+      'chat.read': ({ id, seq }) => store.readChat(id, seq),
       'chat.search': ({ query, projectId }) =>
         store
           .searchHistory(projectId ?? null, query, SEARCH_LIMIT, null)

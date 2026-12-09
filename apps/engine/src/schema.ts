@@ -128,6 +128,8 @@ export const chats = sqliteTable(
     }>(),
     /** When the user or its agent gave it its title. Its agent writes one only before that. */
     titledAt: integer('titled_at'),
+    /** The newest event that the user has seen in an app, so that every app shows the same chats as new. */
+    readSeq: integer('read_seq').notNull().default(0),
   },
   (t) => [index('chat_workspace').on(t.workspaceId)],
 )

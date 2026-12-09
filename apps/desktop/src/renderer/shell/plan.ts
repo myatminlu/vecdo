@@ -245,6 +245,23 @@ export function taskGroups(tasks: Task[], view: SidebarView, now = Date.now()): 
 /** Whether a task shows its time as running: its agent works, or it waits for the engine to go on. */
 export const isRunning = (chat: Chat) => chat.status === 'running'
 
+/**
+ * What a tab above the chat shows after its title, as the owner chose on 2026-12-09: Pixel V in the colour of its agent
+ * while it works, and else a dot only for what the user has not seen yet, amber when it asks them something and blue for
+ * the rest, like a new answer. A tab that the user has seen shows nothing.
+ */
+export type TabMark = { kind: 'working'; colour: string } | { kind: 'answer' } | { kind: 'question' } | null
+
+/**
+ * The mark of the tab of a chat. `seen`: the tab is shown while the window is in front, so whatever comes in is seen,
+ * also before the engine has stored that. An engine that does not keep what was seen shows no dots.
+ */
+export function tabMark(chat: Pick<Chat, 'status' | 'lastSeq' | 'readSeq'>, colour: string, seen: boolean): TabMark {
+  if (chat.status === 'running') return { kind: 'working', colour }
+  if (seen || chat.readSeq === undefined || chat.lastSeq <= chat.readSeq) return null
+  return { kind: chat.status === 'waiting' ? 'question' : 'answer' }
+}
+
 /** At most this many tasks are open as tabs above a chat. Opening another one closes the one furthest left. */
 export const MOST_TABS = 6
 

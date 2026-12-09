@@ -1283,6 +1283,11 @@ export const Chat = z.object({
   lastTurn: Turn.nullable(),
   /** The number of the newest event, 0 in an empty chat. */
   lastSeq: z.int(),
+  /**
+   * The number of the newest event that the user has seen, in any app, like in its tab while the window was in front, so
+   * that every app shows the same chats as new. Older engines do not say it.
+   */
+  readSeq: z.int().optional(),
   status: ChatStatus,
   /** The oldest decision that its turn waits for. */
   waitingFor: z.object({ decisionId: Id, title: z.string(), category: DecisionCategory }).nullable(),
@@ -1888,6 +1893,11 @@ export const methods = {
   'chat.list': { params: z.object({ workspaceId: Id.optional() }), result: z.array(Chat) },
   /** Gives a chat another title, for the sidebar. The branch and folder of its task stay as they are. */
   'chat.rename': { params: z.object({ id: Id, title: Name }), result: Chat },
+  /**
+   * The user has seen a chat up to the event `seq`, like in its tab while the window was in front. What was seen never
+   * goes back and never past the newest event, so asking again changes nothing. Watching clients hear the chat change.
+   */
+  'chat.read': { params: z.object({ id: Id, seq: z.int().min(0) }), result: Chat },
   /**
    * What was asked, answered or decided in the tasks, with all the words of `query`, the newest first. In one project, or
    * in all without `projectId`.

@@ -19,6 +19,22 @@
   background: var(--bg-control);
 }
 
+/* Just opened, like a page beside the chat: it comes in from the side. */
+.arriving {
+  animation: view-tab-in var(--motion) var(--ease-out);
+}
+
+@keyframes view-tab-in {
+  from {
+    opacity: 0;
+    transform: translateX(10px);
+  }
+}
+
+:root[data-motion="less"] .arriving {
+  animation: none;
+}
+
 /* The part that shows it, next to its Close. */
 .button {
   display: flex;

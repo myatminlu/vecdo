@@ -107,6 +107,11 @@ export interface Bridge {
   /** What the user does with a notification. Gives what stops listening. */
   onNote(listener: (response: NoteResponse) => void): () => void
   /**
+   * Whether the window is in front, now and whenever that changes, also while a page of the browser in it has the keys.
+   * Gives what stops listening.
+   */
+  onFront(listener: (front: boolean) => void): () => void
+  /**
    * Whether the Mac stays awake also with its lid closed, and with `on` that it should. Changing it asks for the password
    * of an administrator. `null`: this computer cannot.
    */

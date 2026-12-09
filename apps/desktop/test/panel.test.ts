@@ -11,11 +11,17 @@ import {
   treeRows,
   unread,
 } from '../src/renderer/panel/files.ts'
+import { changePages, closePage, NO_PAGES, openPage, showPage, type TaskPages } from '../src/renderer/panel/pages.ts'
 import {
+  CHAT_LEAST,
   closeTool,
   type KeyPress,
+  PANEL_LEAST,
   PANEL_START,
+  PANEL_WIDTH,
   type PanelState,
+  panelMost,
+  panelWidth,
   shortcutLabel,
   shortcutTool,
   showTool,
@@ -165,4 +171,58 @@ test('the files of a task in other repositories are other files, even with the s
     { repository: null, name: 'app' },
     { repository: '/work/backend', name: 'backend' },
   ])
+})
+
+test('a page opened beside the chat becomes the tab shown in the panel, after the tools, and slides in once', () => {
+  const logo = { name: 'logo', title: 'Logo options', kind: 'html' as const }
+  const colours = { name: 'colours', title: 'Colours', kind: 'html' as const }
+  const opened = openPage(NO_PAGES, logo)
+  expect(opened).toEqual({ list: [logo], shown: 'logo', arriving: 'logo' })
+  const both = openPage(showPage(opened, null), colours)
+  expect(both).toEqual({ list: [logo, colours], shown: 'colours', arriving: 'colours' })
+  // Opened again: shown where it is, with the title it has now. One that is shown already does not slide in again.
+  const renamed = { ...logo, title: 'Logo options, round 2' }
+  expect(openPage(both, renamed)).toEqual({ list: [renamed, colours], shown: 'logo', arriving: 'logo' })
+  expect(openPage({ ...both, arriving: null }, colours)).toEqual({
+    list: [logo, colours],
+    shown: 'colours',
+    arriving: null,
+  })
+  // A tool shown in its place: no page is shown, and none slides in any more.
+  expect(showPage(both, null)).toEqual({ list: [logo, colours], shown: null, arriving: null })
+})
+
+test('closing a page shows the tab before it, the tool of the panel before the first page', () => {
+  const pages: TaskPages = {
+    list: ['a', 'b', 'c'].map((name) => ({ name, title: name, kind: 'html' as const })),
+    shown: 'b',
+    arriving: 'b',
+  }
+  expect(closePage(pages, 'b')).toMatchObject({ shown: 'a', arriving: null })
+  expect(closePage({ ...pages, shown: 'a' }, 'a')).toMatchObject({ shown: null })
+  expect(closePage(pages, 'c')).toMatchObject({ shown: 'b', arriving: 'b' })
+  expect(closePage(pages, 'gone')).toBe(pages)
+  // The pages of each task are their own.
+  const all = changePages(new Map(), 'task-1', (own) => openPage(own, { name: 'x', title: 'X', kind: 'markdown' }))
+  expect(all.get('task-1')?.shown).toBe('x')
+  expect(changePages(all, 'task-2', (own) => own).get('task-2')).toEqual(NO_PAGES)
+})
+
+test('the panel is as wide as it was dragged, else 340 and wider for the browser and pages, and the chat keeps 420', () => {
+  const window = 1440
+  const room = 1100
+  expect(panelWidth(null, false, room, window)).toBe(PANEL_WIDTH)
+  expect(panelWidth(null, true, room, window)).toBe(605) // 42% of the window
+  // What the user chose counts for every tool and page.
+  expect(panelWidth(500, false, room, window)).toBe(500)
+  expect(panelWidth(500, true, room, window)).toBe(500)
+  // Never narrower than 280, never so wide that the chat keeps less than 420, also in a window that got smaller.
+  expect(panelWidth(200, false, room, window)).toBe(PANEL_LEAST)
+  expect(panelWidth(900, false, room, window)).toBe(room - CHAT_LEAST)
+  expect(panelWidth(500, false, 800, window)).toBe(800 - CHAT_LEAST)
+  expect(panelWidth(null, true, 800, 1000)).toBe(800 - CHAT_LEAST)
+  // So small that both cannot fit: the panel keeps its least.
+  expect(panelWidth(500, false, 600, window)).toBe(PANEL_LEAST)
+  expect(panelMost(600)).toBe(PANEL_LEAST)
+  expect(panelMost(1100)).toBe(680)
 })

@@ -67,6 +67,7 @@ export function Conversation({
   readArtifact,
   decider,
   onArtifact,
+  beside = null,
   onOpenTask,
   onQuestion,
 }: {
@@ -103,8 +104,10 @@ export function Conversation({
   readArtifact?: (name: string) => Promise<{ kind: ArtifactKind; text: string }>
   /** What the Decider thought in this chat, and how the user rates it. */
   decider?: { chatId: string; runs: DeciderRun[]; onRate: Rate }
-  /** Opens a page that the agent showed, beside the chat. */
+  /** Opens a page that the agent showed beside the chat, as a tab of the tool panel. */
   onArtifact?: (artifact: { name: string; title: string; kind: ArtifactKind }) => void
+  /** The name of the page that the open panel shows beside the chat, whose card here says so. */
+  beside?: string | null
   /** In a main chat: opens one of its tasks by itself. */
   onOpenTask?: (workspaceId: string) => void
   /** In a main chat: shows the question at this place among those that wait, above the composer. */
@@ -187,6 +190,7 @@ export function Conversation({
                     name={block.name}
                     title={block.title}
                     read={readArtifact}
+                    beside={beside === block.name}
                     onOpen={() => onArtifact?.(block)}
                   />
                 )
