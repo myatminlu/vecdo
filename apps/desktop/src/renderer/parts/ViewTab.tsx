@@ -12,6 +12,7 @@ export function ViewTab({
   selected,
   title,
   shortcut,
+  arriving = false,
   onSelect,
   onClose,
 }: {
@@ -21,11 +22,13 @@ export function ViewTab({
   title?: string
   /** Its key, like "⇧⌘D", shown while ⌘ is held. */
   shortcut?: string
+  /** It was just opened, like a page beside the chat, and slides in from the side. */
+  arriving?: boolean
   onSelect: () => void
   onClose?: () => void
 }) {
   return (
-    <span className={selected ? styles.selected : styles.tab}>
+    <span className={`${selected ? styles.selected : styles.tab} ${arriving ? styles.arriving : ''}`}>
       <button
         type="button"
         role="tab"

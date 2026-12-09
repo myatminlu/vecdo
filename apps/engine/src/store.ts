@@ -826,6 +826,18 @@ export class Store {
     return this.#chatChanged(id)
   }
 
+  /**
+   * The user has seen a chat up to the event `seq`, in any app. It never goes back and never past the newest event, so
+   * that the same request changes nothing the second time, and clients hear the chat only when it changed.
+   */
+  readChat(id: string, seq: number): Chat {
+    const chat = this.getChat(id)
+    const read = Math.min(seq, chat.lastSeq)
+    if (read <= (chat.readSeq ?? 0)) return chat
+    this.#db.update(chats).set({ readSeq: read }).where(eq(chats.id, id)).run()
+    return this.#chatChanged(id)
+  }
+
   /** Whether nobody has given the chat a title yet, besides the one it was made with. */
   untitled(id: string): boolean {
     return this.#db.select({ titledAt: chats.titledAt }).from(chats).where(eq(chats.id, id)).get()?.titledAt === null
