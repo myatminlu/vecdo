@@ -11,6 +11,7 @@ import { Menu } from '../parts/Menu.tsx'
 import { Icon } from '../parts/parts.tsx'
 import styles from './BrowserTool.module.css'
 import { keepAddress, lastAddress } from './browser.ts'
+import { ImportDialog, ImportedDialog } from './ImportDialog.tsx'
 
 const boxOf = (element: Element): Bounds => {
   const { left, top, width, height } = element.getBoundingClientRect()
@@ -54,6 +55,8 @@ export function BrowserTool({ tab }: { tab: string }) {
   const [frozen, setFrozen] = useState<{ picture: string | null } | null>(null)
   const [menu, setMenu] = useState(false)
   const [clearing, setClearing] = useState(false)
+  /** Bringing in the sign-ins of the user's own browser, and the list of those that came. */
+  const [importing, setImporting] = useState<'import' | 'imported' | null>(null)
   const area = useRef<HTMLDivElement>(null)
   const address = useRef<HTMLInputElement>(null)
   const more = useRef<HTMLButtonElement>(null)
@@ -249,6 +252,11 @@ export function BrowserTool({ tab }: { tab: string }) {
               Type an address above, like localhost:3000. Sites you sign in to here stay signed in for every task, apart
               from your own browsers.
             </p>
+            {browser.imports.available && (
+              <button type="button" className={styles.again} onClick={() => setImporting('import')}>
+                Bring in your sign-ins from Chrome…
+              </button>
+            )}
           </div>
         )}
       </div>
@@ -277,6 +285,22 @@ export function BrowserTool({ tab }: { tab: string }) {
                 },
               ],
             },
+            ...(browser.imports.available
+              ? [
+                  {
+                    key: 'imports',
+                    searched: false,
+                    rows: [
+                      {
+                        key: 'import',
+                        name: 'Bring in sign-ins from your browser…',
+                        onPick: () => setImporting('import'),
+                      },
+                      { key: 'imported', name: 'Sign-ins brought in…', onPick: () => setImporting('imported') },
+                    ],
+                  },
+                ]
+              : []),
             {
               key: 'data',
               searched: false,
@@ -285,6 +309,10 @@ export function BrowserTool({ tab }: { tab: string }) {
           ]}
         />
       )}
+      {importing === 'import' && (
+        <ImportDialog onDone={() => !blank && browser.act(tab, 'reload')} onClose={() => setImporting(null)} />
+      )}
+      {importing === 'imported' && <ImportedDialog onClose={() => setImporting(null)} />}
       {clearing && (
         <Confirm
           title="Clear browsing data?"

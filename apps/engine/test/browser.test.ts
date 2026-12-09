@@ -1,0 +1,216 @@
+import { randomUUID } from 'node:crypto'
+import { join } from 'node:path'
+import type { BrowserMessage } from '@vecdo/client'
+import type { BrowserCommand, BrowserReply, ChatEvent, Turn } from '@vecdo/protocol'
+import { PERMISSION } from '@vecdo/protocol'
+import { expect, onTestFinished, test, vi } from 'vitest'
+import { echoAdapter } from '../src/adapters/echo.ts'
+import { Browser, BrowserTools, commandOf, webAddress } from '../src/browser.ts'
+import type { Decisions } from '../src/decisions.ts'
+import { startEngine } from '../src/engine.ts'
+import type { Store } from '../src/store.ts'
+import {
+  addAccount,
+  collect,
+  connect,
+  ended,
+  memorySecrets,
+  temporaryFolder,
+  temporaryRepository,
+  textOf,
+} from './helpers.ts'
+
+// Agents use the browser of their task through the hub; the app shows its pages and does what they ask in them. Pages on
+// this computer need no permission, other sites are asked once.
+
+const PICTURE = { mediaType: 'image/png', data: Buffer.from('a picture').toString('base64') }
+
+/** What the app answers: the page of the shop, or what the test says. */
+function shop(command: BrowserCommand): Extract<BrowserReply, { ok: true }> {
+  const url = command.action === 'open' ? command.url : 'http://localhost:3000/'
+  const text = command.action === 'look' || command.action === 'open' ? '- button "Add to cart" [e1]' : ''
+  const picture = command.action === 'screenshot' ? PICTURE : null
+  return { ok: true, url, title: 'Shop', text, picture }
+}
+
+async function setup({ host = true } = {}) {
+  const echo = echoAdapter({ delayMs: 0 })
+  const engine = await startEngine(
+    join(temporaryFolder(), 'data'),
+    { echo, claude: echo, codex: echo, antigravity: echo },
+    { secrets: memorySecrets(), guard: (command: string[]) => command },
+  )
+  onTestFinished(() => engine.close())
+  const client = await connect(engine)
+  const accountId = await addAccount(client, 'echo', 'Echo Work')
+  await client.request('account.check', { id: accountId })
+  const project = await client.request('project.add', { id: randomUUID(), path: temporaryRepository() })
+  const workspace = await client.request('workspace.create', { id: randomUUID(), projectId: project.id, name: 'Shop' })
+  const chat = await client.request('chat.create', { id: randomUUID(), workspaceId: workspace.id, title: 'Shop' })
+  const events = await collect(client, chat.id)
+
+  // The app: another client that hosts the pages and answers like the page of a shop on localhost would.
+  const commands: BrowserMessage[] = []
+  let answer: (command: BrowserCommand) => BrowserReply = shop
+  if (host) {
+    const app = await connect(engine)
+    app.onBrowser((message) => {
+      commands.push(message)
+      void app.request('browser.result', { id: message.id, reply: answer(message.command) })
+    })
+    await app.request('browser.host', {})
+  }
+
+  const say = async (text: string, reply?: string) => {
+    const from = events.length
+    const turns = events.filter(({ event }) => event.type === 'turn.started').length
+    await client.request('turn.start', { id: randomUUID(), chatId: chat.id, accountId, model: 'echo', text })
+    if (reply) {
+      const asked = await vi.waitFor(
+        async () => {
+          const [decision] = await client.request('decision.list', { status: 'waiting' })
+          if (!decision) throw new Error('Nothing asked yet')
+          return decision
+        },
+        { timeout: 20_000, interval: 50 },
+      )
+      await client.request('decision.answer', { id: asked.id, answer: reply })
+    }
+    await ended(events, turns + 1)
+    return textOf(events.slice(from))
+  }
+  const answerWith = (next: (command: BrowserCommand) => BrowserReply) => {
+    answer = next
+  }
+  return { client, workspace, chat, events, commands, say, answerWith }
+}
+
+const tool = (name: string, args: object = {}) => `tool ${name} ${JSON.stringify(args)}`
+
+test('an agent opens the app of its task in the browser of the task without a question', async () => {
+  const { client, workspace, commands, say } = await setup()
+  expect(await say(tool('browser_open', { url: 'localhost:3000' }))).toBe(
+    'Shop at http://localhost:3000\n\n- button "Add to cart" [e1]',
+  )
+  expect(commands).toHaveLength(1)
+  expect(commands[0]).toMatchObject({ tab: workspace.id, command: { action: 'open', url: 'http://localhost:3000' } })
+  // Other tools look where the page is first.
+  expect(await say(tool('browser_click', { element: 'e1' }))).toBe('Shop at http://localhost:3000/')
+  expect(commands.slice(1).map(({ command }) => command)).toEqual([{ action: 'where' }, { action: 'click', ref: 'e1' }])
+  expect(await client.request('decision.list', {})).toEqual([])
+})
+
+test('another site is asked first, and what the user did not allow is not done', async () => {
+  const { client, commands, say, answerWith } = await setup()
+  expect(await say(tool('browser_open', { url: 'https://shop.example.com/cart' }), PERMISSION.no)).toBe(
+    'Failed: The user did not allow this. Do not try to reach the same in another way.',
+  )
+  expect(commands).toHaveLength(0)
+  const [asked] = await client.request('decision.list', { status: 'answered' })
+  expect(asked).toMatchObject({
+    category: 'tool',
+    title: 'Use shop.example.com in the browser',
+    detail: 'Open https://shop.example.com/cart',
+  })
+  expect(asked?.options.find(({ label }) => label === PERMISSION.always)?.description).toBe(
+    'Also later in this project: everything agents do on shop.example.com in the browser',
+  )
+
+  // Allowed for the task, it is not asked again in the task, also for what the agent does on the page.
+  expect(await say(tool('browser_open', { url: 'https://shop.example.com/' }), PERMISSION.forTask)).toContain(
+    'Shop at https://shop.example.com/',
+  )
+  answerWith((command) => ({ ...shop(command), url: 'https://shop.example.com/' }))
+  expect(await say(tool('browser_look'))).toBe('Shop at https://shop.example.com/\n\n- button "Add to cart" [e1]')
+  expect(await client.request('decision.list', { status: 'waiting' })).toEqual([])
+  // Another site is another question.
+  expect(await say(tool('browser_open', { url: 'https://pay.example.com' }), PERMISSION.no)).toContain('did not allow')
+})
+
+test('a screenshot shows the agent the page, and with show_user the user sees it in the chat', async () => {
+  const { events, say } = await setup()
+  await say(tool('browser_open', { url: 'http://localhost:3000' }))
+  expect(await say(tool('browser_screenshot'))).toBe('[image]\nShop at http://localhost:3000/')
+  expect(events.some(({ event }) => event.type === 'file.shown')).toBe(false)
+  const said = await say(tool('browser_screenshot', { show_user: true, title: 'The cart after the fix' }))
+  expect(said).toContain('The user sees this picture in the chat now.')
+  const shown = events.find((record: ChatEvent) => record.event.type === 'file.shown')?.event
+  expect(shown).toMatchObject({ type: 'file.shown', title: 'The cart after the fix', file: { mediaType: 'image/png' } })
+})
+
+test('what the browser could not do comes back to the agent, and without the app it hears what to use instead', async () => {
+  const { say, answerWith } = await setup()
+  answerWith((): BrowserReply => ({ ok: false, error: 'Nothing answers at localhost:3000. Is its server running?' }))
+  expect(await say(tool('browser_open', { url: 'http://localhost:3000' }))).toBe(
+    'Failed: Nothing answers at localhost:3000. Is its server running?',
+  )
+  expect(await say(tool('browser_open', { url: 'file:///etc/hosts' }))).toBe(
+    'Failed: Only pages of the web open: an address with http or https.',
+  )
+  expect(await say(tool('browser_type', { element: 'name', text: 'x' }))).toBe(
+    'Failed: An element named by browser_look, like e12',
+  )
+
+  const alone = await setup({ host: false })
+  expect(await alone.say(tool('browser_open', { url: 'http://localhost:3000' }))).toMatch(
+    /^Failed: The browser of Vecdo is in its desktop app, which is not open now\. Use the tools of chrome-devtools/,
+  )
+})
+
+test('the browser waits for the app, which fails what it had not answered when it goes', async () => {
+  const browser = new Browser()
+  const sent: string[] = []
+  const app = { browse: (id: string) => void sent.push(id) }
+  browser.host(app)
+  const opened = browser.run('tab', { action: 'look' }, 10_000)
+  const late = browser.run('tab', { action: 'look' }, 50)
+  expect(await late).toEqual({ ok: false, error: 'The browser did not answer within 0 seconds.' })
+  browser.answer(sent[0] ?? '', { ok: true, url: 'http://localhost:3000/', title: 'Shop', text: '', picture: null })
+  expect(await opened).toMatchObject({ ok: true, title: 'Shop' })
+  const cut = browser.run('tab', { action: 'look' }, 10_000)
+  browser.leave(app)
+  expect(await cut).toEqual({ ok: false, error: 'The app of Vecdo closed before it answered.' })
+  expect(await browser.run('tab', { action: 'look' }, 10_000)).toMatchObject({ ok: false })
+})
+
+test('one answer for a site covers the rest of the turn', async () => {
+  const browser = new Browser()
+  browser.host({
+    browse: (id, _tab, command) =>
+      queueMicrotask(() => browser.answer(id, { ...shop(command), url: 'https://shop.example.com/' })),
+  })
+  const allowSite = vi.fn(async () => ({ allowed: true as const }))
+  const tools = new BrowserTools({
+    store: { getChat: () => ({ workspaceId: 'tab' }) } as unknown as Store,
+    decisions: { allowSite } as unknown as Decisions,
+    attachments: {} as never,
+    browser,
+  })
+  const caller = { turn: { id: 'turn-1', chatId: 'chat' } as Turn, projectId: 'project' }
+  await tools.call(caller, 'browser_open', { url: 'https://shop.example.com' })
+  await tools.call(caller, 'browser_click', { element: 'e1' })
+  await tools.call(caller, 'browser_look', {})
+  expect(allowSite).toHaveBeenCalledTimes(1)
+  await tools.call({ ...caller, turn: { id: 'turn-2', chatId: 'chat' } as Turn }, 'browser_look', {})
+  expect(allowSite).toHaveBeenCalledTimes(2)
+})
+
+test('the tools turn what agents write into commands, with whole addresses', () => {
+  expect(webAddress('localhost:3000/settings')).toBe('http://localhost:3000/settings')
+  expect(webAddress('127.0.0.1:8080')).toBe('http://127.0.0.1:8080')
+  expect(webAddress('shop.localhost')).toBe('http://shop.localhost')
+  expect(webAddress('example.com/docs')).toBe('https://example.com/docs')
+  expect(webAddress('example.com:8443/x')).toBe('https://example.com:8443/x')
+  expect(webAddress('https://example.com')).toBe('https://example.com')
+  expect(webAddress('javascript:alert(1)')).toBe('javascript:alert(1)')
+  expect(commandOf('browser_type', { element: 'e4', text: 'Monstera', submit: true })).toEqual({
+    action: 'type',
+    ref: 'e4',
+    text: 'Monstera',
+    submit: true,
+  })
+  expect(commandOf('browser_scroll', {})).toEqual({ action: 'scroll', ref: null, down: true })
+  expect(commandOf('browser_wait', { seconds: 99 })).toEqual({ action: 'wait', text: null, seconds: 30 })
+  expect(commandOf('browser_history', { to: 'sideways' })).toMatch(/Invalid option/)
+  expect(commandOf('browser_fly', {})).toBe('There is no tool browser_fly')
+})
