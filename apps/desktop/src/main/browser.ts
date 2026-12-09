@@ -8,6 +8,7 @@ import {
   nativeImage,
   session,
   shell,
+  type WebContents,
   WebContentsView,
 } from 'electron'
 import {
@@ -23,6 +24,16 @@ import {
 
 const mac = process.platform === 'darwin'
 
+/** How many lines of the console and of failed requests are kept for each page. */
+const LOG_LINES = 100
+
+/** Who hears of the requests of pages that failed: one listener of the storage for all pages. */
+const failedListeners = new Set<(contentsId: number, line: string) => void>()
+const failed = (contentsId: number | undefined, line: string) => {
+  if (contentsId === undefined) return
+  for (const listener of failedListeners) listener(contentsId, line)
+}
+
 /** What a page of the browser may use without asking: writing to the clipboard, like a button that copies a code. */
 const ALLOWED = new Set(['clipboard-sanitized-write'])
 
@@ -35,6 +46,13 @@ export function setUpBrowserSession(appToken: string): void {
   storage.setUserAgent(plainUserAgent(storage.getUserAgent(), appToken))
   storage.setPermissionRequestHandler((_contents, permission, callback) => callback(ALLOWED.has(permission)))
   storage.setPermissionCheckHandler((_contents, permission) => ALLOWED.has(permission))
+  // For the logs that agents read, like an API that answered 500.
+  storage.webRequest.onCompleted(({ webContentsId, method, url, statusCode }) => {
+    if (statusCode >= 400) failed(webContentsId, `${method} ${url} answered ${statusCode}`)
+  })
+  storage.webRequest.onErrorOccurred(({ webContentsId, method, url, error }) => {
+    if (error !== 'net::ERR_ABORTED') failed(webContentsId, `${method} ${url} failed: ${error}`)
+  })
 }
 
 /** Forgets what the sites of the browser stored: cookies, sign-ins, caches. */
@@ -58,9 +76,44 @@ export class Browsers {
   readonly #pages = new Map<string, WebContentsView>()
   /** Why the last page of a tab did not load. */
   readonly #problems = new Map<string, string>()
+  /** What the console of each page said, and its requests that failed, since it was opened. */
+  readonly #logs = new Map<string, string[]>()
+  readonly #failed = (contentsId: number, line: string) => {
+    for (const [tab, view] of this.#pages) if (view.webContents.id === contentsId) this.#log(tab, `[request] ${line}`)
+  }
 
   constructor(window: BrowserWindow) {
     this.#window = window
+    failedListeners.add(this.#failed)
+  }
+
+  /** The page of a task, made when it has none, for what an agent does in it. */
+  page(tab: string): WebContents {
+    return this.#page(tab).webContents
+  }
+
+  /** The page of a task, `null` when it has none. */
+  existing(tab: string): WebContents | null {
+    return this.#pages.get(tab)?.webContents ?? null
+  }
+
+  /** Whether the page of a task is shown in the panel now. */
+  visible(tab: string): boolean {
+    return this.#pages.get(tab)?.getVisible() ?? false
+  }
+
+  problem(tab: string): string | null {
+    return this.#problems.get(tab) ?? null
+  }
+
+  logs(tab: string): string[] {
+    return this.#logs.get(tab) ?? []
+  }
+
+  #log(tab: string, line: string): void {
+    const lines = this.#logs.get(tab) ?? []
+    lines.push(line.length > 500 ? `${line.slice(0, 499)}…` : line)
+    this.#logs.set(tab, lines.slice(-LOG_LINES))
   }
 
   /** Loads an address into the page of a task, which is made first. Only pages of the web. */
@@ -131,6 +184,7 @@ export class Browsers {
     if (!view) return
     this.#pages.delete(tab)
     this.#problems.delete(tab)
+    this.#logs.delete(tab)
     if (!this.#window.isDestroyed()) this.#window.contentView.removeChildView(view)
     view.webContents.close()
   }
@@ -150,6 +204,7 @@ export class Browsers {
   }
 
   closeAll(): void {
+    failedListeners.delete(this.#failed)
     for (const tab of [...this.#pages.keys()]) this.close(tab)
   }
 
@@ -199,6 +254,14 @@ export class Browsers {
       if (problem === null) return
       this.#problems.set(tab, problem)
       tell()
+    })
+    // A new page starts with empty logs.
+    contents.on('did-navigate', () => this.#logs.delete(tab))
+    contents.on('console-message', ({ level, message, sourceId, lineNumber }) => {
+      // Electron says this of every page while Vecdo is developed; it is not about the page.
+      if (message.startsWith('Electron Security Warning')) return
+      const source = sourceId ? ` (${sourceId.split('/').pop()}:${lineNumber})` : ''
+      this.#log(tab, `[${level}] ${message}${source}`)
     })
     contents.on('render-process-gone', () => {
       this.#problems.set(tab, 'The page stopped. Reload it to start it again.')

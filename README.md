@@ -162,6 +162,12 @@ vecdo mcp                                                    # all servers and t
 
 The engine connects to them and is itself the only MCP server the agents get, called `vecdo`. So every account uses the same login, which is kept in the keychain. The servers in the settings of a CLI are left out. Every tool asks you first, because a server could say of any tool that it only reads. After `vecdo mcp trust`, the switch in Settings, or the answer "Trust" to the first such question, the tools that the server marks as only reading or not destroying anything run without asking. "Allow for this task" stops asking for that tool. A program runs in the data guard, like the agents: it may change files only in a folder of its own, in caches and temporary folders, and in the folders you give it. The engine adds a tool of its own: `search_history` finds what was asked, answered and decided in all tasks of the project.
 
+## The browser
+
+The panel of a task has a browser (⇧⌘B) for its app or any page of the web. Each task has its own page, and all of them share one store of sign-ins, apart from your own browsers and kept when Vecdo quits. **Clear browsing data** in its ··· menu forgets them.
+
+Agents use the same page through tools of `vecdo`: they open an address, read the page with its buttons, links and fields, click, type, press keys, scroll, read the console and the requests that failed, run JavaScript and take screenshots, which they can show you in the chat. When the agent of the task you look at opens a page, the browser shows in the panel, so you see what it does. Pages on this computer, like `localhost:3000`, need no permission. Any other site is asked once: for this message, for the task, or always in the project. Agents never type a password, a code or the number of a card: they ask you to do that yourself in the browser. The browser lives in the app, so with only the terminal open the tools say so, and agents use a browser of their own.
+
 ## Development
 
 ```bash
