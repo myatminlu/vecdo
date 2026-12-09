@@ -612,8 +612,15 @@ export class TaskTools {
       }
     }
     const { path } = this.#store.getWorkspace(this.#store.getChat(caller.turn.chatId).workspaceId)
-    const { output, code, timedOut } = await runOutside(command, path)
-    const end = timedOut ? `It was stopped after ${OUTSIDE_MINUTES} minutes.` : `It ended with exit code ${code}.`
+    // It ends with the turn, so that Stop also stops what runs outside the guard.
+    const ended = () => this.#store.findTurn(caller.turn.id)?.status !== 'running'
+    const { output, code, stopped } = await runOutside(command, path, ended)
+    const end =
+      stopped === 'time'
+        ? `It was stopped after ${OUTSIDE_MINUTES} minutes.`
+        : stopped === 'turn'
+          ? 'It was stopped, because this turn ended.'
+          : `It ended with exit code ${code}.`
     return `${given}${end}\n${output || '(It printed nothing.)'}`
   }
 
@@ -775,8 +782,15 @@ const OUTSIDE_MINUTES = 10
 /** How much of its output the agent gets: the end, where the result and the errors are. */
 const OUTSIDE_OUTPUT = 40_000
 
-/** Runs a command as the user, outside the data guard, in `cwd`. What it prints, the end of it when it is long. */
-function runOutside(command: string, cwd: string): Promise<{ output: string; code: number | null; timedOut: boolean }> {
+/**
+ * Runs a command as the user, outside the data guard, in `cwd`, until it ends, `ended` says so, or the time is up. What
+ * it prints, the end of it when it is long.
+ */
+function runOutside(
+  command: string,
+  cwd: string,
+  ended: () => boolean,
+): Promise<{ output: string; code: number | null; stopped: 'time' | 'turn' | null }> {
   return new Promise((done) => {
     const shell = process.platform === 'win32' ? 'cmd.exe' : '/bin/sh'
     const args = process.platform === 'win32' ? ['/d', '/s', '/c', command] : ['-c', command]
@@ -788,21 +802,24 @@ function runOutside(command: string, cwd: string): Promise<{ output: string; cod
     }
     child.stdout?.on('data', keep)
     child.stderr?.on('data', keep)
-    let timedOut = false
-    const timer = setTimeout(() => {
-      timedOut = true
+    let stopped: 'time' | 'turn' | null = null
+    const stop = (why: 'time' | 'turn') => {
+      stopped ??= why
       try {
         if (child.pid && process.platform !== 'win32') process.kill(-child.pid, 'SIGKILL')
         else child.kill('SIGKILL')
       } catch {}
-    }, OUTSIDE_MINUTES * 60_000)
+    }
+    const timer = setTimeout(() => stop('time'), OUTSIDE_MINUTES * 60_000)
+    const watch = setInterval(() => ended() && stop('turn'), 1000)
     let finished = false
     const finish = (code: number | null) => {
       if (finished) return
       finished = true
       clearTimeout(timer)
+      clearInterval(watch)
       const cut = output.length > OUTSIDE_OUTPUT
-      done({ output: (cut ? `…\n${output.slice(-OUTSIDE_OUTPUT)}` : output).trimEnd(), code, timedOut })
+      done({ output: (cut ? `…\n${output.slice(-OUTSIDE_OUTPUT)}` : output).trimEnd(), code, stopped })
     }
     child.on('error', (error) => {
       output += error.message

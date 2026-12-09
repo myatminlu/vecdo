@@ -1,4 +1,4 @@
-import { amountIn, type Decision, dollars, PERMISSION } from '@vecdo/protocol'
+import { amountIn, type Decision, dollars, FULL_ACCESS, PERMISSION } from '@vecdo/protocol'
 
 // What the Decision Box page shows, without React, so that tests can check it.
 
@@ -26,6 +26,8 @@ export function resultOf(decision: Decision): string {
       return 'Always allowed'
     case PERMISSION.no:
       return 'Not allowed'
+    case FULL_ACCESS:
+      return 'Full access for the project'
     default:
       // Every other answer to a permission means no, and the agent hears what it says.
       return `Answered ${quoted(answer)}`

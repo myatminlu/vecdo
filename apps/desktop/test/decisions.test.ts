@@ -1,4 +1,4 @@
-import { amountIn, type Decision, DONT_SPEND, dollars, PERMISSION } from '@vecdo/protocol'
+import { amountIn, type Decision, DONT_SPEND, dollars, FULL_ACCESS, PERMISSION } from '@vecdo/protocol'
 import { expect, test } from 'vitest'
 import { byDay, dayLabel, resultOf } from '../src/renderer/decisions/plan.ts'
 
@@ -13,6 +13,7 @@ const decision = (fields: Partial<Decision>): Decision => ({
 test('a decided row says what the answer was, as the design does', () => {
   expect(resultOf(decision({ answer: PERMISSION.once }))).toBe('Allowed')
   expect(resultOf(decision({ answer: PERMISSION.forTask }))).toBe('Allowed for the task')
+  expect(resultOf(decision({ category: 'guard', answer: FULL_ACCESS }))).toBe('Full access for the project')
   expect(resultOf(decision({ answer: PERMISSION.always }))).toBe('Always allowed')
   expect(resultOf(decision({ category: 'data', answer: PERMISSION.no }))).toBe('Not allowed')
   // Other words to a permission mean no, and the agent hears them.

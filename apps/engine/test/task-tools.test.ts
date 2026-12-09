@@ -1,6 +1,6 @@
 import { execFileSync } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
-import { existsSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { basename, dirname, join } from 'node:path'
 import { type ChatEvent, FULL_ACCESS, PERMISSION } from '@vecdo/protocol'
 import { expect, onTestFinished, test, vi } from 'vitest'
@@ -373,6 +373,25 @@ test('a command that the data guard blocks runs outside it once, or with Full ac
   expect(await here.say(run('echo second'))).toContain('second')
   const guardQuestions = (await client.request('decision.list', {})).filter(({ category }) => category === 'guard')
   expect(guardQuestions).toHaveLength(3)
+})
+
+test('Stop also stops a command that runs outside the data guard', async () => {
+  const { client, project, task } = await setup()
+  await client.request('project.access', { id: project.id, access: 'full' })
+  const here = await task('Long run')
+  const pidFile = join(temporaryFolder(), 'pid')
+  const command = `echo $$ > ${pidFile}; sleep 60`
+  const turn = await here.start(tool('run_outside_guard', { command, why: 'It takes long' }))
+  const pid = await vi.waitFor(
+    () => {
+      const text = existsSync(pidFile) ? readFileSync(pidFile, 'utf8').trim() : ''
+      if (!text) throw new Error('Not started yet')
+      return Number(text)
+    },
+    { timeout: 20_000, interval: 50 },
+  )
+  await client.request('turn.stop', { id: turn.id })
+  await vi.waitFor(() => expect(() => process.kill(pid, 0)).toThrow(), { timeout: 10_000, interval: 100 })
 })
 
 test('with Full access the usual questions are answered by themselves, but deleting and history are still asked', async () => {
