@@ -44,11 +44,11 @@
   --agent-api: #bba7f2;
   --agent-api-tint: #302a45;
 
-  /* Ember, the colour of the brand (docs/brand): a signal, not a surface. The mark, the one main action of a screen and
-     a selected row, never a status. Text and icons on it are in the colour of the window. */
+  /* Ember, the colour of the brand (docs/brand): a signal, not a surface. The mark and the one main action of a screen,
+     never a status, and not a selected row either, which keeps the grey of the controls, as the owner chose on
+     2026-12-09. Text and icons on it are in the colour of the window. */
   --brand-ember: #ff6a2b;
   --brand-ember-hover: #ff8048;
-  --brand-ember-tint: #2c1812;
 
   --radius-small: 6px;
 
