@@ -1,0 +1,156 @@
+/* The recipes of automations, as cards like those of the mock "automations-daily" (tab 2). */
+.gallery {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 10px;
+  width: 100%;
+  margin-top: 6px;
+  text-align: left;
+}
+
+.compact {
+  composes: gallery;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  margin-top: 0;
+}
+
+.recipe {
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+  padding: 13px 14px;
+  border: 1px solid var(--line-card);
+  border-radius: 12px;
+  background: var(--bg-raised);
+  text-align: left;
+  transition: border-color var(--motion-fast) ease;
+}
+
+.recipe:focus-visible {
+  outline: 2px solid var(--line-focus);
+  outline-offset: 2px;
+}
+
+/* Those that start when something happens come with the watchers. */
+.recipe:disabled {
+  cursor: default;
+  opacity: 0.6;
+}
+
+.recipe:hover:enabled {
+  border-color: var(--line-focus);
+}
+
+.head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.glyph {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 26px;
+  height: 26px;
+  border-radius: 7px;
+  background: var(--bg-control);
+  font: 600 13px / 1 var(--font-ui);
+}
+
+.name {
+  composes: uiStrong main cut from "../type.module.css";
+  flex: 1;
+}
+
+.soon {
+  composes: meta quiet from "../type.module.css";
+  flex: none;
+  padding: 0 7px;
+  border: 1px solid var(--line-card);
+  border-radius: 9px;
+}
+
+.trigger {
+  composes: meta quiet from "../type.module.css";
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.steps {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  counter-reset: step;
+}
+
+.step {
+  composes: meta soft from "../type.module.css";
+  display: flex;
+  gap: 7px;
+}
+
+.step::before {
+  counter-increment: step;
+  content: counter(step);
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 16px;
+  height: 16px;
+  margin-top: 1px;
+  border-radius: 5px;
+  background: var(--bg-control);
+  color: var(--text-quiet);
+  font: 600 10px / 1 var(--font-code);
+}
+
+.chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+  margin-top: auto;
+}
+
+.connection,
+.missing,
+.mode {
+  composes: meta from "../type.module.css";
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 22px;
+  padding: 0 8px;
+  border-radius: 11px;
+  white-space: nowrap;
+}
+
+.connection,
+.missing {
+  background: var(--bg-control);
+  color: var(--text-soft);
+}
+
+.connection i,
+.missing i {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--status-done);
+}
+
+/* An MCP server that is not added yet: an empty ring. */
+.missing i {
+  border: 1px solid var(--text-quiet);
+  background: transparent;
+}
+
+.mode {
+  border: 1px solid var(--line-card);
+  color: var(--text-quiet);
+}

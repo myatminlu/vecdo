@@ -1,5 +1,5 @@
 import { type Located, readStatus, STATUS_FENCE } from '@vecdo/protocol'
-import { createContext, isValidElement, type ReactNode, useContext, useState } from 'react'
+import { createContext, isValidElement, memo, type ReactNode, useContext, useMemo, useState } from 'react'
 import ReactMarkdown, { type Components, defaultUrlTransform } from 'react-markdown'
 import remarkGfm from 'remark-gfm'
 import iconCopy from '../assets/icon-copy.svg'
@@ -290,31 +290,40 @@ function componentsFor(onRun?: (command: string) => void, onReply?: (point: stri
 /**
  * Text of an agent, drawn like the answers of the design. `onRun`: runs a command of a code block in the terminal.
  * `onReply`: starts an answer to a point the user decides, from the status at the end.
+ *
+ * Reading Markdown takes long, and a chat has hundreds of answers: a text is only read again when it, or what its buttons
+ * do, has changed, not for every letter typed in the composer or every word an agent writes elsewhere in the chat.
  */
-export function Markdown({
+export const Markdown = memo(function Markdown({
   text,
   onRun,
   onReply,
   links = null,
 }: {
   text: string
-  onRun?: (command: string) => void
-  onReply?: (point: string) => void
+  onRun?: ((command: string) => void) | undefined
+  onReply?: ((point: string) => void) | undefined
   /** The links of the chat of a task: its files and folders that the text names open a menu. */
   links?: ChatLinks | null
 }) {
+  const paths = links !== null
+  // When the task may have changed its files, the paths of the text look again, without the text being read again.
+  const read = useMemo(
+    () => (
+      <ReactMarkdown
+        remarkPlugins={paths ? [remarkGfm, remarkPaths] : [remarkGfm]}
+        components={componentsFor(onRun, onReply)}
+        urlTransform={urlOf}
+        skipHtml
+      >
+        {text}
+      </ReactMarkdown>
+    ),
+    [text, onRun, onReply, paths],
+  )
   return (
     <div className={styles.text}>
-      <Links.Provider value={links}>
-        <ReactMarkdown
-          remarkPlugins={links ? [remarkGfm, remarkPaths] : [remarkGfm]}
-          components={componentsFor(onRun, onReply)}
-          urlTransform={urlOf}
-          skipHtml
-        >
-          {text}
-        </ReactMarkdown>
-      </Links.Provider>
+      <Links.Provider value={links}>{read}</Links.Provider>
     </div>
   )
-}
+})

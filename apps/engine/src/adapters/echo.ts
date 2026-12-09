@@ -46,7 +46,9 @@ export function echoAdapter({ delayMs = 50 } = {}): AgentAdapter {
         },
         events: (async function* () {
           const heard: string[] = []
-          const [, verb, rest = ''] = /^(ask|run|tool|tools|hub|work|job|notice)\b ?(.*)$/s.exec(message) ?? []
+          // Vecdo's notes in front of the words, like the one of a run of an automation, are not what it is asked.
+          const asked = message.replace(/^(\([\s\S]*?\)\n\n)+/, '')
+          const [, verb, rest = ''] = /^(ask|run|tool|tools|hub|work|job|notice)\b ?(.*)$/s.exec(asked) ?? []
           let text = message
           if (verb === 'work') {
             const steps = Math.min(Number(rest) || 3, 50)
