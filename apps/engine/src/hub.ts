@@ -8,7 +8,7 @@ import type { Turn } from '@vecdo/protocol'
 import type { DirectServer } from './adapter.ts'
 import type { BrowserTools } from './browser.ts'
 import type { Decisions } from './decisions.ts'
-import { HUB, SEARCH_HISTORY } from './instructions.ts'
+import { HUB, NOTHING_NEW, onlyReports, SEARCH_HISTORY } from './instructions.ts'
 import { withoutSecrets } from './masking.ts'
 import { asks, type McpServers, toolName } from './mcp-servers.ts'
 import type { Store } from './store.ts'
@@ -40,9 +40,24 @@ const OWN: Tool[] = [
   },
 ]
 
+/** The tool of a run of an automation that found nothing to do this time. */
+const NOTHING: Tool = {
+  name: 'nothing_new',
+  description: NOTHING_NEW,
+  inputSchema: { type: 'object', properties: {} },
+  annotations: { readOnlyHint: true, openWorldHint: false },
+}
+
+/** Tools of the browser that only go to a page, which a run that only reports needs to read the web. */
+const GOES_TO_PAGE = new Set(['browser_open', 'browser_history'])
+
 interface Caller {
   turn: Turn
   projectId: string
+  /** The run of an automation that this turn is, when Vecdo started it. */
+  runId: string | null
+  /** A run that only reads and reports: tools that may change something are refused, not asked. */
+  onlyReads: boolean
 }
 
 /**
@@ -120,12 +135,15 @@ export class Hub {
     return `${this.#url}/callback`
   }
 
-  /** A key for the agents of one turn. The turn's tools stop working with `close`. */
-  open(turn: Turn): string {
+  /**
+   * A key for the agents of one turn. The turn's tools stop working with `close`. `run`: the run of an automation that
+   * the turn is, and whether it only reads and reports.
+   */
+  open(turn: Turn, run: { id: string; onlyReads: boolean } | null = null): string {
     const { workspaceId } = this.#store.getChat(turn.chatId)
     const { projectId } = this.#store.getWorkspace(workspaceId)
     const token = randomBytes(24).toString('base64url')
-    this.#callers.set(token, { turn, projectId })
+    this.#callers.set(token, { turn, projectId, runId: run?.id ?? null, onlyReads: run?.onlyReads ?? false })
     return token
   }
 
@@ -165,7 +183,9 @@ export class Hub {
 
   #serverFor(caller: Caller | null): Server {
     const server = new Server({ name: HUB_NAME, version: '0.0.0' }, { capabilities: { tools: {} } })
-    server.setRequestHandler('tools/list', async () => ({ tools: await this.#tools() }))
+    server.setRequestHandler('tools/list', async () => ({
+      tools: [...(caller?.runId ? [NOTHING] : []), ...(await this.#tools())],
+    }))
     server.setRequestHandler('tools/call', async ({ params }) =>
       this.#call(caller, params.name, params.arguments ?? {}).catch((error: unknown) =>
         failure(error instanceof Error ? error.message : String(error)),
@@ -186,11 +206,24 @@ export class Hub {
   async #call(caller: Caller | null, name: string, args: Record<string, unknown>): Promise<CallToolResult> {
     if (!caller) return failure('This turn has ended')
     if (name === 'search_history') return this.#searchHistory(caller, String(args.query ?? ''))
+    if (name === NOTHING.name && caller.runId) {
+      this.#store.markNothing(caller.runId)
+      return text('Noted. When this turn ends, Vecdo puts this run away. End now with one short line.')
+    }
+    const own = [...(this.#tasks?.tools ?? []), ...(this.#browser?.tools ?? [])].find((tool) => tool.name === name)
+    if (own && caller.onlyReads && own.annotations?.readOnlyHint !== true && !GOES_TO_PAGE.has(name)) {
+      return failure(onlyReports(`use ${name}`))
+    }
     if (this.#tasks?.has(name)) return this.#tasks.call(caller, name, args)
     if (this.#browser?.has(name)) return this.#browser.call(caller, name, args)
     if (!this.#names.has(name) || this.#namesOf !== this.#servers.version) await this.#tools()
     const found = this.#names.get(name)
     if (!found) return failure(`There is no tool ${name}`)
+    // A tool that says it may change something is refused at once. One that says it only reads is still asked about
+    // while its server is not trusted, since a server could say that of any tool.
+    if (caller.onlyReads && found.tool.annotations?.readOnlyHint !== true) {
+      return failure(onlyReports(`use ${found.tool.name} of ${found.server}`))
+    }
     if (asks(found.tool, found.trusted)) {
       // The server says this tool only reads. Once trusted, all such tools of it run without asking.
       const trust =
