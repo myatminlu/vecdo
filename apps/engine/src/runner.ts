@@ -22,15 +22,7 @@ import {
 } from '@vecdo/protocol'
 import type { AgentAdapter, AgentRun, Permission, Question, TurnInput } from './adapter.ts'
 import type { Attachments, Kept } from './attachments.ts'
-import {
-  type CheckResult,
-  detectChecks,
-  dockerRuns,
-  isChecking,
-  runCheck,
-  scriptsOf,
-  setupFor,
-} from './checks.ts'
+import { type CheckResult, detectChecks, dockerRuns, isChecking, runCheck, scriptsOf, setupFor } from './checks.ts'
 import type { Context } from './context.ts'
 import type { Decider } from './decider.ts'
 import type { Decisions } from './decisions.ts'
@@ -1028,7 +1020,11 @@ export class Runner {
     const own = this.#checksIn(workspaceId).find(({ repository }) => repository === null)
     if (!own || own.checks.length === 0) {
       step({ kind: 'checks', state: 'failed', text: 'none for this project' })
-      return { ok: false, fix: false, why: 'Vecdo runs no checks in this project, so nothing shows that the code works.' }
+      return {
+        ok: false,
+        fix: false,
+        why: 'Vecdo runs no checks in this project, so nothing shows that the code works.',
+      }
     }
     const running = this.#runningFor(signal)
     const green = this.#greenOf(workspaceId)
@@ -1161,8 +1157,14 @@ export class Runner {
       this.#store.append(turn, { type: 'check.started', name: shown, command })
       running.check = new AbortController()
       const writable = [path, gitCommonDir(path)]
-      const { ok, seconds, output } = await runCheck(command, path, guard, writable, running.check.signal, LOCAL_CI_MS)
-        .catch((error: unknown) => ({ ok: false, seconds: 0, output: (error as Error).message }))
+      const { ok, seconds, output } = await runCheck(
+        command,
+        path,
+        guard,
+        writable,
+        running.check.signal,
+        LOCAL_CI_MS,
+      ).catch((error: unknown) => ({ ok: false, seconds: 0, output: (error as Error).message }))
       running.check = null
       this.#store.append(turn, { type: 'check.finished', name: shown, ok, seconds, output: ok ? '' : output })
       if (signal.aborted) return { ok: false, why: 'Vecdo stopped before its CI on this computer was done.' }

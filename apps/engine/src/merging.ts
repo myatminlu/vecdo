@@ -177,11 +177,24 @@ export class Merging {
       return left(green.why, end('left', green.why))
     }
 
-    const ci = await this.#githubCi(repo, pr.number, head, { step, still, signal })
+    // A workflow that could not start is the pull request's own fault when it changes the workflows.
+    const workflowsChanged = async () => {
+      const { commit } = await this.#workspaces.mergeBase(workspaceId, defaultBranch)
+      const files = await this.#workspaces.changedBetween(workspaceId, commit, head)
+      return files.some((file) => file === '.github' || file.startsWith('.github/'))
+    }
+    const ci = await this.#githubCi(repo, pr.number, head, { step, still, signal, workflowsChanged })
     if (signal.aborted) return stopped()
     if (ci.kind === 'left') return left(ci.why, end('left', ci.why))
     if (ci.kind === 'not-run') {
-      // Only what GitHub could not run, never what failed there, as the owner decided on 2026-12-10.
+      // Only what GitHub could not run, never what failed there, as the owner decided on 2026-12-10, and only the work
+      // of the user's own task: a branch of this repository, which has exactly the commits of the task. Never code of
+      // someone else, which would run on this computer, maybe without the guard.
+      const own = !pr.isCrossRepository && pr.author === login && pr.headRefName === workspace.branch
+      if (!own || pr.headRefOid !== head) {
+        const why = `The CI on GitHub could not run (${ci.why}), and the CI on this computer runs only the work of your own task.`
+        return left(why, end('left', why))
+      }
       const local = await this.#localCi(turn, { sha: head, signal, step })
       if (signal.aborted) return stopped()
       if (!local.ok) {
@@ -239,7 +252,12 @@ export class Merging {
     repo: string,
     number: number,
     sha: string,
-    { step, still, signal }: How & { still: () => string | null },
+    {
+      step,
+      still,
+      signal,
+      workflowsChanged,
+    }: How & { still: () => string | null; workflowsChanged: () => Promise<boolean> },
   ): Promise<GithubCi> {
     const started = Date.now()
     step({ kind: 'github', state: 'running', text: 'asks GitHub' })
@@ -296,6 +314,15 @@ export class Merging {
         if (missing.length === 0) {
           step({ kind: 'github', state: 'ok', text: `${passed} of ${checks.length} checks pass` })
           return { kind: 'green' }
+        }
+        // A workflow file that the pull request broke itself is a failure, not GitHub that could not run it.
+        const broken = missing.find(({ cause }) => cause === 'startup')
+        if (broken && (await workflowsChanged().catch(() => true))) {
+          step({ kind: 'github', state: 'failed', text: `${broken.name} could not start` })
+          return {
+            kind: 'left',
+            why: `${broken.name} could not start on GitHub, and the pull request changes .github, so it can be its own fault: ${broken.reason}`,
+          }
         }
         const [first] = missing
         const why = `${first?.name}: ${first?.reason ?? 'GitHub did not run it'}${missing.length > 1 ? `, and ${missing.length - 1} more` : ''}`

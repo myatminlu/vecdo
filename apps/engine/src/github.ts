@@ -51,12 +51,20 @@ export interface CiCheck {
   state: 'pass' | 'skipped' | 'queued' | 'running' | 'failed' | 'not-run'
   /** GitHub's own words of why it failed or did not run. `null` when it says none. */
   reason: string | null
+  /**
+   * For `not-run`, what GitHub says: `startup`, the workflow could not start, which a pull request can cause itself
+   * with a broken workflow file; `approval`, it waits for someone to approve it; `stale`; `no-runner`, no runner ever
+   * started the job, like at the limit of the minutes or the spending.
+   */
+  cause?: 'startup' | 'approval' | 'stale' | 'no-runner'
 }
 
-/** Conclusions of a check run with which GitHub says that it did not run it. */
-const NOT_RUN = new Set(['startup_failure', 'action_required', 'stale'])
-/** Conclusions of a workflow that GitHub could not start, which then has no check runs. */
-const WORKFLOW_NOT_RUN = new Set(['startup_failure', 'action_required'])
+/** Conclusions of a check run or a workflow with which GitHub says that it did not run it. */
+const NOT_RUN: Record<string, NonNullable<CiCheck['cause']>> = {
+  startup_failure: 'startup',
+  action_required: 'approval',
+  stale: 'stale',
+}
 
 /**
  * The repository on GitHub that a remote points to, as `gh --repo` takes it: `owner/name`, or `host/owner/name` on
@@ -197,7 +205,11 @@ export class GitHub {
       isDraft: data.isDraft === true,
       author: text(author?.login),
       isCrossRepository: data.isCrossRepository === true,
-      ...{ baseRefName: text(data.baseRefName), headRefName: text(data.headRefName), headRefOid: text(data.headRefOid) },
+      ...{
+        baseRefName: text(data.baseRefName),
+        headRefName: text(data.headRefName),
+        headRefOid: text(data.headRefOid),
+      },
       mergeable: mergeable === 'MERGEABLE' || mergeable === 'CONFLICTING' ? mergeable : 'UNKNOWN',
       mergeStateStatus: text(data.mergeStateStatus) || 'UNKNOWN',
     }
@@ -222,14 +234,22 @@ export class GitHub {
       const name = textOf(run.name) || 'A check'
       const status = textOf(run.status)
       const conclusion = textOf(run.conclusion)
-      if (status !== 'completed') checks.push({ name, state: status === 'in_progress' ? 'running' : 'queued', reason: null })
+      if (status !== 'completed')
+        checks.push({ name, state: status === 'in_progress' ? 'running' : 'queued', reason: null })
       else if (conclusion === 'success') checks.push({ name, state: 'pass', reason: null })
-      else if (conclusion === 'neutral' || conclusion === 'skipped') checks.push({ name, state: 'skipped', reason: null })
+      else if (conclusion === 'neutral' || conclusion === 'skipped')
+        checks.push({ name, state: 'skipped', reason: null })
       else {
         // A job of GitHub Actions that no runner ever started did not run, whatever GitHub calls its end.
-        const ran = !NOT_RUN.has(conclusion) && (textOf(asRecord(run.app).slug) !== 'github-actions' || (await this.#started(repo, run.id)))
-        const reason = (await this.#reasonOf(repo, run)) ?? `GitHub says ${conclusion.replaceAll('_', ' ') || 'it ended without a result'}.`
-        checks.push({ name, state: ran ? 'failed' : 'not-run', reason })
+        const cause =
+          NOT_RUN[conclusion] ??
+          (textOf(asRecord(run.app).slug) === 'github-actions' && !(await this.#started(repo, run.id))
+            ? 'no-runner'
+            : undefined)
+        const reason =
+          (await this.#reasonOf(repo, run)) ??
+          `GitHub says ${conclusion.replaceAll('_', ' ') || 'it ended without a result'}.`
+        checks.push(cause ? { name, state: 'not-run', reason, cause } : { name, state: 'failed', reason })
       }
     }
     for (const one of listOf(status.statuses)) {
@@ -243,9 +263,15 @@ export class GitHub {
     const without = checks.length === 0
     for (const run of listOf(workflows.workflow_runs)) {
       const name = `${textOf(run.name) || 'A workflow'} (workflow)`
-      const conclusion = textOf(run.conclusion)
-      if (WORKFLOW_NOT_RUN.has(conclusion) || textOf(run.status) === 'action_required')
-        checks.push({ name, state: 'not-run', reason: `GitHub could not start the workflow: ${(conclusion || 'action_required').replaceAll('_', ' ')}.` })
+      const conclusion = textOf(run.status) === 'action_required' ? 'action_required' : textOf(run.conclusion)
+      // A workflow that could not start has no check runs.
+      const cause =
+        conclusion === 'startup_failure' || conclusion === 'action_required' ? NOT_RUN[conclusion] : undefined
+      if (cause)
+        checks.push({
+          ...{ name, state: 'not-run', cause },
+          reason: `GitHub could not start the workflow: ${conclusion.replaceAll('_', ' ')}.`,
+        })
       // Waits for a runner before it has jobs, which then have no check runs yet.
       else if (without && textOf(run.status) !== 'completed') checks.push({ name, state: 'queued', reason: null })
     }
