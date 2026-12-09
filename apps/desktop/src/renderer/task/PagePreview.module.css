@@ -10,10 +10,8 @@
   animation: vecdo-rise var(--motion) var(--ease-out);
 }
 
-@media (prefers-reduced-motion: reduce) {
-  .preview {
-    animation: none;
-  }
+:root[data-motion="less"] .preview {
+  animation: none;
 }
 
 .head,
