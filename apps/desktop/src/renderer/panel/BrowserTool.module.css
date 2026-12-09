@@ -1,0 +1,148 @@
+/* Tool=Browser of Panel: the bar, then the page to the bottom of the panel. */
+.tool {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+}
+
+/* Back, forward, reload, the address and More, 32 high. */
+.bar {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  height: 32px;
+}
+
+.button {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  border: none;
+  border-radius: 8px;
+  background: transparent;
+  cursor: pointer;
+}
+
+.button:disabled {
+  opacity: 0.4;
+  cursor: default;
+}
+
+.button:hover:enabled {
+  background: var(--bg-control);
+}
+
+.address {
+  composes: ui main from "../type.module.css";
+  flex: 1;
+  min-width: 0;
+  height: 28px;
+  margin: 0 4px;
+  padding: 0 10px;
+  border: 1px solid var(--line-card);
+  border-radius: 8px;
+  background: var(--bg-raised);
+  outline: none;
+}
+
+.address::placeholder {
+  color: var(--text-quiet);
+}
+
+.address:focus {
+  border-color: var(--line-focus);
+}
+
+/* A line under the bar that moves while the page loads. */
+.progress {
+  flex: none;
+  height: 2px;
+  margin: 4px 0 2px;
+  border-radius: 1px;
+  overflow: hidden;
+}
+
+.progress[data-loading]::after {
+  content: "";
+  display: block;
+  width: 30%;
+  height: 100%;
+  border-radius: 1px;
+  background: var(--status-running);
+  animation: loading 1.2s var(--ease-out) infinite;
+}
+
+@keyframes loading {
+  from {
+    transform: translateX(-100%);
+  }
+  to {
+    transform: translateX(340%);
+  }
+}
+
+/* Where the app draws the page: to the bottom of the panel, with round corners like a card. */
+.page {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+  border: 1px solid var(--line-card);
+  border-radius: 8px;
+  background: var(--bg-raised);
+  overflow: hidden;
+}
+
+/* The picture of the page while a menu or dialog covers it. */
+.still {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  object-position: top left;
+}
+
+.empty {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 6px;
+  padding: 20px 18px;
+}
+
+.title {
+  composes: uiMedium main from "../type.module.css";
+  margin: 0;
+}
+
+.text {
+  composes: meta soft from "../type.module.css";
+  margin: 0;
+  max-width: 360px;
+}
+
+.again {
+  composes: meta main from "../type.module.css";
+  height: 26px;
+  margin-top: 6px;
+  padding: 0 10px;
+  border: none;
+  border-radius: 6px;
+  background: var(--bg-control);
+  cursor: pointer;
+}
+
+.again:hover {
+  background: var(--line-card);
+}
+
+.note {
+  composes: meta soft from "../type.module.css";
+  margin: 0;
+  padding: 8px;
+}

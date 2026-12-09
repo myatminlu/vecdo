@@ -2,9 +2,9 @@
 
 /**
  * A tool of the panel. New tab is the list of tools that the plus opens. Tasks is there only in a main chat: its tasks
- * with how each one is now, and its plans and designs.
+ * with how each one is now, and its plans and designs. Browser shows a page of the web or of the app of the task.
  */
-export type Tool = 'changes' | 'files' | 'terminal' | 'tasks' | 'new'
+export type Tool = 'changes' | 'files' | 'terminal' | 'browser' | 'tasks' | 'new'
 
 /** The tool panel: whether it is open, its tabs, and the one shown. The same tools for every task. */
 export interface PanelState {
@@ -43,8 +43,11 @@ export function toggleTool(panel: PanelState, tool: Tool): PanelState {
   return panel.open && panel.shown === tool ? { ...panel, open: false } : showTool(panel, tool)
 }
 
-/** The tools of New tab, Browser among them, which comes later. */
-export type Listed = Exclude<Tool, 'new' | 'tasks'> | 'browser'
+/** How wide the panel is while it shows the browser: wide enough for a page, and the chat keeps its room. */
+export const browserWidth = (window: number) => Math.round(Math.min(760, Math.max(440, window * 0.42)))
+
+/** The tools of New tab, each with its shortcut. */
+export type Listed = Exclude<Tool, 'new' | 'tasks'>
 
 const KEYS: Record<Listed, { key: string; shift: boolean }> = {
   changes: { key: 'd', shift: true },
@@ -70,10 +73,10 @@ export interface KeyPress {
   altKey: boolean
 }
 
-/** What a key opens: ⌘ on a Mac and Ctrl elsewhere, with Shift for some. Browser has no tool yet, so it opens nothing. */
-export function shortcutTool(event: KeyPress, mac: boolean): Exclude<Tool, 'new' | 'tasks'> | null {
+/** What a key opens: ⌘ on a Mac and Ctrl elsewhere, with Shift for some. */
+export function shortcutTool(event: KeyPress, mac: boolean): Listed | null {
   if (event.altKey || (mac ? !event.metaKey || event.ctrlKey : !event.ctrlKey || event.metaKey)) return null
-  for (const tool of ['changes', 'files', 'terminal'] as const) {
+  for (const tool of ['changes', 'files', 'terminal', 'browser'] as const) {
     const { key, shift } = KEYS[tool]
     // The key of the letter, or the place of it, for a keyboard that writes another script, like Burmese.
     const pressed = event.key.toLowerCase() === key || event.code === `Key${key.toUpperCase()}`

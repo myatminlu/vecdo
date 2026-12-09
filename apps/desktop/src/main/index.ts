@@ -5,10 +5,12 @@ import { homedir } from 'node:os'
 import { delimiter, isAbsolute, join, normalize } from 'node:path'
 import { OtherVersion, openEngine, readInfo } from '@vecdo/engine/launch'
 import { app, BrowserWindow, dialog, ipcMain, Notification, protocol, shell } from 'electron'
+import { boundsOf, isBrowserAction, isBrowserTab } from '../shared/browser.ts'
 import { fileNameOf, opensSafely, shownPath } from '../shared/files.ts'
 import type { Note } from '../shared/notes.ts'
 import { PAGE_POLICY, PAGE_SCHEME, PAGES_KEPT, SHOWN_TYPES } from '../shared/page.ts'
 import { lidAwakeScript, sleepDisabledIn } from '../shared/power.ts'
+import { Browsers, clearBrowsingData, keepBrowsingData, setUpBrowserSession, withPages } from './browser.ts'
 
 // The desktop app is one window. It is a client of the engine, like the terminal command, and both share one engine.
 
@@ -106,6 +108,11 @@ function createWindow(): void {
     return { action: 'deny' }
   })
   window.webContents.on('will-navigate', (event) => event.preventDefault())
+  browsers = new Browsers(window)
+  window.on('closed', () => {
+    browsers?.closeAll()
+    browsers = null
+  })
   // While developing, the page comes from the dev server of electron-vite.
   if (process.env.ELECTRON_RENDERER_URL) void window.loadURL(process.env.ELECTRON_RENDERER_URL)
   else void window.loadFile(join(import.meta.dirname, '../renderer/index.html'))
@@ -126,7 +133,10 @@ function capture(window: BrowserWindow, file: string): void {
     try {
       await new Promise((resolve) => setTimeout(resolve, Number(process.env.VECDO_CAPTURE_WAIT ?? 4000)))
       if (CAPTURE_SCRIPT) await window.webContents.executeJavaScript(CAPTURE_SCRIPT)
-      writeFileSync(file, (await window.webContents.capturePage()).toPNG())
+      const picture = await window.webContents.capturePage()
+      const pages = (await browsers?.shownPictures()) ?? []
+      const [width = 0, height = 0] = window.getContentSize()
+      writeFileSync(file, withPages(picture, [width, height], pages).toPNG())
       clearTimeout(limit)
       app.quit()
     } catch (error) {
@@ -166,6 +176,31 @@ ipcMain.handle('vecdo:pick-program', async (event, title: unknown) => {
   return picked.canceled ? null : (picked.filePaths[0] ?? null)
 })
 ipcMain.handle('vecdo:open', (_, url: unknown) => openOutside(url))
+
+/** The pages of the browser of the panel, in the window. */
+let browsers: Browsers | null = null
+
+ipcMain.on('vecdo:browser-go', (_, tab: unknown, url: unknown) => {
+  if (isBrowserTab(tab) && typeof url === 'string') browsers?.go(tab, url)
+})
+ipcMain.on('vecdo:browser-act', (_, tab: unknown, action: unknown) => {
+  if (isBrowserTab(tab) && isBrowserAction(action)) browsers?.act(tab, action)
+})
+ipcMain.on('vecdo:browser-place', (_, tab: unknown, bounds: unknown) => {
+  browsers?.place(isBrowserTab(tab) ? tab : null, boundsOf(bounds))
+})
+ipcMain.handle('vecdo:browser-state', (_, tab: unknown) => (isBrowserTab(tab) ? (browsers?.state(tab) ?? null) : null))
+ipcMain.handle('vecdo:browser-still', (_, tab: unknown) => (isBrowserTab(tab) ? (browsers?.still(tab) ?? null) : null))
+ipcMain.on('vecdo:browser-outside', (_, tab: unknown) => {
+  if (isBrowserTab(tab)) browsers?.openOutside(tab)
+})
+ipcMain.on('vecdo:browser-close', (_, tab: unknown) => {
+  if (isBrowserTab(tab)) browsers?.close(tab)
+})
+ipcMain.on('vecdo:browser-keep', (_, tabs: unknown) => {
+  if (Array.isArray(tabs) && tabs.every(isBrowserTab)) browsers?.keep(tabs)
+})
+ipcMain.handle('vecdo:browser-clear', () => clearBrowsingData())
 
 // The pages that agents showed, each at its own address with the policy of a page, the newest kept.
 protocol.registerSchemesAsPrivileged([{ scheme: PAGE_SCHEME, privileges: { standard: true, secure: true } }])
@@ -295,6 +330,7 @@ ipcMain.on('vecdo:badge', (_, count: number) => {
 let quitting = false
 app.on('before-quit', () => {
   quitting = true
+  void keepBrowsingData()
 })
 
 /** While Vecdo is developed, the Dock shows its icon too, not Electron's; the packaged app has it in its bundle. */
@@ -305,6 +341,7 @@ function devIcon(): void {
 
 void app.whenReady().then(() => {
   devIcon()
+  setUpBrowserSession(`${app.getName()}/${app.getVersion()}`)
   createWindow()
 })
 app.on('activate', () => {

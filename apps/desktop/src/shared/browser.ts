@@ -1,0 +1,162 @@
+// The browser of the panel, without Electron, so that the window, the app and the tests share it.
+
+/**
+ * Where the browser keeps its cookies and what sites store: one place for every task, kept when Vecdo quits, apart from
+ * the window of Vecdo and from the browsers of the user, as the owner chose on 2026-12-09.
+ */
+export const BROWSER_PARTITION = 'persist:vecdo-browser'
+
+/** Where the page of the browser is in the window, in the pixels of the page of the window. */
+export interface Bounds {
+  x: number
+  y: number
+  width: number
+  height: number
+}
+
+/** What the browser of a task shows now, for its bar. */
+export interface BrowserState {
+  url: string
+  title: string
+  loading: boolean
+  canGoBack: boolean
+  canGoForward: boolean
+  /** Why the page did not load, like "This site can't be reached", `null` when it did. */
+  problem: string | null
+}
+
+export type BrowserAction = 'back' | 'forward' | 'reload' | 'stop'
+
+export const isBrowserAction = (action: unknown): action is BrowserAction =>
+  action === 'back' || action === 'forward' || action === 'reload' || action === 'stop'
+
+/** Bounds that the window sent, or `null` for anything else. */
+export function boundsOf(value: unknown): Bounds | null {
+  if (typeof value !== 'object' || value === null) return null
+  const { x, y, width, height } = value as Record<string, unknown>
+  const numbers = [x, y, width, height]
+  if (!numbers.every((number) => typeof number === 'number' && Number.isFinite(number) && number >= 0)) return null
+  return { x: x as number, y: y as number, width: width as number, height: height as number }
+}
+
+/** The names of the browser of a task: like the ids of tasks, nothing that could be a path. */
+export const isBrowserTab = (tab: unknown): tab is string => typeof tab === 'string' && /^[\w-]{1,100}$/.test(tab)
+
+/** Pages of the web, and the empty page. Never files, scripts or the pages of Chromium and of Vecdo itself. */
+export function opensInBrowser(url: string): boolean {
+  if (url === 'about:blank') return true
+  try {
+    const { protocol } = new URL(url)
+    return protocol === 'http:' || protocol === 'https:'
+  } catch {
+    return false
+  }
+}
+
+const LOCAL_HOSTS = new Set(['localhost', '127.0.0.1', '[::1]', '0.0.0.0'])
+
+/** Whether a page runs on this computer, like the app of a task on localhost:3000. */
+export function isLocal(url: string): boolean {
+  try {
+    const { hostname } = new URL(url)
+    return LOCAL_HOSTS.has(hostname) || hostname.endsWith('.localhost')
+  } catch {
+    return false
+  }
+}
+
+/** Where the search of the address field goes, for words that are not an address. */
+const SEARCH = 'https://www.google.com/search?q='
+
+/**
+ * What the user typed into the address field, as an address: a whole one as it is, `localhost:3000` and the like on
+ * http, something with a dot and without spaces on https, and other words as a search.
+ */
+export function addressOf(typed: string): string | null {
+  const text = typed.trim()
+  if (text === '') return null
+  if (/^https?:\/\//i.test(text)) return opensInBrowser(text) ? text : null
+  if (text === 'about:blank') return text
+  const host = /^([^/?#\s]+)/.exec(text)?.[1] ?? ''
+  const local = /^(localhost|127\.0\.0\.1|0\.0\.0\.0|\[::1\]|[\w-]+\.localhost)(:\d+)?$/i.test(host)
+  if (!/\s/.test(text) && (local || /^\d{1,5}$/.test(text))) {
+    // A port alone, like "3000", is a server on this computer.
+    return /^\d{1,5}$/.test(text) ? `http://localhost:${text}/` : `http://${text}`
+  }
+  if (!/\s/.test(text) && /^[\w-]+(\.[\w-]+)+(:\d+)?$/.test(host)) return `https://${text}`
+  return `${SEARCH}${encodeURIComponent(text)}`
+}
+
+/** The address as the bar shows it while it is not edited: without `http://` and a lone slash at the end. */
+export function shownAddress(url: string): string {
+  if (url === '' || url === 'about:blank') return ''
+  return url.replace(/^https?:\/\//, '').replace(/^([^/?#]+)\/$/, '$1')
+}
+
+/** What a key press needs for the keys of the app, like Electron's `Input` and a `KeyboardEvent` have it. */
+export interface PressedKey {
+  key: string
+  code: string
+  meta: boolean
+  control: boolean
+  shift: boolean
+  alt: boolean
+}
+
+/**
+ * Whether a key pressed in a page belongs to the app, like ⌘K for search and ⇧⌘D for Changes: the page never gets it, the
+ * window does, so that the keys of Vecdo work while the page has them. Copy, paste, undo, select all and the arrows stay
+ * with the page.
+ */
+export function isAppKey(press: PressedKey, mac: boolean): boolean {
+  const command = mac ? press.meta && !press.control : press.control && !press.meta
+  if (!command || press.alt) return false
+  const letter = /^Key([A-Z])$/.exec(press.code)?.[1]?.toLowerCase() ?? press.key.toLowerCase()
+  if (press.shift)
+    return ['d', 'f', 'b'].includes(letter) || press.code === 'BracketLeft' || press.code === 'BracketRight'
+  if (['n', 'k', 'i', 'b', 'l', 'j'].includes(letter)) return true
+  if (['Comma', 'Slash', 'Period'].includes(press.code)) return true
+  return /^Digit[1-9]$/.test(press.code)
+}
+
+/**
+ * The user agent of Chromium without the names of Electron and of the app, like `Electron/45.6.1` and `Vecdo/1.0.0`,
+ * which some sites refuse or treat as a bot.
+ */
+export function plainUserAgent(agent: string, appToken: string): string {
+  return agent
+    .split(' ')
+    .filter((part) => part !== appToken && !/^Electron\//.test(part))
+    .join(' ')
+}
+
+/**
+ * Why a page did not load, in words, from the error of Chromium. `null` when it did not fail, like a load that was stopped
+ * because another one began.
+ */
+export function problemOf(code: number, description: string, url: string): string | null {
+  if (code === -3 || code === 0) return null // ERR_ABORTED: another load took its place
+  let host = url
+  try {
+    host = new URL(url).host
+  } catch {}
+  if (code === -102) {
+    return isLocal(url) ? `Nothing answers at ${host}. Is its server running?` : `${host} refused to connect.`
+  }
+  if (code === -105 || code === -137) return `${host} was not found. Check the address.`
+  if (code === -106) return 'This computer is not connected to the internet.'
+  if (code === -7 || code === -118) return `${host} took too long to answer.`
+  if (code <= -200 && code > -300) return `The certificate of ${host} is not valid, so the page was not opened.`
+  return `The page could not be loaded (${description || code}).`
+}
+
+/**
+ * What the window takes as a cover of the page: menus, lists and dialogs, and the dimmed window behind a dialog, which
+ * the page would hide.
+ */
+export const COVERS = '[role="dialog"], [role="alertdialog"], [role="menu"], [role="listbox"], [data-dim]'
+
+/** Whether two boxes share some of their room, so that one covers the other. */
+export function overlaps(a: Bounds, b: Bounds): boolean {
+  return a.x < b.x + b.width && b.x < a.x + a.width && a.y < b.y + b.height && b.y < a.y + a.height
+}

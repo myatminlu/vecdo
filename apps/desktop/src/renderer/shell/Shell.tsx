@@ -136,6 +136,26 @@ export function Shell({ client }: { client: EngineClient }) {
     setKeeping(sharedLogins(data.accounts).length > 0 && keepAccountsDue())
   }, [data.loaded, data.accounts, keeping])
 
+  // A key of the app pressed while a page of the browser had the keys comes here, as if it was pressed in the window.
+  useEffect(
+    () =>
+      bridge?.browser.onKey((press) => {
+        const keys = { key: press.key, code: press.code, metaKey: press.meta, ctrlKey: press.control }
+        const init = { ...keys, shiftKey: press.shift, altKey: press.alt, bubbles: true, cancelable: true }
+        document.body.dispatchEvent(new KeyboardEvent('keydown', init))
+      }),
+    [],
+  )
+
+  // The page of the browser of a task ends when the task is gone or archived.
+  const browsing = data.workspaces
+    .filter((workspace) => workspace.archivedAt === null)
+    .map((workspace) => workspace.id)
+    .join(' ')
+  useEffect(() => {
+    if (data.loaded) bridge?.browser.keep(browsing === '' ? [] : browsing.split(' '))
+  }, [data.loaded, browsing])
+
   const tasks = tasksOf(data.workspaces, data.chats)
   const task = route.kind === 'task' ? tasks.find(({ workspace }) => workspace.id === route.workspaceId) : undefined
   const draft = route.kind === 'draft' ? drafts.find(({ id }) => id === route.id) : undefined
