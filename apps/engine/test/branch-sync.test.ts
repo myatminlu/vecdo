@@ -267,6 +267,8 @@ test('the server is named after the address of origin', () => {
   expect(serverOf('https://git.example.com/me/shop.git')).toBe('git.example.com')
   expect(serverOf('/Users/me/origin.git')).toBe('origin')
   expect(serverOf('file:///Users/me/origin.git')).toBe('origin')
+  expect(serverOf('C:\\Users\\me\\origin.git')).toBe('origin')
+  expect(serverOf('C:/Users/me/origin.git')).toBe('origin')
 })
 
 test('what went wrong in a fetch is told apart, without a password of the address', () => {

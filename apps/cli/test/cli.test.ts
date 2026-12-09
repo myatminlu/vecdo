@@ -349,9 +349,9 @@ test('a folder without git gets git when you say so, and apply can be undone', a
   expect((await vecdo('apply', 'hello', '--undo')).output).toContain(`Removed from ${NOTES}: plan.md`)
   expect(existsSync(join(plain, 'plan.md'))).toBe(false)
   await vecdo('apply', 'hello')
-  expect((await vecdo('git', 'connect', '-p', plain)).output).toMatch(
-    /~\/notes has git now, on the branch \S+, with a first commit of its files\./,
-  )
+  const connected = (await vecdo('git', 'connect', '-p', plain)).output
+  expect(connected).toContain(`${NOTES} has git now, on the branch `)
+  expect(connected).toMatch(/has git now, on the branch \S+, with a first commit of its files\./)
   expect(execFileSync('git', ['-C', plain, 'ls-files'], { encoding: 'utf8' })).toBe('ideas.md\nplan.md\n')
   expect((await vecdo('git', 'connect', '-p', plain)).output).toContain(`${NOTES} has git already.`)
 }, 150_000)

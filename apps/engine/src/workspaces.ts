@@ -2086,7 +2086,8 @@ async function eachLimited<T, R>(items: readonly T[], width: number, work: (item
 export function serverOf(address: string): string {
   const host = (/^[\w+.-]+:\/\/(?:[^@/]+@)?([^/:]+)/.exec(address) ??
     /^(?:[^@/\s]+@)?([^/:\s]+):(?!\/)/.exec(address))?.[1]
-  if (!host || address.startsWith('file:')) return 'origin'
+  // A folder of this computer, also one of Windows like C:\Users\me\shop.git, whose drive is no server.
+  if (!host || address.startsWith('file:') || /^[a-z]:[\\/]/i.test(address)) return 'origin'
   const known: [string, string][] = [
     ['github.com', 'GitHub'],
     ['gitlab.com', 'GitLab'],
