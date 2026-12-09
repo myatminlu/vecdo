@@ -16,6 +16,8 @@ const at = (day: number, hours: number, minutes = 0) => new Date(2026, 11, day, 
 const WEEKDAYS = { days: [1, 2, 3, 4, 5], times: ['09:00'] }
 /** Long enough for a few looks of the clock of the engine, which looks every 40 ms here. */
 const A_WHILE = 300
+/** How long `vi.waitFor` waits: making a task takes git a while on a busy computer, like the Macs of GitHub. */
+const PATIENTLY = { timeout: 15_000, interval: 50 }
 
 /**
  * An engine whose automations look at a clock that the test sets, and whose agent repeats what it is told. Its GitHub
@@ -90,7 +92,7 @@ test('an automation runs at its times as a task of its own, and once for all the
   expect(await runs(automation.id)).toEqual([])
 
   clock.now = at(9, 9, 0) + 20_000
-  await vi.waitFor(async () => expect((await runs(automation.id))[0]?.status).toBe('started'))
+  await vi.waitFor(async () => expect((await runs(automation.id))[0]?.status).toBe('started'), PATIENTLY)
   const [first] = await runs(automation.id)
   expect(first).toMatchObject({ dueAt: at(9, 9), reason: null })
   // A task like any other, marked as a run of the automation and called like it.
@@ -107,11 +109,13 @@ test('an automation runs at its times as a task of its own, and once for all the
 
   // The computer slept from Wednesday until Monday 9:30: Thursday, Friday and Monday 9:00 are one run, Monday's.
   clock.now = at(14, 9, 30)
-  await vi.waitFor(async () => expect(await runs(automation.id)).toHaveLength(2))
+  await vi.waitFor(
+    async () => expect((await runs(automation.id))[0]).toMatchObject({ dueAt: at(14, 9), status: 'started' }),
+    PATIENTLY,
+  )
   await new Promise((resolve) => setTimeout(resolve, A_WHILE))
   const [second] = await runs(automation.id)
   expect(await runs(automation.id)).toHaveLength(2)
-  expect(second).toMatchObject({ dueAt: at(14, 9), status: 'started' })
   // The list says what ran last.
   const [listed] = await client.request('automation.list', {})
   expect(listed?.lastRun?.id).toBe(second?.id)
@@ -121,15 +125,15 @@ test('a time is skipped while the run before waits for the user, and "Run now" s
   const { client, clock, save, runs } = await setup()
   const automation = await save({ prompt: 'ask Which updates should go in? | Only minor ones | All of them' })
   clock.now = at(9, 9, 1)
-  await vi.waitFor(async () => expect((await runs(automation.id))[0]?.status).toBe('started'))
+  await vi.waitFor(async () => expect((await runs(automation.id))[0]?.status).toBe('started'), PATIENTLY)
   const [first] = await runs(automation.id)
   await vi.waitFor(async () => {
     const chat = (await client.request('chat.list', {})).find(({ id }) => id === first?.chatId)
     expect(chat?.status).toBe('waiting')
-  })
+  }, PATIENTLY)
 
   clock.now = at(10, 9, 1)
-  await vi.waitFor(async () => expect(await runs(automation.id)).toHaveLength(2))
+  await vi.waitFor(async () => expect(await runs(automation.id)).toHaveLength(2), PATIENTLY)
   const [skipped] = await runs(automation.id)
   expect(skipped).toMatchObject({
     ...{ dueAt: at(10, 9), status: 'skipped', reason: 'The run before still waited for you.' },
@@ -154,12 +158,12 @@ test('only logins run automations, and Vecdo turns one off when its run cannot s
   // A branch that is not there cannot be started from.
   const broken = await save({ name: 'Nightly test sweep', from: 'nightly' })
   clock.now = at(9, 9, 1)
-  await vi.waitFor(async () => expect((await runs(broken.id))[0]?.status).toBe('failed'))
+  await vi.waitFor(async () => expect((await runs(broken.id))[0]?.status).toBe('failed'), PATIENTLY)
   const [failed] = await runs(broken.id)
   await vi.waitFor(async () => {
     const [found] = (await client.request('automation.list', {})).filter(({ id }) => id === broken.id)
     expect(found).toMatchObject({ on: false, stopped: `The run could not start: ${failed?.reason}` })
-  })
+  }, PATIENTLY)
   // No task is left behind of it.
   expect((await client.request('workspace.list', {})).filter(({ automationId }) => automationId === broken.id)).toEqual(
     [],
@@ -198,7 +202,7 @@ test('a run whose task was being made when the engine ended is made with the sam
   db.close()
 
   const { client, runs } = await setup(first.dataDir, { now: at(9, 9, 1) })
-  await vi.waitFor(async () => expect((await runs(automation.id))[0]?.status).toBe('started'))
+  await vi.waitFor(async () => expect((await runs(automation.id))[0]?.status).toBe('started'), PATIENTLY)
   await new Promise((resolve) => setTimeout(resolve, A_WHILE))
   expect(await runs(automation.id)).toEqual([expect.objectContaining({ id: ids.run, workspaceId: ids.workspace })])
   const [chat] = await client.request('chat.list', { workspaceId: ids.workspace })
@@ -232,9 +236,9 @@ test('a run that only reports is refused what changes something, and one that fo
   await vi.waitFor(async () => {
     const archived = (await client.request('workspace.list', {})).find(({ id }) => id === workspace.id)
     expect(archived?.archivedAt).not.toBeNull()
-  })
+  }, PATIENTLY)
   expect((await runs(quiet.id))[0]).toMatchObject({ id: run.id, nothing: true })
-  await vi.waitFor(() => expect(gitIn(project.path, 'branch', '--list', 'vecdo/inbox-check*')).toBe(''))
+  await vi.waitFor(() => expect(gitIn(project.path, 'branch', '--list', 'vecdo/inbox-check*')).toBe(''), PATIENTLY)
   // The tool is only there in runs of automations.
   const tools = await save({ name: 'Tool list', prompt: 'tools' })
   expect((await runNow(client, tools.id)).result).toContain('nothing_new')
@@ -294,9 +298,12 @@ test('of the runs of an automation the newest five tasks stay, and those the use
     expect(open.map(({ id }) => id).toSorted()).toEqual(
       [made[0], ...made.slice(2)].map((one) => one?.workspace.id).toSorted(),
     )
-  })
+  }, PATIENTLY)
   // The branch of the one that was put away had nothing of its own, so it went too.
-  await vi.waitFor(() => expect(gitIn(project.path, 'branch', '--list', made[1]?.workspace.branch ?? '')).toBe(''))
+  await vi.waitFor(
+    () => expect(gitIn(project.path, 'branch', '--list', made[1]?.workspace.branch ?? '')).toBe(''),
+    PATIENTLY,
+  )
 }, 30_000)
 
 test('the runs of an automation keep notes for each other, and the user reads and changes them', async () => {
@@ -320,7 +327,7 @@ test('the runs of an automation keep notes for each other, and the user reads an
     const waiting = await client.request('decision.list', { status: 'waiting' })
     expect(waiting).toHaveLength(1)
     return waiting
-  })
+  }, PATIENTLY)
   await client.request('decision.answer', { id: asked?.id ?? '', answer: 'Only reports' })
   await ended(events)
 
