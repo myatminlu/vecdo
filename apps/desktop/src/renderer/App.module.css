@@ -52,3 +52,42 @@
   display: flex;
   gap: 8px;
 }
+
+/* While the app connects to its engine again, on top of what is open. */
+.reconnecting {
+  composes: meta main from "./type.module.css";
+  position: fixed;
+  top: 10px;
+  left: 50%;
+  z-index: 30;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 0;
+  padding: 6px 12px;
+  border: 1px solid var(--line-card);
+  border-radius: 999px;
+  background: var(--bg-raised);
+  box-shadow: 0 8px 24px rgb(0 0 0 / 0.45);
+  transform: translateX(-50%);
+}
+
+.reconnectingDot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--status-waiting);
+  animation: vecdo-pulse 1.2s ease-in-out infinite;
+}
+
+@keyframes vecdo-pulse {
+  50% {
+    opacity: 0.35;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .reconnectingDot {
+    animation: none;
+  }
+}

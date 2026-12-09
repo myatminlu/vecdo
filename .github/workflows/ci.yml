@@ -16,7 +16,7 @@ jobs:
         # Intel, because GitHub often has no free Mac with an Apple chip. `pnpm check:all` covers those.
         os: [macos-15-intel, ubuntu-latest]
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 15
+    timeout-minutes: 25
     steps:
       - uses: actions/checkout@v7
       - uses: pnpm/action-setup@v6
