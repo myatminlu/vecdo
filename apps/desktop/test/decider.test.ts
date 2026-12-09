@@ -1,11 +1,16 @@
-import { type Account, DECIDER_DEFAULTS, type DeciderRun, type Decision } from '@vecdo/protocol'
+import { type Account, DECIDER_DEFAULTS, type DeciderMerge, type DeciderRun, type Decision } from '@vecdo/protocol'
 import { expect, test } from 'vitest'
 import {
   agentLabel,
+  ciStoodIn,
+  mergeHeadline,
+  mergeReason,
+  mergeSure,
   outcomeOf,
   runOfDecision,
   runOfMessage,
   secondLabel,
+  stepText,
   suggestOn,
   sureOf,
   thinkerLabel,
@@ -24,7 +29,7 @@ const run = (fields: Partial<DeciderRun> = {}): DeciderRun => ({
     confidence: 90,
     reason: 'It is the default.',
   },
-  ...{ leftToUser: null, trace: null, items: null, council: null, rating: null, wanted: null, why: null },
+  ...{ leftToUser: null, trace: null, items: null, council: null, merge: null, rating: null, wanted: null, why: null },
   ...{ ratedAt: null, userAnswer: null, agreed: null, accountId: 'a', model: 'm', createdAt: 1_000, decidedAt: 2_000 },
   ...fields,
 })
@@ -128,4 +133,59 @@ test('who thinks and who gives the second opinion say the agent, or what happens
   expect(secondLabel({ ...DECIDER_DEFAULTS, second: chosen, otherAgents: true }, accounts)).toBe('Codex Work, GPT-6.2')
   expect(agentLabel({ accountId: 'codex-1', model: 'gpt-7' }, accounts)).toBe('Codex Work, gpt-7')
   expect(agentLabel({ accountId: 'gone', model: 'gpt-6.2' }, accounts)).toBe('An account that was removed')
+})
+
+const merge = (fields: Partial<DeciderMerge> = {}): DeciderMerge => ({
+  ...{ number: 12, title: 'Login API', url: 'https://github.com/me/shop/pull/12', head: 'login-api', base: 'main' },
+  ...{ sha: 'a1b2c3d4e5f6', state: 'checking', why: null, method: null, at: null },
+  steps: [
+    { kind: 'checks', state: 'ok', text: 'test passes' },
+    { kind: 'review', state: 'running', text: 'Claude Work reviews all that it brings into main' },
+    { kind: 'github', state: 'waiting', text: '' },
+    { kind: 'conflicts', state: 'waiting', text: '' },
+    { kind: 'merge', state: 'waiting', text: '' },
+  ],
+  ...fields,
+})
+
+test('a merge that the Decider decided says how it goes, and why it was merged or left to the user', () => {
+  expect(mergeHeadline(merge())).toBe('The Decider merges this when everything is green')
+  expect(mergeHeadline(merge({ state: 'merged' }))).toBe('Merged by the Decider')
+  expect(mergeHeadline(merge({ state: 'fixing' }))).toBe('Not merged yet: the agent fixes something first')
+  expect(mergeHeadline(merge({ state: 'left' }))).toBe('The Decider would merge this, but leaves it to you')
+  expect(stepText({ kind: 'github', state: 'waiting', text: '' })).toBe('waits')
+  expect(stepText({ kind: 'merge', state: 'waiting', text: '' })).toBe('when everything is green')
+  expect(stepText({ kind: 'review', state: 'ok', text: 'found nothing' })).toBe('found nothing')
+  // When GitHub could not run its CI and the CI here stood in, the card says so.
+  expect(ciStoodIn(merge())).toBeNull()
+  expect(
+    ciStoodIn(
+      merge({
+        steps: [
+          { kind: 'github', state: 'not-run', text: 'could not run: the spending limit' },
+          { kind: 'local', state: 'ok', text: 'pnpm check passes on a1b2c3d' },
+        ],
+      }),
+    ),
+  ).toBe("GitHub's CI could not run; the CI here passed on a1b2c3d.")
+  // The reason and how sure it was come from what it said of the merge.
+  const next = run({
+    kind: 'next',
+    reason: null,
+    confidence: null,
+    items: [
+      {
+        ...{ ask: 'Merge PR #12 into main', topic: 'merge', answer: 'yes', confidence: 92 },
+        ...{ reason: 'You merge finished work.', evidence: [], leftToUser: null, user: null, agreed: null },
+      },
+    ],
+    merge: merge({ state: 'merged' }),
+  })
+  expect(mergeReason(next)).toBe('You merge finished work.')
+  expect(mergeSure(next)).toBe('Sure')
+  expect(mergeReason(run())).toBe('It is the default.')
+  expect(outcomeOf(next)).toBe('Merged #12')
+  expect(outcomeOf(run({ merge: merge() }))).toBe('Checks #12 before merging…')
+  expect(outcomeOf(run({ merge: merge({ state: 'fixing' }) }))).toBe('#12 gets fixed first')
+  expect(outcomeOf(run({ status: 'advised', merge: merge({ state: 'left' }) }))).toBe('Left to you')
 })
