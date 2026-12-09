@@ -1,6 +1,6 @@
-// The check of the Contributor License Agreement (CLA.md) for a pull request, which .github/workflows/cla.yml runs with
-// actions/github-script. It never runs the code of the pull request: it reads its commits and comments through the API
-// of GitHub, and writes a status, one comment and the signatures.
+// The check of the Contributor License Agreement (CLA.md) for pull requests, which .github/workflows/cla.yml runs with
+// actions/github-script. It never runs the code of a pull request: it reads its commits and comments through the API of
+// GitHub, and writes a status, one comment and the signatures.
 //
 // Everyone who wrote a commit of a pull request signs once, with a comment of SIGN_TEXT in a pull request. A signature
 // is kept in signatures.json on the branch cla-signatures, by the id of the GitHub account, which stays the same when
@@ -21,12 +21,36 @@ const SAVE_TRIES = 3
 const words = (text) => text.trim().replace(/\s+/g, ' ').replace(/\.$/, '').toLowerCase()
 const signs = (body) => words(body ?? '') === words(SIGN_TEXT)
 
-/** Checks the pull request of the event, `github` and `context` as actions/github-script gives them. */
+/**
+ * Checks the pull requests of the event, `github` and `context` as actions/github-script gives them: the one of a
+ * comment, the one whose CI was just requested, or all that are open, for the hourly and the manual run.
+ */
 module.exports = async function cla({ github, context }) {
   const repo = context.repo
-  const number = context.payload.pull_request?.number ?? context.payload.issue?.number
+  const results = []
+  for (const number of await pullRequestsOf(github, context)) results.push(await check(github, repo, number))
+  return results
+}
+
+/**
+ * Which pull requests the event is about. A run of CI names its pull request only when it comes from this repository,
+ * so one from a fork is found by its last commit.
+ */
+async function pullRequestsOf(github, context) {
+  const { payload, repo } = context
+  if (payload.issue?.pull_request) return [payload.issue.number]
+  if (payload.pull_request) return [payload.pull_request.number]
+  const named = payload.workflow_run?.pull_requests ?? []
+  if (named.length > 0) return named.map(({ number }) => number)
+  const open = await github.paginate(github.rest.pulls.list, { ...repo, state: 'open', per_page: 100 })
+  const sha = payload.workflow_run?.head_sha
+  return open.filter((pr) => !sha || pr.head.sha === sha).map(({ number }) => number)
+}
+
+/** Checks one pull request, and says what it found. */
+async function check(github, repo, number) {
   const { data: pr } = await github.rest.pulls.get({ ...repo, pull_number: number })
-  if (pr.state !== 'open') return { state: 'closed' }
+  if (pr.state !== 'open') return { number, state: 'closed' }
   const document = `${pr.base.repo.html_url}/blob/${pr.base.repo.default_branch}/CLA.md`
 
   // Who wrote the commits. The owner and bots sign nothing. A commit whose email belongs to no GitHub account cannot
@@ -86,7 +110,7 @@ module.exports = async function cla({ github, context }) {
   if (mine && mine.body !== body) await github.rest.issues.updateComment({ ...repo, comment_id: mine.id, body })
   // A pull request that needs nothing gets no comment at all.
   else if (!mine && !ok) await github.rest.issues.createComment({ ...repo, issue_number: number, body })
-  return { state: ok ? 'success' : 'failure', missing, unknown: [...unknown] }
+  return { number, state: ok ? 'success' : 'failure', missing, unknown: [...unknown] }
 }
 
 /**
