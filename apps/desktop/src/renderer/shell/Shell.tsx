@@ -17,7 +17,7 @@ import { DecisionsPage } from '../decisions/DecisionsPage.tsx'
 import { bridge } from '../engine.ts'
 import { NewConversation } from '../new-conversation/NewConversation.tsx'
 import { useNotifications } from '../notify/useNotifications.ts'
-import { PANEL_START, type PanelState, shortcutTool, toggleTool } from '../panel/tools.ts'
+import { PANEL_START, type PanelState, shortcutTool, showTool, toggleTool } from '../panel/tools.ts'
 import { Menu } from '../parts/Menu.tsx'
 import { Slide } from '../parts/Slide.tsx'
 import { ProjectHome } from '../project/ProjectHome.tsx'
@@ -147,6 +147,16 @@ export function Shell({ client }: { client: EngineClient }) {
         document.body.dispatchEvent(new KeyboardEvent('keydown', init))
       }),
     [],
+  )
+
+  // When the agent of the task on the screen opens a page, its browser shows, so that the user sees what it does.
+  const shownTask = route.kind === 'task' ? route.workspaceId : null
+  useEffect(
+    () =>
+      state.onBrowsing(({ tab, command }) => {
+        if (command.action === 'open' && tab === shownTask) setPanel((now) => showTool(now, 'browser'))
+      }),
+    [state, shownTask],
   )
 
   // The page of the browser of a task ends when the task is gone or archived.

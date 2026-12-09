@@ -325,10 +325,10 @@ test('what agents learn is there for later tasks, also when they work at the sam
     learns('# Learned\n- Tests need Docker.\n  Start it first.\n- The port is 3001.\n'),
   )
   expect(noticesIn(events)).toEqual([
-    'Remembered for this project:\n- Tests need Docker. Start it first.\n- The port is 3001.',
+    'Remembered 2 things for this project:\n- Tests need Docker. Start it first.\n- The port is 3001.',
   ])
   expect(noticesIn((await two.say('b', learns('- The port is 3001.\n* Use pnpm.'))).events)).toEqual([
-    'Remembered for this project:\n- Use pnpm.',
+    'Remembered one thing for this project:\n- Use pnpm.',
   ])
   expect(noticesIn((await two.say('c')).events)).toEqual([])
   const memory = (await notes({ projectId: project.id }))['memory.md'] ?? ''
@@ -423,7 +423,7 @@ test('every final answer ends with where the task stands, as a status block, whi
   expect(readStatus(example)?.map(({ kind }) => kind)).toEqual(['done', 'left', 'decide'])
   for (const kind of STATUS_KINDS) expect(instructions).toContain(`- ${kind}: `)
   expect(instructions).toContain('in the language the user writes in')
-  expect(instructions).toContain('never write that you are waiting for something')
+  expect(instructions).toContain('never promise to report later on something that does not wake you')
   // Before the rules of the user, which come last and win.
   expect(instructions.indexOf('# The end of your answer')).toBeLessThan(instructions.indexOf('# Rules of the user'))
 })
@@ -439,10 +439,13 @@ test('every agent understands by itself when the user wants to see it first, and
   expect(input.instructions).toContain('Build only after the user has chosen')
   expect(input.readOnly).toBe(false)
   expect(input.text).not.toContain('read-only')
-  // Like in Conductor: it checks its work itself in a browser and shows the final screenshots.
+  // Like in Conductor: it checks its work itself in a browser and shows the final screenshots, in the browser of the
+  // task that the user can watch, and else in one of its own.
   expect(input.instructions).toContain('# Check it yourself')
-  expect(input.instructions).toContain('show them to the user with show_file')
+  expect(input.instructions).toContain('open it in the browser of this task with the browser tools of vecdo')
+  expect(input.instructions).toContain('browser_screenshot and show_user')
   expect(input.instructions).toContain('--no-sandbox')
+  expect(input.instructions).toContain('do not type them: ask the user to do it themselves')
 })
 
 test('after the engine was shut down, the agent hears what may be half done', async () => {

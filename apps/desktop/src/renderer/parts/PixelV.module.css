@@ -191,3 +191,11 @@
 :root[data-motion="less"] .waiting {
   animation: none;
 }
+
+/* The V standing still, in front of a note from Vecdo. */
+.still {
+  flex: none;
+  display: block;
+  fill: var(--text-quiet);
+  opacity: 0.8;
+}
