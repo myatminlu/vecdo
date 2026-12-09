@@ -37,12 +37,13 @@ function github(author: User, commits: ReturnType<typeof commit>[], signatures?:
       (await method(params)).data,
     rest: {
       pulls: {
-        get: async () => ({
+        get: async ({ pull_number }: { pull_number: number }) => ({
           data: {
-            ...{ number: 7, state: 'open', user: author, head: { sha: 'head' } },
+            ...{ number: pull_number, state: 'open', user: author, head: { sha: SHAS[pull_number] } },
             base: { repo: { html_url: 'https://github.com/myatminlu/vecdo', default_branch: 'main' } },
           },
         }),
+        list: async () => ({ data: OPEN }),
         listCommits: async () => ({ data: commits }),
       },
       issues: {
@@ -80,13 +81,17 @@ function github(author: User, commits: ReturnType<typeof commit>[], signatures?:
       },
     },
   }
-  const run = () =>
-    cla({
-      github: api,
-      context: { repo: { owner: 'myatminlu', repo: 'vecdo' }, payload: { pull_request: { number: 7 } } },
-    })
-  return { state, run, comment: (user: User, body: string) => state.comments.push(said(user, body)) }
+  /** Runs the check for an event, and gives what it found for each pull request. */
+  const runFor = (payload: object): Promise<{ number: number; state: string }[]> =>
+    cla({ github: api, context: { repo: { owner: 'myatminlu', repo: 'vecdo' }, payload } })
+  /** Runs it for a new commit of pull request 7. */
+  const run = async () => (await runFor({ pull_request: { number: 7 } }))[0]
+  return { state, run, runFor, comment: (user: User, body: string) => state.comments.push(said(user, body)) }
 }
+
+/** The pull requests that are open, with their last commits. Number 8 comes from a fork. */
+const SHAS: Record<number, string> = { 7: 'head', 8: 'fork-head' }
+const OPEN = Object.entries(SHAS).map(([number, sha]) => ({ number: Number(number), head: { sha } }))
 
 test('the owner signs nothing, and a pull request of the owner gets no comment', async () => {
   // A commit whose email belongs to no account is the owner's, like one of an agent with another email.
@@ -159,4 +164,17 @@ test('when another run saved a signature meanwhile, both are kept', async () => 
     expect.objectContaining({ id: 3, login: 'ben' }),
     expect.objectContaining({ id: 2, login: 'ana' }),
   ])
+})
+
+test('a comment, a run of CI and the hourly run each find their pull requests', async () => {
+  const pr = github(ana, [commit(ana)], [{ id: 2, login: 'ana' }])
+  const numbers = async (payload: object) => (await pr.runFor(payload)).map(({ number }) => number)
+  expect(await numbers({ issue: { number: 7, pull_request: {} } })).toEqual([7])
+  // CI of this repository names its pull request; one of a fork is found by its last commit.
+  expect(await numbers({ workflow_run: { head_sha: 'head', pull_requests: [{ number: 7 }] } })).toEqual([7])
+  expect(await numbers({ workflow_run: { head_sha: 'fork-head', pull_requests: [] } })).toEqual([8])
+  expect(await numbers({ workflow_run: { head_sha: 'gone', pull_requests: [] } })).toEqual([])
+  // The hourly and the manual run look at all open pull requests.
+  expect(await numbers({})).toEqual([7, 8])
+  expect(pr.state.statuses.filter(({ sha }) => sha === 'fork-head')).toHaveLength(2)
 })
