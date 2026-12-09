@@ -693,34 +693,35 @@ export class Runner {
     this.#notice(turn, secretsNotice(what))
   }
 
-  /** Keeps a copy of the files and gets the notes ready. The work goes on when one of them fails. */
+  /**
+   * Keeps a copy of the files and gets the notes ready, at the same time: the agent starts only after both. The work goes
+   * on when one of them fails.
+   */
   async #prepare(
     turn: Turn,
     workspaceId: string,
     input: TurnInput,
     folders: Checked[],
   ): Promise<{ input: TurnInput; trees: Trees | null }> {
-    await this.#workspaces.head(workspaceId).then(
-      (head) => this.#store.setHead(turn.id, head),
-      () => {}, // the next step has the same problem and reports it
-    )
     const checks = folders.find(({ repository }) => repository === null)?.checks ?? []
     const more = new Map(folders.flatMap(({ repository, checks }) => (repository ? [[repository, checks]] : [])))
-    const context = await this.#context.prepare(workspaceId, checks, more).catch((error) => {
-      this.#notice(turn, `The notes for the agent could not be written: ${(error as Error).message}`)
-      const none = { all: '', project: '', style: '' }
-      const workspace = this.#store.getWorkspace(workspaceId)
-      const project = this.#store.getProject(workspace.projectId)
-      return {
-        instructions: instructions(null, none, checks, workspace.copy ? project.path : null, [], project.access),
-        notes: null,
-        writable: [],
-      }
-    })
-    const trees = await this.#workspaces.save(workspaceId, turn.id).catch((error) => {
-      this.#notice(turn, `This turn cannot be undone: ${(error as Error).message}`)
-      return null
-    })
+    // The links to the notes come first, so that the copy of the files leaves them out, as git does.
+    const linked = await this.#context.link(workspaceId)
+    const failed = (error: unknown) => (error instanceof Error ? error : new Error(String(error)))
+    const [, prepared, saved] = await Promise.all([
+      this.#workspaces.head(workspaceId).then(
+        (head) => this.#store.setHead(turn.id, head),
+        () => {}, // the copy of the files has the same problem and reports it
+      ),
+      this.#context.prepare(workspaceId, checks, more, linked).catch(failed),
+      this.#workspaces.save(workspaceId, turn.id).catch(failed),
+    ])
+    // In the same order as when one came after the other.
+    if (prepared instanceof Error)
+      this.#notice(turn, `The notes for the agent could not be written: ${prepared.message}`)
+    if (saved instanceof Error) this.#notice(turn, `This turn cannot be undone: ${saved.message}`)
+    const context = prepared instanceof Error ? this.#withoutNotes(workspaceId, checks) : prepared
+    const trees = saved instanceof Error ? null : saved
     const earlier = this.#store
       .listTurns(workspaceId)
       .filter(({ chatId, id }) => chatId === turn.chatId && id !== turn.id)
@@ -745,6 +746,18 @@ export class Runner {
       writable: [...input.writable, ...context.writable],
     }
     return { input: ready, trees }
+  }
+
+  /** What the agent is told when its notes could not be written. */
+  #withoutNotes(workspaceId: string, checks: Check[]): { instructions: string; notes: null; writable: string[] } {
+    const none = { all: '', project: '', style: '' }
+    const workspace = this.#store.getWorkspace(workspaceId)
+    const project = this.#store.getProject(workspace.projectId)
+    return {
+      instructions: instructions(null, none, checks, workspace.copy ? project.path : null, [], project.access),
+      notes: null,
+      writable: [],
+    }
   }
 
   /**

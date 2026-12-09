@@ -74,17 +74,27 @@ export class Context {
   }
 
   /**
+   * The notes as the agent finds them in the folder of the task: links that git leaves out, or else where they are. Made
+   * before a copy of the files is kept, so that no copy has the links.
+   */
+  link(workspaceId: string): Promise<Notes> {
+    const { workspace, folders } = this.#find(workspaceId)
+    return link(workspace.path, folders)
+  }
+
+  /**
    * Brings the notes of a task up to date. Agents may only change those in `writable`. `more`: the checks of the other
-   * repositories that the task may change, by repository.
+   * repositories that the task may change, by repository. `linked`: what `link` gave, when it has run already.
    */
   async prepare(
     workspaceId: string,
     checks: Check[] = [],
     more: Map<string, Check[]> = new Map(),
+    linked: Notes | null = null,
   ): Promise<{ instructions: string; notes: Notes; writable: string[] }> {
     const { workspace, project, folders } = this.#find(workspaceId)
     await this.refresh(workspaceId)
-    const notes = await link(workspace.path, folders)
+    const notes = linked ?? (await link(workspace.path, folders))
     // Also when the folder got git later: the task still works in a copy.
     const folder = workspace.copy ? project.path : null
     const projects = this.#store.listProjects()
