@@ -169,3 +169,44 @@
   background: var(--bg-control);
   color: var(--text-main);
 }
+
+/* A file that Vecdo does not show itself, like a .zip: its name, where it is, and Show in Finder, like in the viewer. */
+.other {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+  width: min(400px, calc(100% - 32px));
+  margin: 24px auto 16px;
+  padding: 26px 24px 22px;
+  border-radius: 14px;
+  background: var(--bg-raised);
+  text-align: center;
+}
+
+.otherIcon {
+  margin-bottom: 4px;
+}
+
+.otherName {
+  composes: uiStrong main from "../type.module.css";
+  font-size: 14px;
+  overflow-wrap: anywhere;
+}
+
+.where {
+  composes: code soft from "../type.module.css";
+  overflow-wrap: anywhere;
+}
+
+.otherSaid {
+  composes: ui quiet from "../type.module.css";
+  font-size: 12.5px;
+  line-height: 19px;
+}
+
+.otherButtons {
+  display: flex;
+  gap: 8px;
+  margin-top: 10px;
+}

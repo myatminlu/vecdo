@@ -8,6 +8,7 @@
 //   node scripts/update-test.mjs --busy now   # a task works: Restart in the sidebar asks, "Restart now", and the
 //                                             # task goes on by itself in the new version
 //   node scripts/update-test.mjs --busy done  # the same, "When it is done": it restarts once the task has ended
+//   node scripts/update-test.mjs --no-release # no release on the server yet: Settings says that Vecdo is up to date
 //   node scripts/update-test.mjs --shots /tmp/shots   # also pictures of the window on the way
 //
 // It needs the Developer ID certificate in the keychain, because Squirrel.Mac only installs an update that is signed
@@ -36,6 +37,7 @@ const desktop = join(dirname(fileURLToPath(import.meta.url)), '..')
 const { values: options } = parseArgs({
   options: {
     full: { type: 'boolean', default: false },
+    'no-release': { type: 'boolean', default: false },
     busy: { type: 'string' },
     shots: { type: 'string' },
     keep: { type: 'boolean', default: false },
@@ -216,100 +218,127 @@ try {
     mkdirSync(dirname(copy), { recursive: true })
     run('ditto', [join(built, `${NAME}.app`), copy])
   }
-  run('node', ['scripts/dmg.mjs'], { ...testApp, VECDO_VERSION: AFTER })
-
-  step(`The files of the release of ${AFTER}, ${options.full ? 'without a delta' : `with the delta from ${BEFORE}`}`)
-  run('node', [
-    'scripts/update-files.mjs',
-    ...['--arch', arch, '--app', join(built, `${NAME}.app`), '--out', releaseFolder],
-    ...['--previous', options.full ? 'none' : previous, '--base-url', dirname(feed)],
-  ])
-
-  step(`${NAME} ${BEFORE} starts, finds ${AFTER} and downloads it`)
-  const port = 9300 + Math.floor(Math.random() * 600)
-  app = spawn(join(installed, 'Contents', 'MacOS', NAME), [`--remote-debugging-port=${port}`], { stdio: 'ignore' })
-  const window = await windowOf(port)
-  let askingTurn = null
-  if (options.busy) {
-    const engine = await engineOfTestApp()
-    const text = 'ask Keep going? | Yes | No'
-    askingTurn = (
-      await engine.request('turn.start', { id: crypto.randomUUID(), chatId, accountId, model: 'echo', text })
-    ).id
-    await until(
-      'the task to ask',
-      async () => (await engine.request('decision.list', { status: 'waiting' })).length,
+  if (options['no-release']) {
+    step(`No release yet: ${NAME} ${BEFORE} starts, and the feed is not there`)
+    const port = 9300 + Math.floor(Math.random() * 600)
+    app = spawn(join(installed, 'Contents', 'MacOS', NAME), [`--remote-debugging-port=${port}`], { stdio: 'ignore' })
+    const window = await windowOf(port)
+    await until('the sidebar', () => window.says('Settings'), 60)
+    await window.click('Settings')
+    const said = await until(
+      'the row of the version in Settings › General',
+      () =>
+        window.run(
+          "[...document.querySelectorAll('span')].map((span) => span.textContent).find((text) => /^(Up to date|Could not look)/.test(text ?? ''))",
+        ),
       60,
     )
-    engine.close()
-    console.log('  A task works: it waits for the answer to its question.')
+    await window.shot('settings-no-release.png')
+    const offered = await window.says('is ready')
+    window.close()
+    console.log(`  Settings › General › Updates says: ${said}`)
+    if (!said.startsWith('Up to date'))
+      throw new Error(`Before the first release it says "${said}", not that Vecdo is up to date`)
+    if (offered) throw new Error('It says that a new version is ready, while there is none')
+    console.log(`\n✓ Without a release, ${NAME} says that it is up to date, and offers nothing.`)
   }
-  await until(`"Vecdo ${AFTER} is ready" in the sidebar`, () => window.says(`Vecdo ${AFTER} is ready`), 180)
-  const update = options.full ? `Vecdo-${AFTER}-${arch}-mac.zip` : `Vecdo-${BEFORE}-to-${AFTER}-${arch}.delta`
-  if (!served.includes(update)) throw new Error(`It downloaded ${served.join(', ')}, not ${update}`)
-  if (!options.full && served.some((name) => name.endsWith('.zip'))) throw new Error('It downloaded the whole app too')
-  await window.shot('1-sidebar-ready.png')
+  if (!options['no-release']) run('node', ['scripts/dmg.mjs'], { ...testApp, VECDO_VERSION: AFTER })
 
-  if (!options.busy) {
-    step('Settings › General › Updates says so too, and its Restart restarts')
-    await window.click('Settings')
-    await until('the row of the new version', () => window.says(`You use ${BEFORE}.`), 15)
-    await window.run(
-      "[...document.querySelectorAll('span')].find((span) => span.textContent === 'Updates')?.scrollIntoView()",
-    )
-    await window.shot('2-settings-ready.png')
-    await window.click('Restart')
-  } else {
-    step('Restart in the sidebar, while the task works')
-    await window.click('Restart')
-    await until('the question', () => window.says('1 task is working'), 15)
-    await window.shot('2-question.png')
-    if (options.busy === 'now') await window.click('Restart now')
-    else {
-      await window.click('When it is done')
-      await until('"Restarts after 1 task"', () => window.says('Restarts after 1 task'), 15)
-      await window.shot('3-sidebar-waiting.png')
-      step('The task gets its answer and ends, and then the app restarts by itself')
+  if (!options['no-release']) {
+    step(`The files of the release of ${AFTER}, ${options.full ? 'without a delta' : `with the delta from ${BEFORE}`}`)
+    run('node', [
+      'scripts/update-files.mjs',
+      ...['--arch', arch, '--app', join(built, `${NAME}.app`), '--out', releaseFolder],
+      ...['--previous', options.full ? 'none' : previous, '--base-url', dirname(feed)],
+    ])
+
+    step(`${NAME} ${BEFORE} starts, finds ${AFTER} and downloads it`)
+    const port = 9300 + Math.floor(Math.random() * 600)
+    app = spawn(join(installed, 'Contents', 'MacOS', NAME), [`--remote-debugging-port=${port}`], { stdio: 'ignore' })
+    const window = await windowOf(port)
+    let askingTurn = null
+    if (options.busy) {
       const engine = await engineOfTestApp()
-      const [asked] = await engine.request('decision.list', { status: 'waiting' })
-      await engine.request('decision.answer', { id: asked.id, answer: 'Yes' })
+      const text = 'ask Keep going? | Yes | No'
+      askingTurn = (
+        await engine.request('turn.start', { id: crypto.randomUUID(), chatId, accountId, model: 'echo', text })
+      ).id
+      await until(
+        'the task to ask',
+        async () => (await engine.request('decision.list', { status: 'waiting' })).length,
+        60,
+      )
       engine.close()
+      console.log('  A task works: it waits for the answer to its question.')
     }
-  }
-  window.close()
-  await until('the app to quit', () => app.exitCode !== null || app.signalCode !== null, 90)
-  await until(`macOS to install ${AFTER}`, () => plist(installed, 'CFBundleShortVersionString') === AFTER, 120)
-  run('codesign', ['--verify', '--deep', '--strict', installed])
-  await until(
-    `${AFTER} to start by itself`,
-    () => {
-      try {
-        return JSON.parse(readFileSync(join(userData, 'updates.json'), 'utf8')).lastVersion === AFTER
-      } catch {
-        return false
+    await until(`"Vecdo ${AFTER} is ready" in the sidebar`, () => window.says(`Vecdo ${AFTER} is ready`), 180)
+    const update = options.full ? `Vecdo-${AFTER}-${arch}-mac.zip` : `Vecdo-${BEFORE}-to-${AFTER}-${arch}.delta`
+    if (!served.includes(update)) throw new Error(`It downloaded ${served.join(', ')}, not ${update}`)
+    if (!options.full && served.some((name) => name.endsWith('.zip')))
+      throw new Error('It downloaded the whole app too')
+    await window.shot('1-sidebar-ready.png')
+
+    if (!options.busy) {
+      step('Settings › General › Updates says so too, and its Restart restarts')
+      await window.click('Settings')
+      await until('the row of the new version', () => window.says(`You use ${BEFORE}.`), 15)
+      await window.run(
+        "[...document.querySelectorAll('span')].find((span) => span.textContent === 'Updates')?.scrollIntoView()",
+      )
+      await window.shot('2-settings-ready.png')
+      await window.click('Restart')
+    } else {
+      step('Restart in the sidebar, while the task works')
+      await window.click('Restart')
+      await until('the question', () => window.says('1 task is working'), 15)
+      await window.shot('2-question.png')
+      if (options.busy === 'now') await window.click('Restart now')
+      else {
+        await window.click('When it is done')
+        await until('"Restarts after 1 task"', () => window.says('Restarts after 1 task'), 15)
+        await window.shot('3-sidebar-waiting.png')
+        step('The task gets its answer and ends, and then the app restarts by itself')
+        const engine = await engineOfTestApp()
+        const [asked] = await engine.request('decision.list', { status: 'waiting' })
+        await engine.request('decision.answer', { id: asked.id, answer: 'Yes' })
+        engine.close()
       }
-    },
-    60,
-  )
-  if (options.busy === 'now') {
-    step('The task that the restart stopped goes on by itself in the new version')
-    const engine = await engineOfTestApp()
+    }
+    window.close()
+    await until('the app to quit', () => app.exitCode !== null || app.signalCode !== null, 90)
+    await until(`macOS to install ${AFTER}`, () => plist(installed, 'CFBundleShortVersionString') === AFTER, 120)
+    run('codesign', ['--verify', '--deep', '--strict', installed])
     await until(
-      'the task to go on',
-      async () => {
-        const chat = (await engine.request('chat.list', {})).find(({ id }) => id === chatId)
-        return chat?.lastTurn && chat.lastTurn.id !== askingTurn
+      `${AFTER} to start by itself`,
+      () => {
+        try {
+          return JSON.parse(readFileSync(join(userData, 'updates.json'), 'utf8')).lastVersion === AFTER
+        } catch {
+          return false
+        }
       },
       60,
     )
-    engine.close()
+    if (options.busy === 'now') {
+      step('The task that the restart stopped goes on by itself in the new version')
+      const engine = await engineOfTestApp()
+      await until(
+        'the task to go on',
+        async () => {
+          const chat = (await engine.request('chat.list', {})).find(({ id }) => id === chatId)
+          return chat?.lastTurn && chat.lastTurn.id !== askingTurn
+        },
+        60,
+      )
+      engine.close()
+    }
+    if (engineOfUser() !== before) throw new Error('The engine of the user changed during the test')
+    console.log(`\n✓ ${NAME} ${BEFORE} updated itself to ${AFTER} with ${update}, and started again.`)
+    console.log(`  It downloaded: ${served.filter((name) => !name.endsWith('.json')).join(', ')}`)
+    if (options.busy === 'now') console.log('  The task that the restart stopped went on by itself.')
+    if (options.busy === 'done') console.log('  It waited until the task had ended.')
+    console.log("  The user's own engine was not touched.")
   }
-  if (engineOfUser() !== before) throw new Error('The engine of the user changed during the test')
-  console.log(`\n✓ ${NAME} ${BEFORE} updated itself to ${AFTER} with ${update}, and started again.`)
-  console.log(`  It downloaded: ${served.filter((name) => !name.endsWith('.json')).join(', ')}`)
-  if (options.busy === 'now') console.log('  The task that the restart stopped went on by itself.')
-  if (options.busy === 'done') console.log('  It waited until the task had ended.')
-  console.log("  The user's own engine was not touched.")
 } finally {
   // Everything that runs from the test app: the one that macOS started again, its helpers and its engine. The app goes
   // first, because its window would start the engine again.

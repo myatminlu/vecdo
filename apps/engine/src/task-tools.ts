@@ -687,9 +687,11 @@ export class TaskTools {
   #showFile(caller: Caller, path: string, title: string): string {
     if (!path) throw new Refused('Give the path of the file.')
     const { path: folder } = this.#store.getWorkspace(this.#store.getChat(caller.turn.chatId).workspaceId)
-    const kept = this.#attachments.keepFile(isAbsolute(path) ? path : join(folder, path))
+    const from = resolve(folder, path)
+    const kept = this.#attachments.keepFile(from)
     const { path: _copy, ...file } = kept
-    this.#store.append(caller.turn, { type: 'file.shown', file, title: title.slice(0, 200) || null })
+    // Where the agent's file is, the original, for Show in Finder.
+    this.#store.append(caller.turn, { type: 'file.shown', file, title: title.slice(0, 200) || null, from })
     return `The user sees ${file.name} in the chat now.`
   }
 

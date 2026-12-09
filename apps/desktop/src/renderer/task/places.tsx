@@ -1,9 +1,14 @@
-import { createContext, useContext } from 'react'
+import type { Located } from '@vecdo/protocol'
+import { createContext, useContext, useEffect, useReducer } from 'react'
 import { bridge } from '../engine.ts'
-import type { TaskPlace } from './steps.ts'
+import type { TaskFile } from '../panel/files.ts'
+import { lastName } from '../panel/files.ts'
+import type { Locator } from './paths.ts'
+import { whereOf } from './paths.ts'
+import type { PlaceInTask, TaskPlace } from './steps.ts'
 
 // Files and folders of a task in Finder, or in the file manager of Windows and Linux, as the owner asked on 2026-12-09:
-// from the steps of the chat, from Changes and Files, and from the tab of a file.
+// from the steps of the chat, from Changes and Files, from the tab of a file, and from the links of the chat.
 
 /** The folders of the task on the disk, its own first, for the parts of a task deep below it. */
 export const TaskPlaces = createContext<TaskPlace[]>([])
@@ -39,4 +44,33 @@ export function useOnDisk(): OnDisk | null {
       if (disk) void navigator.clipboard.writeText(disk)
     },
   }
+}
+
+/**
+ * Where a file of the task is, for the card of a file that Vecdo cannot show, like "vecdo › docs › brand": its folders
+ * named like their repositories, and the home folder as ~.
+ */
+export function useWhereOf(): (disk: string) => string {
+  const places = useContext(TaskPlaces)
+  const named = places.map(({ path, name }) => ({ path, name: name ?? lastName(path) }))
+  return (disk) => whereOf(disk, named, bridge?.home ?? null)
+}
+
+/** What the links of a chat need: where their paths are, and what shows a file beside the chat or a folder in Files. */
+export interface ChatLinks {
+  locator: Locator
+  /** Opens a file of the task beside the chat. */
+  onOpenFile?: ((file: TaskFile) => void) | undefined
+  /** Shows a folder of the task among its files. */
+  onShowFolder?: ((place: PlaceInTask) => void) | undefined
+}
+
+/** Where a path of the chat is, as the engine said: `null` when it is not there, `undefined` while it looks. */
+export function useLocated(locator: Locator | null | undefined, path: string | null): Located | null | undefined {
+  const [, heard] = useReducer((count: number) => count + 1, 0)
+  useEffect(() => {
+    if (!locator || !path || locator.known(path) !== undefined) return
+    return locator.want(path, heard)
+  }, [locator, path])
+  return locator && path ? locator.known(path) : null
 }

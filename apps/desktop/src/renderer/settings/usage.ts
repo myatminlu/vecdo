@@ -138,20 +138,33 @@ export function sinceText(at: number, now = Date.now()): string {
 /** Like "43.5M" or "880k". */
 export const tokensText = (tokens: Tokens) => shortTokens(tokenCount(tokens))
 
-/** What a metric says in words, like "38.4 h" or "≈ $612". */
-export const metricText = (metric: Metric, value: number) =>
-  metric === 'time' ? hoursText(value) : `≈ ${dollarsText(value)}`
-
 /**
- * The words of an amount in a list: its time, its turns and what it would cost, like "13.6 h · 27 turns · ≈ $192". What
- * keys were charged is part of the dollars, which are about all the same, an estimate at API prices.
+ * What the work of the subscription logins would cost at API prices, as their CLIs estimate it, apart from what API
+ * keys were charged: the two are never added up, as the owner asked, so that one sees what each costs.
  */
-export function amountText(amount: UsageAmount, { turns = true } = {}): string {
-  const dollars = sumOf(amount.dollars)
+export const estimateOf = (amount: UsageAmount) =>
+  Object.entries(amount.dollars).reduce((total, [group, usd]) => (group === 'key' ? total : total + (usd ?? 0)), 0)
+
+/** What API keys were charged, as their CLI says. */
+export const chargedOf = (amount: UsageAmount) => amount.dollars.key ?? 0
+
+/** A group's dollars in words: an estimate with "≈", what a key was charged without. */
+export const groupDollars = (group: UsageGroup, usd: number) =>
+  group === 'key' ? dollarsText(usd) : `≈ ${dollarsText(usd)}`
+
+/** The time and the turns of an amount, like "13.6 h · 27 turns". */
+export function timeText(amount: UsageAmount): string {
+  const turns = amount.turns > 0 ? `${amount.turns} ${amount.turns === 1 ? 'turn' : 'turns'}` : ''
+  return [hoursText(sumOf(amount.seconds)), turns].filter(Boolean).join(' · ')
+}
+
+/** The dollars of an amount in one line, apart: like "≈ $192 subscriptions · $12.40 API keys". Empty without any. */
+export function dollarsApart(amount: UsageAmount): string {
+  const estimate = estimateOf(amount)
+  const charged = chargedOf(amount)
   return [
-    hoursText(sumOf(amount.seconds)),
-    turns && amount.turns > 0 ? `${amount.turns} ${amount.turns === 1 ? 'turn' : 'turns'}` : '',
-    dollars >= 0.005 ? `≈ ${dollarsText(dollars)}` : '',
+    estimate >= 0.005 ? `≈ ${dollarsText(estimate)} subscriptions` : '',
+    charged >= 0.005 ? `${dollarsText(charged)} API keys` : '',
   ]
     .filter(Boolean)
     .join(' · ')

@@ -1,7 +1,9 @@
 import { type ReactNode, useEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
+import { opensSafely } from '../../shared/files.ts'
 import iconClose from '../assets/icon-close.svg'
 import iconFile from '../assets/icon-file-14.svg'
+import iconFolderOpen from '../assets/icon-folder-open.svg'
 import iconNext from '../assets/icon-next.svg'
 import iconPrevious from '../assets/icon-previous.svg'
 import { sizeOf } from '../composer/attachments.ts'
@@ -18,21 +20,37 @@ export interface ViewedFile {
   size: number
 }
 
+/**
+ * Where the original of a file is, when Vecdo knows it and may show it, like a file that an agent showed from its task:
+ * the folder for the card, like "vecdo › docs › brand", and what shows it in Finder.
+ */
+export interface Origin {
+  where: string
+  reveal: () => void
+  /** What the button says, "Show in Finder" or "Show in folder". */
+  label: string
+}
+
 type Loaded = { mediaType: string; data: string } | 'failed'
 
 /**
  * The viewer of the files of a message, over the whole window, as the owner chose on 2026-12-08: a picture with its
- * zoom, a text to read, or another file, which opens in its own app. Esc closes it, the arrows go to the other files.
+ * zoom, a text to read, or another file. Esc closes it, the arrows go to the other files. A file whose original Vecdo
+ * knows shows it in Finder, and one of a kind that cannot run anything opens in its app, as the owner chose on
+ * 2026-12-09: the button names the app, and is not there for a kind that Vecdo does not open.
  */
 export function Viewer({
   files,
   start,
   read,
+  originOf,
   onClose,
 }: {
   files: ViewedFile[]
   start: number
   read: (id: string) => Promise<{ mediaType: string; data: string }>
+  /** Where the original of a file is, `null` when Vecdo does not know it, like for a file the user attached. */
+  originOf?: (file: ViewedFile) => Origin | null
   onClose: () => void
 }) {
   const [at, setAt] = useState(start)
@@ -46,6 +64,8 @@ export function Viewer({
   const ready0 = content !== undefined && content !== 'failed' ? content : null
   const played = usePlayed(kind === 'video' || kind === 'audio' ? ready0 : null, file?.name ?? '')
   const pdf = usePdf(kind === 'pdf' ? ready0 : null)
+  const opener = useOpener(file?.name ?? null)
+  const origin = file ? (originOf?.(file) ?? null) : null
 
   const go = (step: 1 | -1) => {
     setAt((now) => (now + step + files.length) % files.length)
@@ -152,24 +172,38 @@ export function Viewer({
       <p className={styles.quiet}>Opening the PDF…</p>
     )
   else if (kind === 'text') shown = <pre className={styles.text}>{textOf(content.data)}</pre>
-  else
+  else {
+    // One main action, as the design draws it: open it in its app, else show the original, else save a copy. One more
+    // beside it: the original after its app, else a copy. The bar at the top has Show in Finder as well.
+    const buttons = [
+      ...(opener !== null && ready ? [{ name: opener ? `Open in ${opener}` : 'Open', act: openInApp }] : []),
+      ...(origin ? [{ name: origin.label, act: origin.reveal }] : []),
+      ...(ready ? [{ name: 'Save a copy', act: save }] : []),
+    ].slice(0, 2)
     shown = (
       <div className={styles.other}>
-        <Icon src={iconFile} size={28} colour="var(--text-soft)" />
+        <Icon src={iconFile} size={26} colour="var(--text-soft)" className={styles.otherIcon} />
         <p className={styles.otherName}>{file.name}</p>
-        <p className={styles.quiet}>Vecdo cannot show this kind of file. It opens in its own app.</p>
-        {bridge && (
+        {origin && <p className={styles.where}>{origin.where}</p>}
+        <p className={styles.otherSaid}>
+          {!opensSafely(file.name)
+            ? 'Vecdo does not open this kind of file, because it could run something.'
+            : opener
+              ? `Vecdo cannot show this kind of file. It opens in ${opener}.`
+              : 'Vecdo cannot show this kind of file.'}
+        </p>
+        {bridge && buttons.length > 0 && (
           <span className={styles.otherButtons}>
-            <button type="button" className={styles.primary} onClick={openInApp}>
-              Open in app
-            </button>
-            <button type="button" className={styles.tool} onClick={save}>
-              Save a copy
-            </button>
+            {buttons.map(({ name, act }, index) => (
+              <button key={name} type="button" className={index === 0 ? styles.primary : styles.tool} onClick={act}>
+                {name}
+              </button>
+            ))}
           </span>
         )}
       </div>
     )
+  }
 
   return createPortal(
     // biome-ignore lint/a11y: a click beside the file closes it, and so does Esc
@@ -212,9 +246,15 @@ export function Viewer({
               Copy
             </button>
           )}
-          {kind !== 'other' && ready && bridge && (
+          {kind !== 'other' && ready && opener !== null && (
             <button type="button" className={styles.tool} onClick={openInApp}>
-              Open in app
+              {opener ? `Open in ${opener}` : 'Open'}
+            </button>
+          )}
+          {origin && (
+            <button type="button" className={styles.reveal} title={origin.where} onClick={origin.reveal}>
+              <Icon src={iconFolderOpen} size={14} colour="var(--text-main)" />
+              {origin.label}
             </button>
           )}
           <button type="button" className={styles.close} aria-label="Close" onClick={onClose}>
@@ -247,6 +287,28 @@ export function Viewer({
     </div>,
     document.body,
   )
+}
+
+/**
+ * The name of the app that opens a file of this name, like Pages, for "Open in Pages", `''` where the system does not
+ * name it. `null` for a kind that Vecdo does not open, because it could run something, for one that no app opens, and
+ * while it is asked.
+ */
+function useOpener(name: string | null): string | null {
+  const [opener, setOpener] = useState<string | null>(null)
+  useEffect(() => {
+    setOpener(null)
+    if (!name || !bridge?.opener || !opensSafely(name)) return
+    let gone = false
+    bridge.opener(name).then(
+      (found) => !gone && setOpener(found),
+      () => {}, // no app is named then
+    )
+    return () => {
+      gone = true
+    }
+  }, [name])
+  return opener
 }
 
 /** A recording to play, as an address of the window that ends with the viewer. */

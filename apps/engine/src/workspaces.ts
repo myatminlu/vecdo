@@ -15,7 +15,7 @@ import {
 } from 'node:fs'
 import { mkdir } from 'node:fs/promises'
 import { homedir } from 'node:os'
-import { basename, dirname, isAbsolute, join, posix, resolve, sep } from 'node:path'
+import { basename, dirname, isAbsolute, join, posix, relative, resolve, sep } from 'node:path'
 import { promisify } from 'node:util'
 import {
   type Applied,
@@ -23,6 +23,7 @@ import {
   type BranchSwitch,
   type FileChange,
   type FileEntry,
+  type Located,
   type Params,
   type Project,
   type ProjectBranch,
@@ -35,6 +36,7 @@ import {
 import { mediaTypeOf } from './attachments.ts'
 import { type Backups, currentTree, type Kept, US } from './backups.ts'
 import { UNGUARDED_GIT } from './guard.ts'
+import { isInside, kindOf, ownFolders, realOrNull, wholePath, withRealPaths } from './locate.ts'
 import type { Store } from './store.ts'
 
 const exec = promisify(execFile)
@@ -135,6 +137,8 @@ export class Workspaces {
   /** Where the histories of folders without git are, and Vecdo's own data, which is no project. */
   readonly #folders: string
   readonly #dataDir: string
+  /** The folders of this computer whose files links may show besides those of the tasks, see `locate`. */
+  readonly #ownFolders: string[]
   readonly #queue = new Map<string, Promise<unknown>>()
   /** What goes before the folders of a task, like its shells, and when it is deleted what only its chats had. */
   #leaving: (workspace: Workspace, deleted: boolean) => Promise<void> = async () => {}
@@ -144,12 +148,20 @@ export class Workspaces {
     this.#leaving = leaving
   }
 
-  constructor(store: Store, backups: Backups, root: string, folders: string, dataDir: string) {
+  constructor(
+    store: Store,
+    backups: Backups,
+    root: string,
+    folders: string,
+    dataDir: string,
+    { ownFolders: own }: { ownFolders?: string[] | undefined } = {},
+  ) {
     this.#store = store
     this.#backups = backups
     this.#root = root
     this.#folders = folders
     this.#dataDir = dataDir
+    this.#ownFolders = own ?? ownFolders()
   }
 
   async addProject({ id, path, create = false }: Params<'project.add'>): Promise<Project> {
@@ -1146,6 +1158,62 @@ export class Workspaces {
     // A cut file ends with its last whole line, also when the cut was in the middle of a letter.
     const end = text.lastIndexOf('\n')
     return { text: isCut && end > 0 ? text.slice(0, end + 1) : text, isCut, picture: null }
+  }
+
+  /**
+   * Where the files and folders are that a chat of the task names, for its links, as `workspace.locate` says. What lies
+   * in a folder of the task is looked for in the same tree as `files`, so that what git leaves out, like `.env`, is only
+   * shown in Finder, and never opened in Vecdo.
+   */
+  async locate(id: string, paths: string[]): Promise<(Located | null)[]> {
+    const workspace = this.#store.getWorkspace(id)
+    const project = this.#store.getProject(workspace.projectId)
+    const parts = workspace.archivedAt === null ? this.#parts(id) : []
+    const shown = withRealPaths([
+      ...parts.map(({ path }) => path),
+      project.path,
+      ...project.repositories,
+      ...this.#store.sharedFoldersOf(id),
+      ...this.#ownFolders,
+    ])
+    const trees = new Map<Part, Promise<string>>()
+    const listings = new Map<string, Promise<Awaited<ReturnType<typeof listing>>>>()
+    /** Where a file or folder is among the files of the task that `files` lists, `null` when it is not there. */
+    const inTask = async (disk: string, real: string, kind: Located['kind']): Promise<Located['task']> => {
+      // The deepest first, in case one folder is inside another: by the path as written, else as the system sees it.
+      const deepest = parts.toSorted((a, b) => b.path.length - a.path.length)
+      const found =
+        deepest.map((part) => ({ part, folder: part.path, at: disk })).find((it) => isInside(it.folder, it.at)) ??
+        deepest
+          .map((part) => ({ part, folder: realOrNull(part.path) ?? part.path, at: real }))
+          .find((it) => isInside(it.folder, it.at))
+      if (!found) return null
+      const { part } = found
+      const path = relative(found.folder, found.at).split(sep).join('/')
+      if (path === '') return kind === 'folder' ? { repository: part.repository, path } : null
+      const tree = trees.get(part) ?? this.#treeOf(part)
+      trees.set(part, tree)
+      const above = posix.dirname(path) === '.' ? '' : posix.dirname(path)
+      const key = `${part.path}\n${above}`
+      const entries = listings.get(key) ?? tree.then((made) => listing(part.path, made, above)).catch(() => [])
+      listings.set(key, entries)
+      const entry = (await entries).find(({ name }) => name === posix.basename(path))
+      // A link that git keeps is a file in the tree, also when it goes to a folder: that one is only shown in Finder.
+      const listed = entry ? (entry.type === 'blob' ? 'file' : 'folder') : null
+      return listed === kind ? { repository: part.repository, path } : null
+    }
+    /** Whether a path lies in one of the folders that links may show, also once its links are followed. */
+    const isShown = (path: string) => shown.some((folder) => isInside(folder, path))
+    return Promise.all(
+      paths.map(async (written) => {
+        const disk = wholePath(written, workspace.path)
+        if (!disk || !isShown(disk)) return null
+        // A link that an agent made does not lead out of them.
+        const real = realOrNull(disk)
+        const kind = real && isShown(real) ? kindOf(real) : null
+        return real && kind ? { kind, disk, task: await inTask(disk, real, kind) } : null
+      }),
+    )
   }
 
   async #compare<T>(

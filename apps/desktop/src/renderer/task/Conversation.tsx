@@ -18,7 +18,7 @@ import type { MenuRow } from '../parts/Menu.tsx'
 import { PixelV, StillV } from '../parts/PixelV.tsx'
 import { Button, Icon, Tile } from '../parts/parts.tsx'
 import { useRowMenu } from '../parts/useRowMenu.tsx'
-import { Viewer } from '../parts/Viewer.tsx'
+import { type Origin, Viewer } from '../parts/Viewer.tsx'
 import { kindOfFile } from '../parts/viewer.ts'
 import { stateOf } from '../project/plan.ts'
 import type { Member } from '../shell/lead.ts'
@@ -26,7 +26,8 @@ import styles from './Conversation.module.css'
 import type { FamilyLine } from './family.ts'
 import { Linked, Markdown } from './Markdown.tsx'
 import { PagePreview } from './PagePreview.tsx'
-import { REVEAL_LABEL, useOnDisk } from './places.tsx'
+import type { Locator } from './paths.ts'
+import { type ChatLinks, REVEAL_LABEL, useLocated, useOnDisk, useWhereOf } from './places.tsx'
 import { fileOfStep, folderOfStep, type PlaceInTask, type TaskPlace } from './steps.ts'
 import {
   type Added,
@@ -62,6 +63,7 @@ export function Conversation({
   places = [],
   onOpenFile,
   onShowFolder,
+  locator = null,
   readAttachment,
   readArtifact,
   decider,
@@ -95,6 +97,8 @@ export function Conversation({
   onOpenFile?: (file: TaskFile) => void
   /** Shows a folder that a command worked in among the files of the task. */
   onShowFolder?: (place: PlaceInTask) => void
+  /** Where the files and folders are that the answers name, so that they open a menu, and the originals of files. */
+  locator?: Locator | null
   /** The content of a file of a message, for its picture. */
   readAttachment?: (id: string) => Promise<{ mediaType: string; data: string }>
   /** A page that an agent showed, to show it live in the chat. */
@@ -126,8 +130,10 @@ export function Conversation({
     blocks.flatMap((block) => (block.type === 'artifact' ? [[block.name, block.key] as const] : [])),
   )
 
+  const links: ChatLinks | null = locator ? { locator, onOpenFile, onShowFolder } : null
+
   return (
-    <StepPlaces.Provider value={{ places, onOpenFile, onShowFolder }}>
+    <StepPlaces.Provider value={{ places, onOpenFile, onShowFolder, locator }}>
       <div className={styles.conversation}>
         {shown.map((block) => {
           switch (block.type) {
@@ -156,7 +162,7 @@ export function Conversation({
               )
             }
             case 'text':
-              return <Markdown key={block.key} text={block.text} onRun={onRun} onReply={onReply} />
+              return <Markdown key={block.key} text={block.text} onRun={onRun} onReply={onReply} links={links} />
             case 'activity': {
               const line = activityLine(block, (id: string) => nameOf(id).name)
               const failed = block.tools.some((tool) => tool.ok === false) || block.checks.some((c) => c.ok === false)
@@ -212,7 +218,15 @@ export function Conversation({
                 </button>
               )
             case 'file':
-              return <AgentFile key={block.key} file={block.file} title={block.title} read={readAttachment} />
+              return (
+                <AgentFile
+                  key={block.key}
+                  file={block.file}
+                  title={block.title}
+                  from={block.from}
+                  read={readAttachment}
+                />
+              )
             case 'member':
               return <MemberLine key={block.key} line={block.line} onArtifact={onArtifact} onQuestion={onQuestion} />
             case 'split':
@@ -287,6 +301,7 @@ const StepPlaces = createContext<{
   places: TaskPlace[]
   onOpenFile?: ((file: TaskFile) => void) | undefined
   onShowFolder?: ((place: PlaceInTask) => void) | undefined
+  locator?: Locator | null
 }>({ places: [] })
 
 /**
@@ -822,22 +837,38 @@ function FileOfMessage({
 /** What a file is, on its card, in the place of the icon. */
 const BADGES: Partial<Record<ReturnType<typeof kindOfFile>, string>> = { audio: '♪', pdf: 'PDF' }
 
-/** A file that the agent showed, like a screenshot of the app it tested, with what it shows. */
+/**
+ * A file that the agent showed, like a screenshot of the app it tested, with what it shows. Its viewer shows the original
+ * in Finder, when the engine finds it where Vecdo may show it.
+ */
 function AgentFile({
   file,
   title,
+  from,
   read,
 }: {
   file: Attachment
   title: string | null
+  /** The whole path of the original, `null` in chats from before Vecdo kept it. */
+  from: string | null
   read?: (id: string) => Promise<{ mediaType: string; data: string }>
 }) {
   const [viewing, setViewing] = useState(false)
+  const { locator } = useContext(StepPlaces)
+  // Only once it is opened, so that a long chat does not look for every file it showed.
+  const original = useLocated(viewing ? locator : null, from)
+  const whereOf = useWhereOf()
+  const origin: Origin | null =
+    original?.kind === 'file' && bridge?.reveal
+      ? { where: whereOf(original.disk), label: REVEAL_LABEL, reveal: () => void bridge?.reveal(original.disk) }
+      : null
   return (
     <div className={styles.agentFile}>
       {title && <p className={styles.agentFileTitle}>{title}</p>}
       <FileOfMessage file={file} read={read} onView={read ? () => setViewing(true) : undefined} />
-      {viewing && read && <Viewer files={[file]} start={0} read={read} onClose={() => setViewing(false)} />}
+      {viewing && read && (
+        <Viewer files={[file]} start={0} read={read} originOf={() => origin} onClose={() => setViewing(false)} />
+      )}
     </div>
   )
 }

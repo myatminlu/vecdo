@@ -197,8 +197,14 @@ export const TurnEvent = z.discriminatedUnion('type', [
     folders: z.array(SharedFolder).optional(),
   }),
   // A file that the agent showed the user, like a screenshot of the app it tested, a video or a PDF. It is kept with
-  // the files of the chat, which clients read with attachment.read.
-  z.object({ type: z.literal('file.shown'), file: Attachment, title: z.string().nullable() }),
+  // the files of the chat, which clients read with attachment.read. `from`: the whole path of the agent's file, the
+  // original, which `workspace.locate` finds for Show in Finder. Chats from before it have none.
+  z.object({
+    type: z.literal('file.shown'),
+    file: Attachment,
+    title: z.string().nullable(),
+    from: z.string().optional(),
+  }),
   // "engine" means the engine was shut down or crashed while the turn was running.
   z.object({ type: z.literal('turn.stopped'), by: z.enum(['user', 'engine']) }),
   // The first account reached its limit, the second one goes on with the same turn.
@@ -1285,6 +1291,23 @@ export type FileEntry = z.infer<typeof FileEntry>
 export const FoundPath = z.object({ path: z.string(), kind: z.enum(['file', 'folder']) })
 export type FoundPath = z.infer<typeof FoundPath>
 
+/** At most this many paths are looked for at once with `workspace.locate`. */
+export const LOCATE_PATHS = 200
+
+/** A file or folder that a chat of a task names, as `workspace.locate` found it on this computer. */
+export const Located = z.object({
+  kind: z.enum(['file', 'folder']),
+  /** Its whole path, for Show in Finder, which only shows it and never opens it. */
+  disk: z.string(),
+  /**
+   * Where it is among the files of the task that Vecdo shows, to open it beside the chat or among the files: the other
+   * repository whose folder of the task has it (`null` for the task's own folder), and the path in that folder, `''` for
+   * the folder itself. `null` outside the task, and for what git leaves out there, like `.env` or `node_modules`.
+   */
+  task: z.object({ repository: z.string().nullable(), path: z.string() }).nullable(),
+})
+export type Located = z.infer<typeof Located>
+
 /** A file that a task has changed, compared with the commit it started from. */
 export const FileChange = z.object({
   path: z.string(),
@@ -1884,6 +1907,17 @@ export const methods = {
   'workspace.files': {
     params: z.object({ id: Id, path: TaskPath.optional(), repository: z.string().optional() }),
     result: z.array(FileEntry),
+  },
+  /**
+   * Where the files and folders are that a chat of a task names, for its links, as the owner asked on 2026-12-09: each
+   * path as written, relative to the task's own folder, whole, or starting with `~/`. In the same order, each is `null`
+   * when it is not there or Vecdo does not show it. Outside the folders of the task Vecdo only shows what is in a folder
+   * of its project, in a folder shared with a message of the task, in the home folder or in a temporary folder, and
+   * never a path of another computer. It opens none of them.
+   */
+  'workspace.locate': {
+    params: z.object({ id: Id, paths: z.array(z.string().min(1).max(1_000)).max(LOCATE_PATHS) }),
+    result: z.array(Located.nullable()),
   },
   /** The text of an artifact that an agent of the project showed, as it is now. */
   'artifact.read': {

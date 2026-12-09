@@ -77,6 +77,11 @@ interface Options {
   githubCommand?: string[]
   /** How often automations look whether a time has come, and their clock. Shorter and pretended in tests. */
   automations?: { tickMs?: number; now?: () => number }
+  /**
+   * The folders of this computer whose files the links of chats may show besides those of the tasks and their projects:
+   * the home folder and the temporary folders by default. Others in tests, whose folders are all temporary.
+   */
+  ownFolders?: string[]
 }
 
 /** How often the settings of the CLIs are looked at again for new MCP servers. */
@@ -115,7 +120,9 @@ export async function startEngine(
   decisions.useDecider(decider)
   decider.useAnswer((id, answer) => void decisions.answer(id, answer, 'decider'))
   const backups = new Backups(join(dataDir, 'backups'))
-  const workspaces = new Workspaces(store, backups, join(dataDir, 'workspaces'), join(dataDir, 'folders'), dataDir)
+  const workspaces = new Workspaces(store, backups, join(dataDir, 'workspaces'), join(dataDir, 'folders'), dataDir, {
+    ownFolders: options.ownFolders,
+  })
   const context = new Context(store, join(dataDir, 'context'))
   // The skills of the user's other agents and Vecdo's own come along for every agent, unless the user turned them off
   // or has one of the same name. One look for each folder of a CLI: logins that share it have the same skills.
