@@ -572,7 +572,8 @@ export class Decider {
     const message = deciderGoesOn(items, work)
     // Only when nobody has written in the chat meanwhile, and nothing runs in it.
     const latest = this.#store.getChat(ended.chatId).lastTurn
-    const goesOn = mode === 'on' && decided.length > 0 && latest?.id === ended.id && latest.status !== 'running'
+    const goesOn =
+      mode === 'on' && !this.#closed && decided.length > 0 && latest?.id === ended.id && latest.status !== 'running'
     this.#store.changeDeciderRun(id, {
       ...{ status: goesOn ? 'decided' : 'advised', items, answer: message, council, decidedAt: Date.now() },
       leftToUser: decided.length === items.length ? null : 'Some of it is for the user.',

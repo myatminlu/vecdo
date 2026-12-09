@@ -226,7 +226,12 @@ export class Merging {
       step({ kind: 'merge', state: 'failed', text: 'GitHub refused' })
       return left(why, end('left', why))
     }
-    const after = await this.#github.pullRequest(repo, pr.number).catch(() => null)
+    // GitHub may take a moment to say so.
+    let after: PullRequest | null = null
+    for (let look = 0; look < 5 && after?.state !== 'MERGED'; look++) {
+      if (look > 0) await pause(Math.min(this.#pollMs, 2_000), signal)
+      after = await this.#github.pullRequest(repo, pr.number).catch(() => null)
+    }
     if (after?.state !== 'MERGED') {
       const why = 'GitHub has not merged it yet, like when it waits in a merge queue. It merges it itself.'
       step({ kind: 'merge', state: 'running', text: 'GitHub merges it later' })
