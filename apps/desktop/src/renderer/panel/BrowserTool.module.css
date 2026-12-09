@@ -86,6 +86,36 @@
   }
 }
 
+/* Stay signed in to your sites: the offer to bring in sign-ins, above the page, with Not now. */
+.offer {
+  flex: none;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin-bottom: 8px;
+  padding: 12px 14px;
+  border: 1px solid var(--line-card);
+  border-radius: 8px;
+  background: var(--bg-raised);
+}
+
+.offerTitle {
+  composes: uiMedium main from "../type.module.css";
+  margin: 0;
+}
+
+.offerText {
+  composes: meta soft from "../type.module.css";
+  margin: 0;
+}
+
+.offerButtons {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+  margin-top: 6px;
+}
+
 /* Where the app draws the page: to the bottom of the panel, with round corners like a card. */
 .page {
   position: relative;

@@ -8,9 +8,9 @@ import iconStop from '../assets/icon-stop.svg'
 import { bridge } from '../engine.ts'
 import { Confirm } from '../parts/Confirm.tsx'
 import { Menu } from '../parts/Menu.tsx'
-import { Icon } from '../parts/parts.tsx'
+import { Button, Icon } from '../parts/parts.tsx'
 import styles from './BrowserTool.module.css'
-import { keepAddress, lastAddress } from './browser.ts'
+import { answerImportOffer, keepAddress, lastAddress, offersImport } from './browser.ts'
 import { ImportDialog, ImportedDialog } from './ImportDialog.tsx'
 
 const boxOf = (element: Element): Bounds => {
@@ -57,6 +57,8 @@ export function BrowserTool({ tab }: { tab: string }) {
   const [clearing, setClearing] = useState(false)
   /** Bringing in the sign-ins of the user's own browser, and the list of those that came. */
   const [importing, setImporting] = useState<'import' | 'imported' | null>(null)
+  /** "Stay signed in to your sites", until the user says Not now or brings sign-ins in. */
+  const [offer, setOffer] = useState(false)
   const area = useRef<HTMLDivElement>(null)
   const address = useRef<HTMLInputElement>(null)
   const more = useRef<HTMLButtonElement>(null)
@@ -84,6 +86,19 @@ export function BrowserTool({ tab }: { tab: string }) {
       stop()
     }
   }, [browser, tab])
+
+  // The offer to bring in sign-ins, while none came in yet and the user has not said Not now.
+  useEffect(() => {
+    if (!browser?.imports.available || !offersImport()) return
+    let gone = false
+    browser.imports.imported().then(
+      (sites) => !gone && setOffer(sites.length === 0),
+      () => {},
+    )
+    return () => {
+      gone = true
+    }
+  }, [browser])
 
   // Menus, lists and dialogs of the window over the page, which the page would hide.
   useEffect(() => {
@@ -235,6 +250,29 @@ export function BrowserTool({ tab }: { tab: string }) {
         </button>
       </div>
       <div className={styles.progress} data-loading={loading || undefined} />
+      {offer && (
+        <div className={styles.offer}>
+          <p className={styles.offerTitle}>Stay signed in to your sites</p>
+          <p className={styles.offerText}>
+            Bring in your sign-ins from Chrome or another browser, so that the sites you choose open signed in here, for
+            you and the agents.
+          </p>
+          <div className={styles.offerButtons}>
+            <Button
+              look="ghost"
+              onClick={() => {
+                answerImportOffer('not now')
+                setOffer(false)
+              }}
+            >
+              Not now
+            </Button>
+            <Button look="secondary" onClick={() => setImporting('import')}>
+              Bring in sign-ins…
+            </Button>
+          </div>
+        </div>
+      )}
       <div ref={area} className={styles.page}>
         {frozen?.picture && !blank && <img className={styles.still} src={frozen.picture} alt="" />}
         {!blank && state?.problem && (
@@ -252,11 +290,6 @@ export function BrowserTool({ tab }: { tab: string }) {
               Type an address above, like localhost:3000. Sites you sign in to here stay signed in for every task, apart
               from your own browsers.
             </p>
-            {browser.imports.available && (
-              <button type="button" className={styles.again} onClick={() => setImporting('import')}>
-                Bring in your sign-ins from Chrome…
-              </button>
-            )}
           </div>
         )}
       </div>
@@ -310,7 +343,14 @@ export function BrowserTool({ tab }: { tab: string }) {
         />
       )}
       {importing === 'import' && (
-        <ImportDialog onDone={() => !blank && browser.act(tab, 'reload')} onClose={() => setImporting(null)} />
+        <ImportDialog
+          onDone={() => {
+            answerImportOffer('brought in')
+            setOffer(false)
+            if (!blank) browser.act(tab, 'reload')
+          }}
+          onClose={() => setImporting(null)}
+        />
       )}
       {importing === 'imported' && <ImportedDialog onClose={() => setImporting(null)} />}
       {clearing && (
