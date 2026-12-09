@@ -11,12 +11,20 @@ type View =
   | { kind: 'failed'; message: string }
   /** An engine of another version runs turns, like one that still ran when the app was updated. */
   | { kind: 'other-version'; running: number | null }
-  | { kind: 'first-launch'; client: EngineClient }
-  | { kind: 'ready'; client: EngineClient }
+  /** `reconnecting`: the connection was lost, and the app connects again by itself, with what is open kept. */
+  | { kind: 'first-launch'; client: EngineClient; reconnecting?: boolean }
+  | { kind: 'ready'; client: EngineClient; reconnecting?: boolean }
 
 const messageOf = (error: unknown) => (error instanceof Error ? error.message : String(error))
 
-/** Connects to the engine. Without accounts it is the first launch, else the sidebar and what is open. */
+/** How long the app waits before each try to connect again after the connection was lost. Then it says so. */
+const RETRY_MS = [300, 1_000, 2_000, 4_000, 8_000, 10_000, 10_000, 10_000, 10_000, 10_000]
+
+/**
+ * Connects to the engine. Without accounts it is the first launch, else the sidebar and what is open. A lost connection,
+ * like after the engine cut off a window that fell behind, or after it was started again, is made again by itself while
+ * the window stays as it is.
+ */
 export function App() {
   const [view, setView] = useState<View>({ kind: 'connecting' })
   const [attempt, setAttempt] = useState({ count: 0, restart: false })
@@ -25,29 +33,59 @@ export function App() {
   useEffect(() => {
     let gone = false
     let client: EngineClient | null = null
+    let timer: ReturnType<typeof setTimeout> | undefined
     setView({ kind: 'connecting' })
-    connectEngine({ restart: attempt.restart })
-      .then(async (connected) => {
-        client = connected
-        if (gone) return connected.close()
-        void connected.closed.then(() => {
-          if (!gone) setView({ kind: 'failed', message: 'The connection to the engine was lost.' })
+    const connect = (tries: number) => {
+      connectEngine({ restart: tries === 0 && attempt.restart })
+        .then(async (connected) => {
+          client = connected
+          if (gone) return connected.close()
+          void connected.closed.then(() => {
+            if (gone) return
+            setView((now) =>
+              now.kind === 'ready' || now.kind === 'first-launch' ? { ...now, reconnecting: true } : now,
+            )
+            timer = setTimeout(() => connect(1), RETRY_MS[0])
+          })
+          const accounts = await connected.request('account.list', {})
+          if (gone) return
+          // Connected again: what was open stays open.
+          setView((now) =>
+            now.kind === 'ready' || now.kind === 'first-launch'
+              ? { kind: now.kind, client: connected }
+              : { kind: accounts.length === 0 ? 'first-launch' : 'ready', client: connected },
+          )
         })
-        const accounts = await connected.request('account.list', {})
-        if (!gone) setView({ kind: accounts.length === 0 ? 'first-launch' : 'ready', client: connected })
-      })
-      .catch((error: unknown) => {
-        if (gone) return
-        if (error instanceof OtherVersionError) setView({ kind: 'other-version', running: error.running })
-        else setView({ kind: 'failed', message: messageOf(error) })
-      })
+        .catch((error: unknown) => {
+          if (gone) return
+          if (error instanceof OtherVersionError) return setView({ kind: 'other-version', running: error.running })
+          const wait = RETRY_MS[tries]
+          if (tries > 0 && wait !== undefined) {
+            timer = setTimeout(() => connect(tries + 1), wait)
+            return
+          }
+          setView({
+            kind: 'failed',
+            message: tries > 0 ? `The connection to the engine was lost: ${messageOf(error)}` : messageOf(error),
+          })
+        })
+    }
+    connect(0)
     return () => {
       gone = true
+      clearTimeout(timer)
       client?.close()
     }
   }, [attempt])
 
-  if (view.kind === 'ready') return <Shell client={view.client} />
+  if (view.kind === 'ready') {
+    return (
+      <>
+        <Shell client={view.client} />
+        {view.reconnecting && <Reconnecting />}
+      </>
+    )
+  }
   return (
     <div className={styles.window}>
       <WindowBar macOS={(bridge?.platform ?? 'darwin') === 'darwin'} />
@@ -55,6 +93,7 @@ export function App() {
         {view.kind === 'first-launch' && (
           <FirstLaunch client={view.client} onDone={() => setView({ kind: 'ready', client: view.client })} />
         )}
+        {view.kind === 'first-launch' && view.reconnecting && <Reconnecting />}
         {view.kind === 'connecting' && <Message title="Connecting to the engine…" />}
         {view.kind === 'failed' && (
           <Message title="Vecdo cannot reach its engine" text={view.message}>
@@ -90,6 +129,16 @@ export function otherVersionText(running: number | null): string {
   if (running === 1)
     return 'It still works on 1 task. Restart it when that is done, or now: the task then goes on where it stopped with Continue.'
   return `It still works on ${running} tasks. Restart it when they are done, or now: they then go on where they stopped with Continue.`
+}
+
+/** While the app connects to its engine again: a quiet line on top, and what is open stays as it is. */
+function Reconnecting() {
+  return (
+    <p className={styles.reconnecting} role="status">
+      <span className={styles.reconnectingDot} />
+      Connecting to the engine again…
+    </p>
+  )
 }
 
 function Message({ title, text, children }: { title: string; text?: string; children?: ReactNode }) {

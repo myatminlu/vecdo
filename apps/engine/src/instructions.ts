@@ -426,6 +426,8 @@ export interface ReviewedChange {
   isCut: boolean
   from: string
   to: string
+  /** The turn merged another branch, whose changes are left out of the patch. */
+  merged?: boolean
 }
 
 /**
@@ -439,6 +441,9 @@ export function reviewRequest(asked: string, changes: ReviewedChange[], checking
       ? ''
       : `\n\nThe change also changes tests or what the checks run: ${fewOf(checking)}. Make sure they still check as much as before, unless the user asked for something else: no test, assertion or check was removed, skipped, loosened or turned off to make the checks pass.`
   const diff = ({ patch }: ReviewedChange) => `\`\`\`diff\n${patch}\n\`\`\``
+  const merged = changes.some((change) => change.merged)
+    ? '\n\nThe task also merged another branch in this turn, like main. What came with that merge is not shown and is not to be reviewed, only what the agent did besides, also how it resolved conflicts.'
+    : ''
   const [only] = changes
   const shown =
     changes.length === 1 && only?.repository === null
@@ -461,7 +466,7 @@ Look at the changes in the whole of each repository, not only at these lines, an
   return `The user asked for this:
 ${asked}
 
-${shown} Find real problems: bugs, cases that are missed, security holes, what does not do what was asked, tests that do not test what they claim, and leftovers. Leave out matters of taste.${weaker}
+${shown}${merged} Find real problems: bugs, cases that are missed, security holes, what does not do what was asked, tests that do not test what they claim, and leftovers. Leave out matters of taste.${weaker}
 
 Answer in exactly this form. The first line is "VERDICT: OK" or "VERDICT: CHANGES". After CHANGES, one problem per line, each starting with "- ", the most important first, each with its file and line.`
 }

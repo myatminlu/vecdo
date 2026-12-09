@@ -38,8 +38,11 @@ import type { Workspaces } from './workspaces.ts'
 const HELLO_TIMEOUT_MS = 5_000
 /** Room for the files of one message in base64, which is a third larger, and the rest of it. */
 const MAX_MESSAGE_BYTES = Math.ceil((MESSAGE_ATTACHMENT_BYTES * 4) / 3) + 2 * 1024 * 1024
-/** A client that falls this far behind is cut off. It connects again and continues from its last event. */
-const MAX_UNSENT_BYTES = 16 * 1024 * 1024
+/**
+ * A client that falls this far behind is cut off. It connects again and continues from its last event. Far above the
+ * largest single reply, like a picture of a task or a video that an agent showed, which a window takes a moment to read.
+ */
+const MAX_UNSENT_BYTES = 256 * 1024 * 1024
 const PAGE = 500
 /** How many found messages a search gives. */
 const SEARCH_LIMIT = 30
@@ -266,7 +269,10 @@ class Connection implements Viewer {
     }
     const timer = setTimeout(() => socket.terminate(), HELLO_TIMEOUT_MS)
     socket.on('close', () => clearTimeout(timer))
-    socket.on('error', () => socket.terminate())
+    socket.on('error', (error) => {
+      console.error(`A client connection failed: ${error.message}`)
+      socket.terminate()
+    })
     socket.on('message', (data) => this.#receive(String(data)))
   }
 
@@ -341,8 +347,10 @@ class Connection implements Viewer {
   }
 
   #send(message: ServerMessage): void {
-    if (this.#socket.bufferedAmount > MAX_UNSENT_BYTES) this.#socket.terminate()
-    else this.#socket.send(JSON.stringify(message))
+    if (this.#socket.bufferedAmount <= MAX_UNSENT_BYTES) return void this.#socket.send(JSON.stringify(message))
+    // Said in engine.log, so that a lost connection can be explained.
+    console.error(`A client fell ${Math.round(this.#socket.bufferedAmount / 1024 / 1024)} MB behind and was cut off`)
+    this.#socket.terminate()
   }
 
   /** Waits for a slow client, so a long history does not fill the memory. */

@@ -274,6 +274,9 @@ export class Runner {
       throw new RequestError('invalid', `"${task.name}" is archived. Restore it to go on, and its folder comes back.`)
     }
     const working = lastTurn?.status === 'running' ? this.#running.get(lastTurn.id) : undefined
+    // A turn that runs in the store but nowhere in the engine was left behind by an error of Vecdo: it ends, so that the
+    // chat goes on with this message instead of refusing it.
+    if (lastTurn?.status === 'running' && !working) this.#endLeftBehind(lastTurn)
     // The folders are looked at and the files kept before the message is stored.
     const shared = (params.folders ?? []).map((path) => this.describeFolder(path))
     const files = this.#attachments.keep(params.attachments ?? [])
@@ -339,7 +342,15 @@ export class Runner {
     const turnInput: TurnInput = { ...input, account, session, text, attachments }
     if (by === 'user') this.#title(turn, turnInput, 'started')
     running.done = this.#work(turn, running, turnInput)
-      .catch((error) => console.error(`Turn ${turn.id} could not be recorded`, error))
+      .catch((error) => {
+        console.error(`Turn ${turn.id} could not be finished`, error)
+        // Every turn ends, also when Vecdo itself fails, or its chat could never go on.
+        try {
+          this.#endLeftBehind(turn, error)
+        } catch (failed) {
+          console.error(`Turn ${turn.id} could not be ended`, failed)
+        }
+      })
       .finally(() => {
         this.#running.delete(turn.id)
         this.#decisions.cancel(turn.id) // the agent ended without waiting for the answer
@@ -455,7 +466,25 @@ export class Runner {
     }
     const turn = this.#store.findTurn(turnId)
     if (!turn) throw new RequestError('not_found', `No turn ${turnId}`)
+    // Nothing of it runs any more, like after an error of Vecdo: Stop ends it all the same.
+    if (!running && turn.status === 'running') {
+      this.#decisions.cancel(turnId)
+      this.#store.append(turn, { type: 'turn.stopped', by })
+      return this.#store.findTurn(turnId) ?? turn
+    }
     return turn
+  }
+
+  /** Ends a turn that an error of Vecdo left running, with what went wrong, so that its chat can go on. */
+  #endLeftBehind(turn: Turn, error?: unknown): void {
+    if (this.#store.findTurn(turn.id)?.status !== 'running') return
+    this.#decisions.cancel(turn.id)
+    const why = error === undefined ? '' : ` (${error instanceof Error ? error.message : String(error)})`
+    this.#store.append(turn, {
+      type: 'turn.failed',
+      reason: 'other',
+      message: `Vecdo could not finish this turn because of an error of its own${why}. What the agent did is kept; send a message to go on.`,
+    })
   }
 
   async close(): Promise<void> {
@@ -776,13 +805,16 @@ export class Runner {
     const { review, reviewer } = this.#store.getSettings()
     const { workspaceId, trees } = place
     if (!review || !trees) return finished
-    const changes: { folder: TaskFolder; from: string; to: string; files: string[] }[] = []
+    const changes: { folder: TaskFolder; from: string; to: string; files: string[]; merged: boolean }[] = []
     for (const folder of place.folders) {
-      const from = trees.get(folder.repository)
-      const to = from && (await this.#workspaces.tree(workspaceId, folder.repository).catch(() => null))
-      if (!from || !to || to === from) continue
+      const start = trees.get(folder.repository)
+      const to = start && (await this.#workspaces.tree(workspaceId, folder.repository).catch(() => null))
+      if (!start || !to || to === start) continue
+      // What came with a merge of another branch, like main, is not the agent's work.
+      const { tree: from, merged } = await this.#ownBase(turn, workspaceId, start, folder.repository)
+      if (to === from) continue
       const files = await this.#workspaces.changedBetween(workspaceId, from, to, folder.repository)
-      if (files.length > 0) changes.push({ folder, from, to, files })
+      if (files.length > 0) changes.push({ folder, from, to, files, merged })
     }
     if (changes.length === 0) return finished
     if (changes.every(({ files }) => files.every((file) => DOCUMENTATION.test(file)))) {
@@ -796,10 +828,10 @@ export class Runner {
     this.#store.append(turn, { type: 'review.started', accountId: account.id, model })
     const shown: ReviewedChange[] = []
     const checking: string[] = []
-    for (const { folder, from, to, files } of changes) {
+    for (const { folder, from, to, files, merged } of changes) {
       const length = Math.floor(REVIEW_PATCH / changes.length)
       const change = await this.#workspaces.patchBetween(workspaceId, from, to, length, folder.repository)
-      shown.push({ ...folder, ...change, from, to })
+      shown.push({ ...folder, ...change, from, to, merged })
       const found = await this.#checkingFiles(workspaceId, from, to, files, folder.repository)
       checking.push(...found.map((file) => fileIn(folder, file)))
     }
@@ -874,9 +906,12 @@ export class Runner {
     const checking: string[] = []
     for (const folder of folders) {
       const { repository } = folder
-      const from = trees.get(repository)
-      const now = from && (await this.#workspaces.tree(workspaceId, repository).catch(() => null))
-      if (!from || !now || now === from) continue
+      const start = trees.get(repository)
+      const now = start && (await this.#workspaces.tree(workspaceId, repository).catch(() => null))
+      if (!start || !now || now === start) continue
+      // Tests that came with a merge of another branch, like main, were not changed by the agent.
+      const { tree: from } = await this.#ownBase(turn, workspaceId, start, repository)
+      if (now === from) continue
       const files = await this.#workspaces.changedBetween(workspaceId, from, now, repository).catch(() => [])
       const found = await this.#checkingFiles(workspaceId, from, now, files, repository).catch(() => [])
       checking.push(...found.map((file) => fileIn(folder, file)))
@@ -885,6 +920,17 @@ export class Runner {
     if (checking.length === 0 || told === running.toldChecking) return
     running.toldChecking = told
     this.#notice(turn, checksPassWith(checking))
+  }
+
+  /** Where the turn's own changes of a folder count from, see `Workspaces.ownBase`. Its own folder only. */
+  #ownBase(
+    turn: Turn,
+    workspaceId: string,
+    start: string,
+    repository: string | null,
+  ): Promise<{ tree: string; merged: boolean }> {
+    const head = repository === null ? (this.#store.findTurn(turn.id)?.head ?? null) : null
+    return this.#workspaces.ownBase(workspaceId, start, head, repository).catch(() => ({ tree: start, merged: false }))
   }
 
   /** Runs a reviewer until it has answered. Its events are not part of the chat, only its answer is. */

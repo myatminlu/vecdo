@@ -41,6 +41,8 @@ const SLUG_LENGTH = 24
 const MAX_PATCH = 400_000
 /** Bytes of a file that `read` gives at most. */
 const MAX_READ = 400_000
+/** How much git may print for the engine, like the list of all files of a large repository. */
+const GIT_OUTPUT = 512 * 1024 * 1024
 /** The largest picture of a task that is shown, like a render or a screenshot. */
 const MAX_PICTURE = 20 * 1024 * 1024
 /** Where git looks for a zero byte to tell that a file is not text. */
@@ -103,7 +105,8 @@ interface Part extends TaskFolder {
 
 async function git(cwd: string, ...args: string[]): Promise<string> {
   try {
-    return (await exec('git', [...UNGUARDED_GIT, '-C', cwd, ...args])).stdout.trim()
+    // A merge of another branch lists and changes many files: the 1 MB that Node allows at first is far too little.
+    return (await exec('git', [...UNGUARDED_GIT, '-C', cwd, ...args], { maxBuffer: GIT_OUTPUT })).stdout.trim()
   } catch (error) {
     throw new RequestError('invalid', (error as { stderr?: string }).stderr?.trim() || String(error))
   }
@@ -811,6 +814,55 @@ export class Workspaces {
     return { written, removed }
   }
 
+  /**
+   * Where the turn's own changes of a folder count from: its tree at the start, with what the turn merged in from other
+   * branches, like a sync with main. So the work of others that came with a merge is neither reviewed nor taken for
+   * tests the agent changed. Without merges, or when one cannot be made again without conflicts, the tree at the start.
+   * `merged`: whether something was left out.
+   */
+  async ownBase(
+    workspaceId: string,
+    from: string,
+    startHead: string | null,
+    repository?: string | null,
+  ): Promise<{ tree: string; merged: boolean }> {
+    const unchanged = { tree: from, merged: false }
+    if (!startHead) return unchanged
+    const { path } = this.#part(workspaceId, repository)
+    const listed = await git(path, 'rev-list', '--merges', '--parents', '--reverse', `${startHead}..HEAD`).catch(
+      () => '',
+    )
+    const merged = listed
+      .split('\n')
+      .filter(Boolean)
+      .map((line) => line.split(' ').slice(2))
+    // A sync that was a fast-forward has no merge commit: the newest commit of the turn that another branch has too.
+    const forward = await newestElsewhere(path, startHead)
+    const merges = forward ? [[forward], ...merged] : merged
+    if (merges.length === 0) return unchanged
+    const ours = (args: string[]) =>
+      exec('git', [...UNGUARDED_GIT, '-C', path, ...args], { env: { ...process.env, ...US } }).then(({ stdout }) =>
+        stdout.trim(),
+      )
+    try {
+      let base = await ours(['commit-tree', from, '-p', startHead, '-m', 'The start of the turn'])
+      let tree = from
+      for (const others of merges) {
+        for (const other of others) {
+          // Exits with 1 on a conflict, whose resolution then counts as the agent's own work.
+          const merged = await ours(['merge-tree', '--write-tree', base, other]).catch(() => null)
+          const next = merged?.split('\n')[0]?.trim()
+          if (!next) return { tree, merged: tree !== from }
+          tree = next
+          base = await ours(['commit-tree', tree, '-p', base, '-p', other, '-m', 'A merge of the turn'])
+        }
+      }
+      return { tree, merged: tree !== from }
+    } catch {
+      return unchanged
+    }
+  }
+
   /** The files that differ between two trees of a folder of the task, without `repository` its own. */
   async changedBetween(workspaceId: string, from: string, to: string, repository?: string | null): Promise<string[]> {
     const { path } = this.#part(workspaceId, repository)
@@ -827,8 +879,9 @@ export class Workspaces {
   /** The patch between two trees of a folder of the task. A very long one is cut. */
   async patchBetween(workspaceId: string, from: string, to: string, length: number, repository?: string | null) {
     const { path } = this.#part(workspaceId, repository)
-    const patch = await git(path, 'diff', '-M', from, to)
-    return { patch: patch.slice(0, length), isCut: patch.length > length }
+    // Only as much as is shown is read, also of the patch of a merge of a large branch.
+    const { text, isCut } = await gitStart(path, ['diff', '-M', from, to], length)
+    return { patch: text, isCut }
   }
 
   /** What tools write in the folders of a task while they only run tests or builds, see `scratchIn`. */
@@ -858,8 +911,8 @@ export class Workspaces {
   /** The changes as a patch, of one file or of all. */
   diff(id: string, file?: string, repository?: string): Promise<{ patch: string; isCut: boolean }> {
     return this.#compare(id, repository, async (path, base, tree) => {
-      const patch = await git(path, 'diff', '-M', base, tree, '--', ...(file ? [file] : []))
-      return { patch: patch.slice(0, MAX_PATCH), isCut: patch.length > MAX_PATCH }
+      const { text, isCut } = await gitStart(path, ['diff', '-M', base, tree, '--', ...(file ? [file] : [])], MAX_PATCH)
+      return { patch: text, isCut }
     })
   }
 
@@ -1129,6 +1182,30 @@ async function scratchIn(path: string): Promise<string[]> {
   return [...new Set(names)].map((name) => join(path, name)).concat(PNPM_TEMPORARY.map((name) => join(path, name)))
 }
 
+/**
+ * The newest commit since `since` on the first-parent line of HEAD that another branch has as well, like main after the
+ * task went forward to it. `null` when all of them are the task's own.
+ */
+async function newestElsewhere(path: string, since: string): Promise<string | null> {
+  const own = await git(path, 'symbolic-ref', '--quiet', '--short', 'HEAD').catch(() => '')
+  const line = await git(path, 'rev-list', '--first-parent', '--max-count=200', `${since}..HEAD`).catch(() => '')
+  for (const commit of line.split('\n').filter(Boolean)) {
+    const refs = await git(
+      path,
+      'for-each-ref',
+      '--format=%(refname:short)',
+      '--contains',
+      commit,
+      'refs/heads',
+      'refs/remotes',
+    )
+      .then((listed) => listed.split('\n').filter(Boolean))
+      .catch(() => [])
+    if (refs.some((ref) => ref !== own && !ref.endsWith(`/${own}`))) return commit
+  }
+  return null
+}
+
 /** Whether a repository has a commit, from which a branch can start. */
 const hasCommit = (repository: string) =>
   git(repository, 'rev-parse', '--verify', '--quiet', 'HEAD').then(
@@ -1203,10 +1280,36 @@ async function listing(cwd: string, tree: string, folder: string) {
 }
 
 /** The beginning of a file in git, at most `max` bytes, and whether there is more. A large file is not read to its end. */
+/**
+ * The start of what a git command prints, as text of at most `max` letters: git stops when that much is there, so a
+ * patch of a whole merge is never read into memory. `isCut` when there was more.
+ */
+async function gitStart(cwd: string, args: string[], max: number): Promise<{ text: string; isCut: boolean }> {
+  // A letter may take up to four bytes.
+  const { bytes, isCut } = await outputStart(cwd, args, max * 4)
+  const text = bytes.toString('utf8')
+  if (!isCut && text.length <= max) return { text: text.trimEnd(), isCut: false }
+  return { text: text.slice(0, max), isCut: true }
+}
+
 function blobStart(cwd: string, sha: string, max: number): Promise<{ bytes: Buffer; isCut: boolean }> {
+  return outputStart(cwd, ['cat-file', 'blob', sha], max, `git could not read ${sha}`)
+}
+
+/** The first `max` bytes of what a git command prints. It is stopped once that much is there. */
+function outputStart(
+  cwd: string,
+  args: string[],
+  max: number,
+  problem = `git ${args[0]} failed`,
+): Promise<{ bytes: Buffer; isCut: boolean }> {
   return new Promise((done, failed) => {
-    const child = spawn('git', [...UNGUARDED_GIT, '-C', cwd, 'cat-file', 'blob', sha], {
-      stdio: ['ignore', 'pipe', 'ignore'],
+    const child = spawn('git', [...UNGUARDED_GIT, '-C', cwd, ...args], {
+      stdio: ['ignore', 'pipe', 'pipe'],
+    })
+    const said: Buffer[] = []
+    child.stderr.on('data', (chunk: Buffer) => {
+      if (said.length < 20) said.push(chunk)
     })
     const chunks: Buffer[] = []
     let size = 0
@@ -1218,7 +1321,8 @@ function blobStart(cwd: string, sha: string, max: number): Promise<{ bytes: Buff
     })
     child.on('error', failed)
     child.on('close', (code) => {
-      if (code !== 0 && size <= max) failed(new RequestError('internal', `git could not read ${sha}`))
+      const error = Buffer.concat(said).toString('utf8').trim()
+      if (code !== 0 && size <= max) failed(new RequestError('internal', error || problem))
       else done({ bytes: Buffer.concat(chunks).subarray(0, max), isCut: size > max })
     })
   })

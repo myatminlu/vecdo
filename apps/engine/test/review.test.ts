@@ -1,3 +1,4 @@
+import { execFileSync } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
 import { existsSync, mkdirSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
@@ -7,6 +8,7 @@ import type { AgentAdapter, TurnInput } from '../src/adapter.ts'
 import { echoAdapter } from '../src/adapters/echo.ts'
 import { startEngine } from '../src/engine.ts'
 import { REVIEW_INSTRUCTIONS, readReview } from '../src/instructions.ts'
+import { Workspaces } from '../src/workspaces.ts'
 import { addAccount, collect, connect, ended, memorySecrets, newChat, temporaryFolder } from './helpers.ts'
 
 test('the verdict and the problems are read from the answer of a reviewer', () => {
@@ -24,7 +26,7 @@ test('the verdict and the problems are read from the answer of a reviewer', () =
 })
 
 /** An agent that does what `plan` says for each message, and keeps what it was given. */
-type Plan = { files?: Record<string, string>; say: string; fail?: boolean }
+type Plan = { files?: Record<string, string>; say: string; fail?: boolean; run?: (cwd: string) => void }
 
 function agent(plan: (input: TurnInput) => Plan) {
   const told: TurnInput[] = []
@@ -36,7 +38,8 @@ function agent(plan: (input: TurnInput) => Plan) {
       return {
         stop() {},
         events: (async function* (): AsyncGenerator<AgentEvent> {
-          const { files = {}, say, fail } = plan(input)
+          const { files = {}, say, fail, run } = plan(input)
+          run?.(input.cwd)
           for (const [name, text] of Object.entries(files)) {
             mkdirSync(dirname(join(input.cwd, name)), { recursive: true })
             writeFileSync(join(input.cwd, name), text)
@@ -78,7 +81,7 @@ async function setup(
     await client.request('turn.start', { id: randomUUID(), chatId: chat.id, accountId: workerId, model: 'w1', text })
     await ended(events, ++turns)
   }
-  return { client, events, say, workerId, reviewerId, workspace }
+  return { client, events, say, workerId, reviewerId, workspace, project }
 }
 
 const kinds = (events: ChatEvent[]) =>
@@ -250,4 +253,81 @@ test('reviews are on at first, and only a login can review', async () => {
   expect((await client.request('settings.set', { reviewer })).reviewer).toEqual(reviewer)
   expect((await client.request('settings.set', { reviewer: null })).reviewer).toBeNull()
   await vi.waitFor(async () => expect((await client.request('settings.get', {})).reviewer).toBeNull())
+})
+
+test('a turn ends also when Vecdo itself fails in it, like in a review, and the chat goes on', async () => {
+  const worker = agent((input) =>
+    input.readOnly ? { say: 'VERDICT: OK' } : { files: { 'a.txt': input.text }, say: 'Done.' },
+  )
+  const { events, say } = await setup(worker)
+  // What happened to the owner on 2026-12-09: the patch of a merge was too long for git's output.
+  const failing = vi
+    .spyOn(Workspaces.prototype, 'patchBetween')
+    .mockRejectedValueOnce(new Error('stdout maxBuffer length exceeded'))
+  onTestFinished(() => failing.mockRestore())
+  await say('Write a.txt')
+  expect(kinds(events)).toEqual(['review.started', 'turn.failed'])
+  const failed = events.find(({ event }) => event.type === 'turn.failed')?.event
+  expect(failed).toMatchObject({
+    reason: 'other',
+    message: expect.stringContaining('stdout maxBuffer length exceeded'),
+  })
+  expect(failed).toMatchObject({ message: expect.stringMatching(/^Vecdo could not finish this turn/) })
+  // The chat is not stuck: the next message runs.
+  await say('Go on')
+  expect(kinds(events).slice(2)).toEqual(['review.started', 'no problems', 'turn.finished'])
+})
+
+test('what a merge of another branch brings, like main, is neither reviewed nor taken for changed tests', async () => {
+  const worker = agent((input) =>
+    input.readOnly
+      ? { say: 'VERDICT: OK' }
+      : {
+          // Syncs with main, then does its own work.
+          run: (cwd) => execFileSync('git', ['-C', cwd, 'merge', '--quiet', '--no-edit', 'main']),
+          files: { 'src/mine.ts': 'export const mine = 1\n' },
+          say: 'Synced with main and added mine.ts.',
+        },
+  )
+  const { events, say, project } = await setup(worker, worker, { checks: [{ name: 'test', command: 'true' }] })
+  // Others went on on main meanwhile, also with tests.
+  const git = (...args: string[]) => execFileSync('git', ['-C', project.path, ...args])
+  mkdirSync(join(project.path, 'test'))
+  writeFileSync(join(project.path, 'test/app.test.ts'), 'test.skip("from main")\n')
+  writeFileSync(join(project.path, 'big.ts'), 'export const theirs = 2\n'.repeat(50_000))
+  git('add', '-A')
+  git('commit', '--quiet', '-m', 'Work on main')
+  await say('Sync with main and add mine.ts')
+  expect(kinds(events)).toEqual(['check passed', 'review.started', 'no problems', 'turn.finished'])
+  const review = worker.told.find((input) => input.readOnly)?.text ?? ''
+  expect(review).toContain('+export const mine = 1')
+  expect(review).toContain('The task also merged another branch in this turn')
+  expect(review).not.toContain('app.test.ts')
+  expect(review).not.toContain('theirs')
+  // The test that came from main is no test that the agent changed.
+  const notices = events.flatMap(({ event }) => (event.type === 'notice' ? [event.text] : []))
+  expect(notices.join('\n')).not.toContain('app.test.ts')
+})
+
+test("a sync with main that was a fast-forward is not taken for the agent's work either", async () => {
+  const worker = agent((input) =>
+    input.readOnly
+      ? { say: 'VERDICT: OK' }
+      : {
+          run: (cwd) => execFileSync('git', ['-C', cwd, 'merge', '--quiet', '--ff-only', 'main']),
+          files: { 'src/mine.ts': 'export const mine = 1\n' },
+          say: 'Went forward to main and added mine.ts.',
+        },
+  )
+  const { events, say, project } = await setup(worker, worker, { checks: [{ name: 'test', command: 'true' }] })
+  const git = (...args: string[]) => execFileSync('git', ['-C', project.path, ...args])
+  mkdirSync(join(project.path, 'test'))
+  writeFileSync(join(project.path, 'test/app.test.ts'), 'test.skip("from main")\n')
+  git('add', '-A')
+  git('commit', '--quiet', '-m', 'Work on main')
+  await say('Go forward to main and add mine.ts')
+  expect(kinds(events)).toEqual(['check passed', 'review.started', 'no problems', 'turn.finished'])
+  const review = worker.told.find((input) => input.readOnly)?.text ?? ''
+  expect(review).toContain('+export const mine = 1')
+  expect(review).not.toContain('app.test.ts')
 })
