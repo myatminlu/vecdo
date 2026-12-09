@@ -7,8 +7,19 @@ import { homedir } from 'node:os'
 import { delimiter, isAbsolute, join, normalize } from 'node:path'
 import { OtherVersion, openEngine, readInfo } from '@vecdo/engine/launch'
 import { BrowserCommand } from '@vecdo/protocol'
-import { app, autoUpdater, BrowserWindow, dialog, ipcMain, Notification, nativeTheme, protocol, shell } from 'electron'
-import { isThemeChoice, WINDOW_COLOURS } from '../shared/appearance.ts'
+import {
+  app,
+  autoUpdater,
+  BrowserWindow,
+  dialog,
+  ipcMain,
+  Menu,
+  Notification,
+  nativeTheme,
+  protocol,
+  shell,
+} from 'electron'
+import { BUTTON_COLOURS, isThemeChoice, WINDOW_COLOURS } from '../shared/appearance.ts'
 import { boundsOf, isBrowserAction, isBrowserTab } from '../shared/browser.ts'
 import { appName, extensionOf, fileNameOf, OPENER_SCRIPT, opensSafely, shownPath } from '../shared/files.ts'
 import type { Note } from '../shared/notes.ts'
@@ -18,6 +29,7 @@ import type { RestartWhen } from '../shared/updates.ts'
 import { runForAgent } from './agent-browser.ts'
 import { Browsers, clearBrowsingData, keepBrowsingData, setUpBrowserSession, withPages } from './browser.ts'
 import { canImport, importCookies, importedSites, importProfiles, importSites, removeImported } from './imports.ts'
+import { setTrayWaiting, startTray, waitingDot } from './tray.ts'
 import {
   checkForUpdate,
   closeUpdatedNote,
@@ -100,11 +112,19 @@ function openOutside(url: unknown): void {
 /** The colour behind the page, of the theme that shows: the one the user chose, or that of macOS. */
 const windowColour = () => WINDOW_COLOURS[nativeTheme.shouldUseDarkColors ? 'dark' : 'light']
 
+/** The buttons of Windows over the title bar of the design, which is 48 high, in the colours of the theme. */
+const windowButtons = () => ({
+  color: windowColour(),
+  symbolColor: BUTTON_COLOURS[nativeTheme.shouldUseDarkColors ? 'dark' : 'light'],
+  height: 48,
+})
+
 function createWindow(): void {
   const window = new BrowserWindow({
     ...{ width: 1440, height: 900, minWidth: 960, minHeight: 640, show: false, backgroundColor: windowColour() },
-    // The window bar of the design, with the buttons of macOS in it.
+    // The window bar of the design, with the buttons of macOS in it, or those of Windows over its right end.
     ...(process.platform === 'darwin' ? { titleBarStyle: 'hiddenInset', trafficLightPosition: { x: 18, y: 18 } } : {}),
+    ...(process.platform === 'win32' ? { titleBarStyle: 'hidden', titleBarOverlay: windowButtons() } : {}),
     webPreferences: {
       preload: join(import.meta.dirname, '../preload/index.cjs'),
       sandbox: true,
@@ -117,9 +137,10 @@ function createWindow(): void {
   if (CAPTURE) capture(window, CAPTURE)
   // A build for the test of updates works without coming onto the screen of the user.
   else if (!__VECDO_TEST_HOME__) window.once('ready-to-show', () => window.show())
-  // On macOS, closing the window only hides it, so that notifications go on. The app ends with ⌘Q.
+  // On macOS, closing the window only hides it, so that notifications go on, and the app ends with ⌘Q. On Windows the
+  // same, with the icon in the notification area, as the owner chose on 2026-12-10, and the app ends with Ctrl+Q there.
   window.on('close', (event) => {
-    if (process.platform !== 'darwin' || quitting) return
+    if (!['darwin', 'win32'].includes(process.platform) || quitting) return
     event.preventDefault()
     window.hide()
   })
@@ -128,6 +149,15 @@ function createWindow(): void {
     return { action: 'deny' }
   })
   window.webContents.on('will-navigate', (event) => event.preventDefault())
+  // Ctrl+Q ends the app on Windows, like ⌘Q of the menu on a Mac.
+  if (process.platform === 'win32') {
+    window.webContents.on('before-input-event', (event, input) => {
+      const quit = input.type === 'keyDown' && input.control && !input.alt && !input.shift && !input.meta
+      if (!quit || input.key.toLowerCase() !== 'q') return
+      event.preventDefault()
+      app.quit()
+    })
+  }
   // Whether the window is in front, for what the user has seen. A page of the browser that takes the keys keeps it there.
   const front = () => {
     if (!window.isDestroyed()) window.webContents.send('vecdo:front', isFront(window))
@@ -394,7 +424,10 @@ ipcMain.on('vecdo:theme', (_, choice: unknown) => {
 })
 // Also when macOS turns dark by itself in the evening, for the windows that follow it.
 nativeTheme.on('updated', () => {
-  for (const window of BrowserWindow.getAllWindows()) window.setBackgroundColor(windowColour())
+  for (const window of BrowserWindow.getAllWindows()) {
+    window.setBackgroundColor(windowColour())
+    if (process.platform === 'win32') window.setTitleBarOverlay(windowButtons())
+  }
 })
 
 /** Notifications that are shown, so that one can be replaced or taken away. A notification that is forgotten closes. */
@@ -432,8 +465,14 @@ ipcMain.on('vecdo:unnotify', (_, id: string) => {
   notes.get(id)?.close()
   notes.delete(id)
 })
-ipcMain.on('vecdo:badge', (_, count: number) => {
-  app.setBadgeCount(Math.max(0, Math.floor(count)))
+ipcMain.on('vecdo:badge', (event, count: number) => {
+  const waiting = Math.max(0, Math.floor(count))
+  // Windows has no badge on its taskbar, but a small picture over the icon: a dot of the colour of waiting.
+  if (process.platform === 'win32') {
+    const window = BrowserWindow.fromWebContents(event.sender)
+    window?.setOverlayIcon(waiting > 0 ? waitingDot() : null, waiting > 0 ? `${waiting} waiting for you` : '')
+    setTrayWaiting(waiting)
+  } else app.setBadgeCount(waiting)
 })
 
 /** Set when the app ends, so that closing the window really closes it. */
@@ -467,8 +506,33 @@ function devIcon(): void {
   if (!app.isPackaged && process.platform === 'darwin' && existsSync(icon)) app.dock?.setIcon(icon)
 }
 
+// Windows names the app of a notification by this, which the Start menu entry of its installer carries too. Opening
+// Vecdo again there brings the window of the one that runs, as the Dock does on a Mac.
+if (process.platform === 'win32') {
+  app.setAppUserModelId(process.env.VECDO_BUNDLE_ID || 'org.vecdo.desktop')
+  if (!CAPTURE && !app.requestSingleInstanceLock()) app.quit()
+  app.on('second-instance', () => showWindow())
+}
+
+/** Brings the window to the front, or opens it again. */
+function showWindow(): void {
+  const [window] = BrowserWindow.getAllWindows()
+  if (!window) {
+    createWindow()
+    return
+  }
+  if (window.isMinimized()) window.restore()
+  window.show()
+  window.focus()
+}
+
 void app.whenReady().then(() => {
   devIcon()
+  if (process.platform === 'win32') {
+    // No menu bar of Electron over the design: the window has all of it, and its keys work without one on Windows.
+    Menu.setApplicationMenu(null)
+    startTray(showWindow)
+  }
   setUpBrowserSession(`${app.getName()}/${app.getVersion()}`)
   createWindow()
   // Not while a screen is captured, which ends at once.

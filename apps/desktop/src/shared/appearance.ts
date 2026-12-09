@@ -16,3 +16,6 @@ export const isThemeChoice = (value: unknown): value is ThemeChoice =>
  * while the window is made larger.
  */
 export const WINDOW_COLOURS: Record<Theme, string> = { dark: '#0c0c0e', light: '#f6f5f2' }
+
+/** The minimize, maximize and close buttons that Windows draws over the title bar: in --text-soft of the theme. */
+export const BUTTON_COLOURS: Record<Theme, string> = { dark: '#b4b4bd', light: '#4b4b53' }

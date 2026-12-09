@@ -5,7 +5,7 @@
   align-items: center;
   gap: 8px;
   height: 48px;
-  padding: 0 8px;
+  padding: 0 calc(8px + var(--window-buttons-right)) 0 8px;
   overflow: hidden;
   -webkit-app-region: drag;
   user-select: none;
@@ -14,7 +14,7 @@
 /* Without the sidebar the buttons of macOS are in the title bar. */
 .barAlone {
   composes: bar;
-  padding-left: 84px;
+  padding-left: max(8px, var(--window-buttons-left));
 }
 
 .parent {
