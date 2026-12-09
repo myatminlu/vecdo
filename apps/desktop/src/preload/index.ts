@@ -36,6 +36,14 @@ const bridge: Bridge = {
     keep: (tabs) => ipcRenderer.send('vecdo:browser-keep', tabs),
     clear: () => ipcRenderer.invoke('vecdo:browser-clear'),
     run: (tab, command) => ipcRenderer.invoke('vecdo:browser-run', tab, command),
+    imports: {
+      available: process.platform === 'darwin',
+      profiles: () => ipcRenderer.invoke('vecdo:import-profiles'),
+      sites: (profile) => ipcRenderer.invoke('vecdo:import-sites', profile),
+      run: (profile, sites) => ipcRenderer.invoke('vecdo:import-run', profile, sites),
+      imported: () => ipcRenderer.invoke('vecdo:import-list'),
+      remove: (site) => ipcRenderer.invoke('vecdo:import-remove', site),
+    },
     onState: (listener) => {
       const heard = (_: IpcRendererEvent, tab: string, state: BrowserState) => listener(tab, state)
       ipcRenderer.on('vecdo:browser-state', heard)

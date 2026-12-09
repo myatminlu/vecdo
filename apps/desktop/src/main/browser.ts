@@ -55,6 +55,21 @@ export function setUpBrowserSession(appToken: string): void {
   })
 }
 
+/**
+ * A picture of a page, also of one that is hidden. The first picture of a page fails now and then ("UnknownVizError"),
+ * and the next one works.
+ */
+export async function pictureOf(view: WebContentsView): Promise<NativeImage | null> {
+  for (let attempt = 0; attempt < 3; attempt++) {
+    try {
+      const picture = await view.webContents.capturePage(undefined, view.getVisible() ? {} : { stayHidden: true })
+      if (!picture.isEmpty()) return picture
+    } catch {}
+    await new Promise((resolve) => setTimeout(resolve, 80))
+  }
+  return null
+}
+
 /** Forgets what the sites of the browser stored: cookies, sign-ins, caches. */
 export async function clearBrowsingData(): Promise<void> {
   const storage = session.fromPartition(BROWSER_PARTITION)
@@ -162,15 +177,8 @@ export class Browsers {
   async still(tab: string): Promise<string | null> {
     const view = this.#pages.get(tab)
     if (!view) return null
-    // The first picture of a page fails now and then ("UnknownVizError"); the next one works.
-    for (let attempt = 0; attempt < 3; attempt++) {
-      try {
-        const picture = await view.webContents.capturePage(undefined, view.getVisible() ? {} : { stayHidden: true })
-        if (!picture.isEmpty()) return `data:image/jpeg;base64,${picture.toJPEG(85).toString('base64')}`
-      } catch {}
-      await new Promise((resolve) => setTimeout(resolve, 60))
-    }
-    return null
+    const picture = await pictureOf(view)
+    return picture ? `data:image/jpeg;base64,${picture.toJPEG(85).toString('base64')}` : null
   }
 
   /** Opens what the page of a task shows in the browser of the user. */
@@ -199,7 +207,10 @@ export class Browsers {
   async shownPictures(): Promise<{ bounds: Bounds; picture: NativeImage }[]> {
     const shown = [...this.#pages.values()].filter((view) => view.getVisible())
     return Promise.all(
-      shown.map(async (view) => ({ bounds: view.getBounds(), picture: await view.webContents.capturePage() })),
+      shown.map(async (view) => ({
+        bounds: view.getBounds(),
+        picture: (await pictureOf(view)) ?? nativeImage.createEmpty(),
+      })),
     )
   }
 
@@ -342,6 +353,7 @@ export function withPages(
   const scale = width / size[0]
   const pixels = Buffer.from(window.toBitmap())
   for (const { bounds, picture } of pages) {
+    if (picture.isEmpty()) continue
     const page = picture.resize({ width: Math.round(bounds.width * scale), height: Math.round(bounds.height * scale) })
     const { width: pageWidth, height: pageHeight } = page.getSize()
     const from = page.toBitmap()
