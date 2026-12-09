@@ -1,7 +1,7 @@
 import { execFileSync } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
 import { existsSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
-import { basename, dirname, join } from 'node:path'
+import { basename, dirname, join, sep } from 'node:path'
 import { type ChatEvent, FULL_ACCESS, PERMISSION } from '@vecdo/protocol'
 import { expect, onTestFinished, test, vi } from 'vitest'
 import { echoAdapter } from '../src/adapters/echo.ts'
@@ -232,7 +232,7 @@ test('an agent shows a file it made in the chat, like a screenshot of the app it
   expect(await here.say(tool('show_file', { path: 'gone.mp4' }))).toContain('No file')
 })
 
-notOnWindowsYet('agents hand context over as artifacts, and a fresh chat goes on where this task is', async () => {
+test('agents hand context over as artifacts, and a fresh chat goes on where this task is', async () => {
   const { client, project, task, answerIn } = await setup()
   const here = await task('Plan')
   await here.say(
@@ -253,7 +253,7 @@ notOnWindowsYet('agents hand context over as artifacts, and a fresh chat goes on
     w.name.startsWith('Go on'),
   )
   const chat = (await client.request('chat.list', { workspaceId: next?.id })).at(0)
-  expect(chat?.lastTurn?.text).toContain('/artifacts/handoff.md')
+  expect(chat?.lastTurn?.text).toContain(`${sep}artifacts${sep}handoff.md`)
   // An artifact that is not there stops it before anyone is asked.
   expect(await here.say(tool('new_task', { task: 'More', artifacts: ['nothing'] }))).toContain(
     'There is no artifact nothing in this project',

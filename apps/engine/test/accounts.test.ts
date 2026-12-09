@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto'
-import { chmodSync, writeFileSync } from 'node:fs'
+import { chmodSync, copyFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import type { Change } from '@vecdo/protocol'
 import { expect, onTestFinished, test, vi } from 'vitest'
@@ -7,16 +7,7 @@ import type { AgentAdapter } from '../src/adapter.ts'
 import { ClaudeAdapter } from '../src/adapters/claude.ts'
 import { echoAdapter } from '../src/adapters/echo.ts'
 import { startEngine } from '../src/engine.ts'
-import {
-  addAccount,
-  collect,
-  connect,
-  ended,
-  memorySecrets,
-  newChat,
-  notOnWindowsYet,
-  temporaryFolder,
-} from './helpers.ts'
+import { addAccount, collect, connect, ended, memorySecrets, newChat, temporaryFolder } from './helpers.ts'
 
 /** An engine whose Claude can also use an API key, and a client that watches it. */
 async function setup({ delayMs = 0, claude }: { delayMs?: number; claude?: AgentAdapter } = {}) {
@@ -125,11 +116,17 @@ test('the key of a removed API key leaves the keychain, and a removed login can 
   expect((await client.request('account.list', {})).map(({ id }) => id)).toEqual([first, back])
 })
 
-notOnWindowsYet('the program the user chooses for an agent is the one that runs', async () => {
+test('the program the user chooses for an agent is the one that runs', async () => {
   const folder = temporaryFolder()
-  const program = join(folder, 'my-claude')
-  writeFileSync(program, '#!/bin/sh\necho "9.9.9 (Claude Code)"\n')
-  chmodSync(program, 0o755)
+  // A program that says its version: a script on macOS and Linux, a copy of Node.js on Windows, which runs only .exe.
+  const windows = process.platform === 'win32'
+  const program = join(folder, windows ? 'my-claude.exe' : 'my-claude')
+  const version = windows ? process.versions.node : '9.9.9'
+  if (windows) copyFileSync(process.execPath, program)
+  else {
+    writeFileSync(program, '#!/bin/sh\necho "9.9.9 (Claude Code)"\n')
+    chmodSync(program, 0o755)
+  }
   const claude = new ClaudeAdapter({
     guard: (command) => command,
     historyDir: join(folder, 'history'),
@@ -139,7 +136,7 @@ notOnWindowsYet('the program the user chooses for an agent is the one that runs'
   const settings = await client.request('settings.set', { cliPaths: { claude: program } })
   expect(settings.cliPaths).toEqual({ claude: program })
   const agents = await client.request('agent.list', {})
-  expect(agents.find(({ family }) => family === 'claude')).toMatchObject({ path: program, version: '9.9.9' })
+  expect(agents.find(({ family }) => family === 'claude')).toMatchObject({ path: program, version })
   // It is no real Claude Code, so asking it about a login fails.
   const id = await addAccount(client, 'claude', 'Work', temporaryFolder())
   await expect(client.request('account.check', { id })).rejects.toThrow('Work could not be checked')
