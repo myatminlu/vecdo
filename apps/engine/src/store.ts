@@ -788,6 +788,24 @@ export class Store {
     )
   }
 
+  /** The whole paths of the folders that the user shared with the messages of a task's chats. */
+  sharedFoldersOf(workspaceId: string): string[] {
+    const ofTask = this.#db.select({ id: chats.id }).from(chats).where(eq(chats.workspaceId, workspaceId))
+    const kinds = sql`json_extract(${events.event}, '$.type') in ('turn.started', 'message.added')`
+    const shared = sql`json_extract(${events.event}, '$.folders') is not null`
+    const rows = this.#db
+      .select({ event: events.event })
+      .from(events)
+      .where(and(inArray(events.chatId, ofTask), kinds, shared))
+      .all()
+    const paths = rows.flatMap(({ event }) =>
+      event.type === 'turn.started' || event.type === 'message.added'
+        ? (event.folders ?? []).map(({ path }) => path)
+        : [],
+    )
+    return [...new Set(paths)]
+  }
+
   /** Archives a task, or brings it back with `null`. */
   archiveWorkspace(id: string, at: number | null): Workspace {
     this.getWorkspace(id)

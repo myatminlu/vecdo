@@ -206,10 +206,19 @@ test('an agent shows a file it made in the chat, like a screenshot of the app it
     'The user sees login.png in the chat now.',
   )
   const shown = here.events.find(isType('file.shown'))?.event
+  // With where the original is, for Show in Finder.
   expect(shown).toMatchObject({
     type: 'file.shown',
     title: 'The new login page',
     file: { name: 'login.png', mediaType: 'image/png', size: png.length },
+    from: join(folder, 'login.png'),
+  })
+  writeFileSync(join(here.workspace.path, 'shot.png'), png)
+  await here.say(tool('show_file', { path: './shot.png' }))
+  expect(here.events.filter(isType('file.shown')).at(-1)?.event).toMatchObject({
+    file: { name: 'shot.png' },
+    title: null,
+    from: join(here.workspace.path, 'shot.png'),
   })
   // A copy: the chat still has it when the agent's file is gone.
   rmSync(join(folder, 'login.png'))

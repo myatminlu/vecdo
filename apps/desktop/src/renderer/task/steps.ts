@@ -8,6 +8,8 @@ import type { ToolStep } from './transcript.ts'
 export interface TaskPlace {
   repository: string | null
   path: string
+  /** What it is called, like its repository. The last part of its path when not given. */
+  name?: string
 }
 
 /** A place in the folders of a task: its repository, and the path in it, empty for the folder itself. */
