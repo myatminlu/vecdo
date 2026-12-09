@@ -5,6 +5,7 @@ import type { EngineClient } from '@vecdo/client'
 import { openEngine, stopEngine } from '@vecdo/engine/launch'
 import {
   type Account,
+  type Automation,
   type Chat,
   CONTINUE,
   type DeciderSettings,
@@ -23,6 +24,7 @@ import {
   describeAgents,
   describeApplied,
   describeAsking,
+  describeAutomations,
   describeBranches,
   describeBudget,
   describeChecks,
@@ -132,6 +134,9 @@ ${bold('vecdo')}: run coding agents on all your accounts
   vecdo nonstop restart off               a task that a shutdown cut off waits for you. On: it goes on when Vecdo runs again
   vecdo nonstop awake off                 the computer may sleep while agents work or wait. On: it stays awake
   vecdo nonstop login on                  Vecdo starts when you log in, and again after a crash. Off: when you use it
+  vecdo automations                       the tasks that Vecdo starts by itself at the times you set. Made in the app
+  vecdo automations run <name>            start one now, also while it is off. Its next time stays
+  vecdo automations off <name>            its times start nothing. On: they do again, counting from now
   vecdo decider                           whether the Decider answers the questions of agents the way you would
   vecdo decider learn                     it answers only for itself, and shows its answer after yours
   vecdo decider on                        it answers the way you would when sure enough, and advises you on the rest
@@ -807,6 +812,31 @@ const commands: Record<string, (client: EngineClient, args: string[]) => Promise
     console.log(dim('Ask about one again: vecdo allowed remove <number>'))
   },
 
+  async automations(client, [action, ...words]) {
+    const [all, projects, accounts] = await Promise.all([
+      client.request('automation.list', {}),
+      client.request('project.list', {}),
+      client.request('account.list', { removed: true }),
+    ])
+    if (!action) {
+      for (const line of describeAutomations(all, projects, accounts)) console.log(line)
+      if (all.length > 0)
+        console.log(dim('Start one now: vecdo automations run <name or number>. Off: vecdo automations off <name>'))
+      return
+    }
+    if (action !== 'run' && action !== 'on' && action !== 'off')
+      throw new Error('Say "vecdo automations", "vecdo automations run <name>", or "on" or "off" with its name.')
+    const automation = pickAutomation(all, words.join(' '))
+    if (action === 'run') {
+      const run = await client.request('automation.run', { id: automation.id, runId: randomUUID() })
+      if (run.status !== 'started') throw new Error(`${automation.name} could not start: ${run.reason ?? run.status}`)
+      const workspace = (await client.request('workspace.list', {})).find(({ id }) => id === run.workspaceId)
+      return console.log(`${automation.name} runs now${workspace ? `: vecdo watch ${taskName(workspace)}` : '.'}`)
+    }
+    const changed = await client.request('automation.switch', { id: automation.id, on: action === 'on' })
+    console.log(changed.on ? `${changed.name} runs at its times again, from now.` : `${changed.name} is off.`)
+  },
+
   async tasks(client) {
     const [projects, workspaces, chats, accounts] = await Promise.all([
       client.request('project.list', {}),
@@ -957,6 +987,17 @@ async function signIn(client: EngineClient, account: Account): Promise<void> {
   console.log(dim('Sign in there with the right account. If another one is open, sign out of the website first.'))
   const { info } = await client.request('account.login', { id: account.id })
   console.log(`Signed in${as(info?.email)}.`)
+}
+
+/** An automation by its name, or by its number in "vecdo automations". */
+function pickAutomation(automations: Automation[], wanted: string): Automation {
+  const byNumber = /^\d+$/.test(wanted) ? automations[Number(wanted) - 1] : undefined
+  const byName = automations.filter(({ name }) => name.toLowerCase() === wanted.trim().toLowerCase())
+  const found = byNumber ?? (byName.length === 1 ? byName[0] : undefined)
+  if (found) return found
+  const names = automations.map(({ name }) => `"${name}"`).join(', ')
+  if (!wanted) throw new Error(`Say which automation: ${names || 'there are none yet'}`)
+  throw new Error(`There is no automation "${wanted}". You have: ${names || 'none yet'}`)
 }
 
 function pickAccount(accounts: Account[], wanted = ''): Account {

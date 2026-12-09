@@ -59,6 +59,8 @@ export type Block =
       byDecider?: boolean
       /** Written by Vecdo, to go on after a limit or a shutdown while the user was away. */
       byVecdo?: boolean
+      /** The words of an automation of the user, which Vecdo sent at one of its times. */
+      byAutomation?: boolean
     }
   /** What the agent said. It grows while the agent writes. */
   | { type: 'text'; key: string; text: string }
@@ -134,6 +136,7 @@ export function transcript(events: ChatEvent[]): Block[] {
           ...{ type: 'user', key, text: event.text, about: event.about ?? null, at },
           ...(event.byDecider ? { byDecider: true } : {}),
           ...(event.byVecdo ? { byVecdo: true } : {}),
+          ...(event.automationId ? { byAutomation: true } : {}),
           ...filesOf(event),
         })
         break

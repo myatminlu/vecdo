@@ -7,6 +7,7 @@ import { expect, onTestFinished, test, vi } from 'vitest'
 import type { AgentAdapter, TurnInput } from '../src/adapter.ts'
 import { echoAdapter } from '../src/adapters/echo.ts'
 import { startEngine } from '../src/engine.ts'
+import { Store } from '../src/store.ts'
 import { trashRefusal } from '../src/trash.ts'
 import { addAccount, collect, connect, ended, memorySecrets, temporaryFolder, textOf } from './helpers.ts'
 
@@ -113,6 +114,29 @@ test('This computer is made once, in a folder of Vecdo, which is no folder to ad
   // Removed from Vecdo, it comes back without its chats.
   await client.request('project.remove', { id: computer.id })
   expect(await client.request('project.computer', { id: randomUUID() })).toMatchObject({ id: computer.id })
+})
+
+test('the Everyday of automations without code is This computer now, with its id and its tasks', async () => {
+  const data = join(temporaryFolder(), 'data')
+  mkdirSync(join(data, 'everyday'), { recursive: true })
+  const before = new Store(join(data, 'data.db'))
+  const everyday = before.addProject({
+    ...{ id: randomUUID(), name: 'Everyday', path: join(realpathSync(data), 'everyday') },
+    ...{ git: false, branch: null },
+  })
+  before.close()
+  const echo = echoAdapter({ delayMs: 0 })
+  const engine = await startEngine(
+    data,
+    { echo, claude: echo, codex: echo, antigravity: echo },
+    { secrets: memorySecrets(), guard: (command: string[]) => command },
+  )
+  onTestFinished(() => engine.close())
+  const client = await connect(engine)
+  expect(await client.request('project.list', {})).toEqual([
+    expect.objectContaining({ id: everyday.id, name: 'This computer', computer: true }),
+  ])
+  expect(await client.request('project.computer', { id: randomUUID() })).toMatchObject({ id: everyday.id })
 })
 
 test('a chat of This computer works in a folder of its own, about this computer, without checks and reviews', async () => {
