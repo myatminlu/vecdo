@@ -1,0 +1,270 @@
+import type { BrowserCommand, BrowserReply } from '@vecdo/protocol'
+import type { WebContents } from 'electron'
+import { opensInBrowser } from '../shared/browser.ts'
+import type { Browsers } from './browser.ts'
+import { AGENT_WORLD, fieldScript, lookScript, pointScript, scrollScript, showsScript } from './page-scripts.ts'
+
+// What an agent does in the page of its task, which the user sees in the panel. It acts through the DevTools protocol of
+// the page, like a user would with the mouse and the keys, so that it works also while the page is hidden and the window
+// does not have the focus.
+
+/** How long a page may take to load before the agent gets what it shows so far. */
+const LOAD_MS = 30_000
+/** The widest screenshot an agent gets. */
+const PICTURE_WIDTH = 1_280
+
+const wait = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms))
+
+/** Keys by their name, with the code of Windows that Chromium wants and the text they type. */
+const KEYS: Record<string, { code: number; text?: string }> = {
+  Enter: { code: 13, text: '\r' },
+  Tab: { code: 9 },
+  Escape: { code: 27 },
+  Backspace: { code: 8 },
+  Delete: { code: 46 },
+  ArrowUp: { code: 38 },
+  ArrowDown: { code: 40 },
+  ArrowLeft: { code: 37 },
+  ArrowRight: { code: 39 },
+  Home: { code: 36 },
+  End: { code: 35 },
+  PageUp: { code: 33 },
+  PageDown: { code: 34 },
+  Space: { code: 32, text: ' ' },
+}
+
+/** Alt, Control, Meta and Shift, as the DevTools protocol counts them. */
+const MODIFIERS: Record<string, number> = { Alt: 1, Control: 2, Ctrl: 2, Meta: 4, Command: 4, Cmd: 4, Shift: 8 }
+
+/** The DevTools protocol of a page, attached once. `null` when another debugger holds it. */
+async function devtools(contents: WebContents): Promise<WebContents['debugger'] | null> {
+  const tools = contents.debugger
+  if (!tools.isAttached()) {
+    try {
+      tools.attach('1.3')
+      // The page behaves as if it had the focus, also while the window has not.
+      await tools.sendCommand('Emulation.setFocusEmulationEnabled', { enabled: true })
+    } catch {
+      return null
+    }
+  }
+  return tools
+}
+
+/** Until the page has loaded, or a while has passed. */
+async function loaded(contents: WebContents, most = LOAD_MS): Promise<void> {
+  if (!contents.isLoading()) return
+  await new Promise<void>((resolve) => {
+    const timer = setTimeout(done, most)
+    function done() {
+      clearTimeout(timer)
+      contents.off('did-stop-loading', done)
+      resolve()
+    }
+    contents.on('did-stop-loading', done)
+  })
+}
+
+/** After a click or a key: what it started, like a new page or a request, has a moment to happen. */
+async function settled(contents: WebContents): Promise<void> {
+  await wait(350)
+  await loaded(contents, 10_000)
+}
+
+const inWorld = (contents: WebContents, code: string) =>
+  contents.executeJavaScriptInIsolatedWorld(AGENT_WORLD, [{ code }], true)
+
+/** A picture of the page, PNG, at most as wide as a screen. The first one now and then fails, so it tries again. */
+async function picture(contents: WebContents, hidden: boolean): Promise<{ mediaType: string; data: string } | null> {
+  for (let attempt = 0; attempt < 3; attempt++) {
+    try {
+      let image = await contents.capturePage(undefined, hidden ? { stayHidden: true } : {})
+      if (!image.isEmpty()) {
+        if (image.getSize().width > PICTURE_WIDTH) image = image.resize({ width: PICTURE_WIDTH })
+        return { mediaType: 'image/png', data: image.toPNG().toString('base64') }
+      }
+    } catch {}
+    await wait(80)
+  }
+  return null
+}
+
+const failure = (error: string): BrowserReply => ({ ok: false, error })
+
+const GONE = 'There is no such element on the page now. Look at the page again with browser_look.'
+
+/** Does what an agent asked in the page of `tab`, and answers with the page after it. */
+export async function runForAgent(browsers: Browsers, tab: string, command: BrowserCommand): Promise<BrowserReply> {
+  const reply = async (said: string, contents: WebContents, look = true): Promise<BrowserReply> => {
+    const page = look ? String((await inWorld(contents, lookScript()).catch(() => '')) ?? '') : ''
+    const text = [said, page].filter(Boolean).join('\n\n')
+    return { ok: true, url: contents.getURL(), title: contents.getTitle(), text, picture: null }
+  }
+  if (command.action === 'where') {
+    const contents = browsers.existing(tab)
+    return { ok: true, url: contents?.getURL() ?? '', title: contents?.getTitle() ?? '', text: '', picture: null }
+  }
+  if (command.action === 'open') {
+    if (!opensInBrowser(command.url)) return failure('Only pages of the web open: an address with http or https.')
+    const contents = browsers.page(tab)
+    browsers.go(tab, command.url)
+    await wait(100)
+    await loaded(contents)
+    const problem = browsers.problem(tab)
+    if (problem) return failure(problem)
+    return reply('', contents)
+  }
+  const contents = browsers.existing(tab)
+  if (!contents || contents.getURL() === '' || contents.getURL() === 'about:blank') {
+    return failure('No page is open in the browser of this task. Open one with browser_open.')
+  }
+  switch (command.action) {
+    case 'look':
+      return reply('', contents)
+    case 'screenshot': {
+      const shot = await picture(contents, !browsers.visible(tab))
+      if (!shot) return failure('The browser could not take a picture of the page. Try again.')
+      return { ok: true, url: contents.getURL(), title: contents.getTitle(), text: '', picture: shot }
+    }
+    case 'click': {
+      const point = (await inWorld(contents, pointScript(command.ref))) as {
+        missing?: boolean
+        invisible?: boolean
+        x?: number
+        y?: number
+        name?: string
+        covered?: string | null
+      }
+      if (point.missing) return failure(GONE)
+      if (point.invisible || point.x === undefined || point.y === undefined) {
+        return failure(
+          `${point.name ? `"${point.name}"` : 'This element'} cannot be seen on the page, so it cannot be clicked.`,
+        )
+      }
+      const { x, y } = point
+      const tools = await devtools(contents)
+      if (tools) {
+        await tools.sendCommand('Input.dispatchMouseEvent', { type: 'mouseMoved', x, y })
+        for (const type of ['mousePressed', 'mouseReleased']) {
+          await tools.sendCommand('Input.dispatchMouseEvent', { type, x, y, button: 'left', clickCount: 1 })
+        }
+      } else {
+        contents.sendInputEvent({ type: 'mouseDown', x, y, button: 'left', clickCount: 1 })
+        contents.sendInputEvent({ type: 'mouseUp', x, y, button: 'left', clickCount: 1 })
+      }
+      await settled(contents)
+      const covered = point.covered ? ` It was under "${point.covered}", which got the click.` : ''
+      return reply(`Clicked "${point.name ?? command.ref}".${covered}`, contents)
+    }
+    case 'type': {
+      const field = (await inWorld(contents, fieldScript(command.ref, command.text))) as {
+        missing?: boolean
+        secret?: boolean
+        problem?: string
+        chosen?: boolean
+        ready?: boolean
+      }
+      if (field.missing) return failure(GONE)
+      if (field.secret) {
+        return failure(
+          'This field is for a password, a code or a card. Agents never type those: ask the user to type it themselves in the browser in the panel of Vecdo, then go on.',
+        )
+      }
+      if (field.problem) return failure(field.problem)
+      if (field.ready) {
+        const tools = await devtools(contents)
+        if (command.text === '') await press(contents, tools, 'Backspace')
+        else if (tools) await tools.sendCommand('Input.insertText', { text: command.text })
+        else contents.insertText(command.text)
+      }
+      if (command.submit) await press(contents, await devtools(contents), 'Enter')
+      await settled(contents)
+      return reply(field.chosen ? `Chose "${command.text}".` : 'Typed it.', contents)
+    }
+    case 'press': {
+      const done = await press(contents, await devtools(contents), command.key)
+      if (!done)
+        return failure(`There is no key ${command.key}. Use a name like Enter, Escape, Tab, ArrowDown or a letter.`)
+      await settled(contents)
+      return reply(`Pressed ${command.key}.`, contents)
+    }
+    case 'scroll': {
+      const done = (await inWorld(contents, scrollScript(command.ref, command.down))) as { missing?: boolean }
+      if (done.missing) return failure(GONE)
+      await wait(150)
+      return reply('', contents)
+    }
+    case 'history': {
+      if (command.to === 'back') {
+        if (!contents.navigationHistory.canGoBack()) return failure('There is no page before this one.')
+        contents.navigationHistory.goBack()
+      } else if (command.to === 'forward') {
+        if (!contents.navigationHistory.canGoForward()) return failure('There is no page after this one.')
+        contents.navigationHistory.goForward()
+      } else {
+        contents.reload()
+      }
+      await wait(150)
+      await loaded(contents)
+      return reply('', contents)
+    }
+    case 'logs': {
+      const lines = browsers.logs(tab)
+      const said = lines.length === 0 ? 'The console said nothing, and no request failed.' : lines.join('\n')
+      return reply(said, contents, false)
+    }
+    case 'run': {
+      try {
+        const result: unknown = await contents.executeJavaScript(command.script, true)
+        const json = result === undefined ? 'undefined' : JSON.stringify(result, null, 2)
+        const text = (json ?? String(result)).slice(0, 20_000)
+        return reply(text, contents, false)
+      } catch (error) {
+        return failure(`The script failed: ${error instanceof Error ? error.message : String(error)}`)
+      }
+    }
+    case 'wait': {
+      const until = Date.now() + command.seconds * 1000
+      if (command.text === null) {
+        await wait(command.seconds * 1000)
+        return reply('', contents)
+      }
+      while (Date.now() < until) {
+        if (await inWorld(contents, showsScript(command.text)).catch(() => false)) {
+          return reply(`The page shows "${command.text}".`, contents)
+        }
+        await wait(250)
+      }
+      return failure(`The page did not show "${command.text}" within ${command.seconds} seconds.`)
+    }
+  }
+}
+
+/** Presses a key, like Enter or Shift+Tab, on what has the focus in the page. `false` for a key without a name. */
+async function press(contents: WebContents, tools: WebContents['debugger'] | null, written: string): Promise<boolean> {
+  const parts = written.split('+')
+  const name = parts.pop() ?? ''
+  let modifiers = 0
+  for (const part of parts) {
+    const bit = MODIFIERS[part]
+    if (bit === undefined) return false
+    modifiers |= bit
+  }
+  const named = KEYS[name] ?? (name === ' ' ? KEYS.Space : undefined)
+  const letter = !named && [...name].length === 1 ? name : null
+  if (!named && !letter) return false
+  const key = named ? (name === ' ' ? ' ' : name) : (letter as string)
+  const code = named ? named.code : (letter as string).toUpperCase().charCodeAt(0)
+  const text = modifiers & ~8 ? undefined : named ? named.text : (letter as string)
+  if (!tools) {
+    const keyCode = named ? (name === 'Space' ? 'Space' : name) : (letter as string)
+    contents.sendInputEvent({ type: 'keyDown', keyCode })
+    if (text) contents.sendInputEvent({ type: 'char', keyCode: text })
+    contents.sendInputEvent({ type: 'keyUp', keyCode })
+    return true
+  }
+  const base = { key, windowsVirtualKeyCode: code, nativeVirtualKeyCode: code, modifiers }
+  await tools.sendCommand('Input.dispatchKeyEvent', { ...base, type: text ? 'keyDown' : 'rawKeyDown', text })
+  await tools.sendCommand('Input.dispatchKeyEvent', { ...base, type: 'keyUp' })
+  return true
+}

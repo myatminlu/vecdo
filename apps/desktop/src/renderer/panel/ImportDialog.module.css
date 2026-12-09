@@ -1,0 +1,157 @@
+/* Bring in your sign-ins: wider than other dialogs, for the list of sites. */
+.dialog {
+  width: 520px;
+}
+
+.text {
+  composes: ui soft from "../type.module.css";
+  margin: 0;
+}
+
+.problem {
+  composes: meta from "../type.module.css";
+  margin: 0;
+  color: var(--status-danger);
+}
+
+.buttons {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+}
+
+/* The profiles, like "Chrome · Work", when there are several. */
+.profiles {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.profile {
+  composes: meta soft from "../type.module.css";
+  height: 28px;
+  padding: 0 10px;
+  border: 1px solid var(--line-card);
+  border-radius: 8px;
+  background: transparent;
+  cursor: pointer;
+}
+
+.profile:hover {
+  background: color-mix(in srgb, var(--bg-control) 60%, transparent);
+}
+
+.profileChosen {
+  composes: profile;
+}
+
+.profileChosen,
+.profileChosen:hover {
+  border-color: var(--line-focus);
+  background: var(--bg-control);
+  color: var(--text-main);
+}
+
+/* The sites: a search field with the count, then a list that scrolls. */
+.sites {
+  display: flex;
+  flex-direction: column;
+  border: 1px solid var(--line-card);
+  border-radius: 8px;
+  background: var(--bg-code);
+  overflow: hidden;
+}
+
+.head {
+  display: flex;
+  align-items: center;
+  border-bottom: 1px solid var(--line-soft);
+}
+
+.search {
+  composes: ui main from "../type.module.css";
+  flex: 1;
+  height: 34px;
+  padding: 0 10px;
+  border: none;
+  outline: none;
+  background: transparent;
+}
+
+.count {
+  composes: meta quiet from "../type.module.css";
+  flex: none;
+  padding: 0 10px;
+}
+
+.list {
+  display: flex;
+  flex-direction: column;
+  max-height: 280px;
+  padding: 4px;
+  overflow-y: auto;
+}
+
+.site {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 30px;
+  padding: 0 8px;
+  border-radius: 6px;
+}
+
+.site:hover {
+  background: color-mix(in srgb, var(--bg-control) 60%, transparent);
+}
+
+.siteNever {
+  composes: site;
+  opacity: 0.5;
+}
+
+.siteName {
+  composes: ui main cut from "../type.module.css";
+  flex: 1;
+}
+
+/* Why a site is unticked at first, like Email or Money. */
+.why {
+  composes: meta from "../type.module.css";
+  flex: none;
+  padding: 0 6px;
+  border-radius: 4px;
+  background: color-mix(in srgb, var(--status-waiting) 16%, transparent);
+  color: var(--status-waiting);
+}
+
+.never {
+  composes: meta quiet from "../type.module.css";
+  flex: none;
+}
+
+.cookies {
+  composes: meta quiet from "../type.module.css";
+  flex: none;
+}
+
+.remove {
+  composes: meta main from "../type.module.css";
+  flex: none;
+  height: 24px;
+  padding: 0 8px;
+  border: none;
+  border-radius: 6px;
+  background: var(--bg-control);
+  cursor: pointer;
+}
+
+.remove:hover {
+  background: var(--line-card);
+}
+
+.quiet {
+  composes: meta quiet from "../type.module.css";
+  margin: 0;
+  padding: 6px 8px;
+}

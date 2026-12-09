@@ -118,6 +118,10 @@ export const ArtifactName = z.string().regex(/^[a-z0-9][a-z0-9-]{0,79}$/, 'Lower
 export const ArtifactKind = z.enum(['html', 'markdown'])
 export type ArtifactKind = z.infer<typeof ArtifactKind>
 
+/** A command that an agent runs in the background, with what it said it does, and since when it runs. */
+export const Job = z.object({ id: z.string(), title: z.string(), since: z.int() })
+export type Job = z.infer<typeof Job>
+
 export const AgentEvent = z.discriminatedUnion('type', [
   // The account has taken up the conversation, a new one or one that another account has started.
   z.object({ type: z.literal('session.started'), nativeSessionId: z.string() }),
@@ -138,6 +142,10 @@ export const AgentEvent = z.discriminatedUnion('type', [
   }),
   // The agent has taken in a message that the user wrote while it worked (`message.added`).
   z.object({ type: z.literal('message.read'), id: z.string() }),
+  // What the agent runs in the background now, like a long render or a watcher for what the user does outside Vecdo,
+  // newest last; empty when nothing runs any more. `waiting`: the agent has ended its answer, and the turn waits for
+  // these, because the agent goes on when one of them ends.
+  z.object({ type: z.literal('jobs'), jobs: z.array(Job), waiting: z.boolean() }),
   z.object({ type: z.literal('turn.finished') }),
   z.object({ type: z.literal('turn.failed'), reason: FailureReason, message: z.string() }),
 ])
@@ -451,6 +459,13 @@ export function goesOnAt(until: number | null, now = Date.now()): string {
   const day = new Date(until).toDateString() === new Date(now).toDateString()
   const when = day ? time : `${new Date(until).toLocaleDateString([], { weekday: 'long' })} at ${time}`
   return `It goes on by itself ${day ? 'at ' : 'on '}${when}, when the limit resets.`
+}
+
+/** The words of a turn that waits for what its agent runs in the background (`jobs`), the same in every client. */
+export function waitingFor(jobs: Job[]): string {
+  const [only] = jobs
+  if (jobs.length === 1 && only) return `Waiting for a job it started: ${only.title}. It goes on when the job ends.`
+  return `Waiting for ${jobs.length} jobs it started: ${jobs.map(({ title }) => title).join(', ')}. It goes on when one ends.`
 }
 
 /** What is left for a model, from 0 to 100. The fullest period decides. */
@@ -1338,6 +1353,73 @@ export type Check = z.infer<typeof Check>
 export const ProjectChecks = z.object({ checks: z.array(Check), automatic: z.boolean() })
 export type ProjectChecks = z.infer<typeof ProjectChecks>
 
+// ---- The browser of the app ----
+
+/** Pages of the web, and the empty page: what the browser of the app opens. Never files, scripts or pages of the browser. */
+export function isWebPage(url: string): boolean {
+  if (url === 'about:blank') return true
+  try {
+    const { protocol } = new URL(url)
+    return protocol === 'http:' || protocol === 'https:'
+  } catch {
+    return false
+  }
+}
+
+const LOCAL_HOSTS = new Set(['localhost', '127.0.0.1', '[::1]', '0.0.0.0'])
+
+/** Whether a page runs on this computer, like the app of a task on localhost:3000. */
+export function isLocalPage(url: string): boolean {
+  try {
+    const { hostname } = new URL(url)
+    return LOCAL_HOSTS.has(hostname) || hostname.endsWith('.localhost')
+  } catch {
+    return false
+  }
+}
+
+/** An element of a page that `look` named, like `e12`. Agents point at elements with it. */
+const ElementRef = z.string().regex(/^e\d{1,6}$/, 'An element named by browser_look, like e12')
+
+/**
+ * What an agent does in the browser of its task, which the app runs in the page of the task: the one the user sees in
+ * the panel. `where` says the address before the engine lets an agent act on a site.
+ */
+export const BrowserCommand = z.discriminatedUnion('action', [
+  z.object({ action: z.literal('where') }),
+  z.object({ action: z.literal('open'), url: z.string().min(1).max(4_000) }),
+  /** The text of the page with its buttons, links and fields, each with a name like `e12`. */
+  z.object({ action: z.literal('look') }),
+  z.object({ action: z.literal('screenshot') }),
+  z.object({ action: z.literal('click'), ref: ElementRef }),
+  /** Types into a field in place of what it has. Never into a password or a code: the user signs in themselves. */
+  z.object({ action: z.literal('type'), ref: ElementRef, text: z.string().max(20_000), submit: z.boolean() }),
+  /** A key, like Enter, Escape, Tab or ArrowDown, to the element that has the focus. */
+  z.object({ action: z.literal('press'), key: z.string().min(1).max(40) }),
+  z.object({ action: z.literal('scroll'), ref: ElementRef.nullable(), down: z.boolean() }),
+  z.object({ action: z.literal('history'), to: z.enum(['back', 'forward', 'reload']) }),
+  /** What the console of the page said, and the requests that failed. */
+  z.object({ action: z.literal('logs') }),
+  /** JavaScript in the page, like to read the state of the app. Its result as JSON. */
+  z.object({ action: z.literal('run'), script: z.string().min(1).max(20_000) }),
+  /** Until the page shows `text`, or `seconds` pass. */
+  z.object({ action: z.literal('wait'), text: z.string().max(200).nullable(), seconds: z.number().min(0).max(30) }),
+])
+export type BrowserCommand = z.infer<typeof BrowserCommand>
+
+/** What the app answers. `picture` is a screenshot, as base64. */
+export const BrowserReply = z.discriminatedUnion('ok', [
+  z.object({
+    ok: z.literal(true),
+    url: z.string(),
+    title: z.string(),
+    text: z.string().max(200_000),
+    picture: z.object({ mediaType: z.string(), data: z.string() }).nullable(),
+  }),
+  z.object({ ok: z.literal(false), error: z.string().max(2_000) }),
+])
+export type BrowserReply = z.infer<typeof BrowserReply>
+
 /** Written by the engine to `engine.json` in its data folder. Readable by the owner only. */
 export const EngineInfo = z.object({
   url: z.string(),
@@ -1622,6 +1704,12 @@ export const methods = {
     params: z.object({ id: Id, workspaceId: Id, cols: TerminalSize, rows: TerminalSize }),
     result: z.object({ output: z.string() }),
   },
+  /**
+   * This client shows the pages of the browser of the tasks, like the desktop app: the engine sends it what agents do in
+   * them as `browser.command`, and it answers each with `browser.result`. The last client that says so does it.
+   */
+  'browser.host': { params: z.object({}), result: z.object({}) },
+  'browser.result': { params: z.object({ id: Id, reply: BrowserReply }), result: z.object({}) },
   /** What the user types, keys like ctrl+c as their characters. */
   'terminal.write': { params: z.object({ id: Id, data: z.string().min(1).max(100_000) }), result: z.object({}) },
   'terminal.resize': { params: z.object({ id: Id, cols: TerminalSize, rows: TerminalSize }), result: z.object({}) },
@@ -1839,6 +1927,8 @@ export const ServerMessage = z.discriminatedUnion('type', [
   z.object({ type: z.literal('terminal.output'), id: Id, data: z.string() }),
   /** The shell of a terminal has ended. `exitCode` is `null` when it was closed with `terminal.close` or a signal ended it. */
   z.object({ type: z.literal('terminal.exited'), id: Id, exitCode: z.int().nullable() }),
+  /** For the client that hosts the browser: what an agent does in the page of a task. `tab` is the id of the task. */
+  z.object({ type: z.literal('browser.command'), id: Id, tab: Id, command: BrowserCommand }),
 ])
 export type ServerMessage = z.infer<typeof ServerMessage>
 

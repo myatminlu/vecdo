@@ -168,6 +168,17 @@ export class Decisions {
   }
 
   /**
+   * Asks before an agent uses a site in the browser of its task, which has the sign-ins of the user: once, for the task,
+   * or for good in the project. `detail` says what it wants to do there first.
+   */
+  allowSite(turn: Turn, site: string, detail: string): Promise<Permission> {
+    const title = `Use ${site} in the browser`
+    const isSame = (earlier: Decision) => earlier.category === 'tool' && earlier.title === title
+    const covers = `everything agents do on ${site} in the browser`
+    return this.#allow(turn, { category: 'tool', title, detail, about: null }, null, isSame, '', null, covers)
+  }
+
+  /**
    * Asks before a command that the data guard blocked runs outside it: once, or with Full access for the whole project
    * from now on. Only the user answers it, like every permission, never the Decider or the time.
    */
@@ -212,6 +223,8 @@ export class Decisions {
     isSame: (earlier: Decision) => boolean,
     afterRefusal: string,
     extra: { label: string; description: string; chosen: () => void } | null = null,
+    /** What "Always" allows, in words, when it is not the rule or one tool, like a site of the browser. */
+    covering: string | null = null,
   ): Promise<Permission> {
     const before = this.#store.listDecisions({ status: 'answered', chatId: turn.chatId })
     if (before.some((d) => isSame(d) && d.answer === PERMISSION.forTask)) return { allowed: true }
@@ -251,7 +264,7 @@ export class Decisions {
       .filter((d) => isSame(d) && (d.answer === PERMISSION.once || d.answer === PERMISSION.forTask))
       .filter((d) => this.#store.projectOf(d.chatId) === projectId).length
     const suggested = canAlways && times >= SUGGEST_AFTER
-    const covers = rule === null ? 'this tool' : rule
+    const covers = covering ?? (rule === null ? 'this tool' : rule)
     const options: DecisionOption[] = Object.values(PERMISSION)
       .filter((label) => label !== PERMISSION.everything && (canAlways || label !== PERMISSION.always))
       .map((label) =>

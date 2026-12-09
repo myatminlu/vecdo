@@ -1,5 +1,26 @@
+import type { BrowserCommand, BrowserReply } from '@vecdo/protocol'
 import type { ThemeChoice } from './appearance.ts'
 import type { Bounds, BrowserAction, BrowserState, PressedKey } from './browser.ts'
+import type { ImportedSite, ImportProfile, ImportResult, ImportSite } from './cookies.ts'
+
+/**
+ * The sign-ins of the user's own browsers, brought into the browser of Vecdo site by site. On a Mac for now; elsewhere
+ * `available` is false.
+ */
+export interface ImportBridge {
+  available: boolean
+  /** The profiles of Chrome, Brave, Edge, Arc, Vivaldi and Chromium on this computer. */
+  profiles(): Promise<ImportProfile[]>
+  /** The sites of a profile, with how many cookies each has. No value is read yet. */
+  sites(profile: string): Promise<ImportSite[]>
+  /** Brings in the cookies of `sites`, after macOS has asked the user for the key of the browser. */
+  run(profile: string, sites: string[]): Promise<ImportResult>
+  /** The sites that came in so far. */
+  imported(): Promise<ImportedSite[]>
+  /** Takes the cookies of a site out of the browser of Vecdo. */
+  remove(site: string): Promise<void>
+}
+
 import type { Note, NoteResponse } from './notes.ts'
 
 /**
@@ -23,6 +44,9 @@ export interface BrowserBridge {
   keep(tabs: string[]): void
   /** Forgets the cookies, sign-ins and caches of every site in the browser. */
   clear(): Promise<void>
+  /** Does what an agent asked in the page of `tab`, which is made first when it opens an address. */
+  run(tab: string, command: BrowserCommand): Promise<BrowserReply>
+  imports: ImportBridge
   /** What a page shows, whenever it changes. Gives what stops listening. */
   onState(listener: (tab: string, state: BrowserState) => void): () => void
   /** A key of the app, like ⌘K, that was pressed while a page had the keys. */
