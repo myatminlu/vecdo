@@ -218,7 +218,8 @@ export function AutomationsPage({
                       <RunMark state={how} />
                       <span className={run.nothing ? styles.whatQuiet : styles.what}>{run.automation.name}</span>
                       <span className={stateClass(how)}>{words}</span>
-                      <span className={styles.branch}>{workspace?.branch ?? ''}</span>
+                      {/* The branch of a run that found nothing new went with it. */}
+                      <span className={styles.branch}>{run.nothing ? '' : (workspace?.branch ?? '')}</span>
                       <span className={styles.time}>{runTime(run)}</span>
                     </button>
                   )

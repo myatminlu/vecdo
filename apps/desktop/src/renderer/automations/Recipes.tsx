@@ -47,7 +47,9 @@ export function Recipes({
           </span>
           <ol className={styles.steps}>
             {recipe.steps.map((step) => (
-              <li key={step}>{step}</li>
+              <li key={step} className={styles.step}>
+                {step}
+              </li>
             ))}
           </ol>
           <span className={styles.chips}>

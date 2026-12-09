@@ -31,8 +31,7 @@ async function setup(dataDir = join(temporaryFolder(), 'data'), clock = { now: a
     run(input) {
       told.push(input.text)
       inputs.push(input)
-      // The note in front of the words, so that the echo agent reads "ask" at the start of them.
-      return echo.run({ ...input, text: input.text.replace(/^\([\s\S]*?\)\n\n/, '') })
+      return echo.run(input)
     },
   }
   const gh = temporaryFolder()

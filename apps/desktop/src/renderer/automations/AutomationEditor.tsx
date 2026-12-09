@@ -557,7 +557,8 @@ export function AutomationEditor({
                     >
                       {words}
                     </span>
-                    <span className={styles.branch}>{workspace?.branch ?? ''}</span>
+                    {/* The branch of a run that found nothing new went with it. */}
+                    <span className={styles.branch}>{run.nothing ? '' : (workspace?.branch ?? '')}</span>
                   </button>
                 )
               })}

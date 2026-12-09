@@ -89,13 +89,13 @@
   counter-reset: step;
 }
 
-.steps li {
+.step {
   composes: meta soft from "../type.module.css";
   display: flex;
   gap: 7px;
 }
 
-.steps li::before {
+.step::before {
   counter-increment: step;
   content: counter(step);
   flex: none;

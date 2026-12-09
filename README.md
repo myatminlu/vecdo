@@ -149,8 +149,18 @@ The first three are on at first, and in Settings › General or with `vecdo nons
 
 ## Automations
 
-An automation is a task that Vecdo starts by itself at the times you set, like checking the dependencies every weekday at 9:00 or writing the release notes every Monday. Make one in **Automations** in the sidebar: what to do, in which folder and from which branch, with which login and model, and on which days and at which times, in the time of your computer. Each run is a new task with its own history, marked with a clock in the sidebar. It asks before it pushes to other branches, merges, publishes or deploys, like any task, and the Decider answers for you only when you turned it on. You get a notification when a run is done, stops or needs you.
+An automation is a task that Vecdo starts by itself at the times you set, like sorting your email every weekday at 8:00, a brief of what happened before you start, or updating the dependencies every Monday. Make one in **Automations** in the sidebar, from a recipe or empty: what to do, in which folder and from which branch, with which login and model, and on which days and at which times, in the time of your computer. Each run is a new task with its own history, marked with a clock in the sidebar. You get a notification when a run is done, stops or needs you.
 
+What each run may do, you choose:
+
+- **Report** only reads. Its answer is in its chat. Commands and tools that change something are refused without a question, also in a project with Full access.
+- **Ask first** works like any task: it asks before it pushes, merges, publishes, deploys, sends or creates something, and the Decider answers for you only when you turned it on.
+- **Change code** works on one branch of its own, like `vecdo/auto/dependency-check`, which all its runs share, with one draft pull request that each run updates until you merge it. Pushing that branch and keeping its pull request need no question; the rest is asked. When its work is merged, or GitHub says that its pull request was merged or closed, the next run starts the branch again from the newest main. The task of the run before gives the branch to the next one and is archived, with all it had.
+
+Work without code, like your email or a brief, goes in **Everyday**, a folder without git that Vecdo makes the first time.
+
+- A run that found nothing new, like no new email, says so, and Vecdo puts it away at once, with its branch when that has nothing of its own. Of each automation the newest five tasks stay; older ones are archived, unless they work, wait for you or you wrote in them.
+- The runs of an automation keep notes for each other, like the email that still waits for an answer, and read what you answered in its runs before. Both are on its page, where you can change the notes.
 - A time that passed while your computer slept or Vecdo did not run is run once when it is back, several of them as one.
 - When a time comes while the run before still works or waits for you, it is skipped, and the page of the automation says why.
 - At a limit a run waits for the reset like any task, and goes on with another account only when you turned that on.
@@ -159,7 +169,7 @@ An automation is a task that Vecdo starts by itself at the times you set, like c
 - They run while Vecdo runs, also without the app and on Linux. Turn on "Start when you log in" in Settings › General, so that they run after a restart too.
 
 ```bash
-vecdo automations                         # each with its next time and how its last run went
+vecdo automations                         # each with what it may do, its next time and how its last run went
 vecdo automations run "Dependency check"  # now, also while it is off
 vecdo automations off 1                   # its times start nothing. On: they do again, from now
 ```

@@ -76,7 +76,9 @@ export function AutomationNotes({ client, automation }: { client: EngineClient; 
           <span className={styles.hint}>What you decided in its runs, which they follow:</span>
           <ul className={styles.decided}>
             {decided.map((line) => (
-              <li key={line}>{line}</li>
+              <li key={line} className={styles.decidedLine}>
+                {line}
+              </li>
             ))}
           </ul>
         </>
