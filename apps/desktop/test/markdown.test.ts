@@ -82,3 +82,8 @@ test('the status at the end of an answer is a checklist, with Reply on what the 
   expect(drawn('Done.\n\n```vecdo-status\n{"done": {"items": ["Lo')).toContain('Writing where the task stands')
   expect(drawn('```vecdo-status\n{"name": "x"}\n```')).toContain('&quot;name&quot;')
 })
+
+test('a text of an agent is only read again when it changes, not for every letter typed in a long chat', () => {
+  // A chat of 7,000 events took 70 ms for each letter typed, most of it reading the Markdown of every answer again.
+  expect((Markdown as unknown as { $$typeof: symbol }).$$typeof).toBe(Symbol.for('react.memo'))
+})
