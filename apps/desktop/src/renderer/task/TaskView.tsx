@@ -292,17 +292,23 @@ export function TaskView({
   }, [])
 
   const readAttachment = useCallback((id: string) => client.request('attachment.read', { id }), [client])
-  // Where the files and folders are that the chat names, asked of the engine together and kept for the task. Each time
-  // the task may have changed its files, what was not there is looked for again.
+  // Where the files and folders are that the chat names, asked of the engine together and kept for the task, from the
+  // first drawing of another task on. Each time the task may have changed its files, what was not there is looked for
+  // again.
   const asking = useRef(client)
   asking.current = client
-  const [locator, setLocator] = useState<Locator | null>(null)
-  useEffect(() => {
-    const id = task.workspace.id
-    setLocator(new Locator((paths) => asking.current.request('workspace.locate', { id, paths })))
-  }, [task.workspace.id])
+  const lastLocator = useRef<{ id: string; locator: Locator } | null>(null)
   // biome-ignore lint/correctness/useExhaustiveDependencies: `version` is what makes it look again
-  useEffect(() => setLocator((now) => now?.next() ?? null), [version])
+  const locator = useMemo(() => {
+    const id = task.workspace.id
+    const last = lastLocator.current
+    const next =
+      last?.id === id
+        ? last.locator.next()
+        : new Locator((paths) => asking.current.request('workspace.locate', { id, paths }))
+    lastLocator.current = { id, locator: next }
+    return next
+  }, [task.workspace.id, version])
   const readArtifact = useCallback(
     (name: string) => client.request('artifact.read', { projectId: task.workspace.projectId, name }),
     [client, task.workspace.projectId],

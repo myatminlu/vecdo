@@ -173,12 +173,13 @@ export function Viewer({
     )
   else if (kind === 'text') shown = <pre className={styles.text}>{textOf(content.data)}</pre>
   else {
-    // One main action: open it in its app, else show the original, else save a copy.
+    // One main action, as the design draws it: open it in its app, else show the original, else save a copy. One more
+    // beside it: the original after its app, else a copy. The bar at the top has Show in Finder as well.
     const buttons = [
-      ...(opener && ready ? [{ name: `Open in ${opener}`, act: openInApp }] : []),
+      ...(opener !== null && ready ? [{ name: opener ? `Open in ${opener}` : 'Open', act: openInApp }] : []),
       ...(origin ? [{ name: origin.label, act: origin.reveal }] : []),
       ...(ready ? [{ name: 'Save a copy', act: save }] : []),
-    ]
+    ].slice(0, 2)
     shown = (
       <div className={styles.other}>
         <Icon src={iconFile} size={26} />
@@ -243,9 +244,9 @@ export function Viewer({
               Copy
             </button>
           )}
-          {kind !== 'other' && ready && opener && (
+          {kind !== 'other' && ready && opener !== null && (
             <button type="button" className={styles.tool} onClick={openInApp}>
-              Open in {opener}
+              {opener ? `Open in ${opener}` : 'Open'}
             </button>
           )}
           {origin && (
@@ -287,8 +288,9 @@ export function Viewer({
 }
 
 /**
- * The name of the app that opens a file of this name, like Pages, for "Open in Pages". `null` for a kind that Vecdo does
- * not open, because it could run something, for one that no app opens, and while it is asked.
+ * The name of the app that opens a file of this name, like Pages, for "Open in Pages", `''` where the system does not
+ * name it. `null` for a kind that Vecdo does not open, because it could run something, for one that no app opens, and
+ * while it is asked.
  */
 function useOpener(name: string | null): string | null {
   const [opener, setOpener] = useState<string | null>(null)

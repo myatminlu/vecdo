@@ -89,7 +89,12 @@ function rowsOf(found: Located, links: ChatLinks): MenuRow[] {
   const reveal: MenuRow[] = bridge?.reveal
     ? [{ key: 'reveal', icon: iconFolderOpen, name: REVEAL_LABEL, onPick: () => void bridge?.reveal(disk) }]
     : []
-  const copy = { key: 'copy', icon: iconCopy, name: 'Copy path', onPick: () => navigator.clipboard.writeText(disk) }
+  const copy = {
+    key: 'copy',
+    icon: iconCopy,
+    name: 'Copy path',
+    onPick: () => void navigator.clipboard.writeText(disk),
+  }
   return [...inVecdo, ...reveal, copy]
 }
 

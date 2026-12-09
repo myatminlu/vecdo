@@ -243,11 +243,12 @@ const openers = new Map<string, Promise<string | null>>()
 /**
  * The name of the app that opens a file of this name on this computer, like Pages for report.docx, for "Open in Pages".
  * `null` for a kind that Vecdo does not open, because it could run something, and for one that no app opens. Only macOS
- * says it so far; elsewhere the viewer offers Show in folder and Save a copy.
+ * names the app so far; elsewhere `''`, and the system opens it with its own app.
  */
 ipcMain.handle('vecdo:opener', (_, name: unknown) => {
   const extension = typeof name === 'string' && opensSafely(name) ? extensionOf(name) : null
-  if (!extension || process.platform !== 'darwin') return null
+  if (!extension) return null
+  if (process.platform !== 'darwin') return ''
   const known = openers.get(extension)
   if (known) return known
   const asked = openerOf(extension)
