@@ -113,6 +113,8 @@ const ASK_BEFORE = { push: true, publish: true, branch: false }
 
 /** The key of the servers that the user removed, beside the settings, which `Settings` leaves out. */
 const REMOVED_MCP = 'removedMcpServers'
+/** Where the skills came from that Vecdo added, by their folder. */
+const SKILL_ORIGINS = 'skillOrigins'
 
 /** Events after which a chat looks different: another status, decision, account or fullness of the context window. */
 const CHANGES_CHAT = new Set<TurnEvent['type']>([
@@ -225,6 +227,26 @@ export class Store {
   removedMcpServers(): string[] {
     const row = this.#db.select().from(settings).where(eq(settings.key, REMOVED_MCP)).get()
     return Array.isArray(row?.value) ? row.value.filter((item): item is string => typeof item === 'string') : []
+  }
+
+  /** Where the skills came from that Vecdo added or wrote, by their folder. */
+  skillOrigins(): Record<string, { kind: 'git' | 'folder' | 'file' | 'written'; from: string; addedAt: number }> {
+    const row = this.#db.select().from(settings).where(eq(settings.key, SKILL_ORIGINS)).get()
+    return row?.value && typeof row.value === 'object' && !Array.isArray(row.value)
+      ? (row.value as ReturnType<Store['skillOrigins']>)
+      : {}
+  }
+
+  /** Remembers where a skill came from that Vecdo added, or forgets it when it is taken away. */
+  noteSkillOrigin(path: string, origin: ReturnType<Store['skillOrigins']>[string] | null): void {
+    const value = { ...this.skillOrigins() }
+    if (origin) value[path] = origin
+    else delete value[path]
+    this.#db
+      .insert(settings)
+      .values({ key: SKILL_ORIGINS, value })
+      .onConflictDoUpdate({ target: settings.key, set: { value } })
+      .run()
   }
 
   /** Remembers that the user removed a server of a CLI, or forgets it when they add it again. */

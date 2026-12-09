@@ -17,6 +17,7 @@ import {
   RequestError,
   type Result,
   type ServerMessage,
+  type Skill,
   searchWords,
 } from '@vecdo/protocol'
 import { type WebSocket, WebSocketServer } from 'ws'
@@ -31,6 +32,7 @@ import type { Importer } from './importer.ts'
 import type { McpServers } from './mcp-servers.ts'
 import type { Runner } from './runner.ts'
 import type { Service } from './service.ts'
+import type { SkillInstaller } from './skill-install.ts'
 import type { Skills } from './skills.ts'
 import type { StorageOfData } from './storage.ts'
 import type { Store } from './store.ts'
@@ -59,6 +61,7 @@ interface Parts {
   runner: Runner
   workspaces: Workspaces
   skills: Skills
+  installer: SkillInstaller
   mcp: McpServers
   importer: Importer
   terminals: Terminals
@@ -133,6 +136,7 @@ class Connection implements Viewer {
       runner,
       workspaces,
       skills,
+      installer,
       mcp,
       importer,
       terminals,
@@ -144,6 +148,16 @@ class Connection implements Viewer {
       finder,
     } = engine
     const { addAccount, changeAccount, removeAccount, separateAccount } = engine
+    /** The skills at these folders, as `skill.list` describes them, for every project or for one. */
+    const skillsAt = (paths: Set<string>, projectId?: string) => {
+      const roots = projectId
+        ? [store.getProject(projectId).path]
+        : [null, ...store.listProjects().map(({ path }) => path)]
+      const found = new Map<string, Skill>()
+      for (const root of roots)
+        for (const skill of skills.list(root)) if (paths.has(skill.path)) found.set(skill.path, skill)
+      return [...found.values()]
+    }
     this.#socket = socket
     this.#store = store
     this.#handlers = {
@@ -268,6 +282,28 @@ class Connection implements Viewer {
       'checks.get': ({ projectId }) => runner.checks(projectId),
       'checks.set': ({ projectId, checks }) => runner.setChecks(projectId, checks),
       'skill.list': ({ projectId }) => skills.list(projectId ? store.getProject(projectId).path : null),
+      'skill.look': ({ id, source, projectId }) => installer.look(id, source, projectId),
+      'skill.add': async ({ id, names, projectId, copy }) => {
+        const added = new Set(await installer.add(id, names, projectId, copy))
+        return skillsAt(added, projectId)
+      },
+      'skill.write': ({ name, description, body, projectId }) => {
+        const path = installer.write(name, description, body, projectId)
+        const [skill] = skillsAt(new Set([path]), projectId)
+        if (!skill) throw new RequestError('internal', `The skill ${name} was written, but cannot be read`)
+        return skill
+      },
+      'skill.read': ({ path }) => installer.read(path),
+      'skill.remove': async ({ path }) => {
+        await installer.remove(path)
+        return {}
+      },
+      'skill.update': async ({ path }) => {
+        const updated = await installer.update(path)
+        const [skill] = skillsAt(new Set([path]))
+        if (!skill) throw new RequestError('internal', 'The skill was updated, but cannot be read')
+        return { updated, skill }
+      },
       'service.get': () => service.get(),
       'service.set': ({ on }) => service.set(on),
       'mcp.list': () => mcp.list(),
