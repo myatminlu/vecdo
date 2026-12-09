@@ -1,0 +1,112 @@
+{
+  "brand": {
+    "glow": {
+      "value": "#FFB25E",
+      "use": "Top of the V on dark"
+    },
+    "ember": {
+      "value": "#FF6A2B",
+      "use": "Middle, and the brand colour"
+    },
+    "deep": {
+      "value": "#E2391A",
+      "use": "Bottom of the V on dark"
+    }
+  },
+  "brand-on-light": {
+    "amber": {
+      "value": "#F28C3C",
+      "use": "Top of the V on light"
+    },
+    "burnt": {
+      "value": "#D9481A",
+      "use": "Middle on light"
+    },
+    "rust": {
+      "value": "#B5300F",
+      "use": "Bottom on light"
+    }
+  },
+  "neutral": {
+    "ink": {
+      "value": "#0C0C0E",
+      "use": "Main background"
+    },
+    "panel": {
+      "value": "#101012",
+      "use": "Panels"
+    },
+    "raised": {
+      "value": "#17171A",
+      "use": "Cards"
+    },
+    "control": {
+      "value": "#202024",
+      "use": "Controls"
+    },
+    "line": {
+      "value": "#2A2A30",
+      "use": "Lines, borders"
+    },
+    "quiet": {
+      "value": "#8E8E98",
+      "use": "Quiet text"
+    },
+    "soft": {
+      "value": "#B4B4BD",
+      "use": "Soft text"
+    },
+    "snow": {
+      "value": "#EDEDF0",
+      "use": "Main text"
+    },
+    "paper": {
+      "value": "#F6F5F2",
+      "use": "Light backgrounds"
+    },
+    "white": {
+      "value": "#FFFFFF",
+      "use": "Print, documents"
+    }
+  },
+  "icon": {
+    "char": {
+      "value": "#26211F"
+    },
+    "coal": {
+      "value": "#0B0A09"
+    }
+  },
+  "status": {
+    "waiting": {
+      "value": "#F2A33A",
+      "use": "Waits for you"
+    },
+    "running": {
+      "value": "#7FA7F8",
+      "use": "Works"
+    },
+    "done": {
+      "value": "#4CC38A",
+      "use": "Finished"
+    },
+    "danger": {
+      "value": "#F2716B",
+      "use": "Failed, deletes"
+    }
+  },
+  "tint": {
+    "ember-6": {
+      "value": "#1B1210",
+      "use": "Ember at 6 % on Ink"
+    },
+    "ember-13": {
+      "value": "#2C1812",
+      "use": "Ember at 13 % on Ink"
+    },
+    "ember-24": {
+      "value": "#462315",
+      "use": "Ember at 24 % on Ink"
+    }
+  }
+}
