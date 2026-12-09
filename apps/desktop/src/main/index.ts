@@ -1,16 +1,28 @@
+// First: a build for the test of updates has a data folder of its own.
+import './test-home.ts'
 import { execFile, execFileSync } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
 import { existsSync, mkdtempSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { delimiter, isAbsolute, join, normalize } from 'node:path'
 import { OtherVersion, openEngine, readInfo } from '@vecdo/engine/launch'
-import { app, BrowserWindow, dialog, ipcMain, Notification, protocol, shell } from 'electron'
+import { app, autoUpdater, BrowserWindow, dialog, ipcMain, Notification, protocol, shell } from 'electron'
 import { boundsOf, isBrowserAction, isBrowserTab } from '../shared/browser.ts'
 import { fileNameOf, opensSafely, shownPath } from '../shared/files.ts'
 import type { Note } from '../shared/notes.ts'
 import { PAGE_POLICY, PAGE_SCHEME, PAGES_KEPT, SHOWN_TYPES } from '../shared/page.ts'
 import { lidAwakeScript, sleepDisabledIn } from '../shared/power.ts'
+import type { RestartWhen } from '../shared/updates.ts'
 import { Browsers, clearBrowsingData, keepBrowsingData, setUpBrowserSession, withPages } from './browser.ts'
+import {
+  checkForUpdate,
+  closeUpdatedNote,
+  lookForUpdates,
+  onUpdateStatus,
+  restartForUpdate,
+  startUpdates,
+  updateStatus,
+} from './updates.ts'
 
 // The desktop app is one window. It is a client of the engine, like the terminal command, and both share one engine.
 
@@ -332,6 +344,24 @@ app.on('before-quit', () => {
   quitting = true
   void keepBrowsingData()
 })
+// A restart into a new version closes the windows before the app hears before-quit.
+autoUpdater.on('before-quit-for-update', () => {
+  quitting = true
+})
+
+// The updates of Vecdo itself (updates.ts), for the window.
+ipcMain.handle('vecdo:update-status', () => updateStatus())
+ipcMain.on('vecdo:update-check', () => checkForUpdate())
+ipcMain.on('vecdo:update-auto', (_, on: unknown) => {
+  if (typeof on === 'boolean') lookForUpdates(on)
+})
+ipcMain.handle('vecdo:update-restart', (_, when: unknown) =>
+  restartForUpdate(when === 'now' || when === 'idle' ? (when as RestartWhen) : 'ask'),
+)
+ipcMain.on('vecdo:update-close-note', () => closeUpdatedNote())
+onUpdateStatus((status) => {
+  for (const window of BrowserWindow.getAllWindows()) window.webContents.send('vecdo:update-status', status)
+})
 
 /** While Vecdo is developed, the Dock shows its icon too, not Electron's; the packaged app has it in its bundle. */
 function devIcon(): void {
@@ -343,6 +373,8 @@ void app.whenReady().then(() => {
   devIcon()
   setUpBrowserSession(`${app.getName()}/${app.getVersion()}`)
   createWindow()
+  // Not while a screen is captured, which ends at once.
+  if (!CAPTURE) startUpdates()
 })
 app.on('activate', () => {
   const [window] = BrowserWindow.getAllWindows()

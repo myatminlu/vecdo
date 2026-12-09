@@ -1,5 +1,5 @@
 import { ago, type Chat, type Project } from '@vecdo/protocol'
-import { useRef, useState } from 'react'
+import { type ReactNode, useRef, useState } from 'react'
 import logo from '../../../../../docs/brand/logo/svg/vecdo-logo-horizontal-on-dark.svg'
 import dotWaiting from '../assets/dot-waiting.svg'
 import iconChart from '../assets/icon-chart.svg'
@@ -97,6 +97,7 @@ export function Sidebar({
   taskActions,
   projectActions,
   onShowProject,
+  notice,
 }: {
   data: EngineData
   tasks: Task[]
@@ -114,6 +115,8 @@ export function Sidebar({
   projectActions: (project: Project, tasks: number) => MenuRow[]
   /** Shows a hidden project in the sidebar again. */
   onShowProject: (projectId: string) => void
+  /** A card above Settings, like a new version of Vecdo that is ready. */
+  notice?: ReactNode
 }) {
   const [closed, setClosed] = useState(readClosed)
   const [projectsOpen, setProjectsOpen] = useState(true)
@@ -406,6 +409,7 @@ export function Sidebar({
         </section>
       </div>
 
+      {notice}
       <div className={styles.footer}>
         <button
           type="button"
