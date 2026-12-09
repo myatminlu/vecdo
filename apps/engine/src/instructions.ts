@@ -1,5 +1,6 @@
 import type { About, AutomationMode, Check, Turn, TurnEvent } from '@vecdo/protocol'
 import { type ProjectAccess, STATUS_FENCE } from '@vecdo/protocol'
+import type { FigmaApp } from './mcp-servers.ts'
 
 // What the engine says to agents. It is together in one file, because these texts refer to each other.
 
@@ -232,15 +233,65 @@ ${read.map((repository) => `- ${named(repository)}`).join('\n')}`,
     .join('\n\n')
 }
 
+/** What a turn knows of the servers that let only certain apps sign in, like Figma, for its login. */
+export interface SignIns {
+  /** Those to which the login of the turn has not signed in, as its CLI said. Only the user can sign in. */
+  signedOut: string[]
+  /** Those its CLI cannot use at all, like Figma for Antigravity. */
+  lockedOut: string[]
+  login: string
+  cli: string
+  /** Whether one of them is Figma, whose desktop app has a server of its own. */
+  figma: boolean
+  figmaApp: FigmaApp
+}
+
 /**
- * Servers that let only certain apps sign in, like Figma, to which the login of the turn has not signed in, as its CLI
- * said. Each login signs in to them by itself, which only the user can do.
+ * The servers that let only certain apps sign in, like Figma, that the login of the turn cannot use now: where the user
+ * signs in, and what reads designs without a sign-in, so that the agent does not try the website instead.
  */
-export function aboutSignIns(servers: string[], login: string): string {
-  if (servers.length === 0) return ''
-  const names = servers.join(' and ')
-  return `\n\n# Sign-ins
-The login of this task, ${login}, has not signed in to ${names} yet, so ${servers.length === 1 ? 'its tools are' : 'their tools are'} missing. ${servers.length === 1 ? 'It lets' : 'They let'} only certain apps sign in, so each login of the user signs in by itself, and only the user can do that. When the task needs ${names}, call sign_in of ${HUB} with its name: the user signs in from the chat, and you go on with its tools. Do not try to reach it through its website in the browser instead: that needs a sign-in of its own, which only the user can do there.`
+export function aboutSignIns({ signedOut, lockedOut, login, cli, figma, figmaApp }: SignIns): string {
+  const parts: string[] = []
+  if (signedOut.length > 0) {
+    const names = signedOut.join(' and ')
+    const one = signedOut.length === 1
+    parts.push(
+      `The login of this task, ${login}, has not signed in to ${names} yet, so ${one ? 'its tools are' : 'their tools are'} missing. ${one ? 'It lets' : 'They let'} only certain apps sign in, so each login of the user signs in by itself, and only the user can do that. When the task needs ${names}, call sign_in of ${HUB} with its name: the user signs in from the chat, and you go on with its tools.`,
+    )
+    if (figma && figmaApp.name && figmaApp.answers === true)
+      parts.push(
+        `To only read a design, try the tools of ${figmaApp.name} first: they read from the Figma app on this computer, without a sign-in, while it is open.`,
+      )
+  }
+  if (lockedOut.length > 0) {
+    const names = lockedOut.join(' and ')
+    parts.push(
+      `${names} ${lockedOut.length === 1 ? 'lets' : 'let'} only certain apps sign in, and ${cli} is not one of them, so ${lockedOut.length === 1 ? 'its tools are' : 'their tools are'} missing here.`,
+      (figma && figmaAppSays(figmaApp)) ||
+        'When the task needs them, say in your final answer that a task of Claude Code or Codex can do it.',
+    )
+  }
+  if (parts.length === 0) return ''
+  parts.push(
+    'Do not try to reach these through their website in the browser instead: that needs a sign-in of its own, which only the user can do there.',
+  )
+  return `\n\n# Sign-ins\n${parts.join(' ')}`
+}
+
+/**
+ * What an agent that cannot use Figma's own server is told about the server of the Figma app, which reads designs without
+ * a sign-in: to use it, that the app has to be open, or that the user can add it. `null` when there is nothing to say.
+ */
+export function figmaAppSays({ name, answers, installed }: FigmaApp): string | null {
+  if (name && answers === true)
+    return `To read designs, use the tools of ${name}, the server of the Figma app on this computer: they need no sign-in, and read from the app while it is open.`
+  if (name && answers === false)
+    return `${name}, the server of the Figma app on this computer, reads designs without a sign-in, but it does not answer now: the Figma app has to be open, with the desktop MCP server of Dev Mode on. When the task needs a design, ask the user to open it.`
+  if (name)
+    return `${name}, the server of the Figma app on this computer, reads designs without a sign-in while the app is open.`
+  if (installed)
+    return 'The Figma app is on this computer: its own server, figma-desktop, reads designs without a sign-in, once the user adds it in Settings › MCP and skills. When the task needs a design, ask them to.'
+  return null
 }
 
 const aboutFolder = (folder: string) => `# A folder without git
