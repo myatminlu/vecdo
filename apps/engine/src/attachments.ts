@@ -7,6 +7,7 @@ import {
   type AttachmentUpload,
   MESSAGE_ATTACHMENT_BYTES,
   RequestError,
+  type TextChip,
 } from '@vecdo/protocol'
 
 /** A file of a message as the engine keeps it: where an agent reads it. */
@@ -132,3 +133,32 @@ const safeName = (name: string) =>
     .replace(/[\0/\\]/g, '_')
     .replace(/^\.+/, '')
     .slice(0, 200) || 'file'
+
+/**
+ * The chips of a message that hold, which clients draw in its words: of its own files and folders, inside its words,
+ * and none over another, in order. A folder is named by the path it came with, and kept with the path the engine found.
+ */
+export function textChips(
+  text: string,
+  chips: TextChip[],
+  attachments: string[],
+  folders: { given: string; path: string }[],
+): TextChip[] {
+  const held: TextChip[] = []
+  let end = 0
+  for (const chip of chips.toSorted((a, b) => a.at - b.at)) {
+    if (chip.at < end || chip.at + chip.length > text.length) continue
+    if ((chip.attachment === undefined) === (chip.folder === undefined)) continue
+    const { at, length } = chip
+    if (chip.attachment !== undefined) {
+      if (!attachments.includes(chip.attachment)) continue
+      held.push({ at, length, attachment: chip.attachment })
+    } else {
+      const folder = folders.find(({ given }) => given === chip.folder)?.path
+      if (!folder) continue
+      held.push({ at, length, folder })
+    }
+    end = at + length
+  }
+  return held
+}

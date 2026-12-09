@@ -1,24 +1,90 @@
-import { type Account, type Chat, LOW_LEFT, type Settings, type SharedFolder } from '@vecdo/protocol'
-import { type KeyboardEvent, useEffect, useLayoutEffect, useRef, useState } from 'react'
+import {
+  type Account,
+  type Chat,
+  LOW_LEFT,
+  MESSAGE_ATTACHMENT_BYTES,
+  type Settings,
+  type SharedFolder,
+} from '@vecdo/protocol'
+import { type KeyboardEvent, useEffect, useRef, useState } from 'react'
 import iconArrowUp from '../assets/icon-arrow-up.svg'
 import iconChevronDown from '../assets/icon-chevron-down.svg'
 import iconRemove from '../assets/icon-close-12.svg'
+import iconCopy from '../assets/icon-copy.svg'
 import iconFile from '../assets/icon-file-14.svg'
 import iconFolder from '../assets/icon-folder-14.svg'
+import iconFolderOpen from '../assets/icon-folder-open.svg'
 import iconPlus from '../assets/icon-plus-14.svg'
 import iconSkill from '../assets/icon-skills.svg'
 import iconCommand from '../assets/icon-terminal-14.svg'
 import { bridge } from '../engine.ts'
-import { Menu } from '../parts/Menu.tsx'
+import { Menu, type MenuRow } from '../parts/Menu.tsx'
 import { Icon, Tile } from '../parts/parts.tsx'
-import { type Draft, folderSummary, sizeOf } from './attachments.ts'
+import { Viewer } from '../parts/Viewer.tsx'
+import { REVEAL_LABEL } from '../task/places.tsx'
+import { draftsOf, folderSummary, sizeOf } from './attachments.ts'
+import chipStyles from './Chip.module.css'
 import styles from './Composer.module.css'
+import {
+  type Chip,
+  chipsIn,
+  flatOf,
+  type KeptFile,
+  keepFile,
+  keepFolder,
+  keptFile,
+  keptFolder,
+  type Part,
+  partsOf,
+  textOf,
+  thumbOf,
+} from './chips.ts'
 import { type Choice, pickModel, shownModels } from './choice.ts'
+import type { ChipLook, ChipShown } from './editor.ts'
 import { rememberedEffort } from './efforts.ts'
 import { LimitsMenu } from './LimitsMenu.tsx'
+import { type Added, type EditorHandle, MessageEditor, type Range } from './MessageEditor.tsx'
 import { ModelMenu } from './ModelMenu.tsx'
 import { inserted, type Suggestion, typedAt } from './mentions.ts'
 import type { Mentions } from './useMentions.ts'
+
+/** The classes of a chip in the words. */
+export const CHIP_LOOK: ChipLook = {
+  chip: chipStyles.chip ?? '',
+  file: chipStyles.chipFile ?? '',
+  folder: chipStyles.chipFolder ?? '',
+  icon: chipStyles.chipIcon ?? '',
+  picture: chipStyles.chipPicture ?? '',
+  name: chipStyles.chipName ?? '',
+  remove: chipStyles.chipRemove ?? '',
+  removable: chipStyles.removable ?? '',
+}
+
+/** What a chip says besides its name: the size of a file, what is in a folder. */
+function detailOf(chip: Chip): string | null {
+  if (chip.k === 'file') {
+    const kept = keptFile(chip.id)
+    return kept ? sizeOf(kept.size) : null
+  }
+  const kept = keptFolder(chip.path)
+  return kept ? `${folderSummary(kept)} · read where it is` : 'Read where it is'
+}
+
+/** What a chip of the composer shows besides its name. */
+const shownOf = (chip: Chip): ChipShown => ({
+  detail: detailOf(chip),
+  picture: chip.k === 'file' ? (keptFile(chip.id)?.thumb ?? null) : null,
+})
+
+/** At most this many files and folders go with one message, as the engine takes them. */
+const MOST_FILES = 10
+const MOST_FOLDERS = 10
+
+/** A path with the home folder as ~. */
+const homeShort = (path: string) => {
+  const home = bridge?.home?.replace(/\/$/, '')
+  return home && path.startsWith(`${home}/`) ? `~${path.slice(home.length)}` : path
+}
 
 /** The icon of each kind of row of "/" and "@". */
 const ROW_ICONS: Record<Suggestion['kind'], string> = {
@@ -109,17 +175,18 @@ export interface ComposerProps {
   limits?: Limits
   /** Reference chip: the lines of a file that the message is about, which can be removed. */
   reference?: { label: string; onRemove: () => void }
-  /** The files of the message: added with +, by pasting, or by dropping them on the composer. */
-  files?: { drafts: Draft[]; onAdd: (files: File[]) => void; onRemove: (id: string) => void }
   /**
-   * The folders of the message, which its agent reads where they are: added with + or by dropping them on the
-   * composer, as the owner chose on 2026-12-08.
+   * Files and folders as chips in the words, as the owner asked on 2026-12-10: added with +, by pasting or dropping
+   * them where the cursor is, and copied with the words from other composers. A folder is read where it is, as the
+   * owner chose on 2026-12-08. Without it, nothing can be added.
    */
-  folders?: {
-    list: SharedFolder[]
-    onAdd: (paths: string[]) => void
-    onRemove: (path: string) => void
-    onPick: () => void
+  chips?: {
+    /** What the engine says of a folder, which it checks first. */
+    describe: (path: string) => Promise<SharedFolder>
+    /** A file of a sent message, by its id, for a chip copied from the chat. */
+    readSent: (id: string) => Promise<{ name: string; mediaType: string; data: string }>
+    /** What went wrong, like a file larger than 10 MB, `null` once all went well. */
+    onProblem: (problem: string | null) => void
   }
   /** What "/" and "@" offer. Without it they are only letters. */
   mentions?: Mentions
@@ -149,13 +216,16 @@ export function Composer({
   picker,
   limits,
   reference,
-  files,
-  folders,
+  chips,
   mentions,
   to,
 }: ComposerProps) {
-  const input = useRef<HTMLTextAreaElement>(null)
+  const editor = useRef<EditorHandle>(null)
   const filePicker = useRef<HTMLInputElement>(null)
+  /** The chip whose menu is open, and the file of the message that the viewer shows. */
+  const [chipMenu, setChipMenu] = useState<{ chip: Chip; element: HTMLElement } | null>(null)
+  const chipAnchor = useRef<HTMLElement | null>(null)
+  const [viewing, setViewing] = useState<string | null>(null)
   const addButton = useRef<HTMLButtonElement>(null)
   const [adding, setAdding] = useState(false)
   const [dropping, setDropping] = useState(false)
@@ -169,10 +239,10 @@ export function Composer({
   const [highlighted, setHighlighted] = useState(0)
   /** Where the word starts whose list was closed with Escape, so that it stays closed while it is typed. */
   const [dismissed, setDismissed] = useState<number | null>(null)
-  /** Where the cursor goes once a row is put into the message. */
-  const nextCursor = useRef<number | null>(null)
   const list = useRef<HTMLDivElement>(null)
-  const typed = mentions ? typedAt(text, Math.min(cursor, text.length)) : null
+  // "/" and "@" are looked for in the words with each chip as one letter, where the cursor counts too.
+  const flat = flatOf(text)
+  const typed = mentions ? typedAt(flat, Math.min(cursor, flat.length)) : null
   const showing = typed && typed.start !== dismissed && rows.length > 0 ? typed : null
   const typedKey = typed ? `${typed.sign}${typed.start}:${typed.words}` : ''
 
@@ -200,28 +270,155 @@ export function Composer({
     list.current?.querySelector(`[data-index="${highlighted}"]`)?.scrollIntoView({ block: 'nearest' })
   }, [highlighted])
 
-  // biome-ignore lint/correctness/useExhaustiveDependencies: the cursor moves once the new text is in the box
-  useLayoutEffect(() => {
-    const at = nextCursor.current
-    if (at === null || !input.current) return
-    nextCursor.current = null
-    input.current.setSelectionRange(at, at)
-    setCursor(at)
-  }, [text])
-
   /** Puts a row into the message in the place of the typed word. "/model" opens the menu of models instead. */
   const pick = (row: Suggestion) => {
     if (!typed) return
+    const word = { from: typed.start, to: typed.end }
     if (row.kind === 'command' && row.name === 'model') {
-      nextCursor.current = typed.start
-      onText(text.slice(0, typed.start) + text.slice(typed.end).replace(/^ /, ''))
+      editor.current?.insert([], word)
       setRows([])
       if (picker) setMenuOpen(true)
       return
     }
-    const next = inserted(text, typed, row)
-    nextCursor.current = next.cursor
-    onText(next.text)
+    const next = inserted(flat, typed, row)
+    editor.current?.insert([next.text.slice(typed.start, next.text.length - (flat.length - typed.end))], word)
+  }
+
+  // A file whose bytes Vecdo no longer has, like in a draft from before Vecdo was restarted, leaves the words.
+  useEffect(() => {
+    if (!text.includes('"k":"file"')) return
+    const parts = partsOf(text)
+    const there = parts.filter((part) => typeof part === 'string' || part.k !== 'file' || keptFile(part.id))
+    if (there.length !== parts.length) onText(textOf(there))
+  }, [text, onText])
+
+  /** The files of the chips of the message now, for the limits of size. */
+  // The words now, also while a file is read or a folder looked at, which takes a moment.
+  const words = useRef(text)
+  words.current = text
+  const filesNow = () =>
+    chipsIn(words.current).flatMap((chip) => (chip.k === 'file' ? [keptFile(chip.id) ?? []].flat() : []))
+  const foldersNow = () => chipsIn(words.current).filter((chip) => chip.k === 'folder').length
+
+  /**
+   * Puts parts in where they were dropped or pasted, or where the cursor is, with one space between a chip and the
+   * words on each side of it, like between two words.
+   */
+  const place = (parts: Part[], range: Range | null) => {
+    if (parts.length === 0) return
+    const at = range ?? editor.current?.selection() ?? null
+    const flatNow = flatOf(words.current)
+    const before = at ? flatNow.charAt(at.from - 1) : flatNow.at(-1)
+    const after = at ? flatNow.charAt(at.to) : ''
+    const first = parts[0]
+    const last = parts.at(-1)
+    const spaced = [
+      ...(typeof first !== 'string' && before && !/\s/.test(before) ? [' '] : []),
+      ...parts,
+      ...(typeof last !== 'string' && !/\s/.test(after || '') ? [' '] : []),
+    ]
+    editor.current?.insert(spaced, at)
+  }
+
+  /** Adds files and folders as chips where they were dropped or pasted, or where the cursor is. */
+  const add = async ({ files, folders }: Added, range: Range | null) => {
+    if (!chips) return
+    const parts: Part[] = []
+    const room = MOST_FILES - filesNow().length
+    if (files.length > room) chips.onProblem(`At most ${MOST_FILES} files go with a message`)
+    if (files.length > 0 && room > 0) {
+      const { drafts, problem } = await draftsOf(files.slice(0, room), filesNow())
+      if (problem || files.length <= room) chips.onProblem(problem)
+      drafts.forEach((draft, index) => {
+        const file = files[index]
+        const from = file && bridge ? bridge.pathOf(file) : ''
+        keepFile({ ...draft, from: from || null, thumb: thumbOf(draft) })
+        parts.push(...(parts.length > 0 ? [' '] : []), { k: 'file', id: draft.id, name: draft.name })
+      })
+    }
+    for (const path of folders) {
+      if (
+        foldersNow() + parts.filter((part) => typeof part !== 'string' && part.k === 'folder').length >=
+        MOST_FOLDERS
+      ) {
+        chips.onProblem(`At most ${MOST_FOLDERS} folders go with a message`)
+        break
+      }
+      try {
+        const folder = await chips.describe(path)
+        keepFolder(folder)
+        parts.push(...(parts.length > 0 ? [' '] : []), { k: 'folder', path: folder.path })
+      } catch (error) {
+        chips.onProblem(error instanceof Error ? error.message : String(error))
+      }
+    }
+    place(parts, range)
+  }
+
+  /** A file of a sent message, as a file the composer keeps, `null` when the engine no longer has it. */
+  const sentFile = async (id: string): Promise<KeptFile | null> => {
+    if (!chips) return null
+    try {
+      const { name, mediaType, data } = await chips.readSent(id)
+      const size = Math.floor((data.length * 3) / 4) - (data.endsWith('==') ? 2 : data.endsWith('=') ? 1 : 0)
+      const preview = /^image\/(png|jpeg|gif|webp)$/.test(mediaType) ? `data:${mediaType};base64,${data}` : null
+      const draft = { id, name, mediaType, data, size, preview }
+      return { ...draft, from: null, thumb: thumbOf(draft) }
+    } catch {
+      return null
+    }
+  }
+
+  /**
+   * Parts copied from a composer or from a sent message of Vecdo: a file becomes a copy of its own, with a new id, and a
+   * folder is looked at again. What Vecdo no longer has comes in as its name.
+   */
+  const paste = async (parts: Part[], range: Range | null) => {
+    if (!chips) return
+    const files = filesNow()
+    let bytes = files.reduce((sum, file) => sum + file.size, 0)
+    let count = files.length
+    let folders = foldersNow()
+    const out: Part[] = []
+    for (const part of parts) {
+      if (typeof part === 'string') out.push(part)
+      else if (part.k === 'folder') {
+        const folder =
+          folders < MOST_FOLDERS ? (keptFolder(part.path) ?? (await chips.describe(part.path).catch(() => null))) : null
+        if (folder) keepFolder(folder)
+        if (folder) folders++
+        out.push(folder ? { k: 'folder', path: folder.path } : part.path)
+      } else {
+        // A file of a sent message comes from the engine, which keeps it.
+        const kept = count < MOST_FILES ? (keptFile(part.id) ?? (await sentFile(part.id))) : null
+        if (!kept || bytes + kept.size > MESSAGE_ATTACHMENT_BYTES) {
+          if (kept) chips.onProblem('The files are larger than 25 MB together')
+          else if (count >= MOST_FILES) chips.onProblem(`At most ${MOST_FILES} files go with a message`)
+          out.push(part.name)
+          continue
+        }
+        bytes += kept.size
+        count++
+        const copy = { ...kept, id: crypto.randomUUID() }
+        keepFile(copy)
+        out.push({ k: 'file', id: copy.id, name: copy.name })
+      }
+    }
+    place(out, range)
+  }
+
+  /** What the menu of a chip offers: open a file, show it or a folder in Finder, copy it, take it out. */
+  const chipRows = (chip: Chip, element: HTMLElement): MenuRow[] => {
+    const file = chip.k === 'file' ? keptFile(chip.id) : null
+    const where = chip.k === 'folder' ? chip.path : (file?.from ?? null)
+    return [
+      ...(file ? [{ key: 'open', icon: iconFile, name: 'Open', onPick: () => setViewing(file.id) }] : []),
+      ...(where && bridge?.reveal
+        ? [{ key: 'reveal', icon: iconFolderOpen, name: REVEAL_LABEL, onPick: () => void bridge?.reveal(where) }]
+        : []),
+      { key: 'copy', icon: iconCopy, name: 'Copy', onPick: () => editor.current?.copy(element) },
+      { key: 'remove', icon: iconRemove, name: 'Remove', onPick: () => editor.current?.remove(element) },
+    ]
   }
 
   // At 0% Send does not send: the usage jumps, and then Menu / Limits opens with the other logins to send it with.
@@ -246,17 +443,8 @@ export function Composer({
     return () => window.removeEventListener('keydown', shortcut)
   }, [picker])
 
-  // The box grows with the message, up to a limit of its style, and scrolls after it.
-  // biome-ignore lint/correctness/useExhaustiveDependencies: the height depends on the text
-  useLayoutEffect(() => {
-    const box = input.current
-    if (!box) return
-    box.style.height = 'auto'
-    box.style.height = `${box.scrollHeight}px`
-  }, [text])
-
   // While the agent works, a message goes to it, and it takes it in at its next step.
-  const keys = (event: KeyboardEvent<HTMLTextAreaElement>) => {
+  const keys = (event: KeyboardEvent<HTMLDivElement>) => {
     if (showing && !event.nativeEvent.isComposing) {
       if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
         event.preventDefault()
@@ -281,76 +469,34 @@ export function Composer({
     onSend()
   }
 
+  const viewed = viewing ? keptFile(viewing) : null
+
   return (
     <section
       className={dropping ? `${styles.composer} ${styles.dropping}` : styles.composer}
       aria-label="Message"
       onDragOver={(event) => {
-        if (!files || !event.dataTransfer.types.includes('Files')) return
+        if (!chips || !event.dataTransfer.types.includes('Files')) return
         event.preventDefault()
         setDropping(true)
       }}
       onDragLeave={() => setDropping(false)}
       onDrop={(event) => {
+        // Beside the words, like on the buttons: at the end of the words. The words take their own drops.
         setDropping(false)
-        if (!files || event.dataTransfer.files.length === 0) return
+        if (!chips || event.dataTransfer.files.length === 0) return
         event.preventDefault()
-        // A folder comes as a file too: it is added as a folder, which its agent reads where it is.
-        const dropped: File[] = []
-        const paths: string[] = []
+        const files: File[] = []
+        const folders: string[] = []
         for (const item of event.dataTransfer.items) {
           const file = item.kind === 'file' ? item.getAsFile() : null
           if (!file) continue
-          if (folders && bridge && item.webkitGetAsEntry()?.isDirectory) paths.push(bridge.pathOf(file))
-          else dropped.push(file)
+          if (bridge && item.webkitGetAsEntry()?.isDirectory) folders.push(bridge.pathOf(file))
+          else files.push(file)
         }
-        if (paths.length > 0) folders?.onAdd(paths)
-        if (dropped.length > 0) files.onAdd(dropped)
+        void add({ files, folders }, null)
       }}
     >
-      {((files && files.drafts.length > 0) || (folders && folders.list.length > 0)) && (
-        <ul className={styles.drafts} aria-label="Files of the message">
-          {folders?.list.map((folder) => (
-            <li key={folder.path} className={styles.draft} title={folder.path}>
-              <span className={styles.draftFolder}>
-                <Icon src={iconFolder} size={14} />
-                <span className={styles.draftText}>
-                  <span className={styles.draftName}>{folder.name}</span>
-                  <span className={styles.draftMeta}>{folderSummary(folder)} · read where it is</span>
-                </span>
-              </span>
-              <button
-                type="button"
-                className={styles.draftRemove}
-                aria-label={`Remove ${folder.name}`}
-                onClick={() => folders.onRemove(folder.path)}
-              >
-                <Icon src={iconRemove} size={12} />
-              </button>
-            </li>
-          ))}
-          {files?.drafts.map((draft) => (
-            <li key={draft.id} className={styles.draft} title={`${draft.name}, ${sizeOf(draft.size)}`}>
-              {draft.preview ? (
-                <img className={styles.draftPicture} src={draft.preview} alt={draft.name} />
-              ) : (
-                <span className={styles.draftFile}>
-                  <Icon src={iconFile} size={14} />
-                  <span className={styles.draftName}>{draft.name}</span>
-                </span>
-              )}
-              <button
-                type="button"
-                className={styles.draftRemove}
-                aria-label={`Remove ${draft.name}`}
-                onClick={() => files?.onRemove(draft.id)}
-              >
-                <Icon src={iconRemove} size={12} />
-              </button>
-            </li>
-          ))}
-        </ul>
-      )}
       {showing && (
         <div
           ref={list}
@@ -404,49 +550,87 @@ export function Composer({
             </button>
           </span>
         )}
-        <textarea
-          ref={input}
-          data-composer
-          data-shortcut="⌘L"
-          className={styles.message}
-          rows={1}
+        <MessageEditor
+          ref={editor}
           value={text}
+          onChange={onText}
+          onCaret={setCursor}
           placeholder={placeholder}
-          aria-label={placeholder}
-          // biome-ignore lint/a11y/noAutofocus: the box is what this screen is for
-          autoFocus
-          onChange={(event) => {
-            onText(event.target.value)
-            setCursor(event.target.selectionStart)
-          }}
-          onSelect={(event) => setCursor(event.currentTarget.selectionStart)}
+          className={styles.message}
+          look={CHIP_LOOK}
+          shownOf={shownOf}
+          shortcut="⌘L"
           onKeyDown={keys}
-          onPaste={(event) => {
-            const pasted = [...event.clipboardData.files]
-            if (!files || pasted.length === 0) return
-            event.preventDefault() // a picture, not its name
-            files.onAdd(pasted)
+          onAdd={(added, range) => void add(added, range)}
+          onParts={(parts, range) => void paste(parts, range)}
+          onChip={(chip, element) => {
+            chipAnchor.current = element
+            setChipMenu({ chip, element })
           }}
         />
       </div>
+      {chipMenu && (
+        <Menu
+          anchor={chipAnchor}
+          width={240}
+          sections={[
+            {
+              key: 'chip',
+              heading: [
+                chipMenu.chip.k === 'file' ? chipMenu.chip.name : homeShort(chipMenu.chip.path),
+                detailOf(chipMenu.chip),
+              ]
+                .filter(Boolean)
+                .join(' · '),
+              searched: false,
+              rows: chipRows(chipMenu.chip, chipMenu.element).map((row) => ({
+                ...row,
+                onPick: () => {
+                  setChipMenu(null)
+                  row.onPick?.()
+                },
+              })),
+            },
+          ]}
+          onClose={() => setChipMenu(null)}
+        />
+      )}
+      {viewed && (
+        <Viewer
+          files={[viewed]}
+          start={0}
+          read={async () => ({ mediaType: viewed.mediaType, data: viewed.data })}
+          originOf={() =>
+            viewed.from && bridge?.reveal
+              ? {
+                  where: homeShort(viewed.from.replace(/\/[^/]*$/, ''))
+                    .split('/')
+                    .filter(Boolean)
+                    .join(' › '),
+                  label: REVEAL_LABEL,
+                  reveal: () => void bridge?.reveal(viewed.from ?? ''),
+                }
+              : null
+          }
+          onClose={() => setViewing(null)}
+        />
+      )}
       <div className={styles.controls}>
         <button
           ref={addButton}
           type="button"
           className={styles.add}
-          aria-label={folders ? 'Add files or a folder' : 'Add files'}
-          aria-haspopup={folders ? 'menu' : undefined}
+          aria-label="Add files or a folder"
+          aria-haspopup="menu"
           title={
-            files
-              ? `Add files or pictures${folders ? ', or a folder' : ''}. You can also drop them here.`
-              : 'Adding files comes later'
+            chips ? 'Add files or pictures, or a folder. You can also drop or paste them.' : 'Adding files comes later'
           }
-          disabled={!files}
-          onClick={() => (folders ? setAdding(!adding) : filePicker.current?.click())}
+          disabled={!chips}
+          onClick={() => setAdding(!adding)}
         >
           <Icon src={iconPlus} size={14} />
         </button>
-        {adding && folders && (
+        {adding && chips && (
           <Menu
             anchor={addButton}
             width={300}
@@ -471,7 +655,10 @@ export function Composer({
                     detail: 'Read where it is',
                     onPick: () => {
                       setAdding(false)
-                      folders.onPick()
+                      const at = editor.current?.selection() ?? null
+                      void bridge?.pickFolder().then((path) => {
+                        if (path) void add({ files: [], folders: [path] }, at)
+                      })
                     },
                   },
                 ],
@@ -486,7 +673,7 @@ export function Composer({
           multiple
           hidden
           onChange={(event) => {
-            if (files && event.target.files) files.onAdd([...event.target.files])
+            if (event.target.files) void add({ files: [...event.target.files], folders: [] }, null)
             event.target.value = '' // the same file again
           }}
         />
@@ -519,7 +706,7 @@ export function Composer({
             onAddAccount={picker.onAddAccount}
             onClose={() => {
               setMenuOpen(false)
-              input.current?.focus()
+              editor.current?.focus()
             }}
           />
         )}
@@ -553,7 +740,7 @@ export function Composer({
             }}
             onClose={() => {
               setUsage(null)
-              input.current?.focus()
+              editor.current?.focus()
             }}
           />
         )}

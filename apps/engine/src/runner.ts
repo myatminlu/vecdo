@@ -14,11 +14,12 @@ import {
   type ProjectChecks,
   RequestError,
   type SharedFolder,
+  type TextChip,
   type Turn,
   type TurnEvent,
 } from '@vecdo/protocol'
 import type { AgentAdapter, AgentRun, Permission, Question, TurnInput } from './adapter.ts'
-import type { Attachments, Kept } from './attachments.ts'
+import { type Attachments, type Kept, textChips } from './attachments.ts'
 import { type CheckResult, detectChecks, isChecking, runCheck, scriptsOf, setupFor } from './checks.ts'
 import type { Context } from './context.ts'
 import type { Decider } from './decider.ts'
@@ -282,7 +283,16 @@ export class Runner {
     // The folders are looked at and the files kept before the message is stored.
     const shared = (params.folders ?? []).map((path) => this.describeFolder(path))
     const files = this.#attachments.keep(params.attachments ?? [])
-    const added = lastTurn && working ? this.#add(lastTurn.id, params, files, shared) : null
+    const chips = textChips(
+      params.text,
+      params.chips ?? [],
+      files.map(({ id }) => id),
+      (params.folders ?? []).flatMap((given, index) => {
+        const folder = shared[index]
+        return folder ? [{ given, path: folder.path }] : []
+      }),
+    )
+    const added = lastTurn && working ? this.#add(lastTurn.id, params, files, shared, chips) : null
     if (added) return added
     const account = this.#store.usableAccount(params.accountId)
     const changed = loginChanged(account)
@@ -314,7 +324,7 @@ export class Runner {
       attachedFiles(files) +
       sharedFolders(shared)
 
-    const turn = this.#store.startTurn(params, files.map(meta), by, shared)
+    const turn = this.#store.startTurn(params, files.map(meta), by, shared, chips)
     this.#warnOfSecrets(turn, params.text)
     if (by === 'user') this.#decider?.heard(turn)
     // Only what the user sends is what a new conversation starts with, not what the Decider or Vecdo goes on with.
@@ -377,9 +387,11 @@ export class Runner {
     { id, text, about = null }: Params<'turn.start'>,
     files: Kept[],
     folders: SharedFolder[],
+    chips: TextChip[],
   ): Turn | null {
     const running = this.#running.get(turnId)
-    const turn = running && this.#store.addMessage(turnId, { id, text, about, attachments: files.map(meta), folders })
+    const message = { id, text, about, attachments: files.map(meta), folders, chips }
+    const turn = running && this.#store.addMessage(turnId, message)
     if (!running || !turn) return null
     this.#warnOfSecrets(turn, text)
     const { path: cwd } = this.#store.getWorkspace(this.#store.getChat(turn.chatId).workspaceId)

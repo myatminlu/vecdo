@@ -71,7 +71,10 @@ function insideApp(): string | null {
 }
 /** To check a screen against the design: a picture of the window goes to this file, without showing it, and the app ends. */
 const CAPTURE = process.env.VECDO_CAPTURE
-/** JavaScript that runs in the window before the picture, like clicks that open a menu. A promise it returns is waited for. */
+/**
+ * JavaScript that runs in the window before the picture, like clicks that open a menu. A promise it returns is waited
+ * for, and words that it gives are printed, like what it measured.
+ */
 const CAPTURE_SCRIPT = process.env.VECDO_CAPTURE_SCRIPT
 /** The folder that the dialog to open a folder answers during a capture, so that a capture can add a project. */
 const CAPTURE_FOLDER = process.env.VECDO_CAPTURE_FOLDER
@@ -162,7 +165,9 @@ function capture(window: BrowserWindow, file: string): void {
   window.webContents.once('did-finish-load', async () => {
     try {
       await new Promise((resolve) => setTimeout(resolve, Number(process.env.VECDO_CAPTURE_WAIT ?? 4000)))
-      if (CAPTURE_SCRIPT) await window.webContents.executeJavaScript(CAPTURE_SCRIPT)
+      // Words that the script gives back, like what it measured, are printed.
+      const said: unknown = CAPTURE_SCRIPT ? await window.webContents.executeJavaScript(CAPTURE_SCRIPT) : null
+      if (typeof said === 'string') console.log(said)
       const picture = await window.webContents.capturePage()
       const pages = (await browsers?.shownPictures()) ?? []
       const [width = 0, height = 0] = window.getContentSize()

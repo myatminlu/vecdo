@@ -1,4 +1,4 @@
-import type { Account, ArtifactKind, Attachment, DeciderRun, Job, SharedFolder } from '@vecdo/protocol'
+import type { Account, ArtifactKind, Attachment, DeciderRun, Job, SharedFolder, TextChip } from '@vecdo/protocol'
 import { createContext, useContext, useEffect, useRef, useState } from 'react'
 import iconChevronRight from '../assets/icon-chevron-right-12.svg'
 import iconCopy from '../assets/icon-copy.svg'
@@ -21,6 +21,7 @@ import { type Origin, Viewer } from '../parts/Viewer.tsx'
 import { kindOfFile } from '../parts/viewer.ts'
 import { stateOf } from '../project/plan.ts'
 import type { Member } from '../shell/lead.ts'
+import { ChipWords, named } from './ChipWords.tsx'
 import styles from './Conversation.module.css'
 import type { FamilyLine } from './family.ts'
 import { Linked, Markdown } from './Markdown.tsx'
@@ -151,6 +152,7 @@ export function Conversation({
                     added={block.added?.state ?? null}
                     attachments={block.attachments ?? []}
                     folders={block.folders ?? []}
+                    chips={block.chips ?? []}
                     readAttachment={readAttachment}
                     byDecider={block.byDecider ?? false}
                     byVecdo={block.byVecdo ?? false}
@@ -419,6 +421,7 @@ function UserMessage({
   added,
   attachments = [],
   folders = [],
+  chips = [],
   readAttachment,
   byDecider = false,
   byVecdo = false,
@@ -430,6 +433,8 @@ function UserMessage({
   attachments?: Attachment[]
   /** The folders that came with it, which its agent reads where they are. */
   folders?: SharedFolder[]
+  /** Where its words name its files and folders, drawn as chips there. */
+  chips?: TextChip[]
   readAttachment?: (id: string) => Promise<{ mediaType: string; data: string }>
   /** Written by the Decider in the place of the user. */
   byDecider?: boolean
@@ -444,20 +449,25 @@ function UserMessage({
       setTimeout(() => setCopied(false), 1500)
     })
   }
+  // What the words name in their places shows there, as chips; the rest above them, as before.
+  const inWords = named(chips)
+  const shownFiles = attachments.filter(({ id }) => !inWords.attachments.has(id))
   return (
     <div className={styles.you}>
       <div className={styles.userMessage}>
-        {folders.map((folder) => (
-          <FolderCard key={folder.path} folder={folder} />
-        ))}
-        {attachments.length > 0 && (
+        {folders
+          .filter(({ path }) => !inWords.folders.has(path))
+          .map((folder) => (
+            <FolderCard key={folder.path} folder={folder} />
+          ))}
+        {shownFiles.length > 0 && (
           <div className={styles.files}>
-            {attachments.map((file, index) => (
+            {shownFiles.map((file) => (
               <FileOfMessage
                 key={file.id}
                 file={file}
                 read={readAttachment}
-                onView={readAttachment ? () => setViewing(index) : undefined}
+                onView={readAttachment ? () => setViewing(attachments.indexOf(file)) : undefined}
               />
             ))}
           </div>
@@ -473,7 +483,18 @@ function UserMessage({
             </span>
           )}
           <p className={styles.bubbleText}>
-            <Linked text={text} />
+            {chips.length > 0 ? (
+              <ChipWords
+                text={text}
+                chips={chips}
+                attachments={attachments}
+                folders={folders}
+                read={readAttachment}
+                onView={(id) => readAttachment && setViewing(attachments.findIndex((file) => file.id === id))}
+              />
+            ) : (
+              <Linked text={text} />
+            )}
           </p>
         </div>
         <div className={styles.metadata}>
