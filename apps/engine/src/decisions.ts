@@ -8,13 +8,16 @@ import {
   FULL_ACCESS,
   PERMISSION,
   RequestError,
+  type TrashItem,
   type Turn,
+  trashChosen,
 } from '@vecdo/protocol'
 import type { Permission, Question } from './adapter.ts'
 import type { Decider } from './decider.ts'
 import { onlyReports } from './instructions.ts'
 import { type Concern, concernsOf } from './policy.ts'
 import { callsIn, withoutShell } from './shell.ts'
+import { bytesInWords, totalOf, trashLines } from './trash.ts'
 
 /** The answers that bypass all permissions of a task, also the one of older versions. */
 const BYPASS_ANSWERS = new Set<string>([PERMISSION.everything, 'Allow everything in this task'])
@@ -164,7 +167,9 @@ export class Decisions {
     about: string | null = null,
     run: 'report' | 'code' | null = null,
   ): Promise<Permission> {
-    const concerns = concernsOf(command, workspace, folder)
+    // In a chat of This computer, deleting outside the agent's own folder is asked too.
+    const { computer } = this.#store.getProject(this.#store.projectOf(turn.chatId))
+    const concerns = concernsOf(command, workspace, folder, 0, computer)
     const [first] = concerns
     if (run === 'report' && first) {
       return { allowed: false, message: onlyReports(first.title.replace(/\?$/, '').toLowerCase()) }
@@ -240,6 +245,36 @@ export class Decisions {
     return {
       refused: `The user did not let this run outside the data guard.${words} Do not reach the same in another way, like by skipping or weakening tests.`,
     }
+  }
+
+  /**
+   * Asks before Vecdo moves files and folders to the Trash for an agent, each with its size as Vecdo measured it, as the
+   * owner decided on 2026-12-10. Asked every time, like deleting data, and only the user answers it.
+   */
+  async moveToTrash(
+    turn: Turn,
+    items: TrashItem[],
+    why: string,
+    home?: string,
+  ): Promise<{ chosen: string[] } | { refused: string }> {
+    const total = totalOf(items)
+    const count = items.length === 1 ? 'one item' : `${items.length} items`
+    const options: DecisionOption[] = [
+      {
+        label: PERMISSION.once,
+        description: 'They go to the Trash, from where they can be put back until it is emptied.',
+      },
+      { label: PERMISSION.no, description: null },
+    ]
+    const title = `Move ${count} to the Trash?${total === null ? '' : ` ${bytesInWords(total)}`}`
+    const largestFirst = [...items].sort((a, b) => (b.bytes ?? -1) - (a.bytes ?? -1))
+    const detail = trashLines(largestFirst, home)
+    const decision = { category: 'data' as const, title, detail, about: aboutOf(why), trash: largestFirst }
+    const answer = await this.#wait(turn, { ...decision, options, multiple: false })
+    const chosen = trashChosen(answer, items)
+    if (chosen) return { chosen }
+    const words = answer === PERMISSION.no ? '' : ` They said: ${answer}`
+    return { refused: `The user did not let these go to the Trash.${words} Do not delete them in another way.` }
   }
 
   /** Whether the user wants to be asked about this. Deleting and spending money are always asked. */
@@ -365,7 +400,7 @@ export class Decisions {
 
   #wait(
     turn: Turn,
-    decision: Pick<Decision, 'category'> & Question & Partial<Pick<Decision, 'about'>>,
+    decision: Pick<Decision, 'category'> & Question & Partial<Pick<Decision, 'about' | 'trash'>>,
     id: string = randomUUID(),
   ): Promise<string> {
     return new Promise((resolve, reject) => {

@@ -1,8 +1,7 @@
 import type { Allowed, Decision } from '@vecdo/protocol'
 import { useEffect, useState } from 'react'
-import iconFolder from '../assets/icon-folder.svg'
 import iconRepository from '../assets/icon-repository.svg'
-import { Icon, Tile } from '../parts/parts.tsx'
+import { Icon, projectIcon, Tile } from '../parts/parts.tsx'
 import type { EngineData, EngineState } from '../state/engine-state.ts'
 import { timeOfDay } from '../task/transcript.ts'
 import { DeciderLearned } from './DeciderLearned.tsx'
@@ -162,7 +161,7 @@ export function DecisionsPage({
               const project = projectOf(command.projectId)
               return (
                 <div key={command.id} className={styles.allowedRow}>
-                  <Icon src={project?.git === false ? iconFolder : iconRepository} />
+                  <Icon src={project ? projectIcon(project) : iconRepository} />
                   <span className={command.detail ? styles.command : styles.what} title={command.title}>
                     {command.detail ?? command.title}
                   </span>

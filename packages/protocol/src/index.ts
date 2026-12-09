@@ -165,6 +165,19 @@ export const AgentEvent = z.discriminatedUnion('type', [
 export type AgentEvent = z.infer<typeof AgentEvent>
 
 /**
+ * Something new that a watcher found, which starts a run, as the owner decided on 2026-12-09 (1B). Its words come from
+ * outside, like the title of an issue, so agents get them as information, never as instructions.
+ */
+export const News = z.object({
+  /** What it is, the same each time it is found, like "run:123" or "src/app.ts". */
+  key: z.string(),
+  title: z.string(),
+  url: z.string().nullable(),
+  at: z.int(),
+})
+export type News = z.infer<typeof News>
+
+/**
  * One thing that the engine verifies before it merges what the Decider decided to merge: `checks`, Vecdo's own checks of
  * the task; `review`, a review of all that the pull request brings into the main branch; `github`, the checks of the
  * pull request on GitHub; `local`, the CI of the project on this computer, only when the one on GitHub could not run;
@@ -224,6 +237,8 @@ export const TurnEvent = z.discriminatedUnion('type', [
     byVecdo: z.boolean().optional(),
     /** The words of this automation of the user, which Vecdo sent at one of its times or at "Run now". */
     automationId: Id.optional(),
+    /** What happened that started this run of an automation, like a check that failed. */
+    news: z.array(News).optional(),
     /** So that the chat shows which lines the message is about. */
     about: About.nullable().optional(),
     /** The files that came with the message. */
@@ -330,6 +345,10 @@ export const DecisionOption = z.object({
 })
 export type DecisionOption = z.infer<typeof DecisionOption>
 
+/** What an agent asks to move to the Trash, with its size as Vecdo measured it: `null` when that failed or took too long. */
+export const TrashItem = z.object({ path: z.string(), bytes: z.int().nullable() })
+export type TrashItem = z.infer<typeof TrashItem>
+
 export const Decision = z.object({
   id: Id,
   chatId: Id,
@@ -358,8 +377,31 @@ export const Decision = z.object({
   byDecider: z.boolean(),
   /** The Decider thinks about it. The app tells the user only when it leaves the question to them. */
   deciding: z.boolean(),
+  /**
+   * A move to the Trash (`category` "data"): what would go, the largest first. `PERMISSION.once` moves all of them, and
+   * `trashOnly` some. Older engines do not say it.
+   */
+  trash: z.array(TrashItem).nullable().default(null),
 })
 export type Decision = z.infer<typeof Decision>
+
+/** How an answer to a move to the Trash starts when the user keeps some of the items, one path on each line after it. */
+const TRASH_ONLY = 'Move only these to the Trash:'
+
+/** The answer that moves only some of the items of a move to the Trash. */
+export const trashOnly = (paths: string[]): string => [TRASH_ONLY, ...paths].join('\n')
+
+/**
+ * What an answer to a move to the Trash lets go: all of them, those that it names, or `null` for none, when the user said
+ * no or something in their own words.
+ */
+export function trashChosen(answer: string, items: TrashItem[]): string[] | null {
+  if (answer === PERMISSION.once) return items.map(({ path }) => path)
+  if (!answer.startsWith(`${TRASH_ONLY}\n`)) return null
+  const named = new Set(answer.split('\n').slice(1))
+  const chosen = items.filter(({ path }) => named.has(path)).map(({ path }) => path)
+  return chosen.length > 0 ? chosen : null
+}
 
 /**
  * The options of a permission. Every other answer means no, and the agent is told what it says. `forTask` counts for the
@@ -979,7 +1021,8 @@ export type Settings = z.infer<typeof Settings>
 
 /**
  * A folder on this computer that tasks work on: a git repository, or a folder without git (`git: false`). Vecdo keeps the
- * history of such a folder outside it, and its tasks work in copies until their changes are put into the folder.
+ * history of such a folder outside it, and its tasks work in copies until their changes are put into the folder. One
+ * project can be This computer (`computer`), for chats about no folder.
  */
 export const Project = z.object({
   id: Id,
@@ -1000,6 +1043,13 @@ export const Project = z.object({
   hiddenAt: z.int().nullable(),
   /** How freely its agents work, see `ProjectAccess`. `guarded` at first. */
   access: ProjectAccess,
+  /**
+   * This computer (`project.computer`), as the owner asked on 2026-12-10: the place for chats about no folder, about
+   * anything and about this computer itself. Its folder is Vecdo's own, without git, and each chat works in a copy of it,
+   * a place for the agent's own scripts and reports. It has no branches, no checks and no reviews. Older engines do not
+   * say it.
+   */
+  computer: z.boolean().default(false),
 })
 export type Project = z.infer<typeof Project>
 
@@ -1207,8 +1257,37 @@ export const AutomationRun = z.object({
   chatId: Id.nullable(),
   /** When it started, or was skipped: later than `dueAt` when the computer slept or the engine did not run then. */
   createdAt: z.int(),
+  /** What started a run of an automation that waits for something to happen, like "Check “test” failed on main". */
+  news: z.array(News),
 })
 export type AutomationRun = z.infer<typeof AutomationRun>
+
+/** What happens in GitHub that an automation can wait for. */
+export const GithubEvent = z.enum(['checkFailed', 'reviewRequested', 'myPullRequests', 'issueLabeled', 'issueOpened'])
+export type GithubEvent = z.infer<typeof GithubEvent>
+
+/**
+ * What starts the runs of an automation, as the owner decided on 2026-12-09 (1B): its times, or something that happens,
+ * which the engine looks for every 15 minutes while the computer is awake, without an agent: in GitHub through its CLI,
+ * in the repository of the project, or in a folder. A run starts only when there is something new, with all of it.
+ */
+export const AutomationTrigger = z.discriminatedUnion('kind', [
+  z.object({ kind: z.literal('schedule') }),
+  z.object({
+    kind: z.literal('github'),
+    event: GithubEvent,
+    /** `checkFailed`: the branch, `null` for the main branch. */
+    branch: z.string().min(1).max(255).nullable(),
+    /** `issueLabeled`: the label. */
+    label: z.string().min(1).max(100).nullable(),
+  }),
+  z.object({
+    kind: z.literal('folder'),
+    /** The folder whose files are watched, also those in its folders. `null`: the folder of the project. */
+    path: z.string().min(1).nullable(),
+  }),
+])
+export type AutomationTrigger = z.infer<typeof AutomationTrigger>
 
 /**
  * What the runs of an automation may do, as the owner decided on 2026-12-09 (2A). `report`: only read; tools and commands
@@ -1230,7 +1309,9 @@ export const Automation = z.object({
   name: z.string(),
   /** What each run is asked to do. */
   prompt: z.string(),
+  /** Its times, when its trigger is `schedule`. */
   schedule: Schedule,
+  trigger: AutomationTrigger,
   mode: AutomationMode,
   /** The branch each run starts from, as in `workspace.create`. `null`: the branch the project is on. */
   from: z.string().nullable(),
@@ -1348,6 +1429,8 @@ export const UsageProject = z.object({
   projectId: Id,
   name: z.string(),
   git: z.boolean(),
+  /** This computer. Older engines do not say it. */
+  computer: z.boolean().default(false),
   amount: UsageAmount,
   /** The most first. */
   tasks: z.array(UsageTask),
@@ -1949,6 +2032,11 @@ export const methods = {
    */
   'project.add': { params: z.object({ id: Id, path: z.string(), create: z.boolean().optional() }), result: Project },
   /**
+   * This computer, the place for chats about no folder (`Project.computer`), made the first time with this `id`. After
+   * that, the same project, whatever the `id`; one that was removed from Vecdo comes back without its tasks.
+   */
+  'project.computer': { params: z.object({ id: Id }), result: Project },
+  /**
    * Clones a repository from its address, like `https://github.com/me/shop.git` or `git@github.com:me/shop.git`, into a
    * new folder `path`, and adds it as a project. It takes as long as the download. The same `id` again returns the
    * project, when the first try has made it. With `repositoryOf` it becomes another repository of that project instead,
@@ -2463,6 +2551,8 @@ export const methods = {
       name: Name,
       prompt: z.string().trim().min(1).max(100_000),
       schedule: Schedule,
+      /** Its times when not given. */
+      trigger: AutomationTrigger.optional(),
       /** `ask` when not given. */
       mode: AutomationMode.optional(),
       from: BranchName.nullable().optional(),
@@ -2494,11 +2584,6 @@ export const methods = {
     params: z.object({ id: Id, text: z.string().max(100_000) }),
     result: z.object({ notes: z.string(), decided: z.string() }),
   },
-  /**
-   * The folder for automations that work on no code, like sorting mail: "Everyday", a folder without git that Vecdo makes
-   * in its data the first time, with this id. After that the same project, whatever the id.
-   */
-  'project.everyday': { params: z.object({ id: Id }), result: Project },
 } as const
 
 export type Method = keyof typeof methods

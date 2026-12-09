@@ -24,7 +24,7 @@ import { useNotifications } from '../notify/useNotifications.ts'
 import { changePages, NO_PAGES, showPage, type TaskPages } from '../panel/pages.ts'
 import { PANEL_START, type PanelState, shortcutTool, showTool, toggleTool } from '../panel/tools.ts'
 import { Menu } from '../parts/Menu.tsx'
-import { accountColour } from '../parts/parts.tsx'
+import { accountColour, projectIcon } from '../parts/parts.tsx'
 import { Slide } from '../parts/Slide.tsx'
 import { ProjectHome } from '../project/ProjectHome.tsx'
 import { SearchBox } from '../search/SearchBox.tsx'
@@ -249,6 +249,7 @@ export function Shell({ client }: { client: EngineClient }) {
   }
   const manage = useManage({
     client,
+    projects: data.projects,
     onProblem: setProblem,
     onNote: setNote,
     onTaskGone: taskGone,
@@ -259,7 +260,7 @@ export function Shell({ client }: { client: EngineClient }) {
     task && project
       ? {
           kind: 'task',
-          projectIcon: project.git ? iconRepository : iconFolder,
+          projectIcon: projectIcon(project),
           project: project.name,
           title: task.chat.title,
           branch: task.workspace.copy ? null : task.workspace.branch,
@@ -291,7 +292,7 @@ export function Shell({ client }: { client: EngineClient }) {
             },
             {
               key: 'project',
-              icon: project.git ? iconRepository : iconFolder,
+              icon: projectIcon(project),
               name: `The tasks of ${project.name}`,
               onPick: () => go({ kind: 'project', projectId: project.id }),
             },
@@ -307,7 +308,7 @@ export function Shell({ client }: { client: EngineClient }) {
       : draft && project
         ? {
             kind: 'task',
-            projectIcon: project.git ? iconRepository : iconFolder,
+            projectIcon: projectIcon(project),
             project: project.name,
             title: 'New conversation',
             branch: null,
@@ -317,7 +318,7 @@ export function Shell({ client }: { client: EngineClient }) {
         : route.kind === 'project'
           ? (() => {
               const home = data.projects.find(({ id }) => id === route.projectId)
-              return { kind: 'page', icon: home?.git ? iconRepository : iconFolder, title: home?.name ?? 'Project' }
+              return { kind: 'page', icon: home ? projectIcon(home) : iconFolder, title: home?.name ?? 'Project' }
             })()
           : route.kind === 'automations'
             ? { kind: 'page', icon: iconClock, title: 'Automations' }

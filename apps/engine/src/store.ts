@@ -26,6 +26,7 @@ import {
   type FoundChat,
   type LimitCheck,
   type LimitWindow,
+  type News,
   type Params,
   type Project,
   type ProjectAccess,
@@ -83,6 +84,7 @@ import {
   settings,
   turns,
   usages,
+  type WatchState,
   workspaces,
 } from './schema.ts'
 import { countUsage, type UsageAccount, type UsageTurn } from './usage.ts'
@@ -531,7 +533,7 @@ export class Store {
           .select()
           .from(projects)
           .all()
-          .map(({ id, name, git }) => [id, { name, git }]),
+          .map(({ id, name, git, computer }) => [id, { name, git, computer }]),
       ),
       only: accountId ?? null,
     })
@@ -619,7 +621,10 @@ export class Store {
    * Adds a folder once. Added again, a project that Vecdo had forgotten comes back without its tasks, and one that was
    * hidden shows again, since the user asked for it.
    */
-  addProject(project: Omit<Project, 'createdAt' | 'usedAt' | 'repositories' | 'hiddenAt' | 'access'>): Project {
+  addProject(
+    project: Omit<Project, 'createdAt' | 'usedAt' | 'repositories' | 'hiddenAt' | 'access' | 'computer'> &
+      Partial<Pick<Project, 'computer'>>,
+  ): Project {
     this.#db
       .insert(projects)
       .values({ ...project, createdAt: Date.now() })
@@ -645,9 +650,9 @@ export class Store {
 
   /** The projects Vecdo knows, without those it has forgotten. */
   #projects(where?: SQL) {
-    const { id, name, path, git, branch, usedAt, createdAt, repositories, hiddenAt, access } = projects
+    const { id, name, path, git, branch, usedAt, createdAt, repositories, hiddenAt, access, computer } = projects
     return this.#db
-      .select({ id, name, path, git, branch, usedAt, createdAt, repositories, hiddenAt, access })
+      .select({ id, name, path, git, branch, usedAt, createdAt, repositories, hiddenAt, access, computer })
       .from(projects)
       .where(and(isNull(projects.removedAt), where))
   }
@@ -699,6 +704,12 @@ export class Store {
     const before = this.getProject(id)
     if (before.branch === branch) return before
     this.#db.update(projects).set({ branch }).where(eq(projects.id, id)).run()
+    return this.#projectChanged(id)
+  }
+
+  /** Everyday of before is This computer now, with its folder, tasks and notes. */
+  becomeComputer(id: string): Project {
+    this.#db.update(projects).set({ computer: true, name: 'This computer' }).where(eq(projects.id, id)).run()
     return this.#projectChanged(id)
   }
 
@@ -1073,6 +1084,7 @@ export class Store {
     attachments: Attachment[] = [],
     by: 'user' | 'decider' | 'vecdo' | 'automation' = 'user',
     folders: SharedFolder[] = [],
+    news: News[] = [],
   ): Turn {
     const byDecider = by === 'decider'
     const { automationId } = this.getWorkspace(this.getChat(chatId).workspaceId)
@@ -1093,6 +1105,7 @@ export class Store {
         ...(byDecider ? { byDecider } : {}),
         ...(by === 'vecdo' ? { byVecdo: true } : {}),
         ...(by === 'automation' && automationId ? { automationId } : {}),
+        ...(news.length > 0 ? { news } : {}),
         ...(about ? { about } : {}),
         ...(attachments.length > 0 ? { attachments } : {}),
         ...(folders.length > 0 ? { folders } : {}),
@@ -1208,12 +1221,12 @@ export class Store {
   addDecision(
     turn: Pick<Turn, 'id' | 'chatId' | 'accountId'>,
     decision: Pick<Decision, 'id' | 'category' | 'title' | 'detail' | 'options' | 'multiple'> &
-      Partial<Pick<Decision, 'about'>>,
+      Partial<Pick<Decision, 'about' | 'trash'>>,
   ): void {
     // At a limit, another account may have gone on with the turn.
     const accountId = this.findTurn(turn.id)?.accountId ?? turn.accountId
     const row = {
-      ...{ ...decision, about: decision.about ?? null },
+      ...{ ...decision, about: decision.about ?? null, trash: decision.trash ?? null },
       ...{ chatId: turn.chatId, turnId: turn.id, accountId, status: 'waiting' as const },
     }
     this.#db
@@ -1629,7 +1642,7 @@ export class Store {
     return found('automation', id, this.findAutomation(id))
   }
 
-  #automation({ removedAt: _, ...row }: typeof automations.$inferSelect): Automation {
+  #automation({ removedAt: _, watch: __, ...row }: typeof automations.$inferSelect): Automation {
     const [lastRun = null] = this.listAutomationRuns(row.id, 1)
     return { ...row, lastRun }
   }
@@ -1646,9 +1659,10 @@ export class Store {
    */
   saveAutomation(params: Params<'automation.save'> & { branch: string | null }, now = Date.now()): Automation {
     const { id, projectId, name, prompt, schedule, accountId, model, branch } = params
+    const trigger = params.trigger ?? { kind: 'schedule' as const }
     const fields = {
-      ...{ projectId, name, prompt, schedule, accountId, model, mode: params.mode ?? ('ask' as const), branch },
-      ...{ from: params.from ?? null, repositories: params.repositories ?? [] },
+      ...{ projectId, name, prompt, schedule, trigger, accountId, model, branch },
+      ...{ mode: params.mode ?? ('ask' as const), from: params.from ?? null, repositories: params.repositories ?? [] },
       effort: params.effort ?? null,
     }
     const before = this.#db.select().from(automations).where(eq(automations.id, id)).get()
@@ -1661,12 +1675,25 @@ export class Store {
       return this.#automationChanged(id)
     }
     const sameTimes = JSON.stringify(sortedSchedule(before.schedule)) === JSON.stringify(sortedSchedule(schedule))
+    // What another trigger, or another place, waits for starts again from what is there now.
+    const sameWatch = JSON.stringify(before.trigger) === JSON.stringify(trigger) && before.projectId === projectId
     this.#db
       .update(automations)
-      .set({ ...fields, ...(sameTimes ? {} : { since: now }) })
+      .set({ ...fields, ...(sameTimes ? {} : { since: now }), ...(sameWatch ? {} : { watch: null }) })
       .where(eq(automations.id, id))
       .run()
     return this.#automationChanged(id)
+  }
+
+  /** What the watcher of an automation knows, `null` before its first look. */
+  getWatch(id: string): WatchState | null {
+    return (
+      this.#db.select({ watch: automations.watch }).from(automations).where(eq(automations.id, id)).get()?.watch ?? null
+    )
+  }
+
+  setWatch(id: string, watch: WatchState): void {
+    this.#db.update(automations).set({ watch }).where(eq(automations.id, id)).run()
   }
 
   /** On, with its times counting from now, or off. Turned on, it forgets why Vecdo turned it off. */
@@ -1696,7 +1723,9 @@ export class Store {
    * Adds a run. A time of the schedule has one run at most, so another for the same time, like from a second look of the
    * engine, gives the one that is there, and so does the same id again.
    */
-  addAutomationRun(run: Omit<AutomationRun, 'createdAt' | 'nothing'> & { turnId: string | null }): AutomationRun {
+  addAutomationRun(
+    run: Omit<AutomationRun, 'createdAt' | 'nothing' | 'news'> & { turnId: string | null; news?: News[] },
+  ): AutomationRun {
     const same = this.findAutomationRun(run.id)
     if (same) return same
     const inserted = this.#db
