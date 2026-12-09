@@ -84,20 +84,39 @@ export class Context {
   }
 
   /**
+   * The notes as the agent finds them in the folder of the task: links that git leaves out, or else where they are. Made
+   * before a copy of the files is kept, so that no copy has the links.
+   */
+  link(workspaceId: string): Promise<Notes> {
+    const { workspace } = this.#find(workspaceId)
+    return link(workspace.path, this.#notesOf(workspaceId).all)
+  }
+
+  /**
+   * The folders of the notes of a task: of its project and its own, and for a run of an automation also the notes that its
+   * runs keep for each other, `kept`.
+   */
+  #notesOf(workspaceId: string): { all: Notes; kept: string | null } {
+    const { workspace, folders } = this.#find(workspaceId)
+    const automation = workspace.automationId ? this.#store.findAutomation(workspace.automationId) : undefined
+    const kept = automation ? this.#refreshAutomation(automation) : null
+    return { all: kept ? { ...folders, automation: kept } : folders, kept }
+  }
+
+  /**
    * Brings the notes of a task up to date. Agents may only change those in `writable`. `more`: the checks of the other
-   * repositories that the task may change, by repository.
+   * repositories that the task may change, by repository. `linked`: what `link` gave, when it has run already.
    */
   async prepare(
     workspaceId: string,
     checks: Check[] = [],
     more: Map<string, Check[]> = new Map(),
+    linked: Notes | null = null,
   ): Promise<{ instructions: string; notes: Notes; writable: string[] }> {
     const { workspace, project, folders } = this.#find(workspaceId)
     await this.refresh(workspaceId)
-    // A run of an automation also has the notes that its runs keep for each other.
-    const automation = workspace.automationId ? this.#store.findAutomation(workspace.automationId) : undefined
-    const kept = automation ? this.#refreshAutomation(automation) : null
-    const notes = await link(workspace.path, kept ? { ...folders, automation: kept } : folders)
+    const { all, kept } = this.#notesOf(workspaceId)
+    const notes = linked ?? (await link(workspace.path, all))
     const computer = project.computer ? computerPlace(workspace.path, this.#dataDir) : null
     // Also when the folder got git later: the task still works in a copy. This computer has no folder of the user.
     const folder = workspace.copy && !computer ? project.path : null
