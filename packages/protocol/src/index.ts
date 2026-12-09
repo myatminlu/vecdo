@@ -1,4 +1,5 @@
 import { z } from 'zod'
+import { TIME_OF_DAY } from './schedule.ts'
 
 export const APP = { name: 'Vecdo', id: 'vecdo' } as const
 
@@ -156,6 +157,8 @@ export const TurnEvent = z.discriminatedUnion('type', [
     byDecider: z.boolean().optional(),
     /** Written by Vecdo, to go on after a limit has reset or after a shutdown, while the user is away. */
     byVecdo: z.boolean().optional(),
+    /** The words of this automation of the user, which Vecdo sent at one of its times or at "Run now". */
+    automationId: Id.optional(),
     /** So that the chat shows which lines the message is about. */
     about: About.nullable().optional(),
     /** The files that came with the message. */
@@ -1002,6 +1005,8 @@ export const Workspace = z.object({
    * `null` for a task of its own. A task that such a task starts belongs to the same main chat.
    */
   leadChatId: Id.nullable(),
+  /** The automation that started this task as one of its runs, `null` for a task of the user. */
+  automationId: Id.nullable(),
   createdAt: z.int(),
   /**
    * Since when it is archived (`workspace.archive`): out of the sidebar and its folders removed, with its chats, its
@@ -1010,6 +1015,77 @@ export const Workspace = z.object({
   archivedAt: z.int().nullable(),
 })
 export type Workspace = z.infer<typeof Workspace>
+
+/**
+ * When an automation runs: days of the week, 0 = Sunday to 6 = Saturday, and times of the day, "HH:MM" in 24 hours, in the
+ * time of the computer that runs the engine.
+ */
+export const Schedule = z.object({
+  days: z
+    .array(z.int().min(0).max(6))
+    .min(1, 'Choose at least one day')
+    .max(7)
+    .refine((days) => new Set(days).size === days.length, 'Each day once'),
+  times: z
+    .array(z.string().regex(TIME_OF_DAY, 'A time like 09:00'))
+    .min(1, 'Choose at least one time')
+    .max(24)
+    .refine((times) => new Set(times).size === times.length, 'Each time once'),
+})
+export type Schedule = z.infer<typeof Schedule>
+
+/**
+ * One time an automation ran, or was due and did not. `started`: its task works or has worked, `skipped`: it did not
+ * start, because the run before still worked or waited, `failed`: it could not start, `reason` says why, `starting`: a
+ * moment while its task is made.
+ */
+export const AutomationRun = z.object({
+  id: Id,
+  automationId: Id,
+  /** The time of the schedule it was for. `null` for "Run now". */
+  dueAt: z.int().nullable(),
+  status: z.enum(['starting', 'started', 'skipped', 'failed']),
+  reason: z.string().nullable(),
+  /** Its task. */
+  workspaceId: Id.nullable(),
+  chatId: Id.nullable(),
+  /** When it started, or was skipped: later than `dueAt` when the computer slept or the engine did not run then. */
+  createdAt: z.int(),
+})
+export type AutomationRun = z.infer<typeof AutomationRun>
+
+/**
+ * A task that Vecdo starts by itself at the times of its schedule, as the owner decided on 2026-12-09: each run is a new
+ * task with the same words, account, model and place, which asks before it pushes, merges or deploys, like any task.
+ * Only logins run it, never an API key.
+ */
+export const Automation = z.object({
+  id: Id,
+  projectId: Id,
+  name: z.string(),
+  /** What each run is asked to do. */
+  prompt: z.string(),
+  schedule: Schedule,
+  /** The branch each run starts its new branch from, as in `workspace.create`. `null`: the branch the project is on. */
+  from: z.string().nullable(),
+  /** Each run goes on with this branch instead of making a new one. */
+  branch: z.string().nullable(),
+  /** Other repositories of the project that each run may change too. */
+  repositories: z.array(z.string()),
+  accountId: Id,
+  model: z.string(),
+  effort: Effort.nullable(),
+  /** Whether its times start runs. "Run now" works also while it is off. */
+  on: z.boolean(),
+  /** Why Vecdo turned it off itself, like a run that could not start because its account was removed. */
+  stopped: z.string().nullable(),
+  /** Since when its times count: when it was made, turned on, or its times changed. Earlier ones are not run. */
+  since: z.int(),
+  createdAt: z.int(),
+  /** Its newest run. */
+  lastRun: AutomationRun.nullable(),
+})
+export type Automation = z.infer<typeof Automation>
 
 /** What a task takes on the disk, for the page of the storage. */
 export const TaskStorage = z.object({
@@ -1358,8 +1434,14 @@ export const Change = z.discriminatedUnion('kind', [
   z.object({ kind: z.literal('mcp'), server: McpServer }),
   z.object({ kind: z.literal('allowed'), allowed: Allowed }),
   /** Gone for good: a project that Vecdo forgot, or a task that was deleted, with its chats. */
-  z.object({ kind: z.literal('removed'), what: z.enum(['account', 'mcp', 'allowed', 'project', 'workspace']), id: Id }),
+  z.object({
+    kind: z.literal('removed'),
+    what: z.enum(['account', 'mcp', 'allowed', 'project', 'workspace', 'automation']),
+    id: Id,
+  }),
   z.object({ kind: z.literal('decider'), run: DeciderRun }),
+  /** Also each time one of its runs starts, is skipped or could not start, so that its last run and next time are new. */
+  z.object({ kind: z.literal('automation'), automation: Automation }),
 ])
 export type Change = z.infer<typeof Change>
 
@@ -1813,6 +1895,39 @@ export const methods = {
   'allowed.list': { params: z.object({ projectId: Id.optional() }), result: z.array(Allowed) },
   /** The command is asked again from now on. */
   'allowed.remove': { params: z.object({ id: Id }), result: z.object({}) },
+  /** The automations, the first made first. */
+  'automation.list': { params: z.object({}), result: z.array(Automation) },
+  /**
+   * Makes an automation, or changes the one with this id. Its times count from now, so a time that has passed already
+   * does not run. Only a login runs it, never an API key, which costs money with every run.
+   */
+  'automation.save': {
+    params: z.object({
+      id: Id,
+      projectId: Id,
+      name: Name,
+      prompt: z.string().trim().min(1).max(100_000),
+      schedule: Schedule,
+      from: BranchName.nullable().optional(),
+      branch: BranchName.nullable().optional(),
+      repositories: z.array(z.string().min(1)).max(20).optional(),
+      accountId: Id,
+      model: z.string().min(1).max(200),
+      effort: Effort.nullable().optional(),
+    }),
+    result: Automation,
+  },
+  /** Turns an automation on, with its times counting from now, or off. */
+  'automation.switch': { params: z.object({ id: Id, on: z.boolean() }), result: Automation },
+  /** Removes an automation. The tasks of its runs stay, like other tasks. */
+  'automation.remove': { params: z.object({ id: Id }), result: z.object({}) },
+  /**
+   * Starts a run now, also while the automation is off, and also while a run of it still works. Its next time stays. The
+   * same `runId` starts it once.
+   */
+  'automation.run': { params: z.object({ id: Id, runId: Id }), result: AutomationRun },
+  /** The runs of an automation, the newest first. */
+  'automation.runs': { params: z.object({ id: Id }), result: z.array(AutomationRun) },
 } as const
 
 export type Method = keyof typeof methods
@@ -1852,4 +1967,5 @@ export class RequestError extends Error {
   }
 }
 
+export * from './schedule.ts'
 export * from './status.ts'

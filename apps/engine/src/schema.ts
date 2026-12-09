@@ -8,6 +8,7 @@ import type {
   DecisionOption,
   FailureReason,
   FoundChat,
+  Schedule,
   TaskRepository,
   TurnEvent,
 } from '@vecdo/protocol'
@@ -15,6 +16,7 @@ import { sql } from 'drizzle-orm'
 import { index, integer, primaryKey, real, sqliteTable, text, uniqueIndex } from 'drizzle-orm/sqlite-core'
 
 const FAMILIES = ['claude', 'codex', 'antigravity', 'echo'] as const
+const EFFORTS = ['low', 'medium', 'high', 'xhigh', 'max', 'ultracode'] as const
 const CATEGORIES = [
   'question',
   'push',
@@ -99,6 +101,8 @@ export const workspaces = sqliteTable(
     repositories: text({ mode: 'json' }).$type<TaskRepository[]>().notNull().default([]),
     /** The main chat that split this task off and manages it, `null` for a task of its own. */
     leadChatId: text('lead_chat_id'),
+    /** The automation that started this task as one of its runs. */
+    automationId: text('automation_id'),
     createdAt: integer('created_at').notNull(),
     /** Since when it is archived: out of the sidebar, its folder removed, what it had kept in the backups. */
     archivedAt: integer('archived_at'),
@@ -158,7 +162,7 @@ export const turns = sqliteTable(
       .notNull()
       .references(() => accounts.id),
     model: text().notNull(),
-    effort: text({ enum: ['low', 'medium', 'high', 'xhigh', 'max', 'ultracode'] }),
+    effort: text({ enum: EFFORTS }),
     text: text().notNull(),
     /** The lines of a file that the message is about. */
     about: text({ mode: 'json' }).$type<About>(),
@@ -373,3 +377,62 @@ export const deciderTopics = sqliteTable('decider_topic', {
   earnedAt: integer('earned_at'),
   paused: integer({ mode: 'boolean' }).notNull().default(false),
 })
+
+/**
+ * Tasks that Vecdo starts by itself at the times the user set. Removed ones keep their row, because the tasks of their
+ * runs refer to them.
+ */
+export const automations = sqliteTable(
+  'automation',
+  {
+    id: text().primaryKey(),
+    projectId: text('project_id')
+      .notNull()
+      .references(() => projects.id),
+    name: text().notNull(),
+    prompt: text().notNull(),
+    schedule: text({ mode: 'json' }).$type<Schedule>().notNull(),
+    /** The branch each run starts its new branch from. `null`: the branch the project is on. */
+    from: text('from_branch'),
+    /** Each run goes on with this branch instead. */
+    branch: text(),
+    repositories: text({ mode: 'json' }).$type<string[]>().notNull().default([]),
+    accountId: text('account_id')
+      .notNull()
+      .references(() => accounts.id),
+    model: text().notNull(),
+    effort: text({ enum: EFFORTS }),
+    on: integer('enabled', { mode: 'boolean' }).notNull().default(true),
+    /** Why Vecdo turned it off itself. */
+    stopped: text(),
+    /** Since when its times count: made, turned on or its times changed. */
+    since: integer().notNull(),
+    createdAt: integer('created_at').notNull(),
+    removedAt: integer('removed_at'),
+  },
+  (t) => [index('automation_project').on(t.projectId)],
+)
+
+/** Each time an automation ran, or was due and did not. A time of its schedule has one row at most. */
+export const automationRuns = sqliteTable(
+  'automation_run',
+  {
+    id: text().primaryKey(),
+    automationId: text('automation_id')
+      .notNull()
+      .references(() => automations.id),
+    /** The time of the schedule. `null` for "Run now", of which there may be many. */
+    dueAt: integer('due_at'),
+    status: text({ enum: ['starting', 'started', 'skipped', 'failed'] }).notNull(),
+    reason: text(),
+    /** Made before the task, so that a run that an end of the engine cut off is made with the same ids. */
+    workspaceId: text('workspace_id'),
+    chatId: text('chat_id'),
+    turnId: text('turn_id'),
+    createdAt: integer('created_at').notNull(),
+  },
+  (t) => [
+    uniqueIndex('automation_run_due').on(t.automationId, t.dueAt),
+    index('automation_run_automation').on(t.automationId, t.createdAt),
+  ],
+)

@@ -13,6 +13,7 @@ import {
   type Settings,
 } from '@vecdo/protocol'
 import { Attachments } from './attachments.ts'
+import { Automations } from './automations.ts'
 import { Backups } from './backups.ts'
 import { codeOf } from './code.ts'
 import { Context } from './context.ts'
@@ -73,6 +74,8 @@ interface Options {
   importTools?: boolean
   /** The GitHub CLI, which lists the repositories of the user. `gh` by default. */
   githubCommand?: string[]
+  /** How often automations look whether a time has come. Shorter in tests. */
+  automationTickMs?: number
 }
 
 /** How often the settings of the CLIs are looked at again for new MCP servers. */
@@ -152,6 +155,7 @@ export async function startEngine(
     ...options,
   })
   hub.useTasks(new TaskTools({ store, workspaces, runner, decisions, context, attachments }))
+  const automations = new Automations({ store, workspaces, runner, tickMs: options.automationTickMs })
   runner.useDecider(decider)
   // It goes on with the account, model and effort of the turn it answers.
   decider.useGoOn(({ chatId, accountId, model, effort }, text) => {
@@ -219,6 +223,7 @@ export async function startEngine(
     }
     // Before anything waits, so that no turn can start with it in between.
     store.removeAccount(id)
+    automations.accountRemoved(id)
     if (store.getSettings().reviewer?.accountId === id) store.changeSettings({ reviewer: null })
     if (account.kind === 'key') await secrets.remove(id)
     return {}
@@ -277,6 +282,7 @@ export async function startEngine(
       terminals,
       attachments,
       storage,
+      automations,
     },
     ...{ addAccount, changeAccount, removeAccount, separateAccount },
     service: options.service ?? noService,
@@ -299,6 +305,8 @@ export async function startEngine(
     if (change.kind === 'settings') goingOn.refresh()
   })
   goingOn.begin()
+  // Tasks that start by themselves at the times the user set. After going on, which may need the same folders.
+  automations.begin()
 
   // Every agent gets the MCP servers that the user has set up in their CLIs, without a step of the user.
   const importTools = () =>
@@ -326,6 +334,7 @@ export async function startEngine(
       if (importing) clearInterval(importing)
       rmSync(file, { force: true })
       const shells = terminals.closeAll()
+      automations.close()
       await decider.close()
       await runner.close()
       goingOn.close()

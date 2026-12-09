@@ -20,6 +20,7 @@ import {
 } from '@vecdo/protocol'
 import { type WebSocket, WebSocketServer } from 'ws'
 import type { Attachments } from './attachments.ts'
+import type { Automations } from './automations.ts'
 import type { Context } from './context.ts'
 import type { Decider } from './decider.ts'
 import type { Decisions } from './decisions.ts'
@@ -62,6 +63,7 @@ interface Parts {
   terminals: Terminals
   attachments: Attachments
   storage: StorageOfData
+  automations: Automations
   service: Service
   github: GitHub
   finder: FileFinder
@@ -134,6 +136,7 @@ class Connection implements Viewer {
       terminals,
       attachments,
       storage,
+      automations,
       service,
       github,
       finder,
@@ -269,6 +272,15 @@ class Connection implements Viewer {
         store.removeAllowed(id)
         return {}
       },
+      'automation.list': () => store.listAutomations(),
+      'automation.save': (params) => automations.save(params),
+      'automation.switch': ({ id, on }) => store.switchAutomation(id, on),
+      'automation.remove': ({ id }) => {
+        store.removeAutomation(id)
+        return {}
+      },
+      'automation.run': (params) => automations.runNow(params),
+      'automation.runs': ({ id }) => store.listAutomationRuns(id),
     }
     const timer = setTimeout(() => socket.terminate(), HELLO_TIMEOUT_MS)
     socket.on('close', () => clearTimeout(timer))

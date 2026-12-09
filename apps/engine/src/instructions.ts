@@ -233,6 +233,15 @@ export const UNDONE = note(
   'The user has undone the last changes. The files and commits are as they were before, so look at them again, and correct the todo list.',
 )
 
+/**
+ * Before the words of an automation of the user, which Vecdo sends at one of its times: the user set it up to run by itself
+ * and is not watching. `when` is its schedule, like "Every weekday at 9:00 am".
+ */
+export const startedByAutomation = (name: string, when: string) =>
+  note(
+    `Vecdo started this task by itself, as a run of the user's automation "${name}" (${when}). The user is not watching it. Work as in any task. When there is nothing to do this time, say so in one line and change nothing. When you need the user, ask: they get your question as a notification.`,
+  )
+
 /** When another agent has worked until now, or the CLI no longer has the conversation. */
 export const withoutConversation = ({ task }: Notes) =>
   note(

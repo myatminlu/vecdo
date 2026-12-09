@@ -14,6 +14,7 @@ import {
   type ProjectChecks,
   RequestError,
   type SharedFolder,
+  scheduleWords,
   type Turn,
   type TurnEvent,
 } from '@vecdo/protocol'
@@ -48,6 +49,7 @@ import {
   rulesChanged,
   secretsNotice,
   sharedFolders,
+  startedByAutomation,
   TITLE_INSTRUCTIONS,
   titleRequest,
   UNDONE,
@@ -261,9 +263,9 @@ export class Runner {
 
   /**
    * `decider`: the Decider writes in the place of the user, to go on with what the agent asked. `vecdo`: Vecdo goes on
-   * after a limit or a shutdown.
+   * after a limit or a shutdown. `automation`: Vecdo sends the words of an automation at one of its times.
    */
-  start(params: Params<'turn.start'>, by: 'user' | 'decider' | 'vecdo' = 'user'): Turn {
+  start(params: Params<'turn.start'>, by: 'user' | 'decider' | 'vecdo' | 'automation' = 'user'): Turn {
     const existing = this.#store.findTurn(params.id) ?? this.#store.findMessage(params.chatId, params.id)
     if (existing) return existing
     if (this.#closing) throw new RequestError('busy', 'The engine is shutting down')
@@ -305,8 +307,11 @@ export class Runner {
       this.#store.findSession(params.chatId, account.family) ??
       this.#store.continued(params.chatId, account.family) ??
       null
+    // The agent of a run knows that the user set it up to run by itself, and is not watching.
+    const automation = by === 'automation' && task.automationId ? this.#store.findAutomation(task.automationId) : null
     const text =
       this.#before(params.chatId, session) +
+      (automation ? startedByAutomation(automation.name, scheduleWords(automation.schedule)) : '') +
       askedAbout({ text: params.text, about: params.about ?? null }) +
       this.#mentions(params.text, cwd) +
       attachedFiles(files) +
