@@ -12,7 +12,9 @@ import {
   defaultProject,
   FROM_CURRENT,
   isPicked,
+  mergedLabel,
   modelLabel,
+  namesLine,
   pick,
   placeLabel,
   placeParams,
@@ -107,7 +109,7 @@ test('projects used last come first, then the newest, and a new conversation sta
 })
 
 const branch = (name: string, extra: Partial<ProjectBranch> = {}): ProjectBranch => ({
-  ...{ name, current: false, updatedAt: 0, checkedOutIn: null, workspaceId: null },
+  ...{ name, current: false, updatedAt: 0, checkedOutIn: null, workspaceId: null, merged: false },
   ...extra,
 })
 
@@ -122,9 +124,18 @@ test('the menu of branches: the branch of the project first, no branches of task
     branch('main', { current: true, checkedOutIn: '/Users/me/shop' }),
     branch('release-2.4'),
   ]
-  const { from, on } = branchSections([develop, task, main, elsewhere, release])
-  expect(from.map(({ name }) => name)).toEqual(['main', 'develop', 'hotfix', 'release-2.4'])
+  // Merged branches are folded away, unless a folder has one, like the project's own.
+  const done = branch('feat/login', { merged: true })
+  const doneElsewhere = branch('feat/old', { merged: true, checkedOutIn: '/Users/me/old' })
+  const { from, on, merged } = branchSections([develop, task, main, elsewhere, release, done, doneElsewhere])
+  expect(from.map(({ name }) => name)).toEqual(['main', 'develop', 'hotfix', 'release-2.4', 'feat/old'])
   expect(on.map(({ name }) => name)).toEqual(['develop', 'release-2.4'])
+  expect(merged.map(({ name }) => name)).toEqual(['feat/login'])
+  expect(mergedLabel(1)).toBe('1 merged branch')
+  expect(mergedLabel(89)).toBe('89 merged branches')
+  expect(namesLine(['develop'])).toBe('develop')
+  expect(namesLine(['develop', 'fix/typo'])).toBe('develop and fix/typo')
+  expect(namesLine(['a', 'b', 'c', 'd', 'e', 'f', 'g'])).toBe('a, b, c, d, e and 2 more')
 
   const shop = project('shop', 1)
   expect(placeLabel(FROM_CURRENT, shop)).toBe('New branch from main')

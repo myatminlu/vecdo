@@ -927,8 +927,30 @@ export const ProjectBranch = z.object({
   checkedOutIn: z.string().nullable(),
   /** The task whose folder has it, like a branch that Vecdo made for a task. */
   workspaceId: Id.nullable(),
+  /**
+   * All its work is in the main branch of the repository, origin's when there is one, like after its pull request was
+   * merged: it can go without losing anything. Never the main branch itself.
+   */
+  merged: z.boolean(),
 })
 export type ProjectBranch = z.infer<typeof ProjectBranch>
+
+/** How far the main branch has gone on without a folder of a task: commits of it that the task does not have yet. */
+export const Behind = z.object({ branch: z.string(), commits: z.int().nonnegative() })
+export type Behind = z.infer<typeof Behind>
+
+/**
+ * What bringing the main branch into a task did: `updated`, merged by git; `nothing`, the task had it already; `agent`,
+ * nothing touched, because main changes the same lines or files that are not committed in the task, named in `files`:
+ * the agent should merge it.
+ */
+export const UpdateFromMain = z.object({
+  state: z.enum(['updated', 'nothing', 'agent']),
+  branch: z.string(),
+  commits: z.int().nonnegative(),
+  files: z.array(z.string()),
+})
+export type UpdateFromMain = z.infer<typeof UpdateFromMain>
 
 /** What switching a folder to another branch does, worked out before it is done. */
 export const BranchSwitch = z.object({
@@ -1450,6 +1472,11 @@ export const methods = {
   },
   /** The local branches of a repository, newest first. None for a folder without git. */
   'project.branches': { params: z.object({ projectId: Id }), result: z.array(ProjectBranch) },
+  /**
+   * Deletes the local branches that are merged into the main branch, when the user asks, and gives their names. The main
+   * branch, the branch the project is on and branches that a folder or a task has stay. Asking again deletes nothing.
+   */
+  'branch.cleanup': { params: z.object({ projectId: Id }), result: z.object({ deleted: z.array(z.string()) }) },
   /** What switching the folder of a project or of a task to another branch would do. Changes nothing. */
   'branch.preview': { params: SwitchTarget, result: BranchSwitch },
   /** Switches the folder of a project or of a task to another branch, when the preview allows it. */
@@ -1542,8 +1569,14 @@ export const methods = {
    */
   'workspace.changes': {
     params: z.object({ id: Id, repository: z.string().optional() }),
-    result: z.object({ base: z.string(), files: z.array(FileChange) }),
+    /** `behind`: how far the main branch has gone on, `null` without one or in a copy of a folder without git. */
+    result: z.object({ base: z.string(), files: z.array(FileChange), behind: Behind.nullable() }),
   },
+  /**
+   * Brings the newest of the main branch into a folder of a task, when the user asks: merged by git when it can, else
+   * nothing is touched and the answer names the files for the agent. Refused while the task works or waits.
+   */
+  'workspace.update': { params: z.object({ id: Id, repository: z.string().optional() }), result: UpdateFromMain },
   /** The changes as a patch, of one file or of all. A very long one is cut. */
   'workspace.diff': {
     params: z.object({ id: Id, path: z.string().optional(), repository: z.string().optional() }),

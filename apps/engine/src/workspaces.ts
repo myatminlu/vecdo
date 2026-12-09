@@ -19,6 +19,7 @@ import { basename, dirname, isAbsolute, join, posix, resolve, sep } from 'node:p
 import { promisify } from 'node:util'
 import {
   type Applied,
+  type Behind,
   type BranchSwitch,
   type FileChange,
   type FileEntry,
@@ -28,6 +29,7 @@ import {
   RequestError,
   type Result,
   type TaskRepository,
+  type UpdateFromMain,
   type Workspace,
 } from '@vecdo/protocol'
 import { mediaTypeOf } from './attachments.ts'
@@ -68,6 +70,10 @@ export const BUILT = [
 const PNPM_TEMPORARY = ['_tmp_*', '*/_tmp_*', '*/*/_tmp_*', '*/*/*/_tmp_*']
 /** How often the branch that tasks merge into is fetched, at most, so that the changes of a task leave out what is merged. */
 const FETCH_EVERY_MS = 2 * 60_000
+/** How long a new task waits for the server for the newest commit of its branch, before it starts from what is here. */
+const START_FETCH_MS = 10_000
+/** Git talks to a server without asking for anything, so that it never waits for a password or a host key. */
+const SERVER_ENV = { GIT_TERMINAL_PROMPT: '0', GIT_SSH_COMMAND: 'ssh -o BatchMode=yes' }
 /** The addresses of repositories: https, ssh, git, file, and the short form of ssh like git@github.com:me/shop.git. */
 const CLONE_URL = /^(?:(?:https?|ssh|git|file):\/\/\S+|[\w.-]+@[\w.-]+:[^\s-]\S*)$/
 /** A large repository over a slow connection. */
@@ -173,7 +179,7 @@ export class Workspaces {
     if (existsSync(path)) throw new RequestError('invalid', `${path} is there already. Choose another name.`)
     try {
       await exec('git', [...UNGUARDED_GIT, 'clone', '--quiet', '--', url, path], {
-        env: { ...process.env, GIT_TERMINAL_PROMPT: '0', GIT_SSH_COMMAND: 'ssh -o BatchMode=yes' },
+        env: { ...process.env, ...SERVER_ENV },
         timeout: CLONE_TIMEOUT_MS,
       })
     } catch (error) {
@@ -229,6 +235,15 @@ export class Workspaces {
     if (!project.git) return []
     const format = ['%(refname:short)', '%(committerdate:unix)', '%(worktreepath)', '%(HEAD)'].join('%00')
     const listed = await git(project.path, 'for-each-ref', `--format=${format}`, 'refs/heads/')
+    // Which are merged into the main branch, origin's when there is one, so that the menus can fold them away.
+    const into = await mainOf(project.path)
+    const merged = new Set(
+      into
+        ? (await git(project.path, 'for-each-ref', '--format=%(refname:short)', `--merged=${into.ref}`, 'refs/heads/'))
+            .split('\n')
+            .filter((name) => name && name !== into.name)
+        : [],
+    )
     // Also the folders that tasks of other projects have of it, when it is another repository of those.
     const tasks = new Map(
       this.#store
@@ -244,7 +259,8 @@ export class Workspaces {
         const [name = '', at = '0', folder = '', head = ''] = line.split('\0')
         const checkedOutIn = folder ? real(folder) : null
         const workspaceId = checkedOutIn ? (tasks.get(checkedOutIn) ?? null) : null
-        return { name, current: head === '*', updatedAt: Number(at) * 1000, checkedOutIn, workspaceId }
+        const current = head === '*'
+        return { name, current, updatedAt: Number(at) * 1000, checkedOutIn, workspaceId, merged: merged.has(name) }
       })
     this.#store.setProjectBranch(projectId, branches.find((branch) => branch.current)?.name ?? null)
     return branches.sort((a, b) => b.updatedAt - a.updatedAt || a.name.localeCompare(b.name))
@@ -897,14 +913,60 @@ export class Workspaces {
     return files.split('\0').filter(Boolean)
   }
 
-  /** What the task has changed since it started, also what is not committed yet. */
-  changes(id: string, repository?: string): Promise<{ base: string; files: FileChange[] }> {
+  /**
+   * What the task has changed since it started, also what is not committed yet, and how far the main branch has gone on
+   * without it.
+   */
+  changes(id: string, repository?: string): Promise<{ base: string; files: FileChange[]; behind: Behind | null }> {
+    const copy = this.#store.getWorkspace(id).copy
     return this.#compare(id, repository, async (path, base, tree) => {
-      const [statuses, counts] = await Promise.all([
+      const [statuses, counts, behind] = await Promise.all([
         git(path, 'diff', '--name-status', '-z', '-M', base, tree),
         git(path, 'diff', '--numstat', '-z', '-M', base, tree),
+        copy ? null : behindOf(path),
       ])
-      return { base, files: changesIn(statuses, counts) }
+      return { base, files: changesIn(statuses, counts), behind }
+    })
+  }
+
+  /**
+   * Brings the main branch into a folder of a task, when the user asks, as the owner decided on 2026-12-09: the newest of
+   * main, from origin when it has one, merged into the task's branch. Only when git can do it alone: when main changes
+   * the same lines, or files that are not committed in the task, nothing is touched and the agent should do it, which
+   * the answer says with those files. Refused while the agent works in the task.
+   */
+  async update(id: string, repository?: string): Promise<UpdateFromMain> {
+    const part = this.#readable(id, repository)
+    if (part.workspace.copy) {
+      throw new RequestError('invalid', 'This task works in a copy of a folder without git, which has no main branch.')
+    }
+    this.#notBusy(part.workspace)
+    return this.#alone(part.queue, async () => {
+      const into = await mainOf(part.path)
+      if (!into) throw new RequestError('invalid', `${part.name} has no main branch to update from.`)
+      if (into.ref.startsWith('refs/remotes/')) {
+        const fetch = [...UNGUARDED_GIT, '-C', part.path, 'fetch', '--quiet', '--no-tags', 'origin', into.name]
+        await exec('git', fetch, { env: { ...process.env, ...SERVER_ENV }, timeout: START_FETCH_MS }).catch(() => {})
+      }
+      const commits = Number(await git(part.path, 'rev-list', '--count', `HEAD..${into.ref}`))
+      const branch = into.name
+      if (commits === 0) return { state: 'nothing', branch, commits, files: [] }
+      // Git works the merge out first without touching the folder: lines that both changed are for the agent.
+      const tried = await exec('git', [
+        ...[...UNGUARDED_GIT, '-C', part.path, 'merge-tree', '--write-tree', '--name-only', '--no-messages'],
+        ...['HEAD', into.ref],
+      ]).then(
+        () => [],
+        (error: { stdout?: string }) => (error.stdout ?? '').split('\n').slice(1).filter(Boolean),
+      )
+      if (tried.length > 0) return { state: 'agent', branch, commits, files: tried }
+      // Files that main changes and that the task has not committed: git would refuse, and only the agent knows them.
+      const incoming = new Set((await git(part.path, 'diff', '--name-only', '-z', `HEAD...${into.ref}`)).split('\0'))
+      const open = notCommitted(await git(part.path, 'status', '--porcelain', '-z', '--untracked-files=all'))
+      const touched = [...new Set(open.filter((file) => incoming.has(file)))]
+      if (touched.length > 0) return { state: 'agent', branch, commits, files: touched }
+      await git(part.path, 'merge', '--quiet', '--no-edit', into.ref)
+      return { state: 'updated', branch, commits, files: [] }
     })
   }
 
@@ -1015,8 +1077,7 @@ export class Workspaces {
     if (Date.now() - last < FETCH_EVERY_MS) return
     this.#fetchedAt.set(origin.id, Date.now())
     const args = [...UNGUARDED_GIT, '-C', origin.path, 'fetch', '--quiet', '--no-tags', 'origin', origin.branch]
-    const env = { ...process.env, GIT_TERMINAL_PROMPT: '0' }
-    exec('git', args, { env, timeout: 60_000 }).catch(() => {})
+    exec('git', args, { env: { ...process.env, ...SERVER_ENV }, timeout: 60_000 }).catch(() => {})
   }
 
   /** One at a time per project or other repository, because git locks the repository. */
@@ -1052,11 +1113,7 @@ export class Workspaces {
     // A folder without git starts as it is now.
     const history = project.git ? null : await this.#history(project)
     const source = history ?? project.path
-    const start = history
-      ? await this.#snapshot(project, history, `Before ${name}`)
-      : from
-        ? `refs/heads/${from}`
-        : 'HEAD'
+    const start = history ? await this.#snapshot(project, history, `Before ${name}`) : await this.#newest(project, from)
     const folder = join(this.#root, slug(project.name, 'project'))
     await mkdir(folder, { recursive: true })
     const taken = new Set((await git(source, 'branch', '--format=%(refname:short)')).split('\n'))
@@ -1067,13 +1124,67 @@ export class Workspaces {
       const path = join(realpathSync(folder), unique)
       if (existsSync(path) || (!branch && taken.has(own))) continue
       if (branch) await git(source, 'worktree', 'add', '--quiet', path, branch)
-      else await git(source, 'worktree', 'add', '--quiet', '-b', own, path, start)
+      // Without an upstream, also when it starts from origin: the task's branch is its own, and a push never goes to main.
+      else await git(source, 'worktree', 'add', '--quiet', '--no-track', '-b', own, path, start)
       const base = await git(path, 'rev-parse', 'HEAD')
       return this.#store.addWorkspace({
         ...{ id, projectId, name, branch: branch ?? own, path, base },
         ...{ copy: !project.git, leadChatId },
       })
     }
+  }
+
+  /**
+   * Where the new branch of a task starts: the newest commit of `from`, or of the branch the folder of the project is on,
+   * here or on the server, as the owner decided on 2026-12-09. A branch that is behind its copy on origin starts from
+   * origin, like main after pull requests were merged on GitHub. One with commits that are not pushed yet starts from
+   * here, so that none of the user's work is left out. Offline, without origin or on no branch, it starts from here.
+   */
+  async #newest(project: Project, from: string | null): Promise<string> {
+    const here = from ? `refs/heads/${from}` : 'HEAD'
+    const name = from ?? (await currentBranch(project.path))
+    if (!name) return here
+    const fetch = [...UNGUARDED_GIT, '-C', project.path, 'fetch', '--quiet', '--no-tags', 'origin', name]
+    await exec('git', fetch, { env: { ...process.env, ...SERVER_ENV }, timeout: START_FETCH_MS }).catch(() => {})
+    this.#fetchedAt.set(project.id, Date.now())
+    const remote = `refs/remotes/origin/${name}`
+    const known = await git(project.path, 'rev-parse', '--verify', '--quiet', `${remote}^{commit}`).catch(() => '')
+    if (!known) return here
+    return (await isAncestor(project.path, here, remote)) ? remote : here
+  }
+
+  /**
+   * Deletes the local branches whose work is all in the main branch, when the user asks: those the menu of branches
+   * shows as merged. The main branch, the branch the project is on and a branch that a folder or a task has stay. Each
+   * goes only while it is where it was when it was found, and branches deleted on the server leave origin's list first.
+   */
+  async cleanBranches(projectId: string): Promise<string[]> {
+    return this.#alone(projectId, async () => {
+      const project = this.#store.getProject(projectId)
+      if (!project.git) return []
+      const prune = [...UNGUARDED_GIT, '-C', project.path, 'remote', 'prune', 'origin']
+      await exec('git', prune, { env: { ...process.env, ...SERVER_ENV }, timeout: 30_000 }).catch(() => {})
+      const merged = (await this.branches(projectId)).filter(
+        (branch) => branch.merged && !branch.current && branch.checkedOutIn === null && branch.workspaceId === null,
+      )
+      const deleted: string[] = []
+      for (const { name } of merged) {
+        const ref = `refs/heads/${name}`
+        const sha = await git(project.path, 'rev-parse', '--verify', '--quiet', ref).catch(() => '')
+        if (!sha) continue
+        // Only if it still points where it did, and is still in the main branch.
+        const into = await mainOf(project.path)
+        if (!into || !(await isAncestor(project.path, sha, into.ref))) continue
+        if (
+          await git(project.path, 'update-ref', '-d', ref, sha).then(
+            () => true,
+            () => false,
+          )
+        )
+          deleted.push(name)
+      }
+      return deleted
+    })
   }
 
   /** A local branch that no folder has checked out, so that a task can go on with it. */
@@ -1248,6 +1359,42 @@ const LEFT_OUT_NOTE = '# Left out by Vecdo when it connected git, like in its ow
 /** The branch a folder of a repository is on, `null` when it is on none or is gone. */
 async function currentBranch(folder: string): Promise<string | null> {
   return (await git(folder, 'symbolic-ref', '--short', '--quiet', 'HEAD').catch(() => '')) || null
+}
+
+/** The paths in `git status --porcelain -z`, with both names of a file that was renamed or copied. */
+function notCommitted(status: string): string[] {
+  const entries = status.split('\0')
+  const paths: string[] = []
+  for (let index = 0; index < entries.length; index++) {
+    const entry = entries[index] ?? ''
+    if (entry.length < 4) continue
+    paths.push(entry.slice(3))
+    if (/[RC]/.test(entry.slice(0, 2))) paths.push(entries[++index] ?? '')
+  }
+  return paths.filter(Boolean)
+}
+
+/** How many commits the main branch has that a folder of a task does not, `null` without a main branch. */
+async function behindOf(path: string): Promise<Behind | null> {
+  const into = await mainOf(path)
+  if (!into) return null
+  const commits = Number(await git(path, 'rev-list', '--count', `HEAD..${into.ref}`).catch(() => '0'))
+  return { branch: into.name, commits }
+}
+
+/**
+ * The main branch of a repository, which tasks go into: the default branch of origin when it has one, else main or
+ * master, on origin first. `null` when there is none of these.
+ */
+async function mainOf(path: string): Promise<{ name: string; ref: string } | null> {
+  const head = await git(path, 'symbolic-ref', '--quiet', 'refs/remotes/origin/HEAD').catch(() => '')
+  if (head.startsWith('refs/remotes/origin/')) return { name: head.slice('refs/remotes/origin/'.length), ref: head }
+  for (const name of ['main', 'master']) {
+    for (const ref of [`refs/remotes/origin/${name}`, `refs/heads/${name}`]) {
+      if (await git(path, 'rev-parse', '--verify', '--quiet', `${ref}^{commit}`).catch(() => '')) return { name, ref }
+    }
+  }
+  return null
 }
 
 /** Fails unless the project has this local branch. */

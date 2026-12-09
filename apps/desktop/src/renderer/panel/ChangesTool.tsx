@@ -1,4 +1,4 @@
-import type { FileChange } from '@vecdo/protocol'
+import type { Behind, FileChange } from '@vecdo/protocol'
 import iconCheck from '../assets/icon-check-16.svg'
 import iconCopy from '../assets/icon-copy.svg'
 import iconFile from '../assets/icon-file.svg'
@@ -11,6 +11,7 @@ import type { CheckStep } from '../task/transcript.ts'
 import styles from './ChangesTool.module.css'
 import { nameAndFolder, totals } from './diff.ts'
 import { isSameFile, lastName, type TaskFile, type TaskFolder } from './files.ts'
+import { behindLabel } from './update.ts'
 
 /** Changed lines: added in green, removed in red. */
 export function ChangedLines({ added, removed }: { added: number | null; removed: number | null }) {
@@ -28,6 +29,8 @@ export interface ChangeGroup extends TaskFolder {
   /** `null` while they load. */
   files: FileChange[] | null
   problem: string | null
+  /** How far the main branch has gone on without the folder, `null` when it is not known. */
+  behind: Behind | null
 }
 
 /**
@@ -42,6 +45,7 @@ export function ChangesTool({
   others,
   onOpen,
   onAlso,
+  update,
 }: {
   groups: ChangeGroup[]
   checks: CheckStep[]
@@ -52,6 +56,8 @@ export function ChangesTool({
   onOpen: (file: TaskFile) => void
   /** Lets the task change one of `others` too. */
   onAlso: (repository: string) => void
+  /** Brings the newest of main into a folder; `busy` while the task works or waits, or while it updates. */
+  update?: { busy: boolean; updating: string | null; onUpdate: (repository: string | null) => void }
 }) {
   const named = groups.length > 1
   return (
@@ -64,6 +70,7 @@ export function ChangesTool({
           first={index === 0}
           opened={opened}
           onOpen={onOpen}
+          update={update}
         />
       ))}
       {others.length > 0 && (
@@ -110,14 +117,17 @@ function ChangedFiles({
   first,
   opened,
   onOpen,
+  update,
 }: {
   group: ChangeGroup
   named: boolean
   first: boolean
   opened: TaskFile | null
   onOpen: (file: TaskFile) => void
+  update?: { busy: boolean; updating: string | null; onUpdate: (repository: string | null) => void }
 }) {
-  const { files, problem, repository } = group
+  const { files, problem, repository, behind } = group
+  const updating = update?.updating === (repository ?? '')
   const sum = totals(files ?? [])
   const onDisk = useOnDisk()
   const rowMenu = useRowMenu()
@@ -137,6 +147,20 @@ function ChangedFiles({
           </span>
           <span className={styles.space} />
           {files.length > 0 && <ChangedLines added={sum.added} removed={sum.removed} />}
+        </div>
+      )}
+      {update && behind && behind.commits > 0 && (
+        <div className={styles.behind}>
+          <span className={styles.behindText}>{behindLabel(behind)}</span>
+          <button
+            type="button"
+            className={styles.update}
+            disabled={update.busy || update.updating !== null}
+            title={update.busy ? 'When the agent is done' : `Brings the newest of ${behind.branch} into this task`}
+            onClick={() => update.onUpdate(repository)}
+          >
+            {updating ? 'Updating…' : `Update from ${behind.branch}`}
+          </button>
         </div>
       )}
       {files?.map((file) => {

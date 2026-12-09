@@ -650,6 +650,8 @@ export function TaskView({
               opened={shownFile}
               onOpen={openFile}
               onAlso={also}
+              busy={running || decision !== null}
+              onAskAgent={(words) => say(words)}
               tasks={
                 members.length > 0
                   ? {
