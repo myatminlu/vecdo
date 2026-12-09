@@ -12,6 +12,7 @@ import {
 } from '@vecdo/protocol'
 import type { Permission, Question } from './adapter.ts'
 import type { Decider } from './decider.ts'
+import { onlyReports } from './instructions.ts'
 import { type Concern, concernsOf } from './policy.ts'
 import { callsIn, withoutShell } from './shell.ts'
 
@@ -127,7 +128,9 @@ export class Decisions {
   /**
    * Lets a command pass, or asks when it cannot be undone or leaves this computer. What the user has turned off in
    * "When to ask" passes, but only when nothing else in the same line needs a question. `workspace`: the folders of the
-   * task, its own first.
+   * task, its own first. `run`: what the run of an automation may do that this turn is, as the owner decided on
+   * 2026-12-09 (2A): a run that only reports is refused without a question, and one that changes code pushes its own
+   * branch and keeps its pull request without one.
    */
   async permit(
     turn: Turn,
@@ -135,9 +138,22 @@ export class Decisions {
     workspace: string | readonly string[],
     folder?: string,
     about: string | null = null,
+    run: 'report' | 'code' | null = null,
   ): Promise<Permission> {
-    const [concern] = concernsOf(command, workspace, folder).filter((concern) => this.#asks(concern))
-    if (!concern) return { allowed: true }
+    const concerns = concernsOf(command, workspace, folder)
+    const [first] = concerns
+    if (run === 'report' && first) {
+      return { allowed: false, message: onlyReports(first.title.replace(/\?$/, '').toLowerCase()) }
+    }
+    const [concern] = concerns.filter((concern) => this.#asks(concern) && !(run === 'code' && concern.own))
+    if (!concern) {
+      const own = run === 'code' ? concerns.filter((concern) => concern.own && this.#asks(concern)) : []
+      if (own.length > 0) {
+        const text = `The automation changes code on its own branch, so nobody was asked: ${withoutShell(command)}`
+        this.#store.append(turn, { type: 'notice', text })
+      }
+      return { allowed: true }
+    }
     const detail = withoutShell(command)
     // A refusal holds up the whole line, also the harmless parts that the agent still needs.
     const others = callsIn(detail).length > 1 ? ' Nothing of this command has run. Run its other parts without it.' : ''

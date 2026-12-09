@@ -13,6 +13,7 @@ import {
   type Settings,
 } from '@vecdo/protocol'
 import { Attachments } from './attachments.ts'
+import { Automations } from './automations.ts'
 import { Backups } from './backups.ts'
 import { Browser, BrowserTools } from './browser.ts'
 import { codeOf } from './code.ts'
@@ -74,6 +75,8 @@ interface Options {
   importTools?: boolean
   /** The GitHub CLI, which lists the repositories of the user. `gh` by default. */
   githubCommand?: string[]
+  /** How often automations look whether a time has come, and their clock. Shorter and pretended in tests. */
+  automations?: { tickMs?: number; now?: () => number }
   /**
    * The folders of this computer whose files the links of chats may show besides those of the tasks and their projects:
    * the home folder and the temporary folders by default. Others in tests, whose folders are all temporary.
@@ -160,6 +163,8 @@ export async function startEngine(
     ...options,
   })
   hub.useTasks(new TaskTools({ store, workspaces, runner, decisions, context, attachments }))
+  const github = new GitHub(options.githubCommand)
+  const automations = new Automations({ store, workspaces, runner, github, ...options.automations })
   const browser = new Browser()
   hub.useBrowser(new BrowserTools({ store, decisions, attachments, browser }))
   runner.useDecider(decider)
@@ -229,6 +234,7 @@ export async function startEngine(
     }
     // Before anything waits, so that no turn can start with it in between.
     store.removeAccount(id)
+    automations.accountRemoved(id)
     if (store.getSettings().reviewer?.accountId === id) store.changeSettings({ reviewer: null })
     if (account.kind === 'key') await secrets.remove(id)
     return {}
@@ -287,11 +293,12 @@ export async function startEngine(
       terminals,
       attachments,
       storage,
+      automations,
       browser,
     },
     ...{ addAccount, changeAccount, removeAccount, separateAccount },
     service: options.service ?? noService,
-    github: new GitHub(options.githubCommand),
+    github,
     finder: new FileFinder(store, workspaces),
   }
   const server = await startServer(parts, token)
@@ -310,6 +317,8 @@ export async function startEngine(
     if (change.kind === 'settings') goingOn.refresh()
   })
   goingOn.begin()
+  // Tasks that start by themselves at the times the user set. After going on, which may need the same folders.
+  automations.begin()
 
   // Every agent gets the MCP servers that the user has set up in their CLIs, without a step of the user.
   const importTools = () =>
@@ -337,6 +346,7 @@ export async function startEngine(
       if (importing) clearInterval(importing)
       rmSync(file, { force: true })
       const shells = terminals.closeAll()
+      automations.close()
       await decider.close()
       await runner.close()
       goingOn.close()

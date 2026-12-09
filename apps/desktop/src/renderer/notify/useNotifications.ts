@@ -39,7 +39,10 @@ export function useNotifications(state: EngineState, data: EngineData, go: (rout
   // What has changed. The first lists only say how it is.
   useEffect(() => {
     if (!bridge || !data.loaded) return
-    const now: Seen = { waiting: waitingFor(data.waiting), chats: data.chats, accounts: data.accounts }
+    const now: Seen = {
+      ...{ waiting: waitingFor(data.waiting), chats: data.chats, accounts: data.accounts },
+      automations: data.automations,
+    }
     const before = seen.current
     seen.current = now
     bridge.badge(badgeOf(now, prefs))

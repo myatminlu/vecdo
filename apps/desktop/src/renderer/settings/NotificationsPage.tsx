@@ -7,7 +7,11 @@ import { SettingsHeading, SettingsList, SettingsRow } from './rows.tsx'
 const KINDS: { kind: NoteKind; name: string; detail: string }[] = [
   { kind: 'needs', name: 'A task needs me', detail: 'A question, a permission or money. With a sound.' },
   { kind: 'done', name: 'A task is done', detail: 'With the first line of what the agent said.' },
-  { kind: 'failed', name: 'A task stops with a problem', detail: 'Like when every account has reached its limit.' },
+  {
+    kind: 'failed',
+    name: 'A task stops with a problem',
+    detail: 'Like when every account has reached its limit, or an automation could not start and was turned off.',
+  },
   {
     kind: 'decided',
     name: 'Vecdo answers for me',
