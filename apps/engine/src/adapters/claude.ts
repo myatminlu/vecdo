@@ -15,6 +15,7 @@ import {
 } from 'node:fs'
 import { homedir, tmpdir } from 'node:os'
 import { basename, dirname, join, relative } from 'node:path'
+import { setTimeout as sleep } from 'node:timers/promises'
 import {
   type Account,
   type AccountInfo,
@@ -43,6 +44,7 @@ import type { Guard } from '../guard.ts'
 import { HUB_NAME, toolTitle } from '../hub.ts'
 import { BACKGROUND } from '../instructions.ts'
 import { linkFolder, linkTargetOf, realPath, samePath } from '../platform.ts'
+import type { Json } from '../rpc-process.ts'
 import { withoutWay } from '../shell.ts'
 import type { SkillFolders } from '../skills.ts'
 import { onlyReads, readJson, serversOf } from './servers.ts'
@@ -61,6 +63,13 @@ interface Options {
 const QUESTION_TOOL = 'AskUserQuestion'
 const STOP_GRACE_MS = 5_000
 const CHECK_TIMEOUT_MS = 20_000
+/** How long Claude may take to connect to the servers whose sign-in is asked about, and how often it is asked. */
+const SIGN_IN_CHECK_MS = 30_000
+const STATUS_EVERY_MS = 500
+/** How often a running Claude is asked whether a server it connects to again is there, every `STATUS_EVERY_MS`. */
+const RECONNECT_TRIES = 40
+/** How long a question of ours to a running Claude may wait for its answer. */
+const ASK_TIMEOUT_MS = 20_000
 const TOKEN_VARIABLE = 'VECDO_HUB_TOKEN'
 /** A tool of the hub can wait for the user. */
 const TOOL_TIMEOUT_MS = 24 * 60 * 60_000
@@ -163,6 +172,19 @@ export class ClaudeAdapter implements AgentAdapter {
         process.send(userMessage(uuid, text))
         return true
       },
+      async reconnect(server) {
+        const running = process
+        if (!running || inbox.closed) return false
+        await inbox.ask(running, { subtype: 'mcp_reconnect', serverName: server })
+        for (let tries = 0; tries < RECONNECT_TRIES; tries++) {
+          const status = await inbox.ask(running, { subtype: 'mcp_status' })
+          if (!status) return false // an older CLI, which does not know the question
+          const said = signInsIn(status.mcpServers)[server]
+          if (said !== undefined) return said === true
+          await sleep(STATUS_EVERY_MS)
+        }
+        return false
+      },
     }
   }
 
@@ -202,7 +224,7 @@ export class ClaudeAdapter implements AgentAdapter {
    * Vecdo never sees it. Claude signs in only to a server of its settings, so it is added there first when it is missing,
    * which the first login of a computer often has already.
    */
-  async mcpLogin(account: Account, { name, url }: DirectServer): Promise<void> {
+  async mcpLogin(account: Account, { name, url }: DirectServer, signal?: AbortSignal): Promise<void> {
     const [cli = '', ...first] = this.#command()
     const run = (args: string[]) =>
       new Promise<boolean>((resolve) =>
@@ -212,7 +234,43 @@ export class ClaudeAdapter implements AgentAdapter {
       )
     if (!(await run(['mcp', 'get', name])))
       await run(['mcp', 'add', '--scope', 'user', '--transport', 'http', name, url])
-    await runLogin([...this.#command(), 'mcp', 'login', name], env(account))
+    await runLogin([...this.#command(), 'mcp', 'login', name], env(account), signal)
+  }
+
+  /**
+   * Whether the login is signed in to servers that Claude connects to itself, as Claude says of them when it connects
+   * with the settings of a turn. Nothing is sent to a model.
+   */
+  async mcpSignedIn(account: Account, servers: DirectServer[]): Promise<Record<string, boolean | null>> {
+    const config = mcpConfig({ hub: null, direct: servers })
+    const command = [
+      ...this.#command(),
+      '-p',
+      ...['--input-format', 'stream-json', '--output-format', 'stream-json', '--verbose'],
+      ...['--no-session-persistence', '--setting-sources', 'project', '--strict-mcp-config'],
+      ...['--settings', JSON.stringify(SAFE), '--mcp-config', JSON.stringify(config)],
+    ]
+    const process = new AgentProcess(command, { cwd: tmpdir(), env: env(account) })
+    const timer = setTimeout(() => process.kill(), SIGN_IN_CHECK_MS)
+    const ask = () =>
+      process.send({ type: 'control_request', request_id: 'mcp_status', request: { subtype: 'mcp_status' } })
+    const said: Record<string, boolean | null> = Object.fromEntries(servers.map(({ name }) => [name, null]))
+    ask()
+    try {
+      for await (const line of process.lines) {
+        if (!line.startsWith('{"type":"control_response"')) continue
+        const statuses = signInsIn(JSON.parse(line).response?.response?.mcpServers)
+        Object.assign(said, statuses)
+        // Each server says "pending" while it connects.
+        if (servers.every(({ name }) => statuses[name] !== undefined)) break
+        await sleep(STATUS_EVERY_MS)
+        ask()
+      }
+    } finally {
+      clearTimeout(timer)
+      process.kill()
+    }
+    return said
   }
 
   /** The skills of the login, and those of the plugins the user has turned on, each in the version that is installed. */
@@ -355,7 +413,7 @@ const UNSIGNED = { attribution: { commit: '', pr: '', sessionUrl: false }, inclu
 
 /** The key comes from the environment, because other programs can see the arguments. */
 /** The hub, and the servers that Claude connects to itself, like Figma, which lets only certain apps sign in. */
-const mcpConfig = ({ hub, direct }: TurnInput) => ({
+const mcpConfig = ({ hub, direct }: Pick<TurnInput, 'hub' | 'direct'>) => ({
   mcpServers: {
     ...(hub
       ? { [HUB_NAME]: { type: 'http', url: hub.url, headers: { Authorization: `Bearer \${${TOKEN_VARIABLE}}` } } }
@@ -420,6 +478,31 @@ const userMessage = (uuid: string, content: string | object[]) => ({
 export class Inbox {
   /** After the end, a message would come too late. */
   closed = false
+  /** Our own questions to the CLI that wait for its answer, by their id. */
+  readonly #asked = new Map<string, (response: Json | null) => void>()
+
+  /** Asks the running CLI something, like the status of its servers. `null` when it does not answer in time. */
+  ask(process: AgentProcess, request: Json): Promise<Json | null> {
+    const id = randomUUID()
+    return new Promise((resolve) => {
+      this.#asked.set(id, resolve)
+      process.send({ type: 'control_request', request_id: id, request })
+      setTimeout(() => {
+        if (this.#asked.delete(id)) resolve(null)
+      }, ASK_TIMEOUT_MS).unref()
+    })
+  }
+
+  /** The answer of the CLI to one of our questions, from one of its lines. Whether the line was one. */
+  answered(line: string): boolean {
+    if (!line.startsWith('{"type":"control_response"') || this.#asked.size === 0) return false
+    const { response } = JSON.parse(line)
+    const resolve = this.#asked.get(response?.request_id)
+    if (!resolve) return false
+    this.#asked.delete(response.request_id)
+    resolve(response.subtype === 'error' ? null : (response.response ?? {}))
+    return true
+  }
   /** Older versions of the CLI say nothing about the queue. */
   #reports = false
   /** The id that the CLI knows a message by, and ours. `null` for the message that starts the run. */
@@ -527,6 +610,41 @@ export class Background {
 /** The CLI runs the command itself, so the key is not in the environment of what the agent starts. */
 const keySetting = (command?: string | null) => (command ? { apiKeyHelper: command } : {})
 
+/**
+ * What Claude says when it starts about the servers it connects to itself: whether the login is signed in to them. The
+ * engine shows it, and tells agents of the logins that are not.
+ */
+function heardSignIns(line: string, { direct, signedIn }: TurnInput): void {
+  if (!signedIn || direct.length === 0) return
+  let message: Json
+  try {
+    message = JSON.parse(line)
+  } catch {
+    return // not part of the protocol, which the parser leaves out too
+  }
+  if (message?.subtype !== 'init') return
+  for (const [name, said] of Object.entries(signInsIn(message.mcp_servers))) {
+    if (said !== null && direct.some((server) => server.name === name)) signedIn(name, said)
+  }
+}
+
+/**
+ * The servers of `mcp_status` or of the start of a session that have connected, or found that they need a sign-in:
+ * `true` when connected, `false` when the login is not signed in, `null` when it failed otherwise. Those still
+ * connecting are left out.
+ */
+export function signInsIn(rows: unknown): Record<string, boolean | null> {
+  if (!Array.isArray(rows)) return {}
+  const said: Record<string, boolean | null> = {}
+  for (const row of rows) {
+    if (!row || typeof row.name !== 'string') continue
+    if (row.status === 'connected') said[row.name] = true
+    else if (row.status === 'needs-auth') said[row.name] = false
+    else if (row.status === 'failed') said[row.name] = null
+  }
+  return said
+}
+
 async function* follow(
   start: () => { process: AgentProcess; isLost: boolean; fresh: boolean },
   input: TurnInput,
@@ -541,6 +659,8 @@ async function* follow(
   const background = new Background(!input.readOnly)
   for await (const line of process.lines) {
     if (!line.includes('"type":"stream_event"')) input.log(line) // the full text follows in one piece
+    if (line.startsWith('{"type":"system"')) heardSignIns(line, input)
+    if (inbox.answered(line)) continue
     const request = requestIn(line)
     if (request) {
       answerRequest(request, input).then(

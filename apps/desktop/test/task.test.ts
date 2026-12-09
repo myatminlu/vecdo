@@ -256,6 +256,8 @@ test('a decision looks like the kind of the design that fits what it offers', ()
   ).toBe('once')
   expect(lookOf(decision('question', ['Red', 'Blue']))).toBe('question')
   expect(lookOf(decision('spend', ['Spend up to $5', "Don't spend"]))).toBe('spend')
+  // A sign-in in the browser has its own buttons, the first one to sign in.
+  expect(lookOf(decision('signIn', ['Sign in to Figma', 'Go on without Figma']))).toBe('signIn')
 })
 
 test('"Always in this project" comes first when the engine suggests it, and says what it allows', () => {

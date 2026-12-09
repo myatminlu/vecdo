@@ -1,14 +1,17 @@
 import {
   type Account,
   AGENT_NAMES,
+  ago,
   type Chat,
   dollars,
   FAMILY_NAMES,
   type Family,
   type FoundMcpServer,
+  type McpLogin,
   type McpServer,
   type Model,
   type Settings,
+  type Skill,
 } from '@vecdo/protocol'
 
 // What the Settings pages show, without React, so that tests can check them.
@@ -205,20 +208,58 @@ export function headerOf(line: string): [string, string] | null {
 }
 
 /** What a server says next to its name, and whether it is connected. */
-export function serverStatus(server: McpServer): { text: string; connected: boolean } {
+export function serverStatus(server: McpServer): { text: string; tone: 'done' | 'waiting' | 'off' } {
   switch (server.status) {
     case 'connected':
-      return { text: 'Connected', connected: true }
+      return { text: 'Connected', tone: 'done' }
     case 'login':
-      return { text: 'Sign in needed', connected: false }
+      return { text: 'Sign in needed', tone: 'off' }
     case 'waiting':
-      return { text: 'Connecting…', connected: false }
+      return { text: 'Connecting…', tone: 'off' }
     case 'failed':
-      return { text: 'Not connected', connected: false }
+      return { text: 'Not connected', tone: 'off' }
     case 'direct':
-      return { text: 'Through Claude Code and Codex', connected: true }
+      return directStatus(server.logins)
   }
 }
+
+/**
+ * A server that the CLIs connect to themselves, like Figma: how many of the logins that can are signed in to it, like
+ * "1 of 6 logins". Amber while some are not, so that it is seen before an agent needs it.
+ */
+export function directStatus(logins: McpLogin[]): { text: string; tone: 'done' | 'waiting' | 'off' } {
+  const able = logins.filter(({ state }) => state !== 'unsupported')
+  if (able.length === 0) return { text: 'Through Claude Code and Codex', tone: 'off' }
+  if (able.some(({ state }) => state === 'signingIn')) return { text: 'Signing in…', tone: 'waiting' }
+  if (able.every(({ state }) => state === 'unknown')) return { text: 'Not checked yet', tone: 'off' }
+  const signedIn = able.filter(({ state }) => state === 'signedIn').length
+  return {
+    text: able.length === 1 ? (signedIn === 1 ? 'Signed in' : 'Not signed in') : `${signedIn} of ${able.length} logins`,
+    tone: signedIn === able.length ? 'done' : 'waiting',
+  }
+}
+
+/** What a login's CLI says of its own sign-in to a server like Figma, like "Signed in · checked 2m ago". */
+export function signInText({ state, checkedAt }: McpLogin, server: string, now = Date.now()): string {
+  const checked =
+    checkedAt === null ? '' : now - checkedAt < 60_000 ? ' · checked just now' : ` · checked ${ago(checkedAt, now)} ago`
+  switch (state) {
+    case 'signedIn':
+      return `Signed in${checked}`
+    case 'signedOut':
+      return `Not signed in${checked}`
+    case 'unknown':
+      return 'Not checked yet'
+    case 'signingIn':
+      return 'Waiting for the browser…'
+    case 'unsupported':
+      return `${server} does not let it in`
+  }
+}
+
+/** The logins of a server like Figma that are not signed in yet, which "Sign in the missing" signs in. */
+export const missingLogins = (logins: McpLogin[]) =>
+  logins.filter(({ state }) => state === 'signedOut' || state === 'unknown')
 
 /** Like "5 tools, 2 ask first". */
 export function toolsNote(server: McpServer): string {
@@ -247,3 +288,71 @@ export function foundDetail(server: FoundMcpServer, home: string | null): string
 /** The name of a tool as the server calls it, without the name of the server that agents see in front of it. */
 export const toolName = (server: McpServer, name: string) =>
   name.startsWith(`${server.name}__`) ? name.slice(server.name.length + 2) : name
+
+/** A day like "19 Aug", for when a skill was added or updated. */
+const shortDay = (at: number) => new Date(at).toLocaleDateString('en-GB', { day: 'numeric', month: 'short' })
+
+/**
+ * Where a skill comes from, in a few words: "Built-in", "Claude Code", "github.com/vercel/ai · updated 19 Aug",
+ * "Folder ~/Design/skills · linked", "From release.skill" or "Written in Vecdo · 10 Dec". `null` when nothing says it.
+ */
+export function skillSource(skill: Skill): string | null {
+  if (skill.scope === 'builtin') return 'Built-in'
+  if (skill.scope === 'agent') return skill.from ? skill.from.charAt(0).toUpperCase() + skill.from.slice(1) : null
+  const origin = skill.origin
+  if (!origin) return skill.scope === 'project' ? 'In the repository' : null
+  switch (origin.kind) {
+    case 'git': {
+      const when = origin.updatedAt ?? origin.addedAt
+      return when ? `${origin.from} · ${origin.updatedAt ? 'updated' : 'added'} ${shortDay(when)}` : origin.from
+    }
+    case 'folder':
+      return `Folder ${origin.from} · linked`
+    case 'file':
+      return `From ${origin.from}`
+    case 'written':
+      return origin.from === 'Vecdo'
+        ? `Written in Vecdo${origin.addedAt ? ` · ${shortDay(origin.addedAt)}` : ''}`
+        : `Written by ${origin.from}`
+  }
+}
+
+/** A group of skills of Skills and MCP: Vecdo's own, the user's, those of other agents, and those of each project. */
+export interface SkillGroup {
+  key: string
+  title: string
+  note: string
+  skills: Skill[]
+}
+
+/** The skills in their groups, in the order of the page, each group by name. */
+export function skillGroups(
+  skills: { project: string | null; skill: Skill }[],
+  userFolder = '~/.agents/skills',
+): SkillGroup[] {
+  const of = (scope: Skill['scope']) => skills.filter(({ skill }) => skill.scope === scope).map(({ skill }) => skill)
+  const projects = [
+    ...new Set(skills.flatMap(({ project, skill }) => (skill.scope === 'project' && project ? [project] : []))),
+  ]
+  const mine = of('user')
+  return [
+    { key: 'builtin', title: 'Vecdo’s own', note: '', skills: of('builtin') },
+    { key: 'user', title: 'Yours, for every project', note: `${userFolder} · ${mine.length}`, skills: mine },
+    { key: 'agent', title: 'From your other agents', note: 'they come along by themselves', skills: of('agent') },
+    ...projects.map((project) => ({
+      key: `project:${project}`,
+      title: project,
+      note: '.agents/skills of the repository',
+      skills: skills
+        .filter((each) => each.project === project && each.skill.scope === 'project')
+        .map(({ skill }) => skill),
+    })),
+  ].filter(({ skills: list }) => list.length > 0)
+}
+
+/** Whether a skill fits the words of the search: its name, what it is for, or where it comes from. */
+export function skillFits(skill: Skill, words: string): boolean {
+  const wanted = words.trim().toLowerCase()
+  if (!wanted) return true
+  return [skill.name, skill.description, skillSource(skill) ?? ''].some((text) => text.toLowerCase().includes(wanted))
+}

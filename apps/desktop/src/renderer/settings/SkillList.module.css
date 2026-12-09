@@ -1,0 +1,228 @@
+/* The skills of MCP and skills: a heading with a search and Add skill, then groups of skills in one card. */
+.heading {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 22px 0 10px;
+}
+
+.headingTitle {
+  composes: uiStrong main from "../type.module.css";
+}
+
+.headingNote {
+  composes: ui quiet from "../type.module.css";
+  flex: 1;
+}
+
+.search {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 220px;
+  height: 30px;
+  padding: 0 10px;
+  border: 1px solid var(--line-card);
+  border-radius: 8px;
+  cursor: text;
+}
+
+.search:focus-within {
+  border-color: var(--line-focus);
+}
+
+.searchInput {
+  composes: ui main from "../type.module.css";
+  flex: 1;
+  min-width: 0;
+  padding: 0;
+  border: none;
+  outline: none;
+  background: transparent;
+}
+
+.searchInput::placeholder {
+  color: var(--text-quiet);
+}
+
+.withIcon {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.list {
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  border: 1px solid var(--line-card);
+  border-radius: 12px;
+}
+
+.group + .group {
+  border-top: 1px solid var(--line-soft);
+}
+
+.groupHead {
+  composes: meta quiet from "../type.module.css";
+  display: flex;
+  gap: 8px;
+  padding: 8px 16px 6px;
+  font-weight: 500;
+}
+
+.groupNote {
+  font-weight: 400;
+}
+
+/* A folder, like ~/.agents/skills. */
+.groupPath {
+  font-family: var(--font-code);
+  font-weight: 400;
+}
+
+.skill {
+  display: flex;
+  flex-direction: column;
+  border-top: 1px solid var(--line-soft);
+}
+
+.skillOpen {
+  composes: skill;
+  background: var(--bg-raised);
+}
+
+.skillHead {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-height: 54px;
+  padding: 0 10px 0 16px;
+}
+
+.skill:not(.skillOpen) .skillHead:hover {
+  background: color-mix(in srgb, var(--bg-raised) 70%, transparent);
+}
+
+.skillText {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  padding: 8px 0;
+  border: none;
+  background: transparent;
+  text-align: left;
+}
+
+.skillName {
+  composes: uiMedium main cut from "../type.module.css";
+}
+
+.skillDetail {
+  composes: meta quiet cut from "../type.module.css";
+}
+
+.opener {
+  display: grid;
+  place-items: center;
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  border: none;
+  border-radius: 6px;
+  background: transparent;
+}
+
+.more {
+  composes: uiMedium soft from "../type.module.css";
+  height: 40px;
+  padding: 0 16px;
+  border: none;
+  border-top: 1px solid var(--line-soft);
+  background: transparent;
+  text-align: left;
+}
+
+.more:hover {
+  color: var(--text-main);
+}
+
+.empty {
+  composes: ui quiet from "../type.module.css";
+  margin: 0;
+  padding: 16px;
+}
+
+.problem {
+  composes: meta from "../type.module.css";
+  padding-top: 10px;
+  color: var(--status-danger);
+}
+
+/* An opened skill: where it came from, its version, its files, its SKILL.md and what can be done. */
+.details {
+  display: flex;
+  flex-direction: column;
+  padding: 2px 16px 14px;
+}
+
+.fact {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-height: 40px;
+  padding: 6px 0;
+  border-top: 1px solid var(--line-card);
+}
+
+.factName {
+  composes: uiMedium main from "../type.module.css";
+  flex: none;
+  width: 90px;
+}
+
+.factValue {
+  composes: ui soft from "../type.module.css";
+  flex: 1;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.factCode {
+  composes: code quiet from "../type.module.css";
+  flex: 1;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.preview {
+  composes: code soft from "../type.module.css";
+  max-height: 240px;
+  margin: 8px 0 0;
+  padding: 12px 14px;
+  overflow: auto;
+  border: 1px solid var(--line-card);
+  border-radius: 10px;
+  background: var(--bg-panel);
+  white-space: pre-wrap;
+}
+
+.buttons {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding-top: 12px;
+}
+
+.space {
+  flex: 1;
+}
+
+.remove {
+  composes: uiMedium from "../type.module.css";
+  padding: 0;
+  border: none;
+  background: transparent;
+  color: var(--status-danger);
+}
