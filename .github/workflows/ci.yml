@@ -30,3 +30,27 @@ jobs:
           cache: pnpm
       - run: pnpm install --frozen-lockfile
       - run: pnpm check
+
+  # Vecdo-Setup.exe of main, unsigned, to try Vecdo on Windows before its first release. Not a release, and no check of
+  # a pull request: by hand for a branch (gh workflow run ci.yml --ref <branch>) and after each merge.
+  windows-setup:
+    if: github.event_name != 'pull_request'
+    runs-on: windows-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v7
+      - uses: pnpm/action-setup@v6
+      - uses: actions/setup-node@v7
+        with:
+          node-version-file: .node-version
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm win
+      - uses: actions/upload-artifact@v7
+        with:
+          name: Vecdo-Setup-windows-x64
+          path: |
+            apps/desktop/dist/Vecdo-Setup-*.exe
+            apps/desktop/dist/latest.yml
+            apps/desktop/dist/*.blockmap
+          retention-days: 14

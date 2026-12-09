@@ -19,6 +19,9 @@ export const feedName = (arch: MacArch) => `RELEASES-darwin-${arch}.json`
 /** The feed of the newest release. GitHub never counts a draft or a pre-release as the newest. */
 export const feedUrl = (arch: MacArch) => `${RELEASES}/latest/download/${feedName(arch)}`
 
+/** What electron-updater reads in the newest release for Windows: the version and the digest of its installer. */
+export const WINDOWS_FEED = `${RELEASES}/latest/download/latest.yml`
+
 /** The whole app as a zip, like Vecdo-0.2.0-arm64-mac.zip. */
 export const zipName = (version: string, arch: MacArch) => `Vecdo-${version}-${arch}-mac.zip`
 

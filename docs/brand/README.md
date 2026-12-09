@@ -13,6 +13,7 @@ Start with [`guidelines/vecdo-brand-guidelines.pdf`](guidelines/vecdo-brand-guid
 | `logo/png/` | the same on a transparent background, in three widths (the number in the name) |
 | `app-icon/macos/` | `vecdo-icon.svg` on Apple's 1024 grid, `vecdo.icns` and a 1024 PNG |
 | `app-icon/square/` | a full square for stores, iOS and Android; the system rounds it |
+| `app-icon/windows/` | `vecdo.ico` for Windows: the icon of macOS in ten sizes from 16 to 256, which Windows shows as it is |
 | `app-icon/web/` | `favicon.svg`, `favicon.ico`, `apple-touch-icon.png`, 192, 512 and maskable icons, `site.webmanifest`, and `head.html` with the tags for a page |
 | `colour/` | the colours as CSS variables, design tokens (JSON) and Adobe swatches (`.ase`) |
 | `fonts/` | Michroma, Inter and Geist Mono, each with its licence |
