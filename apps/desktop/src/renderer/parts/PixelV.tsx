@@ -48,3 +48,17 @@ export function PixelV({ colour, waiting = false, size = 14 }: { colour: string;
     </svg>
   )
 }
+
+/**
+ * The V of Pixel V standing still in grey, in front of a note from Vecdo in the chat, as the owner chose on 2026-12-09
+ * instead of the icon of agents: quiet, and the mark of Vecdo.
+ */
+export function StillV({ size = 10 }: { size?: number }) {
+  return (
+    <svg className={styles.still} width={size} height={size} viewBox="0 0 14 14" aria-hidden>
+      {V.map(([column, row]) => (
+        <rect key={`${column}-${row}`} x={0.8 + column * 4.5} y={0.8 + row * 4.5} width={3.4} height={3.4} rx={0.7} />
+      ))}
+    </svg>
+  )
+}

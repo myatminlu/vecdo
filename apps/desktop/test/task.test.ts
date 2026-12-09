@@ -21,7 +21,9 @@ import {
   type Block,
   doingLine,
   elapsed,
+  jobsOf,
   list,
+  problemsIn,
   sentAt,
   timesOf,
   transcript,
@@ -134,6 +136,36 @@ test('stops, failures and undoing are notes, and a finished turn says how long i
     events({ type: 'turn.started', accountId: work, model: 'opus', text: 'Go' }, { type: 'turn.finished' }),
   )
   expect(finished.at(-1)).toEqual({ type: 'worked', key: '2', ms: 1_000 }) // the events are a second apart
+})
+
+test('the end of a turn says how it ended, with what became of the review, and how long it worked', () => {
+  const start: TurnEvent = { type: 'turn.started', accountId: work, model: 'opus', text: 'Go' }
+  const review = (ok: boolean): TurnEvent[] => [
+    { type: 'review.started', accountId: reviewer, model: 'opus' },
+    { type: 'review.finished', ok, findings: ok ? '' : '- check_keys.py exits with 0\n- the README says otherwise' },
+  ]
+  const end = (list: TurnEvent[]) => transcript(events(...list)).at(-1)
+  expect(end([start, ...review(false), ...review(true), { type: 'turn.finished' }])).toMatchObject({ review: 'fixed' })
+  expect(end([start, ...review(false), { type: 'turn.finished' }])).toMatchObject({ review: 'open' })
+  expect(end([start, ...review(true), { type: 'turn.finished' }])).not.toHaveProperty('review')
+  expect(end([start, { type: 'turn.stopped', by: 'user' }])).toMatchObject({ note: { kind: 'stopped', ms: 1_000 } })
+  const blocks = transcript(events(start, ...review(false)))
+  const activity = blocks.find((block) => block.type === 'activity')
+  expect(activity && activityLine(activity as Extract<Block, { type: 'activity' }>, () => 'Saya')).toBe(
+    'Saya reviewed the changes and found 2 problems',
+  )
+  expect(problemsIn('The tests fail.')).toBe(1)
+})
+
+test('the chat knows what the agent runs in the background while the turn runs, and whether it waits for it', () => {
+  const start: TurnEvent = { type: 'turn.started', accountId: work, model: 'opus', text: 'Render it' }
+  const job = { id: 'b1', title: 'Render the final frames', since: 5 }
+  expect(jobsOf(events(start, { type: 'jobs', jobs: [job], waiting: false }))).toEqual({ jobs: [job], waiting: false })
+  expect(jobsOf(events(start, { type: 'jobs', jobs: [job], waiting: true }))).toEqual({ jobs: [job], waiting: true })
+  expect(jobsOf(events(start, { type: 'jobs', jobs: [], waiting: false }))).toBeNull()
+  expect(
+    jobsOf(events(start, { type: 'jobs', jobs: [job], waiting: true }, { type: 'turn.stopped', by: 'user' })),
+  ).toBeNull()
 })
 
 test('a message written while the agent works shows where it was sent, and whether the agent has taken it in', () => {
