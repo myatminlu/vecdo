@@ -1,0 +1,95 @@
+/* The card of a new version above Settings: the look of the Decision Box, a raised card in the sidebar. */
+.card {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 8px 8px 8px 12px;
+  border-radius: 12px;
+  background: var(--bg-raised);
+}
+
+.text {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  min-width: 0;
+}
+
+.title {
+  composes: uiMedium main cut from "../type.module.css";
+  max-width: 100%;
+}
+
+.detail {
+  composes: meta quiet cut from "../type.module.css";
+  max-width: 100%;
+}
+
+/* "What's new": a quiet line that opens the page of the release. Also in Settings. */
+.link {
+  composes: meta soft from "../type.module.css";
+  padding: 0;
+  border: none;
+  border-radius: 4px;
+  background: transparent;
+  text-align: left;
+  cursor: pointer;
+}
+
+.link:hover {
+  color: var(--text-main);
+}
+
+.link:focus-visible {
+  outline: 2px solid var(--line-focus);
+  outline-offset: 2px;
+}
+
+/* More than ".sidebar button:hover", which lights every button of the sidebar. */
+.card .link:hover {
+  background: transparent;
+}
+
+/* Restart, Move, Now: a small secondary button, never Ember, which is only for Send. */
+.action {
+  composes: uiMedium main from "../type.module.css";
+  flex: none;
+  height: 26px;
+  padding: 0 10px;
+  border-radius: 8px;
+  white-space: nowrap;
+}
+
+.card .action {
+  background: var(--bg-control);
+}
+
+.card .action:hover {
+  background: var(--line-card);
+}
+
+.card .action:focus-visible {
+  outline: 2px solid var(--line-focus);
+  outline-offset: 2px;
+}
+
+.card .close {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  border-radius: 6px;
+}
+
+.card .close:hover {
+  background: var(--bg-control);
+}
+
+.card .close:focus-visible {
+  outline: 2px solid var(--line-focus);
+  outline-offset: 2px;
+}

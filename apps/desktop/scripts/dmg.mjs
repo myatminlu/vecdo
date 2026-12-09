@@ -5,7 +5,9 @@
 // profile of notarytool `vecdo-notary` Apple notarizes both, so that they open on every Mac. Without the certificate,
 // the app is signed by nobody, which is enough on the Mac that made it. `VECDO_SIGN_IDENTITY` and
 // `VECDO_NOTARY_PROFILE` choose others. The passwords stay in the keychain: this script only knows their names. For a
-// test, `VECDO_NOTARY_PROFILE=none` leaves notarizing out and `VECDO_DMG=0` makes only the app.
+// test, `VECDO_NOTARY_PROFILE=none` leaves notarizing out and `VECDO_DMG=0` makes only the app. The test of updates
+// (scripts/update-test.mjs) makes another app with `VECDO_APP_NAME`, `VECDO_BUNDLE_ID` and `VECDO_VERSION`, so that
+// it shares nothing with the Vecdo of the user: not its data, not its settings, not its updates.
 //
 // The engine runs in a Node.js inside the app, the one of nodejs.org of the version that builds it, so that a Mac needs
 // no Node.js of its own. Node.js does not strip the types of files in node_modules, so the app keeps the layout of the
@@ -39,6 +41,7 @@ const stage = join(tmpdir(), `vecdo-app-${process.pid}`)
 /** The Node.js for the app, which goes to Contents/Resources/node. */
 const nodeHome = join(tmpdir(), `vecdo-node-${process.pid}`)
 const arch = process.env.VECDO_ARCH || process.arch
+const appName = process.env.VECDO_APP_NAME || 'Vecdo'
 const run = (command, args, cwd) =>
   execFileSync(command, args, { cwd, stdio: 'inherit', env: { ...process.env, CI: '1' } })
 const read = (command, args) => execFileSync(command, args, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] })
@@ -179,10 +182,12 @@ try {
   run('chmod', ['-R', 'go-w', stage])
 
   // The app starts apps/desktop/out/main/index.js, and the links of pnpm point to the packages next to it.
-  const { version = '0.0.0' } = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8'))
+  // Electron names the folder of the app's own data after productName.
+  const version =
+    process.env.VECDO_VERSION || JSON.parse(readFileSync(join(root, 'package.json'), 'utf8')).version || '0.0.0'
   writeFileSync(
     join(stage, 'package.json'),
-    `${JSON.stringify({ name: 'vecdo', productName: 'Vecdo', version, private: true, main: 'apps/desktop/out/main/index.js' }, null, 2)}\n`,
+    `${JSON.stringify({ name: 'vecdo', productName: appName, version, private: true, main: 'apps/desktop/out/main/index.js' }, null, 2)}\n`,
   )
 
   const electron = JSON.parse(readFileSync(createRequire(import.meta.url).resolve('electron/package.json'), 'utf8'))
@@ -190,12 +195,12 @@ try {
     dir: stage,
     // A folder whose name ends in .noindex, so that Spotlight lists only the Vecdo of Applications, not this copy.
     out: join(dist, 'app.noindex'),
-    name: 'Vecdo',
+    name: appName,
     icon: join(root, 'docs/brand/app-icon/macos/vecdo.icns'),
     platform: 'darwin',
     arch,
     electronVersion: electron.version,
-    appBundleId: 'org.vecdo.desktop',
+    appBundleId: process.env.VECDO_BUNDLE_ID || 'org.vecdo.desktop',
     appCategoryType: 'public.app-category.developer-tools',
     // Node.js reads the engine, so nothing is packed into an archive, and the links stay links.
     asar: false,
@@ -212,7 +217,7 @@ try {
         continueOnError: false,
         ignore: (file) => !isCode(file),
         optionsForFile: (file) =>
-          basename(file) === 'Vecdo.app'
+          basename(file) === `${appName}.app`
             ? { entitlements: ENTITLEMENTS }
             : file.endsWith(join('Contents', 'Resources', 'node', 'bin', 'node'))
               ? { entitlements: NODE_ENTITLEMENTS }
@@ -221,7 +226,7 @@ try {
     }),
     ...(profile && { osxNotarize: { keychainProfile: profile } }),
   })
-  const app = join(built, 'Vecdo.app')
+  const app = join(built, `${appName}.app`)
   // Apple Silicon only starts programs with a signature; this one is of nobody, which is enough on the Mac that made it.
   if (!identity) run('codesign', ['--force', '--deep', '--sign', '-', app])
   run('codesign', ['--verify', '--deep', '--strict', app])

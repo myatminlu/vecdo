@@ -60,6 +60,7 @@ import { Sidebar } from './Sidebar.tsx'
 import { shortcutOf } from './shortcuts.ts'
 import { TabBar, type TabItem } from './TabBar.tsx'
 import { TitleBar, type TitleBarProps } from './TitleBar.tsx'
+import { UpdateCard } from './UpdateCard.tsx'
 
 const messageOf = (error: unknown) => (error instanceof Error ? error.message : String(error))
 
@@ -438,6 +439,7 @@ export function Shell({ client }: { client: EngineClient }) {
                 .request('project.hide', { id, hidden: false })
                 .catch((error: unknown) => setProblem(messageOf(error)))
             }
+            notice={<UpdateCard goOnAfterRestart={data.settings?.goOnAfterRestart ?? true} />}
           />
         </Slide>
       )}
