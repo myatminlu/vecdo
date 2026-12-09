@@ -164,7 +164,8 @@ Options
   -a, --account <name>   use this account, like "Work" or "codex/Work"
   -m, --model <name>     use this model
   -e, --effort <level>   low, medium, high, xhigh or max. Without it the CLI decides
-  -p, --project <path>   the repository of a new task, instead of the current folder
+  -p, --project <path>   the repository of a new task, instead of the current folder. In your home folder: This computer,
+                         for anything and the computer itself, without a folder
       --default          for "accounts add": the login you already have in the terminal
       --home <folder>    for "accounts add": a login folder you already have
       --key              for "accounts add": use an API key instead of a login

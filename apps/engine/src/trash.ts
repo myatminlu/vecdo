@@ -3,6 +3,7 @@ import { existsSync, lstatSync, realpathSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { dirname, isAbsolute, join, normalize, sep } from 'node:path'
 import { promisify } from 'node:util'
+import type { TrashItem } from '@vecdo/protocol'
 
 const exec = promisify(execFile)
 
@@ -20,12 +21,6 @@ export const MOST_IN_TRASH = 50
 const MEASURE_MS = 60_000
 /** How many it measures at once. */
 const AT_ONCE = 4
-
-/** What an agent asks to move to the Trash, with its size as Vecdo measured it, `null` when that failed or took too long. */
-export interface TrashItem {
-  path: string
-  bytes: number | null
-}
 
 /** Folders of the home folder that hold the user's own things, which never go to the Trash as a whole. */
 const WHOLE_IN_HOME = [
@@ -122,11 +117,10 @@ export function totalOf(items: TrashItem[]): number | null {
   return items.every(({ bytes }) => bytes !== null) ? items.reduce((sum, { bytes }) => sum + (bytes ?? 0), 0) : null
 }
 
-/** The list of a question, one line each, the largest first. */
+/** The list of a question, one line each, in their order. */
 export function trashLines(items: TrashItem[], home = homedir()): string {
   const shown = (path: string) => (path === home || path.startsWith(`${home}/`) ? `~${path.slice(home.length)}` : path)
-  return [...items]
-    .sort((a, b) => (b.bytes ?? -1) - (a.bytes ?? -1))
+  return items
     .map(({ path, bytes }) => `${(bytes === null ? '?' : bytesInWords(bytes)).padStart(8)}  ${shown(path)}`)
     .join('\n')
 }

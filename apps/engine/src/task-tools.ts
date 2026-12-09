@@ -689,9 +689,13 @@ export class TaskTools {
     const whole = paths.map((path) => resolve(path.replace(/^~(?=\/|$)/, home)))
     const items = await measure(whole)
     const answer = await this.#decisions.moveToTrash(caller.turn, items, why, home)
-    if (answer !== true) throw new Refused(answer.refused)
-    const failed = await move(whole)
-    const moved = items.filter(({ path }) => !failed.some((one) => one.path === path))
+    if ('refused' in answer) throw new Refused(answer.refused)
+    const failed = await move(answer.chosen)
+    const largestFirst = [...items].sort((a, b) => (b.bytes ?? -1) - (a.bytes ?? -1))
+    const moved = largestFirst.filter(
+      ({ path }) => answer.chosen.includes(path) && !failed.some((one) => one.path === path),
+    )
+    const kept = largestFirst.filter(({ path }) => !answer.chosen.includes(path))
     const total = totalOf(moved)
     if (moved.length > 0) {
       const size = total === null ? '' : `, ${bytesInWords(total)}`
@@ -703,6 +707,7 @@ export class TaskTools {
     const lines = [
       moved.length > 0 &&
         `Moved to the Trash${total === null ? '' : `, ${bytesInWords(total)} together`}:\n${trashLines(moved, home)}\nThey can be put back from the Trash. Their space is free only when the Trash is emptied: ask the user before you empty it.`,
+      kept.length > 0 && `The user kept these, so leave them as they are:\n${trashLines(kept, home)}`,
       failed.length > 0 &&
         `These could not be moved:\n${failed.map(({ path, why: reason }) => `- ${path}: ${reason}`).join('\n')}`,
     ]

@@ -455,7 +455,11 @@ class App {
     if (this.#project) return this.#project
     try {
       this.#project = await projectAt(this.#client, this.#folder)
-      if (!this.#project.git) {
+      if (this.#project.computer) {
+        this.#transcript.say(
+          'This computer: talk about anything, and about this computer itself. The agent reads everything, keeps its own files in a folder of Vecdo, and asks before it changes or deletes something.',
+        )
+      } else if (!this.#project.git) {
         const where = this.#project.path.replace(homedir(), '~')
         this.#transcript.say(
           `${where} has no git, and Vecdo adds none unless you say so (vecdo git connect). Each task works in a copy, and /apply puts its changes into the folder.`,

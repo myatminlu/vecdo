@@ -8,13 +8,15 @@ import {
   FULL_ACCESS,
   PERMISSION,
   RequestError,
+  type TrashItem,
   type Turn,
+  trashChosen,
 } from '@vecdo/protocol'
 import type { Permission, Question } from './adapter.ts'
 import type { Decider } from './decider.ts'
 import { type Concern, concernsOf } from './policy.ts'
 import { callsIn, withoutShell } from './shell.ts'
-import { bytesInWords, type TrashItem, totalOf, trashLines } from './trash.ts'
+import { bytesInWords, totalOf, trashLines } from './trash.ts'
 
 /** The answers that bypass all permissions of a task, also the one of older versions. */
 const BYPASS_ANSWERS = new Set<string>([PERMISSION.everything, 'Allow everything in this task'])
@@ -209,7 +211,12 @@ export class Decisions {
    * Asks before Vecdo moves files and folders to the Trash for an agent, each with its size as Vecdo measured it, as the
    * owner decided on 2026-12-10. Asked every time, like deleting data, and only the user answers it.
    */
-  async moveToTrash(turn: Turn, items: TrashItem[], why: string, home?: string): Promise<true | { refused: string }> {
+  async moveToTrash(
+    turn: Turn,
+    items: TrashItem[],
+    why: string,
+    home?: string,
+  ): Promise<{ chosen: string[] } | { refused: string }> {
     const total = totalOf(items)
     const count = items.length === 1 ? 'one item' : `${items.length} items`
     const options: DecisionOption[] = [
@@ -220,9 +227,12 @@ export class Decisions {
       { label: PERMISSION.no, description: null },
     ]
     const title = `Move ${count} to the Trash?${total === null ? '' : ` ${bytesInWords(total)}`}`
-    const decision = { category: 'data' as const, title, detail: trashLines(items, home), about: aboutOf(why) }
+    const largestFirst = [...items].sort((a, b) => (b.bytes ?? -1) - (a.bytes ?? -1))
+    const detail = trashLines(largestFirst, home)
+    const decision = { category: 'data' as const, title, detail, about: aboutOf(why), trash: largestFirst }
     const answer = await this.#wait(turn, { ...decision, options, multiple: false })
-    if (answer === PERMISSION.once) return true
+    const chosen = trashChosen(answer, items)
+    if (chosen) return { chosen }
     const words = answer === PERMISSION.no ? '' : ` They said: ${answer}`
     return { refused: `The user did not let these go to the Trash.${words} Do not delete them in another way.` }
   }
@@ -350,7 +360,7 @@ export class Decisions {
 
   #wait(
     turn: Turn,
-    decision: Pick<Decision, 'category'> & Question & Partial<Pick<Decision, 'about'>>,
+    decision: Pick<Decision, 'category'> & Question & Partial<Pick<Decision, 'about' | 'trash'>>,
     id: string = randomUUID(),
   ): Promise<string> {
     return new Promise((resolve, reject) => {

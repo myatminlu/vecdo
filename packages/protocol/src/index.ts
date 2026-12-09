@@ -274,6 +274,10 @@ export const DecisionOption = z.object({
 })
 export type DecisionOption = z.infer<typeof DecisionOption>
 
+/** What an agent asks to move to the Trash, with its size as Vecdo measured it: `null` when that failed or took too long. */
+export const TrashItem = z.object({ path: z.string(), bytes: z.int().nullable() })
+export type TrashItem = z.infer<typeof TrashItem>
+
 export const Decision = z.object({
   id: Id,
   chatId: Id,
@@ -302,8 +306,31 @@ export const Decision = z.object({
   byDecider: z.boolean(),
   /** The Decider thinks about it. The app tells the user only when it leaves the question to them. */
   deciding: z.boolean(),
+  /**
+   * A move to the Trash (`category` "data"): what would go, the largest first. `PERMISSION.once` moves all of them, and
+   * `trashOnly` some. Older engines do not say it.
+   */
+  trash: z.array(TrashItem).nullable().default(null),
 })
 export type Decision = z.infer<typeof Decision>
+
+/** How an answer to a move to the Trash starts when the user keeps some of the items, one path on each line after it. */
+const TRASH_ONLY = 'Move only these to the Trash:'
+
+/** The answer that moves only some of the items of a move to the Trash. */
+export const trashOnly = (paths: string[]): string => [TRASH_ONLY, ...paths].join('\n')
+
+/**
+ * What an answer to a move to the Trash lets go: all of them, those that it names, or `null` for none, when the user said
+ * no or something in their own words.
+ */
+export function trashChosen(answer: string, items: TrashItem[]): string[] | null {
+  if (answer === PERMISSION.once) return items.map(({ path }) => path)
+  if (!answer.startsWith(`${TRASH_ONLY}\n`)) return null
+  const named = new Set(answer.split('\n').slice(1))
+  const chosen = items.filter(({ path }) => named.has(path)).map(({ path }) => path)
+  return chosen.length > 0 ? chosen : null
+}
 
 /**
  * The options of a permission. Every other answer means no, and the agent is told what it says. `forTask` counts for the
@@ -1143,6 +1170,8 @@ export const UsageProject = z.object({
   projectId: Id,
   name: z.string(),
   git: z.boolean(),
+  /** This computer. Older engines do not say it. */
+  computer: z.boolean().default(false),
   amount: UsageAmount,
   /** The most first. */
   tasks: z.array(UsageTask),

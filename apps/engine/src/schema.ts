@@ -9,6 +9,7 @@ import type {
   FailureReason,
   FoundChat,
   TaskRepository,
+  TrashItem,
   TurnEvent,
 } from '@vecdo/protocol'
 import { sql } from 'drizzle-orm'
@@ -276,6 +277,8 @@ export const decisions = sqliteTable(
     byDecider: integer('by_decider', { mode: 'boolean' }).notNull().default(false),
     /** The Decider thinks about it. */
     deciding: integer({ mode: 'boolean' }).notNull().default(false),
+    /** A move to the Trash: what would go, with the sizes Vecdo measured. */
+    trash: text({ mode: 'json' }).$type<TrashItem[]>(),
   },
   (t) => [index('decision_status').on(t.status), index('decision_chat').on(t.chatId)],
 )

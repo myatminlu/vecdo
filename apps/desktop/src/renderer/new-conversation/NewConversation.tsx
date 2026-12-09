@@ -5,6 +5,7 @@ import { isLow } from '../accounts/plan.ts'
 import { Mark } from '../appearance/Brand.tsx'
 import iconBranch from '../assets/icon-branch.svg'
 import iconChevronDown from '../assets/icon-chevron-down.svg'
+import iconComputer from '../assets/icon-computer.svg'
 import iconFolder from '../assets/icon-folder.svg'
 import iconFolderOpen from '../assets/icon-folder-open.svg'
 import iconFolderPlus from '../assets/icon-folder-plus.svg'
@@ -20,7 +21,7 @@ import { useMentions } from '../composer/useMentions.ts'
 import { bridge } from '../engine.ts'
 import { Confirm } from '../parts/Confirm.tsx'
 import { Menu, type MenuSection } from '../parts/Menu.tsx'
-import { Icon } from '../parts/parts.tsx'
+import { Icon, projectIcon } from '../parts/parts.tsx'
 import { CloneDialog } from '../shell/CloneDialog.tsx'
 import { recentProjects, repositoryName } from '../shell/plan.ts'
 import type { EngineData, EngineState } from '../state/engine-state.ts'
@@ -125,6 +126,17 @@ export function NewConversation({
     setPlace(FROM_CURRENT)
     setAlso([])
     setProblem(null)
+  }
+
+  /** This computer, for a chat about no folder: made the first time it is chosen. */
+  const chooseComputer = async () => {
+    const known = data.projects.find(({ computer }) => computer)
+    if (known) return choose(known)
+    try {
+      choose(await client.request('project.computer', { id: crypto.randomUUID() }))
+    } catch (error) {
+      setProblem(messageOf(error))
+    }
   }
 
   const add = async (path: string | null, create: boolean) => {
@@ -245,22 +257,36 @@ export function NewConversation({
 
   const folderRow = (p: Project) => ({
     key: p.id,
-    icon: p.git ? iconRepository : iconFolder,
+    icon: projectIcon(p),
     name: p.name,
     detail: p.git ? (p.branch ?? undefined) : 'No git',
     selected: p.id === project?.id,
     onPick: () => choose(p),
   })
-  // Hidden from the sidebar, a project can still have new tasks, from a list of its own.
-  const hiddenProjects = recentProjects(data.projects).filter(({ hiddenAt }) => hiddenAt !== null)
+  // This computer first, also before it was made, then the folders. Hidden from the sidebar, a project can still have
+  // new tasks, from a list of its own.
+  const folders = recentProjects(data.projects).filter(({ computer }) => !computer)
+  const hiddenProjects = folders.filter(({ hiddenAt }) => hiddenAt !== null)
   const folderSections: MenuSection[] = [
+    {
+      key: 'computer',
+      searched: true,
+      rows: [
+        {
+          key: 'computer',
+          icon: iconComputer,
+          name: 'This computer',
+          detail: 'No folder',
+          selected: project?.computer === true,
+          onPick: () => void chooseComputer(),
+        },
+      ],
+    },
     {
       key: 'recent',
       heading: 'Recent',
       searched: true,
-      rows: recentProjects(data.projects)
-        .filter(({ hiddenAt }) => hiddenAt === null)
-        .map(folderRow),
+      rows: folders.filter(({ hiddenAt }) => hiddenAt === null).map(folderRow),
     },
     ...(hiddenProjects.length > 0
       ? [{ key: 'hidden', heading: 'Hidden from the sidebar', searched: true, rows: hiddenProjects.map(folderRow) }]
@@ -410,7 +436,7 @@ export function NewConversation({
     <Composer
       text={text}
       onText={setText}
-      placeholder="Describe a task"
+      placeholder={project?.computer ? 'Ask anything, also about this computer' : 'Describe a task'}
       mentions={mentions}
       account={account}
       model={account && choice ? modelName(account, choice.model) : null}
@@ -474,7 +500,7 @@ export function NewConversation({
           aria-expanded={menu === 'folders'}
           onClick={() => setMenu(menu === 'folders' ? null : 'folders')}
         >
-          <Icon src={project?.git ? iconRepository : iconFolder} />
+          <Icon src={project ? projectIcon(project) : iconFolder} />
           <span className={styles.placeLabel}>{project?.name ?? 'Choose a folder'}</span>
           <Icon src={iconChevronDown} size={12} />
         </button>
@@ -516,7 +542,11 @@ export function NewConversation({
           <Icon src={iconChevronDown} size={12} />
         </button>
       )}
-      {project && !project.git && <span className={styles.noGit}>No git · Vecdo keeps the history</span>}
+      {project?.computer ? (
+        <span className={styles.noGit}>No folder, no git · it reads this computer, and asks before it changes it</span>
+      ) : (
+        project && !project.git && <span className={styles.noGit}>No git · Vecdo keeps the history</span>
+      )}
     </div>
   )
   const menus = (

@@ -36,6 +36,8 @@ export function ProjectPage({
   projectActions: (project: Project, tasks: number) => MenuRow[]
 }) {
   const { client } = state
+  /** This computer has no folder of the user: no repositories, branches or checks, and its name stays. */
+  const computer = project.computer
   const [adding, setAdding] = useState(false)
   const addButton = useRef<HTMLButtonElement>(null)
   /** The other repositories of the product after a change, which the engine checks. */
@@ -121,98 +123,113 @@ export function ProjectPage({
           ) : (
             <>
               <h1 className={page.title}>{project.name}</h1>
-              <Button look="ghost" onClick={() => setRenaming(true)}>
-                Rename
-              </Button>
+              {!computer && (
+                <Button look="ghost" onClick={() => setRenaming(true)}>
+                  Rename
+                </Button>
+              )}
             </>
           )}
         </div>
         <p className={page.intro}>
-          {project.repositories.length > 0
-            ? `A product of ${project.repositories.length + 1} repositories. Its tasks work in ${main}, and can change the others too.`
-            : `${shortPath(project.path, home)}${project.git ? '' : ', without git'}`}
+          {computer
+            ? 'Chats about no folder: about anything, and about this computer itself. Its agents read the whole computer, make new files where you say, and ask before they change or delete something. Each chat keeps its own scripts and reports in a folder of Vecdo.'
+            : project.repositories.length > 0
+              ? `A product of ${project.repositories.length + 1} repositories. Its tasks work in ${main}, and can change the others too.`
+              : `${shortPath(project.path, home)}${project.git ? '' : ', without git'}`}
         </p>
 
-        <SettingsHeading
-          title="Repositories"
-          note={`${project.repositories.length + 1}`}
-          action={
-            <Button ref={addButton} look="secondary" onClick={() => setAdding(!adding)}>
-              Add
-            </Button>
-          }
-        />
-        <SettingsList label="Repositories">
-          <SettingsRow
-            name={main}
-            detail={
-              project.git
-                ? `The main one, ${shortPath(project.path, home)}. Tasks work in folders of their own; yours stays on its branch.`
-                : `The main one, ${shortPath(project.path, home)}, without a git history yet. Tasks work in copies of it.`
-            }
-            control={
-              project.git ? (
-                <Choice
-                  ref={branchButton}
-                  label={project.branch ?? 'No branch'}
-                  open={switching}
-                  onClick={() => setSwitching(!switching)}
-                />
-              ) : (
-                <FixedValue>Main</FixedValue>
-              )
-            }
-          />
-          {project.repositories.map((path) => (
-            <SettingsRow
-              key={path}
-              name={projects.find((other) => other.path === path)?.name ?? path.split('/').at(-1) ?? path}
-              detail={`${shortPath(path, home)}. A task can change it too, when you choose it for the task.`}
-              control={
-                <Button
-                  look="ghost"
-                  onClick={() => setRepositories(project.repositories.filter((other) => other !== path))}
-                >
-                  Remove
+        {!computer && (
+          <>
+            <SettingsHeading
+              title="Repositories"
+              note={`${project.repositories.length + 1}`}
+              action={
+                <Button ref={addButton} look="secondary" onClick={() => setAdding(!adding)}>
+                  Add
                 </Button>
               }
             />
-          ))}
-          {project.repositories.length === 0 && (
-            <p className={styles.empty}>
-              When the backend, the web app or the mobile app of the same product is in another repository, add it here.
-              Agents read it, and a task can change it too, on a branch of its own.
-            </p>
-          )}
-        </SettingsList>
-        <ConnectGit client={client} project={project} names={names} />
-        {switching && (
-          <BranchMenu
-            client={client}
-            projectId={project.id}
-            target={{ projectId: project.id }}
-            anchor={branchButton}
-            onClose={() => setSwitching(false)}
-          />
-        )}
-        {adding && (
-          <Menu
-            anchor={addButton}
-            align="right"
-            search="Search projects"
-            sections={[{ key: 'add', searched: true, rows: candidates }]}
-            onClose={() => setAdding(false)}
-          />
+            <SettingsList label="Repositories">
+              <SettingsRow
+                name={main}
+                detail={
+                  project.git
+                    ? `The main one, ${shortPath(project.path, home)}. Tasks work in folders of their own; yours stays on its branch.`
+                    : `The main one, ${shortPath(project.path, home)}, without a git history yet. Tasks work in copies of it.`
+                }
+                control={
+                  project.git ? (
+                    <Choice
+                      ref={branchButton}
+                      label={project.branch ?? 'No branch'}
+                      open={switching}
+                      onClick={() => setSwitching(!switching)}
+                    />
+                  ) : (
+                    <FixedValue>Main</FixedValue>
+                  )
+                }
+              />
+              {project.repositories.map((path) => (
+                <SettingsRow
+                  key={path}
+                  name={projects.find((other) => other.path === path)?.name ?? path.split('/').at(-1) ?? path}
+                  detail={`${shortPath(path, home)}. A task can change it too, when you choose it for the task.`}
+                  control={
+                    <Button
+                      look="ghost"
+                      onClick={() => setRepositories(project.repositories.filter((other) => other !== path))}
+                    >
+                      Remove
+                    </Button>
+                  }
+                />
+              ))}
+              {project.repositories.length === 0 && (
+                <p className={styles.empty}>
+                  When the backend, the web app or the mobile app of the same product is in another repository, add it
+                  here. Agents read it, and a task can change it too, on a branch of its own.
+                </p>
+              )}
+            </SettingsList>
+            <ConnectGit client={client} project={project} names={names} />
+            {switching && (
+              <BranchMenu
+                client={client}
+                projectId={project.id}
+                target={{ projectId: project.id }}
+                anchor={branchButton}
+                onClose={() => setSwitching(false)}
+              />
+            )}
+            {adding && (
+              <Menu
+                anchor={addButton}
+                align="right"
+                search="Search projects"
+                sections={[{ key: 'add', searched: true, rows: candidates }]}
+                onClose={() => setAdding(false)}
+              />
+            )}
+          </>
         )}
 
-        <SettingsHeading title="Rules of this project" note="Besides AGENTS.md, and never committed" />
+        <SettingsHeading
+          title={computer ? 'Rules for this computer' : 'Rules of this project'}
+          note={computer ? 'For every chat about this computer' : 'Besides AGENTS.md, and never committed'}
+        />
         <NoteEditor
           key={project.id}
           client={client}
           projectId={project.id}
           name="rules.md"
           label={`Rules of ${project.name}`}
-          placeholder="For example: The API is in backend/ and the app in mobile/. Ask before you change the database."
+          placeholder={
+            computer
+              ? 'For example: Never touch ~/Pictures. Keep the Docker volume of shop-db. Ask before you install anything.'
+              : 'For example: The API is in backend/ and the app in mobile/. Ask before you change the database.'
+          }
         />
 
         <SettingsHeading title="Always allowed in this project" note={allowed ? `${allowed.length}` : undefined} />
@@ -245,9 +262,13 @@ export function ProjectPage({
             name="Full access"
             wrap
             detail={
-              project.access === 'full'
-                ? 'Its agents and checks work without the data guard and without the usual questions, as in your own terminal. Deleting data, rewriting git history and spending money are still asked.'
-                : 'Off: agents work in the data guard, and ask you when it blocks something. On: as in your own terminal, without the guard and the usual questions.'
+              computer
+                ? project.access === 'full'
+                  ? 'Its agents work without the data guard, as in your own terminal: they change what you ask for without asking first. Deleting something, rewriting git history and spending money are still asked.'
+                  : 'Off: agents read everything, and ask you before they change something outside their own folder. On: as in your own terminal, but deleting is still asked.'
+                : project.access === 'full'
+                  ? 'Its agents and checks work without the data guard and without the usual questions, as in your own terminal. Deleting data, rewriting git history and spending money are still asked.'
+                  : 'Off: agents work in the data guard, and ask you when it blocks something. On: as in your own terminal, without the guard and the usual questions.'
             }
             control={
               <Toggle
@@ -279,7 +300,11 @@ export function ProjectPage({
           <SettingsRow
             name="Remove from Vecdo"
             wrap
-            detail={`Vecdo forgets it and deletes its tasks with their chats. ${shortPath(project.path, home)} stays as it is.`}
+            detail={
+              computer
+                ? 'Vecdo forgets it and deletes its chats. Your files stay as they are.'
+                : `Vecdo forgets it and deletes its tasks with their chats. ${shortPath(project.path, home)} stays as it is.`
+            }
             control={
               <Button
                 look="ghost"
@@ -295,20 +320,24 @@ export function ProjectPage({
           />
         </SettingsList>
 
-        <SettingsHeading title="Checks" note={checks?.automatic ? 'Found in the project' : 'Set by you'} />
-        <SettingsList label="Checks">
-          {checks === null && <p className={styles.empty}>Looking…</p>}
-          {checks?.checks.length === 0 && <p className={styles.empty}>None. Change them with: vecdo checks set</p>}
-          {checks?.checks.map((check) => (
-            <SettingsRow
-              key={check.name}
-              name={check.name}
-              code
-              detail={check.command}
-              control={<FixedValue>After every change</FixedValue>}
-            />
-          ))}
-        </SettingsList>
+        {!computer && (
+          <>
+            <SettingsHeading title="Checks" note={checks?.automatic ? 'Found in the project' : 'Set by you'} />
+            <SettingsList label="Checks">
+              {checks === null && <p className={styles.empty}>Looking…</p>}
+              {checks?.checks.length === 0 && <p className={styles.empty}>None. Change them with: vecdo checks set</p>}
+              {checks?.checks.map((check) => (
+                <SettingsRow
+                  key={check.name}
+                  name={check.name}
+                  code
+                  detail={check.command}
+                  control={<FixedValue>After every change</FixedValue>}
+                />
+              ))}
+            </SettingsList>
+          </>
+        )}
       </div>
     </div>
   )

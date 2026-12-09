@@ -247,7 +247,7 @@ const decision = (category: Decision['category'], options: string[]): Decision =
   ...{ detail: 'git push', about: null, options: options.map((label) => ({ label, description: null })) },
   multiple: false,
   ...{ status: 'waiting', answer: null, createdAt: 0, answeredAt: null, byVecdo: false },
-  ...{ byDecider: false, deciding: false },
+  ...{ byDecider: false, deciding: false, trash: null },
 })
 
 test('a decision looks like the kind of the design that fits what it offers', () => {

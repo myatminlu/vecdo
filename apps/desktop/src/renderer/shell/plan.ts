@@ -139,11 +139,25 @@ export function viewOf(view: SidebarView, projects: Project[]): SidebarView {
   return view.project && !projects.some(({ id }) => id === view.project) ? { ...view, project: null } : view
 }
 
-/** The projects in the order the user chose for the sidebar. */
+/**
+ * The projects in the order the user chose for the sidebar. This computer stays at the top, whatever the order, as the
+ * owner chose on 2026-12-10.
+ */
 export function orderedProjects(
   projects: Project[],
   view: Pick<SidebarView, 'sort' | 'reversed' | 'manual'>,
 ): Project[] {
+  const pinned = projects.filter(({ computer }) => computer)
+  return [
+    ...pinned,
+    ...inOrder(
+      projects.filter(({ computer }) => !computer),
+      view,
+    ),
+  ]
+}
+
+function inOrder(projects: Project[], view: Pick<SidebarView, 'sort' | 'reversed' | 'manual'>): Project[] {
   if (view.sort === 'manual') {
     const place = (id: string) => view.manual.indexOf(id)
     const fresh = recentProjects(projects).filter(({ id }) => place(id) === -1)

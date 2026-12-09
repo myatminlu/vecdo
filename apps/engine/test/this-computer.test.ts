@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto'
 import { existsSync, mkdirSync, readdirSync, realpathSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
-import { type ChatEvent, FULL_ACCESS, PERMISSION } from '@vecdo/protocol'
+import { type ChatEvent, FULL_ACCESS, PERMISSION, trashChosen, trashOnly } from '@vecdo/protocol'
 import { expect, onTestFinished, test, vi } from 'vitest'
 import type { AgentAdapter, TurnInput } from '../src/adapter.ts'
 import { echoAdapter } from '../src/adapters/echo.ts'
@@ -68,7 +68,7 @@ async function setup() {
       await ended(events, turns + 1)
       return { text: textOf(events.slice(from)), asked, events: events.slice(from) }
     }
-    return { workspace, chat: made, events, say }
+    return { workspace, chat: made, events, say, client }
   }
   const answerIn = async (chatId: string, answer: string) => {
     const asked = await vi.waitFor(
@@ -198,6 +198,39 @@ test('move_to_trash measures what goes, asks with the list, and moves only after
   expect(never.text).toContain('/etc/hosts is outside your home folder')
   expect(never.text).toContain('~/gone is not there')
   expect(trashed).toEqual([caches])
+})
+
+test('the user can keep some of what an agent wants to move to the Trash', async () => {
+  const { chat, home, trashed } = await setup()
+  const big = join(home, 'Movies', 'big.mov')
+  const small = join(home, 'Downloads', 'old.zip')
+  for (const [file, size] of [
+    [big, 3_000_000],
+    [small, 1_000],
+  ] as const) {
+    mkdirSync(join(file, '..'), { recursive: true })
+    writeFileSync(file, Buffer.alloc(size, 1))
+  }
+  const disk = await chat('Free up disk space')
+  const turn = disk.say(tool('move_to_trash', { paths: [small, big], why: 'Old downloads' }))
+  const asked = await vi.waitFor(
+    async () => {
+      const [decision] = await disk.client.request('decision.list', { status: 'waiting' })
+      if (!decision) throw new Error('Nothing asked yet')
+      return decision
+    },
+    { timeout: 20_000, interval: 50 },
+  )
+  // The largest first, each with its size as Vecdo measured it.
+  expect(asked.trash?.map(({ path }) => path)).toEqual([big, small])
+  expect(asked.trash?.[0]?.bytes).toBeGreaterThanOrEqual(3_000_000)
+  await disk.client.request('decision.answer', { id: asked.id, answer: trashOnly([big]) })
+  const { text } = await turn
+  expect(trashed).toEqual([big])
+  expect(text).toContain('The user kept these, so leave them as they are:')
+  expect(text).toContain('~/Downloads/old.zip')
+  expect(trashChosen(trashOnly([small, '/not/asked']), asked.trash ?? [])).toEqual([small])
+  expect(trashChosen('Only the movie', asked.trash ?? [])).toBeNull()
 })
 
 test('the Trash never takes the system, the folders of the user as a whole, keys, Vecdo or its projects', () => {

@@ -504,7 +504,7 @@ export class Store {
           .select()
           .from(projects)
           .all()
-          .map(({ id, name, git }) => [id, { name, git }]),
+          .map(({ id, name, git, computer }) => [id, { name, git, computer }]),
       ),
       only: accountId ?? null,
     })
@@ -1152,12 +1152,12 @@ export class Store {
   addDecision(
     turn: Pick<Turn, 'id' | 'chatId' | 'accountId'>,
     decision: Pick<Decision, 'id' | 'category' | 'title' | 'detail' | 'options' | 'multiple'> &
-      Partial<Pick<Decision, 'about'>>,
+      Partial<Pick<Decision, 'about' | 'trash'>>,
   ): void {
     // At a limit, another account may have gone on with the turn.
     const accountId = this.findTurn(turn.id)?.accountId ?? turn.accountId
     const row = {
-      ...{ ...decision, about: decision.about ?? null },
+      ...{ ...decision, about: decision.about ?? null, trash: decision.trash ?? null },
       ...{ chatId: turn.chatId, turnId: turn.id, accountId, status: 'waiting' as const },
     }
     this.#db

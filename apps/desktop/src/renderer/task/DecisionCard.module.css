@@ -277,3 +277,42 @@
   outline: 2px solid var(--line-focus);
   outline-offset: 2px;
 }
+
+/* A move to the Trash: each item with its size, ticked while it goes. */
+.trash {
+  display: flex;
+  flex-direction: column;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  border-radius: 8px;
+  background: var(--bg-code);
+}
+
+.trash > li + li {
+  border-top: 1px solid var(--line-soft);
+}
+
+.trashItem {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 36px;
+  padding: 6px 12px;
+  cursor: pointer;
+}
+
+.trashPath {
+  composes: code soft from "../type.module.css";
+  flex: 1;
+  min-width: 0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.trashSize {
+  composes: code main from "../type.module.css";
+  flex: none;
+  white-space: nowrap;
+}

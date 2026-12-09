@@ -7,20 +7,18 @@ import iconChevronRight from '../assets/icon-chevron-right.svg'
 import iconClose from '../assets/icon-close-12.svg'
 import iconDisclosure from '../assets/icon-disclosure.svg'
 import iconFilter from '../assets/icon-filter-14.svg'
-import iconFolder from '../assets/icon-folder.svg'
 import iconFolderPlus from '../assets/icon-folder-plus.svg'
 import iconInbox from '../assets/icon-inbox.svg'
 import iconMore from '../assets/icon-more.svg'
 import iconPanelLeft from '../assets/icon-panel-left.svg'
 import iconPlus from '../assets/icon-plus.svg'
-import iconRepository from '../assets/icon-repository.svg'
 import iconSearch from '../assets/icon-search.svg'
 import iconSettings from '../assets/icon-settings.svg'
 import iconShow from '../assets/icon-show.svg'
 import iconSkills from '../assets/icon-skills.svg'
 import iconUsers from '../assets/icon-users.svg'
 import { Menu, type MenuRow, type MenuSection } from '../parts/Menu.tsx'
-import { accountColour, Dot, Icon } from '../parts/parts.tsx'
+import { accountColour, Dot, Icon, projectIcon } from '../parts/parts.tsx'
 import { useSortable } from '../parts/sortable.ts'
 import { TaskMark } from '../parts/TaskMark.tsx'
 import type { EngineData } from '../state/engine-state.ts'
@@ -45,6 +43,9 @@ import {
   viewOf,
 } from './plan.ts'
 import styles from './Sidebar.module.css'
+
+/** The handle of a row that stays where it is, like This computer at the top. */
+const STAYS = { onPointerDown: () => {} }
 
 /** The projects whose tasks the user has folded away, kept in this window between starts. */
 const CLOSED_KEY = 'vecdo.sidebar.closed'
@@ -145,10 +146,11 @@ export function Sidebar({
     setKept(next)
     localStorage.setItem(VIEW_KEY, JSON.stringify(next))
   }
-  // Dragging a project puts the projects in the user's own order.
+  // Dragging a project puts the projects in the user's own order. This computer stays at the top, out of the drag.
+  const pinned = projects.filter(({ project }) => project.computer)
   const sortable = useSortable({
     axis: 'y',
-    keys: projects.map(({ project }) => project.id),
+    keys: projects.filter(({ project }) => !project.computer).map(({ project }) => project.id),
     onMove: (manual) => keepView({ ...view, sort: 'manual', reversed: false, manual }),
   })
   const tools = data.skills && data.skills.length + data.servers.reduce((sum, s) => sum + s.tools.length, 0)
@@ -327,13 +329,14 @@ export function Sidebar({
           )}
           {projectsOpen &&
             byProject &&
-            sortable.order.flatMap((id) => {
+            [...pinned.map(({ project }) => project.id), ...sortable.order].flatMap((id) => {
               const item = projects.find(({ project }) => project.id === id)
               if (!item) return []
+              const isPinned = item.project.computer
               return [
                 <div
                   key={id}
-                  {...sortable.item(id)}
+                  {...(isPinned ? {} : sortable.item(id))}
                   className={sortable.isDragged(id) ? styles.draggedProject : undefined}
                 >
                   <ProjectRows
@@ -341,7 +344,7 @@ export function Sidebar({
                     open={!closed.has(id)}
                     selected={selected}
                     shown={shownProject === id}
-                    drag={sortable.handle(id)}
+                    drag={isPinned ? STAYS : sortable.handle(id)}
                     questionsIn={(lead, members) => familyQuestions(lead, members, data.waiting, data.chats).length}
                     colourOf={colourOf}
                     onFold={() => fold(id)}
@@ -478,7 +481,7 @@ function ProjectRows({
           onClick={onFold}
         >
           <span className={styles.projectIcon}>
-            <Icon src={project.git ? iconRepository : iconFolder} />
+            <Icon src={projectIcon(project)} />
           </span>
           <span className={styles.projectArrow}>
             <Icon src={open ? iconChevronDown : iconChevronRight} size={12} />
@@ -772,7 +775,7 @@ function viewMenu(
                       searched: false,
                       rows: recentProjects(hidden).map((project) => ({
                         key: project.id,
-                        icon: project.git ? iconRepository : iconFolder,
+                        icon: projectIcon(project),
                         name: project.name,
                         onPick: () => onShow(project.id),
                       })),
