@@ -52,7 +52,8 @@ const project = (name: string, usedAt: number | null, createdAt = 0): Project =>
 
 const workspace = (of: Project): Workspace => ({
   ...{ id: crypto.randomUUID(), projectId: of.id, name: 'Task', branch: 'vecdo/task', path: '/tmp/task' },
-  ...{ base: null, copy: false, repositories: [], leadChatId: null, createdAt: 0, archivedAt: null },
+  ...{ base: null, copy: false, repositories: [], leadChatId: null },
+  ...{ automationId: null, createdAt: 0, archivedAt: null },
 })
 
 const chat = (of: Workspace, title: string, status: Chat['status'], updatedAt: number, createdAt = 0): Chat => ({

@@ -19,7 +19,8 @@ const project: Project = {
 function task(title: string, status: Chat['status'], createdAt: number, lead: Chat | null = null): Task {
   const workspace: Workspace = {
     ...{ id: crypto.randomUUID(), projectId: project.id, name: title, branch: `vecdo/${title}`, path: `/tmp/${title}` },
-    ...{ base: null, copy: false, repositories: [], leadChatId: lead?.id ?? null, createdAt, archivedAt: null },
+    ...{ base: null, copy: false, repositories: [], leadChatId: lead?.id ?? null },
+    ...{ automationId: null, createdAt, archivedAt: null },
   }
   const chat: Chat = {
     ...{ id: crypto.randomUUID(), workspaceId: workspace.id, title, createdAt, lastTurn: null, lastSeq: 0, status },
