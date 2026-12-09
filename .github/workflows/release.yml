@@ -87,6 +87,10 @@ jobs:
         run: node apps/desktop/scripts/update-test.mjs
 
       - name: Vecdo for Apple silicon and Intel, signed and notarized, with the files of its updates
+        env:
+          # notarytool finds the profile in the keychain of the run, and a release that Apple did not notarize stops.
+          VECDO_NOTARY_KEYCHAIN: ${{ runner.temp }}/release.keychain-db
+          VECDO_REQUIRE_NOTARY: "1"
         run: |
           pnpm --filter @vecdo/desktop build
           cd apps/desktop

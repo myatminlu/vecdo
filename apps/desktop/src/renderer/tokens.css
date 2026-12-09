@@ -267,6 +267,17 @@ body[data-dragging] * {
   user-select: none;
 }
 
+/* While the edge of a panel is dragged: the same, and the pages in frames do not take the pointer away from it. */
+body[data-resizing],
+body[data-resizing] * {
+  cursor: col-resize;
+  user-select: none;
+}
+
+body[data-resizing] iframe {
+  pointer-events: none;
+}
+
 p {
   margin: 0;
 }

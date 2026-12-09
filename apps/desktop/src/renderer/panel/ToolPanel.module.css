@@ -1,18 +1,30 @@
-/* Panel: 340 wide, wider for the browser, as its slide says, with a line on its left. */
+/*
+ * Panel: 340 wide, wider for the browser and a page, as its slide says, with a line on its left from the top of the
+ * window, so that its tabs are on the line of the tabs of the chat.
+ */
 .panel {
   flex: none;
   display: flex;
   flex-direction: column;
-  gap: 4px;
   width: 100%;
   min-height: 0;
-  padding: 10px 12px 12px;
+  overflow: hidden;
   border-left: 1px solid var(--line-soft);
 }
 
-/* Review / View tab for each open tool, and Panel / Add tab after them. */
+/* Review / View tab for each open tool and page, and Panel / Add tab at the end: 46 high like those of the chat. */
 .tabs {
   flex: none;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  height: 46px;
+  padding: 0 8px;
+  border-bottom: 1px solid var(--line-soft);
+}
+
+.strip {
+  flex: 1;
   display: flex;
   align-items: center;
   gap: 4px;
@@ -37,7 +49,41 @@
   background: color-mix(in srgb, var(--bg-control) 60%, transparent);
 }
 
-.gap {
-  flex: none;
-  height: 6px;
+.addTab:focus-visible {
+  outline: 2px solid var(--line-focus);
+  outline-offset: -2px;
+}
+
+/* The tool shown, under the tabs. */
+.tool {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-height: 0;
+  padding: 10px 12px 12px;
+}
+
+/* A page of the chat, from side to side. */
+.page {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+}
+
+/* One that was just opened slides in from the side. */
+.arriving {
+  composes: page;
+  animation: page-in var(--motion) var(--ease-out);
+}
+
+@keyframes page-in {
+  from {
+    transform: translateX(100%);
+  }
+}
+
+:root[data-motion="less"] .arriving {
+  animation: none;
 }

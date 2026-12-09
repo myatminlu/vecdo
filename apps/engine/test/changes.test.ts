@@ -228,6 +228,73 @@ test('a chat gets another title, and watching clients hear it', async () => {
   })
 })
 
+test('what the user has seen of a chat goes up to its newest event and never back, and watching clients hear it', async () => {
+  const { client, changes } = await setup()
+  const accountId = await addAccount(client, 'echo')
+  const { chat } = await newChat(client)
+  expect(chat).toMatchObject({ lastSeq: 0, readSeq: 0 })
+  const events = await collect(client, chat.id)
+  await client.request('turn.start', {
+    id: randomUUID(),
+    chatId: chat.id,
+    accountId,
+    model: 'echo',
+    text: 'Hello there',
+  })
+  await ended(events)
+  const [done] = await client.request('chat.list', {})
+  const last = done?.lastSeq ?? 0
+  expect(last).toBeGreaterThan(2)
+  expect(done?.readSeq).toBe(0)
+
+  changes.length = 0
+  const seen = await client.request('chat.read', { id: chat.id, seq: 2 })
+  expect(seen).toMatchObject({ readSeq: 2, lastSeq: last })
+  // The account is checked again after the turn too, which may come meanwhile.
+  await until(() => expect(chatsIn(changes)).toEqual([seen]))
+  // The same again, or less, changes nothing and tells nobody.
+  expect(await client.request('chat.read', { id: chat.id, seq: 2 })).toEqual(seen)
+  expect(await client.request('chat.read', { id: chat.id, seq: 1 })).toEqual(seen)
+  // Never past the newest event.
+  const all = await client.request('chat.read', { id: chat.id, seq: last + 10 })
+  expect(all).toMatchObject({ readSeq: last, lastSeq: last })
+  await until(() => expect(chatsIn(changes)).toEqual([seen, all]))
+  expect(await client.request('chat.list', {})).toEqual([all])
+  await expect(client.request('chat.read', { id: randomUUID(), seq: 1 })).rejects.toMatchObject({ code: 'not_found' })
+})
+
+test('the chats of older versions count as seen up to their newest event', () => {
+  const folder = temporaryFolder()
+  const older = join(folder, 'migrations')
+  for (const name of readdirSync(MIGRATIONS).filter((name) => !name.endsWith('_chat-read'))) {
+    cpSync(join(MIGRATIONS, name), join(older, name), { recursive: true })
+  }
+  const file = join(folder, 'data.db')
+  const sqlite = new Database(file)
+  migrate(drizzle({ client: sqlite }), { migrationsFolder: older })
+  const [account, project, workspace, talked, empty, turn] = Array.from({ length: 6 }, () => randomUUID())
+  const event = (seq: number) =>
+    `INSERT INTO event (chat_id, seq, turn_id, at, event) VALUES ('${talked}', ${seq}, '${turn}', 1, '{"type":"text.delta","text":"Hi"}');`
+  sqlite.exec(`
+    INSERT INTO account (id, family, label, created_at) VALUES ('${account}', 'claude', 'Old', 1);
+    INSERT INTO project (id, name, path, created_at) VALUES ('${project}', 'shop', '/shop', 1);
+    INSERT INTO workspace (id, project_id, name, branch, path, created_at)
+      VALUES ('${workspace}', '${project}', 'old', 'vecdo/old', '/old', 1);
+    INSERT INTO chat (id, workspace_id, title, created_at) VALUES ('${talked}', '${workspace}', 'Old', 1);
+    INSERT INTO chat (id, workspace_id, title, created_at) VALUES ('${empty}', '${workspace}', 'New', 2);
+    INSERT INTO turn (id, chat_id, account_id, model, text, status, created_at)
+      VALUES ('${turn}', '${talked}', '${account}', 'm', 'Hello', 'finished', 1);
+    ${event(1)} ${event(2)} ${event(3)}
+  `)
+  sqlite.close()
+  const store = new Store(file)
+  onTestFinished(() => store.close())
+  expect(store.listChats().map(({ id, lastSeq, readSeq }) => ({ id, lastSeq, readSeq }))).toEqual([
+    { id: talked, lastSeq: 3, readSeq: 3 },
+    { id: empty, lastSeq: 0, readSeq: 0 },
+  ])
+})
+
 test('what is left of an account is checked again after it has worked', async () => {
   const { client, changes } = await setup()
   const accountId = await addAccount(client, 'echo')

@@ -1,0 +1,55 @@
+import type { ArtifactKind } from '@vecdo/protocol'
+
+// The pages opened beside the chat, as tabs of the tool panel, without React, so that tests can check them.
+
+/** A page that an agent showed, opened beside the chat as a tab of the tool panel of its task. */
+export interface PageTab {
+  name: string
+  title: string
+  kind: ArtifactKind
+}
+
+/**
+ * The pages of one task in its panel, after the tools, and the one shown, `null` while a tool is shown. `arriving` was
+ * just opened, and slides in.
+ */
+export interface TaskPages {
+  list: PageTab[]
+  shown: string | null
+  arriving: string | null
+}
+
+export const NO_PAGES: TaskPages = { list: [], shown: null, arriving: null }
+
+/** Opens a page beside the chat as the tab shown, or shows it where it is, with what it is called now. */
+export function openPage(pages: TaskPages, page: PageTab): TaskPages {
+  const at = pages.list.findIndex(({ name }) => name === page.name)
+  const list = at === -1 ? [...pages.list, page] : pages.list.with(at, page)
+  // One that is shown already stays where it is.
+  return { list, shown: page.name, arriving: pages.shown === page.name ? pages.arriving : page.name }
+}
+
+/** Shows a page, or the tool of the panel with `null`. */
+export const showPage = (pages: TaskPages, name: string | null): TaskPages => ({
+  ...pages,
+  shown: name,
+  arriving: null,
+})
+
+/** Closes the tab of a page. When it was shown, the tab before it is: another page, or else the tool of the panel. */
+export function closePage(pages: TaskPages, name: string): TaskPages {
+  const at = pages.list.findIndex((page) => page.name === name)
+  if (at === -1) return pages
+  const list = pages.list.filter((page) => page.name !== name)
+  const shown = pages.shown === name ? (list[at - 1]?.name ?? null) : pages.shown
+  return { list, shown, arriving: pages.arriving === name ? null : pages.arriving }
+}
+
+/** The pages of every task, by its workspace, after those of one have changed. */
+export function changePages(
+  all: ReadonlyMap<string, TaskPages>,
+  workspaceId: string,
+  change: (pages: TaskPages) => TaskPages,
+): ReadonlyMap<string, TaskPages> {
+  return new Map(all).set(workspaceId, change(all.get(workspaceId) ?? NO_PAGES))
+}
