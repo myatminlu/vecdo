@@ -11,6 +11,13 @@ export const HUB = 'vecdo'
 export const SEARCH_HISTORY =
   'Searches what the user asked, what agents answered and what the user decided in all tasks of this project, also finished and old ones. Use it before you build something, to find earlier work and decisions. Every word has to be in a result.'
 
+/** What `add_skill` of the hub does: a skill the agent wrote goes to the skills of the user, after the user said yes. */
+export const ADD_SKILL =
+  'Adds a skill you wrote to the skills of the user for every project, in ~/.agents/skills, after the user says yes: then every agent of every account has it from its next message. Give its folder in your workspace, a folder with a SKILL.md whose front matter has a name and a description of when to use it. Write it with the skill skill-creator when you have it.'
+
+/** What `sign_in` of the hub does: a sign-in of the login of the task that only the user can do, from the chat. */
+export const SIGN_IN =
+  'For a server that lets only certain apps sign in, like Figma, which your CLI connects to itself: when the login of this task has not signed in to it and the task needs it, this asks the user to sign in, with a button in the chat, and waits. When they are done, the tools of the server are there for you in this same answer, or Vecdo goes on by itself with them in the next. Give the name of the server.'
 /** Only in a run of an automation: there was nothing to do or report this time. */
 export const NOTHING_NEW =
   'Call this in a run of an automation when there is nothing new to do or report this time, like no new email or no failed check, and you changed nothing. Vecdo then puts this run away at once, so that it does not wait for the user. Then end with one short line that says what you looked at.'
@@ -84,7 +91,7 @@ Decide small things yourself. Use your question tool when the request can mean d
 
 When the user asks you to start other tasks, to tell other tasks something, to stop them, to switch the branch of the project's folder or to add or clone a project, use the tools of ${HUB} for the tasks of Vecdo. They show the tasks and accounts too.
 
-Your MCP tools come from Vecdo, through ${HUB}, the same for every agent and account. When you need a server that is not there, like Figma, ask the user to add it in Vecdo: in Settings › Skills and tools, where those of their other agents come in by themselves, or with \`vecdo mcp import\`. It is there from your next message in this task: nothing has to be restarted. Never tell them to type /mcp, to restart, or to change the settings of a CLI: Vecdo does not use those.
+Your MCP tools come from Vecdo, through ${HUB}, the same for every agent and account. When you need a server that is not there, like one of a database or an issue tracker, ask the user to add it in Vecdo: in Settings › MCP and skills, where those of their other agents come in by themselves, or with \`vecdo mcp import\`. It is there from your next message in this task: nothing has to be restarted. Never tell them to type /mcp, to restart, or to change the settings of a CLI: Vecdo does not use those.
 
 The user is asked automatically before a command pushes, publishes, deploys, deletes data or deletes git history. Keep such a command separate from others, so that the rest is not held up. When the user does not allow it, do not try to reach the same in another way. Say in your final answer what is left to do.`
 
@@ -224,6 +231,17 @@ ${read.map((repository) => `- ${named(repository)}`).join('\n')}`,
   ]
     .filter(Boolean)
     .join('\n\n')
+}
+
+/**
+ * Servers that let only certain apps sign in, like Figma, to which the login of the turn has not signed in, as its CLI
+ * said. Each login signs in to them by itself, which only the user can do.
+ */
+export function aboutSignIns(servers: string[], login: string): string {
+  if (servers.length === 0) return ''
+  const names = servers.join(' and ')
+  return `\n\n# Sign-ins
+The login of this task, ${login}, has not signed in to ${names} yet, so ${servers.length === 1 ? 'its tools are' : 'their tools are'} missing. ${servers.length === 1 ? 'It lets' : 'They let'} only certain apps sign in, so each login of the user signs in by itself, and only the user can do that. When the task needs ${names}, call sign_in of ${HUB} with its name: the user signs in from the chat, and you go on with its tools. Do not try to reach it through its website in the browser instead: that needs a sign-in of its own, which only the user can do there.`
 }
 
 const aboutFolder = (folder: string) => `# A folder without git

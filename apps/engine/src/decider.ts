@@ -380,7 +380,13 @@ export class Decider {
     return {
       ...{ account: this.#store.getAccount(by.accountId), model: by.model, effort: null, key: null, session: null },
       ...{ instructions, withoutConversation: '', attachments: [], text },
-      ...{ cwd, writable: [], readOnly: true, skills: { user: null, project: null, builtin: null }, hub: null },
+      ...{
+        cwd,
+        writable: [],
+        readOnly: true,
+        skills: { user: null, project: null, builtin: null, off: [] },
+        hub: null,
+      },
       // A clean session, like a reviewer's: no servers, not even those the CLIs connect to themselves.
       direct: [],
       useTool: async () => ({ allowed: false, message: 'The Decider may only look.' }),

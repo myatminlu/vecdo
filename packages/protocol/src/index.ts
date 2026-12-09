@@ -314,6 +314,11 @@ export const DecisionCategory = z.enum([
   'spend',
   /** A command that the data guard blocked, which would run outside it. */
   'guard',
+  /**
+   * A login has to sign in to a server that its CLI connects to itself, like Figma, which only the user can do in the
+   * browser. Never answered by the Decider or by waiting.
+   */
+  'signIn',
 ])
 export type DecisionCategory = z.infer<typeof DecisionCategory>
 
@@ -1559,8 +1564,59 @@ export const Skill = z.object({
   from: z.string().optional(),
   /** The folder with its `SKILL.md`. */
   path: z.string(),
+  /** Where a skill of the user or of a project came from, when that is known. */
+  origin: z
+    .lazy(() => SkillOrigin)
+    .nullable()
+    .optional(),
 })
 export type Skill = z.infer<typeof Skill>
+
+/**
+ * Where a skill came from. `git`: a folder of a repository, added with Vecdo or with `npx skills`, which can be updated.
+ * `folder`: a link to a folder of the user, whose changes count at once. `file`: a .skill or .zip file. `written`:
+ * written in Vecdo.
+ */
+export const SkillOrigin = z.object({
+  kind: z.enum(['git', 'folder', 'file', 'written']),
+  /** Like "github.com/vercel/ai", the folder it links to, or the name of the file. */
+  from: z.string(),
+  /** For `git`: its folder in the repository, like "skills/pdf", and the commit it was taken at. */
+  path: z.string().nullable(),
+  commit: z.string().nullable(),
+  addedAt: z.int().nullable(),
+  updatedAt: z.int().nullable(),
+  /** Who added it: Vecdo, or `npx skills`, which shares its folder and its list. */
+  by: z.enum(['vecdo', 'npx']).nullable(),
+})
+export type SkillOrigin = z.infer<typeof SkillOrigin>
+
+/** A skill that `skill.look` found, before it is added. */
+export const FoundSkill = z.object({
+  name: z.string(),
+  description: z.string(),
+  /** Its folder, inside the repository, folder or file that was looked at. `.` for the top. */
+  folder: z.string(),
+  files: z.int(),
+  /** The start of its SKILL.md. */
+  preview: z.string(),
+  /** A skill of this name is there already, for the place it would go to. */
+  taken: z.boolean(),
+})
+export type FoundSkill = z.infer<typeof FoundSkill>
+
+/** Where `skill.look` looks: a repository (`owner/repo` of GitHub or the address of one), a folder, or a file. */
+export const SkillSource = z.union([
+  z.object({ git: z.string().min(3).max(500) }),
+  z.object({ folder: z.string().min(1) }),
+  z.object({ file: z.string().min(1) }),
+])
+export type SkillSource = z.infer<typeof SkillSource>
+
+/** Names of skills, like those of agentskills.io: small letters, digits and hyphens. */
+export const SkillName = z
+  .string()
+  .regex(/^[a-z0-9][a-z0-9-]{0,63}$/, 'Use small letters, digits and hyphens, at most 64')
 
 export const McpTool = z.object({
   /** As agents see it: the name of the server, two underscores and the name of the tool. */
@@ -1597,6 +1653,22 @@ export const FoundMcpServer = z.object({
   suggested: z.boolean(),
 })
 export type FoundMcpServer = z.infer<typeof FoundMcpServer>
+
+/**
+ * A login and its own sign-in to a server that the CLIs connect to themselves, like Figma. Its CLI keeps the sign-in, and
+ * says whether there is one; Vecdo never sees it.
+ */
+export const McpLogin = z.object({
+  accountId: Id,
+  /**
+   * `signedIn`, `signedOut`: as the CLI said at `checkedAt`. `unknown`: not asked yet, or the CLI could not tell, like
+   * without the network. `signingIn`: its sign-in is open in the browser now. `unsupported`: the server does not let this
+   * CLI in, like Figma and Antigravity.
+   */
+  state: z.enum(['signedIn', 'signedOut', 'unknown', 'signingIn', 'unsupported']),
+  checkedAt: z.int().nullable(),
+})
+export type McpLogin = z.infer<typeof McpLogin>
 
 export const McpName = z
   .string()
@@ -1635,6 +1707,11 @@ export const McpServer = z.object({
   status: z.enum(['connected', 'login', 'failed', 'waiting', 'direct']),
   error: z.string().nullable(),
   tools: z.array(McpTool),
+  /**
+   * For a server with the status `direct`: each login and whether it is signed in to the server, as its CLI says. Empty
+   * for the others, which the engine signs in to once for every login.
+   */
+  logins: z.array(McpLogin),
   createdAt: z.int(),
 })
 export type McpServer = z.infer<typeof McpServer>
@@ -2229,6 +2306,53 @@ export const methods = {
   },
   /** The skills of the user, and with `projectId` also those of the project. A project skill wins over one of the same name. */
   'skill.list': { params: z.object({ projectId: Id.optional() }), result: z.array(Skill) },
+  /**
+   * Looks for skills in a repository, a folder or a .skill or .zip file, before they are added. A repository is cloned
+   * into Vecdo's own folder, a file unpacked there. `id`, made by the client, is what `skill.add` takes.
+   */
+  'skill.look': {
+    params: z.object({ id: Id, source: SkillSource, projectId: Id.optional() }),
+    result: z.object({ id: Id, from: z.string(), commit: z.string().nullable(), skills: z.array(FoundSkill) }),
+  },
+  /**
+   * Adds skills that `skill.look` found: for every project in `~/.agents/skills`, or with `projectId` in `.agents/skills`
+   * of its repository. Those of a repository are noted in the list of `npx skills`, so that both can update them. A
+   * folder is linked, so that its changes count at once, unless `copy`.
+   */
+  'skill.add': {
+    params: z.object({
+      id: Id,
+      names: z.array(z.string().min(1)).min(1).max(200),
+      projectId: Id.optional(),
+      copy: z.boolean().optional(),
+    }),
+    result: z.array(Skill),
+  },
+  /** A new skill, written in Vecdo: its name, when agents use it, and what they do then. */
+  'skill.write': {
+    params: z.object({
+      name: SkillName,
+      description: z.string().min(1).max(1_024),
+      body: z.string().max(200_000),
+      projectId: Id.optional(),
+    }),
+    result: Skill,
+  },
+  /** The whole SKILL.md of a skill and the names of its files, to read it before it is used or kept. */
+  'skill.read': {
+    params: z.object({ path: z.string().min(1) }),
+    result: z.object({ text: z.string(), files: z.array(z.string()) }),
+  },
+  /** Takes a skill of the user or of a project away. Those of Vecdo and of other agents can only be turned off. */
+  'skill.remove': { params: z.object({ path: z.string().min(1) }), result: z.object({}) },
+  /**
+   * Takes the newest version of a skill from its repository. Says whether there was one; `updated` false when it is up to
+   * date.
+   */
+  'skill.update': {
+    params: z.object({ path: z.string().min(1) }),
+    result: z.object({ updated: z.boolean(), skill: Skill }),
+  },
   'mcp.list': { params: z.object({}), result: z.array(McpServer) },
   /**
    * Adds a server with a command to start or an address. The values of `headers` are kept in the keychain. Answers when
@@ -2266,8 +2390,22 @@ export const methods = {
     }),
     result: z.array(McpServer),
   },
-  /** Opens the sign-in page of the server in the browser and answers when the user is done. */
-  'mcp.login': { params: z.object({ id: Id }), result: McpServer },
+  /**
+   * Opens the sign-in page of the server in the browser and answers when the user is done. For a server that the CLIs
+   * connect to themselves, like Figma: the sign-in of the login `accountId`, or else of each login that is not signed in
+   * yet, one after the other. `logins` of the server says which one signs in now.
+   */
+  'mcp.login': { params: z.object({ id: Id, accountId: Id.optional() }), result: McpServer },
+  /**
+   * Stops waiting for the sign-in that is open in the browser, for a server that the CLIs connect to themselves. With
+   * `all`, the logins after it do not sign in either; without it, the next one signs in.
+   */
+  'mcp.stopLogin': { params: z.object({ id: Id, all: z.boolean() }), result: z.object({}) },
+  /**
+   * Asks the CLI of each login again whether it is signed in to a server that the CLIs connect to themselves, like Figma.
+   * Answers when all have answered.
+   */
+  'mcp.check': { params: z.object({ id: Id }), result: McpServer },
   'mcp.remove': { params: z.object({ id: Id }), result: z.object({}) },
   /** Whether to believe what a server says about its tools. */
   'mcp.trust': { params: z.object({ id: Id, trusted: z.boolean() }), result: McpServer },

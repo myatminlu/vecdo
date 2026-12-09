@@ -233,6 +233,12 @@ export class EngineState {
     this.#checkLogins()
   }
 
+  /** Asks for the skills again, after one was added, written, taken away or updated, which come as no change. */
+  async refreshSkills(): Promise<void> {
+    const skills = await this.client.request('skill.list', {})
+    this.#change((data) => ({ ...data, skills }))
+  }
+
   /** The events of a chat so far, oldest first. The first call starts to follow the chat, old events and new. */
   events = (chatId: string): ChatEvent[] => this.#feeds.get(chatId)?.events ?? NO_EVENTS
 

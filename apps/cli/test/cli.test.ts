@@ -210,9 +210,7 @@ test('the skills and the MCP servers that every agent gets', async () => {
   const off = (await vecdo('skills', 'off', 'bug-fixing')).output
   expect(off).toMatch(/bug-fixing +off/)
   expect((await vecdo('skills', 'on', 'bug-fixing')).output).not.toMatch(/bug-fixing +off/)
-  expect((await vecdo('skills', 'off', 'review')).output).toContain(
-    'There is no skill "review" of Vecdo or of your other agents',
-  )
+  expect((await vecdo('skills', 'off', 'review')).output).toContain('There is no skill "review". There are: bug-fixing')
   const skill = (where: string, name: string) => {
     mkdirSync(join(where, name), { recursive: true })
     writeFileSync(join(where, name, 'SKILL.md'), `---\nname: ${name}\ndescription: How to ${name}.\n---\n`)
@@ -224,6 +222,18 @@ test('the skills and the MCP servers that every agent gets', async () => {
   expect((await vecdo('skills')).output).toContain(
     `For all projects, in ~/.agents/skills:\n${row('review', 'How to review.')}\nFor this project, in .agents/skills:\n${row('release', 'How to release.')}\n`,
   )
+  // Any skill can be turned off now, also one of the user.
+  expect((await vecdo('skills', 'off', 'review')).output).toMatch(/review +off/)
+  await vecdo('skills', 'on', 'review')
+  // From a folder, which is linked, and taken away again.
+  const drafts = join(folder, 'drafts')
+  skill(drafts, 'docs-writer')
+  const linked = await vecdo('skills', 'add', join(drafts, 'docs-writer'))
+  expect(linked.output).toContain('Added from')
+  expect(linked.output).toContain(': docs-writer')
+  expect((await vecdo('skills')).output).toContain(row('docs-writer', 'How to docs-writer.'))
+  expect((await vecdo('skills', 'remove', 'docs-writer')).output).toContain('docs-writer is taken away.')
+  expect((await vecdo('skills')).output).not.toContain('docs-writer')
 
   expect((await vecdo('mcp')).output).toContain('No MCP servers yet.')
   const notes = fileURLToPath(new URL('../../engine/test/fakes/notes-mcp.mjs', import.meta.url))
