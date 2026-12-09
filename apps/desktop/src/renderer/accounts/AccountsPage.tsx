@@ -7,7 +7,7 @@ import headingCodex from '../assets/heading-codex.svg'
 import iconKey from '../assets/icon-key-18.svg'
 import iconMore from '../assets/icon-more.svg'
 import iconSwitch from '../assets/icon-switch.svg'
-import { Button, Icon, Tile, Toggle } from '../parts/parts.tsx'
+import { Button, Icon, logoColour, Tile, Toggle } from '../parts/parts.tsx'
 import { usePlacement } from '../parts/placement.ts'
 import { RenameField } from '../parts/RenameField.tsx'
 import type { EngineData, EngineState } from '../state/engine-state.ts'
@@ -78,9 +78,11 @@ function Heading({ group }: { group: Group }) {
     <span className={styles.heading}>
       <span className={styles.headingLogo}>
         {group.key === 'keys' ? (
-          <img src={iconKey} width={14.4} height={14.4} alt="" />
+          <Icon src={iconKey} size={14.4} />
         ) : (
-          HEADING_LOGOS[group.key] && <img src={HEADING_LOGOS[group.key]} width={18} height={18} alt="" />
+          HEADING_LOGOS[group.key] && (
+            <Icon src={HEADING_LOGOS[group.key] ?? ''} size={18} colour={logoColour(group.key)} />
+          )
         )}
       </span>
       <span className={styles.headingName}>{group.key === 'keys' ? 'API keys' : FAMILY_NAMES[group.key]}</span>

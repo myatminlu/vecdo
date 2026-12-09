@@ -1,9 +1,7 @@
 import type { Chat, Family } from '@vecdo/protocol'
-import dotRunning from '../assets/dot-tab-running.svg'
-import dotWaiting from '../assets/dot-tab-waiting.svg'
 import iconClose from '../assets/icon-close-12.svg'
 import iconPlus from '../assets/icon-plus.svg'
-import { Icon, Tile } from '../parts/parts.tsx'
+import { Dot, Icon, Tile } from '../parts/parts.tsx'
 import { useSortable } from '../parts/sortable.ts'
 import styles from './TabBar.module.css'
 
@@ -65,8 +63,8 @@ export function TabBar({
           >
             {account && <Tile name={account.label} family={account.family} />}
             <span className={styles.tabTitle}>{title}</span>
-            {status === 'waiting' && <img src={dotWaiting} width={6} height={6} alt="" />}
-            {status === 'running' && <img src={dotRunning} width={6} height={6} alt="" />}
+            {status === 'waiting' && <Dot colour="var(--status-waiting)" />}
+            {status === 'running' && <Dot colour="var(--status-running)" />}
             <button
               type="button"
               className={styles.close}

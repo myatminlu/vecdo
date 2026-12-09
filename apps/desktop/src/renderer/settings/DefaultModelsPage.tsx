@@ -5,7 +5,7 @@ import iconRemove from '../assets/icon-close-12.svg'
 import { effortFor, type ModelChoice, modelChoices, shortcutOf } from '../composer/choice.ts'
 import { rememberedEffort } from '../composer/efforts.ts'
 import { MODEL_LOGOS } from '../composer/ModelMenu.tsx'
-import { Icon } from '../parts/parts.tsx'
+import { Icon, logoColour } from '../parts/parts.tsx'
 import { useSortable } from '../parts/sortable.ts'
 import type { EngineData, EngineState } from '../state/engine-state.ts'
 import styles from './DefaultModelsPage.module.css'
@@ -68,7 +68,7 @@ export function DefaultModelsPage({ state, data }: { state: EngineState; data: E
               >
                 <div className={styles.cardTop}>
                   {MODEL_LOGOS[model.family] ? (
-                    <img src={MODEL_LOGOS[model.family]} width={22} height={22} alt="" />
+                    <Icon src={MODEL_LOGOS[model.family] ?? ''} size={22} colour={logoColour(model.family)} />
                   ) : (
                     <span className={styles.noLogo} />
                   )}
@@ -103,7 +103,9 @@ export function DefaultModelsPage({ state, data }: { state: EngineState; data: E
             {families.map((family) => (
               <section key={family} className={styles.agent} aria-label={FAMILY_NAMES[family]}>
                 <p className={styles.agentName}>
-                  {MODEL_LOGOS[family] && <img src={MODEL_LOGOS[family]} width={14} height={14} alt="" />}
+                  {MODEL_LOGOS[family] && (
+                    <Icon src={MODEL_LOGOS[family] ?? ''} size={14} colour={logoColour(family)} />
+                  )}
                   {FAMILY_NAMES[family]}
                 </p>
                 {models

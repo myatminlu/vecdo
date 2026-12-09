@@ -4,7 +4,7 @@ import iconAgents from '../assets/icon-agents.svg'
 import { MODEL_LOGOS } from '../composer/ModelMenu.tsx'
 import { bridge } from '../engine.ts'
 import { Menu, type MenuSection } from '../parts/Menu.tsx'
-import { Button, Toggle } from '../parts/parts.tsx'
+import { Button, logoColour, Toggle } from '../parts/parts.tsx'
 import { useUpdateRestart, WhatsNew } from '../shell/UpdateCard.tsx'
 import { updateRow } from '../shell/update-plan.ts'
 import type { EngineState } from '../state/engine-state.ts'
@@ -100,6 +100,7 @@ export function GeneralPage({
       rows: models.map((model) => ({
         key: model.id,
         icon: MODEL_LOGOS[account.family] ?? iconAgents,
+        iconColour: MODEL_LOGOS[account.family] ? logoColour(account.family) : undefined,
         name: model.name,
         detail: model.isDefault ? 'Default' : undefined,
         selected: reviewer?.accountId === account.id && reviewer.model === model.id,
