@@ -38,7 +38,7 @@ import {
   type Workspace,
 } from '@vecdo/protocol'
 import { mediaTypeOf } from './attachments.ts'
-import { type Backups, currentTree, type Kept, US } from './backups.ts'
+import { type Backups, currentTree, type Kept, keepPlain, US } from './backups.ts'
 import { UNGUARDED_GIT } from './guard.ts'
 import { isInside, kindOf, ownFolders, realOrNull, wholePath, withRealPaths } from './locate.ts'
 import type { Store } from './store.ts'
@@ -706,7 +706,10 @@ export class Workspaces {
   #kept(part: Part): Kept {
     const { workspace, repository, path, branch } = part
     const backup = repository ? keyOf(repository) : workspace.projectId
-    return { backup, source: gitCommonDir(path), path, branch, workspaceId: workspace.id, scratch: scratchOf(part) }
+    return {
+      ...{ backup, source: gitCommonDir(path), path, branch },
+      ...{ workspaceId: workspace.id, scratch: scratchOf(part), plain: isPlain(part) },
+    }
   }
 
   /** The commit a workspace is on. */
@@ -754,7 +757,11 @@ export class Workspaces {
 
   #treeOf(part: Part): Promise<string> {
     const index = join(this.#root, `.${scratchOf(part)}.index`)
-    return this.#alone(part.queue, () => currentTree(part.path, index))
+    return this.#alone(part.queue, async () => {
+      // A copy of a folder without git keeps new files, like a video the agent made, without compression.
+      if (isPlain(part)) await keepPlain(gitCommonDir(part.path))
+      return currentTree(part.path, index)
+    })
   }
 
   /**
@@ -986,7 +993,10 @@ export class Workspaces {
     if (existsSync(part.path)) return this.#kept(part)
     const backup = part.repository ? keyOf(part.repository) : part.workspace.projectId
     const { path, branch, workspace } = part
-    return { backup, source: this.#sourceOf(part), path, branch, workspaceId: workspace.id, scratch: scratchOf(part) }
+    return {
+      ...{ backup, source: this.#sourceOf(part), path, branch },
+      ...{ workspaceId: workspace.id, scratch: scratchOf(part), plain: isPlain(part) },
+    }
   }
 
   /** Removes a folder of a task, which is always one of Vecdo's own, and what git knows of it. */
@@ -1518,7 +1528,10 @@ export class Workspaces {
   /** Vecdo's git folder for a folder without git, made the first time. Nothing in it is ever forgotten. */
   async #history(project: Project): Promise<string> {
     const history = join(this.#folders, `${project.id}.git`)
-    if (existsSync(history)) return history
+    if (existsSync(history)) {
+      await keepPlain(history)
+      return history
+    }
     await mkdir(this.#folders, { recursive: true, mode: 0o700 })
     const unfinished = `${history}.new`
     rmSync(unfinished, { recursive: true, force: true })
@@ -1531,6 +1544,8 @@ export class Workspaces {
     for (const [key, value] of settings) await git(unfinished, 'config', key, value)
     writeFileSync(join(unfinished, 'info', 'exclude'), `${LEFT_OUT.join('\n')}\n`)
     renameSync(unfinished, history)
+    // What it keeps of the folder, often large media, is not compressed.
+    await keepPlain(history)
     return history
   }
 
@@ -1562,6 +1577,9 @@ const applied = (workspaceId: string) => `refs/vecdo/applied/${workspaceId}`
 
 /** A name for another repository that tasks change, the same each time, for its backups and what git locks. */
 const keyOf = (repository: string) => `repository-${createHash('sha256').update(repository).digest('hex').slice(0, 16)}`
+
+/** The copy of a folder without git that a task works in, whose files are kept without compression. */
+const isPlain = ({ workspace, repository }: Pick<Part, 'workspace' | 'repository'>) => workspace.copy && !repository
 
 /** A name of its own for each folder of a task, for files that are only there while it is read. */
 const scratchOf = ({ workspace, repository }: Pick<Part, 'workspace' | 'repository'>) =>
