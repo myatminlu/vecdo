@@ -42,10 +42,16 @@ export function branchSections(branches: ProjectBranch[]): {
   merged: ProjectBranch[]
 } {
   const own = branches.filter((b) => b.workspaceId === null).toSorted((a, b) => Number(b.current) - Number(a.current))
-  const done = (b: ProjectBranch) => b.merged && !b.current && b.checkedOutIn === null
-  const open = own.filter((b) => !done(b))
-  return { from: open, on: open.filter((b) => b.checkedOutIn === null), merged: own.filter(done) }
+  const open = own.filter((b) => !isCleanable(b))
+  return { from: open, on: open.filter((b) => b.checkedOutIn === null), merged: own.filter(isCleanable) }
 }
+
+/**
+ * A branch that "branch.cleanup" deletes: all its work is in the main branch, and neither the project, another folder
+ * nor a task has it.
+ */
+export const isCleanable = (b: ProjectBranch) =>
+  b.merged && !b.current && b.checkedOutIn === null && b.workspaceId === null
 
 /** Like "1 merged branch" or "89 merged branches". */
 export const mergedLabel = (count: number) => `${count} merged branch${count === 1 ? '' : 'es'}`

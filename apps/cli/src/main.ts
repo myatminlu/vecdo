@@ -35,6 +35,7 @@ import {
   describeReview,
   describeServers,
   describeSkills,
+  describeSync,
   describeTakenOut,
   dim,
   follow,
@@ -90,7 +91,9 @@ ${bold('vecdo')}: run coding agents on all your accounts
   vecdo new "what to do" --branch <name>  go on with a branch that is there already, without a new one
   vecdo new "what to do" --also <folder>  it may change this other repository of the project too, on a branch of its own
   vecdo also <task> <folder>              let a task change another repository of its project too, from its next message
-  vecdo branches                          the branches of the repository, newest first, and who has them
+  vecdo branches                          the branches of the repository, newest first, who has them, and how far
+                                          each is from origin, like GitHub: ↓ behind, ↑ not pushed
+  vecdo branches sync                     get what is new on origin, and bring forward the branches that are only behind
   vecdo tasks                             all tasks
   vecdo say <task> "message"              continue a task
   vecdo continue                          go on with everything that was cut off
@@ -312,14 +315,19 @@ const commands: Record<string, (client: EngineClient, args: string[]) => Promise
     await run(client, accounts, chat, workspace, { accountId: account.id, model, effort, text })
   },
 
-  async branches(client) {
+  async branches(client, [action]) {
+    if (action && action !== 'sync') throw new Error('Say "vecdo branches", or "vecdo branches sync".')
     const project = await projectAt(client, options.project ?? '.')
     if (!project.git) return console.log(`${project.name} has no git, so it has no branches.`)
-    const [branches, workspaces] = await Promise.all([
-      client.request('project.branches', { projectId: project.id }),
-      client.request('workspace.list', { projectId: project.id }),
+    const projectId = project.id
+    // Like the menu of branches: what is new on the server first, and with sync what is only behind brought forward.
+    const outcome = action === 'sync' ? await client.request('branch.sync', { projectId }) : null
+    const [list, workspaces] = await Promise.all([
+      outcome ?? client.request('branch.fetch', { projectId }),
+      client.request('workspace.list', { projectId }),
     ])
-    for (const line of describeBranches(branches, workspaces)) console.log(line)
+    for (const line of [...describeSync(list, outcome), ...describeBranches(list.branches, workspaces)])
+      console.log(line)
   },
 
   async say(client, [name, ...words]) {

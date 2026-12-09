@@ -2,7 +2,7 @@ import { readFileSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { EngineClient } from '@vecdo/client'
 import { readInfo, stopEngine } from '@vecdo/engine/launch'
-import { app, autoUpdater } from 'electron'
+import { app, autoUpdater, net } from 'electron'
 import {
   CHECK_EVERY_MS,
   feedUrl,
@@ -138,9 +138,24 @@ export function startUpdates(): void {
     if (READ_ONLY.test(error.message)) {
       lookByItself(false)
       change({ state: { kind: 'elsewhere' } })
-    } else settle({ kind: 'failed', message: messageOf(error) })
+    } else
+      void noRelease(url).then((none) =>
+        settle(none ? { kind: 'idle' } : { kind: 'failed', message: messageOf(error) }),
+      )
   })
   lookByItself(saved.auto)
+}
+
+/**
+ * Whether the feed is not there, like before the first release. Squirrel.Mac only says that the server's answer was not
+ * valid, so the app asks the server itself. No release means that nothing is newer, which is no problem.
+ */
+async function noRelease(url: string): Promise<boolean> {
+  try {
+    return (await net.fetch(url, { method: 'HEAD', cache: 'no-store' })).status === 404
+  } catch {
+    return false // like offline, which the error of Squirrel.Mac says better
+  }
 }
 
 export const updateStatus = () => status

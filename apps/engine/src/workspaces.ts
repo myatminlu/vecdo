@@ -16,11 +16,15 @@ import {
 import { mkdir } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { basename, dirname, isAbsolute, join, posix, relative, resolve, sep } from 'node:path'
+import { setTimeout as sleep } from 'node:timers/promises'
 import { promisify } from 'node:util'
 import {
   type Applied,
   type Behind,
+  type BranchList,
   type BranchSwitch,
+  type BranchSync,
+  type BranchSyncResult,
   type FileChange,
   type FileEntry,
   type Located,
@@ -76,6 +80,20 @@ const FETCH_EVERY_MS = 2 * 60_000
 const START_FETCH_MS = 10_000
 /** Git talks to a server without asking for anything, so that it never waits for a password or a host key. */
 const SERVER_ENV = { GIT_TERMINAL_PROMPT: '0', GIT_SSH_COMMAND: 'ssh -o BatchMode=yes' }
+/** How long a fetch of all branches may take, like the first one of a large repository over a slow connection. */
+const SYNC_FETCH_MS = 60_000
+/** Opening the menu of branches this soon after a fetch of all branches that worked asks the server nothing. */
+const FETCHED_FRESH_MS = 30_000
+/** How many git commands compare branches at once. */
+const COMPARING = 8
+/** What git says when it needs a sign-in, which it may not ask for here. */
+const NEEDS_LOGIN =
+  /could not read (username|password)|authentication failed|permission denied|terminal prompts disabled|host key verification failed|repository not found|access denied|returned error: 40[13]/i
+/** What git says when it cannot reach the server. */
+const UNREACHABLE =
+  /could not resolve host|failed to connect|connection (timed out|refused|reset|closed)|network is unreachable|operation timed out|no route to host|unable to access/i
+/** What git says when another git of the same repository holds a lock for a moment, like the fetch of a new task. */
+const LOCKED = /cannot lock ref|unable to create .*\.lock|unable to update local ref/i
 /** The addresses of repositories: https, ssh, git, file, and the short form of ssh like git@github.com:me/shop.git. */
 const CLONE_URL = /^(?:(?:https?|ssh|git|file):\/\/\S+|[\w.-]+@[\w.-]+:[^\s-]\S*)$/
 /** A large repository over a slow connection. */
@@ -102,6 +120,16 @@ export type Trees = Map<string | null, string>
 /** Where the folder of a task comes from: the project, or another repository of it. */
 type Origin = Pick<Project, 'id' | 'name' | 'path' | 'git' | 'branch'>
 
+/** A local branch as git lists it, before it is compared with origin. */
+interface Local
+  extends Pick<ProjectBranch, 'name' | 'current' | 'updatedAt' | 'checkedOutIn' | 'workspaceId' | 'merged'> {
+  /** Its copy on origin, like "refs/remotes/origin/main": the branch it tracks there, else the one of the same name. */
+  remote: string | null
+}
+
+/** What the last fetch of all branches of a repository found. */
+type Fetched = Pick<BranchSync, 'at' | 'problem' | 'said'>
+
 /** A folder of a task, with what the engine needs to work with it. */
 interface Part extends TaskFolder {
   workspace: Workspace
@@ -127,6 +155,10 @@ async function git(cwd: string, ...args: string[]): Promise<string> {
 export class Workspaces {
   /** When the branch of each project was last fetched. */
   readonly #fetchedAt = new Map<string, number>()
+  /** What the last fetch of all branches found, by the git folder of the repository, for the menu of branches. */
+  readonly #fetched = new Map<string, Fetched>()
+  /** The fetch of all branches that runs now, by the git folder of the repository, which another request joins. */
+  readonly #fetching = new Map<string, Promise<void>>()
   readonly #store: Store
   readonly #root: string
   readonly #backups: Backups
@@ -241,21 +273,47 @@ export class Workspaces {
     return this.#store.connectGit(project.id, await currentBranch(project.path))
   }
 
-  /** The local branches of a repository with the folders that have them, newest first. */
+  /**
+   * The local branches of a repository with the folders that have them, newest first, each compared with its copy on
+   * origin as far as the last fetch knows.
+   */
   async branches(projectId: string): Promise<ProjectBranch[]> {
     const project = this.#store.getProject(projectId)
     if (!project.git) return []
-    const format = ['%(refname:short)', '%(committerdate:unix)', '%(worktreepath)', '%(HEAD)'].join('%00')
-    const listed = await git(project.path, 'for-each-ref', `--format=${format}`, 'refs/heads/')
-    // Which are merged into the main branch, origin's when there is one, so that the menus can fold them away.
-    const into = await mainOf(project.path)
-    const merged = new Set(
-      into
-        ? (await git(project.path, 'for-each-ref', '--format=%(refname:short)', `--merged=${into.ref}`, 'refs/heads/'))
-            .split('\n')
-            .filter((name) => name && name !== into.name)
-        : [],
-    )
+    const [local, remotes] = await Promise.all([this.#local(project), remotesOf(project.path)])
+    // Without what origin has, nothing can be said about it, also not before the first fetch.
+    if (remotes.size === 0) {
+      return local.map(({ remote, ...shown }) => ({ ...shown, remote: null, behind: 0, ahead: 0, catchUp: null }))
+    }
+    return eachLimited(local, COMPARING, (branch) => this.#compared(project, branch))
+  }
+
+  /**
+   * The local branches as git lists them, newest first, each with its copy on origin and whether it is merged. Asks no
+   * server. `squashed`: also looks whether main has all that a branch deleted on origin changes, which takes a merge of
+   * each, see `contentIn`.
+   */
+  async #local(project: Project, squashed = true): Promise<Local[]> {
+    const format = [
+      ...['%(refname:short)', '%(committerdate:unix)', '%(worktreepath)', '%(HEAD)'],
+      ...['%(upstream)', '%(upstream:track,nobracket)'],
+    ].join('%00')
+    const [listed, into, remotes] = await Promise.all([
+      git(project.path, 'for-each-ref', `--format=${format}`, 'refs/heads/'),
+      mainOf(project.path),
+      remotesOf(project.path),
+    ])
+    // Which are merged into the main branch, origin's when there is one, so that the menus can fold them away. Their
+    // copies on origin too: one that has gone on there has work that main does not have yet.
+    const mergedOf = async (refs: string) =>
+      new Set(
+        into
+          ? (await git(project.path, 'for-each-ref', '--format=%(refname)', `--merged=${into.ref}`, refs))
+              .split('\n')
+              .filter(Boolean)
+          : [],
+      )
+    const [merged, mergedThere] = await Promise.all([mergedOf('refs/heads/'), mergedOf('refs/remotes/origin/')])
     // Also the folders that tasks of other projects have of it, when it is another repository of those.
     const tasks = new Map(
       this.#store
@@ -264,18 +322,205 @@ export class Workspaces {
           [path, ...repositories.map((other) => other.path)].map((p) => [p, id]),
         ),
     )
+    const gone = new Set<string>()
     const branches = listed
       .split('\n')
       .filter(Boolean)
-      .map((line): ProjectBranch => {
-        const [name = '', at = '0', folder = '', head = ''] = line.split('\0')
+      .map((line): Local => {
+        const [name = '', at = '0', folder = '', head = '', upstream = '', track = ''] = line.split('\0')
         const checkedOutIn = folder ? real(folder) : null
         const workspaceId = checkedOutIn ? (tasks.get(checkedOutIn) ?? null) : null
         const current = head === '*'
-        return { name, current, updatedAt: Number(at) * 1000, checkedOutIn, workspaceId, merged: merged.has(name) }
+        if (track === 'gone') gone.add(name)
+        // Its copy on origin: the branch it tracks there, else the one of the same name.
+        const same = `refs/remotes/origin/${name}`
+        const tracked = upstream.startsWith('refs/remotes/origin/') && remotes.has(upstream) ? upstream : null
+        const remote = tracked ?? (remotes.has(same) ? same : null)
+        const isMerged =
+          name !== into?.name && merged.has(`refs/heads/${name}`) && (remote === null || mergedThere.has(remote))
+        const updatedAt = Number(at) * 1000
+        return { name, current, updatedAt, checkedOutIn, workspaceId, merged: isMerged, remote }
       })
-    this.#store.setProjectBranch(projectId, branches.find((branch) => branch.current)?.name ?? null)
+    // A branch that was deleted on origin, like after its pull request was merged, is merged too when main has all that
+    // it changes, also when the merge squashed its commits into one, which main then has instead of them.
+    if (into && squashed) {
+      const deleted = branches.filter(({ name, merged }) => gone.has(name) && !merged && name !== into.name)
+      await eachLimited(deleted, COMPARING, async (branch) => {
+        branch.merged = await contentIn(project.path, `refs/heads/${branch.name}`, into.ref)
+      })
+    }
+    this.#store.setProjectBranch(project.id, branches.find((branch) => branch.current)?.name ?? null)
     return branches.sort((a, b) => b.updatedAt - a.updatedAt || a.name.localeCompare(b.name))
+  }
+
+  /**
+   * A branch compared with its copy on origin. What it has not pushed counts against all of origin, so that a branch
+   * pushed under another name is not "not pushed".
+   */
+  async #compared(project: Project, branch: Local): Promise<ProjectBranch> {
+    const { remote, ...shown } = branch
+    // A merged branch that Clean up deletes has nothing to sync: all its work, also on origin, is in main.
+    if (branch.merged && (!remote || cleanable(branch))) {
+      return { ...shown, remote: null, behind: 0, ahead: 0, catchUp: null }
+    }
+    const ref = `refs/heads/${branch.name}`
+    let own = 0
+    let behind = 0
+    if (remote) {
+      const counts = await git(project.path, 'rev-list', '--left-right', '--count', `${ref}...${remote}`, '--')
+      ;[own = 0, behind = 0] = counts.split(/\s+/).map(Number)
+    }
+    const ahead =
+      remote && own === 0
+        ? 0
+        : Number(await git(project.path, 'rev-list', '--count', ref, '--not', '--remotes=origin', '--'))
+    const catchUp = behind === 0 ? null : own > 0 ? 'apart' : await this.#hindrance(project, branch)
+    return { ...shown, remote: remote?.slice('refs/remotes/'.length) ?? null, behind, ahead, catchUp }
+  }
+
+  /**
+   * What keeps Sync from bringing forward a branch that is only behind, `ready` when nothing does: a folder that is not
+   * Vecdo's, a task that works or waits, or changes that are not committed. Files that git does not know stay where
+   * they are: git refuses a fast-forward that would overwrite one.
+   */
+  async #hindrance(
+    project: Project,
+    { checkedOutIn, workspaceId }: Pick<ProjectBranch, 'checkedOutIn' | 'workspaceId'>,
+  ): Promise<NonNullable<ProjectBranch['catchUp']>> {
+    if (!checkedOutIn) return 'ready'
+    const ours = checkedOutIn === real(project.path) || workspaceId !== null
+    if (!ours || !existsSync(checkedOutIn)) return 'elsewhere'
+    if (workspaceId && this.#works(workspaceId)) return 'working'
+    // Without the lock that git status may take to refresh the index, which the user's own git may need now.
+    const status = ['--no-optional-locks', 'status', '--porcelain', '--untracked-files=no']
+    const changed = await git(checkedOutIn, ...status).catch(() => '?')
+    return changed ? 'changed' : 'ready'
+  }
+
+  /** Whether an agent works in a task now, or waits for an answer. */
+  #works(workspaceId: string): boolean {
+    return this.#store.listChats(workspaceId).some(({ status }) => status === 'running' || status === 'waiting')
+  }
+
+  /** The branches with what Vecdo knows about the server. Asks no server. */
+  async listBranches(projectId: string): Promise<BranchList> {
+    const project = this.#store.getProject(projectId)
+    const [branches, sync, main] = await Promise.all([
+      this.branches(projectId),
+      this.#syncOf(project),
+      project.git ? mainOf(project.path) : null,
+    ])
+    return { branches, main: main?.name ?? null, sync }
+  }
+
+  /**
+   * Gets what is new on origin, as the menu of branches does when it opens. Joins a fetch that runs, and asks nothing
+   * just after one that worked. Changes no branch.
+   */
+  async fetchBranches(projectId: string): Promise<BranchList> {
+    const project = this.#store.getProject(projectId)
+    const sync = await this.#syncOf(project)
+    if (sync.server !== null) {
+      const fresh = sync.problem === null && sync.at !== null && Date.now() - sync.at < FETCHED_FRESH_MS
+      if (sync.running || !fresh) await this.#fetchAll(project)
+    }
+    return this.listBranches(projectId)
+  }
+
+  /**
+   * Sync, when the user asks: what is new on origin, then each branch that is only behind its copy there brought
+   * forward, fast-forward only, as the owner decided on 2026-12-09. One that is not in a folder moves only while it is
+   * where it was found. One in the folder of the project or of a task that does not work moves with its files, when
+   * nothing there is changed without a commit. Even when the server cannot be reached: what the last fetch brought.
+   */
+  async syncBranches(projectId: string): Promise<BranchSyncResult> {
+    const project = this.#store.getProject(projectId)
+    if (!project.git) return { ...(await this.listBranches(projectId)), updated: [], failed: [] }
+    if ((await this.#syncOf(project)).server !== null) await this.#fetchAll(project)
+    const { updated, failed } = await this.#alone(project.id, () => this.#forward(project))
+    return { ...(await this.listBranches(projectId)), updated, failed }
+  }
+
+  async #forward(project: Project): Promise<Pick<BranchSyncResult, 'updated' | 'failed'>> {
+    const updated: BranchSyncResult['updated'] = []
+    const failed: BranchSyncResult['failed'] = []
+    for (const branch of await this.branches(project.id)) {
+      if (branch.catchUp !== 'ready' || !branch.remote) continue
+      const ref = `refs/heads/${branch.name}`
+      try {
+        const old = await git(project.path, 'rev-parse', '--verify', '--quiet', `${ref}^{commit}`)
+        const target = await git(
+          project.path,
+          'rev-parse',
+          '--verify',
+          '--quiet',
+          `refs/remotes/${branch.remote}^{commit}`,
+        )
+        if (old === target || !(await isAncestor(project.path, old, target))) continue
+        const commits = Number(await git(project.path, 'rev-list', '--count', `${old}..${target}`))
+        const folder = branch.checkedOutIn
+        if (folder) {
+          // Looked at again just before: the folder still has the branch, and still nothing that is not committed.
+          if ((await currentBranch(folder)) !== branch.name) continue
+          if ((await this.#hindrance(project, branch)) !== 'ready') continue
+          await git(folder, 'merge', '--ff-only', '--quiet', target)
+        } else {
+          await git(project.path, 'update-ref', '-m', `sync: fast-forward to ${branch.remote}`, ref, target, old)
+        }
+        updated.push({ name: branch.name, commits })
+      } catch (error) {
+        failed.push({ name: branch.name, said: fetchProblem(error).said ?? '' })
+      }
+    }
+    return { updated, failed }
+  }
+
+  /** The server of origin, and what the last fetch of all branches found there. */
+  async #syncOf(project: Project): Promise<BranchSync> {
+    const address = project.git ? await git(project.path, 'remote', 'get-url', 'origin').catch(() => '') : ''
+    if (!address) return { server: null, at: null, running: false, problem: null, said: null }
+    const repository = gitFolderOf(project.path)
+    const fetched = this.#fetched.get(repository)
+    return {
+      server: serverOf(address),
+      at: fetched?.at ?? null,
+      running: this.#fetching.has(repository),
+      problem: fetched?.problem ?? null,
+      said: fetched?.said ?? null,
+    }
+  }
+
+  /**
+   * Fetches all branches of origin, `git fetch --prune`, one fetch of a repository at a time: another request joins the
+   * one that runs. Never asks for a password or a host key, and keeps what went wrong for the menu, which says it.
+   */
+  #fetchAll(project: Project): Promise<void> {
+    // Known at once, so that requests that come together find the fetch of the first.
+    const repository = gitFolderOf(project.path)
+    const running = this.#fetching.get(repository)
+    if (running) return running
+    const fetch = async () => {
+      const args = [...UNGUARDED_GIT, '-C', project.path, 'fetch', '--quiet', '--prune', '--no-tags', 'origin']
+      // In English, so that what went wrong can be told apart.
+      const env = { ...process.env, ...SERVER_ENV, LC_ALL: 'C' }
+      const once = () => exec('git', args, { env, timeout: SYNC_FETCH_MS })
+      const before = this.#fetched.get(repository)?.at ?? null
+      try {
+        await once().catch(async (error: { stderr?: string }) => {
+          if (!LOCKED.test(error.stderr ?? '')) throw error
+          await sleep(1_000)
+          return once()
+        })
+        const at = Date.now()
+        this.#fetched.set(repository, { at, problem: null, said: null })
+        this.#fetchedAt.set(project.id, at)
+      } catch (error) {
+        this.#fetched.set(repository, { at: before, ...fetchProblem(error) })
+      }
+    }
+    const done = fetch().finally(() => this.#fetching.delete(repository))
+    this.#fetching.set(repository, done)
+    return done
   }
 
   /**
@@ -290,12 +535,8 @@ export class Workspaces {
     const folder = workspace?.path ?? project.path
     const current = await git(folder, 'branch', '--show-current').catch(() => '')
     if (current === branch) return refused(`It is on ${branch} already.`)
-    if (
-      workspace &&
-      this.#store.listChats(workspace.id).some(({ status }) => status === 'running' || status === 'waiting')
-    )
-      return refused('The task works now. Stop it first.')
-    const target = (await this.branches(project.id)).find(({ name }) => name === branch)
+    if (workspace && this.#works(workspace.id)) return refused('The task works now. Stop it first.')
+    const target = (await this.#local(project, false)).find(({ name }) => name === branch)
     if (target?.checkedOutIn && target.checkedOutIn !== real(folder)) {
       const task = target.workspaceId ? this.#store.findWorkspace(target.workspaceId) : undefined
       return refused(
@@ -749,7 +990,7 @@ export class Workspaces {
   }
 
   #notBusy(workspace: Workspace): void {
-    if (this.#store.listChats(workspace.id).some(({ status }) => status === 'running' || status === 'waiting')) {
+    if (this.#works(workspace.id)) {
       throw new RequestError('busy', `"${workspace.name}" works or waits for you now. Stop it first.`)
     }
   }
@@ -1268,17 +1509,15 @@ export class Workspaces {
       if (!project.git) return []
       const prune = [...UNGUARDED_GIT, '-C', project.path, 'remote', 'prune', 'origin']
       await exec('git', prune, { env: { ...process.env, ...SERVER_ENV }, timeout: 30_000 }).catch(() => {})
-      const merged = (await this.branches(projectId)).filter(
-        (branch) => branch.merged && !branch.current && branch.checkedOutIn === null && branch.workspaceId === null,
-      )
+      const merged = (await this.#local(project)).filter(cleanable)
       const deleted: string[] = []
       for (const { name } of merged) {
         const ref = `refs/heads/${name}`
         const sha = await git(project.path, 'rev-parse', '--verify', '--quiet', ref).catch(() => '')
         if (!sha) continue
-        // Only if it still points where it did, and is still in the main branch.
+        // Only if it still points where it did, and the main branch still has all its work.
         const into = await mainOf(project.path)
-        if (!into || !(await isAncestor(project.path, sha, into.ref))) continue
+        if (!into || !(await workIn(project.path, sha, into.ref))) continue
         if (
           await git(project.path, 'update-ref', '-d', ref, sha).then(
             () => true,
@@ -1294,7 +1533,7 @@ export class Workspaces {
   /** A local branch that no folder has checked out, so that a task can go on with it. */
   async #free(project: Project, branch: string): Promise<void> {
     await localBranch(project, branch)
-    const found = (await this.branches(project.id)).find(({ name }) => name === branch)
+    const found = (await this.#local(project, false)).find(({ name }) => name === branch)
     const folder = found?.checkedOutIn
     if (!folder) return
     if (!existsSync(folder)) {
@@ -1609,12 +1848,100 @@ function diffOf(raw: string) {
   return changes
 }
 
+/** The branches of origin, as far as the last fetch knows. */
+async function remotesOf(path: string): Promise<Set<string>> {
+  const listed = await git(path, 'for-each-ref', '--format=%(refname)', 'refs/remotes/origin/')
+  return new Set(listed.split('\n').filter(Boolean))
+}
+
+/**
+ * A merged branch that "branch.cleanup" deletes: neither the project, another folder nor a task has it, so it has
+ * nothing to sync either.
+ */
+const cleanable = (branch: Pick<Local, 'merged' | 'current' | 'checkedOutIn' | 'workspaceId'>) =>
+  branch.merged && !branch.current && branch.checkedOutIn === null && branch.workspaceId === null
+
 /** Whether commit `older` is in the history of `newer`. */
 async function isAncestor(cwd: string, older: string, newer: string): Promise<boolean> {
   return exec('git', [...UNGUARDED_GIT, '-C', cwd, 'merge-base', '--is-ancestor', older, newer]).then(
     () => true,
     () => false,
   )
+}
+
+/**
+ * Whether `into` has everything that `commit` changes since they parted, like after a merge that squashed its commits
+ * into one: merging it in would change nothing. Lines that both changed in another way are not "everything".
+ */
+async function contentIn(cwd: string, commit: string, into: string): Promise<boolean> {
+  const args = [...UNGUARDED_GIT, '-C', cwd, 'merge-tree', '--write-tree', '--no-messages', into, commit]
+  const merged = await exec('git', args).then(
+    ({ stdout }) => stdout.split('\n')[0]?.trim() ?? '',
+    () => '', // lines that both changed, or histories without a common commit
+  )
+  return merged !== '' && merged === (await git(cwd, 'rev-parse', `${into}^{tree}`).catch(() => null))
+}
+
+/** Whether `into` has all the work of a commit: in its history, or all that it changes, see `contentIn`. */
+async function workIn(cwd: string, commit: string, into: string): Promise<boolean> {
+  return (await isAncestor(cwd, commit, into)) || contentIn(cwd, commit, into)
+}
+
+/** `work` for each item, at most `width` at a time, with the results in the order of the items. */
+async function eachLimited<T, R>(items: readonly T[], width: number, work: (item: T) => Promise<R>): Promise<R[]> {
+  const results: R[] = []
+  let next = 0
+  const worker = async () => {
+    while (next < items.length) {
+      const index = next++
+      results[index] = await work(items[index] as T)
+    }
+  }
+  await Promise.all(Array.from({ length: Math.min(width, items.length) }, worker))
+  return results
+}
+
+/**
+ * The name of the server of a repository from its address, like "GitHub" for https://github.com/me/shop.git or
+ * git@github.com:me/shop.git, else its host, and "origin" for a folder.
+ */
+export function serverOf(address: string): string {
+  const host = (/^[\w+.-]+:\/\/(?:[^@/]+@)?([^/:]+)/.exec(address) ??
+    /^(?:[^@/\s]+@)?([^/:\s]+):(?!\/)/.exec(address))?.[1]
+  if (!host || address.startsWith('file:')) return 'origin'
+  const known: [string, string][] = [
+    ['github.com', 'GitHub'],
+    ['gitlab.com', 'GitLab'],
+    ['bitbucket.org', 'Bitbucket'],
+    ['codeberg.org', 'Codeberg'],
+  ]
+  const lower = host.toLowerCase()
+  return known.find(([domain]) => lower === domain || lower.endsWith(`.${domain}`))?.[1] ?? lower
+}
+
+/**
+ * Why a fetch failed, from what git said: the line that tells it, without a password that the address of the server
+ * may hold.
+ */
+export function fetchProblem(error: unknown): Pick<BranchSync, 'problem' | 'said'> {
+  const { stderr, killed, message } = error as { stderr?: string; killed?: boolean; message?: string }
+  if (killed) return { problem: 'offline', said: `The server did not answer within ${SYNC_FETCH_MS / 1000} seconds.` }
+  const text = stderr?.trim() || message || String(error)
+  const problem = NEEDS_LOGIN.test(text) ? 'login' : UNREACHABLE.test(text) ? 'offline' : 'failed'
+  const lines = text
+    .split('\n')
+    .map((line) => line.trim())
+    .filter(Boolean)
+  const telling =
+    problem === 'failed'
+      ? undefined
+      : lines.find((line) => (problem === 'login' ? NEEDS_LOGIN : UNREACHABLE).test(line))
+  const line = telling ?? lines.findLast((l) => /^(fatal|error):/i.test(l)) ?? lines.at(-1) ?? ''
+  const said = line
+    .replace(/^(fatal|error):\s*/i, '')
+    .replace(/\/\/[^/\s@]+@/g, '//')
+    .slice(0, 300)
+  return { problem, said }
 }
 
 /** The content of a file in a git folder, as it is, also when it is not text. */
@@ -1643,6 +1970,19 @@ export function slug(name: string, fallback: string): string {
     short += `-${word}`
   }
   return short
+}
+
+/**
+ * The git folder of the repository of a folder, the same for all its worktrees, so that two projects of one repository
+ * share one fetch. Read from the disk at once, without git.
+ */
+function gitFolderOf(folder: string): string {
+  try {
+    const dotGit = join(folder, '.git')
+    return statSync(dotGit).isDirectory() ? realpathSync(dotGit) : gitCommonDir(folder)
+  } catch {
+    return real(folder)
+  }
 }
 
 /** The repository folder that holds the commits of a worktree. Agents need to write there to commit. */
