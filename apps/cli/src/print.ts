@@ -5,6 +5,8 @@ import {
   type Account,
   type Agent,
   ago,
+  type BranchList,
+  type BranchSyncResult,
   type ChatEvent,
   type DeciderAgent,
   type DeciderRun,
@@ -190,7 +192,8 @@ export function describeAgents(agents: Agent[], chosen: Settings['cliPaths'] = {
 export function describeBranches(branches: ProjectBranch[], workspaces: Workspace[]): string[] {
   if (branches.length === 0) return ['This repository has no branches.']
   const width = Math.min(40, Math.max(...branches.map(({ name }) => name.length)))
-  const rows = branches.map(({ name, current, updatedAt, checkedOutIn, workspaceId }) => {
+  const described = branches.map((branch) => {
+    const { current, checkedOutIn, workspaceId } = branch
     const task = workspaces.find(({ id }) => id === workspaceId)
     const where = current
       ? 'checked out in the repository'
@@ -199,13 +202,51 @@ export function describeBranches(branches: ProjectBranch[], workspaces: Workspac
         : checkedOutIn
           ? `checked out in ${home(checkedOutIn)}`
           : ''
-    return `  ${name.padEnd(width)}  ${ago(updatedAt).padStart(4)}  ${where}`.trimEnd()
+    // How far it is from its copy on the server, like in the menu of branches of the app.
+    const cleanable = branch.merged && !current && checkedOutIn === null && workspaceId === null
+    const counts = [branch.behind ? `↓${branch.behind}` : '', branch.ahead ? `↑${branch.ahead}` : '']
+    return { branch, where, badge: cleanable ? 'merged' : counts.filter(Boolean).join(' ') }
   })
+  const whereWidth = Math.max(...described.map(({ where }) => where.length))
+  const rows = described.map(({ branch: { name, updatedAt }, where, badge }) =>
+    `  ${name.padEnd(width)}  ${ago(updatedAt).padStart(4)}  ${where.padEnd(whereWidth)}  ${badge}`.trimEnd(),
+  )
   const free = branches.some(({ checkedOutIn }) => checkedOutIn === null)
   return [
     ...rows,
     ...(free ? ['', 'A task can go on with one that nobody has: vecdo new "what to do" --branch <name>'] : []),
   ]
+}
+
+/**
+ * What `vecdo branches` says above the branches: what went wrong when the server was asked, what Sync did, or what it
+ * would bring forward. Nothing without a server.
+ */
+export function describeSync(list: BranchList, outcome: BranchSyncResult | null): string[] {
+  const { sync, branches } = list
+  const server = sync.server
+  if (server === null) return []
+  const lines: string[] = []
+  if (sync.problem === 'login') {
+    lines.push(
+      `${server} wants a sign-in for git, which Vecdo never asks for. Sign in with git or gh, then sync again.`,
+    )
+  } else if (sync.problem) lines.push(sync.problem === 'offline' ? `Could not reach ${server}.` : 'The fetch failed.')
+  if (sync.problem && sync.said) lines.push(`  ${sync.said}`)
+  if (outcome) {
+    for (const { name, commits } of outcome.updated)
+      lines.push(`Brought ${name} up to date: ${commits} new ${commits === 1 ? 'commit' : 'commits'}.`)
+    for (const { name, said } of outcome.failed) lines.push(`Could not bring ${name} forward: ${said}`)
+    if (outcome.updated.length + outcome.failed.length === 0) lines.push('Nothing could be brought forward.')
+  } else {
+    const ready = branches.filter(({ catchUp }) => catchUp === 'ready').map(({ name }) => name)
+    if (ready.length > 0) {
+      const names = ready.length === 1 ? ready[0] : `${ready.slice(0, -1).join(', ')} and ${ready.at(-1)}`
+      const [verb, them] = ready.length === 1 ? ['is', 'it'] : ['are', 'them']
+      lines.push(`${names} ${verb} behind ${server}: vecdo branches sync brings ${them} forward.`)
+    }
+  }
+  return lines.length > 0 ? [...lines, ''] : []
 }
 
 /** The repositories with chats of the CLIs. Plain lines, for the terminal and the screen. */
