@@ -10,6 +10,7 @@ import {
   nextDue,
   type Project,
   type Schedule,
+  type ServiceEvent,
 } from '@vecdo/protocol'
 import type { Picked } from '../composer/choice.ts'
 import { dayLabel } from '../decisions/plan.ts'
@@ -189,7 +190,8 @@ export const RECIPES: Recipe[] = [
   },
   {
     ...{ name: 'Fix new Sentry errors', glyph: 'S', colour: 'var(--status-danger)', mode: 'code', everyday: false },
-    ...{ schedule: null, when: 'When Sentry has a new or returning error', needs: ['Sentry', 'GitHub'] },
+    ...{ schedule: null, when: 'When Sentry has a new error', needs: ['Sentry', 'GitHub'] },
+    trigger: { kind: 'service', serverId: '', event: 'sentryNewIssue', where: null },
     steps: [
       'Find the cause in the code',
       'Fix it on the branch of this automation, with a test',
@@ -213,6 +215,7 @@ export const RECIPES: Recipe[] = [
   {
     ...{ name: 'Bug report by email', glyph: '!', colour: 'var(--status-other)', mode: 'ask', everyday: true },
     ...{ schedule: null, when: 'When an email says something is broken', needs: ['Gmail', 'Linear'] },
+    trigger: { kind: 'service', serverId: '', event: 'gmailNewMail', where: 'broken OR error OR bug' },
     steps: [
       'Check whether it is known',
       'Make an issue in GitHub or Linear, after asking',
@@ -224,6 +227,7 @@ export const RECIPES: Recipe[] = [
   {
     ...{ name: 'Before each meeting', glyph: '▤', colour: 'var(--status-done)', mode: 'report', everyday: true },
     ...{ schedule: null, when: '30 minutes before an event in my calendar', needs: ['Calendar', 'Gmail'] },
+    trigger: { kind: 'service', serverId: '', event: 'calendarSoon', where: null },
     steps: ['Who comes, and what we last wrote', 'Open issues and PRs about it', 'A short brief, and a notification'],
     prompt:
       'Who comes, and what did we last write to each other? Which open issues and pull requests are about it? Give me a short brief.',
@@ -315,6 +319,58 @@ export function toggleDay(days: readonly number[], day: number): number[] {
   return days.length === 1 ? [...days] : days.filter((other) => other !== day)
 }
 
+/**
+ * The services that an automation can wait for, by the MCP server that the user added for each in Settings › MCP and
+ * skills: its events, what fills in its place, and how its server is found by its name.
+ */
+export const SERVICES: {
+  name: string
+  glyph: string
+  colour: string
+  events: ServiceEvent[]
+  /** What the place of each event is, as a hint in its field. `null`: it has none. */
+  where: Partial<Record<ServiceEvent, string>>
+  server: RegExp
+}[] = [
+  {
+    ...{ name: 'Sentry', glyph: 'S', colour: 'var(--status-danger)', events: ['sentryNewIssue'] },
+    ...{ where: { sentryNewIssue: 'organization/project' }, server: /sentry/i },
+  },
+  {
+    ...{ name: 'Linear', glyph: 'L', colour: 'var(--status-info)', events: ['linearAssigned', 'linearLabeled'] },
+    ...{ where: { linearAssigned: 'Team, or every team', linearLabeled: 'The label' }, server: /linear/i },
+  },
+  {
+    ...{ name: 'Gmail', glyph: '@', colour: 'var(--status-running)', events: ['gmailNewMail'] },
+    ...{ where: { gmailNewMail: 'A search, like from:@customer.com' }, server: /gmail|mail/i },
+  },
+  {
+    ...{ name: 'Google Calendar', glyph: '▤', colour: 'var(--status-done)', events: ['calendarSoon'] },
+    ...{ where: {}, server: /calendar/i },
+  },
+]
+
+/** What happens, in the chip after the name of its service: "Sentry · has a new error". */
+export const EVENT_CHIPS: Record<ServiceEvent, string> = {
+  sentryNewIssue: 'has a new error',
+  linearAssigned: 'an issue is assigned to me',
+  linearLabeled: 'an issue gets a label',
+  gmailNewMail: 'new mail comes',
+  calendarSoon: 'an event starts in 30 minutes',
+}
+
+/** The service of an event. Each event belongs to one. */
+export function serviceOf(event: ServiceEvent): (typeof SERVICES)[number] {
+  const found = SERVICES.find(({ events }) => events.includes(event))
+  if (!found) throw new Error(`No service has the event ${event}`)
+  return found
+}
+
+/** The MCP server of a service that the user added, found by its name, like "sentry" or "Sentry MCP". */
+export function serverFor(event: ServiceEvent, servers: readonly Pick<McpServer, 'id' | 'name'>[]): string {
+  return servers.find(({ name }) => serviceOf(event).server.test(name))?.id ?? ''
+}
+
 /** What "When something happens" starts with: a check that fails on the main branch. */
 export const GITHUB_FIRST: AutomationTrigger = { kind: 'github', event: 'checkFailed', branch: null, label: null }
 
@@ -346,7 +402,12 @@ export interface AutomationForm {
  * The form of an automation, or of a new one: filled in with a recipe that has times, in the folder used last, or in
  * Everyday for one without code. One that changes code needs a folder with git.
  */
-export function formOf(automation: Automation | null, recipe: number | null, projects: Project[]): AutomationForm {
+export function formOf(
+  automation: Automation | null,
+  recipe: number | null,
+  projects: Project[],
+  servers: readonly Pick<McpServer, 'id' | 'name'>[] = [],
+): AutomationForm {
   if (automation) {
     const { name, schedule, trigger, prompt, mode, projectId, from, accountId, model, effort } = automation
     const picked = { accountId, model, effort }
@@ -359,10 +420,19 @@ export function formOf(automation: Automation | null, recipe: number | null, pro
   const place = everyday ? everydayOf(projects) : ((needsGit ? shown.find(({ git }) => git) : shown[0]) ?? null)
   return {
     ...{ name: filled?.name ?? '', days: filled?.schedule?.days ?? [1, 2, 3, 4, 5] },
-    ...{ times: filled?.schedule?.times ?? ['09:00'], trigger: filled?.trigger ?? { kind: 'schedule' } },
+    ...{ times: filled?.schedule?.times ?? ['09:00'], trigger: withServer(filled?.trigger, servers) },
     ...{ prompt: filled?.prompt ?? '', mode: filled?.mode ?? 'ask' },
     ...{ projectId: place?.id ?? null, everyday: everyday && place === null, from: null, picked: null },
   }
+}
+
+/** The trigger of a recipe, with the MCP server of its service when the user has added one. */
+function withServer(
+  trigger: AutomationTrigger | undefined,
+  servers: readonly Pick<McpServer, 'id' | 'name'>[],
+): AutomationTrigger {
+  if (!trigger) return { kind: 'schedule' }
+  return trigger.kind === 'service' ? { ...trigger, serverId: serverFor(trigger.event, servers) } : trigger
 }
 
 /** Whether nothing was changed, so that there is nothing to save. */

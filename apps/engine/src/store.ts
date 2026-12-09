@@ -1687,6 +1687,11 @@ export class Store {
     this.#db.update(automations).set({ watch }).where(eq(automations.id, id)).run()
   }
 
+  /** The watcher of an automation starts again from nothing, and what waited for a run is gone. */
+  forgetWatch(id: string): void {
+    this.#db.update(automations).set({ watch: null }).where(eq(automations.id, id)).run()
+  }
+
   /** On, with its times counting from now, or off. Turned on, it forgets why Vecdo turned it off. */
   switchAutomation(id: string, on: boolean, now = Date.now()): Automation {
     const automation = this.getAutomation(id)

@@ -181,7 +181,7 @@ export async function startEngine(
   hub.useSkills(installer)
   const github = new GitHub(options.githubCommand)
   const automations = new Automations({
-    ...{ store, workspaces, runner, github, githubCommand: options.githubCommand },
+    ...{ store, workspaces, runner, github, githubCommand: options.githubCommand, servers: mcp },
     ...options.automations,
   })
   const browser = new Browser()
