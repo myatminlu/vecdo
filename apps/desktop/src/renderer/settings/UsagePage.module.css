@@ -136,6 +136,18 @@
   border-bottom-color: var(--action-fill);
 }
 
+/* What subscriptions would cost and what keys were charged, side by side and never added up. */
+.statPair {
+  display: flex;
+  gap: 24px;
+}
+
+.statPart {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+
 .statValue {
   font: 600 16px / 24px var(--font-ui);
   letter-spacing: -0.16px;
@@ -255,6 +267,11 @@
   border-top: 1px solid var(--line-card);
 }
 
+.tipDollars {
+  display: block;
+  color: var(--text-soft);
+}
+
 /* By project, account or model: a name, a thin bar that grows from the left, the numbers. */
 .project {
   display: flex;
@@ -318,9 +335,42 @@ button.row:hover {
   height: 100%;
 }
 
+/* The headings of the columns: time and turns, what subscriptions would cost, what keys were charged. */
+.head {
+  composes: meta quiet from "../type.module.css";
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  height: 32px;
+  padding: 0 16px;
+}
+
+.headValue {
+  flex: 0 0 132px;
+  text-align: right;
+}
+
+.headMoney {
+  flex: 0 0 96px;
+  text-align: right;
+}
+
+.money {
+  composes: ui soft from "../type.module.css";
+  flex: 0 0 96px;
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.moneyNone {
+  composes: money;
+  color: var(--text-quiet);
+}
+
 .value {
   composes: ui soft from "../type.module.css";
-  flex: 0 0 208px;
+  flex: 0 0 132px;
   text-align: right;
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
@@ -365,7 +415,7 @@ button.row:hover {
 
 .taskValue {
   composes: meta soft from "../type.module.css";
-  flex: 0 0 208px;
+  flex: 0 0 132px;
   text-align: right;
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
