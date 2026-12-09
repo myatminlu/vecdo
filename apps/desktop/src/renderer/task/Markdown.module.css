@@ -116,8 +116,14 @@
   font: inherit;
 }
 
-.path:hover,
-.pathOpen {
+/* The grey of the controls, never Ember: 60 % of it under the pointer, all of it while its menu is open. */
+.path:hover {
+  background: color-mix(in srgb, var(--bg-control) 60%, transparent);
+  text-decoration-color: var(--text-soft);
+}
+
+.pathOpen,
+.pathOpen:hover {
   background: var(--bg-control);
   text-decoration-color: var(--text-soft);
 }
