@@ -1,5 +1,5 @@
 import { existsSync } from 'node:fs'
-import { userInfo } from 'node:os'
+import { homedir, userInfo } from 'node:os'
 import { basename } from 'node:path'
 import { type Params, RequestError } from '@vecdo/protocol'
 import { type IPty, spawn } from 'node-pty'
@@ -69,14 +69,16 @@ export class Terminals {
 
   /** Opening it again, also from another client, gives the same shell and what it has shown lately. */
   open({ id, workspaceId, cols, rows }: Params<'terminal.open'>, viewer: Viewer): { output: string } {
-    const { path, name, archivedAt } = this.#store.getWorkspace(workspaceId)
+    const { path, name, archivedAt, projectId } = this.#store.getWorkspace(workspaceId)
     if (archivedAt !== null)
       throw new RequestError('invalid', `"${name}" is archived. Restore it to open a terminal in it.`)
     const known = this.#open.get(id)
     if (known && known.workspaceId !== workspaceId) {
       throw new RequestError('invalid', `Terminal ${id} belongs to another task`)
     }
-    const terminal = known ?? this.#start(id, workspaceId, path, cols, rows)
+    // A chat of This computer is about the computer, not about the agent's folder: its terminal starts at home.
+    const cwd = this.#store.getProject(projectId).computer ? homedir() : path
+    const terminal = known ?? this.#start(id, workspaceId, cwd, cols, rows)
     terminal.viewers.add(viewer)
     if (terminal.alone) clearTimeout(terminal.alone)
     terminal.alone = null

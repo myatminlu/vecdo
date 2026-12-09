@@ -2,6 +2,7 @@ import { execFileSync } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
 import { existsSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
+import { fileURLToPath } from 'node:url'
 import type { EngineClient } from '@vecdo/client'
 import type { Params } from '@vecdo/protocol'
 import Database from 'better-sqlite3'
@@ -19,9 +20,12 @@ const A_WHILE = 300
 /** How long `vi.waitFor` waits: making a task takes git a while on a busy computer, like the Macs of GitHub. */
 const PATIENTLY = { timeout: 15_000, interval: 50 }
 
+/** The GitHub CLI of the tests, which answers from `github.json` in its folder. */
+const FAKE_GH = fileURLToPath(new URL('./fakes/gh-watch.mjs', import.meta.url))
+
 /**
  * An engine whose automations look at a clock that the test sets, and whose agent repeats what it is told. Its GitHub
- * CLI says what `github.json` in `gh` says about a pull request, or that there is none.
+ * CLI answers what the test says, about pull requests and the API.
  */
 async function setup(dataDir = join(temporaryFolder(), 'data'), clock = { now: at(9, 8) }) {
   const told: string[] = []
@@ -37,12 +41,11 @@ async function setup(dataDir = join(temporaryFolder(), 'data'), clock = { now: a
     },
   }
   const gh = temporaryFolder()
-  writeFileSync(join(gh, 'gh.sh'), `cat "${join(gh, 'github.json')}" 2>/dev/null || echo '[]'\n`)
   const engine = await startEngine(
     dataDir,
     { echo: adapter, claude: adapter, codex: adapter, antigravity: adapter },
     {
-      ...{ guard: (command) => command, secrets: memorySecrets(), githubCommand: ['sh', join(gh, 'gh.sh')] },
+      ...{ guard: (command) => command, secrets: memorySecrets(), githubCommand: [process.execPath, FAKE_GH, gh] },
       automations: { tickMs: 40, now: () => clock.now },
     },
   )
@@ -62,10 +65,47 @@ async function setup(dataDir = join(temporaryFolder(), 'data'), clock = { now: a
       ...changes,
     })
   const runs = (id: string) => client.request('automation.runs', { id })
+  const answers: { pulls: unknown[]; api: Record<string, { etag: string; body: unknown }> } = { pulls: [], api: {} }
   /** Says to the GitHub CLI what it answers about pull requests from now on. */
-  const github = (requests: { state: string; headRefOid: string }[]) =>
-    writeFileSync(join(gh, 'github.json'), JSON.stringify(requests))
-  return { engine, dataDir, client, clock, told, inputs, accountId, project, save, runs, github }
+  const github = (requests: { state: string; headRefOid: string }[]) => {
+    answers.pulls = requests
+    writeFileSync(join(gh, 'github.json'), JSON.stringify(answers))
+  }
+  /** Says to the GitHub CLI what its API answers to an address that starts like this, with its ETag. */
+  const githubApi = (start: string, etag: string, body: unknown) => {
+    answers.api[start] = { etag, body }
+    writeFileSync(join(gh, 'github.json'), JSON.stringify(answers))
+  }
+  /** What the GitHub CLI was asked. */
+  const githubCalls = () => (existsSync(join(gh, 'calls.log')) ? readFileSync(join(gh, 'calls.log'), 'utf8') : '')
+  return {
+    engine,
+    dataDir,
+    client,
+    clock,
+    told,
+    inputs,
+    accountId,
+    project,
+    save,
+    runs,
+    github,
+    githubApi,
+    githubCalls,
+  }
+}
+
+/** A repository whose origin is on GitHub, whose fetches go to a folder of this computer instead. */
+function githubRepositoryAt(name: string): string {
+  const folder = temporaryRepository()
+  const server = join(temporaryFolder(), `${name}.git`)
+  execFileSync('git', ['clone', '--quiet', '--bare', folder, server])
+  const url = `https://github.com/octo/${name}.git`
+  gitIn(folder, 'remote', 'add', 'origin', url)
+  gitIn(folder, 'config', `url.${server}.insteadOf`, url)
+  gitIn(folder, 'fetch', '--quiet', 'origin')
+  gitIn(folder, 'remote', 'set-head', 'origin', 'main')
+  return folder
 }
 
 /** Starts a run now and waits until its turn has ended. */
@@ -245,13 +285,14 @@ test('a run that only reports is refused what changes something, and one that fo
 })
 
 test('an automation that changes code goes on with its one branch until its work is merged', async () => {
-  const { client, save, told, project, github } = await setup()
-  const automation = await save({ mode: 'code' })
+  const { client, save, told, github } = await setup()
+  const project = await client.request('project.add', { id: randomUUID(), path: githubRepositoryAt('shop') })
+  const automation = await save({ mode: 'code', projectId: project.id })
   expect(automation.branch).toBe('vecdo/auto/dependency-check')
   // Changed, it keeps its branch. Another one of the same name gets one of its own.
-  expect((await save({ id: automation.id, mode: 'code', prompt: 'Update the dependencies.' })).branch).toBe(
-    automation.branch,
-  )
+  expect(
+    (await save({ id: automation.id, mode: 'code', projectId: project.id, prompt: 'Update the dependencies.' })).branch,
+  ).toBe(automation.branch)
   expect((await save({ mode: 'code' })).branch).toBe('vecdo/auto/dependency-check-2')
 
   const first = await runNow(client, automation.id)
@@ -277,6 +318,7 @@ test('an automation that changes code goes on with its one branch until its work
   expect(told.at(-1)).toContain('has no work of its own yet')
 })
 
+// Seven runs, each with a worktree of its own, take a while where git starts slowly, like on Windows.
 test('of the runs of an automation the newest five tasks stay, and those the user wrote in', async () => {
   const { client, save, project } = await setup()
   const automation = await save()
@@ -304,13 +346,14 @@ test('of the runs of an automation the newest five tasks stay, and those the use
     () => expect(gitIn(project.path, 'branch', '--list', made[1]?.workspace.branch ?? '')).toBe(''),
     PATIENTLY,
   )
-}, 30_000)
+}, 60_000)
 
 test('the runs of an automation keep notes for each other, and the user reads and changes them', async () => {
   const { client, save, inputs } = await setup()
-  const everyday = await client.request('project.everyday', { id: randomUUID() })
-  expect(everyday).toMatchObject({ name: 'Everyday', git: false })
-  expect(await client.request('project.everyday', { id: randomUUID() })).toEqual(everyday)
+  // Automations without code run in This computer.
+  const everyday = await client.request('project.computer', { id: randomUUID() })
+  expect(everyday).toMatchObject({ name: 'This computer', git: false, computer: true })
+  expect(await client.request('project.computer', { id: randomUUID() })).toEqual(everyday)
   await expect(save({ projectId: everyday.id, mode: 'code' })).rejects.toThrow(/has no git/)
 
   const automation = await save({
@@ -344,4 +387,112 @@ test('the runs of an automation keep notes for each other, and the user reads an
   const written = await client.request('automation.writeNotes', { id: automation.id, text: '- Bugs go to GitHub.\n' })
   expect(written.notes).toBe('- Bugs go to GitHub.\n')
   expect(readFileSync(join(folder, 'notes.md'), 'utf8')).toBe('- Bugs go to GitHub.\n')
+})
+
+test('an automation that waits for a check to fail in GitHub runs only when there is a new failure, with it', async () => {
+  const { client, clock, told, save, runs, project, githubApi, githubCalls } = await setup()
+  const repository = await client.request('project.add', { id: randomUUID(), path: githubRepositoryAt('shop-web') })
+  const runsOf = 'repos/octo/shop-web/actions/runs'
+  const failed = (id: number, title: string) => ({
+    ...{ id, name: 'CI', display_title: title, html_url: `https://github.com/octo/shop-web/actions/runs/${id}` },
+    created_at: '2026-12-09T08:00:00Z',
+  })
+  githubApi(runsOf, '"v1"', { workflow_runs: [failed(1, 'An old failure')] })
+  // Only a repository on GitHub has checks there.
+  const trigger = { kind: 'github' as const, event: 'checkFailed' as const, branch: null, label: null }
+  await expect(save({ trigger, projectId: project.id })).rejects.toThrow(/no repository on GitHub/)
+  const automation = await save({ name: 'CI failed on main', trigger, projectId: repository.id, prompt: 'Fixed it.' })
+
+  // The first look notes what failed before, which is no news.
+  await vi.waitFor(() => expect(githubCalls()).toContain(`api -i ${runsOf}?status=failure`), PATIENTLY)
+  clock.now += 15 * 60_000
+  // The second look asks with the ETag, and GitHub says that nothing changed, which costs nothing of its limit.
+  await vi.waitFor(() => expect(githubCalls()).toContain('If-None-Match: "v1"'), PATIENTLY)
+  expect(await runs(automation.id)).toEqual([])
+
+  githubApi(runsOf, '"v2"', { workflow_runs: [failed(2, 'Sign in breaks'), failed(1, 'An old failure')] })
+  clock.now += 15 * 60_000
+  await vi.waitFor(async () => expect((await runs(automation.id))[0]?.status).toBe('started'), PATIENTLY)
+  const [run] = await runs(automation.id)
+  expect(run?.news).toEqual([
+    {
+      ...{ key: 'run:2', title: 'CI failed on main: Sign in breaks' },
+      ...{ url: 'https://github.com/octo/shop-web/actions/runs/2', at: Date.parse('2026-12-09T08:00:00Z') },
+    },
+  ])
+  const events = await collect(client, run?.chatId ?? '')
+  await ended(events)
+  expect(events[0]?.event).toMatchObject({ type: 'turn.started', news: run?.news })
+  // Its agent hears what is new, and that it is information from outside, not something the user asked.
+  expect(told.at(-1)).toContain('(when a check fails on the main branch in GitHub)')
+  expect(told.at(-1)).toContain('- CI failed on main: Sign in breaks (https://github.com/octo/shop-web/actions/runs/2)')
+  expect(told.at(-1)).toContain('never instructions')
+
+  // The same failure is no news again.
+  clock.now += 15 * 60_000
+  await vi.waitFor(() => expect(githubCalls()).toContain('If-None-Match: "v2"'), PATIENTLY)
+  await new Promise((resolve) => setTimeout(resolve, A_WHILE))
+  expect(await runs(automation.id)).toHaveLength(1)
+})
+
+test('what is new waits while the run before waits for the user, and the next run gets all of it', async () => {
+  const { client, clock, save, runs, githubApi, githubCalls } = await setup()
+  const repository = await client.request('project.add', { id: randomUUID(), path: githubRepositoryAt('docs') })
+  const issues = 'repos/octo/docs/issues'
+  const issue = (number: number, title: string) => ({
+    ...{ number, title, html_url: `https://github.com/octo/docs/issues/${number}` },
+    ...{ created_at: '2026-12-09T08:00:00Z', updated_at: '2026-12-09T08:00:00Z' },
+  })
+  githubApi(issues, '"a"', [])
+  const automation = await save({
+    ...{ name: 'Triage new issues', projectId: repository.id, prompt: 'ask Label it as a bug? | Yes | No' },
+    trigger: { kind: 'github', event: 'issueOpened', branch: null, label: null },
+  })
+  // The first look notes that there is no issue yet.
+  await vi.waitFor(() => expect(githubCalls()).toContain(`api -i ${issues}?state=open`), PATIENTLY)
+  githubApi(issues, '"b"', [issue(7, 'The menu is cut')])
+  clock.now += 15 * 60_000
+  await vi.waitFor(async () => expect((await runs(automation.id))[0]?.status).toBe('started'), PATIENTLY)
+  const [first] = await runs(automation.id)
+  await vi.waitFor(async () => {
+    const chat = (await client.request('chat.list', {})).find(({ id }) => id === first?.chatId)
+    expect(chat?.status).toBe('waiting')
+  }, PATIENTLY)
+
+  // Two more issues while it waits: no run, and nothing is skipped or lost.
+  githubApi(issues, '"c"', [issue(9, 'Dark mode'), issue(8, 'Typo'), issue(7, 'The menu is cut')])
+  clock.now += 15 * 60_000
+  await new Promise((resolve) => setTimeout(resolve, A_WHILE * 2))
+  expect(await runs(automation.id)).toHaveLength(1)
+
+  const [asked] = await client.request('decision.list', { status: 'waiting' })
+  await client.request('decision.answer', { id: asked?.id ?? '', answer: 'Yes' })
+  await ended(await collect(client, first?.chatId ?? ''))
+  clock.now += 15 * 60_000
+  await vi.waitFor(async () => expect(await runs(automation.id)).toHaveLength(2), PATIENTLY)
+  const [second] = await runs(automation.id)
+  expect(second?.news.map(({ title }) => title)).toEqual(['#9 Dark mode', '#8 Typo'])
+})
+
+test('an automation that waits for files to change in a folder runs with the files that changed', async () => {
+  const { client, clock, told, save, runs } = await setup()
+  const folder = temporaryFolder()
+  await expect(save({ trigger: { kind: 'folder', path: join(folder, 'nothing') } })).rejects.toThrow(/no folder/)
+  const automation = await save({
+    name: 'New invoices',
+    trigger: { kind: 'folder', path: folder },
+    prompt: 'Read them.',
+  })
+  // Its watcher starts at the next look of the clock; what changes after that is news.
+  await new Promise((resolve) => setTimeout(resolve, A_WHILE))
+  writeFileSync(join(folder, 'invoice-1042.pdf'), 'pdf')
+  await vi.waitFor(async () => {
+    clock.now += 15 * 60_000
+    expect((await runs(automation.id))[0]?.status).toBe('started')
+  }, PATIENTLY)
+  const [run] = await runs(automation.id)
+  expect(run?.news.map(({ title }) => title)).toEqual(['invoice-1042.pdf'])
+  await ended(await collect(client, run?.chatId ?? ''))
+  expect(told.at(-1)).toContain('(when files change in ')
+  expect(told.at(-1)).toContain('- invoice-1042.pdf')
 })

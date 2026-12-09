@@ -23,6 +23,16 @@ import { inPowerShell, inShell, isWindows, killTree } from './platform.ts'
 import { conversation } from './reports.ts'
 import type { Runner } from './runner.ts'
 import type { Store } from './store.ts'
+import {
+  bytesInWords,
+  hostTrash,
+  MOST_IN_TRASH,
+  measure,
+  type Trash,
+  totalOf,
+  trashLines,
+  trashRefusal,
+} from './trash.ts'
 import { jobbed } from './windows-helper.ts'
 import { slug, type Workspaces } from './workspaces.ts'
 
@@ -194,6 +204,26 @@ const DEFINED: (Omit<Tool, 'description'> & { name: keyof typeof TASK_TOOLS })[]
     annotations: CHANGES,
   },
   {
+    name: 'move_to_trash',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        paths: {
+          type: 'array',
+          minItems: 1,
+          maxItems: MOST_IN_TRASH,
+          items: { type: 'string' },
+          description: 'The whole paths of the files and folders, like ~/Library/Developer/Xcode/DerivedData',
+        },
+        why: words(
+          'Why they can go, in a sentence for the user, like what they are and whether they come back by themselves',
+        ),
+      },
+      required: ['paths', 'why'],
+    },
+    annotations: { readOnlyHint: false, destructiveHint: true, openWorldHint: false },
+  },
+  {
     name: 'run_outside_guard',
     inputSchema: {
       type: 'object',
@@ -301,6 +331,9 @@ export class TaskTools {
   readonly #decisions: Decisions
   readonly #context: Context
   readonly #attachments: Attachments
+  /** Vecdo's own data, which never goes to the Trash. */
+  readonly #dataDir: string
+  readonly #trashCan: Trash
 
   constructor(parts: {
     store: Store
@@ -309,6 +342,8 @@ export class TaskTools {
     decisions: Decisions
     context: Context
     attachments: Attachments
+    dataDir: string
+    trash?: Trash | undefined
   }) {
     this.#store = parts.store
     this.#workspaces = parts.workspaces
@@ -316,6 +351,8 @@ export class TaskTools {
     this.#decisions = parts.decisions
     this.#context = parts.context
     this.#attachments = parts.attachments
+    this.#dataDir = parts.dataDir
+    this.#trashCan = parts.trash ?? hostTrash()
   }
 
   has(name: string): boolean {
@@ -363,6 +400,8 @@ export class TaskTools {
         return this.#changeRepository(caller, text('repository'))
       case 'run_outside_guard':
         return this.#outsideGuard(caller, text('command'), text('why'))
+      case 'move_to_trash':
+        return this.#trash(caller, args.paths, text('why'))
       case 'switch_branch':
         return this.#switchBranch(caller, text('branch'), text('task'), text('project'))
     }
@@ -608,6 +647,7 @@ export class TaskTools {
     if (!command) throw new Refused('Say which command to run.')
     if (!why) throw new Refused('Say why it has to run outside the data guard.')
     const project = this.#store.getProject(caller.projectId)
+    const workspaceId = this.#store.getChat(caller.turn.chatId).workspaceId
     let given = ''
     if (project.access !== 'full') {
       const answer = await this.#decisions.outsideGuard(caller.turn, command, why)
@@ -616,8 +656,13 @@ export class TaskTools {
         this.#store.setProjectAccess(project.id, 'full')
         given = `The user gave ${project.name} Full access: from the next message on you work without the data guard. Until then, run what it blocks with this tool, which no longer asks.\n\n`
       }
+    } else {
+      // Full access asks nothing else, but deleting data and rewriting the history of git are still asked, here too.
+      const folders = this.#workspaces.folders(workspaceId).map(({ path }) => path)
+      const permission = await this.#decisions.permit(caller.turn, command, folders, undefined, why)
+      if (!permission.allowed) throw new Refused(permission.message)
     }
-    const { path } = this.#store.getWorkspace(this.#store.getChat(caller.turn.chatId).workspaceId)
+    const { path } = this.#store.getWorkspace(workspaceId)
     // It ends with the turn, so that Stop also stops what runs outside the guard.
     const ended = () => this.#store.findTurn(caller.turn.id)?.status !== 'running'
     const { output, code, stopped } = await runOutside(command, path, ended)
@@ -628,6 +673,51 @@ export class TaskTools {
           ? 'It was stopped, because this turn ended.'
           : `It ended with exit code ${code}.`
     return `${given}${end}\n${output || '(It printed nothing.)'}`
+  }
+
+  /**
+   * Moves files and folders to the Trash after the user allowed it, each measured by Vecdo itself, as the owner decided on
+   * 2026-12-10: the gentle way to free space on this computer, from where things can be put back.
+   */
+  async #trash(caller: Caller, given: unknown, why: string): Promise<string> {
+    const paths = [
+      ...new Set(Array.isArray(given) ? given.filter((path): path is string => typeof path === 'string') : []),
+    ]
+    if (paths.length === 0) throw new Refused('Give the whole paths of what should go to the Trash.')
+    if (paths.length > MOST_IN_TRASH) throw new Refused(`At most ${MOST_IN_TRASH} at once.`)
+    if (!why) throw new Refused('Say why they can go.')
+    const projects = this.#store.listProjects().flatMap(({ path, repositories }) => [path, ...repositories])
+    const { home, move } = this.#trashCan
+    const refused = paths
+      .map((path) => trashRefusal(path, { dataDir: this.#dataDir, projects, home }))
+      .filter((reason) => reason !== null)
+    if (refused.length > 0) throw new Refused(`Nothing went to the Trash. ${refused.join('. ')}.`)
+    const whole = paths.map((path) => resolve(path.replace(/^~(?=\/|$)/, home)))
+    const items = await measure(whole)
+    const answer = await this.#decisions.moveToTrash(caller.turn, items, why, home)
+    if ('refused' in answer) throw new Refused(answer.refused)
+    const failed = await move(answer.chosen)
+    const largestFirst = [...items].sort((a, b) => (b.bytes ?? -1) - (a.bytes ?? -1))
+    const moved = largestFirst.filter(
+      ({ path }) => answer.chosen.includes(path) && !failed.some((one) => one.path === path),
+    )
+    const kept = largestFirst.filter(({ path }) => !answer.chosen.includes(path))
+    const total = totalOf(moved)
+    if (moved.length > 0) {
+      const size = total === null ? '' : `, ${bytesInWords(total)}`
+      this.#store.append(caller.turn, {
+        type: 'notice',
+        text: `Moved to the Trash${size}:\n${trashLines(moved, home)}`,
+      })
+    }
+    const lines = [
+      moved.length > 0 &&
+        `Moved to the Trash${total === null ? '' : `, ${bytesInWords(total)} together`}:\n${trashLines(moved, home)}\nThey can be put back from the Trash. Their space is free only when the Trash is emptied: ask the user before you empty it.`,
+      kept.length > 0 && `The user kept these, so leave them as they are:\n${trashLines(kept, home)}`,
+      failed.length > 0 &&
+        `These could not be moved:\n${failed.map(({ path, why: reason }) => `- ${path}: ${reason}`).join('\n')}`,
+    ]
+    return lines.filter(Boolean).join('\n\n')
   }
 
   /** What another task is told of the artifacts of this project that it should read, with their whole paths. */
