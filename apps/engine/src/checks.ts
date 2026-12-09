@@ -122,8 +122,8 @@ export interface CheckResult {
 }
 
 /**
- * Runs a check in the data guard, because an agent may have changed what it runs. Ends early when `signal` aborts, and
- * after 20 minutes.
+ * Runs a check in the data guard, because an agent may have changed what it runs, or without it in a project with Full
+ * access, where `guard` leaves the command as it is. Ends early when `signal` aborts, and after 20 minutes.
  */
 export function runCheck(
   command: string,
