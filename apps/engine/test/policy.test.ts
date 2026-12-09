@@ -254,3 +254,64 @@ test('commands are shown without what every command has in front', () => {
   expect(withoutWay('cd /work/shop-2 && npm test', '/work/shop')).toBe('cd /work/shop-2 && npm test')
   expect(withoutWay('cd /work/shop', '/work/shop')).toBe('cd /work/shop')
 })
+
+test.each([
+  ['data', 'diskutil eraseDisk APFS Empty disk4'],
+  ['data', 'diskutil apfs deleteVolume disk3s7'],
+  ['data', 'sudo tmutil deletelocalsnapshots /'],
+])('asks everywhere (%s): %s', (category, command) => {
+  expect(concernOf(command, '/')).toMatchObject({ category })
+})
+
+// In a chat of This computer, whatever deletes outside the agent's own folder is asked, also a cache, as the owner decided
+// on 2026-12-10, because Vecdo keeps no copy of the rest of the computer.
+test('in a chat of This computer, deleting outside its own folder is asked, and in it or in a temporary folder not', () => {
+  const own = temporaryFolder()
+  const asks = (command: string) => concernOf(command, own, undefined, true)
+  for (const command of [
+    'rm -rf ~/Library/Developer/Xcode/DerivedData',
+    'rm -rf "$HOME/Library/Caches/com.apple.Safari"',
+    'cd ~/Downloads && rm old.zip',
+    'rm -rf -- /Users/someone/old',
+    'rm -rf $SOME_FOLDER/x',
+    'rmdir ~/Empty',
+    'trash ~/Movies/big.mov',
+    'mv ~/Downloads/old.dmg ~/.Trash/',
+    'find ~/Library/Logs -name "*.log" -delete',
+    'find ~/Downloads -type f -exec rm {} +',
+    'gio trash ~/Videos/x.mp4',
+  ]) {
+    expect(asks(command), command).toMatchObject({ category: 'data' })
+  }
+  for (const command of [
+    'docker builder prune --all --force',
+    'docker image prune -a',
+    'docker rmi shop:old',
+    'docker rm -f shop-db',
+    'docker system prune --volumes',
+    'xcrun simctl delete unavailable',
+    'xcrun simctl erase all',
+    'brew cleanup --prune=all',
+    'brew uninstall --cask zoom',
+    `osascript -e 'tell application "Finder" to empty the trash'`,
+  ]) {
+    expect(asks(command), command).toMatchObject({ category: 'data' })
+  }
+  for (const command of [
+    'rm -rf scripts/measure.sh report.md',
+    `rm -f ${join(own, 'notes.txt')}`,
+    'rm -rf /tmp/vecdo-measure',
+    'du -sh ~/* ~/Library/* 2>/dev/null | sort -h | tail -20',
+    'df -h /',
+    'docker system df -v',
+    'xcrun simctl list devices unavailable',
+    'brew list --cask',
+    'find ~/Library/Logs -name "*.log" -size +100M',
+    'mv draft.md ~/Desktop/Report.md',
+  ]) {
+    expect(asks(command), command).toBeNull()
+  }
+  // In the chats of a project, Vecdo's data guard keeps the rest of the computer closed already.
+  expect(concernOf('rm -rf ~/Library/Developer/Xcode/DerivedData', own)).toBeNull()
+  expect(concernOf('docker builder prune --all --force', own)).toBeNull()
+})

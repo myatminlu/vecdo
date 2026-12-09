@@ -25,7 +25,7 @@ import {
   type Turn,
 } from '@vecdo/protocol'
 import { UNGUARDED_GIT } from './guard.ts'
-import { instructions, type Notes, type Rules } from './instructions.ts'
+import { computerPlace, instructions, type Notes, type Rules } from './instructions.ts'
 import { withoutSecrets } from './masking.ts'
 import { addedIn, brief, conversation, decisionLog, progress, taskList } from './reports.ts'
 import type { Store } from './store.ts'
@@ -74,10 +74,13 @@ const FILES = {
 export class Context {
   readonly #store: Store
   readonly #root: string
+  /** Vecdo's data, which the agents of This computer leave alone. */
+  readonly #dataDir: string
 
-  constructor(store: Store, root: string) {
+  constructor(store: Store, root: string, dataDir = dirname(root)) {
     this.#store = store
     this.#root = root
+    this.#dataDir = dataDir
   }
 
   /**
@@ -114,8 +117,9 @@ export class Context {
     await this.refresh(workspaceId)
     const { all, kept } = this.#notesOf(workspaceId)
     const notes = linked ?? (await link(workspace.path, all))
-    // Also when the folder got git later: the task still works in a copy.
-    const folder = workspace.copy ? project.path : null
+    const computer = project.computer ? computerPlace(workspace.path, this.#dataDir) : null
+    // Also when the folder got git later: the task still works in a copy. This computer has no folder of the user.
+    const folder = workspace.copy && !computer ? project.path : null
     const projects = this.#store.listProjects()
     const repositories = project.repositories.map((path) => {
       const task = workspace.repositories.find(({ repository }) => repository === path)
@@ -127,7 +131,7 @@ export class Context {
       }
     })
     return {
-      instructions: instructions(notes, this.#rules(project), checks, folder, repositories, project.access),
+      instructions: instructions(notes, this.#rules(project), checks, folder, repositories, project.access, computer),
       notes,
       writable: [folders.task, ...(kept ? [kept] : [])],
     }

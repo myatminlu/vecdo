@@ -2,9 +2,9 @@ import { type Automation, type AutomationRun, type Chat, type Project, triggerWo
 import { describe, expect, it } from 'vitest'
 import {
   canUse,
+  computerOf,
   dayWords,
   decidedLines,
-  everydayOf,
   formOf,
   GITHUB_FIRST,
   hasConnection,
@@ -118,32 +118,32 @@ describe('the editor of an automation', () => {
   })
 })
 
-describe('recipes and Everyday', () => {
+describe('recipes and This computer', () => {
   const project = (fields: Partial<Project>): Project => ({
     ...{ id: crypto.randomUUID(), name: 'shop-web', path: '/Users/me/shop-web', git: true, branch: 'main' },
-    ...{ usedAt: at(9, 8), createdAt: at(1, 0), repositories: [], hiddenAt: null, access: 'guarded' },
+    ...{ usedAt: at(9, 8), createdAt: at(1, 0), repositories: [], hiddenAt: null, access: 'guarded', computer: false },
     ...fields,
   })
   const shop = project({})
   const notes = project({ name: 'Notes', path: '/Users/me/Notes', git: false, usedAt: at(9, 9) })
-  const everyday = project({ name: 'Everyday', path: '/Users/me/vecdo/everyday', git: false, usedAt: null })
+  const computer = project({ name: 'This computer', path: '/Users/me/vecdo/computer', git: false, computer: true })
 
-  it('fills in a new automation: one without code in Everyday, made when it is saved, one with code where git is', () => {
+  it('fills in a new automation: one without code in This computer, made when it is saved, one with code where git is', () => {
     const inbox = RECIPES.findIndex(({ name }) => name === 'Inbox to zero')
     expect(formOf(null, inbox, [shop, notes])).toMatchObject({
       ...{ name: 'Inbox to zero', days: [1, 2, 3, 4, 5], times: ['08:00'], mode: 'ask' },
-      ...{ projectId: null, everyday: true },
+      ...{ projectId: null, computer: true },
     })
-    expect(formOf(null, inbox, [shop, notes, everyday])).toMatchObject({ projectId: everyday.id, everyday: false })
+    expect(formOf(null, inbox, [shop, notes, computer])).toMatchObject({ projectId: computer.id, computer: false })
     // Notes has no git, so the one that changes code goes to the folder with git that was used last.
     const dependencies = RECIPES.findIndex(({ name }) => name === 'Dependencies and security')
     expect(formOf(null, dependencies, [shop, notes])).toMatchObject({ mode: 'code', projectId: shop.id })
-    expect(formOf(null, null, [shop, notes])).toMatchObject({ mode: 'ask', projectId: notes.id, everyday: false })
+    expect(formOf(null, null, [shop, notes])).toMatchObject({ mode: 'ask', projectId: notes.id, computer: false })
   })
 
-  it('finds Everyday, and says which connections a recipe still needs', () => {
-    expect(everydayOf([shop, notes, everyday])?.id).toBe(everyday.id)
-    expect(everydayOf([shop, { ...notes, name: 'Everyday' }])).toBeNull()
+  it('finds This computer, and says which connections a recipe still needs', () => {
+    expect(computerOf([shop, notes, computer])?.id).toBe(computer.id)
+    expect(computerOf([shop, { ...notes, name: 'This computer' }])).toBeNull()
     expect(hasConnection('GitHub', [])).toBe(true)
     expect(hasConnection('Gmail', [{ name: 'google-gmail' }])).toBe(true)
     expect(hasConnection('Linear', [{ name: 'google-gmail' }])).toBe(false)

@@ -47,7 +47,7 @@ const MINUTE = 60_000
 
 const project = (name: string, usedAt: number | null, createdAt = 0): Project => ({
   ...{ id: crypto.randomUUID(), name, path: `/Users/me/${name}`, git: true, branch: 'main' },
-  ...{ usedAt, createdAt, repositories: [], hiddenAt: null, access: 'guarded' },
+  ...{ usedAt, createdAt, repositories: [], hiddenAt: null, access: 'guarded', computer: false },
 })
 
 const workspace = (of: Project): Workspace => ({
@@ -449,6 +449,21 @@ test('the projects of the sidebar go by the one used last, when they were made, 
     'shop',
     'api',
   ])
+})
+
+test('This computer is ordered and dragged like a folder, used last by its newest chat', () => {
+  const shop = project('shop', 30, 1)
+  const api = project('api', 20, 3)
+  const computer = { ...project('This computer', 25, 0), git: false, computer: true }
+  const all = [shop, computer, api]
+  const names = (projects: Project[]) => projects.map(({ name }) => name)
+  const order = (sort: ProjectSort, manual: string[] = []) =>
+    names(orderedProjects(all, { sort, reversed: false, manual }))
+  expect(order('recent')).toEqual(['shop', 'This computer', 'api'])
+  expect(order('name')).toEqual(['api', 'shop', 'This computer'])
+  expect(order('created')).toEqual(['api', 'shop', 'This computer'])
+  // Dragged between two folders, it stays there.
+  expect(order('manual', [shop.id, computer.id, api.id])).toEqual(['shop', 'This computer', 'api'])
 })
 
 test('the sidebar keeps how it was set up, also the order of before, and a project that is gone filters nothing', () => {

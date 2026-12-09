@@ -60,7 +60,7 @@ export interface UsageInput {
   edges: number[]
   now: number
   accounts: Map<string, UsageAccount>
-  projects: Map<string, { name: string; git: boolean }>
+  projects: Map<string, { name: string; git: boolean; computer: boolean }>
   /** The title of each task. */
   tasks: Map<string, string>
   turns: UsageTurn[]
@@ -247,6 +247,7 @@ export function countUsage(input: UsageInput): Usage {
         const project = input.projects.get(projectId)
         return {
           ...{ projectId, name: project?.name ?? 'A project', git: project?.git ?? true, amount },
+          computer: project?.computer ?? false,
           tasks: [...tasks]
             .map(([workspaceId, task]) => ({
               ...{ workspaceId, title: input.tasks.get(workspaceId) ?? 'A task', amount: task.amount },
