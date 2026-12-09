@@ -27,6 +27,7 @@ import {
   isAlive,
   memorySecrets,
   newChat,
+  STOPS_WITHIN_MS,
   temporaryFolder,
   textOf,
 } from './helpers.ts'
@@ -188,7 +189,7 @@ test.each(['claude', 'codex', 'antigravity'] as const)(
     await new Promise((resolve) => setTimeout(resolve, 500))
     const before = Date.now()
     expect((await client.request('turn.stop', { id })).status).toBe('stopped')
-    expect(Date.now() - before).toBeLessThan(4_500) // it listened, so it was not killed
+    expect(Date.now() - before).toBeLessThan(STOPS_WITHIN_MS) // it listened, so it was not killed
     await ended(events, 2)
     expect(events.at(-1)?.event).toEqual({ type: 'turn.stopped', by: 'user' })
   },
@@ -210,7 +211,7 @@ test.each(['claude', 'codex'] as const)(
       await new Promise((resolve) => setTimeout(resolve, delay))
       const before = Date.now()
       expect((await client.request('turn.stop', { id })).status, `after ${delay} ms`).toBe('stopped')
-      expect(Date.now() - before, `after ${delay} ms`).toBeLessThan(4_500)
+      expect(Date.now() - before, `after ${delay} ms`).toBeLessThan(STOPS_WITHIN_MS)
       await ended(events, ++turns)
 
       const from = events.length
@@ -409,7 +410,7 @@ test('codex: a turn that only waits for an answer can be stopped', async () => {
   await vi.waitFor(async () => expect(await waiting()).toHaveLength(1), { timeout: 10_000 })
   const before = Date.now()
   expect((await client.request('turn.stop', { id: turn.id })).status).toBe('stopped')
-  expect(Date.now() - before).toBeLessThan(4_500)
+  expect(Date.now() - before).toBeLessThan(STOPS_WITHIN_MS)
 })
 
 test.each(['claude', 'codex', 'antigravity'] as const)(

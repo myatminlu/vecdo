@@ -15,6 +15,13 @@ import type { Secrets } from '../src/secrets.ts'
  */
 export const notOnWindowsYet = test.skipIf(process.platform === 'win32')
 
+/**
+ * How long a stop of an agent that listens may take: less than the five seconds after which the engine kills it. The
+ * runners of GitHub start and end processes on Windows so slowly at times that only macOS and Linux can tell the two
+ * apart; on Windows a stop only has to end.
+ */
+export const STOPS_WITHIN_MS = process.platform === 'win32' ? 15_000 : 4_500
+
 export function temporaryFolder(): string {
   const folder = realPath(mkdtempSync(join(tmpdir(), 'vecdo-')))
   onTestFinished(() => rmSync(folder, { recursive: true, force: true, maxRetries: 5 }))
