@@ -318,7 +318,7 @@
   border: 1px solid var(--line-card);
   border-radius: 14px;
   background: var(--bg-raised);
-  filter: drop-shadow(0 16px 20px rgb(0 0 0 / 0.55));
+  filter: drop-shadow(0 16px 20px rgb(0 0 0 / calc(0.55 * var(--shadow))));
 }
 
 .item {

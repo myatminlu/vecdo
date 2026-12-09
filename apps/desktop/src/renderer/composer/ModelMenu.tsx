@@ -10,7 +10,7 @@ import iconSearch from '../assets/icon-search-14.svg'
 import modelAntigravity from '../assets/model-antigravity.svg'
 import modelClaude from '../assets/model-claude.svg'
 import modelCodex from '../assets/model-codex.svg'
-import { Icon, Tile } from '../parts/parts.tsx'
+import { Icon, logoColour, Tile } from '../parts/parts.tsx'
 import { MARGIN, usePlacement, useSidePlacement } from '../parts/placement.ts'
 import { useSortable } from '../parts/sortable.ts'
 import {
@@ -206,7 +206,7 @@ export function ModelMenu({
           </span>
         )}
         {MODEL_LOGOS[model.family] ? (
-          <Icon src={MODEL_LOGOS[model.family] ?? ''} />
+          <Icon src={MODEL_LOGOS[model.family] ?? ''} colour={logoColour(model.family)} />
         ) : (
           <span className={styles.noLogo} />
         )}
@@ -550,10 +550,10 @@ function AccountList({
           <p className={`${styles.provider} ${index > 0 ? styles.later : ''}`}>
             {family === 'keys' ? (
               <span className={styles.keyIcon}>
-                <img src={iconKey} width={11.2} height={11.2} alt="" />
+                <Icon src={iconKey} size={11.2} />
               </span>
             ) : (
-              MODEL_LOGOS[family] && <Icon src={MODEL_LOGOS[family] ?? ''} size={14} />
+              MODEL_LOGOS[family] && <Icon src={MODEL_LOGOS[family] ?? ''} size={14} colour={logoColour(family)} />
             )}
             {family === 'keys' ? 'API keys' : FAMILY_NAMES[family]}
           </p>

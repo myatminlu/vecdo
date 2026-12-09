@@ -5,7 +5,7 @@
   z-index: 20;
   display: grid;
   place-items: center;
-  background: rgb(0 0 0 / 0.5);
+  background: rgb(0 0 0 / calc(0.5 * var(--dim)));
 }
 
 .dialog {
@@ -18,7 +18,7 @@
   border: 1px solid var(--line-card);
   border-radius: 16px;
   background: var(--bg-raised);
-  box-shadow: 0 24px 60px rgb(0 0 0 / 0.6);
+  box-shadow: 0 24px 60px rgb(0 0 0 / calc(0.6 * var(--shadow)));
 }
 
 /* Card title */

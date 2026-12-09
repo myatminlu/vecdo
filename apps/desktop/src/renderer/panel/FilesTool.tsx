@@ -1,6 +1,5 @@
 import type { FileEntry } from '@vecdo/protocol'
 import { useEffect, useRef, useState } from 'react'
-import dotChanged from '../assets/dot-changed.svg'
 import iconChevronDown from '../assets/icon-chevron-down.svg'
 import iconChevronRight from '../assets/icon-chevron-right.svg'
 import iconCopy from '../assets/icon-copy.svg'
@@ -9,7 +8,7 @@ import iconFolder from '../assets/icon-folder.svg'
 import iconFolderOpen from '../assets/icon-folder-open.svg'
 import iconRepository from '../assets/icon-repository.svg'
 import type { MenuRow } from '../parts/Menu.tsx'
-import { Icon } from '../parts/parts.tsx'
+import { Dot, Icon } from '../parts/parts.tsx'
 import { useRowMenu } from '../parts/useRowMenu.tsx'
 import type { EngineState } from '../state/engine-state.ts'
 import { REVEAL_LABEL, useOnDisk } from '../task/places.tsx'
@@ -233,7 +232,7 @@ function FileTree({
               <Icon src={row.kind === 'folder' ? iconFolder : iconFile} size={14} />
               <span className={selected ? styles.nameSelected : styles.name}>{row.name}</span>
               <span className={styles.space} />
-              {row.changed && <img src={dotChanged} width={6} height={6} alt="Changed" />}
+              {row.changed && <Dot colour="var(--status-waiting)" label="Changed" />}
             </button>
             {onDisk && (
               <button

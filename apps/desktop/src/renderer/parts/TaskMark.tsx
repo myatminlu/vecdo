@@ -28,9 +28,9 @@ export function TaskMark({ status, colour }: { status: ChatStatus; colour: strin
       ) : status === 'waiting' ? (
         <span className={styles.waits} />
       ) : status === 'finished' ? (
-        <Icon src={iconDone} size={12} />
+        <Icon src={iconDone} size={12} colour="var(--status-done)" />
       ) : status === 'failed' ? (
-        <Icon src={iconProblem} size={12} />
+        <Icon src={iconProblem} size={12} colour="var(--status-danger)" />
       ) : status === 'stopped' || status === 'interrupted' ? (
         <span className={styles.stopped} />
       ) : null}

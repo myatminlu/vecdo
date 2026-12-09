@@ -70,7 +70,7 @@
 
 .selected {
   border-left-color: var(--line-focus);
-  box-shadow: inset 0 0 0 100vmax rgb(255 255 255 / 0.08);
+  box-shadow: inset 0 0 0 100vmax var(--line-highlight);
 }
 
 .number {
@@ -146,7 +146,7 @@
   margin: 4px auto 12px;
   border: 1px solid var(--line-soft);
   border-radius: 8px;
-  background: repeating-conic-gradient(#1b1b1f 0% 25%, #141417 0% 50%) 50% / 16px 16px;
+  background: repeating-conic-gradient(var(--checker-a) 0% 25%, var(--checker-b) 0% 50%) 50% / 16px 16px;
 }
 
 /* Show in Finder, at the end of the header of a file. */

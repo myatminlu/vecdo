@@ -34,7 +34,7 @@
 .dragged,
 .dragged:hover {
   background: var(--bg-control);
-  box-shadow: 0 6px 16px rgb(0 0 0 / 0.45);
+  box-shadow: 0 6px 16px rgb(0 0 0 / calc(0.45 * var(--shadow)));
 }
 
 /* Its ×: always on the tab shown, on the others under the pointer. */

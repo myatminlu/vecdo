@@ -12,6 +12,8 @@ export interface MenuRow {
   key: string
   /** Rows of choices, like those of Sort by in the sidebar, have none. */
   icon?: string
+  /** The colour of the icon, like that of the logo of an agent: the quiet grey unless given, `null` for its own colours. */
+  iconColour?: string | null
   name: string
   /** Quiet, on the right, like the branch of a repository, "No git", or what a row that opens a menu is set to now. */
   detail?: string
@@ -350,7 +352,7 @@ function Panel({
               }
               const inside = (
                 <>
-                  {row.icon && <Icon src={row.icon} />}
+                  {row.icon && <Icon src={row.icon} colour={row.iconColour} />}
                   <span className={row.danger ? styles.dangerName : styles.name}>{row.name}</span>
                   <span className={styles.space} />
                   {row.detail && <span className={styles.detail}>{row.detail}</span>}
