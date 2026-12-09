@@ -299,8 +299,8 @@ export const PERMISSION = {
 
 /**
  * The answer to a `guard` decision that gives the project Full access: its agents and checks run without the data guard
- * and without the usual questions, like in Conductor. Deleting data, rewriting the history of git and spending money are
- * still asked.
+ * and without the usual questions, as in the user's own terminal. Deleting data, rewriting the history of git and
+ * spending money are still asked.
  */
 export const FULL_ACCESS = 'Full access for this project'
 
@@ -1469,9 +1469,10 @@ export const methods = {
     }),
   },
   /**
-   * How freely the agents of a project work. `full`: like in Conductor, without the data guard and without the usual
-   * questions, also for its checks; deleting data, rewriting git history and spending money are still asked. Reviewers
-   * and the Decider always only look, in the guard. A turn that runs keeps how it started until its next message.
+   * How freely the agents of a project work. `full`: as in the user's own terminal, without the data guard and without
+   * the usual questions, also for its checks; deleting data, rewriting git history and spending money are still asked.
+   * Reviewers and the Decider always only look, in the guard. A turn that runs keeps how it started until its next
+   * message.
    */
   'project.access': { params: z.object({ id: Id, access: ProjectAccess }), result: Project },
   /** Leaves a project out of the sidebar, or shows it again. Its tasks go on, and their questions still come. */

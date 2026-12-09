@@ -177,7 +177,7 @@ export class Decisions {
       { label: PERMISSION.once, description: 'Only this command runs outside the guard, as you.' },
       {
         label: FULL_ACCESS,
-        description: `Every agent of ${project.name} works without the data guard and without the usual questions, like in Conductor. Deleting data, rewriting the history of git and spending money are still asked. You can change it in the settings of the project.`,
+        description: `Every agent of ${project.name} works without the data guard and without the usual questions, as in your own terminal. Deleting data, rewriting the history of git and spending money are still asked. You can change it in the settings of the project.`,
       },
       { label: PERMISSION.no, description: null },
     ]
@@ -216,8 +216,8 @@ export class Decisions {
     const before = this.#store.listDecisions({ status: 'answered', chatId: turn.chatId })
     if (before.some((d) => isSame(d) && d.answer === PERMISSION.forTask)) return { allowed: true }
     const { category, title } = decision
-    // A project with Full access works like in Conductor: only what can lose data is still asked, and money has its own
-    // question, as the owner decided on 2026-12-09.
+    // A project with Full access works as in the user's own terminal: only what can lose data is still asked, and money
+    // has its own question, as the owner decided on 2026-12-09.
     if (!ALWAYS_ASKED.has(category) && this.#store.getProject(this.#store.projectOf(turn.chatId)).access === 'full') {
       const what = category === 'tool' ? title : (decision.detail ?? title)
       this.#store.append(turn, { type: 'notice', text: `Full access, so nobody was asked: ${what}` })

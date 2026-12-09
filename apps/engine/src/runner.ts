@@ -320,7 +320,7 @@ export class Runner {
     const log = createWriteStream(join(this.#logDir, `${turn.id}.jsonl`), { mode: 0o600 })
     log.on('error', (error) => console.error(`The log of turn ${turn.id} is incomplete`, error))
     const token = this.#hub.open(turn)
-    // Full access, which the user gave the project: its agent works without the data guard, like in Conductor.
+    // Full access, which the user gave the project: its agent works without the data guard, as in their own terminal.
     const unguarded = this.#store.getProject(task.projectId).access === 'full'
     const input = {
       ...{ model: params.model, effort: params.effort ?? null, cwd, writable, readOnly: false, unguarded, key: null },
