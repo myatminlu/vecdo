@@ -163,7 +163,7 @@ export function Conversation({
                     byDecider={block.byDecider ?? false}
                     byVecdo={block.byVecdo ?? false}
                     byAutomation={block.byAutomation ?? false}
-                    news={block.news ?? []}
+                    news={block.news}
                   />
                   {run && decider && <DeciderMessage run={run} onRate={decider.onRate} />}
                 </div>
@@ -458,7 +458,7 @@ const UserMessage = memo(function UserMessage({
   /** The words of an automation, which Vecdo sent at one of its times. */
   byAutomation?: boolean
   /** What happened that started this run of an automation. */
-  news?: News[]
+  news?: News[] | undefined
 }) {
   const [copied, setCopied] = useState(false)
   const [viewing, setViewing] = useState<number | null>(null)
