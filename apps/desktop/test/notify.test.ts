@@ -1,4 +1,4 @@
-import { type Account, type Chat, type Decision, PERMISSION, type Turn } from '@vecdo/protocol'
+import { type Account, type Automation, type Chat, type Decision, PERMISSION, type Turn } from '@vecdo/protocol'
 import { expect, test } from 'vitest'
 import {
   answerOf,
@@ -46,7 +46,10 @@ const account = (fields: Partial<Account> = {}): Account => ({
   ...fields,
 })
 
-const seen = (fields: Partial<Seen> = {}): Seen => ({ waiting: [], chats: [chat()], accounts: [account()], ...fields })
+const seen = (fields: Partial<Seen> = {}): Seen => ({
+  ...{ waiting: [], chats: [chat()], accounts: [account()], automations: [] },
+  ...fields,
+})
 const prefs = (fields: Partial<NotePrefs> = {}): NotePrefs => ({ ...DEFAULT_PREFS, ...fields })
 
 test('a decision that comes says what it is about, with its answers as buttons where that is safe', () => {
@@ -148,6 +151,28 @@ test('a key says when it has used 80% of its budget, and when all of it', () => 
   ])
   expect(spending(39, 50).map(({ title }) => title)).toEqual(['Main key has used its budget'])
   expect(spending(41, 45)).toEqual([])
+})
+
+test('an automation that Vecdo turned off says why, once, and its click opens it', () => {
+  const automation: Automation = {
+    ...{ id: 'automation-1', projectId: 'project-1', name: 'Dependency check', prompt: 'Check.' },
+    ...{ schedule: { days: [1], times: ['09:00'] }, from: null, branch: null, repositories: [] },
+    ...{ accountId: work, model: 'opus', effort: null, on: true, stopped: null, since: 0, createdAt: 0, lastRun: null },
+  }
+  const off = { ...automation, on: false, stopped: 'The run could not start: nightly is not a branch.' }
+  expect(changesOf(seen({ automations: [automation] }), seen({ automations: [off] }), prefs()).show).toEqual([
+    {
+      ...{ id: 'automation:automation-1', title: 'Dependency check is turned off' },
+      ...{ body: 'The run could not start: nightly is not a branch.', sound: true, actions: [], reply: false },
+      group: 'automation',
+    },
+  ])
+  // Turned off by the user, or off already, it says nothing.
+  expect(
+    changesOf(seen({ automations: [automation] }), seen({ automations: [{ ...automation, on: false }] }), prefs()).show,
+  ).toEqual([])
+  expect(changesOf(seen({ automations: [off] }), seen({ automations: [off] }), prefs()).show).toEqual([])
+  expect(placeOf('automation:automation-1', [])).toEqual({ kind: 'automation', id: 'automation-1' })
 })
 
 test('a question that Vecdo answered says what it chose', () => {
