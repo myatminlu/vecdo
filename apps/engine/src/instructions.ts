@@ -1,4 +1,5 @@
 import { homedir } from 'node:os'
+import { join } from 'node:path'
 import type { About, AutomationMode, Check, News, Turn, TurnEvent } from '@vecdo/protocol'
 import { type ProjectAccess, STATUS_FENCE } from '@vecdo/protocol'
 import type { FigmaApp } from './mcp-servers.ts'
@@ -387,7 +388,9 @@ const sections = ({ all, project, style }: Rules) => [
 /** For an agent whose CLI cannot be shown a folder of skills: the skills of Vecdo, and where they are. */
 export function builtinSkills(skills: { name: string; description: string; path: string }[]): string {
   if (skills.length === 0) return ''
-  const list = skills.map(({ name, description, path }) => `- ${name}: ${description} (${path}/SKILL.md)`).join('\n')
+  const list = skills
+    .map(({ name, description, path }) => `- ${name}: ${description} (${join(path, 'SKILL.md')})`)
+    .join('\n')
   return `\n\n# Skills of Vecdo\nWhen a task fits one of these, read its SKILL.md first and follow it, like your other skills. A skill of the repository or of your own with the same name wins.\n${list}`
 }
 
@@ -496,7 +499,7 @@ export function mentionsIn(text: string, skills: { name: string; path: string }[
   const tools = servers.filter((name) => said.has(`@${name}`))
   if (named.length === 0 && tools.length === 0) return ''
   const lines = [
-    ...named.map(({ name, path }) => `- The skill "${name}": read ${path}/SKILL.md first, and follow it.`),
+    ...named.map(({ name, path }) => `- The skill "${name}": read ${join(path, 'SKILL.md')} first, and follow it.`),
     ...tools.map((name) => `- The tools of the MCP server "${name}".`),
   ]
   return `\n\nThe user names these in the message, to be used for it:\n${lines.join('\n')}`
