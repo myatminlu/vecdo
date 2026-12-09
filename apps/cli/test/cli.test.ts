@@ -313,7 +313,7 @@ test('a task on a new branch from another one, or on one that is there already',
   expect(branches).toMatch(/ {2}feature +\d+m +the task feature\n/)
   expect(branches).toMatch(/ {2}main +\d+m +checked out in the repository\n/)
   expect(branches).toMatch(/ {2}vecdo\/from-it +\d+m +the task from-it\n/)
-  expect(branches).toMatch(/ {2}idle +\d+m\n/) // nobody has it
+  expect(branches).toMatch(/ {2}idle +\d+m +merged\n/) // nobody has it, and all of it is in main
   expect(branches).toMatch(/\n\nA task can go on with one that nobody has: vecdo new "what to do" --branch <name>\n$/)
   const again = await vecdo('new', 'Again', '--branch', 'feature')
   expect(again.code).toBe(1)
