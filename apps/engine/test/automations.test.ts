@@ -495,3 +495,63 @@ test('an automation that waits for files to change in a folder runs with the fil
   expect(told.at(-1)).toContain('(when files change in ')
   expect(told.at(-1)).toContain('- invoice-1042.pdf')
 })
+
+test('an automation that waits for a service asks its MCP server with a tool that only reads, and its run gets what is new', async () => {
+  const { client, clock, told, save, runs } = await setup()
+  const answers = join(temporaryFolder(), 'answers.json')
+  const issue = (shortId: string, title: string) => ({
+    ...{ shortId, title, url: `https://acme.sentry.io/issues/${shortId}`, firstSeen: '2026-12-09T08:00:00Z' },
+  })
+  const answer = (issues: unknown[], events: unknown[] = []) =>
+    writeFileSync(answers, JSON.stringify({ search_issues: { issues }, list_events: { events } }))
+  answer([issue('SHOP-1', 'An old error')])
+  const command = [process.execPath, fileURLToPath(new URL('./fakes/services-mcp.mjs', import.meta.url)), answers]
+  const server = await client.request('mcp.add', { id: randomUUID(), name: 'sentry', command })
+  const where = 'acme/shop-web'
+  const trigger = { kind: 'service' as const, serverId: server.id, event: 'sentryNewIssue' as const, where }
+  await expect(save({ trigger: { ...trigger, serverId: randomUUID() } })).rejects.toThrow(/MCP server/)
+  const automation = await save({ name: 'Fix new Sentry errors', trigger, prompt: 'Fixed it.' })
+
+  // The first look notes the error that was there; the next one finds the new one.
+  await vi.waitFor(() => expect(existsSync(`${answers}.calls`)).toBe(true), PATIENTLY)
+  const [first] = readFileSync(`${answers}.calls`, 'utf8').trim().split('\n')
+  expect(JSON.parse(first ?? '{}')).toEqual({
+    tool: 'search_issues',
+    args: {
+      organizationSlug: 'acme',
+      projectSlugOrId: 'shop-web',
+      query: 'is:unresolved',
+      sort: 'new',
+      period: '24h',
+      limit: 25,
+    },
+  })
+  answer([issue('SHOP-2', 'Cannot read total of undefined'), issue('SHOP-1', 'An old error')])
+  clock.now += 15 * 60_000
+  await vi.waitFor(async () => expect((await runs(automation.id))[0]?.status).toBe('started'), PATIENTLY)
+  const [run] = await runs(automation.id)
+  expect(run?.news.map(({ key, title, url }) => ({ key, title, url }))).toEqual([
+    { key: 'SHOP-2', title: 'SHOP-2 Cannot read total of undefined', url: 'https://acme.sentry.io/issues/SHOP-2' },
+  ])
+  await ended(await collect(client, run?.chatId ?? ''))
+  expect(told.at(-1)).toContain('(when Sentry has a new error in acme/shop-web)')
+  // Only a tool that reads was called.
+  const calls = readFileSync(`${answers}.calls`, 'utf8').trim().split('\n')
+  expect(new Set(calls.map((line) => JSON.parse(line).tool))).toEqual(new Set(['search_issues']))
+
+  // A meeting that starts soon is news already at the first look, once.
+  const soon = new Date(clock.now + 40 * 60_000).toISOString()
+  const standup = { id: 'standup', status: 'confirmed', summary: 'Standup', htmlLink: 'https://calendar/standup' }
+  answer([], [{ ...standup, start: { dateTime: soon } }])
+  const calendar = await save({
+    ...{ name: 'Before each meeting', prompt: 'Wrote the brief.' },
+    trigger: { kind: 'service', serverId: server.id, event: 'calendarSoon', where: null },
+  })
+  await vi.waitFor(async () => expect((await runs(calendar.id))[0]?.status).toBe('started'), PATIENTLY)
+  expect((await runs(calendar.id))[0]?.news.map(({ title }) => title)).toEqual(['Standup'])
+
+  // Without its server, it stops, and forgets what it kept.
+  await client.request('mcp.remove', { id: server.id })
+  const stopped = (await client.request('automation.list', {})).find(({ id }) => id === automation.id)
+  expect(stopped).toMatchObject({ on: false, stopped: 'Its MCP server was removed. Add it again and turn it on.' })
+})

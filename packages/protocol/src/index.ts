@@ -1262,6 +1262,20 @@ export const AutomationRun = z.object({
 })
 export type AutomationRun = z.infer<typeof AutomationRun>
 
+/**
+ * What happens in a service that an automation can wait for, which the engine asks the MCP server of the service about,
+ * with one tool that only reads: a new error in Sentry, an issue in Linear that is assigned to the user or gets a label,
+ * new mail in Gmail, an event of Google Calendar that starts soon.
+ */
+export const ServiceEvent = z.enum([
+  'sentryNewIssue',
+  'linearAssigned',
+  'linearLabeled',
+  'gmailNewMail',
+  'calendarSoon',
+])
+export type ServiceEvent = z.infer<typeof ServiceEvent>
+
 /** What happens in GitHub that an automation can wait for. */
 export const GithubEvent = z.enum(['checkFailed', 'reviewRequested', 'myPullRequests', 'issueLabeled', 'issueOpened'])
 export type GithubEvent = z.infer<typeof GithubEvent>
@@ -1285,6 +1299,14 @@ export const AutomationTrigger = z.discriminatedUnion('kind', [
     kind: z.literal('folder'),
     /** The folder whose files are watched, also those in its folders. `null`: the folder of the project. */
     path: z.string().min(1).nullable(),
+  }),
+  z.object({
+    kind: z.literal('service'),
+    /** The MCP server of Settings › MCP and skills that the engine asks, with one of its tools that only read. */
+    serverId: Id,
+    event: ServiceEvent,
+    /** Where, by the event: a Sentry project like "acme/shop-web", a Linear team or label, a Gmail search. */
+    where: z.string().trim().min(1).max(300).nullable(),
   }),
 ])
 export type AutomationTrigger = z.infer<typeof AutomationTrigger>
