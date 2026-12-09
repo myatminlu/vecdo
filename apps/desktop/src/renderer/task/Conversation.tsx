@@ -11,6 +11,7 @@ import iconProblem from '../assets/icon-problem-12.svg'
 import iconZap from '../assets/icon-zap-12.svg'
 import { folderSummary, sizeOf } from '../composer/attachments.ts'
 import { DeciderAnswer, DeciderMessage } from '../decider/DeciderAnswer.tsx'
+import { MergeCard } from '../decider/MergeCard.tsx'
 import { runOfDecision, runOfMessage } from '../decider/plan.ts'
 import type { Rate } from '../decider/Rating.tsx'
 import { bridge } from '../engine.ts'
@@ -224,6 +225,10 @@ export function Conversation({
                   <span className={styles.artifactOpen}>Open</span>
                 </button>
               )
+            case 'merge': {
+              const run = decider?.runs.find(({ id }) => id === block.runId) ?? null
+              return <MergeCard key={block.key} merge={block.merge} run={run} onRate={decider?.onRate} />
+            }
             case 'file':
               return (
                 <AgentFile

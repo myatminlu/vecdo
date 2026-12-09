@@ -1,7 +1,7 @@
 {
   "version": "7",
   "dialect": "sqlite",
-  "id": "34877835-a1c0-449f-8e38-779a5bdabb9b",
+  "id": "f15431b5-1aa9-4751-a64f-f83b905e5406",
   "prevIds": [
     "ff2e50bd-5519-4a8a-8f0b-18750d31f238"
   ],
@@ -338,16 +338,6 @@
     },
     {
       "table": "automation_run",
-      "name": "news",
-      "type": "text",
-      "notNull": true,
-      "autoincrement": false,
-      "default": "'[]'",
-      "generated": null,
-      "entityType": "columns"
-    },
-    {
-      "table": "automation_run",
       "name": "workspace_id",
       "type": "text",
       "notNull": false,
@@ -431,26 +421,6 @@
       "name": "schedule",
       "type": "text",
       "notNull": true,
-      "autoincrement": false,
-      "default": null,
-      "generated": null,
-      "entityType": "columns"
-    },
-    {
-      "table": "automation",
-      "name": "trigger",
-      "type": "text",
-      "notNull": true,
-      "autoincrement": false,
-      "default": "'{\"kind\":\"schedule\"}'",
-      "generated": null,
-      "entityType": "columns"
-    },
-    {
-      "table": "automation",
-      "name": "watch",
-      "type": "text",
-      "notNull": false,
       "autoincrement": false,
       "default": null,
       "generated": null,
@@ -899,6 +869,16 @@
     {
       "table": "decider_run",
       "name": "council",
+      "type": "text",
+      "notNull": false,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "entityType": "columns"
+    },
+    {
+      "table": "decider_run",
+      "name": "merge",
       "type": "text",
       "notNull": false,
       "autoincrement": false,
@@ -1579,6 +1559,16 @@
     {
       "table": "project",
       "name": "checks",
+      "type": "text",
+      "notNull": false,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "entityType": "columns"
+    },
+    {
+      "table": "project",
+      "name": "ci",
       "type": "text",
       "notNull": false,
       "autoincrement": false,

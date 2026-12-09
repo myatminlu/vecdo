@@ -22,6 +22,34 @@ async function git(cwd: string, args: string[], env: Record<string, string> = {}
 }
 
 /**
+ * What Vecdo's own repositories of a folder without git are set to: to keep their files without compressing them. Such
+ * folders often hold large media, like videos and 3D models, that do not get smaller, and compressing a video of 200 MB
+ * that an agent had made kept the next message waiting 18 s instead of 4.5 s. As the owner chose on 2026-12-10. The
+ * repositories of the user keep the compression of git.
+ */
+const PLAIN: [string, string][] = [
+  ['core.compression', '0'],
+  ['pack.compression', '0'],
+]
+
+/** The repositories that this engine has set to `PLAIN` already. */
+const plainOnes = new Set<string>()
+
+/**
+ * Sets a repository of Vecdo's own to `PLAIN`, also one made before, once per engine. A copy that cannot be set now still
+ * works, and is set the next time.
+ */
+export async function keepPlain(repository: string): Promise<void> {
+  if (plainOnes.has(repository)) return
+  try {
+    for (const [key, value] of PLAIN) await git(repository, ['config', key, value])
+    plainOnes.add(repository)
+  } catch (error) {
+    console.error(`${repository} still compresses what it keeps: ${(error as Error).message}`)
+  }
+}
+
+/**
  * The files of a worktree as they are now, also those that were never committed, as a git tree. `index` is a place for
  * a file of its own, so that the index of the worktree stays as it is.
  */
@@ -51,6 +79,8 @@ export interface Kept {
   workspaceId: string
   /** A name for a file that is only there while the folder is read, a different one for each folder of the task. */
   scratch: string
+  /** A copy of a folder without git, whose repository and backups keep their files without compression. */
+  plain: boolean
 }
 
 /**
@@ -125,9 +155,13 @@ export class Backups {
     rmSync(join(this.#root, `${backup}.git`), { recursive: true, force: true })
   }
 
-  async #repository({ backup: name, source }: Kept): Promise<string> {
+  async #repository({ backup: name, source, plain }: Kept): Promise<string> {
     const backup = join(this.#root, `${name}.git`)
-    if (existsSync(backup)) return backup
+    if (plain) await keepPlain(source)
+    if (existsSync(backup)) {
+      if (plain) await keepPlain(backup)
+      return backup
+    }
     await mkdir(this.#root, { recursive: true, mode: 0o700 })
     const unfinished = `${backup}.new`
     rmSync(unfinished, { recursive: true, force: true })
@@ -137,6 +171,7 @@ export class Backups {
     await git(unfinished, ['config', 'core.logAllRefUpdates', 'always'])
     await git(unfinished, ['config', 'gc.reflogExpire', 'never'])
     await git(unfinished, ['config', 'gc.reflogExpireUnreachable', 'never'])
+    if (plain) for (const [key, value] of PLAIN) await git(unfinished, ['config', key, value])
     renameSync(unfinished, backup)
     return backup
   }

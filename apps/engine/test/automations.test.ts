@@ -21,7 +21,7 @@ const A_WHILE = 300
 const PATIENTLY = { timeout: 15_000, interval: 50 }
 
 /** The GitHub CLI of the tests, which answers from `github.json` in its folder. */
-const FAKE_GH = fileURLToPath(new URL('./fakes/gh.mjs', import.meta.url))
+const FAKE_GH = fileURLToPath(new URL('./fakes/gh-watch.mjs', import.meta.url))
 
 /**
  * An engine whose automations look at a clock that the test sets, and whose agent repeats what it is told. Its GitHub
