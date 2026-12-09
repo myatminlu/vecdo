@@ -124,6 +124,8 @@ const UNUSABLE = new Set<Failure['reason']>(['limit', 'auth', 'model_unavailable
 
 /** An agent that says nothing for this long hangs. Running commands and open questions do not count. */
 const SILENCE_MS = 10 * 60_000
+/** What the silence counts while the agent waits for its jobs in the background. */
+const JOBS = 'jobs in the background'
 const RESTARTS = 2
 /** Tries of the agent to make the checks pass, before the user is asked. */
 const FIXES = 3
@@ -1174,6 +1176,11 @@ export class Runner {
         }
         if (event.type === 'tool.started' && (event.kind === 'command' || event.kind === 'other')) busy.add(event.id)
         if (event.type === 'tool.finished') busy.delete(event.id)
+        // An agent that waits for its jobs in the background is quiet until one ends, which may take hours.
+        if (event.type === 'jobs') {
+          if (event.waiting && event.jobs.length > 0) busy.add(JOBS)
+          else busy.delete(JOBS)
+        }
         if (!['session.started', 'notice', 'cost', 'context.updated', 'message.read'].includes(event.type))
           worked = true
         this.#store.append(turn, event)

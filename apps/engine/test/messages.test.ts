@@ -29,7 +29,13 @@ const deaf = (delayMs: number): AgentAdapter => {
 }
 
 /** Echo that takes messages as `echo`, echo that cannot as `antigravity`, and the stand-ins for Claude and Codex. */
-async function setup({ echo = echoAdapter({ delayMs: 40 }) } = {}) {
+async function setup({
+  echo = echoAdapter({ delayMs: 40 }),
+  silenceMs,
+}: {
+  echo?: AgentAdapter
+  silenceMs?: number
+} = {}) {
   const folder = temporaryFolder()
   const guard = (command: string[]) => command
   const engine = await startEngine(
@@ -43,7 +49,7 @@ async function setup({ echo = echoAdapter({ delayMs: 40 }) } = {}) {
       }),
       codex: new CodexAdapter({ guard, command: fake('codex') }),
     },
-    { secrets: memorySecrets(), guard },
+    { secrets: memorySecrets(), guard, ...(silenceMs ? { silenceMs } : {}) },
   )
   onTestFinished(() => engine.close())
   const client = await connect(engine)
@@ -210,6 +216,16 @@ test('claude: the turn waits for a command the agent left running in the backgro
   // A new paragraph, because it is another round.
   expect(textOf(events).replace(/\s+/g, ' ')).toBe('it runs in the background and it has ended')
   expect(events.filter(({ event }) => event.type === 'turn.finished')).toHaveLength(1)
+})
+
+test('claude: an agent that waits for its job longer than an agent may be silent is not taken for one that hangs', async () => {
+  const { account, events, send } = await setup({ silenceMs: 300 })
+  const claude = await account('claude')
+  await send(claude, 'job 1200 Render the final frames')
+  await ended(events)
+  expect(textOf(events).replace(/\s+/g, ' ')).toBe('it runs in the background and it has ended')
+  expect(events.filter(({ event }) => event.type === 'turn.started')).toHaveLength(1)
+  expect(events.at(-1)?.event).toEqual({ type: 'turn.finished' })
 })
 
 test('claude: a turn that waits for a command in the background can be stopped', async () => {
