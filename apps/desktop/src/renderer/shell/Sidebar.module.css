@@ -110,10 +110,10 @@
   flex: none;
 }
 
-/* A selected row: Ember at 13 %, the soft highlight of the brand book. */
+/* A selected row: the grey of the controls, a step above that of hover, as the owner chose on 2026-12-09. */
 .sidebar .selected,
 .sidebar .selected:hover {
-  background: var(--brand-ember-tint);
+  background: var(--bg-control);
 }
 
 /* The part between the main menu and the footer scrolls when the projects do not fit. */
@@ -451,7 +451,7 @@
 
 .sidebar .selectedTask,
 .sidebar .selectedTask:hover {
-  background: var(--brand-ember-tint);
+  background: var(--bg-control);
 }
 
 .taskText {
