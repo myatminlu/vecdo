@@ -30,6 +30,7 @@ import type { Decisions } from './decisions.ts'
 import type { Guard } from './guard.ts'
 import { type Hub, toolDetail } from './hub.ts'
 import {
+  aboutSignIns,
   andList,
   askedAbout,
   attachedFiles,
@@ -387,6 +388,7 @@ export class Runner {
         readOnly
           ? { allowed: false, message: onlyReports(`use ${tool} of ${server}`) }
           : this.#decisions.allowTool(turn, `Use ${tool} of ${server}`, toolDetail(args)),
+      signedIn: (server: string, signedIn: boolean) => this.#hub.heard(account.id, server, signedIn),
       log: (line: string) => void log.write(`${line}\n`),
       ask: (question: Question) => this.#decisions.ask(turn, question),
       permit: (command: string, folder?: string, about?: string | null) =>
@@ -594,6 +596,14 @@ export class Runner {
     this.#goOnAfter.set(turnId, text)
   }
 
+  /**
+   * The CLI of a turn that works now connects again to a server it connects to itself, like after its login signed in to
+   * Figma from the chat. Whether its tools are there now.
+   */
+  async reconnect(turnId: string, server: string): Promise<boolean> {
+    return (await this.#running.get(turnId)?.run?.reconnect?.(server)) ?? false
+  }
+
   /** Every turn gets exactly one end event, whatever the agents do. */
   async #work(turn: Turn, running: Running, input: TurnInput): Promise<void> {
     // Clients show what is left without asking all the time.
@@ -750,34 +760,36 @@ export class Runner {
     this.#notice(turn, secretsNotice(what))
   }
 
-  /** Keeps a copy of the files and gets the notes ready. The work goes on when one of them fails. */
+  /**
+   * Keeps a copy of the files and gets the notes ready, at the same time: the agent starts only after both. The work goes
+   * on when one of them fails.
+   */
   async #prepare(
     turn: Turn,
     workspaceId: string,
     input: TurnInput,
     folders: Checked[],
   ): Promise<{ input: TurnInput; trees: Trees | null }> {
-    await this.#workspaces.head(workspaceId).then(
-      (head) => this.#store.setHead(turn.id, head),
-      () => {}, // the next step has the same problem and reports it
-    )
     const checks = folders.find(({ repository }) => repository === null)?.checks ?? []
     const more = new Map(folders.flatMap(({ repository, checks }) => (repository ? [[repository, checks]] : [])))
-    const context = await this.#context.prepare(workspaceId, checks, more).catch((error) => {
-      this.#notice(turn, `The notes for the agent could not be written: ${(error as Error).message}`)
-      const none = { all: '', project: '', style: '' }
-      const workspace = this.#store.getWorkspace(workspaceId)
-      const project = this.#store.getProject(workspace.projectId)
-      return {
-        instructions: instructions(null, none, checks, workspace.copy ? project.path : null, [], project.access),
-        notes: null,
-        writable: [],
-      }
-    })
-    const trees = await this.#workspaces.save(workspaceId, turn.id).catch((error) => {
-      this.#notice(turn, `This turn cannot be undone: ${(error as Error).message}`)
-      return null
-    })
+    // The links to the notes come first, so that the copy of the files leaves them out, as git does. When they cannot be
+    // made, writing the notes says why.
+    const linked = await this.#context.link(workspaceId).catch(() => null)
+    const failed = (error: unknown) => (error instanceof Error ? error : new Error(String(error)))
+    const [, prepared, saved] = await Promise.all([
+      this.#workspaces.head(workspaceId).then(
+        (head) => this.#store.setHead(turn.id, head),
+        () => {}, // the copy of the files has the same problem and reports it
+      ),
+      this.#context.prepare(workspaceId, checks, more, linked).catch(failed),
+      this.#workspaces.save(workspaceId, turn.id).catch(failed),
+    ])
+    // In the same order as when one came after the other.
+    if (prepared instanceof Error)
+      this.#notice(turn, `The notes for the agent could not be written: ${prepared.message}`)
+    if (saved instanceof Error) this.#notice(turn, `This turn cannot be undone: ${saved.message}`)
+    const context = prepared instanceof Error ? this.#withoutNotes(workspaceId, checks) : prepared
+    const trees = saved instanceof Error ? null : saved
     const earlier = this.#store
       .listTurns(workspaceId)
       .filter(({ chatId, id }) => chatId === turn.chatId && id !== turn.id)
@@ -795,13 +807,26 @@ export class Runner {
         `${name} does not have the conversation itself. It goes on from the notes, the files and the branch.`,
       )
     }
+    const signedOut = this.#hub.signedOut(input.account.id).map(({ name }) => name)
     const ready = {
       ...input,
-      instructions: context.instructions,
+      instructions: context.instructions + aboutSignIns(signedOut, input.account.label),
       withoutConversation: context.notes && earlier.length > 0 ? withoutConversation(context.notes) : '',
       writable: [...input.writable, ...context.writable],
     }
     return { input: ready, trees }
+  }
+
+  /** What the agent is told when its notes could not be written. */
+  #withoutNotes(workspaceId: string, checks: Check[]): { instructions: string; notes: null; writable: string[] } {
+    const none = { all: '', project: '', style: '' }
+    const workspace = this.#store.getWorkspace(workspaceId)
+    const project = this.#store.getProject(workspace.projectId)
+    return {
+      instructions: instructions(null, none, checks, workspace.copy ? project.path : null, [], project.access),
+      notes: null,
+      writable: [],
+    }
   }
 
   /**

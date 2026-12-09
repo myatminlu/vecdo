@@ -159,11 +159,11 @@ test('the skills of the user and of a project, where a project skill wins', () =
   skill(user, 'unnamed', '---\ndescription: Without a name.\n---\n')
 
   const skills = new Skills(user, { builtin: join(user, 'none') })
-  expect(skills.folders(repository)).toEqual({ user, project, builtin: null })
-  expect(skills.folders(temporaryFolder())).toEqual({ user, project: null, builtin: null })
+  expect(skills.folders(repository)).toEqual({ user, project, builtin: null, off: [] })
+  expect(skills.folders(temporaryFolder())).toEqual({ user, project: null, builtin: null, off: [] })
   expect(new Skills(join(user, 'missing'), { builtin: join(user, 'none') }).folders(repository)).toEqual({
     ...{ user: null, project },
-    builtin: null,
+    ...{ builtin: null, off: [] },
   })
   expect(skills.list(repository).map(({ name, scope, description }) => [name, scope, description])).toEqual([
     ['deploy', 'project', 'Deploys this project.'],
@@ -204,7 +204,8 @@ test('clients see the skills of the user and of each project', async () => {
       description: 'About release.',
       scope: 'project',
       path: join(repository, '.agents/skills/release'),
+      origin: null,
     },
-    { name: 'review', description: 'About review.', scope: 'user', path: join(user, 'review') },
+    { name: 'review', description: 'About review.', scope: 'user', path: join(user, 'review'), origin: null },
   ])
 })

@@ -1,0 +1,183 @@
+/* The logins of a server like Figma, each with its own sign-in, inside an opened server of Skills and MCP. */
+.explain {
+  composes: ui quiet from "../type.module.css";
+  margin: 0;
+  padding: 2px 0 10px;
+}
+
+.login {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-height: 44px;
+  padding: 6px 0;
+  border-top: 1px solid var(--line-card);
+}
+
+.who {
+  flex: 1;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+}
+
+.name {
+  composes: uiMedium main cut from "../type.module.css";
+}
+
+.cli {
+  composes: ui quiet from "../type.module.css";
+  white-space: nowrap;
+}
+
+.state {
+  composes: ui soft from "../type.module.css";
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 250px;
+  white-space: nowrap;
+}
+
+.stateQuiet {
+  composes: state;
+  color: var(--text-quiet);
+}
+
+/* Not asked yet, or a login that cannot connect to it. */
+.ring {
+  flex: none;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  box-shadow: inset 0 0 0 1.5px var(--text-quiet);
+}
+
+.action {
+  flex: none;
+  display: flex;
+  justify-content: flex-end;
+  width: 84px;
+}
+
+.buttons {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding-top: 12px;
+}
+
+.space {
+  flex: 1;
+}
+
+.withIcon {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+/* The sign-in of the missing logins, one after the other, over the dimmed window. */
+.dim {
+  composes: dim from "../parts/Confirm.module.css";
+}
+
+.dialog {
+  composes: dialog from "../parts/Confirm.module.css";
+  width: 560px;
+}
+
+.head {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.title {
+  composes: title from "../parts/Confirm.module.css";
+  flex: 1;
+}
+
+.count {
+  composes: meta soft from "../type.module.css";
+  flex: none;
+  padding: 1px 8px;
+  border-radius: 9px;
+  background: var(--bg-control);
+  white-space: nowrap;
+}
+
+.text {
+  composes: ui soft from "../type.module.css";
+  margin: 0;
+}
+
+.steps {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.step {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-height: 46px;
+  padding: 6px 12px;
+  border-radius: 10px;
+}
+
+/* The login whose page the browser shows now: grey like a selected row, never Ember. */
+.stepNow {
+  composes: step;
+  background: var(--bg-control);
+}
+
+.stepText {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.stepDetail {
+  composes: meta quiet from "../type.module.css";
+}
+
+.markWaiting {
+  flex: none;
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
+  box-shadow: inset 0 0 0 1.5px var(--line-focus);
+}
+
+.markNow {
+  composes: markWaiting;
+  box-shadow: inset 0 0 0 2px var(--status-running);
+  background: radial-gradient(circle, var(--status-running) 0 4px, transparent 4.5px);
+}
+
+.markDone {
+  composes: markWaiting;
+  box-shadow: none;
+  background: var(--status-done);
+}
+
+.problem {
+  composes: problem from "../parts/Confirm.module.css";
+}
+
+.foot {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding-top: 4px;
+}
+
+.note {
+  composes: meta quiet from "../type.module.css";
+  flex: 1;
+}

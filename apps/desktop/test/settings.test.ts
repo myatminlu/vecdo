@@ -3,8 +3,10 @@ import {
   type Chat,
   DECIDER_DEFAULTS,
   type FoundMcpServer,
+  type McpLogin,
   type McpServer,
   type Settings,
+  type Skill,
 } from '@vecdo/protocol'
 import { expect, test } from 'vitest'
 import {
@@ -14,16 +16,22 @@ import {
   answerAfterLabel,
   defaultLabel,
   detailsOf,
+  directStatus,
   effortLabel,
   foundDetail,
   headerOf,
   headingNote,
+  missingLogins,
   modelsOf,
   reviewerChoices,
   reviewerLabel,
   secondLine,
   serverStatus,
   shortPath,
+  signInText,
+  skillFits,
+  skillGroups,
+  skillSource,
   splitCommand,
   statusOf,
   toolName,
@@ -169,25 +177,51 @@ test('a command line splits like in a shell, and a header into its name and valu
 test('a server says if it is connected, and how many tools it has and how many ask first', () => {
   const server = (fields: Partial<McpServer>): McpServer => ({
     ...{ id: 'm', name: 'notes', command: ['node', 'notes.js'], url: null, headers: [], env: [], status: 'connected' },
-    ...{ trusted: false, folders: [], error: null, createdAt: 0, tools: [] },
+    ...{ trusted: false, folders: [], error: null, createdAt: 0, tools: [], logins: [] },
     ...fields,
   })
   const tools = [
     { name: 'notes__read_notes', description: 'Reads', asks: false },
     { name: 'notes__delete_notes', description: 'Deletes', asks: true },
   ]
-  expect(serverStatus(server({}))).toEqual({ text: 'Connected', connected: true })
+  expect(serverStatus(server({}))).toEqual({ text: 'Connected', tone: 'done' })
   expect(serverStatus(server({ status: 'login' })).text).toBe('Sign in needed')
   expect(serverStatus(server({ status: 'failed' })).text).toBe('Not connected')
-  expect(serverStatus(server({ status: 'direct' }))).toEqual({
-    text: 'Through Claude Code and Codex',
-    connected: true,
-  })
+  expect(serverStatus(server({ status: 'direct' }))).toEqual({ text: 'Through Claude Code and Codex', tone: 'off' })
   expect(toolsNote(server({ tools }))).toBe('2 tools, 1 ask first')
   expect(toolsNote(server({ tools: tools.map((tool) => ({ ...tool, asks: true })) }))).toBe('2 tools, all ask first')
   expect(toolsNote(server({ tools: tools.slice(0, 1) }))).toBe('1 tool')
   expect(toolName(server({}), 'notes__read_notes')).toBe('read_notes')
   expect(toolName(server({}), 'other')).toBe('other')
+})
+
+test('a server like Figma says how many logins are signed in, as their CLIs say, and which are missing', () => {
+  const login = (accountId: string, state: McpLogin['state'], checkedAt: number | null = null): McpLogin => ({
+    accountId,
+    state,
+    checkedAt,
+  })
+  const now = Date.parse('2026-12-10T01:00:00Z')
+  const some = [
+    login('a', 'signedIn', now - 2 * 60_000),
+    login('b', 'signedOut', now),
+    login('c', 'unknown'),
+    login('d', 'unsupported'),
+  ]
+  expect(directStatus(some)).toEqual({ text: '1 of 3 logins', tone: 'waiting' })
+  expect(directStatus(some.map((each) => ({ ...each, state: 'signedIn' as const })))).toEqual({
+    text: '4 of 4 logins',
+    tone: 'done',
+  })
+  expect(directStatus([login('a', 'unknown'), login('b', 'unknown')])).toEqual({ text: 'Not checked yet', tone: 'off' })
+  expect(directStatus([login('a', 'signingIn'), login('b', 'signedIn')]).text).toBe('Signing in…')
+  expect(directStatus([login('a', 'signedOut')]).text).toBe('Not signed in')
+  expect(directStatus([login('d', 'unsupported')]).text).toBe('Through Claude Code and Codex')
+  expect(missingLogins(some).map(({ accountId }) => accountId)).toEqual(['b', 'c'])
+  expect(signInText(some[0] as McpLogin, 'figma', now)).toBe('Signed in · checked 2m ago')
+  expect(signInText(some[1] as McpLogin, 'figma', now)).toBe('Not signed in · checked just now')
+  expect(signInText(some[2] as McpLogin, 'figma', now)).toBe('Not checked yet')
+  expect(signInText(some[3] as McpLogin, 'figma', now)).toBe('figma does not let it in')
 })
 
 test('a server of another agent says where it comes from and what it is, with the names of its keys only', () => {
@@ -202,4 +236,50 @@ test('a server of another agent says where it comes from and what it is, with th
   expect(foundDetail(web, '/Users/me')).toBe('In Codex · mcp.render.com, with Authorization')
   const own = found({ command: ['/Users/me/bin/db-mcp'], project: '/Users/me/shop' })
   expect(foundDetail(own, '/Users/me')).toBe('In Claude Code, for ~/shop · ~/bin/db-mcp')
+})
+
+test('a skill says where it came from, in its group, and the search finds it by that too', () => {
+  const skill = (fields: Partial<Skill>): Skill => ({
+    ...{ name: 'ai-sdk', description: 'About the AI SDK', scope: 'user', path: '/s/ai-sdk', origin: null },
+    ...fields,
+  })
+  const at = Date.parse('2026-08-19T08:00:00Z')
+  const origin = { path: null, commit: null, addedAt: at, updatedAt: null, by: 'vecdo' as const }
+  expect(skillSource(skill({ scope: 'builtin' }))).toBe('Built-in')
+  expect(skillSource(skill({ scope: 'agent', from: 'the figma plugin of Claude Code' }))).toBe(
+    'The figma plugin of Claude Code',
+  )
+  expect(
+    skillSource(skill({ origin: { ...origin, kind: 'git', from: 'github.com/vercel/ai', updatedAt: at, by: 'npx' } })),
+  ).toBe('github.com/vercel/ai · updated 19 Aug')
+  expect(skillSource(skill({ origin: { ...origin, kind: 'folder', from: '~/Design/skills/figma-rules' } }))).toBe(
+    'Folder ~/Design/skills/figma-rules · linked',
+  )
+  expect(skillSource(skill({ origin: { ...origin, kind: 'file', from: 'release.skill' } }))).toBe('From release.skill')
+  expect(skillSource(skill({ origin: { ...origin, kind: 'written', from: 'Vecdo' } }))).toBe(
+    'Written in Vecdo · 19 Aug',
+  )
+  expect(skillSource(skill({ origin: { ...origin, kind: 'written', from: 'an agent in Vecdo' } }))).toBe(
+    'Written by an agent in Vecdo',
+  )
+  expect(skillSource(skill({}))).toBeNull()
+  expect(skillSource(skill({ scope: 'project' }))).toBe('In the repository')
+
+  const groups = skillGroups([
+    { project: null, skill: skill({ name: 'bug-fixing', scope: 'builtin' }) },
+    { project: null, skill: skill({}) },
+    { project: null, skill: skill({ name: 'figma-use', scope: 'agent' }) },
+    { project: 'shop-web', skill: skill({ name: 'checkout-rules', scope: 'project' }) },
+  ])
+  expect(groups.map(({ title, note, skills }) => [title, note, skills.map(({ name }) => name)])).toEqual([
+    ['Vecdo’s own', '', ['bug-fixing']],
+    ['Yours, for every project', '~/.agents/skills · 1', ['ai-sdk']],
+    ['From your other agents', 'they come along by themselves', ['figma-use']],
+    ['shop-web', '.agents/skills of the repository', ['checkout-rules']],
+  ])
+  const fromGitHub = skill({ origin: { ...origin, kind: 'git', from: 'github.com/vercel/ai' } })
+  expect(skillFits(fromGitHub, 'vercel')).toBe(true)
+  expect(skillFits(fromGitHub, 'SDK')).toBe(true)
+  expect(skillFits(fromGitHub, 'figma')).toBe(false)
+  expect(skillFits(fromGitHub, '  ')).toBe(true)
 })

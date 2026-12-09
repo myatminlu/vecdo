@@ -100,13 +100,27 @@ export class AgentProcess {
   }
 }
 
-/** Runs the sign-in command of a CLI. It opens the browser and ends when the user is done there. */
-export async function runLogin(command: string[], env: Record<string, string | undefined>): Promise<void> {
+/**
+ * Runs the sign-in command of a CLI. It opens the browser and ends when the user is done there, or when `signal` stops
+ * it, like when the user skips it.
+ */
+export async function runLogin(
+  command: string[],
+  env: Record<string, string | undefined>,
+  signal?: AbortSignal,
+): Promise<void> {
+  signal?.throwIfAborted()
   const login = new AgentProcess(command, { cwd: homedir(), env })
-  const timer = setTimeout(() => login.kill(), LOGIN_TIMEOUT_MS)
-  for await (const _ of login.lines); // the address of the page, in case the browser did not open
-  await login.finish()
-  clearTimeout(timer)
+  const stop = () => login.kill()
+  const timer = setTimeout(stop, LOGIN_TIMEOUT_MS)
+  signal?.addEventListener('abort', stop, { once: true })
+  try {
+    for await (const _ of login.lines); // the address of the page, in case the browser did not open
+    await login.finish()
+  } finally {
+    clearTimeout(timer)
+    signal?.removeEventListener('abort', stop)
+  }
 }
 
 /** The environment without variables that would change the account or the behavior of a CLI. */
