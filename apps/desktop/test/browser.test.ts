@@ -1,5 +1,11 @@
 import { beforeEach, expect, test } from 'vitest'
-import { forgetAddress, keepAddress, lastAddress } from '../src/renderer/panel/browser.ts'
+import {
+  answerImportOffer,
+  forgetAddress,
+  keepAddress,
+  lastAddress,
+  offersImport,
+} from '../src/renderer/panel/browser.ts'
 import { browserWidth } from '../src/renderer/panel/tools.ts'
 import {
   addressOf,
@@ -157,4 +163,13 @@ test('⌘R reloads the page, ⌘[ and ⌘] go back and forward, and Ctrl, F5 and
   expect(pageKey(press('KeyR', { shift: true }), true)).toBeNull()
   expect(pageKey(press('KeyC'), true)).toBeNull()
   expect(pageKey(press('ArrowLeft', { meta: false, alt: true }), true)).toBeNull()
+})
+
+test('the browser offers to bring in sign-ins until the user says Not now or brings some in', () => {
+  expect(offersImport()).toBe(true)
+  answerImportOffer('not now')
+  expect(offersImport()).toBe(false)
+  store.clear()
+  answerImportOffer('brought in')
+  expect(offersImport()).toBe(false)
 })
