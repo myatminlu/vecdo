@@ -343,17 +343,17 @@ export function TaskView({
   )
 
   /** Starts an answer to a point that the agent left to the user, after what is typed already. */
-  const replyTo = (point: string) => {
+  const replyTo = useSteady((point: string) => {
     setText(`${text.trim() ? `${text.trimEnd()}\n` : ''}${point} — `)
     requestAnimationFrame(() => {
       const composer = document.querySelector<HTMLTextAreaElement>('textarea[data-composer]')
       composer?.focus()
       composer?.setSelectionRange(composer.value.length, composer.value.length)
     })
-  }
+  })
 
   /** Runs a command of an answer in the terminal of the task, which the panel shows. The user's own shell. */
-  const runInTerminal = (command: string) => {
+  const runInTerminal = useSteady((command: string) => {
     const workspaceId = task.workspace.id
     const id = state.terminalOf(workspaceId)
     showInPanel('terminal')
@@ -361,7 +361,7 @@ export function TaskView({
       .request('terminal.open', { id, workspaceId, cols: 100, rows: 30 })
       .then(() => client.request('terminal.write', { id, data: `${command.split('\n').join('\r')}\r` }))
       .catch((error: unknown) => setProblem(messageOf(error)))
-  }
+  })
 
   const stop = () => {
     const turn = chat.lastTurn
@@ -376,10 +376,10 @@ export function TaskView({
   }
   keys.current = { running, stop, latest: toLatest }
 
-  const openFile = (file: TaskFile) => {
+  const openFile = useSteady((file: TaskFile) => {
     setFiles((open) => (open.some((other) => isSameFile(other, file)) ? open : [...open, file]))
     setShownFile(file)
-  }
+  })
 
   /** Shows a tool in the panel, also in place of a page. */
   function showInPanel(tool: Tool) {
@@ -410,10 +410,10 @@ export function TaskView({
   ]
   /** A folder that a command worked in, shown open and lit among the files of the panel. */
   const [revealed, setRevealed] = useState<{ repository: string | null; path: string; at: number } | null>(null)
-  const showFolder = (place: { repository: string | null; path: string }) => {
+  const showFolder = useSteady((place: { repository: string | null; path: string }) => {
     showInPanel('files')
     setRevealed({ ...place, at: Date.now() })
-  }
+  })
 
   const closeFile = (file: TaskFile) => {
     const rest = files.filter((other) => !isSameFile(other, file))
@@ -837,6 +837,16 @@ function ArchivedBar({ at, onRestore }: { at: number; onRestore: () => Promise<v
       </Button>
     </div>
   )
+}
+
+/**
+ * A function that stays the same while it always does what the newest `act` does, so that the parts of the chat that
+ * get it are not drawn again for every letter typed in the composer.
+ */
+function useSteady<A extends unknown[]>(act: (...args: A) => void): (...args: A) => void {
+  const latest = useRef(act)
+  latest.current = act
+  return useCallback((...args: A) => latest.current(...args), [])
 }
 
 /** The width of the window, again when it changes. */
