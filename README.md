@@ -170,6 +170,8 @@ The panel of a task has a browser (⇧⌘B) for its app or any page of the web. 
 
 Agents use the same page through tools of `vecdo`: they open an address, read the page with its buttons, links and fields, click, type, press keys, scroll, read the console and the requests that failed, run JavaScript and take screenshots, which they can show you in the chat. When the agent of the task you look at opens a page, the browser shows in the panel, so you see what it does. Pages on this computer, like `localhost:3000`, need no permission. Any other site is asked once: for this message, for the task, or always in the project. Agents never type a password, a code or the number of a card: they ask you to do that yourself in the browser. The browser lives in the app, so with only the terminal open the tools say so, and agents use a browser of their own.
 
+On a Mac, **Bring in sign-ins from your browser** in the ··· menu opens the sites you are signed in to in Chrome, Brave, Edge, Arc, Vivaldi or Chromium in the browser of Vecdo too, so that you and the agents do not sign in again. You choose the profile and the sites: all are ticked but email, passwords, sign-in and money, which you tick yourself, and Claude, ChatGPT and Google never come along, because Vecdo never reads or stores their sign-ins. macOS then asks whether Vecdo may use the key of that browser's cookies; choose Allow. The cookies go straight into the browser of Vecdo and last a month at most. Vecdo keeps only which sites came in, and **Sign-ins brought in** takes a site out again. Windows and Linux come later.
+
 ## Development
 
 ```bash

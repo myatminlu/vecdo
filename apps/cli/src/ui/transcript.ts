@@ -7,6 +7,7 @@ import {
   goesOnAt,
   shownSoFar,
   type TurnEvent,
+  waitingFor,
 } from '@vecdo/protocol'
 import { describeAbout, dollars, lastLines, VERBS } from '../print.ts'
 import { STATUS_COLOURS, statusText } from '../status.ts'
@@ -127,6 +128,9 @@ export class Transcript extends Container {
         break
       case 'notice':
         this.say(event.text)
+        break
+      case 'jobs':
+        if (event.waiting && event.jobs.length > 0) this.say(waitingFor(event.jobs))
         break
       case 'turn.waits':
         this.say(goesOnAt(event.until), amber)

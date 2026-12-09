@@ -1,11 +1,12 @@
-import type { Account, ArtifactKind, Attachment, DeciderRun, SharedFolder } from '@vecdo/protocol'
+import type { Account, ArtifactKind, Attachment, DeciderRun, Job, SharedFolder } from '@vecdo/protocol'
 import { createContext, useContext, useEffect, useRef, useState } from 'react'
-import iconAgents from '../assets/icon-agents.svg'
 import iconChevronRight from '../assets/icon-chevron-right-12.svg'
 import iconCopy from '../assets/icon-copy.svg'
+import iconDone from '../assets/icon-done-12.svg'
 import iconFile from '../assets/icon-file-14.svg'
 import iconFolder from '../assets/icon-folder-14.svg'
 import iconFolderOpen from '../assets/icon-folder-open.svg'
+import iconProblem from '../assets/icon-problem-12.svg'
 import { folderSummary, sizeOf } from '../composer/attachments.ts'
 import { DeciderAnswer, DeciderMessage } from '../decider/DeciderAnswer.tsx'
 import { runOfDecision, runOfMessage } from '../decider/plan.ts'
@@ -13,7 +14,7 @@ import type { Rate } from '../decider/Rating.tsx'
 import { bridge } from '../engine.ts'
 import type { TaskFile } from '../panel/files.ts'
 import type { MenuRow } from '../parts/Menu.tsx'
-import { PixelV } from '../parts/PixelV.tsx'
+import { PixelV, StillV } from '../parts/PixelV.tsx'
 import { Button, Icon, Tile } from '../parts/parts.tsx'
 import { useRowMenu } from '../parts/useRowMenu.tsx'
 import { Viewer } from '../parts/Viewer.tsx'
@@ -51,6 +52,8 @@ export function Conversation({
   blocks,
   nameOf,
   turn,
+  jobs = null,
+  onStop,
   folder,
   onContinue,
   onRun,
@@ -72,6 +75,10 @@ export function Conversation({
    * when none runs.
    */
   turn: { since: number; waiting: boolean; colour: string } | null
+  /** What the agent of the running turn runs in the background, and whether the turn waits for it. */
+  jobs?: { jobs: Job[]; waiting: boolean } | null
+  /** Stops the turn that runs, with what it runs in the background. */
+  onStop?: () => void
   /** The folder of the task, which commands show without. */
   folder: string | null
   /** Goes on with a turn that was cut off. `null` when the last turn was not. */
@@ -206,8 +213,12 @@ export function Conversation({
               return <SplitCard key={block.key} members={block.members} onOpen={onOpenTask} />
             case 'worked':
               return (
-                <p key={block.key} className={styles.worked}>
-                  Worked for {workedFor(block.ms)}
+                <p key={block.key} className={styles.ended}>
+                  <Icon src={iconDone} size={12} />
+                  <span className={styles.endedHow}>Done</span>
+                  <span>· {workedFor(block.ms)}</span>
+                  {block.review === 'fixed' && <span>· the review's problems are fixed</span>}
+                  {block.review === 'open' && <span className={styles.amber}>· the review found problems</span>}
                 </p>
               )
             case 'answer': {
@@ -238,22 +249,28 @@ export function Conversation({
               }
               if (note.kind === 'failed') {
                 return (
-                  <Note key={block.key} tone="danger">
-                    {note.reason === 'limit' ? `${note.message} Choose another account and send again.` : note.message}
-                  </Note>
+                  <Ended key={block.key} ms={note.ms} problem>
+                    {`Stopped: ${note.reason === 'limit' ? `${note.message} Choose another account and send again.` : note.message}`}
+                  </Ended>
                 )
               }
-              if (note.by === 'user') return <Note key={block.key}>Stopped.</Note>
+              if (note.by === 'user') {
+                return (
+                  <Ended key={block.key} ms={note.ms}>
+                    Stopped by you
+                  </Ended>
+                )
+              }
               return (
-                <Note key={block.key} tone="amber" action={block.key === lastKey ? onContinue : null}>
-                  Cut off, because the engine was stopped.
-                </Note>
+                <Ended key={block.key} ms={note.ms} problem action={block.key === lastKey ? onContinue : null}>
+                  Cut off, because the engine was stopped
+                </Ended>
               )
             }
           }
           return null
         })}
-        {turn && <Working blocks={blocks} turn={turn} folder={folder} nameOf={nameOf} />}
+        {turn && <Working blocks={blocks} turn={turn} jobs={jobs} onStop={onStop} folder={folder} nameOf={nameOf} />}
       </div>
     </StepPlaces.Provider>
   )
@@ -273,22 +290,79 @@ const StepPlaces = createContext<{
 function Working({
   blocks,
   turn,
+  jobs,
+  onStop,
   folder,
   nameOf,
 }: {
   blocks: Block[]
   turn: { since: number; waiting: boolean; colour: string }
+  jobs: { jobs: Job[]; waiting: boolean } | null
+  onStop: (() => void) | undefined
   folder: string | null
   nameOf: NameOf
 }) {
   const clock = useRef<HTMLSpanElement>(null)
+  const [listed, setListed] = useState(false)
+  // While the turn waits for jobs in the background, the clock counts since the first of them started.
+  const waitsForJobs = jobs?.waiting === true && jobs.jobs.length > 0 && !turn.waiting
+  const since = waitsForJobs ? Math.min(...(jobs?.jobs ?? []).map((job) => job.since)) : turn.since
   useEffect(() => {
     const tick = () => {
-      if (clock.current) clock.current.textContent = elapsed(Date.now() - turn.since)
+      if (clock.current) clock.current.textContent = elapsed(Date.now() - since)
     }
     const timer = setInterval(tick, 100)
     return () => clearInterval(timer)
-  }, [turn.since])
+  }, [since])
+  if (waitsForJobs && jobs) {
+    const [only] = jobs.jobs
+    const many = jobs.jobs.length > 1
+    return (
+      <div className={styles.waitsBlock} aria-live="polite">
+        <div className={styles.working}>
+          <PixelV colour={turn.colour} />
+          <span ref={clock} className={styles.clock}>
+            {elapsed(Date.now() - since)}
+          </span>
+          <button
+            type="button"
+            className={styles.waitsFor}
+            aria-expanded={listed}
+            disabled={!many}
+            onClick={() => setListed(!listed)}
+          >
+            {many ? (
+              `Waiting for ${jobs.jobs.length} jobs it started`
+            ) : (
+              <>
+                Waiting for a job it started: <span className={styles.jobTitle}>{only?.title}</span>
+              </>
+            )}
+            {many && (
+              <span className={listed ? styles.chevronOpen : styles.chevron}>
+                <Icon src={iconChevronRight} size={12} />
+              </span>
+            )}
+          </button>
+          {onStop && (
+            <Button look="secondary" onClick={onStop}>
+              Stop
+            </Button>
+          )}
+        </div>
+        {many && listed && (
+          <ul className={styles.jobs}>
+            {jobs.jobs.map((job) => (
+              <li key={job.id}>
+                <span className={styles.jobTitle}>{job.title}</span>
+                <span className={styles.jobSince}>{elapsed(Date.now() - job.since)}</span>
+              </li>
+            ))}
+          </ul>
+        )}
+      </div>
+    )
+  }
   const last = blocks.at(-1)
   const doing =
     last?.type === 'activity'
@@ -298,6 +372,7 @@ function Working({
         )
       : null
   const label = turn.waiting ? 'Waiting for you' : doing || (last?.type === 'text' ? 'Writing' : 'Thinking')
+  const running = jobs?.jobs.length ?? 0
   return (
     <div className={styles.working} aria-live="polite">
       <PixelV colour={turn.colour} waiting={turn.waiting} />
@@ -305,6 +380,7 @@ function Working({
         {elapsed(Date.now() - turn.since)}
       </span>
       <span className={turn.waiting ? styles.workingWaiting : styles.workingText}>{label}</span>
+      {running > 0 && <span className={styles.inBackground}>· {running} in the background</span>}
     </div>
   )
 }
@@ -433,32 +509,77 @@ function AnswersCard({ answers }: { answers: AnswerBlock[] }) {
   )
 }
 
-/** Message / Note: a quiet line from Vecdo, About=Account with the tile of the account, else About=Agents. */
-function Note({
-  account = null,
-  tone = 'quiet',
+/**
+ * Message / Note: a quiet line from Vecdo with its mark in grey, or about an account with the tile of the account. A note
+ * of several lines, like what was remembered or what the Decider left to the user, shows its first line, and the rest
+ * when it is opened.
+ */
+function Note({ account = null, children }: { account?: Account | null; children: string }) {
+  const [open, setOpen] = useState(false)
+  const [first = '', ...rest] = children.split('\n')
+  const more = rest.join('\n').trim()
+  const icon = (
+    <span className={styles.noteIcon}>
+      {account ? <Tile name={account.label} family={account.family} /> : <StillV />}
+    </span>
+  )
+  if (!more) {
+    return (
+      <div className={styles.note}>
+        {icon}
+        <span className={styles.sentence}>
+          <Linked text={children} />
+        </span>
+        <span className={styles.line} />
+      </div>
+    )
+  }
+  return (
+    <div className={styles.noteBlock}>
+      <button type="button" className={styles.note} aria-expanded={open} onClick={() => setOpen(!open)}>
+        {icon}
+        <span className={styles.sentence}>{first.replace(/:\s*$/, '')}</span>
+        <span className={open ? styles.chevronOpen : styles.chevron}>
+          <Icon src={iconChevronRight} size={12} />
+        </span>
+        <span className={styles.line} />
+      </button>
+      {open && (
+        <div className={styles.noteMore}>
+          <Linked text={more} />
+        </div>
+      )}
+    </div>
+  )
+}
+
+/**
+ * How a turn ended when it did not finish by itself: stopped by the user, cut off, or stopped by a problem, with how long
+ * it worked, and Continue when it can go on.
+ */
+function Ended({
+  ms,
+  problem = false,
   action = null,
   children,
 }: {
-  account?: Account | null
-  tone?: 'quiet' | 'amber' | 'danger'
+  ms: number | undefined
+  problem?: boolean
   action?: (() => void) | null
   children: string
 }) {
   return (
-    <div className={styles.note}>
-      <span className={styles.noteIcon}>
-        {account ? <Tile name={account.label} family={account.family} /> : <Icon src={iconAgents} />}
-      </span>
-      <span className={`${styles.sentence} ${tone === 'quiet' ? '' : styles[tone]}`}>
+    <div className={styles.ended}>
+      {problem ? <Icon src={iconProblem} size={12} /> : <span className={styles.stopped} />}
+      <span className={styles.endedHow}>
         <Linked text={children} />
       </span>
+      {ms !== undefined && <span>· {workedFor(ms)}</span>}
       {action && (
         <Button look="secondary" onClick={action}>
           Continue
         </Button>
       )}
-      <span className={styles.line} />
     </div>
   )
 }

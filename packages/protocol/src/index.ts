@@ -127,6 +127,10 @@ export const Tokens = z.object({
 })
 export type Tokens = z.infer<typeof Tokens>
 
+/** A command that an agent runs in the background, with what it said it does, and since when it runs. */
+export const Job = z.object({ id: z.string(), title: z.string(), since: z.int() })
+export type Job = z.infer<typeof Job>
+
 export const AgentEvent = z.discriminatedUnion('type', [
   // The account has taken up the conversation, a new one or one that another account has started.
   z.object({ type: z.literal('session.started'), nativeSessionId: z.string() }),
@@ -150,6 +154,10 @@ export const AgentEvent = z.discriminatedUnion('type', [
   }),
   // The agent has taken in a message that the user wrote while it worked (`message.added`).
   z.object({ type: z.literal('message.read'), id: z.string() }),
+  // What the agent runs in the background now, like a long render or a watcher for what the user does outside Vecdo,
+  // newest last; empty when nothing runs any more. `waiting`: the agent has ended its answer, and the turn waits for
+  // these, because the agent goes on when one of them ends.
+  z.object({ type: z.literal('jobs'), jobs: z.array(Job), waiting: z.boolean() }),
   z.object({ type: z.literal('turn.finished') }),
   z.object({ type: z.literal('turn.failed'), reason: FailureReason, message: z.string() }),
 ])
@@ -463,6 +471,13 @@ export function goesOnAt(until: number | null, now = Date.now()): string {
   const day = new Date(until).toDateString() === new Date(now).toDateString()
   const when = day ? time : `${new Date(until).toLocaleDateString([], { weekday: 'long' })} at ${time}`
   return `It goes on by itself ${day ? 'at ' : 'on '}${when}, when the limit resets.`
+}
+
+/** The words of a turn that waits for what its agent runs in the background (`jobs`), the same in every client. */
+export function waitingFor(jobs: Job[]): string {
+  const [only] = jobs
+  if (jobs.length === 1 && only) return `Waiting for a job it started: ${only.title}. It goes on when the job ends.`
+  return `Waiting for ${jobs.length} jobs it started: ${jobs.map(({ title }) => title).join(', ')}. It goes on when one ends.`
 }
 
 /** What is left for a model, from 0 to 100. The fullest period decides. */

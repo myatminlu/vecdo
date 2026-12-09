@@ -105,6 +105,25 @@ export function isAppKey(press: PressedKey, mac: boolean): boolean {
 }
 
 /**
+ * The keys of a browser in a page, like in Chrome: ⌘R reloads it, ⌘[ and ⌘] go back and forward, and Ctrl+R, F5 and
+ * Alt with the arrows elsewhere. Otherwise the menu of the app would reload the window of Vecdo instead.
+ */
+export function pageKey(press: PressedKey, mac: boolean): BrowserAction | null {
+  if (press.code === 'F5' && !press.meta && !press.control && !press.alt) return 'reload'
+  const command = mac ? press.meta && !press.control : press.control && !press.meta
+  if (command && !press.alt && !press.shift) {
+    if (press.code === 'KeyR') return 'reload'
+    if (press.code === 'BracketLeft') return 'back'
+    if (press.code === 'BracketRight') return 'forward'
+  }
+  if (!mac && press.alt && !press.control && !press.meta && !press.shift) {
+    if (press.code === 'ArrowLeft') return 'back'
+    if (press.code === 'ArrowRight') return 'forward'
+  }
+  return null
+}
+
+/**
  * The user agent of Chromium without the names of Electron and of the app, like `Electron/45.6.1` and `Vecdo/1.0.0`,
  * which some sites refuse or treat as a bot.
  */
