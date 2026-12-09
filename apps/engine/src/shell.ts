@@ -5,11 +5,23 @@ export interface Call {
 }
 
 /**
- * Finds the program calls in a shell command. Quoted text and the content of files that are written stay what they
+ * The language of a command line: sh, which agents write on macOS and Linux and in Git Bash, or on Windows PowerShell,
+ * which Codex, Antigravity and the PowerShell tool of Claude Code write there, and cmd.
+ */
+export type Dialect = 'sh' | 'powershell' | 'cmd'
+
+/**
+ * Finds the program calls in a command line. Quoted text and the content of files that are written stay what they
  * are, so `git commit -m "explain git push"` is one call of `git commit`. Not a complete shell: it only has to be good
  * enough to see what an agent is about to do.
  */
-export function callsIn(text: string): Call[] {
+export function callsIn(text: string, dialect: Dialect = 'sh'): Call[] {
+  if (dialect === 'powershell') return callsInPowerShell(text)
+  if (dialect === 'cmd') return callsInCmd(text)
+  return callsInSh(text)
+}
+
+function callsInSh(text: string): Call[] {
   const calls: Call[] = []
   let call: Call = { words: [], stdin: '' }
   let word: string | null = null
@@ -41,17 +53,17 @@ export function callsIn(text: string): Call[] {
     } else if (c === '"') {
       const end = endOfDoubleQuotes(text, i)
       const inside = text.slice(i + 1, end)
-      for (const inner of substitutionsIn(inside)) calls.push(...callsIn(inner))
+      for (const inner of substitutionsIn(inside)) calls.push(...callsInSh(inner))
       add(inside.replace(/\\(["\\$`])/g, '$1'))
       i = end
     } else if (c === '$' && next === '(') {
       const end = endOfParentheses(text, i + 1)
-      calls.push(...callsIn(text.slice(i + 2, end)))
+      calls.push(...callsInSh(text.slice(i + 2, end)))
       add('$()')
       i = end
     } else if (c === '`') {
       const end = indexOrEnd(text, '`', i + 1)
-      calls.push(...callsIn(text.slice(i + 1, end)))
+      calls.push(...callsInSh(text.slice(i + 1, end)))
       add('$()')
       i = end
     } else if (c === '#' && word === null) {
@@ -134,9 +146,205 @@ function substitutionsIn(text: string): string[] {
 
 /** Codex wraps every command in a shell. The user wants to see the command. */
 export function withoutShell(command: string): string {
-  const [call, ...others] = callsIn(command)
-  const [shell = '', option = '', inner] = call?.words ?? []
-  return others.length === 0 && /\/(ba|z)?sh$/.test(shell) && /^-l?c$/.test(option) && inner ? inner : command
+  return unwrapped(command)?.inner ?? command
+}
+
+/** The language of a command line that a shell wraps, like Codex does, or else `fallback`. */
+export function dialectOf(command: string, fallback: Dialect = 'sh'): Dialect {
+  return unwrapped(command)?.dialect ?? fallback
+}
+
+/** The command inside `/bin/zsh -lc "…"`, `powershell.exe -NoProfile -Command "…"` or `cmd.exe /d /s /c "…"`. */
+function unwrapped(command: string): { inner: string; dialect: Dialect } | null {
+  // A shell named with a path of Windows, like "C:\Program Files\PowerShell\7\pwsh.exe", is read without escapes.
+  const first = /^\s*("[^"]*"|\S+)/.exec(command)?.[0] ?? ''
+  const [call, ...others] = callsIn(command, first.includes('\\') ? 'powershell' : 'sh')
+  if (!call || others.length > 0) return null
+  const [shell = '', ...args] = call.words
+  const name = programOf(shell)
+  if (/\/(ba|z)?sh$/.test(shell) && /^-l?c$/.test(args[0] ?? '') && args[1]) return { inner: args[1], dialect: 'sh' }
+  if (name === 'powershell' || name === 'pwsh') {
+    const inner = powerShellScript(args)
+    return inner === null ? null : { inner, dialect: 'powershell' }
+  }
+  if (name === 'cmd') {
+    const at = args.findIndex((arg) => /^\/[ck]$/i.test(arg))
+    const inner = at >= 0 ? args.slice(at + 1).join(' ') : ''
+    return inner ? { inner: inner.replace(/^"(.*)"$/s, '$1'), dialect: 'cmd' } : null
+  }
+  return null
+}
+
+/** The script that PowerShell runs from its arguments: after -Command, or encoded after -EncodedCommand. */
+export function powerShellScript(args: string[]): string | null {
+  for (let i = 0; i < args.length; i++) {
+    const arg = (args[i] ?? '').toLowerCase()
+    if (/^[-/](c|command)$/.test(arg)) return args.slice(i + 1).join(' ') || null
+    if (/^[-/](e|ec|encodedcommand)$/.test(arg)) {
+      const encoded = args[i + 1]
+      return encoded ? Buffer.from(encoded, 'base64').toString('utf16le') : null
+    }
+    // Options that take a value, like -ExecutionPolicy Bypass.
+    if (/^[-/](executionpolicy|ep|file|f|workingdirectory|wd|inputformat|outputformat|of|windowstyle|w)$/.test(arg)) i++
+    else if (!arg.startsWith('-') && !arg.startsWith('/')) return args.slice(i).join(' ')
+  }
+  return null
+}
+
+/**
+ * The name of a program as the rules know it: without its folder, written with either slash, and on Windows without
+ * its ending, like `git` for `C:\Program Files\Git\cmd\git.exe`, in small letters there.
+ */
+export function programOf(path: string): string {
+  const name = path.split(/[\\/]/).at(-1) ?? ''
+  const bare = name.replace(/\.(exe|cmd|bat|com|ps1)$/i, '')
+  return bare === name ? name : bare.toLowerCase()
+}
+
+/**
+ * PowerShell: a backtick takes the next letter as it is, text in single quotes is as written, and text in double quotes
+ * can run what stands in $(…). Script blocks and parentheses can run commands too, so their calls count.
+ */
+function callsInPowerShell(text: string): Call[] {
+  const calls: Call[] = []
+  let call: Call = { words: [], stdin: '' }
+  let word: string | null = null
+  const endWord = () => {
+    if (word !== null) call.words.push(word)
+    word = null
+  }
+  const endCall = () => {
+    endWord()
+    if (call.words.length) calls.push(call)
+    call = { words: [], stdin: '' }
+  }
+  const add = (more: string) => {
+    word = (word ?? '') + more
+  }
+  for (let i = 0; i < text.length; i++) {
+    const c = text.charAt(i)
+    const next = text.charAt(i + 1)
+    if (c === '`') {
+      // At the end of a line it joins the next one.
+      if (next !== '\n' && next !== '\r') add(next)
+      i++
+    } else if (c === "'") {
+      let value = ''
+      let j = i + 1
+      for (; j < text.length; j++) {
+        if (text[j] === "'" && text[j + 1] === "'") {
+          value += "'"
+          j++
+        } else if (text[j] === "'") break
+        else value += text[j]
+      }
+      add(value)
+      i = j
+    } else if (c === '"') {
+      let value = ''
+      let j = i + 1
+      for (; j < text.length; j++) {
+        const d = text[j]
+        if (d === '`') value += text[++j] ?? ''
+        else if (d === '"' && text[j + 1] === '"') {
+          value += '"'
+          j++
+        } else if (d === '"') break
+        else if (d === '$' && text[j + 1] === '(') {
+          const end = endOfGroup(text, j + 1, '(', ')')
+          calls.push(...callsInPowerShell(text.slice(j + 2, end)))
+          value += '$()'
+          j = end
+        } else value += d
+      }
+      add(value)
+      i = j
+    } else if ((c === '$' || c === '@') && next === '(') {
+      const end = endOfGroup(text, i + 1, '(', ')')
+      calls.push(...callsInPowerShell(text.slice(i + 2, end)))
+      add('$()')
+      i = end
+    } else if (c === '(' || c === '{') {
+      const end = endOfGroup(text, i, c, c === '(' ? ')' : '}')
+      calls.push(...callsInPowerShell(text.slice(i + 1, end)))
+      add(c === '(' ? '()' : '{}')
+      i = end
+    } else if (c === '<' && next === '#') {
+      i = indexOrEnd(text, '#>', i + 2) + 1
+    } else if (c === '#' && word === null) {
+      i = indexOrEnd(text, '\n', i) - 1
+    } else if (c === '>' || (c === '<' && call.words.length > 0)) {
+      if (word !== null && /^[\d*]$/.test(word)) word = null
+      endWord()
+      i += /^>?(&\d)?/.exec(text.slice(i + 1))?.[0].length ?? 0 // like 2>&1 or >>
+    } else if (c === '&' && next !== '&' && word === null && call.words.length === 0) {
+      // The call operator: what follows is the program.
+    } else if (c === '\n' || c === ';' || c === '|' || c === '&') {
+      endCall()
+      if ((c === '|' || c === '&') && next === c) i++
+    } else if (/\s/.test(c)) {
+      endWord()
+    } else {
+      add(c)
+    }
+  }
+  endCall()
+  // Dot-sourcing runs a script like the call operator does.
+  return calls.map((found) => (found.words[0] === '.' ? { ...found, words: found.words.slice(1) } : found))
+}
+
+/** cmd.exe: ^ takes the next letter as it is, double quotes group, and &, &&, || and | separate the calls. */
+function callsInCmd(text: string): Call[] {
+  const calls: Call[] = []
+  let call: Call = { words: [], stdin: '' }
+  let word: string | null = null
+  const endWord = () => {
+    if (word !== null) call.words.push(word)
+    word = null
+  }
+  const endCall = () => {
+    endWord()
+    if (call.words.length && !/^rem$/i.test(call.words[0] ?? '')) calls.push(call)
+    call = { words: [], stdin: '' }
+  }
+  for (let i = 0; i < text.length; i++) {
+    const c = text.charAt(i)
+    if (c === '^') {
+      word = (word ?? '') + text.charAt(i + 1)
+      i++
+    } else if (c === '"') {
+      const end = indexOrEnd(text, '"', i + 1)
+      word = (word ?? '') + text.slice(i + 1, end)
+      i = end
+    } else if ('&|()\n'.includes(c)) {
+      endCall()
+    } else if (c === '>' || c === '<') {
+      if (word !== null && /^\d$/.test(word)) word = null
+      endWord()
+      i += /^>?(&\d)?/.exec(text.slice(i + 1))?.[0].length ?? 0
+    } else if (/\s/.test(c)) {
+      endWord()
+    } else {
+      word = (word ?? '') + c
+    }
+  }
+  endCall()
+  return calls
+}
+
+/** Where a group that starts at `start` with `open` ends, past the quotes of PowerShell inside it. */
+function endOfGroup(text: string, start: number, open: string, close: string): number {
+  let depth = 0
+  for (let i = start; i < text.length; i++) {
+    const c = text[i]
+    if (c === '`') i++
+    else if (c === "'") i = indexOrEnd(text, "'", i + 1)
+    else if (c === '"') {
+      for (i++; i < text.length && text[i] !== '"'; i++) if (text[i] === '`') i++
+    } else if (c === open) depth++
+    else if (c === close && --depth === 0) return i
+  }
+  return text.length
 }
 
 /** The command without the way to the workspace, where it starts anyway. */

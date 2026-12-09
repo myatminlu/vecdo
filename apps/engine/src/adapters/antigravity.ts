@@ -22,6 +22,10 @@ import { withoutWay } from '../shell.ts'
 import { readJson, serversOf } from './servers.ts'
 import { TextBlocks } from './text.ts'
 
+/** Where its own installer puts agy on Windows, besides PATH. */
+const WINDOWS_PLACES =
+  process.platform === 'win32' && process.env.LOCALAPPDATA ? [join(process.env.LOCALAPPDATA, 'agy', 'bin')] : []
+
 const exec = promisify(execFile)
 
 interface Options {
@@ -132,7 +136,7 @@ export class AntigravityAdapter implements AgentAdapter {
   }
 
   detect() {
-    return detectCli('agy', this.#chosen)
+    return detectCli('agy', this.#chosen, WINDOWS_PLACES)
   }
 
   useCli(path: string | null): void {
@@ -160,7 +164,7 @@ export class AntigravityAdapter implements AgentAdapter {
   }
 
   #cli(): string[] {
-    return this.#options.command ?? [findCli('agy', this.#chosen)]
+    return this.#options.command ?? [findCli('agy', this.#chosen, WINDOWS_PLACES)]
   }
 }
 
@@ -287,7 +291,8 @@ async function answerRequest({ method, params }: Json, { ask, permit }: TurnInpu
     // Its title may say what the command does, or be the command again.
     const command = args?.CommandLine ?? title ?? ''
     const about = typeof title === 'string' && title.trim() && title.trim() !== command.trim() ? title : null
-    const permission = await permit(command, args?.Cwd, about)
+    // Antigravity runs its commands in PowerShell on Windows.
+    const permission = await permit(command, args?.Cwd, about, process.platform === 'win32' ? 'powershell' : 'sh')
     if (permission.allowed) return choose('allow_once')
     refusals.push(permission.message)
     return choose('reject_once')

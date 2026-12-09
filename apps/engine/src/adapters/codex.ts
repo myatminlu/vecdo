@@ -35,6 +35,22 @@ import { skillsOf } from '../skills.ts'
 import { onlyReads, textsOf } from './servers.ts'
 import { TextBlocks } from './text.ts'
 
+/**
+ * Where Codex is on Windows besides PATH: the folder of its own installer, and the codex.exe inside its package of npm,
+ * whose codex.cmd Node.js cannot start by itself.
+ */
+const WINDOWS_PLACES = ((): string[] => {
+  if (process.platform !== 'win32') return []
+  const { LOCALAPPDATA, APPDATA } = process.env
+  const [cpu, target] = process.arch === 'arm64' ? ['arm64', 'aarch64'] : ['x64', 'x86_64']
+  const vendor = join(`codex-win32-${cpu}`, 'vendor', `${target}-pc-windows-msvc`, 'bin')
+  const npm = APPDATA ? join(APPDATA, 'npm', 'node_modules', '@openai') : null
+  return [
+    ...(LOCALAPPDATA ? [join(LOCALAPPDATA, 'Programs', 'OpenAI', 'Codex', 'bin')] : []),
+    ...(npm ? [join(npm, 'codex', 'node_modules', '@openai', vendor), join(npm, vendor)] : []),
+  ]
+})()
+
 interface Options {
   guard: Guard
   /** The CLI to start. Found automatically when empty. */
@@ -133,7 +149,7 @@ export class CodexAdapter implements AgentAdapter {
   }
 
   detect() {
-    return detectCli('codex', this.#chosen)
+    return detectCli('codex', this.#chosen, WINDOWS_PLACES)
   }
 
   useCli(path: string | null): void {
@@ -232,7 +248,7 @@ export class CodexAdapter implements AgentAdapter {
   }
 
   #cli(): string[] {
-    return this.#options.command ?? [findCli('codex', this.#chosen)]
+    return this.#options.command ?? [findCli('codex', this.#chosen, WINDOWS_PLACES)]
   }
 
   #command(more: string[] = []): string[] {
@@ -578,7 +594,9 @@ async function answerRequest(
     case 'item/commandExecution/requestApproval': {
       // Codex gives a reason only sometimes, like when the command needs the network.
       const about = typeof params.reason === 'string' ? params.reason : null
-      const permission = await permit(params.command ?? '', params.cwd ?? undefined, about)
+      // Codex runs its commands in PowerShell on Windows.
+      const shell = process.platform === 'win32' ? 'powershell' : 'sh'
+      const permission = await permit(params.command ?? '', params.cwd ?? undefined, about, shell)
       if (permission.allowed) return { decision: 'accept' }
       steer(permission.message) // the answer itself has no place for the reason
       return { decision: 'decline' }

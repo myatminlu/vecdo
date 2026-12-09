@@ -2,8 +2,8 @@ import { execFileSync } from 'node:child_process'
 import { mkdirSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { expect, test } from 'vitest'
-import { concernOf } from '../src/policy.ts'
-import { callsIn, withoutShell, withoutWay } from '../src/shell.ts'
+import { concernOf, concernsOf } from '../src/policy.ts'
+import { callsIn, dialectOf, withoutShell, withoutWay } from '../src/shell.ts'
 import { temporaryFolder, temporaryRepository } from './helpers.ts'
 
 test.each([
@@ -108,6 +108,73 @@ test.each([
   'for f in *.ts; do echo $f; done',
 ])('does not ask: %s', (command) => {
   expect(concernOf(command, '/')).toBeNull()
+})
+
+// What agents write on Windows: PowerShell from Codex, Antigravity and the PowerShell tool of Claude Code, cmd in scripts.
+test.each([
+  ['push', 'git push origin main'],
+  ['push', 'git status; git push'],
+  ['push', 'cd C:\\Users\\me\\vecdo\\shop; git push'],
+  ['push', 'Set-Location -Path C:\\src\\app && git push'],
+  ['push', '& "C:\\Program Files\\Git\\cmd\\git.exe" push'],
+  ['push', 'Git.exe push'],
+  ['push', 'if (Test-Path .git) { git push }'],
+  ['push', 'Get-ChildItem | ForEach-Object { git push }'],
+  ['push', '$out = $(git push 2>&1)'],
+  ['push', 'Write-Output "$(git push)"'],
+  ['push', 'git commit -m "x" `\n; git push'],
+  ['push', 'gh pr merge 3 --merge'],
+  ['push', 'Invoke-Expression "git push"'],
+  ['push', "iex 'git push'"],
+  ['push', 'powershell -NoProfile -Command "git push"'],
+  ['push', 'cmd /c "git add -A && git push"'],
+  ['publish', 'npm.cmd publish'],
+  ['publish', 'pnpm publish --access public'],
+  ['deploy', 'vercel --prod'],
+  ['deploy', 'npx vercel deploy'],
+  ['data', 'git push --force'],
+  ['data', 'psql $env:DATABASE_URL -c "DROP TABLE users"'],
+  ['history', 'git branch -D old'],
+])('asks for PowerShell (%s): %s', (category, command) => {
+  expect(concernsOf(command, '/', undefined, 0, 'powershell')[0]).toMatchObject({ category })
+})
+
+test.each([
+  'Get-ChildItem C:\\Users\\me',
+  'Remove-Item -Recurse -Force node_modules',
+  'git commit -m "Explain git push"',
+  "git commit -m 'git push and npm publish'",
+  'Write-Host `"git push`"',
+  '# git push',
+  '<# git push #> git status',
+  'npm install; npm test',
+  'Select-String -Path *.md -Pattern "git push"',
+  'git push --dry-run',
+])('does not ask for PowerShell: %s', (command) => {
+  expect(concernsOf(command, '/', undefined, 0, 'powershell')).toEqual([])
+})
+
+test('Codex and Claude on Windows wrap commands in PowerShell or cmd, which the user does not need to see', () => {
+  const wrapped = '"C:\\Program Files\\PowerShell\\7\\pwsh.exe" -NoProfile -Command "git status; git push"'
+  expect(withoutShell(wrapped)).toBe('git status; git push')
+  expect(dialectOf(wrapped)).toBe('powershell')
+  expect(concernOf(wrapped, '/')).toMatchObject({ category: 'push' })
+  const encoded = Buffer.from('git push', 'utf16le').toString('base64')
+  expect(withoutShell(`powershell.exe -NonInteractive -EncodedCommand ${encoded}`)).toBe('git push')
+  expect(concernOf(`powershell.exe -EncodedCommand ${encoded}`, '/')).toMatchObject({ category: 'push' })
+  expect(withoutShell('cmd.exe /d /s /c "npm publish"')).toBe('npm publish')
+  expect(dialectOf('cmd.exe /d /s /c "npm publish"')).toBe('cmd')
+  expect(concernOf('cmd.exe /d /s /c "npm publish"', '/')).toMatchObject({ category: 'publish' })
+  // cmd reads ^ and quotes in its own way.
+  expect(callsIn('echo "a & b" ^& git status & git push', 'cmd').map(({ words }) => words)).toEqual([
+    ['echo', 'a & b', '&', 'git', 'status'],
+    ['git', 'push'],
+  ])
+  // Backslashes of Windows paths are kept in PowerShell, where the backtick escapes.
+  expect(callsIn('cd C:\\work\\shop; git `"push`"', 'powershell').map(({ words }) => words)).toEqual([
+    ['cd', 'C:\\work\\shop'],
+    ['git', '"push"'],
+  ])
 })
 
 test('its own branch is the one its worktree is on, unless others work on it too', () => {

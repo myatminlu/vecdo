@@ -1,9 +1,9 @@
 import { readFileSync, statSync } from 'node:fs'
 import { homedir } from 'node:os'
-import { basename, join, resolve, sep } from 'node:path'
+import { basename, join, resolve } from 'node:path'
 import type { DecisionCategory } from '@vecdo/protocol'
-import { realPath } from './platform.ts'
-import { type Call, callsIn } from './shell.ts'
+import { isInside as isWithin, realPath } from './platform.ts'
+import { type Call, callsIn, type Dialect, powerShellScript, programOf } from './shell.ts'
 
 /** Why the user is asked before a command runs. */
 export interface Concern {
@@ -39,19 +39,22 @@ export function concernsOf(
   workspace: string | readonly string[],
   folder?: string,
   depth = 0,
+  dialect: Dialect = 'sh',
 ): Concern[] {
   if (depth > MAX_DEPTH) return []
-  const calls = callsIn(command)
+  const calls = callsIn(command, dialect)
   const found: Concern[] = []
   const folders = typeof workspace === 'string' ? [workspace] : workspace
   let at: Place = { workspace: folders, folder: folder ?? folders[0] ?? '' }
   for (const call of calls) {
-    found.push(...concernsOfCall(call, at, depth))
-    const [program, target] = call.words
-    if ((program === 'cd' || program === 'pushd') && target) at = inFolder(at, target)
+    found.push(...concernsOfCall(call, at, depth, dialect))
+    const [program = '', ...rest] = call.words
+    // Options of cd: -P of sh, /d of cmd, -Path of PowerShell.
+    const target = rest.find((word) => !(dialect === 'sh' ? /^-/ : /^[-/]/).test(word))
+    if (CHANGES_FOLDER.has(dialect === 'sh' ? program : program.toLowerCase()) && target) at = inFolder(at, target)
   }
   // SQL can come from anywhere in the line, for example through a pipe.
-  if (calls.some(({ words }) => words.some((w) => DATABASE_CLIENTS.has(basename(w)))) && DESTROYS_DATA.test(command))
+  if (calls.some(({ words }) => words.some((w) => DATABASE_CLIENTS.has(programOf(w)))) && DESTROYS_DATA.test(command))
     found.push({ category: 'data', title: 'Delete database data?' })
   return found
 }
@@ -62,10 +65,13 @@ interface Place {
   folder: string
 }
 
+/** What changes the folder of the next commands: cd of sh and cmd, and Set-Location of PowerShell. */
+const CHANGES_FOLDER = new Set(['cd', 'pushd', 'chdir', 'set-location', 'sl', 'push-location'])
+
 /** Where a command is after `cd target`. An unknown target, like a variable, changes nothing. */
 function inFolder(at: Place, target: string): Place {
-  const path = target.replace(/^(~|\$HOME|\$\{HOME\})(?=\/|$)/, homedir())
-  return /^-|\$/.test(path) ? at : { ...at, folder: resolve(at.folder, path) }
+  const path = target.replace(/^(~|\$HOME|\$\{HOME\})(?=[\\/]|$)/, homedir())
+  return /^-|\$|%/.test(path) ? at : { ...at, folder: resolve(at.folder, path) }
 }
 
 const SHELL_WORDS = new Set(['if', 'then', 'else', 'elif', 'do', 'while', 'until', '!', '{', 'time', 'function'])
@@ -98,13 +104,13 @@ const DATABASE_CLIENTS = new Set(['psql', 'mysql', 'mariadb', 'sqlite3', 'mongos
 const DESTROYS_DATA =
   /\b(drop\s+(table|database|schema|view|column|type|role|user)\b|truncate\s+["\w]|delete\s+from\b|flushall|flushdb|dropDatabase|deleteMany)|\.drop\(/i
 
-function concernsOfCall({ words, stdin }: Call, at: Place, depth: number): Concern[] {
+function concernsOfCall({ words, stdin }: Call, at: Place, depth: number, dialect: Dialect): Concern[] {
   let rest = words
   // What stands in front of the program that really runs.
   for (;;) {
     const [first = '', second = ''] = rest
     if (SHELL_WORDS.has(first) || /^\w+=/.test(first)) rest = rest.slice(1)
-    else if (WRAPPERS.has(basename(first))) {
+    else if (WRAPPERS.has(programOf(first))) {
       rest = rest.slice(1)
       while (/^(-.*|\w+=.*|\d+[smh]?)$/.test(rest[0] ?? '')) rest = rest.slice(1)
     } else if (RUNNERS.has(`${first} ${second}`)) {
@@ -113,7 +119,29 @@ function concernsOfCall({ words, stdin }: Call, at: Place, depth: number): Conce
     } else break
   }
   const [path = '', ...args] = rest
-  const program = basename(path)
+  // PowerShell and cmd do not tell capitals from small letters in the names of programs.
+  const program = dialect === 'sh' ? programOf(path) : programOf(path).toLowerCase()
+
+  if (program === 'powershell' || program === 'pwsh') {
+    const inner = powerShellScript(args) ?? (stdin || null)
+    return inner ? concernsOf(inner, at.workspace, at.folder, depth + 1, 'powershell') : []
+  }
+  if (program === 'cmd') {
+    const option = args.findIndex((arg) => /^\/[ck]$/i.test(arg))
+    const inner = option >= 0 ? args.slice(option + 1).join(' ') : stdin
+    return inner ? concernsOf(inner, at.workspace, at.folder, depth + 1, 'cmd') : []
+  }
+  if (program === 'invoke-expression' || program === 'iex') {
+    return concernsOf(args.join(' '), at.workspace, at.folder, depth + 1, 'powershell')
+  }
+  // A script of the project, named with its folder, like .\deploy.ps1: what it runs counts. Not npm.cmd of PATH.
+  const isScript = /^(\.{0,2}[\\/]|[a-z]:[\\/])/i.test(path)
+  if (isScript && /\.ps1$/i.test(path)) {
+    return concernsOf(read(path, at.folder) ?? '', at.workspace, at.folder, depth + 1, 'powershell')
+  }
+  if (isScript && /\.(cmd|bat)$/i.test(path)) {
+    return concernsOf(read(path, at.folder) ?? '', at.workspace, at.folder, depth + 1, 'cmd')
+  }
 
   if (SHELLS.has(program)) {
     const option = args.findIndex((arg) => /^-\w*c\w*$/.test(arg))
@@ -206,7 +234,7 @@ const when = (...cases: [RegExp, Concern][]): Rule => {
  * on the main branch.
  */
 function isOfUser({ workspace, folder }: Place): boolean {
-  const isInside = (parent: string) => `${real(folder)}${sep}`.startsWith(`${real(parent)}${sep}`)
+  const isInside = (parent: string) => isWithin(real(parent), real(folder))
   if (workspace.some(isInside)) return false
   return workspace.some((task) => {
     const checkout = /^gitdir: (.+)\/\.git\/worktrees\//.exec(read('.git', task) ?? '')?.[1]
@@ -317,7 +345,7 @@ const SHARED =
  * on too, like main or the default branch of the server.
  */
 function ownBranch({ workspace, folder }: Place): string | null {
-  const task = workspace.find((path) => `${real(folder)}${sep}`.startsWith(`${real(path)}${sep}`))
+  const task = workspace.find((path) => isWithin(real(path), real(folder)))
   if (!task) return null
   const pointer = /^gitdir: (.+)$/m.exec(read('.git', task) ?? '')?.[1]?.trim()
   const gitDir = pointer ? resolve(task, pointer) : join(task, '.git')

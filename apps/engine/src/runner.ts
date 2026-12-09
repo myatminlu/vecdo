@@ -60,6 +60,7 @@ import {
 import { hideSecrets, withoutSecrets } from './masking.ts'
 import type { Secrets } from './secrets.ts'
 import { sharedFolder } from './shared-folders.ts'
+import type { Dialect } from './shell.ts'
 import type { Skills } from './skills.ts'
 import type { Store } from './store.ts'
 import { gitCommonDir, type TaskFolder, type Trees, type Workspaces } from './workspaces.ts'
@@ -347,8 +348,8 @@ export class Runner {
           : this.#decisions.allowTool(turn, `Use ${tool} of ${server}`, toolDetail(args)),
       log: (line: string) => void log.write(`${line}\n`),
       ask: (question: Question) => this.#decisions.ask(turn, question),
-      permit: (command: string, folder?: string, about?: string | null) =>
-        this.#decisions.permit(turn, command, paths, folder, about, mode),
+      permit: (command: string, folder?: string, about?: string | null, shell?: Dialect) =>
+        this.#decisions.permit(turn, command, paths, folder, about, mode, shell),
     }
     const running: Running = {
       ...{ run: null, worker: null, messages: [], stoppedBy: null },
@@ -1183,7 +1184,7 @@ export class Runner {
           input.log(line)
         },
         ask: (question) => wait(input.ask(question)),
-        permit: (command, folder, about) => wait<Permission>(input.permit(command, folder, about)),
+        permit: (command, folder, about, shell) => wait<Permission>(input.permit(command, folder, about, shell)),
       })
       running.worker = running.run
       for await (const event of running.run.events) {

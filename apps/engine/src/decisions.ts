@@ -14,7 +14,7 @@ import type { Permission, Question } from './adapter.ts'
 import type { Decider } from './decider.ts'
 import { onlyReports } from './instructions.ts'
 import { type Concern, concernsOf } from './policy.ts'
-import { callsIn, withoutShell } from './shell.ts'
+import { callsIn, type Dialect, dialectOf, withoutShell } from './shell.ts'
 
 /** The answers that bypass all permissions of a task, also the one of older versions. */
 const BYPASS_ANSWERS = new Set<string>([PERMISSION.everything, 'Allow everything in this task'])
@@ -139,8 +139,9 @@ export class Decisions {
     folder?: string,
     about: string | null = null,
     run: 'report' | 'code' | null = null,
+    shell: Dialect = 'sh',
   ): Promise<Permission> {
-    const concerns = concernsOf(command, workspace, folder)
+    const concerns = concernsOf(command, workspace, folder, 0, shell)
     const [first] = concerns
     if (run === 'report' && first) {
       return { allowed: false, message: onlyReports(first.title.replace(/\?$/, '').toLowerCase()) }
@@ -156,7 +157,10 @@ export class Decisions {
     }
     const detail = withoutShell(command)
     // A refusal holds up the whole line, also the harmless parts that the agent still needs.
-    const others = callsIn(detail).length > 1 ? ' Nothing of this command has run. Run its other parts without it.' : ''
+    const others =
+      callsIn(detail, dialectOf(command, shell)).length > 1
+        ? ' Nothing of this command has run. Run its other parts without it.'
+        : ''
     // The same question, not everything of its kind: allowing a push does not allow merging a pull request.
     const isSame = (earlier: Decision) => earlier.category === concern.category && earlier.title === concern.title
     const { category, title, rule = detail } = concern

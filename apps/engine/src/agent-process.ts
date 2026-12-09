@@ -2,7 +2,7 @@ import { type ChildProcessWithoutNullStreams, execFile, spawn } from 'node:child
 import { accessSync, constants } from 'node:fs'
 import type { Socket } from 'node:net'
 import { homedir } from 'node:os'
-import { delimiter, join } from 'node:path'
+import { delimiter, isAbsolute, join } from 'node:path'
 import { createInterface } from 'node:readline'
 import { RequestError } from '@vecdo/protocol'
 import { isWindows, killTree } from './platform.ts'
@@ -120,10 +120,11 @@ export function cleanEnv(extra: Record<string, string>): Record<string, string |
 export async function detectCli(
   name: string,
   chosen: string | null = null,
+  places: string[] = [],
 ): Promise<{ path: string; version: string | null } | null> {
   let path: string
   try {
-    path = findCli(name, chosen)
+    path = findCli(name, chosen, places)
   } catch {
     return null
   }
@@ -134,10 +135,12 @@ export async function detectCli(
 }
 
 /**
- * Finds an installed CLI, also when the app was not started from a terminal and `PATH` is short. A program that the user
- * has chosen is used as it is. When it is gone, nothing else is used in its place.
+ * Finds an installed CLI, also when the app was not started from a terminal and `PATH` is short, and in `places`, where
+ * the installer of the CLI puts it. A program that the user has chosen is used as it is. When it is gone, nothing else
+ * is used in its place. Only whole folders count, so that a program of the same name in the folder of a project never
+ * runs instead. On Windows the program is the .exe, because Node.js cannot start the .cmd of npm by itself.
  */
-export function findCli(name: string, chosen: string | null = null): string {
+export function findCli(name: string, chosen: string | null = null, places: string[] = []): string {
   if (chosen) {
     try {
       accessSync(chosen, constants.X_OK)
@@ -148,12 +151,12 @@ export function findCli(name: string, chosen: string | null = null): string {
   }
   const folders = [
     ...(process.env.PATH ?? '').split(delimiter),
-    join(homedir(), '.local/bin'),
-    '/opt/homebrew/bin',
-    '/usr/local/bin',
-  ]
+    join(homedir(), '.local', 'bin'),
+    ...(isWindows ? [] : ['/opt/homebrew/bin', '/usr/local/bin']),
+    ...places,
+  ].filter((folder) => isAbsolute(folder))
   for (const folder of folders) {
-    const file = join(folder, name)
+    const file = join(folder, isWindows ? `${name}.exe` : name)
     try {
       accessSync(file, constants.X_OK)
       return file
