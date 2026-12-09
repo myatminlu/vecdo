@@ -2,12 +2,10 @@ import type { EngineClient } from '@vecdo/client'
 import type { Account, Project } from '@vecdo/protocol'
 import { useRef, useState } from 'react'
 import iconDisclosure from '../assets/icon-disclosure.svg'
-import iconFolder from '../assets/icon-folder.svg'
 import iconMore from '../assets/icon-more.svg'
-import iconRepository from '../assets/icon-repository.svg'
 import { bridge } from '../engine.ts'
 import { Menu, type MenuRow } from '../parts/Menu.tsx'
-import { Button, Icon, Tile } from '../parts/parts.tsx'
+import { Button, Icon, projectIcon, Tile } from '../parts/parts.tsx'
 import type { Task } from '../shell/plan.ts'
 import { timeOfDay } from '../task/transcript.ts'
 import { ConnectGit } from './ConnectGit.tsx'
@@ -65,7 +63,7 @@ export function ProjectHome({
     <div className={styles.page}>
       <div className={styles.content}>
         <div className={styles.top}>
-          <Icon src={project.git ? iconRepository : iconFolder} size={20} />
+          <Icon src={projectIcon(project)} size={20} />
           <h1 className={styles.title}>{project.name}</h1>
           <span className={styles.space} />
           <button
@@ -84,7 +82,9 @@ export function ProjectHome({
           <Button onClick={onNew}>New conversation</Button>
         </div>
         <p className={styles.path} title={[project.path, ...project.repositories].join('\n')}>
-          {[project.path, ...project.repositories].map(shortPath).join(' · ')}
+          {project.computer
+            ? 'Chats about anything and about this computer, without a folder'
+            : [project.path, ...project.repositories].map(shortPath).join(' · ')}
           {project.access === 'full' && ' · Full access'}
           {project.hiddenAt !== null && ' · Hidden from the sidebar'}
         </p>

@@ -41,8 +41,8 @@ function input(changes: Partial<UsageInput>): UsageInput {
     ...{ edges: [0, 24 * HOUR], now: 48 * HOUR, only: null },
     accounts: new Map([login('main'), login('work'), login('codex', 'codex'), key('console')].map((a) => [a.id, a])),
     projects: new Map([
-      ['shop', { name: 'shop-web', git: true }],
-      ['docs', { name: 'docs', git: false }],
+      ['shop', { name: 'shop-web', git: true, computer: false }],
+      ['docs', { name: 'docs', git: false, computer: false }],
     ]),
     tasks: new Map([
       ['task', 'Coupon codes'],

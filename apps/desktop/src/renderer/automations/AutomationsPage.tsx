@@ -1,4 +1,4 @@
-import { type Automation, type AutomationRun, scheduleWords } from '@vecdo/protocol'
+import { type Automation, type AutomationRun, triggerWords } from '@vecdo/protocol'
 import { useEffect, useState } from 'react'
 import iconArrowUp from '../assets/icon-arrow-up.svg'
 import iconClock from '../assets/icon-clock.svg'
@@ -11,7 +11,7 @@ import { TaskMark } from '../parts/TaskMark.tsx'
 import { useRowMenu } from '../parts/useRowMenu.tsx'
 import type { EngineData, EngineState } from '../state/engine-state.ts'
 import styles from './AutomationsPage.module.css'
-import { modeName, nextWords, type RunState, runState, runsByDay, runTime } from './plan.ts'
+import { modeName, newsWords, nextWords, type RunState, runState, runsByDay, runTime } from './plan.ts'
 import { Recipes } from './Recipes.tsx'
 
 const messageOf = (error: unknown) => (error instanceof Error ? error.message : String(error))
@@ -112,7 +112,7 @@ export function AutomationsPage({
               <Button onClick={() => onNew(null)}>New automation</Button>
             </div>
             <p className={styles.intro}>
-              Tasks that Vecdo starts by itself at the times you set. Each run is a new task.
+              Tasks that Vecdo starts by itself, at the times you set or when something happens. Each run is a new task.
             </p>
           </>
         )}
@@ -164,8 +164,8 @@ export function AutomationsPage({
                       <span className={styles.rowText}>
                         <span className={styles.rowName}>{automation.name}</span>
                         <span className={styles.rowDetail}>
-                          {scheduleWords(automation.schedule)} · {projectOf(automation)?.name ?? 'Removed project'} ·{' '}
-                          {modeName(automation.mode)}
+                          {triggerWords(automation.trigger, automation.schedule)} ·{' '}
+                          {projectOf(automation)?.name ?? 'Removed project'} · {modeName(automation.mode)}
                         </span>
                       </span>
                       <span className={styles.rowSide}>
@@ -216,7 +216,10 @@ export function AutomationsPage({
                       onClick={() => workspace && onOpen(workspace.id)}
                     >
                       <RunMark state={how} />
-                      <span className={run.nothing ? styles.whatQuiet : styles.what}>{run.automation.name}</span>
+                      <span className={run.nothing ? styles.whatQuiet : styles.what}>
+                        {run.automation.name}
+                        {run.news.length > 0 && <span className={styles.news}> · {newsWords(run.news)}</span>}
+                      </span>
                       <span className={stateClass(how)}>{words}</span>
                       {/* The branch of a run that found nothing new went with it. */}
                       <span className={styles.branch}>{run.nothing ? '' : (workspace?.branch ?? '')}</span>

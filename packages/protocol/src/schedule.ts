@@ -1,6 +1,8 @@
+import type { AutomationTrigger, GithubEvent } from './index.ts'
+
 // The times of an automation: days of the week and times of the day, in the time of the computer that runs the engine,
-// as the owner decided on 2026-12-09 (1A: only a schedule starts an automation). Plain functions, so that the engine runs
-// it and every client shows the same next time.
+// as the owner decided on 2026-12-09, and since their second answer (1B) also what happens that starts one instead. Plain
+// functions, so that the engine runs it and every client shows the same next time and the same words.
 
 /** Days of the week, 0 = Sunday to 6 = Saturday, like `Date.getDay`, and times of the day, "HH:MM" in 24 hours. */
 export interface ScheduleTimes {
@@ -91,4 +93,28 @@ export function daysWords(days: readonly number[]): string {
 export function scheduleWords({ days, times }: ScheduleTimes): string {
   const sorted = [...new Set(times)].toSorted((a, b) => minuteOf(a) - minuteOf(b))
   return `${daysWords(days)} at ${list(sorted.map(timeWords))}`
+}
+
+/** What happens in GitHub, in the words of the editor and the lists: "When …". */
+export const GITHUB_EVENT_WORDS: Record<GithubEvent, string> = {
+  checkFailed: 'a check fails',
+  reviewRequested: 'someone asks me to review a pull request',
+  myPullRequests: 'a review, a comment or a check lands on my pull request',
+  issueLabeled: 'an issue gets a label',
+  issueOpened: 'an issue is opened',
+}
+
+/**
+ * What starts an automation, like "Every weekday at 9:00 am", "When a check fails on main in GitHub" or "When files
+ * change in Invoices".
+ */
+export function triggerWords(trigger: AutomationTrigger, schedule: ScheduleTimes): string {
+  if (trigger.kind === 'schedule') return scheduleWords(schedule)
+  if (trigger.kind === 'folder') {
+    const name = trigger.path?.split(/[/\\]/).filter(Boolean).at(-1)
+    return `When files change in ${name ?? 'its folder'}`
+  }
+  if (trigger.event === 'checkFailed') return `When a check fails on ${trigger.branch ?? 'the main branch'} in GitHub`
+  if (trigger.event === 'issueLabeled') return `When an issue gets the label "${trigger.label ?? ''}" in GitHub`
+  return `When ${GITHUB_EVENT_WORDS[trigger.event]} in GitHub`
 }
