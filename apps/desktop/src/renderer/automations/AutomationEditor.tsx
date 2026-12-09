@@ -165,7 +165,7 @@ export function AutomationEditor({
           key: 'computer',
           icon: iconComputer,
           name: 'This computer',
-          detail: 'For work without code',
+          detail: 'No folder',
           selected: form.computer || (computer !== null && computer.id === project?.id),
           onPick: () =>
             setForm({
