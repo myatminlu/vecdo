@@ -39,6 +39,8 @@
 }
 
 .rows {
+  composes: scrollFade from "../fade.module.css";
+  --fade-size: 24px;
   min-height: 0;
   overflow-y: auto;
 }

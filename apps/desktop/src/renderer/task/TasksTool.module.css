@@ -1,5 +1,6 @@
 /* The tab Tasks of the tool panel in a main chat. */
 .tool {
+  composes: scrollFade from "../fade.module.css";
   flex: 1;
   min-height: 0;
   display: flex;
