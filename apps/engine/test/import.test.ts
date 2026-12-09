@@ -255,9 +255,11 @@ test('a thread of Codex goes on as a task', async () => {
   expect(textOf(events)).toMatch(/^the old thread\|\(This conversation started in .*Go on$/s)
 })
 
-notOnWindowsYet('a chat whose login is not an account yet says how to add it', async () => {
+test('a chat whose login is not an account yet says how to add it', async () => {
   const home = temporaryFolder()
-  vi.stubEnv('HOME', home) // the CLIs' own folders are below it
+  // The CLIs' own folders are below it. USERPROFILE is the home folder on Windows.
+  vi.stubEnv('HOME', home)
+  vi.stubEnv('USERPROFILE', home)
   onTestFinished(() => void vi.unstubAllEnvs())
   const { client } = await setup({ defaultLogins: true })
   const shop = temporaryRepository()

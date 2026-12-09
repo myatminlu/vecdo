@@ -15,7 +15,6 @@ import {
   ended,
   isEnd,
   newChat,
-  notOnWindowsYet,
   temporaryFolder,
 } from './helpers.ts'
 
@@ -169,7 +168,7 @@ test('requests with bad input are refused', async () => {
   await expect(client.request('toString' as never, {} as never)).rejects.toMatchObject({ code: 'invalid' })
 })
 
-notOnWindowsYet('only clients with the token and the same protocol get in', async () => {
+test('only clients with the token and the same protocol get in', async () => {
   const { engine, dataDir } = await setup()
   await expect(EngineClient.connect({ url: engine.url, token: 'guess' })).rejects.toMatchObject({
     code: 'unauthorized',
@@ -184,8 +183,11 @@ notOnWindowsYet('only clients with the token and the same protocol get in', asyn
       params: { token: engine.token, protocol: PROTOCOL_VERSION + 1 },
     }),
   ).toMatchObject({ code: 'protocol_mismatch' })
-  expect(statSync(join(dataDir, 'engine.json')).mode & 0o777).toBe(0o600)
-  expect(statSync(dataDir).mode & 0o777).toBe(0o700)
+  // Windows has no such modes: the folder of the user keeps others out there.
+  if (process.platform !== 'win32') {
+    expect(statSync(join(dataDir, 'engine.json')).mode & 0o777).toBe(0o600)
+    expect(statSync(dataDir).mode & 0o777).toBe(0o700)
+  }
 })
 
 /** Sends one raw message and resolves with the answer once the engine has closed the connection. */

@@ -134,7 +134,9 @@ const methods = {
         setTimeout(() => say({ method: 'turn/completed', params: { turn: { id, status: 'completed' } } }), 150)
       } else if (request.startsWith('The answer to your question')) answerWith(`new turn: ${request}`)
       else if (request.startsWith('pictures')) {
-        const pictures = input.filter((item) => item.type === 'localImage').map((item) => item.path.split('/').at(-1))
+        const pictures = input
+          .filter((item) => item.type === 'localImage')
+          .map((item) => item.path.split(/[\\/]/).at(-1))
         answerWith(`pictures: ${pictures.join(', ')}`)
       } else if (request === 'question while working') {
         onSteer = () => answerWith(`while working: ${steered.join()}`)
@@ -209,7 +211,7 @@ const methods = {
       } else if (request === 'skills') {
         const off = settings.find((setting) => setting.startsWith('skills.config='))
         answerWith(
-          `off: ${[...(off ?? '').matchAll(/path="([^"]+)", enabled=false/g)].map(([, path]) => path.split('/').at(-2)).join(',')}`,
+          `off: ${[...(off ?? '').matchAll(/path="([^"]+)", enabled=false/g)].map(([, path]) => path.split(/[\\/]+/).at(-2)).join(',')}`,
         )
       } else if (request === 'change files') askUs('item/fileChange/requestApproval', {}, (a) => answerWith(a.decision))
       else if (request === 'effort') answerWith(effort ?? 'none')

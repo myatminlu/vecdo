@@ -1694,7 +1694,10 @@ async function changeable(folder: string): Promise<void> {
     throw new RequestError('invalid', `${folder} has no git, so a task cannot change it. Agents can still read it.`)
   }
   if (real(top) !== real(folder)) {
-    throw new RequestError('invalid', `${folder} is inside the repository ${top}. Add that one as another repository.`)
+    throw new RequestError(
+      'invalid',
+      `${folder} is inside the repository ${real(top)}. Add that one as another repository.`,
+    )
   }
   await git(folder, 'rev-parse', '--verify', 'HEAD').catch(() => {
     throw new RequestError('invalid', `${folder} has no commit yet, so a task cannot have a branch of it.`)
@@ -1754,7 +1757,7 @@ async function initGit(project: Project): Promise<void> {
   if (top !== null && real(top) !== project.path) {
     throw new RequestError(
       'invalid',
-      `${project.path} is inside the repository ${top}. Add that one as a project instead.`,
+      `${project.path} is inside the repository ${real(top)}. Add that one as a project instead.`,
     )
   }
   if (top === null) await git(project.path, 'init', '--quiet')

@@ -9,15 +9,7 @@ import type { AgentAdapter, TurnInput } from '../src/adapter.ts'
 import { echoAdapter } from '../src/adapters/echo.ts'
 import { startEngine } from '../src/engine.ts'
 import { askedAbout } from '../src/instructions.ts'
-import {
-  addAccount,
-  collect,
-  connect,
-  ended,
-  notOnWindowsYet,
-  temporaryFolder,
-  temporaryRepository,
-} from './helpers.ts'
+import { addAccount, collect, connect, ended, temporaryFolder, temporaryRepository } from './helpers.ts'
 
 type Script = (input: TurnInput, stopped: Promise<void>) => AsyncGenerator<AgentEvent>
 
@@ -119,7 +111,7 @@ test('the notes are in the workspace, and never in a commit', async () => {
   expect(real(first.workspace, 'task')).not.toBe(real(second.workspace, 'task'))
 })
 
-notOnWindowsYet('a project that uses the place of the notes itself keeps it', async () => {
+test('a project that uses the place of the notes itself keeps it', async () => {
   const repository = temporaryRepository()
   mkdirSync(join(repository, '.context/task'), { recursive: true })
   writeFileSync(join(repository, '.context/task/own.md'), 'mine')
@@ -129,7 +121,7 @@ notOnWindowsYet('a project that uses the place of the notes itself keeps it', as
   const { workspace, say } = await task('Login')
   const { input } = await say('Fix the login')
   expect(readFileSync(join(workspace.path, '.context/task/own.md'), 'utf8')).toBe('mine')
-  const path = /- (\/.+)\/brief\.md/.exec(input.instructions)?.[1] ?? ''
+  const path = /- (.+)[\\/]brief\.md/.exec(input.instructions)?.[1] ?? ''
   expect(path).toContain(join(dataDir, 'context'))
   expect(readFileSync(join(path, 'brief.md'), 'utf8')).toContain('Fix the login')
 })

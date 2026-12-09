@@ -1,20 +1,12 @@
 import { execFileSync } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
 import { existsSync, mkdirSync, utimesSync, writeFileSync } from 'node:fs'
-import { join } from 'node:path'
+import { join, relative, sep } from 'node:path'
 import { expect, onTestFinished, test, vi } from 'vitest'
 import { echoAdapter } from '../src/adapters/echo.ts'
 import { startEngine } from '../src/engine.ts'
 import { builtIn } from '../src/storage.ts'
-import {
-  addAccount,
-  collect,
-  connect,
-  ended,
-  notOnWindowsYet,
-  temporaryFolder,
-  temporaryRepository,
-} from './helpers.ts'
+import { addAccount, collect, connect, ended, temporaryFolder, temporaryRepository } from './helpers.ts'
 
 // The page of the storage: what Vecdo's own folder takes, by project and task, and freeing it without losing work.
 
@@ -55,44 +47,38 @@ async function setup(options: { unusedMs?: number } = {}) {
   return { dataDir, client, project, task, say }
 }
 
-notOnWindowsYet(
-  'it measures each task with what an install or a build makes again, and frees that without touching the code',
-  async () => {
-    const { client, project, task, say } = await setup()
-    const { workspace, chat, events } = await task('Shop')
-    await say(chat.id, 'Hello')
-    await ended(events)
-    big(join(workspace.path, 'node_modules', 'react', 'index.js'), 300)
-    big(join(workspace.path, 'apps', 'web', 'node_modules', 'next', 'index.js'), 200)
-    big(join(workspace.path, 'dist', 'app.js'), 100)
-    big(join(workspace.path, 'src', 'app.ts'), 50)
-    // The repository has a folder named build: it is code, not something built.
-    expect((await builtIn(workspace.path)).map((path) => path.slice(workspace.path.length + 1)).sort()).toEqual([
-      'apps/web/node_modules',
-      'dist',
-      'node_modules',
-    ])
+test('it measures each task with what an install or a build makes again, and frees that without touching the code', async () => {
+  const { client, project, task, say } = await setup()
+  const { workspace, chat, events } = await task('Shop')
+  await say(chat.id, 'Hello')
+  await ended(events)
+  big(join(workspace.path, 'node_modules', 'react', 'index.js'), 300)
+  big(join(workspace.path, 'apps', 'web', 'node_modules', 'next', 'index.js'), 200)
+  big(join(workspace.path, 'dist', 'app.js'), 100)
+  big(join(workspace.path, 'src', 'app.ts'), 50)
+  // The repository has a folder named build: it is code, not something built.
+  const inTask = (path: string) => relative(workspace.path, path).split(sep).join('/')
+  expect((await builtIn(workspace.path)).map(inTask).sort()).toEqual(['apps/web/node_modules', 'dist', 'node_modules'])
 
-    const measured = await client.request('storage.get', {})
-    const [shop] = measured.projects
-    expect(shop?.projectId).toBe(project.id)
-    const [own] = shop?.tasks ?? []
-    expect(own).toMatchObject({ workspaceId: workspace.id, busy: false })
-    expect(own?.built).toBeGreaterThanOrEqual(600 * 1024)
-    expect(own?.bytes).toBeGreaterThan(own?.built ?? 0)
-    expect(shop?.backups).toBeGreaterThan(0)
-    expect(measured.bytes).toBeGreaterThanOrEqual(own?.bytes ?? 0)
-    expect(measured.free).toBeGreaterThan(0)
+  const measured = await client.request('storage.get', {})
+  const [shop] = measured.projects
+  expect(shop?.projectId).toBe(project.id)
+  const [own] = shop?.tasks ?? []
+  expect(own).toMatchObject({ workspaceId: workspace.id, busy: false })
+  expect(own?.built).toBeGreaterThanOrEqual(600 * 1024)
+  expect(own?.bytes).toBeGreaterThan(own?.built ?? 0)
+  expect(shop?.backups).toBeGreaterThan(0)
+  expect(measured.bytes).toBeGreaterThanOrEqual(own?.bytes ?? 0)
+  expect(measured.free).toBeGreaterThan(0)
 
-    const { freed } = await client.request('storage.clean', { what: 'built' })
-    expect(freed).toBeGreaterThanOrEqual(600 * 1024)
-    expect(existsSync(join(workspace.path, 'node_modules'))).toBe(false)
-    expect(existsSync(join(workspace.path, 'apps', 'web', 'node_modules'))).toBe(false)
-    expect(existsSync(join(workspace.path, 'dist'))).toBe(false)
-    expect(existsSync(join(workspace.path, 'src', 'app.ts'))).toBe(true)
-    expect(existsSync(join(workspace.path, 'build', 'script.sh'))).toBe(true)
-  },
-)
+  const { freed } = await client.request('storage.clean', { what: 'built' })
+  expect(freed).toBeGreaterThanOrEqual(600 * 1024)
+  expect(existsSync(join(workspace.path, 'node_modules'))).toBe(false)
+  expect(existsSync(join(workspace.path, 'apps', 'web', 'node_modules'))).toBe(false)
+  expect(existsSync(join(workspace.path, 'dist'))).toBe(false)
+  expect(existsSync(join(workspace.path, 'src', 'app.ts'))).toBe(true)
+  expect(existsSync(join(workspace.path, 'build', 'script.sh'))).toBe(true)
+})
 
 test('a task that works or waits keeps its folder as it is', async () => {
   const { client, task, say } = await setup()

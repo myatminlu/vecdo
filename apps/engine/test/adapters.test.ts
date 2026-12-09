@@ -27,7 +27,6 @@ import {
   isAlive,
   memorySecrets,
   newChat,
-  notOnWindowsYet,
   temporaryFolder,
   textOf,
 } from './helpers.ts'
@@ -104,19 +103,16 @@ test.each([
   expect((await say(one, 'hub')).text).toBe(tools)
 })
 
-notOnWindowsYet(
-  'codex: the skills in the folder of the account are off, because the other accounts do not have them',
-  async () => {
-    const { account, folder, say } = await setup()
-    const one = await account('codex', 'one')
-    for (const name of ['own', '.system/built-in']) {
-      mkdirSync(join(folder, 'codex-one/skills', name), { recursive: true })
-      writeFileSync(join(folder, 'codex-one/skills', name, 'SKILL.md'), `---\nname: ${name}\n---\n`)
-    }
-    expect((await say(one, 'skills')).text).toBe('off: own')
-    expect((await say(await account('codex', 'two'), 'skills')).text).toBe('off: ')
-  },
-)
+test('codex: the skills in the folder of the account are off, because the other accounts do not have them', async () => {
+  const { account, folder, say } = await setup()
+  const one = await account('codex', 'one')
+  for (const name of ['own', '.system/built-in']) {
+    mkdirSync(join(folder, 'codex-one/skills', name), { recursive: true })
+    writeFileSync(join(folder, 'codex-one/skills', name, 'SKILL.md'), `---\nname: ${name}\n---\n`)
+  }
+  expect((await say(one, 'skills')).text).toBe('off: own')
+  expect((await say(await account('codex', 'two'), 'skills')).text).toBe('off: ')
+})
 
 test.each(['claude', 'antigravity'] as const)('%s: the skills of the user and of the project', async (family) => {
   const { account, workspace, say } = await setup()
@@ -755,7 +751,7 @@ const textStart = stream({ type: 'content_block_start', index: 0, content_block:
 const textDelta = (text: string, parent: string | null = null) =>
   stream({ type: 'content_block_delta', index: 0, delta: { type: 'text_delta', text } }, parent)
 
-notOnWindowsYet('claude: tools, text and the end of a turn', () => {
+test('claude: tools, text and the end of a turn', () => {
   const events = parseAll(claudeParser('/work'), [
     { type: 'system', subtype: 'init', session_id: 's1', model: 'claude-haiku-5-5' },
     { type: 'system', subtype: 'status', status: 'requesting' },
@@ -783,7 +779,7 @@ notOnWindowsYet('claude: tools, text and the end of a turn', () => {
     { type: 'session.started', nativeSessionId: 's1' },
     { type: 'text.delta', text: 'I will ' },
     { type: 'text.delta', text: 'look.' },
-    { type: 'tool.started', id: 't1', kind: 'edit', title: 'src/a.txt' },
+    { type: 'tool.started', id: 't1', kind: 'edit', title: join('src', 'a.txt') },
     { type: 'tool.finished', id: 't1', ok: true },
     { type: 'tool.started', id: 't2', kind: 'command', title: 'ls missing' },
     { type: 'tool.finished', id: 't2', ok: false },
@@ -835,7 +831,7 @@ test('claude: lines that are not JSON are skipped', () => {
   expect(claudeParser('/work')('[claude-code:unrecognized_model] {"model":')).toEqual([])
 })
 
-notOnWindowsYet('codex: tools, text and the end of a turn', () => {
+test('codex: tools, text and the end of a turn', () => {
   const item = (phase: 'started' | 'completed', value: object) => ({ method: `item/${phase}`, params: { item: value } })
   const command = { type: 'commandExecution', id: 'c1', command: "/bin/zsh -lc 'ls missing.txt'" }
   const actions = { commandActions: [{ type: 'listFiles', command: 'ls missing.txt' }] }
@@ -863,7 +859,7 @@ notOnWindowsYet('codex: tools, text and the end of a turn', () => {
     { type: 'text.delta', text: 'I’ll run it.' },
     { type: 'tool.started', id: 'c1', kind: 'command', title: 'ls missing.txt' },
     { type: 'tool.finished', id: 'c1', ok: false },
-    { type: 'tool.started', id: 'e1', kind: 'edit', title: 'src/a.ts, b.ts' },
+    { type: 'tool.started', id: 'e1', kind: 'edit', title: `${join('src', 'a.ts')}, b.ts` },
     { type: 'tool.finished', id: 'e1', ok: true },
     { type: 'text.delta', text: '\n\nDone.' },
     { type: 'turn.finished' },

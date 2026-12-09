@@ -29,6 +29,8 @@ export function temporaryRepository(): string {
   git('init', '--quiet', '--initial-branch=main')
   git('config', 'user.name', 'Test')
   git('config', 'user.email', 'test@example.com')
+  // The files as written, also where git is set to change line ends, like Git for Windows by default.
+  git('config', 'core.autocrlf', 'false')
   git('add', '-A')
   git('commit', '--quiet', '-m', 'First')
   return folder
