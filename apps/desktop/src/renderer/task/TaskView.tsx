@@ -21,7 +21,7 @@ import { type Outgoing, outgoing, shifted, wordsOnly } from '../composer/chips.t
 import { type Choice, type Picked, pickedOf, resolvePicked, startChoice } from '../composer/choice.ts'
 import { type Command, ownCommand } from '../composer/commands.ts'
 import { useDraft } from '../composer/drafts.ts'
-import { focusComposer } from '../composer/MessageEditor.tsx'
+import { focusComposer, hasWords } from '../composer/MessageEditor.tsx'
 import { useMentions } from '../composer/useMentions.ts'
 import { runOfDecision } from '../decider/plan.ts'
 import type { Rate } from '../decider/Rating.tsx'
@@ -306,8 +306,7 @@ export function TaskView({
       const shortcut = shortcutOf(event, mac)
       if (shortcut === 'latest') {
         // In a field with words, ⌘↓ goes to the end of the words, as everywhere else.
-        const field = document.activeElement
-        if ((field instanceof HTMLTextAreaElement || field instanceof HTMLInputElement) && field.value) return
+        if (hasWords(document.activeElement)) return
         event.preventDefault()
         return keys.current.latest()
       }

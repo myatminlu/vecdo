@@ -43,7 +43,7 @@ import { type Choice, pickModel, shownModels } from './choice.ts'
 import type { ChipLook, ChipShown } from './editor.ts'
 import { rememberedEffort } from './efforts.ts'
 import { LimitsMenu } from './LimitsMenu.tsx'
-import { type Added, type EditorHandle, MessageEditor, type Range } from './MessageEditor.tsx'
+import { type Added, composing, type EditorHandle, MessageEditor, type Range } from './MessageEditor.tsx'
 import { ModelMenu } from './ModelMenu.tsx'
 import { inserted, type Suggestion, typedAt } from './mentions.ts'
 import type { Mentions } from './useMentions.ts'
@@ -448,7 +448,7 @@ export function Composer({
 
   // While the agent works, a message goes to it, and it takes it in at its next step.
   const keys = (event: KeyboardEvent<HTMLDivElement>) => {
-    if (showing && !event.nativeEvent.isComposing) {
+    if (showing && !composing(event)) {
       if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
         event.preventDefault()
         const step = event.key === 'ArrowDown' ? 1 : -1
@@ -467,7 +467,7 @@ export function Composer({
         return
       }
     }
-    if (event.key !== 'Enter' || event.shiftKey || event.nativeEvent.isComposing) return
+    if (event.key !== 'Enter' || event.shiftKey || composing(event)) return
     event.preventDefault()
     onSend()
   }

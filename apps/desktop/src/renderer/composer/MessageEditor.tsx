@@ -37,6 +37,21 @@ export function focusComposer(end = true): void {
   else selectEnd(box)
 }
 
+/**
+ * Whether a key is part of writing with an input method, like one for Burmese or Japanese: Enter then only ends the word
+ * that is being written. Some keyboards say so only with the code 229.
+ */
+export function composing(event: KeyboardEvent<HTMLElement>): boolean {
+  return event.nativeEvent.isComposing || event.keyCode === 229
+}
+
+/** Whether the field that has the focus has words in it, where keys like ⌘↓ move in the words and not the screen. */
+export function hasWords(field: Element | null): boolean {
+  if (field instanceof HTMLTextAreaElement || field instanceof HTMLInputElement) return field.value !== ''
+  // The box of the composer says when it is empty; a chip alone is something in it too.
+  return field instanceof HTMLElement && field.isContentEditable && !field.hasAttribute('data-empty')
+}
+
 /** A range of the flat text of the message, where a chip is one letter. */
 export interface Range {
   from: number
@@ -255,7 +270,7 @@ export function MessageEditor({
       onInput={read}
       onKeyDown={(event) => {
         onKeyDown(event)
-        if (event.defaultPrevented || event.nativeEvent.isComposing) return
+        if (event.defaultPrevented || composing(event)) return
         if (event.key === 'Enter' && event.shiftKey) {
           event.preventDefault()
           document.execCommand('insertLineBreak')

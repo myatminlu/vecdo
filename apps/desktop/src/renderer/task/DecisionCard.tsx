@@ -6,6 +6,7 @@ import iconChevronRight from '../assets/icon-chevron-right-12.svg'
 import iconNext from '../assets/icon-next.svg'
 import iconPrevious from '../assets/icon-previous.svg'
 import iconShield from '../assets/icon-shield.svg'
+import { composing } from '../composer/MessageEditor.tsx'
 import { DeciderAdvice } from '../decider/DeciderAnswer.tsx'
 import { Button, Icon } from '../parts/parts.tsx'
 import styles from './DecisionCard.module.css'
@@ -262,7 +263,7 @@ function OwnAnswer({ hint, onAnswer }: { hint: string; onAnswer: (answer: string
         value={words}
         onChange={(event) => setWords(event.target.value)}
         onKeyDown={(event) => {
-          if (event.key !== 'Enter' || event.shiftKey || event.nativeEvent.isComposing) return
+          if (event.key !== 'Enter' || event.shiftKey || composing(event)) return
           event.preventDefault()
           send()
         }}
