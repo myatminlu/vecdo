@@ -3,6 +3,7 @@ import {
   type ArtifactKind,
   type Attachment,
   type ChatEvent,
+  type DeciderMerge,
   goesOnAt,
   type Job,
   type SharedFolder,
@@ -75,6 +76,11 @@ export type Block =
   | { type: 'worked'; key: string; ms: number; review?: 'fixed' | 'open' }
   /** A page that the agent showed, which opens beside the chat. */
   | { type: 'artifact'; key: string; name: string; title: string; kind: ArtifactKind }
+  /**
+   * A merge that the Decider decided, where it began, with how it is now: the engine verifies it, and merges only when
+   * everything is green.
+   */
+  | { type: 'merge'; key: string; runId: string; merge: DeciderMerge }
   /**
    * A file that the agent showed, like a screenshot of the app it tested, a video or a PDF, with the whole path of its
    * original, `null` in chats from before Vecdo kept it.
@@ -214,6 +220,13 @@ export function transcript(events: ChatEvent[]): Block[] {
       case 'artifact':
         blocks.push({ type: 'artifact', key, name: event.name, title: event.title, kind: event.kind })
         break
+      case 'merge': {
+        // One card for each merge, where it began, which shows how it is now.
+        const card = blocks.find((block) => block.type === 'merge' && block.runId === event.runId)
+        if (card?.type === 'merge') card.merge = event.merge
+        else blocks.push({ type: 'merge', key, runId: event.runId, merge: event.merge })
+        break
+      }
       case 'file.shown':
         blocks.push({ type: 'file', key, file: event.file, title: event.title, from: event.from ?? null })
         break

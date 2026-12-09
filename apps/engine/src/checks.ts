@@ -1,4 +1,4 @@
-import { spawn } from 'node:child_process'
+import { execFile, spawn } from 'node:child_process'
 import { existsSync, readFileSync } from 'node:fs'
 import { basename, join } from 'node:path'
 import type { Check } from '@vecdo/protocol'
@@ -133,6 +133,7 @@ export function runCheck(
   guard: Guard,
   writable: string[],
   signal: AbortSignal,
+  timeoutMs = TIMEOUT_MS,
 ): Promise<CheckResult> {
   const started = Date.now()
   const shell = shellStart(guard(inShell(command), writable))
@@ -165,9 +166,9 @@ export function runCheck(
   }
   let why = ''
   const timer = setTimeout(() => {
-    why = `\nStopped after ${TIMEOUT_MS / 60_000} minutes.`
+    why = `\nStopped after ${timeoutMs / 60_000} minutes.`
     kill()
-  }, TIMEOUT_MS)
+  }, timeoutMs)
   const onAbort = () => {
     why = '\nStopped.'
     kill()
@@ -220,4 +221,13 @@ function read(file: string): string {
   } catch {
     return ''
   }
+}
+
+/** Whether Docker runs on this computer, which a CI in a container needs. */
+export function dockerRuns(): Promise<boolean> {
+  return new Promise((resolve) => {
+    execFile('docker', ['info', '--format', '{{.ServerVersion}}'], { timeout: 20_000, env: cleanEnv({}) }, (error) =>
+      resolve(error === null),
+    )
+  })
 }
