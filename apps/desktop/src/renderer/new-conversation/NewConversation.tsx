@@ -1,6 +1,6 @@
 import { createTask } from '@vecdo/client'
 import { type Account, ago, EFFORT_NAMES, type GithubRepo, type Project, type ProjectBranch } from '@vecdo/protocol'
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { isLow } from '../accounts/plan.ts'
 import { Mark } from '../appearance/Brand.tsx'
 import iconBranch from '../assets/icon-branch.svg'
@@ -11,12 +11,12 @@ import iconFolderOpen from '../assets/icon-folder-open.svg'
 import iconFolderPlus from '../assets/icon-folder-plus.svg'
 import iconPlus from '../assets/icon-plus-14.svg'
 import iconRepository from '../assets/icon-repository.svg'
-import { type Draft, draftsOf, FILES_ONLY, FOLDERS_ONLY, uploadsOf } from '../composer/attachments.ts'
+import { uploadsOf } from '../composer/attachments.ts'
 import { Composer } from '../composer/Composer.tsx'
+import { outgoing } from '../composer/chips.ts'
 import { type Picked, pickedOf, resolvePicked, startChoice } from '../composer/choice.ts'
 import { type Command, ownCommand } from '../composer/commands.ts'
 import { useDraft } from '../composer/drafts.ts'
-import { useSharedFolders } from '../composer/folders.ts'
 import { useMentions } from '../composer/useMentions.ts'
 import { bridge } from '../engine.ts'
 import { Menu, type MenuSection } from '../parts/Menu.tsx'
@@ -88,16 +88,23 @@ export function NewConversation({
   const [branches, setBranches] = useState<ProjectBranch[] | null>(null)
   const [sending, setSending] = useState(false)
   const [problem, setProblem] = useState<string | null>(null)
+  /** What the composer needs for the files and folders of its chips: the engine looks at folders and keeps sent files. */
+  const chips = useMemo(
+    () => ({
+      describe: (path: string) => client.request('folder.describe', { path }),
+      readSent: (id: string) => client.request('attachment.read', { id }),
+      onProblem: setProblem,
+    }),
+    [client],
+  )
   /** The merged branches that the dialog asks to delete, while it is open. */
   const [cleaning, setCleaning] = useState<string[] | null>(null)
-  const shared = useSharedFolders(client, setProblem)
   const [cloning, setCloning] = useState(false)
   /** The repositories of the user's GitHub account, `null` before the menu of repositories asked for them. */
   const [github, setGithub] = useState<GithubRepo[] | null>(null)
   const [githubProblem, setGithubProblem] = useState<string | null>(null)
   /** The addresses of the repositories that are being cloned for this product now. */
   const [cloningNow, setCloningNow] = useState<string[]>([])
-  const [drafts, setDrafts] = useState<Draft[]>([])
   const [bounces, setBounces] = useState(0)
   const ids = useRef<Ids | null>(null)
   const folderButton = useRef<HTMLButtonElement>(null)
@@ -210,7 +217,8 @@ export function NewConversation({
 
   /** Sends with the choice of the composer, or with another login picked at 0%, which the choice becomes then. */
   const send = async (other?: Account) => {
-    const words = text.trim() || (drafts.length > 0 ? FILES_ONLY : shared.folders.length > 0 ? FOLDERS_ONLY : '')
+    const message = outgoing(text)
+    const { words } = message
     if (!words || sending) return
     const command = ownCommand(words)
     if (command) {
@@ -239,13 +247,12 @@ export function NewConversation({
       })
       await client.request('turn.start', {
         ...{ id: these.turnId, chatId: chat.id, accountId: sendWith.account.id },
-        ...{ model: sendWith.model, effort: sendWith.effort, text: words, attachments: uploadsOf(drafts) },
-        folders: shared.folders.map(({ path }) => path),
+        ...{ model: sendWith.model, effort: sendWith.effort, text: words, attachments: uploadsOf(message.files) },
+        ...(message.folders.length > 0 ? { folders: message.folders } : {}),
+        ...(message.chips.length > 0 ? { chips: message.chips } : {}),
       })
       ids.current = null
       setText('')
-      setDrafts([])
-      shared.clear()
       onOpen(workspace.id)
     } catch (error) {
       setProblem(messageOf(error))
@@ -443,21 +450,7 @@ export function NewConversation({
       left={left}
       low={choice ? isLow(choice.account, choice.model) : false}
       onSend={() => void send()}
-      files={{
-        drafts,
-        onAdd: (added) =>
-          void draftsOf(added, drafts).then(({ drafts: more, problem: wrong }) => {
-            setDrafts((now) => [...now, ...more])
-            setProblem(wrong)
-          }),
-        onRemove: (id) => setDrafts((now) => now.filter((draft) => draft.id !== id)),
-      }}
-      folders={{
-        list: shared.folders,
-        onAdd: shared.add,
-        onRemove: shared.remove,
-        onPick: () => void shared.pick(),
-      }}
+      chips={chips}
       bounces={bounces}
       limits={
         choice && data.settings

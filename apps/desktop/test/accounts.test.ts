@@ -1,4 +1,4 @@
-import type { Account, Chat, Family, LimitWindow } from '@vecdo/protocol'
+import type { Account, Chat, Family, LimitWindow, McpLogin, McpServer } from '@vecdo/protocol'
 import { expect, test } from 'vitest'
 import {
   groupsOf,
@@ -7,6 +7,7 @@ import {
   planAndEmail,
   resetOf,
   sharedLogins,
+  signInsToOffer,
   weekOf,
   workingOn,
 } from '../src/renderer/accounts/plan.ts'
@@ -151,4 +152,22 @@ test('the account picker says when the limit with the least left resets: a time 
   const key = login('Key', 'claude', [], { kind: 'key', budget: 20, spent: 4, info: null })
   expect(resetOf(key, 'opus', now)).toBe('Jan 1')
   expect(resetOf({ ...key, spent: 0 }, 'opus', now)).toBe('—')
+})
+
+test('a new login is offered the sign-in to servers like Figma, unless its CLI cannot use them or it is signed in', () => {
+  const server = (name: string, status: McpServer['status'], logins: McpLogin[]): McpServer => ({
+    ...{ id: name, name, command: null, url: `https://${name}.example/mcp`, headers: [], env: [] },
+    ...{ trusted: false, folders: [], error: null, createdAt: 0, tools: [], status, logins },
+  })
+  const login = (accountId: string, state: McpLogin['state']): McpLogin => ({ accountId, state, checkedAt: null })
+  const servers = [
+    server('figma', 'direct', [login('old', 'signedIn'), login('new', 'unknown'), login('studio', 'unsupported')]),
+    server('notes', 'connected', []),
+  ]
+  expect(signInsToOffer(servers, 'new').map(({ name }) => name)).toEqual(['figma'])
+  // Antigravity, which Figma does not let in, and a login that is signed in already, are offered nothing.
+  expect(signInsToOffer(servers, 'studio')).toEqual([])
+  expect(signInsToOffer(servers, 'old')).toEqual([])
+  // An API key is not a login of a server at all.
+  expect(signInsToOffer(servers, 'key')).toEqual([])
 })

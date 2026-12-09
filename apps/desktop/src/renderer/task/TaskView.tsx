@@ -15,12 +15,13 @@ import { lessMotion } from '../appearance/prefs.ts'
 import iconArrowDown from '../assets/icon-arrow-down-12.svg'
 import iconChat from '../assets/icon-chat.svg'
 import iconFile from '../assets/icon-file-14.svg'
-import { type Draft, draftsOf, FILES_ONLY, FOLDERS_ONLY, uploadsOf } from '../composer/attachments.ts'
+import { uploadsOf } from '../composer/attachments.ts'
 import { Composer } from '../composer/Composer.tsx'
+import { type Outgoing, outgoing, shifted, wordsOnly } from '../composer/chips.ts'
 import { type Choice, type Picked, pickedOf, resolvePicked, startChoice } from '../composer/choice.ts'
 import { type Command, ownCommand } from '../composer/commands.ts'
 import { useDraft } from '../composer/drafts.ts'
-import { useSharedFolders } from '../composer/folders.ts'
+import { focusComposer, hasWords } from '../composer/MessageEditor.tsx'
 import { useMentions } from '../composer/useMentions.ts'
 import { runOfDecision } from '../decider/plan.ts'
 import type { Rate } from '../decider/Rating.tsx'
@@ -118,7 +119,6 @@ export function TaskView({
   // What is typed and not sent yet stays with the chat, also when another one is shown or its tab is closed.
   const [text, setText] = useDraft(`chat:${chat.id}`)
   const [problem, setProblem] = useState<string | null>(null)
-  const shared = useSharedFolders(client, setProblem)
   const windowWidth = useWindowWidth()
   /** The row of the chat and the panel, and how wide it is, for how wide the panel may be. */
   const row = useRef<HTMLDivElement>(null)
@@ -134,8 +134,6 @@ export function TaskView({
   const [shownFile, setShownFile] = useState<TaskFile | null>(null)
   /** The lines of a file that the next message is about. */
   const [about, setAbout] = useState<About | null>(null)
-  /** The files of the next message. */
-  const [drafts, setDrafts] = useState<Draft[]>([])
   const scroller = useRef<HTMLDivElement>(null)
   const following = useRef(true)
   /** Whether the user reads higher up, and how many blocks the chat had then: those after them are new to the user. */
@@ -205,8 +203,6 @@ export function TaskView({
     setFiles([])
     setShownFile(null)
     setAbout(null)
-    setDrafts([])
-    shared.clear()
     setPicked(null)
     setProblem(null)
     setShown(0)
@@ -230,39 +226,40 @@ export function TaskView({
     showInPanel('tasks')
   }, [members.length > 0, task.workspace.id])
 
-  const say = async (words: string, account: Account | null = next?.account ?? null) => {
+  /** What a message sends besides its words: its files and folders, and where its words name them. */
+  const withChips = ({ chips, files, folders }: Outgoing) => ({
+    attachments: uploadsOf(files),
+    ...(folders.length > 0 ? { folders } : {}),
+    ...(chips.length > 0 ? { chips } : {}),
+  })
+
+  const say = async (message: Outgoing, account: Account | null = next?.account ?? null) => {
     if (!next || !account) return setProblem('Sign in to an account first.')
     turnId.current ??= crypto.randomUUID()
     await client.request('turn.start', {
       ...{ id: turnId.current, chatId: chat.id, accountId: account.id },
-      ...{ model: next.model, effort: next.effort, text: words, about, attachments: uploadsOf(drafts) },
-      folders: shared.folders.map(({ path }) => path),
+      ...{ model: next.model, effort: next.effort, text: message.words, about, ...withChips(message) },
     })
     turnId.current = null
     setAbout(null)
-    setDrafts([])
-    shared.clear()
   }
 
   /** A message to a task of this main chat, with the account and model it works with. */
-  const sendTo = async (member: Member, words: string) => {
+  const sendTo = async (member: Member, message: Outgoing) => {
     const last = member.task.chat.lastTurn
     const account = data.accounts.find(({ id }) => id === last?.accountId) ?? next?.account
     const model = last?.model ?? next?.model
     if (!account || !model) return setProblem('Sign in to an account first.')
     await client.request('turn.start', {
       ...{ id: crypto.randomUUID(), chatId: member.task.chat.id, accountId: account.id, model },
-      ...{ effort: last?.effort ?? null, text: words, attachments: uploadsOf(drafts) },
-      folders: shared.folders.map(({ path }) => path),
+      ...{ effort: last?.effort ?? null, text: message.words, ...withChips(message) },
     })
-    setDrafts([])
-    shared.clear()
   }
 
   /** Sends with the choice of the composer, or with another login picked at 0%, which the choice becomes then. */
   const send = async (other?: Account) => {
-    const words =
-      text.trim() || (decision ? '' : drafts.length > 0 ? FILES_ONLY : shared.folders.length > 0 ? FOLDERS_ONLY : '')
+    const message = outgoing(text)
+    const words = decision ? text.trim() : message.words
     if (!words) return
     const command = ownCommand(words)
     if (command) {
@@ -277,12 +274,16 @@ export function TaskView({
     try {
       // While the agent waits for a decision, what the user writes answers it, in their own words.
       if (decision) await client.request('decision.answer', { id: decision.id, answer: words })
-      else if (to) await sendTo(to, addressed && named ? (named[2] ?? words) : words)
-      else {
+      else if (to) {
+        // Without "@2 " in front, and its chips where they are then.
+        const rest = addressed && named ? (named[2] ?? words) : words
+        const cut = words.length - rest.length
+        await sendTo(to, { ...message, words: rest, chips: shifted(message.chips, -cut) })
+      } else {
         // While the agent works, the message goes to it, with the account that works.
         if (!running && !other && left !== null && left <= 0) return setBounces(bounces + 1)
         if (other && next) setPicked(pickedOf({ ...next, account: other }))
-        await say(words, other)
+        await say(message, other)
       }
       setText('')
       following.current = true
@@ -305,14 +306,13 @@ export function TaskView({
       const shortcut = shortcutOf(event, mac)
       if (shortcut === 'latest') {
         // In a field with words, ⌘↓ goes to the end of the words, as everywhere else.
-        const field = document.activeElement
-        if ((field instanceof HTMLTextAreaElement || field instanceof HTMLInputElement) && field.value) return
+        if (hasWords(document.activeElement)) return
         event.preventDefault()
         return keys.current.latest()
       }
       if (shortcut !== 'focus' && (shortcut !== 'stop' || !keys.current.running)) return
       event.preventDefault()
-      if (shortcut === 'focus') document.querySelector<HTMLTextAreaElement>('textarea[data-composer]')?.focus()
+      if (shortcut === 'focus') focusComposer(false)
       else keys.current.stop()
     }
     window.addEventListener('keydown', press, true)
@@ -320,6 +320,15 @@ export function TaskView({
   }, [])
 
   const readAttachment = useCallback((id: string) => client.request('attachment.read', { id }), [client])
+  /** What the composer needs for the files and folders of its chips: the engine looks at folders and keeps sent files. */
+  const chips = useMemo(
+    () => ({
+      describe: (path: string) => client.request('folder.describe', { path }),
+      readSent: (id: string) => client.request('attachment.read', { id }),
+      onProblem: setProblem,
+    }),
+    [client],
+  )
   // Where the files and folders are that the chat names, asked of the engine together and kept for the task, from the
   // first drawing of another task on. Each time the task may have changed its files, what was not there is looked for
   // again.
@@ -345,11 +354,7 @@ export function TaskView({
   /** Starts an answer to a point that the agent left to the user, after what is typed already. */
   const replyTo = useSteady((point: string) => {
     setText(`${text.trim() ? `${text.trimEnd()}\n` : ''}${point} — `)
-    requestAnimationFrame(() => {
-      const composer = document.querySelector<HTMLTextAreaElement>('textarea[data-composer]')
-      composer?.focus()
-      composer?.setSelectionRange(composer.value.length, composer.value.length)
-    })
+    requestAnimationFrame(() => focusComposer())
   })
 
   /** Runs a command of an answer in the terminal of the task, which the panel shows. The user's own shell. */
@@ -437,7 +442,7 @@ export function TaskView({
     chat.status === 'interrupted'
       ? () => {
           setProblem(null)
-          say(CONTINUE).catch((error: unknown) => setProblem(messageOf(error)))
+          say(wordsOnly(CONTINUE)).catch((error: unknown) => setProblem(messageOf(error)))
         }
       : null
 
@@ -616,21 +621,7 @@ export function TaskView({
                           }
                         : undefined
                     }
-                    files={{
-                      drafts,
-                      onAdd: (added) =>
-                        void draftsOf(added, drafts).then(({ drafts: more, problem: wrong }) => {
-                          setDrafts((now) => [...now, ...more])
-                          setProblem(wrong)
-                        }),
-                      onRemove: (id) => setDrafts((now) => now.filter((draft) => draft.id !== id)),
-                    }}
-                    folders={{
-                      list: shared.folders,
-                      onAdd: shared.add,
-                      onRemove: shared.remove,
-                      onPick: () => void shared.pick(),
-                    }}
+                    chips={chips}
                     reference={
                       about
                         ? {
@@ -729,7 +720,7 @@ export function TaskView({
             onOpen={openFile}
             onAlso={also}
             busy={running || decision !== null}
-            onAskAgent={(words) => say(words)}
+            onAskAgent={(words) => say(wordsOnly(words))}
             tasks={
               members.length > 0
                 ? {
@@ -743,7 +734,7 @@ export function TaskView({
                         onOpen={onOpenTask}
                         onMessage={(member) => {
                           setTarget(member.task.workspace.id)
-                          document.querySelector<HTMLTextAreaElement>('textarea[data-composer]')?.focus()
+                          focusComposer(false)
                         }}
                         onStop={(member) => {
                           const turn = member.task.chat.lastTurn

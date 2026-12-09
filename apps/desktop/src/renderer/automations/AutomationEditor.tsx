@@ -35,6 +35,7 @@ import {
   type AutomationForm,
   canUse,
   computerOf,
+  EVENT_CHIPS,
   formOf,
   GITHUB_EVENTS,
   GITHUB_FIRST,
@@ -45,7 +46,10 @@ import {
   runState,
   runsByDay,
   runTime,
+  SERVICES,
   sameForm,
+  serverFor,
+  serviceOf,
   toggleDay,
   WEEK,
 } from './plan.ts'
@@ -91,11 +95,13 @@ export function AutomationEditor({
   const existing = id ? (data.automations.find((automation) => automation.id === id) ?? null) : null
   /** What the user changed. Without changes the form shows the automation as it is now, also after it was saved. */
   const [edited, setForm] = useState<AutomationForm | null>(null)
-  const form = edited ?? formOf(existing, example, data.projects)
+  const form = edited ?? formOf(existing, example, data.projects, data.servers)
   const newId = useRef(crypto.randomUUID())
   const [saving, setSaving] = useState(false)
   const [problem, setProblem] = useState<string | null>(null)
-  const [menu, setMenu] = useState<'folders' | 'branches' | 'source' | 'event' | { time: number } | null>(null)
+  const [menu, setMenu] = useState<'folders' | 'branches' | 'source' | 'event' | 'server' | { time: number } | null>(
+    null,
+  )
   const [branches, setBranches] = useState<ProjectBranch[] | null>(null)
   const [runs, setRuns] = useState<AutomationRun[]>([])
   const [removing, setRemoving] = useState(false)
@@ -104,6 +110,7 @@ export function AutomationEditor({
   const timeButton = useRef<HTMLButtonElement | null>(null)
   const sourceButton = useRef<HTMLButtonElement>(null)
   const eventButton = useRef<HTMLButtonElement>(null)
+  const serverButton = useRef<HTMLButtonElement>(null)
   const more = useRowMenu(200)
 
   const computer = computerOf(data.projects)
@@ -140,6 +147,10 @@ export function AutomationEditor({
     if (!name) return setProblem('Give it a name.')
     if (!prompt) return setProblem('Say what each run should do.')
     if (!project && !form.computer) return setProblem('Choose a folder for its runs.')
+    if (form.trigger.kind === 'service' && !form.trigger.serverId) {
+      const { name: service } = serviceOf(form.trigger.event)
+      return setProblem(`Add ${service} in Settings › MCP and skills first, then choose it here.`)
+    }
     if (!choice) return setProblem('Sign in to an account first. Automations run with logins, never with an API key.')
     setSaving(true)
     setProblem(null)
@@ -292,7 +303,7 @@ export function AutomationEditor({
           key: 'github',
           icon: iconRepository,
           name: 'GitHub',
-          detail: 'In the repository of the project',
+          detail: 'Its repository',
           selected: form.trigger.kind === 'github',
           onPick: () => form.trigger.kind !== 'github' && setForm({ ...form, trigger: GITHUB_FIRST }),
         },
@@ -300,25 +311,69 @@ export function AutomationEditor({
           key: 'folder',
           icon: iconFolder,
           name: 'A folder',
-          detail: 'When files change in it',
+          detail: 'Files that change',
           selected: form.trigger.kind === 'folder',
           onPick: () => form.trigger.kind !== 'folder' && setForm({ ...form, trigger: { kind: 'folder', path: null } }),
         },
       ],
     },
+    {
+      key: 'services',
+      heading: 'Through their MCP servers',
+      searched: false,
+      rows: SERVICES.map((service) => {
+        const [event = 'sentryNewIssue'] = service.events
+        const serverId = serverFor(event, data.servers)
+        return {
+          key: service.name,
+          name: service.name,
+          disabled: service.soon,
+          detail: service.soon ? 'Soon' : serverId ? undefined : 'Add its MCP server first',
+          selected: form.trigger.kind === 'service' && service.events.includes(form.trigger.event),
+          onPick: () => setForm({ ...form, trigger: { kind: 'service', serverId, event, where: null } }),
+        }
+      }),
+    },
   ]
+  const capital = (words: string) => words.charAt(0).toUpperCase() + words.slice(1)
+  const { trigger } = form
   const eventSections: MenuSection[] = [
     {
       key: 'event',
       searched: false,
-      rows: GITHUB_EVENTS.map((event) => ({
-        key: event,
-        name: GITHUB_EVENT_WORDS[event].charAt(0).toUpperCase() + GITHUB_EVENT_WORDS[event].slice(1),
-        selected: form.trigger.kind === 'github' && form.trigger.event === event,
-        onPick: () => setForm({ ...form, trigger: { kind: 'github', event, branch: null, label: null } }),
+      rows:
+        trigger.kind === 'service'
+          ? serviceOf(trigger.event).events.map((event) => ({
+              key: event,
+              name: capital(EVENT_CHIPS[event]),
+              selected: trigger.event === event,
+              onPick: () => setForm({ ...form, trigger: { ...trigger, event, where: null } }),
+            }))
+          : GITHUB_EVENTS.map((event) => ({
+              key: event,
+              name: capital(GITHUB_EVENT_WORDS[event]),
+              selected: trigger.kind === 'github' && trigger.event === event,
+              onPick: () => setForm({ ...form, trigger: { kind: 'github', event, branch: null, label: null } }),
+            })),
+    },
+  ]
+  const serverSections: MenuSection[] = [
+    {
+      key: 'server',
+      heading: 'Asked through',
+      searched: false,
+      note: data.servers.length === 0 ? 'Add the MCP server of the service in Settings › MCP and skills.' : undefined,
+      rows: data.servers.map((server) => ({
+        key: server.id,
+        name: server.name,
+        detail:
+          server.status === 'connected' ? undefined : server.status === 'login' ? 'Wants a sign-in' : server.status,
+        selected: trigger.kind === 'service' && trigger.serverId === server.id,
+        onPick: () => trigger.kind === 'service' && setForm({ ...form, trigger: { ...trigger, serverId: server.id } }),
       })),
     },
   ]
+  const serverName = trigger.kind === 'service' ? data.servers.find(({ id }) => id === trigger.serverId)?.name : null
   const branchLabel =
     mode === 'code'
       ? `${existing?.branch && existing.projectId === project?.id ? existing.branch : 'Its own branch'}, from ${fromLabel}`
@@ -397,7 +452,7 @@ export function AutomationEditor({
                       key={recipe.name}
                       type="button"
                       className={styles.recipe}
-                      onClick={() => setForm(formOf(null, index, data.projects))}
+                      onClick={() => setForm(formOf(null, index, data.projects, data.servers))}
                     >
                       <span className={styles.glyph} style={{ color: recipe.colour }}>
                         {recipe.glyph}
@@ -501,10 +556,51 @@ export function AutomationEditor({
                   aria-expanded={menu === 'source'}
                   onClick={() => setMenu(menu === 'source' ? null : 'source')}
                 >
-                  {form.trigger.kind === 'github' ? 'GitHub' : 'A folder'}
+                  {form.trigger.kind === 'github'
+                    ? 'GitHub'
+                    : form.trigger.kind === 'service'
+                      ? serviceOf(form.trigger.event).name
+                      : 'A folder'}
                   <Icon src={iconChevronDown} size={12} />
                 </button>
-                {form.trigger.kind === 'github' ? (
+                {trigger.kind === 'service' ? (
+                  <>
+                    <button
+                      ref={eventButton}
+                      type="button"
+                      className={styles.time}
+                      aria-haspopup="menu"
+                      aria-expanded={menu === 'event'}
+                      onClick={() => setMenu(menu === 'event' ? null : 'event')}
+                    >
+                      {EVENT_CHIPS[trigger.event]}
+                      <Icon src={iconChevronDown} size={12} />
+                    </button>
+                    {serviceOf(trigger.event).where[trigger.event] && (
+                      <input
+                        className={styles.wide}
+                        aria-label="Where"
+                        value={trigger.where ?? ''}
+                        placeholder={serviceOf(trigger.event).where[trigger.event]}
+                        onChange={(event) =>
+                          setForm({ ...form, trigger: { ...trigger, where: event.target.value.trimStart() || null } })
+                        }
+                      />
+                    )}
+                    <span className={styles.at}>through</span>
+                    <button
+                      ref={serverButton}
+                      type="button"
+                      className={styles.time}
+                      aria-haspopup="menu"
+                      aria-expanded={menu === 'server'}
+                      onClick={() => setMenu(menu === 'server' ? null : 'server')}
+                    >
+                      {serverName ?? 'Choose its MCP server'}
+                      <Icon src={iconChevronDown} size={12} />
+                    </button>
+                  </>
+                ) : form.trigger.kind === 'github' ? (
                   <>
                     <button
                       ref={eventButton}
@@ -560,9 +656,11 @@ export function AutomationEditor({
                 )}
               </div>
               <span className={styles.hint}>
-                {form.trigger.kind === 'github'
-                  ? `Vecdo looks every 15 minutes while this computer is awake, with the GitHub CLI, in the repository of ${placeName}. That uses nothing of your plan: a run starts only when there is something new, with all of it, at most 10 a day.`
-                  : 'Vecdo watches the folder while it runs, and looks every 15 minutes. A run starts only when files changed, with their names, at most 10 a day.'}
+                {trigger.kind === 'service'
+                  ? `Vecdo asks ${serverName ?? 'its MCP server'} every 15 minutes with a tool that only reads. That uses nothing of your plan: a run starts only when there is something new, with all of it, at most 10 a day.${trigger.event === 'gmailNewMail' ? ' Each look uses 10 of the 5,000 requests a day of your Google project.' : ''}`
+                  : form.trigger.kind === 'github'
+                    ? `Vecdo looks every 15 minutes while this computer is awake, with the GitHub CLI, in the repository of ${placeName}. That uses nothing of your plan: a run starts only when there is something new, with all of it, at most 10 a day.`
+                    : 'Vecdo watches the folder while it runs, and looks every 15 minutes. A run starts only when files changed, with their names, at most 10 a day.'}
               </span>
             </>
           )}
@@ -726,10 +824,13 @@ export function AutomationEditor({
         <Menu anchor={branchButton} search="Search branches" sections={branchSections} onClose={() => setMenu(null)} />
       )}
       {menu === 'source' && (
-        <Menu anchor={sourceButton} width={260} sections={sourceSections} onClose={() => setMenu(null)} />
+        <Menu anchor={sourceButton} width={320} sections={sourceSections} onClose={() => setMenu(null)} />
       )}
       {menu === 'event' && (
         <Menu anchor={eventButton} width={340} sections={eventSections} onClose={() => setMenu(null)} />
+      )}
+      {menu === 'server' && (
+        <Menu anchor={serverButton} width={300} sections={serverSections} onClose={() => setMenu(null)} />
       )}
       {typeof menu === 'object' && menu !== null && (
         <Menu
