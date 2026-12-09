@@ -75,8 +75,10 @@ export function scopeNote(decision: Decision, scope: string): string | null {
  * Which look of the design a decision has. A permission that may last longer has "How long it lasts". One that can lose
  * data is asked every time, so it never offers more than once, also when the engine would.
  */
-export function lookOf(decision: Decision): 'question' | 'spend' | 'scoped' | 'once' {
+export function lookOf(decision: Decision): 'question' | 'spend' | 'signIn' | 'scoped' | 'once' {
   if (decision.category === 'question') return 'question'
   if (decision.category === 'spend') return 'spend'
+  // A sign-in in the browser, like to Figma, which only the user can do: its button opens the browser.
+  if (decision.category === 'signIn') return 'signIn'
   return decision.options.some((option) => option.label === PERMISSION.always) ? 'scoped' : 'once'
 }

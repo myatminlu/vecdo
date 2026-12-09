@@ -5,9 +5,11 @@ import type { CliServer } from '../adapter.ts'
 
 /**
  * Whether a tool of a server that a CLI connects to itself, like Figma's, only reads, by its name. Those run without
- * asking, the others ask the user first, like the tools of the hub.
+ * asking, the others ask the user first, like the tools of the hub. Figma's `create_session` only starts the session that
+ * every read of a file needs first, and changes nothing in a file, so it does not ask in every new project either.
  */
-export const onlyReads = (tool: string) => /^(get|list|search|read|find|whoami)(_|$)/.test(tool)
+export const onlyReads = (tool: string) =>
+  /^(get|list|search|read|find|whoami|download)(_|$)/.test(tool) || tool === 'create_session'
 
 /** A JSON file, or `null` when it is not there or not JSON. */
 export function readJson(path: string): Record<string, unknown> | null {

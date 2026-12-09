@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto'
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, statSync } from 'node:fs'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import type { Skill } from '@vecdo/protocol'
+import type { Skill, SkillOrigin } from '@vecdo/protocol'
 import type { SkillSource } from './adapter.ts'
 import { linkFolder } from './platform.ts'
 
@@ -12,13 +12,20 @@ import { linkFolder } from './platform.ts'
  * folders of their CLIs, and Vecdo brings some along. Every adapter shows them to its CLI.
  */
 export interface SkillFolders {
+  /** The folder of the user's skills, or a folder of links to those that are on when the user turned some off. */
   user: string | null
+  /** The same for the skills of the repository. */
   project: string | null
   /**
    * Links to the skills of the user's other agents and to those Vecdo brings along, without those the user has turned off
    * or has a skill of the same name for.
    */
   builtin: string | null
+  /**
+   * The SKILL.md of each skill of the user or of the repository that the user turned off, for a CLI that reads their
+   * folders itself, like Codex, and turns them off by their files.
+   */
+  off: string[]
 }
 
 /** The skills Vecdo brings along, next to its sources. */
@@ -33,6 +40,7 @@ export class Skills {
   readonly #linkDir: string | null
   readonly #off: () => string[]
   readonly #others: () => SkillSource[]
+  readonly #origin: (path: string, scope: 'user' | 'project') => SkillOrigin | null
 
   /**
    * `user` is the folder with the skills of the user, usually `~/.agents/skills`. `linkDir` is where the folders of links
@@ -46,6 +54,7 @@ export class Skills {
       linkDir = null as string | null,
       off = (): string[] => [],
       others = (): SkillSource[] => [],
+      origin = (_path: string, _scope: 'user' | 'project'): SkillOrigin | null => null,
     } = {},
   ) {
     this.#user = user
@@ -53,6 +62,7 @@ export class Skills {
     this.#linkDir = linkDir
     this.#off = off
     this.#others = others
+    this.#origin = origin
   }
 
   /** The skills of the user's other agents. Of the same name, the first folder wins. */
@@ -66,17 +76,34 @@ export class Skills {
     return [...all.values()]
   }
 
-  /** The folders that exist, for a workspace or a repository. */
+  /**
+   * The folders that exist, for a workspace or a repository. Those of the user and of the repository are given as they
+   * are, or as folders of links without the skills the user turned off, as the owner chose on 2026-12-10 (7A).
+   */
   folders(root: string): SkillFolders {
     const project = join(root, PROJECT_FOLDER)
     const own = {
       user: this.#user && isFolder(this.#user) ? this.#user : null,
       project: isFolder(project) ? project : null,
     }
-    const taken = new Set(
-      [own.user, own.project].flatMap((folder) => (folder ? skillsIn(folder, 'user') : [])).map(({ name }) => name),
-    )
-    return { ...own, builtin: this.#builtinFolder(taken) }
+    const off = new Set(this.#off())
+    const skills = {
+      user: own.user ? skillsIn(own.user, 'user') : [],
+      project: own.project ? skillsIn(own.project, 'project') : [],
+    }
+    const taken = new Set([...skills.user, ...skills.project].map(({ name }) => name))
+    const without = (folder: string | null, list: Skill[]) =>
+      folder && list.some(({ name }) => off.has(name))
+        ? this.#linkFolder(list.filter(({ name }) => !off.has(name)).map(({ name, path }) => ({ name, path })))
+        : folder
+    return {
+      user: without(own.user, skills.user),
+      project: without(own.project, skills.project),
+      builtin: this.#builtinFolder(taken),
+      off: [...skills.user, ...skills.project]
+        .filter(({ name }) => off.has(name))
+        .map(({ path }) => join(path, 'SKILL.md')),
+    }
   }
 
   /**
@@ -85,7 +112,8 @@ export class Skills {
    * both, and the project's over all.
    */
   list(root: string | null): Skill[] {
-    const { user, project } = root ? this.folders(root) : { user: this.folders('/').user, project: null }
+    const user = this.#user && isFolder(this.#user) ? this.#user : null
+    const project = root && isFolder(join(root, PROJECT_FOLDER)) ? join(root, PROJECT_FOLDER) : null
     const all = new Map<string, Skill>()
     for (const skill of isFolder(this.#builtin) ? skillsIn(this.#builtin, 'builtin') : []) all.set(skill.name, skill)
     for (const skill of this.#ofOthers()) all.set(skill.name, skill)
@@ -93,7 +121,8 @@ export class Skills {
       ['user', user],
       ['project', project],
     ] as const) {
-      for (const skill of folder ? skillsIn(folder, scope) : []) all.set(skill.name, skill)
+      for (const skill of folder ? skillsIn(folder, scope) : [])
+        all.set(skill.name, { ...skill, origin: this.#origin(skill.path, scope) })
     }
     return [...all.values()].sort((a, b) => a.name.localeCompare(b.name))
   }
@@ -108,8 +137,17 @@ export class Skills {
     const others = this.#ofOthers()
     const theirs = new Set(others.map(({ name }) => name))
     const own = isFolder(this.#builtin) ? skillsIn(this.#builtin, 'builtin') : []
-    const chosen = [...others, ...own.filter(({ name }) => !theirs.has(name))]
-      .filter(({ name }) => !off.has(name) && !taken.has(name))
+    return this.#linkFolder(
+      [...others, ...own.filter(({ name }) => !theirs.has(name))].filter(
+        ({ name }) => !off.has(name) && !taken.has(name),
+      ),
+    )
+  }
+
+  /** A folder of links to some skills, each named like its skill. The same skills give the same folder. */
+  #linkFolder(skills: { name: string; path: string }[]): string | null {
+    if (!this.#linkDir) return null
+    const chosen = skills
       .map(({ name, path }) => ({ link: linkName(name), path }))
       .sort((a, b) => a.link.localeCompare(b.link))
     if (chosen.length === 0) return null

@@ -1,0 +1,194 @@
+/* Adding a skill: a dialog over the dimmed window, like the sign-in of Figma. */
+.dim {
+  composes: dim from "../parts/Confirm.module.css";
+}
+
+.dialog {
+  composes: dialog from "../parts/Confirm.module.css";
+  width: 640px;
+  max-height: calc(100vh - 80px);
+  overflow-y: auto;
+}
+
+.dialogWide {
+  composes: dialog;
+  width: 880px;
+}
+
+.title {
+  composes: title from "../parts/Confirm.module.css";
+}
+
+.row {
+  display: flex;
+  gap: 8px;
+}
+
+.input {
+  composes: code main from "../type.module.css";
+  flex: 1;
+  min-width: 0;
+  height: 32px;
+  padding: 0 10px;
+  border: 1px solid var(--line-card);
+  border-radius: 8px;
+  outline: none;
+  background: var(--bg-panel);
+}
+
+.inputText {
+  composes: input;
+  font-family: var(--font-ui);
+}
+
+.area {
+  composes: code main from "../type.module.css";
+  padding: 10px 12px;
+  border: 1px solid var(--line-card);
+  border-radius: 8px;
+  outline: none;
+  background: var(--bg-panel);
+  resize: vertical;
+}
+
+.input:focus,
+.area:focus {
+  border-color: var(--line-focus);
+}
+
+.field {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.label {
+  composes: meta soft from "../type.module.css";
+  font-weight: 500;
+}
+
+.note {
+  composes: meta quiet from "../type.module.css";
+  margin: 0;
+}
+
+.drop {
+  composes: ui soft from "../type.module.css";
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 10px;
+  padding: 22px;
+  border: 1.5px dashed var(--line-focus);
+  border-radius: 12px;
+}
+
+.columns {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 14px;
+}
+
+.list {
+  display: flex;
+  flex-direction: column;
+  max-height: 320px;
+  overflow-y: auto;
+  border: 1px solid var(--line-card);
+  border-radius: 10px;
+}
+
+.found {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-height: 46px;
+  padding: 6px 12px;
+  cursor: pointer;
+}
+
+/* The one whose SKILL.md shows: grey like a selected row, never Ember. */
+.foundShown {
+  composes: found;
+  background: var(--bg-control);
+}
+
+.found + .found,
+.foundShown + .found,
+.found + .foundShown {
+  border-top: 1px solid var(--line-soft);
+}
+
+.foundText {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.foundName {
+  composes: uiMedium main cut from "../type.module.css";
+}
+
+.foundDetail {
+  composes: meta quiet cut from "../type.module.css";
+}
+
+.preview {
+  composes: code soft from "../type.module.css";
+  max-height: 320px;
+  margin: 0;
+  padding: 12px 14px;
+  overflow: auto;
+  border: 1px solid var(--line-card);
+  border-radius: 10px;
+  background: var(--bg-panel);
+  white-space: pre-wrap;
+}
+
+.keep {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 10px 12px;
+  border: 1px solid var(--line-card);
+  border-radius: 10px;
+  cursor: pointer;
+}
+
+.for {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.select {
+  composes: uiMedium main from "../type.module.css";
+  height: 30px;
+  padding: 0 8px;
+  border: none;
+  border-radius: 8px;
+  background: var(--bg-control);
+}
+
+.warn {
+  composes: meta soft from "../type.module.css";
+  margin: 0;
+  padding: 10px 12px;
+  border-radius: 10px;
+  background: color-mix(in oklab, var(--status-waiting) 10%, transparent);
+}
+
+.problem {
+  composes: problem from "../parts/Confirm.module.css";
+}
+
+.buttons {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding-top: 4px;
+}
+
+.space {
+  flex: 1;
+}

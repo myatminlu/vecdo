@@ -13,6 +13,13 @@ export function resultOf(decision: Decision): string {
   if (decision.status !== 'answered') return 'Not answered'
   const answer = decision.answer ?? ''
   if (decision.category === 'question') return `Answered ${quoted(answer)}`
+  // The first option signs in, like "Sign in to Figma"; the second goes on without it.
+  if (decision.category === 'signIn')
+    return answer === decision.options[0]?.label
+      ? 'Signed in'
+      : answer === decision.options[1]?.label
+        ? 'Went on without it'
+        : `Answered ${quoted(answer)}`
   if (decision.category === 'spend') {
     const usd = amountIn(answer)
     return usd === null ? 'Not allowed' : `Allowed up to ${dollars(usd)}`

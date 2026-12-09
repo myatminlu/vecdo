@@ -164,6 +164,51 @@ export const AgentEvent = z.discriminatedUnion('type', [
 ])
 export type AgentEvent = z.infer<typeof AgentEvent>
 
+/**
+ * One thing that the engine verifies before it merges what the Decider decided to merge: `checks`, Vecdo's own checks of
+ * the task; `review`, a review of all that the pull request brings into the main branch; `github`, the checks of the
+ * pull request on GitHub; `local`, the CI of the project on this computer, only when the one on GitHub could not run;
+ * `conflicts`, whether GitHub can merge it; `merge`, the merge itself. `not-run`: GitHub could not run its checks, like
+ * at the limit of its minutes, which is no failure of the code.
+ */
+export const MergeStep = z.object({
+  kind: z.enum(['checks', 'review', 'github', 'local', 'conflicts', 'merge']),
+  state: z.enum(['waiting', 'running', 'ok', 'failed', 'not-run']),
+  /** What it found, in a few words, like "lint, typecheck and test pass" or "3 of 5 checks done". */
+  text: z.string(),
+})
+export type MergeStep = z.infer<typeof MergeStep>
+
+/**
+ * A pull request of a task that the Decider decided to merge, as the user allowed in its settings (`merge`), and what
+ * became of it. The engine merges it only when every step is green, on exactly the commit `sha`, as the owner decided on
+ * 2026-12-10.
+ */
+export const DeciderMerge = z.object({
+  number: z.int().positive(),
+  title: z.string(),
+  url: z.string(),
+  /** The branch of the task. */
+  head: z.string(),
+  /** The main branch of the repository that it goes into: its default branch on GitHub, like main. */
+  base: z.string(),
+  /** The commit that is verified, and the only one that may be merged. */
+  sha: z.string(),
+  /**
+   * `checking`: the engine verifies it, or waits for GitHub; `merged`; `fixing`: something to fix was found, which goes
+   * to the agent, and the Decider decides again later; `left`: left to the user, see `why`.
+   */
+  state: z.enum(['checking', 'merged', 'fixing', 'left']),
+  steps: z.array(MergeStep),
+  /** Why it was not merged. */
+  why: z.string().nullable(),
+  /** How GitHub merged it: with a merge commit, squashed or rebased. */
+  method: z.enum(['merge', 'squash', 'rebase']).nullable(),
+  /** When it was merged, or not. `null` while it is checked. */
+  at: z.int().nullable(),
+})
+export type DeciderMerge = z.infer<typeof DeciderMerge>
+
 /** Agent events plus the ones only the engine writes. */
 export const TurnEvent = z.discriminatedUnion('type', [
   ...AgentEvent.options,
@@ -224,6 +269,9 @@ export const TurnEvent = z.discriminatedUnion('type', [
     /** The problems it found, one per line. */
     findings: z.string(),
   }),
+  // A merge that the Decider decided, as the engine verifies and does it: the whole of it again each time it changes,
+  // so that a client shows the newest of a run as one card, and a terminal adds a line.
+  z.object({ type: z.literal('merge'), runId: Id, merge: DeciderMerge }),
   // The engine runs a check of the project itself, after the agent has changed something.
   z.object({ type: z.literal('check.started'), name: z.string(), command: z.string() }),
   z.object({
@@ -266,6 +314,11 @@ export const DecisionCategory = z.enum([
   'spend',
   /** A command that the data guard blocked, which would run outside it. */
   'guard',
+  /**
+   * A login has to sign in to a server that its CLI connects to itself, like Figma, which only the user can do in the
+   * browser. Never answered by the Decider or by waiting.
+   */
+  'signIn',
 ])
 export type DecisionCategory = z.infer<typeof DecisionCategory>
 
@@ -664,31 +717,40 @@ export const DeciderSettings = z.object({
   sure: z.int().min(50).max(99),
   /** At most this many decisions a day, then the user is asked until the next day. `null`: no limit. */
   dailyMax: z.int().min(1).max(10_000).nullable(),
+  /**
+   * It may merge the pull request of a task into the main branch of its repository, as the owner decided on 2026-12-10.
+   * The engine merges it only when every check is green: its own checks of the task, a review of all that the pull
+   * request brings in, and the checks on GitHub, which it verifies itself. Off until the user turns it on.
+   */
+  merge: z.boolean(),
 })
 export type DeciderSettings = z.infer<typeof DeciderSettings>
 
-/** As the owner decided: off until the user turns it on, and at most 100 decisions a day. */
+/** As the owner decided: off until the user turns it on, at most 100 decisions a day, and no merging into main. */
 export const DECIDER_DEFAULTS: DeciderSettings = {
   ...{ mode: 'off', thinker: null, second: null, otherAgents: false },
-  ...{ depth: 'adaptive', sure: 80, dailyMax: 100 },
+  ...{ depth: 'adaptive', sure: 80, dailyMax: 100, merge: false },
 }
 
 /**
- * What a question is about. The Decider never answers `release`, `data`, `money` and `access`, and leaves `scope` and
- * `taste` to the user: how the product behaves and looks is theirs.
+ * What a question is about. The Decider never answers `release`, `data`, `money` and `access`. Merging the pull request
+ * of a task into the main branch is `merge` only when the user allowed it (`DeciderSettings.merge`), else `release`.
  */
 export const DeciderTopic = z.enum([
   /** How to build something. */
   'approach',
   /** What comes first. */
   'priority',
-  /** Merging into a branch that is not the main one, after the checks have passed. */
+  /**
+   * Merging the work of the task into another branch: into the main branch only its own pull request, and only when the
+   * user allowed it, which the engine then does itself when every check is green.
+   */
   'merge',
   /** What the product does: adding, changing or removing what it can do. */
   'scope',
   /** How it looks, and the names and words its users see. */
   'taste',
-  /** The main branch, production, publishing. */
+  /** Production and publishing, and the main branch otherwise. */
   'release',
   /** Deleting data, files outside the task, or history. */
   'data',
@@ -704,7 +766,7 @@ export type DeciderTopic = z.infer<typeof DeciderTopic>
 export const TOPIC_NAMES: Record<DeciderTopic, string> = {
   approach: 'How to build something',
   priority: 'What comes first',
-  merge: 'Merging into other branches',
+  merge: 'Merging pull requests',
   scope: 'What the product does',
   taste: 'How it looks and is named',
   release: 'Main, production and publishing',
@@ -843,6 +905,8 @@ export const DeciderRun = z.object({
   items: z.array(DeciderItem).nullable(),
   /** Who questioned the answer before the Decider answered itself. `null` when it was not big enough for that. */
   council: DeciderCouncil.nullable(),
+  /** The pull request of the task that it decided to merge, and what became of it. `null` when it merged nothing. */
+  merge: DeciderMerge.nullable().default(null),
   /**
    * What the user said of it: `up`, it is what they would have chosen; `down`, it is not, with the answer they wanted
    * and why, which the Decider learns from. `null` until they say.
@@ -1500,8 +1564,59 @@ export const Skill = z.object({
   from: z.string().optional(),
   /** The folder with its `SKILL.md`. */
   path: z.string(),
+  /** Where a skill of the user or of a project came from, when that is known. */
+  origin: z
+    .lazy(() => SkillOrigin)
+    .nullable()
+    .optional(),
 })
 export type Skill = z.infer<typeof Skill>
+
+/**
+ * Where a skill came from. `git`: a folder of a repository, added with Vecdo or with `npx skills`, which can be updated.
+ * `folder`: a link to a folder of the user, whose changes count at once. `file`: a .skill or .zip file. `written`:
+ * written in Vecdo.
+ */
+export const SkillOrigin = z.object({
+  kind: z.enum(['git', 'folder', 'file', 'written']),
+  /** Like "github.com/vercel/ai", the folder it links to, or the name of the file. */
+  from: z.string(),
+  /** For `git`: its folder in the repository, like "skills/pdf", and the commit it was taken at. */
+  path: z.string().nullable(),
+  commit: z.string().nullable(),
+  addedAt: z.int().nullable(),
+  updatedAt: z.int().nullable(),
+  /** Who added it: Vecdo, or `npx skills`, which shares its folder and its list. */
+  by: z.enum(['vecdo', 'npx']).nullable(),
+})
+export type SkillOrigin = z.infer<typeof SkillOrigin>
+
+/** A skill that `skill.look` found, before it is added. */
+export const FoundSkill = z.object({
+  name: z.string(),
+  description: z.string(),
+  /** Its folder, inside the repository, folder or file that was looked at. `.` for the top. */
+  folder: z.string(),
+  files: z.int(),
+  /** The start of its SKILL.md. */
+  preview: z.string(),
+  /** A skill of this name is there already, for the place it would go to. */
+  taken: z.boolean(),
+})
+export type FoundSkill = z.infer<typeof FoundSkill>
+
+/** Where `skill.look` looks: a repository (`owner/repo` of GitHub or the address of one), a folder, or a file. */
+export const SkillSource = z.union([
+  z.object({ git: z.string().min(3).max(500) }),
+  z.object({ folder: z.string().min(1) }),
+  z.object({ file: z.string().min(1) }),
+])
+export type SkillSource = z.infer<typeof SkillSource>
+
+/** Names of skills, like those of agentskills.io: small letters, digits and hyphens. */
+export const SkillName = z
+  .string()
+  .regex(/^[a-z0-9][a-z0-9-]{0,63}$/, 'Use small letters, digits and hyphens, at most 64')
 
 export const McpTool = z.object({
   /** As agents see it: the name of the server, two underscores and the name of the tool. */
@@ -1538,6 +1653,22 @@ export const FoundMcpServer = z.object({
   suggested: z.boolean(),
 })
 export type FoundMcpServer = z.infer<typeof FoundMcpServer>
+
+/**
+ * A login and its own sign-in to a server that the CLIs connect to themselves, like Figma. Its CLI keeps the sign-in, and
+ * says whether there is one; Vecdo never sees it.
+ */
+export const McpLogin = z.object({
+  accountId: Id,
+  /**
+   * `signedIn`, `signedOut`: as the CLI said at `checkedAt`. `unknown`: not asked yet, or the CLI could not tell, like
+   * without the network. `signingIn`: its sign-in is open in the browser now. `unsupported`: the server does not let this
+   * CLI in, like Figma and Antigravity.
+   */
+  state: z.enum(['signedIn', 'signedOut', 'unknown', 'signingIn', 'unsupported']),
+  checkedAt: z.int().nullable(),
+})
+export type McpLogin = z.infer<typeof McpLogin>
 
 export const McpName = z
   .string()
@@ -1576,6 +1707,11 @@ export const McpServer = z.object({
   status: z.enum(['connected', 'login', 'failed', 'waiting', 'direct']),
   error: z.string().nullable(),
   tools: z.array(McpTool),
+  /**
+   * For a server with the status `direct`: each login and whether it is signed in to the server, as its CLI says. Empty
+   * for the others, which the engine signs in to once for every login.
+   */
+  logins: z.array(McpLogin),
   createdAt: z.int(),
 })
 export type McpServer = z.infer<typeof McpServer>
@@ -1620,6 +1756,19 @@ export type Check = z.infer<typeof Check>
 /** The checks of a project. `automatic`: found in the project, because the user has set none. */
 export const ProjectChecks = z.object({ checks: z.array(Check), automatic: z.boolean() })
 export type ProjectChecks = z.infer<typeof ProjectChecks>
+
+/** A command of the CI of a project on this computer. `container`: it starts a container itself, like with Docker. */
+export const CiCommand = Check.extend({ container: z.boolean() })
+export type CiCommand = z.infer<typeof CiCommand>
+
+/**
+ * The CI of a project on this computer, which the engine runs on exactly the commit it would merge, when the Decider
+ * decided to merge and the CI on GitHub could not run, like at the limit of its minutes, as the owner decided on
+ * 2026-12-10. In the folder of the task, in the data guard unless the project has Full access. `automatic`: the user set
+ * none, so the checks of its tasks count, which have passed on that commit already.
+ */
+export const LocalCi = z.object({ commands: z.array(CiCommand), automatic: z.boolean() })
+export type LocalCi = z.infer<typeof LocalCi>
 
 // ---- The browser of the app ----
 
@@ -2148,8 +2297,62 @@ export const methods = {
     params: z.object({ projectId: Id, checks: z.array(Check).max(20).nullable() }),
     result: ProjectChecks,
   },
+  /** The CI of a project on this computer, see `LocalCi`. */
+  'ci.get': { params: z.object({ projectId: Id }), result: LocalCi },
+  /** `null` or none: the checks of its tasks count again. */
+  'ci.set': {
+    params: z.object({ projectId: Id, commands: z.array(CiCommand).max(10).nullable() }),
+    result: LocalCi,
+  },
   /** The skills of the user, and with `projectId` also those of the project. A project skill wins over one of the same name. */
   'skill.list': { params: z.object({ projectId: Id.optional() }), result: z.array(Skill) },
+  /**
+   * Looks for skills in a repository, a folder or a .skill or .zip file, before they are added. A repository is cloned
+   * into Vecdo's own folder, a file unpacked there. `id`, made by the client, is what `skill.add` takes.
+   */
+  'skill.look': {
+    params: z.object({ id: Id, source: SkillSource, projectId: Id.optional() }),
+    result: z.object({ id: Id, from: z.string(), commit: z.string().nullable(), skills: z.array(FoundSkill) }),
+  },
+  /**
+   * Adds skills that `skill.look` found: for every project in `~/.agents/skills`, or with `projectId` in `.agents/skills`
+   * of its repository. Those of a repository are noted in the list of `npx skills`, so that both can update them. A
+   * folder is linked, so that its changes count at once, unless `copy`.
+   */
+  'skill.add': {
+    params: z.object({
+      id: Id,
+      names: z.array(z.string().min(1)).min(1).max(200),
+      projectId: Id.optional(),
+      copy: z.boolean().optional(),
+    }),
+    result: z.array(Skill),
+  },
+  /** A new skill, written in Vecdo: its name, when agents use it, and what they do then. */
+  'skill.write': {
+    params: z.object({
+      name: SkillName,
+      description: z.string().min(1).max(1_024),
+      body: z.string().max(200_000),
+      projectId: Id.optional(),
+    }),
+    result: Skill,
+  },
+  /** The whole SKILL.md of a skill and the names of its files, to read it before it is used or kept. */
+  'skill.read': {
+    params: z.object({ path: z.string().min(1) }),
+    result: z.object({ text: z.string(), files: z.array(z.string()) }),
+  },
+  /** Takes a skill of the user or of a project away. Those of Vecdo and of other agents can only be turned off. */
+  'skill.remove': { params: z.object({ path: z.string().min(1) }), result: z.object({}) },
+  /**
+   * Takes the newest version of a skill from its repository. Says whether there was one; `updated` false when it is up to
+   * date.
+   */
+  'skill.update': {
+    params: z.object({ path: z.string().min(1) }),
+    result: z.object({ updated: z.boolean(), skill: Skill }),
+  },
   'mcp.list': { params: z.object({}), result: z.array(McpServer) },
   /**
    * Adds a server with a command to start or an address. The values of `headers` are kept in the keychain. Answers when
@@ -2187,8 +2390,22 @@ export const methods = {
     }),
     result: z.array(McpServer),
   },
-  /** Opens the sign-in page of the server in the browser and answers when the user is done. */
-  'mcp.login': { params: z.object({ id: Id }), result: McpServer },
+  /**
+   * Opens the sign-in page of the server in the browser and answers when the user is done. For a server that the CLIs
+   * connect to themselves, like Figma: the sign-in of the login `accountId`, or else of each login that is not signed in
+   * yet, one after the other. `logins` of the server says which one signs in now.
+   */
+  'mcp.login': { params: z.object({ id: Id, accountId: Id.optional() }), result: McpServer },
+  /**
+   * Stops waiting for the sign-in that is open in the browser, for a server that the CLIs connect to themselves. With
+   * `all`, the logins after it do not sign in either; without it, the next one signs in.
+   */
+  'mcp.stopLogin': { params: z.object({ id: Id, all: z.boolean() }), result: z.object({}) },
+  /**
+   * Asks the CLI of each login again whether it is signed in to a server that the CLIs connect to themselves, like Figma.
+   * Answers when all have answered.
+   */
+  'mcp.check': { params: z.object({ id: Id }), result: McpServer },
   'mcp.remove': { params: z.object({ id: Id }), result: z.object({}) },
   /** Whether to believe what a server says about its tools. */
   'mcp.trust': { params: z.object({ id: Id, trusted: z.boolean() }), result: McpServer },
