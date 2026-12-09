@@ -1,9 +1,9 @@
 {
   "version": "7",
   "dialect": "sqlite",
-  "id": "28937a59-dadf-4f97-9a54-556b3929a498",
+  "id": "63a590cc-035a-47c3-89ad-d5cf7f71cf1a",
   "prevIds": [
-    "f15431b5-1aa9-4751-a64f-f83b905e5406"
+    "a495f400-2096-4b67-8674-77ace28ae1c7"
   ],
   "ddl": [
     {
@@ -338,6 +338,16 @@
     },
     {
       "table": "automation_run",
+      "name": "news",
+      "type": "text",
+      "notNull": true,
+      "autoincrement": false,
+      "default": "'[]'",
+      "generated": null,
+      "entityType": "columns"
+    },
+    {
+      "table": "automation_run",
       "name": "workspace_id",
       "type": "text",
       "notNull": false,
@@ -421,6 +431,26 @@
       "name": "schedule",
       "type": "text",
       "notNull": true,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "entityType": "columns"
+    },
+    {
+      "table": "automation",
+      "name": "trigger",
+      "type": "text",
+      "notNull": true,
+      "autoincrement": false,
+      "default": "'{\"kind\":\"schedule\"}'",
+      "generated": null,
+      "entityType": "columns"
+    },
+    {
+      "table": "automation",
+      "name": "watch",
+      "type": "text",
+      "notNull": false,
       "autoincrement": false,
       "default": null,
       "generated": null,

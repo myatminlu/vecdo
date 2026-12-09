@@ -187,7 +187,10 @@ export async function startEngine(
   hub.useRunner(runner)
   hub.useSkills(installer)
   const github = new GitHub(options.githubCommand)
-  const automations = new Automations({ store, workspaces, runner, github, ...options.automations })
+  const automations = new Automations({
+    ...{ store, workspaces, runner, github, githubCommand: options.githubCommand },
+    ...options.automations,
+  })
   const browser = new Browser()
   hub.useBrowser(new BrowserTools({ store, decisions, attachments, browser }))
   runner.useDecider(decider)

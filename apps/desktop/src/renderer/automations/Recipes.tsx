@@ -2,13 +2,13 @@ import type { McpServer } from '@vecdo/protocol'
 import iconClock12 from '../assets/icon-clock-12.svg'
 import iconZap12 from '../assets/icon-zap-12.svg'
 import { Icon } from '../parts/parts.tsx'
-import { hasConnection, modeName, RECIPES } from './plan.ts'
+import { canUse, hasConnection, modeName, RECIPES } from './plan.ts'
 import styles from './Recipes.module.css'
 
 /**
  * The recipes of "automations-daily" (tab 2), as the owner chose on 2026-12-09: what starts it, its steps, what it needs
- * and what it may do. One with times fills in a new automation; those that start when something happens come with the
- * watchers. `compact`: two columns, beside the editor.
+ * and what it may do. One with times or with a watcher of GitHub fills in a new automation; those that wait for Sentry,
+ * mail or the calendar come with their watchers. `compact`: two columns, beside the editor.
  */
 export function Recipes({
   servers,
@@ -26,8 +26,8 @@ export function Recipes({
           key={recipe.name}
           type="button"
           className={styles.recipe}
-          disabled={recipe.schedule === null}
-          title={recipe.schedule === null ? 'Comes with the next update' : undefined}
+          disabled={!canUse(recipe)}
+          title={canUse(recipe) ? undefined : 'Comes with the next update'}
           onClick={() => onPick(index)}
         >
           <span className={styles.head}>
@@ -35,7 +35,7 @@ export function Recipes({
               {recipe.glyph}
             </span>
             <span className={styles.name}>{recipe.name}</span>
-            {recipe.schedule === null && <span className={styles.soon}>Soon</span>}
+            {!canUse(recipe) && <span className={styles.soon}>Soon</span>}
           </span>
           <span className={styles.trigger}>
             <Icon

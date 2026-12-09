@@ -2,8 +2,11 @@ import {
   type Automation,
   type AutomationMode,
   type AutomationRun,
+  type AutomationTrigger,
   type Chat,
+  GithubEvent,
   type McpServer,
+  type News,
   nextDue,
   type Project,
   type Schedule,
@@ -25,9 +28,16 @@ export function dayWords(at: number, now = Date.now()): string {
   return new Date(at).toLocaleDateString('en-US', { weekday: 'short', month: 'short', day: 'numeric' })
 }
 
-/** When it runs next, like "Next: tomorrow 9:00 am". Off, it says so. */
-export function nextWords(automation: Pick<Automation, 'on' | 'since' | 'schedule'>, now = Date.now()): string {
+/**
+ * When it runs next, like "Next: tomorrow 9:00 am", or that it looks for what is new, for one that waits for something to
+ * happen. Off, it says so.
+ */
+export function nextWords(
+  automation: Pick<Automation, 'on' | 'since' | 'schedule'> & { trigger?: AutomationTrigger },
+  now = Date.now(),
+): string {
   if (!automation.on) return 'Off'
+  if (automation.trigger && automation.trigger.kind !== 'schedule') return 'Looks every 15 minutes'
   const next = nextDue(automation.schedule, Math.max(now, automation.since))
   return next === null ? 'No time' : `Next: ${dayWords(next, now)} ${timeOfDay(next)}`
 }
@@ -60,6 +70,13 @@ export function runState(run: AutomationRun, chats: Chat[]): { state: RunState; 
 }
 
 const lower = (text: string) => text.charAt(0).toLowerCase() + text.slice(1).replace(/\.$/, '')
+
+/** What started a run, in a few words: the first thing that was new, and how many more. */
+export function newsWords(news: readonly Pick<News, 'title'>[]): string {
+  const [first] = news
+  if (!first) return ''
+  return news.length === 1 ? first.title : `${first.title} and ${news.length - 1} more`
+}
 
 /** When a run was, like "9:00 am", and when it started later because the computer slept, "9:00 am, ran 10:42 am". */
 export function runTime(run: AutomationRun): string {
@@ -115,6 +132,8 @@ export interface Recipe {
   colour: string
   /** Its times, or `null` for one that starts when something happens. */
   schedule: Schedule | null
+  /** What happens that starts it, when it is not its times and Vecdo can look for it already. */
+  trigger?: AutomationTrigger
   /** What starts it, in words. */
   when: string
   steps: string[]
@@ -182,6 +201,7 @@ export const RECIPES: Recipe[] = [
   {
     ...{ name: 'CI failed on main', glyph: '✕', colour: 'var(--status-waiting)', mode: 'code', computer: false },
     ...{ schedule: null, when: 'When CI fails on main in GitHub', needs: ['GitHub'] },
+    trigger: { kind: 'github', event: 'checkFailed', branch: null, label: null },
     steps: [
       'Read the log of the failed job',
       'Find the commit and the cause',
@@ -211,19 +231,22 @@ export const RECIPES: Recipe[] = [
   {
     ...{ name: 'Reviews asked of me', glyph: '◎', colour: 'var(--status-info)', mode: 'report', computer: false },
     ...{ schedule: null, when: 'When someone asks me to review a PR', needs: ['GitHub'] },
+    trigger: { kind: 'github', event: 'reviewRequested', branch: null, label: null },
     steps: ['Read the PR and its checks', 'Write review notes for me, not posted', 'Tell me what matters most'],
     prompt:
       'Read the pull request and its checks. Write review notes for me without posting them, and tell me what matters most.',
   },
   {
-    ...{ name: 'Look after my PRs', glyph: '↺', colour: 'var(--status-done)', mode: 'code', computer: false },
+    ...{ name: 'Look after my PRs', glyph: '↺', colour: 'var(--status-done)', mode: 'ask', computer: false },
     ...{ schedule: null, when: 'When a review comment or a failed check lands on my PR', needs: ['GitHub'] },
+    trigger: { kind: 'github', event: 'myPullRequests', branch: null, label: null },
     steps: ['Read the comment or the log', 'Fix it on the branch of that PR', 'Push and answer, after asking'],
     prompt: 'Read the comment or the log. Fix it on the branch of that pull request, then push and answer.',
   },
   {
     ...{ name: 'Issue to PR', glyph: '#', colour: 'var(--text-soft)', mode: 'code', computer: false },
-    ...{ schedule: null, when: 'When an issue gets the label "vecdo"', needs: ['GitHub', 'Linear'] },
+    ...{ schedule: null, when: 'When an issue gets the label "vecdo" in GitHub', needs: ['GitHub'] },
+    trigger: { kind: 'github', event: 'issueLabeled', branch: null, label: 'vecdo' },
     steps: ['Read the issue and the code it is about', 'Build it with tests', 'One draft PR, linked in the issue'],
     prompt:
       'Read the issue and the code it is about. Build it with tests, in one draft pull request linked in the issue.',
@@ -292,11 +315,22 @@ export function toggleDay(days: readonly number[], day: number): number[] {
   return days.length === 1 ? [...days] : days.filter((other) => other !== day)
 }
 
+/** What "When something happens" starts with: a check that fails on the main branch. */
+export const GITHUB_FIRST: AutomationTrigger = { kind: 'github', event: 'checkFailed', branch: null, label: null }
+
+/** What can happen in GitHub, in the order of the menu. */
+export const GITHUB_EVENTS = GithubEvent.options
+
+/** Whether a recipe can be used already: on its times, or with a watcher that Vecdo has. */
+export const canUse = (recipe: Recipe) => recipe.schedule !== null || recipe.trigger !== undefined
+
 /** What the editor of an automation holds while it is changed. */
 export interface AutomationForm {
   name: string
   days: number[]
   times: string[]
+  /** What starts its runs: its times, or something that happens. */
+  trigger: AutomationTrigger
   prompt: string
   mode: AutomationMode
   projectId: string | null
@@ -314,18 +348,19 @@ export interface AutomationForm {
  */
 export function formOf(automation: Automation | null, recipe: number | null, projects: Project[]): AutomationForm {
   if (automation) {
-    const { name, schedule, prompt, mode, projectId, from, accountId, model, effort } = automation
-    return { name, ...schedule, prompt, mode, projectId, computer: false, from, picked: { accountId, model, effort } }
+    const { name, schedule, trigger, prompt, mode, projectId, from, accountId, model, effort } = automation
+    const picked = { accountId, model, effort }
+    return { name, ...schedule, trigger, prompt, mode, projectId, computer: false, from, picked }
   }
   const filled = recipe === null ? null : (RECIPES[recipe] ?? null)
   const shown = recentProjects(projects.filter(({ hiddenAt }) => hiddenAt === null))
   const computer = filled?.computer ?? false
-  const place = computer
-    ? computerOf(projects)
-    : ((filled?.mode === 'code' ? shown.find(({ git }) => git) : shown[0]) ?? null)
+  const needsGit = filled?.mode === 'code' || filled?.trigger?.kind === 'github'
+  const place = computer ? computerOf(projects) : ((needsGit ? shown.find(({ git }) => git) : shown[0]) ?? null)
   return {
     ...{ name: filled?.name ?? '', days: filled?.schedule?.days ?? [1, 2, 3, 4, 5] },
-    ...{ times: filled?.schedule?.times ?? ['09:00'], prompt: filled?.prompt ?? '', mode: filled?.mode ?? 'ask' },
+    ...{ times: filled?.schedule?.times ?? ['09:00'], trigger: filled?.trigger ?? { kind: 'schedule' } },
+    ...{ prompt: filled?.prompt ?? '', mode: filled?.mode ?? 'ask' },
     ...{ projectId: place?.id ?? null, computer: computer && place === null, from: null, picked: null },
   }
 }

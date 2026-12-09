@@ -1,11 +1,14 @@
-import type { Automation, AutomationRun, Chat, Project } from '@vecdo/protocol'
+import { type Automation, type AutomationRun, type Chat, type Project, triggerWords } from '@vecdo/protocol'
 import { describe, expect, it } from 'vitest'
 import {
+  canUse,
   computerOf,
   dayWords,
   decidedLines,
   formOf,
+  GITHUB_FIRST,
   hasConnection,
+  newsWords,
   nextWords,
   parseTime,
   RECIPES,
@@ -21,13 +24,14 @@ const NOW = at(9, 9, 20)
 
 const automation: Automation = {
   ...{ id: crypto.randomUUID(), projectId: crypto.randomUUID(), name: 'Dependency check', prompt: 'Check.' },
-  ...{ schedule: { days: [1, 2, 3, 4, 5], times: ['09:00'] }, mode: 'ask', from: null, branch: null, repositories: [] },
+  ...{ schedule: { days: [1, 2, 3, 4, 5], times: ['09:00'] }, trigger: { kind: 'schedule' }, mode: 'ask' },
+  ...{ from: null, branch: null, repositories: [] },
   ...{ accountId: crypto.randomUUID(), model: 'opus', effort: null, on: true, stopped: null },
   ...{ since: at(1, 0), createdAt: at(1, 0), lastRun: null },
 }
 const run = (fields: Partial<AutomationRun>): AutomationRun => ({
   ...{ id: crypto.randomUUID(), automationId: automation.id, dueAt: at(9, 9), status: 'started', reason: null },
-  nothing: false,
+  ...{ nothing: false, news: [] },
   ...{ workspaceId: crypto.randomUUID(), chatId: crypto.randomUUID(), createdAt: at(9, 9) },
   ...fields,
 })
@@ -64,6 +68,22 @@ describe('the page of automations', () => {
     expect(runTime(run({}))).toBe('9:00 am')
     expect(runTime(run({ createdAt: at(9, 10, 42) }))).toBe('9:00 am, ran 10:42 am')
     expect(runTime(run({ dueAt: null, createdAt: at(9, 14, 5) }))).toBe('2:05 pm, run now')
+  })
+
+  it('says what an automation that waits for something does, and what started a run', () => {
+    const watching = { ...automation, trigger: GITHUB_FIRST }
+    expect(nextWords(watching, NOW)).toBe('Looks every 15 minutes')
+    expect(triggerWords(watching.trigger, watching.schedule)).toBe('When a check fails on the main branch in GitHub')
+    expect(
+      triggerWords({ kind: 'github', event: 'issueLabeled', branch: null, label: 'vecdo' }, automation.schedule),
+    ).toBe('When an issue gets the label "vecdo" in GitHub')
+    expect(triggerWords({ kind: 'folder', path: '/Users/me/Invoices' }, automation.schedule)).toBe(
+      'When files change in Invoices',
+    )
+    expect(newsWords([{ title: 'CI failed on main: Sign in breaks' }])).toBe('CI failed on main: Sign in breaks')
+    expect(newsWords([{ title: '#9 Dark mode' }, { title: '#8 Typo' }, { title: '#7 Menu' }])).toBe(
+      '#9 Dark mode and 2 more',
+    )
   })
 
   it('lists the runs by day, the newest first', () => {
@@ -128,12 +148,16 @@ describe('recipes and This computer', () => {
     expect(hasConnection('Gmail', [{ name: 'google-gmail' }])).toBe(true)
     expect(hasConnection('Linear', [{ name: 'google-gmail' }])).toBe(false)
     // Each one that starts when something happens waits for the watchers, and each has a prompt.
-    expect(RECIPES.filter(({ schedule }) => schedule !== null).map(({ name }) => name)).toEqual([
+    expect(RECIPES.filter(canUse).map(({ name }) => name)).toEqual([
       'Inbox to zero',
       'Morning brief',
       'Dependencies and security',
       'Weekly release notes',
       'Triage new issues',
+      'CI failed on main',
+      'Reviews asked of me',
+      'Look after my PRs',
+      'Issue to PR',
     ])
     for (const recipe of RECIPES) expect(recipe.prompt.length).toBeGreaterThan(20)
   })
