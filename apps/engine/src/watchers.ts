@@ -2,9 +2,11 @@ import { execFile } from 'node:child_process'
 import { existsSync, type FSWatcher, watch } from 'node:fs'
 import { basename, join } from 'node:path'
 import { promisify } from 'node:util'
+import type { CallToolResult } from '@modelcontextprotocol/server'
 import { type AutomationTrigger, type News, RequestError } from '@vecdo/protocol'
 import { cleanEnv } from './agent-process.ts'
 import { UNGUARDED_GIT } from './guard.ts'
+import type { McpServers } from './mcp-servers.ts'
 import type { WatchState } from './schema.ts'
 
 // Watchers: what starts automations that wait for something to happen, as the owner decided on 2026-12-09 (1B). The
@@ -238,5 +240,174 @@ export class FolderWatcher {
   close(): void {
     for (const { watcher } of this.#watching.values()) watcher.close()
     this.#watching.clear()
+  }
+}
+
+type ServiceTrigger = Extract<AutomationTrigger, { kind: 'service' }>
+
+/** How a watcher asks a service: one tool of its MCP server that only reads, its arguments, and the news in its answer. */
+interface Preset {
+  tool: string
+  /** Whether the first look only notes what is there. Not for events of a calendar, which are news until they start. */
+  baseline?: false
+  args: (where: string | null, now: number) => Record<string, unknown>
+  news: (answer: unknown, now: number) => News[]
+}
+
+/** A local time without an offset, like "2026-12-10T09:30:00", as Google Calendar's tool wants it. */
+function localTime(at: number): string {
+  const date = new Date(at)
+  const two = (n: number) => String(n).padStart(2, '0')
+  return `${date.getFullYear()}-${two(date.getMonth() + 1)}-${two(date.getDate())}T${two(date.getHours())}:${two(date.getMinutes())}:00`
+}
+
+const field = (item: unknown, name: string): unknown => (item as Record<string, unknown> | null)?.[name]
+const words = (item: unknown, name: string) => {
+  const value = field(item, name)
+  return typeof value === 'string' || typeof value === 'number' ? String(value) : ''
+}
+const listIn = (answer: unknown, ...names: string[]): unknown[] => {
+  for (const name of names) {
+    const value = field(answer, name)
+    if (Array.isArray(value)) return value
+  }
+  return Array.isArray(answer) ? answer : []
+}
+
+/**
+ * What each event asks, as the research of 2026-12-10 found the official servers: Sentry's `search_issues`, Linear's
+ * `list_issues`, Gmail's `search_threads` and Google Calendar's `list_events`, which all only read.
+ */
+const PRESETS: Record<ServiceTrigger['event'], Preset> = {
+  sentryNewIssue: {
+    tool: 'search_issues',
+    args: (where) => {
+      const [organizationSlug, projectSlugOrId] = (where ?? '').split('/')
+      return {
+        ...(organizationSlug ? { organizationSlug } : {}),
+        ...(projectSlugOrId ? { projectSlugOrId } : {}),
+        ...{ query: 'is:unresolved', sort: 'new', period: '24h', limit: 25 },
+      }
+    },
+    news: (answer) =>
+      listIn(answer, 'issues').map((issue) => ({
+        key: words(issue, 'shortId') || words(issue, 'id'),
+        title: `${words(issue, 'shortId')} ${words(issue, 'title')}`.trim(),
+        url: words(issue, 'url') || words(issue, 'permalink') || null,
+        at: Date.parse(words(issue, 'firstSeen')) || 0,
+      })),
+  },
+  linearAssigned: {
+    tool: 'list_issues',
+    args: (where) => ({ assignee: 'me', orderBy: 'createdAt', limit: 50, ...(where ? { team: where } : {}) }),
+    news: (answer) => linearIssues(answer),
+  },
+  linearLabeled: {
+    tool: 'list_issues',
+    args: (where) => ({ label: where ?? '', orderBy: 'createdAt', limit: 50 }),
+    news: (answer) => linearIssues(answer),
+  },
+  gmailNewMail: {
+    tool: 'search_threads',
+    args: (where) => ({ query: `${where ?? 'in:inbox'} newer_than:2d`, pageSize: 20 }),
+    news: (answer) =>
+      listIn(answer, 'threads').map((thread) => {
+        const last = listIn(thread, 'messages').at(-1)
+        return {
+          // A new message in a thread that was seen is news too.
+          key: words(last, 'id') || words(thread, 'id'),
+          title: `${words(last, 'sender')}: ${words(last, 'subject')}`.replace(/^: /, ''),
+          url: words(thread, 'viewUrl') || words(last, 'viewUrl') || null,
+          at: Date.parse(words(last, 'date')) || 0,
+        }
+      }),
+  },
+  calendarSoon: {
+    tool: 'list_events',
+    baseline: false,
+    // Each look is 15 minutes after the one before, so an event is found 30 to 45 minutes before it starts.
+    args: (_where, now) => ({ startTime: localTime(now), endTime: localTime(now + 45 * 60_000), orderBy: 'startTime' }),
+    news: (answer, now) =>
+      listIn(answer, 'events')
+        .filter((event) => words(event, 'status') !== 'cancelled')
+        .flatMap((event) => {
+          const start = field(event, 'start')
+          const at = Date.parse(words(start, 'dateTime') || words(start, 'date')) || 0
+          // An event of the whole day, or one that has started, needs no brief.
+          if (!words(start, 'dateTime') || at < now) return []
+          return [
+            {
+              key: `${words(event, 'id')}@${at}`,
+              title: words(event, 'summary') || 'An event',
+              url: words(event, 'htmlLink') || null,
+              at,
+            },
+          ]
+        }),
+  },
+}
+
+/** The issues in an answer of Linear, whose form its documents do not say: each with an identifier or id, and a title. */
+function linearIssues(answer: unknown): News[] {
+  return listIn(answer, 'issues', 'nodes', 'data').flatMap((issue) => {
+    const key = words(issue, 'identifier') || words(issue, 'id')
+    if (!key) return []
+    const title = words(issue, 'title')
+    return [
+      {
+        key,
+        title: `${words(issue, 'identifier')} ${title}`.trim(),
+        url: words(issue, 'url') || null,
+        at: Date.parse(words(issue, 'createdAt')) || 0,
+      },
+    ]
+  })
+}
+
+/** What a tool answered: its structured content, or the JSON of its text. */
+function answerOf(result: CallToolResult): unknown {
+  if (result.structuredContent) return result.structuredContent
+  const text = result.content.map((part) => (part.type === 'text' ? part.text : '')).join('')
+  try {
+    return JSON.parse(text)
+  } catch {
+    throw new Error(`The tool answered with text that Vecdo cannot read: ${text.slice(0, 200)}`)
+  }
+}
+
+/**
+ * Asks services through their MCP servers of Settings › MCP and skills, with the sign-in that the engine keeps for them,
+ * and only with tools that read: one that says it may change something is never called.
+ */
+export class ServiceWatcher {
+  readonly #servers: Pick<McpServers, 'call' | 'tools'>
+  readonly #nameOf: (id: string) => string | null
+
+  constructor(servers: Pick<McpServers, 'call' | 'tools'>, nameOf: (id: string) => string | null) {
+    this.#servers = servers
+    this.#nameOf = nameOf
+  }
+
+  async look(trigger: ServiceTrigger, state: WatchState | null, now: number): Promise<Look> {
+    const name = this.#nameOf(trigger.serverId)
+    if (!name) throw new RequestError('not_found', 'Its MCP server was removed in Settings › MCP and skills')
+    const preset = PRESETS[trigger.event]
+    const listed = (await this.#servers.tools()).find(
+      ({ id, tool }) => id === trigger.serverId && tool.name === preset.tool,
+    )
+    if (
+      listed &&
+      (listed.tool.annotations?.readOnlyHint === false || listed.tool.annotations?.destructiveHint === true)
+    ) {
+      throw new RequestError(
+        'invalid',
+        `${preset.tool} of ${name} says that it may change something, so Vecdo does not call it`,
+      )
+    }
+    const result = await this.#servers.call(name, preset.tool, preset.args(trigger.where, now))
+    const answer = answerOf(result)
+    if (result.isError) throw new Error(`${name} answered: ${JSON.stringify(answer).slice(0, 300)}`)
+    const found = preset.news(answer, now).filter(({ key }) => key)
+    return noted(preset.baseline === false ? (state ?? EMPTY) : state, found, now, {})
   }
 }

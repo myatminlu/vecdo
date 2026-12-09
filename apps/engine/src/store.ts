@@ -35,6 +35,7 @@ import {
   type SharedFolder,
   searchWords,
   type TaskRepository,
+  type TextChip,
   type Tokens,
   type Turn,
   type TurnEvent,
@@ -1085,6 +1086,7 @@ export class Store {
     by: 'user' | 'decider' | 'vecdo' | 'automation' = 'user',
     folders: SharedFolder[] = [],
     news: News[] = [],
+    chips: TextChip[] = [],
   ): Turn {
     const byDecider = by === 'decider'
     const { automationId } = this.getWorkspace(this.getChat(chatId).workspaceId)
@@ -1109,6 +1111,7 @@ export class Store {
         ...(about ? { about } : {}),
         ...(attachments.length > 0 ? { attachments } : {}),
         ...(folders.length > 0 ? { folders } : {}),
+        ...(chips.length > 0 ? { chips } : {}),
       }
       return this.#insertEvent(tx, turn, started)
     })
@@ -1127,7 +1130,15 @@ export class Store {
       about,
       attachments,
       folders = [],
-    }: { id: string; text: string; about: About | null; attachments: Attachment[]; folders?: SharedFolder[] },
+      chips = [],
+    }: {
+      id: string
+      text: string
+      about: About | null
+      attachments: Attachment[]
+      folders?: SharedFolder[]
+      chips?: TextChip[]
+    },
   ): Turn | null {
     const record = this.#db.transaction((tx) => {
       const turn = tx
@@ -1141,6 +1152,7 @@ export class Store {
         ...(about ? { about } : {}),
         ...(attachments.length > 0 ? { attachments } : {}),
         ...(folders.length > 0 ? { folders } : {}),
+        ...(chips.length > 0 ? { chips } : {}),
       }
       return this.#insertEvent(tx, { id: turnId, chatId: turn.chatId }, added)
     })
@@ -1694,6 +1706,11 @@ export class Store {
 
   setWatch(id: string, watch: WatchState): void {
     this.#db.update(automations).set({ watch }).where(eq(automations.id, id)).run()
+  }
+
+  /** The watcher of an automation starts again from nothing, and what waited for a run is gone. */
+  forgetWatch(id: string): void {
+    this.#db.update(automations).set({ watch: null }).where(eq(automations.id, id)).run()
   }
 
   /** On, with its times counting from now, or off. Turned on, it forgets why Vecdo turned it off. */

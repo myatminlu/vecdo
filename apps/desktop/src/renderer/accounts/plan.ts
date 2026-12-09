@@ -5,10 +5,12 @@ import {
   type LimitWindow,
   LOW_LEFT,
   loginChanged,
+  type McpServer,
   percentLeft,
   runsOutAt,
 } from '@vecdo/protocol'
 import { budgetRow, clock } from '../composer/limits.ts'
+import { missingLogins } from '../settings/plan.ts'
 
 // What the Accounts page shows, without React, so that tests can check it.
 
@@ -173,3 +175,12 @@ export const isShared = (account: Account) => sharedLogins([account]).length ===
 
 /** The plan and the email of a line, like "Ultra plan · me@example.com". */
 export const planAndEmail = (line: Line) => [line.plan, line.email].filter(Boolean).join(' · ')
+
+/**
+ * The servers that let only certain apps sign in, like Figma, that a new login can sign in to now as well: each login
+ * signs in to them by itself, and a new one has not yet. Not those that its CLI cannot use, like Antigravity Figma.
+ */
+export const signInsToOffer = (servers: McpServer[], accountId: string): McpServer[] =>
+  servers.filter(
+    ({ status, logins }) => status === 'direct' && missingLogins(logins).some((login) => login.accountId === accountId),
+  )

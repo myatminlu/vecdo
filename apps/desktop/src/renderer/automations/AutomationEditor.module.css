@@ -356,6 +356,12 @@
   color: var(--text-quiet);
 }
 
+/* Where a service looks, like a search of Gmail. */
+.wide {
+  composes: small;
+  width: 260px;
+}
+
 /* Composer / Place line, like under the composer of a new conversation. */
 .placeLine {
   display: flex;

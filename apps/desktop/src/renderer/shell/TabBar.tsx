@@ -1,8 +1,9 @@
 import type { Family } from '@vecdo/protocol'
-import { useEffect, useLayoutEffect, useRef } from 'react'
+import { type DragEvent, useEffect, useLayoutEffect, useRef } from 'react'
 import { lessMotion } from '../appearance/prefs.ts'
 import iconClose from '../assets/icon-close-12.svg'
 import iconPlus from '../assets/icon-plus.svg'
+import { CLIP_TYPE } from '../composer/chips.ts'
 import { PixelV } from '../parts/PixelV.tsx'
 import { Dot, Icon, Tile } from '../parts/parts.tsx'
 import { useSortable } from '../parts/sortable.ts'
@@ -11,6 +12,13 @@ import styles from './TabBar.module.css'
 
 /** How far the tab shown stays from the soft edges when it is scrolled into view. */
 const EDGE_PX = 28
+
+/** How long chips or files are held over a tab before it opens, so that passing over it on the way opens nothing. */
+const OPEN_ON_DRAG_MS = 600
+
+/** Whether a drag carries what a composer takes: chips of Vecdo, or files and folders. */
+const carriesChips = (event: DragEvent) =>
+  event.dataTransfer.types.includes(CLIP_TYPE) || event.dataTransfer.types.includes('Files')
 
 /** A tab above the chat: an open task, or a new conversation that is not sent yet. */
 export interface TabItem {
@@ -49,6 +57,18 @@ export function TabBar({
 }) {
   const sortable = useSortable({ axis: 'x', keys: tabs.map(({ id }) => id), onMove })
   const strip = useRef<HTMLDivElement>(null)
+  // Chips or files held over another tab open it, as the owner chose on 2026-12-10 (2A), to drop them in its composer.
+  const held = useRef<{ id: string; timer: ReturnType<typeof setTimeout> } | null>(null)
+  const letGo = () => {
+    if (held.current) clearTimeout(held.current.timer)
+    held.current = null
+  }
+  useEffect(
+    () => () => {
+      if (held.current) clearTimeout(held.current.timer)
+    },
+    [],
+  )
 
   // A trackpad scrolls sideways by itself. A wheel that turns up or down moves the tabs sideways too, also with Shift.
   useEffect(() => {
@@ -105,6 +125,16 @@ export function TabBar({
                 }
               }}
               onAuxClick={(event) => event.button === 1 && onClose(id)}
+              onDragEnter={(event) => {
+                if (!carriesChips(event) || id === selected || held.current?.id === id) return
+                letGo()
+                held.current = { id, timer: setTimeout(() => onOpen(id), OPEN_ON_DRAG_MS) }
+              }}
+              onDragLeave={(event) => {
+                if (held.current?.id === id && !event.currentTarget.contains(event.relatedTarget as Node | null))
+                  letGo()
+              }}
+              onDrop={letGo}
             >
               {account && <Tile name={account.label} family={account.family} />}
               <span className={styles.tabTitle}>{title}</span>
