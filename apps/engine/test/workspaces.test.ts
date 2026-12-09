@@ -406,6 +406,8 @@ test('the branches of a repository say which folder has each, newest first', asy
   const task = await create('Login')
   commitAt(task.path, '2030-01-01T00:00:00Z', 'Login')
   const now = Number(git(repository, 'log', '-1', '--format=%ct', 'main')) * 1000
+  // Without origin, nothing is compared with a server.
+  const alone = { remote: null, behind: 0, ahead: 0, catchUp: null }
   expect(await client.request('project.branches', { projectId: project.id })).toEqual([
     {
       name: 'vecdo/login',
@@ -414,10 +416,14 @@ test('the branches of a repository say which folder has each, newest first', asy
       checkedOutIn: task.path,
       workspaceId: task.id,
       merged: false,
+      ...alone,
     },
     // Everything of idle is in main, and main itself is never merged into itself.
-    { name: 'idle', current: false, updatedAt: now, checkedOutIn: null, workspaceId: null, merged: true },
-    { name: 'main', current: true, updatedAt: now, checkedOutIn: project.path, workspaceId: null, merged: false },
+    { name: 'idle', current: false, updatedAt: now, checkedOutIn: null, workspaceId: null, merged: true, ...alone },
+    {
+      ...{ name: 'main', current: true, updatedAt: now, checkedOutIn: project.path, workspaceId: null },
+      ...{ merged: false, ...alone },
+    },
     {
       name: 'old',
       current: false,
@@ -425,6 +431,7 @@ test('the branches of a repository say which folder has each, newest first', asy
       checkedOutIn: null,
       workspaceId: null,
       merged: false,
+      ...alone,
     },
   ])
 })

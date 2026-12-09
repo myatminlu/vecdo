@@ -1,4 +1,12 @@
-import { type CSSProperties, type KeyboardEvent, type RefObject, useEffect, useRef, useState } from 'react'
+import {
+  type CSSProperties,
+  type KeyboardEvent,
+  type ReactNode,
+  type RefObject,
+  useEffect,
+  useRef,
+  useState,
+} from 'react'
 import { createPortal } from 'react-dom'
 import iconCheck from '../assets/icon-check-16.svg'
 import iconNext from '../assets/icon-next.svg'
@@ -26,6 +34,12 @@ export interface MenuRow {
   opens?: SideMenu
   /** Cannot be undone, like Delete: its name is red. */
   danger?: boolean
+  /** Said quietly, like "Clean up 9 merged branches…" at the end of the menu of branches. */
+  quiet?: boolean
+  /** A small label before `detail`, like "↓3" or a quiet "merged" in the menu of branches. */
+  badge?: { text: string; quiet?: boolean }
+  /** What the row means, when the pointer rests on it. */
+  title?: string
   onPick?: () => void
 }
 
@@ -63,6 +77,8 @@ export function Menu({
   search,
   sections,
   width,
+  searchEnd,
+  status,
   onClose,
 }: {
   anchor: RefObject<HTMLElement | null>
@@ -73,6 +89,10 @@ export function Menu({
   sections: MenuSection[]
   /** 300 when not given, like the menus of folders and branches. */
   width?: number
+  /** At the end of the search field, like Sync in the menu of branches. */
+  searchEnd?: ReactNode
+  /** Between the search field and the rows, like the line of Sync in the menu of branches. */
+  status?: ReactNode
   onClose: () => void
 }) {
   const menu = useRef<HTMLDivElement>(null)
@@ -99,7 +119,7 @@ export function Menu({
   // Measured again when rows come, like branches that are still being looked for.
   const placement = usePlacement(anchor, menu, {
     align,
-    content: sections.map((section) => `${section.rows.length}${section.note ?? ''}`).join(),
+    content: `${sections.map((section) => `${section.rows.length}${section.note ?? ''}`).join()}${status ? '+' : ''}`,
   })
 
   /** Opens the menu of a row after the pointer has rested on it a moment, or closes the open one (`null`). */
@@ -126,6 +146,8 @@ export function Menu({
         place={placement}
         width={width}
         search={search}
+        searchEnd={searchEnd}
+        status={status}
         sections={sections}
         focusFirst={false}
         opened={side?.key ?? null}
@@ -206,6 +228,8 @@ function Panel({
   place,
   width,
   search,
+  searchEnd,
+  status,
   sections,
   focusFirst,
   autoFocus = true,
@@ -222,6 +246,8 @@ function Panel({
   place: { style: CSSProperties; 'data-popup'?: string }
   width?: number
   search?: string
+  searchEnd?: ReactNode
+  status?: ReactNode
   sections: MenuSection[]
   /** Starts on its chosen row, else its first, as when it was opened with the keys. */
   focusFirst: boolean
@@ -315,7 +341,7 @@ function Panel({
       onMouseEnter={onEnter}
     >
       {search !== undefined && (
-        <label className={styles.search}>
+        <label className={`${styles.search} ${searchEnd ? styles.searchWithEnd : ''}`}>
           <Icon src={iconSearch} size={14} />
           <input
             className={styles.searchInput}
@@ -328,8 +354,10 @@ function Panel({
               setHighlighted(event.target.value.trim() ? 0 : -1)
             }}
           />
+          {searchEnd}
         </label>
       )}
+      {status}
       <div className={styles.rows}>
         {nothing && <p className={styles.note}>Nothing is called like that</p>}
         {shown.map((section, index) => (
@@ -353,8 +381,13 @@ function Panel({
               const inside = (
                 <>
                   {row.icon && <Icon src={row.icon} colour={row.iconColour} />}
-                  <span className={row.danger ? styles.dangerName : styles.name}>{row.name}</span>
+                  <span className={row.danger ? styles.dangerName : row.quiet ? styles.quietName : styles.name}>
+                    {row.name}
+                  </span>
                   <span className={styles.space} />
+                  {row.badge && (
+                    <span className={row.badge.quiet ? styles.quietBadge : styles.badge}>{row.badge.text}</span>
+                  )}
                   {row.detail && <span className={styles.detail}>{row.detail}</span>}
                   {row.opens ? (
                     <Icon src={iconNext} size={14} />
@@ -377,6 +410,7 @@ function Panel({
                     role="menuitem"
                     aria-haspopup="menu"
                     aria-expanded={opened === row.key}
+                    title={row.title}
                     className={className}
                     disabled={row.disabled}
                     onMouseEnter={enter}
@@ -391,6 +425,7 @@ function Panel({
                   type="button"
                   role="menuitemcheckbox"
                   aria-checked={Boolean(row.selected)}
+                  title={row.title}
                   className={className}
                   disabled={row.disabled}
                   onMouseEnter={enter}
@@ -403,6 +438,7 @@ function Panel({
                   key={row.key}
                   type="button"
                   role="menuitem"
+                  title={row.title}
                   className={className}
                   disabled={row.disabled}
                   onMouseEnter={enter}
