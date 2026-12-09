@@ -132,14 +132,15 @@ export class ClaudeAdapter implements AgentAdapter {
           env: { ...env(input.account), ...hub },
         },
       )
-      if (input.key) process.send(COST_SO_FAR) // a conversation also counts what it has cost before
+      // A conversation also counts what it has cost before, so the cost of this run starts from there.
+      if (input.key || known) process.send(COST_SO_FAR)
       // With an id the CLI says what becomes of a message. So it shows early whether it does that, and the run waits while
       // the message is in its queue.
       const text = known ? input.text : input.withoutConversation + input.text
       const opening = randomUUID()
       inbox.sent(opening, null)
       process.send(userMessage(opening, withPictures(text, input.attachments)))
-      return { process, isLost: input.session !== null && !known }
+      return { process, isLost: input.session !== null && !known, fresh: !known }
     }
     return {
       events: (async function* () {
@@ -529,14 +530,15 @@ export class Background {
 const keySetting = (command?: string | null) => (command ? { apiKeyHelper: command } : {})
 
 async function* follow(
-  start: () => { process: AgentProcess; isLost: boolean },
+  start: () => { process: AgentProcess; isLost: boolean; fresh: boolean },
   input: TurnInput,
   inbox: Inbox,
 ): AsyncGenerator<AgentEvent> {
-  const { process, isLost } = start()
+  const { process, isLost, fresh } = start()
   if (isLost) yield { type: 'notice', text: CONVERSATION_LOST }
   const parse = claudeParser(input.cwd)
   const costs = input.key && new CostMeter()
+  const usage = new UsageMeter(fresh)
   // A reviewer or the Decider only looks: what it left running ends with it.
   const background = new Background(!input.readOnly)
   for await (const line of process.lines) {
@@ -549,6 +551,7 @@ async function* follow(
       )
       continue
     }
+    yield* usage.read(line)
     if (costs) {
       yield* costs.read(line)
       // After every answer of the model that used a tool.
@@ -600,6 +603,45 @@ class CostMeter {
     const usd = this.#total === null ? 0 : total - this.#total
     this.#total = total
     return usd > 0 ? [{ type: 'cost', usd }] : []
+  }
+}
+
+/**
+ * What each answer of the CLI used: the tokens of its round, and the cost at API prices that the CLI estimates. The CLI
+ * keeps that cost for the whole conversation, also over earlier runs, so only what was added since the start of this
+ * run, or since its last answer, counts. Without the start, when the CLI did not say what a continued conversation had
+ * cost before, the cost is not known.
+ */
+export class UsageMeter {
+  #total: number | null
+
+  /** `fresh`: a new conversation, which has cost nothing yet. */
+  constructor(fresh: boolean) {
+    this.#total = fresh ? 0 : null
+  }
+
+  read(line: string): AgentEvent[] {
+    if (!line.includes('"total_cost_usd"')) return []
+    const message = JSON.parse(line)
+    if (message.type !== 'result') {
+      // The answer to "get_usage": what the conversation had cost when this run started.
+      const before = message.response?.response?.session?.total_cost_usd
+      if (this.#total === null && typeof before === 'number') this.#total = before
+      return []
+    }
+    const total = typeof message.total_cost_usd === 'number' ? message.total_cost_usd : null
+    const usd = total !== null && this.#total !== null ? Math.max(0, total - this.#total) : null
+    if (total !== null) this.#total = total
+    // biome-ignore lint/suspicious/noExplicitAny: the format belongs to the CLI and changes between versions
+    const used: any = message.usage ?? {}
+    const count = (value: unknown) => (Number.isSafeInteger(value) && (value as number) > 0 ? (value as number) : 0)
+    const tokens = {
+      input: count(used.input_tokens),
+      cacheRead: count(used.cache_read_input_tokens),
+      cacheWrite: count(used.cache_creation_input_tokens),
+      output: count(used.output_tokens),
+    }
+    return [{ type: 'usage', tokens, usd }]
   }
 }
 
