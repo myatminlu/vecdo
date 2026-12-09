@@ -188,3 +188,19 @@ test('the list ticks the usual sites at first, and neither those worth a look no
     'vercel.com',
   ])
 })
+
+test('Select all ticks every site that can come, also email and banks, and with a search only those it shows', async () => {
+  const { allChosen, chooseAll } = await import('../src/renderer/panel/ImportDialog.tsx')
+  const site = (name: string) => ({ site: name, cookies: 1, ...kindOf(name), usedAt: 0 })
+  const all = ['github.com', 'paypal.com', 'claude.ai', 'vercel.com'].map(site)
+  expect(allChosen(all, new Set())).toBe('none')
+  expect(allChosen(all, new Set(['github.com']))).toBe('some')
+  const every = chooseAll(all, new Set(['github.com']), true)
+  expect([...every].sort()).toEqual(['github.com', 'paypal.com', 'vercel.com'])
+  expect(allChosen(all, every)).toBe('all')
+  expect([...chooseAll(all, every, false)]).toEqual([])
+  // A search for "pay" shows only PayPal: Select all leaves the others as they are.
+  const shown = all.filter(({ site: name }) => name.includes('pay'))
+  expect([...chooseAll(shown, new Set(['github.com']), true)].sort()).toEqual(['github.com', 'paypal.com'])
+  expect(allChosen([site('claude.ai')], new Set())).toBe('none')
+})
