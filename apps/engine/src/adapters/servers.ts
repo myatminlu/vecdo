@@ -6,7 +6,8 @@ import type { CliServer } from '../adapter.ts'
 /**
  * Whether a tool of a server that a CLI connects to itself, like Figma's, only reads, by its name. Those run without
  * asking, the others ask the user first, like the tools of the hub. Figma's `create_session` only starts the session that
- * every read of a file needs first, and changes nothing in a file, so it does not ask in every new project either.
+ * every read of a file needs first, and changes nothing in a file, so it does not ask in every new project either. The
+ * hub uses it too for the server of the Figma app, which says nothing about its tools.
  */
 export const onlyReads = (tool: string) =>
   /^(get|list|search|read|find|whoami|download)(_|$)/.test(tool) || tool === 'create_session'

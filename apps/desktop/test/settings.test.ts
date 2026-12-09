@@ -19,6 +19,7 @@ import {
   directStatus,
   effortLabel,
   foundDetail,
+  hasSignIn,
   headerOf,
   headingNote,
   missingLogins,
@@ -193,6 +194,11 @@ test('a server says if it is connected, and how many tools it has and how many a
   expect(toolsNote(server({ tools: tools.slice(0, 1) }))).toBe('1 tool')
   expect(toolName(server({}), 'notes__read_notes')).toBe('read_notes')
   expect(toolName(server({}), 'other')).toBe('other')
+  // A sign-in again only for a server elsewhere: the Figma app's has none, unless it asks for one.
+  expect(hasSignIn(server({ url: 'https://mcp.example.com/mcp', command: null }))).toBe(true)
+  expect(hasSignIn(server({ url: 'http://127.0.0.1:3845/mcp', command: null }))).toBe(false)
+  expect(hasSignIn(server({ url: 'http://localhost:3000/mcp', command: null, status: 'login' }))).toBe(true)
+  expect(hasSignIn(server({}))).toBe(false)
 })
 
 test('a server like Figma says how many logins are signed in, as their CLIs say, and which are missing', () => {

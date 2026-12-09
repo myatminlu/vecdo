@@ -31,6 +31,8 @@ async function setup({
   mcpSignedIn = undefined as AgentAdapter['mcpSignedIn'],
   /** Changes the echo agent of the account every test has, like to report what its CLI says. */
   ownEcho = (echo: AgentAdapter): AgentAdapter => echo,
+  /** The same for the echo agent that stands in for Antigravity. */
+  ownAntigravity = (echo: AgentAdapter): AgentAdapter => echo,
   importTools = false,
   figmaApp = (): boolean => false,
 } = {}) {
@@ -40,7 +42,10 @@ async function setup({
   const openBrowser = vi.fn(browser)
   const engine = await startEngine(
     join(folder, 'data'),
-    { echo: ownEcho(echo), claude: withServers(cli.claude), codex: withServers(cli.codex), antigravity: echo },
+    {
+      ...{ echo: ownEcho(echo), claude: withServers(cli.claude), codex: withServers(cli.codex) },
+      antigravity: ownAntigravity(echo),
+    },
     { secrets, openBrowser, guard, importTools, figmaApp },
   )
   onTestFinished(() => engine.close())
@@ -534,6 +539,36 @@ test('a task asks for the sign-in of its login to Figma in the chat, and goes on
   await vi.waitFor(() => expect(textOf(events)).toContain('is signed in to figma now, and its tools are there'), {
     timeout: 20_000,
   })
+})
+
+test('Antigravity, which Figma does not let in, hears so at the start, and of the Figma app instead of the website', async () => {
+  const instructions: string[] = []
+  const { client } = await setup({
+    figmaApp: () => true,
+    ownAntigravity: (echo) => ({
+      ...echo,
+      run(input) {
+        instructions.push(input.instructions)
+        return echo.run(input)
+      },
+    }),
+  })
+  await client.request('mcp.add', { id: randomUUID(), name: 'figma', url: 'https://mcp.figma.com/mcp' })
+  const accountId = await addAccount(client, 'antigravity', 'Studio')
+  const { chat } = await newChat(client)
+  const events = await collect(client, chat.id)
+  const text = 'tool sign_in {"server": "figma"}'
+  await client.request('turn.start', { id: randomUUID(), chatId: chat.id, accountId, model: 'echo', text })
+  await ended(events, 1)
+  expect(instructions[0]).toContain(
+    '# Sign-ins\nfigma lets only certain apps sign in, and Antigravity is not one of them',
+  )
+  expect(instructions[0]).toContain('figma-desktop, reads designs without a sign-in, once the user adds it')
+  expect(textOf(events)).toContain(
+    'figma lets only certain apps sign in, and Antigravity is not one of them, so it cannot use it here. The Figma app is on this computer',
+  )
+  // Nothing is asked: a sign-in cannot help it.
+  expect(await client.request('decision.list', {})).toEqual([])
 })
 
 test('with the Figma app on this computer, its own server is suggested, which the hub connects to itself', async () => {

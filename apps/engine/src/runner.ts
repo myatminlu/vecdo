@@ -30,7 +30,6 @@ import type { Decisions } from './decisions.ts'
 import type { Guard } from './guard.ts'
 import { type Hub, toolDetail } from './hub.ts'
 import {
-  aboutSignIns,
   andList,
   askedAbout,
   attachedFiles,
@@ -809,10 +808,9 @@ export class Runner {
         `${name} does not have the conversation itself. It goes on from the notes, the files and the branch.`,
       )
     }
-    const signedOut = this.#hub.signedOut(input.account.id).map(({ name }) => name)
     const ready = {
       ...input,
-      instructions: context.instructions + aboutSignIns(signedOut, input.account.label),
+      instructions: context.instructions + (await this.#hub.aboutSignIns(input.account)),
       withoutConversation: context.notes && earlier.length > 0 ? withoutConversation(context.notes) : '',
       writable: [...input.writable, ...context.writable],
     }
