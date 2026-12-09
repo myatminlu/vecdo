@@ -83,7 +83,7 @@ Decide small things yourself. Use your question tool when the request can mean d
 
 When the user asks you to start other tasks, to tell other tasks something, to stop them, to switch the branch of the project's folder or to add or clone a project, use the tools of ${HUB} for the tasks of Vecdo. They show the tasks and accounts too.
 
-Your MCP tools come from Vecdo, through ${HUB}, the same for every agent and account. When you need a server that is not there, like Figma, ask the user to add it in Vecdo: in Settings › Skills and tools, where those of their other agents come in by themselves, or with \`vecdo mcp import\`. It is there from your next message in this task: nothing has to be restarted. Never tell them to type /mcp, to restart, or to change the settings of a CLI: Vecdo does not use those.
+Your MCP tools come from Vecdo, through ${HUB}, the same for every agent and account. When you need a server that is not there, like one of a database or an issue tracker, ask the user to add it in Vecdo: in Settings › MCP and skills, where those of their other agents come in by themselves, or with \`vecdo mcp import\`. It is there from your next message in this task: nothing has to be restarted. Never tell them to type /mcp, to restart, or to change the settings of a CLI: Vecdo does not use those.
 
 The user is asked automatically before a command pushes, publishes, deploys, deletes data or deletes git history. Keep such a command separate from others, so that the rest is not held up. When the user does not allow it, do not try to reach the same in another way. Say in your final answer what is left to do.`
 
@@ -223,6 +223,17 @@ ${read.map((repository) => `- ${named(repository)}`).join('\n')}`,
   ]
     .filter(Boolean)
     .join('\n\n')
+}
+
+/**
+ * Servers that let only certain apps sign in, like Figma, to which the login of the turn has not signed in, as its CLI
+ * said. Each login signs in to them by itself, which only the user can do.
+ */
+export function aboutSignIns(servers: string[], login: string): string {
+  if (servers.length === 0) return ''
+  const names = servers.join(' and ')
+  return `\n\n# Sign-ins
+The login of this task, ${login}, has not signed in to ${names} yet, so ${servers.length === 1 ? 'its tools are' : 'their tools are'} missing. ${servers.length === 1 ? 'It lets' : 'They let'} only certain apps sign in, so each login of the user signs in by itself, and only the user can do that. When the task needs ${names}, do what you can without ${servers.length === 1 ? 'it' : 'them'}, and say in your final answer that ${login} has to sign in once: in Settings › MCP and skills, open ${servers[0]} and choose Sign in beside ${login}. Then the user can tell you to go on. Do not try to reach it through its website in the browser instead: that needs a sign-in of its own, which only the user can do there.`
 }
 
 const aboutFolder = (folder: string) => `# A folder without git

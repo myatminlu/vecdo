@@ -1,4 +1,4 @@
-/* Skills and tools: the parts of Settings, with servers that open like the accounts of the Agents page. */
+/* MCP and skills: the parts of Settings, with servers that open like the accounts of the Agents page. */
 .more {
   composes: uiMedium soft from "../type.module.css";
   height: 44px;

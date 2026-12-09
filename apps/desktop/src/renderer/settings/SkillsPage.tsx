@@ -1,10 +1,11 @@
-import type { FoundMcpServer, McpServer, Skill } from '@vecdo/protocol'
+import type { Account, FoundMcpServer, McpServer, Skill } from '@vecdo/protocol'
 import { useEffect, useRef, useState } from 'react'
 import iconChevronDown from '../assets/icon-chevron-down-14.svg'
 import iconNext from '../assets/icon-next.svg'
 import { bridge } from '../engine.ts'
 import { Button, CheckBox, Dot, Icon, Toggle } from '../parts/parts.tsx'
 import type { EngineData, EngineState } from '../state/engine-state.ts'
+import { DirectLogins } from './DirectLogins.tsx'
 import page from './page.module.css'
 import { foundDetail, headerOf, serverStatus, shortPath, splitCommand, toolName, toolsNote } from './plan.ts'
 import { FixedValue, SettingsHeading, SettingsList, SettingsRow } from './rows.tsx'
@@ -16,8 +17,8 @@ const messageOf = (error: unknown) => (error instanceof Error ? error.message : 
 const FEW_SKILLS = 8
 
 /**
- * Skills and tools: the skills every agent reads, and the MCP servers whose tools every agent gets through the engine,
- * with a login only once. Not drawn in the design; made of the parts of Settings.
+ * MCP and skills: the MCP servers whose tools every agent gets through the engine, with a login only once, and the skills
+ * every agent reads. Not drawn in the design; made of the parts of Settings.
  */
 export function SkillsPage({ state, data }: { state: EngineState; data: EngineData }) {
   const { client } = state
@@ -61,10 +62,10 @@ export function SkillsPage({ state, data }: { state: EngineState; data: EngineDa
   return (
     <div className={page.page}>
       <div className={page.content}>
-        <h1 className={page.title}>Skills and tools</h1>
+        <h1 className={page.title}>MCP and skills</h1>
         <p className={page.intro}>
-          Every agent on every account gets the same skills and the same tools. Agents do not see the MCP servers in the
-          settings of a CLI or an account, only those here.
+          Every agent on every account gets the same MCP servers and the same skills. Agents see only those here, not
+          the ones in the settings of a CLI or an account.
         </p>
 
         <SettingsHeading
@@ -89,6 +90,7 @@ export function SkillsPage({ state, data }: { state: EngineState; data: EngineDa
               key={server.id}
               state={state}
               server={server}
+              accounts={data.accounts}
               open={opened === server.id}
               onToggle={() => setOpened(opened === server.id ? null : server.id)}
               onProblem={setProblem}
@@ -244,12 +246,14 @@ function FoundServers({ state, servers }: { state: EngineState; servers: number 
 function ServerRow({
   state,
   server,
+  accounts,
   open,
   onToggle,
   onProblem,
 }: {
   state: EngineState
   server: McpServer
+  accounts: Account[]
   open: boolean
   onToggle: () => void
   onProblem: (problem: string | null) => void
@@ -274,6 +278,20 @@ function ServerRow({
     }
   }
 
+  const removeButton = (
+    <button
+      type="button"
+      className={styles.remove}
+      disabled={busy !== null}
+      onClick={() => {
+        if (!sure) return setSure(true)
+        void act('remove', () => client.request('mcp.remove', { id: server.id }))
+      }}
+    >
+      {sure ? 'Remove: are you sure?' : 'Remove server'}
+    </button>
+  )
+
   return (
     <div className={open ? styles.serverOpen : styles.server}>
       <button type="button" className={styles.serverHead} aria-expanded={open} onClick={onToggle}>
@@ -284,7 +302,11 @@ function ServerRow({
           </span>
         </span>
         <span className={styles.status}>
-          {status.connected ? <Dot colour="var(--status-done)" size={7} /> : <span className={styles.dotOff} />}
+          {status.tone === 'off' ? (
+            <span className={styles.dotOff} />
+          ) : (
+            <Dot colour={status.tone === 'done' ? 'var(--status-done)' : 'var(--status-waiting)'} size={7} />
+          )}
           <span className={styles.statusText}>{status.text}</span>
         </span>
         <span className={styles.tools}>{server.status === 'connected' ? toolsNote(server) : ''}</span>
@@ -294,11 +316,9 @@ function ServerRow({
         <div className={styles.details}>
           {server.error && <p className={styles.error}>{server.error}</p>}
           {server.status === 'direct' && (
-            <p className={styles.empty}>
-              It lets only certain apps sign in, so Claude Code and Codex connect to it themselves, each with its own
-              sign-in, like in other apps. Its tools that may change something ask you first. Sign in once with each of
-              their logins that has not yet.
-            </p>
+            <DirectLogins state={state} server={server} accounts={accounts} onProblem={onProblem}>
+              {removeButton}
+            </DirectLogins>
           )}
           <div className={server.status === 'direct' ? styles.hidden : styles.setting}>
             <span className={styles.settingText}>
@@ -371,35 +391,25 @@ function ServerRow({
               {tool.asks && <span className={styles.asks}>Asks first</span>}
             </div>
           ))}
-          <div className={styles.buttons}>
-            {server.url && (
-              <Button
-                look="secondary"
-                disabled={busy !== null}
-                onClick={() => void act('login', () => client.request('mcp.login', { id: server.id }))}
-              >
-                {busy === 'login'
-                  ? 'Waiting for the browser…'
-                  : server.status === 'direct'
-                    ? 'Sign in with each login'
+          {server.status !== 'direct' && (
+            <div className={styles.buttons}>
+              {server.url && (
+                <Button
+                  look="secondary"
+                  disabled={busy !== null}
+                  onClick={() => void act('login', () => client.request('mcp.login', { id: server.id }))}
+                >
+                  {busy === 'login'
+                    ? 'Waiting for the browser…'
                     : server.status === 'login'
                       ? 'Sign in'
                       : 'Sign in again'}
-              </Button>
-            )}
-            <span className={styles.space} />
-            <button
-              type="button"
-              className={styles.remove}
-              disabled={busy !== null}
-              onClick={() => {
-                if (!sure) return setSure(true)
-                void act('remove', () => client.request('mcp.remove', { id: server.id }))
-              }}
-            >
-              {sure ? 'Remove: are you sure?' : 'Remove server'}
-            </button>
-          </div>
+                </Button>
+              )}
+              <span className={styles.space} />
+              {removeButton}
+            </div>
+          )}
         </div>
       )}
     </div>

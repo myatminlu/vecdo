@@ -1,11 +1,13 @@
 import {
   type Account,
   AGENT_NAMES,
+  ago,
   type Chat,
   dollars,
   FAMILY_NAMES,
   type Family,
   type FoundMcpServer,
+  type McpLogin,
   type McpServer,
   type Model,
   type Settings,
@@ -205,20 +207,58 @@ export function headerOf(line: string): [string, string] | null {
 }
 
 /** What a server says next to its name, and whether it is connected. */
-export function serverStatus(server: McpServer): { text: string; connected: boolean } {
+export function serverStatus(server: McpServer): { text: string; tone: 'done' | 'waiting' | 'off' } {
   switch (server.status) {
     case 'connected':
-      return { text: 'Connected', connected: true }
+      return { text: 'Connected', tone: 'done' }
     case 'login':
-      return { text: 'Sign in needed', connected: false }
+      return { text: 'Sign in needed', tone: 'off' }
     case 'waiting':
-      return { text: 'Connecting…', connected: false }
+      return { text: 'Connecting…', tone: 'off' }
     case 'failed':
-      return { text: 'Not connected', connected: false }
+      return { text: 'Not connected', tone: 'off' }
     case 'direct':
-      return { text: 'Through Claude Code and Codex', connected: true }
+      return directStatus(server.logins)
   }
 }
+
+/**
+ * A server that the CLIs connect to themselves, like Figma: how many of the logins that can are signed in to it, like
+ * "1 of 6 logins". Amber while some are not, so that it is seen before an agent needs it.
+ */
+export function directStatus(logins: McpLogin[]): { text: string; tone: 'done' | 'waiting' | 'off' } {
+  const able = logins.filter(({ state }) => state !== 'unsupported')
+  if (able.length === 0) return { text: 'Through Claude Code and Codex', tone: 'off' }
+  if (able.some(({ state }) => state === 'signingIn')) return { text: 'Signing in…', tone: 'waiting' }
+  if (able.every(({ state }) => state === 'unknown')) return { text: 'Not checked yet', tone: 'off' }
+  const signedIn = able.filter(({ state }) => state === 'signedIn').length
+  return {
+    text: able.length === 1 ? (signedIn === 1 ? 'Signed in' : 'Not signed in') : `${signedIn} of ${able.length} logins`,
+    tone: signedIn === able.length ? 'done' : 'waiting',
+  }
+}
+
+/** What a login's CLI says of its own sign-in to a server like Figma, like "Signed in · checked 2m ago". */
+export function signInText({ state, checkedAt }: McpLogin, server: string, now = Date.now()): string {
+  const checked =
+    checkedAt === null ? '' : now - checkedAt < 60_000 ? ' · checked just now' : ` · checked ${ago(checkedAt, now)} ago`
+  switch (state) {
+    case 'signedIn':
+      return `Signed in${checked}`
+    case 'signedOut':
+      return `Not signed in${checked}`
+    case 'unknown':
+      return 'Not checked yet'
+    case 'signingIn':
+      return 'Waiting for the browser…'
+    case 'unsupported':
+      return `${server} does not let it in`
+  }
+}
+
+/** The logins of a server like Figma that are not signed in yet, which "Sign in the missing" signs in. */
+export const missingLogins = (logins: McpLogin[]) =>
+  logins.filter(({ state }) => state === 'signedOut' || state === 'unknown')
 
 /** Like "5 tools, 2 ask first". */
 export function toolsNote(server: McpServer): string {
