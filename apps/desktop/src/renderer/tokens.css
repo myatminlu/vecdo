@@ -60,11 +60,11 @@
   /* The logos of agents that are drawn in one colour, like those of Codex and Antigravity. Claude's keeps its own. */
   --logo-mono: #ffffff;
 
-  /* Ember, the colour of the brand (docs/brand): a signal, not a surface. The mark, the one main action of a screen and
-     a selected row, never a status. Text and icons on it are dark, in both themes, like the logo on Ember. */
+  /* Ember, the colour of the brand (docs/brand): a signal, not a surface. The mark and the one main action of a screen,
+     never a status, and not a selected row either, which keeps the grey of the controls, as the owner chose on
+     2026-12-09. Text and icons on it are dark, in both themes, like the logo on Ember. */
   --brand-ember: #ff6a2b;
   --brand-ember-hover: #ff8048;
-  --brand-ember-tint: #2c1812;
   --on-ember: #0c0c0e;
 
   /* How dark shadows are, and the dimming behind a dialog: the shadows of the design times these. */
@@ -117,7 +117,6 @@
   --agent-api: #7656d6;
   --agent-api-tint: #eee8fc;
   --logo-mono: #18181b;
-  --brand-ember-tint: #f7e3d8;
   --shadow: 0.22;
   --dim: 0.5;
 
