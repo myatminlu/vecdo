@@ -29,9 +29,30 @@ jobs:
           node-version-file: .node-version
           cache: pnpm
       - run: pnpm install --frozen-lockfile
-      # The helper of the engine on Windows (apps/engine/native/windows), which the tests there use.
+      # The helper of the engine on Windows, which the tests there use. Built in its folder, whose .cargo/config.toml
+      # keeps the telemetry of MXC off.
       - if: runner.os == 'Windows'
+        working-directory: apps/engine/native/windows
         run: |
-          cargo test --release --locked --manifest-path apps/engine/native/windows/Cargo.toml
-          cargo build --release --locked --manifest-path apps/engine/native/windows/Cargo.toml
+          cargo test --release --locked
+          cargo build --release --locked
       - run: pnpm check
+
+  # The data guard of Windows needs Windows 11 24H2 or later with its update of October 2026, which only this image of
+  # GitHub has. Not a required check.
+  windows-guard:
+    runs-on: windows-11-arm
+    timeout-minutes: 25
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@v7
+      - uses: pnpm/action-setup@v6
+      - uses: actions/setup-node@v7
+        with:
+          node-version-file: .node-version
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      # Rust is on this image of GitHub.
+      - working-directory: apps/engine/native/windows
+        run: cargo build --release --locked
+      - run: pnpm vitest run apps/engine/test/windows-helper.test.ts apps/engine/test/agent-process.test.ts

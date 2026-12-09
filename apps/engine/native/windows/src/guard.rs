@@ -1,0 +1,107 @@
+//! The data guard of Vecdo on Windows: Microsoft Execution Containers (MXC), on Windows 11 24H2 and later with the update
+//! of October 2026, as the owner chose on 2026-12-10. A program in it reads every local drive, writes only the folders the
+//! engine names, and reaches the network and the servers of this computer. What it starts stays in it, and all of it
+//! ends with this helper.
+
+use std::ffi::OsString;
+
+use mxc_sdk::v1::{
+    self, ContainerRequest, Containment, FilesystemPolicy, NetworkAction, NetworkEgressPolicy, NetworkIngressPolicy,
+    NetworkPolicy, SpawnExtendedOptions, SpawnStdio, UiPolicy, WaitResult, configs::ProcessContainerConfig,
+};
+use serde::Deserialize;
+use windows_sys::Win32::Storage::FileSystem::{GetDriveTypeW, GetLogicalDrives};
+use windows_sys::Win32::System::WindowsProgramming::DRIVE_FIXED;
+
+// The SDK of MXC sends usage events to Microsoft unless MXC_TELEMETRY_COMPONENT_PATH is empty while it is built, as
+// .cargo/config.toml of this folder makes it. Cargo reads that file only when it is started in this folder, so a build
+// started anywhere else stops here instead of sending anything.
+const _: () = assert!(
+    matches!(option_env!("MXC_TELEMETRY_COMPONENT_PATH"), Some(path) if path.is_empty()),
+    "Build vecdo-windows in apps/engine/native/windows, where .cargo/config.toml keeps the telemetry of MXC off"
+);
+
+/// What the engine allows a program, written to a file for `run --guard`.
+#[derive(Deserialize)]
+pub struct Policy {
+    /// Folders and files that may be changed, created and deleted.
+    pub writable: Vec<String>,
+    /// Places inside them that may only be read, like the settings and hooks of git.
+    pub closed: Vec<String>,
+}
+
+/// The roots of the drives of this computer that are not removable or of the network, which the program may read.
+fn local_drives() -> Vec<String> {
+    let mask = unsafe { GetLogicalDrives() };
+    (0..26u8)
+        .filter(|n| mask & (1 << n) != 0)
+        .map(|n| format!("{}:\\", (b'A' + n) as char))
+        .filter(|root| {
+            let wide: Vec<u16> = root.encode_utf16().chain(std::iter::once(0)).collect();
+            unsafe { GetDriveTypeW(wide.as_ptr()) == DRIVE_FIXED }
+        })
+        .collect()
+}
+
+/// A container for `command`, with the environment of this helper, which the engine chose.
+fn request(command: String, policy: &Policy) -> ContainerRequest {
+    let mut container = ProcessContainerConfig::default();
+    container.capabilities = vec!["registryRead".into()];
+    let mut readonly = local_drives();
+    readonly.extend(policy.closed.iter().cloned());
+    let mut request = ContainerRequest::new(command);
+    request.filesystem = Some(FilesystemPolicy {
+        readwrite_paths: policy.writable.clone(),
+        readonly_paths: readonly,
+        ..Default::default()
+    });
+    request.network = Some(NetworkPolicy {
+        egress: Some(NetworkEgressPolicy { default: Some(NetworkAction::Allow), ..Default::default() }),
+        // The hub of Vecdo and the servers of the project on this computer, which ask for their token anyway.
+        ingress: Some(NetworkIngressPolicy {
+            default: Some(NetworkAction::Deny),
+            host_loopback: Some(NetworkAction::Allow),
+        }),
+        ..Default::default()
+    });
+    // Without the user interface node, PowerShell and git do not even start.
+    request.ui = Some(UiPolicy { disable: false, ..Default::default() });
+    request.containment = Containment::ProcessContainer(container);
+    request.working_directory = std::env::current_dir().ok().map(|dir| dir.to_string_lossy().into_owned());
+    request.environment = Some(std::env::vars_os().map(|(key, value)| (lossy(key), lossy(value))).collect());
+    request.inherit_default_environment = Some(false);
+    request
+}
+
+fn lossy(text: OsString) -> String {
+    text.to_string_lossy().into_owned()
+}
+
+/// Runs `command` in the guard with the pipes of the engine, and gives its exit code.
+pub fn run(command: String, policy: &Policy) -> Result<u32, String> {
+    let mut options = SpawnExtendedOptions::default();
+    options.stdio = SpawnStdio::Inherit;
+    let mut child = v1::spawn_with_extended_options(request(command, policy), options).map_err(|error| error.to_string())?;
+    match child.wait_detailed().map_err(|error| error.to_string())? {
+        WaitResult::Exited(code) => Ok(code as u32),
+        _ => Ok(124),
+    }
+}
+
+/// Whether this Windows has the guard: what MXC says about itself, and a program that really starts in it, because a
+/// computer can say yes and still fail to start one.
+pub fn check() -> Result<(), String> {
+    let facts = v1::probe(None).map_err(|error| error.to_string())?;
+    if let Some(error) = facts.error {
+        return Err(error);
+    }
+    if !facts.probes.base_container_api_present {
+        return Err("This Windows has no Microsoft Execution Containers".into());
+    }
+    let system = std::env::var("SystemRoot").unwrap_or_else(|_| "C:\\Windows".into());
+    let policy = Policy { writable: Vec::new(), closed: Vec::new() };
+    match run(format!("\"{system}\\System32\\cmd.exe\" /d /c exit 0"), &policy)? {
+        0 => Ok(()),
+        code => Err(format!("A program in the container ended with {code}")),
+    }
+}

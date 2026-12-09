@@ -1,8 +1,13 @@
-import { execSync } from 'node:child_process'
+import { execFileSync, execSync } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { homedir } from 'node:os'
+import { join } from 'node:path'
 import { expect, onTestFinished, test } from 'vitest'
+import { windowsGuard, windowsHasGuard } from '../src/guard.ts'
 import { testCredentials } from '../src/secrets.ts'
 import { windowsHelper } from '../src/windows-helper.ts'
+import { temporaryFolder } from './helpers.ts'
 
 // vecdo-windows.exe, which CI builds on Windows before the tests. Elsewhere there is none, and these do not run.
 const helper = windowsHelper()
@@ -34,3 +39,34 @@ test.runIf(helper !== null)('keys and long texts are kept in the Credential Mana
   await secrets.remove('key')
   expect(() => execSync(secrets.command('key'), { encoding: 'utf8', env, stdio: 'pipe' })).toThrow()
 })
+
+// The guard of Windows, which needs Windows 11 24H2 or later with its update of October 2026: on GitHub the image
+// windows-11-arm has it, windows-latest does not.
+const guarded = helper !== null && (await windowsHasGuard(helper))
+
+test.runIf(guarded)(
+  'in the guard of Windows a program changes only its folders, and not what stays closed',
+  async () => {
+    const open = temporaryFolder()
+    // Not in the folder of temporary files, which the guard opens.
+    const outside = mkdtempSync(join(homedir(), 'vecdo-guard-'))
+    onTestFinished(() => rmSync(outside, { recursive: true, force: true }))
+    writeFileSync(join(outside, 'mine.txt'), 'mine')
+    mkdirSync(join(open, 'hooks'))
+    const guard = windowsGuard(helper as string, join(temporaryFolder(), 'policies'))
+    const script = [
+      "const fs = require('node:fs')",
+      "const tryTo = (what, act) => { try { act(); console.log(what + ' yes') } catch { console.log(what + ' no') } }",
+      `tryTo('write', () => fs.writeFileSync(${JSON.stringify(join(open, 'new.txt'))}, 'ok'))`,
+      `tryTo('change', () => fs.writeFileSync(${JSON.stringify(join(outside, 'mine.txt'))}, 'changed'))`,
+      `tryTo('create', () => fs.writeFileSync(${JSON.stringify(join(outside, 'new.txt'))}, 'new'))`,
+      `tryTo('hook', () => fs.writeFileSync(${JSON.stringify(join(open, 'hooks', 'post-checkout'))}, 'x'))`,
+      `tryTo('read', () => fs.readFileSync(${JSON.stringify(join(outside, 'mine.txt'))}))`,
+    ].join('; ')
+    const [file = '', ...args] = guard([process.execPath, '-e', script], [open], [join(open, 'hooks')])
+    const said = execFileSync(file, args, { encoding: 'utf8', windowsHide: true })
+    expect(said.trim().split(/\r?\n/)).toEqual(['write yes', 'change no', 'create no', 'hook no', 'read yes'])
+    expect(readFileSync(join(outside, 'mine.txt'), 'utf8')).toBe('mine')
+  },
+  120_000,
+)

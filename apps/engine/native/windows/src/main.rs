@@ -7,6 +7,12 @@
 //!     itself ends, Node.js ends this helper, so that no agent goes on alone. `--line` takes the command line as it is,
 //!     for `cmd.exe /d /s /c "…"`, which reads its line in its own way.
 //!
+//! `vecdo-windows run --guard <policy file> -- <program> [<argument>...]`
+//!     The same in the data guard (guard.rs): the program may write only the folders that the policy names.
+//!
+//! `vecdo-windows guard-check`
+//!     Ends with 0 when this Windows has the data guard, and else says why and ends with 1.
+//!
 //! `vecdo-windows awake`
 //!     Keeps Windows from sleeping while it runs. The engine ends it when nothing has to stay awake any more.
 //!
@@ -15,6 +21,8 @@
 //!     `VECDO_SECRETS` names. `set` reads it from stdin, so that no other program sees it in the arguments, and `get`
 //!     writes it to stdout. `get` of one that is not there ends with 2. A secret has at most 2,560 bytes, as Windows
 //!     allows.
+
+mod guard;
 
 use std::ffi::{OsStr, OsString};
 use std::io::{Read, Write};
@@ -52,6 +60,11 @@ fn main() {
     let words: Vec<String> = arguments.iter().map(|word| word.to_string_lossy().into_owned()).collect();
     match words.iter().map(String::as_str).collect::<Vec<_>>().as_slice() {
         ["run", "--line", line] => run(wide(OsStr::new(line))),
+        ["run", "--guard", file, "--", ..] if arguments.len() > 4 => guarded(file, &arguments[4..]),
+        ["guard-check"] => match guard::check() {
+            Ok(()) => exit(0),
+            Err(why) => fail(&why),
+        },
         ["run", "--", ..] if arguments.len() > 2 => run(command_line(&arguments[2..])),
         ["awake"] => awake(),
         ["secret", "get", name] => secret_get(name),
@@ -106,6 +119,22 @@ fn quote(argument: &OsStr, line: &mut Vec<u16>) {
     }
     line.extend(std::iter::repeat_n(BACKSLASH, backslashes * 2));
     line.push(QUOTE);
+}
+
+/// Runs the program in the data guard with the policy in `file`, which the engine wrote.
+fn guarded(file: &str, arguments: &[OsString]) -> ! {
+    let read = std::fs::read_to_string(file).map(|text| serde_json::from_str::<guard::Policy>(&text));
+    // The engine wrote it for this start only.
+    let _ = std::fs::remove_file(file);
+    let policy = match read {
+        Ok(Ok(policy)) => policy,
+        _ => fail("Could not read the policy of the guard"),
+    };
+    let line = command_line(arguments);
+    match guard::run(String::from_utf16_lossy(&line[..line.len() - 1]), &policy) {
+        Ok(code) => exit(code as i32),
+        Err(why) => fail(&format!("Could not start the program in the guard: {why}")),
+    }
 }
 
 /// Starts the program paused, puts it into a job that ends all of it with this helper, lets it run and waits for it.
