@@ -498,6 +498,41 @@ test('what the CLI says at the start of a turn shows, and the next turn is told 
   expect(figma.logins).toHaveLength(1)
 })
 
+test('a task asks for the sign-in of its login to Figma in the chat, and goes on by itself when it is done', async () => {
+  const signedIn = new Set<string>()
+  const { client, task } = await setup({
+    ownEcho: (echo) => ({
+      ...echo,
+      mcpLogin: async (account) => void signedIn.add(account.id),
+      mcpSignedIn: async (account, servers) =>
+        Object.fromEntries(servers.map(({ name }) => [name, signedIn.has(account.id)])),
+    }),
+  })
+  await client.request('mcp.add', { id: randomUUID(), name: 'figma', url: 'https://mcp.figma.com/mcp' })
+  const { say, events } = await task()
+  // Another name is not one that a CLI connects to itself.
+  expect(await say('tool sign_in {"server": "notes"}')).toContain(
+    'notes is not a server that your CLI connects to itself',
+  )
+  // Without it, the agent goes on without Figma, and nothing signs in.
+  expect(await say('tool sign_in {"server": "figma"}', 'Go on without Figma')).toBe(
+    'The user does not sign in to figma now. Go on without it, and say in your final answer what needs it.',
+  )
+  expect(signedIn.size).toBe(0)
+  // With it: the CLI of the echo agent cannot connect again while it works, so the task goes on after the answer.
+  const said = await say('tool sign_in {"server": "figma"}', 'Sign in to Figma')
+  expect(said).toContain('is signed in to figma, but your CLI gets its tools only when it starts again')
+  expect(signedIn.size).toBe(1)
+  const decisions = await client.request('decision.list', {})
+  expect(decisions.map(({ category, answer }) => [category, answer])).toEqual([
+    ['signIn', 'Go on without Figma'],
+    ['signIn', 'Sign in to Figma'],
+  ])
+  await vi.waitFor(() => expect(textOf(events)).toContain('is signed in to figma now, and its tools are there'), {
+    timeout: 20_000,
+  })
+})
+
 test('a server with a sign-in: once in the browser, then for every agent and after a restart', async () => {
   const folder = temporaryFolder()
   const secrets = memorySecrets()

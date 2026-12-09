@@ -476,6 +476,23 @@ test('claude: what Claude says when it starts shows whether the login is signed 
   )
 })
 
+test('claude: a task signs in to Figma from the chat, and Claude connects again while the agent works', async () => {
+  const { client, account, folder, say } = await setup()
+  const id = await account('claude', 'one')
+  await client.request('mcp.add', { id: randomUUID(), name: 'figma', url: 'https://mcp.figma.com/mcp' })
+  const asked = answering(client, 'Sign in to Figma')
+  const said = (await say(id, 'signin figma')).text
+  expect(asked[0]).toMatchObject({
+    category: 'signIn',
+    title: 'Sign in to Figma',
+    about: 'Figma needs a sign-in for this login',
+  })
+  expect(asked[0]?.options.map(({ label }) => label)).toEqual(['Sign in to Figma', 'Go on without Figma'])
+  // Claude's own sign-in, and then the server again in the same run.
+  expect(readFileSync(join(folder, 'claude-one/mcp-signed-in'), 'utf8')).toBe('figma\n')
+  expect(said).toBe('one is signed in to figma. Its tools are there now, named like mcp__figma__…: go on with them.')
+})
+
 test('codex: Figma, which lets only certain apps sign in, is given to Codex itself, and asks before what may change', async () => {
   const { client, account, folder, say } = await setup()
   const id = await account('codex', 'one')

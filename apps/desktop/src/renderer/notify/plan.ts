@@ -61,6 +61,17 @@ const repliesTo = (decision: Decision, prefs: NotePrefs) =>
 export function decisionNote(decision: Decision, chats: Chat[], prefs: NotePrefs): Note {
   const task = taskOf(chats, decision.chatId)
   const question = decision.category === 'question'
+  // A sign-in happens in the browser, from the card in the chat.
+  if (decision.category === 'signIn')
+    return {
+      id: `decision:${decision.chatId}:${decision.id}`,
+      title: `${task} needs a sign-in`,
+      body: short(decision.about ?? decision.title),
+      sound: prefs.sound,
+      actions: [],
+      reply: false,
+      group: decision.chatId,
+    }
   return {
     id: `decision:${decision.chatId}:${decision.id}`,
     title: question ? `${task} asks you` : `${task} needs a decision`,

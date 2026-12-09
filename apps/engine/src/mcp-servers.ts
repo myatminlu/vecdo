@@ -410,6 +410,33 @@ export class McpServers {
     return this.#describe(server)
   }
 
+  /**
+   * Whether a login is signed in to a server that its CLI connects to itself, as the CLI says now. `null` when it cannot
+   * tell, or the server is not one of those.
+   */
+  async isSignedIn(name: string, accountId: string): Promise<boolean | null> {
+    const server = this.#options.store.listMcpServers().find((s) => s.name === name && isDirect(s.url))
+    if (!server) return null
+    const account = this.#options.store.getAccount(accountId)
+    const direct = { name: server.name, url: server.url ?? '' }
+    const said = await this.#options.adapters[account.family].mcpSignedIn?.(account, [direct]).catch(() => null)
+    const signedIn = said?.[server.name] ?? null
+    if (this.#signInOf(server.id, account.id).state !== 'signingIn')
+      this.#noteSignIn(server, account.id, signInFrom(signedIn))
+    return signedIn
+  }
+
+  /**
+   * The sign-in of one login to a server that its CLI connects to itself, like from a task that needs it now. Whether the
+   * login is signed in afterwards, as its CLI says.
+   */
+  async signInLogin(name: string, accountId: string): Promise<boolean> {
+    const server = this.#options.store.listMcpServers().find((s) => s.name === name && isDirect(s.url))
+    if (!server) return false
+    await this.#signInDirect(server, accountId)
+    return this.#signInOf(server.id, accountId).state === 'signedIn'
+  }
+
   /** Stops waiting for the sign-in that is open now, and with `all` also for the logins after it. */
   stopLogin(id: string, all: boolean): void {
     const run = this.#signing.get(id)

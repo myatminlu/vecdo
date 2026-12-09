@@ -2,6 +2,7 @@ import { execFile } from 'node:child_process'
 import { copyFileSync, globSync, mkdirSync, readFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { dirname, join, relative } from 'node:path'
+import { setTimeout as sleep } from 'node:timers/promises'
 import {
   type Account,
   type AccountInfo,
@@ -43,6 +44,9 @@ interface Options {
 
 const STOP_GRACE_MS = 5_000
 const CHECK_TIMEOUT_MS = 20_000
+/** How often a running Codex is asked whether a server it loaded again is there, and how long between. */
+const RECONNECT_TRIES = 40
+const STATUS_EVERY_MS = 500
 /** How long the end of a run waits for what Codex estimates the conversation has cost. */
 const USAGE_READ_MS = 3_000
 const TOKEN_VARIABLE = 'VECDO_HUB_TOKEN'
@@ -92,6 +96,22 @@ export class CodexAdapter implements AgentAdapter {
         setTimeout(() => server?.process.kill(), STOP_GRACE_MS).unref()
       },
       say: (message) => thread?.add(message) ?? false,
+      async reconnect(name) {
+        const running = server
+        const threadId = thread?.id
+        if (!running || !threadId) return false
+        await running.call('config/mcpServer/reload', null).catch(() => null)
+        for (let tries = 0; tries < RECONNECT_TRIES; tries++) {
+          const listed = await running
+            .call('mcpServerStatus/list', { serverName: name, threadId, detail: 'toolsAndAuthOnly' })
+            .catch(() => null)
+          const row = (listed?.data ?? []).find((each: Json) => each?.name === name)
+          if (row?.runtimeStatus === 'connected') return true
+          if (row?.runtimeStatus === 'failed' || row?.runtimeStatus === 'authenticationRequired') return false
+          await sleep(STATUS_EVERY_MS)
+        }
+        return false
+      },
     }
   }
 
@@ -515,6 +535,11 @@ class Thread {
     const waits = params.turn.status === 'completed' && (this.#openQuestions > 0 || this.#adding > 0)
     this.#ended ||= !waits
     return waits ? 'goes on' : undefined
+  }
+
+  /** The id of the thread of Codex, which its questions about the thread name. */
+  get id(): string {
+    return this.#id
   }
 
   /** A message of the user while it works. Codex gets it in the turn that runs, or in a new one when that has ended. */

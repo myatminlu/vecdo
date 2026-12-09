@@ -539,6 +539,14 @@ export class Runner {
     this.#goOnAfter.set(turnId, text)
   }
 
+  /**
+   * The CLI of a turn that works now connects again to a server it connects to itself, like after its login signed in to
+   * Figma from the chat. Whether its tools are there now.
+   */
+  async reconnect(turnId: string, server: string): Promise<boolean> {
+    return (await this.#running.get(turnId)?.run?.reconnect?.(server)) ?? false
+  }
+
   /** Every turn gets exactly one end event, whatever the agents do. */
   async #work(turn: Turn, running: Running, input: TurnInput): Promise<void> {
     // Clients show what is left without asking all the time.

@@ -64,6 +64,8 @@ const answers = {
   }),
   // The servers of --mcp-config: connected when the login has signed in to them, else wanting a sign-in.
   mcp_status: () => ({ mcpServers: mcpServers() }),
+  // Connects again: the next status reads the sign-ins of the folder again.
+  mcp_reconnect: () => ({}),
   get_usage: () => {
     // Outside the data guard the CLI can save a renewed login, unless the login is gone.
     if (!existsSync(join(home, 'stays-expired'))) rmSync(join(home, 'token-expired'), { force: true })
@@ -289,6 +291,22 @@ for await (const line of createInterface({ input: process.stdin })) {
     // Whether the agent was told that Vecdo waits for its jobs in the background.
     text(option('--append-system-prompt')?.includes('# Long work and watching') ? 'told' : 'not told')
     end('ok')
+  } else if (request.startsWith('signin ')) {
+    // "signin <server>": asks for the sign-in of its login with sign_in of the hub, and goes on reading, like the real
+    // one, which answers questions of Vecdo while a tool runs.
+    const hub = JSON.parse(option('--mcp-config') ?? '{"mcpServers":{}}').mcpServers.vecdo
+    const headers = Object.fromEntries(
+      Object.entries(hub?.headers ?? {}).map(([key, value]) => [
+        key,
+        value.replace(/\$\{(\w+)\}/g, (_, v) => process.env[v] ?? ''),
+      ]),
+    )
+    working = true
+    void callHub(hub.url, headers, 'sign_in', { server: request.slice(7).trim() }).then((said) => {
+      working = false
+      text(said)
+      end('ok')
+    })
   } else if (request === 'instructions') {
     text(option('--append-system-prompt') ?? 'none')
     end('ok')
