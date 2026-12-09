@@ -1,6 +1,7 @@
 import type { Account, ArtifactKind, Attachment, DeciderRun, Job, SharedFolder } from '@vecdo/protocol'
-import { createContext, useContext, useEffect, useRef, useState } from 'react'
+import { createContext, memo, useContext, useEffect, useMemo, useRef, useState } from 'react'
 import iconChevronRight from '../assets/icon-chevron-right-12.svg'
+import iconClock from '../assets/icon-clock-12.svg'
 import iconCopy from '../assets/icon-copy.svg'
 import iconDone from '../assets/icon-done-12.svg'
 import iconFile from '../assets/icon-file-14.svg'
@@ -36,6 +37,7 @@ import {
   type Block,
   doingLine,
   elapsed,
+  JUST_NOW_MS,
   sentAt,
   type ToolStep,
   timeOfDay,
@@ -129,7 +131,11 @@ export function Conversation({
     blocks.flatMap((block) => (block.type === 'artifact' ? [[block.name, block.key] as const] : [])),
   )
 
-  const links: ChatLinks | null = locator ? { locator, onOpenFile, onShowFolder } : null
+  // The same while nothing of it changes, so that the answers are not read again.
+  const links = useMemo<ChatLinks | null>(
+    () => (locator ? { locator, onOpenFile, onShowFolder } : null),
+    [locator, onOpenFile, onShowFolder],
+  )
 
   return (
     <StepPlaces.Provider value={{ places, onOpenFile, onShowFolder, locator }}>
@@ -149,11 +155,12 @@ export function Conversation({
                       block.about && `${block.about.path.split('/').at(-1)} ${block.about.from}–${block.about.to}`
                     }
                     added={block.added?.state ?? null}
-                    attachments={block.attachments ?? []}
-                    folders={block.folders ?? []}
+                    attachments={block.attachments}
+                    folders={block.folders}
                     readAttachment={readAttachment}
                     byDecider={block.byDecider ?? false}
                     byVecdo={block.byVecdo ?? false}
+                    byAutomation={block.byAutomation ?? false}
                   />
                   {run && decider && <DeciderMessage run={run} onRate={decider.onRate} />}
                 </div>
@@ -412,7 +419,11 @@ const ADDED: Record<Added['state'], string | null> = {
   unread: 'It stopped before reading this. It gets it with your next message.',
 }
 
-function UserMessage({
+/**
+ * A message of the user. Drawn again only when it changes, not for every letter typed in the composer: a long chat has
+ * many of them.
+ */
+const UserMessage = memo(function UserMessage({
   text,
   at,
   reference,
@@ -422,22 +433,26 @@ function UserMessage({
   readAttachment,
   byDecider = false,
   byVecdo = false,
+  byAutomation = false,
 }: {
   text: string
   at: number
   reference: string | null
   added: Added['state'] | null
-  attachments?: Attachment[]
+  attachments?: Attachment[] | undefined
   /** The folders that came with it, which its agent reads where they are. */
-  folders?: SharedFolder[]
-  readAttachment?: (id: string) => Promise<{ mediaType: string; data: string }>
+  folders?: SharedFolder[] | undefined
+  readAttachment?: ((id: string) => Promise<{ mediaType: string; data: string }>) | undefined
   /** Written by the Decider in the place of the user. */
   byDecider?: boolean
   /** Written by Vecdo, to go on while the user was away. */
   byVecdo?: boolean
+  /** The words of an automation, which Vecdo sent at one of its times. */
+  byAutomation?: boolean
 }) {
   const [copied, setCopied] = useState(false)
   const [viewing, setViewing] = useState<number | null>(null)
+  useLaterThanJustNow(at)
   const copy = () => {
     void navigator.clipboard.writeText(text).then(() => {
       setCopied(true)
@@ -479,6 +494,12 @@ function UserMessage({
         <div className={styles.metadata}>
           {byDecider && <span className={styles.byDecider}>The Decider, in your place</span>}
           {byVecdo && <span className={styles.byDecider}>Vecdo, while you were away</span>}
+          {byAutomation && (
+            <span className={styles.byAutomation} title="Vecdo sent the words of the automation at one of its times">
+              <Icon src={iconClock} size={12} />
+              Automation
+            </span>
+          )}
           {added && ADDED[added] && (
             <span className={added === 'waiting' ? styles.addedWaiting : styles.addedUnread}>{ADDED[added]}</span>
           )}
@@ -490,6 +511,17 @@ function UserMessage({
       </div>
     </div>
   )
+})
+
+/** Draws a message again when it was sent long enough ago that "Just now" becomes its time. */
+function useLaterThanJustNow(at: number): void {
+  const [, redraw] = useState(0)
+  useEffect(() => {
+    const left = at + JUST_NOW_MS - Date.now()
+    if (left <= 0) return
+    const timer = setTimeout(() => redraw((count) => count + 1), left)
+    return () => clearTimeout(timer)
+  }, [at])
 }
 
 /** The answers of the user to questions asked one after another, in one card, numbered like the questions. */

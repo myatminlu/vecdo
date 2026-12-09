@@ -565,23 +565,27 @@ export class McpServers {
     return true
   }
 
-  /** The tools of all servers. Waits a moment for servers that are still connecting. */
+  /**
+   * The tools of all servers. Every CLI waits for them before it starts on a message, so they come at once from what is
+   * known: a list older than a minute is read again, and a server that failed is tried again, in the background, for the
+   * agents after this one. Only a server that has never listed its tools, like right after the engine started, is waited
+   * for a moment.
+   */
   async tools(): Promise<{ server: string; id: string; trusted: boolean; tool: Tool }[]> {
     const servers = this.#servers()
     const ready = servers.map(async (server) => {
       const live = this.#liveOf(server.id)
       const stale = Date.now() - live.listedAt > TOOLS_FRESH_MS
       const retry = live.status === 'failed' && Date.now() - live.triedAt > RETRY_AFTER_MS
-      if (live.status === 'waiting' || retry || (live.status === 'connected' && stale)) {
+      if (live.status === 'waiting' && live.listedAt === 0) {
         await Promise.race([this.#connect(server).catch(() => {}), sleep(LIST_WAIT_MS)])
+      } else if (live.status === 'waiting' || retry || (live.status === 'connected' && stale)) {
+        void this.#connect(server).catch(() => {}) // the description says what went wrong
       }
-      return this.#liveOf(server.id).status === 'connected'
-        ? this.#liveOf(server.id).tools.map((tool) => ({
-            server: server.name,
-            id: server.id,
-            trusted: server.trusted,
-            tool,
-          }))
+      // A connection that closed has its tools still: using one connects again.
+      const now = this.#liveOf(server.id)
+      return now.status === 'connected' || (now.status === 'waiting' && now.listedAt > 0)
+        ? now.tools.map((tool) => ({ server: server.name, id: server.id, trusted: server.trusted, tool }))
         : []
     })
     return (await Promise.all(ready)).flat()

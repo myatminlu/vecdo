@@ -1,4 +1,4 @@
-import { type Account, type Chat, type Decision, dollars, PERMISSION } from '@vecdo/protocol'
+import { type Account, type Automation, type Chat, type Decision, dollars, PERMISSION } from '@vecdo/protocol'
 import type { Note, NoteResponse } from '../../shared/notes.ts'
 
 // Which notifications the app shows, without React or Electron, so that tests can check them.
@@ -28,6 +28,7 @@ export interface Seen {
   waiting: Decision[]
   chats: Chat[]
   accounts: Account[]
+  automations: Automation[]
 }
 
 /** Permissions that can be answered in a notification. Deleting, passwords and money are only answered in the window. */
@@ -140,6 +141,20 @@ export function changesOf(before: Seen, after: Seen, prefs: NotePrefs): { show: 
     }
   }
 
+  // An automation that Vecdo turned off, because a run could not start: it would start nothing until the user acts.
+  if (prefs.kinds.failed) {
+    const stoppedBefore = new Map(before.automations.map(({ id, stopped }) => [id, stopped]))
+    for (const { id, name, stopped } of after.automations) {
+      if (!stopped || !stoppedBefore.has(id) || stoppedBefore.get(id) !== null) continue
+      show.push({
+        id: `automation:${id}`,
+        title: `${name} is turned off`,
+        body: short(stopped),
+        ...{ sound: prefs.sound, actions: [], reply: false, group: 'automation' },
+      })
+    }
+  }
+
   if (prefs.kinds.budget) {
     const spentBefore = new Map(before.accounts.map(({ id, spent }) => [id, spent]))
     for (const account of after.accounts) {
@@ -211,14 +226,20 @@ export function answerOf(
   return { decisionId: decision.id, answer }
 }
 
-/** Where a click on a notification goes: the task, what waits, or the accounts. */
+/** Where a click on a notification goes: the task, what waits, the accounts, or an automation. */
 export function placeOf(
   id: string,
   chats: Chat[],
-): { kind: 'task'; workspaceId: string } | { kind: 'decisions' } | { kind: 'accounts' } | null {
+):
+  | { kind: 'task'; workspaceId: string }
+  | { kind: 'decisions' }
+  | { kind: 'accounts' }
+  | { kind: 'automation'; id: string }
+  | null {
   const [kind, chatId] = id.split(':')
   if (kind === 'waiting') return { kind: 'decisions' }
   if (kind === 'budget') return { kind: 'accounts' }
+  if (kind === 'automation' && chatId) return { kind: 'automation', id: chatId }
   const chat = chats.find(({ id: each }) => each === chatId)
   return chat ? { kind: 'task', workspaceId: chat.workspaceId } : null
 }

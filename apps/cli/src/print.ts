@@ -4,6 +4,7 @@ import {
   type About,
   type Account,
   type Agent,
+  type Automation,
   ago,
   type BranchList,
   type BranchSyncResult,
@@ -22,6 +23,8 @@ import {
   loginChanged,
   type McpLogin,
   type McpServer,
+  nextDue,
+  type Project,
   type ProjectBranch,
   type ProjectChecks,
   percentLeft,
@@ -29,6 +32,7 @@ import {
   type Settings,
   type Skill,
   type StatusKind,
+  scheduleWords,
   shownSoFar,
   type TurnEvent,
   type Workspace,
@@ -717,4 +721,46 @@ export async function follow(
   }
   reading?.open(null)
   return good
+}
+
+/** "today 9:00 am", "tomorrow 9:00 am" or "Mon, Dec 14, 9:00 am". */
+export function whenWords(at: number, now = Date.now()): string {
+  const day = (time: number) => new Date(time).toDateString()
+  const tomorrow = new Date(now)
+  tomorrow.setDate(tomorrow.getDate() + 1)
+  const time = new Date(at).toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit' }).toLowerCase()
+  if (day(at) === day(now)) return `today ${time}`
+  if (day(at) === tomorrow.toDateString()) return `tomorrow ${time}`
+  return `${new Date(at).toLocaleDateString('en-US', { weekday: 'short', month: 'short', day: 'numeric' })}, ${time}`
+}
+
+/** The automations, numbered, each with when it runs next and how its last run went. */
+/** What the runs of an automation may do, as the app says it. */
+const MODE_WORDS: Record<Automation['mode'], string> = {
+  report: 'reports',
+  ask: 'asks first',
+  code: 'changes code',
+}
+
+export function describeAutomations(
+  automations: Automation[],
+  projects: Project[],
+  accounts: Account[],
+  now = Date.now(),
+): string[] {
+  if (automations.length === 0) return ['No automations yet. Make one in the app, under Automations.']
+  return automations.flatMap((automation, index) => {
+    const project = projects.find(({ id }) => id === automation.projectId)?.name ?? 'a removed project'
+    const account = accounts.find(({ id }) => id === automation.accountId)?.label ?? 'a removed account'
+    const next = nextDue(automation.schedule, Math.max(now, automation.since))
+    const run = automation.lastRun
+    const ran = run?.nothing ? 'nothing new' : run?.status === 'started' ? 'ran' : run?.status
+    const last = run
+      ? `last ${whenWords(run.dueAt ?? run.createdAt, now)}: ${ran}${run.reason ? `, ${run.reason}` : ''}`
+      : 'not run yet'
+    return [
+      `${index + 1}. ${bold(automation.name)}  ${scheduleWords(automation.schedule)} · ${MODE_WORDS[automation.mode]} · ${project} · ${account} ${automation.model}`,
+      `   ${automation.on ? `next ${next === null ? 'never' : whenWords(next, now)}` : `off${automation.stopped ? `: ${automation.stopped}` : ''}`} · ${dim(last)}`,
+    ]
+  })
 }
