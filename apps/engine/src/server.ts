@@ -296,6 +296,9 @@ class Connection implements Viewer {
       },
       'automation.run': (params) => automations.runNow(params),
       'automation.runs': ({ id }) => store.listAutomationRuns(id),
+      'automation.notes': ({ id }) => context.automationNotes(id),
+      'automation.writeNotes': ({ id, text }) => context.writeAutomationNotes(id, text),
+      'project.everyday': ({ id }) => workspaces.everyday(id),
     }
     const timer = setTimeout(() => socket.terminate(), HELLO_TIMEOUT_MS)
     socket.on('close', () => clearTimeout(timer))

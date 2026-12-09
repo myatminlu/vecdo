@@ -51,6 +51,10 @@ const MAX_PICTURE = 20 * 1024 * 1024
 const TEXT_CHECK = 8_000
 /** The branch in Vecdo's history of a folder without git that has the folder as it was each time. */
 const FOLDER = 'vecdo/folder'
+/** Where the one branch of each automation that changes code is, like `vecdo/auto/dependency-check`. */
+export const AUTOMATION_BRANCHES = 'vecdo/auto/'
+/** The folder in Vecdo's data for automations that work on no code. */
+const EVERYDAY = 'everyday'
 /** Left out of the history of a folder without git, like the packages of a project, which a task installs itself. */
 const LEFT_OUT = ['node_modules/', '.venv/', 'venv/', '__pycache__/', '.next/', '.turbo/', '.cache/', '.pnpm-store/']
 /** Folders that builds and tools make, which a reviewer may write when git ignores them. */
@@ -763,16 +767,7 @@ export class Workspaces {
       }
       return true
     }
-    const shared = this.#store
-      .listWorkspaces()
-      .some(
-        (other) =>
-          other.id !== part.workspace.id &&
-          [this.#part(other.id), ...other.repositories.map((more) => this.#partOf(other, more))].some(
-            (folder) => folder.branch === part.branch && this.#sourceOf(folder) === source,
-          ),
-      )
-    if (!part.branch.startsWith('vecdo/') || shared) return true
+    if (!part.branch.startsWith('vecdo/') || this.#isShared(part, source)) return true
     // Nothing of its own: it is where it started.
     if (head === part.base)
       return git(source, 'branch', '-D', part.branch).then(
@@ -783,6 +778,122 @@ export class Workspaces {
       () => true,
       () => false,
     )
+  }
+
+  /** Whether another task has the branch of this folder of a task too, archived or not. */
+  #isShared(part: Part, source: string): boolean {
+    return this.#store
+      .listWorkspaces()
+      .some(
+        (other) =>
+          other.id !== part.workspace.id &&
+          [this.#part(other.id), ...other.repositories.map((more) => this.#partOf(other, more))].some(
+            (folder) => folder.branch === part.branch && this.#sourceOf(folder) === source,
+          ),
+      )
+  }
+
+  /**
+   * Deletes the branches of an archived task that have nothing of their own, like those of a run of an automation that
+   * found nothing to do, so that not every day leaves a branch behind. Restoring the task makes them again where they
+   * were. Branches of the user, those that another task has and the one branch of an automation that changes code stay:
+   * the next run of that automation decides about it.
+   */
+  async forgetEmptyBranches(id: string): Promise<string[]> {
+    const workspace = this.#store.getWorkspace(id)
+    if (workspace.archivedAt === null) return []
+    const deleted: string[] = []
+    for (const part of this.#allParts(workspace)) {
+      if (!part.branch.startsWith('vecdo/') || part.branch.startsWith(AUTOMATION_BRANCHES)) continue
+      await this.#alone(part.queue, async () => {
+        const source = this.#sourceOf(part)
+        const head = await git(source, 'rev-parse', '--verify', '--quiet', `refs/heads/${part.branch}`).catch(() => null)
+        if (head === null || head !== part.base || this.#isShared(part, source)) return
+        // Git refuses while a folder has it checked out.
+        const gone = await git(source, 'branch', '-D', part.branch).then(
+          () => true,
+          () => false,
+        )
+        if (gone) deleted.push(part.branch)
+      })
+    }
+    return deleted
+  }
+
+  /**
+   * Gets the one branch of an automation that changes code ready for its next run, as the owner decided on 2026-12-09
+   * (2A): made from the newest `from` when it is not there, and made again from there when all its work is in it, like
+   * after its pull request was merged. `pullRequest` says what GitHub knows of it, which git alone cannot see after a
+   * squash merge: merged or closed, it is made again only when nothing is lost by that, because GitHub has all of it.
+   * Else it stays as it is, with the work of the runs before. No folder may have it then. `fresh`: it has no work of its
+   * own, and is at the newest `from`.
+   */
+  async automationBranch(
+    projectId: string,
+    branch: string,
+    from: string | null,
+    pullRequest: (path: string) => Promise<{ state: 'open' | 'merged' | 'closed'; head: string } | null>,
+  ): Promise<'fresh' | 'open'> {
+    return this.#alone(projectId, async () => {
+      const project = await this.#noticeGit(this.#store.getProject(projectId))
+      if (!project.git) throw new RequestError('invalid', `${project.name} has no git, so it has no branches`)
+      if (from) await localBranch(project, from)
+      const start = await git(project.path, 'rev-parse', `${await this.#newest(project, from)}^{commit}`)
+      const ref = `refs/heads/${branch}`
+      const head = await git(project.path, 'rev-parse', '--verify', '--quiet', ref).catch(() => null)
+      if (head === null) {
+        await git(project.path, 'branch', '--no-track', branch, start)
+        return 'fresh'
+      }
+      if (head === start) return 'fresh'
+      let done = await isAncestor(project.path, head, start)
+      if (!done) {
+        const request = await pullRequest(project.path).catch(() => null)
+        done =
+          request !== null &&
+          request.state !== 'open' &&
+          (request.head === head || (await isAncestor(project.path, head, request.head)))
+      }
+      if (!done) return 'open'
+      await this.#free(project, branch)
+      // Only while it is still where it was.
+      await git(project.path, 'update-ref', ref, start, head)
+      return 'fresh'
+    })
+  }
+
+  /** Whether a task has done something in its folders: a commit since it started, or a change that is not committed. */
+  async hasWork(id: string): Promise<boolean> {
+    for (const part of this.#parts(id)) {
+      if ((await git(part.path, 'rev-parse', 'HEAD').catch(() => null)) !== part.base) return true
+      if ((await git(part.path, 'status', '--porcelain').catch(() => '?')) !== '') return true
+    }
+    return false
+  }
+
+  /** Whether the repository of a project has this branch, here or on origin as far as it knows. */
+  async hasBranch(projectId: string, name: string): Promise<boolean> {
+    const project = this.#store.getProject(projectId)
+    if (!project.git) return false
+    for (const ref of [`refs/heads/${name}`, `refs/remotes/origin/${name}`]) {
+      if (await git(project.path, 'rev-parse', '--verify', '--quiet', ref).catch(() => '')) return true
+    }
+    return false
+  }
+
+  /**
+   * "Everyday": the folder of automations that work on no code, like sorting mail, as the owner decided on 2026-12-09
+   * (3A). A folder without git in Vecdo's data, made the first time with this id. It has nothing of Vecdo's own in it,
+   * so its tasks work in copies of it like those of any folder without git.
+   */
+  async everyday(id: string): Promise<Project> {
+    const folder = join(real(this.#dataDir), EVERYDAY)
+    return this.#alone(EVERYDAY, async () => {
+      const known = this.#store.listProjects().find((project) => project.path === folder)
+      if (known) return known
+      await mkdir(folder, { recursive: true, mode: 0o700 })
+      return this.#store.addProject({ id, name: 'Everyday', path: folder, git: false, branch: null })
+    })
   }
 
   /** A task that works in a copy of a folder without git, with its project. */

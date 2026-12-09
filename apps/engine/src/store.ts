@@ -1569,11 +1569,11 @@ export class Store {
    * Makes an automation, or changes it. Its times count from now when it is made or they change, so that a time that has
    * passed already does not run at once. The same request again changes nothing.
    */
-  saveAutomation(params: Params<'automation.save'>, now = Date.now()): Automation {
-    const { id, projectId, name, prompt, schedule, accountId, model } = params
+  saveAutomation(params: Params<'automation.save'> & { branch: string | null }, now = Date.now()): Automation {
+    const { id, projectId, name, prompt, schedule, accountId, model, branch } = params
     const fields = {
-      ...{ projectId, name, prompt, schedule, accountId, model },
-      ...{ from: params.from ?? null, branch: params.branch ?? null, repositories: params.repositories ?? [] },
+      ...{ projectId, name, prompt, schedule, accountId, model, mode: params.mode ?? ('ask' as const), branch },
+      ...{ from: params.from ?? null, repositories: params.repositories ?? [] },
       effort: params.effort ?? null,
     }
     const before = this.#db.select().from(automations).where(eq(automations.id, id)).get()
@@ -1621,7 +1621,7 @@ export class Store {
    * Adds a run. A time of the schedule has one run at most, so another for the same time, like from a second look of the
    * engine, gives the one that is there, and so does the same id again.
    */
-  addAutomationRun(run: Omit<AutomationRun, 'createdAt'> & { turnId: string | null }): AutomationRun {
+  addAutomationRun(run: Omit<AutomationRun, 'createdAt' | 'nothing'> & { turnId: string | null }): AutomationRun {
     const same = this.findAutomationRun(run.id)
     if (same) return same
     const inserted = this.#db
@@ -1642,6 +1642,45 @@ export class Store {
   changeAutomationRun(id: string, changes: Pick<AutomationRun, 'status' | 'reason'>): AutomationRun {
     const run = this.getAutomationRun(id)
     this.#db.update(automationRuns).set(changes).where(eq(automationRuns.id, id)).run()
+    if (this.findAutomation(run.automationId)) this.#automationChanged(run.automationId)
+    return this.getAutomationRun(id)
+  }
+
+  /** The run whose task has this chat. */
+  runOfChat(chatId: string): AutomationRun | undefined {
+    const row = this.#db.select().from(automationRuns).where(eq(automationRuns.chatId, chatId)).get()
+    return row && runOf(row)
+  }
+
+  /**
+   * Whether the user wrote in a task themselves, also while it worked: then it is theirs too, and Vecdo does not put it
+   * away by itself. What Vecdo, the Decider or an automation sent does not count.
+   */
+  userWrote(workspaceId: string): boolean {
+    const type = sql`json_extract(${events.event}, '$.type')`
+    const byUser = or(
+      sql`${type} = 'message.added'`,
+      and(
+        sql`${type} = 'turn.started'`,
+        sql`json_extract(${events.event}, '$.byDecider') is not 1`,
+        sql`json_extract(${events.event}, '$.byVecdo') is not 1`,
+        sql`json_extract(${events.event}, '$.automationId') is null`,
+      ),
+    )
+    const row = this.#db
+      .select({ seq: events.seq })
+      .from(events)
+      .innerJoin(chats, eq(chats.id, events.chatId))
+      .where(and(eq(chats.workspaceId, workspaceId), byUser))
+      .limit(1)
+      .get()
+    return row !== undefined
+  }
+
+  /** Its agent found nothing to do or report this time. */
+  markNothing(id: string): AutomationRun {
+    const run = this.getAutomationRun(id)
+    this.#db.update(automationRuns).set({ nothing: true }).where(eq(automationRuns.id, id)).run()
     if (this.findAutomation(run.automationId)) this.#automationChanged(run.automationId)
     return this.getAutomationRun(id)
   }

@@ -4,28 +4,36 @@ import {
   type AutomationRun,
   latestDue,
   type Params,
+  type Project,
   RequestError,
   scheduleWords,
 } from '@vecdo/protocol'
+import type { GitHub } from './github.ts'
+import { type AutomationNote, startedByAutomation } from './instructions.ts'
 import type { Runner } from './runner.ts'
 import type { Store } from './store.ts'
-import type { Workspaces } from './workspaces.ts'
+import { AUTOMATION_BRANCHES, slug, type Workspaces } from './workspaces.ts'
 
 // Automations: tasks that Vecdo starts by itself at the times the user set, as the owner decided on 2026-12-09. Each run
-// is a new task with the words, account, model and place of its automation, and asks before it pushes, merges or deploys,
-// like any task (1A, 2A, 3A). The times are those of this computer. Times that passed while the computer slept or the
-// engine did not run are one run when it is back (1A). A run that is due while the one before still works or waits is
-// skipped, and says why (2A). Only logins run them, never an API key (6A).
+// is a new task with the words, account, model and place of its automation (1A, 2A, 3A). The times are those of this
+// computer. Times that passed while the computer slept or the engine did not run are one run when it is back (1A). A run
+// that is due while the one before still works or waits is skipped, and says why (2A). Only logins run them, never an
+// API key (6A). What a run may do is its mode: only report, ask before changes like any task, or change code on the one
+// branch of the automation with one draft pull request (2A of the second round). A run whose agent found nothing new is
+// put away at once, and of each automation only the newest five tasks stay (5A, 3B).
 
 /** How often the engine looks whether a time has come. Its timers stop while a Mac sleeps, so it compares the clock. */
 const TICK_MS = 30_000
 /** At most this many runs of one automation are looked at to find one that still works. */
 const RECENT_RUNS = 20
+/** How many tasks of the runs of each automation stay. Older ones that nobody wrote in are archived (3B). */
+const KEPT_RUNS = 5
 
 export class Automations {
   readonly #store: Store
   readonly #workspaces: Workspaces
   readonly #runner: Runner
+  readonly #github: Pick<GitHub, 'pullRequest'> | null
   readonly #tickMs: number
   readonly #now: () => number
   #timer: NodeJS.Timeout | null = null
@@ -39,12 +47,14 @@ export class Automations {
     store: Store
     workspaces: Workspaces
     runner: Runner
+    github?: Pick<GitHub, 'pullRequest'> | null | undefined
     tickMs?: number | undefined
     now?: (() => number) | undefined
   }) {
     this.#store = parts.store
     this.#workspaces = parts.workspaces
     this.#runner = parts.runner
+    this.#github = parts.github ?? null
     this.#tickMs = parts.tickMs ?? TICK_MS
     this.#now = parts.now ?? Date.now
   }
@@ -69,7 +79,10 @@ export class Automations {
     if (this.#timer) clearInterval(this.#timer)
   }
 
-  /** Starts what is due: of each automation that is on, the newest of its times since its last run, once. */
+  /**
+   * Starts what is due: of each automation that is on, the newest of its times since its last run, once. Then puts away
+   * the tasks of runs that are done with.
+   */
   tick(): Promise<void> {
     this.#ticking = this.#ticking.then(() => this.#tick()).catch((error) => console.error('Automations', error))
     return this.#ticking
@@ -84,6 +97,10 @@ export class Automations {
       const due = latestDue(automation.schedule, after, now)
       if (due !== null) await this.#run(automation, due, randomUUID())
     }
+    for (const automation of this.#store.listAutomations()) {
+      if (this.#closed) return
+      if (!this.#starting.has(automation.id)) await this.#tidy(automation)
+    }
   }
 
   /** "Run now": a run outside its times, also while it is off. Its next time stays. */
@@ -93,8 +110,11 @@ export class Automations {
     return this.#run(this.#store.getAutomation(id), null, runId)
   }
 
-  /** Makes an automation or changes it. Only a login of a project that is there, never an API key. */
-  save(params: Params<'automation.save'>): Automation {
+  /**
+   * Makes an automation or changes it. Only a login of a project that is there, never an API key. One that may change
+   * code needs git, and gets its one branch the first time.
+   */
+  async save(params: Params<'automation.save'>): Promise<Automation> {
     const project = this.#store.getProject(params.projectId)
     const account = this.#store.usableAccount(params.accountId)
     if (account.kind === 'key') {
@@ -107,13 +127,31 @@ export class Automations {
     if (params.effort && known && !known.efforts.includes(params.effort)) {
       throw new RequestError('invalid', `${known.name} has no effort "${params.effort}"`)
     }
-    if ((params.from || params.branch) && !project.git) {
-      throw new RequestError('invalid', `${project.name} has no git, so it has no branches`)
+    if (params.from && !project.git) throw new RequestError('invalid', `${project.name} has no git, so it has no branches`)
+    if (params.mode === 'code' && !project.git) {
+      throw new RequestError(
+        'invalid',
+        `${project.name} has no git, so its runs cannot change code on a branch. Let them report or ask first.`,
+      )
     }
-    if (params.from && params.branch) {
-      throw new RequestError('invalid', 'Start a new branch from a branch, or go on with one, not both')
+    const branch = await this.#branchOf(params, project)
+    return this.#store.saveAutomation({ ...params, branch }, this.#now())
+  }
+
+  /**
+   * The one branch of an automation for changing code: the one it has in this project, else a name of its own the first
+   * time it may change code, which no other automation and no branch has.
+   */
+  async #branchOf(params: Params<'automation.save'>, project: Project): Promise<string | null> {
+    const before = this.#store.findAutomation(params.id)
+    if (before?.branch && before.projectId === project.id) return before.branch
+    if (params.mode !== 'code' || !project.git) return null
+    const taken = new Set(this.#store.listAutomations().map(({ branch }) => branch))
+    const short = slug(params.name, 'automation')
+    for (let n = 1; ; n++) {
+      const name = `${AUTOMATION_BRANCHES}${n === 1 ? short : `${short}-${n}`}`
+      if (!taken.has(name) && !(await this.#workspaces.hasBranch(project.id, name))) return name
     }
-    return this.#store.saveAutomation(params, this.#now())
   }
 
   /** On, with its times counting from now, or off. */
@@ -152,20 +190,32 @@ export class Automations {
     if (!workspaceId || !chatId) return run
     this.#starting.add(automation.id)
     try {
+      const project = this.#store.getProject(automation.projectId)
+      const branch = automation.mode === 'code' && project.git ? automation.branch : null
+      // Made already when the engine ended while the run was being made: its branch is as it was then.
+      const made = this.#store.findWorkspace(workspaceId) !== undefined
+      const state = branch && !made ? await this.#branchFor(automation, project, branch) : 'open'
       const name = `${automation.name} ${dayName(run.dueAt ?? this.#now())}`
       const workspace = await this.#workspaces.create({
         ...{ id: workspaceId, projectId: automation.projectId, name },
-        ...{ from: automation.from, branch: automation.branch },
+        ...(branch ? { branch } : { from: automation.from }),
         ...(automation.repositories.length > 0 ? { repositories: automation.repositories } : {}),
       })
       this.#store.markRun(workspace.id, automation.id)
       this.#store.createChat({ id: chatId, workspaceId: workspace.id, title: automation.name }, null, true)
+      const note: AutomationNote = {
+        name: automation.name,
+        when: run.dueAt === null ? 'the user started it now' : scheduleWords(automation.schedule).toLowerCase(),
+        mode: automation.mode,
+        branch: branch ? { name: branch, from: automation.from ?? project.branch ?? 'main', state } : null,
+      }
       this.#runner.start(
         {
           ...{ id: turnId, chatId, accountId: automation.accountId, model: automation.model },
           ...{ effort: automation.effort, text: automation.prompt },
         },
         'automation',
+        startedByAutomation(note),
       )
       return this.#store.changeAutomationRun(run.id, { status: 'started', reason: null })
     } catch (error) {
@@ -188,17 +238,68 @@ export class Automations {
     }
   }
 
+  /**
+   * Gets the one branch of an automation that changes code ready: the tasks of its runs before give it up, since git
+   * lets only one folder have a branch. They are archived, with all they had, and can be restored.
+   */
+  async #branchFor(automation: Automation, project: Project, branch: string): Promise<'fresh' | 'open'> {
+    for (const task of this.#store.listWorkspaces(project.id)) {
+      if (task.automationId === automation.id && task.archivedAt === null && task.branch === branch) {
+        await this.#workspaces.archive(task.id)
+      }
+    }
+    const github = this.#github
+    return this.#workspaces.automationBranch(project.id, branch, automation.from, (path) =>
+      github ? github.pullRequest(path, branch) : Promise.resolve(null),
+    )
+  }
+
+  /**
+   * Puts away the tasks of the runs of an automation that are done with, as the owner decided on 2026-12-09: at once
+   * those whose agent found nothing new and changed nothing (5A), and all but the newest five (3B). Never one that works
+   * or waits, or one that the user wrote in, which is theirs now. Branches that have nothing of their own go with them.
+   */
+  async #tidy(automation: Automation): Promise<void> {
+    const nothing = new Set(
+      this.#store
+        .listAutomationRuns(automation.id, RECENT_RUNS)
+        .flatMap(({ nothing, workspaceId }) => (nothing && workspaceId ? [workspaceId] : [])),
+    )
+    const tasks = this.#store
+      .listWorkspaces()
+      .filter(({ automationId, archivedAt }) => automationId === automation.id && archivedAt === null)
+      .toSorted((a, b) => b.createdAt - a.createdAt)
+    for (const [n, task] of tasks.entries()) {
+      const old = n >= KEPT_RUNS
+      if (!old && !nothing.has(task.id)) continue
+      if (!this.#store.listChats(task.id).every((chat) => this.#going(chat) === null)) continue
+      if (this.#store.userWrote(task.id)) continue
+      try {
+        if (!old && (await this.#workspaces.hasWork(task.id))) continue
+        await this.#workspaces.archive(task.id)
+        await this.#workspaces.forgetEmptyBranches(task.id)
+      } catch (error) {
+        console.error(`The task "${task.name}" of the automation "${automation.name}" could not be put away`, error)
+      }
+    }
+  }
+
   /** Why a run should wait for the one before: it still works, waits for the user, or waits for its limit. */
   #busy(automation: Automation): string | null {
-    const { goOnAtReset } = this.#store.getSettings()
     for (const run of this.#store.listAutomationRuns(automation.id, RECENT_RUNS)) {
       const chat = run.chatId ? this.#store.findChat(run.chatId) : undefined
-      if (!chat) continue
-      if (chat.status === 'running') return 'The run before still worked.'
-      if (chat.status === 'waiting') return 'The run before still waited for you.'
-      if (chat.status === 'failed' && chat.lastTurn?.failure?.reason === 'limit' && goOnAtReset)
-        return 'The run before still waited for its limit to reset.'
+      const going = chat && this.#going(chat)
+      if (going) return going
     }
+    return null
+  }
+
+  /** Whether a chat still goes on: it works, waits for the user, or waits for its limit to reset to go on by itself. */
+  #going(chat: { status: string; lastTurn: { failure: { reason: string } | null } | null }): string | null {
+    if (chat.status === 'running') return 'The run before still worked.'
+    if (chat.status === 'waiting') return 'The run before still waited for you.'
+    if (chat.status === 'failed' && chat.lastTurn?.failure?.reason === 'limit' && this.#store.getSettings().goOnAtReset)
+      return 'The run before still waited for its limit to reset.'
     return null
   }
 }
@@ -206,8 +307,3 @@ export class Automations {
 /** Like "dec 10", for the name of the task of a run, and so its branch. */
 const dayName = (at: number) =>
   new Date(at).toLocaleDateString('en-US', { month: 'short', day: 'numeric' }).toLowerCase()
-
-/** What the agent of a run is told first, before the words of the automation. */
-export function runNote(automation: Automation): string {
-  return `${automation.name}, ${scheduleWords(automation.schedule).toLowerCase()}`
-}

@@ -156,7 +156,8 @@ export async function startEngine(
     ...options,
   })
   hub.useTasks(new TaskTools({ store, workspaces, runner, decisions, context, attachments }))
-  const automations = new Automations({ store, workspaces, runner, ...options.automations })
+  const github = new GitHub(options.githubCommand)
+  const automations = new Automations({ store, workspaces, runner, github, ...options.automations })
   const browser = new Browser()
   hub.useBrowser(new BrowserTools({ store, decisions, attachments, browser }))
   runner.useDecider(decider)
@@ -290,7 +291,7 @@ export async function startEngine(
     },
     ...{ addAccount, changeAccount, removeAccount, separateAccount },
     service: options.service ?? noService,
-    github: new GitHub(options.githubCommand),
+    github,
     finder: new FileFinder(store, workspaces),
   }
   const server = await startServer(parts, token)

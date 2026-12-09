@@ -1069,6 +1069,8 @@ export type Schedule = z.infer<typeof Schedule>
 export const AutomationRun = z.object({
   id: Id,
   automationId: Id,
+  /** Its agent found nothing to do or report, and said so with the tool `nothing_new`: the run was archived at once. */
+  nothing: z.boolean(),
   /** The time of the schedule it was for. `null` for "Run now". */
   dueAt: z.int().nullable(),
   status: z.enum(['starting', 'started', 'skipped', 'failed']),
@@ -1082,6 +1084,15 @@ export const AutomationRun = z.object({
 export type AutomationRun = z.infer<typeof AutomationRun>
 
 /**
+ * What the runs of an automation may do, as the owner decided on 2026-12-09 (2A). `report`: only read; tools and commands
+ * that change something are refused, and its answer is the report. `ask`: like any task, it asks before what changes
+ * something. `code`: it changes code on the one branch of the automation, with one draft pull request that each run
+ * updates until it is merged.
+ */
+export const AutomationMode = z.enum(['report', 'ask', 'code'])
+export type AutomationMode = z.infer<typeof AutomationMode>
+
+/**
  * A task that Vecdo starts by itself at the times of its schedule, as the owner decided on 2026-12-09: each run is a new
  * task with the same words, account, model and place, which asks before it pushes, merges or deploys, like any task.
  * Only logins run it, never an API key.
@@ -1093,9 +1104,14 @@ export const Automation = z.object({
   /** What each run is asked to do. */
   prompt: z.string(),
   schedule: Schedule,
-  /** The branch each run starts its new branch from, as in `workspace.create`. `null`: the branch the project is on. */
+  mode: AutomationMode,
+  /** The branch each run starts from, as in `workspace.create`. `null`: the branch the project is on. */
   from: z.string().nullable(),
-  /** Each run goes on with this branch instead of making a new one. */
+  /**
+   * The one branch of the automation for changing code, like `vecdo/auto/dependency-check`, given the first time it may
+   * change code: each run of `code` goes on with it until it is merged, then starts it again from the newest `from`.
+   * `null` until then, and without git.
+   */
   branch: z.string().nullable(),
   /** Other repositories of the project that each run may change too. */
   repositories: z.array(z.string()),
@@ -2109,8 +2125,9 @@ export const methods = {
       name: Name,
       prompt: z.string().trim().min(1).max(100_000),
       schedule: Schedule,
+      /** `ask` when not given. */
+      mode: AutomationMode.optional(),
       from: BranchName.nullable().optional(),
-      branch: BranchName.nullable().optional(),
       repositories: z.array(z.string().min(1)).max(20).optional(),
       accountId: Id,
       model: z.string().min(1).max(200),
@@ -2129,6 +2146,21 @@ export const methods = {
   'automation.run': { params: z.object({ id: Id, runId: Id }), result: AutomationRun },
   /** The runs of an automation, the newest first. */
   'automation.runs': { params: z.object({ id: Id }), result: z.array(AutomationRun) },
+  /**
+   * The notes of an automation: `notes`, what its runs wrote for the next ones and the user may change, and `decided`,
+   * what the user answered in its runs, which Vecdo writes from its records.
+   */
+  'automation.notes': { params: z.object({ id: Id }), result: z.object({ notes: z.string(), decided: z.string() }) },
+  /** The user changes the notes that the runs of an automation read. */
+  'automation.writeNotes': {
+    params: z.object({ id: Id, text: z.string().max(100_000) }),
+    result: z.object({ notes: z.string(), decided: z.string() }),
+  },
+  /**
+   * The folder for automations that work on no code, like sorting mail: "Everyday", a folder without git that Vecdo makes
+   * in its data the first time, with this id. After that the same project, whatever the id.
+   */
+  'project.everyday': { params: z.object({ id: Id }), result: Project },
 } as const
 
 export type Method = keyof typeof methods

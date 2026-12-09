@@ -440,9 +440,13 @@ export const automations = sqliteTable(
     name: text().notNull(),
     prompt: text().notNull(),
     schedule: text({ mode: 'json' }).$type<Schedule>().notNull(),
-    /** The branch each run starts its new branch from. `null`: the branch the project is on. */
+    /** What its runs may do: only read and report, ask before changes, or change code on its own branch. */
+    mode: text({ enum: ['report', 'ask', 'code'] })
+      .notNull()
+      .default('ask'),
+    /** The branch each run starts from. `null`: the branch the project is on. */
     from: text('from_branch'),
-    /** Each run goes on with this branch instead. */
+    /** The one branch of an automation that changes code, which its runs go on with until it is merged. */
     branch: text(),
     repositories: text({ mode: 'json' }).$type<string[]>().notNull().default([]),
     accountId: text('account_id')
@@ -473,6 +477,8 @@ export const automationRuns = sqliteTable(
     dueAt: integer('due_at'),
     status: text({ enum: ['starting', 'started', 'skipped', 'failed'] }).notNull(),
     reason: text(),
+    /** Its agent found nothing to do or report, so the run was put away at once. */
+    nothing: integer({ mode: 'boolean' }).notNull().default(false),
     /** Made before the task, so that a run that an end of the engine cut off is made with the same ids. */
     workspaceId: text('workspace_id'),
     chatId: text('chat_id'),

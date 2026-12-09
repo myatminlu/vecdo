@@ -1,4 +1,4 @@
-import type { About, Check, Turn, TurnEvent } from '@vecdo/protocol'
+import type { About, AutomationMode, Check, Turn, TurnEvent } from '@vecdo/protocol'
 import { type ProjectAccess, STATUS_FENCE } from '@vecdo/protocol'
 
 // What the engine says to agents. It is together in one file, because these texts refer to each other.
@@ -9,6 +9,14 @@ export const HUB = 'vecdo'
 /** The description of the hub's search tool. */
 export const SEARCH_HISTORY =
   'Searches what the user asked, what agents answered and what the user decided in all tasks of this project, also finished and old ones. Use it before you build something, to find earlier work and decisions. Every word has to be in a result.'
+
+/** Only in a run of an automation: there was nothing to do or report this time. */
+export const NOTHING_NEW =
+  'Call this in a run of an automation when there is nothing new to do or report this time, like no new email or no failed check, and you changed nothing. Vecdo then puts this run away at once, so that it does not wait for the user. Then end with one short line that says what you looked at.'
+
+/** Why a run of an automation that only reports cannot do something. */
+export const onlyReports = (what: string) =>
+  `This run of an automation only reads and reports, as the user set it up, so it cannot ${what}. Nothing of it has run. Say in your answer what you would do, and the user decides.`
 
 /** The descriptions of the hub's tools for the tasks of Vecdo. Those that change something ask the user first. */
 export const TASK_TOOLS = {
@@ -153,6 +161,8 @@ When your answer ends while a command that you started in the background still r
 export interface Notes {
   project: string
   task: string
+  /** The notes that the runs of an automation keep for each other, in a task that is one of its runs. */
+  automation?: string
 }
 
 export interface Rules {
@@ -228,7 +238,7 @@ ${checks.map(({ command }) => `- \`${command}\``).join('\n')}`
 const RULES = `# Rules of the user
 The user can change these rules at any time. A message then starts with "(The user has changed the rules." What it says replaces all the rules below and everything that was done by the old ones.`
 
-const aboutNotes = ({ project, task }: Notes) => `# Notes
+const aboutNotes = ({ project, task, automation }: Notes) => `# Notes
 Vecdo keeps notes, so that work goes on after an interruption, on another account or with another agent. They are not part of the repository, so never commit them.
 
 Read these before you change or decide something in a new task:
@@ -245,7 +255,14 @@ Read these when the beginning of the conversation is missing or only summarised,
 
 Write these yourself:
 - ${task}/plan.md and ${task}/todo.md, for work with more than a few steps. The plan says how and why. The list has one line per step, "- [ ] step" or "- [x] step". Check a step off as soon as it is done and checked, not at the end, and add what you find on the way.
-- ${task}/learned.md, for what later tasks have to know and cannot see in the repository, like a trap or how to run something. One fact per line, starting with "- ", no secrets. Vecdo moves it to memory.md.`
+- ${task}/learned.md, for what later tasks have to know and cannot see in the repository, like a trap or how to run something. One fact per line, starting with "- ", no secrets. Vecdo moves it to memory.md.${automation ? aboutAutomationNotes(automation) : ''}`
+
+/** In a run of an automation: the notes that its runs keep for each other, as the owner decided on 2026-12-09 (5A). */
+const aboutAutomationNotes = (folder: string) => `
+
+This task is a run of an automation of the user, which Vecdo starts again and again. Its runs keep notes for each other:
+- ${folder}/notes.md: what the runs before found and what they wait for, like the last issue they looked at or a reply that has not come yet. Read it first, so that you do not report or do the same again. Before you end, bring it up to date: short, the newest first, at most 60 lines, no secrets. The user reads and changes it too.
+- ${folder}/decided.md: what the user answered in its runs before. It counts for this run as well, so do not ask again. Vecdo writes it, so do not change it.`
 
 const sections = ({ all, project, style }: Rules) => [
   all && `## For all projects\n${all}`,
@@ -272,10 +289,46 @@ export const UNDONE = note(
  * Before the words of an automation of the user, which Vecdo sends at one of its times: the user set it up to run by itself
  * and is not watching. `when` is its schedule, like "Every weekday at 9:00 am".
  */
-export const startedByAutomation = (name: string, when: string) =>
+/**
+ * What the agent of a run of an automation is told before its words: that nobody watches, what the run may do, as the
+ * owner decided on 2026-12-09 (2A), and for one that changes code, how its one branch is.
+ */
+export const startedByAutomation = ({ name, when, mode, branch }: AutomationNote) =>
   note(
-    `Vecdo started this task by itself, as a run of the user's automation "${name}" (${when}). The user is not watching it. Work as in any task. When there is nothing to do this time, say so in one line and change nothing. When you need the user, ask: they get your question as a notification.`,
+    [
+      `Vecdo started this task by itself, as a run of the user's automation "${name}" (${when}). The user is not watching it. When you need them, ask: they get your question as a notification.`,
+      MODES[mode],
+      branch && codeBranch(branch),
+      `When there is nothing new to do or report this time, change nothing, call the tool nothing_new of the MCP server "${HUB}", and end with one short line.`,
+    ]
+      .filter(Boolean)
+      .join(' '),
   )
+
+export interface AutomationNote {
+  name: string
+  /** When it runs, like "every weekday at 9:00 am". */
+  when: string
+  mode: AutomationMode
+  /**
+   * The one branch of an automation that changes code: `fresh` without work of its own, at the newest `from`, like when
+   * it is new or its work was merged, or `open` with the work of the runs before.
+   */
+  branch: { name: string; from: string; state: 'fresh' | 'open' } | null
+}
+
+const MODES: Record<AutomationMode, string> = {
+  report:
+    'This automation only reads and reports: change no file, and use no command or tool that changes something, here or anywhere else, since Vecdo refuses them. Your answer is the report: what matters most first, short.',
+  ask: 'It works like any task: Vecdo asks the user before what changes something, like sending, posting or creating.',
+  code: 'This automation changes code, always on its own branch, which all its runs share: commit there and push it, and keep exactly one draft pull request for it. Open it as a draft when there is none; when there is one, the push updates it, and you may update its description. Never merge it: the user does. Vecdo asks the user before anything else that changes something.',
+}
+
+function codeBranch({ name, from, state }: NonNullable<AutomationNote['branch']>): string {
+  if (state === 'fresh')
+    return `The branch ${name} has no work of its own yet: it is at the newest ${from}. When GitHub refuses the push because it still has an older ${name} of a pull request that was merged or closed, ask the user before you overwrite it.`
+  return `The branch ${name} has the work of the runs before, which is not merged yet. Look at its pull request first, with what reviewers and checks said, and bring the branch up to date with ${from} when it is behind.`
+}
 
 /** When another agent has worked until now, or the CLI no longer has the conversation. */
 export const withoutConversation = ({ task }: Notes) =>
