@@ -1,4 +1,35 @@
+import type { BrowserCommand, BrowserReply } from '@vecdo/protocol'
+import type { Bounds, BrowserAction, BrowserState, PressedKey } from './browser.ts'
 import type { Note, NoteResponse } from './notes.ts'
+
+/**
+ * The browser of the panel: a page for each task, which the app shows over the window where the window says. `tab` names
+ * the page, like the id of its task.
+ */
+export interface BrowserBridge {
+  /** Loads an address, a whole one with http or https, into the page of `tab`, which is made first. */
+  go(tab: string, url: string): void
+  act(tab: string, action: BrowserAction): void
+  /** Shows the page of `tab` at `bounds`, in the pixels of the window's page, and hides the others. `null` hides all. */
+  place(tab: string | null, bounds: Bounds | null): void
+  /** What the page of `tab` shows now, `null` when it has none yet. */
+  state(tab: string): Promise<BrowserState | null>
+  /** A picture of the page of `tab` as a data address, to stand in for it while a menu covers it. */
+  still(tab: string): Promise<string | null>
+  /** Opens what the page of `tab` shows in the browser of the user. */
+  openOutside(tab: string): void
+  close(tab: string): void
+  /** Closes every page but those of `tabs`, like those of tasks that are gone. */
+  keep(tabs: string[]): void
+  /** Forgets the cookies, sign-ins and caches of every site in the browser. */
+  clear(): Promise<void>
+  /** Does what an agent asked in the page of `tab`, which is made first when it opens an address. */
+  run(tab: string, command: BrowserCommand): Promise<BrowserReply>
+  /** What a page shows, whenever it changes. Gives what stops listening. */
+  onState(listener: (tab: string, state: BrowserState) => void): () => void
+  /** A key of the app, like ⌘K, that was pressed while a page had the keys. */
+  onKey(listener: (press: PressedKey) => void): () => void
+}
 
 /** What the window may ask the app for. Everything else goes to the engine, through packages/client. */
 export interface Bridge {
@@ -51,6 +82,7 @@ export interface Bridge {
    * of an administrator. `null`: this computer cannot.
    */
   lidAwake(on?: boolean): Promise<boolean | null>
+  browser: BrowserBridge
   platform: string
   /** The home folder of the user, for paths like ~/Code/shop. */
   home: string | null

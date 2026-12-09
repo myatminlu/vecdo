@@ -18,7 +18,7 @@ import { modelName, usageLeft } from '../new-conversation/plan.ts'
 import { DiffView } from '../panel/DiffView.tsx'
 import { artifactTab, fileKey, foldersOf, isSameFile, lastName, type TaskFile } from '../panel/files.ts'
 import { ToolPanel } from '../panel/ToolPanel.tsx'
-import { type PanelState, showTool } from '../panel/tools.ts'
+import { browserWidth, type PanelState, showTool } from '../panel/tools.ts'
 import { Menu } from '../parts/Menu.tsx'
 import { PixelV } from '../parts/PixelV.tsx'
 import { accountColour, Button, Icon } from '../parts/parts.tsx'
@@ -37,7 +37,7 @@ import { TaskPlaces } from './places.tsx'
 import { TasksTool } from './TasksTool.tsx'
 import styles from './TaskView.module.css'
 
-/** How wide the tool panel is, as its style says. */
+/** How wide the tool panel is. */
 const PANEL_WIDTH = 340
 
 import { filesVersion, lastChecks, transcript } from './transcript.ts'
@@ -95,6 +95,7 @@ export function TaskView({
   const [text, setText] = useDraft(`chat:${chat.id}`)
   const [problem, setProblem] = useState<string | null>(null)
   const shared = useSharedFolders(client, setProblem)
+  const windowWidth = useWindowWidth()
   const [shown, setShown] = useState(0)
   const [bounces, setBounces] = useState(0)
   const turnId = useRef<string | null>(null)
@@ -640,7 +641,11 @@ export function TaskView({
             </div>
           </div>
           {/* An archived task has no folder to look into until it is restored. */}
-          <Slide open={panel.open && task.workspace.archivedAt === null} side="right" width={PANEL_WIDTH}>
+          <Slide
+            open={panel.open && task.workspace.archivedAt === null}
+            side="right"
+            width={panel.shown === 'browser' ? browserWidth(windowWidth) : PANEL_WIDTH}
+          >
             <ToolPanel
               state={state}
               workspaceId={task.workspace.id}
@@ -761,4 +766,15 @@ function ArchivedBar({ at, onRestore }: { at: number; onRestore: () => Promise<v
       </Button>
     </div>
   )
+}
+
+/** The width of the window, again when it changes. */
+function useWindowWidth(): number {
+  const [width, setWidth] = useState(() => window.innerWidth)
+  useEffect(() => {
+    const resized = () => setWidth(window.innerWidth)
+    window.addEventListener('resize', resized)
+    return () => window.removeEventListener('resize', resized)
+  }, [])
+  return width
 }

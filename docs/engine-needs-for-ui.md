@@ -208,7 +208,7 @@ A decision shows who asks ("Claude Work"), the chat and the project ("Upgrade Ne
 **Screens:** "8 Review changes", "8b Asking about lines", "8c Terminal in the panel", "8d Files in the panel" and "8e Opening a tool". The owner chose this layout and confirmed the screens on 2026-12-05 (option A of three, like the panel of Claude Code):
 
 - The panel button at the right of the title bar opens one panel on the right of a task. There is no "files changed" button and no terminal icon in the title bar any more.
-- Each tool that is open is a tab in the panel: "Changes 3", "Files", "Terminal". The "+" opens "New tab", the list of tools with their shortcuts: Changes ⇧⌘D, Files ⇧⌘F, Terminal ⌘J, and Browser ⇧⌘B, which comes later.
+- Each tool that is open is a tab in the panel: "Changes 3", "Files", "Terminal". The "+" opens "New tab", the list of tools with their shortcuts: Changes ⇧⌘D, Files ⇧⌘F, Terminal ⌘J, and Browser ⇧⌘B.
 - Changes lists each file with its folder and the lines added and removed ("+4 −3"), with "3 files changed +11 −8" above, and the checks under them ("The build passes", "All 212 tests pass", "No type errors").
 - A click on a file (in Changes or Files) opens it as a tab next to "Chat" inside the task ("Chat", "page.tsx ×"). The chat is always one click away.
 - Lines of a diff can be selected. "Ask about these lines" puts a reference ("page.tsx 5–8") into the composer above the text. The question is sent like any message, the answer comes in the chat, and the sent message shows the same reference.
@@ -223,7 +223,7 @@ A decision shows who asks ("Claude Work"), the chat and the project ("Upgrade Ne
 - A question about lines is a message with a place: `turn.start` gets `about: { path, from: int, to: int } | null` (new line numbers of the diff), and the `turn.started` event keeps it, so the chat can show the reference again. The instructions tell the agent which file and lines the message is about.
 - Files: `workspace.files { id, path } → [{ name, kind: 'file' | 'folder', changed: boolean }]`, one folder at a time, and `workspace.read { id, path }` for the text of one file. Read only; leave out what `.gitignore` leaves out. `changed` comes from the same comparison as `workspace.changes`, so a folder is changed when a file under it is.
 - Terminal: a shell of the user in the task's folder, run by the engine, because clients only talk to the engine. Something like `terminal.open { id, workspaceId, cols, rows }`, `terminal.write { id, data }`, `terminal.resize { id, cols, rows }`, `terminal.close { id }`, and output as `terminal.output { id, data }`. This output is not a chat event: it has no `seq` and is not stored. It is the user typing, not an agent, so it does not go through `permit`. It needs a pseudo terminal on macOS and Linux; choose the library with the owner first, as it is a new dependency.
-- Browser: later. Nothing to add now.
+- Browser: the app shows the pages itself (`apps/desktop/src/main/browser.ts`), one for each task, with one store of cookies kept for all of them. The engine needs nothing for the user's own browsing. Agents are to reach the same pages through tools of the hub, which come next.
 
 ### 10. Later: teams, first launch (done), titles
 

@@ -61,7 +61,7 @@ test('a shortcut shows its tool, and closes the panel when that tool is shown al
   expect(toggleTool(panel(['changes', 'files'], 'changes'), 'files')).toEqual(panel(['changes', 'files'], 'files'))
 })
 
-test('the shortcuts are ⇧⌘D, ⇧⌘F and ⌘J on a Mac, with Ctrl elsewhere, also on a Burmese keyboard', () => {
+test('the shortcuts are ⇧⌘D, ⇧⌘F, ⌘J and ⇧⌘B on a Mac, with Ctrl elsewhere, also on a Burmese keyboard', () => {
   const key = (key: string, code: string, keys: Partial<KeyPress> = {}): KeyPress => ({
     ...{ key, code, metaKey: false, ctrlKey: false, shiftKey: false, altKey: false },
     ...keys,
@@ -71,12 +71,13 @@ test('the shortcuts are ⇧⌘D, ⇧⌘F and ⌘J on a Mac, with Ctrl elsewhere,
   expect(shortcutTool(key('j', 'KeyJ', { metaKey: true }), true)).toBe('terminal')
   expect(shortcutTool(key('ဂ', 'KeyJ', { metaKey: true }), true)).toBe('terminal')
   expect(shortcutTool(key('j', 'KeyJ', { ctrlKey: true }), false)).toBe('terminal')
-  // Not without Shift, not with another key held, not on a Mac with Ctrl, and Browser has no tool yet.
+  expect(shortcutTool(key('b', 'KeyB', { metaKey: true, shiftKey: true }), true)).toBe('browser')
+  // Not without Shift, not with another key held, not on a Mac with Ctrl. ⌘B alone is the sidebar.
   expect(shortcutTool(key('d', 'KeyD', { metaKey: true }), true)).toBeNull()
   expect(shortcutTool(key('j', 'KeyJ', { metaKey: true, altKey: true }), true)).toBeNull()
   expect(shortcutTool(key('j', 'KeyJ', { ctrlKey: true }), true)).toBeNull()
   expect(shortcutTool(key('j', 'KeyJ', { metaKey: true, ctrlKey: true }), true)).toBeNull()
-  expect(shortcutTool(key('b', 'KeyB', { metaKey: true, shiftKey: true }), true)).toBeNull()
+  expect(shortcutTool(key('b', 'KeyB', { metaKey: true }), true)).toBeNull()
   expect(shortcutLabel('changes', true)).toBe('⇧⌘D')
   expect(shortcutLabel('terminal', true)).toBe('⌘J')
   expect(shortcutLabel('browser', true)).toBe('⇧⌘B')

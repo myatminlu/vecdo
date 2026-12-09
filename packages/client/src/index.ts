@@ -18,6 +18,9 @@ type Pending = { resolve: (result: unknown) => void; reject: (error: Error) => v
 /** What a terminal shows, and the end of its shell. */
 export type TerminalMessage = Extract<ServerMessage, { type: 'terminal.output' | 'terminal.exited' }>
 
+/** What an agent does in the browser of a task, for the client that hosts the browser. */
+export type BrowserMessage = Extract<ServerMessage, { type: 'browser.command' }>
+
 /** One connection to an engine. Uses only web APIs, so it also runs in a browser window and on a phone. */
 export class EngineClient {
   /** Resolves when the connection ends, for any reason. */
@@ -28,6 +31,7 @@ export class EngineClient {
   readonly #decisionListeners = new Set<(decision: Decision) => void>()
   readonly #changeListeners = new Set<(change: Change) => void>()
   readonly #terminalListeners = new Set<(message: TerminalMessage) => void>()
+  readonly #browserListeners = new Set<(message: BrowserMessage) => void>()
   #nextId = 1
 
   static async connect({ url, token }: { url: string; token: string }): Promise<EngineClient> {
@@ -105,6 +109,15 @@ export class EngineClient {
     this.#terminalListeners.add(listener)
   }
 
+  /**
+   * Calls `listener` with what agents do in the browser, after `browser.host`. Each one is answered with
+   * `browser.result`. Gives what stops listening.
+   */
+  onBrowser(listener: (message: BrowserMessage) => void): () => void {
+    this.#browserListeners.add(listener)
+    return () => this.#browserListeners.delete(listener)
+  }
+
   close(): void {
     this.#socket.close()
   }
@@ -125,6 +138,10 @@ export class EngineClient {
     }
     if (message.type === 'terminal.output' || message.type === 'terminal.exited') {
       for (const listener of this.#terminalListeners) listener(message)
+      return
+    }
+    if (message.type === 'browser.command') {
+      for (const listener of this.#browserListeners) listener(message)
       return
     }
     const pending = this.#pending.get(message.id)

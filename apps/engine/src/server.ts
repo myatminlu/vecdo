@@ -3,6 +3,7 @@ import { once } from 'node:events'
 import type { AddressInfo } from 'node:net'
 import {
   type Account,
+  type BrowserCommand,
   type Change,
   type ChatEvent,
   ClientMessage,
@@ -20,6 +21,7 @@ import {
 } from '@vecdo/protocol'
 import { type WebSocket, WebSocketServer } from 'ws'
 import type { Attachments } from './attachments.ts'
+import type { Browser } from './browser.ts'
 import type { Context } from './context.ts'
 import type { Decider } from './decider.ts'
 import type { Decisions } from './decisions.ts'
@@ -60,6 +62,7 @@ interface Parts {
   mcp: McpServers
   importer: Importer
   terminals: Terminals
+  browser: Browser
   attachments: Attachments
   storage: StorageOfData
   service: Service
@@ -98,6 +101,7 @@ export async function startServer(engine: Parts, token: string): Promise<Server>
     socket.on('close', () => {
       connections.delete(connection)
       engine.terminals.leave(connection)
+      engine.browser.leave(connection)
     })
   })
   return {
@@ -132,6 +136,7 @@ class Connection implements Viewer {
       mcp,
       importer,
       terminals,
+      browser,
       attachments,
       storage,
       service,
@@ -212,6 +217,14 @@ class Connection implements Viewer {
       },
       'terminal.close': ({ id }) => {
         terminals.close(id)
+        return {}
+      },
+      'browser.host': () => {
+        browser.host(this)
+        return {}
+      },
+      'browser.result': ({ id, reply }) => {
+        browser.answer(id, reply)
         return {}
       },
       'chat.create': (params) => store.createChat(params),
@@ -297,6 +310,10 @@ class Connection implements Viewer {
 
   exited(id: string, exitCode: number | null): void {
     this.#send({ type: 'terminal.exited', id, exitCode })
+  }
+
+  browse(id: string, tab: string, command: BrowserCommand): void {
+    this.#send({ type: 'browser.command', id, tab, command })
   }
 
   behind(): number {

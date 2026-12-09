@@ -38,12 +38,6 @@
   text-overflow: ellipsis;
 }
 
-/* A tool that is not there yet. */
-.nameLater {
-  composes: uiMedium quiet from "../type.module.css";
-  white-space: nowrap;
-}
-
 .detail {
   composes: ui quiet from "../type.module.css";
   white-space: nowrap;

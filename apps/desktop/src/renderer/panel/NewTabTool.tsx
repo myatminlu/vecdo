@@ -13,7 +13,7 @@ const ROWS: { tool: Listed; name: string; icon: string }[] = [
   { tool: 'browser', name: 'Browser', icon: iconBrowser },
 ]
 
-/** Tool=New tab of Panel: the tools with their shortcuts. Browser comes later. */
+/** Tool=New tab of Panel: the tools with their shortcuts. */
 export function NewTabTool({
   changed,
   mac,
@@ -27,18 +27,11 @@ export function NewTabTool({
   return (
     <div className={styles.tool}>
       {ROWS.map(({ tool, name, icon }) => {
-        const detail =
-          tool === 'browser' ? 'Later' : tool === 'changes' && changed !== null ? `${changed} ${files(changed)}` : null
+        const detail = tool === 'changes' && changed !== null ? `${changed} ${files(changed)}` : null
         return (
-          <button
-            key={tool}
-            type="button"
-            className={styles.row}
-            disabled={tool === 'browser'}
-            onClick={() => tool !== 'browser' && onChoose(tool)}
-          >
+          <button key={tool} type="button" className={styles.row} onClick={() => onChoose(tool)}>
             <Icon src={icon} />
-            <span className={tool === 'browser' ? styles.nameLater : styles.name}>{name}</span>
+            <span className={styles.name}>{name}</span>
             {detail && <span className={styles.detail}>{detail}</span>}
             <span className={styles.space} />
             <span className={styles.keys}>{shortcutLabel(tool, mac)}</span>
