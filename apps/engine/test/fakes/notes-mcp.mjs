@@ -1,32 +1,20 @@
 // A small MCP server with notes in memory: a tool that only reads, one without hints and one that deletes. Started with
 // "stdio" it is a program, otherwise the tests serve it over HTTP themselves. "stdio <file>" also adds each note to a file.
+// NOTES_LIST_MS in its environment makes it list its tools that much later from the second time on, like a server on
+// the internet that is slow.
 import { appendFileSync } from 'node:fs'
+import { setTimeout as sleep } from 'node:timers/promises'
 import { Server } from '@modelcontextprotocol/server'
 import { serveStdio } from '@modelcontextprotocol/server/stdio'
 
+let listed = 0
+
 export function notesServer(notes = ['The launch colour is teal.'], calls = [], file = undefined) {
   const server = new Server({ name: 'notes', version: '1.0.0' }, { capabilities: { tools: {} } })
-  server.setRequestHandler('tools/list', async () => ({
-    tools: [
-      {
-        name: 'read_notes',
-        description: 'Reads all notes',
-        inputSchema: { type: 'object', properties: {} },
-        annotations: { readOnlyHint: true },
-      },
-      {
-        name: 'add_note',
-        description: 'Adds a note',
-        inputSchema: { type: 'object', properties: { text: { type: 'string' } }, required: ['text'] },
-      },
-      {
-        name: 'delete_notes',
-        description: 'Deletes every note',
-        inputSchema: { type: 'object', properties: {} },
-        annotations: { destructiveHint: true },
-      },
-    ],
-  }))
+  server.setRequestHandler('tools/list', async () => {
+    if (listed++ > 0) await sleep(Number(process.env.NOTES_LIST_MS ?? 0))
+    return { tools: TOOLS }
+  })
   server.setRequestHandler('tools/call', async ({ params }) => {
     calls.push(params.name)
     if (params.name === 'add_note') notes.push(String(params.arguments?.text))
@@ -37,6 +25,26 @@ export function notesServer(notes = ['The launch colour is teal.'], calls = [], 
   })
   return server
 }
+
+const TOOLS = [
+  {
+    name: 'read_notes',
+    description: 'Reads all notes',
+    inputSchema: { type: 'object', properties: {} },
+    annotations: { readOnlyHint: true },
+  },
+  {
+    name: 'add_note',
+    description: 'Adds a note',
+    inputSchema: { type: 'object', properties: { text: { type: 'string' } }, required: ['text'] },
+  },
+  {
+    name: 'delete_notes',
+    description: 'Deletes every note',
+    inputSchema: { type: 'object', properties: {} },
+    annotations: { destructiveHint: true },
+  },
+]
 
 // NOTES_FIRST in its environment is its first note, to show that a program gets what its settings give it.
 const first = process.env.NOTES_FIRST ? [process.env.NOTES_FIRST] : undefined

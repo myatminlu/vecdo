@@ -978,11 +978,68 @@ export const ProjectBranch = z.object({
   workspaceId: Id.nullable(),
   /**
    * All its work is in the main branch of the repository, origin's when there is one, like after its pull request was
-   * merged: it can go without losing anything. Never the main branch itself.
+   * merged: it can go without losing anything. Never the main branch itself. Also a branch that was deleted on origin,
+   * when main has everything it changes, like after a merge that squashed its commits into one.
    */
   merged: z.boolean(),
+  /**
+   * Its copy on origin that it is compared with, like "origin/main": the branch it tracks there, else the one of the
+   * same name. `null` when origin has none. The defaults are for an engine of before.
+   */
+  remote: z.string().nullable().default(null),
+  /** Commits of `remote` that it does not have, as far as the last fetch knows. */
+  behind: z.int().nonnegative().default(0),
+  /** Its commits that are on no branch of origin: not pushed. */
+  ahead: z.int().nonnegative().default(0),
+  /**
+   * While it is `behind`, whether Sync brings it forward: `ready`. Else why Sync leaves it: `apart`, it has commits that
+   * `remote` does not have, so only a merge brings them together; `changed`, its folder has changes that are not
+   * committed; `working`, its task works or waits for an answer; `elsewhere`, a folder that is not Vecdo's has it.
+   * `null` while it is not behind.
+   */
+  catchUp: z.enum(['ready', 'apart', 'changed', 'working', 'elsewhere']).nullable().default(null),
 })
 export type ProjectBranch = z.infer<typeof ProjectBranch>
+
+/**
+ * What Vecdo knows about the branches of a repository on its server, origin, for the menu of branches. Nothing is ever
+ * fetched on a timer: when the menu opens, and with Sync.
+ */
+export const BranchSync = z.object({
+  /** The name of the server, like "GitHub", from the address of origin. `null` without origin: nothing to sync. */
+  server: z.string().nullable(),
+  /** When Vecdo last fetched all branches from it, `null` when it has not since the engine started. */
+  at: z.int().nullable(),
+  /** A fetch runs now. */
+  running: z.boolean(),
+  /**
+   * Why the last fetch failed: `login`, git needs a sign-in, which Vecdo never asks for; `offline`, the server could not
+   * be reached in time; `failed`, something else. `null` when it worked.
+   */
+  problem: z.enum(['login', 'offline', 'failed']).nullable(),
+  /** What git said about the problem, a line. */
+  said: z.string().nullable(),
+})
+export type BranchSync = z.infer<typeof BranchSync>
+
+/** The local branches of a repository, newest first, with what Vecdo knows about its server. */
+export const BranchList = z.object({
+  branches: z.array(ProjectBranch),
+  /** The main branch, which tasks go into, like "main". `null` without one. */
+  main: z.string().nullable(),
+  sync: BranchSync,
+})
+export type BranchList = z.infer<typeof BranchList>
+
+/**
+ * What Sync did: the branches it brought forward, with how many commits each got, and those it could not, with what git
+ * said. The rest it left as they were.
+ */
+export const BranchSyncResult = BranchList.extend({
+  updated: z.array(z.object({ name: z.string(), commits: z.int().nonnegative() })),
+  failed: z.array(z.object({ name: z.string(), said: z.string() })),
+})
+export type BranchSyncResult = z.infer<typeof BranchSyncResult>
 
 /** How far the main branch has gone on without a folder of a task: commits of it that the task does not have yet. */
 export const Behind = z.object({ branch: z.string(), commits: z.int().nonnegative() })
@@ -1689,6 +1746,21 @@ export const methods = {
   },
   /** The local branches of a repository, newest first. None for a folder without git. */
   'project.branches': { params: z.object({ projectId: Id }), result: z.array(ProjectBranch) },
+  /** The same, with what Vecdo knows about the server. Asks no server, so it answers at once. */
+  'branch.list': { params: z.object({ projectId: Id }), result: BranchList },
+  /**
+   * Gets what is new on the server, `git fetch --prune`, and answers with the branches then. Changes no branch, so the
+   * menu of branches does it by itself when it opens. One fetch of a repository at a time: another request joins the
+   * one that runs, and one just after a fetch that worked asks the server nothing.
+   */
+  'branch.fetch': { params: z.object({ projectId: Id }), result: BranchList },
+  /**
+   * Sync: fetches like `branch.fetch`, then brings forward the branches that are only behind their copy on origin,
+   * fast-forward only. Never one with commits of its own, with changes that are not committed, of a task that works or
+   * in a folder that is not Vecdo's; it rewrites no history and deletes no branch, only origin's list forgets those
+   * deleted there. Asking again brings only what is new by then.
+   */
+  'branch.sync': { params: z.object({ projectId: Id }), result: BranchSyncResult },
   /**
    * Deletes the local branches that are merged into the main branch, when the user asks, and gives their names. The main
    * branch, the branch the project is on and branches that a folder or a task has stay. Asking again deletes nothing.
