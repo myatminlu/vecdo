@@ -34,6 +34,8 @@ const engine = await startEngine(dataDir, adapters, {
   titles: true,
   importTools: true,
   service,
+  // engine.quit ends it like SIGTERM, which Windows does not have.
+  quit: () => void stop(),
 }).catch((error: Error) => {
   // Started by the session while one runs already, like one that the app started: that one goes on.
   if (/Another engine is already using/.test(error.message)) {
@@ -45,11 +47,11 @@ const engine = await startEngine(dataDir, adapters, {
 console.log(`${APP.name} engine is listening on ${engine.url}, data in ${dataDir}`)
 
 let closing = false
-for (const signal of ['SIGINT', 'SIGTERM'] as const) {
-  process.on(signal, async () => {
-    if (closing) return
-    closing = true
-    await engine.close()
-    process.exit(0)
-  })
+/** Stops every task, closes the engine and ends it. */
+async function stop(): Promise<void> {
+  if (closing) return
+  closing = true
+  await engine.close()
+  process.exit(0)
 }
+for (const signal of ['SIGINT', 'SIGTERM'] as const) process.on(signal, () => void stop())

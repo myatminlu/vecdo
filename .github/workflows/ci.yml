@@ -27,4 +27,9 @@ jobs:
           node-version-file: .node-version
           cache: pnpm
       - run: pnpm install --frozen-lockfile
+      # The helper of the engine on Windows (apps/engine/native/windows), which the tests there use.
+      - if: runner.os == 'Windows'
+        run: |
+          cargo test --release --locked --manifest-path apps/engine/native/windows/Cargo.toml
+          cargo build --release --locked --manifest-path apps/engine/native/windows/Cargo.toml
       - run: pnpm check

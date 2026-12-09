@@ -4,7 +4,8 @@ import { basename, join } from 'node:path'
 import type { Check } from '@vecdo/protocol'
 import { cleanEnv } from './agent-process.ts'
 import type { Guard } from './guard.ts'
-import { inShell, isWindows, killTree, SHELL_OPTIONS } from './platform.ts'
+import { inShell, isWindows, killTree } from './platform.ts'
+import { shellStart } from './windows-helper.ts'
 
 /** What a failed check printed last. Enough for the error, not the whole log. */
 const OUTPUT_LENGTH = 6_000
@@ -134,15 +135,16 @@ export function runCheck(
   signal: AbortSignal,
 ): Promise<CheckResult> {
   const started = Date.now()
-  const [file = '', ...args] = guard(inShell(command), writable)
+  const shell = shellStart(guard(inShell(command), writable))
+  const [file = '', ...args] = shell.command
   // Tools run once and without questions when they see CI.
   const env = { ...cleanEnv({}), CI: '1', FORCE_COLOR: '0', NO_COLOR: '1' }
   const child = spawn(file, args, {
     cwd,
     env,
     detached: !isWindows,
+    ...shell.options,
     stdio: ['ignore', 'pipe', 'pipe'],
-    ...SHELL_OPTIONS,
   })
   let output = ''
   const keep = (data: Buffer) => {

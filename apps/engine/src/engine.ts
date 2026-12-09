@@ -68,6 +68,8 @@ interface Options {
   unusedMs?: number
   /** How the engine starts with the user's session. Not set up in tests. */
   service?: Service
+  /** What `engine.quit` does: the program of the engine ends. Only the engine closes in tests. */
+  quit?: () => void
   /**
    * Bring in the MCP servers of the CLIs by itself: at the start, for a new login and now and then. Not in tests, which
    * look at the servers that were found.
@@ -279,6 +281,7 @@ export async function startEngine(
     for (const turn of store.listTurns(workspace.id)) rmSync(join(logDir, `${turn.id}.jsonl`), { force: true })
   })
   const storage = new StorageOfData(dataDir, store, workspaces, { unusedMs: options.unusedMs })
+  let engine: Engine | null = null
   const parts = {
     ...{
       store,
@@ -300,6 +303,8 @@ export async function startEngine(
     service: options.service ?? noService,
     github,
     finder: new FileFinder(store, workspaces),
+    // Not before the engine is there, which a client cannot ask before it has started anyway.
+    quit: () => (options.quit ? options.quit() : void engine?.close()),
   }
   const server = await startServer(parts, token)
   const info: EngineInfo = { url: server.url, token, pid: process.pid, code: codeOf() }
@@ -340,7 +345,7 @@ export async function startEngine(
   writeFileSync(`${file}.new`, JSON.stringify(info), { mode: 0o600 })
   renameSync(`${file}.new`, file)
 
-  return {
+  engine = {
     ...info,
     async close() {
       if (importing) clearInterval(importing)
@@ -357,6 +362,7 @@ export async function startEngine(
       store.close()
     },
   }
+  return engine
 }
 
 /** Without a program to start, like in tests, the engine does not start with the session. */

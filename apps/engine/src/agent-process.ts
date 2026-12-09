@@ -6,6 +6,7 @@ import { delimiter, join } from 'node:path'
 import { createInterface } from 'node:readline'
 import { RequestError } from '@vecdo/protocol'
 import { isWindows, killTree } from './platform.ts'
+import { jobbed } from './windows-helper.ts'
 
 const KILL_AFTER_MS = 3_000
 const LOGIN_TIMEOUT_MS = 5 * 60_000
@@ -44,9 +45,10 @@ export class AgentProcess {
   readonly #closed: Promise<void>
 
   constructor(command: string[], { cwd, env }: { cwd: string; env: Record<string, string | undefined> }) {
-    const [file = '', ...args] = command
-    // A program that is not there is started as it is, so that it fails as it always did, with ENOENT. Windows has no sh
-    // for the watcher: there a stop ends the CLI with everything it started, but the end of the engine does not yet.
+    // On Windows the helper keeps the CLI and what it starts in a job, which ends with the helper: when it is stopped,
+    // and when the engine ends, which ends the helper. Windows has no sh for the watcher below.
+    const [file = '', ...args] = isWindows ? jobbed(command) : command
+    // A program that is not there is started as it is, so that it fails as it always did, with ENOENT.
     const watched = !isWindows && runnable(file)
     const child = (
       watched
