@@ -1,0 +1,3 @@
+# Every text file has LF line ends, also in a checkout on Windows, where git would make them CRLF. Biome, the tests and
+# the shell scripts expect LF.
+* text=auto eol=lf

@@ -1,15 +1,22 @@
 import { execFileSync } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
-import { mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { EngineClient } from '@vecdo/client'
 import type { ChatEvent, EngineInfo, Family } from '@vecdo/protocol'
-import { expect, onTestFinished, vi } from 'vitest'
+import { expect, onTestFinished, test, vi } from 'vitest'
+import { realPath } from '../src/platform.ts'
 import type { Secrets } from '../src/secrets.ts'
 
+/**
+ * A test of something that does not work on Windows yet. Vecdo for Windows is built step by step: each such test runs
+ * there again once its part works, so that the job on Windows checks everything else meanwhile.
+ */
+export const notOnWindowsYet = test.skipIf(process.platform === 'win32')
+
 export function temporaryFolder(): string {
-  const folder = realpathSync(mkdtempSync(join(tmpdir(), 'vecdo-')))
+  const folder = realPath(mkdtempSync(join(tmpdir(), 'vecdo-')))
   onTestFinished(() => rmSync(folder, { recursive: true, force: true, maxRetries: 5 }))
   return folder
 }
@@ -87,6 +94,8 @@ export function isAlive(pid: number): boolean {
   } catch {
     return false
   }
+  // Windows keeps no zombies.
+  if (process.platform === 'win32') return true
   try {
     if (process.platform === 'linux') {
       const stat = readFileSync(`/proc/${pid}/stat`, 'utf8')

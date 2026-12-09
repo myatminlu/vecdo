@@ -5,7 +5,7 @@ import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { expect, onTestFinished, test, vi } from 'vitest'
 import { AgentProcess, START } from '../src/agent-process.ts'
-import { isAlive, temporaryFolder } from './helpers.ts'
+import { isAlive, notOnWindowsYet, temporaryFolder } from './helpers.ts'
 
 /**
  * A slow computer takes a while to start them and to end them: the Macs of GitHub, and the slow container, where every
@@ -25,50 +25,62 @@ const readPids = (folder: string) =>
 
 const gone = (pids: number[]) => vi.waitFor(() => expect(pids.filter(isAlive)).toEqual([]), { timeout: SLOW_MS })
 
-test('agents end when the engine is killed', async () => {
-  const folder = temporaryFolder()
-  const script = fileURLToPath(new URL('fakes/engine-that-dies.ts', import.meta.url))
-  const engine = spawn(process.execPath, [script, folder], { stdio: 'ignore' })
-  onTestFinished(() => void engine.kill('SIGKILL'))
-  const pids = await readPids(folder)
-  expect(pids.every(isAlive)).toBe(true)
-  engine.kill('SIGKILL')
-  await gone(pids)
-}, 150_000)
+notOnWindowsYet(
+  'agents end when the engine is killed',
+  async () => {
+    const folder = temporaryFolder()
+    const script = fileURLToPath(new URL('fakes/engine-that-dies.ts', import.meta.url))
+    const engine = spawn(process.execPath, [script, folder], { stdio: 'ignore' })
+    onTestFinished(() => void engine.kill('SIGKILL'))
+    const pids = await readPids(folder)
+    expect(pids.every(isAlive)).toBe(true)
+    engine.kill('SIGKILL')
+    await gone(pids)
+  },
+  150_000,
+)
 
-test('an agent does not run on when the engine is gone while it starts it', async () => {
-  const folder = temporaryFolder()
-  const script = 'trap "" TERM; sleep 1000 & echo "$$ $!" > pids; wait'
-  const agent = spawn('/bin/sh', ['-c', START, '/bin/sh', '-c', script], {
-    cwd: folder,
-    detached: true,
-    stdio: ['ignore', 'ignore', 'ignore', 'pipe'],
-  })
-  onTestFinished(() => {
-    try {
-      process.kill(-(agent.pid ?? 0), 'SIGKILL')
-    } catch {} // it has ended, as it should
-  })
-  // Like an engine that is killed right after it has started the agent: its end of the watcher's pipe closes.
-  ;(agent.stdio[3] as Socket).destroy()
-  await new Promise((resolve) => agent.on('exit', resolve))
-  // Either it never got to start, or everything it started has ended with it.
-  if (existsSync(join(folder, 'pids'))) await gone(await readPids(folder))
-}, 150_000)
+notOnWindowsYet(
+  'an agent does not run on when the engine is gone while it starts it',
+  async () => {
+    const folder = temporaryFolder()
+    const script = 'trap "" TERM; sleep 1000 & echo "$$ $!" > pids; wait'
+    const agent = spawn('/bin/sh', ['-c', START, '/bin/sh', '-c', script], {
+      cwd: folder,
+      detached: true,
+      stdio: ['ignore', 'ignore', 'ignore', 'pipe'],
+    })
+    onTestFinished(() => {
+      try {
+        process.kill(-(agent.pid ?? 0), 'SIGKILL')
+      } catch {} // it has ended, as it should
+    })
+    // Like an engine that is killed right after it has started the agent: its end of the watcher's pipe closes.
+    ;(agent.stdio[3] as Socket).destroy()
+    await new Promise((resolve) => agent.on('exit', resolve))
+    // Either it never got to start, or everything it started has ended with it.
+    if (existsSync(join(folder, 'pids'))) await gone(await readPids(folder))
+  },
+  150_000,
+)
 
-test('what an agent leaves running ends with it', async () => {
-  const folder = temporaryFolder()
-  const agent = new AgentProcess(['/bin/sh', '-c', 'sleep 1000 & echo "$$ $!" > pids; echo done'], {
-    cwd: folder,
-    env: process.env,
-  })
-  const lines = []
-  for await (const line of agent.lines) lines.push(line)
-  expect(lines).toEqual(['done'])
-  await gone(await readPids(folder))
-}, 150_000)
+notOnWindowsYet(
+  'what an agent leaves running ends with it',
+  async () => {
+    const folder = temporaryFolder()
+    const agent = new AgentProcess(['/bin/sh', '-c', 'sleep 1000 & echo "$$ $!" > pids; echo done'], {
+      cwd: folder,
+      env: process.env,
+    })
+    const lines = []
+    for await (const line of agent.lines) lines.push(line)
+    expect(lines).toEqual(['done'])
+    await gone(await readPids(folder))
+  },
+  150_000,
+)
 
-test('a process that has ended but is not collected by its parent yet counts as ended', async () => {
+notOnWindowsYet('a process that has ended but is not collected by its parent yet counts as ended', async () => {
   const folder = temporaryFolder()
   // The shell becomes a sleep that never collects the child it started.
   const parent = spawn('/bin/sh', ['-c', 'sleep 0.1 & echo $! > pid; exec sleep 30'], { cwd: folder, stdio: 'ignore' })

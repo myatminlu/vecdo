@@ -1,6 +1,7 @@
-import { realpathSync, statSync } from 'node:fs'
+import { statSync } from 'node:fs'
 import { homedir, tmpdir } from 'node:os'
 import { isAbsolute, join, resolve, sep } from 'node:path'
+import { realPath } from './platform.ts'
 
 // Where the files and folders are that a chat names, for its links, as the owner asked on 2026-12-09. A link only shows
 // a file or folder in Finder, and Vecdo opens nothing outside the task. Still, the engine names only places that the
@@ -51,7 +52,7 @@ export function withRealPaths(folders: string[]): string[] {
 /** The path with its links resolved, `null` when it is not there. */
 export function realOrNull(path: string): string | null {
   try {
-    return realpathSync(path)
+    return realPath(path)
   } catch {
     return null
   }

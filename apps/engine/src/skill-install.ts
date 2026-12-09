@@ -16,7 +16,7 @@ import {
 } from 'node:fs'
 import { open, stat, unlink } from 'node:fs/promises'
 import { homedir } from 'node:os'
-import { basename, dirname, extname, isAbsolute, join, relative, resolve, sep } from 'node:path'
+import { basename, dirname, extname, isAbsolute, join, posix, relative, resolve, sep } from 'node:path'
 import { inflateRawSync } from 'node:zlib'
 import { type FoundSkill, RequestError, type SkillOrigin, type SkillSource } from '@vecdo/protocol'
 import { frontMatter } from './skills.ts'
@@ -281,7 +281,8 @@ export class SkillInstaller {
     rmSync(root, { recursive: true, force: true })
     mkdirSync(this.#staging, { recursive: true })
     const args = [
-      ...['-c', 'core.hooksPath=/dev/null', '-c', 'core.fsmonitor=false'],
+      // A skill is copied as its repository has it, also where git would change its line ends, like on Windows.
+      ...['-c', 'core.hooksPath=/dev/null', '-c', 'core.fsmonitor=false', '-c', 'core.autocrlf=false'],
       ...['clone', '--depth', '1', '--quiet', ...(git.ref ? ['--branch', git.ref] : []), '--', git.url, root],
     ]
     await run('git', args, this.#staging).catch((error: Error) => {
@@ -289,7 +290,7 @@ export class SkillInstaller {
     })
     const commit = (await run('git', ['rev-parse', 'HEAD'], root)).trim()
     const found = skillFolders(join(root, git.sub ?? ''))
-    const folders = new Map([...found].map(([name, folder]) => [name, join(git.sub ?? '', folder)]))
+    const folders = new Map([...found].map(([name, folder]) => [name, posix.join(git.sub ?? '', folder)]))
     if (folders.size === 0) throw new RequestError('not_found', `There is no SKILL.md in ${git.from}`)
     const type = git.github ? ('github' as const) : ('git' as const)
     return {
@@ -399,7 +400,8 @@ export function skillFolders(root: string): Map<string, string> {
   const walk = (folder: string, depth: number) => {
     if (existsSync(join(folder, 'SKILL.md'))) {
       const name = frontMatter(readFileSync(join(folder, 'SKILL.md'), 'utf8')).name || basename(folder)
-      if (!found.has(name)) found.set(name, relative(root, folder) || '.')
+      // With "/" on every system, like git and the list of `npx skills` write a folder of a repository.
+      if (!found.has(name)) found.set(name, relative(root, folder).split(sep).join('/') || '.')
       return
     }
     if (depth >= MAX_DEPTH) return

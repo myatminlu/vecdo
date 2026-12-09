@@ -4,6 +4,8 @@ on:
   push:
     branches: [main]
   pull_request:
+  # For a branch without a pull request, like work on Windows that needs its job: gh workflow run ci.yml --ref <branch>
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -13,8 +15,10 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # Intel, because GitHub often has no free Mac with an Apple chip. `pnpm check:all` covers those.
-        os: [macos-15-intel, ubuntu-latest]
+        # Intel, because GitHub often has no free Mac with an Apple chip. `pnpm check:all` covers those. Windows is not
+        # a required check of the ruleset, but it stays green like the others, because the Decider merges only when every
+        # check is: a test that cannot run there yet is marked with notOnWindowsYet (apps/engine/test/helpers.ts).
+        os: [macos-15-intel, ubuntu-latest, windows-latest]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 25
     steps:
