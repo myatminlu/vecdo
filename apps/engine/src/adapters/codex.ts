@@ -30,6 +30,7 @@ import { PICTURES } from '../attachments.ts'
 import type { Guard } from '../guard.ts'
 import { HUB_NAME, toolTitle } from '../hub.ts'
 import { builtinSkills } from '../instructions.ts'
+import { inPowerShell } from '../platform.ts'
 import { type Json, RpcProcess } from '../rpc-process.ts'
 import { withoutShell, withoutWay } from '../shell.ts'
 import { skillsOf } from '../skills.ts'
@@ -189,6 +190,11 @@ export class CodexAdapter implements AgentAdapter {
       }
     } catch {} // Codex said nothing that can be read: it cannot tell
     return said
+  }
+
+  /** The installer of OpenAI, which puts codex.exe in %LOCALAPPDATA%\\Programs\\OpenAI\\Codex\\bin, on Windows. Elsewhere its page says how. */
+  installer() {
+    return process.platform === 'win32' ? inPowerShell('irm https://chatgpt.com/codex/install.ps1 | iex') : null
   }
 
   detect() {

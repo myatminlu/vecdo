@@ -134,6 +134,11 @@ export interface CliServer {
 export interface AgentAdapter {
   /** Where the CLI is installed, and its version. `null` when it is not installed. */
   detect?(): Promise<{ path: string; version: string | null } | null>
+  /**
+   * The command of its maker that installs the CLI on this computer, `null` where there is none that runs without the
+   * user, like on Linux, where each system installs in its own way.
+   */
+  installer?(): string[] | null
   /** Uses this program as the CLI from now on. `null` looks for it again. */
   useCli?(path: string | null): void
   /** The chats the CLI keeps for a login, as far as it shows them. Only reads. */

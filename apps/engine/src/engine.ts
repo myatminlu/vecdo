@@ -304,6 +304,7 @@ export async function startEngine(
   })
   const storage = new StorageOfData(dataDir, store, workspaces, { unusedMs: options.unusedMs })
   const parts = {
+    adapters,
     ...{
       store,
       context,

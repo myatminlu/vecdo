@@ -2272,6 +2272,17 @@ export const methods = {
   },
   /** The CLIs on this computer, with the login each one has in its own folder. Asks each CLI, so it takes a moment. */
   'agent.list': { params: z.object({}), result: z.array(Agent) },
+  /**
+   * Installs a CLI, or git on Windows, which has none of its own, with the installer of its maker, as the owner chose on
+   * 2026-12-10 for the first launch: the user clicked Install. Signing in stays in the CLI. `ok: false` with the end of
+   * what the installer printed when it did not work.
+   */
+  'agent.install': {
+    params: z.object({ what: z.enum(['git', 'claude', 'codex', 'antigravity']) }),
+    result: z.object({ ok: z.boolean(), output: z.string() }),
+  },
+  /** Where git is. `null` when this computer has none, like a new Windows. */
+  'git.find': { params: z.object({}), result: z.object({ path: z.string().nullable() }) },
   /** The git repositories that have chats of Claude Code or Codex, the most recent first. */
   'import.scan': { params: z.object({}), result: z.array(FoundProject) },
   /** The chats of the CLIs in a project and its worktrees, the newest first. */

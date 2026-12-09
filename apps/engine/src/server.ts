@@ -30,8 +30,9 @@ import type { Decisions } from './decisions.ts'
 import type { FileFinder } from './find-files.ts'
 import type { GitHub } from './github.ts'
 import type { Importer } from './importer.ts'
+import { findGit, install } from './install.ts'
 import type { McpServers } from './mcp-servers.ts'
-import type { Runner } from './runner.ts'
+import type { Adapters, Runner } from './runner.ts'
 import type { Service } from './service.ts'
 import type { SkillInstaller } from './skill-install.ts'
 import type { Skills } from './skills.ts'
@@ -55,6 +56,7 @@ const SEARCH_LIMIT = 30
 type Handlers = { [M in Method]: (params: Params<M>) => Result<M> | Promise<Result<M>> }
 
 interface Parts {
+  adapters: Adapters
   store: Store
   context: Context
   decisions: Decisions
@@ -131,6 +133,7 @@ class Connection implements Viewer {
 
   constructor(socket: WebSocket, engine: Parts, token: string) {
     const {
+      adapters,
       store,
       context,
       decisions,
@@ -282,6 +285,8 @@ class Connection implements Viewer {
       'context.read': (params) => context.read(params),
       'context.write': (params) => context.write(params),
       'agent.list': () => importer.agents(),
+      'agent.install': (params) => install(params, adapters),
+      'git.find': () => findGit(),
       'import.scan': () => importer.scan(),
       'import.chats': ({ projectId }) => importer.chats(projectId),
       'import.open': (params) => importer.open(params),

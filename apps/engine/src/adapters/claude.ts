@@ -43,7 +43,7 @@ import { PICTURES } from '../attachments.ts'
 import type { Guard } from '../guard.ts'
 import { HUB_NAME, toolTitle } from '../hub.ts'
 import { BACKGROUND } from '../instructions.ts'
-import { linkFolder, linkTargetOf, realPath, samePath } from '../platform.ts'
+import { inPowerShell, linkFolder, linkTargetOf, realPath, samePath } from '../platform.ts'
 import type { Json } from '../rpc-process.ts'
 import { withoutWay } from '../shell.ts'
 import type { SkillFolders } from '../skills.ts'
@@ -296,6 +296,11 @@ export class ClaudeAdapter implements AgentAdapter {
       return [{ folder: join(path, 'skills'), from: `the ${id.split('@')[0]} plugin of Claude Code` }]
     })
     return [{ folder: join(home, 'skills'), from: 'Claude Code' }, ...plugins]
+  }
+
+  /** Anthropic's own installer, which puts claude.exe in ~\\.local\\bin and keeps it up to date, on Windows. Elsewhere its page says how. */
+  installer() {
+    return process.platform === 'win32' ? inPowerShell('irm https://claude.ai/install.ps1 | iex') : null
   }
 
   detect() {
