@@ -212,7 +212,7 @@ function FoundServers({ state, servers }: { state: EngineState; servers: number 
   return (
     <>
       <SettingsHeading
-        title="From your other agents, not added yet"
+        title="Not added yet"
         note={`${found.length}`}
         action={
           <Button look="secondary" onClick={() => void add()} disabled={busy || ticked.size === 0}>
@@ -220,7 +220,7 @@ function FoundServers({ state, servers }: { state: EngineState; servers: number 
           </Button>
         }
       />
-      <SettingsList label="From your other agents, not added yet">
+      <SettingsList label="Not added yet">
         {found.map((server) => (
           <label key={server.key} className={styles.found} htmlFor={`found-${server.key}`}>
             <CheckBox

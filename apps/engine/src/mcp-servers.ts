@@ -54,6 +54,12 @@ const DIRECT_NOTE =
   'Figma lets only certain apps sign in. Once it is added here, Claude Code and Codex connect to it themselves, each with its own Figma sign-in, like in other apps. Its tools that may change something ask you first.'
 /** The server of the Figma desktop app, which needs no sign-in, for those who add it themselves. */
 const FIGMA_APP = 'http://127.0.0.1:3845/mcp'
+/**
+ * Suggested when the Figma app is on this computer, as the owner chose on 2026-12-10 (2A): the hub connects to it, with
+ * no sign-in, for every agent, also those Figma does not let in, like Antigravity. It can only read designs.
+ */
+const FIGMA_APP_NOTE =
+  'The Figma app on this Mac has a server of its own. It needs no sign-in and works for every agent, also Antigravity, while Figma is open with the desktop server of Dev Mode on (⇧D). It can only read designs, and needs a Dev or Full seat of a paid or education plan.'
 /** What helps when a server does not answer, by its address. */
 const HINTS: Record<string, string> = {
   [FIGMA_APP]:
@@ -133,6 +139,8 @@ interface Options {
   /** Where the browser comes back to after a sign-in. */
   callbackUrl(): string
   openBrowser(url: string): Promise<void>
+  /** Whether the Figma desktop app is on this computer, whose own server is suggested then. */
+  figmaApp?(): boolean
 }
 
 /** The MCP servers the user has added, and the connections of the engine to them. */
@@ -308,6 +316,23 @@ export class McpServers {
         ...{ project: server.project, suggested: server.project === null && !server.ownApp, server },
         note: isDirect(server.url) ? DIRECT_NOTE : server.ownApp ? ownAppNote(from) : null,
       })
+    }
+    // The Figma app's own server, unless it is added already.
+    if (this.#options.figmaApp?.() && !known.some((server) => plainUrl(server.url) === plainUrl(FIGMA_APP))) {
+      const server: CliServer = {
+        name: 'figma-desktop',
+        command: null,
+        url: FIGMA_APP,
+        headers: {},
+        env: {},
+        project: null,
+      }
+      const key = keyOf(server.name, server)
+      if (![...found.values()].some((other) => plainUrl(other.url) === plainUrl(FIGMA_APP)))
+        found.set(key, {
+          ...{ key, name: this.#freeName(server.name), command: null, url: FIGMA_APP, headers: [], env: [] },
+          ...{ from: ['the Figma app'], project: null, suggested: false, note: FIGMA_APP_NOTE, server },
+        })
     }
     return [...found.values()]
   }

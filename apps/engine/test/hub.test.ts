@@ -32,6 +32,7 @@ async function setup({
   /** Changes the echo agent of the account every test has, like to report what its CLI says. */
   ownEcho = (echo: AgentAdapter): AgentAdapter => echo,
   importTools = false,
+  figmaApp = () => false,
 } = {}) {
   const echo = echoAdapter({ delayMs: 0 })
   const withServers = (servers: CliServer[] | undefined) =>
@@ -40,7 +41,7 @@ async function setup({
   const engine = await startEngine(
     join(folder, 'data'),
     { echo: ownEcho(echo), claude: withServers(cli.claude), codex: withServers(cli.codex), antigravity: echo },
-    { secrets, openBrowser, guard, importTools },
+    { secrets, openBrowser, guard, importTools, figmaApp },
   )
   onTestFinished(() => engine.close())
   const client = await connect(engine)
@@ -532,6 +533,22 @@ test('a task asks for the sign-in of its login to Figma in the chat, and goes on
   await vi.waitFor(() => expect(textOf(events)).toContain('is signed in to figma now, and its tools are there'), {
     timeout: 20_000,
   })
+})
+
+test('with the Figma app on this computer, its own server is suggested, which the hub connects to itself', async () => {
+  const { client } = await setup({ figmaApp: () => true })
+  const [found] = await client.request('mcp.found', {})
+  expect(found).toMatchObject({
+    name: 'figma-desktop',
+    url: 'http://127.0.0.1:3845/mcp',
+    from: ['the Figma app'],
+    suggested: false,
+    note: expect.stringContaining('needs no sign-in and works for every agent, also Antigravity'),
+  })
+  const [added] = await client.request('mcp.import', { servers: [{ key: found?.key ?? '', id: randomUUID() }] })
+  expect(added).toMatchObject({ name: 'figma-desktop', status: expect.not.stringMatching(/^direct$/) })
+  // Added, it is suggested no more.
+  expect(await client.request('mcp.found', {})).toEqual([])
 })
 
 test('a server with a sign-in: once in the browser, then for every agent and after a restart', async () => {
