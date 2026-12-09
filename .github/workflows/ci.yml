@@ -13,10 +13,12 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # Intel, because GitHub often has no free Mac with an Apple chip. `pnpm check:all` covers those.
-        os: [macos-15-intel, ubuntu-latest]
+        # Intel, because GitHub often has no free Mac with an Apple chip. `pnpm check:all` covers those. Windows is not
+        # a required check of the ruleset: it shows how far Vecdo runs there, until the owner makes it one.
+        os: [macos-15-intel, ubuntu-latest, windows-latest]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 25
+    continue-on-error: ${{ matrix.os == 'windows-latest' }}
     steps:
       - uses: actions/checkout@v7
       - uses: pnpm/action-setup@v6
