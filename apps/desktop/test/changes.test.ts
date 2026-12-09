@@ -1,6 +1,7 @@
 import type { FileChange } from '@vecdo/protocol'
 import { expect, test } from 'vitest'
 import { aboutLines, diffLines, nameAndFolder, totals } from '../src/renderer/panel/diff.ts'
+import { behindLabel, clashText, updateWords } from '../src/renderer/panel/update.ts'
 import { lastChecks, transcript } from '../src/renderer/task/transcript.ts'
 
 const patch = [
@@ -72,4 +73,16 @@ test('the panel shows the checks of the last turn only', () => {
     ['test', null],
   ])
   expect(lastChecks([])).toEqual([])
+})
+
+test('main that went on is named on the Changes, and what git cannot merge alone is put to the agent', () => {
+  expect(behindLabel({ branch: 'main', commits: 1 })).toBe('main has 1 new commit')
+  expect(behindLabel({ branch: 'main', commits: 3 })).toBe('main has 3 new commits')
+  const clash = { state: 'agent' as const, branch: 'main', commits: 2, files: ['checkout.ts', 'cart.ts'] }
+  expect(clashText(clash)).toBe(
+    'main changes checkout.ts and cart.ts, which this task has changed too, so git cannot merge it alone. The agent can merge it and fix what clashes, then the checks run.',
+  )
+  expect(updateWords(clash)).toBe(
+    'Bring the newest of main into this branch: merge origin/main, or main when there is no origin, fix what clashes in checkout.ts and cart.ts, and run the checks.',
+  )
 })

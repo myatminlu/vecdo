@@ -474,6 +474,50 @@ test('a new task starts from the newest of its branch, also on the server, and n
   expect(git(repository, 'rev-parse', 'feature')).toBe(merged)
 })
 
+test('a task brings in the newest of main when the user asks, and leaves to the agent what git cannot merge alone', async () => {
+  const { repository, create, client } = await setup()
+  const origin = join(temporaryFolder(), 'origin.git')
+  execFileSync('git', ['clone', '--quiet', '--bare', repository, origin])
+  git(repository, 'remote', 'add', 'origin', origin)
+  git(repository, 'fetch', '--quiet', 'origin')
+  git(repository, 'remote', 'set-head', 'origin', 'main')
+  const other = join(temporaryFolder(), 'other')
+  execFileSync('git', ['clone', '--quiet', origin, other])
+  const merge = (file: string, text: string, message: string) => {
+    writeFileSync(join(other, file), text)
+    git(other, 'add', '-A')
+    commitAt(other, '2026-12-09T08:00:00Z', message)
+    git(other, 'push', '--quiet', 'origin', 'main')
+  }
+  const task = await create('Checkout')
+  const update = () => client.request('workspace.update', { id: task.id })
+  expect(await update()).toEqual({ state: 'nothing', branch: 'main', commits: 0, files: [] })
+
+  // Merged on GitHub meanwhile: the task sees it once it is fetched, and git brings it in next to work not committed.
+  merge('coupons.ts', 'export const coupons = 1\n', 'Coupons (#2)')
+  writeFileSync(join(task.path, 'checkout.ts'), 'export const checkout = 1\n')
+  git(repository, 'fetch', '--quiet', 'origin')
+  expect((await client.request('workspace.changes', { id: task.id })).behind).toEqual({ branch: 'main', commits: 1 })
+  expect(await update()).toEqual({ state: 'updated', branch: 'main', commits: 1, files: [] })
+  expect(existsSync(join(task.path, 'coupons.ts'))).toBe(true)
+  expect(existsSync(join(task.path, 'checkout.ts'))).toBe(true)
+  const after = await client.request('workspace.changes', { id: task.id })
+  expect(after.behind).toEqual({ branch: 'main', commits: 0 })
+  expect(after.files.map(({ path }) => path)).toEqual(['checkout.ts'])
+
+  // Main changes a file that the task has not committed: nothing is touched, and the agent should do it.
+  merge('checkout.ts', 'export const checkout = 2\n', 'Checkout on main (#3)')
+  const head = git(task.path, 'rev-parse', 'HEAD')
+  expect(await update()).toEqual({ state: 'agent', branch: 'main', commits: 1, files: ['checkout.ts'] })
+  expect(git(task.path, 'rev-parse', 'HEAD')).toBe(head)
+
+  // Lines that both changed are for the agent too.
+  git(task.path, 'add', '-A')
+  commitAt(task.path, '2026-12-09T09:00:00Z', 'Checkout')
+  expect(await update()).toEqual({ state: 'agent', branch: 'main', commits: 1, files: ['checkout.ts'] })
+  expect(git(task.path, 'status', '--porcelain')).toBe('')
+})
+
 test('merged branches are marked, and the user deletes them at once without losing work', async () => {
   const { client, repository, project, create } = await setup()
   git(repository, 'branch', 'done')

@@ -935,6 +935,23 @@ export const ProjectBranch = z.object({
 })
 export type ProjectBranch = z.infer<typeof ProjectBranch>
 
+/** How far the main branch has gone on without a folder of a task: commits of it that the task does not have yet. */
+export const Behind = z.object({ branch: z.string(), commits: z.int().nonnegative() })
+export type Behind = z.infer<typeof Behind>
+
+/**
+ * What bringing the main branch into a task did: `updated`, merged by git; `nothing`, the task had it already; `agent`,
+ * nothing touched, because main changes the same lines or files that are not committed in the task, named in `files`:
+ * the agent should merge it.
+ */
+export const UpdateFromMain = z.object({
+  state: z.enum(['updated', 'nothing', 'agent']),
+  branch: z.string(),
+  commits: z.int().nonnegative(),
+  files: z.array(z.string()),
+})
+export type UpdateFromMain = z.infer<typeof UpdateFromMain>
+
 /** What switching a folder to another branch does, worked out before it is done. */
 export const BranchSwitch = z.object({
   /** Whether it can be switched now. */
@@ -1552,8 +1569,14 @@ export const methods = {
    */
   'workspace.changes': {
     params: z.object({ id: Id, repository: z.string().optional() }),
-    result: z.object({ base: z.string(), files: z.array(FileChange) }),
+    /** `behind`: how far the main branch has gone on, `null` without one or in a copy of a folder without git. */
+    result: z.object({ base: z.string(), files: z.array(FileChange), behind: Behind.nullable() }),
   },
+  /**
+   * Brings the newest of the main branch into a folder of a task, when the user asks: merged by git when it can, else
+   * nothing is touched and the answer names the files for the agent. Refused while the task works or waits.
+   */
+  'workspace.update': { params: z.object({ id: Id, repository: z.string().optional() }), result: UpdateFromMain },
   /** The changes as a patch, of one file or of all. A very long one is cut. */
   'workspace.diff': {
     params: z.object({ id: Id, path: z.string().optional(), repository: z.string().optional() }),

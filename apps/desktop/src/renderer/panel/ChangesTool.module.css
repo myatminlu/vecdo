@@ -22,6 +22,43 @@
   flex: 1;
 }
 
+/* Main has gone on without the task */
+.behind {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 6px 0 2px;
+  padding: 6px 6px 6px 10px;
+  border: 1px solid var(--line-card);
+  border-radius: 8px;
+  background: var(--bg-raised);
+}
+
+.behindText {
+  composes: meta soft cut from "../type.module.css";
+  flex: 1;
+}
+
+.update {
+  composes: meta main from "../type.module.css";
+  flex: none;
+  height: 26px;
+  padding: 0 10px;
+  border: none;
+  border-radius: 6px;
+  background: var(--bg-control);
+  cursor: pointer;
+}
+
+.update:disabled {
+  opacity: 0.55;
+  cursor: default;
+}
+
+.update:hover:not(:disabled) {
+  background: var(--line-card);
+}
+
 /* Changed lines */
 .lines {
   flex: none;

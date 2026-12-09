@@ -19,6 +19,7 @@ import { basename, dirname, isAbsolute, join, posix, resolve, sep } from 'node:p
 import { promisify } from 'node:util'
 import {
   type Applied,
+  type Behind,
   type BranchSwitch,
   type FileChange,
   type FileEntry,
@@ -28,6 +29,7 @@ import {
   RequestError,
   type Result,
   type TaskRepository,
+  type UpdateFromMain,
   type Workspace,
 } from '@vecdo/protocol'
 import { mediaTypeOf } from './attachments.ts'
@@ -911,14 +913,60 @@ export class Workspaces {
     return files.split('\0').filter(Boolean)
   }
 
-  /** What the task has changed since it started, also what is not committed yet. */
-  changes(id: string, repository?: string): Promise<{ base: string; files: FileChange[] }> {
+  /**
+   * What the task has changed since it started, also what is not committed yet, and how far the main branch has gone on
+   * without it.
+   */
+  changes(id: string, repository?: string): Promise<{ base: string; files: FileChange[]; behind: Behind | null }> {
+    const copy = this.#store.getWorkspace(id).copy
     return this.#compare(id, repository, async (path, base, tree) => {
-      const [statuses, counts] = await Promise.all([
+      const [statuses, counts, behind] = await Promise.all([
         git(path, 'diff', '--name-status', '-z', '-M', base, tree),
         git(path, 'diff', '--numstat', '-z', '-M', base, tree),
+        copy ? null : behindOf(path),
       ])
-      return { base, files: changesIn(statuses, counts) }
+      return { base, files: changesIn(statuses, counts), behind }
+    })
+  }
+
+  /**
+   * Brings the main branch into a folder of a task, when the user asks, as the owner decided on 2026-12-09: the newest of
+   * main, from origin when it has one, merged into the task's branch. Only when git can do it alone: when main changes
+   * the same lines, or files that are not committed in the task, nothing is touched and the agent should do it, which
+   * the answer says with those files. Refused while the agent works in the task.
+   */
+  async update(id: string, repository?: string): Promise<UpdateFromMain> {
+    const part = this.#readable(id, repository)
+    if (part.workspace.copy) {
+      throw new RequestError('invalid', 'This task works in a copy of a folder without git, which has no main branch.')
+    }
+    this.#notBusy(part.workspace)
+    return this.#alone(part.queue, async () => {
+      const into = await mainOf(part.path)
+      if (!into) throw new RequestError('invalid', `${part.name} has no main branch to update from.`)
+      if (into.ref.startsWith('refs/remotes/')) {
+        const fetch = [...UNGUARDED_GIT, '-C', part.path, 'fetch', '--quiet', '--no-tags', 'origin', into.name]
+        await exec('git', fetch, { env: { ...process.env, ...SERVER_ENV }, timeout: START_FETCH_MS }).catch(() => {})
+      }
+      const commits = Number(await git(part.path, 'rev-list', '--count', `HEAD..${into.ref}`))
+      const branch = into.name
+      if (commits === 0) return { state: 'nothing', branch, commits, files: [] }
+      // Git works the merge out first without touching the folder: lines that both changed are for the agent.
+      const tried = await exec('git', [
+        ...[...UNGUARDED_GIT, '-C', part.path, 'merge-tree', '--write-tree', '--name-only', '--no-messages'],
+        ...['HEAD', into.ref],
+      ]).then(
+        () => [],
+        (error: { stdout?: string }) => (error.stdout ?? '').split('\n').slice(1).filter(Boolean),
+      )
+      if (tried.length > 0) return { state: 'agent', branch, commits, files: tried }
+      // Files that main changes and that the task has not committed: git would refuse, and only the agent knows them.
+      const incoming = new Set((await git(part.path, 'diff', '--name-only', '-z', `HEAD...${into.ref}`)).split('\0'))
+      const open = notCommitted(await git(part.path, 'status', '--porcelain', '-z', '--untracked-files=all'))
+      const touched = [...new Set(open.filter((file) => incoming.has(file)))]
+      if (touched.length > 0) return { state: 'agent', branch, commits, files: touched }
+      await git(part.path, 'merge', '--quiet', '--no-edit', into.ref)
+      return { state: 'updated', branch, commits, files: [] }
     })
   }
 
@@ -1311,6 +1359,27 @@ const LEFT_OUT_NOTE = '# Left out by Vecdo when it connected git, like in its ow
 /** The branch a folder of a repository is on, `null` when it is on none or is gone. */
 async function currentBranch(folder: string): Promise<string | null> {
   return (await git(folder, 'symbolic-ref', '--short', '--quiet', 'HEAD').catch(() => '')) || null
+}
+
+/** The paths in `git status --porcelain -z`, with both names of a file that was renamed or copied. */
+function notCommitted(status: string): string[] {
+  const entries = status.split('\0')
+  const paths: string[] = []
+  for (let index = 0; index < entries.length; index++) {
+    const entry = entries[index] ?? ''
+    if (entry.length < 4) continue
+    paths.push(entry.slice(3))
+    if (/[RC]/.test(entry.slice(0, 2))) paths.push(entries[++index] ?? '')
+  }
+  return paths.filter(Boolean)
+}
+
+/** How many commits the main branch has that a folder of a task does not, `null` without a main branch. */
+async function behindOf(path: string): Promise<Behind | null> {
+  const into = await mainOf(path)
+  if (!into) return null
+  const commits = Number(await git(path, 'rev-list', '--count', `HEAD..${into.ref}`).catch(() => '0'))
+  return { branch: into.name, commits }
 }
 
 /**
