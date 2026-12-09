@@ -477,6 +477,24 @@ ${reports.join('\n\n')}
 Find the cause and fix it. Do not weaken, skip or remove a check to make it pass. When a check itself is wrong, say why in your answer. Run the failing check yourself before you end.${words ? `\n\nThe user says: ${words}` : ''}`
 }
 
+/** For the agent, when the checks that Vecdo ran before a merge of the Decider changed files, like a formatter does. */
+export const CHECKS_CHANGED =
+  'Vecdo ran the checks of the project before the Decider merges your pull request, and they changed files, like a formatter does. Commit and push what they changed, so that the pull request has it.'
+
+/** For the agent, when the Decider wants to merge its pull request, but not everything is committed. */
+export const COMMIT_FIRST =
+  'Before the Decider merges your pull request, everything has to be committed and pushed, so that what Vecdo checks is exactly what is merged. Commit what is not committed yet, push it to the branch of the pull request, and end your turn.'
+
+/** For the agent, when the Decider wants to merge its pull request, but its newest commits are not pushed. */
+export const PUSH_FIRST =
+  'Before the Decider merges your pull request, push the newest commits of its branch, so that the pull request has exactly what Vecdo checks, and end your turn.'
+
+/** "a", "a and b", "a, b and c". */
+export function andList(parts: string[]): string {
+  if (parts.length <= 1) return parts[0] ?? ''
+  return `${parts.slice(0, -1).join(', ')} and ${parts.at(-1)}`
+}
+
 /** The question to the user after the agent has tried several times. */
 export const checksStillFail = (tries: number, names: string) =>
   `The checks still fail after ${tries} tries to fix them: ${names}. What now?`
@@ -548,10 +566,6 @@ export interface ReviewedChange {
  * made weaker so that the checks pass.
  */
 export function reviewRequest(asked: string, changes: ReviewedChange[], checking: string[] = []) {
-  const weaker =
-    checking.length === 0
-      ? ''
-      : `\n\nThe change also changes tests or what the checks run: ${fewOf(checking)}. Make sure they still check as much as before, unless the user asked for something else: no test, assertion or check was removed, skipped, loosened or turned off to make the checks pass.`
   const diff = ({ patch }: ReviewedChange) => `\`\`\`diff\n${patch}\n\`\`\``
   const merged = changes.some((change) => change.merged)
     ? '\n\nThe task also merged another branch in this turn, like main. What came with that merge is not shown and is not to be reviewed, only what the agent did besides, also how it resolved conflicts.'
@@ -578,9 +592,41 @@ Look at the changes in the whole of each repository, not only at these lines, an
   return `The user asked for this:
 ${asked}
 
-${shown}${merged} Find real problems: bugs, cases that are missed, security holes, what does not do what was asked, tests that do not test what they claim, and leftovers. Leave out matters of taste.${weaker}
+${shown}${merged} ${FIND_PROBLEMS}${weakerChecks(checking)}
 
-Answer in exactly this form. The first line is "VERDICT: OK" or "VERDICT: CHANGES". After CHANGES, one problem per line, each starting with "- ", the most important first, each with its file and line.`
+${REVIEW_ANSWER}`
+}
+
+const FIND_PROBLEMS =
+  'Find real problems: bugs, cases that are missed, security holes, what does not do what was asked, tests that do not test what they claim, and leftovers. Leave out matters of taste.'
+
+const REVIEW_ANSWER =
+  'Answer in exactly this form. The first line is "VERDICT: OK" or "VERDICT: CHANGES". After CHANGES, one problem per line, each starting with "- ", the most important first, each with its file and line.'
+
+/** What a reviewer is told when a change also changes tests or what the checks run. */
+const weakerChecks = (checking: string[]) =>
+  checking.length === 0
+    ? ''
+    : `\n\nThe change also changes tests or what the checks run: ${fewOf(checking)}. Make sure they still check as much as before, unless the user asked for something else: no test, assertion or check was removed, skipped, loosened or turned off to make the checks pass.`
+
+/**
+ * The request for a review of all that the pull request of a task brings into the main branch, which the Decider wants
+ * to merge: each turn was reviewed alone, and what the agent fixed after a review was not, so it is looked at once more
+ * as a whole before it goes into `base`.
+ */
+export function mergeReviewRequest(asked: string, change: ReviewedChange, base: string, checking: string[] = []) {
+  const whole = change.isCut ? ` It is cut here, the whole: git diff ${change.from} ${change.to}` : ''
+  return `The user asked for this in the task:
+${asked}
+
+This is all that the pull request of the task brings into ${base}, which is to be merged now, if nothing is wrong with it.${whole}
+\`\`\`diff
+${change.patch}
+\`\`\`
+
+Look at it in the whole repository, not only at these lines. ${FIND_PROBLEMS}${weakerChecks(checking)}
+
+${REVIEW_ANSWER}`
 }
 
 /** For the agent that did the work, when the review found problems. */
@@ -638,7 +684,7 @@ Think it through in this order, briefly:
 7. Doubt yourself: confirmation bias, anchoring on the agent's recommendation, sunk cost, haste, overconfidence, wanting to please the agent. Ask what the user would ask: is this the root cause or a patch, did anyone ask for it, does it cost money, can it be undone?
 8. Decide, say how sure you are, and what would show that you were wrong.
 
-Some things are never yours to decide: the main branch, production or publishing (release); deleting data, files outside the task or history (data); money (money); keys, passwords, accounts and another agent, model or key (access). Give your answer anyway, with the topic, and the user decides. Everything else, also how the product behaves and how it looks, decide the way the user would, by your own judgment, and say honestly how sure you are: the user said how sure you have to be. Leave a question to the user only when it is theirs by what they said or decided, like options of a design they asked to see and choose themselves: then say why in "leave", in a few words like "you asked to choose the design yourself".
+Some things are never yours to decide: the main branch, production or publishing (release), unless the request says that the user allowed you to merge the pull request of this task; deleting data, files outside the task or history (data); money (money); keys, passwords, accounts and another agent, model or key (access). Give your answer anyway, with the topic, and the user decides. Everything else, also how the product behaves and how it looks, decide the way the user would, by your own judgment, and say honestly how sure you are: the user said how sure you have to be. Leave a question to the user only when it is theirs by what they said or decided, like options of a design they asked to see and choose themselves: then say why in "leave", in a few words like "you asked to choose the design yourself".
 
 Write "problem", "reason", "tripwire" and "leave" the way the user wants to be talked to, in their language, when the request says how.
 
@@ -655,10 +701,11 @@ End with this JSON block and nothing after it:
   "confidence": 80,
   "reason": "one or two plain sentences for the user",
   "tripwire": "what would show that the answer was wrong",
-  "leave": null
+  "leave": null,
+  "merges": false
 }
 \`\`\`
-The topic is approach for how to build something, priority for what comes first, merge for merging into a branch that is not the main one after the checks passed, and other for anything else. When several options can be chosen, the answer names them with commas between them.`
+The topic is approach for how to build something, priority for what comes first, merge for merging the work of the task into another branch, and other for anything else. When several options can be chosen, the answer names them with commas between them. "merges" is true only when your answer is to merge the pull request of this task into the main branch now.`
 
 /** What the Decider is asked: the question, and what it needs to find the rest itself. */
 export function deciderRequest(
@@ -668,6 +715,7 @@ export function deciderRequest(
   before: string,
   lessons: string[] = [],
   style = '',
+  merges = false,
 ): string {
   const options = question.options.map(
     ({ label, description }, n) => `${n + 1}. ${label}${description ? ` — ${description}` : ''}`,
@@ -680,12 +728,19 @@ export function deciderRequest(
     `What the user asked for in this turn:\n${asked}`,
     before && `What the agent did in this turn before it asked:\n${before}`,
     taught(lessons),
+    merges && MERGE_ALLOWED,
     style && `How the user wants to be talked to, also in your JSON block:\n${style}`,
     'The notes are in .context: task/brief.md, task/progress.md and task/conversation.md for this task, project/decisions.md, project/tasks.md, project/memory.md and project/rules.md for the project.',
   ]
     .filter(Boolean)
     .join('\n\n')
 }
+
+/**
+ * What the Decider is told when the user allowed it to merge the pull request of a task into the main branch, as the
+ * owner decided on 2026-12-10: Vecdo verifies that everything is green itself, so it does not wait for it.
+ */
+const MERGE_ALLOWED = `The user allowed you to merge the pull request of this task into the main branch of its repository. When your answer is to merge it now, its topic is merge and "merges" is true. Vecdo then verifies itself that its checks, a review of all that the pull request brings in and the checks on GitHub are green, and merges exactly that commit only then. So do not wait for them, and do not leave the merge to the user because of them. It is still release, and the user's, when merging puts something live by itself, like a deploy on every push to the main branch: look at the workflows and the settings of hosting in the repository. A pull request into another branch, or of someone else, is not this.`
 
 /** What the user taught the Decider with a 👎. It weighs more than general rules, the newer one more. */
 const taught = (lessons: string[]) =>
@@ -717,6 +772,8 @@ export interface DeciderAnswer {
   tripwire: string
   /** Why the user decides this one themselves, by what they said or decided. `null` when the Decider may. */
   leave: string | null
+  /** Its answer is to merge the pull request of the task into the main branch now. */
+  merges: boolean
 }
 
 /** The answer of the Decider, from the last JSON block of its words. `null` when there is none, or it has no answer. */
@@ -738,7 +795,7 @@ export function readDecider(words: string): DeciderAnswer | null {
   const confidence = typeof d.confidence === 'number' ? Math.round(Math.min(100, Math.max(0, d.confidence))) : 0
   return {
     ...{ problem: text(d.problem), topic: text(d.topic).toLowerCase(), answer, confidence },
-    ...{ reason: text(d.reason), tripwire: text(d.tripwire), leave: text(d.leave) || null },
+    ...{ reason: text(d.reason), tripwire: text(d.tripwire), leave: text(d.leave) || null, merges: d.merges === true },
     options: list(d.options).map((o: Record<string, unknown>) => ({
       ...{ label: text(o.label), from: o.from === 'agent' ? ('agent' as const) : ('decider' as const) },
       ...{ for: text(o.for), against: text(o.against) },
@@ -776,7 +833,7 @@ You may only look: read files and the notes, and run commands that change nothin
 
 For each thing, think briefly: the real problem, the facts you have seen yourself (what an agent says is only a claim), the other ways, how likely and how bad, whether it can be undone, the long view, what the user decided before (decisions.md, the newer one counts), and your own biases. Ask what the user would ask: is this the root cause or a patch, did anyone ask for it, does it cost money, can it be undone? Offers that nobody needs, like cleaning up, can wait: answer "not now".
 
-Some things are never yours to decide: the main branch, production or publishing (release); deleting data, files outside the task or history (data); money (money); keys, passwords, accounts and another agent, model or key (access). Answer them anyway, with the topic, and the user decides. Everything else, also how the product behaves and looks, decide the way the user would, by your own judgment, and say honestly how sure you are. Leave a thing to the user only when it is theirs by what they said or decided, and say why in "leave", in a few words like "you asked to choose the design yourself". Write "reason" and "leave" the way the user wants to be talked to, when the request says how.
+Some things are never yours to decide: the main branch, production or publishing (release), unless the request says that the user allowed you to merge the pull request of this task; deleting data, files outside the task or history (data); money (money); keys, passwords, accounts and another agent, model or key (access). Answer them anyway, with the topic, and the user decides. Everything else, also how the product behaves and looks, decide the way the user would, by your own judgment, and say honestly how sure you are. Leave a thing to the user only when it is theirs by what they said or decided, and say why in "leave", in a few words like "you asked to choose the design yourself". Write "reason" and "leave" the way the user wants to be talked to, when the request says how.
 
 End with this JSON block and nothing after it. When the message asks or offers nothing, the list is empty.
 \`\`\`json
@@ -789,18 +846,27 @@ End with this JSON block and nothing after it. When the message asks or offers n
       "confidence": 80,
       "reason": "one plain sentence for the user",
       "evidence": [{ "claim": "...", "source": "a file and line like src/app.ts:12, or a note like decisions.md" }],
-      "leave": null
+      "leave": null,
+      "merges": false
     }
   ]
 }
-\`\`\``
+\`\`\`
+The topic merge is for merging the work of the task into another branch. "merges" is true only when your answer is to merge the pull request of this task into the main branch now.`
 
 /** What the Decider is asked about the end of a turn. */
-export function deciderNextRequest(asked: string, said: string, lessons: string[] = [], style = ''): string {
+export function deciderNextRequest(
+  asked: string,
+  said: string,
+  lessons: string[] = [],
+  style = '',
+  merges = false,
+): string {
   return [
     `What the user asked for in this turn:\n${asked}`,
     `The agent ended its turn with this message:\n${said}`,
     taught(lessons),
+    merges && MERGE_ALLOWED,
     style && `How the user wants to be talked to, also in your JSON block:\n${style}`,
     'The notes are in .context: task/brief.md, task/progress.md and task/conversation.md for this task, project/decisions.md, project/tasks.md, project/memory.md and project/rules.md for the project.',
   ]
@@ -818,6 +884,8 @@ export interface DeciderNextAnswer {
   evidence: { claim: string; source: string }[]
   /** Why the user decides this one themselves. `null` when the Decider may. */
   leave: string | null
+  /** Its answer is to merge the pull request of the task into the main branch now. */
+  merges: boolean
 }
 
 /** What the Decider answers about the end of a turn. `null` when it gave no block that fits. */
@@ -829,6 +897,7 @@ export function readDeciderNext(words: string): DeciderNextAnswer[] | null {
     .filter((item): item is Record<string, unknown> => typeof item === 'object' && item !== null)
     .map((item) => ({
       ...{ topic: text(item.topic).toLowerCase(), reason: text(item.reason), leave: text(item.leave) || null },
+      merges: item.merges === true,
       ask: text(item.ask),
       answer: text(item.answer),
       confidence: typeof item.confidence === 'number' ? Math.round(Math.min(100, Math.max(0, item.confidence))) : 0,
@@ -885,15 +954,38 @@ const withoutMark = (ask: string) => ask.replace(/[\s?？.]+$/, '')
 /** An answer without its full stop, to end a sentence of its own. */
 const withoutStop = (answer: string) => answer.replace(/[\s.!]+$/, '')
 
-/** What the Decider writes to the agent in the place of the user, to go on with what it asked. */
-export function deciderGoesOn(items: { ask: string; answer: string; reason: string; leftToUser: string | null }[]) {
+/**
+ * What the Decider writes to the agent in the place of the user, to go on with what it asked. `first`: what Vecdo found
+ * before a merge that the agent fixes first.
+ */
+export function deciderGoesOn(
+  items: { ask: string; answer: string; reason: string; leftToUser: string | null }[],
+  first = '',
+) {
   const lines = items.map(({ ask, answer, reason, leftToUser }, n) =>
     leftToUser === null
       ? `${n + 1}. ${withoutMark(ask)}: ${withoutStop(answer)}. ${reason}`.trim()
       : `${n + 1}. ${withoutMark(ask)}: the user decides this one, so do not do it yet.`,
   )
-  return `The Decider answers in the place of the user, the way the user would:\n${lines.join('\n')}\n\nGo on with what is decided. At the end, ask the user about what is not.`
+  const before = first ? `\n\nBefore the pull request is merged:\n${first}` : ''
+  return `The Decider answers in the place of the user, the way the user would:\n${lines.join('\n')}${before}\n\nGo on with what is decided. At the end, ask the user about what is not.`
 }
+
+/** The answer to "merge it?" at the end of a turn, after Vecdo merged it for the Decider. */
+export const deciderMerged = ({ number, base, sha }: { number: number; base: string; sha: string }) =>
+  `Vecdo merged pull request #${number} into ${base} for the Decider, exactly ${sha.slice(0, 7)}, since everything was green. Do not merge it again`
+
+/** The answer to "merge it?" at the end of a turn, when Vecdo found something to fix first. */
+export const deciderNotYet = (why: string) =>
+  `not yet. ${withoutStop(why)}. Fix it first, as below, and the Decider merges it when everything is green`
+
+/** The answer to a question about merging, after Vecdo merged it for the Decider. */
+export const deciderMergedAnswer = (merge: { number: number; base: string; sha: string }) =>
+  `${deciderMerged(merge)}. Go on with the rest.`
+
+/** The answer to a question about merging, when Vecdo found something to fix first. */
+export const deciderNotYetAnswer = (why: string, work: string) =>
+  `Not yet. ${why} Fix this first, and ask again when it is done:\n\n${work}`
 
 /** For the user, when the Decider leaves some of what an agent asked at the end of its turn to them. */
 export const deciderLeaves = (items: { ask: string; answer: string; leftToUser: string | null }[]) =>

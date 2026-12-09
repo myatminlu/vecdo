@@ -1,6 +1,6 @@
-import type { DeciderRun, Decision } from '@vecdo/protocol'
+import type { DeciderMerge, DeciderRun, Decision } from '@vecdo/protocol'
 import { useState } from 'react'
-import { outcomeOf, sureOf, titleOf, weekLine, whoOf } from '../decider/plan.ts'
+import { MERGE_STEP_NAMES, outcomeOf, stepText, sureOf, titleOf, weekLine, whoOf } from '../decider/plan.ts'
 import { type Rate, Rating } from '../decider/Rating.tsx'
 import { timeOfDay } from '../task/transcript.ts'
 import styles from './DecisionsPage.module.css'
@@ -84,6 +84,7 @@ function Why({ run, onRate }: { run: DeciderRun; onRate: Rate }) {
       ))}
       {run.reason && <p className={styles.whyLine}>{run.reason}</p>}
       {run.leftToUser && run.status !== 'decided' && <p className={styles.whyQuiet}>{run.leftToUser}</p>}
+      {run.merge && <MergeLines merge={run.merge} />}
       {trace && trace.evidence.length > 0 && (
         <>
           <p className={styles.whyTitle}>Checked</p>
@@ -158,5 +159,30 @@ function Why({ run, onRate }: { run: DeciderRun; onRate: Rate }) {
         />
       )}
     </div>
+  )
+}
+
+/** What the engine verified of a merge that the Decider decided, and how it ended. */
+function MergeLines({ merge }: { merge: DeciderMerge }) {
+  const ended =
+    merge.state === 'merged'
+      ? `Merged #${merge.number} into ${merge.base}${merge.at ? ` at ${timeOfDay(merge.at)}` : ''}, exactly ${merge.sha.slice(0, 7)}`
+      : merge.state === 'checking'
+        ? `Checks #${merge.number} before it merges`
+        : `Did not merge #${merge.number}: ${merge.why ?? ''}`
+  return (
+    <>
+      <p className={styles.whyTitle}>{ended}</p>
+      {merge.steps
+        .filter(({ state }) => state !== 'waiting')
+        .map((step) => (
+          <p key={step.kind} className={styles.whyLine}>
+            <span className={step.state === 'ok' ? styles.yes : step.state === 'failed' ? styles.no : styles.unknown}>
+              {step.state === 'ok' ? '✓' : step.state === 'failed' ? '✗' : '!'}
+            </span>{' '}
+            {MERGE_STEP_NAMES[step.kind]}: {stepText(step)}
+          </p>
+        ))}
+    </>
   )
 }
