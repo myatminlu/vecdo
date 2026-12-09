@@ -52,7 +52,7 @@ export function concernsOf(
   const calls = callsIn(command, dialect)
   const found: Concern[] = []
   const folders = typeof workspace === 'string' ? [workspace] : workspace
-  let at: Place = { workspace: folders, folder: folder ?? folders[0] ?? '', computer }
+  let at: Place = { workspace: folders, folder: folder ?? folders[0] ?? '', computer, dialect }
   for (const call of calls) {
     found.push(...concernsOfCall(call, at, depth, dialect))
     const [program = '', ...rest] = call.words
@@ -72,6 +72,8 @@ interface Place {
   folder: string
   /** In a chat of This computer, see `COMPUTER_RULES`. */
   computer: boolean
+  /** The language of the command: sh, or the PowerShell and cmd of Windows. */
+  dialect: Dialect
 }
 
 /** What changes the folder of the next commands: cd of sh and cmd, and Set-Location of PowerShell. */
@@ -569,11 +571,15 @@ function cmdOperands(args: string[]): string[] {
 
 /** Whether one of these paths is outside the folders of the task and the temporary folders, or cannot be known. */
 function deletesOutside(paths: string[], at: Place): boolean {
-  const own = [...at.workspace, tmpdir(), '/tmp', '/private/tmp', '/var/folders', '/private/var/folders']
+  // /tmp and the like are temporary in sh, also in Git Bash on Windows, which keeps its own there. In PowerShell and cmd
+  // /tmp is C:\tmp, a folder like any other.
+  const temporary = at.dialect === 'sh' ? ['/tmp', '/private/tmp', '/var/folders', '/private/var/folders'] : []
+  const own = [...at.workspace, tmpdir(), ...temporary]
   return paths.some((path) => {
     if (/[$`]/.test(path.replace(/^(\$HOME|\$\{HOME\})(?=\/|$)/, ''))) return true // a variable it cannot know
     const place = placeOf(path, at)
-    return !own.some((folder) => isInside(place, folder))
+    // Resolved like the place, which on Windows makes /tmp C:\tmp on both sides.
+    return !own.some((folder) => isInside(place, resolve(folder)))
   })
 }
 

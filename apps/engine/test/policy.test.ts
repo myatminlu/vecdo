@@ -390,6 +390,8 @@ test('in a chat of This computer, deleting outside its own folder is asked, and 
   expect(asksIn('cmd', 'rd /s /q ~/Old')).toMatchObject({ category: 'data' })
   expect(asksIn('cmd', 'rmdir /s /q ~/Old')).toMatchObject({ category: 'data' })
   expect(asksIn('powershell', 'Remove-Item -Recurse -Force scripts')).toBeNull()
+  // In PowerShell and cmd /tmp is C:\tmp, not a temporary folder as in sh.
+  expect(asksIn('powershell', 'Remove-Item -Recurse /tmp/old')).toMatchObject({ category: 'data' })
   expect(asksIn('cmd', 'del /f /q notes.txt')).toBeNull()
   // In the chats of a project, Vecdo's data guard keeps the rest of the computer closed already.
   expect(concernOf('rm -rf ~/Library/Developer/Xcode/DerivedData', own)).toBeNull()
