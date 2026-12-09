@@ -2,8 +2,10 @@ import type {
   About,
   AccountInfo,
   Check,
+  CiCommand,
   DeciderCouncil,
   DeciderItem,
+  DeciderMerge,
   DeciderTrace,
   DecisionOption,
   FailureReason,
@@ -70,6 +72,8 @@ export const projects = sqliteTable('project', {
   createdAt: integer('created_at').notNull(),
   /** What the user has set. `null`: found in the project. */
   checks: text({ mode: 'json' }).$type<Check[]>(),
+  /** The CI on this computer that the user has set, for when the one on GitHub could not run. `null`: the checks. */
+  ci: text({ mode: 'json' }).$type<CiCommand[]>(),
   /** The other repositories of the same product, whole paths. Agents in its tasks may read them. */
   repositories: text({ mode: 'json' }).$type<string[]>().notNull().default([]),
   /** Since when the sidebar leaves it out, as the user asked. Its tasks go on. */
@@ -325,6 +329,8 @@ export const deciderRuns = sqliteTable(
     trace: text({ mode: 'json' }).$type<DeciderTrace>(),
     items: text({ mode: 'json' }).$type<DeciderItem[]>(),
     council: text({ mode: 'json' }).$type<DeciderCouncil>(),
+    /** The pull request it decided to merge, and what became of it. */
+    merge: text({ mode: 'json' }).$type<DeciderMerge>(),
     rating: text({ enum: ['up', 'down'] }),
     wanted: text(),
     why: text(),

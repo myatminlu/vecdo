@@ -1,4 +1,4 @@
-import type { Allowed, Project, ProjectChecks } from '@vecdo/protocol'
+import type { Allowed, LocalCi, Project, ProjectChecks } from '@vecdo/protocol'
 import { useEffect, useRef, useState } from 'react'
 import iconFolderOpen from '../assets/icon-folder-open.svg'
 import iconRepository from '../assets/icon-repository.svg'
@@ -65,6 +65,7 @@ export function ProjectPage({
   ]
   const [allowed, setAllowed] = useState<Allowed[] | null>(null)
   const [checks, setChecks] = useState<ProjectChecks | null>(null)
+  const [ci, setCi] = useState<LocalCi | null>(null)
   const [problem, setProblem] = useState<string | null>(null)
   const [switching, setSwitching] = useState(false)
   const [renaming, setRenaming] = useState(false)
@@ -93,12 +94,17 @@ export function ProjectPage({
     let gone = false
     setAllowed(null)
     setChecks(null)
+    setCi(null)
     client.request('allowed.list', { projectId: project.id }).then(
       (rules) => !gone && setAllowed(rules),
       (error: unknown) => !gone && setProblem(messageOf(error)),
     )
     client.request('checks.get', { projectId: project.id }).then(
       (found) => !gone && setChecks(found),
+      () => {},
+    )
+    client.request('ci.get', { projectId: project.id }).then(
+      (found) => !gone && setCi(found),
       () => {},
     )
     return () => {
@@ -338,6 +344,43 @@ export function ProjectPage({
                   control={<FixedValue>After every change</FixedValue>}
                 />
               ))}
+            </SettingsList>
+
+            <SettingsHeading
+              title="CI on this computer"
+              note={ci === null ? undefined : ci.automatic ? 'The checks count' : 'Set by you'}
+            />
+            <SettingsList label="CI on this computer">
+              {ci === null && <p className={styles.empty}>Looking…</p>}
+              {ci &&
+                !ci.automatic &&
+                ci.commands.map((command) => (
+                  <SettingsRow
+                    key={command.name}
+                    name={command.name}
+                    code
+                    detail={command.command}
+                    control={
+                      <FixedValue>
+                        {command.container
+                          ? 'In a container, needs Docker'
+                          : project.access === 'full'
+                            ? 'As you (Full access)'
+                            : 'In the data guard'}
+                      </FixedValue>
+                    }
+                  />
+                ))}
+              <SettingsRow
+                name="When it runs"
+                wrap
+                detail={`Only before a merge of the Decider, when GitHub could not run its CI, like at the limit of its minutes: on exactly the commit it merges, and only for your own tasks. ${
+                  ci?.automatic === false
+                    ? 'Without it the checks of the project count.'
+                    : 'Until you set your own, the checks of the project count, which passed on that commit already.'
+                } Change it with: vecdo ci set "pnpm check" --container "pnpm check:slow"`}
+                control={null}
+              />
             </SettingsList>
           </>
         )}

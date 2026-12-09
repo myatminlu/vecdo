@@ -4,11 +4,14 @@ import { basename, join } from 'node:path'
 import {
   type Account,
   type Check,
+  type CiCommand,
   CONTINUE,
   dollars,
   FAMILY_NAMES,
   type Family,
+  type LocalCi,
   loginChanged,
+  type MergeStep,
   nextAccount,
   type Params,
   type ProjectChecks,
@@ -19,16 +22,18 @@ import {
 } from '@vecdo/protocol'
 import type { AgentAdapter, AgentRun, Permission, Question, TurnInput } from './adapter.ts'
 import type { Attachments, Kept } from './attachments.ts'
-import { type CheckResult, detectChecks, isChecking, runCheck, scriptsOf, setupFor } from './checks.ts'
+import { type CheckResult, detectChecks, dockerRuns, isChecking, runCheck, scriptsOf, setupFor } from './checks.ts'
 import type { Context } from './context.ts'
 import type { Decider } from './decider.ts'
 import type { Decisions } from './decisions.ts'
 import type { Guard } from './guard.ts'
 import { type Hub, toolDetail } from './hub.ts'
 import {
+  andList,
   askedAbout,
   attachedFiles,
   CHECKS_AGAIN,
+  CHECKS_CHANGED,
   CHECKS_STOP,
   checksFailed,
   checksPassWith,
@@ -39,6 +44,7 @@ import {
   goOn,
   instructions,
   mentionsIn,
+  mergeReviewRequest,
   notRead,
   onlyReports,
   REVIEW_INSTRUCTIONS,
@@ -59,6 +65,7 @@ import {
   writtenMeanwhile,
 } from './instructions.ts'
 import { hideSecrets, withoutSecrets } from './masking.ts'
+import { concernsOf } from './policy.ts'
 import type { Secrets } from './secrets.ts'
 import { sharedFolder } from './shared-folders.ts'
 import type { Skills } from './skills.ts'
@@ -88,6 +95,24 @@ type Titling = { chatId: string; run: AgentRun | null; done: Promise<void> }
 type Message = { id: string; text: string; given: boolean; read: boolean }
 
 type Session = NonNullable<TurnInput['session']> & { turnId: string }
+
+/**
+ * What Vecdo's checks and a review say of what the task's own folder has now, before the engine merges what the Decider
+ * decided to merge. Not green: `fix` when the agent can fix it, with `work`, what it is told; else it is the user's.
+ */
+export type GreenForMerge =
+  | { ok: true }
+  | { ok: false; fix: true; why: string; work: string }
+  | { ok: false; fix: false; why: string }
+
+/** What the CI of a project on this computer said, before a merge of the Decider. Not green: why, for the user. */
+export type LocalCiResult = { ok: true } | { ok: false; why: string }
+
+/**
+ * What is known to be green of the task's own folder, by the trees of its files: where its checks passed last, and the
+ * last review that found nothing, from which files to which.
+ */
+type Green = { checked?: string; reviewed?: { from: string; to: string } }
 
 /** What the chat keeps of a file: not where it is. */
 const meta = ({ id, name, mediaType, size }: Kept) => ({ id, name, mediaType, size })
@@ -136,6 +161,8 @@ const DOCUMENTATION = /(^|\/)(docs?\/.*|[^/]+\.(md|mdx|markdown|rst|adoc)|(LICEN
 /** How much of the diff a reviewer is shown. It can run git diff for the rest. */
 const REVIEW_PATCH = 60_000
 const REVIEW_MS = 20 * 60_000
+/** How long a command of the CI of a project on this computer may run, like one in a slow container. */
+const LOCAL_CI_MS = 60 * 60_000
 const NO_QUESTIONS = 'Do not ask. Decide yourself and say in your answer what you assumed.'
 /** How long the agent of a chat may take for its title. */
 const TITLE_MS = 2 * 60_000
@@ -172,6 +199,11 @@ export class Runner {
   readonly #goOnAfter = new Map<string, string>()
   /** Agents that write the title of a chat now. */
   readonly #titling = new Set<Titling>()
+  /**
+   * What is known to be green of the own folder of each task, so that a merge that the Decider decides right after a turn
+   * runs nothing again. Lost when the engine stops, which only makes it check once more.
+   */
+  readonly #green = new Map<string, Green>()
   #closing = false
 
   constructor(parts: {
@@ -789,6 +821,7 @@ export class Runner {
       if (!changed.some(({ checks }) => checks.length > 0)) return finished
       const failed = await this.#check(turn, running, changed, setUp)
       if (running.stoppedBy) return running.stoppedBy
+      await this.#noteChecks(workspaceId, changed, failed)
       // Checks that the turn has just brought, in a new project, have nothing to compare with.
       const compared = changed.filter(({ fresh }) => !fresh)
       if (failed?.length === 0) await this.#tellChecking(turn, running, workspaceId, compared, trees)
@@ -897,6 +930,13 @@ export class Runner {
     }
     const { ok, findings } = readReview(result.text)
     this.#store.append(turn, { type: 'review.finished', ok, findings })
+    // What the review covered of the task's own folder, for a merge of the Decider.
+    const own = changes.find(({ folder }) => folder.repository === null)
+    if (own) {
+      const green = this.#greenOf(workspaceId)
+      if (ok) green.reviewed = { from: own.from, to: own.to }
+      else delete green.reviewed
+    }
     if (ok) return finished
     this.#notice(turn, 'The agent works on what the review found.')
     const session = this.#store.findSession(turn.chatId, worker.family) ?? null
@@ -971,6 +1011,227 @@ export class Runner {
   ): Promise<{ tree: string; merged: boolean }> {
     const head = repository === null ? (this.#store.findTurn(turn.id)?.head ?? null) : null
     return this.#workspaces.ownBase(workspaceId, start, head, repository).catch(() => ({ tree: start, merged: false }))
+  }
+
+  #greenOf(workspaceId: string): Green {
+    const known = this.#green.get(workspaceId) ?? {}
+    this.#green.set(workspaceId, known)
+    return known
+  }
+
+  /** Keeps whether the checks of the task's own folder passed on the files it has now, for a merge of the Decider. */
+  async #noteChecks(workspaceId: string, checked: Checked[], failed: (Check & CheckResult)[] | null): Promise<void> {
+    if (!checked.some(({ repository, checks }) => repository === null && checks.length > 0)) return
+    const green = this.#greenOf(workspaceId)
+    delete green.checked
+    if (failed?.length !== 0) return
+    const tree = await this.#workspaces.tree(workspaceId).catch(() => null)
+    if (tree) green.checked = tree
+  }
+
+  /**
+   * Whether Vecdo's checks and a review are green on exactly what the task's own folder has now, before the engine merges
+   * what the Decider decided to merge into `base`, the main branch, as the owner decided on 2026-12-10. What is not known
+   * yet runs now, in the chat of `turn`: the checks of the task, in the data guard unless the project has Full access,
+   * and a review of all that the pull request brings into `base`, in a clean session that may only look. `step` hears
+   * how each goes. `signal` stops them.
+   */
+  async greenForMerge(
+    turn: Turn,
+    { base, signal, step }: { base: string; signal: AbortSignal; step: (step: MergeStep) => void },
+  ): Promise<GreenForMerge> {
+    const { workspaceId } = this.#store.getChat(turn.chatId)
+    const stopped = { ok: false, fix: false, why: 'Vecdo stopped before it had checked everything.' } as const
+    const own = this.#checksIn(workspaceId).find(({ repository }) => repository === null)
+    if (!own || own.checks.length === 0) {
+      step({ kind: 'checks', state: 'failed', text: 'none for this project' })
+      return {
+        ok: false,
+        fix: false,
+        why: 'Vecdo runs no checks in this project, so nothing shows that the code works.',
+      }
+    }
+    const running = this.#runningFor(signal)
+    const green = this.#greenOf(workspaceId)
+    const names = andList(own.checks.map(({ name }) => name))
+    const pass = `${names} ${own.checks.length === 1 ? 'passes' : 'pass'}`
+    const tree = await this.#workspaces.tree(workspaceId)
+    if (green.checked === tree) step({ kind: 'checks', state: 'ok', text: pass })
+    else {
+      step({ kind: 'checks', state: 'running', text: `${names} ${own.checks.length === 1 ? 'runs' : 'run'}` })
+      const failed = await this.#check(turn, running, [own], new Set())
+      if (signal.aborted) return stopped
+      if (failed === null) {
+        step({ kind: 'checks', state: 'failed', text: 'cannot run here' })
+        return { ok: false, fix: false, why: 'The checks cannot run on this computer.' }
+      }
+      if (failed.length > 0) {
+        const fail = `${andList(failed.map(({ name }) => name))} ${failed.length === 1 ? 'fails' : 'fail'}`
+        step({ kind: 'checks', state: 'failed', text: fail })
+        return { ok: false, fix: true, why: `${fail}.`, work: checksFailed(failed, '') }
+      }
+      // A check that writes, like a formatter, has changed what is merged.
+      if ((await this.#workspaces.tree(workspaceId)) !== tree) {
+        step({ kind: 'checks', state: 'failed', text: 'changed files' })
+        return { ok: false, fix: true, why: 'The checks changed files.', work: CHECKS_CHANGED }
+      }
+      green.checked = tree
+      step({ kind: 'checks', state: 'ok', text: pass })
+    }
+    const { review, reviewer } = this.#store.getSettings()
+    if (!review) {
+      step({ kind: 'review', state: 'failed', text: 'reviews are off' })
+      return { ok: false, fix: false, why: 'Reviews are off in Settings, so nobody looked at the change.' }
+    }
+    const { tree: from } = await this.#workspaces.mergeBase(workspaceId, base)
+    if (green.reviewed?.from === from && green.reviewed.to === tree) {
+      step({ kind: 'review', state: 'ok', text: 'found nothing' })
+      return { ok: true }
+    }
+    // Who reviews every change, never with a key, like the Decider itself.
+    const now = this.#store.findTurn(turn.id) ?? turn
+    const account = this.#store.getAccount(reviewer?.accountId ?? now.accountId)
+    const model = reviewer?.model ?? now.model
+    if (account.kind === 'key') {
+      step({ kind: 'review', state: 'failed', text: 'would cost money' })
+      return { ok: false, fix: false, why: 'The review would run with an API key, which costs money.' }
+    }
+    const who = `${FAMILY_NAMES[account.family]} ${account.label}`
+    step({ kind: 'review', state: 'running', text: `${who} reviews all that it brings into ${base}` })
+    this.#store.append(turn, { type: 'review.started', accountId: account.id, model })
+    const folder = this.#workspaces.folders(workspaceId).find(({ repository }) => repository === null)
+    const { path: cwd } = this.#store.getWorkspace(workspaceId)
+    const change = await this.#workspaces.patchBetween(workspaceId, from, tree, REVIEW_PATCH)
+    const files = await this.#workspaces.changedBetween(workspaceId, from, tree)
+    const checking = await this.#checkingFiles(workspaceId, from, tree, files, null)
+    const before = new Map([[null, new Set(await this.#workspaces.untracked(workspaceId).catch(() => []))]])
+    const shown = { repository: null, name: folder?.name ?? '', path: cwd, ...change, from, to: tree }
+    const onlyLooks = { allowed: false, message: 'A reviewer may only look.' } as const
+    const result = await this.#review(turn, running, {
+      ...{ account, model, effort: null, key: null, session: null, attachments: [] },
+      ...{ instructions: REVIEW_INSTRUCTIONS, withoutConversation: '' },
+      text: mergeReviewRequest(this.#asked(now), shown, base, checking),
+      // It may run the tests and builds, which write what git ignores. The code stays closed, also with Full access.
+      ...{ cwd, writable: await this.#workspaces.scratch(workspaceId).catch(() => []), readOnly: true },
+      ...{ unguarded: false, skills: this.#skills.folders(cwd), hub: null, direct: [] },
+      useTool: async () => onlyLooks,
+      ask: async () => NO_QUESTIONS,
+      permit: async (command) => (concernsOf(command, cwd).length === 0 ? { allowed: true } : onlyLooks),
+      log: () => {},
+    })
+    if (folder) await this.#removeNew(turn, workspaceId, [folder], before)
+    if (signal.aborted) return stopped
+    if (result.failed !== null) {
+      step({ kind: 'review', state: 'failed', text: 'could not run' })
+      return { ok: false, fix: false, why: `The review could not run: ${result.failed}` }
+    }
+    const { ok, findings } = readReview(result.text)
+    this.#store.append(turn, { type: 'review.finished', ok, findings })
+    if (!ok) {
+      const count = findings.split('\n').filter((line) => line.startsWith('- ')).length || 1
+      step({ kind: 'review', state: 'failed', text: `found ${count === 1 ? 'a problem' : `${count} problems`}` })
+      return { ok: false, fix: true, why: 'The review found problems.', work: reviewFound(findings) }
+    }
+    green.reviewed = { from, to: tree }
+    step({ kind: 'review', state: 'ok', text: 'found nothing' })
+    return { ok: true }
+  }
+
+  /**
+   * The CI of the project on this computer, before a merge of the Decider when the CI on GitHub could not run, like at
+   * the limit of its minutes, as the owner decided on 2026-12-10: on exactly the commit `sha`, which the task's own folder
+   * has, the commands that the user set for it (`ci.set`), one after the other, in the data guard unless the project has
+   * Full access, like the checks. A command in a container needs Docker. Without such commands, the checks of the task
+   * are its CI, which passed on this commit already.
+   */
+  async localCiForMerge(
+    turn: Turn,
+    { sha, signal, step }: { sha: string; signal: AbortSignal; step: (step: MergeStep) => void },
+  ): Promise<LocalCiResult> {
+    const { workspaceId } = this.#store.getChat(turn.chatId)
+    const { projectId, path } = this.#store.getWorkspace(workspaceId)
+    const short = sha.slice(0, 7)
+    const [{ head, clean }, tree] = await Promise.all([
+      this.#workspaces.committed(workspaceId),
+      this.#workspaces.tree(workspaceId),
+    ])
+    if (head !== sha || !clean) {
+      step({ kind: 'local', state: 'failed', text: 'the files changed' })
+      return { ok: false, why: 'the files of the task changed meanwhile.' }
+    }
+    const commands = this.#store.getCi(projectId) ?? []
+    if (commands.length === 0) {
+      if (this.#greenOf(workspaceId).checked === tree) {
+        step({ kind: 'local', state: 'ok', text: `Vecdo's checks passed on ${short}` })
+        return { ok: true }
+      }
+      step({ kind: 'local', state: 'failed', text: 'none on this computer' })
+      return { ok: false, why: 'the project has no CI on this computer.' }
+    }
+    if (commands.some(({ container }) => container) && !(await dockerRuns())) {
+      step({ kind: 'local', state: 'failed', text: 'Docker does not run' })
+      return { ok: false, why: 'Docker does not run, which its CI on this computer needs.' }
+    }
+    const names = andList(commands.map(({ name }) => name))
+    step({ kind: 'local', state: 'running', text: `${names} ${commands.length === 1 ? 'runs' : 'run'} on ${short}` })
+    const running = this.#runningFor(signal)
+    // With Full access the checks run as the agents do, without the guard, like the tests of Vecdo itself need.
+    const guard = this.#store.getProject(projectId).access === 'full' ? (command: string[]) => command : this.#guard
+    for (const { name, command } of commands) {
+      const shown = `${name} (CI here)`
+      this.#store.append(turn, { type: 'check.started', name: shown, command })
+      running.check = new AbortController()
+      const writable = [path, gitCommonDir(path)]
+      const { ok, seconds, output } = await runCheck(
+        command,
+        path,
+        guard,
+        writable,
+        running.check.signal,
+        LOCAL_CI_MS,
+      ).catch((error: unknown) => ({ ok: false, seconds: 0, output: (error as Error).message }))
+      running.check = null
+      this.#store.append(turn, { type: 'check.finished', name: shown, ok, seconds, output: ok ? '' : output })
+      if (signal.aborted) return { ok: false, why: 'Vecdo stopped before its CI on this computer was done.' }
+      if (!ok) {
+        step({ kind: 'local', state: 'failed', text: `${name} fails on ${short}` })
+        return { ok: false, why: `its CI on this computer failed: ${name}.` }
+      }
+    }
+    if ((await this.#workspaces.tree(workspaceId)) !== tree) {
+      step({ kind: 'local', state: 'failed', text: 'changed files' })
+      return { ok: false, why: 'its CI on this computer changed files.' }
+    }
+    step({ kind: 'local', state: 'ok', text: `${names} ${commands.length === 1 ? 'passes' : 'pass'} on ${short}` })
+    return { ok: true }
+  }
+
+  /** The CI that the user has set for a project on this computer, or the checks of its tasks without it. */
+  localCi(projectId: string): LocalCi {
+    const set = this.#store.getCi(projectId)
+    if (set && set.length > 0) return { commands: set, automatic: false }
+    return { commands: this.checks(projectId).checks.map((check) => ({ ...check, container: false })), automatic: true }
+  }
+
+  setLocalCi(projectId: string, commands: CiCommand[] | null): LocalCi {
+    this.#store.setCi(projectId, commands && commands.length > 0 ? commands : null)
+    return this.localCi(projectId)
+  }
+
+  /** A run of checks and a review for a merge, outside of the work of a turn, which `signal` stops. */
+  #runningFor(signal: AbortSignal): Running {
+    const running: Running = {
+      ...{ run: null, worker: null, messages: [], stoppedBy: null },
+      ...{ done: Promise.resolve(), check: null, toldChecking: '' },
+    }
+    const stop = () => {
+      running.stoppedBy = 'engine'
+      running.check?.abort()
+      running.run?.stop()
+    }
+    if (signal.aborted) stop()
+    else signal.addEventListener('abort', stop, { once: true })
+    return running
   }
 
   /** Runs a reviewer until it has answered. Its events are not part of the chat, only its answer is. */

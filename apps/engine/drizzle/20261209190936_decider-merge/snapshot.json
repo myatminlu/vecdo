@@ -1,7 +1,7 @@
 {
   "version": "7",
   "dialect": "sqlite",
-  "id": "57dbd2ce-77b3-45d7-a9aa-ccc871d9957a",
+  "id": "f15431b5-1aa9-4751-a64f-f83b905e5406",
   "prevIds": [
     "ff2e50bd-5519-4a8a-8f0b-18750d31f238"
   ],
@@ -878,6 +878,16 @@
     },
     {
       "table": "decider_run",
+      "name": "merge",
+      "type": "text",
+      "notNull": false,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "entityType": "columns"
+    },
+    {
+      "table": "decider_run",
       "name": "rating",
       "type": "text",
       "notNull": false,
@@ -1173,16 +1183,6 @@
       "notNull": true,
       "autoincrement": false,
       "default": "false",
-      "generated": null,
-      "entityType": "columns"
-    },
-    {
-      "table": "decision",
-      "name": "trash",
-      "type": "text",
-      "notNull": false,
-      "autoincrement": false,
-      "default": null,
       "generated": null,
       "entityType": "columns"
     },
@@ -1568,6 +1568,16 @@
     },
     {
       "table": "project",
+      "name": "ci",
+      "type": "text",
+      "notNull": false,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "entityType": "columns"
+    },
+    {
+      "table": "project",
       "name": "repositories",
       "type": "text",
       "notNull": true,
@@ -1593,16 +1603,6 @@
       "notNull": true,
       "autoincrement": false,
       "default": "'guarded'",
-      "generated": null,
-      "entityType": "columns"
-    },
-    {
-      "table": "project",
-      "name": "computer",
-      "type": "integer",
-      "notNull": true,
-      "autoincrement": false,
-      "default": "false",
       "generated": null,
       "entityType": "columns"
     },
