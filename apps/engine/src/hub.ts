@@ -6,13 +6,22 @@ import type { AddressInfo } from 'node:net'
 import { join, resolve, sep } from 'node:path'
 import { localhostHostValidation, toNodeHandler } from '@modelcontextprotocol/node'
 import { type CallToolResult, createMcpHandler, Server, type Tool } from '@modelcontextprotocol/server'
-import { AGENT_NAMES, type Turn } from '@vecdo/protocol'
+import { type Account, AGENT_NAMES, type Turn } from '@vecdo/protocol'
 import type { DirectServer } from './adapter.ts'
 import type { BrowserTools } from './browser.ts'
 import type { Decisions } from './decisions.ts'
-import { ADD_SKILL, HUB, NOTHING_NEW, onlyReports, SEARCH_HISTORY, SIGN_IN } from './instructions.ts'
+import {
+  ADD_SKILL,
+  aboutSignIns,
+  figmaAppSays,
+  HUB,
+  NOTHING_NEW,
+  onlyReports,
+  SEARCH_HISTORY,
+  SIGN_IN,
+} from './instructions.ts'
 import { withoutSecrets } from './masking.ts'
-import { asks, type McpServers, toolName } from './mcp-servers.ts'
+import { asks, isFigma, type McpServers, onlyReading, toolName } from './mcp-servers.ts'
 import type { SkillInstaller } from './skill-install.ts'
 import { frontMatter } from './skills.ts'
 import type { Store } from './store.ts'
@@ -114,7 +123,7 @@ export class Hub {
   /** What adds skills, for `add_skill`. */
   #skills: SkillInstaller | null = null
   /** The names agents see, and what they stand for. */
-  #names = new Map<string, { server: string; id: string; trusted: boolean; tool: Tool }>()
+  #names = new Map<string, { server: string; id: string; trusted: boolean; url: string | null; tool: Tool }>()
   #namesOf = -1
   #http: HttpServer | undefined
   #url = ''
@@ -142,6 +151,23 @@ export class Hub {
   /** The servers that the CLIs connect to themselves, to which this login is known not to be signed in. */
   signedOut(accountId: string): DirectServer[] {
     return this.#servers.signedOut(accountId)
+  }
+
+  /**
+   * What the agent of a turn is told about the servers like Figma that its account cannot use now: those its login has
+   * not signed in to, and those its CLI cannot use at all, with the Figma app's server, which reads without a sign-in.
+   */
+  async aboutSignIns(account: Account): Promise<string> {
+    // With an API key, Vecdo signs in to nothing: only a login can.
+    const signedOut = this.#servers.canSignIn(account.id) ? this.#servers.signedOut(account.id) : []
+    const lockedOut = this.#servers.lockedOut(account.id)
+    if (signedOut.length === 0 && lockedOut.length === 0) return ''
+    const figma = [...signedOut, ...lockedOut].some(({ url }) => isFigma(url))
+    return aboutSignIns({
+      ...{ signedOut: signedOut.map(({ name }) => name), lockedOut: lockedOut.map(({ name }) => name) },
+      ...{ login: account.label, cli: AGENT_NAMES[account.family], figma },
+      figmaApp: figma ? await this.#servers.figmaApp() : { name: null, answers: null, installed: false },
+    })
   }
 
   useTasks(tools: TaskTools): void {
@@ -243,7 +269,7 @@ export class Hub {
 
   async #tools(): Promise<Tool[]> {
     this.#namesOf = this.#servers.version
-    const names = new Map<string, { server: string; id: string; trusted: boolean; tool: Tool }>()
+    const names = new Map<string, { server: string; id: string; trusted: boolean; url: string | null; tool: Tool }>()
     for (const found of await this.#servers.tools()) names.set(toolName(found.server, found.tool.name), found)
     this.#names = names
     const own = [
@@ -279,13 +305,13 @@ export class Hub {
     if (!found) return failure(`There is no tool ${name}`)
     // A tool that says it may change something is refused at once. One that says it only reads is still asked about
     // while its server is not trusted, since a server could say that of any tool.
-    if (caller.onlyReads && found.tool.annotations?.readOnlyHint !== true) {
+    if (caller.onlyReads && !onlyReading(found.tool, found.url)) {
       return failure(onlyReports(`use ${found.tool.name} of ${found.server}`))
     }
-    if (asks(found.tool, found.trusted)) {
+    if (asks(found.tool, found)) {
       // The server says this tool only reads. Once trusted, all such tools of it run without asking.
       const trust =
-        !found.trusted && !asks(found.tool, true)
+        !found.trusted && !asks(found.tool, { ...found, trusted: true })
           ? { server: found.server, trust: () => void this.#servers.trust(found.id, true) }
           : null
       const permission = await this.#decisions.allowTool(
@@ -314,10 +340,16 @@ export class Hub {
     }
     const account = this.#store.getAccount(turn.accountId)
     const cli = AGENT_NAMES[account.family]
-    if (!this.#servers.canSignIn(account.id))
+    if (!this.#servers.canSignIn(account.id)) {
+      const why =
+        account.kind === 'key'
+          ? `Vecdo signs in to ${server.name} only with logins, and this task runs with an API key`
+          : `${server.name} lets only certain apps sign in, and ${cli} is not one of them`
+      const instead = isFigma(server.url) ? figmaAppSays(await this.#servers.figmaApp()) : null
       return failure(
-        `${server.name} lets only certain apps sign in, and ${cli} is not one of them, so it cannot use it here. Use the server of the Figma app instead when it is added, or say in your final answer that a task of Claude Code or Codex can do this.`,
+        `${why}, so it cannot use it here. ${instead ?? 'Say in your final answer that a task of a login of Claude Code or Codex can do this.'}`,
       )
+    }
     if ((await this.#servers.isSignedIn(server.name, account.id)) === true)
       return this.#goOn(turn, server.name, account.label)
     const answer = await this.#decisions.signIn(turn, { server: server.name, login: account.label, cli })

@@ -78,6 +78,19 @@ export const SharedFolder = z.object({
 })
 export type SharedFolder = z.infer<typeof SharedFolder>
 
+/**
+ * A file or a folder of a message that its words name in their place, which clients draw as a chip, as the owner chose
+ * on 2026-12-10: `text.slice(at, at + length)` are its words for the agent, the name of a file or the whole path of a
+ * folder. Exactly one of `attachment`, a file of the message by its id, and `folder`, one of its folders by its path.
+ */
+export const TextChip = z.object({
+  at: z.int().min(0),
+  length: z.int().positive(),
+  attachment: z.uuid().optional(),
+  folder: z.string().min(1).max(4096).optional(),
+})
+export type TextChip = z.infer<typeof TextChip>
+
 // ---- Events ----
 
 /**
@@ -245,6 +258,8 @@ export const TurnEvent = z.discriminatedUnion('type', [
     attachments: z.array(Attachment).optional(),
     /** The folders that came with the message, which the agent reads where they are. */
     folders: z.array(SharedFolder).optional(),
+    /** Where its words name its files and folders, which clients draw as chips. */
+    chips: z.array(TextChip).optional(),
   }),
   // A message of the user while the turn runs. The agent takes it in at its next step, without being stopped, and says
   // so with `message.read`. What it has not read when the turn ends, it gets with the next message.
@@ -255,6 +270,7 @@ export const TurnEvent = z.discriminatedUnion('type', [
     about: About.nullable().optional(),
     attachments: z.array(Attachment).optional(),
     folders: z.array(SharedFolder).optional(),
+    chips: z.array(TextChip).optional(),
   }),
   // A file that the agent showed the user, like a screenshot of the app it tested, a video or a PDF. It is kept with
   // the files of the chat, which clients read with attachment.read. `from`: the whole path of the agent's file, the
@@ -1262,6 +1278,20 @@ export const AutomationRun = z.object({
 })
 export type AutomationRun = z.infer<typeof AutomationRun>
 
+/**
+ * What happens in a service that an automation can wait for, which the engine asks the MCP server of the service about,
+ * with one tool that only reads: a new error in Sentry, an issue in Linear that is assigned to the user or gets a label,
+ * new mail in Gmail, an event of Google Calendar that starts soon.
+ */
+export const ServiceEvent = z.enum([
+  'sentryNewIssue',
+  'linearAssigned',
+  'linearLabeled',
+  'gmailNewMail',
+  'calendarSoon',
+])
+export type ServiceEvent = z.infer<typeof ServiceEvent>
+
 /** What happens in GitHub that an automation can wait for. */
 export const GithubEvent = z.enum(['checkFailed', 'reviewRequested', 'myPullRequests', 'issueLabeled', 'issueOpened'])
 export type GithubEvent = z.infer<typeof GithubEvent>
@@ -1285,6 +1315,14 @@ export const AutomationTrigger = z.discriminatedUnion('kind', [
     kind: z.literal('folder'),
     /** The folder whose files are watched, also those in its folders. `null`: the folder of the project. */
     path: z.string().min(1).nullable(),
+  }),
+  z.object({
+    kind: z.literal('service'),
+    /** The MCP server of Settings › MCP and skills that the engine asks, with one of its tools that only read. */
+    serverId: Id,
+    event: ServiceEvent,
+    /** Where, by the event: a Sentry project like "acme/shop-web", a Linear team or label, a Gmail search. */
+    where: z.string().trim().min(1).max(300).nullable(),
   }),
 ])
 export type AutomationTrigger = z.infer<typeof AutomationTrigger>
@@ -2335,6 +2373,11 @@ export const methods = {
       attachments: z.array(AttachmentUpload).max(10).optional(),
       /** Folders on this computer that the agent reads where they are, by their whole paths. */
       folders: z.array(z.string().min(1).max(4096)).max(10).optional(),
+      /**
+       * Where the words name these files and folders, a folder by the path it is given with here. One that is not of
+       * this message, outside the words, or over another, is left out.
+       */
+      chips: z.array(TextChip).max(20).optional(),
     }),
     result: Turn,
   },
