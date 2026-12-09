@@ -32,7 +32,7 @@ const decision = (fields: Partial<Decision> = {}): Decision => ({
   ...{ id: 'decision-1', chatId: 'chat-1', turnId: 'turn-1', accountId: work, category: 'question' },
   ...{ title: 'Which colour for the button?', detail: null, about: null, multiple: false, status: 'waiting' },
   answer: null,
-  ...{ createdAt: 0, answeredAt: null, byVecdo: false, byDecider: false, deciding: false },
+  ...{ createdAt: 0, answeredAt: null, byVecdo: false, byDecider: false, deciding: false, trash: null },
   options: [
     { label: 'Teal (Recommended)', description: null },
     { label: 'Red', description: null },
@@ -156,7 +156,8 @@ test('a key says when it has used 80% of its budget, and when all of it', () => 
 test('an automation that Vecdo turned off says why, once, and its click opens it', () => {
   const automation: Automation = {
     ...{ id: 'automation-1', projectId: 'project-1', name: 'Dependency check', prompt: 'Check.' },
-    ...{ schedule: { days: [1], times: ['09:00'] }, mode: 'ask', from: null, branch: null, repositories: [] },
+    ...{ schedule: { days: [1], times: ['09:00'] }, trigger: { kind: 'schedule' }, mode: 'ask' },
+    ...{ from: null, branch: null, repositories: [] },
     ...{ accountId: work, model: 'opus', effort: null, on: true, stopped: null, since: 0, createdAt: 0, lastRun: null },
   }
   const off = { ...automation, on: false, stopped: 'The run could not start: nightly is not a branch.' }

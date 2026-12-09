@@ -1,12 +1,13 @@
 import { execFileSync } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
-import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, utimesSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { expect, onTestFinished, test } from 'vitest'
 import type { AgentAdapter } from '../src/adapter.ts'
 import { echoAdapter } from '../src/adapters/echo.ts'
+import { currentTree } from '../src/backups.ts'
 import { startEngine } from '../src/engine.ts'
-import { addAccount, collect, connect, ended, newChat, temporaryFolder } from './helpers.ts'
+import { addAccount, collect, connect, ended, newChat, temporaryFolder, temporaryRepository } from './helpers.ts'
 
 const git = (cwd: string, ...args: string[]) =>
   execFileSync('git', ['-C', cwd, ...args], { stdio: 'pipe' })
@@ -152,4 +153,63 @@ test('undo needs a turn that is over and was kept', async () => {
   const { client, turn } = await setup()
   await turn(() => {})
   await expect(client.request('turn.undo', { id: randomUUID() })).rejects.toMatchObject({ code: 'not_found' })
+})
+
+test('the kept index of a copy gives the same tree as a fresh one, and keeps what it has read', async () => {
+  const repository = temporaryRepository()
+  const scratch = temporaryFolder()
+  const kept = join(scratch, 'kept.index')
+  let made = 0
+  const same = async () => {
+    const fresh = await currentTree(repository, join(scratch, `fresh-${made++}.index`))
+    expect(await currentTree(repository, kept, true)).toBe(fresh)
+  }
+  const inKept = () =>
+    execFileSync('git', ['-C', repository, 'ls-files'], { env: { ...process.env, GIT_INDEX_FILE: kept } })
+      .toString()
+      .split('\n')
+  await same()
+  // A video the agent made, which git does not track: kept, so that it is not read again next time.
+  writeFileSync(join(repository, 'render.mp4'), 'frames')
+  await same()
+  expect(inKept()).toContain('render.mp4')
+  writeFileSync(join(repository, 'render.mp4'), 'other frames')
+  await same()
+  // Left out since: .gitignore names it now.
+  writeFileSync(join(repository, '.gitignore'), 'render.mp4\n')
+  await same()
+  expect(inKept()).not.toContain('render.mp4')
+  rmSync(join(repository, '.gitignore'))
+  await same()
+  rmSync(join(repository, 'render.mp4'))
+  await same()
+  // The worktree tracks more, like after a commit of the agent, and a tracked file stays when it is ignored.
+  writeFileSync(join(repository, 'notes.md'), 'notes')
+  git(repository, 'add', 'notes.md')
+  git(repository, 'commit', '--quiet', '-m', 'Notes')
+  await same()
+  writeFileSync(join(repository, '.gitignore'), 'notes.md\n')
+  await same()
+  expect(inKept()).toContain('notes.md')
+  // Git cleans up what no commit names, like after Storage cleaned the backups: the kept index starts afresh.
+  writeFileSync(join(repository, 'render.mp4'), 'new frames')
+  // Written a while ago, so that git trusts what the index says about it and does not read it again.
+  const earlier = new Date(Date.now() - 60_000)
+  utimesSync(join(repository, 'render.mp4'), earlier, earlier)
+  await currentTree(repository, kept, true)
+  git(repository, 'gc', '--quiet', '--prune=now')
+  const after = await currentTree(repository, kept, true)
+  // Git has the file again, so that the copy can be sent to the backup.
+  expect(() => git(repository, 'cat-file', '-e', `${after}:render.mp4`)).not.toThrow()
+  expect(after).toBe(await currentTree(repository, join(scratch, 'last.index')))
+  // Also a folder of the copy that only the copies named, whose files git still has from elsewhere.
+  rmSync(join(repository, 'render.mp4'))
+  await currentTree(repository, kept, true)
+  mkdirSync(join(repository, 'renders'))
+  writeFileSync(join(repository, 'renders', 'take.mp4'), 'notes')
+  utimesSync(join(repository, 'renders', 'take.mp4'), earlier, earlier)
+  await currentTree(repository, kept, true)
+  git(repository, 'gc', '--quiet', '--prune=now')
+  const again = await currentTree(repository, kept, true)
+  expect(git(repository, 'ls-tree', '-r', '--name-only', again).split('\n')).toContain('renders/take.mp4')
 })
