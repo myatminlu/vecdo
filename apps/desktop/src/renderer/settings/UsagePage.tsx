@@ -379,7 +379,7 @@ function WorkCard({
       </div>
       {metric === 'cost' && priceless.length > 0 && (
         <p className={own.note}>
-          {`${priceless.map((group) => GROUP_NAMES[group]).join(' and ')} ${priceless.length === 1 ? 'says' : 'say'} no price, so ${priceless.length === 1 ? 'its' : 'their'} work is only in the time.`}
+          {`${priceless.map((group) => GROUP_NAMES[group]).join(' and ')} ${priceless.length === 1 ? 'says' : 'say'} no price, so ${priceless.length === 1 ? 'its' : 'their'} work is not in the dollars.`}
         </p>
       )}
       <Chart usage={usage} period={period} metric={metric} picked={picked} onPick={onPick} />
