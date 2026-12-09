@@ -462,7 +462,7 @@ const UserMessage = memo(function UserMessage({
   byVecdo?: boolean
   /** The words of an automation, which Vecdo sent at one of its times. */
   byAutomation?: boolean
-  /** What happened that started this run of an automation: the event's own list, so that the memo holds. */
+  /** What happened that started this run of an automation. */
   news?: News[] | undefined
 }) {
   const [copied, setCopied] = useState(false)
