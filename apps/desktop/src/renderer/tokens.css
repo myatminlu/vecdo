@@ -8,7 +8,12 @@
   font-display: swap;
 }
 
-:root {
+/*
+ * Dark, the look of the design, and the default for whatever has no theme. `data-theme` on the root says which theme shows
+ * (appearance/prefs.ts); a part that is always dark, like the viewer of pictures, carries `data-theme="dark"` itself.
+ */
+:root,
+[data-theme="dark"] {
   --bg-window: #0c0c0e;
   --bg-panel: #101012;
   --bg-raised: #17171a;
@@ -18,11 +23,15 @@
   --line-card: #2a2a30;
   --line-focus: #5b5b66;
   --line-waiting: #7d5727;
+  /* Over a line that is pointed at, like a line of a diff. */
+  --line-highlight: rgb(255 255 255 / 0.08);
   --text-main: #ededf0;
   --text-soft: #b4b4bd;
   --text-quiet: #8e8e98;
   --action-fill: #ededf0;
   --action-text: #0c0c0e;
+  /* The words on a button of what cannot be undone, which is filled with the colour of danger. */
+  --danger-text: #1a0b0a;
   --status-waiting: #f2a33a;
   --status-running: #7fa7f8;
   --status-done: #4cc38a;
@@ -35,6 +44,11 @@
   --status-other: #e879c6;
   --diff-added: #11231b;
   --diff-removed: #2a1618;
+  /* Behind a picture with see-through parts. */
+  --checker-a: #1b1b1f;
+  --checker-b: #141417;
+  /* What is selected in the terminal. */
+  --selection: rgb(255 255 255 / 0.16);
   --agent-claude: #e5906e;
   --agent-claude-tint: #3b2820;
   --agent-codex: #6bcbae;
@@ -43,20 +57,79 @@
   --agent-antigravity-tint: #232c45;
   --agent-api: #bba7f2;
   --agent-api-tint: #302a45;
+  /* The logos of agents that are drawn in one colour, like those of Codex and Antigravity. Claude's keeps its own. */
+  --logo-mono: #ffffff;
 
   /* Ember, the colour of the brand (docs/brand): a signal, not a surface. The mark, the one main action of a screen and
-     a selected row, never a status. Text and icons on it are in the colour of the window. */
+     a selected row, never a status. Text and icons on it are dark, in both themes, like the logo on Ember. */
   --brand-ember: #ff6a2b;
   --brand-ember-hover: #ff8048;
   --brand-ember-tint: #2c1812;
+  --on-ember: #0c0c0e;
 
+  /* How dark shadows are, and the dimming behind a dialog: the shadows of the design times these. */
+  --shadow: 1;
+  --dim: 1;
+
+  color-scheme: dark;
+}
+
+/*
+ * Light: the Paper of the brand book for the window, white panels, and the colours of status and agents deeper, so that
+ * they read on white (4.5:1 and more for words).
+ */
+[data-theme="light"] {
+  --bg-window: #f6f5f2;
+  --bg-panel: #ffffff;
+  --bg-raised: #fbfaf8;
+  --bg-control: #eeede9;
+  --bg-code: #f6f5f2;
+  --line-soft: #ecebe7;
+  --line-card: #e2e0db;
+  --line-focus: #9a9892;
+  --line-waiting: #e9be7e;
+  --line-highlight: rgb(0 0 0 / 0.05);
+  --text-main: #18181b;
+  --text-soft: #4b4b53;
+  --text-quiet: #6f6f78;
+  --action-fill: #18181b;
+  --action-text: #ffffff;
+  --danger-text: #ffffff;
+  --status-waiting: #a35e00;
+  --status-running: #2f6fe4;
+  --status-done: #13804f;
+  --status-danger: #d13f37;
+  --status-progress: #8a6c00;
+  --status-decide: #a35e00;
+  --status-info: #2f6fe4;
+  --status-other: #c03c95;
+  --diff-added: #e3f5e9;
+  --diff-removed: #fbe8e7;
+  --checker-a: #ecebe7;
+  --checker-b: #f6f5f2;
+  --selection: rgb(0 0 0 / 0.12);
+  --agent-claude: #b5562f;
+  --agent-claude-tint: #f8e8e0;
+  --agent-codex: #127a5f;
+  --agent-codex-tint: #ddf2ea;
+  --agent-antigravity: #3767d6;
+  --agent-antigravity-tint: #e4ebfc;
+  --agent-api: #7656d6;
+  --agent-api-tint: #eee8fc;
+  --logo-mono: #18181b;
+  --brand-ember-tint: #f7e3d8;
+  --shadow: 0.22;
+  --dim: 0.5;
+
+  color-scheme: light;
+}
+
+:root {
   --radius-small: 6px;
 
   --font-display: "Michroma", "Inter", system-ui, sans-serif;
   --font-ui: "Inter", system-ui, sans-serif;
   --font-code: "Geist Mono", ui-monospace, monospace;
-
-  color-scheme: dark;
 }
 
 * {

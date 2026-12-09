@@ -7,7 +7,7 @@
   align-items: flex-start;
   justify-content: center;
   padding-top: 96px;
-  background: rgb(0 0 0 / 0.4);
+  background: rgb(0 0 0 / calc(0.4 * var(--dim)));
 }
 
 .box {
@@ -20,7 +20,7 @@
   border: 1px solid var(--line-card);
   border-radius: 14px;
   background: var(--bg-raised);
-  box-shadow: 0 24px 60px rgb(0 0 0 / 0.6);
+  box-shadow: 0 24px 60px rgb(0 0 0 / calc(0.6 * var(--shadow)));
 }
 
 /* Search field, a little larger than in a menu. */
@@ -90,7 +90,8 @@
   background: var(--bg-control);
 }
 
-.row > img {
+/* The icon in front, level with the first line. */
+.rowIcon {
   margin-top: 2px;
 }
 

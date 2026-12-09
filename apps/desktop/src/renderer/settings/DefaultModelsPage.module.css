@@ -37,7 +37,7 @@
 /* The card that is dragged lifts above the others, which glide out of its way. */
 .dragged {
   background: var(--bg-control);
-  box-shadow: 0 10px 28px rgb(0 0 0 / 0.5);
+  box-shadow: 0 10px 28px rgb(0 0 0 / calc(0.5 * var(--shadow)));
 }
 
 .card:focus-visible {

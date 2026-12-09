@@ -18,7 +18,7 @@
   font-weight: 500;
   white-space: nowrap;
   transform: translate(calc(-100% - 6px), -50%);
-  box-shadow: 0 4px 12px rgb(0 0 0 / 0.5);
+  box-shadow: 0 4px 12px rgb(0 0 0 / calc(0.5 * var(--shadow)));
   animation: vecdo-fade var(--motion-fast) ease-out;
 }
 
@@ -42,7 +42,7 @@
   border-radius: 10px;
   background: var(--bg-raised);
   transform: translateX(-50%);
-  box-shadow: 0 10px 28px rgb(0 0 0 / 0.55);
+  box-shadow: 0 10px 28px rgb(0 0 0 / calc(0.55 * var(--shadow)));
   animation: vecdo-drop var(--motion-fast) var(--ease-out);
 }
 

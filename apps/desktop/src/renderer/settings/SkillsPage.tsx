@@ -1,10 +1,9 @@
 import type { FoundMcpServer, McpServer, Skill } from '@vecdo/protocol'
 import { useEffect, useRef, useState } from 'react'
-import dotConnected from '../assets/dot-connected.svg'
 import iconChevronDown from '../assets/icon-chevron-down-14.svg'
 import iconNext from '../assets/icon-next.svg'
 import { bridge } from '../engine.ts'
-import { Button, CheckBox, Icon, Toggle } from '../parts/parts.tsx'
+import { Button, CheckBox, Dot, Icon, Toggle } from '../parts/parts.tsx'
 import type { EngineData, EngineState } from '../state/engine-state.ts'
 import page from './page.module.css'
 import { foundDetail, headerOf, serverStatus, shortPath, splitCommand, toolName, toolsNote } from './plan.ts'
@@ -285,11 +284,7 @@ function ServerRow({
           </span>
         </span>
         <span className={styles.status}>
-          {status.connected ? (
-            <img src={dotConnected} width={7} height={7} alt="" />
-          ) : (
-            <span className={styles.dotOff} />
-          )}
+          {status.connected ? <Dot colour="var(--status-done)" size={7} /> : <span className={styles.dotOff} />}
           <span className={styles.statusText}>{status.text}</span>
         </span>
         <span className={styles.tools}>{server.status === 'connected' ? toolsNote(server) : ''}</span>

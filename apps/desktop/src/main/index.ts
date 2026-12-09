@@ -4,7 +4,8 @@ import { existsSync, mkdtempSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { delimiter, isAbsolute, join, normalize } from 'node:path'
 import { OtherVersion, openEngine, readInfo } from '@vecdo/engine/launch'
-import { app, BrowserWindow, dialog, ipcMain, Notification, protocol, shell } from 'electron'
+import { app, BrowserWindow, dialog, ipcMain, Notification, nativeTheme, protocol, shell } from 'electron'
+import { isThemeChoice, WINDOW_COLOURS } from '../shared/appearance.ts'
 import { boundsOf, isBrowserAction, isBrowserTab } from '../shared/browser.ts'
 import { fileNameOf, opensSafely, shownPath } from '../shared/files.ts'
 import type { Note } from '../shared/notes.ts'
@@ -81,9 +82,12 @@ function openOutside(url: unknown): void {
   if (typeof url === 'string' && /^https?:\/\/\S+$/.test(url)) void shell.openExternal(url)
 }
 
+/** The colour behind the page, of the theme that shows: the one the user chose, or that of macOS. */
+const windowColour = () => WINDOW_COLOURS[nativeTheme.shouldUseDarkColors ? 'dark' : 'light']
+
 function createWindow(): void {
   const window = new BrowserWindow({
-    ...{ width: 1440, height: 900, minWidth: 960, minHeight: 640, show: false, backgroundColor: '#0c0c0e' },
+    ...{ width: 1440, height: 900, minWidth: 960, minHeight: 640, show: false, backgroundColor: windowColour() },
     // The window bar of the design, with the buttons of macOS in it.
     ...(process.platform === 'darwin' ? { titleBarStyle: 'hiddenInset', trafficLightPosition: { x: 18, y: 18 } } : {}),
     webPreferences: {
@@ -285,6 +289,16 @@ ipcMain.handle('vecdo:lid-awake', async (_, on: unknown) => {
   // macOS asks for the password itself. When the user cancels, nothing changes.
   await new Promise<void>((resolve) => execFile('/usr/bin/osascript', ['-e', lidAwakeScript(on)], () => resolve()))
   return lidAwake()
+})
+
+// The theme the user chose in the window, for what macOS draws itself: menus, dialogs and the window behind the page.
+// The window keeps the choice and sends it each time it starts, so nothing is stored here.
+ipcMain.on('vecdo:theme', (_, choice: unknown) => {
+  if (isThemeChoice(choice)) nativeTheme.themeSource = choice
+})
+// Also when macOS turns dark by itself in the evening, for the windows that follow it.
+nativeTheme.on('updated', () => {
+  for (const window of BrowserWindow.getAllWindows()) window.setBackgroundColor(windowColour())
 })
 
 /** Notifications that are shown, so that one can be replaced or taken away. A notification that is forgotten closes. */

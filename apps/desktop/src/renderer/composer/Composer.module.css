@@ -379,7 +379,7 @@
   border: 1px solid var(--line-card);
   border-radius: 12px;
   background: var(--bg-raised);
-  filter: drop-shadow(0 12px 18px rgb(0 0 0 / 0.45));
+  filter: drop-shadow(0 12px 18px rgb(0 0 0 / calc(0.45 * var(--shadow))));
 }
 
 .suggestion {
