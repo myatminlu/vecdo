@@ -4,11 +4,11 @@ import { createServer, type Server as HttpServer, type IncomingMessage, type Ser
 import type { AddressInfo } from 'node:net'
 import { localhostHostValidation, toNodeHandler } from '@modelcontextprotocol/node'
 import { type CallToolResult, createMcpHandler, Server, type Tool } from '@modelcontextprotocol/server'
-import type { Turn } from '@vecdo/protocol'
+import { AGENT_NAMES, type Turn } from '@vecdo/protocol'
 import type { DirectServer } from './adapter.ts'
 import type { BrowserTools } from './browser.ts'
 import type { Decisions } from './decisions.ts'
-import { HUB, NOTHING_NEW, onlyReports, SEARCH_HISTORY } from './instructions.ts'
+import { HUB, NOTHING_NEW, onlyReports, SEARCH_HISTORY, SIGN_IN } from './instructions.ts'
 import { withoutSecrets } from './masking.ts'
 import { asks, type McpServers, toolName } from './mcp-servers.ts'
 import type { Store } from './store.ts'
@@ -38,7 +38,24 @@ const OWN: Tool[] = [
     },
     annotations: { readOnlyHint: true, openWorldHint: false },
   },
+  {
+    name: 'sign_in',
+    description: SIGN_IN,
+    inputSchema: {
+      type: 'object',
+      properties: { server: { type: 'string', description: 'The name of the server, like figma' } },
+      required: ['server'],
+    },
+    // It only asks the user; the sign-in itself happens in the browser, in the CLI's own way.
+    annotations: { readOnlyHint: true, openWorldHint: false },
+  },
 ]
+
+/** What the runner does for a sign-in from a task: the CLI that works connects again, or the task goes on later. */
+interface Running {
+  reconnect(turnId: string, server: string): Promise<boolean>
+  goOnAfter(turnId: string, text: string): void
+}
 
 /** The tool of a run of an automation that found nothing to do this time. */
 const NOTHING: Tool = {
@@ -74,6 +91,8 @@ export class Hub {
   #tasks: TaskTools | null = null
   /** The tools for the browser of a task, which the app hosts. */
   #browser: BrowserTools | null = null
+  /** The runner, which is made after the hub. */
+  #running: Running | null = null
   /** The names agents see, and what they stand for. */
   #names = new Map<string, { server: string; id: string; trusted: boolean; tool: Tool }>()
   #namesOf = -1
@@ -111,6 +130,10 @@ export class Hub {
 
   useBrowser(tools: BrowserTools): void {
     this.#browser = tools
+  }
+
+  useRunner(running: Running): void {
+    this.#running = running
   }
 
   async start(): Promise<void> {
@@ -206,6 +229,7 @@ export class Hub {
   async #call(caller: Caller | null, name: string, args: Record<string, unknown>): Promise<CallToolResult> {
     if (!caller) return failure('This turn has ended')
     if (name === 'search_history') return this.#searchHistory(caller, String(args.query ?? ''))
+    if (name === 'sign_in') return this.#signIn(caller, String(args.server ?? '').trim())
     if (name === NOTHING.name && caller.runId) {
       this.#store.markNothing(caller.runId)
       return text('Noted. When this turn ends, Vecdo puts this run away. End now with one short line.')
@@ -239,6 +263,59 @@ export class Hub {
       if (!permission.allowed) return failure(permission.message)
     }
     return this.#servers.call(found.server, found.tool.name, args)
+  }
+
+  /**
+   * A login of a task signs in to a server that its CLI connects to itself, like Figma: the user is asked in the chat, the
+   * CLI signs in in the browser, and then connects again while the agent works, or the task goes on by itself after its
+   * answer, when the CLI starts again with the sign-in.
+   */
+  async #signIn({ turn }: Caller, name: string): Promise<CallToolResult> {
+    const server = this.#servers.direct().find((each) => each.name === name.toLowerCase())
+    if (!server) {
+      const direct = this.#servers.direct().map((each) => each.name)
+      return failure(
+        `${name || 'That'} is not a server that your CLI connects to itself${direct.length > 0 ? `; those are: ${direct.join(', ')}` : ''}. The tools of the others come from ${HUB_NAME}; when one wants a sign-in, ask the user to sign in in Settings › MCP and skills.`,
+      )
+    }
+    const account = this.#store.getAccount(turn.accountId)
+    const cli = AGENT_NAMES[account.family]
+    if (!this.#servers.canSignIn(account.id))
+      return failure(
+        `${server.name} lets only certain apps sign in, and ${cli} is not one of them, so it cannot use it here. Use the server of the Figma app instead when it is added, or say in your final answer that a task of Claude Code or Codex can do this.`,
+      )
+    if ((await this.#servers.isSignedIn(server.name, account.id)) === true)
+      return this.#goOn(turn, server.name, account.label)
+    const answer = await this.#decisions.signIn(turn, { server: server.name, login: account.label, cli })
+    if (!answer.signIn) {
+      const said = answer.said ? ` They said: ${answer.said}` : ''
+      return text(
+        `The user does not sign in to ${server.name} now.${said} Go on without it, and say in your final answer what needs it.`,
+      )
+    }
+    const signedIn = await this.#servers.signInLogin(server.name, account.id).catch((error: unknown) => {
+      throw new Error(`The sign-in did not start: ${error instanceof Error ? error.message : String(error)}`)
+    })
+    if (!signedIn)
+      return failure(
+        `${account.label} did not sign in to ${server.name}: the user closed the page or skipped it. Go on without it, and say in your final answer what needs it.`,
+      )
+    return this.#goOn(turn, server.name, account.label)
+  }
+
+  /** After a sign-in: the CLI that works connects again, or else the task goes on by itself after this answer. */
+  async #goOn(turn: Turn, server: string, login: string): Promise<CallToolResult> {
+    if (await this.#running?.reconnect(turn.id, server).catch(() => false))
+      return text(
+        `${login} is signed in to ${server}. Its tools are there now, named like mcp__${server}__…: go on with them.`,
+      )
+    this.#running?.goOnAfter(
+      turn.id,
+      `${login} is signed in to ${server} now, and its tools are there. Go on with what needed them.`,
+    )
+    return text(
+      `${login} is signed in to ${server}, but your CLI gets its tools only when it starts again. End your answer now with a short line that you go on with ${server}: Vecdo then goes on by itself, with its tools.`,
+    )
   }
 
   #searchHistory({ projectId, turn }: Caller, query: string): CallToolResult {

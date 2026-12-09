@@ -54,6 +54,12 @@ const DIRECT_NOTE =
   'Figma lets only certain apps sign in. Once it is added here, Claude Code and Codex connect to it themselves, each with its own Figma sign-in, like in other apps. Its tools that may change something ask you first.'
 /** The server of the Figma desktop app, which needs no sign-in, for those who add it themselves. */
 const FIGMA_APP = 'http://127.0.0.1:3845/mcp'
+/**
+ * Suggested when the Figma app is on this computer, as the owner chose on 2026-12-10 (2A): the hub connects to it, with
+ * no sign-in, for every agent, also those Figma does not let in, like Antigravity. It can only read designs.
+ */
+const FIGMA_APP_NOTE =
+  'The Figma app on this Mac has a server of its own. It needs no sign-in and works for every agent, also Antigravity, while Figma is open with the desktop server of Dev Mode on (⇧D). It can only read designs, and needs a Dev or Full seat of a paid or education plan.'
 /** What helps when a server does not answer, by its address. */
 const HINTS: Record<string, string> = {
   [FIGMA_APP]:
@@ -133,6 +139,8 @@ interface Options {
   /** Where the browser comes back to after a sign-in. */
   callbackUrl(): string
   openBrowser(url: string): Promise<void>
+  /** Whether the Figma desktop app is on this computer, whose own server is suggested then. */
+  figmaApp?(): boolean
 }
 
 /** The MCP servers the user has added, and the connections of the engine to them. */
@@ -309,6 +317,23 @@ export class McpServers {
         note: isDirect(server.url) ? DIRECT_NOTE : server.ownApp ? ownAppNote(from) : null,
       })
     }
+    // The Figma app's own server, unless it is added already.
+    if (this.#options.figmaApp?.() && !known.some((server) => plainUrl(server.url) === plainUrl(FIGMA_APP))) {
+      const server: CliServer = {
+        name: 'figma-desktop',
+        command: null,
+        url: FIGMA_APP,
+        headers: {},
+        env: {},
+        project: null,
+      }
+      const key = keyOf(server.name, server)
+      if (![...found.values()].some((other) => plainUrl(other.url) === plainUrl(FIGMA_APP)))
+        found.set(key, {
+          ...{ key, name: this.#freeName(server.name), command: null, url: FIGMA_APP, headers: [], env: [] },
+          ...{ from: ['the Figma app'], project: null, suggested: false, note: FIGMA_APP_NOTE, server },
+        })
+    }
     return [...found.values()]
   }
 
@@ -410,6 +435,33 @@ export class McpServers {
     return this.#describe(server)
   }
 
+  /**
+   * Whether a login is signed in to a server that its CLI connects to itself, as the CLI says now. `null` when it cannot
+   * tell, or the server is not one of those.
+   */
+  async isSignedIn(name: string, accountId: string): Promise<boolean | null> {
+    const server = this.#options.store.listMcpServers().find((s) => s.name === name && isDirect(s.url))
+    if (!server) return null
+    const account = this.#options.store.getAccount(accountId)
+    const direct = { name: server.name, url: server.url ?? '' }
+    const said = await this.#options.adapters[account.family].mcpSignedIn?.(account, [direct]).catch(() => null)
+    const signedIn = said?.[server.name] ?? null
+    if (this.#signInOf(server.id, account.id).state !== 'signingIn')
+      this.#noteSignIn(server, account.id, signInFrom(signedIn))
+    return signedIn
+  }
+
+  /**
+   * The sign-in of one login to a server that its CLI connects to itself, like from a task that needs it now. Whether the
+   * login is signed in afterwards, as its CLI says.
+   */
+  async signInLogin(name: string, accountId: string): Promise<boolean> {
+    const server = this.#options.store.listMcpServers().find((s) => s.name === name && isDirect(s.url))
+    if (!server) return false
+    await this.#signInDirect(server, accountId)
+    return this.#signInOf(server.id, accountId).state === 'signedIn'
+  }
+
   /** Stops waiting for the sign-in that is open now, and with `all` also for the logins after it. */
   stopLogin(id: string, all: boolean): void {
     const run = this.#signing.get(id)
@@ -460,6 +512,11 @@ export class McpServers {
   accountsChanged(accountId?: string): void {
     for (const key of this.#signIns.keys()) if (accountId && key.endsWith(` ${accountId}`)) this.#signIns.delete(key)
     for (const server of this.#options.store.listMcpServers()) if (isDirect(server.url)) this.#changed(server.id)
+  }
+
+  /** Whether the CLI of a login can connect to servers like Figma itself, and so sign in to them. */
+  canSignIn(accountId: string): boolean {
+    return this.#capable().some(({ id }) => id === accountId)
   }
 
   /** The logins whose CLI can connect to servers like Figma itself. */

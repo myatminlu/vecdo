@@ -1,3 +1,4 @@
+import { existsSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -29,6 +30,7 @@ const service = hostService({
 // The same folder that Codex reads itself, and that `npx skills` fills.
 const engine = await startEngine(dataDir, adapters, {
   userSkills: join(homedir(), '.agents', 'skills'),
+  figmaApp: () => process.platform === 'darwin' && existsSync('/Applications/Figma.app'),
   guard,
   defaultLogins: true,
   titles: true,

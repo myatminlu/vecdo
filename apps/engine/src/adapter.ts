@@ -90,6 +90,11 @@ export interface AgentRun {
    * `message.read` then, and does not end before. `false` when it cannot take one now: the engine gives it after the run.
    */
   say?(message: { id: string; text: string }): boolean
+  /**
+   * The CLI connects again to a server in `direct`, like after the login has signed in to it while the agent works, so
+   * that its tools are there in this same run. Whether they are now.
+   */
+  reconnect?(server: string): Promise<boolean>
 }
 
 /** A chat that a CLI keeps itself, in the folder of a login. */

@@ -46,6 +46,7 @@ import { PICTURES } from '../attachments.ts'
 import type { Guard } from '../guard.ts'
 import { HUB_NAME, toolTitle } from '../hub.ts'
 import { BACKGROUND } from '../instructions.ts'
+import type { Json } from '../rpc-process.ts'
 import { withoutWay } from '../shell.ts'
 import type { SkillFolders } from '../skills.ts'
 import { onlyReads, readJson, serversOf } from './servers.ts'
@@ -67,6 +68,10 @@ const CHECK_TIMEOUT_MS = 20_000
 /** How long Claude may take to connect to the servers whose sign-in is asked about, and how often it is asked. */
 const SIGN_IN_CHECK_MS = 30_000
 const STATUS_EVERY_MS = 500
+/** How often a running Claude is asked whether a server it connects to again is there, every `STATUS_EVERY_MS`. */
+const RECONNECT_TRIES = 40
+/** How long a question of ours to a running Claude may wait for its answer. */
+const ASK_TIMEOUT_MS = 20_000
 const TOKEN_VARIABLE = 'VECDO_HUB_TOKEN'
 /** A tool of the hub can wait for the user. */
 const TOOL_TIMEOUT_MS = 24 * 60 * 60_000
@@ -168,6 +173,19 @@ export class ClaudeAdapter implements AgentAdapter {
         inbox.sent(uuid, id)
         process.send(userMessage(uuid, text))
         return true
+      },
+      async reconnect(server) {
+        const running = process
+        if (!running || inbox.closed) return false
+        await inbox.ask(running, { subtype: 'mcp_reconnect', serverName: server })
+        for (let tries = 0; tries < RECONNECT_TRIES; tries++) {
+          const status = await inbox.ask(running, { subtype: 'mcp_status' })
+          if (!status) return false // an older CLI, which does not know the question
+          const said = signInsIn(status.mcpServers)[server]
+          if (said !== undefined) return said === true
+          await sleep(STATUS_EVERY_MS)
+        }
+        return false
       },
     }
   }
@@ -462,6 +480,31 @@ const userMessage = (uuid: string, content: string | object[]) => ({
 export class Inbox {
   /** After the end, a message would come too late. */
   closed = false
+  /** Our own questions to the CLI that wait for its answer, by their id. */
+  readonly #asked = new Map<string, (response: Json | null) => void>()
+
+  /** Asks the running CLI something, like the status of its servers. `null` when it does not answer in time. */
+  ask(process: AgentProcess, request: Json): Promise<Json | null> {
+    const id = randomUUID()
+    return new Promise((resolve) => {
+      this.#asked.set(id, resolve)
+      process.send({ type: 'control_request', request_id: id, request })
+      setTimeout(() => {
+        if (this.#asked.delete(id)) resolve(null)
+      }, ASK_TIMEOUT_MS).unref()
+    })
+  }
+
+  /** The answer of the CLI to one of our questions, from one of its lines. Whether the line was one. */
+  answered(line: string): boolean {
+    if (!line.startsWith('{"type":"control_response"') || this.#asked.size === 0) return false
+    const { response } = JSON.parse(line)
+    const resolve = this.#asked.get(response?.request_id)
+    if (!resolve) return false
+    this.#asked.delete(response.request_id)
+    resolve(response.subtype === 'error' ? null : (response.response ?? {}))
+    return true
+  }
   /** Older versions of the CLI say nothing about the queue. */
   #reports = false
   /** The id that the CLI knows a message by, and ours. `null` for the message that starts the run. */
@@ -614,6 +657,7 @@ async function* follow(
   for await (const line of process.lines) {
     if (!line.includes('"type":"stream_event"')) input.log(line) // the full text follows in one piece
     if (line.startsWith('{"type":"system"')) heardSignIns(line, input)
+    if (inbox.answered(line)) continue
     const request = requestIn(line)
     if (request) {
       answerRequest(request, input).then(

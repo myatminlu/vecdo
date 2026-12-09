@@ -26,6 +26,12 @@ test('a decided row says what the answer was, as the design does', () => {
   expect(resultOf(decision({ category: 'spend', answer: '၅ ဒေါ်လာအထိ' }))).toBe('Allowed up to $5')
   expect(resultOf(decision({ category: 'spend', answer: DONT_SPEND }))).toBe('Not allowed')
   expect(resultOf(decision({ status: 'dropped', answer: null, answeredAt: null }))).toBe('Not answered')
+  // A sign-in in the browser, like to Figma: its first option signs in, its second goes on without.
+  const options = ['Sign in to Figma', 'Go on without Figma'].map((label) => ({ label, description: null }))
+  const signIn = (answer: string) => decision({ category: 'signIn', options, answer })
+  expect(resultOf(signIn('Sign in to Figma'))).toBe('Signed in')
+  expect(resultOf(signIn('Go on without Figma'))).toBe('Went on without it')
+  expect(resultOf(signIn('later'))).toBe('Answered “later”')
 })
 
 test('the decided ones come by day, the newest first, without those that wait', () => {

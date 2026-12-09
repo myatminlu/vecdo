@@ -314,6 +314,11 @@ export const DecisionCategory = z.enum([
   'spend',
   /** A command that the data guard blocked, which would run outside it. */
   'guard',
+  /**
+   * A login has to sign in to a server that its CLI connects to itself, like Figma, which only the user can do in the
+   * browser. Never answered by the Decider or by waiting.
+   */
+  'signIn',
 ])
 export type DecisionCategory = z.infer<typeof DecisionCategory>
 
