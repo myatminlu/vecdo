@@ -33,7 +33,9 @@ import { ArtifactView } from './ArtifactView.tsx'
 import { Conversation, type NameOf } from './Conversation.tsx'
 import { DecisionCard } from './DecisionCard.tsx'
 import { familyLines, plansOf, splitsOf, withFamily } from './family.ts'
+import { Locator } from './paths.ts'
 import { TaskPlaces } from './places.tsx'
+import type { TaskPlace } from './steps.ts'
 import { TasksTool } from './TasksTool.tsx'
 import styles from './TaskView.module.css'
 
@@ -290,6 +292,17 @@ export function TaskView({
   }, [])
 
   const readAttachment = useCallback((id: string) => client.request('attachment.read', { id }), [client])
+  // Where the files and folders are that the chat names, asked of the engine together and kept for the task. Each time
+  // the task may have changed its files, what was not there is looked for again.
+  const asking = useRef(client)
+  asking.current = client
+  const [locator, setLocator] = useState<Locator | null>(null)
+  useEffect(() => {
+    const id = task.workspace.id
+    setLocator(new Locator((paths) => asking.current.request('workspace.locate', { id, paths })))
+  }, [task.workspace.id])
+  // biome-ignore lint/correctness/useExhaustiveDependencies: `version` is what makes it look again
+  useEffect(() => setLocator((now) => now?.next() ?? null), [version])
   const readArtifact = useCallback(
     (name: string) => client.request('artifact.read', { projectId: task.workspace.projectId, name }),
     [client, task.workspace.projectId],
@@ -335,10 +348,15 @@ export function TaskView({
     setShownFile(file)
   }
 
-  /** The folders of the task on the disk, its own first, for the files and folders of the steps of agents. */
-  const places = [
-    { repository: null, path: task.workspace.path },
-    ...task.workspace.repositories.map(({ repository, path }) => ({ repository, path })),
+  // The folders of the task, and the other repositories of its project that it may change as well.
+  const project = data.projects.find(({ id }) => id === task.workspace.projectId)
+  /**
+   * The folders of the task on the disk, its own first, each named after its repository, for the files and folders of
+   * the steps of agents and the links of the chat.
+   */
+  const places: TaskPlace[] = [
+    { repository: null, path: task.workspace.path, ...(project ? { name: lastName(project.path) } : {}) },
+    ...task.workspace.repositories.map(({ repository, path }) => ({ repository, path, name: lastName(repository) })),
   ]
   /** A folder that a command worked in, shown open and lit among the files of the panel. */
   const [revealed, setRevealed] = useState<{ repository: string | null; path: string; at: number } | null>(null)
@@ -353,8 +371,6 @@ export function TaskView({
     if (isSameFile(shownFile, file)) setShownFile(rest.at(-1) ?? null)
   }
 
-  // The folders of the task, and the other repositories of its project that it may change as well.
-  const project = data.projects.find(({ id }) => id === task.workspace.projectId)
   // Each named after its repository, also the task's own, while the project may be named after its product.
   const folders = foldersOf(project ? lastName(project.path) : 'This task', task.workspace.repositories)
   const others = (project?.repositories ?? []).filter(
@@ -467,6 +483,7 @@ export function TaskView({
                 places={places}
                 onOpenFile={openFile}
                 onShowFolder={showFolder}
+                locator={locator}
                 readAttachment={readAttachment}
                 readArtifact={readArtifact}
                 decider={{ chatId: chat.id, runs: data.deciderRuns, onRate: rate }}

@@ -11,6 +11,7 @@ const bridge: Bridge = {
   pickProgram: (title) => ipcRenderer.invoke('vecdo:pick-program', title),
   open: (url) => ipcRenderer.invoke('vecdo:open', url),
   openFile: (name, data) => ipcRenderer.invoke('vecdo:open-file', name, data),
+  opener: (name) => ipcRenderer.invoke('vecdo:opener', name),
   saveFile: (name, data) => ipcRenderer.invoke('vecdo:save-file', name, data),
   reveal: (path) => ipcRenderer.invoke('vecdo:reveal', path),
   page: (html) => ipcRenderer.invoke('vecdo:page', html),

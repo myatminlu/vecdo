@@ -1,12 +1,12 @@
 import { execFile, execFileSync } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
-import { existsSync, mkdtempSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { delimiter, isAbsolute, join, normalize } from 'node:path'
 import { OtherVersion, openEngine, readInfo } from '@vecdo/engine/launch'
 import { app, BrowserWindow, dialog, ipcMain, Notification, protocol, shell } from 'electron'
 import { boundsOf, isBrowserAction, isBrowserTab } from '../shared/browser.ts'
-import { fileNameOf, opensSafely, shownPath } from '../shared/files.ts'
+import { appName, extensionOf, fileNameOf, OPENER_SCRIPT, opensSafely, shownPath } from '../shared/files.ts'
 import type { Note } from '../shared/notes.ts'
 import { PAGE_POLICY, PAGE_SCHEME, PAGES_KEPT, SHOWN_TYPES } from '../shared/page.ts'
 import { lidAwakeScript, sleepDisabledIn } from '../shared/power.ts'
@@ -236,6 +236,45 @@ void app.whenReady().then(() =>
     return new Response(kept.body, { headers })
   }),
 )
+
+/** The names of the apps that open each kind of file, by the end of the name, each asked once. */
+const openers = new Map<string, Promise<string | null>>()
+
+/**
+ * The name of the app that opens a file of this name on this computer, like Pages for report.docx, for "Open in Pages".
+ * `null` for a kind that Vecdo does not open, because it could run something, and for one that no app opens. Only macOS
+ * says it so far; elsewhere the viewer offers Show in folder and Save a copy.
+ */
+ipcMain.handle('vecdo:opener', (_, name: unknown) => {
+  const extension = typeof name === 'string' && opensSafely(name) ? extensionOf(name) : null
+  if (!extension || process.platform !== 'darwin') return null
+  const known = openers.get(extension)
+  if (known) return known
+  const asked = openerOf(extension)
+  openers.set(extension, asked)
+  return asked
+})
+
+/** Asks macOS which app opens a file of this kind, with an empty file of it in a folder of the app's own. */
+async function openerOf(extension: string): Promise<string | null> {
+  try {
+    const folder = join(app.getPath('temp'), 'vecdo-opener')
+    mkdirSync(folder, { recursive: true, mode: 0o700 })
+    const probe = join(folder, `probe.${extension}`)
+    writeFileSync(probe, '', { mode: 0o600 })
+    const said = await new Promise<string>((resolve) =>
+      execFile(
+        '/usr/bin/osascript',
+        ['-l', 'JavaScript', '-e', OPENER_SCRIPT, probe],
+        { timeout: 5_000 },
+        (error, out) => resolve(error ? '' : out),
+      ),
+    )
+    return appName(said)
+  } catch {
+    return null
+  }
+}
 
 /** A file of a message opens in the app of the system for it, from a copy that only the user can read. */
 ipcMain.handle('vecdo:open-file', async (_, name: unknown, data: unknown) => {

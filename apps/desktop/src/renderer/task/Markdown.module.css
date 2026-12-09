@@ -83,6 +83,48 @@
   outline-offset: 1px;
 }
 
+/*
+ * A file or folder that the answer names, which opens a menu: in the letters of code, with a dotted line under it, so
+ * that it reads as a path and not as a page of the web.
+ */
+.path {
+  display: inline;
+  padding: 0;
+  border: none;
+  border-radius: 3px;
+  background: none;
+  color: var(--text-main);
+  font-family: var(--font-code);
+  font-size: 12.5px;
+  font-weight: 400;
+  line-height: inherit;
+  text-align: inherit;
+  text-decoration: underline dotted var(--text-quiet);
+  text-underline-offset: 3px;
+  overflow-wrap: anywhere;
+  cursor: pointer;
+  transition:
+    text-decoration-color 120ms ease,
+    background-color 120ms ease;
+}
+
+/* A link with words of its own keeps their letters. */
+.fileLink {
+  composes: path;
+  font: inherit;
+}
+
+.path:hover,
+.pathOpen {
+  background: var(--bg-control);
+  text-decoration-color: var(--text-soft);
+}
+
+.path:focus-visible {
+  outline: 2px solid var(--line-focus);
+  outline-offset: 1px;
+}
+
 .heading,
 .h1,
 .h2 {

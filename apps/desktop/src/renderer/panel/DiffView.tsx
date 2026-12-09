@@ -1,9 +1,10 @@
 import type { About } from '@vecdo/protocol'
-import { useEffect, useState } from 'react'
+import { useContext, useEffect, useState } from 'react'
+import iconFile from '../assets/icon-file-14.svg'
 import iconFolderOpen from '../assets/icon-folder-open.svg'
-import { Icon } from '../parts/parts.tsx'
+import { Button, Icon } from '../parts/parts.tsx'
 import type { EngineState } from '../state/engine-state.ts'
-import { REVEAL_LABEL, useOnDisk } from '../task/places.tsx'
+import { diskPathOf, REVEAL_LABEL, TaskPlaces, useOnDisk, useWhereOf } from '../task/places.tsx'
 import { ChangedLines } from './ChangesTool.tsx'
 import styles from './DiffView.module.css'
 import { aboutLines, type DiffLine, diffLines, fileLines } from './diff.ts'
@@ -49,6 +50,8 @@ export function DiffView({
 }) {
   const [shown, setShown] = useState<Shown | null>(null)
   const onDisk = useOnDisk()
+  const disk = diskPathOf(useContext(TaskPlaces), repository, path)
+  const whereOf = useWhereOf()
   const [problem, setProblem] = useState<string | null>(null)
   const [selected, setSelected] = useState<{ from: number; to: number } | null>(null)
 
@@ -120,7 +123,20 @@ export function DiffView({
             alt={lastName(path)}
           />
         )}
-        {shown && !shown.isText && !shown.picture && <p className={styles.note}>This file is not text.</p>}
+        {shown && !shown.isText && !shown.picture && (
+          // A file that Vecdo does not show, like a .zip: where it is, and the way to it in Finder.
+          <div className={styles.other}>
+            <Icon src={iconFile} size={26} />
+            <p className={styles.otherName}>{lastName(path)}</p>
+            {disk && <p className={styles.where}>{whereOf(disk)}</p>}
+            <p className={styles.otherSaid}>Vecdo cannot show this kind of file.</p>
+            {onDisk && (
+              <span className={styles.otherButtons}>
+                <Button onClick={() => onDisk.reveal(repository, path)}>{REVEAL_LABEL}</Button>
+              </span>
+            )}
+          </div>
+        )}
         <div>
           {lines?.map((line, index) => (
             // biome-ignore lint/suspicious/noArrayIndexKey: the lines of a diff are its places
