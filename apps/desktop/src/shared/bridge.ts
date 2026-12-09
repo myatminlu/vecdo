@@ -1,3 +1,4 @@
+import type { BrowserCommand, BrowserReply } from '@vecdo/protocol'
 import type { Bounds, BrowserAction, BrowserState, PressedKey } from './browser.ts'
 import type { Note, NoteResponse } from './notes.ts'
 
@@ -22,6 +23,8 @@ export interface BrowserBridge {
   keep(tabs: string[]): void
   /** Forgets the cookies, sign-ins and caches of every site in the browser. */
   clear(): Promise<void>
+  /** Does what an agent asked in the page of `tab`, which is made first when it opens an address. */
+  run(tab: string, command: BrowserCommand): Promise<BrowserReply>
   /** What a page shows, whenever it changes. Gives what stops listening. */
   onState(listener: (tab: string, state: BrowserState) => void): () => void
   /** A key of the app, like ⌘K, that was pressed while a page had the keys. */

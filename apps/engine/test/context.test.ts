@@ -439,10 +439,13 @@ test('every agent understands by itself when the user wants to see it first, and
   expect(input.instructions).toContain('Build only after the user has chosen')
   expect(input.readOnly).toBe(false)
   expect(input.text).not.toContain('read-only')
-  // Like in Conductor: it checks its work itself in a browser and shows the final screenshots.
+  // Like in Conductor: it checks its work itself in a browser and shows the final screenshots, in the browser of the
+  // task that the user can watch, and else in one of its own.
   expect(input.instructions).toContain('# Check it yourself')
-  expect(input.instructions).toContain('show them to the user with show_file')
+  expect(input.instructions).toContain('open it in the browser of this task with the browser tools of vecdo')
+  expect(input.instructions).toContain('browser_screenshot and show_user')
   expect(input.instructions).toContain('--no-sandbox')
+  expect(input.instructions).toContain('do not type them: ask the user to do it themselves')
 })
 
 test('after the engine was shut down, the agent hears what may be half done', async () => {

@@ -1,3 +1,5 @@
+import { isLocalPage, isWebPage } from '@vecdo/protocol'
+
 // The browser of the panel, without Electron, so that the window, the app and the tests share it.
 
 /**
@@ -43,27 +45,10 @@ export function boundsOf(value: unknown): Bounds | null {
 export const isBrowserTab = (tab: unknown): tab is string => typeof tab === 'string' && /^[\w-]{1,100}$/.test(tab)
 
 /** Pages of the web, and the empty page. Never files, scripts or the pages of Chromium and of Vecdo itself. */
-export function opensInBrowser(url: string): boolean {
-  if (url === 'about:blank') return true
-  try {
-    const { protocol } = new URL(url)
-    return protocol === 'http:' || protocol === 'https:'
-  } catch {
-    return false
-  }
-}
-
-const LOCAL_HOSTS = new Set(['localhost', '127.0.0.1', '[::1]', '0.0.0.0'])
+export const opensInBrowser = isWebPage
 
 /** Whether a page runs on this computer, like the app of a task on localhost:3000. */
-export function isLocal(url: string): boolean {
-  try {
-    const { hostname } = new URL(url)
-    return LOCAL_HOSTS.has(hostname) || hostname.endsWith('.localhost')
-  } catch {
-    return false
-  }
-}
+export const isLocal = isLocalPage
 
 /** Where the search of the address field goes, for words that are not an address. */
 const SEARCH = 'https://www.google.com/search?q='

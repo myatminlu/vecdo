@@ -4,12 +4,14 @@ import { existsSync, mkdtempSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { delimiter, isAbsolute, join, normalize } from 'node:path'
 import { OtherVersion, openEngine, readInfo } from '@vecdo/engine/launch'
+import { BrowserCommand } from '@vecdo/protocol'
 import { app, BrowserWindow, dialog, ipcMain, Notification, protocol, shell } from 'electron'
 import { boundsOf, isBrowserAction, isBrowserTab } from '../shared/browser.ts'
 import { fileNameOf, opensSafely, shownPath } from '../shared/files.ts'
 import type { Note } from '../shared/notes.ts'
 import { PAGE_POLICY, PAGE_SCHEME, PAGES_KEPT, SHOWN_TYPES } from '../shared/page.ts'
 import { lidAwakeScript, sleepDisabledIn } from '../shared/power.ts'
+import { runForAgent } from './agent-browser.ts'
 import { Browsers, clearBrowsingData, keepBrowsingData, setUpBrowserSession, withPages } from './browser.ts'
 
 // The desktop app is one window. It is a client of the engine, like the terminal command, and both share one engine.
@@ -201,6 +203,13 @@ ipcMain.on('vecdo:browser-keep', (_, tabs: unknown) => {
   if (Array.isArray(tabs) && tabs.every(isBrowserTab)) browsers?.keep(tabs)
 })
 ipcMain.handle('vecdo:browser-clear', () => clearBrowsingData())
+// What an agent does in the page of its task, which the engine sent to the window.
+ipcMain.handle('vecdo:browser-run', (_, tab: unknown, command: unknown) => {
+  const parsed = BrowserCommand.safeParse(command)
+  if (!isBrowserTab(tab) || !parsed.success) return { ok: false, error: 'The app did not understand this.' }
+  if (!browsers) return { ok: false, error: 'The window of Vecdo is closed.' }
+  return runForAgent(browsers, tab, parsed.data)
+})
 
 // The pages that agents showed, each at its own address with the policy of a page, the newest kept.
 protocol.registerSchemesAsPrivileged([{ scheme: PAGE_SCHEME, privileges: { standard: true, secure: true } }])

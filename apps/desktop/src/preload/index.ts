@@ -35,6 +35,7 @@ const bridge: Bridge = {
     close: (tab) => ipcRenderer.send('vecdo:browser-close', tab),
     keep: (tabs) => ipcRenderer.send('vecdo:browser-keep', tabs),
     clear: () => ipcRenderer.invoke('vecdo:browser-clear'),
+    run: (tab, command) => ipcRenderer.invoke('vecdo:browser-run', tab, command),
     onState: (listener) => {
       const heard = (_: IpcRendererEvent, tab: string, state: BrowserState) => listener(tab, state)
       ipcRenderer.on('vecdo:browser-state', heard)
