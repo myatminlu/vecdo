@@ -20,6 +20,7 @@ import {
   type Change,
   type Family,
   type FoundMcpServer,
+  type McpLogin,
   type McpServer,
   type Params,
   RequestError,
@@ -53,6 +54,12 @@ const DIRECT_NOTE =
   'Figma lets only certain apps sign in. Once it is added here, Claude Code and Codex connect to it themselves, each with its own Figma sign-in, like in other apps. Its tools that may change something ask you first.'
 /** The server of the Figma desktop app, which needs no sign-in, for those who add it themselves. */
 const FIGMA_APP = 'http://127.0.0.1:3845/mcp'
+/**
+ * Suggested when the Figma app is on this computer, as the owner chose on 2026-12-10 (2A): the hub connects to it, with
+ * no sign-in, for every agent, also those Figma does not let in, like Antigravity. It can only read designs.
+ */
+const FIGMA_APP_NOTE =
+  'The Figma app on this Mac has a server of its own. It needs no sign-in and works for every agent, also Antigravity, while Figma is open with the desktop server of Dev Mode on (⇧D). It can only read designs, and needs a Dev or Full seat of a paid or education plan.'
 /** What helps when a server does not answer, by its address. */
 const HINTS: Record<string, string> = {
   [FIGMA_APP]:
@@ -95,6 +102,18 @@ export function asks(tool: Tool, trusted: boolean): boolean {
   return tool.annotations?.readOnlyHint !== true && tool.annotations?.destructiveHint !== false
 }
 
+/** What the engine knows of the sign-in of a login to a server that the CLIs connect to themselves. */
+interface SignIn {
+  state: Exclude<McpLogin['state'], 'unsupported'>
+  checkedAt: number | null
+}
+
+/** The sign-ins of the logins to one server that run now, one after the other, and what stops them. */
+interface Signing {
+  current: AbortController | null
+  stopped: boolean
+}
+
 /** What the engine knows about a server while it runs. */
 interface Live {
   status: McpServer['status']
@@ -120,6 +139,8 @@ interface Options {
   /** Where the browser comes back to after a sign-in. */
   callbackUrl(): string
   openBrowser(url: string): Promise<void>
+  /** Whether the Figma desktop app is on this computer, whose own server is suggested then. */
+  figmaApp?(): boolean
 }
 
 /** The MCP servers the user has added, and the connections of the engine to them. */
@@ -131,6 +152,10 @@ export class McpServers {
   readonly #changeListeners = new Set<(change: Change) => void>()
   /** The automatic import that runs now, which another one joins, so that nothing is added twice. */
   #importing: Promise<McpServer[]> | null = null
+  /** The sign-ins of logins to servers that the CLIs connect to themselves, by server and login. */
+  readonly #signIns = new Map<string, SignIn>()
+  /** Sign-ins of logins that run now, by server. */
+  readonly #signing = new Map<string, Signing>()
   /** Goes up when a server is added or removed. */
   version = 0
 
@@ -292,6 +317,23 @@ export class McpServers {
         note: isDirect(server.url) ? DIRECT_NOTE : server.ownApp ? ownAppNote(from) : null,
       })
     }
+    // The Figma app's own server, unless it is added already.
+    if (this.#options.figmaApp?.() && !known.some((server) => plainUrl(server.url) === plainUrl(FIGMA_APP))) {
+      const server: CliServer = {
+        name: 'figma-desktop',
+        command: null,
+        url: FIGMA_APP,
+        headers: {},
+        env: {},
+        project: null,
+      }
+      const key = keyOf(server.name, server)
+      if (![...found.values()].some((other) => plainUrl(other.url) === plainUrl(FIGMA_APP)))
+        found.set(key, {
+          ...{ key, name: this.#freeName(server.name), command: null, url: FIGMA_APP, headers: [], env: [] },
+          ...{ from: ['the Figma app'], project: null, suggested: false, note: FIGMA_APP_NOTE, server },
+        })
+    }
     return [...found.values()]
   }
 
@@ -324,15 +366,9 @@ export class McpServers {
    * The sign-in of the server in the browser, for servers that want one. To one that the CLIs connect to themselves, each
    * login of a CLI that can signs in with its own sign-in, one after the other.
    */
-  async login(id: string): Promise<McpServer> {
+  async login(id: string, accountId?: string): Promise<McpServer> {
     const server = this.#options.store.getMcpServer(id)
-    if (server.url && isDirect(server.url)) {
-      const { store, adapters } = this.#options
-      for (const account of store.listAccounts().filter(({ kind }) => kind === 'login')) {
-        await adapters[account.family].mcpLogin?.(account, { name: server.name, url: server.url })
-      }
-      return this.#describe(server)
-    }
+    if (server.url && isDirect(server.url)) return this.#signInDirect(server, accountId)
     if (!server.url)
       throw new RequestError('invalid', `${server.name} is a program on this computer, it has no sign-in`)
     await this.#disconnect(server.id)
@@ -364,6 +400,153 @@ export class McpServers {
     }
     await this.#connect(server).catch(() => {})
     return this.#describe(server)
+  }
+
+  /**
+   * The sign-in of a login to a server that the CLIs connect to themselves, or of each login that is not signed in yet,
+   * one after the other. Each CLI keeps its own sign-in; the engine only waits for it, and asks the CLI afterwards
+   * whether it worked.
+   */
+  async #signInDirect(server: StoredMcpServer, accountId?: string): Promise<McpServer> {
+    if (this.#signing.has(server.id)) throw new RequestError('busy', `A sign-in to ${server.name} is open already`)
+    const run: Signing = { current: null, stopped: false }
+    this.#signing.set(server.id, run)
+    try {
+      if (!accountId && this.#loginsOf(server).some(({ state }) => state === 'unknown')) await this.#check(server)
+      const logins = this.#capable().filter((account) =>
+        accountId ? account.id === accountId : this.#signInOf(server.id, account.id).state !== 'signedIn',
+      )
+      if (accountId && logins.length === 0)
+        throw new RequestError('invalid', `This login cannot sign in to ${server.name}`)
+      for (const account of logins) {
+        if (run.stopped) break
+        const direct = { name: server.name, url: server.url ?? '' }
+        const adapter = this.#options.adapters[account.family]
+        run.current = new AbortController()
+        this.#noteSignIn(server, account.id, { state: 'signingIn', checkedAt: null })
+        await adapter.mcpLogin?.(account, direct, run.current.signal).catch(() => {}) // asked below whether it worked
+        run.current = null
+        const said = await adapter.mcpSignedIn?.(account, [direct]).catch(() => null)
+        this.#noteSignIn(server, account.id, signInFrom(said?.[server.name] ?? null))
+      }
+    } finally {
+      this.#signing.delete(server.id)
+    }
+    return this.#describe(server)
+  }
+
+  /**
+   * Whether a login is signed in to a server that its CLI connects to itself, as the CLI says now. `null` when it cannot
+   * tell, or the server is not one of those.
+   */
+  async isSignedIn(name: string, accountId: string): Promise<boolean | null> {
+    const server = this.#options.store.listMcpServers().find((s) => s.name === name && isDirect(s.url))
+    if (!server) return null
+    const account = this.#options.store.getAccount(accountId)
+    const direct = { name: server.name, url: server.url ?? '' }
+    const said = await this.#options.adapters[account.family].mcpSignedIn?.(account, [direct]).catch(() => null)
+    const signedIn = said?.[server.name] ?? null
+    if (this.#signInOf(server.id, account.id).state !== 'signingIn')
+      this.#noteSignIn(server, account.id, signInFrom(signedIn))
+    return signedIn
+  }
+
+  /**
+   * The sign-in of one login to a server that its CLI connects to itself, like from a task that needs it now. Whether the
+   * login is signed in afterwards, as its CLI says.
+   */
+  async signInLogin(name: string, accountId: string): Promise<boolean> {
+    const server = this.#options.store.listMcpServers().find((s) => s.name === name && isDirect(s.url))
+    if (!server) return false
+    await this.#signInDirect(server, accountId)
+    return this.#signInOf(server.id, accountId).state === 'signedIn'
+  }
+
+  /** Stops waiting for the sign-in that is open now, and with `all` also for the logins after it. */
+  stopLogin(id: string, all: boolean): void {
+    const run = this.#signing.get(id)
+    if (!run) return
+    run.stopped ||= all
+    run.current?.abort()
+  }
+
+  /** Asks the CLI of each login again whether it is signed in to a server that the CLIs connect to themselves. */
+  async check(id: string): Promise<McpServer> {
+    const server = this.#options.store.getMcpServer(id)
+    if (!isDirect(server.url)) return this.#describe(server)
+    await this.#check(server)
+    return this.#describe(server)
+  }
+
+  async #check(server: StoredMcpServer): Promise<void> {
+    const direct = { name: server.name, url: server.url ?? '' }
+    await Promise.all(
+      this.#capable().map(async (account) => {
+        const said = await this.#options.adapters[account.family].mcpSignedIn?.(account, [direct]).catch(() => null)
+        // A sign-in that is open in the browser now says more than an answer from before it.
+        if (this.#signInOf(server.id, account.id).state === 'signingIn') return
+        this.#noteSignIn(server, account.id, signInFrom(said?.[server.name] ?? null))
+      }),
+    )
+  }
+
+  /** What a CLI said, at the start of a turn, about the sign-in of its login to a server it connects to itself. */
+  heard(accountId: string, name: string, signedIn: boolean): void {
+    const server = this.#options.store.listMcpServers().find((s) => s.name === name && isDirect(s.url))
+    if (!server || this.#signInOf(server.id, accountId).state === 'signingIn') return
+    this.#noteSignIn(server, accountId, { state: signedIn ? 'signedIn' : 'signedOut', checkedAt: Date.now() })
+  }
+
+  /** The servers that the CLIs connect to themselves, to which the login is known not to be signed in. */
+  signedOut(accountId: string): DirectServer[] {
+    return this.direct().filter((server) => {
+      const stored = this.#options.store.listMcpServers().find((s) => s.name === server.name)
+      return stored !== undefined && this.#signInOf(stored.id, accountId).state === 'signedOut'
+    })
+  }
+
+  /**
+   * Logins were added or removed, or a login has a folder of its own now: the list of logins of each server that the
+   * CLIs connect to themselves changes, and a login in another folder has to sign in again.
+   */
+  accountsChanged(accountId?: string): void {
+    for (const key of this.#signIns.keys()) if (accountId && key.endsWith(` ${accountId}`)) this.#signIns.delete(key)
+    for (const server of this.#options.store.listMcpServers()) if (isDirect(server.url)) this.#changed(server.id)
+  }
+
+  /** Whether the CLI of a login can connect to servers like Figma itself, and so sign in to them. */
+  canSignIn(accountId: string): boolean {
+    return this.#capable().some(({ id }) => id === accountId)
+  }
+
+  /** The logins whose CLI can connect to servers like Figma itself. */
+  #capable() {
+    return this.#options.store
+      .listAccounts()
+      .filter(({ kind, family }) => kind === 'login' && this.#options.adapters[family].mcpLogin !== undefined)
+  }
+
+  #signInOf(serverId: string, accountId: string): SignIn {
+    return this.#signIns.get(`${serverId} ${accountId}`) ?? { state: 'unknown', checkedAt: null }
+  }
+
+  #noteSignIn(server: StoredMcpServer, accountId: string, signIn: SignIn): void {
+    const before = this.#signInOf(server.id, accountId)
+    this.#signIns.set(`${server.id} ${accountId}`, signIn)
+    if (before.state !== signIn.state || before.checkedAt !== signIn.checkedAt) this.#changed(server.id)
+  }
+
+  /** Each login and its sign-in, for a server that the CLIs connect to themselves. */
+  #loginsOf(server: StoredMcpServer): McpLogin[] {
+    const { store, adapters } = this.#options
+    return store
+      .listAccounts()
+      .filter(({ kind }) => kind === 'login')
+      .map((account) =>
+        adapters[account.family].mcpLogin
+          ? { accountId: account.id, ...this.#signInOf(server.id, account.id) }
+          : { accountId: account.id, state: 'unsupported', checkedAt: null },
+      )
   }
 
   /** The browser came back from a sign-in. Returns whether a sign-in waited for it. */
@@ -459,14 +642,15 @@ export class McpServers {
   }
 
   #describe(server: StoredMcpServer): McpServer {
-    if (isDirect(server.url)) return { ...server, status: 'direct', error: null, tools: [] }
+    if (isDirect(server.url))
+      return { ...server, status: 'direct', error: null, tools: [], logins: this.#loginsOf(server) }
     const live = this.#liveOf(server.id)
     const tools = live.tools.map((tool) => ({
       name: toolName(server.name, tool.name),
       description: tool.description ?? '',
       asks: asks(tool, server.trusted),
     }))
-    return { ...server, status: live.status, error: live.error, tools }
+    return { ...server, status: live.status, error: live.error, tools, logins: [] }
   }
 
   #liveOf(id: string): Live {
@@ -584,6 +768,12 @@ export class McpServers {
 }
 
 const secretOf = (id: string, what: 'headers' | 'login' | 'env') => `mcp.${id}.${what}`
+
+/** What a CLI answered about a sign-in, kept with the time it said it. */
+const signInFrom = (said: boolean | null): SignIn => ({
+  state: said === true ? 'signedIn' : said === false ? 'signedOut' : 'unknown',
+  checkedAt: said === null ? null : Date.now(),
+})
 
 const ownAppNote = (cli: string) => `It belongs to the app of ${cli} and may work only there.`
 

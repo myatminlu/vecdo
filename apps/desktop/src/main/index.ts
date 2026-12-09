@@ -75,6 +75,8 @@ const CAPTURE = process.env.VECDO_CAPTURE
 const CAPTURE_SCRIPT = process.env.VECDO_CAPTURE_SCRIPT
 /** The folder that the dialog to open a folder answers during a capture, so that a capture can add a project. */
 const CAPTURE_FOLDER = process.env.VECDO_CAPTURE_FOLDER
+/** During a capture, what the dialog to open a file answers. */
+const CAPTURE_FILE = process.env.VECDO_CAPTURE_FILE
 /** How long a capture may take in all. */
 const CAPTURE_LIMIT_MS = 60_000
 
@@ -182,6 +184,17 @@ ipcMain.handle('vecdo:pick-folder', async (event) => {
   const window = BrowserWindow.fromWebContents(event.sender)
   if (!window) return null
   const picked = await dialog.showOpenDialog(window, { properties: ['openDirectory', 'createDirectory'] })
+  return picked.canceled ? null : (picked.filePaths[0] ?? null)
+})
+ipcMain.handle('vecdo:pick-file', async (event, extensions: unknown) => {
+  if (CAPTURE && CAPTURE_FILE) return CAPTURE_FILE
+  const window = BrowserWindow.fromWebContents(event.sender)
+  if (!window) return null
+  const kinds = Array.isArray(extensions) ? extensions.filter((each): each is string => typeof each === 'string') : []
+  const picked = await dialog.showOpenDialog(window, {
+    properties: ['openFile'],
+    ...(kinds.length > 0 ? { filters: [{ name: kinds.map((kind) => `.${kind}`).join(', '), extensions: kinds }] } : {}),
+  })
   return picked.canceled ? null : (picked.filePaths[0] ?? null)
 })
 ipcMain.handle('vecdo:new-folder', async (event) => {

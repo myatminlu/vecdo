@@ -52,7 +52,7 @@ const GROUPS: { title: string; items: Item[] }[] = [
       { key: 'instructions', name: 'Instructions', icon: iconChat, page: 'instructions' },
       { key: 'models', name: 'Default models', icon: iconModels, page: 'models' },
       { key: 'decider', name: 'Decider', icon: iconDecider, page: 'decider' },
-      { key: 'skills', name: 'Skills and tools', icon: iconSkills, page: 'skills' },
+      { key: 'skills', name: 'MCP and skills', icon: iconSkills, page: 'skills' },
       { key: 'when', name: 'When to ask', icon: iconShield, page: 'when' },
     ],
   },

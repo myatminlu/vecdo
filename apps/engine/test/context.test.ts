@@ -93,9 +93,13 @@ async function setup({ silenceMs = 60_000, repository = temporaryRepository() } 
 const noticesIn = (events: TurnEvent[]) => events.flatMap((event) => (event.type === 'notice' ? [event.text] : []))
 
 test('the notes are in the workspace, and never in a commit', async () => {
-  const { task, project } = await setup()
+  const { task, project, dataDir } = await setup()
   const first = await task('Login')
-  const { input } = await first.say('Fix the login')
+  const { id, input } = await first.say('Fix the login')
+  // Nor in the copy of the files that undo puts back, which is made while the notes are written.
+  const backup = join(dataDir, 'backups', `${project.id}.git`)
+  const kept = git(backup, 'ls-tree', '-r', '--name-only', `refs/vecdo/${first.workspace.id}/${id}`).split('\n')
+  expect(kept).toEqual(['README.md'])
   for (const path of [
     'project/memory.md',
     'project/decisions.md',

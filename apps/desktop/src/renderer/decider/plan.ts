@@ -2,11 +2,13 @@ import {
   type Account,
   type DeciderAgent,
   type DeciderDepth,
+  type DeciderMerge,
   type DeciderMode,
   type DeciderRun,
   type DeciderSettings,
   type Decision,
   FAMILY_NAMES,
+  type MergeStep,
 } from '@vecdo/protocol'
 
 // What the screens show of the Decider, without React, so that tests can check it.
@@ -87,6 +89,12 @@ export function titleOf(run: DeciderRun, decisions: Decision[]): string {
 
 /** What became of it, in a few words. */
 export function outcomeOf(run: DeciderRun): string {
+  if (run.merge) {
+    const { number, state } = run.merge
+    if (state === 'checking') return `Checks #${number} before merging…`
+    if (state === 'merged') return `Merged #${number}`
+    if (state === 'fixing') return `#${number} gets fixed first`
+  }
   if (run.status === 'thinking') return 'Thinks…'
   if (run.status === 'failed') return 'No answer'
   if (run.status === 'skipped') return 'Did not think'
@@ -145,3 +153,55 @@ export function suggestOn(runs: DeciderRun[], mode: DeciderMode): { agreed: numb
     ? { agreed, total: compared.length }
     : null
 }
+
+/** What "Merge when everything is green" allows, under its switch. */
+export const MERGE_DETAIL =
+  'It may merge the pull request of a task into the main branch of the repository. Vecdo merges it only when its own checks, the review and the checks on GitHub have passed on exactly what is merged, and nothing conflicts. Never a pull request of someone else.'
+export const MERGE_WARNING = 'Leave it off where a merge into main goes live by itself, like a deploy on every push.'
+
+/** The headline of the card of a merge, by how it is now. */
+export function mergeHeadline({ state }: DeciderMerge): string {
+  if (state === 'merged') return 'Merged by the Decider'
+  if (state === 'fixing') return 'Not merged yet: the agent fixes something first'
+  if (state === 'left') return 'The Decider would merge this, but leaves it to you'
+  return 'The Decider merges this when everything is green'
+}
+
+/** The names of the steps of a merge, in the order of the card. */
+export const MERGE_STEP_NAMES: Record<MergeStep['kind'], string> = {
+  checks: "Vecdo's checks",
+  review: 'Review',
+  github: 'GitHub',
+  local: 'CI here',
+  conflicts: 'Conflicts',
+  merge: 'Merge',
+}
+
+/** What a step says now. A step that has not begun waits for the ones before it. */
+export function stepText({ kind, state, text }: MergeStep): string {
+  if (text) return text
+  if (state === 'waiting') return kind === 'merge' ? 'when everything is green' : 'waits'
+  return ''
+}
+
+/**
+ * Why the Decider merged, or wanted to: what it said of the merge at the end of a turn, or of the question. When GitHub
+ * could not run its CI and the CI here stood in, the card says so too.
+ */
+export function mergeReason(run: DeciderRun | null): string | null {
+  if (!run) return null
+  const item = run.items?.find(({ topic }) => topic === 'merge')
+  return (item ? item.reason : run.reason) || null
+}
+
+/** "GitHub's CI could not run; the CI here passed on a1b2c3d", when the CI here stood in. */
+export function ciStoodIn({ steps, sha }: DeciderMerge): string | null {
+  const github = steps.find(({ kind }) => kind === 'github')
+  const local = steps.find(({ kind }) => kind === 'local')
+  if (github?.state !== 'not-run' || local?.state !== 'ok') return null
+  return `GitHub's CI could not run; the CI here passed on ${sha.slice(0, 7)}.`
+}
+
+/** How sure the Decider was of the merge: of its item at the end of a turn, or of its answer to the question. */
+export const mergeSure = (run: DeciderRun | null) =>
+  sureOf(run?.items?.find(({ topic }) => topic === 'merge')?.confidence ?? run?.confidence ?? null)

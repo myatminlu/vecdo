@@ -27,10 +27,12 @@ import { type Guard, hostGuard } from './guard.ts'
 import { Hub } from './hub.ts'
 import { Importer } from './importer.ts'
 import { McpServers } from './mcp-servers.ts'
+import { Merging } from './merging.ts'
 import { type Adapters, Runner } from './runner.ts'
 import { hostSecrets, type Secrets } from './secrets.ts'
 import { startServer } from './server.ts'
 import type { Service } from './service.ts'
+import { SkillInstaller } from './skill-install.ts'
 import { Skills } from './skills.ts'
 import { StorageOfData } from './storage.ts'
 import { Store } from './store.ts'
@@ -48,6 +50,8 @@ interface Options {
   secrets?: Secrets
   /** The folder with the skills of the user for all projects, usually `~/.agents/skills`. */
   userSkills?: string | null
+  /** Whether the Figma desktop app is on this computer, whose own server is suggested then. Not in tests. */
+  figmaApp?: () => boolean
   /** Opens a page in the browser, for the sign-in of an MCP server. */
   openBrowser?: (url: string) => Promise<void>
   /** The data guard for the checks of projects. The adapters have it as well. */
@@ -73,10 +77,15 @@ interface Options {
    * look at the servers that were found.
    */
   importTools?: boolean
-  /** The GitHub CLI, which lists the repositories of the user. `gh` by default. */
+  /** The GitHub CLI, which lists the repositories of the user and merges what the Decider decided. `gh` by default. */
   githubCommand?: string[]
   /** How often automations look whether a time has come, and their clock. Shorter and pretended in tests. */
   automations?: { tickMs?: number; now?: () => number }
+  /**
+   * How often a merge of the Decider asks GitHub again, how long it waits for the checks on GitHub, and for them to
+   * show. Shorter in tests.
+   */
+  merging?: { pollMs?: number; waitMs?: number; noChecksMs?: number }
   /**
    * The folders of this computer whose files the links of chats may show besides those of the tasks and their projects:
    * the home folder and the temporary folders by default. Others in tests, whose folders are all temporary.
@@ -97,6 +106,7 @@ export async function startEngine(
   {
     secrets = hostSecrets(),
     userSkills = null,
+    figmaApp = () => false,
     openBrowser = openInBrowser,
     guard = hostGuard(),
     defaultLogins = false,
@@ -135,13 +145,17 @@ export async function startEngine(
       return adapters[account.family].skillFolders?.(account) ?? []
     })
   }
+  // Adding skills, as the owner chose on 2026-12-10: into the folder for every project, with the list of npx skills.
+  const installer = new SkillInstaller({ user: userSkills, staging: join(dataDir, 'skill-staging'), store })
   const skills = new Skills(userSkills, {
     ...{ linkDir: join(dataDir, 'skills'), off: () => store.getSettings().skillsOff },
     others: skillSources,
+    origin: (path, scope) => installer.originOf(path, scope),
   })
   const mcp = new McpServers({
     ...{ store, secrets, adapters, openBrowser, guard, folder: join(dataDir, 'mcp') },
     callbackUrl: () => hub.callbackUrl,
+    figmaApp,
   })
   const hub = new Hub({ store, decisions, servers: mcp })
   await hub.start()
@@ -163,11 +177,21 @@ export async function startEngine(
     ...options,
   })
   hub.useTasks(new TaskTools({ store, workspaces, runner, decisions, context, attachments }))
+  hub.useRunner(runner)
+  hub.useSkills(installer)
   const github = new GitHub(options.githubCommand)
   const automations = new Automations({ store, workspaces, runner, github, ...options.automations })
   const browser = new Browser()
   hub.useBrowser(new BrowserTools({ store, decisions, attachments, browser }))
   runner.useDecider(decider)
+  // What the Decider decided to merge, as the user allowed: the engine verifies everything itself first.
+  decider.useMerging(
+    new Merging({
+      ...{ store, workspaces, github, ...options.merging },
+      green: (turn, how) => runner.greenForMerge(turn, how),
+      localCi: (turn, how) => runner.localCiForMerge(turn, how),
+    }),
+  )
   // It goes on with the account, model and effort of the turn it answers.
   decider.useGoOn(({ chatId, accountId, model, effort }, text) => {
     try {
@@ -288,6 +312,7 @@ export async function startEngine(
       runner,
       workspaces,
       skills,
+      installer,
       mcp,
       importer,
       terminals,

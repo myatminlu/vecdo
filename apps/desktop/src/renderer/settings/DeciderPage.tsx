@@ -16,6 +16,8 @@ import {
   DEPTH_DETAILS,
   DEPTH_LABELS,
   dailyMaxLabel,
+  MERGE_DETAIL,
+  MERGE_WARNING,
   MODE_DETAILS,
   MODE_LABELS,
   SURE,
@@ -24,7 +26,7 @@ import {
 } from '../decider/plan.ts'
 import { DeciderLog } from '../decisions/DeciderLog.tsx'
 import { Menu, type MenuRow, type MenuSection } from '../parts/Menu.tsx'
-import { logoColour, Segmented } from '../parts/parts.tsx'
+import { logoColour, Segmented, Toggle } from '../parts/parts.tsx'
 import type { EngineState } from '../state/engine-state.ts'
 import page from './page.module.css'
 import { reviewerChoices } from './plan.ts'
@@ -55,8 +57,9 @@ function agentSections(
 }
 
 /**
- * Settings / Decider: how it works, who thinks and questions it, how deeply, how sure it has to be, and how often. Under
- * them, what it thought and decided, the newest first, like in the Decision Box, where the user rates its answers.
+ * Settings / Decider: how it works, who thinks and questions it, how deeply, how sure it has to be, and how often; whether
+ * it may merge the pull request of a task when everything is green, off at first. Under them, what it thought and
+ * decided, the newest first, like in the Decision Box, where the user rates its answers.
  */
 export function DeciderPage({
   state,
@@ -208,6 +211,27 @@ export function DeciderPage({
                 value={dailyMaxLabel(decider.dailyMax)}
                 label="Decisions a day at most"
                 onChange={(label) => change({ dailyMax: label === 'Unlimited' ? null : Number(label) })}
+              />
+            }
+          />
+        </SettingsList>
+        <SettingsHeading title="Pull requests" />
+        <SettingsList label="Pull requests">
+          <SettingsRow
+            name="Merge when everything is green"
+            wrap
+            detail={
+              <>
+                {MERGE_DETAIL}
+                <br />
+                {MERGE_WARNING}
+              </>
+            }
+            control={
+              <Toggle
+                on={decider.merge}
+                label="Merge when everything is green"
+                onChange={(merge) => change({ merge })}
               />
             }
           />

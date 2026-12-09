@@ -60,7 +60,7 @@ export function storageLines(storage: Storage): StorageLine[] {
     {
       key: 'other',
       name: 'Other',
-      detail: 'Accounts, conversations of the CLIs, skills and tools',
+      detail: 'Accounts, conversations of the CLIs, skills and MCP servers',
       bytes: storage.other,
     },
   ]

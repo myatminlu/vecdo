@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto'
+import { existsSync } from 'node:fs'
 import { basename, resolve } from 'node:path'
 import { parseArgs } from 'node:util'
 import type { EngineClient } from '@vecdo/client'
@@ -28,6 +29,7 @@ import {
   describeBranches,
   describeBudget,
   describeChecks,
+  describeCi,
   describeDecider,
   describeDeciderLog,
   describeFound,
@@ -146,6 +148,7 @@ ${bold('vecdo')}: run coding agents on all your accounts
   vecdo decider depth adaptive            quick: alone; adaptive: a council for big answers (the default); deep: always
   vecdo decider sure 80                   less sure than this, in percent, it leaves the question to you
   vecdo decider limit 100                 at most this many decisions a day. Or: unlimited
+  vecdo decider merge on                  it may merge the pull request of a task into main when everything is green. Off: never (the default)
   vecdo decider log                       what it thought, and what you answered
 
   vecdo repos                             the other repositories of this project's product, which its agents read
@@ -154,14 +157,20 @@ ${bold('vecdo')}: run coding agents on all your accounts
   vecdo checks set "<command>" ...        your own checks for this repository, like: vecdo checks set "pnpm check"
   vecdo checks auto                       find them in the repository again
   vecdo checks off                        run none
+  vecdo ci                                the CI on this computer, for a merge of the Decider when GitHub could not run its own
+  vecdo ci set "<command>" ...            like: vecdo ci set "pnpm check" --container "pnpm check:slow"
+  vecdo ci auto                           the checks of this repository count as its CI here (the default)
 
   vecdo skills                            the skills every agent sees: Vecdo's, your other agents', ~/.agents/skills and the repository's
-  vecdo skills off <name>                 agents do not get this skill of Vecdo or of your other agents. On: they do again
+  vecdo skills off <name>                 agents do not get this skill. On: they do again
+  vecdo skills add <source> [name...]     add skills from owner/repo of GitHub, a git address, a folder or a .skill file,
+                                          into ~/.agents/skills. --local for this repository only, --copy for a folder
+  vecdo skills update <name>, remove <name>  the newest version from its repository, or take it away
   vecdo mcp                               the MCP servers whose tools every agent gets
   vecdo mcp add <name> -- <command>       a server that is a program, like: vecdo mcp add browser -- npx -y chrome-devtools-mcp@latest
   vecdo mcp add <name> --url <address>    a server elsewhere. With --header "Name: value" for a key, kept in the keychain
   vecdo mcp import [name...]              bring in the servers of Claude Code, Codex and Antigravity. Without names those for all projects
-  vecdo mcp login <name>                  sign in to a server in the browser, once for all agents and accounts
+  vecdo mcp login <name>                  sign in to a server in the browser, once for all agents and accounts. Figma: each login that has not
   vecdo mcp trust <name> [off]            believe what it says about its tools: those it marks as reading run without asking
   vecdo mcp folders <name> [folder...]    where a program may change files besides its own folder. None: nowhere else
   vecdo mcp remove <name>
@@ -187,6 +196,7 @@ Options
                          With --undo: before or folder
       --undo             for "apply": take the changes of the task out of the folder again
       --anyway           for "git connect": also when tasks have changes that are not in the folder yet
+      --container <command>  for "ci set": a command that runs the CI in a container itself, like with Docker (more than once for several)
 `
 
 const OPTIONS = {
@@ -207,6 +217,9 @@ const OPTIONS = {
   also: { type: 'string', multiple: true },
   undo: { type: 'boolean' },
   anyway: { type: 'boolean' },
+  local: { type: 'boolean' },
+  copy: { type: 'boolean' },
+  container: { type: 'string', multiple: true },
   help: { type: 'boolean', short: 'h' },
 } as const
 
@@ -534,9 +547,10 @@ const commands: Record<string, (client: EngineClient, args: string[]) => Promise
       if (!(Number.isInteger(sure) && sure >= 50 && sure <= 99))
         throw new Error('Say "vecdo decider sure 80", from 50 to 99.')
       await set({ sure })
-    } else if (action)
+    } else if (action === 'merge' && (value === 'on' || value === 'off')) await set({ merge: value === 'on' })
+    else if (action)
       throw new Error(
-        'Say "vecdo decider learn", "on", "off", "by <account>", "second <account>", "depth deep", "sure 80", "limit 100" or "log".',
+        'Say "vecdo decider learn", "on", "off", "by <account>", "second <account>", "depth deep", "sure 80", "limit 100", "merge on" or "log".',
       )
     const [settings, accounts] = await Promise.all([
       client.request('settings.get', {}),
@@ -574,30 +588,59 @@ const commands: Record<string, (client: EngineClient, args: string[]) => Promise
     for (const line of describeChecks(result)) console.log(line)
   },
 
-  async skills(client, [action, name]) {
+  async ci(client, [action, ...commands]) {
+    const { id: projectId } = await projectAt(client, options.project ?? '.')
+    const containers = options.container ?? []
+    if (action === 'set' && commands.length + containers.length === 0)
+      throw new Error('Say what to run: vecdo ci set "pnpm check" --container "pnpm check:slow"')
+    if (action && action !== 'set' && action !== 'auto') throw new Error(`Unknown: ci ${action}`)
+    const set = [
+      ...commands.map((command) => ({ name: command, command, container: false })),
+      ...containers.map((command) => ({ name: command, command, container: true })),
+    ]
+    const result = action
+      ? await client.request('ci.set', { projectId, commands: action === 'set' ? set : null })
+      : await client.request('ci.get', { projectId })
+    for (const line of describeCi(result)) console.log(line)
+  },
+
+  async skills(client, [action, name, ...rest]) {
     // In a folder that is not a repository, only those for all projects.
     const project = await projectAt(client, options.project ?? '.').catch(() => null)
     const skills = await client.request('skill.list', project ? { projectId: project.id } : {})
     let { skillsOff } = await client.request('settings.get', {})
+    if (action === 'add') return addSkills(client, name, rest, options.local ? project?.id : undefined)
+    if (action === 'update' || action === 'remove') {
+      const skill = skills.find((each) => each.name === name && (each.scope === 'user' || each.scope === 'project'))
+      if (!skill) throw new Error(`There is no skill "${name ?? ''}" of yours or of this project`)
+      if (action === 'remove') {
+        await client.request('skill.remove', { path: skill.path })
+        return console.log(`${name} is taken away.`)
+      }
+      const { updated } = await client.request('skill.update', { path: skill.path })
+      return console.log(updated ? `${name} is updated to the newest version.` : `${name} is up to date.`)
+    }
     if (action === 'off' || action === 'on') {
-      const switchable = skills.filter((skill) => skill.scope === 'builtin' || skill.scope === 'agent')
-      if (!switchable.some((skill) => skill.name === name))
-        throw new Error(
-          `There is no skill "${name ?? ''}" of Vecdo or of your other agents. There are: ${switchable
-            .map((s) => s.name)
-            .join(', ')}`,
-        )
+      if (!skills.some((skill) => skill.name === name))
+        throw new Error(`There is no skill "${name ?? ''}". There are: ${skills.map((s) => s.name).join(', ')}`)
       const others = skillsOff.filter((other) => other !== name)
       skillsOff = (
         await client.request('settings.set', { skillsOff: action === 'off' ? [...others, name as string] : others })
       ).skillsOff
-    } else if (action) throw new Error('Say "vecdo skills", "vecdo skills off <name>" or "vecdo skills on <name>".')
+    } else if (action)
+      throw new Error(
+        'Say "vecdo skills", "vecdo skills off <name>", "on <name>", "add <source>", "update <name>" or "remove <name>".',
+      )
     for (const line of describeSkills(skills, skillsOff)) console.log(line)
   },
 
   async mcp(client, [action, name, ...command]) {
     if (!action) {
-      for (const line of describeServers(await client.request('mcp.list', {}))) console.log(line)
+      const [servers, accounts] = await Promise.all([
+        client.request('mcp.list', {}),
+        client.request('account.list', {}),
+      ])
+      for (const line of describeServers(servers, accounts)) console.log(line)
       return
     }
     if (action === 'add') return addServer(client, name, command)
@@ -637,9 +680,14 @@ const commands: Record<string, (client: EngineClient, args: string[]) => Promise
       )
     }
     if (action === 'login') {
-      console.log(`Your browser opens the sign-in page of ${bold(server.name)}.`)
+      const accounts = await client.request('account.list', {})
+      console.log(
+        server.status === 'direct'
+          ? `Your browser opens ${bold(server.name)} for each login that is not signed in to it yet, one after the other. Each signs in by itself.`
+          : `Your browser opens the sign-in page of ${bold(server.name)}.`,
+      )
       const signedIn = await client.request('mcp.login', { id: server.id })
-      for (const line of describeServers([signedIn])) console.log(line)
+      for (const line of describeServers([signedIn], accounts)) console.log(line)
       return
     }
     throw new Error(`Unknown: mcp ${action}`)
@@ -897,6 +945,29 @@ async function importServers(client: EngineClient, names: string[]) {
       dim(`Also found, for one project or a part of another app: ${rest.map(({ name }) => name).join(', ')}.`),
       dim('Add one with: vecdo mcp import <name>'),
     )
+}
+
+/**
+ * Adds skills from owner/repo of GitHub, the address of a repository, a folder or a .skill or .zip file: all it has, or
+ * those named. A folder is linked unless --copy.
+ */
+async function addSkills(client: EngineClient, source = '', names: string[], projectId?: string): Promise<void> {
+  if (!source) throw new Error('Say where: vecdo skills add <owner/repo | address | folder | file.skill>')
+  const path = resolve(source)
+  const there = existsSync(path)
+  const from = there && /\.(skill|zip)$/i.test(path) ? { file: path } : there ? { folder: path } : { git: source }
+  const id = randomUUID()
+  const found = await client.request('skill.look', { id, source: from, projectId })
+  const wanted = names.length > 0 ? names : found.skills.filter(({ taken }) => !taken).map(({ name }) => name)
+  const missing = wanted.filter((name) => !found.skills.some((skill) => skill.name === name))
+  if (missing.length > 0)
+    throw new Error(
+      `${found.from} has no skill ${missing.join(', ')}. It has: ${found.skills.map(({ name }) => name).join(', ')}`,
+    )
+  if (wanted.length === 0) return console.log(`Every skill of ${found.from} is there already.`)
+  const added = await client.request('skill.add', { id, names: wanted, projectId, copy: options.copy === true })
+  console.log(`Added from ${found.from}: ${added.map(({ name }) => name).join(', ')}`)
+  console.log(dim('A skill tells agents what to do and can bring scripts. Keep only those you trust.'))
 }
 
 async function addServer(client: EngineClient, name = '', command: string[]): Promise<void> {
