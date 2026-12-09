@@ -6,6 +6,7 @@ import { localhostHostValidation, toNodeHandler } from '@modelcontextprotocol/no
 import { type CallToolResult, createMcpHandler, Server, type Tool } from '@modelcontextprotocol/server'
 import type { Turn } from '@vecdo/protocol'
 import type { DirectServer } from './adapter.ts'
+import type { BrowserTools } from './browser.ts'
 import type { Decisions } from './decisions.ts'
 import { HUB, SEARCH_HISTORY } from './instructions.ts'
 import { withoutSecrets } from './masking.ts'
@@ -56,6 +57,8 @@ export class Hub {
   readonly #callers = new Map<string, Caller>()
   /** The tools for the tasks of Vecdo, which need the runner, which is made after the hub. */
   #tasks: TaskTools | null = null
+  /** The tools for the browser of a task, which the app hosts. */
+  #browser: BrowserTools | null = null
   /** The names agents see, and what they stand for. */
   #names = new Map<string, { server: string; id: string; trusted: boolean; tool: Tool }>()
   #namesOf = -1
@@ -79,6 +82,10 @@ export class Hub {
 
   useTasks(tools: TaskTools): void {
     this.#tasks = tools
+  }
+
+  useBrowser(tools: BrowserTools): void {
+    this.#browser = tools
   }
 
   async start(): Promise<void> {
@@ -162,13 +169,15 @@ export class Hub {
     const names = new Map<string, { server: string; id: string; trusted: boolean; tool: Tool }>()
     for (const found of await this.#servers.tools()) names.set(toolName(found.server, found.tool.name), found)
     this.#names = names
-    return [...OWN, ...(this.#tasks?.tools ?? []), ...[...names].map(([name, { tool }]) => ({ ...tool, name }))]
+    const own = [...OWN, ...(this.#tasks?.tools ?? []), ...(this.#browser?.tools ?? [])]
+    return [...own, ...[...names].map(([name, { tool }]) => ({ ...tool, name }))]
   }
 
   async #call(caller: Caller | null, name: string, args: Record<string, unknown>): Promise<CallToolResult> {
     if (!caller) return failure('This turn has ended')
     if (name === 'search_history') return this.#searchHistory(caller, String(args.query ?? ''))
     if (this.#tasks?.has(name)) return this.#tasks.call(caller, name, args)
+    if (this.#browser?.has(name)) return this.#browser.call(caller, name, args)
     if (!this.#names.has(name) || this.#namesOf !== this.#servers.version) await this.#tools()
     const found = this.#names.get(name)
     if (!found) return failure(`There is no tool ${name}`)

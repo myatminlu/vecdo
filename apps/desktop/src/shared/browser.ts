@@ -1,3 +1,5 @@
+import { isLocalPage, isWebPage } from '@vecdo/protocol'
+
 // The browser of the panel, without Electron, so that the window, the app and the tests share it.
 
 /**
@@ -43,27 +45,10 @@ export function boundsOf(value: unknown): Bounds | null {
 export const isBrowserTab = (tab: unknown): tab is string => typeof tab === 'string' && /^[\w-]{1,100}$/.test(tab)
 
 /** Pages of the web, and the empty page. Never files, scripts or the pages of Chromium and of Vecdo itself. */
-export function opensInBrowser(url: string): boolean {
-  if (url === 'about:blank') return true
-  try {
-    const { protocol } = new URL(url)
-    return protocol === 'http:' || protocol === 'https:'
-  } catch {
-    return false
-  }
-}
-
-const LOCAL_HOSTS = new Set(['localhost', '127.0.0.1', '[::1]', '0.0.0.0'])
+export const opensInBrowser = isWebPage
 
 /** Whether a page runs on this computer, like the app of a task on localhost:3000. */
-export function isLocal(url: string): boolean {
-  try {
-    const { hostname } = new URL(url)
-    return LOCAL_HOSTS.has(hostname) || hostname.endsWith('.localhost')
-  } catch {
-    return false
-  }
-}
+export const isLocal = isLocalPage
 
 /** Where the search of the address field goes, for words that are not an address. */
 const SEARCH = 'https://www.google.com/search?q='
@@ -117,6 +102,25 @@ export function isAppKey(press: PressedKey, mac: boolean): boolean {
   if (['n', 'k', 'i', 'b', 'l', 'j'].includes(letter)) return true
   if (['Comma', 'Slash', 'Period'].includes(press.code)) return true
   return /^Digit[1-9]$/.test(press.code)
+}
+
+/**
+ * The keys of a browser in a page, like in Chrome: ⌘R reloads it, ⌘[ and ⌘] go back and forward, and Ctrl+R, F5 and
+ * Alt with the arrows elsewhere. Otherwise the menu of the app would reload the window of Vecdo instead.
+ */
+export function pageKey(press: PressedKey, mac: boolean): BrowserAction | null {
+  if (press.code === 'F5' && !press.meta && !press.control && !press.alt) return 'reload'
+  const command = mac ? press.meta && !press.control : press.control && !press.meta
+  if (command && !press.alt && !press.shift) {
+    if (press.code === 'KeyR') return 'reload'
+    if (press.code === 'BracketLeft') return 'back'
+    if (press.code === 'BracketRight') return 'forward'
+  }
+  if (!mac && press.alt && !press.control && !press.meta && !press.shift) {
+    if (press.code === 'ArrowLeft') return 'back'
+    if (press.code === 'ArrowRight') return 'forward'
+  }
+  return null
 }
 
 /**

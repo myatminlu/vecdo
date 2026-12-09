@@ -72,6 +72,10 @@ if (option('--session-id') && existsSync(transcript)) {
 
 /** The message that is answered now. */
 let current = null
+// A command of the last process that still ran in the background when it ended. Like the real one (2.1.339), the next
+// process reports it as stopped, in a round of its own without a model, and queues the message for the round after.
+const left = `${transcript}.background`
+let unfinished = option('--resume') && existsSync(left) ? readFileSync(left, 'utf8') : null
 const end = (result, is_error = false) => {
   lifecycle(current, 'completed')
   current = null
@@ -145,7 +149,27 @@ async function steps(count) {
 
 for await (const line of createInterface({ input: process.stdin })) {
   const message = JSON.parse(line)
-  if (message.type === 'user') lifecycle(message, 'queued')
+  if (message.type === 'user' && unfinished !== null) {
+    say({
+      type: 'system',
+      subtype: 'task_notification',
+      status: 'stopped',
+      reason: 'unfinished_at_resume',
+      summary: unfinished,
+    })
+    lifecycle(message, 'queued')
+    say({ type: 'system', subtype: 'init', session_id: session, model: option('--model') })
+    say({
+      type: 'result',
+      subtype: 'success',
+      is_error: false,
+      num_turns: 0,
+      session_id: session,
+      total_cost_usd: bill(),
+    })
+    rmSync(left)
+    unfinished = null
+  } else if (message.type === 'user') lifecycle(message, 'queued')
   if (message.type === 'user' && working) {
     queue.push(message)
     continue
@@ -322,6 +346,12 @@ for await (const line of createInterface({ input: process.stdin })) {
     end('ok')
   } else if (request === 'wait') {
     text('waiting')
+  } else if (request.startsWith('background ')) {
+    // "background <what>": leaves a command running in the background at the end of its answer, like a long render.
+    writeFileSync(left, request.slice(11))
+    appendFileSync(transcript, `${request}\n`)
+    text('it runs in the background')
+    end('ok')
   } else if (request.startsWith('hang ')) {
     // Started a command, and does not react to anything any more.
     const child = spawn('sleep', ['1000'], { stdio: 'ignore' })
