@@ -1,13 +1,15 @@
 /* The page of a project: like the Decision Box, a column 740 wide with the tasks by day. */
 .page {
+  composes: scrollFade from "../fade.module.css";
   flex: 1;
   min-height: 0;
   padding: 28px 24px 40px;
   overflow-y: auto;
-  animation: vecdo-fade var(--motion-fast) ease-out;
 }
 
+/* It fades in, inside the page, whose own animations fade the edges of what scrolls. */
 .content {
+  animation: vecdo-fade var(--motion-fast) ease-out;
   display: flex;
   flex-direction: column;
   gap: 8px;
@@ -142,7 +144,7 @@
   white-space: nowrap;
 }
 
-:root[data-motion="less"] .page {
+:root[data-motion="less"] .content {
   animation: none;
 }
 

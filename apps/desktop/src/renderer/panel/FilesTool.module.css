@@ -1,5 +1,6 @@
 /* Tool=Files of Panel: the tree rows, 4 apart like everything in the panel. */
 .tool {
+  composes: scrollFade from "../fade.module.css";
   display: flex;
   flex-direction: column;
   gap: 4px;
