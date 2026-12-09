@@ -12,15 +12,18 @@ import { SettingsHeading, SettingsList } from './rows.tsx'
 import own from './UsagePage.module.css'
 import {
   amountOf,
-  amountText,
+  chargedOf,
   columnLabels,
   columnTitle,
   costTick,
+  dollarsApart,
   dollarsText,
   edgesOf,
+  estimateOf,
   GROUP_NAMES,
   GROUPS,
   groupColour,
+  groupDollars,
   hoursText,
   isNow,
   type Line,
@@ -28,7 +31,6 @@ import {
   lineOf,
   lineWindow,
   type Metric,
-  metricText,
   nowIndex,
   type Period,
   perDay,
@@ -38,6 +40,7 @@ import {
   sinceText,
   sumOf,
   ticksFor,
+  timeText,
   timeTick,
   timeTicks,
   tokenCount,
@@ -118,6 +121,8 @@ export function UsagePage({ state }: { state: EngineState }) {
   const shown = picked === null ? usage : detail
   const spent = keys.reduce((sum, key) => sum + key.spent, 0)
   const budgets = keys.reduce((sum, key) => sum + (key.budget ?? 0), 0)
+  // The column of what keys were charged, when there are keys or they were charged then.
+  const keysShown = keys.length > 0 || (usage !== null && chargedOf(usage.total) > 0)
 
   return (
     <div className={page.page}>
@@ -130,15 +135,19 @@ export function UsagePage({ state }: { state: EngineState }) {
           </Button>
         </div>
         <p className={page.intro}>
-          Where the work of agents went, what it would cost at API prices and what keys were charged, and what each
-          account has left.
+          Where the work of agents went, what the work of subscriptions would cost at API prices, what API keys were
+          charged, and what each account has left.
           {checkedAt > 0 ? ` Limits come from the CLIs, checked ${ago(checkedAt)} ago.` : ''}
         </p>
         {problem && <p className={page.problem}>{problem}</p>}
 
         <SettingsHeading
           title="Where the work went"
-          note="Time agents worked, without waiting for you"
+          note={
+            metric === 'time'
+              ? 'Time agents worked, without waiting for you'
+              : 'Subscriptions estimated at API prices, and keys as charged'
+          }
           action={
             <span className={own.controls}>
               <Segmented
@@ -179,6 +188,7 @@ export function UsagePage({ state }: { state: EngineState }) {
             period={period}
             metric={metric}
             picked={picked}
+            keysShown={keysShown}
             onMetric={setMetric}
             onPick={(index) => setPicked(index === picked ? null : index)}
           />
@@ -226,6 +236,7 @@ export function UsagePage({ state }: { state: EngineState }) {
             <Projects
               usage={shown}
               metric={metric}
+              keys={keysShown}
               accounts={data.allAccounts}
               opened={opened}
               onToggle={(id) => {
@@ -235,9 +246,9 @@ export function UsagePage({ state }: { state: EngineState }) {
               }}
             />
           ) : by === 'account' ? (
-            <Accounts usage={shown} metric={metric} accounts={data.allAccounts} />
+            <Accounts usage={shown} metric={metric} keys={keysShown} accounts={data.allAccounts} />
           ) : (
-            <Models usage={shown} metric={metric} accounts={data.allAccounts} />
+            <Models usage={shown} metric={metric} keys={keysShown} accounts={data.allAccounts} />
           )}
         </SettingsList>
 
@@ -282,6 +293,7 @@ function WorkCard({
   period,
   metric,
   picked,
+  keysShown,
   onMetric,
   onPick,
 }: {
@@ -289,13 +301,12 @@ function WorkCard({
   period: Period
   metric: Metric
   picked: number | null
+  keysShown: boolean
   onMetric: (metric: Metric) => void
   onPick: (index: number) => void
 }) {
   const amount = (picked === null ? null : usage.columns[picked]) ?? usage.total
   const seconds = sumOf(amount.seconds)
-  const dollars = sumOf(amount.dollars)
-  const charged = amount.dollars.key ?? 0
   const priceless = GROUPS.filter(
     (group) => group !== 'key' && (amount.seconds[group] ?? 0) > 0 && !(amount.dollars[group] ?? 0),
   )
@@ -319,18 +330,28 @@ function WorkCard({
         </span>
         <span className={own.statFixed}>
           <b className={own.statValue}>{tokensText(amount.tokens)}</b>
-          <span className={own.statName}>tokens, where the CLIs say them</span>
+          <span className={own.statName} title="Where the CLIs say them">
+            tokens
+          </span>
         </span>
         <button
           type="button"
           className={metric === 'cost' ? own.statOn : own.stat}
           aria-pressed={metric === 'cost'}
-          title="Show what it would cost in the chart"
+          title="Show the dollars in the chart"
           onClick={() => onMetric('cost')}
         >
-          <b className={own.statValue}>{`≈ ${dollarsText(dollars)}`}</b>
-          <span className={own.statName}>
-            {charged > 0 ? `at API prices, of which keys ${dollarsText(charged)}` : 'at API prices'}
+          <span className={own.statPair}>
+            <span className={own.statPart}>
+              <b className={own.statValue}>{`≈ ${dollarsText(estimateOf(amount))}`}</b>
+              <span className={own.statName}>subscriptions, an estimate at API prices</span>
+            </span>
+            {keysShown && (
+              <span className={own.statPart}>
+                <b className={own.statValue}>{dollarsText(chargedOf(amount))}</b>
+                <span className={own.statName}>API keys, charged</span>
+              </span>
+            )}
           </span>
         </button>
       </div>
@@ -338,7 +359,9 @@ function WorkCard({
         {GROUPS.filter((group) => amountOf(amount, metric, group) > 0).map((group) => (
           <span key={group} className={own.legendItem}>
             <i className={own.swatch} style={{ background: groupColour(group) }} />
-            {`${GROUP_NAMES[group]} ${metricText(metric, amountOf(amount, metric, group))}`}
+            {metric === 'time'
+              ? `${GROUP_NAMES[group]} ${hoursText(amountOf(amount, metric, group))}`
+              : `${GROUP_NAMES[group]} ${groupDollars(group, amountOf(amount, metric, group))}${group === 'key' ? ' charged' : ''}`}
           </span>
         ))}
         <span className={own.space} />
@@ -356,7 +379,7 @@ function WorkCard({
       </div>
       {metric === 'cost' && priceless.length > 0 && (
         <p className={own.note}>
-          {`${priceless.map((group) => GROUP_NAMES[group]).join(' and ')} ${priceless.length === 1 ? 'says' : 'say'} no price, so ${priceless.length === 1 ? 'its' : 'their'} work is only in the time.`}
+          {`${priceless.map((group) => GROUP_NAMES[group]).join(' and ')} ${priceless.length === 1 ? 'says' : 'say'} no price, so ${priceless.length === 1 ? 'its' : 'their'} work is not in the dollars.`}
         </p>
       )}
       <Chart usage={usage} period={period} metric={metric} picked={picked} onPick={onPick} />
@@ -527,23 +550,59 @@ function Tip({
               <span className={own.tipValue}>
                 {metric === 'time'
                   ? hoursText(amountOf(amount, metric, group))
-                  : dollarsText(amountOf(amount, metric, group))}
+                  : groupDollars(group, amountOf(amount, metric, group))}
               </span>
             </p>
           ))}
           <p className={own.tipFoot}>
-            {[
-              hoursText(sumOf(amount.seconds)),
-              `${amount.turns} ${amount.turns === 1 ? 'turn' : 'turns'}`,
-              tokenCount(amount.tokens) > 0 ? `${tokensText(amount.tokens)} tokens` : '',
-              sumOf(amount.dollars) > 0 ? `≈ ${dollarsText(sumOf(amount.dollars))}` : '',
-            ]
+            {[timeText(amount), tokenCount(amount.tokens) > 0 ? `${tokensText(amount.tokens)} tokens` : '']
               .filter(Boolean)
               .join(' · ')}
+            {dollarsApart(amount) && <span className={own.tipDollars}>{dollarsApart(amount)}</span>}
           </p>
         </>
       )}
     </div>
+  )
+}
+
+/** The headings of the columns of a list. */
+function Head({ keys }: { keys: boolean }) {
+  return (
+    <div className={own.head} aria-hidden>
+      <span className={own.space} />
+      <span className={own.headValue}>Time</span>
+      <span
+        className={own.headMoney}
+        title="What the work of subscriptions would cost at API prices, as the CLIs estimate it"
+      >
+        ≈ Subscriptions
+      </span>
+      {keys && (
+        <span className={own.headMoney} title="What API keys were charged">
+          API keys
+        </span>
+      )}
+    </div>
+  )
+}
+
+/** The numbers of a row: time and turns, what it would cost with subscriptions, what keys were charged. */
+function Figures({ amount, keys, small = false }: { amount: UsageAmount; keys: boolean; small?: boolean }) {
+  const estimate = estimateOf(amount)
+  const charged = chargedOf(amount)
+  return (
+    <>
+      <span className={small ? own.taskValue : own.value}>{timeText(amount)}</span>
+      <span className={estimate >= 0.005 ? own.money : own.moneyNone}>
+        {estimate >= 0.005 ? `≈ ${dollarsText(estimate)}` : '—'}
+      </span>
+      {keys && (
+        <span className={charged >= 0.005 ? own.money : own.moneyNone}>
+          {charged >= 0.005 ? dollarsText(charged) : '—'}
+        </span>
+      )}
+    </>
   )
 }
 
@@ -568,12 +627,14 @@ function Stack({ amount, metric, largest }: { amount: UsageAmount; metric: Metri
 function Projects({
   usage,
   metric,
+  keys,
   accounts,
   opened,
   onToggle,
 }: {
   usage: Usage
   metric: Metric
+  keys: boolean
   accounts: Account[]
   opened: Set<string>
   onToggle: (id: string) => void
@@ -582,6 +643,7 @@ function Projects({
   const largest = Math.max(...usage.projects.map(({ amount }) => amountOf(amount, metric)))
   return (
     <>
+      <Head keys={keys} />
       {usage.projects.map((project) => {
         const open = opened.has(project.projectId)
         return (
@@ -593,7 +655,7 @@ function Projects({
               <Icon src={project.git ? iconRepository : iconFolder} />
               <span className={own.name}>{project.name}</span>
               <Stack amount={project.amount} metric={metric} largest={largest} />
-              <span className={own.value}>{amountText(project.amount)}</span>
+              <Figures amount={project.amount} keys={keys} />
             </button>
             {open && (
               <div className={own.tasks}>
@@ -610,7 +672,7 @@ function Projects({
                         ) : null
                       })}
                     </span>
-                    <span className={own.taskValue}>{amountText(task.amount)}</span>
+                    <Figures amount={task.amount} keys={keys} small />
                   </div>
                 ))}
               </div>
@@ -622,18 +684,28 @@ function Projects({
   )
 }
 
-function Accounts({ usage, metric, accounts }: { usage: Usage; metric: Metric; accounts: Account[] }) {
+function Accounts({
+  usage,
+  metric,
+  keys,
+  accounts,
+}: {
+  usage: Usage
+  metric: Metric
+  keys: boolean
+  accounts: Account[]
+}) {
   if (usage.accounts.length === 0) return <p className={own.empty}>Nothing ran then.</p>
   const largest = Math.max(...usage.accounts.map(({ amount }) => amountOf(amount, metric)))
   return (
     <>
+      <Head keys={keys} />
       {usage.accounts.map(({ accountId, label, family, kind, amount }) => {
         const account = accounts.find(({ id }) => id === accountId)
         const detail =
           account && kind === 'key'
             ? secondLine(account)
             : `${GROUP_NAMES[family]}${account?.info?.plan ? ` · ${account.info.plan} plan` : ''}`
-        const charged = amount.dollars.key ?? 0
         return (
           <div key={accountId} className={own.row}>
             <Tile name={label} family={kind === 'key' ? 'echo' : family} size="medium" />
@@ -642,13 +714,7 @@ function Accounts({ usage, metric, accounts }: { usage: Usage; metric: Metric; a
               <span className={own.whoDetail}>{detail}</span>
             </span>
             <Stack amount={amount} metric={metric} largest={largest} />
-            <span className={own.value}>
-              {kind === 'key'
-                ? [hoursText(sumOf(amount.seconds)), `${amount.turns} turns`, `${dollarsText(charged)} charged`].join(
-                    ' · ',
-                  )
-                : amountText(amount)}
-            </span>
+            <Figures amount={amount} keys={keys} />
           </div>
         )
       })}
@@ -656,13 +722,24 @@ function Accounts({ usage, metric, accounts }: { usage: Usage; metric: Metric; a
   )
 }
 
-function Models({ usage, metric, accounts }: { usage: Usage; metric: Metric; accounts: Account[] }) {
+function Models({
+  usage,
+  metric,
+  keys,
+  accounts,
+}: {
+  usage: Usage
+  metric: Metric
+  keys: boolean
+  accounts: Account[]
+}) {
   if (usage.models.length === 0) return <p className={own.empty}>Nothing ran then.</p>
   const largest = Math.max(...usage.models.map(({ amount }) => amountOf(amount, metric)))
   const nameOf = (model: string) =>
     accounts.flatMap((account) => account.info?.models ?? []).find(({ id }) => id === model)?.name ?? model
   return (
     <>
+      <Head keys={keys} />
       {usage.models.map(({ family, model, amount }) => (
         <div key={`${family}:${model}`} className={own.row}>
           <span className={own.logo}>
@@ -673,7 +750,7 @@ function Models({ usage, metric, accounts }: { usage: Usage; metric: Metric; acc
             <span className={own.whoDetail}>{GROUP_NAMES[family]}</span>
           </span>
           <Stack amount={amount} metric={metric} largest={largest} />
-          <span className={own.value}>{amountText(amount)}</span>
+          <Figures amount={amount} keys={keys} />
         </div>
       ))}
     </>
