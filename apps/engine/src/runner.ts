@@ -662,7 +662,8 @@ export class Runner {
   #learn(turn: Turn, workspaceId: string): void {
     try {
       const { facts, isFull } = this.#context.learn(workspaceId)
-      if (facts.length) this.#notice(turn, `Remembered for this project:\n- ${facts.join('\n- ')}`)
+      const things = facts.length === 1 ? 'one thing' : `${facts.length} things`
+      if (facts.length) this.#notice(turn, `Remembered ${things} for this project:\n- ${facts.join('\n- ')}`)
       if (isFull) this.#notice(turn, 'The memory of this project is full. Shorten it, so that more can be remembered.')
     } catch (error) {
       this.#notice(turn, `Nothing could be added to the memory of this project: ${(error as Error).message}`)
@@ -861,7 +862,7 @@ export class Runner {
     const { ok, findings } = readReview(result.text)
     this.#store.append(turn, { type: 'review.finished', ok, findings })
     if (ok) return finished
-    this.#notice(turn, 'The review found problems, so the agent looks at them.')
+    this.#notice(turn, 'The agent works on what the review found.')
     const session = this.#store.findSession(turn.chatId, worker.family) ?? null
     const fix = { account: worker, session, text: reviewFound(findings), attachments: [] }
     const end = await this.#agents(turn, running, { ...input, ...fix })

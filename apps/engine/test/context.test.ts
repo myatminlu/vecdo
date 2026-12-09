@@ -325,10 +325,10 @@ test('what agents learn is there for later tasks, also when they work at the sam
     learns('# Learned\n- Tests need Docker.\n  Start it first.\n- The port is 3001.\n'),
   )
   expect(noticesIn(events)).toEqual([
-    'Remembered for this project:\n- Tests need Docker. Start it first.\n- The port is 3001.',
+    'Remembered 2 things for this project:\n- Tests need Docker. Start it first.\n- The port is 3001.',
   ])
   expect(noticesIn((await two.say('b', learns('- The port is 3001.\n* Use pnpm.'))).events)).toEqual([
-    'Remembered for this project:\n- Use pnpm.',
+    'Remembered one thing for this project:\n- Use pnpm.',
   ])
   expect(noticesIn((await two.say('c')).events)).toEqual([])
   const memory = (await notes({ projectId: project.id }))['memory.md'] ?? ''
