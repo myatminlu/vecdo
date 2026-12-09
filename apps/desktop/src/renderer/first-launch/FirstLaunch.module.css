@@ -9,6 +9,14 @@
   padding: 24px 0;
 }
 
+/* The mark of the brand over the title, on the same left edge. */
+.mark {
+  display: block;
+  width: 36px;
+  height: 36px;
+  margin-bottom: 14px;
+}
+
 .title {
   composes: pageTitle main from "../type.module.css";
 }

@@ -1,3 +1,12 @@
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/brand/logo/svg/vecdo-logo-horizontal-on-dark.svg">
+    <img src="docs/brand/logo/svg/vecdo-logo-horizontal-on-light.svg" alt="Vecdo" height="56">
+  </picture>
+</p>
+
+<p align="center"><b>Many agents. One direction.</b></p>
+
 # Vecdo
 
 A local-first desktop app that runs many coding agents at once, on several accounts, and moves work between accounts without losing it.
@@ -160,7 +169,7 @@ pnpm check      # lint, types, tests
 pnpm check:all  # the same here and in a slow Linux container, like the computers of GitHub, needs Docker
 pnpm dev        # the engine, with its data in .data/
 pnpm app        # the desktop app, which downloads its Electron the first time
-pnpm dmg        # Vecdo.app and Vecdo.dmg in apps/desktop/dist, for Apple silicon; VECDO_ARCH=x64 makes Vecdo-Intel.dmg
+pnpm dmg        # Vecdo.dmg in apps/desktop/dist, for Apple silicon; VECDO_ARCH=x64 makes Vecdo-Intel.dmg
 ```
 
 `pnpm dmg` signs the app and the .dmg with the "Developer ID Application" certificate in your keychain, with the hardened runtime, and has Apple notarize both when the keychain also has the profile `vecdo-notary`, which `xcrun notarytool store-credentials vecdo-notary --apple-id <Apple ID> --team-id <Team ID>` saves with an app-specific password from account.apple.com. Then it opens on every Mac. `VECDO_SIGN_IDENTITY` and `VECDO_NOTARY_PROFILE` choose others. Without such a certificate, it is signed with no developer's name, which is enough on the Mac that made it: a person you send it to sees "“Vecdo” Not Opened", and after Done, **Open Anyway** in System Settings › Privacy & Security opens it, within an hour. The app keeps the engine with its packages and runs it with the Node.js of nodejs.org that it takes with it, of the version in `.node-version`, so that a Mac needs no Node.js of its own. Opened from the Dock, it takes the `PATH` of your shell, so that the agents and the checks find your own Node.js, package managers and CLIs.

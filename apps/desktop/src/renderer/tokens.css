@@ -1,4 +1,13 @@
 /* The colours of the variable collection "Vecdo" of the Figma file "VECDO Code", with the same names. */
+
+/* Michroma, the face of the logo, for the few headlines that the brand book allows: from 20 px, a few words. */
+@font-face {
+  font-family: "Michroma";
+  src: url("../../../../docs/brand/fonts/Michroma/Michroma-Regular.ttf") format("truetype");
+  font-weight: 400;
+  font-display: swap;
+}
+
 :root {
   --bg-window: #0c0c0e;
   --bg-panel: #101012;
@@ -20,7 +29,8 @@
   --status-danger: #f2716b;
   /* The kinds of points of a status at the end of an answer, besides done and the quiet grey of what is left. */
   --status-progress: #e8c547;
-  --status-decide: #f97316;
+  /* What waits for the user's decision: the colour of waiting, because Ember, the brand's own, is never a status. */
+  --status-decide: #f2a33a;
   --status-info: #7fa7f8;
   --status-other: #e879c6;
   --diff-added: #11231b;
@@ -34,8 +44,15 @@
   --agent-api: #bba7f2;
   --agent-api-tint: #302a45;
 
+  /* Ember, the colour of the brand (docs/brand): a signal, not a surface. The mark, the one main action of a screen and
+     a selected row, never a status. Text and icons on it are in the colour of the window. */
+  --brand-ember: #ff6a2b;
+  --brand-ember-hover: #ff8048;
+  --brand-ember-tint: #2c1812;
+
   --radius-small: 6px;
 
+  --font-display: "Michroma", "Inter", system-ui, sans-serif;
   --font-ui: "Inter", system-ui, sans-serif;
   --font-code: "Geist Mono", ui-monospace, monospace;
 

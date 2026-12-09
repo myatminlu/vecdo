@@ -29,9 +29,19 @@
   max-width: 100%;
 }
 
+/* The mark of the brand over the question, the one place where it is big. */
+.mark {
+  display: block;
+  width: 44px;
+  height: 44px;
+  margin: 0 auto 6px;
+}
+
+/* In Michroma, the face of the logo: one short question of 22 px, as the brand book allows. */
 .heading {
-  composes: pageTitle main from "../type.module.css";
+  composes: main from "../type.module.css";
   margin: 0;
+  font: 400 22px / 32px var(--font-display);
   text-align: center;
 }
 

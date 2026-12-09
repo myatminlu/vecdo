@@ -297,7 +297,16 @@ app.on('before-quit', () => {
   quitting = true
 })
 
-void app.whenReady().then(createWindow)
+/** While Vecdo is developed, the Dock shows its icon too, not Electron's; the packaged app has it in its bundle. */
+function devIcon(): void {
+  const icon = join(app.getAppPath(), '..', '..', 'docs', 'brand', 'app-icon', 'macos', 'vecdo-icon-1024.png')
+  if (!app.isPackaged && process.platform === 'darwin' && existsSync(icon)) app.dock?.setIcon(icon)
+}
+
+void app.whenReady().then(() => {
+  devIcon()
+  createWindow()
+})
 app.on('activate', () => {
   const [window] = BrowserWindow.getAllWindows()
   if (window) window.show()
