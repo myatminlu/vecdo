@@ -219,9 +219,10 @@ test('claude: the turn waits for a command the agent left running in the backgro
 })
 
 test('claude: an agent that waits for its job longer than an agent may be silent is not taken for one that hangs', async () => {
-  const { account, events, send } = await setup({ silenceMs: 300 })
+  // Long enough for the CLI to start on a slow computer, and the job takes twice as long.
+  const { account, events, send } = await setup({ silenceMs: 2_500 })
   const claude = await account('claude')
-  await send(claude, 'job 1200 Render the final frames')
+  await send(claude, 'job 5000 Render the final frames')
   await ended(events)
   expect(textOf(events).replace(/\s+/g, ' ')).toBe('it runs in the background and it has ended')
   expect(events.filter(({ event }) => event.type === 'turn.started')).toHaveLength(1)
