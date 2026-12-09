@@ -24,6 +24,11 @@
   border-radius: 8px;
 }
 
+/* With a button at its end, like Sync in the menu of branches, which sits close to the edge. */
+.searchWithEnd {
+  padding-right: 3px;
+}
+
 .searchInput {
   composes: ui main from "../type.module.css";
   flex: 1;
@@ -94,6 +99,29 @@
 .dangerName {
   composes: uiMedium cut from "../type.module.css";
   color: var(--status-danger);
+}
+
+/* Said quietly, like "Clean up 9 merged branches…" at the end of the menu of branches. */
+.quietName {
+  composes: ui quiet cut from "../type.module.css";
+}
+
+/* A small label before the detail, like "↓3" in the menu of branches: how far a branch is from its copy on the server. */
+.badge {
+  composes: meta soft from "../type.module.css";
+  flex: none;
+  padding: 0 6px;
+  border-radius: 6px;
+  background: var(--bg-control);
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+/* "merged": nothing to do but clean up. */
+.quietBadge {
+  composes: badge;
+  color: var(--text-quiet);
 }
 
 /* Seen, but it does nothing now, like Reset to defaults while nothing was changed. */
