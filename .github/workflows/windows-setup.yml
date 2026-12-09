@@ -1,0 +1,37 @@
+name: Windows setup
+
+# Vecdo-Setup.exe, unsigned, to try Vecdo on Windows before its first release. Not a release: it is kept for 14 days as an
+# artifact of the run. Only for pull requests that change how it is made, and by hand for any branch
+# (gh workflow run windows-setup.yml --ref <branch>), so that it never holds up other pull requests or shows on main.
+on:
+  pull_request:
+    paths:
+      - apps/desktop/scripts/win.mjs
+      - docs/brand/app-icon/windows/**
+      - .github/workflows/windows-setup.yml
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  windows-setup:
+    runs-on: windows-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v7
+      - uses: pnpm/action-setup@v6
+      - uses: actions/setup-node@v7
+        with:
+          node-version-file: .node-version
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm win
+      - uses: actions/upload-artifact@v7
+        with:
+          name: Vecdo-Setup-windows-x64
+          path: |
+            apps/desktop/dist/Vecdo-Setup-*.exe
+            apps/desktop/dist/latest.yml
+            apps/desktop/dist/*.blockmap
+          retention-days: 14
