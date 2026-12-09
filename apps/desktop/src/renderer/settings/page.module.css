@@ -1,5 +1,6 @@
 /* A page of Settings: a column 860 wide, 28 px below the top of the panel. */
 .page {
+  composes: scrollFade from "../fade.module.css";
   flex: 1;
   min-height: 0;
   padding: 28px 24px 40px;
