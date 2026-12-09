@@ -10,7 +10,17 @@ import { CodexAdapter } from '../src/adapters/codex.ts'
 import { echoAdapter } from '../src/adapters/echo.ts'
 import { startEngine } from '../src/engine.ts'
 import { conversation } from '../src/reports.ts'
-import { addAccount, collect, connect, ended, memorySecrets, newChat, temporaryFolder, textOf } from './helpers.ts'
+import {
+  addAccount,
+  collect,
+  connect,
+  ended,
+  memorySecrets,
+  newChat,
+  notOnWindowsYet,
+  temporaryFolder,
+  textOf,
+} from './helpers.ts'
 
 // What the user writes while an agent works goes to it at its next step, without stopping it.
 
@@ -313,7 +323,7 @@ test('claude: what the CLI says about its queue decides whether the run waits fo
 
 const PIXEL = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=='
 
-test('files come with a message: kept outside the project, named in it, and shown in the chat', async () => {
+notOnWindowsYet('files come with a message: kept outside the project, named in it, and shown in the chat', async () => {
   const { client, account, chat, events } = await setup()
   const echo = await account('echo')
   const picture = { id: randomUUID(), name: 'screen shot.png', mediaType: 'image/png', data: PIXEL }
@@ -355,7 +365,9 @@ test('files come with a message: kept outside the project, named in it, and show
   ).rejects.toMatchObject({ code: 'invalid' })
 })
 
-test.each(['claude', 'codex'] as const)('%s: a picture goes to the model itself', async (family) => {
+// Codex on Windows does not run there yet in this test, like the tests marked notOnWindowsYet.
+const seeing = process.platform === 'win32' ? (['claude'] as const) : (['claude', 'codex'] as const)
+test.each(seeing)('%s: a picture goes to the model itself', async (family) => {
   const { client, account, chat, events } = await setup()
   const id = await account(family)
   const picture = { id: randomUUID(), name: 'logo.png', mediaType: 'image/png', data: PIXEL }

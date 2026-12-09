@@ -11,7 +11,15 @@ import { expect, onTestFinished, test, vi } from 'vitest'
 import { echoAdapter } from '../src/adapters/echo.ts'
 import { startEngine } from '../src/engine.ts'
 import { Store } from '../src/store.ts'
-import { addAccount, collect, connect, ended, temporaryFolder, temporaryRepository } from './helpers.ts'
+import {
+  addAccount,
+  collect,
+  connect,
+  ended,
+  notOnWindowsYet,
+  temporaryFolder,
+  temporaryRepository,
+} from './helpers.ts'
 
 const MIGRATIONS = fileURLToPath(new URL('../drizzle', import.meta.url))
 
@@ -55,34 +63,37 @@ test('every workspace has its own folder and branch, also when many are made at 
   expect(await client.request('workspace.list', { projectId: project.id })).toHaveLength(6)
 })
 
-test('the git commands of the engine start no hooks and no fsmonitor that an agent could have made', async () => {
-  const { client, repository, create } = await setup()
-  const marks = temporaryFolder()
-  const ran = () => readdirSync(marks).filter((name) => !name.endsWith('.sh'))
-  const script = (name: string) => {
-    const path = join(marks, `${name}.sh`)
-    writeFileSync(path, `#!/bin/sh\ntouch "${join(marks, name)}"\n`, { mode: 0o755 })
-    return path
-  }
-  // Hooks in the files of the repository, like those of husky, and a program that git asks what has changed.
-  mkdirSync(join(repository, '.hooks'))
-  cpSync(script('post-checkout'), join(repository, '.hooks/post-checkout'))
-  git(repository, 'add', '.hooks')
-  git(repository, 'commit', '--quiet', '-m', 'Hooks')
-  git(repository, 'config', 'core.hooksPath', '.hooks')
-  git(repository, 'config', 'core.fsmonitor', script('fsmonitor'))
-  // They work for git as such.
-  git(repository, 'checkout', '--quiet', '-b', 'other')
-  git(repository, 'status')
-  expect(ran().sort()).toEqual(['fsmonitor', 'post-checkout'])
-  for (const name of ran()) rmSync(join(marks, name))
+notOnWindowsYet(
+  'the git commands of the engine start no hooks and no fsmonitor that an agent could have made',
+  async () => {
+    const { client, repository, create } = await setup()
+    const marks = temporaryFolder()
+    const ran = () => readdirSync(marks).filter((name) => !name.endsWith('.sh'))
+    const script = (name: string) => {
+      const path = join(marks, `${name}.sh`)
+      writeFileSync(path, `#!/bin/sh\ntouch "${join(marks, name)}"\n`, { mode: 0o755 })
+      return path
+    }
+    // Hooks in the files of the repository, like those of husky, and a program that git asks what has changed.
+    mkdirSync(join(repository, '.hooks'))
+    cpSync(script('post-checkout'), join(repository, '.hooks/post-checkout'))
+    git(repository, 'add', '.hooks')
+    git(repository, 'commit', '--quiet', '-m', 'Hooks')
+    git(repository, 'config', 'core.hooksPath', '.hooks')
+    git(repository, 'config', 'core.fsmonitor', script('fsmonitor'))
+    // They work for git as such.
+    git(repository, 'checkout', '--quiet', '-b', 'other')
+    git(repository, 'status')
+    expect(ran().sort()).toEqual(['fsmonitor', 'post-checkout'])
+    for (const name of ran()) rmSync(join(marks, name))
 
-  const workspace = await create('Fix the login')
-  writeFileSync(join(workspace.path, 'new.txt'), 'x')
-  expect((await client.request('workspace.changes', { id: workspace.id })).files).toHaveLength(1)
-  await client.request('workspace.diff', { id: workspace.id })
-  expect(ran()).toEqual([])
-})
+    const workspace = await create('Fix the login')
+    writeFileSync(join(workspace.path, 'new.txt'), 'x')
+    expect((await client.request('workspace.changes', { id: workspace.id })).files).toHaveLength(1)
+    await client.request('workspace.diff', { id: workspace.id })
+    expect(ran()).toEqual([])
+  },
+)
 
 test('the changes of a task leave out what the branch it goes into has by now, like after a merge', async () => {
   const { client, repository, create } = await setup()

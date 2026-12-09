@@ -6,7 +6,16 @@ import { expect, onTestFinished, test } from 'vitest'
 import { echoAdapter } from '../src/adapters/echo.ts'
 import { startEngine } from '../src/engine.ts'
 import { isInside, wholePath } from '../src/locate.ts'
-import { addAccount, collect, connect, ended, memorySecrets, temporaryFolder, temporaryRepository } from './helpers.ts'
+import {
+  addAccount,
+  collect,
+  connect,
+  ended,
+  memorySecrets,
+  notOnWindowsYet,
+  temporaryFolder,
+  temporaryRepository,
+} from './helpers.ts'
 
 // The links of a chat: where the files and folders are that it names, as the owner asked on 2026-12-09. A file of the
 // task opens beside the chat, and every one that is there shows in Finder, but only in the places that are the user's.
@@ -134,18 +143,21 @@ test('a file of another repository that the task changes opens in its folder the
   ])
 })
 
-test('a path as written in a chat becomes a whole path, never one of another computer or another user', () => {
-  const task = '/Users/me/vecdo/workspaces/brand'
-  const home = '/Users/me'
-  expect(wholePath('docs/brand/kit.zip', task, home)).toBe('/Users/me/vecdo/workspaces/brand/docs/brand/kit.zip')
-  expect(wholePath(' ./docs/../README.md ', task, home)).toBe('/Users/me/vecdo/workspaces/brand/README.md')
-  expect(wholePath('/tmp/render.mp4', task, home)).toBe('/tmp/render.mp4')
-  expect(wholePath('~/Desktop/report.pdf', task, home)).toBe('/Users/me/Desktop/report.pdf')
-  expect(wholePath('~', task, home)).toBe('/Users/me')
-  for (const other of ['~root/.ssh', '//server/share', '\\\\server\\share', 'a\0b', '  ']) {
-    expect(wholePath(other, task, home)).toBeNull()
-  }
-  expect(isInside('/Users/me', '/Users/me')).toBe(true)
-  expect(isInside('/Users/me', '/Users/me/Desktop')).toBe(true)
-  expect(isInside('/Users/me', '/Users/meg/Desktop')).toBe(false)
-})
+notOnWindowsYet(
+  'a path as written in a chat becomes a whole path, never one of another computer or another user',
+  () => {
+    const task = '/Users/me/vecdo/workspaces/brand'
+    const home = '/Users/me'
+    expect(wholePath('docs/brand/kit.zip', task, home)).toBe('/Users/me/vecdo/workspaces/brand/docs/brand/kit.zip')
+    expect(wholePath(' ./docs/../README.md ', task, home)).toBe('/Users/me/vecdo/workspaces/brand/README.md')
+    expect(wholePath('/tmp/render.mp4', task, home)).toBe('/tmp/render.mp4')
+    expect(wholePath('~/Desktop/report.pdf', task, home)).toBe('/Users/me/Desktop/report.pdf')
+    expect(wholePath('~', task, home)).toBe('/Users/me')
+    for (const other of ['~root/.ssh', '//server/share', '\\\\server\\share', 'a\0b', '  ']) {
+      expect(wholePath(other, task, home)).toBeNull()
+    }
+    expect(isInside('/Users/me', '/Users/me')).toBe(true)
+    expect(isInside('/Users/me', '/Users/me/Desktop')).toBe(true)
+    expect(isInside('/Users/me', '/Users/meg/Desktop')).toBe(false)
+  },
+)

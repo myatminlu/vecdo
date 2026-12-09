@@ -2,10 +2,10 @@ import { randomUUID } from 'node:crypto'
 import { realpathSync, rmSync } from 'node:fs'
 import { join } from 'node:path'
 import type { EngineClient, TerminalMessage } from '@vecdo/client'
-import { expect, onTestFinished, test, vi } from 'vitest'
+import { expect, onTestFinished, vi } from 'vitest'
 import { echoAdapter } from '../src/adapters/echo.ts'
 import { startEngine } from '../src/engine.ts'
-import { connect, temporaryFolder, temporaryRepository } from './helpers.ts'
+import { connect, notOnWindowsYet, temporaryFolder, temporaryRepository } from './helpers.ts'
 
 /** Waits long enough for a slow computer, like the Macs of GitHub. */
 const until = <T>(check: () => T | Promise<T>) => vi.waitFor(check, { timeout: 20_000, interval: 20 })
@@ -58,47 +58,53 @@ async function setup({ aloneMs, shell = ['/bin/sh'] }: { aloneMs?: number; shell
 const open = (client: EngineClient, workspaceId: string, id: string = randomUUID(), cols = 80, rows = 24) =>
   client.request('terminal.open', { id, workspaceId, cols, rows }).then(({ output }) => ({ id, output }))
 
-test('a terminal is a shell of the user in the folder of the task, without the settings of the agents', async () => {
-  process.env.ANTHROPIC_API_KEY = 'sk-not-for-the-terminal'
-  onTestFinished(() => {
-    delete process.env.ANTHROPIC_API_KEY
-  })
-  const { first, task } = await setup()
-  const workspace = await task()
-  const { id, output } = await open(first.client, workspace.id)
-  expect(output).toBe('')
-  // Burmese letters come through whole, in one piece.
-  expect(await first.run(id, `printf 'ok %s\\n' "$((40+2)) မြန်မာ"`, /ok (42 မြန်မာ)/)).toBe('42 မြန်မာ')
-  expect(await first.run(id, 'pwd -P', new RegExp(`^(${realpathSync(workspace.path)})\\r?$`, 'm'))).toBeTruthy()
-  expect(
-    await first.run(id, 'echo "[$TERM $TERM_PROGRAM key=$ANTHROPIC_API_KEY]"', /\[(xterm-256color Vecdo key=)]/),
-  ).toBe('xterm-256color Vecdo key=')
-  await first.client.request('terminal.resize', { id, cols: 100, rows: 30 })
-  expect(await first.run(id, 'stty size', /^(30 100)\r?$/m)).toBe('30 100')
-})
+notOnWindowsYet(
+  'a terminal is a shell of the user in the folder of the task, without the settings of the agents',
+  async () => {
+    process.env.ANTHROPIC_API_KEY = 'sk-not-for-the-terminal'
+    onTestFinished(() => {
+      delete process.env.ANTHROPIC_API_KEY
+    })
+    const { first, task } = await setup()
+    const workspace = await task()
+    const { id, output } = await open(first.client, workspace.id)
+    expect(output).toBe('')
+    // Burmese letters come through whole, in one piece.
+    expect(await first.run(id, `printf 'ok %s\\n' "$((40+2)) မြန်မာ"`, /ok (42 မြန်မာ)/)).toBe('42 မြန်မာ')
+    expect(await first.run(id, 'pwd -P', new RegExp(`^(${realpathSync(workspace.path)})\\r?$`, 'm'))).toBeTruthy()
+    expect(
+      await first.run(id, 'echo "[$TERM $TERM_PROGRAM key=$ANTHROPIC_API_KEY]"', /\[(xterm-256color Vecdo key=)]/),
+    ).toBe('xterm-256color Vecdo key=')
+    await first.client.request('terminal.resize', { id, cols: 100, rows: 30 })
+    expect(await first.run(id, 'stty size', /^(30 100)\r?$/m)).toBe('30 100')
+  },
+)
 
-test('opening a terminal again gives the same shell and what it showed, also after a lost connection', async () => {
-  const { viewer, first, task } = await setup()
-  const workspace = await task()
-  const { id } = await open(first.client, workspace.id)
-  const pid = await first.run(id, 'echo "pid=$$"', /pid=(\d+)/)
-  first.client.close()
-  await first.client.closed
+notOnWindowsYet(
+  'opening a terminal again gives the same shell and what it showed, also after a lost connection',
+  async () => {
+    const { viewer, first, task } = await setup()
+    const workspace = await task()
+    const { id } = await open(first.client, workspace.id)
+    const pid = await first.run(id, 'echo "pid=$$"', /pid=(\d+)/)
+    first.client.close()
+    await first.client.closed
 
-  const second = await viewer()
-  const again = await open(second.client, workspace.id, id)
-  expect(again.output).toContain(`pid=${pid}`)
-  expect(await second.run(id, 'echo "again=$$"', /again=(\d+)/)).toBe(pid)
-  // A third client sees the same, and both get what comes now.
-  const third = await viewer()
-  await open(third.client, workspace.id, id)
-  await second.client.request('terminal.write', { id, data: 'echo both\n' })
-  await until(() => expect(third.shown(id)).toMatch(/^both\r?$/m))
-  const other = await task('Other', second.client)
-  await expect(open(second.client, other.id, id)).rejects.toThrow('belongs to another task')
-})
+    const second = await viewer()
+    const again = await open(second.client, workspace.id, id)
+    expect(again.output).toContain(`pid=${pid}`)
+    expect(await second.run(id, 'echo "again=$$"', /again=(\d+)/)).toBe(pid)
+    // A third client sees the same, and both get what comes now.
+    const third = await viewer()
+    await open(third.client, workspace.id, id)
+    await second.client.request('terminal.write', { id, data: 'echo both\n' })
+    await until(() => expect(third.shown(id)).toMatch(/^both\r?$/m))
+    const other = await task('Other', second.client)
+    await expect(open(second.client, other.id, id)).rejects.toThrow('belongs to another task')
+  },
+)
 
-test('a terminal ends when its shell ends, when it is closed, and with the engine', async () => {
+notOnWindowsYet('a terminal ends when its shell ends, when it is closed, and with the engine', async () => {
   const { engine, first, task } = await setup()
   const workspace = await task()
   const ended = await open(first.client, workspace.id)
@@ -119,23 +125,26 @@ test('a terminal ends when its shell ends, when it is closed, and with the engin
   await until(() => expect(alive(lastPid)).toBe(false))
 })
 
-test('a terminal that no client has open ends after a while, and one needs a task with a folder', async () => {
-  const { viewer, first, task } = await setup({ aloneMs: 200 })
-  const workspace = await task()
-  const { id } = await open(first.client, workspace.id)
-  const pid = Number(await first.run(id, 'echo "pid=$$"', /pid=(\d+)/))
-  first.client.close()
-  await until(() => expect(alive(pid)).toBe(false))
+notOnWindowsYet(
+  'a terminal that no client has open ends after a while, and one needs a task with a folder',
+  async () => {
+    const { viewer, first, task } = await setup({ aloneMs: 200 })
+    const workspace = await task()
+    const { id } = await open(first.client, workspace.id)
+    const pid = Number(await first.run(id, 'echo "pid=$$"', /pid=(\d+)/))
+    first.client.close()
+    await until(() => expect(alive(pid)).toBe(false))
 
-  const second = await viewer()
-  await expect(open(second.client, randomUUID())).rejects.toMatchObject({ code: 'not_found' })
-  const gone = await task('Gone', second.client)
-  rmSync(gone.path, { recursive: true, force: true })
-  await expect(open(second.client, gone.id)).rejects.toThrow('The folder of this task is gone')
-  await expect(
-    second.client.request('terminal.open', { id: randomUUID(), workspaceId: gone.id, cols: 1, rows: 24 }),
-  ).rejects.toMatchObject({ code: 'invalid' })
-})
+    const second = await viewer()
+    await expect(open(second.client, randomUUID())).rejects.toMatchObject({ code: 'not_found' })
+    const gone = await task('Gone', second.client)
+    rmSync(gone.path, { recursive: true, force: true })
+    await expect(open(second.client, gone.id)).rejects.toThrow('The folder of this task is gone')
+    await expect(
+      second.client.request('terminal.open', { id: randomUUID(), workspaceId: gone.id, cols: 1, rows: 24 }),
+    ).rejects.toMatchObject({ code: 'invalid' })
+  },
+)
 
 /** A shell that does something of its own on the hangup of a close, and says its number when it is ready. */
 const onHangup = (action: string) => [
@@ -144,16 +153,19 @@ const onHangup = (action: string) => [
   `trap '${action}' HUP; echo "ready $$"; while :; do sleep 0.1; done`,
 ]
 
-test('a closed terminal is reported as closed, also when its shell ends with a code of its own', async () => {
-  // Like zsh, which ends with 1 on a hangup.
-  const { first, task } = await setup({ shell: onHangup('exit 1') })
-  const { id } = await open(first.client, (await task()).id)
-  await until(() => expect(first.shown(id)).toMatch(/ready \d+/))
-  await first.client.request('terminal.close', { id })
-  await until(() => expect(first.exits).toEqual([{ type: 'terminal.exited', id, exitCode: null }]))
-})
+notOnWindowsYet(
+  'a closed terminal is reported as closed, also when its shell ends with a code of its own',
+  async () => {
+    // Like zsh, which ends with 1 on a hangup.
+    const { first, task } = await setup({ shell: onHangup('exit 1') })
+    const { id } = await open(first.client, (await task()).id)
+    await until(() => expect(first.shown(id)).toMatch(/ready \d+/))
+    await first.client.request('terminal.close', { id })
+    await until(() => expect(first.exits).toEqual([{ type: 'terminal.exited', id, exitCode: null }]))
+  },
+)
 
-test('a shell that ignores the hangup is killed, when it is closed and when the engine stops', async () => {
+notOnWindowsYet('a shell that ignores the hangup is killed, when it is closed and when the engine stops', async () => {
   const { engine, first, task } = await setup({ shell: onHangup('') })
   const workspace = await task()
   const closed = await open(first.client, workspace.id)
