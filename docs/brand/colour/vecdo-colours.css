@@ -1,0 +1,39 @@
+:root {
+  /* Vecdo brand colours. The logo, colour and type: guidelines/vecdo-brand-guidelines.pdf */
+  /* brand */
+  --vecdo-glow: #ffb25e;
+  --vecdo-ember: #ff6a2b;
+  --vecdo-deep: #e2391a;
+  /* brand-on-light */
+  --vecdo-on-light-amber: #f28c3c;
+  --vecdo-on-light-burnt: #d9481a;
+  --vecdo-on-light-rust: #b5300f;
+  /* neutral */
+  --vecdo-ink: #0c0c0e;
+  --vecdo-panel: #101012;
+  --vecdo-raised: #17171a;
+  --vecdo-control: #202024;
+  --vecdo-line: #2a2a30;
+  --vecdo-quiet: #8e8e98;
+  --vecdo-soft: #b4b4bd;
+  --vecdo-snow: #ededf0;
+  --vecdo-paper: #f6f5f2;
+  --vecdo-white: #ffffff;
+  /* icon */
+  --vecdo-icon-char: #26211f;
+  --vecdo-icon-coal: #0b0a09;
+  /* status */
+  --vecdo-status-waiting: #f2a33a;
+  --vecdo-status-running: #7fa7f8;
+  --vecdo-status-done: #4cc38a;
+  --vecdo-status-danger: #f2716b;
+  /* tint */
+  --vecdo-tint-ember-6: #1b1210;
+  --vecdo-tint-ember-13: #2c1812;
+  --vecdo-tint-ember-24: #462315;
+  --vecdo-gradient-on-dark: linear-gradient(180deg, #ffb25e 0%, #ff6a2b 50%, #e2391a 100%);
+  --vecdo-gradient-on-light: linear-gradient(180deg, #f28c3c 0%, #d9481a 50%, #b5300f 100%);
+  --vecdo-font-display: "Michroma", "Inter", system-ui, sans-serif;
+  --vecdo-font-text: "Inter", system-ui, sans-serif;
+  --vecdo-font-code: "Geist Mono", ui-monospace, monospace;
+}
