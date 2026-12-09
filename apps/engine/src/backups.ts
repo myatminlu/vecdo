@@ -31,6 +31,8 @@ function gitWith(cwd: string, args: string[], input: string, env: Record<string,
     const command = [...UNGUARDED_GIT, '-C', cwd, ...args]
     const options = { env: { ...process.env, ...env }, maxBuffer: LISTS }
     const child = execFile('git', command, options, (error, stdout) => (error ? reject(error) : resolve(stdout)))
+    // Git may end before it reads, like when it needs nothing: what it answers says how it went.
+    child.stdin?.on('error', () => {})
     child.stdin?.end(input)
   })
 }
