@@ -18,6 +18,7 @@ import {
   CONVERSATION_LOST,
   contextUpdated,
   type DirectServer,
+  guardFor,
   type Permission,
   type SkillSource,
   type TurnInput,
@@ -69,7 +70,11 @@ export class CodexAdapter implements AgentAdapter {
         ...input.direct.map(directSetting),
       ]
       const writable = [...(input.readOnly ? [] : [input.cwd]), ...input.writable, codexHome(input.account)]
-      const command = this.#options.guard(this.#command(settings), writable, codexSettings(input.account))
+      const command = guardFor(this.#options.guard, input)(
+        this.#command(settings),
+        writable,
+        codexSettings(input.account),
+      )
       const hub: Record<string, string> = input.hub ? { [TOKEN_VARIABLE]: input.hub.token } : {}
       server = new AppServer(command, input.cwd, input.account, hub)
       return server

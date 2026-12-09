@@ -85,6 +85,7 @@ export function ProjectHome({
         </div>
         <p className={styles.path} title={[project.path, ...project.repositories].join('\n')}>
           {[project.path, ...project.repositories].map(shortPath).join(' · ')}
+          {project.access === 'full' && ' · Full access'}
           {project.hiddenAt !== null && ' · Hidden from the sidebar'}
         </p>
         <ConnectGit

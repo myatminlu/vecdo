@@ -34,6 +34,7 @@ export const CONSEQUENCES: Partial<Record<Decision['category'], string>> = {
   history: 'It changes the history of git, from which Vecdo undoes.',
   secret: 'The command gets a password or key from the keychain.',
   tool: 'A tool of an MCP server, which may change something.',
+  guard: 'It runs as you, without the data guard, so it can change files anywhere on this Mac.',
 }
 
 /** The first line of a command, for the folded row under what the agent says it does. */

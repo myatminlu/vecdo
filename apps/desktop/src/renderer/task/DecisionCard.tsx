@@ -1,4 +1,4 @@
-import { type DeciderRun, type Decision, PERMISSION } from '@vecdo/protocol'
+import { type DeciderRun, type Decision, FULL_ACCESS, PERMISSION } from '@vecdo/protocol'
 import { useState } from 'react'
 import iconArrowUp from '../assets/icon-arrow-up.svg'
 import iconChevronDown from '../assets/icon-chevron-down.svg'
@@ -72,7 +72,9 @@ export function DecisionCard({
       : look === 'spend'
         ? 'Nothing more is spent before you answer.'
         : look === 'once'
-          ? 'Asked every time, because it can lose data.'
+          ? decision.category === 'guard'
+            ? null
+            : 'Asked every time, because it can lose data.'
           : scope === PERMISSION.always
             ? scopeNote(decision, scope)
             : null
@@ -188,7 +190,7 @@ export function DecisionCard({
               {otherAnswers(decision).map((option) => (
                 <Button
                   key={option.label}
-                  look="ghost"
+                  look={option.label === FULL_ACCESS ? 'secondary' : 'ghost'}
                   title={option.description ?? option.label}
                   onClick={() => onAnswer(option.label)}
                 >

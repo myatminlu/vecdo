@@ -181,6 +181,7 @@ class Connection implements Viewer {
       'branch.switch': (params) => workspaces.switchBranch(params),
       'project.connectGit': ({ id, anyway }) => workspaces.connectGit(id, anyway),
       'project.hide': ({ id, hidden }) => store.hideProject(id, hidden),
+      'project.access': ({ id, access }) => store.setProjectAccess(id, access),
       'project.remove': ({ id }) => workspaces.removeProject(id),
       'workspace.archive': ({ id }) => workspaces.archive(id),
       'workspace.restore': ({ id }) => workspaces.restore(id),

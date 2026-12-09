@@ -320,8 +320,10 @@ export class Runner {
     const log = createWriteStream(join(this.#logDir, `${turn.id}.jsonl`), { mode: 0o600 })
     log.on('error', (error) => console.error(`The log of turn ${turn.id} is incomplete`, error))
     const token = this.#hub.open(turn)
+    // Full access, which the user gave the project: its agent works without the data guard, like in Conductor.
+    const unguarded = this.#store.getProject(task.projectId).access === 'full'
     const input = {
-      ...{ model: params.model, effort: params.effort ?? null, cwd, writable, readOnly: false, key: null },
+      ...{ model: params.model, effort: params.effort ?? null, cwd, writable, readOnly: false, unguarded, key: null },
       ...{ instructions: '', withoutConversation: '', skills: this.#skills.folders(cwd) },
       hub: { url: `${this.#hub.url}/mcp`, token },
       // Like Figma, which lets only certain apps sign in: the CLIs on its list connect themselves.
@@ -698,7 +700,7 @@ export class Runner {
       const workspace = this.#store.getWorkspace(workspaceId)
       const project = this.#store.getProject(workspace.projectId)
       return {
-        instructions: instructions(null, none, checks, workspace.copy ? project.path : null),
+        instructions: instructions(null, none, checks, workspace.copy ? project.path : null, [], project.access),
         notes: null,
         writable: [],
       }
@@ -843,7 +845,8 @@ export class Runner {
     const writable = await this.#workspaces.scratch(workspaceId).catch(() => [])
     const result = await this.#review(turn, running, {
       ...input,
-      ...{ account, model, effort: null, session: null, writable, readOnly: true },
+      // A reviewer only looks, also in a project with Full access: the guard keeps the code closed.
+      ...{ account, model, effort: null, session: null, writable, readOnly: true, unguarded: false },
       ...{ instructions: REVIEW_INSTRUCTIONS, withoutConversation: '' },
       text: reviewRequest(this.#asked(turn), shown, checking),
       attachments: [],
@@ -1017,7 +1020,11 @@ export class Runner {
         running.check = new AbortController()
         let result: CheckResult
         try {
-          result = await runCheck(check.command, path, this.#guard, [path, gitCommonDir(path)], running.check.signal)
+          // With Full access the checks run as the agents do, without the guard, like the tests of Vecdo itself need.
+          const { projectId } = this.#store.getWorkspace(this.#store.getChat(turn.chatId).workspaceId)
+          const guard =
+            this.#store.getProject(projectId).access === 'full' ? (command: string[]) => command : this.#guard
+          result = await runCheck(check.command, path, guard, [path, gitCommonDir(path)], running.check.signal)
         } catch (error) {
           // Like on a computer without the data guard.
           const output = (error as Error).message

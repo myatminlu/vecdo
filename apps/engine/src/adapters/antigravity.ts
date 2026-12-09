@@ -10,6 +10,7 @@ import {
   type CliServer,
   CONVERSATION_LOST,
   contextUpdated,
+  guardFor,
   type SkillSource,
   type TurnInput,
 } from '../adapter.ts'
@@ -89,7 +90,7 @@ export class AntigravityAdapter implements AgentAdapter {
       writeOrRemove(join(folder, 'config', 'skills.json'), skills)
       const command = [...this.#cli(), '--settings', JSON.stringify(SETTINGS), 'acp', '--gemini-dir', folder]
       const writable = [...(input.readOnly ? [] : [input.cwd]), ...input.writable, folder]
-      server = connect(this.#options.guard(command, writable), input.cwd)
+      server = connect(guardFor(this.#options.guard, input)(command, writable), input.cwd)
       return server
     }
     return {

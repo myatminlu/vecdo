@@ -235,6 +235,8 @@ export const DecisionCategory = z.enum([
   'secret',
   'tool',
   'spend',
+  /** A command that the data guard blocked, which would run outside it. */
+  'guard',
 ])
 export type DecisionCategory = z.infer<typeof DecisionCategory>
 
@@ -294,6 +296,17 @@ export const PERMISSION = {
   everything: 'Bypass all permissions in this task',
   no: "Don't allow",
 } as const
+
+/**
+ * The answer to a `guard` decision that gives the project Full access: its agents and checks run without the data guard
+ * and without the usual questions, like in Conductor. Deleting data, rewriting the history of git and spending money are
+ * still asked.
+ */
+export const FULL_ACCESS = 'Full access for this project'
+
+/** How freely the agents of a project work: in the data guard, asking when it blocks something, or with Full access. */
+export const ProjectAccess = z.enum(['guarded', 'full'])
+export type ProjectAccess = z.infer<typeof ProjectAccess>
 
 /** The answer to a `spend` decision that allows nothing. */
 export const DONT_SPEND = "Don't spend"
@@ -885,6 +898,8 @@ export const Project = z.object({
   repositories: z.array(z.string()),
   /** Since when the sidebar leaves it out (`project.hide`). Its tasks go on, and their questions still come. */
   hiddenAt: z.int().nullable(),
+  /** How freely its agents work, see `ProjectAccess`. `guarded` at first. */
+  access: ProjectAccess,
 })
 export type Project = z.infer<typeof Project>
 
@@ -1453,6 +1468,12 @@ export const methods = {
       left: z.array(z.object({ workspaceId: Id, files: z.array(z.string()) })),
     }),
   },
+  /**
+   * How freely the agents of a project work. `full`: like in Conductor, without the data guard and without the usual
+   * questions, also for its checks; deleting data, rewriting git history and spending money are still asked. Reviewers
+   * and the Decider always only look, in the guard. A turn that runs keeps how it started until its next message.
+   */
+  'project.access': { params: z.object({ id: Id, access: ProjectAccess }), result: Project },
   /** Leaves a project out of the sidebar, or shows it again. Its tasks go on, and their questions still come. */
   'project.hide': { params: z.object({ id: Id, hidden: z.boolean() }), result: Project },
   /**

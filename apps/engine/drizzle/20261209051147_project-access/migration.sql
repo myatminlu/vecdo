@@ -1,0 +1,1 @@
+ALTER TABLE `project` ADD `access` text DEFAULT 'guarded' NOT NULL;

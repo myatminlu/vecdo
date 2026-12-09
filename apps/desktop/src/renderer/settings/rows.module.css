@@ -59,6 +59,19 @@
   composes: meta quiet cut from "../type.module.css";
 }
 
+/* A row whose explanation wraps, with room above and below it. */
+.rowWrap {
+  composes: row;
+  padding-top: 10px;
+  padding-bottom: 10px;
+}
+
+/* A whole explanation, which wraps. */
+.detailWrap {
+  composes: meta quiet from "../type.module.css";
+  overflow-wrap: anywhere;
+}
+
 .detailCode {
   composes: detail;
   font-family: var(--font-code);

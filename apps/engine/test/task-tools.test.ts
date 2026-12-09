@@ -1,8 +1,8 @@
 import { execFileSync } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
-import { rmSync, writeFileSync } from 'node:fs'
+import { existsSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { basename, dirname, join } from 'node:path'
-import { type ChatEvent, PERMISSION } from '@vecdo/protocol'
+import { type ChatEvent, FULL_ACCESS, PERMISSION } from '@vecdo/protocol'
 import { expect, onTestFinished, test, vi } from 'vitest'
 import { echoAdapter } from '../src/adapters/echo.ts'
 import { startEngine } from '../src/engine.ts'
@@ -334,4 +334,62 @@ test('an agent clones a repository next to the folder of this project, after the
   expect((await client.request('project.list', {})).map(({ path }) => path)).toContain(
     join(into, basename(project.path)),
   )
+})
+
+test('a command that the data guard blocks runs outside it once, or with Full access for the whole project', async () => {
+  const { client, project, task, answerIn } = await setup()
+  const here = await task('Simulator')
+  const run = (command: string, why = 'The simulator is outside the guard') =>
+    tool('run_outside_guard', { command, why })
+
+  // Once: it runs in the folder of the task, as the user, and the project stays guarded.
+  const start = here.say(run('pwd; echo booted; exit 3'))
+  const asked = await answerIn(here.chat.id, PERMISSION.once)
+  const once = await start
+  expect(asked).toMatchObject({
+    category: 'guard',
+    title: 'Run outside the data guard',
+    detail: 'pwd; echo booted; exit 3',
+    about: 'The simulator is outside the guard',
+  })
+  expect(asked.options.map(({ label }) => label)).toEqual([PERMISSION.once, FULL_ACCESS, PERMISSION.no])
+  expect(once).toContain('It ended with exit code 3.')
+  expect(once).toContain(realpathSync(here.workspace.path))
+  expect(once).toContain('booted')
+  expect((await client.request('project.list', {}))[0]?.access).toBe('guarded')
+
+  // Refused: nothing runs, and the agent hears not to get around it.
+  const marker = join(here.workspace.path, 'ran.txt')
+  const refusing = here.say(run(`touch ${marker}`))
+  await answerIn(here.chat.id, 'Not now, use the guard')
+  expect(await refusing).toContain('The user did not let this run outside the data guard. They said: Not now')
+  expect(existsSync(marker)).toBe(false)
+
+  // Full access: it runs, the project keeps it, and the next one asks nothing.
+  const full = here.say(run('echo first'))
+  await answerIn(here.chat.id, FULL_ACCESS)
+  expect(await full).toContain(`The user gave ${project.name} Full access`)
+  expect((await client.request('project.list', {}))[0]?.access).toBe('full')
+  expect(await here.say(run('echo second'))).toContain('second')
+  const guardQuestions = (await client.request('decision.list', {})).filter(({ category }) => category === 'guard')
+  expect(guardQuestions).toHaveLength(3)
+})
+
+test('with Full access the usual questions are answered by themselves, but deleting and history are still asked', async () => {
+  const { client, project, task, answerIn } = await setup()
+  await client.request('project.access', { id: project.id, access: 'full' })
+  const here = await task('Release')
+  expect(await here.say('run git push origin main — Pushes the release')).toContain('I would run it now: git push')
+  const notices = here.events.flatMap(({ event }) => (event.type === 'notice' ? [event.text] : []))
+  expect(notices).toContain('Full access, so nobody was asked: git push origin main')
+  // Rewriting the history of git is still asked.
+  const rewriting = here.say('run git branch -D old-work — Deletes an old branch')
+  const asked = await answerIn(here.chat.id, PERMISSION.no)
+  expect(asked.category).toBe('history')
+  expect(await rewriting).toContain('The user did not allow this')
+  // Back to the guard, it asks again.
+  await client.request('project.access', { id: project.id, access: 'guarded' })
+  const pushing = here.say('run git push origin main — Pushes the release')
+  expect((await answerIn(here.chat.id, PERMISSION.once)).category).toBe('push')
+  await pushing
 })

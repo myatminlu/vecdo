@@ -71,6 +71,7 @@ test('projects come newest first, and those of the last week or added already ar
     createdAt: 0,
     repositories: [],
     hiddenAt: null,
+    access: 'guarded',
   })
   expect(withNotes[0]).toMatchObject({ name: 'notes', git: false, use: true, added: true, lastUsedAt: null })
   const again = withPicked(withNotes, {
@@ -80,6 +81,7 @@ test('projects come newest first, and those of the last week or added already ar
     createdAt: 0,
     repositories: [],
     hiddenAt: null,
+    access: 'guarded',
   })
   expect(again).toHaveLength(4)
   expect(shortPath('/Users/me/Code/shop', '/Users/me')).toBe('~/Code/shop')

@@ -35,6 +35,7 @@ import {
   CONVERSATION_LOST,
   contextUpdated,
   type DirectServer,
+  guardFor,
   type SkillSource,
   type TurnInput,
 } from '../adapter.ts'
@@ -121,10 +122,13 @@ export class ClaudeAdapter implements AgentAdapter {
       // The default login also has files next to its folder, and Claude replaces them all the time.
       if (!input.account.home) writable.push(join(homedir(), '.claude.json*'))
       const hub = input.hub ? { [TOKEN_VARIABLE]: input.hub.token, MCP_TOOL_TIMEOUT: String(TOOL_TIMEOUT_MS) } : {}
-      process = new AgentProcess(this.#options.guard(command, writable, claudeSettings(input.account)), {
-        cwd: input.cwd,
-        env: { ...env(input.account), ...hub },
-      })
+      process = new AgentProcess(
+        guardFor(this.#options.guard, input)(command, writable, claudeSettings(input.account)),
+        {
+          cwd: input.cwd,
+          env: { ...env(input.account), ...hub },
+        },
+      )
       if (input.key) process.send(COST_SO_FAR) // a conversation also counts what it has cost before
       // With an id the CLI says what becomes of a message. So it shows early whether it does that.
       const text = known ? input.text : input.withoutConversation + input.text

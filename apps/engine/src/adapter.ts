@@ -1,4 +1,5 @@
 import type { Account, AccountInfo, AgentEvent, Decision, Effort } from '@vecdo/protocol'
+import type { Guard } from './guard.ts'
 import type { SkillFolders } from './skills.ts'
 
 export type Question = Pick<Decision, 'title' | 'detail' | 'options' | 'multiple'>
@@ -45,6 +46,11 @@ export interface TurnInput {
   writable: string[]
   /** It may only look, like a reviewer: the guard keeps `cwd` closed. Its CLI's own folders stay open. */
   readOnly: boolean
+  /**
+   * The project has Full access, as the user chose: the agent runs without the data guard. Never for one that may only
+   * look, like a reviewer or the Decider.
+   */
+  unguarded?: boolean
   /** The folders with skills. Each adapter shows them to its CLI in its own way. */
   skills: SkillFolders
   /** The MCP server of the engine, with the key for this turn. The key has to stay out of the arguments of a command. */
@@ -145,4 +151,9 @@ export interface AgentAdapter {
   check(account: Account, keyCommand: string | null): Promise<AccountInfo>
   /** Runs the sign-in of the CLI, which opens the browser. Ends when the user is done. */
   login(account: Account): Promise<void>
+}
+
+/** The data guard for a turn: none for an agent of a project with Full access, but always for one that only looks. */
+export function guardFor(guard: Guard, input: Pick<TurnInput, 'unguarded' | 'readOnly'>): Guard {
+  return input.unguarded && !input.readOnly ? (command) => command : guard
 }

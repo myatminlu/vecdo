@@ -5,6 +5,7 @@ import {
   type DecisionOption,
   DONT_SPEND,
   dollars,
+  FULL_ACCESS,
   PERMISSION,
   RequestError,
   type Turn,
@@ -166,6 +167,30 @@ export class Decisions {
     return this.#allow(turn, { category: 'tool', title, detail, about: null }, null, isSame, '', extra)
   }
 
+  /**
+   * Asks before a command that the data guard blocked runs outside it: once, or with Full access for the whole project
+   * from now on. Only the user answers it, like every permission, never the Decider or the time.
+   */
+  async outsideGuard(turn: Turn, command: string, why: string): Promise<'once' | 'full' | { refused: string }> {
+    const project = this.#store.getProject(this.#store.projectOf(turn.chatId))
+    const options: DecisionOption[] = [
+      { label: PERMISSION.once, description: 'Only this command runs outside the guard, as you.' },
+      {
+        label: FULL_ACCESS,
+        description: `Every agent of ${project.name} works without the data guard and without the usual questions, like in Conductor. Deleting data, rewriting the history of git and spending money are still asked. You can change it in the settings of the project.`,
+      },
+      { label: PERMISSION.no, description: null },
+    ]
+    const decision = { category: 'guard' as const, title: 'Run outside the data guard', detail: command, about: why }
+    const answer = await this.#wait(turn, { ...decision, options, multiple: false })
+    if (answer === PERMISSION.once) return 'once'
+    if (answer === FULL_ACCESS) return 'full'
+    const words = answer === PERMISSION.no ? '' : ` They said: ${answer}`
+    return {
+      refused: `The user did not let this run outside the data guard.${words} Do not reach the same in another way, like by skipping or weakening tests.`,
+    }
+  }
+
   /** Whether the user wants to be asked about this. Deleting and spending money are always asked. */
   #asks(concern: Concern): boolean {
     const { askBefore } = this.#store.getSettings()
@@ -191,6 +216,13 @@ export class Decisions {
     const before = this.#store.listDecisions({ status: 'answered', chatId: turn.chatId })
     if (before.some((d) => isSame(d) && d.answer === PERMISSION.forTask)) return { allowed: true }
     const { category, title } = decision
+    // A project with Full access works like in Conductor: only what can lose data is still asked, and money has its own
+    // question, as the owner decided on 2026-12-09.
+    if (!ALWAYS_ASKED.has(category) && this.#store.getProject(this.#store.projectOf(turn.chatId)).access === 'full') {
+      const what = category === 'tool' ? title : (decision.detail ?? title)
+      this.#store.append(turn, { type: 'notice', text: `Full access, so nobody was asked: ${what}` })
+      return { allowed: true }
+    }
     // The user bypassed all permissions in this task: only what can lose data is still asked, and money has its own
     // question. Also the answer of older versions, which said "Allow everything in this task".
     if (!ALWAYS_ASKED.has(category) && before.some((d) => d.answer && BYPASS_ANSWERS.has(d.answer))) {
