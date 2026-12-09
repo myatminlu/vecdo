@@ -580,7 +580,8 @@ export class Runner {
     const title: Titling = { chatId: turn.chatId, run: null, done: Promise.resolve() }
     const answer = when === 'ended' && now.result ? withoutSecrets(now.result) : null
     const ask = async () => {
-      const text = await this.#answer(title, {
+      const used = { turnId: turn.id, accountId: account.id, model: now.model, kind: 'title' as const }
+      const text = await this.#answer(title, used, {
         ...input,
         ...{ account, model: now.model, effort: low ? 'low' : null, key: null, session: null },
         ...{ writable: [], readOnly: true, hub: null, log: () => {} },
@@ -600,13 +601,21 @@ export class Runner {
     this.#titling.add(title)
   }
 
-  /** Runs an agent that only answers, and gives its words. `null` when it did not finish in time. */
-  async #answer(job: { run: AgentRun | null }, input: TurnInput): Promise<string | null> {
+  /**
+   * Runs an agent that only answers, and gives its words. `null` when it did not finish in time. What it used counts for
+   * the turn it answers about.
+   */
+  async #answer(
+    job: { run: AgentRun | null },
+    used: { turnId: string; accountId: string; model: string; kind: 'title' },
+    input: TurnInput,
+  ): Promise<string | null> {
     let text = ''
     const timer = setTimeout(() => job.run?.stop(), TITLE_MS)
     try {
       job.run = this.#adapters[input.account.family].run(input)
       for await (const event of job.run.events) {
+        if (event.type === 'usage') this.#store.recordUsage({ ...used, ...event })
         if (event.type === 'text.delta') text += event.text
         if (event.type === 'turn.finished') return text
         if (event.type === 'turn.failed') return null
@@ -954,6 +963,9 @@ export class Runner {
         if (event.type === 'text.delta') text += event.text
         // A key only reviews its own work, so the cost belongs to the account of the turn.
         if (event.type === 'cost') this.#store.append(turn, event)
+        if (event.type === 'usage') {
+          this.#store.recordUsage({ turnId: turn.id, accountId: id, model: input.model, kind: 'review', ...event })
+        }
         if (event.type === 'turn.finished') failed = null
         if (event.type === 'turn.failed') failed = event.message
         if (event.type === 'turn.finished' || event.type === 'turn.failed') break
@@ -1173,6 +1185,11 @@ export class Runner {
           const message = running.messages.find(({ id }) => id === event.id)
           if (!message || message.read) continue // the CLI says it more than once, or it is not one of ours
           message.read = true
+        }
+        if (event.type === 'usage') {
+          // Kept for the usage, not part of the chat.
+          this.#store.recordUsage({ turnId: turn.id, accountId: id, model: input.model, kind: 'turn', ...event })
+          continue
         }
         if (event.type === 'tool.started' && (event.kind === 'command' || event.kind === 'other')) busy.add(event.id)
         if (event.type === 'tool.finished') busy.delete(event.id)

@@ -48,3 +48,24 @@ export function forgetAddress(tab: string): void {
     localStorage.setItem(KEY, JSON.stringify(kept))
   } catch {}
 }
+
+/** What the user said to the offer to bring in their sign-ins: Not now, or that they brought some in. */
+const OFFER = 'vecdo.browser.importOffer'
+
+/**
+ * Whether the browser offers to bring in the sign-ins of the user's own browser, like Claude's "Stay signed in to your
+ * sites": until the user says Not now or brings some in. The ··· menu of the browser always has it.
+ */
+export function offersImport(): boolean {
+  try {
+    return localStorage.getItem(OFFER) === null
+  } catch {
+    return false
+  }
+}
+
+export function answerImportOffer(answer: 'not now' | 'brought in', now = Date.now()): void {
+  try {
+    localStorage.setItem(OFFER, JSON.stringify({ answer, at: now }))
+  } catch {}
+}
