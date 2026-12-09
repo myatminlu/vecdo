@@ -24,7 +24,8 @@ export function ConnectGit({
   const [busy, setBusy] = useState(false)
   const [left, setLeft] = useState<{ workspaceId: string; files: string[] }[]>([])
   const [problem, setProblem] = useState<string | null>(null)
-  if (project.git) return null
+  // This computer is no folder of the user: it never gets git.
+  if (project.git || project.computer) return null
 
   const connect = (anyway: boolean) => {
     setBusy(true)

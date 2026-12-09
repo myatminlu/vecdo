@@ -1,11 +1,10 @@
 import type { FoundMessage } from '@vecdo/protocol'
 import { type KeyboardEvent, useEffect, useRef, useState } from 'react'
 import iconChat from '../assets/icon-chat.svg'
-import iconFolder from '../assets/icon-folder.svg'
 import iconInbox from '../assets/icon-inbox.svg'
 import iconRepository from '../assets/icon-repository.svg'
 import iconSearch from '../assets/icon-search.svg'
-import { Icon } from '../parts/parts.tsx'
+import { Icon, projectIcon } from '../parts/parts.tsx'
 import type { Task } from '../shell/plan.ts'
 import type { EngineData, EngineState } from '../state/engine-state.ts'
 import { marked, type SearchRow, searchSections, searchWords } from './plan.ts'
@@ -92,7 +91,8 @@ export function SearchBox({
 
   const iconOf = (row: SearchRow) => {
     if (row.kind === 'project') {
-      return data.projects.find((project) => project.id === row.projectId)?.git === false ? iconFolder : iconRepository
+      const project = data.projects.find(({ id }) => id === row.projectId)
+      return project ? projectIcon(project) : iconRepository
     }
     return row.decided ? iconInbox : iconChat
   }
