@@ -165,6 +165,19 @@ export const AgentEvent = z.discriminatedUnion('type', [
 export type AgentEvent = z.infer<typeof AgentEvent>
 
 /**
+ * Something new that a watcher found, which starts a run, as the owner decided on 2026-12-09 (1B). Its words come from
+ * outside, like the title of an issue, so agents get them as information, never as instructions.
+ */
+export const News = z.object({
+  /** What it is, the same each time it is found, like "run:123" or "src/app.ts". */
+  key: z.string(),
+  title: z.string(),
+  url: z.string().nullable(),
+  at: z.int(),
+})
+export type News = z.infer<typeof News>
+
+/**
  * One thing that the engine verifies before it merges what the Decider decided to merge: `checks`, Vecdo's own checks of
  * the task; `review`, a review of all that the pull request brings into the main branch; `github`, the checks of the
  * pull request on GitHub; `local`, the CI of the project on this computer, only when the one on GitHub could not run;
@@ -224,6 +237,8 @@ export const TurnEvent = z.discriminatedUnion('type', [
     byVecdo: z.boolean().optional(),
     /** The words of this automation of the user, which Vecdo sent at one of its times or at "Run now". */
     automationId: Id.optional(),
+    /** What happened that started this run of an automation, like a check that failed. */
+    news: z.array(News).optional(),
     /** So that the chat shows which lines the message is about. */
     about: About.nullable().optional(),
     /** The files that came with the message. */
@@ -1207,8 +1222,37 @@ export const AutomationRun = z.object({
   chatId: Id.nullable(),
   /** When it started, or was skipped: later than `dueAt` when the computer slept or the engine did not run then. */
   createdAt: z.int(),
+  /** What started a run of an automation that waits for something to happen, like "Check “test” failed on main". */
+  news: z.array(News),
 })
 export type AutomationRun = z.infer<typeof AutomationRun>
+
+/** What happens in GitHub that an automation can wait for. */
+export const GithubEvent = z.enum(['checkFailed', 'reviewRequested', 'myPullRequests', 'issueLabeled', 'issueOpened'])
+export type GithubEvent = z.infer<typeof GithubEvent>
+
+/**
+ * What starts the runs of an automation, as the owner decided on 2026-12-09 (1B): its times, or something that happens,
+ * which the engine looks for every 15 minutes while the computer is awake, without an agent: in GitHub through its CLI,
+ * in the repository of the project, or in a folder. A run starts only when there is something new, with all of it.
+ */
+export const AutomationTrigger = z.discriminatedUnion('kind', [
+  z.object({ kind: z.literal('schedule') }),
+  z.object({
+    kind: z.literal('github'),
+    event: GithubEvent,
+    /** `checkFailed`: the branch, `null` for the main branch. */
+    branch: z.string().min(1).max(255).nullable(),
+    /** `issueLabeled`: the label. */
+    label: z.string().min(1).max(100).nullable(),
+  }),
+  z.object({
+    kind: z.literal('folder'),
+    /** The folder whose files are watched, also those in its folders. `null`: the folder of the project. */
+    path: z.string().min(1).nullable(),
+  }),
+])
+export type AutomationTrigger = z.infer<typeof AutomationTrigger>
 
 /**
  * What the runs of an automation may do, as the owner decided on 2026-12-09 (2A). `report`: only read; tools and commands
@@ -1230,7 +1274,9 @@ export const Automation = z.object({
   name: z.string(),
   /** What each run is asked to do. */
   prompt: z.string(),
+  /** Its times, when its trigger is `schedule`. */
   schedule: Schedule,
+  trigger: AutomationTrigger,
   mode: AutomationMode,
   /** The branch each run starts from, as in `workspace.create`. `null`: the branch the project is on. */
   from: z.string().nullable(),
@@ -2458,6 +2504,8 @@ export const methods = {
       name: Name,
       prompt: z.string().trim().min(1).max(100_000),
       schedule: Schedule,
+      /** Its times when not given. */
+      trigger: AutomationTrigger.optional(),
       /** `ask` when not given. */
       mode: AutomationMode.optional(),
       from: BranchName.nullable().optional(),

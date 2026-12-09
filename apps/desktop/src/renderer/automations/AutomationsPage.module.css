@@ -239,6 +239,11 @@
   flex: 1;
 }
 
+/* What started a run, after the name of its automation. */
+.news {
+  color: var(--text-quiet);
+}
+
 /* A run that found nothing new, which Vecdo put away. */
 .whatQuiet {
   composes: what;
