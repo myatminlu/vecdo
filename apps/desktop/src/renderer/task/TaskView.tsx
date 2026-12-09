@@ -55,7 +55,7 @@ import { familyLines, plansOf, splitsOf, withFamily } from './family.ts'
 import { TaskPlaces } from './places.tsx'
 import { TasksTool } from './TasksTool.tsx'
 import styles from './TaskView.module.css'
-import { filesVersion, lastChecks, transcript } from './transcript.ts'
+import { filesVersion, jobsOf, lastChecks, transcript } from './transcript.ts'
 
 const messageOf = (error: unknown) => (error instanceof Error ? error.message : String(error))
 
@@ -110,6 +110,7 @@ export function TaskView({
   const mentions = useMentions(client, task.workspace.projectId, task.workspace.id, data.settings?.skillsOff)
   const { events, problem: readProblem } = useChatEvents(state, chat.id)
   const blocks = useMemo(() => transcript(events), [events])
+  const jobs = useMemo(() => jobsOf(events), [events])
   const version = useMemo(() => filesVersion(events), [events])
   // What is typed and not sent yet stays with the chat, also when another one is shown or its tab is closed.
   const [text, setText] = useDraft(`chat:${chat.id}`)
@@ -497,6 +498,8 @@ export function TaskView({
                       ? { since: chat.lastTurn.createdAt, waiting: ownDecisions.length > 0, colour: workingColour }
                       : null
                   }
+                  jobs={chat.lastTurn?.status === 'running' ? jobs : null}
+                  onStop={stop}
                   folder={task.workspace.path}
                   onContinue={goOn}
                   onRun={runInTerminal}

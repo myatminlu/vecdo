@@ -325,10 +325,10 @@ test('what agents learn is there for later tasks, also when they work at the sam
     learns('# Learned\n- Tests need Docker.\n  Start it first.\n- The port is 3001.\n'),
   )
   expect(noticesIn(events)).toEqual([
-    'Remembered for this project:\n- Tests need Docker. Start it first.\n- The port is 3001.',
+    'Remembered 2 things for this project:\n- Tests need Docker. Start it first.\n- The port is 3001.',
   ])
   expect(noticesIn((await two.say('b', learns('- The port is 3001.\n* Use pnpm.'))).events)).toEqual([
-    'Remembered for this project:\n- Use pnpm.',
+    'Remembered one thing for this project:\n- Use pnpm.',
   ])
   expect(noticesIn((await two.say('c')).events)).toEqual([])
   const memory = (await notes({ projectId: project.id }))['memory.md'] ?? ''
@@ -423,7 +423,7 @@ test('every final answer ends with where the task stands, as a status block, whi
   expect(readStatus(example)?.map(({ kind }) => kind)).toEqual(['done', 'left', 'decide'])
   for (const kind of STATUS_KINDS) expect(instructions).toContain(`- ${kind}: `)
   expect(instructions).toContain('in the language the user writes in')
-  expect(instructions).toContain('never write that you are waiting for something')
+  expect(instructions).toContain('never promise to report later on something that does not wake you')
   // Before the rules of the user, which come last and win.
   expect(instructions.indexOf('# The end of your answer')).toBeLessThan(instructions.indexOf('# Rules of the user'))
 })
