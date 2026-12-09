@@ -88,3 +88,54 @@ export function feedOf({
     ],
   }
 }
+
+/** How often Vecdo looks for a new version by itself, after it looked when it started. */
+export const CHECK_EVERY_MS = 4 * 60 * 60 * 1000
+
+/** Where the app is with new versions of itself. */
+export type UpdateState =
+  /** It cannot update itself: built on this computer, or on a system that has no updates yet. */
+  | { kind: 'unsupported'; why: 'built-here' | 'system' }
+  /** It cannot replace itself where it is, like in the .dmg or in Downloads. */
+  | { kind: 'elsewhere' }
+  | { kind: 'idle' }
+  | { kind: 'checking' }
+  | { kind: 'downloading' }
+  /** Downloaded and checked: it installs when the app restarts. */
+  | { kind: 'ready'; version: string }
+  | { kind: 'failed'; message: string }
+
+/** What the window knows about the updates of Vecdo. */
+export interface UpdateStatus {
+  /** The version that runs. */
+  version: string
+  /** Whether Vecdo looks for new versions by itself. Off, it only looks when the user asks. */
+  auto: boolean
+  /** When it last looked, `null` before. */
+  checkedAt: number | null
+  state: UpdateState
+  /** The version before, on the first start after an update, until the user closes the note. */
+  updatedFrom: string | null
+  /** How many tasks a restart waits for, after "When they are done". `null`: it waits for none. */
+  waitingFor: number | null
+}
+
+/**
+ * When the app restarts into the new version, or moves itself to Applications. `ask`: only when the engine runs no task,
+ * else it says how many it runs. `now`: also then, and the tasks go on after the restart. `idle`: when they are done.
+ */
+export type RestartWhen = 'ask' | 'now' | 'idle'
+
+/** The version in the name of a release, like "Vecdo 0.2.0", which Squirrel.Mac gives when the update is ready. */
+export const versionInName = (name: string) => name.match(/\d+\.\d+\.\d+/)?.[0] ?? null
+
+/** Whether `version` comes after `than`, number by number, like 0.10.0 after 0.9.0. */
+export function isNewer(version: string, than: string): boolean {
+  const a = version.split('.').map(Number)
+  const b = than.split('.').map(Number)
+  for (let i = 0; i < Math.max(a.length, b.length); i++) {
+    const difference = (a[i] ?? 0) - (b[i] ?? 0)
+    if (difference !== 0) return difference > 0
+  }
+  return false
+}
