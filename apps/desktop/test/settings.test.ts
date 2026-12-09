@@ -169,7 +169,7 @@ test('a command line splits like in a shell, and a header into its name and valu
 test('a server says if it is connected, and how many tools it has and how many ask first', () => {
   const server = (fields: Partial<McpServer>): McpServer => ({
     ...{ id: 'm', name: 'notes', command: ['node', 'notes.js'], url: null, headers: [], env: [], status: 'connected' },
-    ...{ trusted: false, folders: [], error: null, createdAt: 0, tools: [] },
+    ...{ trusted: false, folders: [], error: null, createdAt: 0, tools: [], logins: [] },
     ...fields,
   })
   const tools = [

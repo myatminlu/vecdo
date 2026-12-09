@@ -153,7 +153,7 @@ ${bold('vecdo')}: run coding agents on all your accounts
   vecdo mcp add <name> -- <command>       a server that is a program, like: vecdo mcp add browser -- npx -y chrome-devtools-mcp@latest
   vecdo mcp add <name> --url <address>    a server elsewhere. With --header "Name: value" for a key, kept in the keychain
   vecdo mcp import [name...]              bring in the servers of Claude Code, Codex and Antigravity. Without names those for all projects
-  vecdo mcp login <name>                  sign in to a server in the browser, once for all agents and accounts
+  vecdo mcp login <name>                  sign in to a server in the browser, once for all agents and accounts. Figma: each login that has not
   vecdo mcp trust <name> [off]            believe what it says about its tools: those it marks as reading run without asking
   vecdo mcp folders <name> [folder...]    where a program may change files besides its own folder. None: nowhere else
   vecdo mcp remove <name>
@@ -584,7 +584,11 @@ const commands: Record<string, (client: EngineClient, args: string[]) => Promise
 
   async mcp(client, [action, name, ...command]) {
     if (!action) {
-      for (const line of describeServers(await client.request('mcp.list', {}))) console.log(line)
+      const [servers, accounts] = await Promise.all([
+        client.request('mcp.list', {}),
+        client.request('account.list', {}),
+      ])
+      for (const line of describeServers(servers, accounts)) console.log(line)
       return
     }
     if (action === 'add') return addServer(client, name, command)
@@ -624,9 +628,14 @@ const commands: Record<string, (client: EngineClient, args: string[]) => Promise
       )
     }
     if (action === 'login') {
-      console.log(`Your browser opens the sign-in page of ${bold(server.name)}.`)
+      const accounts = await client.request('account.list', {})
+      console.log(
+        server.status === 'direct'
+          ? `Your browser opens ${bold(server.name)} for each login that is not signed in to it yet, one after the other. Each signs in by itself.`
+          : `Your browser opens the sign-in page of ${bold(server.name)}.`,
+      )
       const signedIn = await client.request('mcp.login', { id: server.id })
-      for (const line of describeServers([signedIn])) console.log(line)
+      for (const line of describeServers([signedIn], accounts)) console.log(line)
       return
     }
     throw new Error(`Unknown: mcp ${action}`)

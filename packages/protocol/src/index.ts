@@ -1390,6 +1390,22 @@ export const FoundMcpServer = z.object({
 })
 export type FoundMcpServer = z.infer<typeof FoundMcpServer>
 
+/**
+ * A login and its own sign-in to a server that the CLIs connect to themselves, like Figma. Its CLI keeps the sign-in, and
+ * says whether there is one; Vecdo never sees it.
+ */
+export const McpLogin = z.object({
+  accountId: Id,
+  /**
+   * `signedIn`, `signedOut`: as the CLI said at `checkedAt`. `unknown`: not asked yet, or the CLI could not tell, like
+   * without the network. `signingIn`: its sign-in is open in the browser now. `unsupported`: the server does not let this
+   * CLI in, like Figma and Antigravity.
+   */
+  state: z.enum(['signedIn', 'signedOut', 'unknown', 'signingIn', 'unsupported']),
+  checkedAt: z.int().nullable(),
+})
+export type McpLogin = z.infer<typeof McpLogin>
+
 export const McpName = z
   .string()
   .regex(/^[a-z0-9][a-z0-9-]{0,29}$/, 'Use small letters, digits and hyphens, at most 30')
@@ -1427,6 +1443,11 @@ export const McpServer = z.object({
   status: z.enum(['connected', 'login', 'failed', 'waiting', 'direct']),
   error: z.string().nullable(),
   tools: z.array(McpTool),
+  /**
+   * For a server with the status `direct`: each login and whether it is signed in to the server, as its CLI says. Empty
+   * for the others, which the engine signs in to once for every login.
+   */
+  logins: z.array(McpLogin),
   createdAt: z.int(),
 })
 export type McpServer = z.infer<typeof McpServer>
@@ -2017,8 +2038,22 @@ export const methods = {
     }),
     result: z.array(McpServer),
   },
-  /** Opens the sign-in page of the server in the browser and answers when the user is done. */
-  'mcp.login': { params: z.object({ id: Id }), result: McpServer },
+  /**
+   * Opens the sign-in page of the server in the browser and answers when the user is done. For a server that the CLIs
+   * connect to themselves, like Figma: the sign-in of the login `accountId`, or else of each login that is not signed in
+   * yet, one after the other. `logins` of the server says which one signs in now.
+   */
+  'mcp.login': { params: z.object({ id: Id, accountId: Id.optional() }), result: McpServer },
+  /**
+   * Stops waiting for the sign-in that is open in the browser, for a server that the CLIs connect to themselves. With
+   * `all`, the logins after it do not sign in either; without it, the next one signs in.
+   */
+  'mcp.stopLogin': { params: z.object({ id: Id, all: z.boolean() }), result: z.object({}) },
+  /**
+   * Asks the CLI of each login again whether it is signed in to a server that the CLIs connect to themselves, like Figma.
+   * Answers when all have answered.
+   */
+  'mcp.check': { params: z.object({ id: Id }), result: McpServer },
   'mcp.remove': { params: z.object({ id: Id }), result: z.object({}) },
   /** Whether to believe what a server says about its tools. */
   'mcp.trust': { params: z.object({ id: Id, trusted: z.boolean() }), result: McpServer },
