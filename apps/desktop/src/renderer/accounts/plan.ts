@@ -1,4 +1,13 @@
-import { type Account, type Chat, type Family, LOW_LEFT, percentLeft, runsOutAt } from '@vecdo/protocol'
+import {
+  type Account,
+  type Chat,
+  type Family,
+  type LimitWindow,
+  LOW_LEFT,
+  loginChanged,
+  percentLeft,
+  runsOutAt,
+} from '@vecdo/protocol'
 import { budgetRow, clock } from '../composer/limits.ts'
 
 // What the Accounts page shows, without React, so that tests can check it.
@@ -29,10 +38,34 @@ export function groupsOf(accounts: Account[]): Group[] {
  */
 export function isLow(account: Account, model: string | null, now = Date.now()): boolean {
   if (account.kind === 'key') return budgetRow(account, now).low
-  const limits = (account.info?.limits ?? []).filter(
-    (w) => w.model === null || model?.toLowerCase().includes(w.model.toLowerCase()),
-  )
+  const limits = (account.info?.limits ?? []).filter((w) => countsFor(w, model))
   return percentLeft(limits, model, now) <= LOW_LEFT || limits.some((w) => runsOutAt(w, now) !== null)
+}
+
+/** Whether a limit counts for a model: one of every model, or one of that model only, like "Week · Fable". */
+const countsFor = (window: LimitWindow, model: string | null) =>
+  window.model === null || (model?.toLowerCase().includes(window.model.toLowerCase()) ?? false)
+
+/**
+ * When what is left of an account for a model comes back, after its percent in the account picker: the reset of the
+ * limit that runs out first, the one with the least left, like "9:00 pm" today and "Thu 9:00 am" on another day. Of two
+ * as full, the one that resets later, after which both have. For a key, the day its budget starts again. "—" while
+ * nothing of it is used, or when the CLI has not said when it resets; `null` for a login that cannot be used now, whose
+ * row says why instead.
+ */
+export function resetOf(account: Account, model: string | null, now = Date.now()): string | null {
+  if (account.kind === 'key') {
+    if (account.spent <= 0) return '—'
+    const next = new Date(now)
+    next.setMonth(next.getMonth() + 1, 1)
+    return next.toLocaleDateString('en-US', { month: 'short', day: 'numeric' })
+  }
+  if (!account.info?.signedIn || loginChanged(account)) return null
+  const first = account.info.limits
+    .filter((w) => countsFor(w, model) && (w.resetsAt === null || w.resetsAt > now))
+    .toSorted((a, b) => b.usedPercent - a.usedPercent || (b.resetsAt ?? 0) - (a.resetsAt ?? 0))[0]
+  if (!first || first.usedPercent <= 0 || first.resetsAt === null) return '—'
+  return clock(first.resetsAt, now)
 }
 
 /** Account line: one account with what is left now, this week, and how many tasks it works on. */
