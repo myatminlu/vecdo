@@ -454,7 +454,7 @@ function AddServer({ state, onDone }: { state: EngineState; onDone: () => void }
         <span className={styles.label}>Name</span>
         <input
           className={styles.input}
-          placeholder="browser"
+          placeholder={way === 'google' ? GOOGLE[google].name : 'browser'}
           value={name}
           // biome-ignore lint/a11y/noAutofocus: the form opens to be filled in
           autoFocus
