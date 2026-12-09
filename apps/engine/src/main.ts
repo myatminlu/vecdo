@@ -30,10 +30,17 @@ const service = hostService({
   ),
   log: join(dataDir, 'engine.log'),
 })
+/** Where the Figma app is when it is installed: on a Mac for everyone or only for this user, on Windows for this user. */
+const FIGMA_APPS =
+  process.platform === 'darwin'
+    ? ['/Applications/Figma.app', join(homedir(), 'Applications', 'Figma.app')]
+    : process.platform === 'win32' && process.env.LOCALAPPDATA
+      ? [join(process.env.LOCALAPPDATA, 'Figma', 'Figma.exe')]
+      : []
 // The same folder that Codex reads itself, and that `npx skills` fills.
 const engine = await startEngine(dataDir, adapters, {
   userSkills: join(homedir(), '.agents', 'skills'),
-  figmaApp: () => process.platform === 'darwin' && existsSync('/Applications/Figma.app'),
+  figmaApp: () => FIGMA_APPS.some((path) => existsSync(path)),
   guard,
   defaultLogins: true,
   titles: true,

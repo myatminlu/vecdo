@@ -336,6 +336,7 @@ class Connection implements Viewer {
       'mcp.folders': ({ id, folders }) => mcp.folders(id, folders),
       'mcp.remove': async ({ id }) => {
         await mcp.remove(id)
+        automations.serverRemoved(id)
         return {}
       },
       'decision.list': (params) => store.listDecisions(params),
