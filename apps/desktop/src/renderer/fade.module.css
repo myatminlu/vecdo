@@ -3,7 +3,8 @@
  * the composer, instead of ending in a hard cut, as the owner asked on 2026-12-09. Only while there is more to see: a list
  * that fits has no fade, its top fades once it is scrolled, and its end stops fading when it is reached. The scroll
  * position drives it, without code. `--fade-size` changes how far it fades; a class that has an animation of its own
- * has to name these as well.
+ * has to name these as well. The fade follows a soft curve, not a straight line, so that it melts into the list like the
+ * chat over the composer instead of showing a band, as the owner asked on 2026-12-10.
  */
 @property --fade-top {
   syntax: "<length>";
@@ -70,8 +71,20 @@
   mask-image: linear-gradient(
     to bottom,
     transparent,
+    rgb(0 0 0 / 0.04) calc(var(--fade-top) * 0.15),
+    rgb(0 0 0 / 0.14) calc(var(--fade-top) * 0.3),
+    rgb(0 0 0 / 0.3) calc(var(--fade-top) * 0.45),
+    rgb(0 0 0 / 0.5) calc(var(--fade-top) * 0.6),
+    rgb(0 0 0 / 0.72) calc(var(--fade-top) * 0.75),
+    rgb(0 0 0 / 0.9) calc(var(--fade-top) * 0.9),
     #000 var(--fade-top),
     #000 calc(100% - var(--fade-bottom)),
+    rgb(0 0 0 / 0.9) calc(100% - var(--fade-bottom) * 0.9),
+    rgb(0 0 0 / 0.72) calc(100% - var(--fade-bottom) * 0.75),
+    rgb(0 0 0 / 0.5) calc(100% - var(--fade-bottom) * 0.6),
+    rgb(0 0 0 / 0.3) calc(100% - var(--fade-bottom) * 0.45),
+    rgb(0 0 0 / 0.14) calc(100% - var(--fade-bottom) * 0.3),
+    rgb(0 0 0 / 0.04) calc(100% - var(--fade-bottom) * 0.15),
     transparent
   );
   animation:
@@ -85,7 +98,17 @@
 
 /* Only the top, where something else fades the end already, like the chat above the composer. */
 .scrollFadeTop {
-  mask-image: linear-gradient(to bottom, transparent, #000 var(--fade-top));
+  mask-image: linear-gradient(
+    to bottom,
+    transparent,
+    rgb(0 0 0 / 0.04) calc(var(--fade-top) * 0.15),
+    rgb(0 0 0 / 0.14) calc(var(--fade-top) * 0.3),
+    rgb(0 0 0 / 0.3) calc(var(--fade-top) * 0.45),
+    rgb(0 0 0 / 0.5) calc(var(--fade-top) * 0.6),
+    rgb(0 0 0 / 0.72) calc(var(--fade-top) * 0.75),
+    rgb(0 0 0 / 0.9) calc(var(--fade-top) * 0.9),
+    #000 var(--fade-top)
+  );
   animation: fade-top linear both;
   animation-timeline: scroll(self);
   animation-range: 0 var(--fade-size, 32px);
@@ -96,8 +119,20 @@
   mask-image: linear-gradient(
     to right,
     transparent,
+    rgb(0 0 0 / 0.04) calc(var(--fade-start) * 0.15),
+    rgb(0 0 0 / 0.14) calc(var(--fade-start) * 0.3),
+    rgb(0 0 0 / 0.3) calc(var(--fade-start) * 0.45),
+    rgb(0 0 0 / 0.5) calc(var(--fade-start) * 0.6),
+    rgb(0 0 0 / 0.72) calc(var(--fade-start) * 0.75),
+    rgb(0 0 0 / 0.9) calc(var(--fade-start) * 0.9),
     #000 var(--fade-start),
     #000 calc(100% - var(--fade-end)),
+    rgb(0 0 0 / 0.9) calc(100% - var(--fade-end) * 0.9),
+    rgb(0 0 0 / 0.72) calc(100% - var(--fade-end) * 0.75),
+    rgb(0 0 0 / 0.5) calc(100% - var(--fade-end) * 0.6),
+    rgb(0 0 0 / 0.3) calc(100% - var(--fade-end) * 0.45),
+    rgb(0 0 0 / 0.14) calc(100% - var(--fade-end) * 0.3),
+    rgb(0 0 0 / 0.04) calc(100% - var(--fade-end) * 0.15),
     transparent
   );
   animation:

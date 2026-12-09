@@ -119,7 +119,7 @@
 /* The part between the main menu and the footer scrolls when the projects do not fit. */
 .scroll {
   composes: scrollFade from "../fade.module.css";
-  --fade-size: 40px;
+  --fade-size: 72px;
   flex: 1;
   display: flex;
   flex-direction: column;

@@ -36,6 +36,7 @@ import {
   waitingFor,
 } from '@vecdo/protocol'
 import { readAnswer } from './answer.ts'
+import { Reading } from './reading.ts'
 import { STATUS_COLOURS, statusText, trueColour } from './status.ts'
 import { taskName } from './tasks.ts'
 
@@ -600,6 +601,9 @@ export async function follow(
   taskName: string,
 ): Promise<boolean> {
   const transcript = new Transcript(accounts)
+  // What is printed for a person is seen, like a chat in the app, and the engine keeps that for every app.
+  const reading = process.stdout.isTTY ? new Reading(client) : null
+  reading?.open(chatId)
   const open = new Map<string, AbortController>()
   let running = false
   let good = true
@@ -622,6 +626,8 @@ export async function follow(
 
   await client.watch(chatId, afterSeq, ({ event, ...rest }) => {
     transcript.show({ event, ...rest })
+    const ends = ['turn.finished', 'turn.failed', 'turn.stopped', 'decision.asked'].includes(event.type)
+    reading?.shown(chatId, rest.seq, ends && caughtUp)
     if (event.type === 'turn.started') running = true
     if (event.type === 'decision.asked') {
       if (caughtUp) askHere(event.decisionId)
@@ -640,11 +646,13 @@ export async function follow(
     }
   })
   caughtUp = true
+  reading?.flush()
   for (const id of [...open.keys()]) askHere(id)
   if (running) {
     const lost = client.closed.then(() => Promise.reject(new Error('The engine was stopped')))
     await Promise.race([finished, lost])
   }
+  reading?.open(null)
   return good
 }
 

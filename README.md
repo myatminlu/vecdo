@@ -33,7 +33,7 @@ vecdo                                        # the interactive screen
 
 The engine keeps running in the background for the terminal and the app, which share it. After an update, the first of them that opens starts it again with the new version when it works on nothing. When it still works on tasks, the app offers to restart it, and the terminal says to run `vecdo quit` when they are done; restarted tasks go on with Continue.
 
-Write what should be done and press enter. Type `/` for the commands, `?` for the keys:
+Write what should be done and press enter. What the screen shows of a task while the terminal is in front counts as seen, so its tab in the app has no dot for it. Type `/` for the commands, `?` for the keys:
 
 | Command | What it does |
 |---|---|

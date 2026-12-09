@@ -266,23 +266,14 @@ export function tabMark(chat: Pick<Chat, 'status' | 'lastSeq' | 'readSeq'>, colo
   return { kind: chat.status === 'waiting' ? 'question' : 'answer' }
 }
 
-/** At most this many tasks are open as tabs above a chat. Opening another one closes the one furthest left. */
-export const MOST_TABS = 6
-
 /**
- * The tabs after one is opened: right after `beside`, the tab shown, or else at the end. When there are too many, the
- * one furthest left closes, but never the one shown.
+ * The tabs after one is opened: right after `beside`, the tab shown, or else at the end. As many stay open as the user
+ * likes, like in a browser, since the tabs scroll sideways, as the owner chose on 2026-12-09.
  */
 export function withTab(tabs: string[], id: string, beside: string | null = null): string[] {
   if (tabs.includes(id)) return tabs
   const at = beside === null ? -1 : tabs.indexOf(beside)
-  const next = at === -1 ? [...tabs, id] : [...tabs.slice(0, at + 1), id, ...tabs.slice(at + 1)]
-  while (next.length > MOST_TABS)
-    next.splice(
-      next.findIndex((other) => other !== id && other !== beside),
-      1,
-    )
-  return next
+  return at === -1 ? [...tabs, id] : [...tabs.slice(0, at + 1), id, ...tabs.slice(at + 1)]
 }
 
 /** The tabs after a new conversation is sent: its task takes the place of its tab. */
