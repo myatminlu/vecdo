@@ -1788,7 +1788,10 @@ async function changeable(folder: string): Promise<void> {
     throw new RequestError('invalid', `${folder} has no git, so a task cannot change it. Agents can still read it.`)
   }
   if (real(top) !== real(folder)) {
-    throw new RequestError('invalid', `${folder} is inside the repository ${top}. Add that one as another repository.`)
+    throw new RequestError(
+      'invalid',
+      `${folder} is inside the repository ${real(top)}. Add that one as another repository.`,
+    )
   }
   await git(folder, 'rev-parse', '--verify', 'HEAD').catch(() => {
     throw new RequestError('invalid', `${folder} has no commit yet, so a task cannot have a branch of it.`)
@@ -1848,7 +1851,7 @@ async function initGit(project: Project): Promise<void> {
   if (top !== null && real(top) !== project.path) {
     throw new RequestError(
       'invalid',
-      `${project.path} is inside the repository ${top}. Add that one as a project instead.`,
+      `${project.path} is inside the repository ${real(top)}. Add that one as a project instead.`,
     )
   }
   if (top === null) await git(project.path, 'init', '--quiet')
@@ -2083,7 +2086,8 @@ async function eachLimited<T, R>(items: readonly T[], width: number, work: (item
 export function serverOf(address: string): string {
   const host = (/^[\w+.-]+:\/\/(?:[^@/]+@)?([^/:]+)/.exec(address) ??
     /^(?:[^@/\s]+@)?([^/:\s]+):(?!\/)/.exec(address))?.[1]
-  if (!host || address.startsWith('file:')) return 'origin'
+  // A folder of this computer, also one of Windows like C:\Users\me\shop.git, whose drive is no server.
+  if (!host || address.startsWith('file:') || /^[a-z]:[\\/]/i.test(address)) return 'origin'
   const known: [string, string][] = [
     ['github.com', 'GitHub'],
     ['gitlab.com', 'GitLab'],

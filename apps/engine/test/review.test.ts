@@ -1,7 +1,7 @@
 import { execFileSync } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
 import { existsSync, mkdirSync, writeFileSync } from 'node:fs'
-import { dirname, join } from 'node:path'
+import { dirname, join, sep } from 'node:path'
 import { type AgentEvent, type ChatEvent, DECIDER_DEFAULTS } from '@vecdo/protocol'
 import { expect, onTestFinished, test, vi } from 'vitest'
 import type { AgentAdapter, TurnInput } from '../src/adapter.ts'
@@ -9,16 +9,7 @@ import { echoAdapter } from '../src/adapters/echo.ts'
 import { startEngine } from '../src/engine.ts'
 import { REVIEW_INSTRUCTIONS, readReview } from '../src/instructions.ts'
 import { Workspaces } from '../src/workspaces.ts'
-import {
-  addAccount,
-  collect,
-  connect,
-  ended,
-  memorySecrets,
-  newChat,
-  notOnWindowsYet,
-  temporaryFolder,
-} from './helpers.ts'
+import { addAccount, collect, connect, ended, memorySecrets, newChat, temporaryFolder } from './helpers.ts'
 
 test('the verdict and the problems are read from the answer of a reviewer', () => {
   expect(readReview('VERDICT: OK\nAll fine.')).toEqual({ ok: true, findings: '' })
@@ -100,54 +91,51 @@ const kinds = (events: ChatEvent[]) =>
     return ['review.started', 'notice', 'turn.finished', 'turn.failed'].includes(event.type) ? [event.type] : []
   })
 
-notOnWindowsYet(
-  'another agent reviews in a clean session, finds a problem, and the fix passes the checks again',
-  async () => {
-    const worker = agent((input) =>
-      isFix(input)
-        ? { files: { 'code.txt': 'version 2' }, say: 'Fixed.' }
-        : { files: { 'code.txt': 'version 1' }, say: 'Done.' },
-    )
-    const reviewer = agent(() => ({
-      say: 'VERDICT: CHANGES\n- code.txt:1 says version 1, but version 2 was asked for',
-    }))
-    const { client, events, say, reviewerId, workspace } = await setup(worker, reviewer, {
-      checks: [{ name: 'test', command: 'test -s code.txt' }],
-    })
-    await client.request('settings.set', { reviewer: { accountId: reviewerId, model: 'r1' } })
-    await say('Write version 2 into code.txt')
-    expect(kinds(events)).toEqual([
-      'check passed',
-      'review.started',
-      'problems',
-      'notice',
-      'check passed', // the fix is checked again, but not reviewed again
-      'turn.finished',
-    ])
-    expect(events.find(({ event }) => event.type === 'review.started')?.event).toEqual({
-      type: 'review.started',
-      accountId: reviewerId,
-      model: 'r1',
-    })
-    const [review] = reviewer.told
-    expect(review).toMatchObject({
-      ...{ session: null, readOnly: true, model: 'r1', effort: null, cwd: workspace.path },
-      instructions: REVIEW_INSTRUCTIONS,
-      withoutConversation: '',
-    })
-    // Only what tests and builds write, like the temporary files of pnpm, never the worktree itself.
-    expect(review?.writable).toContain(join(workspace.path, '_tmp_*'))
-    expect(review?.writable.every((path) => path.startsWith(`${workspace.path}/`))).toBe(true)
-    expect(review?.text).toContain('The user asked for this:\nWrite version 2 into code.txt')
-    expect(review?.text).toContain('+version 1')
-    expect(await review?.ask({ title: 'Which?', detail: null, options: [], multiple: false })).toMatch(/^Do not ask\./)
-    expect(worker.told[1]?.text).toContain('- code.txt:1 says version 1, but version 2 was asked for')
-    expect(worker.told[1]?.session).not.toBeNull() // its own conversation
-    // Only the answer of a reviewer is part of the chat, not its conversation.
-    const sessions = events.flatMap(({ event }) => (event.type === 'session.started' ? [event.nativeSessionId] : []))
-    expect(new Set(sessions).size).toBe(1)
-  },
-)
+test('another agent reviews in a clean session, finds a problem, and the fix passes the checks again', async () => {
+  const worker = agent((input) =>
+    isFix(input)
+      ? { files: { 'code.txt': 'version 2' }, say: 'Fixed.' }
+      : { files: { 'code.txt': 'version 1' }, say: 'Done.' },
+  )
+  const reviewer = agent(() => ({
+    say: 'VERDICT: CHANGES\n- code.txt:1 says version 1, but version 2 was asked for',
+  }))
+  const { client, events, say, reviewerId, workspace } = await setup(worker, reviewer, {
+    checks: [{ name: 'test', command: 'test -s code.txt' }],
+  })
+  await client.request('settings.set', { reviewer: { accountId: reviewerId, model: 'r1' } })
+  await say('Write version 2 into code.txt')
+  expect(kinds(events)).toEqual([
+    'check passed',
+    'review.started',
+    'problems',
+    'notice',
+    'check passed', // the fix is checked again, but not reviewed again
+    'turn.finished',
+  ])
+  expect(events.find(({ event }) => event.type === 'review.started')?.event).toEqual({
+    type: 'review.started',
+    accountId: reviewerId,
+    model: 'r1',
+  })
+  const [review] = reviewer.told
+  expect(review).toMatchObject({
+    ...{ session: null, readOnly: true, model: 'r1', effort: null, cwd: workspace.path },
+    instructions: REVIEW_INSTRUCTIONS,
+    withoutConversation: '',
+  })
+  // Only what tests and builds write, like the temporary files of pnpm, never the worktree itself.
+  expect(review?.writable).toContain(join(workspace.path, '_tmp_*'))
+  expect(review?.writable.every((path) => path.startsWith(`${workspace.path}${sep}`))).toBe(true)
+  expect(review?.text).toContain('The user asked for this:\nWrite version 2 into code.txt')
+  expect(review?.text).toContain('+version 1')
+  expect(await review?.ask({ title: 'Which?', detail: null, options: [], multiple: false })).toMatch(/^Do not ask\./)
+  expect(worker.told[1]?.text).toContain('- code.txt:1 says version 1, but version 2 was asked for')
+  expect(worker.told[1]?.session).not.toBeNull() // its own conversation
+  // Only the answer of a reviewer is part of the chat, not its conversation.
+  const sessions = events.flatMap(({ event }) => (event.type === 'session.started' ? [event.nativeSessionId] : []))
+  expect(new Set(sessions).size).toBe(1)
+})
 
 test('the agent that did the work reviews, when nobody else is chosen', async () => {
   const worker = agent((input) =>
