@@ -239,6 +239,16 @@
   background: var(--action-fill);
 }
 
+/* Send, the one main action of the screen, in the colour of the brand. */
+.sendMain {
+  composes: send;
+  background: var(--brand-ember);
+}
+
+.sendMain:hover {
+  background: var(--brand-ember-hover);
+}
+
 .stop {
   width: 10px;
   height: 10px;

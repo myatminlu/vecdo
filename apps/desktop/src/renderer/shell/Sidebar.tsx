@@ -1,5 +1,6 @@
 import { ago, type Chat, type Project } from '@vecdo/protocol'
 import { useRef, useState } from 'react'
+import logo from '../../../../../docs/brand/logo/svg/vecdo-logo-horizontal-on-dark.svg'
 import dotWaiting from '../assets/dot-waiting.svg'
 import iconChart from '../assets/icon-chart.svg'
 import iconChevronDown from '../assets/icon-chevron-down.svg'
@@ -165,7 +166,7 @@ export function Sidebar({
     <nav className={styles.sidebar} aria-label="Sidebar">
       <div className={styles.windowBar}>
         {macOS && <span className={styles.windowButtons} />}
-        <p className={styles.appName}>Vecdo</p>
+        <span className={styles.space} />
         <button
           type="button"
           className={styles.hide}
@@ -176,6 +177,9 @@ export function Sidebar({
         >
           <Icon src={iconPanelLeft} />
         </button>
+      </div>
+      <div className={styles.brand}>
+        <img className={styles.logo} src={logo} alt="Vecdo" />
       </div>
 
       <div className={styles.mainMenu}>

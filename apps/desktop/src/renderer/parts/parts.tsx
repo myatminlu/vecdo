@@ -150,14 +150,11 @@ export function Tile({ name, family, size = 'small' }: { name: string; family: F
   )
 }
 
-/** The top of the window, with the name. On macOS its own three buttons sit at the left. */
+/** The top of the window, which moves it. On macOS its own three buttons sit at the left. */
 export function WindowBar({ macOS }: { macOS: boolean }) {
   return (
     <header className={styles.windowBar}>
-      <div className={styles.windowBarContent}>
-        {macOS && <span className={styles.windowButtons} />}
-        <p className={styles.appName}>Vecdo</p>
-      </div>
+      <div className={styles.windowBarContent}>{macOS && <span className={styles.windowButtons} />}</div>
     </header>
   )
 }

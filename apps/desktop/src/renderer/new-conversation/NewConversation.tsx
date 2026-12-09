@@ -1,6 +1,7 @@
 import { createTask } from '@vecdo/client'
 import { type Account, ago, EFFORT_NAMES, type GithubRepo, type Project, type ProjectBranch } from '@vecdo/protocol'
 import { useEffect, useRef, useState } from 'react'
+import mark from '../../../../../docs/brand/logo/svg/vecdo-mark-on-dark.svg'
 import { isLow } from '../accounts/plan.ts'
 import iconBranch from '../assets/icon-branch.svg'
 import iconChevronDown from '../assets/icon-chevron-down.svg'
@@ -567,6 +568,7 @@ export function NewConversation({
     <div className={styles.page}>
       <div className={styles.above} />
       <div className={styles.content}>
+        <img className={styles.mark} src={mark} alt="" />
         <h1 className={styles.heading}>What should we work on?</h1>
         {composer}
         {placeLine}

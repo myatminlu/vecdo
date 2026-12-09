@@ -572,7 +572,7 @@ export function Composer({
         {(!running || text.trim()) && (
           <button
             type="button"
-            className={styles.send}
+            className={styles.sendMain}
             aria-label="Send"
             title={running ? 'Send. It takes this in at its next step, without stopping.' : 'Send'}
             onClick={onSend}

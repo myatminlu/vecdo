@@ -118,11 +118,6 @@
   width: 52px;
 }
 
-.appName {
-  composes: uiStrong main cut from "../type.module.css";
-  flex: 1;
-}
-
 /* Toggle */
 .toggle {
   flex: none;

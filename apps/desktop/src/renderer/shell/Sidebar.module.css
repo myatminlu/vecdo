@@ -28,9 +28,20 @@
   width: 52px;
 }
 
-.appName {
-  composes: uiStrong main cut from "../type.module.css";
+.space {
   flex: 1;
+}
+
+/* The logo on the grid of the menu: the mark over its icons, the word over their names (20 px, the smallest size). */
+.brand {
+  flex: none;
+  display: flex;
+  padding: 2px 10px 0;
+}
+
+.logo {
+  display: block;
+  height: 20px;
 }
 
 .hide {
@@ -99,9 +110,10 @@
   flex: none;
 }
 
+/* A selected row: Ember at 13 %, the soft highlight of the brand book. */
 .sidebar .selected,
 .sidebar .selected:hover {
-  background: var(--bg-control);
+  background: var(--brand-ember-tint);
 }
 
 /* The part between the main menu and the footer scrolls when the projects do not fit. */
@@ -428,7 +440,7 @@
 
 .sidebar .selectedTask,
 .sidebar .selectedTask:hover {
-  background: var(--bg-control);
+  background: var(--brand-ember-tint);
 }
 
 .taskText {

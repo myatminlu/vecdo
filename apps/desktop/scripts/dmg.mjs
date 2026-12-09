@@ -169,6 +169,8 @@ try {
   ])
     copy(part)
   copy('apps/desktop/out')
+  // Michroma, the face of the logo, is in the app's pictures and pages; its licence goes with it.
+  copy('docs/brand/fonts/Michroma/OFL.txt')
   run('pnpm', ['install', '--prod', '--frozen-lockfile', '--offline', '--filter', '@vecdo/desktop...'], stage)
 
   // The app starts apps/desktop/out/main/index.js, and the links of pnpm point to the packages next to it.
@@ -181,8 +183,10 @@ try {
   const electron = JSON.parse(readFileSync(createRequire(import.meta.url).resolve('electron/package.json'), 'utf8'))
   const [built] = await packager({
     dir: stage,
-    out: dist,
+    // A folder whose name ends in .noindex, so that Spotlight lists only the Vecdo of Applications, not this copy.
+    out: join(dist, 'app.noindex'),
     name: 'Vecdo',
+    icon: join(root, 'docs/brand/app-icon/macos/vecdo.icns'),
     platform: 'darwin',
     arch,
     electronVersion: electron.version,

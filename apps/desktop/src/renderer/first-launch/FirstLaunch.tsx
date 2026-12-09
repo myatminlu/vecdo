@@ -1,6 +1,7 @@
 import type { EngineClient } from '@vecdo/client'
 import { AGENT_NAMES, ago } from '@vecdo/protocol'
 import { useEffect, useState } from 'react'
+import mark from '../../../../../docs/brand/logo/svg/vecdo-mark-on-dark.svg'
 import iconChevronDown from '../assets/icon-chevron-down.svg'
 import iconFolder from '../assets/icon-folder.svg'
 import iconPlus from '../assets/icon-plus.svg'
@@ -101,6 +102,7 @@ export function FirstLaunch({ client, onDone }: { client: EngineClient; onDone: 
 
   return (
     <div className={styles.setUp}>
+      <img className={styles.mark} src={mark} alt="" />
       <p className={styles.title}>Set up Vecdo</p>
       <p className={styles.intro}>Vecdo runs the coding agents you already have. Your sign-ins stay with each agent.</p>
 
