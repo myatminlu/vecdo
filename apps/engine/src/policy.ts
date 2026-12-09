@@ -573,7 +573,8 @@ function deletesOutside(paths: string[], at: Place): boolean {
   return paths.some((path) => {
     if (/[$`]/.test(path.replace(/^(\$HOME|\$\{HOME\})(?=\/|$)/, ''))) return true // a variable it cannot know
     const place = placeOf(path, at)
-    return !own.some((folder) => isInside(place, folder))
+    // Resolved like the place, which on Windows makes /tmp C:\tmp on both sides.
+    return !own.some((folder) => isInside(place, resolve(folder)))
   })
 }
 

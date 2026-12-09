@@ -281,7 +281,8 @@ export class SkillInstaller {
     rmSync(root, { recursive: true, force: true })
     mkdirSync(this.#staging, { recursive: true })
     const args = [
-      ...['-c', 'core.hooksPath=/dev/null', '-c', 'core.fsmonitor=false'],
+      // A skill is copied as its repository has it, also where git would change its line ends, like on Windows.
+      ...['-c', 'core.hooksPath=/dev/null', '-c', 'core.fsmonitor=false', '-c', 'core.autocrlf=false'],
       ...['clone', '--depth', '1', '--quiet', ...(git.ref ? ['--branch', git.ref] : []), '--', git.url, root],
     ]
     await run('git', args, this.#staging).catch((error: Error) => {
