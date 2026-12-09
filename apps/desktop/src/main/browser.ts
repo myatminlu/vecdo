@@ -18,6 +18,7 @@ import {
   type BrowserState,
   isAppKey,
   opensInBrowser,
+  pageKey,
   plainUserAgent,
   problemOf,
 } from '../shared/browser.ts'
@@ -53,6 +54,21 @@ export function setUpBrowserSession(appToken: string): void {
   storage.webRequest.onErrorOccurred(({ webContentsId, method, url, error }) => {
     if (error !== 'net::ERR_ABORTED') failed(webContentsId, `${method} ${url} failed: ${error}`)
   })
+}
+
+/**
+ * A picture of a page, also of one that is hidden. The first picture of a page fails now and then ("UnknownVizError"),
+ * and the next one works.
+ */
+export async function pictureOf(view: WebContentsView): Promise<NativeImage | null> {
+  for (let attempt = 0; attempt < 3; attempt++) {
+    try {
+      const picture = await view.webContents.capturePage(undefined, view.getVisible() ? {} : { stayHidden: true })
+      if (!picture.isEmpty()) return picture
+    } catch {}
+    await new Promise((resolve) => setTimeout(resolve, 80))
+  }
+  return null
 }
 
 /** Forgets what the sites of the browser stored: cookies, sign-ins, caches. */
@@ -162,15 +178,8 @@ export class Browsers {
   async still(tab: string): Promise<string | null> {
     const view = this.#pages.get(tab)
     if (!view) return null
-    // The first picture of a page fails now and then ("UnknownVizError"); the next one works.
-    for (let attempt = 0; attempt < 3; attempt++) {
-      try {
-        const picture = await view.webContents.capturePage(undefined, view.getVisible() ? {} : { stayHidden: true })
-        if (!picture.isEmpty()) return `data:image/jpeg;base64,${picture.toJPEG(85).toString('base64')}`
-      } catch {}
-      await new Promise((resolve) => setTimeout(resolve, 60))
-    }
-    return null
+    const picture = await pictureOf(view)
+    return picture ? `data:image/jpeg;base64,${picture.toJPEG(85).toString('base64')}` : null
   }
 
   /** Opens what the page of a task shows in the browser of the user. */
@@ -199,7 +208,10 @@ export class Browsers {
   async shownPictures(): Promise<{ bounds: Bounds; picture: NativeImage }[]> {
     const shown = [...this.#pages.values()].filter((view) => view.getVisible())
     return Promise.all(
-      shown.map(async (view) => ({ bounds: view.getBounds(), picture: await view.webContents.capturePage() })),
+      shown.map(async (view) => ({
+        bounds: view.getBounds(),
+        picture: (await pictureOf(view)) ?? nativeImage.createEmpty(),
+      })),
     )
   }
 
@@ -273,7 +285,14 @@ export class Browsers {
         ...{ key: input.key, code: input.code, meta: input.meta, control: input.control },
         ...{ shift: input.shift, alt: input.alt },
       }
-      if (input.type !== 'keyDown' || !isAppKey(press, mac)) return
+      if (input.type !== 'keyDown') return
+      const action = pageKey(press, mac)
+      if (action) {
+        event.preventDefault()
+        this.act(tab, action)
+        return
+      }
+      if (!isAppKey(press, mac)) return
       event.preventDefault()
       this.#window.webContents.focus()
       this.#window.webContents.send('vecdo:browser-key', press)
@@ -342,6 +361,7 @@ export function withPages(
   const scale = width / size[0]
   const pixels = Buffer.from(window.toBitmap())
   for (const { bounds, picture } of pages) {
+    if (picture.isEmpty()) continue
     const page = picture.resize({ width: Math.round(bounds.width * scale), height: Math.round(bounds.height * scale) })
     const { width: pageWidth, height: pageHeight } = page.getSize()
     const from = page.toBitmap()

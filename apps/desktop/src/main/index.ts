@@ -13,6 +13,7 @@ import { PAGE_POLICY, PAGE_SCHEME, PAGES_KEPT, SHOWN_TYPES } from '../shared/pag
 import { lidAwakeScript, sleepDisabledIn } from '../shared/power.ts'
 import { runForAgent } from './agent-browser.ts'
 import { Browsers, clearBrowsingData, keepBrowsingData, setUpBrowserSession, withPages } from './browser.ts'
+import { canImport, importCookies, importedSites, importProfiles, importSites, removeImported } from './imports.ts'
 
 // The desktop app is one window. It is a client of the engine, like the terminal command, and both share one engine.
 
@@ -203,6 +204,21 @@ ipcMain.on('vecdo:browser-keep', (_, tabs: unknown) => {
   if (Array.isArray(tabs) && tabs.every(isBrowserTab)) browsers?.keep(tabs)
 })
 ipcMain.handle('vecdo:browser-clear', () => clearBrowsingData())
+// The sign-ins of the user's own browsers, site by site. Only the names of sites go to the window, never a cookie.
+const isSite = (site: unknown): site is string => typeof site === 'string' && /^[a-z0-9.-]{1,253}$/i.test(site)
+ipcMain.handle('vecdo:import-profiles', () => (canImport ? importProfiles() : []))
+ipcMain.handle('vecdo:import-sites', (_, profile: unknown) => {
+  if (!canImport || typeof profile !== 'string') return []
+  return importSites(profile)
+})
+ipcMain.handle('vecdo:import-run', (_, profile: unknown, sites: unknown) => {
+  if (!canImport || typeof profile !== 'string' || !Array.isArray(sites) || !sites.every(isSite)) {
+    throw new Error('Nothing to bring in.')
+  }
+  return importCookies(profile, sites)
+})
+ipcMain.handle('vecdo:import-list', () => importedSites())
+ipcMain.handle('vecdo:import-remove', (_, site: unknown) => (isSite(site) ? removeImported(site) : undefined))
 // What an agent does in the page of its task, which the engine sent to the window.
 ipcMain.handle('vecdo:browser-run', (_, tab: unknown, command: unknown) => {
   const parsed = BrowserCommand.safeParse(command)
