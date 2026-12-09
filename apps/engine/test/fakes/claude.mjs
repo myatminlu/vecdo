@@ -79,7 +79,9 @@ let unfinished = option('--resume') && existsSync(left) ? readFileSync(left, 'ut
 const end = (result, is_error = false) => {
   lifecycle(current, 'completed')
   current = null
-  say({ type: 'result', subtype: 'success', is_error, result, session_id: session, total_cost_usd: bill() })
+  // The tokens of this round, and the cost of the whole conversation, like the real one.
+  const usage = { input_tokens: 2, cache_read_input_tokens: 300, cache_creation_input_tokens: 40, output_tokens: 7 }
+  say({ type: 'result', subtype: 'success', is_error, result, session_id: session, total_cost_usd: bill(), usage })
 }
 const text = (value) => {
   say({
