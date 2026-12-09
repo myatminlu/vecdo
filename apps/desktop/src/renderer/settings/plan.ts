@@ -11,6 +11,7 @@ import {
   type McpServer,
   type Model,
   type Settings,
+  type Skill,
 } from '@vecdo/protocol'
 
 // What the Settings pages show, without React, so that tests can check them.
@@ -287,3 +288,71 @@ export function foundDetail(server: FoundMcpServer, home: string | null): string
 /** The name of a tool as the server calls it, without the name of the server that agents see in front of it. */
 export const toolName = (server: McpServer, name: string) =>
   name.startsWith(`${server.name}__`) ? name.slice(server.name.length + 2) : name
+
+/** A day like "19 Aug", for when a skill was added or updated. */
+const shortDay = (at: number) => new Date(at).toLocaleDateString('en-GB', { day: 'numeric', month: 'short' })
+
+/**
+ * Where a skill comes from, in a few words: "Built-in", "Claude Code", "github.com/vercel/ai · updated 19 Aug",
+ * "Folder ~/Design/skills · linked", "From release.skill" or "Written in Vecdo · 10 Dec". `null` when nothing says it.
+ */
+export function skillSource(skill: Skill): string | null {
+  if (skill.scope === 'builtin') return 'Built-in'
+  if (skill.scope === 'agent') return skill.from ? skill.from.charAt(0).toUpperCase() + skill.from.slice(1) : null
+  const origin = skill.origin
+  if (!origin) return skill.scope === 'project' ? 'In the repository' : null
+  switch (origin.kind) {
+    case 'git': {
+      const when = origin.updatedAt ?? origin.addedAt
+      return when ? `${origin.from} · ${origin.updatedAt ? 'updated' : 'added'} ${shortDay(when)}` : origin.from
+    }
+    case 'folder':
+      return `Folder ${origin.from} · linked`
+    case 'file':
+      return `From ${origin.from}`
+    case 'written':
+      return origin.from === 'Vecdo'
+        ? `Written in Vecdo${origin.addedAt ? ` · ${shortDay(origin.addedAt)}` : ''}`
+        : `Written by ${origin.from}`
+  }
+}
+
+/** A group of skills of Skills and MCP: Vecdo's own, the user's, those of other agents, and those of each project. */
+export interface SkillGroup {
+  key: string
+  title: string
+  note: string
+  skills: Skill[]
+}
+
+/** The skills in their groups, in the order of the page, each group by name. */
+export function skillGroups(
+  skills: { project: string | null; skill: Skill }[],
+  userFolder = '~/.agents/skills',
+): SkillGroup[] {
+  const of = (scope: Skill['scope']) => skills.filter(({ skill }) => skill.scope === scope).map(({ skill }) => skill)
+  const projects = [
+    ...new Set(skills.flatMap(({ project, skill }) => (skill.scope === 'project' && project ? [project] : []))),
+  ]
+  const mine = of('user')
+  return [
+    { key: 'builtin', title: 'Vecdo’s own', note: '', skills: of('builtin') },
+    { key: 'user', title: 'Yours, for every project', note: `${userFolder} · ${mine.length}`, skills: mine },
+    { key: 'agent', title: 'From your other agents', note: 'they come along by themselves', skills: of('agent') },
+    ...projects.map((project) => ({
+      key: `project:${project}`,
+      title: project,
+      note: '.agents/skills of the repository',
+      skills: skills
+        .filter((each) => each.project === project && each.skill.scope === 'project')
+        .map(({ skill }) => skill),
+    })),
+  ].filter(({ skills: list }) => list.length > 0)
+}
+
+/** Whether a skill fits the words of the search: its name, what it is for, or where it comes from. */
+export function skillFits(skill: Skill, words: string): boolean {
+  const wanted = words.trim().toLowerCase()
+  if (!wanted) return true
+  return [skill.name, skill.description, skillSource(skill) ?? ''].some((text) => text.toLowerCase().includes(wanted))
+}

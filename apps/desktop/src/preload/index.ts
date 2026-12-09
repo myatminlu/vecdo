@@ -8,6 +8,7 @@ import type { UpdateStatus } from '../shared/updates.ts'
 const bridge: Bridge = {
   engine: (restart) => ipcRenderer.invoke('vecdo:engine', restart === true),
   pickFolder: () => ipcRenderer.invoke('vecdo:pick-folder'),
+  pickFile: (extensions) => ipcRenderer.invoke('vecdo:pick-file', extensions),
   newFolder: () => ipcRenderer.invoke('vecdo:new-folder'),
   pickProgram: (title) => ipcRenderer.invoke('vecdo:pick-program', title),
   open: (url) => ipcRenderer.invoke('vecdo:open', url),

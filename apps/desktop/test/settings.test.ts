@@ -6,6 +6,7 @@ import {
   type McpLogin,
   type McpServer,
   type Settings,
+  type Skill,
 } from '@vecdo/protocol'
 import { expect, test } from 'vitest'
 import {
@@ -28,6 +29,9 @@ import {
   serverStatus,
   shortPath,
   signInText,
+  skillFits,
+  skillGroups,
+  skillSource,
   splitCommand,
   statusOf,
   toolName,
@@ -232,4 +236,50 @@ test('a server of another agent says where it comes from and what it is, with th
   expect(foundDetail(web, '/Users/me')).toBe('In Codex · mcp.render.com, with Authorization')
   const own = found({ command: ['/Users/me/bin/db-mcp'], project: '/Users/me/shop' })
   expect(foundDetail(own, '/Users/me')).toBe('In Claude Code, for ~/shop · ~/bin/db-mcp')
+})
+
+test('a skill says where it came from, in its group, and the search finds it by that too', () => {
+  const skill = (fields: Partial<Skill>): Skill => ({
+    ...{ name: 'ai-sdk', description: 'About the AI SDK', scope: 'user', path: '/s/ai-sdk', origin: null },
+    ...fields,
+  })
+  const at = Date.parse('2026-08-19T08:00:00Z')
+  const origin = { path: null, commit: null, addedAt: at, updatedAt: null, by: 'vecdo' as const }
+  expect(skillSource(skill({ scope: 'builtin' }))).toBe('Built-in')
+  expect(skillSource(skill({ scope: 'agent', from: 'the figma plugin of Claude Code' }))).toBe(
+    'The figma plugin of Claude Code',
+  )
+  expect(
+    skillSource(skill({ origin: { ...origin, kind: 'git', from: 'github.com/vercel/ai', updatedAt: at, by: 'npx' } })),
+  ).toBe('github.com/vercel/ai · updated 19 Aug')
+  expect(skillSource(skill({ origin: { ...origin, kind: 'folder', from: '~/Design/skills/figma-rules' } }))).toBe(
+    'Folder ~/Design/skills/figma-rules · linked',
+  )
+  expect(skillSource(skill({ origin: { ...origin, kind: 'file', from: 'release.skill' } }))).toBe('From release.skill')
+  expect(skillSource(skill({ origin: { ...origin, kind: 'written', from: 'Vecdo' } }))).toBe(
+    'Written in Vecdo · 19 Aug',
+  )
+  expect(skillSource(skill({ origin: { ...origin, kind: 'written', from: 'an agent in Vecdo' } }))).toBe(
+    'Written by an agent in Vecdo',
+  )
+  expect(skillSource(skill({}))).toBeNull()
+  expect(skillSource(skill({ scope: 'project' }))).toBe('In the repository')
+
+  const groups = skillGroups([
+    { project: null, skill: skill({ name: 'bug-fixing', scope: 'builtin' }) },
+    { project: null, skill: skill({}) },
+    { project: null, skill: skill({ name: 'figma-use', scope: 'agent' }) },
+    { project: 'shop-web', skill: skill({ name: 'checkout-rules', scope: 'project' }) },
+  ])
+  expect(groups.map(({ title, note, skills }) => [title, note, skills.map(({ name }) => name)])).toEqual([
+    ['Vecdo’s own', '', ['bug-fixing']],
+    ['Yours, for every project', '~/.agents/skills · 1', ['ai-sdk']],
+    ['From your other agents', 'they come along by themselves', ['figma-use']],
+    ['shop-web', '.agents/skills of the repository', ['checkout-rules']],
+  ])
+  const fromGitHub = skill({ origin: { ...origin, kind: 'git', from: 'github.com/vercel/ai' } })
+  expect(skillFits(fromGitHub, 'vercel')).toBe(true)
+  expect(skillFits(fromGitHub, 'SDK')).toBe(true)
+  expect(skillFits(fromGitHub, 'figma')).toBe(false)
+  expect(skillFits(fromGitHub, '  ')).toBe(true)
 })

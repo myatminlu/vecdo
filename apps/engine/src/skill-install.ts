@@ -1,0 +1,580 @@
+import { execFile } from 'node:child_process'
+import {
+  cpSync,
+  existsSync,
+  lstatSync,
+  mkdirSync,
+  readdirSync,
+  readFileSync,
+  readlinkSync,
+  realpathSync,
+  renameSync,
+  rmSync,
+  statSync,
+  symlinkSync,
+  writeFileSync,
+} from 'node:fs'
+import { open, stat, unlink } from 'node:fs/promises'
+import { homedir } from 'node:os'
+import { basename, dirname, extname, isAbsolute, join, relative, resolve, sep } from 'node:path'
+import { inflateRawSync } from 'node:zlib'
+import { type FoundSkill, RequestError, type SkillOrigin, type SkillSource } from '@vecdo/protocol'
+import { frontMatter } from './skills.ts'
+import type { Store } from './store.ts'
+
+// Adding skills, as the owner chose on 2026-12-10 (5A–8A): into ~/.agents/skills for every project by default, the
+// folder that `npx skills` uses too, with its list, so that both can update them. A folder of the user is linked, a
+// repository is cloned, a .skill or .zip file is unpacked, and a skill can be written in Vecdo.
+
+/** What a .skill or .zip may hold at most, unpacked, so that a file cannot fill the disk. */
+const MAX_UNPACKED = 20 * 1024 * 1024
+const MAX_FILES = 2_000
+/** How deep skills are looked for in a repository or folder, and how much of a SKILL.md is shown before it is added. */
+const MAX_DEPTH = 5
+const PREVIEW = 4_000
+const CLONE_TIMEOUT_MS = 120_000
+/** The version of the list of `npx skills` that Vecdo writes, and how its lock is taken, like `npx skills` does. */
+const LOCK_VERSION = 3
+const LOCK_WAIT_MS = 10_000
+const STALE_LOCK_MS = 5_000
+
+/** What `skill.look` found, kept until the skills are added. */
+interface Looked {
+  root: string
+  kind: 'git' | 'folder' | 'file'
+  /** Like "github.com/vercel/ai", a folder or the name of a file. */
+  from: string
+  /** For a repository: how `npx skills` names it, and the commit. */
+  git: { source: string; type: 'github' | 'git'; url: string; ref: string | null; commit: string } | null
+  /** The folder of each skill that was found, by its name. */
+  folders: Map<string, string>
+}
+
+/** What Vecdo remembers of a skill it added, by its folder. Those of a repository are in the list of `npx skills` too. */
+export interface StoredOrigin {
+  kind: SkillOrigin['kind']
+  from: string
+  addedAt: number
+}
+
+/** An entry of the list of `npx skills`, as far as Vecdo reads and writes it. */
+interface LockEntry {
+  source: string
+  sourceType: string
+  sourceUrl?: string
+  ref?: string
+  commit?: string
+  skillPath?: string
+  skillFolderHash?: string
+  installedAt?: string
+  updatedAt?: string
+  [other: string]: unknown
+}
+
+export class SkillInstaller {
+  readonly #user: string | null
+  readonly #lock: string | null
+  readonly #staging: string
+  readonly #store: Store
+  readonly #looked = new Map<string, Looked>()
+
+  /**
+   * `user`: the folder of skills for every project, usually `~/.agents/skills`, whose parent has the list of
+   * `npx skills`. `staging`: where repositories are cloned and files unpacked before they are added.
+   */
+  constructor({ user, staging, store }: { user: string | null; staging: string; store: Store }) {
+    this.#user = user
+    this.#lock = user ? join(dirname(user), '.skill-lock.json') : null
+    this.#staging = staging
+    this.#store = store
+  }
+
+  /** Where the skills go: the folder for every project, or `.agents/skills` of the repository of a project. */
+  folderFor(projectId?: string): string {
+    if (projectId) return join(this.#store.getProject(projectId).path, '.agents', 'skills')
+    if (!this.#user) throw new RequestError('invalid', 'There is no folder for the skills of every project')
+    return this.#user
+  }
+
+  /** Looks for skills in a repository, a folder or a file. The same `id` gives what was found before. */
+  async look(
+    id: string,
+    source: SkillSource,
+    projectId?: string,
+  ): Promise<{ id: string; from: string; commit: string | null; skills: FoundSkill[] }> {
+    let looked = this.#looked.get(id)
+    if (!looked) {
+      looked =
+        'git' in source
+          ? await this.#clone(id, source.git)
+          : 'folder' in source
+            ? folderOf(source.folder)
+            : this.#unpack(id, source.file)
+      this.#looked.set(id, looked)
+    }
+    const into = this.folderFor(projectId)
+    const skills = [...looked.folders].map(([name, folder]) => {
+      const path = join(looked.root, folder)
+      const text = readFileSync(join(path, 'SKILL.md'), 'utf8')
+      return {
+        ...{ name, description: frontMatter(text).description, folder, files: countFiles(path) },
+        ...{
+          preview: text.slice(0, PREVIEW),
+          taken: existsSync(join(into, installName(name))) || isLink(join(into, installName(name))),
+        },
+      }
+    })
+    return { id, from: looked.from, commit: looked.git?.commit ?? null, skills }
+  }
+
+  /**
+   * Adds skills that `look` found. A folder of the user is linked unless `copy`; the others are copied. Those of a
+   * repository are noted in the list of `npx skills` when they are for every project. Gives their folders.
+   */
+  async add(id: string, names: string[], projectId?: string, copy = false): Promise<string[]> {
+    const looked = this.#looked.get(id)
+    if (!looked) throw new RequestError('not_found', 'Look for the skills again: Vecdo was started again meanwhile')
+    const into = this.folderFor(projectId)
+    mkdirSync(into, { recursive: true })
+    const added: string[] = []
+    for (const name of names) {
+      const folder = looked.folders.get(name)
+      if (folder === undefined) throw new RequestError('invalid', `There is no skill "${name}" in ${looked.from}`)
+      const source = join(looked.root, folder)
+      const target = join(into, installName(name))
+      const recorded = this.#store.skillOrigins()[target]
+      // The same again, like a second click, adds nothing twice.
+      if (existsSync(target) || isLink(target)) {
+        if (recorded?.from === looked.from || (isLink(target) && readlinkSync(target) === source)) {
+          added.push(target)
+          continue
+        }
+        throw new RequestError('invalid', `There is a skill "${name}" already in ${shortHome(into)}`)
+      }
+      if (looked.kind === 'folder' && !copy) symlinkSync(source, target, 'dir')
+      else copyFolder(source, target)
+      this.#store.noteSkillOrigin(target, { kind: looked.kind, from: looked.from, addedAt: Date.now() })
+      if (looked.git && !projectId)
+        await this.#note(installName(name), looked.git, folder, await treeHash(looked.root, folder))
+      added.push(target)
+    }
+    return added
+  }
+
+  /** A new skill, written in Vecdo: its SKILL.md with the name and when agents use it, and what they do then. */
+  write(name: string, description: string, body: string, projectId?: string): string {
+    const into = this.folderFor(projectId)
+    const target = join(into, name)
+    const text = `---\nname: ${name}\ndescription: ${yamlText(description)}\n---\n\n${body.trim()}\n`
+    if (existsSync(target)) {
+      // Written already, like a second click: nothing more to do.
+      if (readFileSync(join(target, 'SKILL.md'), 'utf8') === text) return target
+      throw new RequestError('invalid', `There is a skill "${name}" already in ${shortHome(into)}`)
+    }
+    mkdirSync(target, { recursive: true })
+    writeFileSync(join(target, 'SKILL.md'), text)
+    this.#store.noteSkillOrigin(target, { kind: 'written', from: 'Vecdo', addedAt: Date.now() })
+    return target
+  }
+
+  /** A skill that an agent wrote in its workspace, which the user let it add: it says so, not the folder it came from. */
+  noteWritten(path: string, by: string): void {
+    this.#store.noteSkillOrigin(path, { kind: 'written', from: by, addedAt: Date.now() })
+  }
+
+  /** The whole SKILL.md and the files of a skill of the user, of a project, of Vecdo or of another agent. */
+  read(path: string): { text: string; files: string[] } {
+    const file = join(path, 'SKILL.md')
+    if (!existsSync(file)) throw new RequestError('not_found', `There is no SKILL.md in ${shortHome(path)}`)
+    return { text: readFileSync(file, 'utf8'), files: filesOf(path).slice(0, 200) }
+  }
+
+  /** Takes a skill of the user or of a project away, and out of the list of `npx skills`. A link goes, not its folder. */
+  async remove(path: string): Promise<void> {
+    const place = this.#ownPlace(path)
+    if (isLink(path)) rmSync(path)
+    else rmSync(path, { recursive: true, force: true, maxRetries: 3 })
+    this.#store.noteSkillOrigin(path, null)
+    if (place === this.#user) await this.#forget(basename(path))
+  }
+
+  /** The newest version of a skill from its repository, when it has changed there. */
+  async update(path: string): Promise<boolean> {
+    const place = this.#ownPlace(path)
+    const entry = place === this.#user ? this.#entries()[basename(path)] : undefined
+    if (!entry?.sourceUrl || !entry.skillPath)
+      throw new RequestError('invalid', 'Only a skill from a repository can be updated')
+    const clone = await this.#clone(crypto.randomUUID(), entry.sourceUrl, entry.ref ?? null)
+    const folder = dirname(entry.skillPath) === '.' ? '' : dirname(entry.skillPath)
+    const hash = await treeHash(clone.root, folder)
+    try {
+      if (hash && hash === entry.skillFolderHash) return false
+      if (!existsSync(join(clone.root, folder, 'SKILL.md')))
+        throw new RequestError('not_found', `The repository has no skill at ${entry.skillPath} any more`)
+      const fresh = `${path}.new-${process.pid}`
+      copyFolder(join(clone.root, folder), fresh)
+      rmSync(path, { recursive: true, force: true, maxRetries: 3 })
+      renameSync(fresh, path)
+      await this.#note(basename(path), { ...entryGit(entry), commit: clone.git?.commit ?? '' }, folder, hash)
+      return true
+    } finally {
+      rmSync(clone.root, { recursive: true, force: true, maxRetries: 3 })
+    }
+  }
+
+  /**
+   * Where a skill of the user or of a project came from: the list of `npx skills`, what Vecdo remembers, or the folder a
+   * link leads to. `null` when nothing says it.
+   */
+  originOf(path: string, scope: 'user' | 'project'): SkillOrigin | null {
+    const recorded = this.#store.skillOrigins()[path] as StoredOrigin | undefined
+    const entry =
+      scope === 'user' && path.startsWith(`${this.#user}${sep}`) ? this.#entries()[basename(path)] : undefined
+    if (entry?.sourceUrl || entry?.source) {
+      const folder = entry.skillPath ? dirname(entry.skillPath) : null
+      return {
+        ...{ kind: 'git', from: hostPath(entry.sourceUrl ?? entry.source), path: folder === '.' ? null : folder },
+        ...{ commit: entry.commit ?? null, addedAt: timeOf(entry.installedAt), updatedAt: timeOf(entry.updatedAt) },
+        by: recorded ? 'vecdo' : 'npx',
+      }
+    }
+    if (isLink(path)) {
+      const target = readlinkSync(path)
+      return {
+        kind: 'folder',
+        from: shortHome(target),
+        path: null,
+        commit: null,
+        addedAt: recorded?.addedAt ?? null,
+        updatedAt: null,
+        by: recorded ? 'vecdo' : null,
+      }
+    }
+    if (!recorded) return null
+    return {
+      kind: recorded.kind,
+      from: recorded.from,
+      path: null,
+      commit: null,
+      addedAt: recorded.addedAt,
+      updatedAt: null,
+      by: 'vecdo',
+    }
+  }
+
+  /** The place of a skill of the user or of a project. Others, like Vecdo's own, are never changed. */
+  #ownPlace(path: string): string {
+    const resolved = resolve(path)
+    const places = [this.#user, ...this.#store.listProjects().map((project) => join(project.path, '.agents', 'skills'))]
+    const place = places.find((each) => each !== null && dirname(resolved) === each)
+    if (!place || !(existsSync(resolved) || isLink(resolved)))
+      throw new RequestError(
+        'invalid',
+        'Only a skill of yours or of a project can be changed here. Turn the others off.',
+      )
+    return place
+  }
+
+  async #clone(id: string, source: string, ref: string | null = null): Promise<Looked> {
+    const git = gitSource(source, ref)
+    const root = join(this.#staging, id)
+    rmSync(root, { recursive: true, force: true })
+    mkdirSync(this.#staging, { recursive: true })
+    const args = [
+      ...['-c', 'core.hooksPath=/dev/null', '-c', 'core.fsmonitor=false'],
+      ...['clone', '--depth', '1', '--quiet', ...(git.ref ? ['--branch', git.ref] : []), '--', git.url, root],
+    ]
+    await run('git', args, this.#staging).catch((error: Error) => {
+      throw new RequestError('not_found', `${git.from} could not be cloned: ${error.message.split('\n')[0]}`)
+    })
+    const commit = (await run('git', ['rev-parse', 'HEAD'], root)).trim()
+    const found = skillFolders(join(root, git.sub ?? ''))
+    const folders = new Map([...found].map(([name, folder]) => [name, join(git.sub ?? '', folder)]))
+    if (folders.size === 0) throw new RequestError('not_found', `There is no SKILL.md in ${git.from}`)
+    const type = git.github ? ('github' as const) : ('git' as const)
+    return {
+      ...{ root, kind: 'git', from: git.from, folders },
+      git: { source: git.github ?? git.url, type, url: git.url, ref: git.ref, commit },
+    }
+  }
+
+  /** A .skill or .zip file, unpacked into the staging folder after checks. */
+  #unpack(id: string, file: string): Looked {
+    if (!isAbsolute(file) || !existsSync(file)) throw new RequestError('not_found', `There is no file ${file}`)
+    if (!['.skill', '.zip'].includes(extname(file).toLowerCase()))
+      throw new RequestError('invalid', 'Give a .skill or .zip file')
+    const root = join(this.#staging, id)
+    rmSync(root, { recursive: true, force: true })
+    mkdirSync(root, { recursive: true })
+    unzip(readFileSync(file), root)
+    const folders = skillFolders(root)
+    if (folders.size === 0) throw new RequestError('not_found', `There is no SKILL.md in ${basename(file)}`)
+    return { root, kind: 'file', from: basename(file), git: null, folders }
+  }
+
+  /** The list of `npx skills`, as far as it has entries. */
+  #entries(): Record<string, LockEntry> {
+    if (!this.#lock || !existsSync(this.#lock)) return {}
+    try {
+      const lock = JSON.parse(readFileSync(this.#lock, 'utf8'))
+      return lock && typeof lock.skills === 'object' && lock.skills ? lock.skills : {}
+    } catch {
+      return {}
+    }
+  }
+
+  /** Notes a skill of a repository in the list of `npx skills`, as it would, so that both can update it. */
+  async #note(name: string, git: NonNullable<Looked['git']>, folder: string, hash: string | null): Promise<void> {
+    await this.#changeLock((skills) => {
+      const now = new Date().toISOString()
+      skills[name] = {
+        ...{ source: git.source, sourceType: git.type, sourceUrl: git.url, ...(git.ref ? { ref: git.ref } : {}) },
+        ...{ commit: git.commit, skillPath: folder ? `${folder}/SKILL.md` : 'SKILL.md', skillFolderHash: hash ?? '' },
+        ...{ installedAt: skills[name]?.installedAt ?? now, updatedAt: now },
+      }
+    })
+  }
+
+  async #forget(name: string): Promise<void> {
+    if (!(name in this.#entries())) return
+    await this.#changeLock((skills) => {
+      delete skills[name]
+    })
+  }
+
+  /** Changes the list of `npx skills` under its own lock, like it does, and only a list of a version Vecdo knows. */
+  async #changeLock(change: (skills: Record<string, LockEntry>) => void): Promise<void> {
+    const path = this.#lock
+    if (!path) return
+    const mutex = `${path}.lock`
+    const deadline = Date.now() + LOCK_WAIT_MS
+    for (;;) {
+      try {
+        await (await open(mutex, 'wx')).close()
+        break
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error
+        const held = await stat(mutex).catch(() => null)
+        if (held && Date.now() - held.mtimeMs > STALE_LOCK_MS) {
+          await unlink(mutex).catch(() => {})
+          continue
+        }
+        if (Date.now() > deadline)
+          throw new RequestError('busy', 'npx skills is changing its list of skills; try again')
+        await new Promise((done) => setTimeout(done, 10 + Math.floor(Math.random() * 15)))
+      }
+    }
+    try {
+      const lock = existsSync(path)
+        ? JSON.parse(readFileSync(path, 'utf8'))
+        : { version: LOCK_VERSION, skills: {}, dismissed: {} }
+      if (lock.version !== LOCK_VERSION) return // a list of another version is the business of npx skills
+      lock.skills ??= {}
+      change(lock.skills)
+      const fresh = `${path}.vecdo-${process.pid}`
+      writeFileSync(fresh, `${JSON.stringify(lock, null, 2)}\n`)
+      renameSync(fresh, path)
+    } finally {
+      await unlink(mutex).catch(() => {})
+    }
+  }
+}
+
+/** A folder of the user: one skill when it has a SKILL.md, else the skills in its folders. */
+function folderOf(folder: string): Looked {
+  if (!isAbsolute(folder) || !statSync(folder, { throwIfNoEntry: false })?.isDirectory())
+    throw new RequestError('not_found', `There is no folder ${folder}`)
+  const root = realpathSync(folder)
+  const folders = skillFolders(root)
+  if (folders.size === 0) throw new RequestError('not_found', `There is no SKILL.md in ${shortHome(folder)}`)
+  return { root, kind: 'folder', from: shortHome(root), git: null, folders }
+}
+
+/**
+ * The folders with a SKILL.md, by the name of their skill, like `npx skills` finds them: the top, or the folders below,
+ * also hidden ones like `skills/.curated`, but not inside a skill, `.git` or `node_modules`.
+ */
+export function skillFolders(root: string): Map<string, string> {
+  const found = new Map<string, string>()
+  const walk = (folder: string, depth: number) => {
+    if (existsSync(join(folder, 'SKILL.md'))) {
+      const name = frontMatter(readFileSync(join(folder, 'SKILL.md'), 'utf8')).name || basename(folder)
+      if (!found.has(name)) found.set(name, relative(root, folder) || '.')
+      return
+    }
+    if (depth >= MAX_DEPTH) return
+    for (const entry of readdirSync(folder, { withFileTypes: true })) {
+      if (!entry.isDirectory() || entry.name === '.git' || entry.name === 'node_modules') continue
+      walk(join(folder, entry.name), depth + 1)
+    }
+  }
+  if (statSync(root, { throwIfNoEntry: false })?.isDirectory()) walk(root, 0)
+  return found
+}
+
+/**
+ * Where a repository is: `owner/repo` of GitHub, an address of GitHub with `/tree/<branch>/<folder>`, or any address
+ * git can clone.
+ */
+export function gitSource(
+  source: string,
+  ref: string | null = null,
+): { url: string; from: string; github: string | null; ref: string | null; sub: string | null } {
+  const text = source.trim()
+  const short = /^([\w.-]+)\/([\w.-]+?)(?:\.git)?$/.exec(text)
+  if (short)
+    return {
+      url: `https://github.com/${short[1]}/${short[2]}.git`,
+      from: `github.com/${short[1]}/${short[2]}`,
+      github: `${short[1]}/${short[2]}`,
+      ref,
+      sub: null,
+    }
+  const github = /^https:\/\/github\.com\/([\w.-]+)\/([\w.-]+?)(?:\.git)?(?:\/tree\/([^/]+)(?:\/(.+?))?)?\/?$/.exec(
+    text,
+  )
+  if (github) {
+    const [, owner, repo, branch, sub] = github
+    return {
+      url: `https://github.com/${owner}/${repo}.git`,
+      from: `github.com/${owner}/${repo}`,
+      github: `${owner}/${repo}`,
+      ref: ref ?? branch ?? null,
+      sub: sub ?? null,
+    }
+  }
+  if (/^(https?:\/\/|git@|ssh:\/\/|file:\/\/)/.test(text))
+    return { url: text, from: hostPath(text), github: null, ref, sub: null }
+  throw new RequestError('invalid', 'Give owner/repo of GitHub, or the address of a repository')
+}
+
+/** Like "github.com/vercel/ai", for an address of a repository. */
+export function hostPath(url: string): string {
+  const ssh = /^git@([^:]+):(.+?)(?:\.git)?$/.exec(url)
+  if (ssh) return `${ssh[1]}/${ssh[2]}`
+  try {
+    const parsed = new URL(url)
+    if (parsed.protocol === 'file:') return shortHome(parsed.pathname)
+    return `${parsed.host}${parsed.pathname.replace(/\.git$/, '').replace(/\/$/, '')}`
+  } catch {
+    return /^[\w.-]+\/[\w.-]+$/.test(url) ? `github.com/${url}` : url
+  }
+}
+
+const entryGit = (entry: LockEntry): NonNullable<Looked['git']> => ({
+  source: entry.source,
+  type: entry.sourceType === 'github' ? 'github' : 'git',
+  url: entry.sourceUrl ?? '',
+  ref: entry.ref ?? null,
+  commit: entry.commit ?? '',
+})
+
+/** The hash of git for the folder of a skill, which `npx skills` compares to see whether it changed. */
+async function treeHash(root: string, folder: string): Promise<string | null> {
+  const spec = folder && folder !== '.' ? `HEAD:${folder}` : 'HEAD^{tree}'
+  return (await run('git', ['rev-parse', spec], root).catch(() => '')).trim() || null
+}
+
+/**
+ * Unpacks a zip file into a folder, like a .skill file of Claude. Refuses what could reach outside it or fill the disk:
+ * absolute paths, "..", links, encryption, ZIP64 and more than 20 MB or 2000 files unpacked.
+ */
+export function unzip(data: Buffer, into: string): void {
+  const bad = (why: string) => new RequestError('invalid', `This is not a skill file Vecdo can open: ${why}`)
+  let end = -1
+  for (let at = data.length - 22; at >= Math.max(0, data.length - 65_557); at--) {
+    if (data.readUInt32LE(at) === 0x06054b50) {
+      end = at
+      break
+    }
+  }
+  if (end < 0) throw bad('it is no zip file')
+  const count = data.readUInt16LE(end + 10)
+  if (count > MAX_FILES) throw bad(`it has more than ${MAX_FILES} files`)
+  let at = data.readUInt32LE(end + 16)
+  let total = 0
+  for (let n = 0; n < count; n++) {
+    if (at + 46 > data.length || data.readUInt32LE(at) !== 0x02014b50) throw bad('its list of files is broken')
+    const flags = data.readUInt16LE(at + 8)
+    const method = data.readUInt16LE(at + 10)
+    const compressed = data.readUInt32LE(at + 20)
+    const size = data.readUInt32LE(at + 24)
+    const names = data.readUInt16LE(at + 28)
+    const extras = data.readUInt16LE(at + 30) + data.readUInt16LE(at + 32)
+    const mode = (data.readUInt32LE(at + 38) >>> 16) & 0o170000
+    const local = data.readUInt32LE(at + 42)
+    const name = data.subarray(at + 46, at + 46 + names).toString('utf8')
+    at += 46 + names + extras
+    if (name.startsWith('__MACOSX/') || basename(name) === '.DS_Store') continue
+    if (flags & 1) throw bad('it is encrypted')
+    if (mode === 0o120000) throw bad(`it holds a link, ${name}`)
+    if (compressed === 0xffffffff || size === 0xffffffff) throw bad('it is too large')
+    const path = resolve(into, name)
+    if (isAbsolute(name) || name.includes('\\') || !path.startsWith(`${resolve(into)}${sep}`))
+      throw bad(`${name} would land outside its folder`)
+    if (name.endsWith('/')) {
+      mkdirSync(path, { recursive: true })
+      continue
+    }
+    total += size
+    if (total > MAX_UNPACKED) throw bad('it is larger than 20 MB unpacked')
+    if (data.readUInt32LE(local) !== 0x04034b50) throw bad('a file in it is broken')
+    const start = local + 30 + data.readUInt16LE(local + 26) + data.readUInt16LE(local + 28)
+    const raw = data.subarray(start, start + compressed)
+    const content = method === 0 ? raw : method === 8 ? inflateRawSync(raw, { maxOutputLength: MAX_UNPACKED }) : null
+    if (!content) throw bad(`${name} is packed in a way Vecdo does not know`)
+    if (content.length !== size) throw bad(`${name} is broken`)
+    mkdirSync(dirname(path), { recursive: true })
+    writeFileSync(path, content, { mode: 0o644 })
+  }
+}
+
+/** The name of the folder of a skill, from its own name, safe as the name of a folder. */
+const installName = (name: string) => name.replace(/[^\w.-]+/g, '-').replace(/^\.+/, '') || 'skill'
+
+/** Copies a folder without links and without `.git`, so that nothing of it points elsewhere. */
+function copyFolder(source: string, target: string): void {
+  cpSync(source, target, {
+    recursive: true,
+    dereference: false,
+    filter: (path) => basename(path) !== '.git' && !lstatSync(path).isSymbolicLink(),
+  })
+}
+
+function countFiles(folder: string): number {
+  return filesOf(folder).length
+}
+
+function filesOf(folder: string, base = folder): string[] {
+  return readdirSync(folder, { withFileTypes: true }).flatMap((entry) => {
+    if (entry.name === '.git' || entry.name === '.DS_Store') return []
+    const path = join(folder, entry.name)
+    return entry.isDirectory() ? filesOf(path, base) : [relative(base, path)]
+  })
+}
+
+const isLink = (path: string) => lstatSync(path, { throwIfNoEntry: false })?.isSymbolicLink() ?? false
+
+const shortHome = (path: string) => (path.startsWith(homedir()) ? `~${path.slice(homedir().length)}` : path)
+
+const timeOf = (iso: string | undefined) => {
+  const at = iso ? Date.parse(iso) : Number.NaN
+  return Number.isFinite(at) ? at : null
+}
+
+/** A description as YAML, in quotes when it needs them. */
+function yamlText(text: string): string {
+  const line = text.replace(/\s+/g, ' ').trim()
+  return /^[\w(][^:#]*$/.test(line) && !/^(true|false|null|yes|no)$/i.test(line) ? line : JSON.stringify(line)
+}
+
+function run(command: string, args: string[], cwd: string): Promise<string> {
+  return new Promise((done, fail) =>
+    execFile(
+      command,
+      args,
+      { cwd, timeout: CLONE_TIMEOUT_MS, maxBuffer: 10_000_000, env: { ...process.env, GIT_TERMINAL_PROMPT: '0' } },
+      (error, stdout, stderr) => (error ? fail(new Error(String(stderr || error.message))) : done(String(stdout))),
+    ),
+  )
+}

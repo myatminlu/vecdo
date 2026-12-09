@@ -72,7 +72,7 @@ export class CodexAdapter implements AgentAdapter {
     const start = () => {
       const settings = [
         ...withoutOwnServers(input.account, input.direct),
-        ...withoutOwnSkills(input.account),
+        ...withoutOwnSkills(input.account, input.skills.off),
         ...(input.hub ? [hubSetting(input.hub.url)] : []),
         ...input.direct.map(directSetting),
       ]
@@ -334,14 +334,15 @@ function withoutOwnServers(account: Account, direct: DirectServer[]): string[] {
 
 /**
  * Codex reads the skills of the user and of the repository itself, from the same folders as Vecdo. Those in the folder
- * of the account are switched off, because the other accounts do not have them.
+ * of the account are switched off, because the other accounts do not have them, and so are those the user turned off.
  */
-function withoutOwnSkills(account: Account): string[] {
-  const files = globSync('*/SKILL.md', { cwd: join(codexHome(account), 'skills') }).filter(
-    (file) => !file.startsWith('.'),
-  )
-  if (files.length === 0) return []
-  const off = files.map((file) => `{path=${JSON.stringify(join(codexHome(account), 'skills', file))}, enabled=false}`)
+function withoutOwnSkills(account: Account, turnedOff: string[] = []): string[] {
+  const files = globSync('*/SKILL.md', { cwd: join(codexHome(account), 'skills') })
+    .filter((file) => !file.startsWith('.'))
+    .map((file) => join(codexHome(account), 'skills', file))
+  const all = [...files, ...turnedOff]
+  if (all.length === 0) return []
+  const off = all.map((path) => `{path=${JSON.stringify(path)}, enabled=false}`)
   return [`skills.config=[${off.join(', ')}]`]
 }
 

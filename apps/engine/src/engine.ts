@@ -32,6 +32,7 @@ import { type Adapters, Runner } from './runner.ts'
 import { hostSecrets, type Secrets } from './secrets.ts'
 import { startServer } from './server.ts'
 import type { Service } from './service.ts'
+import { SkillInstaller } from './skill-install.ts'
 import { Skills } from './skills.ts'
 import { StorageOfData } from './storage.ts'
 import { Store } from './store.ts'
@@ -144,9 +145,12 @@ export async function startEngine(
       return adapters[account.family].skillFolders?.(account) ?? []
     })
   }
+  // Adding skills, as the owner chose on 2026-12-10: into the folder for every project, with the list of npx skills.
+  const installer = new SkillInstaller({ user: userSkills, staging: join(dataDir, 'skill-staging'), store })
   const skills = new Skills(userSkills, {
     ...{ linkDir: join(dataDir, 'skills'), off: () => store.getSettings().skillsOff },
     others: skillSources,
+    origin: (path, scope) => installer.originOf(path, scope),
   })
   const mcp = new McpServers({
     ...{ store, secrets, adapters, openBrowser, guard, folder: join(dataDir, 'mcp') },
@@ -174,6 +178,7 @@ export async function startEngine(
   })
   hub.useTasks(new TaskTools({ store, workspaces, runner, decisions, context, attachments }))
   hub.useRunner(runner)
+  hub.useSkills(installer)
   const github = new GitHub(options.githubCommand)
   const automations = new Automations({ store, workspaces, runner, github, ...options.automations })
   const browser = new Browser()
@@ -307,6 +312,7 @@ export async function startEngine(
       runner,
       workspaces,
       skills,
+      installer,
       mcp,
       importer,
       terminals,
