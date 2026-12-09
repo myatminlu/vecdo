@@ -1383,7 +1383,7 @@ export class Store {
    * Makes an automation, or changes it. Its times count from now when it is made or they change, so that a time that has
    * passed already does not run at once. The same request again changes nothing.
    */
-  saveAutomation(params: Params<'automation.save'>): Automation {
+  saveAutomation(params: Params<'automation.save'>, now = Date.now()): Automation {
     const { id, projectId, name, prompt, schedule, accountId, model } = params
     const fields = {
       ...{ projectId, name, prompt, schedule, accountId, model },
@@ -1392,7 +1392,6 @@ export class Store {
     }
     const before = this.#db.select().from(automations).where(eq(automations.id, id)).get()
     if (before?.removedAt) throw new RequestError('invalid', `"${before.name}" was removed`)
-    const now = Date.now()
     if (!before) {
       this.#db
         .insert(automations)
@@ -1410,10 +1409,10 @@ export class Store {
   }
 
   /** On, with its times counting from now, or off. Turned on, it forgets why Vecdo turned it off. */
-  switchAutomation(id: string, on: boolean): Automation {
+  switchAutomation(id: string, on: boolean, now = Date.now()): Automation {
     const automation = this.getAutomation(id)
     if (automation.on === on) return automation
-    const changes = on ? { on, stopped: null, since: Date.now() } : { on }
+    const changes = on ? { on, stopped: null, since: now } : { on }
     this.#db.update(automations).set(changes).where(eq(automations.id, id)).run()
     return this.#automationChanged(id)
   }

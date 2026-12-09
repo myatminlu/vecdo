@@ -74,8 +74,8 @@ interface Options {
   importTools?: boolean
   /** The GitHub CLI, which lists the repositories of the user. `gh` by default. */
   githubCommand?: string[]
-  /** How often automations look whether a time has come. Shorter in tests. */
-  automationTickMs?: number
+  /** How often automations look whether a time has come, and their clock. Shorter and pretended in tests. */
+  automations?: { tickMs?: number; now?: () => number }
 }
 
 /** How often the settings of the CLIs are looked at again for new MCP servers. */
@@ -155,7 +155,7 @@ export async function startEngine(
     ...options,
   })
   hub.useTasks(new TaskTools({ store, workspaces, runner, decisions, context, attachments }))
-  const automations = new Automations({ store, workspaces, runner, tickMs: options.automationTickMs })
+  const automations = new Automations({ store, workspaces, runner, ...options.automations })
   runner.useDecider(decider)
   // It goes on with the account, model and effort of the turn it answers.
   decider.useGoOn(({ chatId, accountId, model, effort }, text) => {

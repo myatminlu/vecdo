@@ -274,7 +274,7 @@ class Connection implements Viewer {
       },
       'automation.list': () => store.listAutomations(),
       'automation.save': (params) => automations.save(params),
-      'automation.switch': ({ id, on }) => store.switchAutomation(id, on),
+      'automation.switch': ({ id, on }) => automations.switch(id, on),
       'automation.remove': ({ id }) => {
         store.removeAutomation(id)
         return {}

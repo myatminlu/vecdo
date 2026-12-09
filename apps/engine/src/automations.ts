@@ -113,7 +113,12 @@ export class Automations {
     if (params.from && params.branch) {
       throw new RequestError('invalid', 'Start a new branch from a branch, or go on with one, not both')
     }
-    return this.#store.saveAutomation(params)
+    return this.#store.saveAutomation(params, this.#now())
+  }
+
+  /** On, with its times counting from now, or off. */
+  switch(id: string, on: boolean): Automation {
+    return this.#store.switchAutomation(id, on, this.#now())
   }
 
   /** An account that was removed cannot run anything: its automations are turned off, and say why. */
