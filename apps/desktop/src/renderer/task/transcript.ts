@@ -6,6 +6,7 @@ import {
   type DeciderMerge,
   goesOnAt,
   type Job,
+  type News,
   type SharedFolder,
   type TextChip,
   type ToolKind,
@@ -65,6 +66,8 @@ export type Block =
       byVecdo?: boolean
       /** The words of an automation of the user, which Vecdo sent at one of its times. */
       byAutomation?: boolean
+      /** What happened that started this run of an automation, from outside. */
+      news?: News[]
     }
   /** What the agent said. It grows while the agent writes. */
   | { type: 'text'; key: string; text: string }
@@ -155,6 +158,7 @@ export function transcript(events: ChatEvent[]): Block[] {
           ...(event.byDecider ? { byDecider: true } : {}),
           ...(event.byVecdo ? { byVecdo: true } : {}),
           ...(event.automationId ? { byAutomation: true } : {}),
+          ...(event.news?.length ? { news: event.news } : {}),
           ...filesOf(event),
         })
         break

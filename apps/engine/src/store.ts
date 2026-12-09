@@ -26,6 +26,7 @@ import {
   type FoundChat,
   type LimitCheck,
   type LimitWindow,
+  type News,
   type Params,
   type Project,
   type ProjectAccess,
@@ -84,6 +85,7 @@ import {
   settings,
   turns,
   usages,
+  type WatchState,
   workspaces,
 } from './schema.ts'
 import { countUsage, type UsageAccount, type UsageTurn } from './usage.ts'
@@ -1074,6 +1076,7 @@ export class Store {
     attachments: Attachment[] = [],
     by: 'user' | 'decider' | 'vecdo' | 'automation' = 'user',
     folders: SharedFolder[] = [],
+    news: News[] = [],
     chips: TextChip[] = [],
   ): Turn {
     const byDecider = by === 'decider'
@@ -1095,6 +1098,7 @@ export class Store {
         ...(byDecider ? { byDecider } : {}),
         ...(by === 'vecdo' ? { byVecdo: true } : {}),
         ...(by === 'automation' && automationId ? { automationId } : {}),
+        ...(news.length > 0 ? { news } : {}),
         ...(about ? { about } : {}),
         ...(attachments.length > 0 ? { attachments } : {}),
         ...(folders.length > 0 ? { folders } : {}),
@@ -1641,7 +1645,7 @@ export class Store {
     return found('automation', id, this.findAutomation(id))
   }
 
-  #automation({ removedAt: _, ...row }: typeof automations.$inferSelect): Automation {
+  #automation({ removedAt: _, watch: __, ...row }: typeof automations.$inferSelect): Automation {
     const [lastRun = null] = this.listAutomationRuns(row.id, 1)
     return { ...row, lastRun }
   }
@@ -1658,9 +1662,10 @@ export class Store {
    */
   saveAutomation(params: Params<'automation.save'> & { branch: string | null }, now = Date.now()): Automation {
     const { id, projectId, name, prompt, schedule, accountId, model, branch } = params
+    const trigger = params.trigger ?? { kind: 'schedule' as const }
     const fields = {
-      ...{ projectId, name, prompt, schedule, accountId, model, mode: params.mode ?? ('ask' as const), branch },
-      ...{ from: params.from ?? null, repositories: params.repositories ?? [] },
+      ...{ projectId, name, prompt, schedule, trigger, accountId, model, branch },
+      ...{ mode: params.mode ?? ('ask' as const), from: params.from ?? null, repositories: params.repositories ?? [] },
       effort: params.effort ?? null,
     }
     const before = this.#db.select().from(automations).where(eq(automations.id, id)).get()
@@ -1673,12 +1678,25 @@ export class Store {
       return this.#automationChanged(id)
     }
     const sameTimes = JSON.stringify(sortedSchedule(before.schedule)) === JSON.stringify(sortedSchedule(schedule))
+    // What another trigger, or another place, waits for starts again from what is there now.
+    const sameWatch = JSON.stringify(before.trigger) === JSON.stringify(trigger) && before.projectId === projectId
     this.#db
       .update(automations)
-      .set({ ...fields, ...(sameTimes ? {} : { since: now }) })
+      .set({ ...fields, ...(sameTimes ? {} : { since: now }), ...(sameWatch ? {} : { watch: null }) })
       .where(eq(automations.id, id))
       .run()
     return this.#automationChanged(id)
+  }
+
+  /** What the watcher of an automation knows, `null` before its first look. */
+  getWatch(id: string): WatchState | null {
+    return (
+      this.#db.select({ watch: automations.watch }).from(automations).where(eq(automations.id, id)).get()?.watch ?? null
+    )
+  }
+
+  setWatch(id: string, watch: WatchState): void {
+    this.#db.update(automations).set({ watch }).where(eq(automations.id, id)).run()
   }
 
   /** On, with its times counting from now, or off. Turned on, it forgets why Vecdo turned it off. */
@@ -1708,7 +1726,9 @@ export class Store {
    * Adds a run. A time of the schedule has one run at most, so another for the same time, like from a second look of the
    * engine, gives the one that is there, and so does the same id again.
    */
-  addAutomationRun(run: Omit<AutomationRun, 'createdAt' | 'nothing'> & { turnId: string | null }): AutomationRun {
+  addAutomationRun(
+    run: Omit<AutomationRun, 'createdAt' | 'nothing' | 'news'> & { turnId: string | null; news?: News[] },
+  ): AutomationRun {
     const same = this.findAutomationRun(run.id)
     if (same) return same
     const inserted = this.#db

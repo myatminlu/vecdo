@@ -336,6 +336,26 @@
   composes: meta quiet from "../type.module.css";
 }
 
+/* The branch or the label of a trigger of GitHub. */
+.small {
+  composes: uiMedium main from "../type.module.css";
+  width: 140px;
+  height: 30px;
+  padding: 0 10px;
+  border: 1px solid var(--line-card);
+  border-radius: 8px;
+  outline: none;
+  background: var(--bg-raised);
+}
+
+.small:focus {
+  border-color: var(--line-focus);
+}
+
+.small::placeholder {
+  color: var(--text-quiet);
+}
+
 /* Composer / Place line, like under the composer of a new conversation. */
 .placeLine {
   display: flex;
@@ -475,6 +495,11 @@
 .what {
   composes: ui soft cut from "../type.module.css";
   flex: 1;
+}
+
+/* What started a run, after its time. */
+.newsWords {
+  color: var(--text-quiet);
 }
 
 /* A run that found nothing new, which Vecdo put away. */
