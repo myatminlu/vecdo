@@ -206,6 +206,7 @@ class Connection implements Viewer {
       'files.find': ({ projectId, workspaceId, query }) => finder.find(projectId, workspaceId, query),
       'artifact.read': ({ projectId, name }) => context.readArtifact(projectId, name),
       'workspace.read': ({ id, path, repository }) => workspaces.read(id, path, repository),
+      'workspace.locate': ({ id, paths }) => workspaces.locate(id, paths),
       'workspace.apply': ({ id, keep }) => workspaces.apply(id, keep),
       'workspace.unapply': ({ id, keep }) => workspaces.unapply(id, keep),
       'terminal.open': (params) => terminals.open(params, this),

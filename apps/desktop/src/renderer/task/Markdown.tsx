@@ -1,10 +1,18 @@
-import { readStatus, STATUS_FENCE } from '@vecdo/protocol'
-import { isValidElement, memo, type ReactNode, useState } from 'react'
-import ReactMarkdown, { type Components } from 'react-markdown'
+import { type Located, readStatus, STATUS_FENCE } from '@vecdo/protocol'
+import { createContext, isValidElement, memo, type ReactNode, useContext, useState } from 'react'
+import ReactMarkdown, { type Components, defaultUrlTransform } from 'react-markdown'
 import remarkGfm from 'remark-gfm'
+import iconCopy from '../assets/icon-copy.svg'
+import iconFile from '../assets/icon-file-14.svg'
+import iconFolder from '../assets/icon-folder-14.svg'
+import iconFolderOpen from '../assets/icon-folder-open.svg'
 import { bridge } from '../engine.ts'
+import type { MenuRow } from '../parts/Menu.tsx'
+import { useRowMenu } from '../parts/useRowMenu.tsx'
 import styles from './Markdown.module.css'
 import { bareUrl, commandIn } from './markdown.ts'
+import { pathOfCode, pathOfHref, pathsIn, withoutLine } from './paths.ts'
+import { type ChatLinks, REVEAL_LABEL, useLocated } from './places.tsx'
 import { StatusCard, StatusComing } from './StatusCard.tsx'
 
 // What agents write is Markdown: all of it, with the tables, task lists and the rest of GitHub's Markdown, as the owner
@@ -24,10 +32,117 @@ function WebLink({ url, children }: { url: string; children: ReactNode }) {
         else window.open(url, '_blank', 'noopener')
       }}
     >
-      {children}
+      <InLink.Provider value>{children}</InLink.Provider>
     </a>
   )
 }
+
+/** The links of the chat that is drawn, `null` where its paths are no links, like in the lines of other tasks. */
+const Links = createContext<ChatLinks | null>(null)
+/** Inside a link, where a path cannot be a link of its own. */
+const InLink = createContext(false)
+
+/**
+ * A file or folder that an agent names, as the owner asked on 2026-12-09: once the engine has found it, a click opens a
+ * menu with Open in Vecdo, or Show in Files for a folder, then Show in Finder and Copy path. Outside the folders of the
+ * task, or what git leaves out there, only shows in Finder. Until then, and when it is not there, it is drawn as written.
+ */
+function PathLink({ path, look, children }: { path: string; look: 'path' | 'code' | 'link'; children?: ReactNode }) {
+  const links = useContext(Links)
+  const inLink = useContext(InLink)
+  const found = useLocated(inLink ? null : links?.locator, withoutLine(path))
+  const rowMenu = useRowMenu()
+  const shown = children ?? path
+  if (!links || !found) return look === 'code' ? <code>{shown}</code> : shown
+  const rows = rowsOf(found, links)
+  const open = (anchor: HTMLElement) => rowMenu.open(path, rows, anchor)
+  return (
+    <>
+      <button
+        type="button"
+        className={`${look === 'link' ? styles.fileLink : styles.path} ${rowMenu.openKey ? styles.pathOpen : ''}`}
+        title={found.disk}
+        aria-haspopup="menu"
+        aria-expanded={rowMenu.openKey !== null}
+        onClick={(event) => open(event.currentTarget)}
+        onContextMenu={(event) => {
+          event.preventDefault()
+          open(event.currentTarget)
+        }}
+      >
+        <InLink.Provider value>{shown}</InLink.Provider>
+      </button>
+      {rowMenu.menu}
+    </>
+  )
+}
+
+/** What the menu of a path does: open or show it in Vecdo when it is a part of the task, show it in Finder, copy it. */
+function rowsOf(found: Located, links: ChatLinks): MenuRow[] {
+  const { task, disk } = found
+  const inVecdo: MenuRow[] =
+    task && found.kind === 'file' && links.onOpenFile
+      ? [{ key: 'open', icon: iconFile, name: 'Open in Vecdo', onPick: () => links.onOpenFile?.({ ...task }) }]
+      : task && found.kind === 'folder' && links.onShowFolder
+        ? [{ key: 'files', icon: iconFolder, name: 'Show in Files', onPick: () => links.onShowFolder?.({ ...task }) }]
+        : []
+  const reveal: MenuRow[] = bridge?.reveal
+    ? [{ key: 'reveal', icon: iconFolderOpen, name: REVEAL_LABEL, onPick: () => void bridge?.reveal(disk) }]
+    : []
+  const copy = {
+    key: 'copy',
+    icon: iconCopy,
+    name: 'Copy path',
+    onPick: () => void navigator.clipboard.writeText(disk),
+  }
+  return [...inVecdo, ...reveal, copy]
+}
+
+/** A part of Markdown with the words of a sentence, see `remarkPaths`. */
+interface MarkdownNode {
+  type: string
+  value?: string
+  children?: MarkdownNode[]
+  data?: Record<string, unknown>
+}
+
+/** Parts of Markdown whose words are not looked through for paths: links and code have their own, and HTML is left out. */
+const NOT_LOOKED_THROUGH = new Set(['link', 'linkReference', 'inlineCode', 'code', 'html', 'definition'])
+
+/**
+ * Marks the paths in the sentences of an answer, like docs/brand/logo/, as parts of their own, which are drawn as
+ * `PathLink`, so that the engine is asked about them.
+ */
+function remarkPaths() {
+  const look = (node: MarkdownNode) => {
+    if (!node.children || NOT_LOOKED_THROUGH.has(node.type)) return
+    node.children = node.children.flatMap((child): MarkdownNode[] => {
+      if (child.type !== 'text' || !child.value) {
+        look(child)
+        return [child]
+      }
+      const text = child.value
+      const parts: MarkdownNode[] = []
+      let at = 0
+      for (const { at: start, path } of pathsIn(text)) {
+        if (start > at) parts.push({ type: 'text', value: text.slice(at, start) })
+        parts.push({
+          type: 'path',
+          value: path,
+          data: { hName: 'span', hProperties: { dataPath: path }, hChildren: [{ type: 'text', value: path }] },
+        })
+        at = start + path.length
+      }
+      if (parts.length === 0) return [child]
+      if (at < text.length) parts.push({ type: 'text', value: text.slice(at) })
+      return parts
+    })
+  }
+  return look
+}
+
+/** Addresses as they are written. A file:// address is a path for `PathLink`, never followed; the rest as usual. */
+const urlOf = (url: string) => (/^file:/i.test(url) || pathOfHref(url) ? url : defaultUrlTransform(url))
 
 /** Text as it was written, like a message of the user or a note, with its addresses of the web as links. */
 export function Linked({ text }: { text: string }) {
@@ -115,7 +230,16 @@ function componentsFor(onRun?: (command: string) => void, onReply?: (point: stri
       return <CodeBlock text={text} language={language} onRun={onRun} />
     },
     a: ({ href, children }) => {
-      if (!href || !/^https?:\/\//i.test(href)) return <span>{children}</span>
+      if (!href || !/^https?:\/\//i.test(href)) {
+        const path = href ? pathOfHref(href) : null
+        return path ? (
+          <PathLink path={path} look="link">
+            {children}
+          </PathLink>
+        ) : (
+          <span>{children}</span>
+        )
+      }
       // An address written in a sentence ends before its full stop or ။, which GitHub's Markdown keeps.
       const written = textOf(children)
       const plain = decoded(href)
@@ -129,6 +253,15 @@ function componentsFor(onRun?: (command: string) => void, onReply?: (point: stri
         )
       }
       return <WebLink url={href}>{children}</WebLink>
+    },
+    // Code in a sentence that is a path of the task, like `src/login.ts`, and a path in a sentence, like docs/brand/.
+    code: ({ children, className }) => {
+      const path = pathOfCode(textOf(children))
+      return path ? <PathLink path={path} look="code" /> : <code className={className}>{children}</code>
+    },
+    span: ({ node, children }) => {
+      const path = node?.properties?.dataPath
+      return typeof path === 'string' ? <PathLink path={path} look="path" /> : <span>{children}</span>
     },
     // Wide tables scroll inside the chat instead of running out of it.
     table: ({ children }) => (
@@ -165,16 +298,26 @@ export const Markdown = memo(function Markdown({
   text,
   onRun,
   onReply,
+  links = null,
 }: {
   text: string
   onRun?: ((command: string) => void) | undefined
   onReply?: ((point: string) => void) | undefined
+  /** The links of the chat of a task: its files and folders that the text names open a menu. */
+  links?: ChatLinks | null
 }) {
   return (
     <div className={styles.text}>
-      <ReactMarkdown remarkPlugins={[remarkGfm]} components={componentsFor(onRun, onReply)} skipHtml>
-        {text}
-      </ReactMarkdown>
+      <Links.Provider value={links}>
+        <ReactMarkdown
+          remarkPlugins={links ? [remarkGfm, remarkPaths] : [remarkGfm]}
+          components={componentsFor(onRun, onReply)}
+          urlTransform={urlOf}
+          skipHtml
+        >
+          {text}
+        </ReactMarkdown>
+      </Links.Provider>
     </div>
   )
 })
