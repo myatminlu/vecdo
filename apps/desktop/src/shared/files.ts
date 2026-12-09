@@ -19,10 +19,31 @@ export function fileNameOf(name: string): string {
   return clean === '' || clean === '.' || clean === '..' ? 'file' : clean
 }
 
+/** The end of the name of a file, like "docx", in small letters. `null` without one. */
+export function extensionOf(name: string): string | null {
+  return /\.([a-z0-9]+)$/i.exec(fileNameOf(name))?.[1]?.toLowerCase() ?? null
+}
+
 /** Whether a file of this name may open in the app of the system. */
 export function opensSafely(name: string): boolean {
-  const extension = /\.([a-z0-9]+)$/i.exec(fileNameOf(name))?.[1]?.toLowerCase()
-  return extension !== undefined && OPENS.has(extension)
+  const extension = extensionOf(name)
+  return extension !== null && OPENS.has(extension)
+}
+
+/**
+ * Asks macOS for the app that opens a file, like Finder would, and prints its name as Finder shows it. Needs a file that
+ * is there; an empty one of the same kind is enough.
+ */
+export const OPENER_SCRIPT = `function run(argv) {
+  ObjC.import('AppKit')
+  const app = $.NSWorkspace.sharedWorkspace.URLForApplicationToOpenURL($.NSURL.fileURLWithPath(argv[0]))
+  return app.isNil() ? '' : ObjC.unwrap($.NSFileManager.defaultManager.displayNameAtPath(app.path))
+}`
+
+/** The name of an app as the viewer says it, like "Pages" for "Pages.app". `null` for none. */
+export function appName(said: string): string | null {
+  const name = said.trim().replace(/\.app$/i, '')
+  return name === '' ? null : name
 }
 
 /**

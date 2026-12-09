@@ -77,6 +77,12 @@ export interface Bridge {
    */
   openFile(name: string, data: string): Promise<string | null>
   /**
+   * The name of the app that opens a file of this name on this computer, like Pages for report.docx, for its "Open in"
+   * button. `null` for a kind that `openFile` refuses, because it could run something, and for one that no app opens.
+   * `''` where the system does not name the app, off macOS: the button says only "Open" then.
+   */
+  opener(name: string): Promise<string | null>
+  /**
    * Shows a file or a folder of a task in Finder, or in the file manager of Windows and Linux, selected. Only shows it,
    * never opens it. One that is gone, like a file the task deleted, shows the nearest folder that is there.
    */
