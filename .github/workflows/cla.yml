@@ -1,0 +1,41 @@
+name: CLA
+
+# Checks that everyone who wrote a pull request has signed CLA.md, with scripts/cla.cjs. It may write a status, a
+# comment and the signatures, so it never checks out or runs the code of a pull request: actions/checkout takes the
+# default branch, and the script only reads the pull request through the API of GitHub.
+on:
+  pull_request_target:
+    types: [opened, synchronize, reopened]
+  issue_comment:
+    types: [created, edited]
+
+permissions:
+  contents: write # signatures.json on the branch cla-signatures
+  pull-requests: write # the one comment of the check
+  statuses: write # the status "CLA"
+
+concurrency:
+  group: cla-${{ github.event.pull_request.number || github.event.issue.number }}
+  cancel-in-progress: false
+
+jobs:
+  cla:
+    # A comment only matters in a pull request, and when it could sign. contains() ignores case.
+    if: >-
+      github.event_name == 'pull_request_target' ||
+      (github.event.issue.pull_request && contains(github.event.comment.body, 'I have read the Vecdo CLA'))
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          persist-credentials: false
+          sparse-checkout: scripts/cla.cjs
+          sparse-checkout-cone-mode: false
+      - uses: actions/github-script@v9
+        with:
+          script: |
+            const cla = require('./scripts/cla.cjs')
+            const result = await cla({ github, context })
+            core.info(JSON.stringify(result))

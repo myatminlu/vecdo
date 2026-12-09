@@ -218,3 +218,13 @@ Your own rules count for every agent: `/rules` for this project, `/rules all` fo
 A project is a product, with one repository or several, like a backend, a web app and a mobile app. Its folder is its main repository, and the others are added on its page in Settings, under "Repositories", or with `vecdo repos add ../backend`. Rename it there after the product, like "STF"; its rules and notes stay. The sidebar shows the repositories of a project under its name. Agents in its tasks are told where the others are and read them when the work touches them, so that both sides fit. They change nothing there unless the task may change them too; what has to change elsewhere they say at the end, or start a task there when you ask.
 
 A task can also change some of those repositories itself. Choose them in the button of the repositories next to the branch of a new task, which says "Only app" or "app + backend", with "Also change backend" in the Changes of a task that runs already, or with `vecdo new "…" --also ../backend` and `vecdo also <task> ../backend`. The task then gets a folder of its own in each of them, on a new branch with the same name as its own branch, and your own checkouts stay as they are. The data guard lets the agent write in these folders too, Vecdo runs the checks of each repository in its folder (those set for it, when it is a project of Vecdo as well), the reviewer sees the changes of all of them, Undo puts all of them back, and Changes and Files show each repository on its own. Only a repository with git and a commit can be changed this way.
+
+## License
+
+Vecdo is free software under the [GNU Affero General Public License 3.0](LICENSE), only that version (`AGPL-3.0-only`). Copyright © 2026 Myat Min Lu.
+
+The AGPL covers Vecdo itself, not the code that you write with it, also not what its agents write for you. Who changes Vecdo and gives it to others, or lets people use a changed Vecdo over a network, like in a cloud service, shares the source of those changes under the AGPL as well.
+
+A company that cannot use software under the AGPL, or that wants to build Vecdo into a product of its own without sharing its changes, can get a commercial license: write to myatminlu@myvectorai.com.
+
+Contributions are welcome, see [CONTRIBUTING.md](CONTRIBUTING.md). Before a first pull request is merged, everyone who wrote it signs the [Contributor License Agreement](CLA.md) once, with a comment in the pull request. The check "CLA" (`.github/workflows/cla.yml`) keeps the signatures on the branch `cla-signatures`. Contributors keep the copyright of what they write; the agreement lets Vecdo be offered under the AGPL and under commercial licenses.

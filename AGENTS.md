@@ -20,6 +20,7 @@ Read `README.md` for the layout. Run `pnpm check` before you say something is do
 - Whether work is good comes from the checks the engine runs itself (`apps/engine/src/checks.ts`), in the data guard unless the project has Full access, never from what an agent claims.
 - A reviewer runs in a clean session with `readOnly`, so the guard keeps the workspace closed. Only its answer is part of the chat.
 - The Decider (`apps/engine/src/decider.ts`) is off until the user turns it on, runs like a reviewer and never with a key. It never decides about the main branch, production, publishing, deleting data or history, money, keys, passwords or accounts. The rest, also how the product behaves and looks, it decides by its own judgment, as the owner decided on 2026-12-08: no list of words or topics, only as sure as the user asked and with reasons Vecdo found. What the user said is theirs it leaves to them, and it writes in their language. Answering a question is no permission.
+- Vecdo is `AGPL-3.0-only`, also offered under commercial licenses. Code from elsewhere comes in only under a license that allows both, like MIT, BSD or Apache-2.0, with its notice. A pull request of someone else is merged only when its status "CLA" is green.
 
 ## Database
 Change `apps/engine/src/schema.ts`, then run `pnpm --filter @vecdo/engine db:generate --name <what>`. Never edit a migration that is on `main`.
