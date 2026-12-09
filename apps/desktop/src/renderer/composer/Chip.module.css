@@ -26,6 +26,15 @@
   background: var(--line-card);
 }
 
+/* In the bubble of a sent message, which has the fill of the controls itself: a step stronger, in both themes. */
+.onBubble {
+  background: color-mix(in srgb, var(--line-focus) 35%, var(--bg-control));
+}
+
+.onBubble:hover {
+  background: color-mix(in srgb, var(--line-focus) 50%, var(--bg-control));
+}
+
 /*
  * The icon, as tall as the words and centred on them: 1em high, its middle at 0.36em above the baseline, the middle of
  * the capitals of Inter. It stays inside the line, so it never makes it taller.

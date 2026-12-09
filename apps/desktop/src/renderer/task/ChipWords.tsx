@@ -158,7 +158,7 @@ function ChipOfWords({
   return (
     // biome-ignore lint/a11y/useSemanticElements: a chip that sits in the words like one of them, which a button cannot
     <span
-      className={`${chipStyles.chip} ${chip.k === 'file' ? chipStyles.chipFile : chipStyles.chipFolder}`}
+      className={`${chipStyles.chip} ${chipStyles.onBubble} ${chip.k === 'file' ? chipStyles.chipFile : chipStyles.chipFolder}`}
       data-chip={JSON.stringify(chip)}
       role="button"
       tabIndex={0}
