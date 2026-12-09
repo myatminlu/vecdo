@@ -356,11 +356,13 @@ export function Shell({ client }: { client: EngineClient }) {
     />
   )
 
+  /** Adds a folder as a project and opens a new conversation in it, like a clone does: it is what the user works on next. */
   const openFolder = async () => {
     const path = await bridge?.pickFolder()
     if (!path) return
     try {
-      await client.request('project.add', { id: crypto.randomUUID(), path })
+      const added = await client.request('project.add', { id: crypto.randomUUID(), path })
+      go({ kind: 'new', projectId: added.id })
     } catch (error) {
       setProblem(messageOf(error))
     }

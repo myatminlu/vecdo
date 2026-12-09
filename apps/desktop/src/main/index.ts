@@ -55,6 +55,8 @@ function insideApp(): string | null {
 const CAPTURE = process.env.VECDO_CAPTURE
 /** JavaScript that runs in the window before the picture, like clicks that open a menu. A promise it returns is waited for. */
 const CAPTURE_SCRIPT = process.env.VECDO_CAPTURE_SCRIPT
+/** The folder that the dialog to open a folder answers during a capture, so that a capture can add a project. */
+const CAPTURE_FOLDER = process.env.VECDO_CAPTURE_FOLDER
 /** How long a capture may take in all. */
 const CAPTURE_LIMIT_MS = 60_000
 
@@ -136,6 +138,7 @@ function capture(window: BrowserWindow, file: string): void {
 
 ipcMain.handle('vecdo:engine', (_, restart: unknown) => engine(restart === true))
 ipcMain.handle('vecdo:pick-folder', async (event) => {
+  if (CAPTURE && CAPTURE_FOLDER) return CAPTURE_FOLDER
   const window = BrowserWindow.fromWebContents(event.sender)
   if (!window) return null
   const picked = await dialog.showOpenDialog(window, { properties: ['openDirectory', 'createDirectory'] })
