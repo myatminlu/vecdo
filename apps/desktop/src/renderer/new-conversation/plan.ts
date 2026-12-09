@@ -30,13 +30,31 @@ export function placeParams(place: Place): { from: string | null; branch: string
 }
 
 /**
- * The two parts of the menu of branches, the branch the project is on first and then the newest. A new branch can start
+ * The parts of the menu of branches, the branch the project is on first and then the newest. A new branch can start
  * from a branch of the user, and a task can only go on with one that no folder has checked out, because git lets only
  * one folder have a branch. The branches that Vecdo made for tasks are left out: each one is in the title bar of its task.
+ * Branches whose work is all in the main branch are folded away under `merged`, where they can still be picked, and the
+ * user can delete those at once.
  */
-export function branchSections(branches: ProjectBranch[]): { from: ProjectBranch[]; on: ProjectBranch[] } {
+export function branchSections(branches: ProjectBranch[]): {
+  from: ProjectBranch[]
+  on: ProjectBranch[]
+  merged: ProjectBranch[]
+} {
   const own = branches.filter((b) => b.workspaceId === null).toSorted((a, b) => Number(b.current) - Number(a.current))
-  return { from: own, on: own.filter((b) => b.checkedOutIn === null) }
+  const done = (b: ProjectBranch) => b.merged && !b.current && b.checkedOutIn === null
+  const open = own.filter((b) => !done(b))
+  return { from: open, on: open.filter((b) => b.checkedOutIn === null), merged: own.filter(done) }
+}
+
+/** Like "1 merged branch" or "89 merged branches". */
+export const mergedLabel = (count: number) => `${count} merged branch${count === 1 ? '' : 'es'}`
+
+/** Names in a sentence, the first few and how many more, like "develop, feat/login and 3 more". */
+export function namesLine(names: readonly string[], shown = 5): string {
+  if (names.length <= shown)
+    return names.length > 1 ? `${names.slice(0, -1).join(', ')} and ${names.at(-1)}` : (names[0] ?? '')
+  return `${names.slice(0, shown).join(', ')} and ${names.length - shown} more`
 }
 
 /** Whether a row of the menu of branches has the tick. `current` is the branch the project is on. */

@@ -177,6 +177,7 @@ class Connection implements Viewer {
       'project.repositories': ({ projectId, paths }) => workspaces.setRepositories(projectId, paths),
       'project.rename': ({ id, name }) => store.renameProject(id, name),
       'project.branches': ({ projectId }) => workspaces.branches(projectId),
+      'branch.cleanup': async ({ projectId }) => ({ deleted: await workspaces.cleanBranches(projectId) }),
       'branch.preview': (params) => workspaces.switchPreview(params),
       'branch.switch': (params) => workspaces.switchBranch(params),
       'project.connectGit': ({ id, anyway }) => workspaces.connectGit(id, anyway),

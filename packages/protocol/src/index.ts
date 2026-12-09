@@ -927,6 +927,11 @@ export const ProjectBranch = z.object({
   checkedOutIn: z.string().nullable(),
   /** The task whose folder has it, like a branch that Vecdo made for a task. */
   workspaceId: Id.nullable(),
+  /**
+   * All its work is in the main branch of the repository, origin's when there is one, like after its pull request was
+   * merged: it can go without losing anything. Never the main branch itself.
+   */
+  merged: z.boolean(),
 })
 export type ProjectBranch = z.infer<typeof ProjectBranch>
 
@@ -1450,6 +1455,11 @@ export const methods = {
   },
   /** The local branches of a repository, newest first. None for a folder without git. */
   'project.branches': { params: z.object({ projectId: Id }), result: z.array(ProjectBranch) },
+  /**
+   * Deletes the local branches that are merged into the main branch, when the user asks, and gives their names. The main
+   * branch, the branch the project is on and branches that a folder or a task has stay. Asking again deletes nothing.
+   */
+  'branch.cleanup': { params: z.object({ projectId: Id }), result: z.object({ deleted: z.array(z.string()) }) },
   /** What switching the folder of a project or of a task to another branch would do. Changes nothing. */
   'branch.preview': { params: SwitchTarget, result: BranchSwitch },
   /** Switches the folder of a project or of a task to another branch, when the preview allows it. */

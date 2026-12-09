@@ -17,6 +17,7 @@ import { useDraft } from '../composer/drafts.ts'
 import { useSharedFolders } from '../composer/folders.ts'
 import { useMentions } from '../composer/useMentions.ts'
 import { bridge } from '../engine.ts'
+import { Confirm } from '../parts/Confirm.tsx'
 import { Menu, type MenuSection } from '../parts/Menu.tsx'
 import { Icon } from '../parts/parts.tsx'
 import { CloneDialog } from '../shell/CloneDialog.tsx'
@@ -29,7 +30,9 @@ import {
   defaultProject,
   FROM_CURRENT,
   isPicked,
+  mergedLabel,
   modelName,
+  namesLine,
   type Place,
   pick,
   placeLabel,
@@ -84,6 +87,8 @@ export function NewConversation({
   const [branches, setBranches] = useState<ProjectBranch[] | null>(null)
   const [sending, setSending] = useState(false)
   const [problem, setProblem] = useState<string | null>(null)
+  /** The merged branches that the dialog asks to delete, while it is open. */
+  const [cleaning, setCleaning] = useState<string[] | null>(null)
   const shared = useSharedFolders(client, setProblem)
   const [cloning, setCloning] = useState(false)
   /** The repositories of the user's GitHub account, `null` before the menu of repositories asked for them. */
@@ -282,7 +287,7 @@ export function NewConversation({
     },
   ]
 
-  const { from, on } = branchSections(branches ?? [])
+  const { from, on, merged } = branchSections(branches ?? [])
   const branchRow = (section: 'from' | 'on') => (branch: ProjectBranch) => ({
     key: `${section}:${branch.name}`,
     icon: iconBranch,
@@ -300,6 +305,37 @@ export function NewConversation({
       note: branches ? undefined : 'Looking for the branches…',
     },
     { key: 'on', heading: 'Or work on a branch', searched: true, rows: on.map(branchRow('on')) },
+    {
+      key: 'merged',
+      searched: false,
+      rows:
+        merged.length === 0
+          ? []
+          : [
+              {
+                key: 'merged',
+                icon: iconBranch,
+                name: 'Merged',
+                detail: String(merged.length),
+                opens: {
+                  search: 'Search merged branches',
+                  width: 320,
+                  sections: [
+                    { key: 'merged', heading: 'New branch from', searched: true, rows: merged.map(branchRow('from')) },
+                  ],
+                },
+              },
+              {
+                key: 'clean',
+                name: `Delete ${mergedLabel(merged.length)}`,
+                danger: true,
+                onPick: () => {
+                  setMenu(null)
+                  setCleaning(merged.map(({ name }) => name))
+                },
+              },
+            ],
+    },
   ]
 
   // Where the folders of this product are, so that a repository of GitHub that is one of them is not offered twice.
@@ -492,6 +528,17 @@ export function NewConversation({
       )}
       {menu === 'also' && (
         <Menu anchor={alsoButton} search="Search repositories" sections={alsoMenu} onClose={() => setMenu(null)} />
+      )}
+      {cleaning !== null && project && (
+        <Confirm
+          title={`Delete ${mergedLabel(cleaning.length)}?`}
+          action="Delete"
+          onConfirm={() => client.request('branch.cleanup', { projectId: project.id })}
+          onClose={() => setCleaning(null)}
+        >
+          {namesLine(cleaning)}. All their work is in the main branch, so nothing is lost. Branches that a folder or a
+          task has stay, and so do their copies on GitHub.
+        </Confirm>
       )}
       {cloning && (
         <CloneDialog

@@ -413,17 +413,86 @@ test('the branches of a repository say which folder has each, newest first', asy
       updatedAt: Date.parse('2030-01-01T00:00:00Z'),
       checkedOutIn: task.path,
       workspaceId: task.id,
+      merged: false,
     },
-    { name: 'idle', current: false, updatedAt: now, checkedOutIn: null, workspaceId: null },
-    { name: 'main', current: true, updatedAt: now, checkedOutIn: project.path, workspaceId: null },
+    // Everything of idle is in main, and main itself is never merged into itself.
+    { name: 'idle', current: false, updatedAt: now, checkedOutIn: null, workspaceId: null, merged: true },
+    { name: 'main', current: true, updatedAt: now, checkedOutIn: project.path, workspaceId: null, merged: false },
     {
       name: 'old',
       current: false,
       updatedAt: Date.parse('2026-01-01T00:00:00Z'),
       checkedOutIn: null,
       workspaceId: null,
+      merged: false,
     },
   ])
+})
+
+test('a new task starts from the newest of its branch, also on the server, and never leaves out what is not pushed', async () => {
+  const { repository, create, client, project } = await setup()
+  // Origin, like GitHub, and another clone of it, where a pull request is merged.
+  const origin = join(temporaryFolder(), 'origin.git')
+  execFileSync('git', ['clone', '--quiet', '--bare', repository, origin])
+  git(repository, 'remote', 'add', 'origin', origin)
+  git(repository, 'fetch', '--quiet', 'origin')
+  const other = join(temporaryFolder(), 'other')
+  execFileSync('git', ['clone', '--quiet', origin, other])
+  writeFileSync(join(other, 'merged.txt'), 'merged on GitHub\n')
+  git(other, 'add', '-A')
+  commitAt(other, '2026-12-09T08:00:00Z', 'Merged on GitHub')
+  git(other, 'push', '--quiet', 'origin', 'main')
+  const merged = git(other, 'rev-parse', 'HEAD')
+
+  // Main here is behind and does not know it yet: the task fetches, starts from origin, and has a branch of its own.
+  const task = await create('After the merge')
+  expect(task.base).toBe(merged)
+  expect(existsSync(join(task.path, 'merged.txt'))).toBe(true)
+  expect(() => git(task.path, 'rev-parse', '--abbrev-ref', '@{upstream}')).toThrow()
+  // The folder of the user stays as it was.
+  expect(git(repository, 'rev-parse', 'main')).not.toBe(merged)
+
+  // Work here that is not pushed yet is newer: the next task starts from here.
+  git(repository, 'merge', '--quiet', '--ff-only', 'origin/main')
+  writeFileSync(join(repository, 'local.txt'), 'not pushed\n')
+  git(repository, 'add', '-A')
+  commitAt(repository, '2026-12-09T09:00:00Z', 'Not pushed')
+  expect((await create('Local work')).base).toBe(git(repository, 'rev-parse', 'HEAD'))
+
+  // Another branch that the user chose starts from its newest too.
+  git(repository, 'branch', 'feature', merged)
+  git(other, 'switch', '--quiet', '-c', 'feature')
+  writeFileSync(join(other, 'feature.txt'), 'feature\n')
+  git(other, 'add', '-A')
+  commitAt(other, '2026-12-09T10:00:00Z', 'Feature on GitHub')
+  git(other, 'push', '--quiet', 'origin', 'feature')
+  const fromFeature = await client.request('workspace.create', {
+    ...{ id: randomUUID(), projectId: project.id, name: 'Feature' },
+    from: 'feature',
+  })
+  expect(fromFeature.base).toBe(git(other, 'rev-parse', 'HEAD'))
+  expect(git(repository, 'rev-parse', 'feature')).toBe(merged)
+})
+
+test('merged branches are marked, and the user deletes them at once without losing work', async () => {
+  const { client, repository, project, create } = await setup()
+  git(repository, 'branch', 'done')
+  git(repository, 'switch', '--quiet', '-c', 'open')
+  writeFileSync(join(repository, 'open.txt'), 'open\n')
+  git(repository, 'add', '-A')
+  commitAt(repository, '2026-12-09T08:00:00Z', 'Open work')
+  git(repository, 'switch', '--quiet', 'main')
+  const task = await create('Login')
+  const merged = async () =>
+    Object.fromEntries(
+      (await client.request('project.branches', { projectId: project.id })).map(({ name, merged }) => [name, merged]),
+    )
+  expect(await merged()).toEqual({ done: true, open: false, main: false, [task.branch]: true })
+
+  // Only what has no folder and no task goes, and asking again deletes nothing.
+  expect(await client.request('branch.cleanup', { projectId: project.id })).toEqual({ deleted: ['done'] })
+  expect(Object.keys(await merged()).sort()).toEqual(['main', 'open', task.branch].sort())
+  expect(await client.request('branch.cleanup', { projectId: project.id })).toEqual({ deleted: [] })
 })
 
 test('a task starts its branch from another branch, or goes on with one that nobody has', async () => {
