@@ -54,7 +54,8 @@ export function trashRefusal(
   const expanded = given.replace(/^~(?=\/|$)/, home)
   if (!isAbsolute(expanded)) return `${given} is not a whole path`
   const path = normalize(expanded).replace(/\/+$/, '') || '/'
-  if (!existsSync(path)) return `${given} is not there`
+  // A link counts by itself, also one whose target is gone.
+  if (!lstatSync(path, { throwIfNoEntry: false })) return `${given} is not there`
   // A link goes, not what it points to; the folder it is in counts.
   const real = join(realpathSync(dirname(path)), path.slice(dirname(path).length + 1))
   const realHome = realpathSync(home)

@@ -82,7 +82,9 @@ export function ProjectHome({
           <Button onClick={onNew}>New conversation</Button>
         </div>
         <p className={styles.path} title={[project.path, ...project.repositories].join('\n')}>
-          {[project.path, ...project.repositories].map(shortPath).join(' · ')}
+          {project.computer
+            ? 'Chats about anything and about this computer, without a folder'
+            : [project.path, ...project.repositories].map(shortPath).join(' · ')}
           {project.access === 'full' && ' · Full access'}
           {project.hiddenAt !== null && ' · Hidden from the sidebar'}
         </p>
