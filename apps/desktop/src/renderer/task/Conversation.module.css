@@ -603,13 +603,16 @@
   transition: opacity var(--motion-fast) ease;
 }
 
-.stepLine:hover .stepReveal,
+.stepReveal:hover {
+  background: var(--bg-control);
+}
+
 .stepReveal:focus-visible {
   opacity: 1;
 }
 
-.stepReveal:hover {
-  background: var(--bg-control);
+.stepLine:hover .stepReveal {
+  opacity: 1;
 }
 
 /* A command with the folder it went to beside it, which shows among the files. */

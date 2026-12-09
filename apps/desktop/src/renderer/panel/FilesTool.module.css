@@ -154,11 +154,14 @@
   transition: opacity var(--motion-fast) ease;
 }
 
-.rowLine:hover .reveal,
+.reveal:hover {
+  background: var(--line-card);
+}
+
 .reveal:focus-visible {
   opacity: 1;
 }
 
-.reveal:hover {
-  background: var(--line-card);
+.rowLine:hover .reveal {
+  opacity: 1;
 }

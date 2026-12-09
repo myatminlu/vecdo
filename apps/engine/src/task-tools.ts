@@ -1,3 +1,4 @@
+import { spawn } from 'node:child_process'
 import { createHash, randomUUID } from 'node:crypto'
 import { existsSync } from 'node:fs'
 import { basename, dirname, isAbsolute, join, resolve } from 'node:path'
@@ -191,6 +192,18 @@ const DEFINED: (Omit<Tool, 'description'> & { name: keyof typeof TASK_TOOLS })[]
     annotations: CHANGES,
   },
   {
+    name: 'run_outside_guard',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        command: words('The shell command, like "xcrun simctl boot \'iPhone 17\'" or "pnpm check"'),
+        why: words('Why it has to run outside the data guard, in a sentence for the user'),
+      },
+      required: ['command', 'why'],
+    },
+    annotations: CHANGES,
+  },
+  {
     name: 'change_repository',
     inputSchema: {
       type: 'object',
@@ -342,6 +355,8 @@ export class TaskTools {
         return this.#addProject(caller, text('path'), text('url'), text('into'))
       case 'change_repository':
         return this.#changeRepository(caller, text('repository'))
+      case 'run_outside_guard':
+        return this.#outsideGuard(caller, text('command'), text('why'))
       case 'switch_branch':
         return this.#switchBranch(caller, text('branch'), text('task'), text('project'))
     }
@@ -578,6 +593,37 @@ export class TaskTools {
     return repositoryComing(name, folder.path, folder.branch)
   }
 
+  /**
+   * A command that the data guard blocks, run outside it in the folder of the task once the user allows it: once, or
+   * with Full access for the project, which then never asks again. A turn keeps its guard until its next message, so
+   * after Full access this runs without asking for the rest of the turn.
+   */
+  async #outsideGuard(caller: Caller, command: string, why: string): Promise<string> {
+    if (!command) throw new Refused('Say which command to run.')
+    if (!why) throw new Refused('Say why it has to run outside the data guard.')
+    const project = this.#store.getProject(caller.projectId)
+    let given = ''
+    if (project.access !== 'full') {
+      const answer = await this.#decisions.outsideGuard(caller.turn, command, why)
+      if (answer !== 'once' && answer !== 'full') throw new Refused(answer.refused)
+      if (answer === 'full') {
+        this.#store.setProjectAccess(project.id, 'full')
+        given = `The user gave ${project.name} Full access: from the next message on you work without the data guard. Until then, run what it blocks with this tool, which no longer asks.\n\n`
+      }
+    }
+    const { path } = this.#store.getWorkspace(this.#store.getChat(caller.turn.chatId).workspaceId)
+    // It ends with the turn, so that Stop also stops what runs outside the guard.
+    const ended = () => this.#store.findTurn(caller.turn.id)?.status !== 'running'
+    const { output, code, stopped } = await runOutside(command, path, ended)
+    const end =
+      stopped === 'time'
+        ? `It was stopped after ${OUTSIDE_MINUTES} minutes.`
+        : stopped === 'turn'
+          ? 'It was stopped, because this turn ended.'
+          : `It ended with exit code ${code}.`
+    return `${given}${end}\n${output || '(It printed nothing.)'}`
+  }
+
   /** What another task is told of the artifacts of this project that it should read, with their whole paths. */
   #handed(caller: Caller, wanted: string[]): string {
     if (wanted.length === 0) return ''
@@ -730,3 +776,58 @@ const short = (text: string) => {
 }
 
 const day = (at: number) => new Date(at).toISOString().slice(0, 16).replace('T', ' ')
+
+/** How long a command outside the guard may run. */
+const OUTSIDE_MINUTES = 10
+/** How much of its output the agent gets: the end, where the result and the errors are. */
+const OUTSIDE_OUTPUT = 40_000
+
+/**
+ * Runs a command as the user, outside the data guard, in `cwd`, until it ends, `ended` says so, or the time is up. What
+ * it prints, the end of it when it is long.
+ */
+function runOutside(
+  command: string,
+  cwd: string,
+  ended: () => boolean,
+): Promise<{ output: string; code: number | null; stopped: 'time' | 'turn' | null }> {
+  return new Promise((done) => {
+    const shell = process.platform === 'win32' ? 'cmd.exe' : '/bin/sh'
+    const args = process.platform === 'win32' ? ['/d', '/s', '/c', command] : ['-c', command]
+    // In a group of its own, so that a stop also ends what it started.
+    const child = spawn(shell, args, { cwd, env: process.env, detached: process.platform !== 'win32' })
+    let output = ''
+    const keep = (chunk: Buffer) => {
+      output = (output + chunk.toString('utf8')).slice(-OUTSIDE_OUTPUT * 2)
+    }
+    child.stdout?.on('data', keep)
+    child.stderr?.on('data', keep)
+    let stopped: 'time' | 'turn' | null = null
+    const stop = (why: 'time' | 'turn') => {
+      stopped ??= why
+      try {
+        if (child.pid && process.platform !== 'win32') process.kill(-child.pid, 'SIGKILL')
+        else child.kill('SIGKILL')
+      } catch {}
+    }
+    const timer = setTimeout(() => stop('time'), OUTSIDE_MINUTES * 60_000)
+    const watch = setInterval(() => ended() && stop('turn'), 1000)
+    let finished = false
+    const finish = (code: number | null) => {
+      if (finished) return
+      finished = true
+      clearTimeout(timer)
+      clearInterval(watch)
+      const cut = output.length > OUTSIDE_OUTPUT
+      done({ output: (cut ? `…\n${output.slice(-OUTSIDE_OUTPUT)}` : output).trimEnd(), code, stopped })
+    }
+    child.on('error', (error) => {
+      output += error.message
+      finish(null)
+    })
+    // A server that the command started in the background keeps the output open: the command is done when the shell
+    // ends, after a moment for what it printed last.
+    child.on('exit', (code) => setTimeout(() => finish(code), 300))
+    child.on('close', (code) => finish(code))
+  })
+}

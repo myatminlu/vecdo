@@ -242,6 +242,26 @@ export function ProjectPage({
         <SettingsHeading title="In Vecdo" />
         <SettingsList label="In Vecdo">
           <SettingsRow
+            name="Full access"
+            wrap
+            detail={
+              project.access === 'full'
+                ? 'Its agents and checks work without the data guard and without the usual questions, as in your own terminal. Deleting data, rewriting git history and spending money are still asked.'
+                : 'Off: agents work in the data guard, and ask you when it blocks something. On: as in your own terminal, without the guard and the usual questions.'
+            }
+            control={
+              <Toggle
+                on={project.access === 'full'}
+                label="Full access"
+                onChange={(on) =>
+                  void client
+                    .request('project.access', { id: project.id, access: on ? 'full' : 'guarded' })
+                    .catch((error: unknown) => setProblem(messageOf(error)))
+                }
+              />
+            }
+          />
+          <SettingsRow
             name="Show in the sidebar"
             detail="Hidden, it is only in Hidden projects of the sidebar's menu. Its tasks go on, and their questions still come."
             control={
@@ -258,6 +278,7 @@ export function ProjectPage({
           />
           <SettingsRow
             name="Remove from Vecdo"
+            wrap
             detail={`Vecdo forgets it and deletes its tasks with their chats. ${shortPath(project.path, home)} stays as it is.`}
             control={
               <Button

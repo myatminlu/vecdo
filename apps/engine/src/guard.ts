@@ -132,7 +132,10 @@ function filter(path: string): string {
   return `(regex ${JSON.stringify(`^${pattern}`)})`
 }
 
-/** The guard for this computer. Agents have full access inside it, so there is no way to run without one. */
+/**
+ * The guard for this computer. Outside of it an agent can do all that the user can, so only a project that the user gave
+ * Full access runs without it.
+ */
 export function hostGuard(): Guard {
   if (process.platform === 'darwin') return macGuard
   return () => {

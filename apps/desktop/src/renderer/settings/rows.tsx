@@ -30,6 +30,7 @@ export function SettingsRow({
   name,
   detail,
   code,
+  wrap,
   control,
 }: {
   name: string
@@ -37,13 +38,17 @@ export function SettingsRow({
   detail?: ReactNode
   /** The detail is a path, in Geist Mono. */
   code?: boolean
+  /** The detail is a whole explanation, which wraps instead of being cut, like what a switch of safety does. */
+  wrap?: boolean
   control: ReactNode
 }) {
   return (
-    <div className={styles.row}>
+    <div className={wrap ? styles.rowWrap : styles.row}>
       <span className={styles.text}>
         <span className={styles.name}>{name}</span>
-        {detail !== undefined && <span className={code ? styles.detailCode : styles.detail}>{detail}</span>}
+        {detail !== undefined && (
+          <span className={code ? styles.detailCode : wrap ? styles.detailWrap : styles.detail}>{detail}</span>
+        )}
       </span>
       {control}
     </div>

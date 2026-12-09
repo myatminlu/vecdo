@@ -98,7 +98,7 @@ export class Context {
       }
     })
     return {
-      instructions: instructions(notes, this.#rules(project), checks, folder, repositories),
+      instructions: instructions(notes, this.#rules(project), checks, folder, repositories, project.access),
       notes,
       writable: [folders.task],
     }

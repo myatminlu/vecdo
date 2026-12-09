@@ -75,7 +75,7 @@ export function echoAdapter({ delayMs = 50 } = {}): AgentAdapter {
             const permission = await permit(command, undefined, about)
             text = permission.allowed ? `I would run it now: ${command}` : permission.message
           } else if (verb === 'tool' || verb === 'tools') {
-            text = await useHub(hub, verb === 'tools' ? null : rest)
+            text = await useHub(hub, verb === 'tools' ? null : rest, abort.signal)
           } else if (verb === 'hub') {
             text = hub ? `${hub.url} ${hub.token}` : 'There is no hub'
           }
@@ -106,8 +106,8 @@ function* take(inbox: { id: string; text: string }[]): Generator<AgentEvent, str
   return texts
 }
 
-/** Calls a tool like `name {"some": "arguments"}`, or lists them all. */
-async function useHub(hub: TurnInput['hub'], call: string | null): Promise<string> {
+/** Calls a tool like `name {"some": "arguments"}`, or lists them all. A stop ends the call, like the end of a CLI. */
+async function useHub(hub: TurnInput['hub'], call: string | null, signal: AbortSignal): Promise<string> {
   if (!hub) return 'There is no hub'
   const client = new Client({ name: 'echo', version: '0.0.0' })
   const headers = { Authorization: `Bearer ${hub.token}` }
@@ -115,7 +115,7 @@ async function useHub(hub: TurnInput['hub'], call: string | null): Promise<strin
     await client.connect(new StreamableHTTPClientTransport(new URL(hub.url), { requestInit: { headers } }))
     if (call === null) return (await client.listTools()).tools.map(({ name }) => name).join(' ')
     const [, name = '', args = '{}'] = /^(\S+)\s*(.*)$/s.exec(call) ?? []
-    const result = await client.callTool({ name, arguments: JSON.parse(args) })
+    const result = await client.callTool({ name, arguments: JSON.parse(args) }, { signal })
     const words = result.content.map((part) => (part.type === 'text' ? part.text : `[${part.type}]`)).join('\n')
     return result.isError ? `Failed: ${words}` : words
   } catch (error) {

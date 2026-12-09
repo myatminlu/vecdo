@@ -15,7 +15,18 @@ import { sql } from 'drizzle-orm'
 import { index, integer, primaryKey, real, sqliteTable, text, uniqueIndex } from 'drizzle-orm/sqlite-core'
 
 const FAMILIES = ['claude', 'codex', 'antigravity', 'echo'] as const
-const CATEGORIES = ['question', 'push', 'publish', 'deploy', 'data', 'history', 'secret', 'tool', 'spend'] as const
+const CATEGORIES = [
+  'question',
+  'push',
+  'publish',
+  'deploy',
+  'data',
+  'history',
+  'secret',
+  'tool',
+  'spend',
+  'guard',
+] as const
 
 /** One row per setting that was changed. */
 export const settings = sqliteTable('setting', {
@@ -60,6 +71,13 @@ export const projects = sqliteTable('project', {
   repositories: text({ mode: 'json' }).$type<string[]>().notNull().default([]),
   /** Since when the sidebar leaves it out, as the user asked. Its tasks go on. */
   hiddenAt: integer('hidden_at'),
+  /**
+   * `full`: its agents and checks run without the data guard and without the usual questions, as the user chose for it.
+   * `guarded`: in the guard, and what the guard blocks runs outside it only when the user allows it.
+   */
+  access: text({ enum: ['guarded', 'full'] })
+    .notNull()
+    .default('guarded'),
   /** Since when Vecdo has forgotten it, with its tasks. The row stays for what its tasks cost. */
   removedAt: integer('removed_at'),
 })

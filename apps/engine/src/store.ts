@@ -23,6 +23,7 @@ import {
   type FoundChat,
   type Params,
   type Project,
+  type ProjectAccess,
   RequestError,
   Settings,
   type SharedFolder,
@@ -405,7 +406,7 @@ export class Store {
    * Adds a folder once. Added again, a project that Vecdo had forgotten comes back without its tasks, and one that was
    * hidden shows again, since the user asked for it.
    */
-  addProject(project: Omit<Project, 'createdAt' | 'usedAt' | 'repositories' | 'hiddenAt'>): Project {
+  addProject(project: Omit<Project, 'createdAt' | 'usedAt' | 'repositories' | 'hiddenAt' | 'access'>): Project {
     this.#db
       .insert(projects)
       .values({ ...project, createdAt: Date.now() })
@@ -431,11 +432,18 @@ export class Store {
 
   /** The projects Vecdo knows, without those it has forgotten. */
   #projects(where?: SQL) {
-    const { id, name, path, git, branch, usedAt, createdAt, repositories, hiddenAt } = projects
+    const { id, name, path, git, branch, usedAt, createdAt, repositories, hiddenAt, access } = projects
     return this.#db
-      .select({ id, name, path, git, branch, usedAt, createdAt, repositories, hiddenAt })
+      .select({ id, name, path, git, branch, usedAt, createdAt, repositories, hiddenAt, access })
       .from(projects)
       .where(and(isNull(projects.removedAt), where))
+  }
+
+  /** How freely the agents of a project work. */
+  setProjectAccess(id: string, access: ProjectAccess): Project {
+    if (this.getProject(id).access === access) return this.getProject(id)
+    this.#db.update(projects).set({ access }).where(eq(projects.id, id)).run()
+    return this.#projectChanged(id)
   }
 
   /** Leaves a project out of the sidebar, or shows it again. */

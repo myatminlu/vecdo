@@ -12,7 +12,7 @@ const MINUTE = 60_000
 
 const project: Project = {
   ...{ id: crypto.randomUUID(), name: 'shop', path: '/Users/me/shop', git: true, branch: 'main' },
-  ...{ usedAt: 1, createdAt: 0, repositories: [], hiddenAt: null },
+  ...{ usedAt: 1, createdAt: 0, repositories: [], hiddenAt: null, access: 'guarded' },
 }
 
 /** A task with one chat. `lead`: the chat of its main chat. */
