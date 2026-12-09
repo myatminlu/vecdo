@@ -1,5 +1,5 @@
 import { type Located, readStatus, STATUS_FENCE } from '@vecdo/protocol'
-import { createContext, isValidElement, memo, type ReactNode, useContext, useState } from 'react'
+import { createContext, isValidElement, memo, type ReactNode, useContext, useMemo, useState } from 'react'
 import ReactMarkdown, { type Components, defaultUrlTransform } from 'react-markdown'
 import remarkGfm from 'remark-gfm'
 import iconCopy from '../assets/icon-copy.svg'
@@ -306,18 +306,24 @@ export const Markdown = memo(function Markdown({
   /** The links of the chat of a task: its files and folders that the text names open a menu. */
   links?: ChatLinks | null
 }) {
+  const paths = links !== null
+  // When the task may have changed its files, the paths of the text look again, without the text being read again.
+  const read = useMemo(
+    () => (
+      <ReactMarkdown
+        remarkPlugins={paths ? [remarkGfm, remarkPaths] : [remarkGfm]}
+        components={componentsFor(onRun, onReply)}
+        urlTransform={urlOf}
+        skipHtml
+      >
+        {text}
+      </ReactMarkdown>
+    ),
+    [text, onRun, onReply, paths],
+  )
   return (
     <div className={styles.text}>
-      <Links.Provider value={links}>
-        <ReactMarkdown
-          remarkPlugins={links ? [remarkGfm, remarkPaths] : [remarkGfm]}
-          components={componentsFor(onRun, onReply)}
-          urlTransform={urlOf}
-          skipHtml
-        >
-          {text}
-        </ReactMarkdown>
-      </Links.Provider>
+      <Links.Provider value={links}>{read}</Links.Provider>
     </div>
   )
 })
