@@ -46,7 +46,7 @@ export function echoAdapter({ delayMs = 50 } = {}): AgentAdapter {
         },
         events: (async function* () {
           const heard: string[] = []
-          const [, verb, rest = ''] = /^(ask|run|tool|tools|hub|work)\b ?(.*)$/s.exec(message) ?? []
+          const [, verb, rest = ''] = /^(ask|run|tool|tools|hub|work|job|notice)\b ?(.*)$/s.exec(message) ?? []
           let text = message
           if (verb === 'work') {
             const steps = Math.min(Number(rest) || 3, 50)
@@ -64,6 +64,23 @@ export function echoAdapter({ delayMs = 50 } = {}): AgentAdapter {
               heard.push(...(yield* take(inbox)))
             }
             text = `Ran ${steps} steps.${heard.length > 0 ? ` Heard while working: ${heard.join(' | ')}.` : ''}`
+          }
+          if (verb === 'notice') {
+            // "notice <text>", with "\\n" for a new line: a note in the chat, like what was remembered.
+            yield { type: 'notice' as const, text: rest.replaceAll('\\n', '\n') }
+            text = 'Noted.'
+          } else if (verb === 'job') {
+            // "job <ms> <what>": ends its answer while a job of its own runs in the background, and goes on after it.
+            const [ms = '1000', ...what] = rest.split(' ')
+            const jobs = [{ id: 'job-1', title: what.join(' ') || 'A job', since: Date.now() }]
+            for (const word of 'It runs in the background.'.split(/(?<= )/)) {
+              await sleep(delayMs, undefined, { signal: abort.signal })
+              yield { type: 'text.delta' as const, text: word }
+            }
+            yield { type: 'jobs' as const, jobs, waiting: true }
+            await sleep(Number(ms), undefined, { signal: abort.signal })
+            yield { type: 'jobs' as const, jobs: [], waiting: false }
+            text = '\n\nThe job has ended.'
           }
           if (verb === 'ask') {
             const [title = '', ...options] = rest.split('|').map((part) => part.trim())

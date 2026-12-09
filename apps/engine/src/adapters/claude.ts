@@ -24,6 +24,7 @@ import {
   type AgentEvent,
   type Effort,
   efforts,
+  type Job,
   type LimitWindow,
   type ToolKind,
 } from '@vecdo/protocol'
@@ -43,6 +44,7 @@ import { AgentProcess, cleanEnv, detectCli, findCli, runLogin } from '../agent-p
 import { PICTURES } from '../attachments.ts'
 import type { Guard } from '../guard.ts'
 import { HUB_NAME, toolTitle } from '../hub.ts'
+import { BACKGROUND } from '../instructions.ts'
 import { withoutWay } from '../shell.ts'
 import type { SkillFolders } from '../skills.ts'
 import { onlyReads, readJson, serversOf } from './servers.ts'
@@ -111,7 +113,8 @@ export class ClaudeAdapter implements AgentAdapter {
         ],
         // A second net. The engine counts what all tasks spend and stops them earlier.
         ...(input.key ? ['--max-budget-usd', String(input.key.left)] : []),
-        ...['--append-system-prompt', input.instructions],
+        // Only Claude Code wakes an agent when a command of its own ends in the background, so only it is told about it.
+        ...['--append-system-prompt', input.readOnly ? input.instructions : `${input.instructions}\n\n${BACKGROUND}`],
         // Every account has to behave the same, so its own settings, skills and servers are left out. The hub and the
         // skills of Vecdo take their place.
         ...['--setting-sources', 'project', '--strict-mcp-config'],
@@ -130,9 +133,12 @@ export class ClaudeAdapter implements AgentAdapter {
         },
       )
       if (input.key) process.send(COST_SO_FAR) // a conversation also counts what it has cost before
-      // With an id the CLI says what becomes of a message. So it shows early whether it does that.
+      // With an id the CLI says what becomes of a message. So it shows early whether it does that, and the run waits while
+      // the message is in its queue.
       const text = known ? input.text : input.withoutConversation + input.text
-      process.send(userMessage(randomUUID(), withPictures(text, input.attachments)))
+      const opening = randomUUID()
+      inbox.sent(opening, null)
+      process.send(userMessage(opening, withPictures(text, input.attachments)))
       return { process, isLost: input.session !== null && !known }
     }
     return {
@@ -406,22 +412,25 @@ const userMessage = (uuid: string, content: string | object[]) => ({
 })
 
 /**
- * The messages that the user adds while Claude works. The CLI queues them, takes them in at its next step, and answers
- * those that came too late for that in another round of the same process. It says so with `command_lifecycle`.
+ * The messages of a run in the queue of the CLI. It takes the user's messages that come while Claude works in at its
+ * next step, and answers those that came too late for that in another round of the same process. The message that starts
+ * the run can wait in the queue too: a conversation that goes on first reports the commands that the run before left
+ * running in the background, in a round of its own without the message (seen with 2.1.339). The CLI says what becomes of
+ * each message with `command_lifecycle`.
  */
 export class Inbox {
   /** After the end, a message would come too late. */
   closed = false
   /** Older versions of the CLI say nothing about the queue. */
   #reports = false
-  /** The id that the CLI knows a message by, and ours. */
-  readonly #waiting = new Map<string, string>()
+  /** The id that the CLI knows a message by, and ours. `null` for the message that starts the run. */
+  readonly #waiting = new Map<string, string | null>()
 
-  sent(uuid: string, id: string): void {
+  sent(uuid: string, id: string | null): void {
     this.#waiting.set(uuid, id)
   }
 
-  /** The id of a message that the CLI has taken in, from one of its lines. */
+  /** The id of a message of the user that the CLI has taken in, from one of its lines. */
   read(line: string): string | null {
     if (!line.includes('"command_lifecycle"')) return null
     // biome-ignore lint/suspicious/noExplicitAny: the format belongs to the CLI and changes between versions
@@ -433,8 +442,8 @@ export class Inbox {
     }
     if (frame.type !== 'command_lifecycle' || typeof frame.command_uuid !== 'string') return null
     this.#reports = true
-    const id = this.#waiting.get(frame.command_uuid)
-    if (id === undefined || frame.state === 'queued') return null
+    if (!this.#waiting.has(frame.command_uuid) || frame.state === 'queued') return null
+    const id = this.#waiting.get(frame.command_uuid) ?? null
     this.#waiting.delete(frame.command_uuid)
     // Also "cancelled", "discarded" and "refused": then it never got it, and the engine gives it after the run.
     return frame.state === 'started' || frame.state === 'completed' ? id : null
@@ -443,6 +452,76 @@ export class Inbox {
   /** Whether the CLI still answers a message after the end of this round. */
   get pending(): boolean {
     return this.#reports && this.#waiting.size > 0
+  }
+}
+
+/**
+ * The commands that the agent runs in the background, which the CLI lists with `background_tasks_changed` whenever they
+ * change: a long render, a build, or a watcher that ends when the user has done something outside Vecdo. Like Claude Code
+ * itself, a run that may wait does not end with the answer while one of them runs: the CLI wakes the agent when one ends,
+ * in another round of the same process. Ending the process would stop them.
+ */
+export class Background {
+  readonly #mayWait: boolean
+  #jobs: Job[] = []
+  #waiting = false
+  #shown = false
+
+  constructor(mayWait: boolean) {
+    this.#mayWait = mayWait
+  }
+
+  /** What a line of the CLI says about them: their list, or that the agent works again after it waited. */
+  read(line: string): AgentEvent[] {
+    if (line.includes('"background_tasks_changed"')) {
+      // biome-ignore lint/suspicious/noExplicitAny: the format belongs to the CLI and changes between versions
+      let message: any
+      try {
+        message = JSON.parse(line)
+      } catch {
+        return []
+      }
+      if (message.type !== 'system' || !Array.isArray(message.tasks)) return []
+      // biome-ignore lint/suspicious/noExplicitAny: see above
+      this.#jobs = message.tasks.map((task: any) => ({
+        id: String(task.task_id ?? ''),
+        title: String(task.description || 'A command in the background'),
+        since: Number.isSafeInteger(task.start_time) ? task.start_time : Date.now(),
+      }))
+      // When the last one has ended, the CLI wakes the agent at once.
+      if (this.#jobs.length === 0) this.#waiting = false
+      return [this.#event()]
+    }
+    // A new round: one of them ended, or the user wrote something.
+    if (this.#waiting && (line.startsWith('{"type":"stream_event"') || line.startsWith('{"type":"assistant"'))) {
+      this.#waiting = false
+      return [this.#event()]
+    }
+    return []
+  }
+
+  /** Whether the run goes on after an answer, because the agent goes on when one of them ends. */
+  get waits(): boolean {
+    return this.#mayWait && this.#jobs.length > 0
+  }
+
+  /** The agent has ended its answer, and the run waits for them. */
+  waiting(): AgentEvent {
+    this.#waiting = true
+    return this.#event()
+  }
+
+  /** At the end of the run, which also ends them: that nothing runs any more, when something was shown. */
+  ended(): AgentEvent[] {
+    if (!this.#shown || (this.#jobs.length === 0 && !this.#waiting)) return []
+    this.#jobs = []
+    this.#waiting = false
+    return [this.#event()]
+  }
+
+  #event(): AgentEvent {
+    this.#shown = true
+    return { type: 'jobs', jobs: [...this.#jobs], waiting: this.#waiting }
   }
 }
 
@@ -458,6 +537,8 @@ async function* follow(
   if (isLost) yield { type: 'notice', text: CONVERSATION_LOST }
   const parse = claudeParser(input.cwd)
   const costs = input.key && new CostMeter()
+  // A reviewer or the Decider only looks: what it left running ends with it.
+  const background = new Background(!input.readOnly)
   for await (const line of process.lines) {
     if (!line.includes('"type":"stream_event"')) input.log(line) // the full text follows in one piece
     const request = requestIn(line)
@@ -483,10 +564,18 @@ async function* follow(
       yield { type: 'message.read', id: taken }
       continue
     }
+    yield* background.read(line)
     for (const event of parse(line)) {
-      if (event.type === 'turn.finished' && inbox.pending) continue // another round answers what came at the end
+      // Another round answers what came at the end, or the message of the run after the CLI reported what was left.
+      if (event.type === 'turn.finished' && inbox.pending) continue
+      // The CLI wakes the agent when one of them ends, in another round of the same process.
+      if (event.type === 'turn.finished' && background.waits) {
+        yield background.waiting()
+        continue
+      }
       if (event.type === 'turn.finished' || event.type === 'turn.failed') {
         inbox.closed = true
+        yield* background.ended()
         // The conversation has to be completely on disk before another turn can continue it.
         await process.finish()
         yield event
