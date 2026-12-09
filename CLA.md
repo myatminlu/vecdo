@@ -1,6 +1,6 @@
 # Vecdo Contributor License Agreement
 
-Thank you for contributing to Vecdo. This agreement says what you allow when you contribute. It lets Vecdo be offered both as free software under the GNU Affero General Public License and under commercial licenses, and it lets everyone who uses Vecdo rely on what is in it. You keep the copyright of what you write: this agreement gives a license, it does not transfer ownership.
+Thank you for contributing to Vecdo. This agreement says what you allow when you contribute. It lets Vecdo be offered both as free software under the GNU Affero General Public License and under commercial licenses, and it lets everyone who uses Vecdo rely on what is in it. You keep the copyright of what you write: this agreement gives a license, it does not transfer ownership. In return, Vecdo with your work always stays free software as well (section 7).
 
 You accept it by writing this comment in a pull request to [github.com/myatminlu/vecdo](https://github.com/myatminlu/vecdo):
 
@@ -38,4 +38,8 @@ You keep the copyright and every other right in Your Contributions, and may use 
 
 ## 6. Transfer
 
-The Maintainer may transfer this agreement, with the rights it gives, to a person or legal entity that takes over Vecdo, like a company founded to develop it.
+The Maintainer may transfer this agreement, with the rights it gives, to a person or legal entity that takes over Vecdo, like a company founded to develop it. The promise of section 7 goes with it.
+
+## 7. Your work stays free software
+
+In return for these licenses, the Maintainer promises that every version of Vecdo that includes Your Contribution and that the Maintainer releases is also released to the public, with its source code, under the GNU Affero General Public License 3.0 or a later version of it, or under another license that the Open Source Initiative has approved. The same version may also be offered under commercial licenses. The promise covers Vecdo with Your Contribution, not additions that do not include it: those, like the features of a paid edition, may be offered under other terms.

@@ -12,4 +12,4 @@ Thank you for helping. A change comes in as a pull request from a fork:
 
    The check "CLA" then turns green. A commit counts for the GitHub account of its email, so use an email that your account has.
 
-Vecdo is under the [GNU Affero General Public License 3.0](LICENSE). The CLA lets it also be offered under commercial licenses, and you keep the copyright of what you write. Questions about licenses go to myatminlu@myvectorai.com.
+Vecdo is under the [GNU Affero General Public License 3.0](LICENSE). The CLA lets it also be offered under commercial licenses; you keep the copyright of what you write, and every version of Vecdo with your work is also released as free software. Questions about licenses go to myatminlu@myvectorai.com.
