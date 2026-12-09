@@ -18,6 +18,9 @@
 
 .mark {
   composes: uiMedium from "../type.module.css";
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
   color: var(--status-running);
 }
 
@@ -162,4 +165,156 @@
 .problem {
   composes: meta from "../type.module.css";
   color: var(--status-danger);
+}
+
+/* A merge that the Decider decided: the pull request, each step that the engine verifies, and how it ended. */
+.badgeDone {
+  composes: badge;
+  color: var(--status-done);
+}
+
+.badgeWaiting {
+  composes: badge;
+  color: var(--status-waiting);
+}
+
+.pull {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.pullNumber {
+  composes: ui quiet from "../type.module.css";
+  flex: none;
+}
+
+.pullTitle {
+  composes: uiStrong main cut from "../type.module.css";
+}
+
+.pullInto {
+  composes: code quiet from "../type.module.css";
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.steps {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  margin: 0;
+  padding: 8px 10px;
+  border: 1px solid var(--line-soft);
+  border-radius: 10px;
+  background: var(--bg-panel);
+  list-style: none;
+}
+
+.step {
+  display: flex;
+  align-items: baseline;
+  gap: 9px;
+  min-width: 0;
+}
+
+.stepQuiet {
+  composes: step;
+  opacity: 0.7;
+}
+
+.stepIcon {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 14px;
+  height: 14px;
+  align-self: center;
+}
+
+.stepName {
+  composes: uiMedium main from "../type.module.css";
+  flex: none;
+  width: 112px;
+}
+
+.stepText {
+  composes: meta soft from "../type.module.css";
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.stepTextFailed {
+  composes: stepText;
+  color: var(--status-danger);
+}
+
+.stepTextNotRun {
+  composes: stepText;
+  color: var(--status-waiting);
+}
+
+.stepWaiting {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--line-focus);
+}
+
+.stepNotRun {
+  width: 8px;
+  height: 8px;
+  border-radius: 2px;
+  background: var(--status-waiting);
+  transform: rotate(45deg);
+}
+
+.stepRunning {
+  width: 10px;
+  height: 10px;
+  border: 1.5px solid var(--line-card);
+  border-top-color: var(--status-running);
+  border-radius: 50%;
+  animation: turning 900ms linear infinite;
+}
+
+:root[data-motion="less"] .stepRunning {
+  animation: none;
+}
+
+@keyframes turning {
+  to {
+    transform: rotate(1turn);
+  }
+}
+
+.cardFoot {
+  display: flex;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.openPull {
+  composes: meta soft from "../type.module.css";
+  height: 26px;
+  margin-left: auto;
+  padding: 0 10px;
+  border: none;
+  border-radius: 8px;
+  background: var(--bg-control);
+  cursor: pointer;
+}
+
+.openPull:hover {
+  color: var(--text-main);
+}
+
+.openPull:focus-visible {
+  outline: 2px solid var(--line-focus);
+  outline-offset: 2px;
 }

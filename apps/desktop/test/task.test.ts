@@ -482,3 +482,28 @@ test('answers that follow each other are one card, without those of the Decider,
   expect(timesOf(at(19, 6), at(19, 9))).toBe('7:06 – 7:09 pm')
   expect(timesOf(at(11, 58), at(12, 2))).toBe('11:58 am – 12:02 pm')
 })
+
+test('a merge of the Decider is one card where it began, which shows how it is now', () => {
+  const runId = crypto.randomUUID()
+  const merge = {
+    ...{ number: 12, title: 'Login API', url: 'https://github.com/me/shop/pull/12', head: 'login-api', base: 'main' },
+    ...{ sha: 'a1b2c3d', state: 'checking' as const, why: null, method: null, at: null },
+    steps: [{ kind: 'checks' as const, state: 'running' as const, text: 'test runs' }],
+  }
+  const blocks = transcript(
+    events(
+      { type: 'turn.started', accountId: work, model: 'opus', text: 'Build the login API' },
+      { type: 'text.delta', text: 'Merge PR #12 into main?' },
+      { type: 'turn.finished' },
+      { type: 'merge', runId, merge },
+      { type: 'check.started', name: 'test', command: 'pnpm test' },
+      { type: 'check.finished', name: 'test', ok: true, seconds: 3, output: '' },
+      { type: 'merge', runId, merge: { ...merge, state: 'merged', method: 'merge', at: 9_000 } },
+    ),
+  )
+  const cards = blocks.filter((block): block is Extract<Block, { type: 'merge' }> => block.type === 'merge')
+  expect(cards).toHaveLength(1)
+  expect(cards[0]).toMatchObject({ key: '4', runId, merge: { state: 'merged', method: 'merge' } })
+  // Where it began: right after the end of the turn, before the checks it ran.
+  expect(blocks.map(({ type }) => type)).toEqual(['user', 'text', 'worked', 'merge', 'activity'])
+})
