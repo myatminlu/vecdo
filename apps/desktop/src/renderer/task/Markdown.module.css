@@ -103,6 +103,8 @@
   text-underline-offset: 3px;
   overflow-wrap: anywhere;
   cursor: pointer;
+  /* Selected and copied with the answer around it, like the rest of its words. */
+  user-select: text;
   transition:
     text-decoration-color 120ms ease,
     background-color 120ms ease;
