@@ -10,7 +10,6 @@ import {
   openSync,
   readFileSync,
   readSync,
-  realpathSync,
   rmSync,
   statSync,
 } from 'node:fs'
@@ -43,7 +42,7 @@ import { PICTURES } from '../attachments.ts'
 import type { Guard } from '../guard.ts'
 import { HUB_NAME, toolTitle } from '../hub.ts'
 import { BACKGROUND } from '../instructions.ts'
-import { linkFolder, linkTargetOf, samePath } from '../platform.ts'
+import { linkFolder, linkTargetOf, realPath, samePath } from '../platform.ts'
 import { withoutWay } from '../shell.ts'
 import type { SkillFolders } from '../skills.ts'
 import { onlyReads, readJson, serversOf } from './servers.ts'
@@ -901,7 +900,7 @@ function claudeHome(account: Account): string {
 /** The folder without links, or as it is when it is not there. */
 function realFolder(folder: string): string {
   try {
-    return realpathSync(folder)
+    return realPath(folder)
   } catch {
     return folder
   }
@@ -971,7 +970,7 @@ function shareHistory(historyDir: string, { account, cwd }: TurnInput): string {
   mkdirSync(dirname(link), { recursive: true, mode: 0o700 })
   const there = lstatSync(link, { throwIfNoEntry: false })
   if (!there) linkFolder(shared, link)
-  else if (realpathSync(link) !== realpathSync(shared)) {
+  else if (realPath(link) !== realPath(shared)) {
     throw new Error(
       `${account.label} already has conversations for this folder in ${link}. Move them away to continue.`,
     )

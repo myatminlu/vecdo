@@ -6,7 +6,6 @@ import {
   existsSync,
   lstatSync,
   readFileSync,
-  realpathSync,
   renameSync,
   rmSync,
   statSync,
@@ -41,6 +40,7 @@ import { mediaTypeOf } from './attachments.ts'
 import { type Backups, currentTree, type Kept, US } from './backups.ts'
 import { UNGUARDED_GIT } from './guard.ts'
 import { isInside, kindOf, ownFolders, realOrNull, wholePath, withRealPaths } from './locate.ts'
+import { realPath } from './platform.ts'
 import type { Store } from './store.ts'
 
 const exec = promisify(execFile)
@@ -194,11 +194,11 @@ export class Workspaces {
 
   async addProject({ id, path, create = false }: Params<'project.add'>): Promise<Project> {
     if (create) await mkdir(path, { recursive: true })
-    if (!existsSync(path) || !lstatSync(realpathSync(path)).isDirectory())
+    if (!existsSync(path) || !lstatSync(realPath(path)).isDirectory())
       throw new RequestError('not_found', `No folder ${path}`)
     const top = await git(path, 'rev-parse', '--show-toplevel').catch(() => null)
-    if (top === null) return this.#addFolder(id, realpathSync(path))
-    const real = realpathSync(top)
+    if (top === null) return this.#addFolder(id, realPath(path))
+    const real = realPath(top)
     // A branch cannot start from a repository without commits: until its first commit, its tasks work in copies, like
     // those of a folder without git, and then it is a repository by itself (`#noticeGit`).
     if (!(await hasCommit(real))) return this.#addFolder(id, real)
@@ -648,7 +648,7 @@ export class Workspaces {
       for (let n = 1; ; n++) {
         const unique = n === 1 ? short : `${short}-${n}`
         const branch = `vecdo/${unique}`
-        const path = join(realpathSync(folder), unique)
+        const path = join(realPath(folder), unique)
         if (existsSync(path) || taken.has(branch)) continue
         await git(repository, 'worktree', 'add', '--quiet', '-b', branch, path, 'HEAD')
         const base = await git(path, 'rev-parse', 'HEAD')
@@ -1430,7 +1430,7 @@ export class Workspaces {
     for (let n = 1; ; n++) {
       const unique = n === 1 ? short : `${short}-${n}`
       const own = `vecdo/${unique}`
-      const path = join(realpathSync(folder), unique)
+      const path = join(realPath(folder), unique)
       if (existsSync(path) || (!branch && taken.has(own))) continue
       if (branch) await git(source, 'worktree', 'add', '--quiet', path, branch)
       // Without an upstream, also when it starts from origin: the task's branch is its own, and a push never goes to main.
@@ -1919,7 +1919,7 @@ async function blob(gitDir: string, sha: string): Promise<Buffer> {
 
 function real(path: string): string {
   try {
-    return realpathSync(path)
+    return realPath(path)
   } catch {
     return path
   }
@@ -1943,7 +1943,7 @@ export function slug(name: string, fallback: string): string {
 function gitFolderOf(folder: string): string {
   try {
     const dotGit = join(folder, '.git')
-    return statSync(dotGit).isDirectory() ? realpathSync(dotGit) : gitCommonDir(folder)
+    return statSync(dotGit).isDirectory() ? realPath(dotGit) : gitCommonDir(folder)
   } catch {
     return real(folder)
   }
@@ -1958,7 +1958,7 @@ export function gitCommonDir(worktree: string): string {
         .replace(/^gitdir: /, '')
         .trim(),
     )
-    return realpathSync(resolve(gitDir, readFileSync(join(gitDir, 'commondir'), 'utf8').trim()))
+    return realPath(resolve(gitDir, readFileSync(join(gitDir, 'commondir'), 'utf8').trim()))
   } catch (error) {
     throw new RequestError('not_found', `The project of ${worktree} was moved or deleted (${(error as Error).message})`)
   }

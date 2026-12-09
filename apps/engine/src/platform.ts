@@ -1,11 +1,19 @@
 import { type ChildProcess, spawn } from 'node:child_process'
-import { accessSync, constants, readlinkSync, symlinkSync } from 'node:fs'
+import { accessSync, constants, readlinkSync, realpathSync, symlinkSync } from 'node:fs'
 import { delimiter, join, resolve, sep } from 'node:path'
 
 // What differs between the systems the engine runs on, in one place, so that the rest of the engine reads the same on
 // macOS, Linux and Windows.
 
 export const isWindows = process.platform === 'win32'
+
+/**
+ * The path with its links resolved, as the system names it. On Windows also with the long names of folders, like
+ * `C:\Users\runneradmin` for `C:\Users\RUNNER~1`, and with the capitals it has on the disk, the way git names them.
+ */
+export function realPath(path: string): string {
+  return isWindows ? realpathSync.native(path) : realpathSync(path)
+}
 
 /**
  * The same path, as the file system of this computer sees it: Windows does not tell capitals from small letters, and

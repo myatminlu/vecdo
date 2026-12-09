@@ -1,7 +1,8 @@
-import { type Dirent, readdirSync, realpathSync, statSync } from 'node:fs'
+import { type Dirent, readdirSync, statSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { basename, dirname, isAbsolute, join, sep } from 'node:path'
 import { RequestError, type SharedFolder } from '@vecdo/protocol'
+import { realPath } from './platform.ts'
 
 /** What is not counted: git, installed packages and what builds make, which an agent does not read. */
 const LEFT_OUT = new Set(['.git', 'node_modules', '.next', '.turbo', '.cache', '.venv', '__pycache__', 'dist', 'build'])
@@ -24,11 +25,11 @@ export function sharedFolder(path: string, dataDir: string): SharedFolder {
   if (!isAbsolute(given)) throw new RequestError('invalid', `Add a folder with its whole path, not ${path}`)
   if (!statSync(given, { throwIfNoEntry: false })?.isDirectory())
     throw new RequestError('not_found', `No folder ${path}`)
-  const folder = realpathSync(given)
-  if (folder === realpathSync(homedir()) || dirname(folder) === folder) {
+  const folder = realPath(given)
+  if (folder === realPath(homedir()) || dirname(folder) === folder) {
     throw new RequestError('invalid', `Add the folder of the work, not ${folder} as a whole`)
   }
-  const data = realpathSync(dataDir)
+  const data = realPath(dataDir)
   const isInside = (parent: string, child: string) => `${child}${sep}`.startsWith(`${parent}${sep}`)
   if (isInside(data, folder) || isInside(folder, data)) {
     throw new RequestError('invalid', `${folder} holds the data of Vecdo`)

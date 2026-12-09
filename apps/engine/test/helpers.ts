@@ -1,15 +1,16 @@
 import { execFileSync } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
-import { mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { EngineClient } from '@vecdo/client'
 import type { ChatEvent, EngineInfo, Family } from '@vecdo/protocol'
 import { expect, onTestFinished, vi } from 'vitest'
+import { realPath } from '../src/platform.ts'
 import type { Secrets } from '../src/secrets.ts'
 
 export function temporaryFolder(): string {
-  const folder = realpathSync(mkdtempSync(join(tmpdir(), 'vecdo-')))
+  const folder = realPath(mkdtempSync(join(tmpdir(), 'vecdo-')))
   onTestFinished(() => rmSync(folder, { recursive: true, force: true, maxRetries: 5 }))
   return folder
 }

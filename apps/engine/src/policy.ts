@@ -1,7 +1,8 @@
-import { readFileSync, realpathSync, statSync } from 'node:fs'
+import { readFileSync, statSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { basename, join, resolve, sep } from 'node:path'
 import type { DecisionCategory } from '@vecdo/protocol'
+import { realPath } from './platform.ts'
 import { type Call, callsIn } from './shell.ts'
 
 /** Why the user is asked before a command runs. */
@@ -215,7 +216,7 @@ function isOfUser({ workspace, folder }: Place): boolean {
 
 function real(path: string): string {
   try {
-    return realpathSync(path)
+    return realPath(path)
   } catch {
     return path
   }
