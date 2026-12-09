@@ -1,8 +1,10 @@
 import { execFile, execFileSync } from 'node:child_process'
+import { randomUUID } from 'node:crypto'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { EngineClient } from '@vecdo/client'
 import { expect, onTestFinished, test, vi } from 'vitest'
 import { parseAnswer } from '../src/answer.ts'
 
@@ -392,6 +394,33 @@ test('work goes on while the user is away, until the user says otherwise', async
   expect((await vecdo('nonstop', 'restart', 'off')).output).toContain('waits for you: vecdo continue')
   expect((await vecdo('nonstop', 'awake', 'off')).output).toContain('The computer may go to sleep while agents work.')
   expect((await vecdo('nonstop', 'sometimes')).output).toContain('Say "vecdo nonstop reset off"')
+}, 150_000)
+
+test('automations are listed, started now and turned off from the command line', async () => {
+  const { home, repository, vecdo } = setup()
+  await vecdo('accounts', 'add', 'echo', 'Parrot', '--default')
+  expect((await vecdo('automations')).output).toContain('No automations yet. Make one in the app, under Automations.')
+  // They are made in the app.
+  const client = await EngineClient.connect(JSON.parse(readFileSync(join(home, 'engine.json'), 'utf8')))
+  onTestFinished(() => client.close())
+  const [account] = await client.request('account.list', {})
+  const project = await client.request('project.add', { id: randomUUID(), path: repository })
+  await client.request('automation.save', {
+    ...{ id: randomUUID(), projectId: project.id, name: 'Dependency check', prompt: 'Checked the dependencies.' },
+    ...{ schedule: { days: [1, 2, 3, 4, 5], times: ['09:00'] }, accountId: account?.id ?? '', model: 'echo' },
+  })
+  const listed = (await vecdo('automations')).output
+  expect(listed).toContain('1. Dependency check  Every weekday at 9:00 am · asks first · shop · Parrot echo')
+  expect(listed).toMatch(/next .+9:00 am · not run yet/)
+  expect((await vecdo('automations', 'run', 'dependency check')).output).toMatch(
+    /Dependency check runs now: vecdo watch dependency-check-/,
+  )
+  expect((await vecdo('automations', 'off', '1')).output).toContain('Dependency check is off.')
+  expect((await vecdo('automations')).output).toMatch(/off · last .+: ran/)
+  expect((await vecdo('automations', 'on', 'Dependency check')).output).toContain('runs at its times again, from now')
+  expect((await vecdo('automations', 'run', 'nightly')).output).toContain(
+    'There is no automation "nightly". You have: "Dependency check"',
+  )
 }, 150_000)
 
 test('the Decider is off at first, learns or is on when the user says, and keeps to a limit a day', async () => {
