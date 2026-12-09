@@ -19,9 +19,9 @@ import { useDraft } from '../composer/drafts.ts'
 import { useSharedFolders } from '../composer/folders.ts'
 import { useMentions } from '../composer/useMentions.ts'
 import { bridge } from '../engine.ts'
-import { Confirm } from '../parts/Confirm.tsx'
 import { Menu, type MenuSection } from '../parts/Menu.tsx'
 import { Icon, projectIcon } from '../parts/parts.tsx'
+import { CleanUp } from '../shell/CleanUp.tsx'
 import { CloneDialog } from '../shell/CloneDialog.tsx'
 import { recentProjects, repositoryName } from '../shell/plan.ts'
 import type { EngineData, EngineState } from '../state/engine-state.ts'
@@ -34,7 +34,6 @@ import {
   isPicked,
   mergedLabel,
   modelName,
-  namesLine,
   type Place,
   pick,
   placeLabel,
@@ -561,15 +560,7 @@ export function NewConversation({
         <Menu anchor={alsoButton} search="Search repositories" sections={alsoMenu} onClose={() => setMenu(null)} />
       )}
       {cleaning !== null && project && (
-        <Confirm
-          title={`Delete ${mergedLabel(cleaning.length)}?`}
-          action="Delete"
-          onConfirm={() => client.request('branch.cleanup', { projectId: project.id })}
-          onClose={() => setCleaning(null)}
-        >
-          {namesLine(cleaning)}. All their work is in the main branch, so nothing is lost. Branches that a folder or a
-          task has stay, and so do their copies on GitHub.
-        </Confirm>
+        <CleanUp client={client} projectId={project.id} names={cleaning} onClose={() => setCleaning(null)} />
       )}
       {cloning && (
         <CloneDialog
