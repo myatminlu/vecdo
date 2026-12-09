@@ -18,6 +18,7 @@ import {
   type BrowserState,
   isAppKey,
   opensInBrowser,
+  pageKey,
   plainUserAgent,
   problemOf,
 } from '../shared/browser.ts'
@@ -284,7 +285,14 @@ export class Browsers {
         ...{ key: input.key, code: input.code, meta: input.meta, control: input.control },
         ...{ shift: input.shift, alt: input.alt },
       }
-      if (input.type !== 'keyDown' || !isAppKey(press, mac)) return
+      if (input.type !== 'keyDown') return
+      const action = pageKey(press, mac)
+      if (action) {
+        event.preventDefault()
+        this.act(tab, action)
+        return
+      }
+      if (!isAppKey(press, mac)) return
       event.preventDefault()
       this.#window.webContents.focus()
       this.#window.webContents.send('vecdo:browser-key', press)
