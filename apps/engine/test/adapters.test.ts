@@ -36,7 +36,7 @@ const fake = (name: string) => [process.execPath, fileURLToPath(new URL(`fakes/$
 
 /** The engine's own tools in the hub, before those of the servers of the user. */
 const OWN_TOOLS = [
-  'search_history list_projects list_tasks read_task list_accounts new_task new_tasks show_artifact show_file list_artifacts read_artifact message_task add_project run_outside_guard change_repository switch_branch stop_task',
+  'search_history sign_in add_skill list_projects list_tasks read_task list_accounts new_task new_tasks show_artifact show_file list_artifacts read_artifact message_task add_project run_outside_guard change_repository switch_branch stop_task',
   'browser_open browser_look browser_click browser_type browser_press browser_scroll browser_history browser_screenshot browser_logs browser_run browser_wait',
 ].join(' ')
 
@@ -478,6 +478,23 @@ test('claude: what Claude says when it starts shows whether the login is signed 
   expect((await client.request('mcp.check', { id: figma.id })).logins.find((l) => l.accountId === id)?.state).toBe(
     'signedIn',
   )
+})
+
+test('claude: a task signs in to Figma from the chat, and Claude connects again while the agent works', async () => {
+  const { client, account, folder, say } = await setup()
+  const id = await account('claude', 'one')
+  await client.request('mcp.add', { id: randomUUID(), name: 'figma', url: 'https://mcp.figma.com/mcp' })
+  const asked = answering(client, 'Sign in to Figma')
+  const said = (await say(id, 'signin figma')).text
+  expect(asked[0]).toMatchObject({
+    category: 'signIn',
+    title: 'Sign in to Figma',
+    about: 'Figma needs a sign-in for this login',
+  })
+  expect(asked[0]?.options.map(({ label }) => label)).toEqual(['Sign in to Figma', 'Go on without Figma'])
+  // Claude's own sign-in, and then the server again in the same run.
+  expect(readFileSync(join(folder, 'claude-one/mcp-signed-in'), 'utf8')).toBe('figma\n')
+  expect(said).toBe('one is signed in to figma. Its tools are there now, named like mcp__figma__…: go on with them.')
 })
 
 test('codex: Figma, which lets only certain apps sign in, is given to Codex itself, and asks before what may change', async () => {

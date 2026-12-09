@@ -9,26 +9,33 @@ import { DirectLogins } from './DirectLogins.tsx'
 import page from './page.module.css'
 import { foundDetail, headerOf, serverStatus, shortPath, splitCommand, toolName, toolsNote } from './plan.ts'
 import { FixedValue, SettingsHeading, SettingsList, SettingsRow } from './rows.tsx'
+import { SkillList } from './SkillList.tsx'
 import styles from './SkillsPage.module.css'
 
 const messageOf = (error: unknown) => (error instanceof Error ? error.message : String(error))
-
-/** How many skills show before "Show all". Some people have many. */
-const FEW_SKILLS = 8
 
 /**
  * MCP and skills: the MCP servers whose tools every agent gets through the engine, with a login only once, and the skills
  * every agent reads. Not drawn in the design; made of the parts of Settings.
  */
-export function SkillsPage({ state, data }: { state: EngineState; data: EngineData }) {
+export function SkillsPage({
+  state,
+  data,
+  onAskAgent,
+}: {
+  state: EngineState
+  data: EngineData
+  /** Starts a new conversation with these words, which ask an agent to write a skill. */
+  onAskAgent: (text: string) => void
+}) {
   const { client } = state
   const [projectSkills, setProjectSkills] = useState<{ project: string; skill: Skill }[]>([])
   const [opened, setOpened] = useState<string | null>(null)
   const [adding, setAdding] = useState(false)
   const [problem, setProblem] = useState<string | null>(null)
-  const [allSkills, setAllSkills] = useState(false)
 
-  // The skills in .agents/skills of each project, besides those for every project.
+  // The skills in .agents/skills of each project, besides those for every project, also after one was added.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: asked again when the skills for every project change
   useEffect(() => {
     let gone = false
     Promise.all(
@@ -43,21 +50,7 @@ export function SkillsPage({ state, data }: { state: EngineState; data: EngineDa
     return () => {
       gone = true
     }
-  }, [client, data.projects])
-
-  // Vecdo's own first, then those of the other agents, then those for all projects, then those of each project.
-  const order = { builtin: 0, agent: 1, user: 2, project: 3 }
-  const skills = [
-    ...(data.skills ?? []).map((skill) => ({ project: null as string | null, skill })),
-    ...projectSkills,
-  ].toSorted((a, b) => order[a.skill.scope] - order[b.skill.scope])
-  /** One of Vecdo's own skills, or of the other agents, on or off for every agent. */
-  const turnSkill = (name: string, on: boolean) => {
-    const others = (data.settings?.skillsOff ?? []).filter((other) => other !== name)
-    client
-      .request('settings.set', { skillsOff: on ? others : [...others, name] })
-      .catch((error: unknown) => setProblem(messageOf(error)))
-  }
+  }, [client, data.projects, data.skills])
 
   return (
     <div className={page.page}>
@@ -109,45 +102,7 @@ export function SkillsPage({ state, data }: { state: EngineState; data: EngineDa
             control={<FixedValue>Always on</FixedValue>}
           />
         </SettingsList>
-        <SettingsHeading title="Skills" note={`${skills.length}`} />
-        <SettingsList label="Skills">
-          {data.skills === null && <p className={styles.empty}>Looking for skills…</p>}
-          {data.skills !== null && skills.length === 0 && (
-            <p className={styles.empty}>
-              No skills yet. A folder with a SKILL.md in ~/.agents/skills is a skill for every project, and one in
-              .agents/skills of a repository is one for that project.
-            </p>
-          )}
-          {(allSkills ? skills : skills.slice(0, FEW_SKILLS)).map(({ project, skill }) => (
-            <SettingsRow
-              key={skill.path}
-              name={skill.name}
-              detail={
-                skill.scope === 'builtin'
-                  ? `Built-in · ${skill.description}`
-                  : skill.scope === 'agent'
-                    ? `From ${skill.from ?? 'another agent'} · ${skill.description}`
-                    : skill.description
-              }
-              control={
-                (skill.scope === 'builtin' || skill.scope === 'agent') && data.settings ? (
-                  <Toggle
-                    on={!data.settings.skillsOff.includes(skill.name)}
-                    label={`Give agents ${skill.name}`}
-                    onChange={(on) => turnSkill(skill.name, on)}
-                  />
-                ) : (
-                  <FixedValue>{project ?? 'All projects'}</FixedValue>
-                )
-              }
-            />
-          ))}
-          {!allSkills && skills.length > FEW_SKILLS && (
-            <button type="button" className={styles.more} onClick={() => setAllSkills(true)}>
-              Show all {skills.length} skills
-            </button>
-          )}
-        </SettingsList>
+        <SkillList state={state} data={data} projectSkills={projectSkills} onAskAgent={onAskAgent} />
       </div>
     </div>
   )
@@ -212,7 +167,7 @@ function FoundServers({ state, servers }: { state: EngineState; servers: number 
   return (
     <>
       <SettingsHeading
-        title="From your other agents, not added yet"
+        title="Not added yet"
         note={`${found.length}`}
         action={
           <Button look="secondary" onClick={() => void add()} disabled={busy || ticked.size === 0}>
@@ -220,7 +175,7 @@ function FoundServers({ state, servers }: { state: EngineState; servers: number 
           </Button>
         }
       />
-      <SettingsList label="From your other agents, not added yet">
+      <SettingsList label="Not added yet">
         {found.map((server) => (
           <label key={server.key} className={styles.found} htmlFor={`found-${server.key}`}>
             <CheckBox

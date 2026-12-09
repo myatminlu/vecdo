@@ -10,6 +10,13 @@ export const HUB = 'vecdo'
 export const SEARCH_HISTORY =
   'Searches what the user asked, what agents answered and what the user decided in all tasks of this project, also finished and old ones. Use it before you build something, to find earlier work and decisions. Every word has to be in a result.'
 
+/** What `add_skill` of the hub does: a skill the agent wrote goes to the skills of the user, after the user said yes. */
+export const ADD_SKILL =
+  'Adds a skill you wrote to the skills of the user for every project, in ~/.agents/skills, after the user says yes: then every agent of every account has it from its next message. Give its folder in your workspace, a folder with a SKILL.md whose front matter has a name and a description of when to use it. Write it with the skill skill-creator when you have it.'
+
+/** What `sign_in` of the hub does: a sign-in of the login of the task that only the user can do, from the chat. */
+export const SIGN_IN =
+  'For a server that lets only certain apps sign in, like Figma, which your CLI connects to itself: when the login of this task has not signed in to it and the task needs it, this asks the user to sign in, with a button in the chat, and waits. When they are done, the tools of the server are there for you in this same answer, or Vecdo goes on by itself with them in the next. Give the name of the server.'
 /** Only in a run of an automation: there was nothing to do or report this time. */
 export const NOTHING_NEW =
   'Call this in a run of an automation when there is nothing new to do or report this time, like no new email or no failed check, and you changed nothing. Vecdo then puts this run away at once, so that it does not wait for the user. Then end with one short line that says what you looked at.'
@@ -233,7 +240,7 @@ export function aboutSignIns(servers: string[], login: string): string {
   if (servers.length === 0) return ''
   const names = servers.join(' and ')
   return `\n\n# Sign-ins
-The login of this task, ${login}, has not signed in to ${names} yet, so ${servers.length === 1 ? 'its tools are' : 'their tools are'} missing. ${servers.length === 1 ? 'It lets' : 'They let'} only certain apps sign in, so each login of the user signs in by itself, and only the user can do that. When the task needs ${names}, do what you can without ${servers.length === 1 ? 'it' : 'them'}, and say in your final answer that ${login} has to sign in once: in Settings › MCP and skills, open ${servers[0]} and choose Sign in beside ${login}. Then the user can tell you to go on. Do not try to reach it through its website in the browser instead: that needs a sign-in of its own, which only the user can do there.`
+The login of this task, ${login}, has not signed in to ${names} yet, so ${servers.length === 1 ? 'its tools are' : 'their tools are'} missing. ${servers.length === 1 ? 'It lets' : 'They let'} only certain apps sign in, so each login of the user signs in by itself, and only the user can do that. When the task needs ${names}, call sign_in of ${HUB} with its name: the user signs in from the chat, and you go on with its tools. Do not try to reach it through its website in the browser instead: that needs a sign-in of its own, which only the user can do there.`
 }
 
 const aboutFolder = (folder: string) => `# A folder without git

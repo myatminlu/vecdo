@@ -2,6 +2,7 @@ import { execFile } from 'node:child_process'
 import { copyFileSync, globSync, mkdirSync, readFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { dirname, join, relative } from 'node:path'
+import { setTimeout as sleep } from 'node:timers/promises'
 import {
   type Account,
   type AccountInfo,
@@ -59,6 +60,9 @@ interface Options {
 
 const STOP_GRACE_MS = 5_000
 const CHECK_TIMEOUT_MS = 20_000
+/** How often a running Codex is asked whether a server it loaded again is there, and how long between. */
+const RECONNECT_TRIES = 40
+const STATUS_EVERY_MS = 500
 /** How long the end of a run waits for what Codex estimates the conversation has cost. */
 const USAGE_READ_MS = 3_000
 const TOKEN_VARIABLE = 'VECDO_HUB_TOKEN'
@@ -84,7 +88,7 @@ export class CodexAdapter implements AgentAdapter {
     const start = () => {
       const settings = [
         ...withoutOwnServers(input.account, input.direct),
-        ...withoutOwnSkills(input.account),
+        ...withoutOwnSkills(input.account, input.skills.off),
         ...(input.hub ? [hubSetting(input.hub.url)] : []),
         ...input.direct.map(directSetting),
       ]
@@ -108,6 +112,22 @@ export class CodexAdapter implements AgentAdapter {
         setTimeout(() => server?.process.kill(), STOP_GRACE_MS).unref()
       },
       say: (message) => thread?.add(message) ?? false,
+      async reconnect(name) {
+        const running = server
+        const threadId = thread?.id
+        if (!running || !threadId) return false
+        await running.call('config/mcpServer/reload', null).catch(() => null)
+        for (let tries = 0; tries < RECONNECT_TRIES; tries++) {
+          const listed = await running
+            .call('mcpServerStatus/list', { serverName: name, threadId, detail: 'toolsAndAuthOnly' })
+            .catch(() => null)
+          const row = (listed?.data ?? []).find((each: Json) => each?.name === name)
+          if (row?.runtimeStatus === 'connected') return true
+          if (row?.runtimeStatus === 'failed' || row?.runtimeStatus === 'authenticationRequired') return false
+          await sleep(STATUS_EVERY_MS)
+        }
+        return false
+      },
     }
   }
 
@@ -330,14 +350,15 @@ function withoutOwnServers(account: Account, direct: DirectServer[]): string[] {
 
 /**
  * Codex reads the skills of the user and of the repository itself, from the same folders as Vecdo. Those in the folder
- * of the account are switched off, because the other accounts do not have them.
+ * of the account are switched off, because the other accounts do not have them, and so are those the user turned off.
  */
-function withoutOwnSkills(account: Account): string[] {
-  const files = globSync('*/SKILL.md', { cwd: join(codexHome(account), 'skills') }).filter(
-    (file) => !file.startsWith('.'),
-  )
-  if (files.length === 0) return []
-  const off = files.map((file) => `{path=${JSON.stringify(join(codexHome(account), 'skills', file))}, enabled=false}`)
+function withoutOwnSkills(account: Account, turnedOff: string[] = []): string[] {
+  const files = globSync('*/SKILL.md', { cwd: join(codexHome(account), 'skills') })
+    .filter((file) => !file.startsWith('.'))
+    .map((file) => join(codexHome(account), 'skills', file))
+  const all = [...files, ...turnedOff]
+  if (all.length === 0) return []
+  const off = all.map((path) => `{path=${JSON.stringify(path)}, enabled=false}`)
   return [`skills.config=[${off.join(', ')}]`]
 }
 
@@ -531,6 +552,11 @@ class Thread {
     const waits = params.turn.status === 'completed' && (this.#openQuestions > 0 || this.#adding > 0)
     this.#ended ||= !waits
     return waits ? 'goes on' : undefined
+  }
+
+  /** The id of the thread of Codex, which its questions about the thread name. */
+  get id(): string {
+    return this.#id
   }
 
   /** A message of the user while it works. Codex gets it in the turn that runs, or in a new one when that has ended. */
