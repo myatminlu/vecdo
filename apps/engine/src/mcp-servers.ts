@@ -514,6 +514,11 @@ export class McpServers {
     for (const server of this.#options.store.listMcpServers()) if (isDirect(server.url)) this.#changed(server.id)
   }
 
+  /** Whether the CLI of a login can connect to servers like Figma itself, and so sign in to them. */
+  canSignIn(accountId: string): boolean {
+    return this.#capable().some(({ id }) => id === accountId)
+  }
+
   /** The logins whose CLI can connect to servers like Figma itself. */
   #capable() {
     return this.#options.store
