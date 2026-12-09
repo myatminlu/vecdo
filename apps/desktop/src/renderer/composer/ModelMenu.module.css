@@ -162,6 +162,16 @@
   color: var(--status-waiting);
 }
 
+/* When the limit of an account that runs out first resets, after what is left: "9:00 pm" today, "Thu 9:00 am" later. */
+.resets {
+  composes: meta quiet from "../type.module.css";
+  flex: none;
+  width: 84px;
+  text-align: right;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+
 .shortcut {
   composes: meta quiet from "../type.module.css";
   flex: none;

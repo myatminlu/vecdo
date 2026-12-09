@@ -1,6 +1,7 @@
 import { type Account, EFFORT_NAMES, type Effort, FAMILY_NAMES, type Family, type Settings } from '@vecdo/protocol'
 import { type KeyboardEvent, type RefObject, useEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
+import { resetOf } from '../accounts/plan.ts'
 import iconCheck from '../assets/icon-check-16.svg'
 import iconDrag from '../assets/icon-drag.svg'
 import iconKey from '../assets/icon-key.svg'
@@ -44,6 +45,8 @@ const SIDES = ['account', 'model', 'effort'] as const
 type SideName = (typeof SIDES)[number]
 /** How long the pointer rests on a row before its menu opens, so that passing over it on the way opens nothing. */
 const HOVER_MS = 120
+/** The menu of accounts, wide enough for what is left of each and when it resets. */
+const ACCOUNTS_WIDTH = 340
 
 /**
  * Menu / Models: the models the user chose for the menu, else all of them, in the order the user gave them, with the
@@ -325,7 +328,7 @@ export function ModelMenu({
         </Side>
       )}
       {side === 'account' && (
-        <Side beside={menu} row={openers.account} width={260} tall>
+        <Side beside={menu} row={openers.account} width={ACCOUNTS_WIDTH} tall>
           <div className={styles.sideRows}>
             <AccountList
               accounts={accounts}
@@ -504,7 +507,10 @@ function ModelList({
   )
 }
 
-/** Menu / Accounts: every account, the logins of each agent under its logo and then the API keys. */
+/**
+ * Menu / Accounts: every account, the logins of each agent under its logo and then the API keys, each with what is left
+ * and when its limit that runs out first resets, on one line.
+ */
 function AccountList({
   accounts,
   model,
@@ -521,12 +527,18 @@ function AccountList({
 }) {
   const row = (account: Account) => {
     const left = leftLabel(account, model)
+    const resets = resetOf(account, model)
     return (
       <button key={account.id} type="button" role="menuitem" className={styles.account} onClick={() => onPick(account)}>
         <Tile name={account.label} family={account.kind === 'key' ? 'echo' : account.family} />
         <span className={styles.name}>{account.label}</span>
         <span className={styles.space} />
         <span className={left.low ? styles.low : styles.soft}>{left.text}</span>
+        {resets !== null && (
+          <span className={styles.resets} title={resets === '—' ? undefined : `Resets ${resets}`}>
+            {resets}
+          </span>
+        )}
         {account.id === selected ? <Icon src={iconCheck} /> : <span className={styles.noCheck} />}
       </button>
     )
