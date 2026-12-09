@@ -82,22 +82,34 @@
   background: transparent;
 }
 
+/*
+ * The words of the message, edited in place with their chips: they keep their white space and line breaks, grow with
+ * the message up to a limit, and scroll after it.
+ */
 .message {
   composes: reading main from "../type.module.css";
+  position: relative;
   font-size: var(--chat-size);
   line-height: var(--chat-line);
   width: 100%;
-  min-height: 22px;
+  min-height: var(--chat-line);
   max-height: 40vh;
   padding: 0;
+  overflow-y: auto;
   border: none;
   outline: none;
-  resize: none;
   background: transparent;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  cursor: text;
 }
 
-.message::placeholder {
+/* The words of the placeholder in an empty box, where the cursor is. */
+.message[data-empty]::before {
+  content: attr(aria-placeholder);
+  position: absolute;
   color: var(--text-quiet);
+  pointer-events: none;
 }
 
 .controls {
@@ -279,89 +291,6 @@
 /* A file over the composer, while it is dragged. */
 .dropping {
   border-color: var(--line-focus);
-}
-
-/* The files of the message, above the words. */
-.drafts {
-  margin: 0;
-  list-style: none;
-  display: flex;
-  flex-wrap: wrap;
-  gap: 8px;
-  padding: 2px 0 6px;
-}
-
-.draft {
-  position: relative;
-  display: flex;
-}
-
-.draftPicture {
-  display: block;
-  width: 64px;
-  height: 64px;
-  object-fit: cover;
-  border: 1px solid var(--line-card);
-  border-radius: 10px;
-}
-
-.draftFile {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  max-width: 220px;
-  height: 36px;
-  padding: 0 28px 0 10px;
-  border: 1px solid var(--line-card);
-  border-radius: 10px;
-  background: var(--bg-raised);
-}
-
-/* A folder of the message, which its agent reads where it is. */
-.draftFolder {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  max-width: 300px;
-  height: 40px;
-  padding: 0 28px 0 10px;
-  border: 1px solid var(--line-card);
-  border-radius: 10px;
-  background: var(--bg-raised);
-}
-
-.draftText {
-  display: flex;
-  flex-direction: column;
-  min-width: 0;
-}
-
-.draftMeta {
-  composes: meta quiet cut from "../type.module.css";
-  font-size: 11px;
-  line-height: 15px;
-}
-
-.draftName {
-  composes: meta main cut from "../type.module.css";
-}
-
-.draftRemove {
-  position: absolute;
-  top: -6px;
-  right: -6px;
-  display: grid;
-  place-items: center;
-  width: 20px;
-  height: 20px;
-  padding: 0;
-  border: 1px solid var(--line-card);
-  border-radius: 10px;
-  background: var(--bg-control);
-}
-
-.draftRemove:hover {
-  background: var(--line-card);
 }
 
 /* What "/" and "@" offer: above the composer, as wide as it, and it scrolls. */

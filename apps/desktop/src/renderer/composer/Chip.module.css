@@ -1,0 +1,95 @@
+/*
+ * A file or folder in the words of a message, in the composer and in the bubble of a sent message, as the owner asked
+ * on 2026-12-10: it sits on the line like a word. It is an inline box of the size and line of the words, so that its
+ * label shares their baseline and a line with a chip is exactly as tall as one without, also when it wraps, at every
+ * size of the chat and with Burmese. Its fill reaches a little above and below its words, inside the room between the
+ * lines, and the cursor beside it is as tall as the words.
+ */
+.chip {
+  display: inline;
+  padding: max(1px, calc((var(--chat-line) - 1.2109375 * var(--chat-size)) / 2 - 1px)) 6px;
+  margin: 0;
+  border-radius: 6px;
+  background: var(--bg-control);
+  color: var(--text-main);
+  font-family: var(--font-ui);
+  font-size: inherit;
+  font-weight: 500;
+  line-height: inherit;
+  white-space: nowrap;
+  cursor: default;
+  transition: background-color 120ms ease;
+}
+
+.chip:hover,
+.chipOpen {
+  background: var(--line-card);
+}
+
+/* In the bubble of a sent message, which has the fill of the controls itself: a step stronger, in both themes. */
+.onBubble {
+  background: color-mix(in srgb, var(--line-focus) 35%, var(--bg-control));
+}
+
+.onBubble:hover {
+  background: color-mix(in srgb, var(--line-focus) 50%, var(--bg-control));
+}
+
+/*
+ * The icon, as tall as the words and centred on them: 1em high, its middle at 0.36em above the baseline, the middle of
+ * the capitals of Inter. It stays inside the line, so it never makes it taller.
+ */
+.chipIcon,
+.chipRemove {
+  display: inline-block;
+  width: 1em;
+  height: 1em;
+  margin-right: 0.3em;
+  vertical-align: -0.14em;
+  background-color: var(--text-soft);
+  -webkit-mask: center / 100% 100% no-repeat;
+  mask: center / 100% 100% no-repeat;
+}
+
+.chipFile .chipIcon {
+  -webkit-mask-image: url("../assets/icon-file-14.svg");
+  mask-image: url("../assets/icon-file-14.svg");
+}
+
+.chipFolder .chipIcon {
+  -webkit-mask-image: url("../assets/icon-folder-14.svg");
+  mask-image: url("../assets/icon-folder-14.svg");
+}
+
+/* A picture shows itself in the place of the icon. */
+.chipPicture {
+  display: inline-block;
+  width: 1em;
+  height: 1em;
+  margin-right: 0.3em;
+  vertical-align: -0.14em;
+  border-radius: 3px;
+  object-fit: cover;
+}
+
+.chipName {
+  font: inherit;
+}
+
+/* ✕ takes the place of the icon under the pointer, so that the chip keeps its width and nothing moves. */
+.chipRemove {
+  display: none;
+  -webkit-mask-image: url("../assets/icon-close-12.svg");
+  mask-image: url("../assets/icon-close-12.svg");
+  background-color: var(--text-main);
+  cursor: pointer;
+}
+
+.removable:hover .chipRemove {
+  display: inline-block;
+}
+
+.removable:hover .chipIcon,
+.removable:hover .chipPicture {
+  display: none;
+}
