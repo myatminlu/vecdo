@@ -1,0 +1,37 @@
+name: Windows guard
+
+# The data guard of Windows needs Windows 11 24H2 or later with its update of October 2026, which only this image of
+# GitHub has. It runs only for pull requests that change the guard or its helper, and by hand, so that it never holds up
+# other pull requests or shows on main. Not a required check.
+on:
+  pull_request:
+    paths:
+      - apps/engine/native/windows/**
+      - apps/engine/src/guard.ts
+      - apps/engine/src/windows-helper.ts
+      - apps/engine/test/windows-helper.test.ts
+      - .github/workflows/windows-guard.yml
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  windows-guard:
+    runs-on: windows-11-arm
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v7
+      - uses: pnpm/action-setup@v6
+      - uses: actions/setup-node@v7
+        with:
+          node-version-file: .node-version
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      # Rust is on this image. Built in its folder, whose .cargo/config.toml keeps the telemetry of MXC off.
+      - working-directory: apps/engine/native/windows
+        run: cargo build --release --locked
+      # Fails when this image has no guard, instead of skipping its test.
+      - run: pnpm vitest run apps/engine/test/windows-helper.test.ts apps/engine/test/agent-process.test.ts
+        env:
+          VECDO_EXPECT_GUARD: "1"

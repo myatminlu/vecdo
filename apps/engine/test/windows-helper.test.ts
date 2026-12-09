@@ -44,6 +44,11 @@ test.runIf(helper !== null)('keys and long texts are kept in the Credential Mana
 // windows-11-arm has it, windows-latest does not.
 const guarded = helper !== null && (await windowsHasGuard(helper))
 
+// The job of CI on windows-11-arm says that its image has the guard, so that the test below cannot be skipped there.
+test.runIf(process.env.VECDO_EXPECT_GUARD === '1')('this Windows has the guard', () => {
+  expect(guarded).toBe(true)
+})
+
 test.runIf(guarded)(
   'in the guard of Windows a program changes only its folders, and not what stays closed',
   async () => {

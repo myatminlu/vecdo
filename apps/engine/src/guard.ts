@@ -165,9 +165,11 @@ const WINDOWS_CACHES = [
 export function windowsGuard(helper: string, folder: string): Guard {
   return (command, writable, more = []) => {
     const home = homedir()
-    // With their long names, like C:\Users\runneradmin and not C:\Users\RUNNER~1, as programs name them.
+    // What is there of them, by their long names, like C:\Users\runneradmin and not C:\Users\RUNNER~1, as programs name
+    // them. MXC knows no patterns, so a path with *, like ~\.claude.json* of the default login of Claude Code, opens the
+    // files that are there.
     const open = [...writable, tmpdir(), ...WINDOWS_CACHES.map((cache) => join(home, cache))]
-      .filter((path) => existsSync(path))
+      .flatMap(expanded)
       .map(realPath)
     const closed = [...WINDOWS_AUTORUN.map((path) => join(home, path)), ...writable.flatMap(gitSettings), ...more]
       .flatMap(expanded)
