@@ -12,6 +12,7 @@ import {
   type LocalCi,
   loginChanged,
   type MergeStep,
+  type News,
   nextAccount,
   type Params,
   type ProjectChecks,
@@ -299,7 +300,12 @@ export class Runner {
    * after a limit or a shutdown. `automation`: Vecdo sends the words of an automation at one of its times, after `note`,
    * which tells the agent about the run.
    */
-  start(params: Params<'turn.start'>, by: 'user' | 'decider' | 'vecdo' | 'automation' = 'user', note = ''): Turn {
+  start(
+    params: Params<'turn.start'>,
+    by: 'user' | 'decider' | 'vecdo' | 'automation' = 'user',
+    note = '',
+    news: News[] = [],
+  ): Turn {
     const existing = this.#store.findTurn(params.id) ?? this.#store.findMessage(params.chatId, params.id)
     if (existing) return existing
     if (this.#closing) throw new RequestError('busy', 'The engine is shutting down')
@@ -357,7 +363,7 @@ export class Runner {
       attachedFiles(files) +
       sharedFolders(shared)
 
-    const turn = this.#store.startTurn(params, files.map(meta), by, shared)
+    const turn = this.#store.startTurn(params, files.map(meta), by, shared, news)
     this.#warnOfSecrets(turn, params.text)
     if (by === 'user') this.#decider?.heard(turn)
     // Only what the user sends is what a new conversation starts with, not what the Decider or Vecdo goes on with.

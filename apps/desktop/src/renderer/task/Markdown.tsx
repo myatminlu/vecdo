@@ -20,7 +20,7 @@ import { StatusCard, StatusComing } from './StatusCard.tsx'
 // window, and pictures from the web are not loaded.
 
 /** A link to a page of the web, which opens in the browser: the window never leaves the app. */
-function WebLink({ url, children }: { url: string; children: ReactNode }) {
+export function WebLink({ url, children }: { url: string; children: ReactNode }) {
   return (
     <a
       className={styles.link}

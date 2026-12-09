@@ -1,4 +1,4 @@
-import type { Account, ArtifactKind, Attachment, DeciderRun, Job, SharedFolder } from '@vecdo/protocol'
+import type { Account, ArtifactKind, Attachment, DeciderRun, Job, News, SharedFolder } from '@vecdo/protocol'
 import { createContext, memo, useContext, useEffect, useMemo, useRef, useState } from 'react'
 import iconChevronRight from '../assets/icon-chevron-right-12.svg'
 import iconClock from '../assets/icon-clock-12.svg'
@@ -8,6 +8,7 @@ import iconFile from '../assets/icon-file-14.svg'
 import iconFolder from '../assets/icon-folder-14.svg'
 import iconFolderOpen from '../assets/icon-folder-open.svg'
 import iconProblem from '../assets/icon-problem-12.svg'
+import iconZap from '../assets/icon-zap-12.svg'
 import { folderSummary, sizeOf } from '../composer/attachments.ts'
 import { DeciderAnswer, DeciderMessage } from '../decider/DeciderAnswer.tsx'
 import { MergeCard } from '../decider/MergeCard.tsx'
@@ -25,7 +26,7 @@ import { stateOf } from '../project/plan.ts'
 import type { Member } from '../shell/lead.ts'
 import styles from './Conversation.module.css'
 import type { FamilyLine } from './family.ts'
-import { Linked, Markdown } from './Markdown.tsx'
+import { Linked, Markdown, WebLink } from './Markdown.tsx'
 import { PagePreview } from './PagePreview.tsx'
 import type { Locator } from './paths.ts'
 import { type ChatLinks, REVEAL_LABEL, useLocated, useOnDisk, useWhereOf } from './places.tsx'
@@ -162,6 +163,7 @@ export function Conversation({
                     byDecider={block.byDecider ?? false}
                     byVecdo={block.byVecdo ?? false}
                     byAutomation={block.byAutomation ?? false}
+                    news={block.news ?? []}
                   />
                   {run && decider && <DeciderMessage run={run} onRate={decider.onRate} />}
                 </div>
@@ -439,6 +441,7 @@ const UserMessage = memo(function UserMessage({
   byDecider = false,
   byVecdo = false,
   byAutomation = false,
+  news = [],
 }: {
   text: string
   at: number
@@ -454,6 +457,8 @@ const UserMessage = memo(function UserMessage({
   byVecdo?: boolean
   /** The words of an automation, which Vecdo sent at one of its times. */
   byAutomation?: boolean
+  /** What happened that started this run of an automation. */
+  news?: News[]
 }) {
   const [copied, setCopied] = useState(false)
   const [viewing, setViewing] = useState<number | null>(null)
@@ -467,6 +472,7 @@ const UserMessage = memo(function UserMessage({
   return (
     <div className={styles.you}>
       <div className={styles.userMessage}>
+        {news.length > 0 && <WhatWasNew news={news} />}
         {folders.map((folder) => (
           <FolderCard key={folder.path} folder={folder} />
         ))}
@@ -500,9 +506,16 @@ const UserMessage = memo(function UserMessage({
           {byDecider && <span className={styles.byDecider}>The Decider, in your place</span>}
           {byVecdo && <span className={styles.byDecider}>Vecdo, while you were away</span>}
           {byAutomation && (
-            <span className={styles.byAutomation} title="Vecdo sent the words of the automation at one of its times">
-              <Icon src={iconClock} size={12} />
-              Automation
+            <span
+              className={styles.byAutomation}
+              title={
+                news.length > 0
+                  ? 'Vecdo sent the words of the automation because something new happened'
+                  : 'Vecdo sent the words of the automation at one of its times'
+              }
+            >
+              <Icon src={news.length > 0 ? iconZap : iconClock} size={12} />
+              {news.length > 0 ? 'Automation, when something new happened' : 'Automation'}
             </span>
           )}
           {added && ADDED[added] && (
@@ -517,6 +530,30 @@ const UserMessage = memo(function UserMessage({
     </div>
   )
 })
+
+/** How many of the things that started a run its message shows. All of them are in its run. */
+const NEWS_SHOWN = 5
+
+/**
+ * What happened that started a run of an automation, above its words, like in the mock "automations-daily" (tab 5): each
+ * with its link, when it has one.
+ */
+function WhatWasNew({ news }: { news: News[] }) {
+  return (
+    <div className={styles.news}>
+      <span className={styles.newsTop}>
+        <Icon src={iconZap} size={12} colour="var(--status-running)" />
+        {news.length === 1 ? 'What was new' : `${news.length} things were new`}
+      </span>
+      {news.slice(0, NEWS_SHOWN).map((item) => (
+        <span key={item.key} className={styles.newsLine}>
+          {item.url ? <WebLink url={item.url}>{item.title}</WebLink> : item.title}
+        </span>
+      ))}
+      {news.length > NEWS_SHOWN && <span className={styles.newsMore}>and {news.length - NEWS_SHOWN} more</span>}
+    </div>
+  )
+}
 
 /** Draws a message again when it was sent long enough ago that "Just now" becomes its time. */
 function useLaterThanJustNow(at: number): void {
