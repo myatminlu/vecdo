@@ -14,6 +14,28 @@ const sitesWord = (count: number) => `${count} ${count === 1 ? 'site' : 'sites'}
 export const ticked = (sites: ImportSite[]) =>
   new Set(sites.filter(({ kind }) => kind === 'usual').map(({ site }) => site))
 
+/** Whether all the sites in the list that can be chosen are ticked, some of them, or none. */
+export function allChosen(shown: ImportSite[], chosen: ReadonlySet<string>): 'all' | 'some' | 'none' {
+  const open = shown.filter(({ kind }) => kind !== 'never')
+  const ticked = open.filter(({ site }) => chosen.has(site)).length
+  if (open.length > 0 && ticked === open.length) return 'all'
+  return ticked === 0 ? 'none' : 'some'
+}
+
+/**
+ * Select all: ticks every site in the list that can be chosen, also email and banks, or takes them all off. With a
+ * search, only the sites it shows. Never the sites that Vecdo never takes.
+ */
+export function chooseAll(shown: ImportSite[], chosen: ReadonlySet<string>, on: boolean): Set<string> {
+  const next = new Set(chosen)
+  for (const { site, kind } of shown) {
+    if (kind === 'never') continue
+    if (on) next.add(site)
+    else next.delete(site)
+  }
+  return next
+}
+
 /**
  * Brings the sign-ins of the user's own browser into the browser of Vecdo: a profile of Chrome, Brave, Edge, Arc,
  * Vivaldi or Chromium, then its sites, all ticked but email, passwords, sign-in and money, and never Claude, ChatGPT or
@@ -140,6 +162,18 @@ export function ImportDialog({ onDone, onClose }: { onDone: () => void; onClose:
                 {chosen.size} of {sitesWord((sites ?? []).filter(({ kind }) => kind !== 'never').length)}
               </span>
             </div>
+            {shown.some(({ kind }) => kind !== 'never') && (
+              <label htmlFor="import-all" className={styles.all}>
+                <CheckBox
+                  id="import-all"
+                  checked={allChosen(shown, chosen) === 'all'}
+                  mixed={allChosen(shown, chosen) === 'some'}
+                  disabled={busy}
+                  onChange={() => setChosen(chooseAll(shown, chosen, allChosen(shown, chosen) !== 'all'))}
+                />
+                <span className={styles.siteName}>{words.trim() ? 'Select all that are shown' : 'Select all'}</span>
+              </label>
+            )}
             <div className={styles.list}>
               {sites === null && !problem && <p className={styles.quiet}>Reading the sites of {profile.name}…</p>}
               {sites !== null && shown.length === 0 && <p className={styles.quiet}>No site is called like that.</p>}

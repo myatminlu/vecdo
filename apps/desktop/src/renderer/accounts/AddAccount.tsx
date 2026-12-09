@@ -5,7 +5,7 @@ import choiceAntigravity from '../assets/choice-antigravity.svg'
 import choiceClaude from '../assets/choice-claude.svg'
 import choiceCodex from '../assets/choice-codex.svg'
 import choiceKey from '../assets/choice-key.svg'
-import { Button, Tile } from '../parts/parts.tsx'
+import { Button, Icon, logoColour, Tile } from '../parts/parts.tsx'
 import type { EngineState } from '../state/engine-state.ts'
 import styles from './AddAccount.module.css'
 
@@ -102,7 +102,11 @@ export function AddAccount({
               onClick={() => pick(choice.kind)}
             >
               <span className={styles.logo}>
-                <img src={choice.logo} width={choice.size} height={choice.size} alt="" />
+                <Icon
+                  src={choice.logo}
+                  size={choice.size}
+                  colour={choice.kind === 'key' ? undefined : logoColour(choice.kind)}
+                />
               </span>
               <span className={styles.choiceName}>{choice.name}</span>
             </button>

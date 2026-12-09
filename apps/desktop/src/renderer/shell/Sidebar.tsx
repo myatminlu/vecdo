@@ -1,7 +1,6 @@
 import { ago, type Chat, type Project } from '@vecdo/protocol'
 import { type ReactNode, useRef, useState } from 'react'
-import logo from '../../../../../docs/brand/logo/svg/vecdo-logo-horizontal-on-dark.svg'
-import dotWaiting from '../assets/dot-waiting.svg'
+import { Logo } from '../appearance/Brand.tsx'
 import iconChart from '../assets/icon-chart.svg'
 import iconChevronDown from '../assets/icon-chevron-down.svg'
 import iconChevronRight from '../assets/icon-chevron-right.svg'
@@ -21,7 +20,7 @@ import iconShow from '../assets/icon-show.svg'
 import iconSkills from '../assets/icon-skills.svg'
 import iconUsers from '../assets/icon-users.svg'
 import { Menu, type MenuRow, type MenuSection } from '../parts/Menu.tsx'
-import { accountColour, Icon } from '../parts/parts.tsx'
+import { accountColour, Dot, Icon } from '../parts/parts.tsx'
 import { useSortable } from '../parts/sortable.ts'
 import { TaskMark } from '../parts/TaskMark.tsx'
 import type { EngineData } from '../state/engine-state.ts'
@@ -182,7 +181,7 @@ export function Sidebar({
         </button>
       </div>
       <div className={styles.brand}>
-        <img className={styles.logo} src={logo} alt="Vecdo" />
+        <Logo className={styles.logo} />
       </div>
 
       <div className={styles.mainMenu}>
@@ -247,7 +246,9 @@ export function Sidebar({
               className={`${styles.boxItem} ${selected === workspace.id ? styles.selected : ''}`}
               onClick={() => onRoute({ kind: 'task', workspaceId: workspace.id })}
             >
-              <img className={styles.dot} src={dotWaiting} width={8} height={20} alt="" />
+              <span className={styles.dot}>
+                <Dot colour="var(--status-waiting)" size={7} />
+              </span>
               <span className={styles.boxText}>
                 <span className={styles.boxTop}>
                   <span className={styles.boxTask}>{chat.title}</span>

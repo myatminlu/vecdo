@@ -1,4 +1,5 @@
 import type { BrowserCommand, BrowserReply } from '@vecdo/protocol'
+import type { ThemeChoice } from './appearance.ts'
 import type { Bounds, BrowserAction, BrowserState, PressedKey } from './browser.ts'
 import type { ImportedSite, ImportProfile, ImportResult, ImportSite } from './cookies.ts'
 
@@ -104,6 +105,8 @@ export interface Bridge {
    * of an administrator. `null`: this computer cannot.
    */
   lidAwake(on?: boolean): Promise<boolean | null>
+  /** The theme the user chose, for what macOS draws itself: the menus, the dialogs and the window behind the page. */
+  theme(choice: ThemeChoice): void
   browser: BrowserBridge
   /** The updates of Vecdo itself. */
   updates: {

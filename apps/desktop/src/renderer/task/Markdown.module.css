@@ -73,7 +73,8 @@
 }
 
 .link:hover {
-  color: color-mix(in srgb, var(--status-running) 80%, white);
+  /* Toward the colour of the words: lighter on dark, deeper on light. */
+  color: color-mix(in srgb, var(--status-running) 80%, var(--text-main));
   text-decoration-color: currentColor;
   background-color: color-mix(in srgb, var(--status-running) 10%, transparent);
 }
