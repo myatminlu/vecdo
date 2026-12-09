@@ -50,8 +50,6 @@
   background: var(--text-quiet);
 }
 
-@media (prefers-reduced-motion: reduce) {
-  .handle::after {
-    transition: none;
-  }
+:root[data-motion="less"] .handle::after {
+  transition: none;
 }

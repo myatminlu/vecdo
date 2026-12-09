@@ -102,10 +102,8 @@
   color: var(--status-running);
 }
 
-@media (prefers-reduced-motion: reduce) {
-  .latest {
-    animation: none;
-  }
+:root[data-motion="less"] .latest {
+  animation: none;
 }
 
 /* In place of the composer while a decision waits, which is answered in its card. */

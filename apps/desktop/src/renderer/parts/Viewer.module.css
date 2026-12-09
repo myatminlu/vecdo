@@ -25,10 +25,8 @@
   }
 }
 
-@media (prefers-reduced-motion: reduce) {
-  .viewer {
-    animation: none;
-  }
+:root[data-motion="less"] .viewer {
+  animation: none;
 }
 
 .top {

@@ -11,6 +11,7 @@ import {
   useState,
 } from 'react'
 import { isLow } from '../accounts/plan.ts'
+import { lessMotion } from '../appearance/prefs.ts'
 import iconArrowDown from '../assets/icon-arrow-down-12.svg'
 import iconChat from '../assets/icon-chat.svg'
 import iconFile from '../assets/icon-file-14.svg'
@@ -352,8 +353,7 @@ export function TaskView({
     const box = scroller.current
     if (!box) return
     following.current = true
-    const still = window.matchMedia('(prefers-reduced-motion: reduce)').matches
-    box.scrollTo({ top: box.scrollHeight, behavior: still ? 'auto' : 'smooth' })
+    box.scrollTo({ top: box.scrollHeight, behavior: lessMotion() ? 'auto' : 'smooth' })
   }
   keys.current = { running, stop, latest: toLatest }
 

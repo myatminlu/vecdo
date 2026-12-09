@@ -1,5 +1,6 @@
 import type { Family } from '@vecdo/protocol'
 import { useEffect, useLayoutEffect, useRef } from 'react'
+import { lessMotion } from '../appearance/prefs.ts'
 import iconClose from '../assets/icon-close-12.svg'
 import iconPlus from '../assets/icon-plus.svg'
 import { PixelV } from '../parts/PixelV.tsx'
@@ -73,7 +74,7 @@ export function TabBar({
     const to = tab.offsetLeft + tab.offsetWidth + EDGE_PX - box.clientWidth
     // A tab wider than the room shows its start.
     const left = box.scrollLeft > from ? from : box.scrollLeft < to ? Math.min(to, from) : null
-    const smooth = placed.current && !window.matchMedia('(prefers-reduced-motion: reduce)').matches
+    const smooth = placed.current && !lessMotion()
     placed.current = true
     if (left !== null) box.scrollTo({ left: Math.max(0, left), behavior: smooth ? 'smooth' : 'auto' })
   }, [selected, tabs.length])

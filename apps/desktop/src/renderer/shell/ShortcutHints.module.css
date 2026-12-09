@@ -54,9 +54,7 @@
   background: var(--bg-control);
 }
 
-@media (prefers-reduced-motion: reduce) {
-  .hint,
-  .all {
-    animation: none;
-  }
+:root[data-motion="less"] .hint,
+:root[data-motion="less"] .all {
+  animation: none;
 }

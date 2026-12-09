@@ -86,8 +86,6 @@
   }
 }
 
-@media (prefers-reduced-motion: reduce) {
-  .reconnectingDot {
-    animation: none;
-  }
+:root[data-motion="less"] .reconnectingDot {
+  animation: none;
 }

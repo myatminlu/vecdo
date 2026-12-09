@@ -83,8 +83,6 @@
   color: var(--status-danger);
 }
 
-@media (prefers-reduced-motion: reduce) {
-  .view {
-    animation: none;
-  }
+:root[data-motion="less"] .view {
+  animation: none;
 }

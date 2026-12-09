@@ -157,8 +157,6 @@
   outline-offset: -2px;
 }
 
-@media (prefers-reduced-motion: reduce) {
-  .tab {
-    animation: none;
-  }
+:root[data-motion="less"] .tab {
+  animation: none;
 }

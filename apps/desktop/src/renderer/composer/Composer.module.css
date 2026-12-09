@@ -84,6 +84,8 @@
 
 .message {
   composes: reading main from "../type.module.css";
+  font-size: var(--chat-size);
+  line-height: var(--chat-line);
   width: 100%;
   min-height: 22px;
   max-height: 40vh;
@@ -220,10 +222,8 @@
   }
 }
 
-@media (prefers-reduced-motion: reduce) {
-  .bounce {
-    animation: none;
-  }
+:root[data-motion="less"] .bounce {
+  animation: none;
 }
 
 /* Composer / Send: Send, or Stop while an agent works. */

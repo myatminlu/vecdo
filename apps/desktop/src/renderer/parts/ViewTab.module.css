@@ -31,10 +31,8 @@
   }
 }
 
-@media (prefers-reduced-motion: reduce) {
-  .arriving {
-    animation: none;
-  }
+:root[data-motion="less"] .arriving {
+  animation: none;
 }
 
 /* The part that shows it, next to its Close. */

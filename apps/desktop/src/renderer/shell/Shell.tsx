@@ -25,6 +25,7 @@ import { Slide } from '../parts/Slide.tsx'
 import { ProjectHome } from '../project/ProjectHome.tsx'
 import { SearchBox } from '../search/SearchBox.tsx'
 import { AgentsPage } from '../settings/AgentsPage.tsx'
+import { AppearancePage } from '../settings/AppearancePage.tsx'
 import { DeciderPage } from '../settings/DeciderPage.tsx'
 import { DefaultModelsPage } from '../settings/DefaultModelsPage.tsx'
 import { GeneralPage, WhenToAskPage } from '../settings/GeneralPages.tsx'
@@ -77,6 +78,7 @@ const SIDEBAR_KEY = 'vecdo.sidebar'
 
 const SETTINGS_TITLES: Record<Exclude<SettingsPage, `project:${string}`>, string> = {
   general: 'General',
+  appearance: 'Appearance',
   notifications: 'Notifications',
   storage: 'Storage',
   usage: 'Usage',
@@ -527,6 +529,7 @@ export function Shell({ client }: { client: EngineClient }) {
             <SkillsPage state={state} data={data} />
           )}
           {route.kind === 'settings' && route.page === 'instructions' && <InstructionsPage state={state} />}
+          {route.kind === 'settings' && route.page === 'appearance' && <AppearancePage />}
           {route.kind === 'settings' && route.page === 'notifications' && <NotificationsPage />}
           {route.kind === 'settings' && route.page === 'shortcuts' && <ShortcutsPage />}
           {route.kind === 'settings' &&

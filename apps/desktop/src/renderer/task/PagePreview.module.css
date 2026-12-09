@@ -22,10 +22,8 @@
   opacity: 1;
 }
 
-@media (prefers-reduced-motion: reduce) {
-  .preview {
-    animation: none;
-  }
+:root[data-motion="less"] .preview {
+  animation: none;
 }
 
 .head,

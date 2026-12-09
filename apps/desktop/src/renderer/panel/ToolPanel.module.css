@@ -84,8 +84,6 @@
   }
 }
 
-@media (prefers-reduced-motion: reduce) {
-  .arriving {
-    animation: none;
-  }
+:root[data-motion="less"] .arriving {
+  animation: none;
 }

@@ -51,9 +51,7 @@
   min-width: 0;
 }
 
-@media (prefers-reduced-motion: reduce) {
-  .slide,
-  .inside {
-    transition: none;
-  }
+:root[data-motion="less"] .slide,
+:root[data-motion="less"] .inside {
+  transition: none;
 }

@@ -144,10 +144,8 @@
   white-space: nowrap;
 }
 
-@media (prefers-reduced-motion: reduce) {
-  .content {
-    animation: none;
-  }
+:root[data-motion="less"] .content {
+  animation: none;
 }
 
 /* The ··· of the project and of an archived task. */
