@@ -17,6 +17,18 @@
   initial-value: 0px;
 }
 
+@property --fade-start {
+  syntax: "<length>";
+  inherits: false;
+  initial-value: 0px;
+}
+
+@property --fade-end {
+  syntax: "<length>";
+  inherits: false;
+  initial-value: 0px;
+}
+
 @keyframes fade-top {
   from {
     --fade-top: 0px;
@@ -32,6 +44,24 @@
   }
   to {
     --fade-bottom: 0px;
+  }
+}
+
+@keyframes fade-start {
+  from {
+    --fade-start: 0px;
+  }
+  to {
+    --fade-start: var(--fade-size, 32px);
+  }
+}
+
+@keyframes fade-end {
+  from {
+    --fade-end: var(--fade-size, 32px);
+  }
+  to {
+    --fade-end: 0px;
   }
 }
 
@@ -59,4 +89,22 @@
   animation: fade-top linear both;
   animation-timeline: scroll(self);
   animation-range: 0 var(--fade-size, 32px);
+}
+
+/* Sideways, like tabs that do not fit: the start fades once they are scrolled, the end until it is reached. */
+.scrollFadeSideways {
+  mask-image: linear-gradient(
+    to right,
+    transparent,
+    #000 var(--fade-start),
+    #000 calc(100% - var(--fade-end)),
+    transparent
+  );
+  animation:
+    fade-start linear both,
+    fade-end linear both;
+  animation-timeline: scroll(self inline), scroll(self inline);
+  animation-range:
+    0 var(--fade-size, 32px),
+    calc(100% - var(--fade-size, 32px)) 100%;
 }

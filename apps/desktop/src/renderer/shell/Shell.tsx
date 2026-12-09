@@ -20,8 +20,10 @@ import { DecisionsPage } from '../decisions/DecisionsPage.tsx'
 import { bridge } from '../engine.ts'
 import { NewConversation } from '../new-conversation/NewConversation.tsx'
 import { useNotifications } from '../notify/useNotifications.ts'
+import { changePages, NO_PAGES, showPage, type TaskPages } from '../panel/pages.ts'
 import { PANEL_START, type PanelState, shortcutTool, showTool, toggleTool } from '../panel/tools.ts'
 import { Menu } from '../parts/Menu.tsx'
+import { accountColour } from '../parts/parts.tsx'
 import { Slide } from '../parts/Slide.tsx'
 import { ProjectHome } from '../project/ProjectHome.tsx'
 import { SearchBox } from '../search/SearchBox.tsx'
@@ -53,6 +55,7 @@ import {
   projectTabs,
   type Route,
   sentTab,
+  tabMark,
   tasksOf,
   withoutTab,
   withTab,
@@ -102,6 +105,8 @@ export function Shell({ client }: { client: EngineClient }) {
   const [tabs, setTabs] = useState<string[]>([])
   const [drafts, setDrafts] = useState<DraftTab[]>([])
   const [panel, setPanel] = useState<PanelState>(PANEL_START)
+  /** The pages of each task opened beside its chat, as tabs of the panel, by its workspace. */
+  const [pages, setPages] = useState<ReadonlyMap<string, TaskPages>>(new Map())
   const [searching, setSearching] = useState(false)
   const [problem, setProblem] = useState<string | null>(null)
   /** Something to know after an action that is no problem, like a branch that stays after a delete. */
@@ -125,7 +130,11 @@ export function Shell({ client }: { client: EngineClient }) {
 
   const mac = (bridge?.platform ?? 'darwin') === 'darwin'
   const inTask = route.kind === 'task'
-  // The shortcuts of the tools of the panel work in a task, also while the terminal has the keys.
+  /** The task shown, and the pages of each task, for the keys of the panel. */
+  const keysSee = useRef({ task: inTask ? route.workspaceId : null, pages })
+  keysSee.current = { task: inTask ? route.workspaceId : null, pages }
+  // The shortcuts of the tools of the panel work in a task, also while the terminal has the keys. A page shown in the
+  // panel gives its place to the tool, which stays open.
   useEffect(() => {
     if (!inTask) return
     const keys = (event: KeyboardEvent) => {
@@ -133,7 +142,11 @@ export function Shell({ client }: { client: EngineClient }) {
       if (!tool) return
       event.preventDefault()
       event.stopPropagation()
-      setPanel((now) => toggleTool(now, tool))
+      const { task: inFront, pages: all } = keysSee.current
+      if (inFront && all.get(inFront)?.shown) {
+        setPages((now) => changePages(now, inFront, (own) => showPage(own, null)))
+        setPanel((now) => showTool(now, tool))
+      } else setPanel((now) => toggleTool(now, tool))
     }
     window.addEventListener('keydown', keys, true)
     return () => window.removeEventListener('keydown', keys, true)
@@ -155,12 +168,15 @@ export function Shell({ client }: { client: EngineClient }) {
     [],
   )
 
-  // When the agent of the task on the screen opens a page, its browser shows, so that the user sees what it does.
+  // When the agent of the task on the screen opens a page, its browser shows, so that the user sees what it does, also
+  // in place of a page of the chat.
   const shownTask = route.kind === 'task' ? route.workspaceId : null
   useEffect(
     () =>
       state.onBrowsing(({ tab, command }) => {
-        if (command.action === 'open' && tab === shownTask) setPanel((now) => showTool(now, 'browser'))
+        if (command.action !== 'open' || tab !== shownTask) return
+        setPages((all) => (all.get(tab)?.shown ? changePages(all, tab, (own) => showPage(own, null)) : all))
+        setPanel((now) => showTool(now, 'browser'))
       }),
     [state, shownTask],
   )
@@ -183,11 +199,28 @@ export function Shell({ client }: { client: EngineClient }) {
   const shown = project ? (task?.workspace.id ?? draft?.id ?? null) : null
   /** The tabs above the chat: the open tasks of the project of the one shown. Those of other projects are in the sidebar. */
   const shownTabs = shown && project ? projectTabs(tabs, project.id, tasks, drafts) : []
+  // What comes into the chat shown while the window is in front is seen. The engine keeps that, for every app, and the
+  // tab of a chat shows a dot for what the user has not seen yet.
+  const front = useInFront()
+  const seeing = front && task ? task.chat : null
+  const seeingId = seeing?.id ?? null
+  const seeingLast = seeing?.lastSeq ?? 0
+  const seeingRead = seeing?.readSeq
+  useEffect(() => {
+    if (seeingId === null || seeingRead === undefined || seeingLast <= seeingRead) return
+    // An engine of an older version does not know it, and the next change tries again.
+    client.request('chat.read', { id: seeingId, seq: seeingLast }).catch(() => {})
+  }, [client, seeingId, seeingLast, seeingRead])
   // A task that leaves the sidebar leaves the tabs. Shown, its project's page shows where it went. The route is read
   // when the engine has answered, which may be a while after the menu was used.
   const taskGone = (workspaceId: string) => {
     const gone = tasks.find(({ workspace }) => workspace.id === workspaceId)
     setTabs((open) => open.filter((id) => id !== workspaceId))
+    setPages((all) => {
+      const left = new Map(all)
+      left.delete(workspaceId)
+      return left
+    })
     setRoute((now) =>
       now.kind === 'task' && now.workspaceId === workspaceId
         ? gone
@@ -385,12 +418,15 @@ export function Shell({ client }: { client: EngineClient }) {
   }
 
   const tabItems = shownTabs.flatMap((id): TabItem[] => {
-    if (isDraft(id)) return [{ id, title: 'New conversation', account: null, status: null }]
+    if (isDraft(id)) return [{ id, title: 'New conversation', account: null, mark: null }]
     const open = tasks.find(({ workspace }) => workspace.id === id)
     if (!open) return []
     const turn = open.chat.lastTurn
     const account = turn ? data.allAccounts.find(({ id: other }) => other === turn.accountId) : undefined
-    return [{ id, title: open.chat.title, account: account ?? null, status: open.chat.status }]
+    // Pixel V in the colour of the agent of the last turn, like in the sidebar.
+    const colour = account ? accountColour(account) : 'var(--status-running)'
+    const mark = tabMark(open.chat, colour, front && id === shown)
+    return [{ id, title: open.chat.title, account: account ?? null, mark }]
   })
   const tabBar = shown && (
     <TabBar
@@ -573,6 +609,8 @@ export function Shell({ client }: { client: EngineClient }) {
               onCommand={command}
               panel={panel}
               onPanel={setPanel}
+              pages={pages.get(task.workspace.id) ?? NO_PAGES}
+              onPages={(change) => setPages((all) => changePages(all, task.workspace.id, change))}
               mac={mac}
               onOpenTask={openTab}
             />
@@ -654,4 +692,23 @@ export function Shell({ client }: { client: EngineClient }) {
       </div>
     </div>
   )
+}
+
+/**
+ * Whether the window is in front, now and whenever that changes: the app says so, also while a page of its browser has
+ * the keys, and in a browser the page itself.
+ */
+function useInFront(): boolean {
+  const [front, setFront] = useState(() => document.hasFocus())
+  useEffect(() => {
+    if (bridge) return bridge.onFront(setFront)
+    const look = () => setFront(document.hasFocus())
+    window.addEventListener('focus', look)
+    window.addEventListener('blur', look)
+    return () => {
+      window.removeEventListener('focus', look)
+      window.removeEventListener('blur', look)
+    }
+  }, [])
+  return front
 }

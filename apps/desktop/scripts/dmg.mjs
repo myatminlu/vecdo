@@ -9,6 +9,10 @@
 // (scripts/update-test.mjs) makes another app with `VECDO_APP_NAME`, `VECDO_BUNDLE_ID` and `VECDO_VERSION`, so that
 // it shares nothing with the Vecdo of the user: not its data, not its settings, not its updates.
 //
+// A release (.github/workflows/release.yml) keeps the profile in a keychain of its own, which `VECDO_NOTARY_KEYCHAIN`
+// names: notarytool looks in the iCloud keychain otherwise. With `VECDO_REQUIRE_NOTARY=1` a missing certificate or
+// profile stops the build, instead of making an app that other Macs block.
+//
 // The engine runs in a Node.js inside the app, the one of nodejs.org of the version that builds it, so that a Mac needs
 // no Node.js of its own. Node.js does not strip the types of files in node_modules, so the app keeps the layout of the
 // repository: the packages next to node_modules, linked the way pnpm links them.
@@ -118,15 +122,25 @@ function developerId() {
   return names[0] ?? null
 }
 
-/** The profile of notarytool with the Apple ID that notarizes, when the keychain has it. */
+/** The keychain of the profile of notarytool, when it is not the iCloud keychain. */
+const NOTARY_KEYCHAIN = process.env.VECDO_NOTARY_KEYCHAIN || null
+const fromKeychain = (profile) => [
+  ...(NOTARY_KEYCHAIN ? ['--keychain', NOTARY_KEYCHAIN] : []),
+  '--keychain-profile',
+  profile,
+]
+const NOTARY_REQUIRED = process.env.VECDO_REQUIRE_NOTARY === '1'
+
+/** The profile of notarytool with the Apple ID or the API key that notarizes, when the keychain has it. */
 function notaryProfile() {
   const profile = process.env.VECDO_NOTARY_PROFILE || 'vecdo-notary'
-  if (profile === 'none') return null
+  if (profile === 'none' && !NOTARY_REQUIRED) return null
   try {
-    read('xcrun', ['notarytool', 'history', '--keychain-profile', profile, '--output-format', 'json'])
+    read('xcrun', ['notarytool', 'history', ...fromKeychain(profile), '--output-format', 'json'])
     return profile
   } catch (error) {
     const why = String(error.stderr ?? error.message).trim()
+    if (NOTARY_REQUIRED) throw new Error(`notarytool cannot use the profile ${profile}: ${why}`)
     console.log(
       `Not notarized, so other Macs still block it (${why}). Save the profile once with: xcrun notarytool store-credentials ${profile} --apple-id <Apple ID> --team-id <Team ID>`,
     )
@@ -140,21 +154,21 @@ function notarize(file, profile) {
     'notarytool',
     'submit',
     file,
-    '--keychain-profile',
-    profile,
+    ...fromKeychain(profile),
     '--wait',
     '--output-format',
     'json',
   ])
   const { id, status } = JSON.parse(submitted)
   if (status !== 'Accepted') {
-    const log = read('xcrun', ['notarytool', 'log', id, '--keychain-profile', profile])
+    const log = read('xcrun', ['notarytool', 'log', id, ...fromKeychain(profile)])
     throw new Error(`Apple did not notarize ${basename(file)}: ${status}\n${log}`)
   }
   run('xcrun', ['stapler', 'staple', file])
 }
 
 const identity = developerId()
+if (!identity && NOTARY_REQUIRED) throw new Error('A release is signed with a Developer ID, and the keychain has none')
 const profile = identity ? notaryProfile() : null
 
 try {
@@ -224,7 +238,9 @@ try {
               : {},
       },
     }),
-    ...(profile && { osxNotarize: { keychainProfile: profile } }),
+    ...(profile && {
+      osxNotarize: { keychainProfile: profile, ...(NOTARY_KEYCHAIN && { keychain: NOTARY_KEYCHAIN }) },
+    }),
   })
   const app = join(built, `${appName}.app`)
   // Apple Silicon only starts programs with a signature; this one is of nobody, which is enough on the Mac that made it.

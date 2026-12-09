@@ -128,6 +128,16 @@ function createWindow(): void {
     return { action: 'deny' }
   })
   window.webContents.on('will-navigate', (event) => event.preventDefault())
+  // Whether the window is in front, for what the user has seen. A page of the browser that takes the keys keeps it there.
+  const front = () => {
+    if (!window.isDestroyed()) window.webContents.send('vecdo:front', isFront(window))
+  }
+  window.on('focus', front)
+  window.on('blur', front)
+  window.on('show', front)
+  window.on('hide', front)
+  window.on('minimize', front)
+  window.on('restore', front)
   browsers = new Browsers(window)
   window.on('closed', () => {
     browsers?.closeAll()
@@ -327,6 +337,14 @@ ipcMain.handle('vecdo:lid-awake', async (_, on: unknown) => {
   // macOS asks for the password itself. When the user cancels, nothing changes.
   await new Promise<void>((resolve) => execFile('/usr/bin/osascript', ['-e', lidAwakeScript(on)], () => resolve()))
   return lidAwake()
+})
+
+/** Whether a window is in front of the others, and has the keys, like for a notification that it shows itself. */
+const isFront = (window: BrowserWindow) => window.isVisible() && !window.isMinimized() && window.isFocused()
+
+ipcMain.handle('vecdo:front', (event) => {
+  const window = BrowserWindow.fromWebContents(event.sender)
+  return window !== null && isFront(window)
 })
 
 // The theme the user chose in the window, for what macOS draws itself: menus, dialogs and the window behind the page.

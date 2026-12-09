@@ -12,6 +12,7 @@ import { Confirm } from '../parts/Confirm.tsx'
 import { Icon } from '../parts/parts.tsx'
 import { ViewTab } from '../parts/ViewTab.tsx'
 import type { EngineState } from '../state/engine-state.ts'
+import { ArtifactView } from '../task/ArtifactView.tsx'
 import type { CheckStep } from '../task/transcript.ts'
 import { BrowserTool } from './BrowserTool.tsx'
 import { forgetAddress } from './browser.ts'
@@ -19,6 +20,7 @@ import { type ChangeGroup, ChangesTool } from './ChangesTool.tsx'
 import { FilesTool } from './FilesTool.tsx'
 import type { TaskFile, TaskFolder } from './files.ts'
 import { NewTabTool } from './NewTabTool.tsx'
+import { closePage, showPage, type TaskPages } from './pages.ts'
 import { TerminalTool } from './TerminalTool.tsx'
 import styles from './ToolPanel.module.css'
 import { closeTool, type PanelState, shortcutLabel, showTool, type Tool } from './tools.ts'
@@ -41,20 +43,25 @@ const ICONS: Record<Tool, string> = {
 type Changes = { files: FileChange[] | null; problem: string | null; behind: Behind | null }
 
 /**
- * Panel: the tools of a task on the right, opened with the panel button of the title bar. Each open tool is a tab:
- * Changes, Files and Terminal, and the plus opens New tab, the list of tools.
+ * Panel: the tools of a task on the right, opened with the panel button of the title bar, from the top of the window
+ * with its tabs on the line of the tabs of the chat, as the owner chose on 2026-12-09. Each open tool is a tab: Changes,
+ * Files and Terminal, and the plus opens New tab, the list of tools. The pages of the chat that were opened beside it
+ * are tabs after them.
  */
 export function ToolPanel({
   state,
   workspaceId,
+  projectId,
   folders,
   others,
   version,
   checks,
   opened,
   panel,
+  pages,
   mac,
   onPanel,
+  onPages,
   onOpen,
   onAlso,
   busy,
@@ -64,6 +71,8 @@ export function ToolPanel({
 }: {
   state: EngineState
   workspaceId: string
+  /** The project of the task, whose notes have the pages that agents showed. */
+  projectId: string
   /** The folders of the task: its own first, then those of other repositories it may change. */
   folders: TaskFolder[]
   /** The other repositories of the project that the task does not change yet. */
@@ -74,8 +83,11 @@ export function ToolPanel({
   /** The file shown next to Chat. */
   opened: TaskFile | null
   panel: PanelState
+  /** The pages of the task opened beside the chat, and the one shown instead of a tool. */
+  pages: TaskPages
   mac: boolean
   onPanel: (panel: PanelState) => void
+  onPages: (change: (pages: TaskPages) => TaskPages) => void
   onOpen: (file: TaskFile) => void
   onAlso: (repository: string) => void
   /** Whether the task works or waits for the user now, when main cannot be brought in. */
@@ -171,6 +183,14 @@ export function ToolPanel({
   // Tasks only in a main chat; in another task the panel shows the tool before it instead.
   const tools = panel.tools.filter((tool) => tool !== 'tasks' || tasks)
   const shownTool = panel.shown === 'tasks' && !tasks ? (tools[0] ?? 'new') : panel.shown
+  /** A page shown instead of the tool. */
+  const page = pages.list.find(({ name }) => name === pages.shown) ?? null
+
+  /** Shows a tool, also in place of a page. */
+  const show = (tool: Tool) => {
+    if (page) onPages((now) => showPage(now, null))
+    onPanel(showTool(panel, tool))
+  }
 
   const close = (tool: Tool) => {
     // The shell of the task ends with its tab; another tool or task only hides it.
@@ -185,31 +205,65 @@ export function ToolPanel({
 
   return (
     <aside className={styles.panel} aria-label="Tool panel">
-      <div className={styles.tabs} role="tablist">
-        {tools.map((tool) => (
-          <ViewTab
-            key={tool}
-            icon={ICONS[tool]}
-            name={nameOf(tool)}
-            selected={tool === shownTool}
-            shortcut={tool === 'new' || tool === 'tasks' ? undefined : shortcutLabel(tool, true)}
-            onSelect={() => onPanel(showTool(panel, tool))}
-            onClose={() => close(tool)}
-          />
-        ))}
-        <button
-          type="button"
-          className={styles.addTab}
-          aria-label="New tab"
-          onClick={() => onPanel(showTool(panel, 'new'))}
-        >
+      <div className={styles.tabs}>
+        <div className={styles.strip} role="tablist">
+          {tools.map((tool) => (
+            <ViewTab
+              key={tool}
+              icon={ICONS[tool]}
+              name={nameOf(tool)}
+              selected={!page && tool === shownTool}
+              shortcut={tool === 'new' || tool === 'tasks' ? undefined : shortcutLabel(tool, true)}
+              onSelect={() => show(tool)}
+              onClose={() => close(tool)}
+            />
+          ))}
+          {pages.list.map(({ name, title }) => (
+            <ViewTab
+              key={`page:${name}`}
+              icon={iconFile}
+              name={title}
+              title={title}
+              selected={name === page?.name}
+              arriving={name === pages.arriving}
+              onSelect={() => onPages((now) => showPage(now, name))}
+              onClose={() => onPages((now) => closePage(now, name))}
+            />
+          ))}
+        </div>
+        <button type="button" className={styles.addTab} aria-label="New tab" onClick={() => show('new')}>
           <Icon src={iconPlus} size={14} />
         </button>
       </div>
-      <div className={styles.gap} />
-      {shownTool === 'tasks' && tasks?.view}
-      {shownTool === 'changes' && (
-        <ChangesTool {...{ groups, checks, opened, others, onOpen, onAlso }} update={{ busy, updating, onUpdate }} />
+      {page ? (
+        // It slides in from the side when it was just opened, and the chat stays where it is.
+        <div
+          key={page.name}
+          className={page.name === pages.arriving ? styles.arriving : styles.page}
+          onAnimationEnd={(event) => {
+            if (event.target === event.currentTarget) onPages((now) => ({ ...now, arriving: null }))
+          }}
+        >
+          <ArtifactView state={state} projectId={projectId} name={page.name} title={page.title} kind={page.kind} />
+        </div>
+      ) : (
+        <div className={styles.tool}>
+          {shownTool === 'tasks' && tasks?.view}
+          {shownTool === 'changes' && (
+            <ChangesTool
+              {...{ groups, checks, opened, others, onOpen, onAlso }}
+              update={{ busy, updating, onUpdate }}
+            />
+          )}
+          {shownTool === 'files' && (
+            <FilesTool key={workspaceId} {...{ state, workspaceId, folders, version, opened, onOpen, revealed }} />
+          )}
+          {shownTool === 'terminal' && (
+            <TerminalTool key={workspaceId} state={state} workspaceId={workspaceId} focus={!switched} />
+          )}
+          {shownTool === 'browser' && <BrowserTool tab={workspaceId} />}
+          {shownTool === 'new' && <NewTabTool changed={changed} mac={mac} onChoose={show} />}
+        </div>
       )}
       {clash && (
         <Confirm
@@ -221,16 +275,6 @@ export function ToolPanel({
         >
           {clashText(clash)}
         </Confirm>
-      )}
-      {shownTool === 'files' && (
-        <FilesTool key={workspaceId} {...{ state, workspaceId, folders, version, opened, onOpen, revealed }} />
-      )}
-      {shownTool === 'terminal' && (
-        <TerminalTool key={workspaceId} state={state} workspaceId={workspaceId} focus={!switched} />
-      )}
-      {shownTool === 'browser' && <BrowserTool tab={workspaceId} />}
-      {shownTool === 'new' && (
-        <NewTabTool changed={changed} mac={mac} onChoose={(tool) => onPanel(showTool(panel, tool))} />
       )}
     </aside>
   )

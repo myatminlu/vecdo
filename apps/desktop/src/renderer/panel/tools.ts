@@ -46,6 +46,42 @@ export function toggleTool(panel: PanelState, tool: Tool): PanelState {
 /** How wide the panel is while it shows the browser: wide enough for a page, and the chat keeps its room. */
 export const browserWidth = (window: number) => Math.round(Math.min(760, Math.max(440, window * 0.42)))
 
+/** How wide the panel is at first for its tools. */
+export const PANEL_WIDTH = 340
+/** The panel is never narrower than this, also when its edge is dragged. */
+export const PANEL_LEAST = 280
+/** The chat beside the panel always keeps this much, for its words and the composer. */
+export const CHAT_LEAST = 420
+/** How far ← and → move the edge of the panel, four times as far with Shift. */
+export const PANEL_STEP = 16
+
+/** How wide the panel can be beside a chat in a row of `room`. */
+export const panelMost = (room: number) => Math.max(PANEL_LEAST, room - CHAT_LEAST)
+
+/**
+ * How wide the panel is in a row of `room` with the chat: as wide as the user made it by dragging its edge, else 340,
+ * and wider for the browser and a page (`wide`). Never narrower than 280, and never so wide that the chat keeps less than
+ * 420, also when the window gets smaller.
+ */
+export function panelWidth(chosen: number | null, wide: boolean, room: number, window: number): number {
+  const wanted = chosen ?? (wide ? browserWidth(window) : PANEL_WIDTH)
+  return Math.round(Math.max(PANEL_LEAST, Math.min(wanted, panelMost(room))))
+}
+
+const WIDTH_KEY = 'vecdo.panelWidth'
+
+/** The width the user gave the panel on this computer, the same for every task. `null` while they have not. */
+export function keptPanelWidth(): number | null {
+  const kept = Number(localStorage.getItem(WIDTH_KEY))
+  return Number.isFinite(kept) && kept >= PANEL_LEAST ? Math.round(kept) : null
+}
+
+/** Keeps the width the user gave the panel, or forgets it with `null`, which gives back the widths it has at first. */
+export function keepPanelWidth(width: number | null): void {
+  if (width === null) localStorage.removeItem(WIDTH_KEY)
+  else localStorage.setItem(WIDTH_KEY, String(Math.round(width)))
+}
+
 /** The tools of New tab, each with its shortcut. */
 export type Listed = Exclude<Tool, 'new' | 'tasks'>
 
