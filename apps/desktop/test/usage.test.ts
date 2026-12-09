@@ -2,11 +2,14 @@ import type { Account, LimitCheck, LimitWindow, UsageAmount } from '@vecdo/proto
 import { expect, test } from 'vitest'
 import {
   amountOf,
-  amountText,
+  chargedOf,
   columnLabels,
   columnTitle,
+  dollarsApart,
   dollarsText,
   edgesOf,
+  estimateOf,
+  groupDollars,
   hoursText,
   isNow,
   labelShows,
@@ -19,6 +22,7 @@ import {
   shifted,
   sinceText,
   ticksFor,
+  timeText,
   timeTicks,
 } from '../src/renderer/settings/usage.ts'
 
@@ -91,8 +95,13 @@ test('time, dollars and what a row says', () => {
   expect(sinceText(new Date(2026, 11, 3, 13, 0).getTime(), NOW)).toBe('Thu, Dec 3, 1:00 pm')
   expect(sinceText(new Date(2026, 11, 9, 8, 0).getTime(), NOW)).toBe('8:00 am')
   const row = amount({ seconds: { claude: 36_000, key: 3600 }, dollars: { claude: 180, key: 12.4 }, turns: 27 })
-  expect(amountText(row)).toBe('11.0 h · 27 turns · ≈ $192')
-  expect(amountText(amount({ seconds: { antigravity: 600 }, turns: 1 }))).toBe('10 min · 1 turn')
+  // What subscriptions would cost and what keys were charged are never added up.
+  expect(timeText(row)).toBe('11.0 h · 27 turns')
+  expect([estimateOf(row), chargedOf(row)]).toEqual([180, 12.4])
+  expect(dollarsApart(row)).toBe('≈ $180 subscriptions · $12.40 API keys')
+  expect(dollarsApart(amount({ dollars: { key: 3 } }))).toBe('$3 API keys')
+  expect([groupDollars('codex', 2.5), groupDollars('key', 2.5)]).toEqual(['≈ $2.50', '$2.50'])
+  expect(timeText(amount({ seconds: { antigravity: 600 }, turns: 1 }))).toBe('10 min · 1 turn')
   expect(amountOf(row, 'time', 'claude')).toBe(36_000)
   expect(amountOf(row, 'cost')).toBeCloseTo(192.4)
 })
