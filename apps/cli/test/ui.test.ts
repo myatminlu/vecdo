@@ -593,6 +593,39 @@ test('a message about lines of a file shows them above it, also when the app sen
   await sees(new RegExp(`(${sent.source}[\\s\\S]*){2}Done in`))
 })
 
+test('what the screen shows of the open task is seen while the terminal is in front, for every app', async () => {
+  const { open, connect } = await setup()
+  const { terminal, sees, send, text } = await open()
+  await send('Fix the cart')
+  await sees('Done in')
+  const client = await connect()
+  const chatNow = async () => (await client.request('chat.list', {}))[0]
+  const seenToTheEnd = () =>
+    vi.waitFor(
+      async () => {
+        const chat = await chatNow()
+        expect(chat?.readSeq).toBe(chat?.lastSeq)
+      },
+      { timeout: 20_000, interval: 50 },
+    )
+  // What it showed is seen, also by the app, whose tab shows no dot then.
+  await seenToTheEnd()
+  // Behind another window, what comes in is shown but not seen…
+  terminal.type('\x1b[O')
+  const before = await chatNow()
+  const turn = { id: randomUUID(), chatId: before?.id ?? '', accountId: before?.lastTurn?.accountId ?? '' }
+  await client.request('turn.start', { ...turn, model: 'echo', text: 'And the coupons' })
+  await sees(/❯ And the coupons\s+And the coupons\s+Done in/)
+  await new Promise((resolve) => setTimeout(resolve, 1_500))
+  const away = await chatNow()
+  expect(away?.lastSeq).toBeGreaterThan(before?.lastSeq ?? 0)
+  expect(away?.readSeq).toBe(before?.readSeq)
+  // …until the terminal is in front again. Its reports are not typed into the prompt.
+  terminal.type('\x1b[I')
+  await seenToTheEnd()
+  expect(await text()).not.toMatch(/\[I|\[O/)
+})
+
 test('suggestions that cannot be found are no suggestions, and the screen goes on', async () => {
   const { open, connect } = await setup()
   const { terminal, sees, send } = await open()
