@@ -1,0 +1,363 @@
+/* The page of Automations: like the page of a project, a column 740 wide, 28 px below the top of the panel. */
+.page {
+  composes: scrollFade from "../fade.module.css";
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  padding: 28px 24px 40px;
+  overflow-y: auto;
+}
+
+.content {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  width: 740px;
+  max-width: 100%;
+  margin: 0 auto;
+  animation: vecdo-fade var(--motion-fast) ease-out;
+}
+
+/* Without automations, the examples sit in the middle of the panel. */
+.emptyContent {
+  composes: content;
+  flex: 1;
+  justify-content: center;
+}
+
+.top {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.title {
+  composes: pageTitle main cut from "../type.module.css";
+  margin: 0;
+}
+
+.space {
+  flex: 1;
+}
+
+.intro {
+  composes: meta quiet from "../type.module.css";
+  padding-bottom: 6px;
+}
+
+.problem {
+  composes: meta from "../type.module.css";
+  color: var(--status-danger);
+  overflow-wrap: anywhere;
+}
+
+/* What the user should know first, like that runs need the engine to run. */
+.note {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 10px 12px 10px 14px;
+  border: 1px solid var(--line-card);
+  border-radius: 12px;
+  background: var(--bg-raised);
+}
+
+.noteText {
+  composes: meta soft from "../type.module.css";
+  flex: 1;
+}
+
+.noteText b {
+  color: var(--text-main);
+  font-weight: 500;
+}
+
+/* The automations: a list like those of Settings, a row each. */
+.list {
+  display: flex;
+  flex-direction: column;
+  margin-top: 6px;
+  overflow: hidden;
+  border: 1px solid var(--line-card);
+  border-radius: 12px;
+}
+
+.list > * + * {
+  border-top: 1px solid var(--line-soft);
+}
+
+.row {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-height: 62px;
+  padding: 0 10px 0 0;
+}
+
+/* Turned off: quieter, its switch says so. */
+.rowOff {
+  composes: row;
+}
+
+/* The row opens the automation. */
+.rowMain {
+  flex: 1;
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  min-width: 0;
+  align-self: stretch;
+  padding: 0 4px 0 16px;
+  border: none;
+  background: transparent;
+  text-align: left;
+  transition: background-color var(--motion-fast) ease;
+}
+
+.rowMain:hover {
+  background: color-mix(in srgb, var(--bg-control) 40%, transparent);
+}
+
+.rowMain:focus-visible {
+  outline: 2px solid var(--line-focus);
+  outline-offset: -2px;
+}
+
+.rowOff .rowMain {
+  opacity: 0.6;
+}
+
+.noTile {
+  flex: none;
+  width: 18px;
+  height: 18px;
+}
+
+.rowText {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.rowName {
+  composes: uiMedium main cut from "../type.module.css";
+}
+
+.rowDetail {
+  composes: meta quiet cut from "../type.module.css";
+}
+
+.rowSide {
+  flex: 0 1 auto;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  min-width: 0;
+  max-width: 45%;
+}
+
+.next {
+  composes: meta soft cut from "../type.module.css";
+  max-width: 100%;
+}
+
+.last {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+  max-width: 100%;
+}
+
+.more {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 30px;
+  height: 30px;
+  padding: 0;
+  border: none;
+  border-radius: 8px;
+  background: transparent;
+}
+
+.more:hover,
+.more[aria-expanded="true"] {
+  background: var(--bg-control);
+}
+
+/* The runs of one day. */
+.group {
+  display: flex;
+  flex-direction: column;
+  padding-top: 14px;
+}
+
+.heading {
+  display: flex;
+  align-items: center;
+  padding: 0 4px 2px;
+}
+
+.headingTitle {
+  composes: uiMedium main from "../type.module.css";
+  flex: 1;
+}
+
+.headingNote {
+  composes: meta quiet from "../type.module.css";
+}
+
+/* A run: how it is, its automation, what it did, its branch and when. A click opens its task. */
+.runRow {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  width: 100%;
+  height: 36px;
+  padding: 0 16px;
+  border: none;
+  border-radius: 8px;
+  background: transparent;
+  text-align: left;
+  transition: background-color var(--motion-fast) ease;
+}
+
+.runRow:focus-visible {
+  outline: 2px solid var(--line-focus);
+  outline-offset: -2px;
+}
+
+.runRow:hover:enabled {
+  background: color-mix(in srgb, var(--bg-control) 60%, transparent);
+}
+
+.what {
+  composes: ui soft cut from "../type.module.css";
+  flex: 1;
+}
+
+.quiet,
+.waiting,
+.running,
+.failed {
+  composes: meta cut from "../type.module.css";
+  flex: 0 1 auto;
+  min-width: 0;
+}
+
+.quiet {
+  color: var(--text-quiet);
+}
+
+.waiting {
+  color: var(--status-waiting);
+}
+
+.running {
+  color: var(--status-running);
+}
+
+.failed {
+  color: var(--status-danger);
+}
+
+.branch {
+  composes: meta quiet cut from "../type.module.css";
+  flex: none;
+  max-width: 210px;
+}
+
+.time {
+  composes: meta quiet from "../type.module.css";
+  flex: none;
+  white-space: nowrap;
+}
+
+/* A time that started nothing: a dashed ring where the mark of a task is. */
+.skipped {
+  flex: none;
+  width: 10px;
+  height: 10px;
+  margin: 1px;
+  border: 1.2px dashed var(--text-quiet);
+  border-radius: 50%;
+}
+
+/* Without automations. */
+.empty {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 14px;
+  margin: 0 auto;
+  width: 620px;
+  max-width: 100%;
+  text-align: center;
+}
+
+.emptyIcon {
+  display: grid;
+  place-items: center;
+  width: 44px;
+  height: 44px;
+  border: 1px solid var(--line-card);
+  border-radius: 12px;
+  background: var(--bg-raised);
+}
+
+.emptyText {
+  composes: reading quiet from "../type.module.css";
+}
+
+.examples {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 10px;
+  width: 100%;
+  margin-top: 6px;
+}
+
+.example {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 12px 14px;
+  border: 1px solid var(--line-card);
+  border-radius: 12px;
+  background: var(--bg-raised);
+  text-align: left;
+  transition: border-color var(--motion-fast) ease;
+}
+
+.example:hover {
+  border-color: var(--line-focus);
+}
+
+.example:focus-visible {
+  outline: 2px solid var(--line-focus);
+  outline-offset: 2px;
+}
+
+.exampleWhen {
+  composes: meta quiet from "../type.module.css";
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.exampleWhat {
+  composes: ui soft from "../type.module.css";
+}
+
+.hint {
+  composes: meta quiet from "../type.module.css";
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .content {
+    animation: none;
+  }
+}
