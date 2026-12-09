@@ -238,6 +238,13 @@ test('claude: a turn that waits for a command in the background can be stopped',
   expect(events.at(-1)?.event).toEqual({ type: 'turn.stopped', by: 'user' })
 })
 
+test('claude: the agent of a task is told that Vecdo waits for its jobs, and to watch instead of asking', async () => {
+  const { account, events, send } = await setup()
+  await send(await account('claude'), 'jobs told')
+  await ended(events)
+  expect(textOf(events)).toBe('told')
+})
+
 test('claude: a reviewer or the Decider does not wait for what it left running', () => {
   const line = JSON.stringify({
     type: 'system',

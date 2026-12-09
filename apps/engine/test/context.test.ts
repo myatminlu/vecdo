@@ -423,7 +423,7 @@ test('every final answer ends with where the task stands, as a status block, whi
   expect(readStatus(example)?.map(({ kind }) => kind)).toEqual(['done', 'left', 'decide'])
   for (const kind of STATUS_KINDS) expect(instructions).toContain(`- ${kind}: `)
   expect(instructions).toContain('in the language the user writes in')
-  expect(instructions).toContain('never write that you are waiting for something')
+  expect(instructions).toContain('never promise to report later on something that does not wake you')
   // Before the rules of the user, which come last and win.
   expect(instructions.indexOf('# The end of your answer')).toBeLessThan(instructions.indexOf('# Rules of the user'))
 })

@@ -261,6 +261,10 @@ for await (const line of createInterface({ input: process.stdin })) {
     end('ok')
   } else if (request.startsWith('steps ')) {
     steps(Number(request.slice(6)))
+  } else if (request === 'jobs told') {
+    // Whether the agent was told that Vecdo waits for its jobs in the background.
+    text(option('--append-system-prompt')?.includes('# Long work and watching') ? 'told' : 'not told')
+    end('ok')
   } else if (request === 'effort') {
     text(`${option('--effort') ?? 'none'}${settings.ultracode ? ' with ultracode' : ''}`)
     end('ok')
