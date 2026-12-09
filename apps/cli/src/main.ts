@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto'
+import { existsSync } from 'node:fs'
 import { basename, resolve } from 'node:path'
 import { parseArgs } from 'node:util'
 import type { EngineClient } from '@vecdo/client'
@@ -148,7 +149,10 @@ ${bold('vecdo')}: run coding agents on all your accounts
   vecdo checks off                        run none
 
   vecdo skills                            the skills every agent sees: Vecdo's, your other agents', ~/.agents/skills and the repository's
-  vecdo skills off <name>                 agents do not get this skill of Vecdo or of your other agents. On: they do again
+  vecdo skills off <name>                 agents do not get this skill. On: they do again
+  vecdo skills add <source> [name...]     add skills from owner/repo of GitHub, a git address, a folder or a .skill file,
+                                          into ~/.agents/skills. --local for this repository only, --copy for a folder
+  vecdo skills update <name>, remove <name>  the newest version from its repository, or take it away
   vecdo mcp                               the MCP servers whose tools every agent gets
   vecdo mcp add <name> -- <command>       a server that is a program, like: vecdo mcp add browser -- npx -y chrome-devtools-mcp@latest
   vecdo mcp add <name> --url <address>    a server elsewhere. With --header "Name: value" for a key, kept in the keychain
@@ -199,6 +203,8 @@ const OPTIONS = {
   also: { type: 'string', multiple: true },
   undo: { type: 'boolean' },
   anyway: { type: 'boolean' },
+  local: { type: 'boolean' },
+  copy: { type: 'boolean' },
   help: { type: 'boolean', short: 'h' },
 } as const
 
@@ -561,24 +567,33 @@ const commands: Record<string, (client: EngineClient, args: string[]) => Promise
     for (const line of describeChecks(result)) console.log(line)
   },
 
-  async skills(client, [action, name]) {
+  async skills(client, [action, name, ...rest]) {
     // In a folder that is not a repository, only those for all projects.
     const project = await projectAt(client, options.project ?? '.').catch(() => null)
     const skills = await client.request('skill.list', project ? { projectId: project.id } : {})
     let { skillsOff } = await client.request('settings.get', {})
+    if (action === 'add') return addSkills(client, name, rest, options.local ? project?.id : undefined)
+    if (action === 'update' || action === 'remove') {
+      const skill = skills.find((each) => each.name === name && (each.scope === 'user' || each.scope === 'project'))
+      if (!skill) throw new Error(`There is no skill "${name ?? ''}" of yours or of this project`)
+      if (action === 'remove') {
+        await client.request('skill.remove', { path: skill.path })
+        return console.log(`${name} is taken away.`)
+      }
+      const { updated } = await client.request('skill.update', { path: skill.path })
+      return console.log(updated ? `${name} is updated to the newest version.` : `${name} is up to date.`)
+    }
     if (action === 'off' || action === 'on') {
-      const switchable = skills.filter((skill) => skill.scope === 'builtin' || skill.scope === 'agent')
-      if (!switchable.some((skill) => skill.name === name))
-        throw new Error(
-          `There is no skill "${name ?? ''}" of Vecdo or of your other agents. There are: ${switchable
-            .map((s) => s.name)
-            .join(', ')}`,
-        )
+      if (!skills.some((skill) => skill.name === name))
+        throw new Error(`There is no skill "${name ?? ''}". There are: ${skills.map((s) => s.name).join(', ')}`)
       const others = skillsOff.filter((other) => other !== name)
       skillsOff = (
         await client.request('settings.set', { skillsOff: action === 'off' ? [...others, name as string] : others })
       ).skillsOff
-    } else if (action) throw new Error('Say "vecdo skills", "vecdo skills off <name>" or "vecdo skills on <name>".')
+    } else if (action)
+      throw new Error(
+        'Say "vecdo skills", "vecdo skills off <name>", "on <name>", "add <source>", "update <name>" or "remove <name>".',
+      )
     for (const line of describeSkills(skills, skillsOff)) console.log(line)
   },
 
@@ -868,6 +883,29 @@ async function importServers(client: EngineClient, names: string[]) {
       dim(`Also found, for one project or a part of another app: ${rest.map(({ name }) => name).join(', ')}.`),
       dim('Add one with: vecdo mcp import <name>'),
     )
+}
+
+/**
+ * Adds skills from owner/repo of GitHub, the address of a repository, a folder or a .skill or .zip file: all it has, or
+ * those named. A folder is linked unless --copy.
+ */
+async function addSkills(client: EngineClient, source = '', names: string[], projectId?: string): Promise<void> {
+  if (!source) throw new Error('Say where: vecdo skills add <owner/repo | address | folder | file.skill>')
+  const path = resolve(source)
+  const there = existsSync(path)
+  const from = there && /\.(skill|zip)$/i.test(path) ? { file: path } : there ? { folder: path } : { git: source }
+  const id = randomUUID()
+  const found = await client.request('skill.look', { id, source: from, projectId })
+  const wanted = names.length > 0 ? names : found.skills.filter(({ taken }) => !taken).map(({ name }) => name)
+  const missing = wanted.filter((name) => !found.skills.some((skill) => skill.name === name))
+  if (missing.length > 0)
+    throw new Error(
+      `${found.from} has no skill ${missing.join(', ')}. It has: ${found.skills.map(({ name }) => name).join(', ')}`,
+    )
+  if (wanted.length === 0) return console.log(`Every skill of ${found.from} is there already.`)
+  const added = await client.request('skill.add', { id, names: wanted, projectId, copy: options.copy === true })
+  console.log(`Added from ${found.from}: ${added.map(({ name }) => name).join(', ')}`)
+  console.log(dim('A skill tells agents what to do and can bring scripts. Keep only those you trust.'))
 }
 
 async function addServer(client: EngineClient, name = '', command: string[]): Promise<void> {

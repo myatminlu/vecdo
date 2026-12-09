@@ -1,16 +1,20 @@
-import { randomBytes } from 'node:crypto'
+import { randomBytes, randomUUID } from 'node:crypto'
 import { once } from 'node:events'
+import { existsSync, readFileSync } from 'node:fs'
 import { createServer, type Server as HttpServer, type IncomingMessage, type ServerResponse } from 'node:http'
 import type { AddressInfo } from 'node:net'
+import { join, resolve, sep } from 'node:path'
 import { localhostHostValidation, toNodeHandler } from '@modelcontextprotocol/node'
 import { type CallToolResult, createMcpHandler, Server, type Tool } from '@modelcontextprotocol/server'
 import { AGENT_NAMES, type Turn } from '@vecdo/protocol'
 import type { DirectServer } from './adapter.ts'
 import type { BrowserTools } from './browser.ts'
 import type { Decisions } from './decisions.ts'
-import { HUB, SEARCH_HISTORY, SIGN_IN } from './instructions.ts'
+import { ADD_SKILL, HUB, SEARCH_HISTORY, SIGN_IN } from './instructions.ts'
 import { withoutSecrets } from './masking.ts'
 import { asks, type McpServers, toolName } from './mcp-servers.ts'
+import type { SkillInstaller } from './skill-install.ts'
+import { frontMatter } from './skills.ts'
 import type { Store } from './store.ts'
 import type { TaskTools } from './task-tools.ts'
 
@@ -51,6 +55,20 @@ const OWN: Tool[] = [
   },
 ]
 
+/** A skill that an agent wrote, which `add_skill` adds after the user said yes. */
+const ADD_SKILL_TOOL: Tool = {
+  name: 'add_skill',
+  description: ADD_SKILL,
+  inputSchema: {
+    type: 'object',
+    properties: {
+      folder: { type: 'string', description: 'The folder of the skill in your workspace, with its SKILL.md' },
+    },
+    required: ['folder'],
+  },
+  annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: false },
+}
+
 /** What the runner does for a sign-in from a task: the CLI that works connects again, or the task goes on later. */
 interface Running {
   reconnect(turnId: string, server: string): Promise<boolean>
@@ -78,6 +96,8 @@ export class Hub {
   #browser: BrowserTools | null = null
   /** The runner, which is made after the hub. */
   #running: Running | null = null
+  /** What adds skills, for `add_skill`. */
+  #skills: SkillInstaller | null = null
   /** The names agents see, and what they stand for. */
   #names = new Map<string, { server: string; id: string; trusted: boolean; tool: Tool }>()
   #namesOf = -1
@@ -119,6 +139,10 @@ export class Hub {
 
   useRunner(running: Running): void {
     this.#running = running
+  }
+
+  useSkills(installer: SkillInstaller): void {
+    this.#skills = installer
   }
 
   async start(): Promise<void> {
@@ -202,7 +226,12 @@ export class Hub {
     const names = new Map<string, { server: string; id: string; trusted: boolean; tool: Tool }>()
     for (const found of await this.#servers.tools()) names.set(toolName(found.server, found.tool.name), found)
     this.#names = names
-    const own = [...OWN, ...(this.#tasks?.tools ?? []), ...(this.#browser?.tools ?? [])]
+    const own = [
+      ...OWN,
+      ...(this.#skills ? [ADD_SKILL_TOOL] : []),
+      ...(this.#tasks?.tools ?? []),
+      ...(this.#browser?.tools ?? []),
+    ]
     return [...own, ...[...names].map(([name, { tool }]) => ({ ...tool, name }))]
   }
 
@@ -210,6 +239,8 @@ export class Hub {
     if (!caller) return failure('This turn has ended')
     if (name === 'search_history') return this.#searchHistory(caller, String(args.query ?? ''))
     if (name === 'sign_in') return this.#signIn(caller, String(args.server ?? '').trim())
+    if (name === 'add_skill' && this.#skills)
+      return this.#addSkill(caller, this.#skills, String(args.folder ?? '').trim())
     if (this.#tasks?.has(name)) return this.#tasks.call(caller, name, args)
     if (this.#browser?.has(name)) return this.#browser.call(caller, name, args)
     if (!this.#names.has(name) || this.#namesOf !== this.#servers.version) await this.#tools()
@@ -264,6 +295,35 @@ export class Hub {
         `${account.label} did not sign in to ${server.name}: the user closed the page or skipped it. Go on without it, and say in your final answer what needs it.`,
       )
     return this.#goOn(turn, server.name, account.label)
+  }
+
+  /**
+   * A skill that the agent wrote in its workspace goes to the skills of the user for every project, as the owner chose on
+   * 2026-12-10 (8A), after the user said yes: it changes a folder outside the workspace.
+   */
+  async #addSkill({ turn }: Caller, installer: SkillInstaller, folder: string): Promise<CallToolResult> {
+    const { workspaceId } = this.#store.getChat(turn.chatId)
+    const workspace = this.#store.getWorkspace(workspaceId).path
+    const path = resolve(workspace, folder || '.')
+    if (path !== workspace && !path.startsWith(`${workspace}${sep}`))
+      return failure(`Give the folder of the skill in your workspace, ${workspace}`)
+    if (!existsSync(join(path, 'SKILL.md'))) return failure(`There is no SKILL.md in ${path}`)
+    const { name, description } = frontMatter(readFileSync(join(path, 'SKILL.md'), 'utf8'))
+    if (!name || !description)
+      return failure('Its SKILL.md needs a name and a description of when to use it, in the front matter at its top')
+    const permission = await this.#decisions.allowTool(
+      turn,
+      `Add the skill ${name} for every project`,
+      `${description}\n\nFrom ${path}, into ~/.agents/skills, where every agent of every account reads it.`,
+    )
+    if (!permission.allowed) return failure(permission.message)
+    const id = randomUUID()
+    await installer.look(id, { folder: path })
+    const [added] = await installer.add(id, [name], undefined, true)
+    if (added) installer.noteWritten(added, 'an agent in Vecdo')
+    return text(
+      `The skill ${name} is added for every project. Every agent of every account has it from its next message.`,
+    )
   }
 
   /** After a sign-in: the CLI that works connects again, or else the task goes on by itself after this answer. */

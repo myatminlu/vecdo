@@ -3,12 +3,22 @@ import { randomUUID } from 'node:crypto'
 import { existsSync, lstatSync, mkdirSync, readFileSync, readlinkSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { crc32, deflateRawSync } from 'node:zlib'
+import { PERMISSION } from '@vecdo/protocol'
 import { expect, onTestFinished, test } from 'vitest'
 import { echoAdapter } from '../src/adapters/echo.ts'
 import { startEngine } from '../src/engine.ts'
 import { gitSource, hostPath, skillFolders, unzip } from '../src/skill-install.ts'
 import { Skills } from '../src/skills.ts'
-import { connect, temporaryFolder, temporaryRepository } from './helpers.ts'
+import {
+  addAccount,
+  collect,
+  connect,
+  ended,
+  newChat,
+  temporaryFolder,
+  temporaryRepository,
+  textOf,
+} from './helpers.ts'
 
 const skillText = (name: string, about = `About ${name}.`) =>
   `---\nname: ${name}\ndescription: ${about}\n---\n\n# ${name}\n`
@@ -275,4 +285,31 @@ test('any skill can be turned off: the folder of links leaves it out, and Codex 
   // All of them off: no folder at all.
   off = ['deploy', 'review']
   expect(skills.folders(temporaryFolder()).user).toBeNull()
+})
+
+test('an agent adds a skill it wrote with add_skill, after the user said yes', async () => {
+  const { client, user, mine } = await setup()
+  const accountId = await addAccount(client, 'echo')
+  const { workspace, chat } = await newChat(client)
+  const events = await collect(client, chat.id)
+  skill(join(workspace.path, 'drafts', 'release-notes'), 'release-notes')
+  client.onDecision(({ id, status }) => {
+    if (status === 'waiting') void client.request('decision.answer', { id, answer: PERMISSION.once })
+  })
+  const text = 'tool add_skill {"folder": "drafts/release-notes"}'
+  await client.request('turn.start', { id: randomUUID(), chatId: chat.id, accountId, model: 'echo', text })
+  await ended(events)
+  expect(textOf(events)).toBe(
+    'The skill release-notes is added for every project. Every agent of every account has it from its next message.',
+  )
+  const [asked] = await client.request('decision.list', {})
+  expect(asked).toMatchObject({ category: 'tool', title: 'Add the skill release-notes for every project' })
+  expect(readFileSync(join(user, 'release-notes', 'SKILL.md'), 'utf8')).toBe(skillText('release-notes'))
+  const [added] = await mine()
+  expect(added?.origin).toMatchObject({ kind: 'written', from: 'an agent in Vecdo' })
+  // Only from its own workspace.
+  const outside = 'tool add_skill {"folder": "/etc"}'
+  await client.request('turn.start', { id: randomUUID(), chatId: chat.id, accountId, model: 'echo', text: outside })
+  await ended(events, 2)
+  expect(textOf(events)).toContain('Give the folder of the skill in your workspace')
 })

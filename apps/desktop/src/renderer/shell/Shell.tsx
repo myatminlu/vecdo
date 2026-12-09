@@ -13,6 +13,7 @@ import iconSettings from '../assets/icon-settings.svg'
 import iconSquarePen from '../assets/icon-square-pen.svg'
 import iconUsers from '../assets/icon-users.svg'
 import type { Command } from '../composer/commands.ts'
+import { saveDraft } from '../composer/drafts.ts'
 import { DecisionsPage } from '../decisions/DecisionsPage.tsx'
 import { bridge } from '../engine.ts'
 import { NewConversation } from '../new-conversation/NewConversation.tsx'
@@ -526,7 +527,14 @@ export function Shell({ client }: { client: EngineClient }) {
             <DefaultModelsPage state={state} data={data} />
           )}
           {route.kind === 'settings' && data.loaded && route.page === 'skills' && (
-            <SkillsPage state={state} data={data} />
+            <SkillsPage
+              state={state}
+              data={data}
+              onAskAgent={(text) => {
+                saveDraft('new', text)
+                go({ kind: 'new', projectId: null })
+              }}
+            />
           )}
           {route.kind === 'settings' && route.page === 'instructions' && <InstructionsPage state={state} />}
           {route.kind === 'settings' && route.page === 'appearance' && <AppearancePage />}

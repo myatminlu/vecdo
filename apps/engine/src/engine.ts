@@ -165,6 +165,7 @@ export async function startEngine(
   })
   hub.useTasks(new TaskTools({ store, workspaces, runner, decisions, context, attachments }))
   hub.useRunner(runner)
+  hub.useSkills(installer)
   const browser = new Browser()
   hub.useBrowser(new BrowserTools({ store, decisions, attachments, browser }))
   runner.useDecider(decider)

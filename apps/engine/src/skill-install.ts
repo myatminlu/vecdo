@@ -177,6 +177,11 @@ export class SkillInstaller {
     return target
   }
 
+  /** A skill that an agent wrote in its workspace, which the user let it add: it says so, not the folder it came from. */
+  noteWritten(path: string, by: string): void {
+    this.#store.noteSkillOrigin(path, { kind: 'written', from: by, addedAt: Date.now() })
+  }
+
   /** The whole SKILL.md and the files of a skill of the user, of a project, of Vecdo or of another agent. */
   read(path: string): { text: string; files: string[] } {
     const file = join(path, 'SKILL.md')

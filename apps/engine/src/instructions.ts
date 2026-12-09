@@ -10,6 +10,10 @@ export const HUB = 'vecdo'
 export const SEARCH_HISTORY =
   'Searches what the user asked, what agents answered and what the user decided in all tasks of this project, also finished and old ones. Use it before you build something, to find earlier work and decisions. Every word has to be in a result.'
 
+/** What `add_skill` of the hub does: a skill the agent wrote goes to the skills of the user, after the user said yes. */
+export const ADD_SKILL =
+  'Adds a skill you wrote to the skills of the user for every project, in ~/.agents/skills, after the user says yes: then every agent of every account has it from its next message. Give its folder in your workspace, a folder with a SKILL.md whose front matter has a name and a description of when to use it. Write it with the skill skill-creator when you have it.'
+
 /** What `sign_in` of the hub does: a sign-in of the login of the task that only the user can do, from the chat. */
 export const SIGN_IN =
   'For a server that lets only certain apps sign in, like Figma, which your CLI connects to itself: when the login of this task has not signed in to it and the task needs it, this asks the user to sign in, with a button in the chat, and waits. When they are done, the tools of the server are there for you in this same answer, or Vecdo goes on by itself with them in the next. Give the name of the server.'
