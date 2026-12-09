@@ -4,7 +4,6 @@ import iconArrowUp from '../assets/icon-arrow-up.svg'
 import iconClock from '../assets/icon-clock.svg'
 import iconClock12 from '../assets/icon-clock-12.svg'
 import iconMore from '../assets/icon-more.svg'
-import iconPlus from '../assets/icon-plus-14.svg'
 import iconEdit from '../assets/icon-square-pen.svg'
 import iconTrash from '../assets/icon-trash.svg'
 import { Confirm } from '../parts/Confirm.tsx'
@@ -109,10 +108,7 @@ export function AutomationsPage({
             <div className={styles.top}>
               <h1 className={styles.title}>Automations</h1>
               <span className={styles.space} />
-              <Button onClick={() => onNew(null)}>
-                <Icon src={iconPlus} size={14} />
-                New automation
-              </Button>
+              <Button onClick={() => onNew(null)}>New automation</Button>
             </div>
             <p className={styles.intro}>
               Tasks that Vecdo starts by itself at the times you set. Each run is a new task.
@@ -146,10 +142,7 @@ export function AutomationsPage({
               Vecdo starts a task by itself at the times you choose, in a project, with the account and model you
               choose. Each run is a new task, and asks before it pushes, merges or deploys, like every task.
             </p>
-            <Button onClick={() => onNew(null)}>
-              <Icon src={iconPlus} size={14} />
-              New automation
-            </Button>
+            <Button onClick={() => onNew(null)}>New automation</Button>
             <div className={styles.examples}>
               {EXAMPLES.map((example, index) => (
                 <button key={example.name} type="button" className={styles.example} onClick={() => onNew(index)}>
