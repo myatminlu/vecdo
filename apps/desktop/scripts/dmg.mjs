@@ -4,7 +4,8 @@
 // With a "Developer ID Application" certificate in the keychain, the app and the .dmg are signed with it, and with the
 // profile of notarytool `vecdo-notary` Apple notarizes both, so that they open on every Mac. Without the certificate,
 // the app is signed by nobody, which is enough on the Mac that made it. `VECDO_SIGN_IDENTITY` and
-// `VECDO_NOTARY_PROFILE` choose others. The passwords stay in the keychain: this script only knows their names.
+// `VECDO_NOTARY_PROFILE` choose others. The passwords stay in the keychain: this script only knows their names. For a
+// test, `VECDO_NOTARY_PROFILE=none` leaves notarizing out and `VECDO_DMG=0` makes only the app.
 //
 // The engine runs in a Node.js inside the app, the one of nodejs.org of the version that builds it, so that a Mac needs
 // no Node.js of its own. Node.js does not strip the types of files in node_modules, so the app keeps the layout of the
@@ -117,6 +118,7 @@ function developerId() {
 /** The profile of notarytool with the Apple ID that notarizes, when the keychain has it. */
 function notaryProfile() {
   const profile = process.env.VECDO_NOTARY_PROFILE || 'vecdo-notary'
+  if (profile === 'none') return null
   try {
     read('xcrun', ['notarytool', 'history', '--keychain-profile', profile, '--output-format', 'json'])
     return profile
@@ -172,6 +174,9 @@ try {
   // Michroma, the face of the logo, is in the app's pictures and pages; its licence goes with it.
   copy('docs/brand/fonts/Michroma/OFL.txt')
   run('pnpm', ['install', '--prod', '--frozen-lockfile', '--offline', '--filter', '@vecdo/desktop...'], stage)
+  // Only the owner may change the files, like on the Macs that install it: a delta of an update fits only an app that is
+  // the same to the byte, modes included.
+  run('chmod', ['-R', 'go-w', stage])
 
   // The app starts apps/desktop/out/main/index.js, and the links of pnpm point to the packages next to it.
   const { version = '0.0.0' } = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8'))
@@ -221,15 +226,18 @@ try {
   if (!identity) run('codesign', ['--force', '--deep', '--sign', '-', app])
   run('codesign', ['--verify', '--deep', '--strict', app])
 
-  const folder = join(stage, 'dmg')
-  mkdirSync(folder)
-  run('ditto', [app, join(folder, 'Vecdo.app')])
-  symlinkSync('/Applications', join(folder, 'Applications'))
-  const dmg = join(dist, arch === 'x64' ? 'Vecdo-Intel.dmg' : 'Vecdo.dmg')
-  run('hdiutil', ['create', '-quiet', '-volname', 'Vecdo', '-srcfolder', folder, '-ov', '-format', 'UDZO', dmg])
-  if (identity) run('codesign', ['--sign', identity, '--timestamp', dmg])
-  if (profile) notarize(dmg, profile)
-  console.log(`Made ${app}\nand ${dmg}`)
+  if (process.env.VECDO_DMG === '0') console.log(`Made ${app}`)
+  else {
+    const folder = join(stage, 'dmg')
+    mkdirSync(folder)
+    run('ditto', [app, join(folder, 'Vecdo.app')])
+    symlinkSync('/Applications', join(folder, 'Applications'))
+    const dmg = join(dist, arch === 'x64' ? 'Vecdo-Intel.dmg' : 'Vecdo.dmg')
+    run('hdiutil', ['create', '-quiet', '-volname', 'Vecdo', '-srcfolder', folder, '-ov', '-format', 'UDZO', dmg])
+    if (identity) run('codesign', ['--sign', identity, '--timestamp', dmg])
+    if (profile) notarize(dmg, profile)
+    console.log(`Made ${app}\nand ${dmg}`)
+  }
   console.log(
     profile
       ? `Signed by ${identity} and notarized by Apple: it opens on every Mac.`
