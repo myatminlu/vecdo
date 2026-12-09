@@ -12,6 +12,7 @@ import {
   connect,
   ended,
   memorySecrets,
+  notOnWindowsYet,
   temporaryFolder,
   temporaryRepository,
   textOf,
@@ -231,7 +232,7 @@ test('an agent shows a file it made in the chat, like a screenshot of the app it
   expect(await here.say(tool('show_file', { path: 'gone.mp4' }))).toContain('No file')
 })
 
-test('agents hand context over as artifacts, and a fresh chat goes on where this task is', async () => {
+notOnWindowsYet('agents hand context over as artifacts, and a fresh chat goes on where this task is', async () => {
   const { client, project, task, answerIn } = await setup()
   const here = await task('Plan')
   await here.say(
@@ -345,46 +346,49 @@ test('an agent clones a repository next to the folder of this project, after the
   )
 })
 
-test('a command that the data guard blocks runs outside it once, or with Full access for the whole project', async () => {
-  const { client, project, task, answerIn } = await setup()
-  const here = await task('Simulator')
-  const run = (command: string, why = 'The simulator is outside the guard') =>
-    tool('run_outside_guard', { command, why })
+notOnWindowsYet(
+  'a command that the data guard blocks runs outside it once, or with Full access for the whole project',
+  async () => {
+    const { client, project, task, answerIn } = await setup()
+    const here = await task('Simulator')
+    const run = (command: string, why = 'The simulator is outside the guard') =>
+      tool('run_outside_guard', { command, why })
 
-  // Once: it runs in the folder of the task, as the user, and the project stays guarded.
-  const start = here.say(run('pwd; echo booted; exit 3'))
-  const asked = await answerIn(here.chat.id, PERMISSION.once)
-  const once = await start
-  expect(asked).toMatchObject({
-    category: 'guard',
-    title: 'Run outside the data guard',
-    detail: 'pwd; echo booted; exit 3',
-    about: 'The simulator is outside the guard',
-  })
-  expect(asked.options.map(({ label }) => label)).toEqual([PERMISSION.once, FULL_ACCESS, PERMISSION.no])
-  expect(once).toContain('It ended with exit code 3.')
-  expect(once).toContain(realpathSync(here.workspace.path))
-  expect(once).toContain('booted')
-  expect((await client.request('project.list', {}))[0]?.access).toBe('guarded')
+    // Once: it runs in the folder of the task, as the user, and the project stays guarded.
+    const start = here.say(run('pwd; echo booted; exit 3'))
+    const asked = await answerIn(here.chat.id, PERMISSION.once)
+    const once = await start
+    expect(asked).toMatchObject({
+      category: 'guard',
+      title: 'Run outside the data guard',
+      detail: 'pwd; echo booted; exit 3',
+      about: 'The simulator is outside the guard',
+    })
+    expect(asked.options.map(({ label }) => label)).toEqual([PERMISSION.once, FULL_ACCESS, PERMISSION.no])
+    expect(once).toContain('It ended with exit code 3.')
+    expect(once).toContain(realpathSync(here.workspace.path))
+    expect(once).toContain('booted')
+    expect((await client.request('project.list', {}))[0]?.access).toBe('guarded')
 
-  // Refused: nothing runs, and the agent hears not to get around it.
-  const marker = join(here.workspace.path, 'ran.txt')
-  const refusing = here.say(run(`touch ${marker}`))
-  await answerIn(here.chat.id, 'Not now, use the guard')
-  expect(await refusing).toContain('The user did not let this run outside the data guard. They said: Not now')
-  expect(existsSync(marker)).toBe(false)
+    // Refused: nothing runs, and the agent hears not to get around it.
+    const marker = join(here.workspace.path, 'ran.txt')
+    const refusing = here.say(run(`touch ${marker}`))
+    await answerIn(here.chat.id, 'Not now, use the guard')
+    expect(await refusing).toContain('The user did not let this run outside the data guard. They said: Not now')
+    expect(existsSync(marker)).toBe(false)
 
-  // Full access: it runs, the project keeps it, and the next one asks nothing.
-  const full = here.say(run('echo first'))
-  await answerIn(here.chat.id, FULL_ACCESS)
-  expect(await full).toContain(`The user gave ${project.name} Full access`)
-  expect((await client.request('project.list', {}))[0]?.access).toBe('full')
-  expect(await here.say(run('echo second'))).toContain('second')
-  const guardQuestions = (await client.request('decision.list', {})).filter(({ category }) => category === 'guard')
-  expect(guardQuestions).toHaveLength(3)
-})
+    // Full access: it runs, the project keeps it, and the next one asks nothing.
+    const full = here.say(run('echo first'))
+    await answerIn(here.chat.id, FULL_ACCESS)
+    expect(await full).toContain(`The user gave ${project.name} Full access`)
+    expect((await client.request('project.list', {}))[0]?.access).toBe('full')
+    expect(await here.say(run('echo second'))).toContain('second')
+    const guardQuestions = (await client.request('decision.list', {})).filter(({ category }) => category === 'guard')
+    expect(guardQuestions).toHaveLength(3)
+  },
+)
 
-test('Stop also stops a command that runs outside the data guard', async () => {
+notOnWindowsYet('Stop also stops a command that runs outside the data guard', async () => {
   const { client, project, task } = await setup()
   await client.request('project.access', { id: project.id, access: 'full' })
   const here = await task('Long run')

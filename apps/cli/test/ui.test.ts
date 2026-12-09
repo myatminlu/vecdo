@@ -11,6 +11,7 @@ import type { AgentAdapter } from '../../engine/src/adapter.ts'
 import { ClaudeAdapter } from '../../engine/src/adapters/claude.ts'
 import { echoAdapter } from '../../engine/src/adapters/echo.ts'
 import { startEngine } from '../../engine/src/engine.ts'
+import { notOnWindowsYet } from '../../engine/test/helpers.ts'
 import { openApp } from '../src/ui/app.ts'
 import { FakeTerminal } from './screen.ts'
 
@@ -763,36 +764,39 @@ test('a review in a clean session is shown, and /review turns it off', async () 
   )
 })
 
-test('the first time, repositories with chats are offered, and a chat of Claude Code goes on as a task', async () => {
-  const { repository, open, add } = await setup({ accounts: [], claude: fakeClaude() })
-  const { home } = await add('claude', 'Mine')
-  const chats = join(home ?? '', 'projects', repository.replace(/[^a-zA-Z0-9]/g, '-'))
-  mkdirSync(chats, { recursive: true })
-  const lines = [
-    { type: 'ai-title', aiTitle: 'Fix the login', sessionId: 'old' },
-    { type: 'user', cwd: repository, sessionId: 'old', message: { role: 'user', content: 'Fix it' } },
-    {
-      type: 'assistant',
-      cwd: repository,
-      sessionId: 'old',
-      message: { content: [{ type: 'text', text: 'Fixed it' }] },
-    },
-  ]
-  writeFileSync(join(chats, 'old.jsonl'), `${lines.map((line) => JSON.stringify(line)).join('\n')}\n`)
-  const { sees, send, terminal } = await open()
-  await sees('1 repository has 1 chat of Claude Code and Codex. Bring it in: /import')
-  await send('/import')
-  await sees(/→ shop +1 chat · \d+m · Claude ·/)
-  terminal.type(ENTER)
-  await sees('Added shop. Go on with one of its chats there:')
-  await send('/chats')
-  await sees(/→ Fix the login +\d+m · Claude/)
-  terminal.type(ENTER)
-  await sees(/── fix-the-login ─+.*Write what comes next\. The agent has the conversation\./s)
-  await send('And the logout')
-  await sees(/Continues the Claude chat "Fix the login" of \d{4}-\d\d-\d\d, from /)
-  await sees(/Fixed it.*This conversation started in .*And the logout/s)
-})
+notOnWindowsYet(
+  'the first time, repositories with chats are offered, and a chat of Claude Code goes on as a task',
+  async () => {
+    const { repository, open, add } = await setup({ accounts: [], claude: fakeClaude() })
+    const { home } = await add('claude', 'Mine')
+    const chats = join(home ?? '', 'projects', repository.replace(/[^a-zA-Z0-9]/g, '-'))
+    mkdirSync(chats, { recursive: true })
+    const lines = [
+      { type: 'ai-title', aiTitle: 'Fix the login', sessionId: 'old' },
+      { type: 'user', cwd: repository, sessionId: 'old', message: { role: 'user', content: 'Fix it' } },
+      {
+        type: 'assistant',
+        cwd: repository,
+        sessionId: 'old',
+        message: { content: [{ type: 'text', text: 'Fixed it' }] },
+      },
+    ]
+    writeFileSync(join(chats, 'old.jsonl'), `${lines.map((line) => JSON.stringify(line)).join('\n')}\n`)
+    const { sees, send, terminal } = await open()
+    await sees('1 repository has 1 chat of Claude Code and Codex. Bring it in: /import')
+    await send('/import')
+    await sees(/→ shop +1 chat · \d+m · Claude ·/)
+    terminal.type(ENTER)
+    await sees('Added shop. Go on with one of its chats there:')
+    await send('/chats')
+    await sees(/→ Fix the login +\d+m · Claude/)
+    terminal.type(ENTER)
+    await sees(/── fix-the-login ─+.*Write what comes next\. The agent has the conversation\./s)
+    await send('And the logout')
+    await sees(/Continues the Claude chat "Fix the login" of \d{4}-\d\d-\d\d, from /)
+    await sees(/Fixed it.*This conversation started in .*And the logout/s)
+  },
+)
 
 test('/skills and /mcp show what every agent gets', async () => {
   const { open, connect } = await setup()

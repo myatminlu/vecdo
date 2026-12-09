@@ -16,6 +16,7 @@ import {
   isAlive,
   memorySecrets,
   newChat,
+  notOnWindowsYet,
   temporaryFolder,
   temporaryRepository,
   textOf,
@@ -86,40 +87,44 @@ test('the packages are installed first, where they are missing', () => {
   expect(setupFor(root)).toBeNull()
 })
 
-test('a check runs in the guard, keeps the end of what it printed, and ends when it is stopped', async () => {
-  const root = temporaryFolder()
-  const guard = vi.fn((command: string[], _writable: string[]) => command)
-  const run = (command: string, signal = new AbortController().signal) => runCheck(command, root, guard, [root], signal)
-  expect(await run('echo fine')).toMatchObject({ ok: true, output: 'fine' })
-  expect(guard).toHaveBeenCalledWith(['/bin/sh', '-c', 'echo fine'], [root])
-  // With exitCode, not exit(), which can end the process before all is written.
-  const failed = await run(`node -e "for (let n = 0; n < 2000; n++) console.log('line ' + n); process.exitCode = 3"`)
-  expect(failed.ok).toBe(false)
-  expect(failed.output.length).toBeLessThanOrEqual(6_000)
-  expect(failed.output).toMatch(/\nline 1999$/)
-  expect(await run('echo $CI $NO_COLOR')).toMatchObject({ output: '1 1' }) // tools run once and without colours
+notOnWindowsYet(
+  'a check runs in the guard, keeps the end of what it printed, and ends when it is stopped',
+  async () => {
+    const root = temporaryFolder()
+    const guard = vi.fn((command: string[], _writable: string[]) => command)
+    const run = (command: string, signal = new AbortController().signal) =>
+      runCheck(command, root, guard, [root], signal)
+    expect(await run('echo fine')).toMatchObject({ ok: true, output: 'fine' })
+    expect(guard).toHaveBeenCalledWith(['/bin/sh', '-c', 'echo fine'], [root])
+    // With exitCode, not exit(), which can end the process before all is written.
+    const failed = await run(`node -e "for (let n = 0; n < 2000; n++) console.log('line ' + n); process.exitCode = 3"`)
+    expect(failed.ok).toBe(false)
+    expect(failed.output.length).toBeLessThanOrEqual(6_000)
+    expect(failed.output).toMatch(/\nline 1999$/)
+    expect(await run('echo $CI $NO_COLOR')).toMatchObject({ output: '1 1' }) // tools run once and without colours
 
-  // A check that leaves something running ends with its own process, and what it left is ended too.
-  const leaves = await run('sleep 300 & echo $! > left.pid; echo started')
-  expect(leaves).toMatchObject({ ok: true, output: 'started' })
-  expect(leaves.seconds).toBeLessThan(10)
-  await vi.waitFor(() => expect(isAlive(Number(readFileSync(join(root, 'left.pid'), 'utf8')))).toBe(false), {
-    timeout: 10_000,
-  })
+    // A check that leaves something running ends with its own process, and what it left is ended too.
+    const leaves = await run('sleep 300 & echo $! > left.pid; echo started')
+    expect(leaves).toMatchObject({ ok: true, output: 'started' })
+    expect(leaves.seconds).toBeLessThan(10)
+    await vi.waitFor(() => expect(isAlive(Number(readFileSync(join(root, 'left.pid'), 'utf8')))).toBe(false), {
+      timeout: 10_000,
+    })
 
-  const stop = new AbortController()
-  const waiting = run(
-    `node -e "require('fs').writeFileSync('pid', String(process.pid)); setTimeout(() => {}, 60000)"`,
-    stop.signal,
-  )
-  await vi.waitFor(() => expect(readFileSync(join(root, 'pid'), 'utf8')).not.toBe(''), { timeout: 10_000 })
-  stop.abort()
-  const stopped = await waiting
-  expect(stopped).toMatchObject({ ok: false, output: 'Stopped.' })
-  await vi.waitFor(() => expect(isAlive(Number(readFileSync(join(root, 'pid'), 'utf8')))).toBe(false), {
-    timeout: 10_000,
-  })
-})
+    const stop = new AbortController()
+    const waiting = run(
+      `node -e "require('fs').writeFileSync('pid', String(process.pid)); setTimeout(() => {}, 60000)"`,
+      stop.signal,
+    )
+    await vi.waitFor(() => expect(readFileSync(join(root, 'pid'), 'utf8')).not.toBe(''), { timeout: 10_000 })
+    stop.abort()
+    const stopped = await waiting
+    expect(stopped).toMatchObject({ ok: false, output: 'Stopped.' })
+    await vi.waitFor(() => expect(isAlive(Number(readFileSync(join(root, 'pid'), 'utf8')))).toBe(false), {
+      timeout: 10_000,
+    })
+  },
+)
 
 /** An agent that writes the files that `plan` gives it for each message. It keeps what it was told. */
 function writer(plan: (text: string) => Record<string, string> | null) {
@@ -175,7 +180,7 @@ const kinds = (events: ChatEvent[]) =>
     return ['notice', 'turn.finished', 'turn.failed', 'decision.asked'].includes(event.type) ? [event.type] : []
   })
 
-test('the gate stops code with a planted bug, and the agent fixes it with what the check said', async () => {
+notOnWindowsYet('the gate stops code with a planted bug, and the agent fixes it with what the check said', async () => {
   const { client, project, told, events, start, guard, workspace } = await setup((text) =>
     text.startsWith('The checks of the project failed') ? { 'code.txt': 'fixed' } : { 'code.txt': 'one bug' },
   )

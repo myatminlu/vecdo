@@ -15,6 +15,7 @@ import {
   ended,
   isEnd,
   newChat,
+  notOnWindowsYet,
   temporaryFolder,
 } from './helpers.ts'
 
@@ -168,7 +169,7 @@ test('requests with bad input are refused', async () => {
   await expect(client.request('toString' as never, {} as never)).rejects.toMatchObject({ code: 'invalid' })
 })
 
-test('only clients with the token and the same protocol get in', async () => {
+notOnWindowsYet('only clients with the token and the same protocol get in', async () => {
   const { engine, dataDir } = await setup()
   await expect(EngineClient.connect({ url: engine.url, token: 'guess' })).rejects.toMatchObject({
     code: 'unauthorized',

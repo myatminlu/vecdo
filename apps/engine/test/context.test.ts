@@ -9,7 +9,15 @@ import type { AgentAdapter, TurnInput } from '../src/adapter.ts'
 import { echoAdapter } from '../src/adapters/echo.ts'
 import { startEngine } from '../src/engine.ts'
 import { askedAbout } from '../src/instructions.ts'
-import { addAccount, collect, connect, ended, temporaryFolder, temporaryRepository } from './helpers.ts'
+import {
+  addAccount,
+  collect,
+  connect,
+  ended,
+  notOnWindowsYet,
+  temporaryFolder,
+  temporaryRepository,
+} from './helpers.ts'
 
 type Script = (input: TurnInput, stopped: Promise<void>) => AsyncGenerator<AgentEvent>
 
@@ -111,7 +119,7 @@ test('the notes are in the workspace, and never in a commit', async () => {
   expect(real(first.workspace, 'task')).not.toBe(real(second.workspace, 'task'))
 })
 
-test('a project that uses the place of the notes itself keeps it', async () => {
+notOnWindowsYet('a project that uses the place of the notes itself keeps it', async () => {
   const repository = temporaryRepository()
   mkdirSync(join(repository, '.context/task'), { recursive: true })
   writeFileSync(join(repository, '.context/task/own.md'), 'mine')
