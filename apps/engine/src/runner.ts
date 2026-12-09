@@ -676,13 +676,16 @@ export class Runner {
 
   /** Moves what the agent wrote down for later tasks to the memory of the project. */
   #learn(turn: Turn, workspaceId: string): void {
+    // What agents of This computer learn is about the computer.
+    const { computer } = this.#store.getProject(this.#store.getWorkspace(workspaceId).projectId)
+    const place = computer ? 'This computer' : 'this project'
     try {
       const { facts, isFull } = this.#context.learn(workspaceId)
       const things = facts.length === 1 ? 'one thing' : `${facts.length} things`
-      if (facts.length) this.#notice(turn, `Remembered ${things} for this project:\n- ${facts.join('\n- ')}`)
-      if (isFull) this.#notice(turn, 'The memory of this project is full. Shorten it, so that more can be remembered.')
+      if (facts.length) this.#notice(turn, `Remembered ${things} for ${place}:\n- ${facts.join('\n- ')}`)
+      if (isFull) this.#notice(turn, `The memory of ${place} is full. Shorten it, so that more can be remembered.`)
     } catch (error) {
-      this.#notice(turn, `Nothing could be added to the memory of this project: ${(error as Error).message}`)
+      this.#notice(turn, `Nothing could be added to the memory of ${place}: ${(error as Error).message}`)
     }
   }
 

@@ -450,22 +450,19 @@ test('the projects of the sidebar go by the one used last, when they were made, 
   ])
 })
 
-test('This computer stays at the top of the projects, whatever their order', () => {
+test('This computer is ordered and dragged like a folder, used last by its newest chat', () => {
   const shop = project('shop', 30, 1)
   const api = project('api', 20, 3)
-  const computer = { ...project('This computer', 1, 0), git: false, computer: true }
+  const computer = { ...project('This computer', 25, 0), git: false, computer: true }
+  const all = [shop, computer, api]
   const names = (projects: Project[]) => projects.map(({ name }) => name)
-  for (const sort of ['recent', 'created', 'name', 'manual'] as const) {
-    for (const reversed of [false, true]) {
-      const ordered = orderedProjects([shop, computer, api], { sort, reversed, manual: [api.id, computer.id, shop.id] })
-      expect(names(ordered)[0], `${sort}${reversed ? ' reversed' : ''}`).toBe('This computer')
-    }
-  }
-  expect(names(orderedProjects([shop, computer, api], { sort: 'name', reversed: false, manual: [] }))).toEqual([
-    'This computer',
-    'api',
-    'shop',
-  ])
+  const order = (sort: ProjectSort, manual: string[] = []) =>
+    names(orderedProjects(all, { sort, reversed: false, manual }))
+  expect(order('recent')).toEqual(['shop', 'This computer', 'api'])
+  expect(order('name')).toEqual(['api', 'shop', 'This computer'])
+  expect(order('created')).toEqual(['api', 'shop', 'This computer'])
+  // Dragged between two folders, it stays there.
+  expect(order('manual', [shop.id, computer.id, api.id])).toEqual(['shop', 'This computer', 'api'])
 })
 
 test('the sidebar keeps how it was set up, also the order of before, and a project that is gone filters nothing', () => {

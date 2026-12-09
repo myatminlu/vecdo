@@ -44,9 +44,6 @@ import {
 } from './plan.ts'
 import styles from './Sidebar.module.css'
 
-/** The handle of a row that stays where it is, like This computer at the top. */
-const STAYS = { onPointerDown: () => {} }
-
 /** The projects whose tasks the user has folded away, kept in this window between starts. */
 const CLOSED_KEY = 'vecdo.sidebar.closed'
 
@@ -146,11 +143,10 @@ export function Sidebar({
     setKept(next)
     localStorage.setItem(VIEW_KEY, JSON.stringify(next))
   }
-  // Dragging a project puts the projects in the user's own order. This computer stays at the top, out of the drag.
-  const pinned = projects.filter(({ project }) => project.computer)
+  // Dragging a project puts the projects in the user's own order. This computer too, like a folder.
   const sortable = useSortable({
     axis: 'y',
-    keys: projects.filter(({ project }) => !project.computer).map(({ project }) => project.id),
+    keys: projects.map(({ project }) => project.id),
     onMove: (manual) => keepView({ ...view, sort: 'manual', reversed: false, manual }),
   })
   const tools = data.skills && data.skills.length + data.servers.reduce((sum, s) => sum + s.tools.length, 0)
@@ -329,14 +325,13 @@ export function Sidebar({
           )}
           {projectsOpen &&
             byProject &&
-            [...pinned.map(({ project }) => project.id), ...sortable.order].flatMap((id) => {
+            sortable.order.flatMap((id) => {
               const item = projects.find(({ project }) => project.id === id)
               if (!item) return []
-              const isPinned = item.project.computer
               return [
                 <div
                   key={id}
-                  {...(isPinned ? {} : sortable.item(id))}
+                  {...sortable.item(id)}
                   className={sortable.isDragged(id) ? styles.draggedProject : undefined}
                 >
                   <ProjectRows
@@ -344,7 +339,7 @@ export function Sidebar({
                     open={!closed.has(id)}
                     selected={selected}
                     shown={shownProject === id}
-                    drag={isPinned ? STAYS : sortable.handle(id)}
+                    drag={sortable.handle(id)}
                     questionsIn={(lead, members) => familyQuestions(lead, members, data.waiting, data.chats).length}
                     colourOf={colourOf}
                     onFold={() => fold(id)}

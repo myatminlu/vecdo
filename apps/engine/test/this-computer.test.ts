@@ -29,6 +29,10 @@ async function setup() {
       if (input.text.endsWith('write')) {
         writeFileSync(join(input.cwd, 'report.md'), '# What takes space\n')
         writeFileSync(join(input.cwd, 'package.json'), JSON.stringify({ scripts: { check: 'exit 1' } }))
+        writeFileSync(
+          join(input.cwd, '.context/task/learned.md'),
+          '- Docker volumes hold the databases of 6 projects.\n',
+        )
       }
       return echo.run(input)
     },
@@ -128,6 +132,10 @@ test('a chat of This computer works in a folder of its own, about this computer,
   expect(events.filter(isType('check.started'))).toEqual([])
   expect(events.filter(isType('review.started'))).toEqual([])
   expect(existsSync(join(disk.workspace.path, 'report.md'))).toBe(true)
+  // What it learned is about this computer, for its next chats.
+  expect(events.filter(isType('notice')).map(({ event }) => event.type === 'notice' && event.text)).toContain(
+    'Remembered one thing for This computer:\n- Docker volumes hold the databases of 6 projects.',
+  )
   // Its files stay in its folder: there is no folder of the user to put them into.
   await expect(client.request('workspace.apply', { id: disk.workspace.id })).rejects.toThrow('nothing to put in')
   expect(readdirSync(computer.path)).toEqual([])
