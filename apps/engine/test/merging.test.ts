@@ -1,6 +1,6 @@
 import { execFileSync } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
-import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import type { AgentEvent, ChatEvent, DeciderMerge, DeciderRun } from '@vecdo/protocol'
 import { expect, onTestFinished, test, vi } from 'vitest'
@@ -385,6 +385,40 @@ test('the cases of the real CI of Vecdo: tests that ran and failed, and a workfl
   expect(stepOf(merged.merge, 'github')).toMatchObject({ state: 'not-run' })
   expect(stepOf(merged.merge, 'local')).toMatchObject({ state: 'ok' })
   expect(merged.merge?.state).toBe('merged')
+})
+
+test('the CI on this computer never runs for a pull request of someone else, whatever GitHub says', async () => {
+  // GitHub could not run its CI, which would let the CI here stand in for the user's own task.
+  const notRun = {
+    checkRuns: [
+      {
+        id: 7,
+        name: 'check (ubuntu-latest)',
+        status: 'completed',
+        conclusion: 'action_required',
+        app: { slug: 'github-actions' },
+      },
+    ],
+  }
+  const cases: [Partial<Plan>, string][] = [
+    [{ pr: { author: { login: 'someone' } } }, 'Pull request #12 is of someone else (someone).'],
+    [{ pr: { isCrossRepository: true } }, 'Pull request #12 comes from another repository.'],
+  ]
+  for (const [change, why] of cases) {
+    const ran = join(temporaryFolder(), 'ran')
+    const { say, thought, merges, changePlan, events } = await setup({
+      plan: notRun,
+      ci: [{ name: 'ci', command: `touch '${ran}'`, container: false }],
+    })
+    changePlan(change)
+    await say('Build the login API')
+    const run = await thought()
+    expect(run.items?.[0]?.leftToUser).toBe(why)
+    expect(merges()).toEqual([])
+    // Nothing of it ran here: no CI, no checks, no review.
+    expect(existsSync(ran)).toBe(false)
+    expect(events.some(({ event }) => event.type === 'check.started' || event.type === 'review.started')).toBe(false)
+  }
 })
 
 test('what GitHub never started within the hour did not run either, and what still runs is the user’s', async () => {
