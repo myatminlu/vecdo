@@ -159,9 +159,12 @@ export function MessageEditor({
     element.focus()
     if (range) select(element, range.from, range.to)
     else if (!selectionOf(element)) selectEnd(element)
+    const start = selectionOf(element)?.from ?? 0
     if (parts.length === 0) document.execCommand('delete')
     else if (parts.every((part) => typeof part === 'string')) document.execCommand('insertText', false, parts.join(''))
     else document.execCommand('insertHTML', false, htmlOf(parts, look, latest.current.shownOf))
+    // The cursor goes after what came in, also after a chip, which the editing leaves it before.
+    select(element, start + parts.reduce((sum, part) => sum + (typeof part === 'string' ? part.length : 1), 0))
     read()
   }
 
