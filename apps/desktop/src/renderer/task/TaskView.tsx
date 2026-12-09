@@ -774,7 +774,7 @@ function LatestTab({
       {working && <PixelV colour={colour} waiting={waiting} size={12} />}
       <span>{waiting ? 'Waits for you' : working ? 'Working' : 'Latest'}</span>
       {fresh > 0 && <span className={styles.fresh}>{fresh} new</span>}
-      <Icon src={iconArrowDown} size={12} />
+      <Icon src={iconArrowDown} size={12} colour="var(--text-soft)" />
     </button>
   )
 }

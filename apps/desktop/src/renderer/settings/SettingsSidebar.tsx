@@ -1,6 +1,6 @@
 import type { Project } from '@vecdo/protocol'
 import { useState } from 'react'
-import logo from '../../../../../docs/brand/logo/svg/vecdo-logo-horizontal-on-dark.svg'
+import { Logo } from '../appearance/Brand.tsx'
 import iconAgents from '../assets/icon-agents.svg'
 import iconAppearance from '../assets/icon-appearance.svg'
 import iconArrowLeft from '../assets/icon-arrow-left.svg'
@@ -98,7 +98,7 @@ export function SettingsSidebar({
         <Icon src={iconPanelLeft} />
       </div>
       <div className={shell.brand}>
-        <img className={shell.logo} src={logo} alt="Vecdo" />
+        <Logo className={shell.logo} />
       </div>
 
       <div className={styles.backAndSearch}>

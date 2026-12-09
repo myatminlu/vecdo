@@ -19,6 +19,7 @@
 }
 
 .scroll {
+  composes: scrollFadeTop from "../fade.module.css";
   flex: 1;
   min-height: 0;
   padding: 0 24px;
@@ -88,7 +89,7 @@
   background: var(--bg-raised);
   color: var(--text-soft);
   font-size: 12px;
-  box-shadow: 0 6px 16px rgb(0 0 0 / 0.4);
+  box-shadow: 0 6px 16px rgb(0 0 0 / calc(0.4 * var(--shadow)));
   animation: vecdo-rise var(--motion-fast) var(--ease-out);
 }
 

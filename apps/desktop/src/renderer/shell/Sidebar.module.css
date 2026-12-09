@@ -118,6 +118,8 @@
 
 /* The part between the main menu and the footer scrolls when the projects do not fit. */
 .scroll {
+  composes: scrollFade from "../fade.module.css";
+  --fade-size: 40px;
   flex: 1;
   display: flex;
   flex-direction: column;
@@ -172,9 +174,13 @@
   border-radius: 8px;
 }
 
+/* The slot of the dot: 8 by 20, the dot in its middle. */
 .dot {
   flex: none;
-  display: block;
+  display: grid;
+  place-items: center;
+  width: 8px;
+  height: 20px;
 }
 
 .boxText {
@@ -291,7 +297,7 @@
 .draggedProject {
   border-radius: 8px;
   background: var(--bg-raised);
-  box-shadow: 0 10px 24px rgb(0 0 0 / 0.55);
+  box-shadow: 0 10px 24px rgb(0 0 0 / calc(0.55 * var(--shadow)));
 }
 
 .projectHeader {

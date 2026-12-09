@@ -132,7 +132,7 @@ export function SearchBox({
                     onMouseEnter={() => setHighlighted(index)}
                     onClick={() => open(row)}
                   >
-                    <Icon src={iconOf(row)} />
+                    <Icon src={iconOf(row)} className={styles.rowIcon} />
                     <span className={styles.text}>
                       <span className={styles.top}>
                         <span className={styles.name}>{row.name}</span>

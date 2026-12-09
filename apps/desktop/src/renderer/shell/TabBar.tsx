@@ -1,9 +1,9 @@
 import type { Family } from '@vecdo/protocol'
-import { useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { useEffect, useLayoutEffect, useRef } from 'react'
 import iconClose from '../assets/icon-close-12.svg'
 import iconPlus from '../assets/icon-plus.svg'
 import { PixelV } from '../parts/PixelV.tsx'
-import { Icon, Tile } from '../parts/parts.tsx'
+import { Dot, Icon, Tile } from '../parts/parts.tsx'
 import { useSortable } from '../parts/sortable.ts'
 import type { TabMark } from './plan.ts'
 import styles from './TabBar.module.css'
@@ -48,38 +48,18 @@ export function TabBar({
 }) {
   const sortable = useSortable({ axis: 'x', keys: tabs.map(({ id }) => id), onMove })
   const strip = useRef<HTMLDivElement>(null)
-  /** Whether tabs are hidden before the first one seen and after the last one, for the soft edges. */
-  const [more, setMore] = useState({ before: false, after: false })
-  const measure = useRef(() => {})
-  measure.current = () => {
-    const box = strip.current
-    if (!box) return
-    const before = box.scrollLeft > 1
-    const after = box.scrollLeft + box.clientWidth < box.scrollWidth - 1
-    setMore((now) => (now.before === before && now.after === after ? now : { before, after }))
-  }
-  // After every change of the tabs, like a title that the agent wrote.
-  useLayoutEffect(() => measure.current())
 
+  // A trackpad scrolls sideways by itself. A wheel that turns up or down moves the tabs sideways too, also with Shift.
   useEffect(() => {
     const box = strip.current
     if (!box) return
-    const look = () => measure.current()
-    box.addEventListener('scroll', look, { passive: true })
-    const resized = new ResizeObserver(look)
-    resized.observe(box)
-    // A trackpad scrolls sideways by itself. A wheel that turns up or down moves the tabs sideways too, also with Shift.
     const wheel = (event: WheelEvent) => {
       if (box.scrollWidth <= box.clientWidth || Math.abs(event.deltaY) <= Math.abs(event.deltaX)) return
       event.preventDefault()
       box.scrollLeft += event.deltaMode === WheelEvent.DOM_DELTA_LINE ? event.deltaY * 16 : event.deltaY
     }
     box.addEventListener('wheel', wheel, { passive: false })
-    return () => {
-      box.removeEventListener('scroll', look)
-      box.removeEventListener('wheel', wheel)
-      resized.disconnect()
-    }
+    return () => box.removeEventListener('wheel', wheel)
   }, [])
 
   // The tab shown comes into view, away from the soft edges: at once the first time, smoothly after that.
@@ -100,13 +80,7 @@ export function TabBar({
 
   return (
     <div className={styles.tabs}>
-      <div
-        ref={strip}
-        className={styles.strip}
-        role="tablist"
-        data-more-before={more.before || undefined}
-        data-more-after={more.after || undefined}
-      >
+      <div ref={strip} className={styles.strip} role="tablist">
         {sortable.order.flatMap((key, place) => {
           const tab = tabs.find(({ id }) => id === key)
           if (!tab) return []
@@ -139,7 +113,10 @@ export function TabBar({
                     {mark.kind === 'working' ? (
                       <PixelV colour={mark.colour} size={12} />
                     ) : (
-                      <span className={mark.kind === 'question' ? styles.question : styles.answer} />
+                      <Dot
+                        colour={mark.kind === 'question' ? 'var(--status-waiting)' : 'var(--status-running)'}
+                        size={7}
+                      />
                     )}
                   </span>
                 )}

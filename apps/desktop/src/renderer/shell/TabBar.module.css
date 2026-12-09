@@ -14,8 +14,13 @@
   border-bottom: 1px solid var(--line-soft);
 }
 
-/* The tabs side by side, as high as the bar so that a tab that is dragged keeps its shadow. */
+/*
+ * The tabs side by side, as high as the bar so that a tab that is dragged keeps its shadow, fading at an end where more
+ * are hidden.
+ */
 .strip {
+  composes: scrollFadeSideways from "../fade.module.css";
+  --fade-size: 28px;
   position: relative;
   flex: 1;
   align-self: stretch;
@@ -27,32 +32,10 @@
   overflow-y: hidden;
   overscroll-behavior-x: contain;
   scrollbar-width: none;
-  --fade-before: 0px;
-  --fade-after: 0px;
 }
 
 .strip::-webkit-scrollbar {
   display: none;
-}
-
-/* Soft edges where more tabs are hidden. */
-.strip[data-more-before] {
-  --fade-before: 24px;
-}
-
-.strip[data-more-after] {
-  --fade-after: 32px;
-}
-
-.strip[data-more-before],
-.strip[data-more-after] {
-  mask-image: linear-gradient(
-    to right,
-    transparent,
-    #000 var(--fade-before),
-    #000 calc(100% - var(--fade-after)),
-    transparent
-  );
 }
 
 .tab {
@@ -76,7 +59,7 @@
 .dragged,
 .dragged:hover {
   background: var(--bg-control);
-  box-shadow: 0 6px 16px rgb(0 0 0 / 0.45);
+  box-shadow: 0 6px 16px rgb(0 0 0 / calc(0.45 * var(--shadow)));
 }
 
 .tab:hover {
@@ -114,22 +97,6 @@
   display: grid;
   place-items: center;
   transition: opacity var(--motion-fast) ease;
-}
-
-/* Something new that the user has not seen: blue, or amber when it asks them something. */
-.answer,
-.question {
-  width: 7px;
-  height: 7px;
-  border-radius: 50%;
-}
-
-.answer {
-  background: var(--status-running);
-}
-
-.question {
-  background: var(--status-waiting);
 }
 
 /* Its ×: only while the pointer is on the tab, also on the tab shown, or while the keys are on it. */
