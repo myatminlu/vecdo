@@ -15,6 +15,7 @@ import {
 import { Attachments } from './attachments.ts'
 import { Automations } from './automations.ts'
 import { Backups } from './backups.ts'
+import { Browser, BrowserTools } from './browser.ts'
 import { codeOf } from './code.ts'
 import { Context } from './context.ts'
 import { Decider } from './decider.ts'
@@ -156,6 +157,8 @@ export async function startEngine(
   })
   hub.useTasks(new TaskTools({ store, workspaces, runner, decisions, context, attachments }))
   const automations = new Automations({ store, workspaces, runner, ...options.automations })
+  const browser = new Browser()
+  hub.useBrowser(new BrowserTools({ store, decisions, attachments, browser }))
   runner.useDecider(decider)
   // It goes on with the account, model and effort of the turn it answers.
   decider.useGoOn(({ chatId, accountId, model, effort }, text) => {
@@ -283,6 +286,7 @@ export async function startEngine(
       attachments,
       storage,
       automations,
+      browser,
     },
     ...{ addAccount, changeAccount, removeAccount, separateAccount },
     service: options.service ?? noService,

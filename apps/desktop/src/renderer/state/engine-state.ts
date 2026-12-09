@@ -1,4 +1,4 @@
-import type { EngineClient, TerminalMessage } from '@vecdo/client'
+import type { BrowserMessage, EngineClient, TerminalMessage } from '@vecdo/client'
 import type {
   Account,
   Agent,
@@ -15,6 +15,7 @@ import type {
   Workspace,
 } from '@vecdo/protocol'
 import { useCallback, useRef, useSyncExternalStore } from 'react'
+import { bridge } from '../engine.ts'
 
 /** What the screens show of the engine. Its changes keep it up to date, so nothing is asked twice. */
 export interface EngineData {
@@ -143,6 +144,7 @@ export class EngineState {
   readonly #terminals = new Map<string, string>()
   readonly #terminalListeners = new Map<string, Set<(message: TerminalMessage) => void>>()
   #agents: { paths: string; list: Promise<Agent[]> } | null = null
+  readonly #browsingListeners = new Set<(message: BrowserMessage) => void>()
 
   constructor(client: EngineClient) {
     this.client = client
@@ -162,6 +164,23 @@ export class EngineState {
   subscribe = (listener: () => void): (() => void) => {
     this.#listeners.add(listener)
     return () => this.#listeners.delete(listener)
+  }
+
+  /** What an agent does in the browser of a task, as the app starts to do it, like to show that browser. */
+  onBrowsing = (listener: (message: BrowserMessage) => void): (() => void) => {
+    this.#browsingListeners.add(listener)
+    return () => this.#browsingListeners.delete(listener)
+  }
+
+  /** Does what an agent asked in the browser, in the page of its task, and tells the engine how it went. */
+  async #browse(message: BrowserMessage): Promise<void> {
+    if (!bridge) return
+    for (const listener of this.#browsingListeners) listener(message)
+    const reply = await bridge.browser.run(message.tab, message.command).catch((error: unknown) => ({
+      ok: false as const,
+      error: error instanceof Error ? error.message : String(error),
+    }))
+    await this.client.request('browser.result', { id: message.id, reply }).catch(() => {})
   }
 
   /** Follows the engine, once however often it is called, and asks the logins what they have left now and then. */
@@ -187,6 +206,11 @@ export class EngineState {
       for (const listener of this.#decisionListeners) listener(decision)
     })
     await client.watchEngine((change) => this.#change((data) => applyChange(data, change)))
+    // The app shows the pages of the browser, also for what agents do in them. An engine before it does not know this.
+    if (bridge) {
+      client.onBrowser((message) => void this.#browse(message))
+      void client.request('browser.host', {}).catch(() => {})
+    }
     const load = <K extends keyof EngineData>(key: K, list: Promise<EngineData[K]>) =>
       list.then((value) => this.#change((data) => ({ ...data, [key]: value })))
     await Promise.all([
