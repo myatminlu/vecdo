@@ -5,8 +5,6 @@ import logoClaude from '../assets/logo-claude.svg'
 import logoCodex from '../assets/logo-codex.svg'
 import providerClaude from '../assets/provider-claude.svg'
 import providerCodex from '../assets/provider-codex.svg'
-import toggleOff from '../assets/toggle-off.svg'
-import toggleOn from '../assets/toggle-on.svg'
 import styles from './parts.module.css'
 
 // The small parts of the design that every screen uses.
@@ -41,6 +39,7 @@ export function Button({
 export function CheckBox({
   id,
   checked,
+  mixed = false,
   disabled = false,
   label,
   onChange,
@@ -48,6 +47,8 @@ export function CheckBox({
   /** For a label around a row that names it. */
   id?: string
   checked: boolean
+  /** Some of what it stands for, like Select all while some rows are ticked: a dash instead of a tick. */
+  mixed?: boolean
   disabled?: boolean
   /** For screen readers, when no text next to it says it. */
   label?: string
@@ -56,6 +57,9 @@ export function CheckBox({
   return (
     <input
       id={id}
+      ref={(box) => {
+        if (box) box.indeterminate = mixed
+      }}
       type="checkbox"
       className={styles.checkBox}
       checked={checked}
@@ -66,10 +70,42 @@ export function CheckBox({
   )
 }
 
-/** An icon as exported from the design, at the size the design draws it. */
-export function Icon({ src, size = 16 }: { src: string; size?: number }) {
-  return <img className={styles.icon} src={src} width={size} height={size} alt="" />
+/**
+ * An icon as exported from the design, at the size the design draws it. Its shape is drawn in `colour`, the quiet grey of
+ * the text unless another is given, so that it follows the theme; `null` keeps the colours of the file, like the logo of
+ * Claude.
+ */
+export function Icon({
+  src,
+  size = 16,
+  colour = 'var(--text-quiet)',
+  className,
+}: {
+  src: string
+  size?: number
+  colour?: string | null
+  className?: string
+}) {
+  const classes = className ? `${styles.icon} ${className}` : styles.icon
+  if (colour === null) return <img className={classes} src={src} width={size} height={size} alt="" />
+  return (
+    <span
+      className={`${classes} ${styles.shape}`}
+      style={{ width: size, height: size, backgroundColor: colour, maskImage: `url("${src}")` }}
+      aria-hidden
+    />
+  )
 }
+
+/** A dot of a status, like the amber of what waits for the user. `label` says it to screen readers, when nothing else does. */
+export function Dot({ colour, size = 6, label }: { colour: string; size?: number; label?: string }) {
+  const style = { width: size, height: size, background: colour }
+  if (label) return <span className={styles.dot} style={style} role="img" aria-label={label} />
+  return <span className={styles.dot} style={style} aria-hidden />
+}
+
+/** The colour of the logo of an agent: Claude's keeps its own, the others are drawn in one colour that suits the theme. */
+export const logoColour = (family: Family) => (family === 'claude' ? null : 'var(--logo-mono)')
 
 /** Toggle: turns one setting on or off. */
 export function Toggle({
@@ -93,7 +129,7 @@ export function Toggle({
       disabled={disabled}
       onClick={() => onChange(!on)}
     >
-      <img src={on ? toggleOn : toggleOff} width={30} height={18} alt="" />
+      <span className={styles.knob} />
     </button>
   )
 }
@@ -169,7 +205,7 @@ const AGENT_LOGOS: Partial<Record<Family, string>> = {
 /** The logo of the program of an agent, 24 px, on the first launch and in the settings. */
 export function AgentLogo({ family }: { family: Family }) {
   const logo = AGENT_LOGOS[family]
-  return logo ? <img src={logo} width={24} height={24} alt="" /> : <span style={{ width: 24, flex: 'none' }} />
+  return logo ? <Icon src={logo} size={24} colour={logoColour(family)} /> : <span style={{ width: 24, flex: 'none' }} />
 }
 
 const PROVIDER_LOGOS: Partial<Record<Family, string>> = { claude: providerClaude, codex: providerCodex }
@@ -177,5 +213,5 @@ const PROVIDER_LOGOS: Partial<Record<Family, string>> = { claude: providerClaude
 /** The logo of a provider, 16 px, like where the old chats of a project come from. */
 export function ProviderLogo({ family }: { family: Family }) {
   const logo = PROVIDER_LOGOS[family]
-  return logo ? <img src={logo} width={16} height={16} alt="" /> : null
+  return logo ? <Icon src={logo} colour={logoColour(family)} /> : null
 }

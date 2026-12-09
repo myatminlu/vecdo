@@ -4,7 +4,9 @@ import iconAgents from '../assets/icon-agents.svg'
 import { MODEL_LOGOS } from '../composer/ModelMenu.tsx'
 import { bridge } from '../engine.ts'
 import { Menu, type MenuSection } from '../parts/Menu.tsx'
-import { Toggle } from '../parts/parts.tsx'
+import { Button, logoColour, Toggle } from '../parts/parts.tsx'
+import { useUpdateRestart, WhatsNew } from '../shell/UpdateCard.tsx'
+import { updateRow } from '../shell/update-plan.ts'
 import type { EngineState } from '../state/engine-state.ts'
 import page from './page.module.css'
 import { ANSWER_AFTER, answerAfterLabel, reviewerChoices, reviewerLabel } from './plan.ts'
@@ -98,6 +100,7 @@ export function GeneralPage({
       rows: models.map((model) => ({
         key: model.id,
         icon: MODEL_LOGOS[account.family] ?? iconAgents,
+        iconColour: MODEL_LOGOS[account.family] ? logoColour(account.family) : undefined,
         name: model.name,
         detail: model.isDefault ? 'Default' : undefined,
         selected: reviewer?.accountId === account.id && reviewer.model === model.id,
@@ -214,8 +217,66 @@ export function GeneralPage({
           />
         )}
         {problem && <p className={page.problem}>{problem}</p>}
+        <UpdatesSection goOnAfterRestart={settings.goOnAfterRestart} />
       </div>
     </div>
+  )
+}
+
+/** Updates: the version of Vecdo, a new one that is ready, and whether Vecdo looks for them by itself. Only in the app. */
+function UpdatesSection({ goOnAfterRestart }: { goOnAfterRestart: boolean }) {
+  const { status, restart, dialog, problem } = useUpdateRestart(goOnAfterRestart)
+  // "Checked 12 minutes ago" goes on counting.
+  const [now, setNow] = useState(Date.now)
+  useEffect(() => {
+    const timer = setInterval(() => setNow(Date.now()), 60_000)
+    return () => clearInterval(timer)
+  }, [])
+  if (!status) return null
+  const row = updateRow(status, now)
+  const { button } = row
+  const shown = status.state.kind === 'ready' ? status.state.version : status.version
+  return (
+    <>
+      <SettingsHeading title="Updates" />
+      <SettingsList>
+        <SettingsRow
+          name={row.name}
+          wrap={row.wrap}
+          detail={
+            row.whatsNew ? (
+              <>
+                {row.detail} <WhatsNew version={shown}>What's new</WhatsNew>
+              </>
+            ) : (
+              row.detail
+            )
+          }
+          control={
+            button && (
+              <Button
+                look="secondary"
+                disabled={button.disabled}
+                onClick={() =>
+                  button.does === 'check' ? bridge?.updates.check() : restart(status.waitingFor ? 'now' : 'ask')
+                }
+              >
+                {button.label}
+              </Button>
+            )
+          }
+        />
+        {status.state.kind !== 'unsupported' && (
+          <SettingsRow
+            name="Update by itself"
+            detail="Downloads new versions in the background, and asks before it restarts."
+            control={<Toggle on={status.auto} label="Update by itself" onChange={(on) => bridge?.updates.auto(on)} />}
+          />
+        )}
+      </SettingsList>
+      {problem && <p className={page.problem}>{problem}</p>}
+      {dialog}
+    </>
   )
 }
 

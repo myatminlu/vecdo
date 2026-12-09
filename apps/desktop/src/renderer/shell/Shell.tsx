@@ -26,6 +26,7 @@ import { Slide } from '../parts/Slide.tsx'
 import { ProjectHome } from '../project/ProjectHome.tsx'
 import { SearchBox } from '../search/SearchBox.tsx'
 import { AgentsPage } from '../settings/AgentsPage.tsx'
+import { AppearancePage } from '../settings/AppearancePage.tsx'
 import { DeciderPage } from '../settings/DeciderPage.tsx'
 import { DefaultModelsPage } from '../settings/DefaultModelsPage.tsx'
 import { GeneralPage, WhenToAskPage } from '../settings/GeneralPages.tsx'
@@ -37,6 +38,7 @@ import { SettingsSidebar } from '../settings/SettingsSidebar.tsx'
 import { ShortcutsPage } from '../settings/ShortcutsPage.tsx'
 import { SkillsPage } from '../settings/SkillsPage.tsx'
 import { StoragePage } from '../settings/StoragePage.tsx'
+import { UsagePage } from '../settings/UsagePage.tsx'
 import { EngineState, useEngineData } from '../state/engine-state.ts'
 import { NewTab } from '../task/NewTab.tsx'
 import { TaskView } from '../task/TaskView.tsx'
@@ -61,6 +63,7 @@ import { Sidebar } from './Sidebar.tsx'
 import { shortcutOf } from './shortcuts.ts'
 import { TabBar, type TabItem } from './TabBar.tsx'
 import { TitleBar, type TitleBarProps } from './TitleBar.tsx'
+import { UpdateCard } from './UpdateCard.tsx'
 
 const messageOf = (error: unknown) => (error instanceof Error ? error.message : String(error))
 
@@ -75,8 +78,10 @@ const SIDEBAR_KEY = 'vecdo.sidebar'
 
 const SETTINGS_TITLES: Record<Exclude<SettingsPage, `project:${string}`>, string> = {
   general: 'General',
+  appearance: 'Appearance',
   notifications: 'Notifications',
   storage: 'Storage',
+  usage: 'Usage',
   shortcuts: 'Keyboard shortcuts',
   agents: 'Accounts',
   instructions: 'Instructions',
@@ -446,6 +451,7 @@ export function Shell({ client }: { client: EngineClient }) {
                 .request('project.hide', { id, hidden: false })
                 .catch((error: unknown) => setProblem(messageOf(error)))
             }
+            notice={<UpdateCard goOnAfterRestart={data.settings?.goOnAfterRestart ?? true} />}
           />
         </Slide>
       )}
@@ -521,6 +527,7 @@ export function Shell({ client }: { client: EngineClient }) {
             <SkillsPage state={state} data={data} />
           )}
           {route.kind === 'settings' && route.page === 'instructions' && <InstructionsPage state={state} />}
+          {route.kind === 'settings' && route.page === 'appearance' && <AppearancePage />}
           {route.kind === 'settings' && route.page === 'notifications' && <NotificationsPage />}
           {route.kind === 'settings' && route.page === 'shortcuts' && <ShortcutsPage />}
           {route.kind === 'settings' &&
@@ -537,6 +544,7 @@ export function Shell({ client }: { client: EngineClient }) {
               ) : null
             })()}
           {route.kind === 'settings' && route.page === 'storage' && <StoragePage state={state} />}
+          {route.kind === 'settings' && route.page === 'usage' && <UsagePage state={state} />}
           {route.kind === 'settings' && data.settings && route.page === 'when' && (
             <WhenToAskPage state={state} settings={data.settings} />
           )}

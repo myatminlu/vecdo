@@ -1,6 +1,7 @@
 import { type About, type Account, CONTINUE, EFFORT_NAMES } from '@vecdo/protocol'
 import { type ReactNode, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { isLow } from '../accounts/plan.ts'
+import { lessMotion } from '../appearance/prefs.ts'
 import iconArrowDown from '../assets/icon-arrow-down-12.svg'
 import iconChat from '../assets/icon-chat.svg'
 import iconFile from '../assets/icon-file-14.svg'
@@ -326,8 +327,7 @@ export function TaskView({
     const box = scroller.current
     if (!box) return
     following.current = true
-    const still = window.matchMedia('(prefers-reduced-motion: reduce)').matches
-    box.scrollTo({ top: box.scrollHeight, behavior: still ? 'auto' : 'smooth' })
+    box.scrollTo({ top: box.scrollHeight, behavior: lessMotion() ? 'auto' : 'smooth' })
   }
   keys.current = { running, stop, latest: toLatest }
 
@@ -729,7 +729,7 @@ function LatestTab({
       {working && <PixelV colour={colour} waiting={waiting} size={12} />}
       <span>{waiting ? 'Waits for you' : working ? 'Working' : 'Latest'}</span>
       {fresh > 0 && <span className={styles.fresh}>{fresh} new</span>}
-      <Icon src={iconArrowDown} size={12} />
+      <Icon src={iconArrowDown} size={12} colour="var(--text-soft)" />
     </button>
   )
 }

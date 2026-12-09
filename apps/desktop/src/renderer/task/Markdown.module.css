@@ -1,6 +1,8 @@
-/* What an agent says: Reading of the design. The rest of Markdown is not drawn in the design, so it stays plain. */
+/* What an agent says: Reading of the design, as large as chosen. The rest of Markdown is not drawn in the design, so it stays plain. */
 .text {
   composes: reading main from "../type.module.css";
+  font-size: var(--chat-size);
+  line-height: var(--chat-line);
   display: flex;
   flex-direction: column;
   gap: 10px;
@@ -49,7 +51,7 @@
   padding: 1px 4px;
   border-radius: 4px;
   background: var(--bg-control);
-  font: 400 12px / 18px var(--font-code);
+  font: 400 var(--chat-code) / var(--chat-code-line) var(--font-code);
 }
 
 .text strong {
@@ -73,7 +75,8 @@
 }
 
 .link:hover {
-  color: color-mix(in srgb, var(--status-running) 80%, white);
+  /* Toward the colour of the words: lighter on dark, deeper on light. */
+  color: color-mix(in srgb, var(--status-running) 80%, var(--text-main));
   text-decoration-color: currentColor;
   background-color: color-mix(in srgb, var(--status-running) 10%, transparent);
 }
@@ -87,19 +90,19 @@
 .h1,
 .h2 {
   margin: 0;
-  font: 600 14px / 22px var(--font-ui);
+  font: 600 var(--chat-size) / var(--chat-line) var(--font-ui);
 }
 
 .h1 {
   margin-top: 6px;
-  font-size: 18px;
-  line-height: 26px;
+  font-size: calc(var(--chat-size) + 4px);
+  line-height: calc(var(--chat-line) + 4px);
 }
 
 .h2 {
   margin-top: 4px;
-  font-size: 16px;
-  line-height: 24px;
+  font-size: calc(var(--chat-size) + 2px);
+  line-height: calc(var(--chat-line) + 2px);
 }
 
 /* A task list: its boxes in the place of the dots. */
@@ -162,6 +165,8 @@
 
 .code {
   composes: code soft from "../type.module.css";
+  font-size: var(--chat-code);
+  line-height: var(--chat-code-line);
   margin: 0;
   padding: 9px 12px;
   overflow-x: auto;

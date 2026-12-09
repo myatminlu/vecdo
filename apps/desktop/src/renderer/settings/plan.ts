@@ -16,8 +16,10 @@ import {
 /** The pages of Settings that are there. The others of the sidebar come later. */
 export type SettingsPage =
   | 'general'
+  | 'appearance'
   | 'notifications'
   | 'storage'
+  | 'usage'
   | 'shortcuts'
   | 'agents'
   | 'instructions'

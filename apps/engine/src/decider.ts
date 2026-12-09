@@ -16,6 +16,7 @@ import {
   percentLeft,
   RequestError,
   TOPIC_NAMES,
+  type Tokens,
   type Turn,
   type TurnEvent,
 } from '@vecdo/protocol'
@@ -92,6 +93,8 @@ interface Thinking {
   run: AgentRun | null
   /** The turn that waits for it, which stops it when it is stopped. `null` when no turn waits, like after a turn. */
   turnId: string | null
+  /** The turn it thinks about, for which what it uses counts. */
+  about: string
 }
 
 /** The whole answer of the agent, in the words it sent. `null` when it failed or took too long. */
@@ -118,7 +121,16 @@ export class Decider {
     { style = () => '' }: { style?: () => string } = {},
   ) {
     this.#store = store
-    this.#runAgent = (input, job) => run(adapters[input.account.family], input, job)
+    this.#runAgent = (input, job) =>
+      run(adapters[input.account.family], input, job, (used) =>
+        store.recordUsage({
+          turnId: job.about,
+          accountId: input.account.id,
+          model: input.model,
+          kind: 'decider',
+          ...used,
+        }),
+      )
     this.#style = style
   }
 
@@ -286,7 +298,7 @@ export class Decider {
     }
     record('thinking', null)
     // A question holds its turn up. The end of a turn holds up nothing, so the end of that turn does not stop it.
-    const job: Thinking = { run: null, turnId: kind === 'question' ? turn.id : null }
+    const job: Thinking = { run: null, turnId: kind === 'question' ? turn.id : null, about: turn.id }
     this.#thinking.set(id, job)
     return { id, mode, job, by }
   }
@@ -515,7 +527,7 @@ export class Decider {
     const run = async (instructions: string, text: string, who: DeciderAgent = by) => {
       const input = this.#input(turn, who, instructions, text)
       const key = randomUUID()
-      const job: Thinking = { run: null, turnId: second?.job.turnId ?? null }
+      const job: Thinking = { run: null, turnId: second?.job.turnId ?? null, about: turn.id }
       this.#thinking.set(key, job)
       try {
         return await this.#runAgent(input, job)
@@ -594,7 +606,7 @@ export class Decider {
     const ended = this.#store.findTurn(run.turnId)
     if (!ended) return
     const input = this.#input(ended, { accountId: run.accountId, model: run.model }, DECIDER_COMPARE_INSTRUCTIONS, text)
-    const job: Thinking = { run: null, turnId: null }
+    const job: Thinking = { run: null, turnId: null, about: ended.id }
     const comparing = this.#runAgent(input, job)
       .then((words) => {
         const compared = words === null ? null : readDeciderCompare(words, items.length)
@@ -668,13 +680,19 @@ export class Decider {
   }
 }
 
-/** Runs an agent that only answers, and gives its words. */
-async function run(adapter: AgentAdapter, input: TurnInput, job: Thinking): Promise<string | null> {
+/** Runs an agent that only answers, and gives its words. What it used goes to `used`. */
+async function run(
+  adapter: AgentAdapter,
+  input: TurnInput,
+  job: Thinking,
+  used: (usage: { tokens: Tokens; usd: number | null }) => void,
+): Promise<string | null> {
   let text = ''
   const timer = setTimeout(() => job.run?.stop(), THINK_MS)
   try {
     job.run = adapter.run(input)
     for await (const event of job.run.events) {
+      if (event.type === 'usage') used(event)
       if (event.type === 'text.delta') text += event.text
       if (event.type === 'turn.finished') return text
       if (event.type === 'turn.failed') return null

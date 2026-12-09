@@ -30,6 +30,12 @@ if (process.argv[2] === 'mcp' && process.argv[3] === 'login') {
   process.exit(0)
 }
 
+/** What a thread has used so far: its tokens and what it would cost. */
+const used = (threadId) => {
+  const file = `${rollout(threadId)}.usage`
+  return existsSync(file) ? JSON.parse(readFileSync(file, 'utf8')) : { input: 0, cached: 0, output: 0, usd: 0 }
+}
+
 const asked = new Map()
 const askUs = (method, params, then) => {
   asked.set('q1', then)
@@ -84,6 +90,19 @@ const methods = {
     const next = from + limit < all.length ? String(from + limit) : null
     return { data: all.slice(from, from + limit), nextCursor: next }
   },
+  // What a thread has cost, as it estimates it, kept beside it like the conversation.
+  'account/usage/read': ({ threadId }) => ({
+    summary: {},
+    dailyUsageBuckets: null,
+    threadUsage: threadId
+      ? {
+          threadId,
+          estimatedUsageCreditsMicros: 0,
+          estimatedUsageUsdMicros: used(threadId).usd * 1_000_000,
+          groups: [],
+        }
+      : null,
+  }),
   'thread/resume': ({ threadId }) => {
     if (!rollout(threadId)) throw new Error(`no rollout found for thread id ${threadId}`)
     return { thread: { id: threadId } }
@@ -199,6 +218,33 @@ const methods = {
         appendFileSync(rollout(threadId), 'half done\n')
         say({ method: 'item/agentMessage/delta', params: { itemId: 'm0', delta: 'half done' } })
         complete('failed', { message: 'You have hit your usage limit', codexErrorInfo: 'usageLimitExceeded' })
+      } else if (request.startsWith('use ')) {
+        // "use <input tokens> <dollars>": one request, said twice like the real one sometimes does.
+        const [, input, usd] = request.split(' ')
+        const before = used(threadId)
+        const last = {
+          inputTokens: Number(input),
+          cachedInputTokens: 100,
+          outputTokens: 20,
+          totalTokens: Number(input) + 20,
+        }
+        const now = {
+          input: before.input + last.inputTokens,
+          cached: before.cached + last.cachedInputTokens,
+          output: before.output + last.outputTokens,
+          usd: before.usd + Number(usd),
+        }
+        writeFileSync(`${rollout(threadId)}.usage`, JSON.stringify(now))
+        const total = {
+          inputTokens: now.input,
+          cachedInputTokens: now.cached,
+          outputTokens: now.output,
+          totalTokens: 0,
+        }
+        const update = { method: 'thread/tokenUsage/updated', params: { tokenUsage: { last, total } } }
+        say(update)
+        say(update)
+        answerWith('used')
       } else if (request === 'limit' || limited)
         complete('failed', { message: 'You have hit your usage limit', codexErrorInfo: 'usageLimitExceeded' })
       else if (request !== 'wait') {

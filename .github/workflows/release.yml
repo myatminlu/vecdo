@@ -1,0 +1,125 @@
+name: Release
+
+# Makes a release of Vecdo for Macs with Apple silicon and Intel: signed with the Developer ID of Vecdo, notarized by
+# Apple, with the files that Vecdo updates itself from (apps/desktop/scripts/update-files.mjs).
+#
+# Only the owner starts it, by hand and from main, after a pull request has raised the version in package.json. It waits
+# for their approval twice: before it may use the certificate and the key of Apple (the environment "release"), and
+# before the draft it made is published (the environment "publish"), which they approve after the update was tested.
+# Until then the release is a draft, which no Vecdo sees: the feed of the app is the one of the newest published release.
+#
+# The secrets of the environment "release": MAC_CERTIFICATE (the .p12 of the Developer ID certificate, in base64) and
+# MAC_CERTIFICATE_PASSWORD, and the App Store Connect API key that notarizes: NOTARY_KEY (the .p8), NOTARY_KEY_ID and
+# NOTARY_ISSUER (empty for an individual key). They only live in a keychain of the run, which goes at its end.
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+jobs:
+  build:
+    if: github.ref == 'refs/heads/main'
+    # Apple silicon. It makes the app for Intel too: Electron and Node.js come for each, the native modules for both.
+    runs-on: macos-15
+    environment: release
+    timeout-minutes: 150
+    permissions:
+      contents: write # the draft release
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@v6
+      - uses: actions/setup-node@v7
+        with:
+          node-version-file: .node-version
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+
+      - name: The version, which has no release yet
+        id: version
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          version=$(node -p "require('./package.json').version")
+          if gh release view "v$version" --repo "$GITHUB_REPOSITORY" > /dev/null 2>&1; then
+            echo "::error::There is a release v$version already. Raise the version in package.json first."
+            exit 1
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+
+      - name: The certificate and the key of Apple, in a keychain of this run only
+        env:
+          MAC_CERTIFICATE: ${{ secrets.MAC_CERTIFICATE }}
+          MAC_CERTIFICATE_PASSWORD: ${{ secrets.MAC_CERTIFICATE_PASSWORD }}
+          NOTARY_KEY: ${{ secrets.NOTARY_KEY }}
+          NOTARY_KEY_ID: ${{ secrets.NOTARY_KEY_ID }}
+          NOTARY_ISSUER: ${{ secrets.NOTARY_ISSUER }}
+        run: |
+          keychain="$RUNNER_TEMP/release.keychain-db"
+          password=$(openssl rand -hex 32)
+          security create-keychain -p "$password" "$keychain"
+          security set-keychain-settings -lut 21600 "$keychain"
+          security unlock-keychain -p "$password" "$keychain"
+          printf '%s' "$MAC_CERTIFICATE" | base64 --decode > "$RUNNER_TEMP/certificate.p12"
+          security import "$RUNNER_TEMP/certificate.p12" -k "$keychain" -P "$MAC_CERTIFICATE_PASSWORD" -T /usr/bin/codesign
+          rm -f "$RUNNER_TEMP/certificate.p12"
+          security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$password" "$keychain" > /dev/null
+          # The keychain of the run is searched first, and notarytool keeps its profile there.
+          security list-keychains -d user -s "$keychain" $(security list-keychains -d user | tr -d '"')
+          security default-keychain -d user -s "$keychain"
+          printf '%s' "$NOTARY_KEY" > "$RUNNER_TEMP/notary.p8"
+          xcrun notarytool store-credentials vecdo-notary --key "$RUNNER_TEMP/notary.p8" --key-id "$NOTARY_KEY_ID" \
+            ${NOTARY_ISSUER:+--issuer "$NOTARY_ISSUER"} --keychain "$keychain"
+          rm -f "$RUNNER_TEMP/notary.p8"
+          security find-identity -v -p codesigning "$keychain" | grep -q '"Developer ID Application: '
+
+      # Two apps of another name and a feed on the runner: the first has to update itself to the second. It builds out/
+      # for its test apps and removes it again, so it goes before the build of the release.
+      - name: An update works, from start to end
+        run: node apps/desktop/scripts/update-test.mjs
+
+      - name: Vecdo for Apple silicon and Intel, signed and notarized, with the files of its updates
+        run: |
+          pnpm --filter @vecdo/desktop build
+          cd apps/desktop
+          for arch in arm64 x64; do
+            VECDO_ARCH=$arch node scripts/dmg.mjs
+            node scripts/update-files.mjs --arch $arch
+          done
+
+      - name: A draft release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          gh release create "v$VERSION" --repo "$GITHUB_REPOSITORY" --draft --target "$GITHUB_SHA" \
+            --title "Vecdo $VERSION" --generate-notes \
+            apps/desktop/dist/Vecdo.dmg apps/desktop/dist/Vecdo-Intel.dmg apps/desktop/dist/release/*
+
+      - name: The keychain goes
+        if: always()
+        run: |
+          security default-keychain -d user -s login.keychain-db || true
+          security delete-keychain "$RUNNER_TEMP/release.keychain-db" || true
+
+  publish:
+    needs: build
+    runs-on: ubuntu-latest
+    environment: publish
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - name: The draft is published, and every Vecdo finds it
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ needs.build.outputs.version }}
+        run: gh release edit "v$VERSION" --repo "$GITHUB_REPOSITORY" --draft=false --latest

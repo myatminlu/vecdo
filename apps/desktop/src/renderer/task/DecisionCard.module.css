@@ -11,10 +11,8 @@
   animation: vecdo-rise var(--motion) var(--ease-out);
 }
 
-@media (prefers-reduced-motion: reduce) {
-  .card {
-    animation: none;
-  }
+:root[data-motion="less"] .card {
+  animation: none;
 }
 
 .header {
@@ -74,7 +72,7 @@
 
 /* Card title: what the agent wants to do, in its own words, or the question. */
 .title {
-  font: 600 16px / 24px var(--font-ui);
+  font: 600 calc(var(--chat-size) + 2px) / calc(var(--chat-line) + 2px) var(--font-ui);
   letter-spacing: -0.16px;
   color: var(--text-main);
   overflow-wrap: anywhere;
@@ -159,6 +157,8 @@
 
 .explanation {
   composes: reading soft from "../type.module.css";
+  font-size: var(--chat-size);
+  line-height: var(--chat-line);
   white-space: pre-wrap;
 }
 
@@ -166,6 +166,12 @@
   display: flex;
   flex-wrap: wrap;
   gap: 8px;
+}
+
+/* The options of a question, written by the agent, as large as what it says. */
+.choices > button {
+  font-size: calc(var(--chat-size) - 1px);
+  line-height: calc(var(--chat-line) - 2px);
 }
 
 .footer {
@@ -229,6 +235,8 @@
 
 .ownField {
   composes: reading main from "../type.module.css";
+  font-size: var(--chat-size);
+  line-height: var(--chat-line);
   flex: 1;
   min-width: 0;
   max-height: 120px;
@@ -261,11 +269,6 @@
 .ownSend {
   background: var(--action-fill);
   opacity: 1;
-}
-
-/* The arrow is drawn dark, for the light button. */
-.ownIdle img {
-  filter: invert(1);
 }
 
 .ownIdle:focus-visible,

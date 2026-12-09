@@ -68,7 +68,7 @@
   border: 1px solid var(--line-card);
   border-radius: 999px;
   background: var(--bg-raised);
-  box-shadow: 0 8px 24px rgb(0 0 0 / 0.45);
+  box-shadow: 0 8px 24px rgb(0 0 0 / calc(0.45 * var(--shadow)));
   transform: translateX(-50%);
 }
 
@@ -86,8 +86,6 @@
   }
 }
 
-@media (prefers-reduced-motion: reduce) {
-  .reconnectingDot {
-    animation: none;
-  }
+:root[data-motion="less"] .reconnectingDot {
+  animation: none;
 }

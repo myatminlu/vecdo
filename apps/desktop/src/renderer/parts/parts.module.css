@@ -40,7 +40,7 @@
 /* What cannot be undone, like deleting a task. */
 .danger {
   background: var(--status-danger);
-  color: #1a0b0a;
+  color: var(--danger-text);
 }
 
 /* A button with a long label, like an option of an agent: its words wrap, and it grows as high as they need. */
@@ -58,9 +58,10 @@
   opacity: 0.4;
 }
 
-/* Check box: a real one, drawn like the design. Off: a frame. On: filled, with a tick. */
+/* Check box: a real one, drawn like the design. Off: a frame. On: filled, with a tick in the colour of its words. */
 .checkBox {
   appearance: none;
+  position: relative;
   flex: none;
   width: 18px;
   height: 18px;
@@ -72,7 +73,20 @@
 
 .checkBox:checked {
   border: none;
-  background: var(--action-fill) url("../assets/icon-check.svg") no-repeat center / 12px 12px;
+  background: var(--action-fill);
+}
+
+.checkBox:checked::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background: var(--action-text);
+  mask: url("../assets/icon-check.svg") no-repeat center / 12px 12px;
+}
+
+.checkBox:indeterminate {
+  border: none;
+  background: var(--action-fill) linear-gradient(var(--action-text), var(--action-text)) no-repeat center / 8px 2px;
 }
 
 .checkBox:disabled {
@@ -89,6 +103,18 @@
 .icon {
   flex: none;
   display: block;
+}
+
+/* A dot of a status. */
+.dot {
+  flex: none;
+  display: block;
+  border-radius: 50%;
+}
+
+/* An icon of one colour: its shape, filled with the colour it is given. */
+.shape {
+  mask: no-repeat center / contain;
 }
 
 /* The letter tile of an account: Small, and Medium on the Accounts page. */
@@ -128,18 +154,33 @@
   width: 52px;
 }
 
-/* Toggle */
+/* Toggle: 30 by 18, with a knob of 14. On: filled like a main button, the knob on the right. */
 .toggle {
   flex: none;
   display: block;
-  padding: 0;
+  width: 30px;
+  height: 18px;
+  padding: 2px;
   border: none;
   border-radius: 9px;
-  background: transparent;
+  background: var(--bg-control);
 }
 
-.toggle img {
+.knob {
   display: block;
+  width: 14px;
+  height: 14px;
+  border-radius: 7px;
+  background: var(--text-quiet);
+}
+
+.toggle[aria-checked="true"] {
+  background: var(--action-fill);
+}
+
+.toggle[aria-checked="true"] .knob {
+  margin-left: 12px;
+  background: var(--action-text);
 }
 
 .toggle:disabled {

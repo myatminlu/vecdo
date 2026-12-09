@@ -1,13 +1,13 @@
 import type { EngineClient } from '@vecdo/client'
 import { AGENT_NAMES, ago } from '@vecdo/protocol'
 import { useEffect, useState } from 'react'
-import mark from '../../../../../docs/brand/logo/svg/vecdo-mark-on-dark.svg'
+import { Mark } from '../appearance/Brand.tsx'
 import iconChevronDown from '../assets/icon-chevron-down.svg'
 import iconFolder from '../assets/icon-folder.svg'
 import iconPlus from '../assets/icon-plus.svg'
 import iconRepository from '../assets/icon-repository.svg'
 import { bridge } from '../engine.ts'
-import { AgentLogo, Button, CheckBox, ProviderLogo, Tile } from '../parts/parts.tsx'
+import { AgentLogo, Button, CheckBox, Icon, ProviderLogo, Tile } from '../parts/parts.tsx'
 import styles from './FirstLaunch.module.css'
 import {
   type AgentChoice,
@@ -102,7 +102,7 @@ export function FirstLaunch({ client, onDone }: { client: EngineClient; onDone: 
 
   return (
     <div className={styles.setUp}>
-      <img className={styles.mark} src={mark} alt="" />
+      <Mark className={styles.mark} />
       <p className={styles.title}>Set up Vecdo</p>
       <p className={styles.intro}>Vecdo runs the coding agents you already have. Your sign-ins stay with each agent.</p>
 
@@ -126,7 +126,7 @@ export function FirstLaunch({ client, onDone }: { client: EngineClient; onDone: 
             setProblem('More accounts and API keys come with the Accounts screen. Until then: vecdo accounts add')
           }
         >
-          <img src={iconPlus} width={16} height={16} alt="" />
+          <Icon src={iconPlus} />
           Add another account or an API key
         </button>
       </div>
@@ -152,7 +152,7 @@ export function FirstLaunch({ client, onDone }: { client: EngineClient; onDone: 
         <div className={styles.more}>
           {hidden > 0 || showAll ? (
             <button type="button" className={styles.showMore} onClick={() => setShowAll(!showAll)}>
-              <img src={iconChevronDown} width={16} height={16} alt="" className={showAll ? styles.chevronUp : ''} />
+              <Icon src={iconChevronDown} className={showAll ? styles.chevronUp : undefined} />
               {showAll ? 'Show fewer' : `Show ${hidden} more`}
             </button>
           ) : (
@@ -290,7 +290,7 @@ function Project({
       {!first && <div className={styles.line} />}
       <div className={styles.projectContent}>
         <CheckBox checked={use} disabled={added} label={`Bring in ${name}`} onChange={onChange} />
-        <img src={git ? iconRepository : iconFolder} width={16} height={16} alt="" />
+        <Icon src={git ? iconRepository : iconFolder} />
         <p className={styles.projectName} title={name}>
           {name}
         </p>

@@ -1,7 +1,6 @@
 import { ago, type Chat, type Project } from '@vecdo/protocol'
-import { useRef, useState } from 'react'
-import logo from '../../../../../docs/brand/logo/svg/vecdo-logo-horizontal-on-dark.svg'
-import dotWaiting from '../assets/dot-waiting.svg'
+import { type ReactNode, useRef, useState } from 'react'
+import { Logo } from '../appearance/Brand.tsx'
 import iconChart from '../assets/icon-chart.svg'
 import iconChevronDown from '../assets/icon-chevron-down.svg'
 import iconChevronRight from '../assets/icon-chevron-right.svg'
@@ -22,7 +21,7 @@ import iconSettings from '../assets/icon-settings.svg'
 import iconShow from '../assets/icon-show.svg'
 import iconUsers from '../assets/icon-users.svg'
 import { Menu, type MenuRow, type MenuSection } from '../parts/Menu.tsx'
-import { accountColour, Icon } from '../parts/parts.tsx'
+import { accountColour, Dot, Icon } from '../parts/parts.tsx'
 import { useSortable } from '../parts/sortable.ts'
 import { TaskMark } from '../parts/TaskMark.tsx'
 import type { EngineData } from '../state/engine-state.ts'
@@ -47,8 +46,6 @@ import {
   viewOf,
 } from './plan.ts'
 import styles from './Sidebar.module.css'
-
-const LATER = 'Comes later'
 
 /** The projects whose tasks the user has folded away, kept in this window between starts. */
 const CLOSED_KEY = 'vecdo.sidebar.closed'
@@ -98,6 +95,7 @@ export function Sidebar({
   taskActions,
   projectActions,
   onShowProject,
+  notice,
 }: {
   data: EngineData
   tasks: Task[]
@@ -115,6 +113,8 @@ export function Sidebar({
   projectActions: (project: Project, tasks: number) => MenuRow[]
   /** Shows a hidden project in the sidebar again. */
   onShowProject: (projectId: string) => void
+  /** A card above Settings, like a new version of Vecdo that is ready. */
+  notice?: ReactNode
 }) {
   const [closed, setClosed] = useState(readClosed)
   const [projectsOpen, setProjectsOpen] = useState(true)
@@ -182,7 +182,7 @@ export function Sidebar({
         </button>
       </div>
       <div className={styles.brand}>
-        <img className={styles.logo} src={logo} alt="Vecdo" />
+        <Logo className={styles.logo} />
       </div>
 
       <div className={styles.mainMenu}>
@@ -248,7 +248,9 @@ export function Sidebar({
               className={`${styles.boxItem} ${selected === workspace.id ? styles.selected : ''}`}
               onClick={() => onRoute({ kind: 'task', workspaceId: workspace.id })}
             >
-              <img className={styles.dot} src={dotWaiting} width={8} height={20} alt="" />
+              <span className={styles.dot}>
+                <Dot colour="var(--status-waiting)" size={7} />
+              </span>
               <span className={styles.boxText}>
                 <span className={styles.boxTop}>
                   <span className={styles.boxTask}>{chat.title}</span>
@@ -413,6 +415,7 @@ export function Sidebar({
         </section>
       </div>
 
+      {notice}
       <div className={styles.footer}>
         <button
           type="button"
@@ -423,7 +426,13 @@ export function Sidebar({
           <Icon src={iconSettings} />
           <span className={styles.menuName}>Settings</span>
         </button>
-        <button type="button" className={styles.iconButton} aria-label="Usage" title={LATER}>
+        <button
+          type="button"
+          className={styles.iconButton}
+          aria-label="Usage"
+          title="Usage"
+          onClick={() => onRoute({ kind: 'settings', page: 'usage' })}
+        >
           <Icon src={iconChart} />
         </button>
       </div>

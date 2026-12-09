@@ -1,6 +1,6 @@
 import type { Project } from '@vecdo/protocol'
 import { useState } from 'react'
-import logo from '../../../../../docs/brand/logo/svg/vecdo-logo-horizontal-on-dark.svg'
+import { Logo } from '../appearance/Brand.tsx'
 import iconAgents from '../assets/icon-agents.svg'
 import iconAppearance from '../assets/icon-appearance.svg'
 import iconArrowLeft from '../assets/icon-arrow-left.svg'
@@ -38,11 +38,11 @@ const GROUPS: { title: string; items: Item[] }[] = [
     title: 'Vecdo',
     items: [
       { key: 'general', name: 'General', icon: iconSettings, page: 'general' },
-      { key: 'appearance', name: 'Appearance', icon: iconAppearance, page: null },
+      { key: 'appearance', name: 'Appearance', icon: iconAppearance, page: 'appearance' },
       { key: 'keys', name: 'Keyboard shortcuts', icon: iconKeyboard, page: 'shortcuts' },
       { key: 'notifications', name: 'Notifications', icon: iconBell, page: 'notifications' },
       { key: 'storage', name: 'Storage', icon: iconStorage, page: 'storage' },
-      { key: 'usage', name: 'Usage', icon: iconChart, page: null },
+      { key: 'usage', name: 'Usage', icon: iconChart, page: 'usage' },
     ],
   },
   {
@@ -98,7 +98,7 @@ export function SettingsSidebar({
         <Icon src={iconPanelLeft} />
       </div>
       <div className={shell.brand}>
-        <img className={shell.logo} src={logo} alt="Vecdo" />
+        <Logo className={shell.logo} />
       </div>
 
       <div className={styles.backAndSearch}>

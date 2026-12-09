@@ -580,7 +580,7 @@ export function Composer({
             title={running ? 'Send. It takes this in at its next step, without stopping.' : 'Send'}
             onClick={onSend}
           >
-            <Icon src={iconArrowUp} />
+            <Icon src={iconArrowUp} colour="var(--on-ember)" />
           </button>
         )}
       </div>

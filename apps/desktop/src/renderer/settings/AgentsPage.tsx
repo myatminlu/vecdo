@@ -10,7 +10,6 @@ import {
 import { useEffect, useRef, useState } from 'react'
 import { AddAccount, type Kind } from '../accounts/AddAccount.tsx'
 import { isShared, lineOf, weekOf } from '../accounts/plan.ts'
-import dotConnected from '../assets/dot-connected.svg'
 import headingAntigravity from '../assets/heading-antigravity.svg'
 import headingClaude from '../assets/heading-claude.svg'
 import headingCodex from '../assets/heading-codex.svg'
@@ -22,7 +21,7 @@ import modelClaude from '../assets/model-claude.svg'
 import modelCodex from '../assets/model-codex.svg'
 import { bridge } from '../engine.ts'
 import { Menu, type MenuSection } from '../parts/Menu.tsx'
-import { Button, Icon, Tile } from '../parts/parts.tsx'
+import { Button, Dot, Icon, logoColour, Tile } from '../parts/parts.tsx'
 import type { EngineData, EngineState } from '../state/engine-state.ts'
 import styles from './AgentsPage.module.css'
 import page from './page.module.css'
@@ -110,7 +109,12 @@ export function AgentsPage({ state, data }: { state: EngineState; data: EngineDa
                 setOpened(null)
               }}
             >
-              <img className={styles.logo} src={LOGOS[each]} width={18} height={18} alt="" />
+              <Icon
+                className={styles.logo}
+                src={LOGOS[each]}
+                size={18}
+                colour={each === 'keys' ? undefined : logoColour(each)}
+              />
               <span className={styles.tabName}>{tabName(each)}</span>
             </button>
           ))}
@@ -257,11 +261,7 @@ function AccountRow({
             </>
           ) : (
             <>
-              {status.connected ? (
-                <img src={dotConnected} width={7} height={7} alt="" />
-              ) : (
-                <span className={styles.dotOff} />
-              )}
+              {status.connected ? <Dot colour="var(--status-done)" size={7} /> : <span className={styles.dotOff} />}
               <span className={styles.statusText}>{status.text}</span>
             </>
           )}

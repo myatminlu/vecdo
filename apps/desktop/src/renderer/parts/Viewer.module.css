@@ -25,10 +25,8 @@
   }
 }
 
-@media (prefers-reduced-motion: reduce) {
-  .viewer {
-    animation: none;
-  }
+:root[data-motion="less"] .viewer {
+  animation: none;
 }
 
 .top {
@@ -119,13 +117,6 @@
   font-variant-numeric: tabular-nums;
 }
 
-/* The icons are grey for the window; lighter on the dark of the viewer. */
-.close img,
-.previous img,
-.next img {
-  filter: brightness(1.7);
-}
-
 .stage {
   flex: 1;
   min-height: 0;
@@ -203,10 +194,6 @@
   border-radius: 14px;
   background: var(--bg-raised);
   text-align: center;
-}
-
-.other > img {
-  filter: brightness(1.4);
 }
 
 .otherName {

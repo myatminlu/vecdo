@@ -2,6 +2,7 @@ import '@xterm/xterm/css/xterm.css'
 import { FitAddon } from '@xterm/addon-fit'
 import { type ITheme, Terminal } from '@xterm/xterm'
 import { useEffect, useRef, useState } from 'react'
+import { useTheme } from '../appearance/prefs.ts'
 import type { EngineState } from '../state/engine-state.ts'
 import styles from './TerminalTool.module.css'
 
@@ -40,7 +41,7 @@ function themeOf(color: (token: string) => string): ITheme {
     foreground: color('--text-soft'),
     cursor: color('--text-soft'),
     cursorAccent: background,
-    selectionBackground: 'rgb(255 255 255 / 0.16)',
+    selectionBackground: color('--selection'),
     black: color('--bg-control'),
     brightBlack: color('--text-quiet'),
     white: color('--text-soft'),
@@ -66,6 +67,9 @@ export function TerminalTool({
   focus: boolean
 }) {
   const box = useRef<HTMLDivElement>(null)
+  /** The terminal that shows now, `null` while it starts. */
+  const shown = useRef<Terminal | null>(null)
+  const theme = useTheme()
   const focusOnStart = useRef(focus)
   /** Goes up for a new shell after the last one has ended. */
   const [shell, setShell] = useState(0)
@@ -95,7 +99,11 @@ export function TerminalTool({
       const fit = new FitAddon()
       terminal.loadAddon(fit)
       terminal.open(parent)
-      stops.push(() => terminal.dispose())
+      shown.current = terminal
+      stops.push(() => {
+        shown.current = null
+        terminal.dispose()
+      })
       const fits = () => parent.clientWidth > 0 && parent.clientHeight > 0
       if (fits()) fit.fit()
 
@@ -155,6 +163,15 @@ export function TerminalTool({
       for (const stop of stops.reverse()) stop()
     }
   }, [state, workspaceId, shell])
+
+  // Another theme: the colours of the tokens again, also for what the terminal shows already.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: `theme` is what changed the tokens
+  useEffect(() => {
+    const parent = box.current
+    if (!parent || !shown.current) return
+    const css = getComputedStyle(parent)
+    shown.current.options.theme = themeOf((token) => css.getPropertyValue(token).trim())
+  }, [theme])
 
   return (
     <div className={styles.tool}>

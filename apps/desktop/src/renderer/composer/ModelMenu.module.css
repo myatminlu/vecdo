@@ -9,7 +9,7 @@
   border: 1px solid var(--line-card);
   border-radius: 14px;
   background: var(--bg-raised);
-  filter: drop-shadow(0 16px 20px rgb(0 0 0 / 0.55));
+  filter: drop-shadow(0 16px 20px rgb(0 0 0 / calc(0.55 * var(--shadow))));
 }
 
 .menu {
@@ -113,7 +113,7 @@
 .dragged,
 .dragged:hover {
   background: var(--bg-control);
-  box-shadow: 0 8px 20px rgb(0 0 0 / 0.45);
+  box-shadow: 0 8px 20px rgb(0 0 0 / calc(0.45 * var(--shadow)));
 }
 
 /* A menu next to the main one with many rows: at most so tall, and only its rows scroll, under its search. */
@@ -164,6 +164,16 @@
 .low {
   composes: soft;
   color: var(--status-waiting);
+}
+
+/* When the limit of an account that runs out first resets, after what is left: "9:00 pm" today, "Thu 9:00 am" later. */
+.resets {
+  composes: meta quiet from "../type.module.css";
+  flex: none;
+  width: 84px;
+  text-align: right;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
 }
 
 .shortcut {
