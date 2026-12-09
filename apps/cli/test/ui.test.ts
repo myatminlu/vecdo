@@ -633,7 +633,8 @@ test('suggestions that cannot be found are no suggestions, and the screen goes o
   await send('make changes')
   await sees('Done in')
   const [workspace] = await (await connect()).request('workspace.list', {})
-  rmSync(workspace?.path ?? '', { recursive: true, force: true })
+  // Windows refuses for a moment while a git command of the engine still has the folder open.
+  rmSync(workspace?.path ?? '', { recursive: true, force: true, maxRetries: 10 })
   terminal.type('/diff ') // asks the engine for the changed files, which fails without the folder
   await new Promise((resolve) => setTimeout(resolve, 500))
   terminal.type(ENTER)
