@@ -12,6 +12,7 @@ import {
   type LocalCi,
   loginChanged,
   type MergeStep,
+  type News,
   nextAccount,
   type Params,
   type ProjectChecks,
@@ -39,6 +40,7 @@ import {
   checksFailed,
   checksPassWith,
   checksStillFail,
+  computerPlace,
   continuedHere,
   cutOff,
   goOn,
@@ -300,7 +302,12 @@ export class Runner {
    * after a limit or a shutdown. `automation`: Vecdo sends the words of an automation at one of its times, after `note`,
    * which tells the agent about the run.
    */
-  start(params: Params<'turn.start'>, by: 'user' | 'decider' | 'vecdo' | 'automation' = 'user', note = ''): Turn {
+  start(
+    params: Params<'turn.start'>,
+    by: 'user' | 'decider' | 'vecdo' | 'automation' = 'user',
+    note = '',
+    news: News[] = [],
+  ): Turn {
     const existing = this.#store.findTurn(params.id) ?? this.#store.findMessage(params.chatId, params.id)
     if (existing) return existing
     if (this.#closing) throw new RequestError('busy', 'The engine is shutting down')
@@ -358,7 +365,7 @@ export class Runner {
       attachedFiles(files) +
       sharedFolders(shared)
 
-    const turn = this.#store.startTurn(params, files.map(meta), by, shared)
+    const turn = this.#store.startTurn(params, files.map(meta), by, shared, news)
     this.#warnOfSecrets(turn, params.text)
     if (by === 'user') this.#decider?.heard(turn)
     // Only what the user sends is what a new conversation starts with, not what the Decider or Vecdo goes on with.
@@ -472,6 +479,10 @@ export class Runner {
    */
   #checksIn(workspaceId: string): Checked[] {
     const { projectId } = this.#store.getWorkspace(workspaceId)
+    // This computer has no code of its own to check, also when an agent leaves a package.json in its folder.
+    if (this.#store.getProject(projectId).computer) {
+      return this.#workspaces.folders(workspaceId).map((folder) => ({ ...folder, checks: [] }))
+    }
     const projects = this.#store.listProjects()
     return this.#workspaces.folders(workspaceId).map((folder) => {
       const owner = folder.repository ? projects.find(({ path }) => path === folder.repository)?.id : projectId
@@ -726,13 +737,16 @@ export class Runner {
 
   /** Moves what the agent wrote down for later tasks to the memory of the project. */
   #learn(turn: Turn, workspaceId: string): void {
+    // What agents of This computer learn is about the computer.
+    const { computer } = this.#store.getProject(this.#store.getWorkspace(workspaceId).projectId)
+    const place = computer ? 'This computer' : 'this project'
     try {
       const { facts, isFull } = this.#context.learn(workspaceId)
       const things = facts.length === 1 ? 'one thing' : `${facts.length} things`
-      if (facts.length) this.#notice(turn, `Remembered ${things} for this project:\n- ${facts.join('\n- ')}`)
-      if (isFull) this.#notice(turn, 'The memory of this project is full. Shorten it, so that more can be remembered.')
+      if (facts.length) this.#notice(turn, `Remembered ${things} for ${place}:\n- ${facts.join('\n- ')}`)
+      if (isFull) this.#notice(turn, `The memory of ${place} is full. Shorten it, so that more can be remembered.`)
     } catch (error) {
-      this.#notice(turn, `Nothing could be added to the memory of this project: ${(error as Error).message}`)
+      this.#notice(turn, `Nothing could be added to the memory of ${place}: ${(error as Error).message}`)
     }
   }
 
@@ -810,8 +824,10 @@ export class Runner {
     const none = { all: '', project: '', style: '' }
     const workspace = this.#store.getWorkspace(workspaceId)
     const project = this.#store.getProject(workspace.projectId)
+    const computer = project.computer ? computerPlace(workspace.path, this.#dataDir) : null
+    const folder = workspace.copy && !computer ? project.path : null
     return {
-      instructions: instructions(null, none, checks, workspace.copy ? project.path : null, [], project.access),
+      instructions: instructions(null, none, checks, folder, [], project.access, computer),
       notes: null,
       writable: [],
     }
@@ -890,6 +906,8 @@ export class Runner {
     const { review, reviewer } = this.#store.getSettings()
     const { workspaceId, trees } = place
     if (!review || !trees) return finished
+    // What an agent of This computer writes in its folder is no code of a product: scripts and reports, nothing to review.
+    if (this.#store.getProject(this.#store.getWorkspace(workspaceId).projectId).computer) return finished
     const changes: { folder: TaskFolder; from: string; to: string; files: string[]; merged: boolean }[] = []
     for (const folder of place.folders) {
       const start = trees.get(folder.repository)

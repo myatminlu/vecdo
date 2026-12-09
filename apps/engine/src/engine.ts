@@ -38,6 +38,7 @@ import { StorageOfData } from './storage.ts'
 import { Store } from './store.ts'
 import { TaskTools } from './task-tools.ts'
 import { Terminals } from './terminals.ts'
+import type { Trash } from './trash.ts'
 
 import { Workspaces } from './workspaces.ts'
 
@@ -91,6 +92,8 @@ interface Options {
    * the home folder and the temporary folders by default. Others in tests, whose folders are all temporary.
    */
   ownFolders?: string[]
+  /** How Vecdo moves files to the Trash for the agents of This computer: the user's own Trash, but in tests. */
+  trash?: Trash
 }
 
 /** How often the settings of the CLIs are looked at again for new MCP servers. */
@@ -133,6 +136,8 @@ export async function startEngine(
   const workspaces = new Workspaces(store, backups, join(dataDir, 'workspaces'), join(dataDir, 'folders'), dataDir, {
     ownFolders: options.ownFolders,
   })
+  // Automations without code worked in Everyday before it became This computer.
+  workspaces.adoptEveryday()
   const context = new Context(store, join(dataDir, 'context'))
   // The skills of the user's other agents and Vecdo's own come along for every agent, unless the user turned them off
   // or has one of the same name. One look for each folder of a CLI: logins that share it have the same skills.
@@ -176,11 +181,16 @@ export async function startEngine(
     dataDir,
     ...options,
   })
-  hub.useTasks(new TaskTools({ store, workspaces, runner, decisions, context, attachments }))
+  hub.useTasks(
+    new TaskTools({ store, workspaces, runner, decisions, context, attachments, dataDir, trash: options.trash }),
+  )
   hub.useRunner(runner)
   hub.useSkills(installer)
   const github = new GitHub(options.githubCommand)
-  const automations = new Automations({ store, workspaces, runner, github, ...options.automations })
+  const automations = new Automations({
+    ...{ store, workspaces, runner, github, githubCommand: options.githubCommand },
+    ...options.automations,
+  })
   const browser = new Browser()
   hub.useBrowser(new BrowserTools({ store, decisions, attachments, browser }))
   runner.useDecider(decider)

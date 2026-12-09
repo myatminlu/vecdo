@@ -143,7 +143,10 @@ export function viewOf(view: SidebarView, projects: Project[]): SidebarView {
   return view.project && !projects.some(({ id }) => id === view.project) ? { ...view, project: null } : view
 }
 
-/** The projects in the order the user chose for the sidebar. */
+/**
+ * The projects in the order the user chose for the sidebar. This computer is one of them, ordered and dragged like a
+ * folder, as the owner wanted on 2026-12-10.
+ */
 export function orderedProjects(
   projects: Project[],
   view: Pick<SidebarView, 'sort' | 'reversed' | 'manual'>,
