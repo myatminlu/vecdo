@@ -1,5 +1,8 @@
-import type { Account, Family } from '@vecdo/protocol'
+import type { Account, Family, Project } from '@vecdo/protocol'
 import type { ButtonHTMLAttributes, ReactNode, Ref } from 'react'
+import iconComputer from '../assets/icon-computer.svg'
+import iconFolder from '../assets/icon-folder.svg'
+import iconRepository from '../assets/icon-repository.svg'
 import logoAntigravity from '../assets/logo-antigravity.svg'
 import logoClaude from '../assets/logo-claude.svg'
 import logoCodex from '../assets/logo-codex.svg'
@@ -8,6 +11,13 @@ import providerCodex from '../assets/provider-codex.svg'
 import styles from './parts.module.css'
 
 // The small parts of the design that every screen uses.
+
+/**
+ * The icon of a project everywhere: This computer, a repository, or a folder without git. A project never shows the
+ * letter tile of an account.
+ */
+export const projectIcon = ({ computer, git }: Pick<Project, 'computer' | 'git'>) =>
+  computer ? iconComputer : git ? iconRepository : iconFolder
 
 export function Button({
   look = 'primary',

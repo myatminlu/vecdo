@@ -1,6 +1,6 @@
 import { readFileSync, statSync } from 'node:fs'
-import { homedir } from 'node:os'
-import { basename, join, resolve } from 'node:path'
+import { homedir, tmpdir } from 'node:os'
+import { basename, join, resolve, sep } from 'node:path'
 import type { DecisionCategory } from '@vecdo/protocol'
 import { isInside as isWithin, realPath } from './platform.ts'
 import { type Call, callsIn, type Dialect, powerShellScript, programOf } from './shell.ts'
@@ -27,10 +27,16 @@ const MAX_DEPTH = 4
  *
  * Agents are told to ask as well. This catches what they forget, it does not stop someone who hides a command.
  * `workspace` is the folder of the task, or all its folders with its own first, when it changes other repositories too.
- * `folder` is where the command starts, when that is not the task's own folder.
+ * `folder` is where the command starts, when that is not the task's own folder. `computer`: a chat of This computer, where
+ * deleting anything outside the agent's own folder is asked too.
  */
-export function concernOf(command: string, workspace: string | readonly string[], folder?: string): Concern | null {
-  return concernsOf(command, workspace, folder)[0] ?? null
+export function concernOf(
+  command: string,
+  workspace: string | readonly string[],
+  folder?: string,
+  computer = false,
+): Concern | null {
+  return concernsOf(command, workspace, folder, 0, computer)[0] ?? null
 }
 
 /** Every concern of a command line, in the order of its parts, so that none hides behind another. */
@@ -39,13 +45,14 @@ export function concernsOf(
   workspace: string | readonly string[],
   folder?: string,
   depth = 0,
+  computer = false,
   dialect: Dialect = 'sh',
 ): Concern[] {
   if (depth > MAX_DEPTH) return []
   const calls = callsIn(command, dialect)
   const found: Concern[] = []
   const folders = typeof workspace === 'string' ? [workspace] : workspace
-  let at: Place = { workspace: folders, folder: folder ?? folders[0] ?? '' }
+  let at: Place = { workspace: folders, folder: folder ?? folders[0] ?? '', computer }
   for (const call of calls) {
     found.push(...concernsOfCall(call, at, depth, dialect))
     const [program = '', ...rest] = call.words
@@ -63,6 +70,8 @@ interface Place {
   /** The folders of the task, its own first. */
   workspace: readonly string[]
   folder: string
+  /** In a chat of This computer, see `COMPUTER_RULES`. */
+  computer: boolean
 }
 
 /** What changes the folder of the next commands: cd of sh and cmd, and Set-Location of PowerShell. */
@@ -124,23 +133,23 @@ function concernsOfCall({ words, stdin }: Call, at: Place, depth: number, dialec
 
   if (program === 'powershell' || program === 'pwsh') {
     const inner = powerShellScript(args) ?? (stdin || null)
-    return inner ? concernsOf(inner, at.workspace, at.folder, depth + 1, 'powershell') : []
+    return inner ? concernsOf(inner, at.workspace, at.folder, depth + 1, at.computer, 'powershell') : []
   }
   if (program === 'cmd') {
     const option = args.findIndex((arg) => /^\/[ck]$/i.test(arg))
     const inner = option >= 0 ? args.slice(option + 1).join(' ') : stdin
-    return inner ? concernsOf(inner, at.workspace, at.folder, depth + 1, 'cmd') : []
+    return inner ? concernsOf(inner, at.workspace, at.folder, depth + 1, at.computer, 'cmd') : []
   }
   if (program === 'invoke-expression' || program === 'iex') {
-    return concernsOf(args.join(' '), at.workspace, at.folder, depth + 1, 'powershell')
+    return concernsOf(args.join(' '), at.workspace, at.folder, depth + 1, at.computer, 'powershell')
   }
   // A script of the project, named with its folder, like .\deploy.ps1: what it runs counts. Not npm.cmd of PATH.
   const isScript = /^(\.{0,2}[\\/]|[a-z]:[\\/])/i.test(path)
   if (isScript && /\.ps1$/i.test(path)) {
-    return concernsOf(read(path, at.folder) ?? '', at.workspace, at.folder, depth + 1, 'powershell')
+    return concernsOf(read(path, at.folder) ?? '', at.workspace, at.folder, depth + 1, at.computer, 'powershell')
   }
   if (isScript && /\.(cmd|bat)$/i.test(path)) {
-    return concernsOf(read(path, at.folder) ?? '', at.workspace, at.folder, depth + 1, 'cmd')
+    return concernsOf(read(path, at.folder) ?? '', at.workspace, at.folder, depth + 1, at.computer, 'cmd')
   }
 
   if (SHELLS.has(program)) {
@@ -153,15 +162,15 @@ function concernsOfCall({ words, stdin }: Call, at: Place, depth: number, dialec
             args.find((arg) => !arg.startsWith('-')),
             at.folder,
           )
-    return inner ? concernsOf(inner, at.workspace, at.folder, depth + 1) : []
+    return inner ? concernsOf(inner, at.workspace, at.folder, depth + 1, at.computer) : []
   }
-  if (program === 'eval') return concernsOf(args.join(' '), at.workspace, at.folder, depth + 1)
+  if (program === 'eval') return concernsOf(args.join(' '), at.workspace, at.folder, depth + 1, at.computer)
   if (/^\.{0,2}\//.test(path) && /\.(ba|z)?sh$/.test(path)) {
-    return concernsOf(read(path, at.folder) ?? '', at.workspace, at.folder, depth + 1)
+    return concernsOf(read(path, at.folder) ?? '', at.workspace, at.folder, depth + 1, at.computer)
   }
   if (['npm', 'pnpm', 'yarn', 'bun'].includes(program)) return concernsOfPackage(program, args, at, depth)
 
-  const concern = RULES[program]?.(args, at)
+  const concern = RULES[program]?.(args, at) ?? (at.computer ? (COMPUTER_RULES[program]?.(args, at) ?? null) : null)
   return concern ? [{ ...concern, rule: concern.rule ?? [program, ...args].join(' ') }] : []
 }
 
@@ -187,7 +196,7 @@ function concernsOfPackage(program: string, args: string[], at: Place, depth: nu
     // Not valid right now, the agent may be editing it.
   }
   const script = Object.hasOwn(scripts, name) && scripts[name]
-  if (script) return concernsOf(script, place.workspace, place.folder, depth + 1)
+  if (script) return concernsOf(script, place.workspace, place.folder, depth + 1, place.computer)
   const concern = registry(words, place) ?? byName([name], place)
   return concern ? [{ ...concern, rule: concern.rule ?? [program, ...args].join(' ') }] : []
 }
@@ -466,6 +475,11 @@ const RULES: Record<string, Rule> = {
   gcloud: cloud,
   az: cloud,
   ssh: otherComputer,
+  diskutil: when([
+    /^(erase\w*|zeroDisk|randomDisk|secureErase|reformat|partitionDisk|apfs (deleteVolume|deleteContainer|eraseVolume))\b/,
+    data('Erase a disk?'),
+  ]),
+  tmutil: when([/^(delete|deletelocalsnapshots|thinlocalsnapshots)\b/, data('Delete backups of Time Machine?')]),
   security: when([
     /^(find-(generic|internet)-password|dump-keychain|export)\b/,
     { category: 'secret', title: 'Read a password from the keychain?' },
@@ -484,4 +498,80 @@ const RULES: Record<string, Rule> = {
   rake: when([/^db:(drop|reset|migrate:reset|schema:load)\b/, sql]),
   artisan: when([/^(migrate:(fresh|reset|refresh)|db:wipe)\b/, sql]),
   php: (args, at) => (basename(args[0] ?? '') === 'artisan' ? (RULES.artisan?.(args.slice(1), at) ?? null) : null),
+}
+
+/**
+ * In a chat of This computer, as the owner decided on 2026-12-10, everything outside the agent's own folder belongs to the
+ * user and Vecdo keeps no copy of it: whatever deletes there is asked, with the command, also a cache, so that the user
+ * sees what goes. Temporary folders stay free.
+ */
+const COMPUTER_RULES: Record<string, Rule> = {
+  rm: (args, at) => (deletesOutside(operands(args), at) ? data('Delete files?') : null),
+  rmdir: (args, at) => (deletesOutside(operands(args), at) ? data('Delete folders?') : null),
+  unlink: (args, at) => (deletesOutside(operands(args), at) ? data('Delete files?') : null),
+  srm: (args, at) => (deletesOutside(operands(args), at) ? data('Delete files?') : null),
+  shred: (args, at) => (deletesOutside(operands(args), at) ? data('Delete files?') : null),
+  trash: (args, at) => (deletesOutside(operands(args), at) ? data('Move to the Trash?') : null),
+  'trash-put': (args, at) => (deletesOutside(operands(args), at) ? data('Move to the Trash?') : null),
+  gio: (args, at) =>
+    args[0] === 'trash' && deletesOutside(operands(args.slice(1)), at) ? data('Move to the Trash?') : null,
+  mv: (args, at) => {
+    const [target] = operands(args).slice(-1)
+    return target !== undefined && isInside(placeOf(target, at), join(homedir(), '.Trash'))
+      ? data('Move to the Trash?')
+      : null
+  },
+  find: (args, at) => {
+    const deletes = args.some(
+      (arg, n) =>
+        arg === '-delete' ||
+        (/^-(exec|execdir|ok|okdir)$/.test(arg) && /^(rm|rmdir|unlink|trash)$/.test(basename(args[n + 1] ?? ''))),
+    )
+    // The folders it searches come before its first test, like -name.
+    const roots = args
+      .slice(
+        0,
+        Math.max(
+          0,
+          args.findIndex((arg) => /^[-(!]/.test(arg)),
+        ),
+      )
+      .filter(Boolean)
+    return deletes && deletesOutside(roots.length > 0 ? roots : ['.'], at) ? data('Delete files?') : null
+  },
+  docker: when([
+    /^((container|image|builder|buildx|network|volume|system) )?(prune|rm|rmi)\b/,
+    data('Delete Docker data?'),
+  ]),
+  podman: when([/^((container|image|builder|network|volume|system) )?(prune|rm|rmi)\b/, data('Delete Podman data?')]),
+  xcrun: when([/^simctl (delete|erase)\b/, data('Delete simulators?')]),
+  brew: when([/^(cleanup|uninstall|remove|rm|rmtree|autoremove|untap)\b/, data('Remove what Homebrew installed?')]),
+  osascript: (args) => (/\bempty\s+(the\s+)?trash\b/i.test(args.join(' ')) ? data('Empty the Trash?') : null),
+}
+
+/** The words of a command that are not its options. After "--" every word is one. */
+function operands(args: string[]): string[] {
+  const end = args.indexOf('--')
+  const before = end === -1 ? args : args.slice(0, end)
+  return [...before.filter((arg) => !arg.startsWith('-')), ...(end === -1 ? [] : args.slice(end + 1))]
+}
+
+/** Whether one of these paths is outside the folders of the task and the temporary folders, or cannot be known. */
+function deletesOutside(paths: string[], at: Place): boolean {
+  const own = [...at.workspace, tmpdir(), '/tmp', '/private/tmp', '/var/folders', '/private/var/folders']
+  return paths.some((path) => {
+    if (/[$`]/.test(path.replace(/^(\$HOME|\$\{HOME\})(?=\/|$)/, ''))) return true // a variable it cannot know
+    const place = placeOf(path, at)
+    return !own.some((folder) => isInside(place, folder))
+  })
+}
+
+/** A path of a command as a whole path, with ~ and $HOME as the home folder. */
+function placeOf(path: string, at: Place): string {
+  return resolve(at.folder, path.replace(/^(~|\$HOME|\$\{HOME\})(?=\/|$)/, homedir()))
+}
+
+function isInside(path: string, folder: string): boolean {
+  const whole = real(path)
+  return [folder, real(folder)].some((parent) => `${whole}${sep}`.startsWith(`${parent}${sep}`))
 }

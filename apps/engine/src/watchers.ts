@@ -1,0 +1,242 @@
+import { execFile } from 'node:child_process'
+import { existsSync, type FSWatcher, watch } from 'node:fs'
+import { basename, join } from 'node:path'
+import { promisify } from 'node:util'
+import { type AutomationTrigger, type News, RequestError } from '@vecdo/protocol'
+import { cleanEnv } from './agent-process.ts'
+import { UNGUARDED_GIT } from './guard.ts'
+import type { WatchState } from './schema.ts'
+
+// Watchers: what starts automations that wait for something to happen, as the owner decided on 2026-12-09 (1B). The
+// engine looks itself, every 15 minutes while the computer is awake, without an agent and so without using a plan: in
+// GitHub through its CLI, which has the sign-in, with ETags, so that a look that finds nothing costs nothing of its
+// limit, and in folders through the events of the system. A run starts only when there is something new, with all of it.
+
+const exec = promisify(execFile)
+
+/** How often a watcher looks. */
+export const WATCH_MS = 15 * 60_000
+/** How many keys of what was seen are kept, the newest. */
+const SEEN = 500
+/** How many changed files one look gives at most. */
+const FILES = 50
+/** How long GitHub may take to answer one look. */
+const GITHUB_MS = 30_000
+/** Folders whose changes are no news: those of git, of packages, of the notes of Vecdo, and of the Finder. */
+const IGNORED = /(^|[/\\])(\.git|node_modules|\.context|\.DS_Store)([/\\]|$)/
+
+/** What a look found: all news that waits for a run, and what the watcher knows for the next look. */
+export interface Look {
+  news: News[]
+  state: WatchState
+}
+
+export const EMPTY: WatchState = { checkedAt: 0, seen: [], etags: {}, waiting: [] }
+
+/**
+ * Adds what a look found to what waits. The first look of a watcher only notes what is there already, so that only
+ * what comes after it is news. `found` is `null` when nothing changed since the last look.
+ */
+export function noted(
+  state: WatchState | null,
+  found: News[] | null,
+  now: number,
+  etags: Record<string, string>,
+): Look {
+  if (!state)
+    return { news: [], state: { checkedAt: now, seen: (found ?? []).map(({ key }) => key), etags, waiting: [] } }
+  if (found === null) return { news: state.waiting, state: { ...state, checkedAt: now, etags } }
+  const seen = new Set(state.seen)
+  const fresh = found.filter(({ key }) => !seen.has(key))
+  const waiting = [...state.waiting, ...fresh.filter(({ key }) => !state.waiting.some((other) => other.key === key))]
+  const keys = [...state.seen, ...fresh.map(({ key }) => key)].slice(-SEEN)
+  return { news: waiting, state: { checkedAt: now, seen: keys, etags, waiting } }
+}
+
+/** The repository of a folder on GitHub, like "octo/shop-web", from its remote origin. */
+export async function githubRepository(path: string): Promise<string> {
+  // As written in the settings of the repository, before an `insteadOf` of the user points it elsewhere.
+  const url = await exec('git', [...UNGUARDED_GIT, '-C', path, 'config', '--get', 'remote.origin.url']).then(
+    ({ stdout }) => stdout.trim(),
+    () => '',
+  )
+  const found = /github\.com[:/]([\w.-]+\/[\w.-]+?)(?:\.git)?\/?$/.exec(url)
+  if (!found?.[1]) {
+    throw new RequestError(
+      'invalid',
+      `${path} has no repository on GitHub as its origin, which a watcher of GitHub needs`,
+    )
+  }
+  return found[1]
+}
+
+/** The main branch of a folder, as origin says it, else "main". */
+async function mainBranch(path: string): Promise<string> {
+  const head = await exec('git', [
+    ...UNGUARDED_GIT,
+    '-C',
+    path,
+    'symbolic-ref',
+    '--quiet',
+    'refs/remotes/origin/HEAD',
+  ]).then(
+    ({ stdout }) => stdout.trim(),
+    () => '',
+  )
+  return head.startsWith('refs/remotes/origin/') ? head.slice('refs/remotes/origin/'.length) : 'main'
+}
+
+type GithubTrigger = Extract<AutomationTrigger, { kind: 'github' }>
+
+/** Looks in GitHub through its CLI, which has the sign-in. Vecdo never sees its token. */
+export class GithubWatcher {
+  readonly #command: string[]
+
+  constructor(command: string[] = ['gh']) {
+    this.#command = command
+  }
+
+  /** What is new in the repository of `path` for this trigger since the last look. */
+  async look(trigger: GithubTrigger, path: string, state: WatchState | null, now: number): Promise<Look> {
+    const repository = await githubRepository(path)
+    const query = (words: string) => `search/issues?per_page=30&q=${encodeURIComponent(`${words} repo:${repository}`)}`
+    const branch = trigger.branch ?? (await mainBranch(path))
+    const address = {
+      checkFailed: `repos/${repository}/actions/runs?status=failure&per_page=20&branch=${encodeURIComponent(branch)}`,
+      reviewRequested: query('is:pr is:open review-requested:@me'),
+      myPullRequests: query('is:pr is:open author:@me'),
+      issueLabeled: `repos/${repository}/issues?state=open&per_page=30&labels=${encodeURIComponent(trigger.label ?? '')}`,
+      issueOpened: `repos/${repository}/issues?state=open&per_page=30&sort=created&direction=desc`,
+    }[trigger.event]
+    const etags = state?.etags ?? {}
+    const answer = await this.#get(address, etags[address] ?? null)
+    const kept = answer.etag ? { [address]: answer.etag } : {}
+    if (answer.body === null) return noted(state, null, now, kept)
+    return noted(state, newsOf(trigger, branch, answer.body), now, kept)
+  }
+
+  /** One answer of the API of GitHub, `body: null` when it has not changed since the ETag. */
+  async #get(address: string, etag: string | null): Promise<{ body: unknown; etag: string | null }> {
+    const [cli = 'gh', ...first] = this.#command
+    const args = [...first, 'api', '-i', ...(etag ? ['-H', `If-None-Match: ${etag}`] : []), address]
+    const options = {
+      env: cleanEnv({ GH_PROMPT_DISABLED: '1', NO_COLOR: '1' }),
+      timeout: GITHUB_MS,
+      maxBuffer: 20_000_000,
+    }
+    // The CLI ends with an error for "304 Not Modified", which is what it says when nothing changed.
+    const output = await exec(cli, args, options).then(
+      ({ stdout }) => stdout,
+      (error: { code?: string; stdout?: string; stderr?: string }) => {
+        if (error.code === 'ENOENT') {
+          throw new RequestError(
+            'not_found',
+            'The GitHub CLI is not installed. Install it, like with "brew install gh".',
+          )
+        }
+        if (/^HTTP\/[\d.]+ 304/.test(error.stdout ?? '')) return error.stdout ?? ''
+        const said = (error.stderr ?? '').trim()
+        if (/auth login|not logged|authentication|HTTP 401/i.test(said)) {
+          throw new RequestError('unauthorized', 'Sign in to GitHub in the terminal with "gh auth login".')
+        }
+        throw new Error(`GitHub did not answer: ${said.split('\n')[0] || 'no reason'}`)
+      },
+    )
+    const [head = '', ...rest] = output.split(/\r?\n\r?\n/)
+    const tag = /^etag:\s*(.+)$/im.exec(head)?.[1]?.trim() ?? null
+    if (/^HTTP\/[\d.]+ 304/.test(head)) return { body: null, etag: tag ?? etag }
+    return { body: JSON.parse(rest.join('\n\n') || 'null'), etag: tag }
+  }
+}
+
+/** What GitHub answered, as news. */
+function newsOf(trigger: GithubTrigger, branch: string, body: unknown): News[] {
+  const field = (item: unknown, name: string) => (item as Record<string, unknown> | null)?.[name]
+  const text = (item: unknown, name: string) => String(field(item, name) ?? '')
+  const time = (item: unknown, name: string) => Date.parse(text(item, name)) || 0
+  if (trigger.event === 'checkFailed') {
+    const runs = field(body, 'workflow_runs')
+    return (Array.isArray(runs) ? runs : []).map((run) => ({
+      key: `run:${text(run, 'id')}`,
+      title: `${text(run, 'name')} failed on ${branch}: ${text(run, 'display_title')}`,
+      url: text(run, 'html_url') || null,
+      at: time(run, 'created_at'),
+    }))
+  }
+  const items = trigger.event === 'reviewRequested' || trigger.event === 'myPullRequests' ? field(body, 'items') : body
+  return (Array.isArray(items) ? items : [])
+    .filter(
+      (item) =>
+        trigger.event === 'reviewRequested' || trigger.event === 'myPullRequests' || !field(item, 'pull_request'),
+    )
+    .map((item) => {
+      const number = text(item, 'number')
+      // A pull request of the user is news each time it changes, the others once.
+      const key = trigger.event === 'myPullRequests' ? `pr:${number}:${text(item, 'updated_at')}` : `#${number}`
+      return {
+        key,
+        title: `#${number} ${text(item, 'title')}`,
+        url: text(item, 'html_url') || null,
+        at: time(item, trigger.event === 'issueOpened' ? 'created_at' : 'updated_at'),
+      }
+    })
+}
+
+/**
+ * Watches folders through the events of the system (FSEvents on macOS, inotify on Linux) while their automations are
+ * on, and keeps which files changed until the next look.
+ */
+export class FolderWatcher {
+  readonly #watching = new Map<string, { path: string; watcher: FSWatcher; changed: Map<string, number> }>()
+
+  /** Watches the folder of each automation in `wanted` by its id, and stops watching the others. */
+  sync(wanted: Map<string, string>): void {
+    for (const [id, watching] of this.#watching) {
+      if (wanted.get(id) === watching.path) continue
+      watching.watcher.close()
+      this.#watching.delete(id)
+    }
+    for (const [id, path] of wanted) {
+      if (this.#watching.has(id)) continue
+      const changed = new Map<string, number>()
+      try {
+        const own = basename(path)
+        const watcher = watch(path, { recursive: true }, (_event, file) => {
+          const name = file?.toString()
+          if (!name || IGNORED.test(name)) return
+          // An event of the folder itself, like its making that the system tells late, comes with the name of the folder.
+          if (name === own && !existsSync(join(path, name))) return
+          changed.set(name, Date.now())
+        })
+        watcher.on('error', () => {
+          watcher.close()
+          this.#watching.delete(id)
+        })
+        this.#watching.set(id, { path, watcher, changed })
+      } catch (error) {
+        console.error(`The folder ${path} cannot be watched`, error)
+      }
+    }
+  }
+
+  /** The files that changed in the folder of an automation since its last look. */
+  look(id: string, path: string, state: WatchState | null, now: number): Look {
+    const watching = this.#watching.get(id)
+    if (!watching) throw new RequestError('not_found', `${path} cannot be watched: it is not there`)
+    const files = [...watching.changed].toSorted(([, a], [, b]) => b - a)
+    watching.changed.clear()
+    // A file is news again each time it changes, so what was seen does not count here, only what waits.
+    const before = state ?? EMPTY
+    const changed = new Set(files.map(([file]) => file))
+    const waiting = [
+      ...files.map(([file, at]) => ({ key: file, title: file, url: null, at })),
+      ...before.waiting.filter(({ key }) => !changed.has(key)),
+    ].slice(0, FILES)
+    return { news: waiting, state: { ...before, checkedAt: now, waiting } }
+  }
+
+  close(): void {
+    for (const { watcher } of this.#watching.values()) watcher.close()
+    this.#watching.clear()
+  }
+}
