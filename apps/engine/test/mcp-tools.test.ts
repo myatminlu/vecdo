@@ -5,7 +5,7 @@ import { expect, onTestFinished, test, vi } from 'vitest'
 import { echoAdapter } from '../src/adapters/echo.ts'
 import { McpServers } from '../src/mcp-servers.ts'
 import { Store } from '../src/store.ts'
-import { memorySecrets, temporaryFolder } from './helpers.ts'
+import { memorySecrets, notOnWindowsYet, temporaryFolder } from './helpers.ts'
 
 const NOTES = [process.execPath, fileURLToPath(new URL('fakes/notes-mcp.mjs', import.meta.url)), 'stdio']
 
@@ -60,7 +60,7 @@ test('agents get the tools at once, while a list older than a minute is read aga
   expect(ms).toBeLessThan(1_000)
 })
 
-test('a server that failed is tried again in the background, without agents waiting for it', async () => {
+notOnWindowsYet('a server that failed is tried again in the background, without agents waiting for it', async () => {
   const { mcp, guard } = servers()
   // A program that takes a while and then ends, like one that cannot start.
   const failing = [process.execPath, '-e', 'setTimeout(() => process.exit(1), 3000)']

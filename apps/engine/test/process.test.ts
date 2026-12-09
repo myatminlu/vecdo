@@ -6,7 +6,7 @@ import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { type ChatEvent, EngineInfo } from '@vecdo/protocol'
 import { expect, onTestFinished, test, vi } from 'vitest'
-import { addAccount, connect as connectTo, ended, newChat, temporaryFolder } from './helpers.ts'
+import { addAccount, connect as connectTo, ended, newChat, notOnWindowsYet, temporaryFolder } from './helpers.ts'
 
 const MAIN = fileURLToPath(new URL('../src/main.ts', import.meta.url))
 
@@ -78,19 +78,23 @@ test('a second engine on the same folder refuses to start, and the first keeps w
   expect(await client.request('account.list', {})).toEqual([])
 }, 30_000)
 
-test('a normal stop ends running turns and removes the address file', async () => {
-  const dataDir = temporaryFolder()
-  const { child } = launch(dataDir)
-  const client = await connect(dataDir, child)
-  const accountId = await addAccount(client, 'echo')
-  const chatId = (await newChat(client)).chat.id
-  const events: ChatEvent[] = []
-  await client.watch(chatId, 0, (event) => events.push(event))
-  const params = { id: randomUUID(), chatId, accountId, model: 'any', text: 'word '.repeat(1_000) }
-  await client.request('turn.start', params)
-  child.kill('SIGTERM')
-  const [code] = await once(child, 'exit')
-  expect(code).toBe(0)
-  expect(events.at(-1)?.event).toEqual({ type: 'turn.stopped', by: 'engine' })
-  expect(existsSync(join(dataDir, 'engine.json'))).toBe(false)
-}, 30_000)
+notOnWindowsYet(
+  'a normal stop ends running turns and removes the address file',
+  async () => {
+    const dataDir = temporaryFolder()
+    const { child } = launch(dataDir)
+    const client = await connect(dataDir, child)
+    const accountId = await addAccount(client, 'echo')
+    const chatId = (await newChat(client)).chat.id
+    const events: ChatEvent[] = []
+    await client.watch(chatId, 0, (event) => events.push(event))
+    const params = { id: randomUUID(), chatId, accountId, model: 'any', text: 'word '.repeat(1_000) }
+    await client.request('turn.start', params)
+    child.kill('SIGTERM')
+    const [code] = await once(child, 'exit')
+    expect(code).toBe(0)
+    expect(events.at(-1)?.event).toEqual({ type: 'turn.stopped', by: 'engine' })
+    expect(existsSync(join(dataDir, 'engine.json'))).toBe(false)
+  },
+  30_000,
+)

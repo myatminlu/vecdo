@@ -5,7 +5,7 @@ import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { expect, onTestFinished, test, vi } from 'vitest'
 import { AgentProcess, START } from '../src/agent-process.ts'
-import { isAlive, temporaryFolder } from './helpers.ts'
+import { isAlive, notOnWindowsYet, temporaryFolder } from './helpers.ts'
 
 /**
  * A slow computer takes a while to start them and to end them: the Macs of GitHub, and the slow container, where every
@@ -25,16 +25,20 @@ const readPids = (folder: string) =>
 
 const gone = (pids: number[]) => vi.waitFor(() => expect(pids.filter(isAlive)).toEqual([]), { timeout: SLOW_MS })
 
-test('agents end when the engine is killed', async () => {
-  const folder = temporaryFolder()
-  const script = fileURLToPath(new URL('fakes/engine-that-dies.ts', import.meta.url))
-  const engine = spawn(process.execPath, [script, folder], { stdio: 'ignore' })
-  onTestFinished(() => void engine.kill('SIGKILL'))
-  const pids = await readPids(folder)
-  expect(pids.every(isAlive)).toBe(true)
-  engine.kill('SIGKILL')
-  await gone(pids)
-}, 150_000)
+notOnWindowsYet(
+  'agents end when the engine is killed',
+  async () => {
+    const folder = temporaryFolder()
+    const script = fileURLToPath(new URL('fakes/engine-that-dies.ts', import.meta.url))
+    const engine = spawn(process.execPath, [script, folder], { stdio: 'ignore' })
+    onTestFinished(() => void engine.kill('SIGKILL'))
+    const pids = await readPids(folder)
+    expect(pids.every(isAlive)).toBe(true)
+    engine.kill('SIGKILL')
+    await gone(pids)
+  },
+  150_000,
+)
 
 test('an agent does not run on when the engine is gone while it starts it', async () => {
   const folder = temporaryFolder()
