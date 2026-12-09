@@ -8,6 +8,7 @@ import {
   type Job,
   type News,
   type SharedFolder,
+  type TextChip,
   type ToolKind,
 } from '@vecdo/protocol'
 import type { Member } from '../shell/lead.ts'
@@ -57,6 +58,8 @@ export type Block =
       attachments?: Attachment[]
       /** The folders that came with it, which its agent reads where they are. */
       folders?: SharedFolder[]
+      /** Where its words name its files and folders, drawn as chips there. */
+      chips?: TextChip[]
       /** Written by the Decider in the place of the user. */
       byDecider?: boolean
       /** Written by Vecdo, to go on after a limit or a shutdown while the user was away. */
@@ -105,9 +108,18 @@ export type Block =
         | { kind: 'undone' }
     }
 
-const filesOf = ({ attachments, folders }: { attachments?: Attachment[]; folders?: SharedFolder[] }) => ({
+const filesOf = ({
+  attachments,
+  folders,
+  chips,
+}: {
+  attachments?: Attachment[]
+  folders?: SharedFolder[]
+  chips?: TextChip[]
+}) => ({
   ...(attachments && attachments.length > 0 ? { attachments } : {}),
   ...(folders && folders.length > 0 ? { folders } : {}),
+  ...(chips && chips.length > 0 ? { chips } : {}),
 })
 
 /** The blocks of a chat, from its events in the order of `seq`. */

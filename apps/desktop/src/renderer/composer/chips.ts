@@ -1,0 +1,284 @@
+import type { SharedFolder, TextChip } from '@vecdo/protocol'
+import { type Draft, FILES_ONLY, FOLDERS_ONLY } from './attachments.ts'
+
+// Files and folders in the words of a message, as chips, like in Conductor, as the owner asked on 2026-12-10: added
+// where the cursor is, selected, copied and pasted with the words, also into the composer of another task. Without
+// React and the DOM, so that tests can check it.
+
+/** A chip: a file of the message (`file`, its bytes kept by `keepFile`), or a folder that its agent reads where it is. */
+export type Chip = { k: 'file'; id: string; name: string } | { k: 'folder'; path: string }
+
+/** A part of the words of a message: words, or a chip. */
+export type Part = string | Chip
+
+/** Around a chip in the text of a composer, which is kept as a string, also in its draft. Typed text never has them. */
+const OPEN = ''
+const CLOSE = ''
+const TOKEN = /([^]*)/g
+/** A chip in the flat text of the cursor, one letter long, like a picture in a text. */
+export const PLACE = '￼'
+
+/** The type of what Vecdo puts on the clipboard next to the plain text, so that its composers get the chips back. */
+export const CLIP_TYPE = 'application/vnd.vecdo.message+json'
+
+/** The text of a composer for a chip. */
+export const tokenOf = (chip: Chip): string => `${OPEN}${JSON.stringify(chip)}${CLOSE}`
+
+/** A chip as written in a token or on the clipboard, `null` for anything else. */
+export function chipOf(value: unknown): Chip | null {
+  if (typeof value !== 'object' || value === null) return null
+  const chip = value as Record<string, unknown>
+  const text = (key: string) => (typeof chip[key] === 'string' && chip[key] !== '' ? (chip[key] as string) : null)
+  if (chip.k === 'file' && text('id') && text('name'))
+    return { k: 'file', id: text('id') ?? '', name: text('name') ?? '' }
+  if (chip.k === 'folder' && text('path')) return { k: 'folder', path: text('path') ?? '' }
+  return null
+}
+
+/** Words without the signs of chips, like words pasted from elsewhere. */
+export const withoutSigns = (text: string) => text.replace(/[]/g, '')
+
+/** The parts of the text of a composer, its words and chips in order. A broken chip is left out. */
+export function partsOf(text: string): Part[] {
+  const parts: Part[] = []
+  let at = 0
+  for (const match of text.matchAll(TOKEN)) {
+    const index = match.index ?? 0
+    if (index > at) parts.push(withoutSigns(text.slice(at, index)))
+    let chip: Chip | null = null
+    try {
+      chip = chipOf(JSON.parse(match[1] ?? ''))
+    } catch {} // a broken one
+    if (chip) parts.push(chip)
+    at = index + match[0].length
+  }
+  if (at < text.length) parts.push(withoutSigns(text.slice(at)))
+  return joined(parts)
+}
+
+/** The text of a composer for its parts. */
+export const textOf = (parts: Part[]): string =>
+  parts.map((part) => (typeof part === 'string' ? withoutSigns(part) : tokenOf(part))).join('')
+
+/** Words next to each other as one, and no empty words. */
+function joined(parts: Part[]): Part[] {
+  const out: Part[] = []
+  for (const part of parts) {
+    const last = out.at(-1)
+    if (typeof part === 'string') {
+      if (part === '') continue
+      if (typeof last === 'string') out[out.length - 1] = last + part
+      else out.push(part)
+    } else out.push(part)
+  }
+  return out
+}
+
+/** The text with every chip as one letter, for the cursor and for "/" and "@". */
+export const flatOf = (text: string): string =>
+  partsOf(text)
+    .map((part) => (typeof part === 'string' ? part : PLACE))
+    .join('')
+
+/** How long a part is in the flat text. */
+const lengthOf = (part: Part) => (typeof part === 'string' ? part.length : 1)
+
+/** The parts between two places of the flat text, a chip whole or not at all. */
+export function sliceOf(parts: Part[], from: number, to: number): Part[] {
+  const out: Part[] = []
+  let at = 0
+  for (const part of parts) {
+    const end = at + lengthOf(part)
+    if (end > from && at < to) {
+      if (typeof part === 'string') out.push(part.slice(Math.max(0, from - at), Math.min(part.length, to - at)))
+      else if (at >= from && end <= to) out.push(part)
+    }
+    at = end
+  }
+  return joined(out)
+}
+
+/** The parts with others in the place of a range of the flat text, and where the cursor goes after them. */
+export function replaced(parts: Part[], from: number, to: number, added: Part[]): { parts: Part[]; cursor: number } {
+  const total = parts.reduce((sum, part) => sum + lengthOf(part), 0)
+  const before = sliceOf(parts, 0, from)
+  const after = sliceOf(parts, to, total)
+  const middle = joined(added)
+  return {
+    parts: joined([...before, ...middle, ...after]),
+    cursor: from + middle.reduce((sum, part) => sum + lengthOf(part), 0),
+  }
+}
+
+/** The chips of a message in order, each once. */
+export function chipsIn(text: string): Chip[] {
+  const seen = new Set<string>()
+  return partsOf(text).flatMap((part) => {
+    if (typeof part === 'string') return []
+    const key = keyOf(part)
+    if (seen.has(key)) return []
+    seen.add(key)
+    return [part]
+  })
+}
+
+/** What tells two chips apart: a file by its id, a folder by its path. */
+export const keyOf = (chip: Chip) => (chip.k === 'file' ? `file:${chip.id}` : `folder:${chip.path}`)
+
+/** What a chip shows: the name of a file, the last folder of a path. */
+export function nameOf(chip: Chip): string {
+  if (chip.k === 'file') return chip.name
+  return chip.path.split(/[\\/]/).filter(Boolean).at(-1) ?? chip.path
+}
+
+/**
+ * The words that an agent reads for a chip, in the place where it is: the whole path of a folder, and the name of a
+ * file, which comes with the message.
+ */
+export const wordOf = (chip: Chip): string => (chip.k === 'file' ? chip.name : chip.path)
+
+/** The words of a message for its agent, each chip as `wordOf` says. */
+export const wordsOf = (text: string): string =>
+  partsOf(text)
+    .map((part) => (typeof part === 'string' ? part : wordOf(part)))
+    .join('')
+
+/** What a message sends: its words for the agent, where its chips are in them, and its files and folders. */
+export interface Outgoing {
+  words: string
+  chips: TextChip[]
+  files: KeptFile[]
+  folders: string[]
+}
+
+/**
+ * What a message sends of its words and chips, as the owner chose on 2026-12-10: each chip as `wordOf` says, in its
+ * place, with where it is, for the chat to draw it there. A file whose bytes Vecdo no longer has is only its name.
+ * Words of chips alone say what comes with them, like before, and the chat shows the files above them then.
+ */
+export function outgoing(text: string): Outgoing {
+  const parts = partsOf(text)
+  const files: KeptFile[] = []
+  const folders: string[] = []
+  const chips: TextChip[] = []
+  let words = ''
+  for (const part of parts) {
+    if (typeof part === 'string') {
+      words += part
+      continue
+    }
+    const word = wordOf(part)
+    const at = { at: words.length, length: word.length }
+    words += word
+    if (part.k === 'folder') {
+      chips.push({ ...at, folder: part.path })
+      if (!folders.includes(part.path)) folders.push(part.path)
+      continue
+    }
+    const kept = keptFile(part.id)
+    if (!kept) continue
+    chips.push({ ...at, attachment: kept.id })
+    if (!files.some(({ id }) => id === kept.id)) files.push(kept)
+  }
+  const own = parts.filter((part) => typeof part === 'string').join('')
+  if (!own.trim()) {
+    const only = files.length > 0 ? FILES_ONLY : folders.length > 0 ? FOLDERS_ONLY : ''
+    return { words: only, chips: [], files, folders }
+  }
+  const lead = words.length - words.trimStart().length
+  return { words: words.trim(), chips: shifted(chips, -lead), files, folders }
+}
+
+/** A message of words alone, like "Continue". */
+export const wordsOnly = (words: string): Outgoing => ({ words, chips: [], files: [], folders: [] })
+
+/** Chips of words that lost or got words in front of them, like "@2 " that names the task a message goes to. */
+export const shifted = (chips: TextChip[], by: number): TextChip[] =>
+  chips.flatMap((chip) => (chip.at + by >= 0 ? [{ ...chip, at: chip.at + by }] : []))
+
+/** The words without the chips, to tell whether a message has words of its own. */
+export const ownWordsOf = (text: string): string =>
+  partsOf(text)
+    .filter((part) => typeof part === 'string')
+    .join('')
+
+/**
+ * What another app gets when chips are pasted there: a folder as its whole path, and a file as the path where it came
+ * from when Vecdo knows it, else its name. The home folder is shown as ~.
+ */
+export function plainOf(parts: Part[], fromOf: (id: string) => string | null, home: string | null): string {
+  const short = (path: string) => {
+    const own = home?.replace(/\/$/, '')
+    return own && (path === own || path.startsWith(`${own}/`)) ? `~${path.slice(own.length)}` : path
+  }
+  return parts
+    .map((part) => {
+      if (typeof part === 'string') return part
+      if (part.k === 'folder') return short(part.path)
+      const from = fromOf(part.id)
+      return from ? short(from) : part.name
+    })
+    .join('')
+}
+
+/** What Vecdo puts on the clipboard for its own composers: the parts, which `partsOfClip` reads back. */
+export const clipOf = (parts: Part[]): string => JSON.stringify({ version: 1, parts })
+
+/** The parts that a composer of Vecdo put on the clipboard, `null` for anything else. */
+export function partsOfClip(data: string): Part[] | null {
+  try {
+    const clip = JSON.parse(data) as { version?: unknown; parts?: unknown }
+    if (clip.version !== 1 || !Array.isArray(clip.parts)) return null
+    return joined(
+      clip.parts.flatMap((part): Part[] => {
+        if (typeof part === 'string') return [withoutSigns(part)]
+        const chip = chipOf(part)
+        return chip ? [chip] : []
+      }),
+    )
+  } catch {
+    return null
+  }
+}
+
+// ---- What chips stand for ----
+
+/** A file of a chip as the composer keeps it: what is sent, and where it came from on this computer, when known. */
+export interface KeptFile extends Draft {
+  /** The whole path of the original, for Show in Finder. `null` for a picture that was pasted, and the like. */
+  from: string | null
+  /** A short address of a picture for its chip, which lasts while Vecdo runs. `null` for other files. */
+  thumb: string | null
+}
+
+/** The address of a picture for its chip. */
+export function thumbOf(draft: Draft): string | null {
+  if (!draft.preview) return null
+  const bytes = Uint8Array.from(atob(draft.data), (char) => char.charCodeAt(0))
+  return URL.createObjectURL(new Blob([bytes], { type: draft.mediaType }))
+}
+
+/** The files of chips, by their ids, kept while Vecdo runs, so that a chip can be copied into another composer. */
+const files = new Map<string, KeptFile>()
+/** The folders of chips as the engine described them, by their paths. */
+const folders = new Map<string, SharedFolder>()
+
+/** At most this many files are kept for chips; the oldest that no composer has go first. */
+const MOST_FILES = 200
+
+export function keepFile(file: KeptFile): void {
+  files.delete(file.id)
+  files.set(file.id, file)
+  for (const id of files.keys()) {
+    if (files.size <= MOST_FILES) break
+    files.delete(id)
+  }
+}
+
+export const keptFile = (id: string): KeptFile | null => files.get(id) ?? null
+
+export function keepFolder(folder: SharedFolder): void {
+  folders.set(folder.path, folder)
+}
+
+export const keptFolder = (path: string): SharedFolder | null => folders.get(path) ?? null

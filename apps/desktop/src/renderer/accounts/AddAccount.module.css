@@ -157,3 +157,38 @@
   flex: 1;
   min-width: 0;
 }
+
+/* After a new login signed in: the sign-in to servers like Figma, which each login does by itself. */
+.signedIn {
+  composes: reading soft from "../type.module.css";
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  color: var(--text-soft);
+}
+
+.strong {
+  font-weight: 600;
+  color: var(--text-main);
+}
+
+.offer {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 14px 16px;
+  border: 1px solid var(--line-card);
+  border-radius: 12px;
+  background: var(--bg-window);
+}
+
+.offerName {
+  composes: uiStrong main from "../type.module.css";
+}
+
+.waiting {
+  composes: ui soft from "../type.module.css";
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}

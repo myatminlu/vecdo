@@ -98,6 +98,31 @@ export async function startNotes(login: { header: string } | 'oauth') {
   return { url: `${base}/mcp`, notes, calls, stats, forgetLogins: () => tokens.clear() }
 }
 
+/**
+ * The notes server without a sign-in, on this computer, which answers nothing until `up`: like the server of the Figma
+ * app while the app is closed.
+ */
+export async function lateNotes() {
+  const mcp = toNodeHandler(createMcpHandler(() => notesServer()))
+  const http = createServer((request, response) => void mcp(request, response))
+  // A port that is free now, and that nothing answers on until it is up.
+  http.listen(0, '127.0.0.1')
+  await once(http, 'listening')
+  const { port } = http.address() as AddressInfo
+  await new Promise((resolve) => http.close(resolve))
+  onTestFinished(async () => {
+    http.closeAllConnections()
+    http.close()
+  })
+  return {
+    url: `http://127.0.0.1:${port}/mcp`,
+    up: async () => {
+      http.listen(port, '127.0.0.1')
+      await once(http, 'listening')
+    },
+  }
+}
+
 /** What a browser does with the sign-in page of the server: it follows the redirects back to the engine. */
 export async function browser(url: string): Promise<void> {
   let next = url

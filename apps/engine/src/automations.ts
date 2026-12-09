@@ -13,10 +13,19 @@ import {
 } from '@vecdo/protocol'
 import type { GitHub } from './github.ts'
 import { type AutomationNote, startedByAutomation } from './instructions.ts'
+import type { McpServers } from './mcp-servers.ts'
 import type { Runner } from './runner.ts'
 import type { WatchState } from './schema.ts'
 import type { Store } from './store.ts'
-import { EMPTY, FolderWatcher, GithubWatcher, githubRepository, type Look, WATCH_MS } from './watchers.ts'
+import {
+  EMPTY,
+  FolderWatcher,
+  GithubWatcher,
+  githubRepository,
+  type Look,
+  ServiceWatcher,
+  WATCH_MS,
+} from './watchers.ts'
 import { AUTOMATION_BRANCHES, slug, type Workspaces } from './workspaces.ts'
 
 // Automations: tasks that Vecdo starts by itself at the times the user set, as the owner decided on 2026-12-09. Each run
@@ -41,7 +50,7 @@ export class Automations {
   readonly #workspaces: Workspaces
   readonly #runner: Runner
   readonly #github: Pick<GitHub, 'pullRequestOf'> | null
-  readonly #watchers: { github: Pick<GithubWatcher, 'look'>; folders: FolderWatcher }
+  readonly #watchers: { github: Pick<GithubWatcher, 'look'>; folders: FolderWatcher; services: ServiceWatcher | null }
   readonly #tickMs: number
   readonly #now: () => number
   #timer: NodeJS.Timeout | null = null
@@ -58,6 +67,8 @@ export class Automations {
     github?: Pick<GitHub, 'pullRequestOf'> | null | undefined
     /** The GitHub CLI for the watchers, `gh` by default. */
     githubCommand?: string[] | undefined
+    /** The MCP servers, which the watchers of services ask. */
+    servers?: Pick<McpServers, 'call' | 'tools'> | undefined
     tickMs?: number | undefined
     now?: (() => number) | undefined
   }) {
@@ -65,7 +76,11 @@ export class Automations {
     this.#workspaces = parts.workspaces
     this.#runner = parts.runner
     this.#github = parts.github ?? null
-    this.#watchers = { github: new GithubWatcher(parts.githubCommand), folders: new FolderWatcher() }
+    const nameOf = (id: string) => parts.store.listMcpServers().find((server) => server.id === id)?.name ?? null
+    this.#watchers = {
+      ...{ github: new GithubWatcher(parts.githubCommand), folders: new FolderWatcher() },
+      services: parts.servers ? new ServiceWatcher(parts.servers, nameOf) : null,
+    }
     this.#tickMs = parts.tickMs ?? TICK_MS
     this.#now = parts.now ?? Date.now
   }
@@ -157,6 +172,8 @@ export class Automations {
       if (trigger.kind === 'github') look = await this.#watchers.github.look(trigger, project.path, state, now)
       else if (trigger.kind === 'folder') {
         look = this.#watchers.folders.look(automation.id, trigger.path ?? project.path, state, now)
+      } else if (trigger.kind === 'service' && this.#watchers.services) {
+        look = await this.#watchers.services.look(trigger, state, now)
       } else return
     } catch (error) {
       const reason = error instanceof Error ? error.message : String(error)
@@ -211,6 +228,12 @@ export class Automations {
       await githubRepository(project.path)
       if (trigger.event === 'issueLabeled' && !trigger.label) throw new RequestError('invalid', 'Say which label')
     }
+    if (trigger?.kind === 'service') {
+      if (!this.#store.listMcpServers().some(({ id }) => id === trigger.serverId)) {
+        throw new RequestError('not_found', 'Add the MCP server of the service in Settings › MCP and skills first')
+      }
+      if (trigger.event === 'linearLabeled' && !trigger.where) throw new RequestError('invalid', 'Say which label')
+    }
     if (trigger?.kind === 'folder' && trigger.path !== null) {
       const { path } = trigger
       if (!isAbsolute(path) || !existsSync(path) || !statSync(path).isDirectory()) {
@@ -240,6 +263,21 @@ export class Automations {
   /** On, with its times counting from now, or off. */
   switch(id: string, on: boolean): Automation {
     return this.#store.switchAutomation(id, on, this.#now())
+  }
+
+  /**
+   * An MCP server that was removed cannot be asked any more: the automations that waited for its service are turned off,
+   * and forget what they kept of it, as Google's terms want it of mail.
+   */
+  serverRemoved(serverId: string): void {
+    for (const automation of this.#store.listAutomations()) {
+      const { trigger } = automation
+      if (trigger.kind !== 'service' || trigger.serverId !== serverId) continue
+      this.#store.forgetWatch(automation.id)
+      if (automation.on) {
+        this.#store.stopAutomation(automation.id, 'Its MCP server was removed. Add it again and turn it on.')
+      }
+    }
   }
 
   /** An account that was removed cannot run anything: its automations are turned off, and say why. */
