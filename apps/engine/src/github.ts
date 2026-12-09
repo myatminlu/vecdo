@@ -7,6 +7,8 @@ const exec = promisify(execFile)
 
 /** How long the list is kept: an account with many repositories takes a few seconds. */
 const KEEP_MS = 5 * 60_000
+/** How long GitHub may take to say what became of the pull request of a branch. */
+const PULL_REQUEST_MS = 20_000
 /** Owned, shared and those of the organisations of the user, as GitHub lists them on its own pages. */
 const LIST = 'user/repos?per_page=100&affiliation=owner,collaborator,organization_member&sort=pushed'
 const FIELDS = '.[] | {name: .full_name, private: .private, pushedAt: .pushed_at, url: .clone_url, description}'
@@ -187,8 +189,8 @@ export class GitHub {
     return JSON.parse(await this.#gh(args))
   }
 
-  /** The pull request of a branch, or with a number. `null` when there is none. */
-  async pullRequest(repo: string, which: string | number): Promise<PullRequest | null> {
+  /** A pull request of a repository on GitHub, by its branch or number, as the merges of the Decider need it. `null` when there is none. */
+  async pullRequestOf(repo: string, which: string | number): Promise<PullRequest | null> {
     let data: Record<string, unknown>
     try {
       data = JSON.parse(await this.#gh(['pr', 'view', String(which), '--repo', repo, '--json', PULL_FIELDS]))
@@ -304,6 +306,44 @@ export class GitHub {
    */
   async merge(repo: string, number: number, method: MergeMethod, sha: string): Promise<void> {
     await this.#gh(['pr', 'merge', String(number), '--repo', repo, `--${method}`, '--match-head-commit', sha])
+  }
+
+  /**
+   * The newest pull request of a branch of the repository in `path`, as GitHub knows it: open, merged or closed, with
+   * the commit it ends with. `null` when it has none, or when GitHub or its CLI cannot say.
+   */
+  async pullRequest(
+    path: string,
+    branch: string,
+  ): Promise<{ state: 'open' | 'merged' | 'closed'; head: string } | null> {
+    const [cli = 'gh', ...first] = this.#command
+    const args = [
+      ...first,
+      'pr',
+      'list',
+      '--head',
+      branch,
+      '--state',
+      'all',
+      '--limit',
+      '1',
+      '--json',
+      'state,headRefOid',
+    ]
+    try {
+      const { stdout } = await exec(cli, args, {
+        cwd: path,
+        env: cleanEnv({ GH_PROMPT_DISABLED: '1', NO_COLOR: '1' }),
+        timeout: PULL_REQUEST_MS,
+      })
+      const [found] = JSON.parse(stdout) as { state?: unknown; headRefOid?: unknown }[]
+      const state = typeof found?.state === 'string' ? found.state.toLowerCase() : null
+      if (typeof found?.headRefOid !== 'string' || (state !== 'open' && state !== 'merged' && state !== 'closed'))
+        return null
+      return { state, head: found.headRefOid }
+    } catch {
+      return null // not installed, not signed in, offline, or not a repository of GitHub
+    }
   }
 }
 

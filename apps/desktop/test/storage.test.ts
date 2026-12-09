@@ -47,7 +47,7 @@ test('a task nobody wrote in for 30 days is unused, unless it works now', () => 
   const now = 100 * DAY
   const workspace = (id: string): Workspace => ({
     ...{ id, projectId: 'shop', name: id, branch: `vecdo/${id}`, path: `/tmp/${id}`, base: null, copy: false },
-    ...{ repositories: [], leadChatId: null, createdAt: 0, archivedAt: null },
+    ...{ repositories: [], leadChatId: null, automationId: null, createdAt: 0, archivedAt: null },
   })
   const chat = (workspaceId: string, updatedAt: number) => ({ workspaceId, updatedAt }) as Chat
   const chats = [chat('old', now - 40 * DAY), chat('busy', now - 40 * DAY)]

@@ -60,6 +60,8 @@ export type Block =
       byDecider?: boolean
       /** Written by Vecdo, to go on after a limit or a shutdown while the user was away. */
       byVecdo?: boolean
+      /** The words of an automation of the user, which Vecdo sent at one of its times. */
+      byAutomation?: boolean
     }
   /** What the agent said. It grows while the agent writes. */
   | { type: 'text'; key: string; text: string }
@@ -140,6 +142,7 @@ export function transcript(events: ChatEvent[]): Block[] {
           ...{ type: 'user', key, text: event.text, about: event.about ?? null, at },
           ...(event.byDecider ? { byDecider: true } : {}),
           ...(event.byVecdo ? { byVecdo: true } : {}),
+          ...(event.automationId ? { byAutomation: true } : {}),
           ...filesOf(event),
         })
         break
@@ -443,16 +446,22 @@ export function timesOf(first: number, last: number): string {
   return fromHalf === toHalf ? `${fromTime} – ${toTime} ${toHalf}` : `${from} – ${to}`
 }
 
+// Made once: a new one for each time shown took a tenth of a millisecond, for every message of a long chat.
+const TIME = new Intl.DateTimeFormat('en-US', { hour: 'numeric', minute: '2-digit' })
+const DAY = new Intl.DateTimeFormat('en-US', { month: 'short', day: 'numeric' })
+
 /** Like "1:20 pm". */
-export const timeOfDay = (at: number) =>
-  new Date(at).toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit' }).toLowerCase()
+export const timeOfDay = (at: number) => TIME.format(at).toLowerCase()
+
+/** How long a message counts as sent "Just now". */
+export const JUST_NOW_MS = 60_000
 
 /** Like "Just now", "1:20 pm" today, or "Dec 5, 1:20 pm" on another day. */
 export function sentAt(at: number, now = Date.now()): string {
-  if (now - at < 60_000) return 'Just now'
+  if (now - at < JUST_NOW_MS) return 'Just now'
   const date = new Date(at)
   if (date.toDateString() === new Date(now).toDateString()) return timeOfDay(at)
-  return `${date.toLocaleDateString('en-US', { month: 'short', day: 'numeric' })}, ${timeOfDay(at)}`
+  return `${DAY.format(date)}, ${timeOfDay(at)}`
 }
 
 /** The checks of the last turn, for the tool panel: those after the last message of the user. */

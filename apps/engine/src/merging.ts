@@ -114,7 +114,7 @@ export class Merging {
     try {
       found = await Promise.all([
         this.#github.repository(repo),
-        this.#github.pullRequest(repo, workspace.branch),
+        this.#github.pullRequestOf(repo, workspace.branch),
         this.#github.login(),
       ])
     } catch (error) {
@@ -230,7 +230,7 @@ export class Merging {
     let after: PullRequest | null = null
     for (let look = 0; look < 5 && after?.state !== 'MERGED'; look++) {
       if (look > 0) await pause(Math.min(this.#pollMs, 2_000), signal)
-      after = await this.#github.pullRequest(repo, pr.number).catch(() => null)
+      after = await this.#github.pullRequestOf(repo, pr.number).catch(() => null)
     }
     if (after?.state !== 'MERGED') {
       const why = 'GitHub has not merged it yet, like when it waits in a merge queue. It merges it itself.'
@@ -276,7 +276,7 @@ export class Merging {
       let checks: CiCheck[]
       let pr: PullRequest | null
       try {
-        ;[checks, pr] = await Promise.all([this.#github.ci(repo, sha), this.#github.pullRequest(repo, number)])
+        ;[checks, pr] = await Promise.all([this.#github.ci(repo, sha), this.#github.pullRequestOf(repo, number)])
       } catch (error) {
         step({ kind: 'github', state: 'failed', text: 'could not be asked' })
         return { kind: 'left', why: `GitHub could not be asked: ${messageOf(error)}` }
@@ -357,7 +357,7 @@ export class Merging {
     step({ kind: 'conflicts', state: 'running', text: 'asks GitHub' })
     for (;;) {
       if (signal.aborted) return null
-      const pr = await this.#github.pullRequest(repo, number).catch(() => null)
+      const pr = await this.#github.pullRequestOf(repo, number).catch(() => null)
       const status = pr?.mergeStateStatus ?? 'UNKNOWN'
       if (pr?.mergeable === 'CONFLICTING' || status === 'DIRTY') {
         step({ kind: 'conflicts', state: 'failed', text: `conflicts with ${base}` })

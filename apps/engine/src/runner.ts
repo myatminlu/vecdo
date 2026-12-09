@@ -45,6 +45,7 @@ import {
   mentionsIn,
   mergeReviewRequest,
   notRead,
+  onlyReports,
   REVIEW_INSTRUCTIONS,
   type ReviewedChange,
   readReview,
@@ -295,9 +296,10 @@ export class Runner {
 
   /**
    * `decider`: the Decider writes in the place of the user, to go on with what the agent asked. `vecdo`: Vecdo goes on
-   * after a limit or a shutdown.
+   * after a limit or a shutdown. `automation`: Vecdo sends the words of an automation at one of its times, after `note`,
+   * which tells the agent about the run.
    */
-  start(params: Params<'turn.start'>, by: 'user' | 'decider' | 'vecdo' = 'user'): Turn {
+  start(params: Params<'turn.start'>, by: 'user' | 'decider' | 'vecdo' | 'automation' = 'user', note = ''): Turn {
     const existing = this.#store.findTurn(params.id) ?? this.#store.findMessage(params.chatId, params.id)
     if (existing) return existing
     if (this.#closing) throw new RequestError('busy', 'The engine is shutting down')
@@ -331,8 +333,16 @@ export class Runner {
     const { workspaceId } = this.#store.getChat(params.chatId)
     const { path: cwd } = this.#store.getWorkspace(workspaceId)
     const folders = this.#workspaces.folders(workspaceId)
+    // What a run of an automation may do counts for what Vecdo sends in its task, not for what the user writes there.
+    const automation = by !== 'user' && task.automationId ? this.#store.findAutomation(task.automationId) : undefined
+    const run = automation && this.#store.runOfChat(params.chatId)
+    const mode = run && automation.mode !== 'ask' ? automation.mode : null
+    // A run that only reports works in the data guard with its folders closed, also in a project with Full access.
+    const readOnly = mode === 'report'
     // With the repositories that hold their commits. A broken folder of another repository stays closed.
-    const writable = [gitCommonDir(cwd), ...folders.filter(({ repository }) => repository).flatMap(openFolder)]
+    const writable = readOnly
+      ? []
+      : [gitCommonDir(cwd), ...folders.filter(({ repository }) => repository).flatMap(openFolder)]
     const paths = folders.map(({ path }) => path)
     // A chat that continues one of a CLI takes over that conversation, until it has one of its own.
     const session =
@@ -341,6 +351,7 @@ export class Runner {
       null
     const text =
       this.#before(params.chatId, session) +
+      (by === 'automation' ? note : '') +
       askedAbout({ text: params.text, about: params.about ?? null }) +
       this.#mentions(params.text, cwd) +
       attachedFiles(files) +
@@ -353,21 +364,23 @@ export class Runner {
     if (by === 'user') this.#store.noteUse(account, params.model, params.effort ?? null)
     const log = createWriteStream(join(this.#logDir, `${turn.id}.jsonl`), { mode: 0o600 })
     log.on('error', (error) => console.error(`The log of turn ${turn.id} is incomplete`, error))
-    const token = this.#hub.open(turn)
+    const token = this.#hub.open(turn, run ? { id: run.id, onlyReads: readOnly } : null)
     // Full access, which the user gave the project: its agent works without the data guard, as in their own terminal.
     const unguarded = this.#store.getProject(task.projectId).access === 'full'
     const input = {
-      ...{ model: params.model, effort: params.effort ?? null, cwd, writable, readOnly: false, unguarded, key: null },
+      ...{ model: params.model, effort: params.effort ?? null, cwd, writable, readOnly, unguarded, key: null },
       ...{ instructions: '', withoutConversation: '', skills: this.#skills.folders(cwd) },
       hub: { url: `${this.#hub.url}/mcp`, token },
       // Like Figma, which lets only certain apps sign in: the CLIs on its list connect themselves.
       direct: this.#hub.direct(),
-      useTool: (server: string, tool: string, args: Record<string, unknown>) =>
-        this.#decisions.allowTool(turn, `Use ${tool} of ${server}`, toolDetail(args)),
+      useTool: async (server: string, tool: string, args: Record<string, unknown>): Promise<Permission> =>
+        readOnly
+          ? { allowed: false, message: onlyReports(`use ${tool} of ${server}`) }
+          : this.#decisions.allowTool(turn, `Use ${tool} of ${server}`, toolDetail(args)),
       log: (line: string) => void log.write(`${line}\n`),
       ask: (question: Question) => this.#decisions.ask(turn, question),
       permit: (command: string, folder?: string, about?: string | null) =>
-        this.#decisions.permit(turn, command, paths, folder, about),
+        this.#decisions.permit(turn, command, paths, folder, about, mode),
     }
     const running: Running = {
       ...{ run: null, worker: null, messages: [], stoppedBy: null },

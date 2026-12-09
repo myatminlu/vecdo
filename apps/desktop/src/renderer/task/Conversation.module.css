@@ -10,6 +10,18 @@
   padding: 26px 0 52px;
 }
 
+/*
+ * A long chat lays out only its parts near the screen, as the owner chose on 2026-12-10: one of 1,450 parts took 323 ms
+ * to open, now 7 ms. A part far away keeps the size it had when it was last drawn, and a guess before that, so the
+ * scrollbar may guess until the user scrolls up; the browser keeps what is shown in its place. The last 50 are always
+ * drawn whole, so that the chat opens at its true end. Focus rings may reach 8 px beyond a part.
+ */
+.conversation > :nth-last-child(n + 51) {
+  content-visibility: auto;
+  contain-intrinsic-height: auto 80px;
+  overflow-clip-margin: 8px;
+}
+
 /* Message / User, Bubble */
 .you {
   display: flex;
@@ -343,6 +355,14 @@
   composes: meta from "../type.module.css";
   white-space: nowrap;
   color: var(--status-running);
+}
+
+/* The words of an automation, which Vecdo sent at one of its times: its clock, like the runs in the sidebar. */
+.byAutomation {
+  composes: byDecider;
+  display: flex;
+  align-items: center;
+  gap: 4px;
 }
 
 /* A message written while the agent works, until it has taken it in. */

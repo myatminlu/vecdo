@@ -204,7 +204,16 @@
 .time {
   composes: meta quiet from "../type.module.css";
   flex: none;
+  display: flex;
+  align-items: center;
+  gap: 4px;
   white-space: nowrap;
+}
+
+/* A run of an automation: a clock before its time. */
+.runMark {
+  display: grid;
+  place-items: center;
 }
 
 .need {
@@ -511,6 +520,9 @@
 .running {
   composes: meta from "../type.module.css";
   flex: none;
+  display: flex;
+  align-items: center;
+  gap: 4px;
   white-space: nowrap;
   color: var(--status-running);
 }
