@@ -16,6 +16,7 @@ export function Confirm({
   onConfirm,
   onClose,
   look = 'danger',
+  other,
 }: {
   title: string
   /** What happens, in a few sentences. */
@@ -27,6 +28,8 @@ export function Confirm({
   onClose: () => void
   /** Red for what deletes, the main look for what only asks, like a message to the agent. */
   look?: 'danger' | 'primary'
+  /** Another answer next to it, like "When they are done", which closes the dialog. */
+  other?: { label: string; onClick: () => void }
 }) {
   const [busy, setBusy] = useState(false)
   const [problem, setProblem] = useState<string | null>(null)
@@ -56,6 +59,18 @@ export function Confirm({
           <Button look="ghost" disabled={busy} onClick={onClose}>
             Cancel
           </Button>
+          {other && (
+            <Button
+              look="secondary"
+              disabled={busy}
+              onClick={() => {
+                other.onClick()
+                onClose()
+              }}
+            >
+              {other.label}
+            </Button>
+          )}
           {/* The dialog asks one thing, and Enter answers it. */}
           <Button look={look} disabled={busy} onClick={confirm} autoFocus>
             {busy ? `${action}…` : action}

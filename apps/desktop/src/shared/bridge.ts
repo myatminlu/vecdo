@@ -22,6 +22,7 @@ export interface ImportBridge {
 }
 
 import type { Note, NoteResponse } from './notes.ts'
+import type { RestartWhen, UpdateStatus } from './updates.ts'
 
 /**
  * The browser of the panel: a page for each task, which the app shows over the window where the window says. `tab` names
@@ -107,6 +108,24 @@ export interface Bridge {
   /** The theme the user chose, for what macOS draws itself: the menus, the dialogs and the window behind the page. */
   theme(choice: ThemeChoice): void
   browser: BrowserBridge
+  /** The updates of Vecdo itself. */
+  updates: {
+    /** Where they are. */
+    status(): Promise<UpdateStatus | null>
+    /** Hears every change. Gives what stops listening. */
+    onStatus(listener: (status: UpdateStatus) => void): () => void
+    /** Looks for a new version now, and downloads it when there is one. */
+    check(): void
+    /** Whether Vecdo looks for new versions by itself. */
+    auto(on: boolean): void
+    /**
+     * Restarts into the new version that is ready, or moves the app to Applications, where it can update itself. Gives how
+     * many tasks run when it does not, yet: with `ask` it then does not, with `idle` it waits until they are done.
+     */
+    restart(when: RestartWhen): Promise<number>
+    /** Closes the note that says that Vecdo was updated. */
+    closeNote(): void
+  }
   platform: string
   /** The home folder of the user, for paths like ~/Code/shop. */
   home: string | null
