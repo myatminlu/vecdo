@@ -4,6 +4,7 @@ import { basename, join } from 'node:path'
 import type { Check } from '@vecdo/protocol'
 import { cleanEnv } from './agent-process.ts'
 import type { Guard } from './guard.ts'
+import { inShell, isWindows, killTree, SHELL_OPTIONS } from './platform.ts'
 
 /** What a failed check printed last. Enough for the error, not the whole log. */
 const OUTPUT_LENGTH = 6_000
@@ -134,10 +135,16 @@ export function runCheck(
   timeoutMs = TIMEOUT_MS,
 ): Promise<CheckResult> {
   const started = Date.now()
-  const [file = '', ...args] = guard(['/bin/sh', '-c', command], writable)
+  const [file = '', ...args] = guard(inShell(command), writable)
   // Tools run once and without questions when they see CI.
   const env = { ...cleanEnv({}), CI: '1', FORCE_COLOR: '0', NO_COLOR: '1' }
-  const child = spawn(file, args, { cwd, env, detached: true, stdio: ['ignore', 'pipe', 'pipe'] })
+  const child = spawn(file, args, {
+    cwd,
+    env,
+    detached: !isWindows,
+    stdio: ['ignore', 'pipe', 'pipe'],
+    ...SHELL_OPTIONS,
+  })
   let output = ''
   const keep = (data: Buffer) => {
     output = (output + data).slice(-OUTPUT_LENGTH)
@@ -151,9 +158,7 @@ export function runCheck(
       ['SIGKILL', KILL_AFTER_MS],
     ] as const) {
       setTimeout(() => {
-        try {
-          if (child.pid) process.kill(-child.pid, signalName)
-        } catch {} // it has ended
+        killTree(child, signalName)
       }, after).unref()
     }
   }

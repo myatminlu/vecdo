@@ -15,6 +15,7 @@ import {
   connect,
   ended,
   memorySecrets,
+  notOnWindowsYet,
   temporaryFolder,
   temporaryRepository,
   textOf,
@@ -136,51 +137,54 @@ test('the CLIs on this computer, and whether their own logins are signed in', as
   ])
 })
 
-test('repositories are found in the chats of Claude Code and Codex, one per repository with its worktrees', async () => {
-  const { client, login, data, folder } = await setup()
-  const shop = temporaryRepository()
-  const worktree = join(folder, 'shop-feature')
-  execFileSync('git', ['-C', shop, 'worktree', 'add', '--quiet', '-b', 'feature', worktree])
-  const blog = temporaryRepository()
-  const notGit = join(folder, 'notes')
-  mkdirSync(join(notGit, 'deeper'), { recursive: true })
-  const claude = await login('claude', 'one')
-  const codex = await login('codex', 'one')
-  const now = Date.now()
-  claudeChat(claude.home, shop, 'c1', { title: 'Fix the login', at: now - 2 * DAY })
-  claudeChat(claude.home, join(worktree), 'c2', { asked: 'Add the <b>feature</b>\nin two lines', at: now - DAY })
-  claudeChat(claude.home, blog, 'c3', { at: now - 10 * DAY })
-  claudeChat(claude.home, notGit, 'c4') // not in a repository
-  claudeChat(claude.home, join(folder, 'gone'), 'c5') // the repository was deleted
-  claudeChat(claude.home, join(data, 'workspaces/shop/task'), 'c6') // a task of Vecdo
-  claudeChat(claude.home, join(shop, 'src'), 'agent-c7') // an agent that Claude started
-  codexThreads(codex.home, [
-    { id: 't1', cwd: join(shop, 'src'), name: 'Speed up the build', at: now - 3 * 3_600_000 },
-    { id: 't2', cwd: shop, at: now - 3 * DAY, more: { parentThreadId: 't1' } }, // an agent of Codex
-    { id: 't3', cwd: shop, at: now - 3 * DAY, more: { ephemeral: true } },
-    { id: 't4', cwd: blog, name: 'From codex exec', at: now - 20 * DAY, more: { source: 'exec' } },
-  ])
-  const found = await client.request('import.scan', {})
-  expect(found).toEqual([
-    {
-      ...{ name: realpathSync(shop).split('/').at(-1), path: realpathSync(shop), worktrees: 1 },
-      ...{ families: ['claude', 'codex'], chats: 3, lastUsedAt: Math.floor((now - 3 * 3_600_000) / 1_000) * 1_000 },
-      projectId: null,
-    },
-    expect.objectContaining({ path: realpathSync(blog), worktrees: 0, families: ['claude', 'codex'], chats: 2 }),
-  ])
+notOnWindowsYet(
+  'repositories are found in the chats of Claude Code and Codex, one per repository with its worktrees',
+  async () => {
+    const { client, login, data, folder } = await setup()
+    const shop = temporaryRepository()
+    const worktree = join(folder, 'shop-feature')
+    execFileSync('git', ['-C', shop, 'worktree', 'add', '--quiet', '-b', 'feature', worktree])
+    const blog = temporaryRepository()
+    const notGit = join(folder, 'notes')
+    mkdirSync(join(notGit, 'deeper'), { recursive: true })
+    const claude = await login('claude', 'one')
+    const codex = await login('codex', 'one')
+    const now = Date.now()
+    claudeChat(claude.home, shop, 'c1', { title: 'Fix the login', at: now - 2 * DAY })
+    claudeChat(claude.home, join(worktree), 'c2', { asked: 'Add the <b>feature</b>\nin two lines', at: now - DAY })
+    claudeChat(claude.home, blog, 'c3', { at: now - 10 * DAY })
+    claudeChat(claude.home, notGit, 'c4') // not in a repository
+    claudeChat(claude.home, join(folder, 'gone'), 'c5') // the repository was deleted
+    claudeChat(claude.home, join(data, 'workspaces/shop/task'), 'c6') // a task of Vecdo
+    claudeChat(claude.home, join(shop, 'src'), 'agent-c7') // an agent that Claude started
+    codexThreads(codex.home, [
+      { id: 't1', cwd: join(shop, 'src'), name: 'Speed up the build', at: now - 3 * 3_600_000 },
+      { id: 't2', cwd: shop, at: now - 3 * DAY, more: { parentThreadId: 't1' } }, // an agent of Codex
+      { id: 't3', cwd: shop, at: now - 3 * DAY, more: { ephemeral: true } },
+      { id: 't4', cwd: blog, name: 'From codex exec', at: now - 20 * DAY, more: { source: 'exec' } },
+    ])
+    const found = await client.request('import.scan', {})
+    expect(found).toEqual([
+      {
+        ...{ name: realpathSync(shop).split('/').at(-1), path: realpathSync(shop), worktrees: 1 },
+        ...{ families: ['claude', 'codex'], chats: 3, lastUsedAt: Math.floor((now - 3 * 3_600_000) / 1_000) * 1_000 },
+        projectId: null,
+      },
+      expect.objectContaining({ path: realpathSync(blog), worktrees: 0, families: ['claude', 'codex'], chats: 2 }),
+    ])
 
-  const project = await client.request('project.add', { id: randomUUID(), path: shop })
-  // The list is kept for a minute, but the projects are always the newest.
-  expect((await client.request('import.scan', {}))[0]?.projectId).toBe(project.id)
-  const chats = await client.request('import.chats', { projectId: project.id })
-  expect(chats.map(({ family, sessionId, title, accountId }) => [family, sessionId, title, accountId])).toEqual([
-    ['codex', 't1', 'Speed up the build', codex.id],
-    ['claude', 'c2', 'Add the <b>feature</b> in two lines', claude.id],
-    ['claude', 'c1', 'Fix the login', claude.id],
-  ])
-  expect(chats[1]?.path).toBe(worktree)
-})
+    const project = await client.request('project.add', { id: randomUUID(), path: shop })
+    // The list is kept for a minute, but the projects are always the newest.
+    expect((await client.request('import.scan', {}))[0]?.projectId).toBe(project.id)
+    const chats = await client.request('import.chats', { projectId: project.id })
+    expect(chats.map(({ family, sessionId, title, accountId }) => [family, sessionId, title, accountId])).toEqual([
+      ['codex', 't1', 'Speed up the build', codex.id],
+      ['claude', 'c2', 'Add the <b>feature</b> in two lines', claude.id],
+      ['claude', 'c1', 'Fix the login', claude.id],
+    ])
+    expect(chats[1]?.path).toBe(worktree)
+  },
+)
 
 test('codex: a version that does not know all kinds of threads lists its own choice', async () => {
   const { client, login } = await setup()
@@ -251,7 +255,7 @@ test('a thread of Codex goes on as a task', async () => {
   expect(textOf(events)).toMatch(/^the old thread\|\(This conversation started in .*Go on$/s)
 })
 
-test('a chat whose login is not an account yet says how to add it', async () => {
+notOnWindowsYet('a chat whose login is not an account yet says how to add it', async () => {
   const home = temporaryFolder()
   vi.stubEnv('HOME', home) // the CLIs' own folders are below it
   onTestFinished(() => void vi.unstubAllEnvs())

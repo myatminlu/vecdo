@@ -8,7 +8,16 @@ import { expect, onTestFinished, test, vi } from 'vitest'
 import type { AgentAdapter, TurnInput } from '../src/adapter.ts'
 import { echoAdapter } from '../src/adapters/echo.ts'
 import { startEngine } from '../src/engine.ts'
-import { addAccount, collect, connect, ended, memorySecrets, temporaryFolder, temporaryRepository } from './helpers.ts'
+import {
+  addAccount,
+  collect,
+  connect,
+  ended,
+  memorySecrets,
+  notOnWindowsYet,
+  temporaryFolder,
+  temporaryRepository,
+} from './helpers.ts'
 
 /**
  * An agent that writes the files of a message like "a.md=text; b/c.txt=more", or deletes a file with "x.md=". "ask" waits
@@ -307,28 +316,31 @@ test('git is not connected while a task of the folder works, and anyway leaves c
   expect(await client.request('workspace.apply', { id: workspace.id })).toMatchObject({ written: ['may.md'] })
 })
 
-test('a folder that got git outside of Vecdo is only marked, and one inside another repository is refused', async () => {
-  gitName()
-  const { client } = await setup()
-  const own = plainFolder()
-  const project = await client.request('project.add', { id: randomUUID(), path: own })
-  inFolder(own, 'init', '--quiet')
-  inFolder(own, 'add', '--all')
-  inFolder(own, 'commit', '--quiet', '-m', 'Mine')
-  const { project: connected } = await client.request('project.connectGit', { id: project.id })
-  expect(connected).toMatchObject({ git: true, branch: inFolder(own, 'symbolic-ref', '--short', 'HEAD') })
-  expect(inFolder(own, 'log', '--format=%s')).toBe('Mine') // no commit of Vecdo
+notOnWindowsYet(
+  'a folder that got git outside of Vecdo is only marked, and one inside another repository is refused',
+  async () => {
+    gitName()
+    const { client } = await setup()
+    const own = plainFolder()
+    const project = await client.request('project.add', { id: randomUUID(), path: own })
+    inFolder(own, 'init', '--quiet')
+    inFolder(own, 'add', '--all')
+    inFolder(own, 'commit', '--quiet', '-m', 'Mine')
+    const { project: connected } = await client.request('project.connectGit', { id: project.id })
+    expect(connected).toMatchObject({ git: true, branch: inFolder(own, 'symbolic-ref', '--short', 'HEAD') })
+    expect(inFolder(own, 'log', '--format=%s')).toBe('Mine') // no commit of Vecdo
 
-  const parent = temporaryFolder()
-  const inner = join(parent, 'inner')
-  mkdirSync(inner)
-  const later = await client.request('project.add', { id: randomUUID(), path: inner })
-  inFolder(parent, 'init', '--quiet')
-  await expect(client.request('project.connectGit', { id: later.id })).rejects.toThrow(
-    `${inner} is inside the repository ${parent}. Add that one as a project instead.`,
-  )
-  expect(existsSync(join(inner, '.git'))).toBe(false)
-})
+    const parent = temporaryFolder()
+    const inner = join(parent, 'inner')
+    mkdirSync(inner)
+    const later = await client.request('project.add', { id: randomUUID(), path: inner })
+    inFolder(parent, 'init', '--quiet')
+    await expect(client.request('project.connectGit', { id: later.id })).rejects.toThrow(
+      `${inner} is inside the repository ${parent}. Add that one as a project instead.`,
+    )
+    expect(existsSync(join(inner, '.git'))).toBe(false)
+  },
+)
 
 test('putting a task into the folder can be undone, also file by file when the folder changed since', async () => {
   const { client, task } = await setup()

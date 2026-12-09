@@ -1,5 +1,5 @@
 import { execFile } from 'node:child_process'
-import { existsSync, realpathSync } from 'node:fs'
+import { existsSync } from 'node:fs'
 import { basename, dirname, sep } from 'node:path'
 import { promisify } from 'node:util'
 import {
@@ -16,6 +16,7 @@ import {
 } from '@vecdo/protocol'
 import type { CliChat } from './adapter.ts'
 import { UNGUARDED_GIT } from './guard.ts'
+import { realPath } from './platform.ts'
 import type { Adapters } from './runner.ts'
 import type { Store } from './store.ts'
 import type { Workspaces } from './workspaces.ts'
@@ -215,7 +216,7 @@ function defaultLogin(family: Family): Account {
 
 function real(path: string): string {
   try {
-    return realpathSync(path)
+    return realPath(path)
   } catch {
     return path
   }

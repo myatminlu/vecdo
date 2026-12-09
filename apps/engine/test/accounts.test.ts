@@ -7,7 +7,16 @@ import type { AgentAdapter } from '../src/adapter.ts'
 import { ClaudeAdapter } from '../src/adapters/claude.ts'
 import { echoAdapter } from '../src/adapters/echo.ts'
 import { startEngine } from '../src/engine.ts'
-import { addAccount, collect, connect, ended, memorySecrets, newChat, temporaryFolder } from './helpers.ts'
+import {
+  addAccount,
+  collect,
+  connect,
+  ended,
+  memorySecrets,
+  newChat,
+  notOnWindowsYet,
+  temporaryFolder,
+} from './helpers.ts'
 
 /** An engine whose Claude can also use an API key, and a client that watches it. */
 async function setup({ delayMs = 0, claude }: { delayMs?: number; claude?: AgentAdapter } = {}) {
@@ -116,7 +125,7 @@ test('the key of a removed API key leaves the keychain, and a removed login can 
   expect((await client.request('account.list', {})).map(({ id }) => id)).toEqual([first, back])
 })
 
-test('the program the user chooses for an agent is the one that runs', async () => {
+notOnWindowsYet('the program the user chooses for an agent is the one that runs', async () => {
   const folder = temporaryFolder()
   const program = join(folder, 'my-claude')
   writeFileSync(program, '#!/bin/sh\necho "9.9.9 (Claude Code)"\n')

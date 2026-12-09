@@ -1,7 +1,8 @@
-import { readFileSync, realpathSync, statSync } from 'node:fs'
+import { readFileSync, statSync } from 'node:fs'
 import { homedir, tmpdir } from 'node:os'
 import { basename, join, resolve, sep } from 'node:path'
 import type { DecisionCategory } from '@vecdo/protocol'
+import { realPath } from './platform.ts'
 import { type Call, callsIn } from './shell.ts'
 
 /** Why the user is asked before a command runs. */
@@ -224,7 +225,7 @@ function isOfUser({ workspace, folder }: Place): boolean {
 
 function real(path: string): string {
   try {
-    return realpathSync(path)
+    return realPath(path)
   } catch {
     return path
   }
@@ -533,7 +534,9 @@ function deletesOutside(paths: string[], at: Place): boolean {
   return paths.some((path) => {
     if (/[$`]/.test(path.replace(/^(\$HOME|\$\{HOME\})(?=\/|$)/, ''))) return true // a variable it cannot know
     const place = placeOf(path, at)
-    return !own.some((folder) => isInside(place, folder))
+    // Resolved like the place, from the folder of the command, which on Windows puts /tmp on the drive of that folder
+    // on both sides, like C:\tmp.
+    return !own.some((folder) => isInside(place, resolve(at.folder, folder)))
   })
 }
 

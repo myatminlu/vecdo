@@ -5,6 +5,7 @@ import { homedir } from 'node:os'
 import { delimiter, join } from 'node:path'
 import { createInterface } from 'node:readline'
 import { RequestError } from '@vecdo/protocol'
+import { isWindows, killTree } from './platform.ts'
 
 const KILL_AFTER_MS = 3_000
 const LOGIN_TIMEOUT_MS = 5 * 60_000
@@ -44,8 +45,9 @@ export class AgentProcess {
 
   constructor(command: string[], { cwd, env }: { cwd: string; env: Record<string, string | undefined> }) {
     const [file = '', ...args] = command
-    // A program that is not there is started as it is, so that it fails as it always did, with ENOENT.
-    const watched = runnable(file)
+    // A program that is not there is started as it is, so that it fails as it always did, with ENOENT. Windows has no sh
+    // for the watcher: there a stop ends the CLI with everything it started, but the end of the engine does not yet.
+    const watched = !isWindows && runnable(file)
     const child = (
       watched
         ? spawn('/bin/sh', ['-c', START, file, ...args], {
@@ -54,7 +56,7 @@ export class AgentProcess {
             detached: true,
             stdio: ['pipe', 'pipe', 'pipe', 'pipe'],
           })
-        : spawn(file, args, { cwd, env, detached: true, stdio: 'pipe' })
+        : spawn(file, args, { cwd, env, detached: !isWindows, stdio: 'pipe', windowsHide: true })
     ) as ChildProcessWithoutNullStreams
     this.#child = child
     this.lines = createInterface({ input: child.stdout })
@@ -93,10 +95,7 @@ export class AgentProcess {
   }
 
   #signal(signal: NodeJS.Signals): void {
-    if (this.#child.pid === undefined) return
-    try {
-      process.kill(-this.#child.pid, signal)
-    } catch {} // the whole group has ended
+    killTree(this.#child, signal)
   }
 }
 

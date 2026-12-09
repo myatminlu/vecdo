@@ -402,10 +402,17 @@ const noService: Service = {
   },
 }
 
-/** The browser of the user, on macOS and Linux. */
+/** The browser of the user. On Windows through the shell of Windows, without cmd.exe, which would read `&` in the address. */
 async function openInBrowser(url: string): Promise<void> {
-  const command = process.platform === 'darwin' ? 'open' : 'xdg-open'
+  const [command = '', ...args] =
+    process.platform === 'darwin'
+      ? ['open', url]
+      : process.platform === 'win32'
+        ? ['rundll32', 'url.dll,FileProtocolHandler', url]
+        : ['xdg-open', url]
   await new Promise<void>((resolve, reject) =>
-    execFile(command, [url], (error) => (error ? reject(new Error(`Open this page to sign in: ${url}`)) : resolve())),
+    execFile(command, args, { windowsHide: true }, (error) =>
+      error ? reject(new Error(`Open this page to sign in: ${url}`)) : resolve(),
+    ),
   )
 }

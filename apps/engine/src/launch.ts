@@ -87,6 +87,7 @@ export async function openEngine({
   const engine = spawn(node, [fileURLToPath(import.meta.resolve('@vecdo/engine/main'))], {
     detached: true,
     stdio: ['ignore', log, log],
+    windowsHide: true,
   })
   engine.unref()
   let failed: Error | null = null
