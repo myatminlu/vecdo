@@ -61,8 +61,14 @@
   color: var(--line-focus);
 }
 
+/* Focus in the grey of focus, like every control. */
+.arrow:focus-visible {
+  outline: 2px solid var(--line-focus);
+  outline-offset: 1px;
+}
+
 .arrow:hover:not(:disabled) {
-  background: var(--bg-control);
+  background: color-mix(in srgb, var(--bg-control) 60%, transparent);
 }
 
 .chip {
@@ -268,7 +274,7 @@
 }
 
 button.row:hover {
-  background: color-mix(in srgb, var(--bg-control) 45%, transparent);
+  background: color-mix(in srgb, var(--bg-control) 60%, transparent);
 }
 
 .name {
@@ -384,7 +390,24 @@ button.row:hover {
 }
 
 .loginHead:hover {
-  background: color-mix(in srgb, var(--bg-control) 45%, transparent);
+  background: color-mix(in srgb, var(--bg-control) 60%, transparent);
+}
+
+/*
+ * Hover and focus in the grey of the controls, as the owner decided on 2026-12-09: hover is 60 % of it, focus a ring in
+ * the colour of focus. Never Ember or the browser's own colour.
+ */
+.chipClose:focus-visible,
+.stat:focus-visible,
+.statOn:focus-visible {
+  outline: 2px solid var(--line-focus);
+  outline-offset: 1px;
+}
+
+button.row:focus-visible,
+.loginHead:focus-visible {
+  outline: 2px solid var(--line-focus);
+  outline-offset: -2px;
 }
 
 .limits {

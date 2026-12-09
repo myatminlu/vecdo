@@ -406,10 +406,8 @@
   animation: vecdo-drop var(--motion-fast) var(--ease-out);
 }
 
-@media (prefers-reduced-motion: reduce) {
-  .tasks {
-    animation: none;
-  }
+:root[data-motion="less"] .tasks {
+  animation: none;
 }
 
 /* The repositories of a project that has several, the main one first, under its name. */
@@ -502,10 +500,8 @@
   padding: 2px 10px;
 }
 
-@media (prefers-reduced-motion: reduce) {
-  .group {
-    animation: none;
-  }
+:root[data-motion="less"] .group {
+  animation: none;
 }
 
 .selectedTask .taskTitle {
