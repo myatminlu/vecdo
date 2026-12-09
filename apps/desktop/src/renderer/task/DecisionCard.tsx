@@ -61,8 +61,8 @@ export function DecisionCard({
   const [picked, setPicked] = useState<string[]>([])
   const [whole, setWhole] = useState(false)
   const command = decision.detail === null ? null : commandOf(decision.detail, folder)
-  // What the agent says the command does comes first; the command opens under it.
-  const about = permission ? decision.about : null
+  // What the agent says the command does comes first; the command opens under it. A sign-in says what it is for.
+  const about = permission || look === 'signIn' ? decision.about : null
   const [open, setOpen] = useState(about === null)
   const consequence = permission ? CONSEQUENCES[decision.category] : undefined
   const note =
@@ -130,7 +130,7 @@ export function DecisionCard({
       {consequence && <p className={styles.consequence}>{consequence}</p>}
       {decider && <DeciderAdvice run={decider} />}
 
-      {look === 'question' || look === 'spend'
+      {look === 'question' || look === 'spend' || look === 'signIn'
         ? decision.detail && <p className={styles.explanation}>{decision.detail}</p>
         : command &&
           (open ? (
@@ -160,6 +160,20 @@ export function DecisionCard({
               <code className={styles.foldedCommand}>{firstLineOf(command.text)}</code>
             </button>
           ))}
+
+      {look === 'signIn' && (
+        <div className={styles.choices}>
+          {decision.options.map((option, index) => (
+            <Button
+              key={option.label}
+              look={index === 0 ? 'primary' : 'secondary'}
+              onClick={() => onAnswer(option.label)}
+            >
+              {option.label}
+            </Button>
+          ))}
+        </div>
+      )}
 
       {look === 'question' && decision.options.length > 0 && (
         <div className={styles.choices}>

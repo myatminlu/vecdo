@@ -102,6 +102,30 @@ export class Decisions {
   }
 
   /**
+   * Before a login signs in to a server that its CLI connects to itself, like Figma, which only the user can do in the
+   * browser. The Decider never answers it, and nobody's silence does: a sign-in is the user's. Gives whether to sign in
+   * now, or what the user said instead.
+   */
+  async signIn(
+    turn: Turn,
+    { server, login, cli }: { server: string; login: string; cli: string },
+  ): Promise<{ signIn: true } | { signIn: false; said: string | null }> {
+    const name = server.charAt(0).toUpperCase() + server.slice(1)
+    const yes = `Sign in to ${name}`
+    const no = `Go on without ${name}`
+    const answer = await this.#wait(turn, {
+      category: 'signIn',
+      title: yes,
+      about: `${name} needs a sign-in for this login`,
+      detail: `${name} is added in Vecdo, but the login ${login} of ${cli} has not signed in to it yet. Your browser opens ${name}: choose Allow access there. The agent goes on by itself when you are done.`,
+      options: [yes, no].map((label) => ({ label, description: null })),
+      multiple: false,
+    })
+    if (answer === yes) return { signIn: true }
+    return { signIn: false, said: answer === no ? null : answer }
+  }
+
+  /**
    * Before a task spends money with an API key, and again when it has spent what was allowed. No estimate, as the owner
    * decided: a cap, which the user can change by answering with another amount. Gives the amount, `null` for nothing.
    */

@@ -31,6 +31,7 @@ const CATEGORIES = [
   'tool',
   'spend',
   'guard',
+  'signIn',
 ] as const
 
 /** One row per setting that was changed. */

@@ -35,7 +35,7 @@ const fake = (name: string) => [process.execPath, fileURLToPath(new URL(`fakes/$
 
 /** The engine's own tools in the hub, before those of the servers of the user. */
 const OWN_TOOLS = [
-  'search_history list_projects list_tasks read_task list_accounts new_task new_tasks show_artifact show_file list_artifacts read_artifact message_task add_project move_to_trash run_outside_guard change_repository switch_branch stop_task',
+  'search_history sign_in add_skill list_projects list_tasks read_task list_accounts new_task new_tasks show_artifact show_file list_artifacts read_artifact message_task add_project move_to_trash run_outside_guard change_repository switch_branch stop_task',
   'browser_open browser_look browser_click browser_type browser_press browser_scroll browser_history browser_screenshot browser_logs browser_run browser_wait',
 ].join(' ')
 
@@ -451,6 +451,46 @@ test('claude: Figma, which lets only certain apps sign in, is given to Claude it
   expect((await say(id, 'mcptool mcp__figma__use_figma make a frame')).text).toBe('it used it')
   expect(asked[0]).toMatchObject({ category: 'tool', title: 'Use use_figma of figma' })
   expect((await say(id, 'mcptool mcp__figma__use_figma delete it')).text).toContain('The user did not allow this')
+  // The session that starts every figma file read changes nothing, and does not ask either.
+  expect((await say(id, 'mcptool mcp__figma__create_session file-1')).text).toBe('it used it')
+  expect(asked).toHaveLength(2)
+})
+
+test('claude: what Claude says when it starts shows whether the login is signed in to Figma, and its own sign-in changes that', async () => {
+  const { client, account, folder, say } = await setup()
+  const id = await account('claude', 'one')
+  const figma = await client.request('mcp.add', { id: randomUUID(), name: 'figma', url: 'https://mcp.figma.com/mcp' })
+  const stateOf = async () =>
+    (await client.request('mcp.list', {})).find(({ name }) => name === 'figma')?.logins.find((l) => l.accountId === id)
+  expect(await stateOf()).toMatchObject({ state: 'unknown', checkedAt: null })
+  await say(id, 'hello')
+  expect(await stateOf()).toMatchObject({ state: 'signedOut', checkedAt: expect.any(Number) })
+  // The next turn is told, so that it does not look for another way.
+  expect((await say(id, 'instructions')).text).toContain('has not signed in to figma yet')
+  // Claude's sign-in needs the server in the settings of the login, so it is added there first.
+  const after = await client.request('mcp.login', { id: figma.id })
+  expect(readFileSync(join(folder, 'claude-one/mcp-added'), 'utf8')).toBe('figma\n')
+  expect(after.logins.find((login) => login.accountId === id)?.state).toBe('signedIn')
+  expect((await client.request('mcp.check', { id: figma.id })).logins.find((l) => l.accountId === id)?.state).toBe(
+    'signedIn',
+  )
+})
+
+test('claude: a task signs in to Figma from the chat, and Claude connects again while the agent works', async () => {
+  const { client, account, folder, say } = await setup()
+  const id = await account('claude', 'one')
+  await client.request('mcp.add', { id: randomUUID(), name: 'figma', url: 'https://mcp.figma.com/mcp' })
+  const asked = answering(client, 'Sign in to Figma')
+  const said = (await say(id, 'signin figma')).text
+  expect(asked[0]).toMatchObject({
+    category: 'signIn',
+    title: 'Sign in to Figma',
+    about: 'Figma needs a sign-in for this login',
+  })
+  expect(asked[0]?.options.map(({ label }) => label)).toEqual(['Sign in to Figma', 'Go on without Figma'])
+  // Claude's own sign-in, and then the server again in the same run.
+  expect(readFileSync(join(folder, 'claude-one/mcp-signed-in'), 'utf8')).toBe('figma\n')
+  expect(said).toBe('one is signed in to figma. Its tools are there now, named like mcp__figma__…: go on with them.')
 })
 
 test('codex: Figma, which lets only certain apps sign in, is given to Codex itself, and asks before what may change', async () => {
@@ -473,10 +513,14 @@ test('codex: Figma, which lets only certain apps sign in, is given to Codex itse
   })
   expect((await say(id, 'mcptool figma use_figma delete it')).text).toMatch(/^decline: .*The user did not allow this/)
   // Its own sign-in, with the server given for this command only, so that the settings of the login stay as they are.
-  await client.request('mcp.login', { id: figma.id })
+  const before = await client.request('mcp.check', { id: figma.id })
+  expect(before.logins.find((login) => login.accountId === id)?.state).toBe('signedOut')
+  const after = await client.request('mcp.login', { id: figma.id })
   expect(readFileSync(join(folder, 'codex-one/mcp-login'), 'utf8')).toBe(
     '-c mcp_servers.figma={url="https://mcp.figma.com/mcp", default_tools_approval_mode="prompt"} figma',
   )
+  // As Codex lists it afterwards.
+  expect(after.logins.find((login) => login.accountId === id)?.state).toBe('signedIn')
 })
 
 test('codex: a command is judged in the folder it runs in', async () => {

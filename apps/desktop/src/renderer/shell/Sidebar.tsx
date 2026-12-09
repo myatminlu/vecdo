@@ -150,7 +150,7 @@ export function Sidebar({
     keys: projects.map(({ project }) => project.id),
     onMove: (manual) => keepView({ ...view, sort: 'manual', reversed: false, manual }),
   })
-  // Skills and tools are in Settings: the menu has Automations in their place, as the owner planned on 2026-12-09.
+  // MCP and skills are in Settings: the menu has Automations in their place, as the owner planned on 2026-12-09.
   const automationsOn = data.automations.filter(({ on }) => on).length
   const onAutomations = route.kind === 'automations' || route.kind === 'automation'
   const selected = route.kind === 'task' ? route.workspaceId : null

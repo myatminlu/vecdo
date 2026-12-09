@@ -16,6 +16,7 @@ import iconUsers from '../assets/icon-users.svg'
 import { AutomationEditor } from '../automations/AutomationEditor.tsx'
 import { AutomationsPage } from '../automations/AutomationsPage.tsx'
 import type { Command } from '../composer/commands.ts'
+import { saveDraft } from '../composer/drafts.ts'
 import { DecisionsPage } from '../decisions/DecisionsPage.tsx'
 import { bridge } from '../engine.ts'
 import { NewConversation } from '../new-conversation/NewConversation.tsx'
@@ -90,7 +91,7 @@ const SETTINGS_TITLES: Record<Exclude<SettingsPage, `project:${string}`>, string
   instructions: 'Instructions',
   models: 'Default models',
   decider: 'Decider',
-  skills: 'Skills and tools',
+  skills: 'MCP and skills',
   when: 'When to ask',
 }
 
@@ -561,7 +562,14 @@ export function Shell({ client }: { client: EngineClient }) {
             <DefaultModelsPage state={state} data={data} />
           )}
           {route.kind === 'settings' && data.loaded && route.page === 'skills' && (
-            <SkillsPage state={state} data={data} />
+            <SkillsPage
+              state={state}
+              data={data}
+              onAskAgent={(text) => {
+                saveDraft('new', text)
+                go({ kind: 'new', projectId: null })
+              }}
+            />
           )}
           {route.kind === 'settings' && route.page === 'instructions' && <InstructionsPage state={state} />}
           {route.kind === 'settings' && route.page === 'appearance' && <AppearancePage />}

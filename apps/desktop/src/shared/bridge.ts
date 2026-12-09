@@ -64,6 +64,8 @@ export interface Bridge {
   engine(restart?: boolean): Promise<{ url: string; token: string } | { otherVersion: number | null }>
   /** A folder the user picks, `null` when they cancel. */
   pickFolder(): Promise<string | null>
+  /** A file the user picks, of one of these extensions like "zip", `null` when they cancel. */
+  pickFile(extensions: string[]): Promise<string | null>
   /** Where a new empty folder should be made, named by the user. Nothing is made yet. `null` when they cancel. */
   newFolder(): Promise<string | null>
   /** A program the user picks, like another Claude Code, `null` when they cancel. The engine checks that it runs. */

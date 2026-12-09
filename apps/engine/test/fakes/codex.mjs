@@ -29,6 +29,18 @@ if (process.argv[2] === 'mcp' && process.argv[3] === 'login') {
   writeFileSync(join(home, 'mcp-login'), process.argv.slice(4).join(' '))
   process.exit(0)
 }
+// The servers it is given with -c, and whether the login has signed in to each, like the real one says in its list.
+if (process.argv[2] === 'mcp' && process.argv[3] === 'list') {
+  const login = existsSync(join(home, 'mcp-login')) ? readFileSync(join(home, 'mcp-login'), 'utf8') : ''
+  const servers = settings.flatMap((setting) => {
+    const [, name, url] = /^mcp_servers\.([\w-]+)=\{url="([^"]+)"/.exec(setting) ?? []
+    if (!name) return []
+    const auth_status = login.endsWith(` ${name}`) ? 'o_auth' : 'not_logged_in'
+    return [{ name, enabled: true, transport: { type: 'streamable_http', url }, auth_status }]
+  })
+  say(servers)
+  process.exit(0)
+}
 
 /** What a thread has used so far: its tokens and what it would cost. */
 const used = (threadId) => {

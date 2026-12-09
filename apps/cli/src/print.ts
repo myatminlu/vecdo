@@ -22,6 +22,7 @@ import {
   LOW_LEFT,
   type LocalCi,
   loginChanged,
+  type McpLogin,
   type McpServer,
   nextDue,
   type Project,
@@ -144,14 +145,24 @@ export function describeSkills(skills: Skill[], off: string[] = []): string[] {
     ...group('agent', 'From your other agents, like Claude Code and its plugins:'),
     ...group('user', 'For all projects, in ~/.agents/skills:'),
     ...group('project', 'For this project, in .agents/skills:'),
-    ...(skills.some(({ scope }) => scope === 'builtin' || scope === 'agent')
-      ? [dim('Turn one of these off or on: vecdo skills off <name>, vecdo skills on <name>')]
-      : []),
+    dim('Turn one off or on: vecdo skills off <name>, vecdo skills on <name>. Add one: vecdo skills add <owner/repo>'),
   ]
 }
 
-/** The MCP servers with what their tools do. Plain lines, for the terminal and the screen. */
-export function describeServers(servers: McpServer[]): string[] {
+/** What a login's CLI says of its own sign-in to a server like Figma. */
+const SIGN_INS: Record<McpLogin['state'], string> = {
+  signedIn: 'signed in',
+  signedOut: 'not signed in',
+  unknown: 'not checked yet',
+  signingIn: 'signing in, in your browser',
+  unsupported: 'cannot connect to it',
+}
+
+/**
+ * The MCP servers with what their tools do. Plain lines, for the terminal and the screen. With `accounts`, a server that
+ * the CLIs connect to themselves, like Figma, lists each login and its own sign-in.
+ */
+export function describeServers(servers: McpServer[], accounts: Account[] = []): string[] {
   if (servers.length === 0) {
     return [
       'No MCP servers yet. Every agent on every account gets the tools of the ones you add:',
@@ -159,7 +170,7 @@ export function describeServers(servers: McpServer[]): string[] {
       '  vecdo mcp add <name> --url <address> [--header "Name: value"]',
     ]
   }
-  return servers.flatMap(({ name, command, url, folders, status, error, tools }) => {
+  return servers.flatMap(({ name, command, url, folders, status, error, tools, logins }) => {
     const asking = tools.filter((tool) => tool.asks).length
     const askers = asking === tools.length && asking > 1 ? 'all' : `${asking}`
     const state =
@@ -168,11 +179,24 @@ export function describeServers(servers: McpServer[]): string[] {
         : status === 'waiting'
           ? 'connecting'
           : status === 'direct'
-            ? `through Claude Code and Codex, each with its own sign-in: vecdo mcp login ${name}`
+            ? directState(name, logins)
             : (error ?? status)
     const where = folders.length > 0 ? [`  may change files in ${folders.map(home).join(', ')}`] : []
-    return [`${name}  ${state}`, `  ${short(command?.join(' ') ?? url ?? '', 100)}`, ...where]
+    const each = logins.flatMap(({ accountId, state }) => {
+      const account = accounts.find(({ id }) => id === accountId)
+      return account ? [`  ${account.label} (${FAMILY_NAMES[account.family]})  ${SIGN_INS[state]}`] : []
+    })
+    return [`${name}  ${state}`, `  ${short(command?.join(' ') ?? url ?? '', 100)}`, ...where, ...each]
   })
+}
+
+/** Like "signed in with 1 of 6 logins: vecdo mcp login figma signs in the others". */
+function directState(name: string, logins: McpServer['logins']): string {
+  const able = logins.filter(({ state }) => state !== 'unsupported')
+  const signedIn = able.filter(({ state }) => state === 'signedIn').length
+  const through = 'through Claude Code and Codex, each login with its own sign-in'
+  if (able.length === 0 || signedIn === able.length) return `${through}${able.length > 0 ? ', all signed in' : ''}`
+  return `${through}, ${signedIn} of ${able.length} signed in: vecdo mcp login ${name} signs in the others`
 }
 
 export const home = (path: string) => (process.env.HOME ? path.replace(process.env.HOME, '~') : path)

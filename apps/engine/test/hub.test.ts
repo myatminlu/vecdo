@@ -3,6 +3,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync,
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { Client, StreamableHTTPClientTransport } from '@modelcontextprotocol/client'
+import type { EngineClient } from '@vecdo/client'
 import { PERMISSION } from '@vecdo/protocol'
 import { expect, onTestFinished, test, vi } from 'vitest'
 import type { AgentAdapter, CliServer } from '../src/adapter.ts'
@@ -27,16 +28,20 @@ async function setup({
   guard = sameCommand() as Guard,
   cli = {} as Partial<Record<'claude' | 'codex', CliServer[]>>,
   mcpLogin = undefined as AgentAdapter['mcpLogin'],
+  mcpSignedIn = undefined as AgentAdapter['mcpSignedIn'],
+  /** Changes the echo agent of the account every test has, like to report what its CLI says. */
+  ownEcho = (echo: AgentAdapter): AgentAdapter => echo,
   importTools = false,
+  figmaApp = (): boolean => false,
 } = {}) {
   const echo = echoAdapter({ delayMs: 0 })
   const withServers = (servers: CliServer[] | undefined) =>
-    servers || mcpLogin ? { ...echo, mcpServers: async () => servers ?? [], mcpLogin } : echo
+    servers || mcpLogin ? { ...echo, mcpServers: async () => servers ?? [], mcpLogin, mcpSignedIn } : echo
   const openBrowser = vi.fn(browser)
   const engine = await startEngine(
     join(folder, 'data'),
-    { echo, claude: withServers(cli.claude), codex: withServers(cli.codex), antigravity: echo },
-    { secrets, openBrowser, guard, importTools },
+    { echo: ownEcho(echo), claude: withServers(cli.claude), codex: withServers(cli.codex), antigravity: echo },
+    { secrets, openBrowser, guard, importTools, figmaApp },
   )
   onTestFinished(() => engine.close())
   const client = await connect(engine)
@@ -150,6 +155,8 @@ test('a server that is a program: its tools are named after it, and one that may
   const { say, chat } = await task()
   expect((await say('tools')).split(' ')).toEqual([
     'search_history',
+    'sign_in',
+    'add_skill',
     ...['list_projects', 'list_tasks', 'read_task', 'list_accounts', 'new_task', 'new_tasks', 'show_artifact'],
     ...['show_file', 'list_artifacts', 'read_artifact', 'message_task', 'add_project'],
     ...['move_to_trash', 'run_outside_guard', 'change_repository', 'switch_branch', 'stop_task'],
@@ -395,6 +402,154 @@ test('Figma, which refuses Vecdo, is not connected by the hub, and signing in ru
   expect(await say('tools')).not.toContain('figma')
   await client.request('mcp.login', { id: figma.id })
   expect(signedIn).toEqual(['Work figma https://mcp.figma.com/mcp'])
+})
+
+test('Figma shows the own sign-in of each login as its CLI says it, and signs in only those that are not, one after the other', async () => {
+  const signedIn = new Set(['Work'])
+  const opened: string[] = []
+  const states: string[][] = []
+  let client: EngineClient | undefined
+  const stateOf = async () => {
+    const [figma] = await (client as EngineClient).request('mcp.list', {})
+    return (figma?.logins ?? []).map(({ state }) => state)
+  }
+  const setUp = await setup({
+    mcpLogin: async (account) => {
+      opened.push(account.label)
+      states.push(await stateOf()) // while it waits for the browser
+      signedIn.add(account.label)
+    },
+    mcpSignedIn: async (account, servers) =>
+      Object.fromEntries(servers.map(({ name }) => [name, signedIn.has(account.label)])),
+  })
+  client = setUp.client
+  await addAccount(client, 'claude', 'Work', temporaryFolder())
+  await addAccount(client, 'claude', 'Home', temporaryFolder())
+  await addAccount(client, 'codex', 'Team', temporaryFolder())
+  const figma = await client.request('mcp.add', { id: randomUUID(), name: 'figma', url: 'https://mcp.figma.com/mcp' })
+  // The echo agent of every test cannot connect to it. The others are not asked yet.
+  expect(figma.logins.map(({ state }) => state)).toEqual(['unsupported', 'unknown', 'unknown', 'unknown'])
+  const checked = await client.request('mcp.check', { id: figma.id })
+  expect(checked.logins.map(({ state }) => state)).toEqual(['unsupported', 'signedIn', 'signedOut', 'signedOut'])
+  expect(checked.logins[1]?.checkedAt).toEqual(expect.any(Number))
+
+  const after = await client.request('mcp.login', { id: figma.id })
+  expect(opened).toEqual(['Home', 'Team'])
+  expect(states).toEqual([
+    ['unsupported', 'signedIn', 'signingIn', 'signedOut'],
+    ['unsupported', 'signedIn', 'signedIn', 'signingIn'],
+  ])
+  expect(after.logins.map(({ state }) => state)).toEqual(['unsupported', 'signedIn', 'signedIn', 'signedIn'])
+  // One login again, also when it is signed in, like after a sign-out in Figma.
+  const [, work] = after.logins
+  await client.request('mcp.login', { id: figma.id, accountId: work?.accountId ?? '' })
+  expect(opened).toEqual(['Home', 'Team', 'Work'])
+  await expect(
+    client.request('mcp.login', { id: figma.id, accountId: after.logins[0]?.accountId ?? '' }),
+  ).rejects.toThrow('This login cannot sign in to figma')
+})
+
+test('a sign-in that the user skips goes on with the next login, and stopping ends the rest', async () => {
+  const opened: string[] = []
+  const { client } = await setup({
+    mcpLogin: (account, _server, signal) => {
+      opened.push(account.label)
+      return new Promise((_, reject) => signal?.addEventListener('abort', () => reject(new Error('stopped'))))
+    },
+    mcpSignedIn: async (_account, servers) => Object.fromEntries(servers.map(({ name }) => [name, false])),
+  })
+  for (const name of ['One', 'Two', 'Three']) await addAccount(client, 'claude', name, temporaryFolder())
+  const figma = await client.request('mcp.add', { id: randomUUID(), name: 'figma', url: 'https://mcp.figma.com/mcp' })
+  const signingIn = (count: number) =>
+    vi.waitFor(() => expect(opened).toHaveLength(count), { timeout: 10_000, interval: 20 })
+  const login = client.request('mcp.login', { id: figma.id })
+  await signingIn(1)
+  // Only one at a time.
+  await expect(client.request('mcp.login', { id: figma.id })).rejects.toThrow('A sign-in to figma is open already')
+  await client.request('mcp.stopLogin', { id: figma.id, all: false })
+  await signingIn(2)
+  await client.request('mcp.stopLogin', { id: figma.id, all: true })
+  const ended = await login
+  expect(opened).toEqual(['One', 'Two'])
+  expect(ended.logins.map(({ state }) => state)).toEqual(['unsupported', 'signedOut', 'signedOut', 'signedOut'])
+})
+
+test('what the CLI says at the start of a turn shows, and the next turn is told that its login is not signed in', async () => {
+  const instructions: string[] = []
+  const { client, task } = await setup({
+    ownEcho: (echo) => ({
+      ...echo,
+      mcpLogin: async () => {},
+      run(input) {
+        instructions.push(input.instructions)
+        input.signedIn?.('figma', false)
+        return echo.run(input)
+      },
+    }),
+  })
+  const figma = await client.request('mcp.add', { id: randomUUID(), name: 'figma', url: 'https://mcp.figma.com/mcp' })
+  const { say } = await task()
+  await say('hello')
+  const [server] = await client.request('mcp.list', {})
+  expect(server?.logins.map(({ state }) => state)).toEqual(['signedOut'])
+  expect(instructions[0]).not.toContain('# Sign-ins')
+  await say('hello again')
+  expect(instructions[1]).toContain('# Sign-ins')
+  expect(instructions[1]).toContain('has not signed in to figma yet')
+  expect(instructions[1]).toContain('Settings › MCP and skills')
+  // Removing the login forgets what its CLI said.
+  expect(figma.logins).toHaveLength(1)
+})
+
+test('a task asks for the sign-in of its login to Figma in the chat, and goes on by itself when it is done', async () => {
+  const signedIn = new Set<string>()
+  const { client, task } = await setup({
+    ownEcho: (echo) => ({
+      ...echo,
+      mcpLogin: async (account) => void signedIn.add(account.id),
+      mcpSignedIn: async (account, servers) =>
+        Object.fromEntries(servers.map(({ name }) => [name, signedIn.has(account.id)])),
+    }),
+  })
+  await client.request('mcp.add', { id: randomUUID(), name: 'figma', url: 'https://mcp.figma.com/mcp' })
+  const { say, events } = await task()
+  // Another name is not one that a CLI connects to itself.
+  expect(await say('tool sign_in {"server": "notes"}')).toContain(
+    'notes is not a server that your CLI connects to itself',
+  )
+  // Without it, the agent goes on without Figma, and nothing signs in.
+  expect(await say('tool sign_in {"server": "figma"}', 'Go on without Figma')).toBe(
+    'The user does not sign in to figma now. Go on without it, and say in your final answer what needs it.',
+  )
+  expect(signedIn.size).toBe(0)
+  // With it: the CLI of the echo agent cannot connect again while it works, so the task goes on after the answer.
+  const said = await say('tool sign_in {"server": "figma"}', 'Sign in to Figma')
+  expect(said).toContain('is signed in to figma, but your CLI gets its tools only when it starts again')
+  expect(signedIn.size).toBe(1)
+  const decisions = await client.request('decision.list', {})
+  expect(decisions.map(({ category, answer }) => [category, answer])).toEqual([
+    ['signIn', 'Go on without Figma'],
+    ['signIn', 'Sign in to Figma'],
+  ])
+  await vi.waitFor(() => expect(textOf(events)).toContain('is signed in to figma now, and its tools are there'), {
+    timeout: 20_000,
+  })
+})
+
+test('with the Figma app on this computer, its own server is suggested, which the hub connects to itself', async () => {
+  const { client } = await setup({ figmaApp: () => true })
+  const [found] = await client.request('mcp.found', {})
+  expect(found).toMatchObject({
+    name: 'figma-desktop',
+    url: 'http://127.0.0.1:3845/mcp',
+    from: ['the Figma app'],
+    suggested: false,
+    note: expect.stringContaining('needs no sign-in and works for every agent, also Antigravity'),
+  })
+  const [added] = await client.request('mcp.import', { servers: [{ key: found?.key ?? '', id: randomUUID() }] })
+  expect(added).toMatchObject({ name: 'figma-desktop', status: expect.not.stringMatching(/^direct$/) })
+  // Added, it is suggested no more.
+  expect(await client.request('mcp.found', {})).toEqual([])
 })
 
 test('a server with a sign-in: once in the browser, then for every agent and after a restart', async () => {

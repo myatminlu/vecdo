@@ -118,7 +118,7 @@ export interface Recipe {
   /** What starts it, in words. */
   when: string
   steps: string[]
-  /** What it reads and writes, like "Gmail": an MCP server of Settings › Skills and tools, or GitHub through its CLI. */
+  /** What it reads and writes, like "Gmail": an MCP server of Settings › MCP and skills, or GitHub through its CLI. */
   needs: string[]
   mode: AutomationMode
   /** It works on no code, so it lives in This computer. */
@@ -231,7 +231,7 @@ export const RECIPES: Recipe[] = [
 ]
 
 /**
- * Whether what a recipe needs is there: an MCP server of that name in Settings › Skills and tools. GitHub is reached
+ * Whether what a recipe needs is there: an MCP server of that name in Settings › MCP and skills. GitHub is reached
  * through its CLI, which every task has.
  */
 export function hasConnection(need: string, servers: readonly Pick<McpServer, 'name'>[]): boolean {
