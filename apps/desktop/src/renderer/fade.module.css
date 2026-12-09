@@ -1,0 +1,62 @@
+/*
+ * A list that scrolls fades out at an edge where more of it is hidden, through a transparent gradient like the chat over
+ * the composer, instead of ending in a hard cut, as the owner asked on 2026-12-09. Only while there is more to see: a list
+ * that fits has no fade, its top fades once it is scrolled, and its end stops fading when it is reached. The scroll
+ * position drives it, without code. `--fade-size` changes how far it fades; a class that has an animation of its own
+ * has to name these as well.
+ */
+@property --fade-top {
+  syntax: "<length>";
+  inherits: false;
+  initial-value: 0px;
+}
+
+@property --fade-bottom {
+  syntax: "<length>";
+  inherits: false;
+  initial-value: 0px;
+}
+
+@keyframes fade-top {
+  from {
+    --fade-top: 0px;
+  }
+  to {
+    --fade-top: var(--fade-size, 32px);
+  }
+}
+
+@keyframes fade-bottom {
+  from {
+    --fade-bottom: var(--fade-size, 32px);
+  }
+  to {
+    --fade-bottom: 0px;
+  }
+}
+
+/* Both edges. */
+.scrollFade {
+  mask-image: linear-gradient(
+    to bottom,
+    transparent,
+    #000 var(--fade-top),
+    #000 calc(100% - var(--fade-bottom)),
+    transparent
+  );
+  animation:
+    fade-top linear both,
+    fade-bottom linear both;
+  animation-timeline: scroll(self), scroll(self);
+  animation-range:
+    0 var(--fade-size, 32px),
+    calc(100% - var(--fade-size, 32px)) 100%;
+}
+
+/* Only the top, where something else fades the end already, like the chat above the composer. */
+.scrollFadeTop {
+  mask-image: linear-gradient(to bottom, transparent, #000 var(--fade-top));
+  animation: fade-top linear both;
+  animation-timeline: scroll(self);
+  animation-range: 0 var(--fade-size, 32px);
+}

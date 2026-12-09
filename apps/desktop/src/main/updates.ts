@@ -1,4 +1,4 @@
-import { accessSync, constants, readFileSync, writeFileSync } from 'node:fs'
+import { readFileSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { EngineClient } from '@vecdo/client'
 import { readInfo, stopEngine } from '@vecdo/engine/launch'
@@ -60,16 +60,18 @@ function feed(): string | null {
   return isMacArch(process.arch) ? feedUrl(process.arch) : null
 }
 
-/** Whether the app can replace itself where it is: not in the .dmg, and not in Downloads, where macOS runs a copy. */
+/**
+ * Whether the app can replace itself where it is: not from the .dmg, and not from Downloads, where macOS runs it from a
+ * copy that cannot be changed. A folder that this user may not change, like Applications of another administrator, is
+ * fine: Squirrel.Mac asks for the password of an administrator then.
+ */
 function canReplaceItself(): boolean {
   const bundle = dirname(dirname(dirname(app.getPath('exe')))) // Vecdo.app/Contents/MacOS/Vecdo
-  try {
-    accessSync(dirname(bundle), constants.W_OK)
-    return true
-  } catch {
-    return false
-  }
+  return !bundle.includes('/AppTranslocation/') && !bundle.startsWith('/Volumes/')
 }
+
+/** Squirrel.Mac says so when the app runs where it cannot be replaced, which canReplaceItself did not see. */
+const READ_ONLY = /read-only volume/i
 
 function change(next: Partial<UpdateStatus>): void {
   if (!status) return
@@ -115,6 +117,7 @@ export function startUpdates(): void {
         ? { kind: 'idle' }
         : { kind: 'elsewhere' }
   status = { version, auto: saved.auto, checkedAt: null, state, updatedFrom, waitingFor: null }
+  change({}) // for a window that asked before
   if (state.kind !== 'idle' || !url) return
 
   try {
@@ -131,7 +134,12 @@ export function startUpdates(): void {
     lookByItself(false)
     settle({ kind: 'ready', version: versionInName(name) ?? '' })
   })
-  autoUpdater.on('error', (error) => settle({ kind: 'failed', message: messageOf(error) }))
+  autoUpdater.on('error', (error) => {
+    if (READ_ONLY.test(error.message)) {
+      lookByItself(false)
+      change({ state: { kind: 'elsewhere' } })
+    } else settle({ kind: 'failed', message: messageOf(error) })
+  })
   lookByItself(saved.auto)
 }
 
