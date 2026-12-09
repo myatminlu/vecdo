@@ -48,6 +48,8 @@ interface Options {
   secrets?: Secrets
   /** The folder with the skills of the user for all projects, usually `~/.agents/skills`. */
   userSkills?: string | null
+  /** Whether the Figma desktop app is on this computer, whose own server is suggested then. Not in tests. */
+  figmaApp?: () => boolean
   /** Opens a page in the browser, for the sign-in of an MCP server. */
   openBrowser?: (url: string) => Promise<void>
   /** The data guard for the checks of projects. The adapters have it as well. */
@@ -95,6 +97,7 @@ export async function startEngine(
   {
     secrets = hostSecrets(),
     userSkills = null,
+    figmaApp = () => false,
     openBrowser = openInBrowser,
     guard = hostGuard(),
     defaultLogins = false,
@@ -143,6 +146,7 @@ export async function startEngine(
   const mcp = new McpServers({
     ...{ store, secrets, adapters, openBrowser, guard, folder: join(dataDir, 'mcp') },
     callbackUrl: () => hub.callbackUrl,
+    figmaApp,
   })
   const hub = new Hub({ store, decisions, servers: mcp })
   await hub.start()
