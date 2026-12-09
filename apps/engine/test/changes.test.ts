@@ -250,19 +250,15 @@ test('what the user has seen of a chat goes up to its newest event and never bac
   changes.length = 0
   const seen = await client.request('chat.read', { id: chat.id, seq: 2 })
   expect(seen).toMatchObject({ readSeq: 2, lastSeq: last })
-  await until(() => expect(changes).toEqual([{ kind: 'chat', chat: seen }]))
+  // The account is checked again after the turn too, which may come meanwhile.
+  await until(() => expect(chatsIn(changes)).toEqual([seen]))
   // The same again, or less, changes nothing and tells nobody.
   expect(await client.request('chat.read', { id: chat.id, seq: 2 })).toEqual(seen)
   expect(await client.request('chat.read', { id: chat.id, seq: 1 })).toEqual(seen)
   // Never past the newest event.
   const all = await client.request('chat.read', { id: chat.id, seq: last + 10 })
   expect(all).toMatchObject({ readSeq: last, lastSeq: last })
-  await until(() =>
-    expect(changes).toEqual([
-      { kind: 'chat', chat: seen },
-      { kind: 'chat', chat: all },
-    ]),
-  )
+  await until(() => expect(chatsIn(changes)).toEqual([seen, all]))
   expect(await client.request('chat.list', {})).toEqual([all])
   await expect(client.request('chat.read', { id: randomUUID(), seq: 1 })).rejects.toMatchObject({ code: 'not_found' })
 })
