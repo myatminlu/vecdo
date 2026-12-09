@@ -1232,7 +1232,13 @@ export type AutomationRun = z.infer<typeof AutomationRun>
  * with one tool that only reads: a new error in Sentry, an issue in Linear that is assigned to the user or gets a label,
  * new mail in Gmail, an event of Google Calendar that starts soon.
  */
-export const ServiceEvent = z.enum(['sentryNewIssue', 'linearAssigned', 'linearLabeled', 'gmailNewMail', 'calendarSoon'])
+export const ServiceEvent = z.enum([
+  'sentryNewIssue',
+  'linearAssigned',
+  'linearLabeled',
+  'gmailNewMail',
+  'calendarSoon',
+])
 export type ServiceEvent = z.infer<typeof ServiceEvent>
 
 /** What happens in GitHub that an automation can wait for. */
