@@ -53,14 +53,17 @@
 }
 
 /* Restart, Move, Now: a small secondary button, never Ember, which is only for Send. */
-.card .action {
+.action {
   composes: uiMedium main from "../type.module.css";
   flex: none;
   height: 26px;
   padding: 0 10px;
   border-radius: 8px;
-  background: var(--bg-control);
   white-space: nowrap;
+}
+
+.card .action {
+  background: var(--bg-control);
 }
 
 .card .action:hover {

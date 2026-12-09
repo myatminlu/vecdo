@@ -108,7 +108,8 @@ function createWindow(): void {
     },
   })
   if (CAPTURE) capture(window, CAPTURE)
-  else window.once('ready-to-show', () => window.show())
+  // A build for the test of updates works without coming onto the screen of the user.
+  else if (!__VECDO_TEST_HOME__) window.once('ready-to-show', () => window.show())
   // On macOS, closing the window only hides it, so that notifications go on. The app ends with ⌘Q.
   window.on('close', (event) => {
     if (process.platform !== 'darwin' || quitting) return
