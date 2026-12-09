@@ -140,8 +140,8 @@ export interface Recipe {
   /** What it reads and writes, like "Gmail": an MCP server of Settings › MCP and skills, or GitHub through its CLI. */
   needs: string[]
   mode: AutomationMode
-  /** It works on no code, so it lives in Everyday. */
-  everyday: boolean
+  /** It works on no code, so it lives in This computer. */
+  computer: boolean
   prompt: string
 }
 
@@ -149,7 +149,7 @@ const WEEKDAYS = [1, 2, 3, 4, 5]
 
 export const RECIPES: Recipe[] = [
   {
-    ...{ name: 'Inbox to zero', glyph: '@', colour: 'var(--status-running)', mode: 'ask', everyday: true },
+    ...{ name: 'Inbox to zero', glyph: '@', colour: 'var(--status-running)', mode: 'ask', computer: true },
     ...{ schedule: { days: WEEKDAYS, times: ['08:00'] }, when: 'Every weekday at 8:00 am', needs: ['Gmail'] },
     steps: [
       'Read the new email',
@@ -160,7 +160,7 @@ export const RECIPES: Recipe[] = [
       'Read my new email. Sort it into bugs, customers, invoices and the rest. Draft replies for the customers; they wait for my OK.',
   },
   {
-    ...{ name: 'Morning brief', glyph: '☀', colour: 'var(--status-progress)', mode: 'report', everyday: true },
+    ...{ name: 'Morning brief', glyph: '☀', colour: 'var(--status-progress)', mode: 'report', computer: true },
     ...{ schedule: { days: WEEKDAYS, times: ['08:30'] }, when: 'Every weekday at 8:30 am' },
     needs: ['GitHub', 'Linear', 'Slack'],
     steps: ['What happened in GitHub, Linear and Slack', 'Email that needs me', 'One page: what to do first today'],
@@ -168,27 +168,27 @@ export const RECIPES: Recipe[] = [
       'Tell me what happened since yesterday in GitHub, Linear and Slack, and which email needs me. One page: what to do first today.',
   },
   {
-    ...{ name: 'Dependencies and security', glyph: '↑', colour: 'var(--status-other)', mode: 'code', everyday: false },
+    ...{ name: 'Dependencies and security', glyph: '↑', colour: 'var(--status-other)', mode: 'code', computer: false },
     ...{ schedule: { days: [1], times: ['09:00'] }, when: 'Every Monday at 9:00 am', needs: ['GitHub'] },
     steps: ['Update minor and patch versions', 'Run the checks', 'One draft PR; ask me about major versions'],
     prompt:
       'Update the minor and patch versions of the dependencies and run the checks. Keep it in one draft pull request, and ask me before a major version.',
   },
   {
-    ...{ name: 'Weekly release notes', glyph: '✎', colour: 'var(--status-done)', mode: 'report', everyday: false },
+    ...{ name: 'Weekly release notes', glyph: '✎', colour: 'var(--status-done)', mode: 'report', computer: false },
     ...{ schedule: { days: [1], times: ['08:00'] }, when: 'Every Monday at 8:00 am', needs: ['GitHub'] },
     steps: ['The pull requests merged last week', 'What changed for the users', 'Release notes for me to post'],
     prompt: 'Write the release notes of last week from the pull requests that were merged.',
   },
   {
-    ...{ name: 'Triage new issues', glyph: '#', colour: 'var(--text-soft)', mode: 'report', everyday: false },
+    ...{ name: 'Triage new issues', glyph: '#', colour: 'var(--text-soft)', mode: 'report', computer: false },
     ...{ schedule: { days: [0, ...WEEKDAYS, 6], times: ['18:00'] }, when: 'Every day at 6:00 pm', needs: ['GitHub'] },
     steps: ['The issues opened today', 'Bugs, urgent ones and why', 'Who should look at them'],
     prompt:
       'Look at the issues opened today. Say which are bugs, which are urgent and why, and who should look at them.',
   },
   {
-    ...{ name: 'Fix new Sentry errors', glyph: 'S', colour: 'var(--status-danger)', mode: 'code', everyday: false },
+    ...{ name: 'Fix new Sentry errors', glyph: 'S', colour: 'var(--status-danger)', mode: 'code', computer: false },
     ...{ schedule: null, when: 'When Sentry has a new or returning error', needs: ['Sentry', 'GitHub'] },
     steps: [
       'Find the cause in the code',
@@ -199,7 +199,7 @@ export const RECIPES: Recipe[] = [
       'Find the cause of the error in the code. Fix it with a test, on the branch of this automation, and open or update one draft pull request. Tell me what it was.',
   },
   {
-    ...{ name: 'CI failed on main', glyph: '✕', colour: 'var(--status-waiting)', mode: 'code', everyday: false },
+    ...{ name: 'CI failed on main', glyph: '✕', colour: 'var(--status-waiting)', mode: 'code', computer: false },
     ...{ schedule: null, when: 'When CI fails on main in GitHub', needs: ['GitHub'] },
     trigger: { kind: 'github', event: 'checkFailed', branch: null, label: null },
     steps: [
@@ -211,7 +211,7 @@ export const RECIPES: Recipe[] = [
       'Read the log of the failed job and find the commit and the cause. Fix it in one draft pull request, or tell me why not.',
   },
   {
-    ...{ name: 'Bug report by email', glyph: '!', colour: 'var(--status-other)', mode: 'ask', everyday: true },
+    ...{ name: 'Bug report by email', glyph: '!', colour: 'var(--status-other)', mode: 'ask', computer: true },
     ...{ schedule: null, when: 'When an email says something is broken', needs: ['Gmail', 'Linear'] },
     steps: [
       'Check whether it is known',
@@ -222,14 +222,14 @@ export const RECIPES: Recipe[] = [
       'Check whether the bug is known. Make an issue for it in GitHub or Linear, and draft a reply to the customer.',
   },
   {
-    ...{ name: 'Before each meeting', glyph: '▤', colour: 'var(--status-done)', mode: 'report', everyday: true },
+    ...{ name: 'Before each meeting', glyph: '▤', colour: 'var(--status-done)', mode: 'report', computer: true },
     ...{ schedule: null, when: '30 minutes before an event in my calendar', needs: ['Calendar', 'Gmail'] },
     steps: ['Who comes, and what we last wrote', 'Open issues and PRs about it', 'A short brief, and a notification'],
     prompt:
       'Who comes, and what did we last write to each other? Which open issues and pull requests are about it? Give me a short brief.',
   },
   {
-    ...{ name: 'Reviews asked of me', glyph: '◎', colour: 'var(--status-info)', mode: 'report', everyday: false },
+    ...{ name: 'Reviews asked of me', glyph: '◎', colour: 'var(--status-info)', mode: 'report', computer: false },
     ...{ schedule: null, when: 'When someone asks me to review a PR', needs: ['GitHub'] },
     trigger: { kind: 'github', event: 'reviewRequested', branch: null, label: null },
     steps: ['Read the PR and its checks', 'Write review notes for me, not posted', 'Tell me what matters most'],
@@ -237,14 +237,14 @@ export const RECIPES: Recipe[] = [
       'Read the pull request and its checks. Write review notes for me without posting them, and tell me what matters most.',
   },
   {
-    ...{ name: 'Look after my PRs', glyph: '↺', colour: 'var(--status-done)', mode: 'ask', everyday: false },
+    ...{ name: 'Look after my PRs', glyph: '↺', colour: 'var(--status-done)', mode: 'ask', computer: false },
     ...{ schedule: null, when: 'When a review comment or a failed check lands on my PR', needs: ['GitHub'] },
     trigger: { kind: 'github', event: 'myPullRequests', branch: null, label: null },
     steps: ['Read the comment or the log', 'Fix it on the branch of that PR', 'Push and answer, after asking'],
     prompt: 'Read the comment or the log. Fix it on the branch of that pull request, then push and answer.',
   },
   {
-    ...{ name: 'Issue to PR', glyph: '#', colour: 'var(--text-soft)', mode: 'code', everyday: false },
+    ...{ name: 'Issue to PR', glyph: '#', colour: 'var(--text-soft)', mode: 'code', computer: false },
     ...{ schedule: null, when: 'When an issue gets the label "vecdo" in GitHub', needs: ['GitHub'] },
     trigger: { kind: 'github', event: 'issueLabeled', branch: null, label: 'vecdo' },
     steps: ['Read the issue and the code it is about', 'Build it with tests', 'One draft PR, linked in the issue'],
@@ -274,9 +274,9 @@ export function decidedLines(page: string): string[] {
     .reverse()
 }
 
-/** Everyday, the folder of automations without code, once Vecdo has made it. */
-export function everydayOf(projects: readonly Project[]): Project | null {
-  return projects.find(({ name, git, path }) => name === 'Everyday' && !git && /[/\\]everyday$/.test(path)) ?? null
+/** This computer, the place of automations without code, once Vecdo has made it. */
+export function computerOf(projects: readonly Project[]): Project | null {
+  return projects.find(({ computer }) => computer) ?? null
 }
 
 /**
@@ -334,8 +334,8 @@ export interface AutomationForm {
   prompt: string
   mode: AutomationMode
   projectId: string | null
-  /** Its runs work in Everyday, which Vecdo makes when it is saved the first time. */
-  everyday: boolean
+  /** Its runs work in This computer, which Vecdo makes when it is saved, when it is not there yet. */
+  computer: boolean
   /** The branch each run starts from, `null` for the branch of the folder. */
   from: string | null
   /** The account, model and effort, `null` for what a new task starts with. */
@@ -344,24 +344,24 @@ export interface AutomationForm {
 
 /**
  * The form of an automation, or of a new one: filled in with a recipe that has times, in the folder used last, or in
- * Everyday for one without code. One that changes code needs a folder with git.
+ * This computer for one without code. One that changes code needs a folder with git.
  */
 export function formOf(automation: Automation | null, recipe: number | null, projects: Project[]): AutomationForm {
   if (automation) {
     const { name, schedule, trigger, prompt, mode, projectId, from, accountId, model, effort } = automation
     const picked = { accountId, model, effort }
-    return { name, ...schedule, trigger, prompt, mode, projectId, everyday: false, from, picked }
+    return { name, ...schedule, trigger, prompt, mode, projectId, computer: false, from, picked }
   }
   const filled = recipe === null ? null : (RECIPES[recipe] ?? null)
   const shown = recentProjects(projects.filter(({ hiddenAt }) => hiddenAt === null))
-  const everyday = filled?.everyday ?? false
+  const computer = filled?.computer ?? false
   const needsGit = filled?.mode === 'code' || filled?.trigger?.kind === 'github'
-  const place = everyday ? everydayOf(projects) : ((needsGit ? shown.find(({ git }) => git) : shown[0]) ?? null)
+  const place = computer ? computerOf(projects) : ((needsGit ? shown.find(({ git }) => git) : shown[0]) ?? null)
   return {
     ...{ name: filled?.name ?? '', days: filled?.schedule?.days ?? [1, 2, 3, 4, 5] },
     ...{ times: filled?.schedule?.times ?? ['09:00'], trigger: filled?.trigger ?? { kind: 'schedule' } },
     ...{ prompt: filled?.prompt ?? '', mode: filled?.mode ?? 'ask' },
-    ...{ projectId: place?.id ?? null, everyday: everyday && place === null, from: null, picked: null },
+    ...{ projectId: place?.id ?? null, computer: computer && place === null, from: null, picked: null },
   }
 }
 

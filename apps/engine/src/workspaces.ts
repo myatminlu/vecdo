@@ -57,9 +57,11 @@ const MAX_PICTURE = 20 * 1024 * 1024
 const TEXT_CHECK = 8_000
 /** The branch in Vecdo's history of a folder without git that has the folder as it was each time. */
 const FOLDER = 'vecdo/folder'
+/** The folder of This computer in Vecdo's data. */
+const COMPUTER = 'computer'
 /** Where the one branch of each automation that changes code is, like `vecdo/auto/dependency-check`. */
 export const AUTOMATION_BRANCHES = 'vecdo/auto/'
-/** The folder in Vecdo's data for automations that work on no code. */
+/** The folder in Vecdo's data where automations without code worked, before they went to This computer. */
 const EVERYDAY = 'everyday'
 /** Left out of the history of a folder without git, like the packages of a project, which a task installs itself. */
 const LEFT_OUT = ['node_modules/', '.venv/', 'venv/', '__pycache__/', '.next/', '.turbo/', '.cache/', '.pnpm-store/']
@@ -271,7 +273,7 @@ export class Workspaces {
    * on, so that new tasks get branches. Nothing is written into it, and its tasks of before stay copies.
    */
   async #noticeGit(project: Project): Promise<Project> {
-    if (project.git || !existsSync(join(project.path, '.git'))) return project
+    if (project.git || project.computer || !existsSync(join(project.path, '.git'))) return project
     const top = await git(project.path, 'rev-parse', '--show-toplevel').catch(() => null)
     if (top === null || real(top) !== project.path || !(await hasCommit(project.path))) return project
     return this.#store.connectGit(project.id, await currentBranch(project.path))
@@ -591,6 +593,30 @@ export class Workspaces {
     })
   }
 
+  /**
+   * This computer, as the owner asked on 2026-12-10: the place for chats about no folder, about anything and about this
+   * computer itself. Made the first time with this id, in a folder of Vecdo's own without git, so that its chats work in
+   * copies of it like those of any folder without git, and nothing in Vecdo that expects a folder has to change.
+   */
+  async computer(id: string): Promise<Project> {
+    return this.#alone(COMPUTER, async () => {
+      const known = this.#store.listProjects().find((project) => project.computer)
+      if (known) return known
+      const everyday = this.#everyday()
+      if (everyday) return this.#store.becomeComputer(everyday.id)
+      const folder = join(real(this.#dataDir), COMPUTER)
+      await mkdir(folder, { recursive: true, mode: 0o700 })
+      return this.#store.addProject({
+        id,
+        name: 'This computer',
+        path: folder,
+        git: false,
+        branch: null,
+        computer: true,
+      })
+    })
+  }
+
   /** A folder without git. Nothing is written into it, it never gets git by itself. */
   #addFolder(id: string, folder: string): Project {
     const known = this.#store.listProjects().find((project) => project.path === folder)
@@ -895,6 +921,7 @@ export class Workspaces {
     return this.#alone(id, async () => {
       const project = this.#store.getProject(id)
       if (project.git) return { project, left: [] }
+      if (project.computer) throw new RequestError('invalid', 'This computer is no folder of yours, so it gets no git')
       if (this.#store.busyChats(id).length > 0) {
         throw new RequestError('busy', `A task of ${project.name} works now. Connect git when it has ended.`)
       }
@@ -1188,24 +1215,31 @@ export class Workspaces {
   }
 
   /**
-   * "Everyday": the folder of automations that work on no code, like sorting mail, as the owner decided on 2026-12-09
-   * (3A). A folder without git in Vecdo's data, made the first time with this id. It has nothing of Vecdo's own in it,
-   * so its tasks work in copies of it like those of any folder without git.
+   * "Everyday" of before, the folder of the automations that work on no code (3A of 2026-12-09), which is This computer
+   * since the owner decided on 2026-12-10 that both are one place. Its folder, tasks and notes stay as they are.
    */
-  async everyday(id: string): Promise<Project> {
+  #everyday(): Project | undefined {
     const folder = join(real(this.#dataDir), EVERYDAY)
-    return this.#alone(EVERYDAY, async () => {
-      const known = this.#store.listProjects().find((project) => project.path === folder)
-      if (known) return known
-      await mkdir(folder, { recursive: true, mode: 0o700 })
-      return this.#store.addProject({ id, name: 'Everyday', path: folder, git: false, branch: null })
-    })
+    return this.#store.listProjects().find((project) => project.path === folder && !project.git && !project.computer)
+  }
+
+  /** When Vecdo starts: an Everyday of before becomes This computer, unless there is one already. */
+  adoptEveryday(): void {
+    if (this.#store.listProjects().some(({ computer }) => computer)) return
+    const everyday = this.#everyday()
+    if (everyday) this.#store.becomeComputer(everyday.id)
   }
 
   /** A task that works in a copy of a folder without git, with its project. */
   #copy(id: string): { workspace: Workspace; project: Project } {
     const workspace = this.#store.getWorkspace(id)
     const project = this.#store.getProject(workspace.projectId)
+    if (project.computer) {
+      throw new RequestError(
+        'invalid',
+        'A chat of This computer keeps its files in its own folder: there is nothing to put in',
+      )
+    }
     if (!workspace.copy) {
       throw new RequestError('invalid', `${project.name} is a repository: merge the branch ${workspace.branch} instead`)
     }

@@ -350,9 +350,10 @@ test('of the runs of an automation the newest five tasks stay, and those the use
 
 test('the runs of an automation keep notes for each other, and the user reads and changes them', async () => {
   const { client, save, inputs } = await setup()
-  const everyday = await client.request('project.everyday', { id: randomUUID() })
-  expect(everyday).toMatchObject({ name: 'Everyday', git: false })
-  expect(await client.request('project.everyday', { id: randomUUID() })).toEqual(everyday)
+  // Automations without code run in This computer.
+  const everyday = await client.request('project.computer', { id: randomUUID() })
+  expect(everyday).toMatchObject({ name: 'This computer', git: false, computer: true })
+  expect(await client.request('project.computer', { id: randomUUID() })).toEqual(everyday)
   await expect(save({ projectId: everyday.id, mode: 'code' })).rejects.toThrow(/has no git/)
 
   const automation = await save({
