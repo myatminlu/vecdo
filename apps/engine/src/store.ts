@@ -21,6 +21,8 @@ import {
   type Effort,
   type Family,
   type FoundChat,
+  type LimitCheck,
+  type LimitWindow,
   type Params,
   type Project,
   type ProjectAccess,
@@ -29,8 +31,10 @@ import {
   type SharedFolder,
   searchWords,
   type TaskRepository,
+  type Tokens,
   type Turn,
   type TurnEvent,
+  type Usage,
   type Workspace,
 } from '@vecdo/protocol'
 import Database from 'better-sqlite3'
@@ -46,6 +50,7 @@ import {
   isNotNull,
   isNull,
   type like,
+  lt,
   max,
   notInArray,
   or,
@@ -66,15 +71,22 @@ import {
   decisions,
   events,
   keyAllowances,
+  limitChecks,
   mcpServers,
   nativeSessions,
   projects,
   settings,
   turns,
+  usages,
   workspaces,
 } from './schema.ts'
+import { countUsage, type UsageAccount, type UsageTurn } from './usage.ts'
 
 const MIGRATIONS = fileURLToPath(new URL('../drizzle', import.meta.url))
+
+const DAY_MS = 24 * 60 * 60_000
+/** How long what the CLIs said about limits is kept, for the lines of weeks and months. */
+const LIMIT_CHECKS_MS = 60 * DAY_MS
 
 export type StoredMcpServer = typeof mcpServers.$inferSelect
 
@@ -128,6 +140,8 @@ export class Store {
   readonly #listeners = new Set<(event: ChatEvent) => void>()
   readonly #decisionListeners = new Set<(decision: Decision) => void>()
   readonly #changeListeners = new Set<(change: Change) => void>()
+  /** When old checks of limits were last removed. */
+  #prunedChecks = 0
 
   constructor(file: string) {
     this.#sqlite = new Database(file, { timeout: 500 })
@@ -321,7 +335,179 @@ export class Store {
     const before = this.getAccount(id)
     const email = info.signedIn && info.email && (taken || !before.email) ? info.email : before.email
     const { changes } = this.#db.update(accounts).set({ info, email, checkedAt: Date.now() }).where(usable).run()
+    // Not the limits of someone else, after the terminal signed in with another login.
+    const own = !email || !info.email || info.email === email
+    if (changes > 0 && info.signedIn && own) this.#noteLimits(id, info.limits)
     return changes > 0 ? this.#accountChanged(id) : this.getAccount(id)
+  }
+
+  /** Keeps what a check said about each limit, when it is not what the one before said. */
+  #noteLimits(accountId: string, limits: LimitWindow[], now = Date.now()): void {
+    for (const window of limits) {
+      const same = and(
+        eq(limitChecks.accountId, accountId),
+        eq(limitChecks.period, window.period),
+        window.model === null ? isNull(limitChecks.model) : eq(limitChecks.model, window.model),
+      )
+      const last = this.#db.select().from(limitChecks).where(same).orderBy(desc(limitChecks.at)).limit(1).get()
+      if (last && last.usedPercent === window.usedPercent && last.resetsAt === window.resetsAt) continue
+      const { period, model, usedPercent, resetsAt, minutes } = window
+      this.#db.insert(limitChecks).values({ accountId, at: now, period, model, usedPercent, resetsAt, minutes }).run()
+    }
+    if (now - this.#prunedChecks < DAY_MS) return
+    this.#prunedChecks = now
+    this.#db
+      .delete(limitChecks)
+      .where(lt(limitChecks.at, now - LIMIT_CHECKS_MS))
+      .run()
+  }
+
+  /**
+   * What the checks of an account said about its limits since the longest of those that run now began, oldest first.
+   * Without a known length, of the last 8 days.
+   */
+  limitHistory(accountId: string, now = Date.now()): LimitCheck[] {
+    const starts = (this.getAccount(accountId).info?.limits ?? []).flatMap(({ resetsAt, minutes }) =>
+      resetsAt !== null && minutes !== null && resetsAt > now ? [resetsAt - minutes * 60_000] : [],
+    )
+    const since = starts.length > 0 ? Math.min(...starts) : now - 8 * DAY_MS
+    return this.#db
+      .select()
+      .from(limitChecks)
+      .where(and(eq(limitChecks.accountId, accountId), gte(limitChecks.at, since)))
+      .orderBy(asc(limitChecks.at))
+      .all()
+      .map(({ at, period, model, usedPercent, resetsAt, minutes }) => ({
+        ...{ at, period, model, usedPercent, resetsAt },
+        minutes,
+      }))
+  }
+
+  /**
+   * What an agent used, as its CLI said: in a turn, in a review of it, as the Decider about it, or for a title. `usd`:
+   * what it would cost at API prices, `null` when the CLI does not say.
+   */
+  recordUsage(used: {
+    turnId: string
+    accountId: string
+    model: string
+    kind: 'turn' | 'review' | 'decider' | 'title'
+    tokens: Tokens
+    usd: number | null
+  }): void {
+    const { turnId, accountId, model, kind, tokens, usd } = used
+    this.#db
+      .insert(usages)
+      .values({ ...{ turnId, accountId, model, kind, at: Date.now() }, ...tokens, usd })
+      .run()
+  }
+
+  /** What agents did between the edges, see `usage.get`. */
+  usage({ edges, accountId }: Params<'usage.get'>, now = Date.now()): Usage {
+    const from = edges[0] ?? 0
+    const to = edges.at(-1) ?? 0
+    const place = { workspaceId: workspaces.id, projectId: workspaces.projectId }
+    const started = and(gte(turns.createdAt, from), lt(turns.createdAt, to))
+    const found = this.#db
+      .select({ turn: turns, ...place })
+      .from(turns)
+      .innerJoin(chats, eq(turns.chatId, chats.id))
+      .innerJoin(workspaces, eq(chats.workspaceId, workspaces.id))
+      .where(started)
+      .all()
+    const byTurn = new Map<string, UsageTurn>()
+    for (const { turn, workspaceId, projectId } of found) {
+      byTurn.set(turn.id, {
+        ...{ workspaceId, projectId, accountId: turn.accountId, model: turn.model, createdAt: turn.createdAt },
+        ...{ endedAt: turn.endedAt, waits: [], checks: 0, reviews: [] },
+      })
+    }
+    const asked = this.#db
+      .select({ turnId: decisions.turnId, from: decisions.createdAt, to: decisions.answeredAt })
+      .from(decisions)
+      .innerJoin(turns, eq(decisions.turnId, turns.id))
+      .where(started)
+      .all()
+    for (const { turnId, from: asking, to: answered } of asked)
+      byTurn.get(turnId)?.waits.push({ from: asking, to: answered })
+    // Reviews and checks, found by the beginning of their events, which is faster than reading each one.
+    const ran = this.#db
+      .select({ turnId: events.turnId, at: events.at, event: events.event })
+      .from(events)
+      .innerJoin(turns, eq(events.turnId, turns.id))
+      .where(
+        and(
+          started,
+          or(sql`${events.event} like '{"type":"review.%'`, sql`${events.event} like '{"type":"check.finished"%'`),
+        ),
+      )
+      .orderBy(asc(events.turnId), asc(events.seq))
+      .all()
+    for (const { turnId, at, event } of ran) {
+      const turn = byTurn.get(turnId)
+      if (!turn) continue
+      if (event.type === 'check.finished') turn.checks += Math.max(0, event.seconds) * 1000
+      if (event.type === 'review.started') {
+        turn.reviews.push({ accountId: event.accountId, model: event.model, from: at, to: null })
+      }
+      const review = turn.reviews.at(-1)
+      if (event.type === 'review.finished' && review && review.to === null) review.to = at
+    }
+    const decider = this.#db
+      .select({ run: deciderRuns, ...place })
+      .from(deciderRuns)
+      .innerJoin(chats, eq(deciderRuns.chatId, chats.id))
+      .innerJoin(workspaces, eq(chats.workspaceId, workspaces.id))
+      .where(and(gte(deciderRuns.createdAt, from), lt(deciderRuns.createdAt, to)))
+      .all()
+      .filter(({ run }) => run.status !== 'skipped')
+      .map(({ run, workspaceId, projectId }) => ({
+        ...{ workspaceId, projectId, accountId: run.accountId, model: run.model, from: run.createdAt },
+        to: run.decidedAt ?? (run.status === 'thinking' ? now : null),
+      }))
+    const said = this.#db
+      .select({ used: usages, ...place })
+      .from(usages)
+      .innerJoin(turns, eq(usages.turnId, turns.id))
+      .innerJoin(chats, eq(turns.chatId, chats.id))
+      .innerJoin(workspaces, eq(chats.workspaceId, workspaces.id))
+      .where(and(gte(usages.at, from), lt(usages.at, to)))
+      .all()
+      .map(({ used, workspaceId, projectId }) => ({
+        ...{ workspaceId, projectId, accountId: used.accountId, model: used.model, at: used.at, usd: used.usd },
+        tokens: { input: used.input, cacheRead: used.cacheRead, cacheWrite: used.cacheWrite, output: used.output },
+      }))
+    const charged = this.#db
+      .select({ cost: costs, model: turns.model, ...place })
+      .from(costs)
+      .innerJoin(turns, eq(costs.turnId, turns.id))
+      .innerJoin(chats, eq(turns.chatId, chats.id))
+      .innerJoin(workspaces, eq(chats.workspaceId, workspaces.id))
+      .where(and(gte(costs.at, from), lt(costs.at, to)))
+      .all()
+      .map(({ cost, model, workspaceId, projectId }) => ({
+        ...{ workspaceId, projectId, model },
+        ...{ accountId: cost.accountId, at: cost.at, usd: cost.usd },
+      }))
+    const known = this.#db.select().from(accounts).all()
+    const titles = new Map<string, string>()
+    for (const chat of this.#db.select().from(chats).orderBy(desc(chats.createdAt)).all()) {
+      titles.set(chat.workspaceId, chat.title) // the oldest chat of a task comes last and stays
+    }
+    return countUsage({
+      ...{ edges, now, tasks: titles, turns: [...byTurn.values()], decider, said, charged },
+      accounts: new Map(
+        known.map(({ id, label, family, kind }): [string, UsageAccount] => [id, { id, label, family, kind }]),
+      ),
+      projects: new Map(
+        this.#db
+          .select()
+          .from(projects)
+          .all()
+          .map(({ id, name, git }) => [id, { name, git }]),
+      ),
+      only: accountId ?? null,
+    })
   }
 
   /** What the user has allowed a task to spend with a key, in US dollars, and what it has spent with it. */

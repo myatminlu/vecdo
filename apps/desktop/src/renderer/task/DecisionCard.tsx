@@ -87,7 +87,7 @@ export function DecisionCard({
   return (
     <section className={styles.card} aria-label={decision.title}>
       <div className={styles.header}>
-        <Icon src={iconShield} size={14} />
+        <Icon src={iconShield} size={14} colour="var(--status-waiting)" />
         <span className={styles.who}>{account} asks you</span>
         <span className={styles.task}>{task}</span>
         {count > 1 && (
@@ -254,7 +254,7 @@ function OwnAnswer({ hint, onAnswer }: { hint: string; onAnswer: (answer: string
         }}
       />
       <button type="submit" className={words.trim() ? styles.ownSend : styles.ownIdle} aria-label="Send this answer">
-        <Icon src={iconArrowUp} size={14} />
+        <Icon src={iconArrowUp} size={14} colour={words.trim() ? 'var(--action-text)' : 'var(--text-main)'} />
       </button>
     </form>
   )

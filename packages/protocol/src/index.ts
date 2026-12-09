@@ -118,6 +118,15 @@ export const ArtifactName = z.string().regex(/^[a-z0-9][a-z0-9-]{0,79}$/, 'Lower
 export const ArtifactKind = z.enum(['html', 'markdown'])
 export type ArtifactKind = z.infer<typeof ArtifactKind>
 
+/** Tokens that a model read and wrote: new input, input read from the cache, input written to the cache, and output. */
+export const Tokens = z.object({
+  input: z.int().min(0),
+  cacheRead: z.int().min(0),
+  cacheWrite: z.int().min(0),
+  output: z.int().min(0),
+})
+export type Tokens = z.infer<typeof Tokens>
+
 /** A command that an agent runs in the background, with what it said it does, and since when it runs. */
 export const Job = z.object({ id: z.string(), title: z.string(), since: z.int() })
 export type Job = z.infer<typeof Job>
@@ -130,6 +139,9 @@ export const AgentEvent = z.discriminatedUnion('type', [
   z.object({ type: z.literal('tool.finished'), id: z.string(), ok: z.boolean() }),
   // What an API key was charged since the last event of this kind, in US dollars. The CLI estimates it.
   z.object({ type: z.literal('cost'), usd: z.number().positive() }),
+  // What the CLI used since the last event of this kind: its tokens, and what that would cost at API prices as the CLI
+  // estimates it, `null` when it does not say. Kept for the usage, never shown in the chat.
+  z.object({ type: z.literal('usage'), tokens: Tokens, usd: z.number().min(0).nullable() }),
   // Something the user should know, while the work goes on.
   z.object({ type: z.literal('notice'), text: z.string() }),
   // A page that an agent shows the user, like a plan or a report, kept in the notes of the project (`artifact.read`).
@@ -1079,6 +1091,85 @@ export const Storage = z.object({
 })
 export type Storage = z.infer<typeof Storage>
 
+/** Who did the work in the usage: the logins of an agent, or the API keys, which cost money. */
+export const UsageGroup = z.enum(['claude', 'codex', 'antigravity', 'echo', 'key'])
+export type UsageGroup = z.infer<typeof UsageGroup>
+
+/** The group of an account in the usage. */
+export const usageGroup = (account: Pick<Account, 'family' | 'kind'>): UsageGroup =>
+  account.kind === 'key' ? 'key' : account.family
+
+/** What agents did in a period, or in a project, a task, an account or with a model. */
+export const UsageAmount = z.object({
+  /**
+   * Seconds that agents worked, by agent or API keys: in turns, in reviews and as the Decider, without the time they
+   * waited for the user and for the checks.
+   */
+  seconds: z.partialRecord(UsageGroup, z.number().min(0)),
+  /**
+   * US dollars by agent or API keys. For the logins of an agent: what their work would cost at API prices, as their CLI
+   * estimates it, where it says. For `key`: what the keys were charged.
+   */
+  dollars: z.partialRecord(UsageGroup, z.number().min(0)),
+  /** The turns of tasks, without reviews and the Decider. */
+  turns: z.int().min(0),
+  /** As the CLIs said them, where they say them. */
+  tokens: Tokens,
+})
+export type UsageAmount = z.infer<typeof UsageAmount>
+
+/** How often and how long something ran. */
+export const UsageCount = z.object({ count: z.int().min(0), seconds: z.number().min(0) })
+
+export const UsageTask = z.object({
+  workspaceId: Id,
+  /** The title of its first chat. */
+  title: z.string(),
+  /** The accounts that worked on it, the most first. */
+  accountIds: z.array(Id),
+  amount: UsageAmount,
+})
+export type UsageTask = z.infer<typeof UsageTask>
+
+export const UsageProject = z.object({
+  projectId: Id,
+  name: z.string(),
+  git: z.boolean(),
+  amount: UsageAmount,
+  /** The most first. */
+  tasks: z.array(UsageTask),
+})
+export type UsageProject = z.infer<typeof UsageProject>
+
+/** What `usage.get` answers. Projects, accounts and models come the most first, by time and then by dollars. */
+export const Usage = z.object({
+  /** One for each column between the edges that were asked for. */
+  columns: z.array(UsageAmount),
+  /** All columns together. */
+  total: UsageAmount,
+  /** Of the total, what reviewers and the Decider did. */
+  reviews: UsageCount,
+  decider: UsageCount,
+  projects: z.array(UsageProject),
+  /** Also removed accounts, which still did the work. */
+  accounts: z.array(
+    z.object({ accountId: Id, label: z.string(), family: Family, kind: z.enum(['login', 'key']), amount: UsageAmount }),
+  ),
+  models: z.array(z.object({ family: Family, model: z.string(), amount: UsageAmount })),
+})
+export type Usage = z.infer<typeof Usage>
+
+/** What a CLI said about one limit of an account at a check. */
+export const LimitCheck = z.object({
+  at: z.int(),
+  period: LimitWindow.shape.period,
+  model: z.string().nullable(),
+  usedPercent: z.number().min(0),
+  resetsAt: z.int().nullable(),
+  minutes: z.int().positive().nullable(),
+})
+export type LimitCheck = z.infer<typeof LimitCheck>
+
 /** What `storage.clean` frees, each without losing work. */
 export const StorageClean = z.enum(['built', 'copies', 'logs', 'backups', 'unused'])
 export type StorageClean = z.infer<typeof StorageClean>
@@ -1668,6 +1759,28 @@ export const methods = {
     params: z.object({ what: StorageClean, workspaceIds: z.array(Id).optional() }),
     result: z.object({ freed: z.int() }),
   },
+  /**
+   * What agents did between the edges, which the client makes in its own time zone, like the days of a month: column i
+   * counts from edges[i] up to edges[i + 1]. A turn, a decision of the Decider, tokens and costs count in the column in
+   * which they began or were said, a review with its turn. With `accountId`, only what that account did. Reads only
+   * what Vecdo has kept, nothing is asked of a CLI.
+   */
+  'usage.get': {
+    params: z.object({
+      edges: z
+        .array(z.int().min(0))
+        .min(2)
+        .max(400)
+        .refine((edges) => edges.every((edge, index) => index === 0 || edge > (edges[index - 1] ?? 0)), 'Ascending'),
+      accountId: Id.optional(),
+    }),
+    result: Usage,
+  },
+  /**
+   * What the checks of an account said about its limits since the longest of those that run now began, oldest first,
+   * for the line of its week. A check that said the same as the one before is not kept.
+   */
+  'limits.history': { params: z.object({ accountId: Id }), result: z.array(LimitCheck) },
   /**
    * What the task has changed, also what is not committed yet. With `repository`, in its folder of that other
    * repository, like in the four requests below.

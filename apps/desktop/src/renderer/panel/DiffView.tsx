@@ -126,7 +126,7 @@ export function DiffView({
         {shown && !shown.isText && !shown.picture && (
           // A file that Vecdo does not show, like a .zip: where it is, and the way to it in Finder.
           <div className={styles.other}>
-            <Icon src={iconFile} size={26} />
+            <Icon src={iconFile} size={26} colour="var(--text-soft)" className={styles.otherIcon} />
             <p className={styles.otherName}>{lastName(path)}</p>
             {disk && <p className={styles.where}>{whereOf(disk)}</p>}
             <p className={styles.otherSaid}>Vecdo cannot show this kind of file.</p>

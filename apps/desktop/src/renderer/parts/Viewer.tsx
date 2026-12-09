@@ -159,7 +159,7 @@ export function Viewer({
   else if (kind === 'audio')
     shown = (
       <div className={styles.other}>
-        <Icon src={iconFile} size={28} />
+        <Icon src={iconFile} size={28} colour="var(--text-soft)" />
         <p className={styles.otherName}>{file.name}</p>
         {/* biome-ignore lint/a11y/useMediaCaption: a recording of the user or an agent has no captions */}
         {played && <audio className={styles.audio} src={played} controls autoPlay />}
@@ -182,7 +182,7 @@ export function Viewer({
     ].slice(0, 2)
     shown = (
       <div className={styles.other}>
-        <Icon src={iconFile} size={26} />
+        <Icon src={iconFile} size={26} colour="var(--text-soft)" className={styles.otherIcon} />
         <p className={styles.otherName}>{file.name}</p>
         {origin && <p className={styles.where}>{origin.where}</p>}
         <p className={styles.otherSaid}>
@@ -209,6 +209,8 @@ export function Viewer({
     // biome-ignore lint/a11y: a click beside the file closes it, and so does Esc
     <div
       className={styles.viewer}
+      // Dark in both themes, like a viewer of photos.
+      data-theme="dark"
       role="dialog"
       aria-modal="true"
       aria-label={file.name}
@@ -251,12 +253,12 @@ export function Viewer({
           )}
           {origin && (
             <button type="button" className={styles.reveal} title={origin.where} onClick={origin.reveal}>
-              <Icon src={iconFolderOpen} size={14} />
+              <Icon src={iconFolderOpen} size={14} colour="var(--text-main)" />
               {origin.label}
             </button>
           )}
           <button type="button" className={styles.close} aria-label="Close" onClick={onClose}>
-            <Icon src={iconClose} size={16} />
+            <Icon src={iconClose} size={16} colour="var(--text-main)" />
           </button>
         </span>
       </div>
@@ -270,10 +272,10 @@ export function Viewer({
       {files.length > 1 && (
         <>
           <button type="button" className={styles.previous} aria-label="The file before" onClick={() => go(-1)}>
-            <Icon src={iconPrevious} size={18} />
+            <Icon src={iconPrevious} size={18} colour="var(--text-main)" />
           </button>
           <button type="button" className={styles.next} aria-label="The next file" onClick={() => go(1)}>
-            <Icon src={iconNext} size={18} />
+            <Icon src={iconNext} size={18} colour="var(--text-main)" />
           </button>
           <span className={styles.dots} aria-hidden>
             {files.map((each, index) => (

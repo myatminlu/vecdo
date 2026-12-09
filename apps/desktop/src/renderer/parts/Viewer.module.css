@@ -119,13 +119,6 @@
   font-variant-numeric: tabular-nums;
 }
 
-/* The icons are grey for the window; lighter on the dark of the viewer. */
-.close img,
-.previous img,
-.next img {
-  filter: brightness(1.7);
-}
-
 .stage {
   flex: 1;
   min-height: 0;
@@ -207,9 +200,8 @@
   text-align: center;
 }
 
-.other > img {
+.otherIcon {
   margin-bottom: 4px;
-  filter: brightness(1.4);
 }
 
 .otherName {
@@ -244,10 +236,6 @@
   display: flex;
   align-items: center;
   gap: 6px;
-}
-
-.reveal img {
-  filter: brightness(1.7);
 }
 
 .quiet {
