@@ -731,6 +731,17 @@ export class Store {
     return row
   }
 
+  /** The folders of all tasks there ever were, also of those that were archived or deleted, which keep their names. */
+  workspacePaths(): Set<string> {
+    return new Set(
+      this.#db
+        .select({ path: workspaces.path })
+        .from(workspaces)
+        .all()
+        .map(({ path }) => path),
+    )
+  }
+
   /** Another repository of the project that a task may change too, with the task's folder of it. Once each. */
   addTaskRepository(id: string, added: TaskRepository): Workspace {
     const { repositories } = this.getWorkspace(id)

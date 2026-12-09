@@ -660,6 +660,13 @@ export function whenWords(at: number, now = Date.now()): string {
 }
 
 /** The automations, numbered, each with when it runs next and how its last run went. */
+/** What the runs of an automation may do, as the app says it. */
+const MODE_WORDS: Record<Automation['mode'], string> = {
+  report: 'reports',
+  ask: 'asks first',
+  code: 'changes code',
+}
+
 export function describeAutomations(
   automations: Automation[],
   projects: Project[],
@@ -672,11 +679,12 @@ export function describeAutomations(
     const account = accounts.find(({ id }) => id === automation.accountId)?.label ?? 'a removed account'
     const next = nextDue(automation.schedule, Math.max(now, automation.since))
     const run = automation.lastRun
+    const ran = run?.nothing ? 'nothing new' : run?.status === 'started' ? 'ran' : run?.status
     const last = run
-      ? `last ${whenWords(run.dueAt ?? run.createdAt, now)}: ${run.status === 'started' ? 'ran' : run.status}${run.reason ? `, ${run.reason}` : ''}`
+      ? `last ${whenWords(run.dueAt ?? run.createdAt, now)}: ${ran}${run.reason ? `, ${run.reason}` : ''}`
       : 'not run yet'
     return [
-      `${index + 1}. ${bold(automation.name)}  ${scheduleWords(automation.schedule)} · ${project} · ${account} ${automation.model}`,
+      `${index + 1}. ${bold(automation.name)}  ${scheduleWords(automation.schedule)} · ${MODE_WORDS[automation.mode]} · ${project} · ${account} ${automation.model}`,
       `   ${automation.on ? `next ${next === null ? 'never' : whenWords(next, now)}` : `off${automation.stopped ? `: ${automation.stopped}` : ''}`} · ${dim(last)}`,
     ]
   })

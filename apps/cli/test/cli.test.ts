@@ -410,7 +410,7 @@ test('automations are listed, started now and turned off from the command line',
     ...{ schedule: { days: [1, 2, 3, 4, 5], times: ['09:00'] }, accountId: account?.id ?? '', model: 'echo' },
   })
   const listed = (await vecdo('automations')).output
-  expect(listed).toContain('1. Dependency check  Every weekday at 9:00 am · shop · Parrot echo')
+  expect(listed).toContain('1. Dependency check  Every weekday at 9:00 am · asks first · shop · Parrot echo')
   expect(listed).toMatch(/next .+9:00 am · not run yet/)
   expect((await vecdo('automations', 'run', 'dependency check')).output).toMatch(
     /Dependency check runs now: vecdo watch dependency-check-/,

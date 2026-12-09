@@ -2,7 +2,6 @@ import { type Automation, type AutomationRun, scheduleWords } from '@vecdo/proto
 import { useEffect, useState } from 'react'
 import iconArrowUp from '../assets/icon-arrow-up.svg'
 import iconClock from '../assets/icon-clock.svg'
-import iconClock12 from '../assets/icon-clock-12.svg'
 import iconMore from '../assets/icon-more.svg'
 import iconEdit from '../assets/icon-square-pen.svg'
 import iconTrash from '../assets/icon-trash.svg'
@@ -12,7 +11,8 @@ import { TaskMark } from '../parts/TaskMark.tsx'
 import { useRowMenu } from '../parts/useRowMenu.tsx'
 import type { EngineData, EngineState } from '../state/engine-state.ts'
 import styles from './AutomationsPage.module.css'
-import { EXAMPLES, nextWords, type RunState, runState, runsByDay, runTime } from './plan.ts'
+import { modeName, nextWords, type RunState, runState, runsByDay, runTime } from './plan.ts'
+import { Recipes } from './Recipes.tsx'
 
 const messageOf = (error: unknown) => (error instanceof Error ? error.message : String(error))
 /** How many runs of each automation the page shows. All of them are on its own page. */
@@ -20,8 +20,9 @@ const RECENT = 20
 
 /**
  * Automations: the tasks that Vecdo starts by itself at the times the user set, as the owner approved on 2026-12-09
- * ("automations", tab 2). Each with when it runs next and how its last run went, a switch, and ··· with Run now, Edit,
- * Turn off and Delete; below them their runs by day. Without any, examples that fill in a new one.
+ * ("automations", tab 2). Each with when it runs next, what it may do and how its last run went, a switch, and ··· with
+ * Run now, Edit, Turn off and Delete; below them their runs by day, those that found nothing new quiet. Without any, the
+ * recipes of "automations-daily" (tab 2) that fill in a new one.
  */
 export function AutomationsPage({
   state,
@@ -36,8 +37,8 @@ export function AutomationsPage({
   onOpen: (workspaceId: string) => void
   /** Opens an automation, to change it and see all its runs. */
   onEdit: (id: string) => void
-  /** Makes a new one, filled in with one of the examples or empty. */
-  onNew: (example: number | null) => void
+  /** Makes a new one, filled in with one of the recipes or empty. */
+  onNew: (recipe: number | null) => void
 }) {
   const { client } = state
   const [runs, setRuns] = useState<(AutomationRun & { automation: Automation })[]>([])
@@ -139,22 +140,12 @@ export function AutomationsPage({
             </span>
             <h1 className={styles.title}>No automations yet</h1>
             <p className={styles.emptyText}>
-              Vecdo starts a task by itself at the times you choose, in a project, with the account and model you
-              choose. Each run is a new task, and asks before it pushes, merges or deploys, like every task.
+              Vecdo starts a task by itself at the times you choose, with the account and model you choose. It may only
+              report, ask before it changes something, or change code on one branch of its own.
             </p>
             <Button onClick={() => onNew(null)}>New automation</Button>
-            <div className={styles.examples}>
-              {EXAMPLES.map((example, index) => (
-                <button key={example.name} type="button" className={styles.example} onClick={() => onNew(index)}>
-                  <span className={styles.exampleWhen}>
-                    <Icon src={iconClock12} size={12} />
-                    {scheduleWords(example.schedule)}
-                  </span>
-                  <span className={styles.exampleWhat}>{example.prompt}</span>
-                </button>
-              ))}
-            </div>
-            <p className={styles.hint}>An example fills in a new automation, which you change before you create it.</p>
+            <Recipes servers={data.servers} onPick={onNew} />
+            <p className={styles.hint}>A recipe fills in a new automation, which you change before you create it.</p>
           </div>
         ) : (
           <>
@@ -173,7 +164,8 @@ export function AutomationsPage({
                       <span className={styles.rowText}>
                         <span className={styles.rowName}>{automation.name}</span>
                         <span className={styles.rowDetail}>
-                          {scheduleWords(automation.schedule)} · {projectOf(automation)?.name ?? 'Removed project'}
+                          {scheduleWords(automation.schedule)} · {projectOf(automation)?.name ?? 'Removed project'} ·{' '}
+                          {modeName(automation.mode)}
                         </span>
                       </span>
                       <span className={styles.rowSide}>
@@ -224,7 +216,7 @@ export function AutomationsPage({
                       onClick={() => workspace && onOpen(workspace.id)}
                     >
                       <RunMark state={how} />
-                      <span className={styles.what}>{run.automation.name}</span>
+                      <span className={run.nothing ? styles.whatQuiet : styles.what}>{run.automation.name}</span>
                       <span className={stateClass(how)}>{words}</span>
                       <span className={styles.branch}>{workspace?.branch ?? ''}</span>
                       <span className={styles.time}>{runTime(run)}</span>

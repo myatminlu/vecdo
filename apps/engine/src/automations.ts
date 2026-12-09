@@ -127,7 +127,8 @@ export class Automations {
     if (params.effort && known && !known.efforts.includes(params.effort)) {
       throw new RequestError('invalid', `${known.name} has no effort "${params.effort}"`)
     }
-    if (params.from && !project.git) throw new RequestError('invalid', `${project.name} has no git, so it has no branches`)
+    if (params.from && !project.git)
+      throw new RequestError('invalid', `${project.name} has no git, so it has no branches`)
     if (params.mode === 'code' && !project.git) {
       throw new RequestError(
         'invalid',

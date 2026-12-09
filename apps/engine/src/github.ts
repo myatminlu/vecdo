@@ -87,7 +87,19 @@ export class GitHub {
     branch: string,
   ): Promise<{ state: 'open' | 'merged' | 'closed'; head: string } | null> {
     const [cli = 'gh', ...first] = this.#command
-    const args = [...first, 'pr', 'list', '--head', branch, '--state', 'all', '--limit', '1', '--json', 'state,headRefOid']
+    const args = [
+      ...first,
+      'pr',
+      'list',
+      '--head',
+      branch,
+      '--state',
+      'all',
+      '--limit',
+      '1',
+      '--json',
+      'state,headRefOid',
+    ]
     try {
       const { stdout } = await exec(cli, args, {
         cwd: path,

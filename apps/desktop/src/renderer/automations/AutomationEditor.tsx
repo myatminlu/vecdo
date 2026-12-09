@@ -20,10 +20,14 @@ import { useRowMenu } from '../parts/useRowMenu.tsx'
 import { recentProjects } from '../shell/plan.ts'
 import type { EngineData, EngineState } from '../state/engine-state.ts'
 import styles from './AutomationEditor.module.css'
+import { AutomationNotes } from './AutomationNotes.tsx'
 import {
   type AutomationForm,
+  everydayOf,
   formOf,
+  MODES,
   nextWords,
+  RECIPES,
   runState,
   runsByDay,
   runTime,
@@ -42,9 +46,10 @@ const TIMES = Array.from({ length: 96 }, (_, quarter) => {
 
 /**
  * Screen "New automation", and the page of one automation, as the owner chose on 2026-12-09 (option 1 of "automations",
- * tab 3): its name, its days and times, and what each run does in the composer of a new conversation, with its account
- * and model, and below it the folder and the branch. Only logins: a key costs money with every run. Of one that exists:
- * on or off, Run now, Delete, and all its runs by day.
+ * tab 3, and "automations-daily", tab 4): its name, when it runs, what it may do, and what each run does in the composer
+ * of a new conversation, with its account and model, and below it the folder, Everyday for work without code, and the
+ * branch. Only logins: a key costs money with every run. A new one can start from a recipe. Of one that exists: on or
+ * off, Run now, Delete, the notes its runs keep, and all its runs by day.
  */
 export function AutomationEditor({
   state,
@@ -60,7 +65,7 @@ export function AutomationEditor({
   data: EngineData
   /** The automation to change, `null` for a new one. */
   id: string | null
-  /** For a new one: the example it is filled in with. */
+  /** For a new one: the recipe it is filled in with. */
   example: number | null
   onSaved: (id: string) => void
   /** Opens the task of a run. */
@@ -85,7 +90,12 @@ export function AutomationEditor({
   const timeButton = useRef<HTMLButtonElement | null>(null)
   const more = useRowMenu(200)
 
+  const everyday = everydayOf(data.projects)
   const project = data.projects.find(({ id: projectId }) => projectId === form.projectId) ?? null
+  // Everyday before Vecdo has made it: a folder without git.
+  const git = !form.everyday && (project?.git ?? false)
+  // A folder without git has no branch for code.
+  const mode = git || form.mode !== 'code' ? form.mode : 'ask'
   // Only logins run automations, never an API key (6A).
   const logins = data.accounts.filter(({ kind }) => kind === 'login')
   const choice = resolvePicked(form.picked, logins) ?? startChoice(logins, data.settings)
@@ -113,14 +123,17 @@ export function AutomationEditor({
     const prompt = form.prompt.trim()
     if (!name) return setProblem('Give it a name.')
     if (!prompt) return setProblem('Say what each run should do.')
-    if (!project) return setProblem('Choose a folder for its runs.')
+    if (!project && !form.everyday) return setProblem('Choose a folder for its runs.')
     if (!choice) return setProblem('Sign in to an account first. Automations run with logins, never with an API key.')
     setSaving(true)
     setProblem(null)
     try {
+      // Everyday is made the first time an automation goes there.
+      const place = form.everyday ? await client.request('project.everyday', { id: crypto.randomUUID() }) : project
+      if (!place) return
       const automation = await client.request('automation.save', {
-        ...{ id: id ?? newId.current, projectId: project.id, name, prompt },
-        ...{ schedule: { days: form.days, times: form.times }, from: project.git ? form.from : null },
+        ...{ id: id ?? newId.current, projectId: place.id, name, prompt, mode },
+        ...{ schedule: { days: form.days, times: form.times }, from: place.git ? form.from : null },
         ...{ accountId: choice.account.id, model: choice.model, effort: choice.effort },
       })
       setForm(null)
@@ -145,24 +158,48 @@ export function AutomationEditor({
 
   const folderSections: MenuSection[] = [
     {
+      key: 'everyday',
+      searched: true,
+      rows: [
+        {
+          key: 'everyday',
+          icon: iconFolder,
+          name: 'Everyday',
+          detail: everyday ? 'For work without code' : 'For work without code · made when you create it',
+          selected: form.everyday || (everyday !== null && everyday.id === project?.id),
+          onPick: () =>
+            setForm({
+              ...{ ...form, projectId: everyday?.id ?? null, everyday: everyday === null, from: null },
+              mode: form.mode === 'code' ? 'ask' : form.mode,
+            }),
+        },
+      ],
+    },
+    {
       key: 'recent',
       heading: 'Recent',
       searched: true,
-      rows: recentProjects(data.projects).map((other) => ({
-        key: other.id,
-        icon: other.git ? iconRepository : iconFolder,
-        name: other.name,
-        detail: other.git ? (other.branch ?? undefined) : 'No git',
-        selected: other.id === project?.id,
-        onPick: () => setForm({ ...form, projectId: other.id, from: null }),
-      })),
+      rows: recentProjects(data.projects)
+        .filter((other) => other.id !== everyday?.id)
+        .map((other) => ({
+          key: other.id,
+          icon: other.git ? iconRepository : iconFolder,
+          name: other.name,
+          detail: other.git ? (other.branch ?? undefined) : 'No git',
+          selected: !form.everyday && other.id === project?.id,
+          onPick: () =>
+            setForm({
+              ...{ ...form, projectId: other.id, everyday: false, from: null },
+              mode: other.git || form.mode !== 'code' ? form.mode : 'ask',
+            }),
+        })),
     },
   ]
   const own = (branches ?? []).filter(({ workspaceId, merged }) => workspaceId === null && !merged)
   const branchSections: MenuSection[] = [
     {
       key: 'from',
-      heading: 'Each run makes a new branch from',
+      heading: mode === 'code' ? 'Its branch starts from' : 'Each run makes a new branch from',
       searched: true,
       note: branches ? undefined : 'Looking for the branches…',
       rows: [
@@ -224,6 +261,11 @@ export function AutomationEditor({
     if (free) setForm({ ...form, times: [...form.times, free].toSorted() })
   }
   const fromLabel = form.from ?? project?.branch ?? 'the branch of the folder'
+  const placeName = form.everyday ? 'Everyday' : (project?.name ?? 'Choose a folder')
+  const branchLabel =
+    mode === 'code'
+      ? `${existing?.branch && existing.projectId === project?.id ? existing.branch : 'Its own branch'}, from ${fromLabel}`
+      : `New branch from ${fromLabel}`
 
   return (
     <div className={styles.page}>
@@ -289,6 +331,29 @@ export function AutomationEditor({
         </p>
 
         {!existing && (
+          <div className={styles.recipes}>
+            <span className={styles.recipesLabel}>Start from a recipe</span>
+            {RECIPES.flatMap((recipe, index) =>
+              recipe.schedule
+                ? [
+                    <button
+                      key={recipe.name}
+                      type="button"
+                      className={styles.recipe}
+                      onClick={() => setForm(formOf(null, index, data.projects))}
+                    >
+                      <span className={styles.glyph} style={{ color: recipe.colour }}>
+                        {recipe.glyph}
+                      </span>
+                      {recipe.name}
+                    </button>,
+                  ]
+                : [],
+            )}
+          </div>
+        )}
+
+        {!existing && (
           <label className={styles.field}>
             <span className={styles.label}>Name</span>
             <input
@@ -302,6 +367,14 @@ export function AutomationEditor({
 
         <div className={styles.field}>
           <span className={styles.label}>When</span>
+          <div className={styles.segments}>
+            <button type="button" className={styles.segment} aria-pressed>
+              On a schedule
+            </button>
+            <button type="button" className={styles.segment} aria-pressed={false} disabled>
+              When something happens · soon
+            </button>
+          </div>
           <div className={styles.when}>
             {WEEK.map(({ day, letter, name }) => (
               <button
@@ -350,6 +423,34 @@ export function AutomationEditor({
         </div>
 
         <div className={styles.field}>
+          <span className={styles.label}>What it may do</span>
+          <fieldset className={styles.modes} aria-label="What it may do">
+            {MODES.map((one) => (
+              <label
+                key={one.mode}
+                className={styles.mode}
+                title={one.mode === 'code' && !git ? 'Needs a folder with git' : undefined}
+              >
+                <input
+                  type="radio"
+                  name="automation-mode"
+                  className={styles.choice}
+                  value={one.mode}
+                  checked={mode === one.mode}
+                  disabled={one.mode === 'code' && !git}
+                  onChange={() => setForm({ ...form, mode: one.mode })}
+                />
+                <span className={styles.radio} />
+                <span className={styles.modeText}>
+                  <span className={styles.modeName}>{one.name}</span>
+                  <span className={styles.modeWhat}>{one.what}</span>
+                </span>
+              </label>
+            ))}
+          </fieldset>
+        </div>
+
+        <div className={styles.field}>
           <span className={styles.label}>What to do</span>
           <Composer
             text={form.prompt}
@@ -387,11 +488,11 @@ export function AutomationEditor({
               aria-expanded={menu === 'folders'}
               onClick={() => setMenu(menu === 'folders' ? null : 'folders')}
             >
-              <Icon src={project?.git ? iconRepository : iconFolder} />
-              <span className={styles.placeLabel}>{project?.name ?? 'Choose a folder'}</span>
+              <Icon src={git ? iconRepository : iconFolder} />
+              <span className={styles.placeLabel}>{placeName}</span>
               <Icon src={iconChevronDown} size={12} />
             </button>
-            {project?.git && (
+            {git && (
               <button
                 ref={branchButton}
                 type="button"
@@ -401,11 +502,13 @@ export function AutomationEditor({
                 onClick={openBranches}
               >
                 <Icon src={iconBranch} />
-                <span className={styles.placeLabel}>New branch from {fromLabel}</span>
+                <span className={styles.placeLabel}>{branchLabel}</span>
                 <Icon src={iconChevronDown} size={12} />
               </button>
             )}
-            {project && !project.git && <span className={styles.noGit}>No git · each run works in a copy</span>}
+            {(project || form.everyday) && !git && (
+              <span className={styles.noGit}>No git · each run works in a copy</span>
+            )}
           </div>
         </div>
 
@@ -422,6 +525,8 @@ export function AutomationEditor({
             </Button>
           </div>
         )}
+
+        {existing && <AutomationNotes client={client} automation={existing} />}
 
         {existing &&
           runsByDay(runs.map((run) => ({ ...run, automation: existing }))).map(({ day, runs: ofDay }) => (
@@ -446,7 +551,7 @@ export function AutomationEditor({
                     ) : (
                       <TaskMark status={how} colour="var(--status-running)" />
                     )}
-                    <span className={styles.what}>{runTime(run)}</span>
+                    <span className={run.nothing ? styles.whatQuiet : styles.what}>{runTime(run)}</span>
                     <span
                       className={how === 'waiting' ? styles.waiting : how === 'failed' ? styles.failed : styles.quiet}
                     >

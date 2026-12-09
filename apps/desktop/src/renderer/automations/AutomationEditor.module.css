@@ -95,6 +95,174 @@
   color: var(--text-quiet);
 }
 
+/* For a new one: recipes that fill it in. */
+.recipes {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  padding-top: 6px;
+}
+
+.recipesLabel {
+  composes: meta quiet from "../type.module.css";
+  padding-right: 2px;
+}
+
+.recipe {
+  composes: meta soft from "../type.module.css";
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  height: 26px;
+  padding: 0 10px 0 6px;
+  border: 1px solid var(--line-card);
+  border-radius: 13px;
+  background: transparent;
+}
+
+.recipe:focus-visible {
+  outline: 2px solid var(--line-focus);
+  outline-offset: 2px;
+}
+
+.recipe:hover {
+  border-color: var(--line-focus);
+}
+
+.glyph {
+  display: grid;
+  place-items: center;
+  width: 16px;
+  height: 16px;
+  border-radius: 5px;
+  background: var(--bg-control);
+  font: 600 10px / 1 var(--font-ui);
+}
+
+/* On a schedule, or when something happens, which comes with the watchers. */
+.segments {
+  display: flex;
+  align-self: flex-start;
+  gap: 2px;
+  padding: 2px;
+  border-radius: 9px;
+  background: var(--bg-control);
+}
+
+.segment {
+  composes: uiMedium quiet from "../type.module.css";
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  height: 28px;
+  padding: 0 12px;
+  border: none;
+  border-radius: 7px;
+  background: transparent;
+}
+
+.segment[aria-pressed="true"] {
+  background: var(--line-card);
+  color: var(--text-main);
+}
+
+.segment:disabled {
+  cursor: default;
+  opacity: 0.6;
+}
+
+.segment:focus-visible {
+  outline: 2px solid var(--line-focus);
+  outline-offset: 2px;
+}
+
+/* What it may do: three cards, one chosen, each a radio button. */
+.modes {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 10px;
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  border: none;
+}
+
+.mode {
+  position: relative;
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+  padding: 12px 14px;
+  border: 1px solid var(--line-card);
+  border-radius: 12px;
+  background: var(--bg-raised);
+  cursor: pointer;
+}
+
+.mode:has(input:disabled) {
+  cursor: default;
+  opacity: 0.6;
+}
+
+.mode:has(input:focus-visible) {
+  outline: 2px solid var(--line-focus);
+  outline-offset: 2px;
+}
+
+.mode:has(input:checked) {
+  border-color: var(--line-focus);
+  background: var(--bg-control);
+}
+
+.mode:hover:has(input:enabled) {
+  border-color: var(--line-focus);
+}
+
+/* The radio button itself, which the circle beside it shows. */
+.choice {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  margin: 0;
+  opacity: 0;
+  pointer-events: none;
+}
+
+.radio {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 16px;
+  height: 16px;
+  margin-top: 2px;
+  border: 1.5px solid var(--line-focus);
+  border-radius: 50%;
+}
+
+.mode:has(input:checked) .radio::after {
+  content: "";
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--text-main);
+}
+
+.modeText {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.modeName {
+  composes: uiStrong main from "../type.module.css";
+}
+
+.modeWhat {
+  composes: meta quiet from "../type.module.css";
+}
+
 /* When: the days of the week, Monday first, then the times. */
 .when {
   display: flex;
@@ -222,6 +390,44 @@
   padding-top: 14px;
 }
 
+/* Its notes: what its runs keep for each other, and what the user decided in them. */
+.notes {
+  composes: ui main from "../type.module.css";
+  min-height: 96px;
+  padding: 10px 12px;
+  border: 1px solid var(--line-card);
+  border-radius: 10px;
+  outline: none;
+  background: var(--bg-raised);
+  resize: vertical;
+}
+
+.notes:focus {
+  border-color: var(--line-focus);
+}
+
+.notes::placeholder {
+  color: var(--text-quiet);
+}
+
+.notesActions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+}
+
+.decided {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin: 0;
+  padding: 0 0 0 18px;
+}
+
+.decided li {
+  composes: meta soft from "../type.module.css";
+}
+
 /* Its runs, by day. */
 .group {
   display: flex;
@@ -269,6 +475,12 @@
 .what {
   composes: ui soft cut from "../type.module.css";
   flex: 1;
+}
+
+/* A run that found nothing new, which Vecdo put away. */
+.whatQuiet {
+  composes: what;
+  color: var(--text-quiet);
 }
 
 .waiting,

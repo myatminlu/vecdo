@@ -1,9 +1,14 @@
-import type { Automation, AutomationRun, Chat } from '@vecdo/protocol'
+import type { Automation, AutomationRun, Chat, Project } from '@vecdo/protocol'
 import { describe, expect, it } from 'vitest'
 import {
   dayWords,
+  decidedLines,
+  everydayOf,
+  formOf,
+  hasConnection,
   nextWords,
   parseTime,
+  RECIPES,
   runState,
   runsByDay,
   runTime,
@@ -16,12 +21,13 @@ const NOW = at(9, 9, 20)
 
 const automation: Automation = {
   ...{ id: crypto.randomUUID(), projectId: crypto.randomUUID(), name: 'Dependency check', prompt: 'Check.' },
-  ...{ schedule: { days: [1, 2, 3, 4, 5], times: ['09:00'] }, from: null, branch: null, repositories: [] },
+  ...{ schedule: { days: [1, 2, 3, 4, 5], times: ['09:00'] }, mode: 'ask', from: null, branch: null, repositories: [] },
   ...{ accountId: crypto.randomUUID(), model: 'opus', effort: null, on: true, stopped: null },
   ...{ since: at(1, 0), createdAt: at(1, 0), lastRun: null },
 }
 const run = (fields: Partial<AutomationRun>): AutomationRun => ({
   ...{ id: crypto.randomUUID(), automationId: automation.id, dueAt: at(9, 9), status: 'started', reason: null },
+  nothing: false,
   ...{ workspaceId: crypto.randomUUID(), chatId: crypto.randomUUID(), createdAt: at(9, 9) },
   ...fields,
 })
@@ -49,6 +55,9 @@ describe('the page of automations', () => {
     expect(runState(skipped, [])).toEqual({ state: 'skipped', words: 'Skipped: the run before still waited for you' })
     const failed = run({ status: 'failed', reason: 'Main was removed.', chatId: null })
     expect(runState(failed, [])).toEqual({ state: 'failed', words: 'Could not start: main was removed' })
+    // Its agent found nothing new, and Vecdo put its task away.
+    const quiet = run({ nothing: true })
+    expect(runState(quiet, [chatOf(quiet, 'finished')])).toEqual({ state: 'finished', words: 'Nothing new' })
   })
 
   it('shows when a run started late, because the computer slept, and a run that the user started', () => {
@@ -86,5 +95,62 @@ describe('the editor of an automation', () => {
     expect(toggleDay([1, 2, 3, 4, 5], 6)).toEqual([1, 2, 3, 4, 5, 6])
     expect(toggleDay([1, 2], 2)).toEqual([1])
     expect(toggleDay([1], 1)).toEqual([1])
+  })
+})
+
+describe('recipes and Everyday', () => {
+  const project = (fields: Partial<Project>): Project => ({
+    ...{ id: crypto.randomUUID(), name: 'shop-web', path: '/Users/me/shop-web', git: true, branch: 'main' },
+    ...{ usedAt: at(9, 8), createdAt: at(1, 0), repositories: [], hiddenAt: null, access: 'guarded' },
+    ...fields,
+  })
+  const shop = project({})
+  const notes = project({ name: 'Notes', path: '/Users/me/Notes', git: false, usedAt: at(9, 9) })
+  const everyday = project({ name: 'Everyday', path: '/Users/me/vecdo/everyday', git: false, usedAt: null })
+
+  it('fills in a new automation: one without code in Everyday, made when it is saved, one with code where git is', () => {
+    const inbox = RECIPES.findIndex(({ name }) => name === 'Inbox to zero')
+    expect(formOf(null, inbox, [shop, notes])).toMatchObject({
+      ...{ name: 'Inbox to zero', days: [1, 2, 3, 4, 5], times: ['08:00'], mode: 'ask' },
+      ...{ projectId: null, everyday: true },
+    })
+    expect(formOf(null, inbox, [shop, notes, everyday])).toMatchObject({ projectId: everyday.id, everyday: false })
+    // Notes has no git, so the one that changes code goes to the folder with git that was used last.
+    const dependencies = RECIPES.findIndex(({ name }) => name === 'Dependencies and security')
+    expect(formOf(null, dependencies, [shop, notes])).toMatchObject({ mode: 'code', projectId: shop.id })
+    expect(formOf(null, null, [shop, notes])).toMatchObject({ mode: 'ask', projectId: notes.id, everyday: false })
+  })
+
+  it('finds Everyday, and says which connections a recipe still needs', () => {
+    expect(everydayOf([shop, notes, everyday])?.id).toBe(everyday.id)
+    expect(everydayOf([shop, { ...notes, name: 'Everyday' }])).toBeNull()
+    expect(hasConnection('GitHub', [])).toBe(true)
+    expect(hasConnection('Gmail', [{ name: 'google-gmail' }])).toBe(true)
+    expect(hasConnection('Linear', [{ name: 'google-gmail' }])).toBe(false)
+    // Each one that starts when something happens waits for the watchers, and each has a prompt.
+    expect(RECIPES.filter(({ schedule }) => schedule !== null).map(({ name }) => name)).toEqual([
+      'Inbox to zero',
+      'Morning brief',
+      'Dependencies and security',
+      'Weekly release notes',
+      'Triage new issues',
+    ])
+    for (const recipe of RECIPES) expect(recipe.prompt.length).toBeGreaterThan(20)
+  })
+
+  it('shows what the user decided in the runs, the newest first', () => {
+    const page = [
+      '# What the user has decided',
+      '',
+      'Newest last. The newer one counts when two contradict each other.',
+      '',
+      '- Dec 9, 09:12, Inbox to zero dec 9: **Which mail is a bug?** Only reports',
+      '- Dec 10, 08:03, Inbox to zero dec 10: **Reply to Ko Aung?** Not yet',
+    ].join('\n')
+    expect(decidedLines(page)).toEqual([
+      'Dec 10, 08:03, Inbox to zero dec 10: Reply to Ko Aung? Not yet',
+      'Dec 9, 09:12, Inbox to zero dec 9: Which mail is a bug? Only reports',
+    ])
+    expect(decidedLines('# What the user has decided\n\nNothing yet.')).toEqual([])
   })
 })

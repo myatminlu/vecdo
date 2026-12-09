@@ -807,7 +807,9 @@ export class Workspaces {
       if (!part.branch.startsWith('vecdo/') || part.branch.startsWith(AUTOMATION_BRANCHES)) continue
       await this.#alone(part.queue, async () => {
         const source = this.#sourceOf(part)
-        const head = await git(source, 'rev-parse', '--verify', '--quiet', `refs/heads/${part.branch}`).catch(() => null)
+        const head = await git(source, 'rev-parse', '--verify', '--quiet', `refs/heads/${part.branch}`).catch(
+          () => null,
+        )
         if (head === null || head !== part.base || this.#isShared(part, source)) return
         // Git refuses while a folder has it checked out.
         const gone = await git(source, 'branch', '-D', part.branch).then(
@@ -1228,12 +1230,14 @@ export class Workspaces {
     const folder = join(this.#root, slug(project.name, 'project'))
     await mkdir(folder, { recursive: true })
     const taken = new Set((await git(source, 'branch', '--format=%(refname:short)')).split('\n'))
+    // An archived or deleted task keeps the name of its folder, also when the folder and its branch are gone.
+    const known = this.#store.workspacePaths()
     const short = slug(name, 'task')
     for (let n = 1; ; n++) {
       const unique = n === 1 ? short : `${short}-${n}`
       const own = `vecdo/${unique}`
       const path = join(realpathSync(folder), unique)
-      if (existsSync(path) || (!branch && taken.has(own))) continue
+      if (existsSync(path) || known.has(path) || (!branch && taken.has(own))) continue
       if (branch) await git(source, 'worktree', 'add', '--quiet', path, branch)
       // Without an upstream, also when it starts from origin: the task's branch is its own, and a push never goes to main.
       else await git(source, 'worktree', 'add', '--quiet', '--no-track', '-b', own, path, start)

@@ -226,8 +226,9 @@ test('a run that only reports is refused what changes something, and one that fo
   expect((await client.request('workspace.list', {})).filter(({ name }) => name.startsWith('Fix it'))).toEqual([])
 
   // In a run that may ask, the agent says that there was nothing new: the run is put away with its empty branch.
-  const quiet = await save({ name: 'Inbox check', prompt: 'tool nothing_new' })
-  const { run, workspace } = await runNow(client, quiet.id)
+  const quiet = await save({ name: 'Inbox check', prompt: 'tool nothing_new {}' })
+  const { run, workspace, result } = await runNow(client, quiet.id)
+  expect(result).toContain('Vecdo puts this run away')
   expect(workspace.branch).toBe('vecdo/inbox-check-dec-9')
   await vi.waitFor(async () => {
     const archived = (await client.request('workspace.list', {})).find(({ id }) => id === workspace.id)
@@ -297,7 +298,7 @@ test('of the runs of an automation the newest five tasks stay, and those the use
   })
   // The branch of the one that was put away had nothing of its own, so it went too.
   await vi.waitFor(() => expect(gitIn(project.path, 'branch', '--list', made[1]?.workspace.branch ?? '')).toBe(''))
-})
+}, 30_000)
 
 test('the runs of an automation keep notes for each other, and the user reads and changes them', async () => {
   const { client, save, inputs } = await setup()

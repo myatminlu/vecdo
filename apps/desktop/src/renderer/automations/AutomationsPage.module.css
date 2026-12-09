@@ -19,11 +19,11 @@
   animation: vecdo-fade var(--motion-fast) ease-out;
 }
 
-/* Without automations, the examples sit in the middle of the panel. */
+/* Without automations, the recipes sit in the middle of the panel, and scroll from the top when it is too low. */
 .emptyContent {
   composes: content;
   flex: 1;
-  justify-content: center;
+  justify-content: safe center;
 }
 
 .top {
@@ -239,6 +239,12 @@
   flex: 1;
 }
 
+/* A run that found nothing new, which Vecdo put away. */
+.whatQuiet {
+  composes: what;
+  color: var(--text-quiet);
+}
+
 .quiet,
 .waiting,
 .running,
@@ -293,7 +299,7 @@
   align-items: center;
   gap: 14px;
   margin: 0 auto;
-  width: 620px;
+  width: 740px;
   max-width: 100%;
   text-align: center;
 }
@@ -310,46 +316,6 @@
 
 .emptyText {
   composes: reading quiet from "../type.module.css";
-}
-
-.examples {
-  display: grid;
-  grid-template-columns: repeat(3, 1fr);
-  gap: 10px;
-  width: 100%;
-  margin-top: 6px;
-}
-
-.example {
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-  padding: 12px 14px;
-  border: 1px solid var(--line-card);
-  border-radius: 12px;
-  background: var(--bg-raised);
-  text-align: left;
-  transition: border-color var(--motion-fast) ease;
-}
-
-.example:hover {
-  border-color: var(--line-focus);
-}
-
-.example:focus-visible {
-  outline: 2px solid var(--line-focus);
-  outline-offset: 2px;
-}
-
-.exampleWhen {
-  composes: meta quiet from "../type.module.css";
-  display: flex;
-  align-items: center;
-  gap: 6px;
-}
-
-.exampleWhat {
-  composes: ui soft from "../type.module.css";
 }
 
 .hint {

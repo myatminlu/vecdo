@@ -1,8 +1,9 @@
 {
   "version": "7",
   "dialect": "sqlite",
-  "id": "6b976b63-1f36-48f9-8bfe-0c8e6f3dfe80",
+  "id": "ff2e50bd-5519-4a8a-8f0b-18750d31f238",
   "prevIds": [
+    "9fe99738-2210-4f31-bdc2-29d4136ab69d",
     "b2723818-0d2e-4496-a928-0a738b9fbad8"
   ],
   "ddl": [
@@ -613,6 +614,16 @@
       "notNull": false,
       "autoincrement": false,
       "default": null,
+      "generated": null,
+      "entityType": "columns"
+    },
+    {
+      "table": "chat",
+      "name": "read_seq",
+      "type": "integer",
+      "notNull": true,
+      "autoincrement": false,
+      "default": "0",
       "generated": null,
       "entityType": "columns"
     },
