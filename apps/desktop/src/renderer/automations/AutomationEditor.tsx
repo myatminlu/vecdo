@@ -325,7 +325,12 @@ export function AutomationEditor({
         return {
           key: service.name,
           name: service.name,
-          detail: serverId ? undefined : 'Add it in Settings › MCP and skills',
+          disabled: service.soon,
+          detail: service.soon
+            ? 'Comes with the next update'
+            : serverId
+              ? undefined
+              : 'Add it in Settings › MCP and skills',
           selected: form.trigger.kind === 'service' && service.events.includes(form.trigger.event),
           onPick: () => setForm({ ...form, trigger: { kind: 'service', serverId, event, where: null } }),
         }
