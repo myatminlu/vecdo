@@ -1,4 +1,4 @@
-import type { AutomationTrigger, GithubEvent } from './index.ts'
+import type { AutomationTrigger, GithubEvent, ServiceEvent } from './index.ts'
 
 // The times of an automation: days of the week and times of the day, in the time of the computer that runs the engine,
 // as the owner decided on 2026-12-09, and since their second answer (1B) also what happens that starts one instead. Plain
@@ -110,6 +110,17 @@ export const GITHUB_EVENT_WORDS: Record<GithubEvent, string> = {
  */
 export function triggerWords(trigger: AutomationTrigger, schedule: ScheduleTimes): string {
   if (trigger.kind === 'schedule') return scheduleWords(schedule)
+  if (trigger.kind === 'service') {
+    const { event, where } = trigger
+    if (event === 'linearLabeled') return `When an issue of Linear gets the label "${where ?? ''}"`
+    const places: Partial<Record<ServiceEvent, string>> = {
+      sentryNewIssue: ' in',
+      linearAssigned: ' in the team',
+      gmailNewMail: ' that matches',
+    }
+    const place = where ? places[event] : undefined
+    return `When ${SERVICE_EVENT_WORDS[event]}${place ? `${place} ${where}` : ''}`
+  }
   if (trigger.kind === 'folder') {
     const name = trigger.path?.split(/[/\\]/).filter(Boolean).at(-1)
     return `When files change in ${name ?? 'its folder'}`
@@ -117,4 +128,22 @@ export function triggerWords(trigger: AutomationTrigger, schedule: ScheduleTimes
   if (trigger.event === 'checkFailed') return `When a check fails on ${trigger.branch ?? 'the main branch'} in GitHub`
   if (trigger.event === 'issueLabeled') return `When an issue gets the label "${trigger.label ?? ''}" in GitHub`
   return `When ${GITHUB_EVENT_WORDS[trigger.event]} in GitHub`
+}
+
+/** What happens in a service, in the words of the editor and the lists: "When …". */
+export const SERVICE_EVENT_WORDS: Record<ServiceEvent, string> = {
+  sentryNewIssue: 'Sentry has a new error',
+  linearAssigned: 'an issue of Linear is assigned to me',
+  linearLabeled: 'an issue of Linear gets a label',
+  gmailNewMail: 'new mail comes in Gmail',
+  calendarSoon: 'an event of my calendar starts in 30 minutes',
+}
+
+/** The service of an event, and the words a user knows its MCP server by. */
+export const SERVICE_OF: Record<ServiceEvent, 'Sentry' | 'Linear' | 'Gmail' | 'Google Calendar'> = {
+  sentryNewIssue: 'Sentry',
+  linearAssigned: 'Linear',
+  linearLabeled: 'Linear',
+  gmailNewMail: 'Gmail',
+  calendarSoon: 'Google Calendar',
 }

@@ -1,13 +1,15 @@
-import { AGENT_NAMES, type Family } from '@vecdo/protocol'
+import { type Account, AGENT_NAMES, type Family, type McpServer } from '@vecdo/protocol'
 import { useEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import choiceAntigravity from '../assets/choice-antigravity.svg'
 import choiceClaude from '../assets/choice-claude.svg'
 import choiceCodex from '../assets/choice-codex.svg'
 import choiceKey from '../assets/choice-key.svg'
-import { Button, Icon, logoColour, Tile } from '../parts/parts.tsx'
+import iconDone from '../assets/icon-done-12.svg'
+import { Button, Dot, Icon, logoColour, Tile } from '../parts/parts.tsx'
 import type { EngineState } from '../state/engine-state.ts'
 import styles from './AddAccount.module.css'
+import { signInsToOffer } from './plan.ts'
 
 const messageOf = (error: unknown) => (error instanceof Error ? error.message : String(error))
 
@@ -23,9 +25,13 @@ const CHOICES: { kind: Kind; name: string; logo: string; size: number }[] = [
 /** Only Claude takes API keys. */
 const familyOf = (kind: Kind): Family => (kind === 'key' ? 'claude' : kind)
 
+/** The name of a server at the start of a sentence, like "Figma". */
+const capital = (name: string) => name.charAt(0).toUpperCase() + name.slice(1)
+
 /**
  * Screen "5 Add account": the agent, the name, and the sign-in page of the CLI in the browser. Vecdo never sees the
- * password. An API key goes to the engine, which keeps it in the keychain of this computer, never in a file.
+ * password. An API key goes to the engine, which keeps it in the keychain of this computer, never in a file. A new login
+ * is offered the sign-in to servers like Figma as well, which each login does by itself.
  */
 export function AddAccount({
   state,
@@ -47,12 +53,14 @@ export function AddAccount({
   // Made once, so that pressing again after a failed sign-in adds nothing twice.
   const id = useRef(crypto.randomUUID())
   const label = name.trim()
+  /** The new login, signed in, and the servers like Figma that it can sign in to now as well. */
+  const [added, setAdded] = useState<{ account: Account; servers: McpServer[] } | null>(null)
 
   useEffect(() => {
-    const onEscape = (event: KeyboardEvent) => event.key === 'Escape' && !busy && onClose()
+    const onEscape = (event: KeyboardEvent) => event.key === 'Escape' && !busy && !added && onClose()
     document.addEventListener('keydown', onEscape)
     return () => document.removeEventListener('keydown', onEscape)
-  }, [busy, onClose])
+  }, [busy, added, onClose])
 
   const pick = (next: Kind) => {
     if (busy) return
@@ -78,6 +86,8 @@ export function AddAccount({
         setBusy('Waiting for the sign-in in your browser…')
         const account = await client.request('account.add', { id: id.current, family: familyOf(kind), label })
         if (!account.info?.signedIn) await client.request('account.login', { id: account.id })
+        const servers = signInsToOffer(await client.request('mcp.list', {}), account.id)
+        if (servers.length > 0) return setAdded({ account, servers })
       }
       onClose()
     } catch (error) {
@@ -88,6 +98,13 @@ export function AddAccount({
   }
 
   const agent = AGENT_NAMES[familyOf(kind)]
+  if (added)
+    return createPortal(
+      <div className={styles.dim} data-dim>
+        <SignInsOffer state={state} account={added.account} servers={added.servers} onClose={onClose} />
+      </div>,
+      document.body,
+    )
   return createPortal(
     <div className={styles.dim} data-dim>
       <div className={styles.dialog} data-dialog role="dialog" aria-modal aria-label="Add an account">
@@ -176,5 +193,106 @@ export function AddAccount({
       </div>
     </div>,
     document.body,
+  )
+}
+
+/**
+ * After a new login signed in: the sign-in to servers like Figma, which let only certain apps sign in, so that each login
+ * signs in to them by itself. One after the other, each in the browser by its CLI; Vecdo only waits for it.
+ */
+function SignInsOffer({
+  state,
+  account,
+  servers,
+  onClose,
+}: {
+  state: EngineState
+  account: Account
+  servers: McpServer[]
+  onClose: () => void
+}) {
+  const { client } = state
+  const [index, setIndex] = useState(0)
+  const [signing, setSigning] = useState(false)
+  const [problem, setProblem] = useState<string | null>(null)
+  const server = servers[index]
+  const agent = AGENT_NAMES[account.family]
+  const next = () => {
+    setProblem(null)
+    if (index + 1 < servers.length) setIndex(index + 1)
+    else onClose()
+  }
+  const stop = () => server && void client.request('mcp.stopLogin', { id: server.id, all: true })
+
+  useEffect(() => {
+    const onEscape = (event: KeyboardEvent) => {
+      if (event.key !== 'Escape') return
+      if (signing) stop()
+      else onClose()
+    }
+    document.addEventListener('keydown', onEscape)
+    return () => document.removeEventListener('keydown', onEscape)
+  })
+
+  if (!server) return null
+  const name = capital(server.name)
+  const signIn = async () => {
+    setSigning(true)
+    setProblem(null)
+    try {
+      const after = await client.request('mcp.login', { id: server.id, accountId: account.id })
+      const login = after.logins.find(({ accountId }) => accountId === account.id)
+      if (login?.state === 'signedIn') return next()
+      setProblem(`${account.label} did not sign in to ${name}. You can do it later in Settings › MCP and skills.`)
+    } catch (error) {
+      setProblem(messageOf(error))
+    } finally {
+      setSigning(false)
+    }
+  }
+  return (
+    <div className={styles.dialog} data-dialog role="dialog" aria-modal aria-label={`Sign in to ${name}`}>
+      <h2 className={styles.title}>Add an account</h2>
+      <p className={styles.signedIn}>
+        <Icon src={iconDone} size={12} />
+        <Tile name={account.label} family={account.family} />
+        <span>
+          <strong className={styles.strong}>{account.label}</strong> is signed in to {agent}.
+        </span>
+      </p>
+      <div className={styles.offer}>
+        <span className={styles.offerName}>{server.name}</span>
+        <p className={styles.how}>
+          {name} lets each login sign in by itself, so {account.label} has not signed in to it yet. Sign in now, so that
+          its tasks can use {name} without asking you later. Your browser opens {name}: choose Allow access.
+        </p>
+        {signing && (
+          <p className={styles.waiting}>
+            <Dot colour="var(--status-running)" size={7} />
+            Your browser shows {name} for {account.label}
+          </p>
+        )}
+      </div>
+      {problem && <p className={styles.problem}>{problem}</p>}
+      <div className={styles.buttons}>
+        <p className={styles.note}>
+          {signing
+            ? `The sign-in stays in ${agent}. Vecdo only waits for it.`
+            : 'Or later in Settings › MCP and skills.'}
+        </p>
+        {signing ? (
+          <Button look="secondary" onClick={stop}>
+            Stop
+          </Button>
+        ) : (
+          <>
+            <Button look="ghost" onClick={next}>
+              Later
+            </Button>
+            <Button onClick={() => void signIn()}>Sign in to {name}</Button>
+          </>
+        )}
+      </div>
+    </div>
   )
 }

@@ -1033,6 +1033,18 @@ async function addAccount(client: EngineClient, [agent, label]: string[]): Promi
   const { info } = await client.request('account.check', { id: account.id })
   if (info?.signedIn) console.log(`Added ${account.family} ${label}, signed in${as(info.email)}.`)
   else await signIn(client, account)
+  await offerSignIns(client, account)
+}
+
+/** Servers like Figma, which each login signs in to by itself: a new login has not yet, and its CLI can. */
+async function offerSignIns(client: EngineClient, account: Account): Promise<void> {
+  const servers = (await client.request('mcp.list', {})).filter(
+    ({ status, logins }) =>
+      status === 'direct' &&
+      logins.some(({ accountId, state }) => accountId === account.id && (state === 'unknown' || state === 'signedOut')),
+  )
+  for (const { name } of servers)
+    console.log(dim(`${account.label} has not signed in to ${name} yet: vecdo mcp login ${name} signs it in.`))
 }
 
 async function addKey(client: EngineClient, family: Family, label: string): Promise<void> {
