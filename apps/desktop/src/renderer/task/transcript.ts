@@ -4,6 +4,7 @@ import {
   type Attachment,
   type ChatEvent,
   goesOnAt,
+  type Job,
   type SharedFolder,
   type ToolKind,
 } from '@vecdo/protocol'
@@ -67,8 +68,11 @@ export type Block =
   | { type: 'activity'; key: string; tools: ToolStep[]; checks: CheckStep[]; review: ReviewStep | null }
   /** A question or a permission that is answered, with the answer of the user or of the Decider. */
   | { type: 'answer'; key: string; decisionId: string; question: string; answer: string; at: number }
-  /** How long a turn worked, after it finished. */
-  | { type: 'worked'; key: string; ms: number }
+  /**
+   * How long a turn worked, after it finished. `review`: what became of what a review of the turn found, `fixed` when a
+   * later review found nothing more, `open` when the last review still found problems.
+   */
+  | { type: 'worked'; key: string; ms: number; review?: 'fixed' | 'open' }
   /** A page that the agent showed, which opens beside the chat. */
   | { type: 'artifact'; key: string; name: string; title: string; kind: ArtifactKind }
   /** A file that the agent showed, like a screenshot of the app it tested, a video or a PDF. */
@@ -84,8 +88,8 @@ export type Block =
       note:
         | { kind: 'switched'; from: string; to: string; at: number }
         | { kind: 'notice'; text: string }
-        | { kind: 'failed'; reason: string; message: string }
-        | { kind: 'stopped'; by: 'user' | 'engine' }
+        | { kind: 'failed'; reason: string; message: string; ms?: number }
+        | { kind: 'stopped'; by: 'user' | 'engine'; ms?: number }
         | { kind: 'undone' }
     }
 
@@ -109,6 +113,9 @@ export function transcript(events: ChatEvent[]): Block[] {
   const note = (key: string, value: Extract<Block, { type: 'note' }>['note']) =>
     blocks.push({ type: 'note', key, note: value })
   let startedAt = 0
+  /** Whether each review of the running turn found nothing. */
+  let reviews: boolean[] = []
+  const worked = (at: number) => (startedAt ? { ms: at - startedAt } : {})
   /** Messages of the running turn that its agent has not taken in yet. */
   let waiting: Added[] = []
   const ended = () => {
@@ -121,6 +128,7 @@ export function transcript(events: ChatEvent[]): Block[] {
     switch (event.type) {
       case 'turn.started':
         startedAt = at
+        reviews = []
         blocks.push({
           ...{ type: 'user', key, text: event.text, about: event.about ?? null, at },
           ...(event.byDecider ? { byDecider: true } : {}),
@@ -141,10 +149,13 @@ export function transcript(events: ChatEvent[]): Block[] {
         waiting = waiting.filter((each) => each !== added)
         break
       }
-      case 'turn.finished':
+      case 'turn.finished': {
         ended()
-        if (startedAt) blocks.push({ type: 'worked', key, ms: at - startedAt })
+        const review =
+          reviews.length === 0 ? null : reviews.at(-1) ? (reviews.includes(false) ? 'fixed' : null) : 'open'
+        if (startedAt) blocks.push({ type: 'worked', key, ms: at - startedAt, ...(review ? { review } : {}) })
         break
+      }
       case 'text.delta': {
         const block = last()
         if (block?.type === 'text') block.text += event.text
@@ -177,6 +188,7 @@ export function transcript(events: ChatEvent[]): Block[] {
         activity(key).review = { accountId: event.accountId, ok: null, findings: '' }
         break
       case 'review.finished': {
+        reviews.push(event.ok)
         const block = activity(key)
         block.review = { accountId: block.review?.accountId ?? '', ok: event.ok, findings: event.findings }
         break
@@ -207,11 +219,11 @@ export function transcript(events: ChatEvent[]): Block[] {
         break
       case 'turn.failed':
         ended()
-        note(key, { kind: 'failed', reason: event.reason, message: event.message })
+        note(key, { kind: 'failed', reason: event.reason, message: event.message, ...worked(at) })
         break
       case 'turn.stopped':
         ended()
-        note(key, { kind: 'stopped', by: event.by })
+        note(key, { kind: 'stopped', by: event.by, ...worked(at) })
         break
       case 'turn.undone':
         note(key, { kind: 'undone' })
@@ -222,6 +234,25 @@ export function transcript(events: ChatEvent[]): Block[] {
     }
   }
   return blocks
+}
+
+/**
+ * What the agent of the running turn runs in the background, and whether the turn waits for it because the agent has
+ * ended its answer. `null` when the last turn has ended or runs nothing in the background.
+ */
+export function jobsOf(events: ChatEvent[]): { jobs: Job[]; waiting: boolean } | null {
+  let jobs: { jobs: Job[]; waiting: boolean } | null = null
+  for (const { event } of events) {
+    if (event.type === 'jobs')
+      jobs = event.jobs.length > 0 || event.waiting ? { jobs: event.jobs, waiting: event.waiting } : null
+    else if (['turn.started', 'turn.finished', 'turn.failed', 'turn.stopped'].includes(event.type)) jobs = null
+  }
+  return jobs
+}
+
+/** The number of problems that a review found: its points, at least one. */
+export function problemsIn(findings: string): number {
+  return Math.max(1, findings.split('\n').filter((line) => /^\s*([-*•]|\d+[.)])\s/.test(line)).length)
 }
 
 function findLast<T>(items: T[], test: (item: T) => boolean): T | undefined {
@@ -283,7 +314,7 @@ export function activityLine(
     sentences.push(
       review.ok === null
         ? `${who} reviews the changes`
-        : `${who} reviewed the changes${review.ok ? '' : ' and found problems'}`,
+        : `${who} reviewed the changes${review.ok ? '' : ` and found ${plural(problemsIn(review.findings), 'problem')}`}`,
     )
   }
   const line = sentences.filter(Boolean).join(', then ')

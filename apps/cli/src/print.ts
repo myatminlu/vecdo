@@ -33,6 +33,7 @@ import {
   shownSoFar,
   type TurnEvent,
   type Workspace,
+  waitingFor,
 } from '@vecdo/protocol'
 import { readAnswer } from './answer.ts'
 import { STATUS_COLOURS, statusText, trueColour } from './status.ts'
@@ -486,6 +487,9 @@ export class Transcript {
         break
       case 'notice':
         this.#line(dim(event.text))
+        break
+      case 'jobs':
+        if (event.waiting && event.jobs.length > 0) this.#line(dim(waitingFor(event.jobs)))
         break
       case 'turn.waits':
         this.#line(warn(goesOnAt(event.until)))

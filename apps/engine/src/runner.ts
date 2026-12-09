@@ -126,6 +126,8 @@ const UNUSABLE = new Set<Failure['reason']>(['limit', 'auth', 'model_unavailable
 
 /** An agent that says nothing for this long hangs. Running commands and open questions do not count. */
 const SILENCE_MS = 10 * 60_000
+/** What the silence counts while the agent waits for its jobs in the background. */
+const JOBS = 'jobs in the background'
 const RESTARTS = 2
 /** Tries of the agent to make the checks pass, before the user is asked. */
 const FIXES = 3
@@ -667,7 +669,8 @@ export class Runner {
   #learn(turn: Turn, workspaceId: string): void {
     try {
       const { facts, isFull } = this.#context.learn(workspaceId)
-      if (facts.length) this.#notice(turn, `Remembered for this project:\n- ${facts.join('\n- ')}`)
+      const things = facts.length === 1 ? 'one thing' : `${facts.length} things`
+      if (facts.length) this.#notice(turn, `Remembered ${things} for this project:\n- ${facts.join('\n- ')}`)
       if (isFull) this.#notice(turn, 'The memory of this project is full. Shorten it, so that more can be remembered.')
     } catch (error) {
       this.#notice(turn, `Nothing could be added to the memory of this project: ${(error as Error).message}`)
@@ -866,7 +869,7 @@ export class Runner {
     const { ok, findings } = readReview(result.text)
     this.#store.append(turn, { type: 'review.finished', ok, findings })
     if (ok) return finished
-    this.#notice(turn, 'The review found problems, so the agent looks at them.')
+    this.#notice(turn, 'The agent works on what the review found.')
     const session = this.#store.findSession(turn.chatId, worker.family) ?? null
     const fix = { account: worker, session, text: reviewFound(findings), attachments: [] }
     const end = await this.#agents(turn, running, { ...input, ...fix })
@@ -1178,6 +1181,11 @@ export class Runner {
         }
         if (event.type === 'tool.started' && (event.kind === 'command' || event.kind === 'other')) busy.add(event.id)
         if (event.type === 'tool.finished') busy.delete(event.id)
+        // An agent that waits for its jobs in the background is quiet until one ends, which may take hours.
+        if (event.type === 'jobs') {
+          if (event.waiting && event.jobs.length > 0) busy.add(JOBS)
+          else busy.delete(JOBS)
+        }
         if (!['session.started', 'notice', 'cost', 'context.updated', 'message.read'].includes(event.type))
           worked = true
         this.#store.append(turn, event)
