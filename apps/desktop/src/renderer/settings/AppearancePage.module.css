@@ -154,10 +154,11 @@
   background: var(--text-main);
 }
 
+/* A selected row: the grey of the controls, like in the sidebar itself. */
 .sideSelected {
   height: 9px;
   border-radius: 3px;
-  background: var(--brand-ember-tint);
+  background: var(--bg-control);
 }
 
 .sideRow,
