@@ -18,6 +18,7 @@ export type SettingsPage =
   | 'general'
   | 'notifications'
   | 'storage'
+  | 'usage'
   | 'shortcuts'
   | 'agents'
   | 'instructions'

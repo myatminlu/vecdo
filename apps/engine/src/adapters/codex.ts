@@ -8,6 +8,7 @@ import {
   type AgentEvent,
   efforts,
   type LimitWindow,
+  type Tokens,
   type ToolKind,
 } from '@vecdo/protocol'
 import {
@@ -42,6 +43,8 @@ interface Options {
 
 const STOP_GRACE_MS = 5_000
 const CHECK_TIMEOUT_MS = 20_000
+/** How long the end of a run waits for what Codex estimates the conversation has cost. */
+const USAGE_READ_MS = 3_000
 const TOKEN_VARIABLE = 'VECDO_HUB_TOKEN'
 const THREADS = 2_000
 const TITLE_LENGTH = 100
@@ -294,6 +297,10 @@ async function* follow(
   const sessionId = input.session ? bringSession(input.session, input.account) : null
   const server = start()
   const parse = codexParser(input.cwd)
+  const tokens = new CodexTokens()
+  /** What the conversation had cost before this run, as Codex estimates it. A new one has cost nothing. */
+  let before: Promise<number | null> = Promise.resolve(sessionId ? null : 0)
+  let threadId: string | null = null
   const events: AgentEvent[] = []
   let wake = () => {}
   const push = (more: AgentEvent[]) => {
@@ -306,6 +313,7 @@ async function* follow(
   const listening = server
     .listen((line, message) => {
       if (!message.method?.endsWith('/delta')) input.log(line) // the full text follows in one piece
+      tokens.read(message)
       if (thread?.handle(message) !== 'goes on') push(parse(message))
     })
     .finally(() => {
@@ -335,6 +343,8 @@ async function* follow(
       : await server.call('thread/start', options)
     if (input.session && !sessionId) push([{ type: 'notice', text: CONVERSATION_LOST }])
     thread = new Thread(server, answer.thread.id, input, (event) => push([event]))
+    threadId = answer.thread.id
+    if (sessionId) before = threadDollars(server, answer.thread.id)
     onThread(thread)
     const pictures = input.attachments.filter(({ mediaType }) => PICTURES.has(mediaType)).map(({ path }) => path)
     await thread.say(sessionId ? input.text : input.withoutConversation + input.text, pictures)
@@ -348,6 +358,11 @@ async function* follow(
   for (;;) {
     const event = events.shift()
     if (event?.type === 'turn.finished' || event?.type === 'turn.failed') {
+      // What this run used, while Codex still answers.
+      const after = threadId ? await threadDollars(server, threadId) : null
+      const start = await before
+      const usd = after !== null && start !== null ? Math.max(0, after - start) : null
+      if (tokens.any || usd !== null) yield { type: 'usage', tokens: tokens.used, usd }
       await server.process.finish()
       await listening
       yield event
@@ -357,6 +372,71 @@ async function* follow(
     else if (ended) throw problem ?? new Error(server.process.stderr.trim() || 'Codex ended without a result')
     else await new Promise<void>((resolve) => (wake = resolve))
   }
+}
+
+/**
+ * The tokens of the requests of a run. Codex says them for each request, `last`, and for the whole conversation, `total`,
+ * of which only what was added counts, so that a request it says twice counts once. Its input includes what came from
+ * the cache.
+ */
+export class CodexTokens {
+  #used: Tokens = { input: 0, cacheRead: 0, cacheWrite: 0, output: 0 }
+  #total: Tokens | null = null
+
+  read({ method, params }: Json): void {
+    if (method !== 'thread/tokenUsage/updated') return
+    const total = tokensIn(params?.tokenUsage?.total)
+    const last = tokensIn(params?.tokenUsage?.last)
+    const added = total && this.#total ? minus(total, this.#total) : last
+    if (total) this.#total = total
+    if (!added) return
+    this.#used = {
+      input: this.#used.input + added.input,
+      cacheRead: this.#used.cacheRead + added.cacheRead,
+      cacheWrite: this.#used.cacheWrite + added.cacheWrite,
+      output: this.#used.output + added.output,
+    }
+  }
+
+  get used(): Tokens {
+    return { ...this.#used }
+  }
+
+  get any(): boolean {
+    return this.#used.input + this.#used.cacheRead + this.#used.cacheWrite + this.#used.output > 0
+  }
+}
+
+/** The tokens of one of Codex's counts, `null` when they are no numbers, like after a change of its format. */
+function tokensIn(breakdown: Json): Tokens | null {
+  const count = (value: unknown) => (Number.isSafeInteger(value) && (value as number) >= 0 ? (value as number) : null)
+  const input = count(breakdown?.inputTokens)
+  const output = count(breakdown?.outputTokens)
+  if (input === null || output === null) return null
+  const cacheRead = Math.min(input, count(breakdown?.cachedInputTokens) ?? 0)
+  const cacheWrite = Math.min(input - cacheRead, count(breakdown?.cacheWriteInputTokens) ?? 0)
+  return { input: input - cacheRead - cacheWrite, cacheRead, cacheWrite, output }
+}
+
+const minus = (a: Tokens, b: Tokens): Tokens => ({
+  input: Math.max(0, a.input - b.input),
+  cacheRead: Math.max(0, a.cacheRead - b.cacheRead),
+  cacheWrite: Math.max(0, a.cacheWrite - b.cacheWrite),
+  output: Math.max(0, a.output - b.output),
+})
+
+/**
+ * What the conversation has cost so far, as Codex estimates it, in US dollars: its own dollars when it knows them, else
+ * its estimate. `null` when it does not say in time, like for a login whose billing it cannot read.
+ */
+async function threadDollars(server: AppServer, threadId: string): Promise<number | null> {
+  const answer: Json = await Promise.race([
+    server.call('account/usage/read', { threadId }).catch(() => null),
+    new Promise((resolve) => setTimeout(resolve, USAGE_READ_MS).unref()).then(() => null),
+  ])
+  const usage = answer?.threadUsage
+  const micros = usage?.nativeUsageUsdMicros ?? usage?.estimatedUsageUsdMicros
+  return typeof micros === 'number' && Number.isFinite(micros) && micros >= 0 ? micros / 1_000_000 : null
 }
 
 /**

@@ -176,6 +176,7 @@ export const turns = sqliteTable(
   },
   (t) => [
     index('turn_chat').on(t.chatId),
+    index('turn_created').on(t.createdAt),
     // Two turns at once would write to the same agent session.
     uniqueIndex('turn_one_running_per_chat').on(t.chatId).where(sql`${t.status} = 'running'`),
   ],
@@ -195,6 +196,53 @@ export const costs = sqliteTable(
     usd: real().notNull(),
   },
   (t) => [index('cost_account').on(t.accountId, t.at)],
+)
+
+/**
+ * What agents used, as their CLIs said: the tokens of a turn, of a review of it, of the Decider about it or of a title,
+ * and what that would cost at API prices. Rows are only ever added.
+ */
+export const usages = sqliteTable(
+  'usage',
+  {
+    turnId: text('turn_id')
+      .notNull()
+      .references(() => turns.id),
+    /** Who used it: the account of the turn, of its reviewer or of the Decider. */
+    accountId: text('account_id')
+      .notNull()
+      .references(() => accounts.id),
+    model: text().notNull(),
+    kind: text({ enum: ['turn', 'review', 'decider', 'title'] }).notNull(),
+    at: integer().notNull(),
+    input: integer().notNull(),
+    cacheRead: integer('cache_read').notNull(),
+    cacheWrite: integer('cache_write').notNull(),
+    output: integer().notNull(),
+    /** What it would cost at API prices, as the CLI estimates it. `null` when it does not say. */
+    usd: real(),
+  },
+  (t) => [index('usage_at').on(t.at), index('usage_turn').on(t.turnId)],
+)
+
+/**
+ * What the CLIs said about the limits of accounts at their checks, for the line of a week. Only a check that says
+ * something else than the one before is kept, and none older than 60 days.
+ */
+export const limitChecks = sqliteTable(
+  'limit_check',
+  {
+    accountId: text('account_id')
+      .notNull()
+      .references(() => accounts.id),
+    at: integer().notNull(),
+    period: text({ enum: ['session', 'week', 'month', 'other'] }).notNull(),
+    model: text(),
+    usedPercent: real('used_percent').notNull(),
+    resetsAt: integer('resets_at'),
+    minutes: integer(),
+  },
+  (t) => [index('limit_check_account').on(t.accountId, t.at)],
 )
 
 export const decisions = sqliteTable(
