@@ -382,7 +382,7 @@ export function AutomationEditor({
             ? existing.stopped
               ? `Turned off: ${existing.stopped}`
               : `${nextWords(existing)}${runs.length > 0 ? ` · ${runs.length} ${runs.length === 1 ? 'run' : 'runs'}` : ''}`
-            : 'Vecdo starts this task by itself at the times you choose. Each run is a new task.'}
+            : 'Vecdo starts this task by itself, at the times you choose or when something happens. Each run is a new task.'}
         </p>
 
         {!existing && (

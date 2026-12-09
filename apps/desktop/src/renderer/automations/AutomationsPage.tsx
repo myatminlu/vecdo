@@ -112,7 +112,7 @@ export function AutomationsPage({
               <Button onClick={() => onNew(null)}>New automation</Button>
             </div>
             <p className={styles.intro}>
-              Tasks that Vecdo starts by itself at the times you set. Each run is a new task.
+              Tasks that Vecdo starts by itself, at the times you set or when something happens. Each run is a new task.
             </p>
           </>
         )}
