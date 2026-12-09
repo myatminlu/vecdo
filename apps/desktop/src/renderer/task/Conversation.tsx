@@ -2,6 +2,7 @@ import type { Account, ArtifactKind, Attachment, DeciderRun, SharedFolder } from
 import { createContext, useContext, useEffect, useRef, useState } from 'react'
 import iconAgents from '../assets/icon-agents.svg'
 import iconChevronRight from '../assets/icon-chevron-right-12.svg'
+import iconClock from '../assets/icon-clock-12.svg'
 import iconCopy from '../assets/icon-copy.svg'
 import iconFile from '../assets/icon-file-14.svg'
 import iconFolder from '../assets/icon-folder-14.svg'
@@ -138,6 +139,7 @@ export function Conversation({
                     readAttachment={readAttachment}
                     byDecider={block.byDecider ?? false}
                     byVecdo={block.byVecdo ?? false}
+                    byAutomation={block.byAutomation ?? false}
                   />
                   {run && decider && <DeciderMessage run={run} onRate={decider.onRate} />}
                 </div>
@@ -327,6 +329,7 @@ function UserMessage({
   readAttachment,
   byDecider = false,
   byVecdo = false,
+  byAutomation = false,
 }: {
   text: string
   at: number
@@ -340,6 +343,8 @@ function UserMessage({
   byDecider?: boolean
   /** Written by Vecdo, to go on while the user was away. */
   byVecdo?: boolean
+  /** The words of an automation, which Vecdo sent at one of its times. */
+  byAutomation?: boolean
 }) {
   const [copied, setCopied] = useState(false)
   const [viewing, setViewing] = useState<number | null>(null)
@@ -384,6 +389,12 @@ function UserMessage({
         <div className={styles.metadata}>
           {byDecider && <span className={styles.byDecider}>The Decider, in your place</span>}
           {byVecdo && <span className={styles.byDecider}>Vecdo, while you were away</span>}
+          {byAutomation && (
+            <span className={styles.byAutomation} title="Vecdo sent the words of the automation at one of its times">
+              <Icon src={iconClock} size={12} />
+              Automation
+            </span>
+          )}
           {added && ADDED[added] && (
             <span className={added === 'waiting' ? styles.addedWaiting : styles.addedUnread}>{ADDED[added]}</span>
           )}

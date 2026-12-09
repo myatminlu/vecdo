@@ -100,6 +100,8 @@ export interface ComposerProps {
   /** An agent works: Stop, and Send for a message that it takes in at its next step. */
   running?: boolean
   onSend: () => void
+  /** Words that are kept, not sent, like those of an automation: no send button, and Enter does what `onSend` does. */
+  sendless?: boolean
   onStop?: () => void
   /** Goes up each time Send was pressed at 0%, and makes the usage jump. */
   bounces?: number
@@ -144,6 +146,7 @@ export function Composer({
   low: lowProp,
   running = false,
   onSend,
+  sendless = false,
   onStop,
   bounces = 0,
   picker,
@@ -569,7 +572,7 @@ export function Composer({
             <span className={text.trim() ? styles.stopQuiet : styles.stop} />
           </button>
         )}
-        {(!running || text.trim()) && (
+        {!sendless && (!running || text.trim()) && (
           <button
             type="button"
             className={styles.sendMain}

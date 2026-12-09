@@ -18,7 +18,8 @@ export function Button({
   ref,
   ...button
 }: {
-  look?: 'primary' | 'secondary' | 'ghost' | 'danger'
+  /** `ember`: the one main action of a screen, like Create automation, in the colour of the brand. */
+  look?: 'primary' | 'secondary' | 'ghost' | 'danger' | 'ember'
   /** Its words wrap, for a long label like an option of an agent. Else a label that does not fit ends with "…". */
   wrap?: boolean
   children: ReactNode

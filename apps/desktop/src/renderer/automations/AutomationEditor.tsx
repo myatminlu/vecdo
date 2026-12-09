@@ -1,0 +1,490 @@
+import { type AutomationRun, EFFORT_NAMES, type ProjectBranch, scheduleWords, timeWords } from '@vecdo/protocol'
+import { useEffect, useRef, useState } from 'react'
+import { isLow } from '../accounts/plan.ts'
+import iconArrowUp from '../assets/icon-arrow-up.svg'
+import iconBranch from '../assets/icon-branch.svg'
+import iconChevronDown from '../assets/icon-chevron-down.svg'
+import iconFolder from '../assets/icon-folder.svg'
+import iconMore from '../assets/icon-more.svg'
+import iconPlus from '../assets/icon-plus-14.svg'
+import iconRepository from '../assets/icon-repository.svg'
+import iconTrash from '../assets/icon-trash.svg'
+import { Composer } from '../composer/Composer.tsx'
+import { pickedOf, resolvePicked, startChoice } from '../composer/choice.ts'
+import { modelName, relativeDay, usageLeft } from '../new-conversation/plan.ts'
+import { Confirm } from '../parts/Confirm.tsx'
+import { Menu, type MenuSection } from '../parts/Menu.tsx'
+import { Button, Icon, Toggle } from '../parts/parts.tsx'
+import { TaskMark } from '../parts/TaskMark.tsx'
+import { useRowMenu } from '../parts/useRowMenu.tsx'
+import { recentProjects } from '../shell/plan.ts'
+import type { EngineData, EngineState } from '../state/engine-state.ts'
+import styles from './AutomationEditor.module.css'
+import {
+  type AutomationForm,
+  formOf,
+  nextWords,
+  runState,
+  runsByDay,
+  runTime,
+  sameForm,
+  toggleDay,
+  WEEK,
+} from './plan.ts'
+
+const messageOf = (error: unknown) => (error instanceof Error ? error.message : String(error))
+
+/** Every quarter of an hour, for the menu of a time. Typing "9:15" finds it. */
+const TIMES = Array.from({ length: 96 }, (_, quarter) => {
+  const hours = Math.floor(quarter / 4)
+  return `${String(hours).padStart(2, '0')}:${String((quarter % 4) * 15).padStart(2, '0')}`
+})
+
+/**
+ * Screen "New automation", and the page of one automation, as the owner chose on 2026-12-09 (option 1 of "automations",
+ * tab 3): its name, its days and times, and what each run does in the composer of a new conversation, with its account
+ * and model, and below it the folder and the branch. Only logins: a key costs money with every run. Of one that exists:
+ * on or off, Run now, Delete, and all its runs by day.
+ */
+export function AutomationEditor({
+  state,
+  data,
+  id,
+  example,
+  onSaved,
+  onOpen,
+  onDeleted,
+  onAddAccount,
+}: {
+  state: EngineState
+  data: EngineData
+  /** The automation to change, `null` for a new one. */
+  id: string | null
+  /** For a new one: the example it is filled in with. */
+  example: number | null
+  onSaved: (id: string) => void
+  /** Opens the task of a run. */
+  onOpen: (workspaceId: string) => void
+  onDeleted: () => void
+  onAddAccount: () => void
+}) {
+  const { client } = state
+  const existing = id ? (data.automations.find((automation) => automation.id === id) ?? null) : null
+  /** What the user changed. Without changes the form shows the automation as it is now, also after it was saved. */
+  const [edited, setForm] = useState<AutomationForm | null>(null)
+  const form = edited ?? formOf(existing, example, data.projects)
+  const newId = useRef(crypto.randomUUID())
+  const [saving, setSaving] = useState(false)
+  const [problem, setProblem] = useState<string | null>(null)
+  const [menu, setMenu] = useState<'folders' | 'branches' | { time: number } | null>(null)
+  const [branches, setBranches] = useState<ProjectBranch[] | null>(null)
+  const [runs, setRuns] = useState<AutomationRun[]>([])
+  const [removing, setRemoving] = useState(false)
+  const folderButton = useRef<HTMLButtonElement>(null)
+  const branchButton = useRef<HTMLButtonElement>(null)
+  const timeButton = useRef<HTMLButtonElement | null>(null)
+  const more = useRowMenu(200)
+
+  const project = data.projects.find(({ id: projectId }) => projectId === form.projectId) ?? null
+  // Only logins run automations, never an API key (6A).
+  const logins = data.accounts.filter(({ kind }) => kind === 'login')
+  const choice = resolvePicked(form.picked, logins) ?? startChoice(logins, data.settings)
+  const saved = existing ? formOf(existing, null, data.projects) : null
+  const changed = !saved || (edited !== null && !sameForm(edited, saved))
+
+  // Its runs are read again whenever one of them changes, which its last run says.
+  const lastRun = existing?.lastRun ? `${existing.lastRun.id}:${existing.lastRun.status}` : ''
+  // biome-ignore lint/correctness/useExhaustiveDependencies: `lastRun` is what makes them be read again
+  useEffect(() => {
+    if (!id) return setRuns([])
+    let gone = false
+    client.request('automation.runs', { id }).then(
+      (list) => !gone && setRuns(list),
+      () => {},
+    )
+    return () => {
+      gone = true
+    }
+  }, [client, id, lastRun])
+
+  const save = async () => {
+    if (saving) return
+    const name = form.name.trim()
+    const prompt = form.prompt.trim()
+    if (!name) return setProblem('Give it a name.')
+    if (!prompt) return setProblem('Say what each run should do.')
+    if (!project) return setProblem('Choose a folder for its runs.')
+    if (!choice) return setProblem('Sign in to an account first. Automations run with logins, never with an API key.')
+    setSaving(true)
+    setProblem(null)
+    try {
+      const automation = await client.request('automation.save', {
+        ...{ id: id ?? newId.current, projectId: project.id, name, prompt },
+        ...{ schedule: { days: form.days, times: form.times }, from: project.git ? form.from : null },
+        ...{ accountId: choice.account.id, model: choice.model, effort: choice.effort },
+      })
+      setForm(null)
+      onSaved(automation.id)
+    } catch (error) {
+      setProblem(messageOf(error))
+    } finally {
+      setSaving(false)
+    }
+  }
+
+  const openBranches = () => {
+    if (menu === 'branches') return setMenu(null)
+    if (!project) return
+    setMenu('branches')
+    setBranches(null)
+    client.request('project.branches', { projectId: project.id }).then(setBranches, (error: unknown) => {
+      setMenu(null)
+      setProblem(messageOf(error))
+    })
+  }
+
+  const folderSections: MenuSection[] = [
+    {
+      key: 'recent',
+      heading: 'Recent',
+      searched: true,
+      rows: recentProjects(data.projects).map((other) => ({
+        key: other.id,
+        icon: other.git ? iconRepository : iconFolder,
+        name: other.name,
+        detail: other.git ? (other.branch ?? undefined) : 'No git',
+        selected: other.id === project?.id,
+        onPick: () => setForm({ ...form, projectId: other.id, from: null }),
+      })),
+    },
+  ]
+  const own = (branches ?? []).filter(({ workspaceId, merged }) => workspaceId === null && !merged)
+  const branchSections: MenuSection[] = [
+    {
+      key: 'from',
+      heading: 'Each run makes a new branch from',
+      searched: true,
+      note: branches ? undefined : 'Looking for the branches…',
+      rows: [
+        {
+          key: 'current',
+          icon: iconBranch,
+          name: project?.branch ? `${project.branch}, the branch of the folder` : 'The branch of the folder',
+          detail: 'Newest',
+          selected: form.from === null,
+          onPick: () => setForm({ ...form, from: null }),
+        },
+        ...own
+          .filter(({ current }) => !current)
+          .map((branch) => ({
+            key: branch.name,
+            icon: iconBranch,
+            name: branch.name,
+            detail: relativeDay(branch.updatedAt),
+            selected: form.from === branch.name,
+            onPick: () => setForm({ ...form, from: branch.name }),
+          })),
+      ],
+    },
+  ]
+  const timeSections = (index: number): MenuSection[] => [
+    {
+      key: 'times',
+      searched: true,
+      rows: TIMES.map((time) => ({
+        key: time,
+        name: timeWords(time),
+        selected: form.times[index] === time,
+        disabled: form.times.includes(time) && form.times[index] !== time,
+        onPick: () => setForm({ ...form, times: form.times.with(index, time).toSorted() }),
+      })),
+    },
+    ...(form.times.length > 1
+      ? [
+          {
+            key: 'remove',
+            searched: false,
+            rows: [
+              {
+                key: 'remove',
+                icon: iconTrash,
+                name: 'Remove this time',
+                danger: true,
+                onPick: () => setForm({ ...form, times: form.times.filter((_, other) => other !== index) }),
+              },
+            ],
+          },
+        ]
+      : []),
+  ]
+  const addTime = () => {
+    const free =
+      TIMES.find((time) => time >= '12:00' && !form.times.includes(time)) ??
+      TIMES.find((time) => !form.times.includes(time))
+    if (free) setForm({ ...form, times: [...form.times, free].toSorted() })
+  }
+  const fromLabel = form.from ?? project?.branch ?? 'the branch of the folder'
+
+  return (
+    <div className={styles.page}>
+      <div className={styles.content}>
+        <div className={styles.top}>
+          <h1 className={styles.title}>{existing ? existing.name : 'New automation'}</h1>
+          <span className={styles.space} />
+          {existing && (
+            <>
+              <span className={styles.quiet}>{existing.on ? 'On' : 'Off'}</span>
+              <Toggle
+                on={existing.on}
+                label={`${existing.name} runs at its times`}
+                onChange={(on) =>
+                  void client.request('automation.switch', { id: existing.id, on }).then(
+                    () => setProblem(null),
+                    (error: unknown) => setProblem(messageOf(error)),
+                  )
+                }
+              />
+              <Button
+                look="secondary"
+                onClick={() =>
+                  void client.request('automation.run', { id: existing.id, runId: crypto.randomUUID() }).then(
+                    (run) => {
+                      if (run.status === 'started' && run.workspaceId) onOpen(run.workspaceId)
+                      else setProblem(run.reason ?? 'It could not start.')
+                    },
+                    (error: unknown) => setProblem(messageOf(error)),
+                  )
+                }
+              >
+                <span className={styles.runNow}>
+                  <Icon src={iconArrowUp} size={14} />
+                  Run now
+                </span>
+              </Button>
+              <button
+                type="button"
+                className={styles.more}
+                aria-label={`What to do with ${existing.name}`}
+                aria-haspopup="menu"
+                aria-expanded={more.openKey === existing.id}
+                onClick={(event) =>
+                  more.open(
+                    existing.id,
+                    [{ key: 'delete', icon: iconTrash, name: 'Delete', danger: true, onPick: () => setRemoving(true) }],
+                    event.currentTarget,
+                  )
+                }
+              >
+                <Icon src={iconMore} />
+              </button>
+            </>
+          )}
+        </div>
+        <p className={styles.intro}>
+          {existing
+            ? existing.stopped
+              ? `Turned off: ${existing.stopped}`
+              : `${nextWords(existing)}${runs.length > 0 ? ` · ${runs.length} ${runs.length === 1 ? 'run' : 'runs'}` : ''}`
+            : 'Vecdo starts this task by itself at the times you choose. Each run is a new task.'}
+        </p>
+
+        {!existing && (
+          <label className={styles.field}>
+            <span className={styles.label}>Name</span>
+            <input
+              className={styles.input}
+              value={form.name}
+              placeholder="Like Dependency check"
+              onChange={(event) => setForm({ ...form, name: event.target.value })}
+            />
+          </label>
+        )}
+
+        <div className={styles.field}>
+          <span className={styles.label}>When</span>
+          <div className={styles.when}>
+            {WEEK.map(({ day, letter, name }) => (
+              <button
+                key={day}
+                type="button"
+                className={form.days.includes(day) ? styles.dayOn : styles.day}
+                aria-pressed={form.days.includes(day)}
+                title={name}
+                onClick={() => setForm({ ...form, days: toggleDay(form.days, day) })}
+              >
+                {letter}
+              </button>
+            ))}
+            <span className={styles.at}>at</span>
+            {form.times.map((time, index) => (
+              <button
+                key={time}
+                ref={(element) => {
+                  if (typeof menu === 'object' && menu?.time === index) timeButton.current = element
+                }}
+                type="button"
+                className={styles.time}
+                aria-haspopup="menu"
+                aria-expanded={typeof menu === 'object' && menu?.time === index}
+                onClick={(event) => {
+                  timeButton.current = event.currentTarget
+                  setMenu(typeof menu === 'object' && menu?.time === index ? null : { time: index })
+                }}
+              >
+                {timeWords(time)}
+                <Icon src={iconChevronDown} size={12} />
+              </button>
+            ))}
+            {form.times.length < 24 && (
+              <button type="button" className={styles.addTime} onClick={addTime}>
+                <Icon src={iconPlus} size={14} />
+                Another time
+              </button>
+            )}
+          </div>
+          <span className={styles.hint}>
+            {scheduleWords({ days: form.days, times: form.times })}.{' '}
+            {nextWords({ on: true, since: Date.now(), schedule: { days: form.days, times: form.times } })}, in the time
+            of this computer.
+          </span>
+        </div>
+
+        <div className={styles.field}>
+          <span className={styles.label}>What to do</span>
+          <Composer
+            text={form.prompt}
+            onText={(prompt) => setForm({ ...form, prompt })}
+            placeholder="What each run should do, like a message to a new task"
+            account={choice?.account ?? null}
+            model={choice ? modelName(choice.account, choice.model) : null}
+            effort={choice?.effort ? EFFORT_NAMES[choice.effort] : null}
+            left={choice ? usageLeft(choice.account, choice.model) : null}
+            low={choice ? isLow(choice.account, choice.model) : false}
+            onSend={() => void save()}
+            sendless
+            picker={
+              data.settings
+                ? {
+                    accounts: logins,
+                    settings: data.settings,
+                    choice,
+                    onChoose: (next) => setForm({ ...form, picked: pickedOf(next) }),
+                    onAddAccount,
+                    onOrder: (order, chosen) =>
+                      void client
+                        .request('settings.set', chosen ? { menuModels: order } : { modelOrder: order })
+                        .catch((error: unknown) => setProblem(messageOf(error))),
+                  }
+                : undefined
+            }
+          />
+          <div className={styles.placeLine}>
+            <button
+              ref={folderButton}
+              type="button"
+              className={styles.place}
+              aria-haspopup="menu"
+              aria-expanded={menu === 'folders'}
+              onClick={() => setMenu(menu === 'folders' ? null : 'folders')}
+            >
+              <Icon src={project?.git ? iconRepository : iconFolder} />
+              <span className={styles.placeLabel}>{project?.name ?? 'Choose a folder'}</span>
+              <Icon src={iconChevronDown} size={12} />
+            </button>
+            {project?.git && (
+              <button
+                ref={branchButton}
+                type="button"
+                className={styles.place}
+                aria-haspopup="menu"
+                aria-expanded={menu === 'branches'}
+                onClick={openBranches}
+              >
+                <Icon src={iconBranch} />
+                <span className={styles.placeLabel}>New branch from {fromLabel}</span>
+                <Icon src={iconChevronDown} size={12} />
+              </button>
+            )}
+            {project && !project.git && <span className={styles.noGit}>No git · each run works in a copy</span>}
+          </div>
+        </div>
+
+        {problem && <p className={styles.problem}>{problem}</p>}
+        {(changed || !existing) && (
+          <div className={styles.actions}>
+            {existing && (
+              <Button look="ghost" onClick={() => setForm(null)}>
+                Discard changes
+              </Button>
+            )}
+            <Button look="ember" disabled={saving} onClick={() => void save()}>
+              {existing ? 'Save' : 'Create automation'}
+            </Button>
+          </div>
+        )}
+
+        {existing &&
+          runsByDay(runs.map((run) => ({ ...run, automation: existing }))).map(({ day, runs: ofDay }) => (
+            <section key={day} className={styles.group} aria-label={day}>
+              <div className={styles.heading}>
+                <span className={styles.headingTitle}>{day}</span>
+                <span className={styles.headingNote}>{ofDay.length}</span>
+              </div>
+              {ofDay.map((run) => {
+                const { state: how, words } = runState(run, data.chats)
+                const workspace = data.workspaces.find(({ id: workspaceId }) => workspaceId === run.workspaceId)
+                return (
+                  <button
+                    key={run.id}
+                    type="button"
+                    className={styles.runRow}
+                    disabled={!workspace}
+                    onClick={() => workspace && onOpen(workspace.id)}
+                  >
+                    {how === 'skipped' ? (
+                      <span className={styles.skipped} />
+                    ) : (
+                      <TaskMark status={how} colour="var(--status-running)" />
+                    )}
+                    <span className={styles.what}>{runTime(run)}</span>
+                    <span
+                      className={how === 'waiting' ? styles.waiting : how === 'failed' ? styles.failed : styles.quiet}
+                    >
+                      {words}
+                    </span>
+                    <span className={styles.branch}>{workspace?.branch ?? ''}</span>
+                  </button>
+                )
+              })}
+            </section>
+          ))}
+      </div>
+      {menu === 'folders' && (
+        <Menu anchor={folderButton} search="Search folders" sections={folderSections} onClose={() => setMenu(null)} />
+      )}
+      {menu === 'branches' && (
+        <Menu anchor={branchButton} search="Search branches" sections={branchSections} onClose={() => setMenu(null)} />
+      )}
+      {typeof menu === 'object' && menu !== null && (
+        <Menu
+          anchor={timeButton}
+          width={200}
+          search="Type a time, like 9:15"
+          sections={timeSections(menu.time)}
+          onClose={() => setMenu(null)}
+        />
+      )}
+      {more.menu}
+      {removing && existing && (
+        <Confirm
+          title={`Delete ${existing.name}?`}
+          action="Delete"
+          onConfirm={() => client.request('automation.remove', { id: existing.id }).then(onDeleted)}
+          onClose={() => setRemoving(false)}
+        >
+          It starts nothing any more. The tasks of its runs stay, like other tasks.
+        </Confirm>
+      )}
+    </div>
+  )
+}

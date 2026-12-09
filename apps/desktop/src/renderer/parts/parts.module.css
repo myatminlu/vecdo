@@ -27,6 +27,16 @@
   color: var(--text-main);
 }
 
+/* The one main action of a screen, like Send: Ember, with text in the colour of the window (docs/brand). */
+.ember {
+  background: var(--brand-ember);
+  color: var(--bg-window);
+}
+
+.ember:hover:enabled {
+  background: var(--brand-ember-hover);
+}
+
 /* What cannot be undone, like deleting a task. */
 .danger {
   background: var(--status-danger);

@@ -1,5 +1,7 @@
-import { type Automation, type AutomationRun, type Chat, nextDue, type Schedule } from '@vecdo/protocol'
+import { type Automation, type AutomationRun, type Chat, nextDue, type Project, type Schedule } from '@vecdo/protocol'
+import type { Picked } from '../composer/choice.ts'
 import { dayLabel } from '../decisions/plan.ts'
+import { recentProjects } from '../shell/plan.ts'
 import { timeOfDay } from '../task/transcript.ts'
 
 // What the pages of Automations show, without React, so that tests can check it.
@@ -15,7 +17,7 @@ export function dayWords(at: number, now = Date.now()): string {
 }
 
 /** When it runs next, like "Next: tomorrow 9:00 am". Off, it says so. */
-export function nextWords(automation: Automation, now = Date.now()): string {
+export function nextWords(automation: Pick<Automation, 'on' | 'since' | 'schedule'>, now = Date.now()): string {
   if (!automation.on) return 'Off'
   const next = nextDue(automation.schedule, Math.max(now, automation.since))
   return next === null ? 'No time' : `Next: ${dayWords(next, now)} ${timeOfDay(next)}`
@@ -125,4 +127,45 @@ export const WEEK = [
 export function toggleDay(days: readonly number[], day: number): number[] {
   if (!days.includes(day)) return [...days, day].toSorted((a, b) => a - b)
   return days.length === 1 ? [...days] : days.filter((other) => other !== day)
+}
+
+/** What the editor of an automation holds while it is changed. */
+export interface AutomationForm {
+  name: string
+  days: number[]
+  times: string[]
+  prompt: string
+  projectId: string | null
+  /** The branch each run starts from, `null` for the branch of the folder. */
+  from: string | null
+  /** The account, model and effort, `null` for what a new task starts with. */
+  picked: Picked | null
+}
+
+/** The form of an automation, or of a new one: filled in with an example, in the folder used last. */
+export function formOf(automation: Automation | null, example: number | null, projects: Project[]): AutomationForm {
+  if (automation) {
+    const { name, schedule, prompt, projectId, from, accountId, model, effort } = automation
+    return { name, ...schedule, prompt, projectId, from, picked: { accountId, model, effort } }
+  }
+  const filled = example === null ? null : (EXAMPLES[example] ?? null)
+  return {
+    ...{ name: filled?.name ?? '', days: filled?.schedule.days ?? [1, 2, 3, 4, 5] },
+    ...{ times: filled?.schedule.times ?? ['09:00'], prompt: filled?.prompt ?? '' },
+    projectId: recentProjects(projects.filter(({ hiddenAt }) => hiddenAt === null))[0]?.id ?? null,
+    ...{ from: null, picked: null },
+  }
+}
+
+/** Whether nothing was changed, so that there is nothing to save. */
+export function sameForm(a: AutomationForm, b: AutomationForm): boolean {
+  const plain = (form: AutomationForm) =>
+    JSON.stringify({
+      ...form,
+      name: form.name.trim(),
+      prompt: form.prompt.trim(),
+      days: form.days.toSorted((x, y) => x - y),
+      times: form.times.toSorted(),
+    })
+  return plain(a) === plain(b)
 }

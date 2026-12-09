@@ -13,6 +13,7 @@ import iconRepository from '../assets/icon-repository.svg'
 import iconSettings from '../assets/icon-settings.svg'
 import iconSquarePen from '../assets/icon-square-pen.svg'
 import iconUsers from '../assets/icon-users.svg'
+import { AutomationEditor } from '../automations/AutomationEditor.tsx'
 import { AutomationsPage } from '../automations/AutomationsPage.tsx'
 import type { Command } from '../composer/commands.ts'
 import { DecisionsPage } from '../decisions/DecisionsPage.tsx'
@@ -471,6 +472,19 @@ export function Shell({ client }: { client: EngineClient }) {
               onOpen={(workspaceId) => go({ kind: 'task', workspaceId })}
               onEdit={(id) => go({ kind: 'automation', id })}
               onNew={(example) => go({ kind: 'automation', id: null, example })}
+            />
+          )}
+          {route.kind === 'automation' && data.loaded && (
+            <AutomationEditor
+              key={route.id ?? `new:${route.example ?? ''}`}
+              state={state}
+              data={data}
+              id={route.id}
+              example={route.example ?? null}
+              onSaved={(id) => go({ kind: 'automation', id })}
+              onOpen={(workspaceId) => go({ kind: 'task', workspaceId })}
+              onDeleted={() => go({ kind: 'automations' })}
+              onAddAccount={() => go({ kind: 'accounts', adding: true })}
             />
           )}
           {(route.kind === 'new' || (route.kind === 'draft' && !shown)) && data.loaded && (
