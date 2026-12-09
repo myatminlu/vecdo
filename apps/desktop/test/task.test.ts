@@ -3,16 +3,7 @@ import { goesOnAt, PERMISSION } from '@vecdo/protocol'
 import { expect, test } from 'vitest'
 import { draftsOf, sizeOf, uploadsOf } from '../src/renderer/composer/attachments.ts'
 import { ownCommand } from '../src/renderer/composer/commands.ts'
-import {
-  isDraft,
-  MOST_TABS,
-  projectTabs,
-  sentTab,
-  type Task,
-  tabMark,
-  withoutTab,
-  withTab,
-} from '../src/renderer/shell/plan.ts'
+import { isDraft, projectTabs, sentTab, type Task, tabMark, withoutTab, withTab } from '../src/renderer/shell/plan.ts'
 import {
   CONSEQUENCES,
   commandOf,
@@ -314,11 +305,12 @@ test('a code block of an agent gets Run when it is a command for the shell', () 
   expect(commandIn(block('', ''))).toBeNull()
 })
 
-test('tabs: an opened task is added once, the first one goes after the most, and closing shows the next one', () => {
-  const ids = Array.from({ length: MOST_TABS + 1 }, (_, index) => `task-${index}`)
+test('tabs: an opened task is added once, as many as the user likes, and closing shows the next one', () => {
+  const ids = Array.from({ length: 20 }, (_, index) => `task-${index}`)
   let tabs: string[] = []
   for (const id of ids) tabs = withTab(tabs, id)
-  expect(tabs).toEqual(ids.slice(1))
+  // None closes by itself: the tabs scroll sideways, like in a browser.
+  expect(tabs).toEqual(ids)
   expect(withTab(tabs, 'task-3')).toBe(tabs)
   expect(withoutTab(['a', 'b', 'c'], 'b')).toEqual({ tabs: ['a', 'c'], next: 'c' })
   expect(withoutTab(['a', 'b', 'c'], 'c')).toEqual({ tabs: ['a', 'b'], next: 'b' })
@@ -353,11 +345,9 @@ test('a new conversation opens in a tab right after the one shown, and its task 
   expect(withTab(['a', 'b', 'c'], 'new:1', 'a')).toEqual(['a', 'new:1', 'b', 'c'])
   expect(withTab(['a', 'b', 'c'], 'new:1', 'c')).toEqual(['a', 'b', 'c', 'new:1'])
   expect(withTab(['a', 'b'], 'new:1', 'gone')).toEqual(['a', 'b', 'new:1']) // at the end without the one shown
-  // Too many: the one furthest left closes, but never the one shown.
+  // Many tabs: they all stay.
   const six = ['a', 'b', 'c', 'd', 'e', 'f']
-  expect(withTab(six, 'new:1', 'c')).toEqual(['b', 'c', 'new:1', 'd', 'e', 'f'])
-  expect(withTab(six, 'new:1', 'a')).toEqual(['a', 'new:1', 'c', 'd', 'e', 'f'])
-  expect(withTab(six, 'new:1', 'a')).toHaveLength(MOST_TABS)
+  expect(withTab(six, 'new:1', 'c')).toEqual(['a', 'b', 'c', 'new:1', 'd', 'e', 'f'])
   // Sent: the task stands where its tab was. A task that is open already keeps its own place.
   expect(sentTab(['a', 'new:1', 'b'], 'new:1', 'task')).toEqual(['a', 'task', 'b'])
   expect(sentTab(['a', 'new:1', 'task'], 'new:1', 'task')).toEqual(['a', 'task'])

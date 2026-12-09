@@ -14,6 +14,7 @@ import {
   Text,
   type TUI,
   TuiMainScreen,
+  type TuiStopOptions,
 } from '@earendil-works/pi-tui'
 import type { EngineClient } from '@vecdo/client'
 import {
@@ -50,6 +51,7 @@ import {
   describeTakenOut,
   dollars,
 } from '../print.ts'
+import { focusIn, Reading } from '../reading.ts'
 import {
   createTask,
   defaultModel,
@@ -134,6 +136,30 @@ const fits = (words: string, ...names: string[]) => {
   })
 }
 
+/** Asks the terminal to say when it comes to the front or goes behind another window, and to stop saying it. */
+const FOCUS_REPORTS_ON = '\x1b[?1004h'
+const FOCUS_REPORTS_OFF = '\x1b[?1004l'
+
+/**
+ * The screen, which also hears from the terminal when it comes to the front or goes behind another window, for what the
+ * user has seen. The terminal stops reporting it whenever the screen stops, also when the process ends without stopping it.
+ */
+class Screen extends TuiMainScreen {
+  override start(): void {
+    super.start()
+    this.terminal.write(FOCUS_REPORTS_ON)
+  }
+
+  override stop(options?: TuiStopOptions): void {
+    this.terminal.write(FOCUS_REPORTS_OFF)
+    super.stop(options)
+  }
+
+  protected override getExitRestoreSuffix(): string {
+    return `${super.getExitRestoreSuffix()}${FOCUS_REPORTS_OFF}`
+  }
+}
+
 class App {
   readonly #client: EngineClient
   readonly #folder: string
@@ -144,6 +170,8 @@ class App {
   readonly #slot = new Container()
   readonly #prompt: Prompt
   readonly #left = Promise.withResolvers<void>()
+  /** What the user has seen of the open task, which the engine keeps for every app. */
+  readonly #reading: Reading
 
   #accounts: Account[] = []
   /** Accounts that were removed, for their names in old chats. */
@@ -174,9 +202,10 @@ class App {
 
   constructor(client: EngineClient, { terminal, folder, edit, copy }: Options) {
     this.#client = client
+    this.#reading = new Reading(client)
     this.#folder = folder ?? process.cwd()
     this.#edit = edit ?? editText
-    this.#tui = new TuiMainScreen(terminal ?? new ProcessTerminal())
+    this.#tui = new Screen(terminal ?? new ProcessTerminal())
     this.#copy = copy ?? ((text) => copyText(text, this.#tui.terminal))
     this.#prompt = new Prompt(this.#tui, () => {
       if (this.#decision) return 'Choose above, or answer in your own words'
@@ -203,6 +232,13 @@ class App {
     tui.addChild(this.#slot)
     tui.addChild(new Lines((width) => this.#footer(width)))
     tui.setFocus(this.#prompt)
+    // The terminal says when it comes to the front or goes behind another window: only in front is the open task seen.
+    tui.addInputListener((data) => {
+      const { front, rest } = focusIn(data)
+      if (front === null) return undefined
+      this.#reading.front(front)
+      return rest ? { data: rest } : { consume: true }
+    })
     tui.addInputListener((data) => (this.#key(data) ? { consume: true } : undefined))
     this.#client.onDecision((decision) => this.#decided(decision))
     const everyone = await this.#client.request('account.list', { removed: true })
@@ -220,6 +256,7 @@ class App {
     } finally {
       lost.catch(() => {})
       clearInterval(this.#timer)
+      this.#reading.open(null)
       tui.stop()
       await tui.terminal.drainInput()
     }
@@ -478,6 +515,7 @@ class App {
   /** Shows a task, and everything new in it from now on. */
   async #open(task: Task): Promise<void> {
     this.#task = task
+    this.#reading.open(task.chat.id)
     this.#turn = null
     this.#doing = ''
     this.#highlighted = 0
@@ -503,6 +541,8 @@ class App {
     const from = starts.at(-TURNS_SHOWN) ?? 0
     if (from > 0) this.#transcript.say(`Earlier messages: vecdo watch ${taskName(task.workspace)}`)
     for (const record of history.slice(from)) this.#add(record)
+    const last = history.at(-1)
+    if (last) this.#reading.shown(task.chat.id, last.seq, true)
     history = null
   }
 
@@ -511,6 +551,9 @@ class App {
     const { chatId, event } = record
     if (chatId !== this.#task?.chat.id) return
     this.#add(record)
+    // At the end of a turn and at a question at once, else after a moment, so not after every word.
+    const now = ['turn.finished', 'turn.failed', 'turn.stopped', 'decision.asked'].includes(event.type)
+    this.#reading.shown(chatId, record.seq, now)
     // The next message goes on with the account that has taken over at a limit.
     if (event.type === 'account.switched' && this.#account?.id === event.from) {
       this.#use(this.#accounts.find((a) => a.id === event.to) ?? null, this.#model, this.#effort)
