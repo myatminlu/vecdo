@@ -26,6 +26,7 @@ import {
   RequestError,
 } from '@vecdo/protocol'
 import type { AgentAdapter, CliServer, DirectServer } from './adapter.ts'
+import { onlyReads } from './adapters/servers.ts'
 import { cleanEnv } from './agent-process.ts'
 import type { Guard } from './guard.ts'
 import type { Secrets } from './secrets.ts'
@@ -37,6 +38,11 @@ const LOGIN_TIMEOUT_MS = 5 * 60_000
 const LIST_WAIT_MS = 5_000
 const TOOLS_FRESH_MS = 60_000
 const RETRY_AFTER_MS = 30_000
+/**
+ * A server on this computer answers or refuses at once, so one that failed is tried again for every agent and waited for
+ * this long: the agent that starts right after the user opened its app, like Figma, gets its tools.
+ */
+const LOCAL_WAIT_MS = 1_000
 /** A tool may take long. It only fails when it stops reporting progress for this long. */
 const CALL_TIMEOUT_MS = 10 * 60_000
 const ERROR_LENGTH = 500
@@ -48,23 +54,30 @@ const NAME_LENGTH = 44
  * Servers that let only certain apps sign in, like Figma, which refuses Vecdo. As the owner decided, the CLIs on their
  * list connect to them themselves, with their own sign-in, like in other apps that run these CLIs. The hub does not.
  */
-const DIRECT = [/^https:\/\/mcp\.figma\.com\//]
+const FIGMA = /^https:\/\/mcp\.figma\.com\//
+const DIRECT = [FIGMA]
 export const isDirect = (url: string | null) => url !== null && DIRECT.some((address) => address.test(url))
+/** Figma's own server, whose desktop app has a server of its own too. */
+export const isFigma = (url: string | null) => url !== null && FIGMA.test(url)
 const DIRECT_NOTE =
   'Figma lets only certain apps sign in. Once it is added here, Claude Code and Codex connect to it themselves, each with its own Figma sign-in, like in other apps. Its tools that may change something ask you first.'
 /** The server of the Figma desktop app, which needs no sign-in, for those who add it themselves. */
 const FIGMA_APP = 'http://127.0.0.1:3845/mcp'
+/** The address of the Figma app's server, also as Figma's own guides write it, with localhost. */
+export const isFigmaApp = (url: string | null) =>
+  url !== null && /^http:\/\/(127\.0\.0\.1|localhost):3845\/mcp\/?$/.test(url)
+/** A server on this computer, which answers or refuses at once. */
+const isLocal = (url: string | null) =>
+  url !== null && /^https?:\/\/(127\.0\.0\.1|localhost|\[::1\])(:\d+)?(\/|$)/.test(url)
 /**
  * Suggested when the Figma app is on this computer, as the owner chose on 2026-12-10 (2A): the hub connects to it, with
  * no sign-in, for every agent, also those Figma does not let in, like Antigravity. It can only read designs.
  */
 const FIGMA_APP_NOTE =
-  'The Figma app on this Mac has a server of its own. It needs no sign-in and works for every agent, also Antigravity, while Figma is open with the desktop server of Dev Mode on (⇧D). It can only read designs, and needs a Dev or Full seat of a paid or education plan.'
-/** What helps when a server does not answer, by its address. */
-const HINTS: Record<string, string> = {
-  [FIGMA_APP]:
-    'The Figma desktop app does not answer. Open it, go to Dev Mode (⇧D) and turn on the desktop MCP server.',
-}
+  'The Figma app on this computer has a server of its own. It needs no sign-in and works for every agent, also Antigravity, while Figma is open with the desktop server of Dev Mode on (⇧D). It reads designs, without asking, and needs a Dev or Full seat of a paid or education plan.'
+/** What helps when the Figma app's server does not answer. */
+const FIGMA_APP_HINT =
+  'The Figma desktop app does not answer. Open it, go to Dev Mode (⇧D) and turn on the desktop MCP server.'
 
 /** Headers that say which app calls. Vecdo speaks as itself, so it leaves out those another app set up for itself. */
 const IDENTIFYING = /^(user-agent|x-source|x-client[\w-]*|x-[\w-]*plugin[\w-]*)$/i
@@ -95,11 +108,30 @@ export function toolName(server: string, tool: string): string {
 
 /**
  * Whether the user is asked before an agent uses a tool: always for a server the user does not trust, since a server could
- * say of any tool that it only reads; for a trusted one, unless the tool says it changes nothing.
+ * say of any tool that it only reads; for a trusted one, unless the tool says it changes nothing. The Figma app's server
+ * says nothing about its tools, so those whose names say they only read run without asking, like those of Figma's own
+ * server, which the CLIs connect to themselves (`onlyReads`).
  */
-export function asks(tool: Tool, trusted: boolean): boolean {
-  if (!trusted) return true
+export function asks(tool: Tool, server: { trusted: boolean; url: string | null }): boolean {
+  if (readsByName(tool, server.url)) return false
+  if (!server.trusted) return true
   return tool.annotations?.readOnlyHint !== true && tool.annotations?.destructiveHint !== false
+}
+
+/** Whether a tool only reads, as it says itself, or by its name for the Figma app's server. */
+export const onlyReading = (tool: Tool, url: string | null) =>
+  tool.annotations?.readOnlyHint === true || readsByName(tool, url)
+
+const readsByName = (tool: Tool, url: string | null) => isFigmaApp(url) && onlyReads(tool.name)
+
+/**
+ * The server of the Figma app, which reads designs without a sign-in: its name when it is added, whether it answers
+ * (`null` while that is not known yet), and whether the app is on this computer.
+ */
+export interface FigmaApp {
+  name: string | null
+  answers: boolean | null
+  installed: boolean
 }
 
 /** What the engine knows of the sign-in of a login to a server that the CLIs connect to themselves. */
@@ -318,7 +350,7 @@ export class McpServers {
       })
     }
     // The Figma app's own server, unless it is added already.
-    if (this.#options.figmaApp?.() && !known.some((server) => plainUrl(server.url) === plainUrl(FIGMA_APP))) {
+    if (this.#options.figmaApp?.() && !known.some((server) => isFigmaApp(server.url))) {
       const server: CliServer = {
         name: 'figma-desktop',
         command: null,
@@ -328,7 +360,7 @@ export class McpServers {
         project: null,
       }
       const key = keyOf(server.name, server)
-      if (![...found.values()].some((other) => plainUrl(other.url) === plainUrl(FIGMA_APP)))
+      if (![...found.values()].some((other) => isFigmaApp(other.url)))
         found.set(key, {
           ...{ key, name: this.#freeName(server.name), command: null, url: FIGMA_APP, headers: [], env: [] },
           ...{ from: ['the Figma app'], project: null, suggested: false, note: FIGMA_APP_NOTE, server },
@@ -569,9 +601,9 @@ export class McpServers {
    * The tools of all servers. Every CLI waits for them before it starts on a message, so they come at once from what is
    * known: a list older than a minute is read again, and a server that failed is tried again, in the background, for the
    * agents after this one. Only a server that has never listed its tools, like right after the engine started, is waited
-   * for a moment.
+   * for a moment, and one on this computer that failed, like the Figma app's while the app was closed.
    */
-  async tools(): Promise<{ server: string; id: string; trusted: boolean; tool: Tool }[]> {
+  async tools(): Promise<{ server: string; id: string; trusted: boolean; url: string | null; tool: Tool }[]> {
     const servers = this.#servers()
     const ready = servers.map(async (server) => {
       const live = this.#liveOf(server.id)
@@ -579,16 +611,45 @@ export class McpServers {
       const retry = live.status === 'failed' && Date.now() - live.triedAt > RETRY_AFTER_MS
       if (live.status === 'waiting' && live.listedAt === 0) {
         await Promise.race([this.#connect(server).catch(() => {}), sleep(LIST_WAIT_MS)])
+      } else if (live.status === 'failed' && isLocal(server.url)) {
+        await this.#tryAgain(server)
       } else if (live.status === 'waiting' || retry || (live.status === 'connected' && stale)) {
         void this.#connect(server).catch(() => {}) // the description says what went wrong
       }
-      // A connection that closed has its tools still: using one connects again.
-      const now = this.#liveOf(server.id)
-      return now.status === 'connected' || (now.status === 'waiting' && now.listedAt > 0)
-        ? now.tools.map((tool) => ({ server: server.name, id: server.id, trusted: server.trusted, tool }))
+      const { trusted, url } = server
+      return this.#answers(server.id)
+        ? this.#liveOf(server.id).tools.map((tool) => ({ server: server.name, id: server.id, trusted, url, tool }))
         : []
     })
     return (await Promise.all(ready)).flat()
+  }
+
+  /** A connection that closed has its tools still: using one connects again. */
+  #answers(id: string): boolean {
+    const live = this.#liveOf(id)
+    return live.status === 'connected' || (live.status === 'waiting' && live.listedAt > 0)
+  }
+
+  /** A server on this computer that failed, tried again and waited for a moment, since it answers or refuses at once. */
+  async #tryAgain(server: StoredMcpServer): Promise<void> {
+    await Promise.race([this.#connect(server).catch(() => {}), sleep(LOCAL_WAIT_MS)])
+  }
+
+  /** The server of the Figma app, which reads designs without a sign-in, for what agents are told about Figma. */
+  async figmaApp(): Promise<FigmaApp> {
+    const installed = this.#options.figmaApp?.() ?? false
+    const server = this.#servers().find(({ url }) => isFigmaApp(url))
+    if (!server) return { name: null, answers: null, installed }
+    if (this.#liveOf(server.id).status === 'failed') await this.#tryAgain(server)
+    const { status } = this.#liveOf(server.id)
+    const answers = this.#answers(server.id) ? true : status === 'failed' || status === 'login' ? false : null
+    return { name: server.name, answers, installed: true }
+  }
+
+  /** The servers that the CLIs connect to themselves, which the CLI of the account cannot, like Antigravity Figma. */
+  lockedOut(accountId: string): DirectServer[] {
+    const { family } = this.#options.store.getAccount(accountId)
+    return this.#options.adapters[family].mcpLogin ? [] : this.direct()
   }
 
   async call(name: string, tool: string, args: Record<string, unknown>): Promise<CallToolResult> {
@@ -648,7 +709,7 @@ export class McpServers {
     const tools = live.tools.map((tool) => ({
       name: toolName(server.name, tool.name),
       description: tool.description ?? '',
-      asks: asks(tool, server.trusted),
+      asks: asks(tool, server),
     }))
     return { ...server, status: live.status, error: live.error, tools, logins: [] }
   }
@@ -709,7 +770,7 @@ export class McpServers {
           ? `Sign in first: vecdo mcp login ${server.name}`
           : refused
             ? `It did not accept ${server.headers.join(', ')}. Remove it and add it again with the right value.`
-            : [HINTS[server.url ?? ''], short(error, live.stderr)].filter(Boolean).join('\n'),
+            : [isFigmaApp(server.url) && FIGMA_APP_HINT, short(error, live.stderr)].filter(Boolean).join('\n'),
         tools: [],
       })
       tell()

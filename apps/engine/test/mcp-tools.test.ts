@@ -3,14 +3,16 @@ import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { expect, onTestFinished, test, vi } from 'vitest'
 import { echoAdapter } from '../src/adapters/echo.ts'
-import { McpServers } from '../src/mcp-servers.ts'
+import { aboutSignIns, figmaAppSays } from '../src/instructions.ts'
+import { asks, type FigmaApp, isFigmaApp, McpServers, onlyReading } from '../src/mcp-servers.ts'
 import { Store } from '../src/store.ts'
 import { memorySecrets, notOnWindowsYet, temporaryFolder } from './helpers.ts'
+import { lateNotes } from './notes-server.ts'
 
 const NOTES = [process.execPath, fileURLToPath(new URL('fakes/notes-mcp.mjs', import.meta.url)), 'stdio']
 
 /** The servers of an engine, with a guard that only counts the programs it starts. */
-function servers(folder = temporaryFolder(), secrets = memorySecrets()) {
+function servers(folder = temporaryFolder(), secrets = memorySecrets(), figmaApp = () => false) {
   const store = new Store(join(folder, 'data.db'))
   const echo = echoAdapter()
   const guard = vi.fn((command: string[]) => command)
@@ -19,6 +21,7 @@ function servers(folder = temporaryFolder(), secrets = memorySecrets()) {
     adapters: { echo, claude: echo, codex: echo, antigravity: echo },
     callbackUrl: () => 'http://127.0.0.1:9/callback',
     openBrowser: async () => {},
+    figmaApp,
   })
   let open = true
   const close = async () => {
@@ -86,4 +89,65 @@ test('after a start, agents wait a moment for servers that have not listed their
   // The engine started again with the same data: it knows nothing of the server yet but its settings.
   const { mcp } = servers(folder, secrets)
   expect((await timed(mcp)).names).toEqual(NOTE_TOOLS)
+})
+
+test('a server on this computer that did not answer is tried again at once, like the Figma app after the user opened it', async () => {
+  const { mcp } = servers()
+  const late = await lateNotes()
+  const added = await mcp.add({ id: randomUUID(), name: 'notes', url: late.url })
+  expect(added.status).toBe('failed')
+  await late.up()
+  // Not half a minute later, and not only for the agents after this one.
+  const { ms, names } = await timed(mcp)
+  expect(names).toEqual(['notes__read_notes', 'notes__add_note', 'notes__delete_notes'])
+  expect(ms).toBeLessThan(1_000)
+})
+
+test("the Figma app's tools that only read run without asking, by their names, since the app says nothing about them", () => {
+  const tool = (name: string) => ({ name, inputSchema: { type: 'object' as const } })
+  const app = { trusted: false, url: 'http://127.0.0.1:3845/mcp' }
+  expect(isFigmaApp('http://localhost:3845/mcp')).toBe(true)
+  for (const name of ['get_design_context', 'get_screenshot', 'get_metadata', 'get_variable_defs']) {
+    expect(asks(tool(name), app)).toBe(false)
+    expect(onlyReading(tool(name), app.url)).toBe(true)
+  }
+  // What may change something asks, also when the user trusts the server.
+  for (const name of ['add_code_connect_map', 'create_design_system_rules']) {
+    expect(asks(tool(name), app)).toBe(true)
+    expect(asks(tool(name), { ...app, trusted: true })).toBe(true)
+    expect(onlyReading(tool(name), app.url)).toBe(false)
+  }
+  // Another server is believed only about what it says itself, and only when the user trusts it.
+  const other = { trusted: false, url: 'http://127.0.0.1:3846/mcp' }
+  expect(asks(tool('get_design_context'), other)).toBe(true)
+  expect(onlyReading(tool('get_design_context'), other.url)).toBe(false)
+})
+
+test('what agents are told about Figma: where the user signs in, and the Figma app, which reads designs without that', () => {
+  const app = (answers: boolean | null, name: string | null = 'figma-desktop', installed = true): FigmaApp => ({
+    ...{ name, answers, installed },
+  })
+  const turn = { signedOut: [], lockedOut: [], login: 'Work', cli: 'Claude Code', figma: true }
+  expect(aboutSignIns({ ...turn, figmaApp: app(true) })).toBe('')
+  // A login that has not signed in: it asks the user from the chat, and reads with the Figma app first.
+  const signedOut = aboutSignIns({ ...turn, signedOut: ['figma'], figmaApp: app(true) })
+  expect(signedOut).toMatch(/^\n\n# Sign-ins\nThe login of this task, Work, has not signed in to figma yet/)
+  expect(signedOut).toContain('call sign_in of vecdo with its name')
+  expect(signedOut).toContain('To only read a design, try the tools of figma-desktop first')
+  expect(aboutSignIns({ ...turn, signedOut: ['figma'], figmaApp: app(false) })).not.toContain('figma-desktop')
+  // A CLI that Figma does not let in, like Antigravity.
+  const locked = (figmaApp: FigmaApp) => aboutSignIns({ ...turn, cli: 'Antigravity', lockedOut: ['figma'], figmaApp })
+  expect(locked(app(true))).toContain('figma lets only certain apps sign in, and Antigravity is not one of them')
+  expect(locked(app(true))).toContain('To read designs, use the tools of figma-desktop')
+  expect(locked(app(false))).toContain('it does not answer now: the Figma app has to be open')
+  expect(locked(app(null, null))).toContain('once the user adds it in Settings › MCP and skills')
+  expect(locked(app(null, null, false))).toContain('a task of Claude Code or Codex can do it')
+  expect(locked(app(true))).toContain('Do not try to reach these through their website in the browser')
+  expect(figmaAppSays(app(null, null, false))).toBeNull()
+})
+
+test('the Figma app that is not added: whether it is on this computer, for what agents are told', async () => {
+  expect(await servers().mcp.figmaApp()).toEqual({ name: null, answers: null, installed: false })
+  const { mcp } = servers(temporaryFolder(), memorySecrets(), () => true)
+  expect(await mcp.figmaApp()).toEqual({ name: null, answers: null, installed: true })
 })

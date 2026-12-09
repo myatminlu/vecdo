@@ -7,7 +7,7 @@ import { Button, CheckBox, Dot, Icon, Toggle } from '../parts/parts.tsx'
 import type { EngineData, EngineState } from '../state/engine-state.ts'
 import { DirectLogins } from './DirectLogins.tsx'
 import page from './page.module.css'
-import { foundDetail, headerOf, serverStatus, shortPath, splitCommand, toolName, toolsNote } from './plan.ts'
+import { foundDetail, hasSignIn, headerOf, serverStatus, shortPath, splitCommand, toolName, toolsNote } from './plan.ts'
 import { FixedValue, SettingsHeading, SettingsList, SettingsRow } from './rows.tsx'
 import { SkillList } from './SkillList.tsx'
 import styles from './SkillsPage.module.css'
@@ -348,7 +348,7 @@ function ServerRow({
           ))}
           {server.status !== 'direct' && (
             <div className={styles.buttons}>
-              {server.url && (
+              {hasSignIn(server) && (
                 <Button
                   look="secondary"
                   disabled={busy !== null}

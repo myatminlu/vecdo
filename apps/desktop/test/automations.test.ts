@@ -5,6 +5,7 @@ import {
   computerOf,
   dayWords,
   decidedLines,
+  EVENT_CHIPS,
   formOf,
   GITHUB_FIRST,
   hasConnection,
@@ -15,6 +16,7 @@ import {
   runState,
   runsByDay,
   runTime,
+  serverFor,
   toggleDay,
 } from '../src/renderer/automations/plan.ts'
 
@@ -148,18 +150,33 @@ describe('recipes and This computer', () => {
     expect(hasConnection('Gmail', [{ name: 'google-gmail' }])).toBe(true)
     expect(hasConnection('Linear', [{ name: 'google-gmail' }])).toBe(false)
     // Each one that starts when something happens waits for the watchers, and each has a prompt.
-    expect(RECIPES.filter(canUse).map(({ name }) => name)).toEqual([
-      'Inbox to zero',
-      'Morning brief',
-      'Dependencies and security',
-      'Weekly release notes',
-      'Triage new issues',
-      'CI failed on main',
-      'Reviews asked of me',
-      'Look after my PRs',
-      'Issue to PR',
+    // Those of Gmail and Calendar come with the sign-in of Google.
+    expect(RECIPES.filter((recipe) => !canUse(recipe)).map(({ name }) => name)).toEqual([
+      'Bug report by email',
+      'Before each meeting',
     ])
     for (const recipe of RECIPES) expect(recipe.prompt.length).toBeGreaterThan(20)
+  })
+
+  it('finds the MCP server of a service by its name, and says what it waits for', () => {
+    const servers = [
+      { id: 'a', name: 'notes' },
+      { id: 'b', name: 'Sentry MCP' },
+      { id: 'c', name: 'google-gmail' },
+    ]
+    expect(serverFor('sentryNewIssue', servers)).toBe('b')
+    expect(serverFor('gmailNewMail', servers)).toBe('c')
+    expect(serverFor('linearAssigned', servers)).toBe('')
+    const sentry = RECIPES.findIndex(({ name }) => name === 'Fix new Sentry errors')
+    expect(formOf(null, sentry, [shop], servers).trigger).toEqual({
+      ...{ kind: 'service', serverId: 'b', event: 'sentryNewIssue', where: null },
+    })
+    const trigger = { kind: 'service' as const, serverId: 'b', event: 'sentryNewIssue' as const, where: 'acme/shop' }
+    expect(triggerWords(trigger, automation.schedule)).toBe('When Sentry has a new error in acme/shop')
+    expect(triggerWords({ ...trigger, event: 'linearLabeled', where: 'bug' }, automation.schedule)).toBe(
+      'When an issue of Linear gets the label "bug"',
+    )
+    expect(EVENT_CHIPS.calendarSoon).toBe('an event starts in 30 minutes')
   })
 
   it('shows what the user decided in the runs, the newest first', () => {
