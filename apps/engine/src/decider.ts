@@ -41,7 +41,11 @@ import {
   deciderLearned,
   deciderLeaves,
   deciderLimit,
+  deciderMerged,
+  deciderMergedAnswer,
   deciderNextRequest,
+  deciderNotYet,
+  deciderNotYetAnswer,
   deciderRequest,
   deciderSkepticRequest,
   deciderWaits,
@@ -53,6 +57,7 @@ import {
   readDeciderSkeptic,
 } from './instructions.ts'
 import { withoutSecrets } from './masking.ts'
+import type { Merged, Merging } from './merging.ts'
 import { concernsOf } from './policy.ts'
 import { addedIn } from './reports.ts'
 import type { Store } from './store.ts'
@@ -110,6 +115,12 @@ export class Decider {
   readonly #thinking = new Map<string, Thinking>()
   /** All it does now, which the engine waits for before it closes the database. */
   readonly #jobs = new Set<Promise<void>>()
+  /**
+   * The merges it decided that the engine verifies now, by its run: in which chat, for a question the turn that waits,
+   * and what stops it.
+   */
+  readonly #merges = new Map<string, { chatId: string; turnId: string | null; stop: AbortController }>()
+  #merging: Merging | null = null
   #closed = false
   /** The day it last told the user about its limit, once a day is enough. */
   #toldLimit = ''
@@ -147,6 +158,11 @@ export class Decider {
   /** How it tells an agent what the user wanted instead, as a message of the user. */
   useTell(tell: (after: Turn, text: string) => void): void {
     this.#tellAgent = tell
+  }
+
+  /** How a merge that it decided is verified and done, when the user allowed it to merge. */
+  useMerging(merging: Merging): void {
+    this.#merging = merging
   }
 
   /**
@@ -226,6 +242,9 @@ export class Decider {
 
   /** After the user has written in a chat. When the Decider had answered the end of the turn before, it learns. */
   heard(turn: Turn): void {
+    // What it was about to merge is the user's now.
+    for (const merge of this.#merges.values())
+      if (merge.chatId === turn.chatId) merge.stop.abort('You wrote in the chat meanwhile, so the merge is yours.')
     const before = this.#turnsOf(turn.chatId)
       .filter(({ id }) => id !== turn.id)
       .at(-1)
@@ -253,13 +272,32 @@ export class Decider {
   /** The turn was stopped, so nobody waits for an answer any more. */
   cancel(turnId: string): void {
     for (const job of this.#thinking.values()) if (job.turnId === turnId) job.run?.stop()
+    for (const merge of this.#merges.values())
+      if (merge.turnId === turnId) merge.stop.abort('The task was stopped before it was merged.')
   }
 
   /** Ends all thinking, when the engine closes, and waits until nothing writes any more. */
   async close(): Promise<void> {
     this.#closed = true
     for (const job of this.#thinking.values()) job.run?.stop()
+    for (const merge of this.#merges.values()) merge.stop.abort('Vecdo stopped before it merged.')
     await Promise.allSettled([...this.#jobs])
+  }
+
+  /**
+   * Merges the pull request of the task, as it decided and the user allowed: the engine verifies everything first, and
+   * merges only when all of it is green. `still` says why it may no longer merge, else `null`. A question holds up its
+   * turn, which a stop then stops too.
+   */
+  async #merge(turn: Turn, runId: string, kind: DeciderRun['kind'], still: () => string | null): Promise<Merged> {
+    if (!this.#merging || this.#closed) return { kind: 'other' }
+    const stop = new AbortController()
+    this.#merges.set(runId, { chatId: turn.chatId, turnId: kind === 'question' ? turn.id : null, stop })
+    try {
+      return await this.#merging.merge(turn, runId, { still, signal: stop.signal })
+    } finally {
+      this.#merges.delete(runId)
+    }
   }
 
   /** Keeps track of a job, so that closing waits for it. */
@@ -280,7 +318,7 @@ export class Decider {
       this.#store.addDeciderRun({
         ...{ id, chatId: turn.chatId, turnId: turn.id, kind, decisionId, mode, status },
         ...{ topic: null, answer: null, confidence: null, reason: null, leftToUser, trace: null, items: null },
-        council: null,
+        ...{ council: null, merge: null },
         ...{ userAnswer: null, agreed: null, accountId: account.id, model, decidedAt: null },
       })
     // A key costs money for every message, and the user did not ask to pay for the Decider.
@@ -379,11 +417,12 @@ export class Decider {
       before,
       this.#lessons(turn.chatId),
       this.#style(),
+      this.#mayMerge(),
     )
     const input = this.#input(turn, by, DECIDER_INSTRUCTIONS, text)
     const words = await this.#runAgent(input, job)
     const read = words === null ? null : readDecider(words)
-    const now = this.#store.getDecision(decision.id)
+    let now = this.#store.getDecision(decision.id)
     if (!read) {
       const left = words === null ? 'It did not finish.' : 'It found no answer.'
       this.#store.changeDeciderRun(id, { status: 'failed', leftToUser: left, decidedAt: Date.now() })
@@ -414,9 +453,22 @@ export class Decider {
       )
       left = council.verdict
     }
-    const decides = mode === 'on' && left === null && this.#store.getDecision(decision.id).status === 'waiting'
+    let decides = mode === 'on' && left === null && this.#store.getDecision(decision.id).status === 'waiting'
+    // A merge it decided, as the user allowed: the engine verifies everything first, and merges only when all is green.
+    let merged: Merged = { kind: 'other' }
+    if (decides && topic === 'merge' && read.merges && this.#store.getSettings().decider.merge) {
+      const still = () =>
+        this.#store.getDecision(decision.id).status === 'waiting' ? null : 'The question was answered meanwhile.'
+      merged = await this.#merge(turn, id, 'question', still)
+      if (merged.kind === 'left') {
+        left = merged.why
+        decides = false
+      }
+    }
     // Answered only because the agent recommended it too, it does not answer the kind by itself yet.
     if (decides && !byAgreement) this.#learned(topic, turn.id)
+    // The user may have answered while it thought, or while a merge was verified.
+    now = this.#store.getDecision(decision.id)
     const user = now.status === 'answered' && !now.byDecider && !now.byVecdo ? now.answer : null
     const agreed = user === null ? null : sameAnswer(answer, user, decision)
     this.#store.changeDeciderRun(id, {
@@ -430,8 +482,15 @@ export class Decider {
     }
     if (now.status !== 'waiting') return // dropped, or answered by Vecdo after waiting too long
     if (decides) {
-      this.#tell(turn.id, deciderAnswered(answer, read.reason, byAgreement))
-      this.#answer(decision.id, answer)
+      // What was merged, or what to fix first, is on the card of the merge too.
+      if (merged.kind !== 'fix') this.#tell(turn.id, deciderAnswered(answer, read.reason, byAgreement))
+      const said =
+        merged.kind === 'merged'
+          ? deciderMergedAnswer(merged.merge)
+          : merged.kind === 'fix'
+            ? deciderNotYetAnswer(merged.why, merged.work)
+            : answer
+      this.#answer(decision.id, said)
     } else if (mode === 'on') {
       this.#tell(turn.id, deciderAdvises(answer, read.reason, left ?? ''))
     }
@@ -445,6 +504,7 @@ export class Decider {
       withoutSecrets(ended.result ?? ''),
       this.#lessons(ended.chatId),
       this.#style(),
+      this.#mayMerge(),
     )
     const input = this.#input(ended, by, DECIDER_NEXT_INSTRUCTIONS, text)
     const words = await this.#runAgent(input, job)
@@ -458,7 +518,7 @@ export class Decider {
       this.#store.changeDeciderRun(id, { status: 'skipped', leftToUser: 'The agent asked nothing.', items: [] })
       return
     }
-    let items: DeciderItem[] = read.map((item) => {
+    let items: DeciderItem[] = read.map(({ merges: _merges, ...item }) => {
       const topic = DeciderTopic.safeParse(item.topic).data ?? 'other'
       const evidence = item.evidence.map(({ claim, source }) => ({ claim, source, checked: found(input.cwd, source) }))
       const left = mode === 'on' ? this.#leftToUser(topic, item.confidence, evidence, sure, item.leave) : null
@@ -485,12 +545,35 @@ export class Decider {
       const left = (n: number) => (open.verdict === UNQUESTIONED ? UNQUESTIONED : openFor(open, n))
       items = items.map((item, n) => (big.includes(item) ? { ...item, leftToUser: left(n + 1) } : item))
     }
+    // A merge it decided, as the user allowed: the engine verifies everything first, and merges only when all is green.
+    // What is to be fixed first goes to the agent, and it decides again at the end of that turn.
+    let work = ''
+    const merging = items.findIndex(
+      (item, n) => mode === 'on' && item.leftToUser === null && item.topic === 'merge' && read[n]?.merges === true,
+    )
+    if (merging >= 0 && this.#store.getSettings().decider.merge) {
+      const still = () => {
+        const latest = this.#store.getChat(ended.chatId).lastTurn
+        return latest?.id === ended.id && latest.status !== 'running'
+          ? null
+          : 'You wrote in the chat meanwhile, so the merge is yours.'
+      }
+      const merged = await this.#merge(ended, id, 'next', still)
+      if (merged.kind === 'fix') work = merged.work
+      items = items.map((item, n) => {
+        if (n !== merging) return item
+        if (merged.kind === 'merged') return { ...item, answer: deciderMerged(merged.merge), reason: '' }
+        if (merged.kind === 'fix') return { ...item, answer: deciderNotYet(merged.why), reason: '' }
+        return merged.kind === 'left' ? { ...item, leftToUser: merged.why } : item
+      })
+    }
     const decided = items.filter(({ leftToUser }) => leftToUser === null)
     if (mode === 'on') for (const topic of new Set(decided.map((item) => item.topic))) this.#learned(topic, ended.id)
-    const message = deciderGoesOn(items)
+    const message = deciderGoesOn(items, work)
     // Only when nobody has written in the chat meanwhile, and nothing runs in it.
     const latest = this.#store.getChat(ended.chatId).lastTurn
-    const goesOn = mode === 'on' && decided.length > 0 && latest?.id === ended.id && latest.status !== 'running'
+    const goesOn =
+      mode === 'on' && !this.#closed && decided.length > 0 && latest?.id === ended.id && latest.status !== 'running'
     this.#store.changeDeciderRun(id, {
       ...{ status: goesOn ? 'decided' : 'advised', items, answer: message, council, decidedAt: Date.now() },
       leftToUser: decided.length === items.length ? null : 'Some of it is for the user.',
@@ -647,14 +730,19 @@ export class Decider {
   /**
    * Whether it answers because the agent recommended the same answer that it found on its own, with reasons that could
    * be checked: two that agree go on, also before it has learned the kind of question, and also about how the product
-   * behaves. Never about production, deleting, money and access, how the product looks, a kind the user paused, or
-   * something risky.
+   * behaves. Never about production, deleting, money and access, merging, a kind the user paused, or something risky.
    */
   #agreesEnough(topic: DeciderTopic, confidence: number, evidence: DeciderTrace['evidence'], sure: number): boolean {
-    if (NEVER.has(topic)) return false
+    // A merge needs as much certainty as the user asked for, as the owner decided on 2026-12-10.
+    if (NEVER.has(topic) || topic === 'merge') return false
     if (this.#store.topicStates().find((state) => state.topic === topic)?.paused) return false
     if (evidence.length === 0 || evidence.some(({ checked }) => checked === false)) return false
     return confidence >= Math.min(sure, AGREED_SURE)
+  }
+
+  /** Whether the user allowed it to merge the pull request of a task into the main branch. */
+  #mayMerge(): boolean {
+    return this.#merging !== null && this.#store.getSettings().decider.merge
   }
 
   /** What the user taught the Decider for the project of a chat, the newest first, without passwords and keys. */
