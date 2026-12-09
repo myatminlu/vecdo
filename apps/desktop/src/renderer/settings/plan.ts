@@ -257,6 +257,13 @@ export function signInText({ state, checkedAt }: McpLogin, server: string, now =
   }
 }
 
+/**
+ * Whether a server elsewhere may have a sign-in to do again. One on this computer, like the Figma app's, has none unless
+ * it asks for one.
+ */
+export const hasSignIn = ({ url, status }: McpServer) =>
+  url !== null && (status === 'login' || !/^https?:\/\/(127\.0\.0\.1|localhost|\[::1\])(:\d+)?(\/|$)/.test(url))
+
 /** The logins of a server like Figma that are not signed in yet, which "Sign in the missing" signs in. */
 export const missingLogins = (logins: McpLogin[]) =>
   logins.filter(({ state }) => state === 'signedOut' || state === 'unknown')
