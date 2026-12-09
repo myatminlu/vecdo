@@ -144,8 +144,31 @@ export class CodexAdapter implements AgentAdapter {
    * Codex's own sign-in to a server it connects to itself, like Figma, which keeps the token where Vecdo never sees it.
    * The server is given for this command only, so the settings of the login stay as they are.
    */
-  async mcpLogin(account: Account, server: DirectServer): Promise<void> {
-    await runLogin([...this.#cli(), 'mcp', 'login', '-c', directSetting(server), server.name], env(account))
+  async mcpLogin(account: Account, server: DirectServer, signal?: AbortSignal): Promise<void> {
+    await runLogin([...this.#cli(), 'mcp', 'login', '-c', directSetting(server), server.name], env(account), signal)
+  }
+
+  /** Whether the login is signed in to servers that Codex connects to itself, as Codex lists them with its sign-ins. */
+  async mcpSignedIn(account: Account, servers: DirectServer[]): Promise<Record<string, boolean | null>> {
+    const [command = '', ...args] = this.#cli()
+    const settings = servers.flatMap((server) => ['-c', directSetting(server)])
+    const listed = await new Promise<string>((resolve) =>
+      execFile(
+        command,
+        [...args, 'mcp', 'list', '--json', ...settings],
+        { env: env(account), timeout: CHECK_TIMEOUT_MS, maxBuffer: 10_000_000 },
+        (error, stdout) => resolve(error ? '[]' : String(stdout)),
+      ),
+    )
+    const said: Record<string, boolean | null> = Object.fromEntries(servers.map(({ name }) => [name, null]))
+    try {
+      const rows: unknown = JSON.parse(listed)
+      for (const row of Array.isArray(rows) ? rows : []) {
+        if (!row || !(row.name in said)) continue
+        said[row.name] = AUTH_STATUS[row.auth_status] ?? null
+      }
+    } catch {} // Codex said nothing that can be read: it cannot tell
+    return said
   }
 
   detect() {
@@ -273,6 +296,19 @@ const hubSetting = (url: string) =>
  * A server that Codex connects to itself, like Figma, which lets only certain apps sign in. Codex asks before each of its
  * tools, and the adapter answers for those that only read and asks the user about the others.
  */
+/**
+ * Codex connected to a server it connects to itself, like Figma, or found that the login has to sign in to it. The
+ * engine shows it, and tells agents of the logins that are not signed in.
+ */
+function heardSignIn({ name, status, failureReason }: Json, { direct, signedIn }: TurnInput): void {
+  if (!signedIn || !direct.some((server) => server.name === name)) return
+  if (status === 'ready') signedIn(name, true)
+  else if (status === 'failed' && failureReason === 'reauthenticationRequired') signedIn(name, false)
+}
+
+/** What Codex says of the sign-in of a login to a server, in `mcp list --json`. The rest it cannot tell. */
+const AUTH_STATUS: Record<string, boolean> = { o_auth: true, oauth: true, not_logged_in: false }
+
 const directSetting = ({ name, url }: DirectServer) =>
   `mcp_servers.${name}={url=${JSON.stringify(url)}, default_tools_approval_mode="prompt"}`
 
@@ -330,6 +366,7 @@ async function* follow(
     .listen((line, message) => {
       if (!message.method?.endsWith('/delta')) input.log(line) // the full text follows in one piece
       tokens.read(message)
+      if (message.method === 'mcpServer/startupStatus/updated') heardSignIn(message.params ?? {}, input)
       if (thread?.handle(message) !== 'goes on') push(parse(message))
     })
     .finally(() => {

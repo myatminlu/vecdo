@@ -90,7 +90,7 @@ const SETTINGS_TITLES: Record<Exclude<SettingsPage, `project:${string}`>, string
   instructions: 'Instructions',
   models: 'Default models',
   decider: 'Decider',
-  skills: 'Skills and tools',
+  skills: 'MCP and skills',
   when: 'When to ask',
 }
 

@@ -28,6 +28,7 @@ import {
   describeBranches,
   describeBudget,
   describeChecks,
+  describeCi,
   describeDecider,
   describeDeciderLog,
   describeFound,
@@ -146,6 +147,7 @@ ${bold('vecdo')}: run coding agents on all your accounts
   vecdo decider depth adaptive            quick: alone; adaptive: a council for big answers (the default); deep: always
   vecdo decider sure 80                   less sure than this, in percent, it leaves the question to you
   vecdo decider limit 100                 at most this many decisions a day. Or: unlimited
+  vecdo decider merge on                  it may merge the pull request of a task into main when everything is green. Off: never (the default)
   vecdo decider log                       what it thought, and what you answered
 
   vecdo repos                             the other repositories of this project's product, which its agents read
@@ -154,6 +156,9 @@ ${bold('vecdo')}: run coding agents on all your accounts
   vecdo checks set "<command>" ...        your own checks for this repository, like: vecdo checks set "pnpm check"
   vecdo checks auto                       find them in the repository again
   vecdo checks off                        run none
+  vecdo ci                                the CI on this computer, for a merge of the Decider when GitHub could not run its own
+  vecdo ci set "<command>" ...            like: vecdo ci set "pnpm check" --container "pnpm check:slow"
+  vecdo ci auto                           the checks of this repository count as its CI here (the default)
 
   vecdo skills                            the skills every agent sees: Vecdo's, your other agents', ~/.agents/skills and the repository's
   vecdo skills off <name>                 agents do not get this skill of Vecdo or of your other agents. On: they do again
@@ -161,7 +166,7 @@ ${bold('vecdo')}: run coding agents on all your accounts
   vecdo mcp add <name> -- <command>       a server that is a program, like: vecdo mcp add browser -- npx -y chrome-devtools-mcp@latest
   vecdo mcp add <name> --url <address>    a server elsewhere. With --header "Name: value" for a key, kept in the keychain
   vecdo mcp import [name...]              bring in the servers of Claude Code, Codex and Antigravity. Without names those for all projects
-  vecdo mcp login <name>                  sign in to a server in the browser, once for all agents and accounts
+  vecdo mcp login <name>                  sign in to a server in the browser, once for all agents and accounts. Figma: each login that has not
   vecdo mcp trust <name> [off]            believe what it says about its tools: those it marks as reading run without asking
   vecdo mcp folders <name> [folder...]    where a program may change files besides its own folder. None: nowhere else
   vecdo mcp remove <name>
@@ -187,6 +192,7 @@ Options
                          With --undo: before or folder
       --undo             for "apply": take the changes of the task out of the folder again
       --anyway           for "git connect": also when tasks have changes that are not in the folder yet
+      --container <command>  for "ci set": a command that runs the CI in a container itself, like with Docker (more than once for several)
 `
 
 const OPTIONS = {
@@ -207,6 +213,7 @@ const OPTIONS = {
   also: { type: 'string', multiple: true },
   undo: { type: 'boolean' },
   anyway: { type: 'boolean' },
+  container: { type: 'string', multiple: true },
   help: { type: 'boolean', short: 'h' },
 } as const
 
@@ -534,9 +541,10 @@ const commands: Record<string, (client: EngineClient, args: string[]) => Promise
       if (!(Number.isInteger(sure) && sure >= 50 && sure <= 99))
         throw new Error('Say "vecdo decider sure 80", from 50 to 99.')
       await set({ sure })
-    } else if (action)
+    } else if (action === 'merge' && (value === 'on' || value === 'off')) await set({ merge: value === 'on' })
+    else if (action)
       throw new Error(
-        'Say "vecdo decider learn", "on", "off", "by <account>", "second <account>", "depth deep", "sure 80", "limit 100" or "log".',
+        'Say "vecdo decider learn", "on", "off", "by <account>", "second <account>", "depth deep", "sure 80", "limit 100", "merge on" or "log".',
       )
     const [settings, accounts] = await Promise.all([
       client.request('settings.get', {}),
@@ -574,6 +582,22 @@ const commands: Record<string, (client: EngineClient, args: string[]) => Promise
     for (const line of describeChecks(result)) console.log(line)
   },
 
+  async ci(client, [action, ...commands]) {
+    const { id: projectId } = await projectAt(client, options.project ?? '.')
+    const containers = options.container ?? []
+    if (action === 'set' && commands.length + containers.length === 0)
+      throw new Error('Say what to run: vecdo ci set "pnpm check" --container "pnpm check:slow"')
+    if (action && action !== 'set' && action !== 'auto') throw new Error(`Unknown: ci ${action}`)
+    const set = [
+      ...commands.map((command) => ({ name: command, command, container: false })),
+      ...containers.map((command) => ({ name: command, command, container: true })),
+    ]
+    const result = action
+      ? await client.request('ci.set', { projectId, commands: action === 'set' ? set : null })
+      : await client.request('ci.get', { projectId })
+    for (const line of describeCi(result)) console.log(line)
+  },
+
   async skills(client, [action, name]) {
     // In a folder that is not a repository, only those for all projects.
     const project = await projectAt(client, options.project ?? '.').catch(() => null)
@@ -597,7 +621,11 @@ const commands: Record<string, (client: EngineClient, args: string[]) => Promise
 
   async mcp(client, [action, name, ...command]) {
     if (!action) {
-      for (const line of describeServers(await client.request('mcp.list', {}))) console.log(line)
+      const [servers, accounts] = await Promise.all([
+        client.request('mcp.list', {}),
+        client.request('account.list', {}),
+      ])
+      for (const line of describeServers(servers, accounts)) console.log(line)
       return
     }
     if (action === 'add') return addServer(client, name, command)
@@ -637,9 +665,14 @@ const commands: Record<string, (client: EngineClient, args: string[]) => Promise
       )
     }
     if (action === 'login') {
-      console.log(`Your browser opens the sign-in page of ${bold(server.name)}.`)
+      const accounts = await client.request('account.list', {})
+      console.log(
+        server.status === 'direct'
+          ? `Your browser opens ${bold(server.name)} for each login that is not signed in to it yet, one after the other. Each signs in by itself.`
+          : `Your browser opens the sign-in page of ${bold(server.name)}.`,
+      )
       const signedIn = await client.request('mcp.login', { id: server.id })
-      for (const line of describeServers([signedIn])) console.log(line)
+      for (const line of describeServers([signedIn], accounts)) console.log(line)
       return
     }
     throw new Error(`Unknown: mcp ${action}`)

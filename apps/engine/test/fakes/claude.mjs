@@ -12,6 +12,19 @@ const say = (message) => console.log(JSON.stringify(message))
 const limited = home.endsWith('-limited')
 const signedIn = !home.endsWith('-signed-out') || existsSync(join(home, 'signed-in'))
 
+// The servers of the settings of the login, and its own sign-ins to them, in files of its folder.
+const listed = (file) => (existsSync(join(home, file)) ? readFileSync(join(home, file), 'utf8').split('\n') : [])
+if (args[0] === 'mcp' && args[1] === 'get') process.exit(listed('mcp-added').includes(args[2]) ? 0 : 1)
+if (args[0] === 'mcp' && args[1] === 'add') {
+  appendFileSync(join(home, 'mcp-added'), `${args.at(-2)}\n`)
+  process.exit(0)
+}
+if (args[0] === 'mcp' && args[1] === 'login') {
+  console.log('Opening browser to sign in…')
+  if (!home.includes('changed-their-mind')) appendFileSync(join(home, 'mcp-signed-in'), `${args[2]}\n`)
+  process.exit(0)
+}
+
 if (args[0] === 'auth' && args[1] === 'login') {
   console.log('Opening browser to sign in…')
   if (!home.includes('changed-their-mind')) writeFileSync(join(home, 'signed-in'), '')
@@ -49,6 +62,8 @@ const answers = {
   get_settings: () => ({
     applied: { model: 'claude-opus-5-5', ultracodeAvailable: !home.endsWith('-no-ultracode') },
   }),
+  // The servers of --mcp-config: connected when the login has signed in to them, else wanting a sign-in.
+  mcp_status: () => ({ mcpServers: mcpServers() }),
   get_usage: () => {
     // Outside the data guard the CLI can save a renewed login, unless the login is gone.
     if (!existsSync(join(home, 'stays-expired'))) rmSync(join(home, 'token-expired'), { force: true })
@@ -59,6 +74,13 @@ const answers = {
 }
 
 const option = (name) => (args.includes(name) ? args[args.indexOf(name) + 1] : undefined)
+function mcpServers() {
+  const { mcpServers: servers = {} } = JSON.parse(option('--mcp-config') ?? '{}')
+  return Object.keys(servers).map((name) => ({
+    name,
+    status: name === 'vecdo' || listed('mcp-signed-in').includes(name) ? 'connected' : 'needs-auth',
+  }))
+}
 const session = option('--resume') ?? option('--session-id')
 const transcript = join(home, 'projects', process.cwd().replace(/[^a-zA-Z0-9]/g, '-'), `${session}.jsonl`)
 if (option('--resume') && !existsSync(transcript)) {
@@ -162,7 +184,7 @@ for await (const line of createInterface({ input: process.stdin })) {
       summary: unfinished,
     })
     lifecycle(message, 'queued')
-    say({ type: 'system', subtype: 'init', session_id: session, model: option('--model') })
+    say({ type: 'system', subtype: 'init', session_id: session, model: option('--model'), mcp_servers: mcpServers() })
     say({
       type: 'result',
       subtype: 'success',
@@ -205,7 +227,7 @@ for await (const line of createInterface({ input: process.stdin })) {
     end(why, true)
     continue
   }
-  say({ type: 'system', subtype: 'init', session_id: session, model: option('--model') })
+  say({ type: 'system', subtype: 'init', session_id: session, model: option('--model'), mcp_servers: mcpServers() })
   if (request.startsWith('ask ')) {
     // "ask <question> | <option> | <option>", like a question of the model with its own options.
     const [question = '', ...labels] = request
@@ -266,6 +288,9 @@ for await (const line of createInterface({ input: process.stdin })) {
   } else if (request === 'jobs told') {
     // Whether the agent was told that Vecdo waits for its jobs in the background.
     text(option('--append-system-prompt')?.includes('# Long work and watching') ? 'told' : 'not told')
+    end('ok')
+  } else if (request === 'instructions') {
+    text(option('--append-system-prompt') ?? 'none')
     end('ok')
   } else if (request === 'effort') {
     text(`${option('--effort') ?? 'none'}${settings.ultracode ? ' with ultracode' : ''}`)
@@ -372,7 +397,7 @@ for await (const line of createInterface({ input: process.stdin })) {
         summary: task.description,
       })
       say({ type: 'system', subtype: 'background_tasks_changed', tasks: [] })
-      say({ type: 'system', subtype: 'init', session_id: session, model: option('--model') })
+      say({ type: 'system', subtype: 'init', session_id: session, model: option('--model'), mcp_servers: mcpServers() })
       text(' and it has ended')
       end('ok')
     }, Number(ms))

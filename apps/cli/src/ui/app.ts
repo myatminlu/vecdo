@@ -1240,7 +1240,11 @@ class App {
   }
 
   async #servers(): Promise<void> {
-    this.#transcript.say(describeServers(await this.#client.request('mcp.list', {})).join('\n'))
+    const [servers, accounts] = await Promise.all([
+      this.#client.request('mcp.list', {}),
+      this.#client.request('account.list', {}),
+    ])
+    this.#transcript.say(describeServers(servers, accounts).join('\n'))
   }
 
   async #change(what: 'rules' | 'style' | 'memory', forAll: boolean): Promise<void> {

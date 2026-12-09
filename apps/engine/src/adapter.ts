@@ -63,6 +63,11 @@ export interface TurnInput {
   direct: DirectServer[]
   /** Asks the user before a tool of a server in `direct` that may change something. */
   useTool(server: string, tool: string, input: Record<string, unknown>): Promise<Permission>
+  /**
+   * What the CLI says about its sign-in to a server in `direct` when it connects, like at the start of a turn: whether
+   * the login is signed in to it.
+   */
+  signedIn?(server: string, signedIn: boolean): void
   /** The conversation to continue, and the account that used it last. */
   session: { id: string; account: Account } | null
   /** Asks the user and waits for the answer. Fails when the turn is stopped, like `permit`. */
@@ -137,8 +142,16 @@ export interface AgentAdapter {
    * Only reads, and only what a server needs, so that the hub can take them over when the user wants.
    */
   mcpServers?(account: Account, projects: string[]): Promise<CliServer[]>
-  /** Runs the CLI's own sign-in to a server it connects to itself, in the browser. Not there: the CLI cannot. */
-  mcpLogin?(account: Account, server: DirectServer): Promise<void>
+  /**
+   * Runs the CLI's own sign-in to a server it connects to itself, in the browser. Ends when the user is done there, or
+   * when `signal` stops it. Not there: the CLI cannot connect to such servers.
+   */
+  mcpLogin?(account: Account, server: DirectServer, signal?: AbortSignal): Promise<void>
+  /**
+   * Asks the CLI whether the login is signed in to each of these servers that it connects to itself, by their names:
+   * `null` when it cannot tell, like without the network. The CLI looks at its own sign-in; Vecdo never sees it.
+   */
+  mcpSignedIn?(account: Account, servers: DirectServer[]): Promise<Record<string, boolean | null>>
   /**
    * The folders where the CLI keeps skills of this login itself, like `~/.claude/skills` and those of its plugins, so that
    * every agent gets them. Only reads.

@@ -25,6 +25,8 @@ export class Transcript extends Container {
   #last: 'tool' | 'other' = 'other'
   readonly #tools = new Map<string, string>()
   readonly #questions = new Map<string, string>()
+  /** What was shown of each merge of the Decider, by its run, so that a state shows once. */
+  readonly #merges = new Map<string, Set<string>>()
   #lastTool = ''
   #who = ''
   #startedAt = 0
@@ -165,6 +167,9 @@ export class Transcript extends Container {
         }
         break
       }
+      case 'merge':
+        this.#merge(event)
+        break
       case 'turn.undone':
         this.say('Undone. The files are as they were before the last message.')
         break
@@ -173,6 +178,39 @@ export class Transcript extends Container {
       case 'turn.stopped':
         this.#end(event, at)
     }
+  }
+
+  /**
+   * A merge that the Decider decided, as the engine verifies it: a line when it starts, one for each step that is done,
+   * and one at the end. Never again what was shown.
+   */
+  #merge({ runId, merge }: Extract<TurnEvent, { type: 'merge' }>): void {
+    const shown = this.#merges.get(runId) ?? new Set<string>()
+    this.#merges.set(runId, shown)
+    const once = (key: string, line: string) => {
+      if (shown.has(key)) return
+      shown.add(key)
+      this.#tool(line)
+    }
+    const { number, title, base, sha } = merge
+    once(
+      'start',
+      `  ${blue('◆')} ${quiet(`The Decider merges #${number} ${title} into ${base} when everything is green`)}`,
+    )
+    for (const { kind, state, text } of merge.steps) {
+      if (state === 'waiting' || state === 'running') continue
+      const mark = state === 'ok' ? green('✓') : state === 'not-run' ? amber('!') : red('✗')
+      once(`${kind} ${state} ${text}`, `  ${mark} ${quiet(`${MERGE_STEPS[kind]}: ${text}`)}`)
+    }
+    if (merge.state === 'merged')
+      once(
+        'end',
+        `  ${green('◆ Merged by the Decider')} ${quiet(`#${number} into ${base}, exactly ${sha.slice(0, 7)}`)}`,
+      )
+    else if (merge.state === 'fixing')
+      once('end', `  ${amber('◆ Not merged yet:')} ${quiet(`${merge.why ?? ''} The agent fixes it first.`)}`)
+    else if (merge.state === 'left')
+      once('end', `  ${amber('◆ The Decider leaves the merge to you:')} ${quiet(merge.why ?? '')}`)
   }
 
   /** Where a new or another task begins. */
@@ -242,3 +280,13 @@ export function duration(ms: number): string {
 const STATUS_PAINT = Object.fromEntries(
   Object.entries(STATUS_COLOURS).map(([kind, colour]) => [kind, colored(colour)]),
 ) as Record<keyof typeof STATUS_COLOURS, (text: string) => string>
+
+/** The steps of a merge of the Decider, in the words of the screen. */
+const MERGE_STEPS: Record<Extract<TurnEvent, { type: 'merge' }>['merge']['steps'][number]['kind'], string> = {
+  checks: "Vecdo's checks",
+  review: 'Review',
+  github: 'GitHub',
+  local: 'CI here',
+  conflicts: 'Conflicts',
+  merge: 'Merge',
+}

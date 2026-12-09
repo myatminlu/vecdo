@@ -1,6 +1,6 @@
 import { execFileSync } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
-import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { dirname, join } from 'node:path'
 import type { AgentEvent } from '@vecdo/protocol'
@@ -389,4 +389,36 @@ test('putting a task into the folder can be undone, also file by file when the f
   await expect(client.request('workspace.unapply', { id: branched.workspace.id })).rejects.toThrow(
     'is a repository: merge the branch vecdo/branch instead',
   )
+})
+
+/** How many bytes git keeps for the file at `path`, as a loose object of `repository`. */
+function keptSize(repository: string, path: string): number {
+  const sha = execFileSync('git', ['hash-object', path], { encoding: 'utf8' }).trim()
+  return statSync(join(repository, 'objects', sha.slice(0, 2), sha.slice(2))).size
+}
+
+test('the files of a folder without git are kept without compression, those of a repository with it', async () => {
+  const { client, dataDir, task } = await setup()
+  // Like a video, which does not get smaller: compressing it only takes time. These words would.
+  const big = 'frame '.repeat(40_000)
+  const folder = plainFolder()
+  writeFileSync(join(folder, 'teaser.mp4'), big)
+  const project = await client.request('project.add', { id: randomUUID(), path: folder })
+  const { workspace, say } = await task(project.id, 'Video')
+  const history = join(dataDir, 'folders', `${project.id}.git`)
+  expect(keptSize(history, join(folder, 'teaser.mp4'))).toBeGreaterThan(big.length)
+  // A video the agent made: in the copy for undo before the next message, and in its backup.
+  writeFileSync(join(workspace.path, 'render.mp4'), `${big}2`)
+  await say('more.md=More')
+  expect(keptSize(history, join(workspace.path, 'render.mp4'))).toBeGreaterThan(big.length)
+  expect(keptSize(join(dataDir, 'backups', `${project.id}.git`), join(workspace.path, 'render.mp4'))).toBeGreaterThan(
+    big.length,
+  )
+
+  gitName()
+  const repository = await client.request('project.add', { id: randomUUID(), path: temporaryRepository() })
+  const other = await task(repository.id, 'Code')
+  writeFileSync(join(other.workspace.path, 'data.txt'), big)
+  await other.say('more.md=More')
+  expect(keptSize(join(repository.path, '.git'), join(other.workspace.path, 'data.txt'))).toBeLessThan(big.length / 10)
 })
