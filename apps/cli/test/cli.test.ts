@@ -1,13 +1,17 @@
 import { execFile, execFileSync } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { EngineClient } from '@vecdo/client'
 import { expect, onTestFinished, test, vi } from 'vitest'
+import { realPath } from '../../engine/src/platform.ts'
 import { notOnWindowsYet } from '../../engine/test/helpers.ts'
 import { parseAnswer } from '../src/answer.ts'
+
+// The folder of the notes as the CLI writes it, with the separator of this system.
+const NOTES = join('~', 'notes')
 
 const VECDO = fileURLToPath(new URL('../bin/vecdo.js', import.meta.url))
 // The tests here get 150 seconds. Each runs many commands one after the other, and every command starts Node.js again,
@@ -19,7 +23,7 @@ const VECDO = fileURLToPath(new URL('../bin/vecdo.js', import.meta.url))
 const SLOW_MS = 60_000
 
 function setup() {
-  const folder = realpathSync(mkdtempSync(join(tmpdir(), 'vecdo-cli-')))
+  const folder = realPath(mkdtempSync(join(tmpdir(), 'vecdo-cli-')))
   const home = join(folder, 'data')
   const repository = join(folder, 'shop')
   execFileSync('git', ['init', '--quiet', '--initial-branch=main', repository])
@@ -33,7 +37,11 @@ function setup() {
         process.execPath,
         [VECDO, ...args],
         // Its own home folder, so that the skills of this computer are not seen.
-        { cwd: repository, env: { ...process.env, HOME: folder, VECDO_HOME: home, NO_COLOR: '1' } },
+        // USERPROFILE is the home folder on Windows.
+        {
+          cwd: repository,
+          env: { ...process.env, HOME: folder, USERPROFILE: folder, VECDO_HOME: home, NO_COLOR: '1' },
+        },
         (error, stdout, stderr) => resolve({ code: Number(error?.code ?? 0), output: stdout + stderr }),
       )
       child.stdin?.end(input)
@@ -193,77 +201,71 @@ test('mistakes are explained in one line', async () => {
   }
 }, 150_000)
 
-notOnWindowsYet(
-  'the skills and the MCP servers that every agent gets',
-  async () => {
-    const { folder, repository, vecdo } = setup()
-    // Only those Vecdo brings along at first.
-    const own = (await vecdo('skills')).output
-    expect(own).toContain('Brought along by Vecdo:\n  bug-fixing')
-    expect(own).toContain('vecdo skills off <name>')
-    const off = (await vecdo('skills', 'off', 'bug-fixing')).output
-    expect(off).toMatch(/bug-fixing +off/)
-    expect((await vecdo('skills', 'on', 'bug-fixing')).output).not.toMatch(/bug-fixing +off/)
-    expect((await vecdo('skills', 'off', 'review')).output).toContain(
-      'There is no skill "review". There are: bug-fixing',
-    )
-    const skill = (where: string, name: string) => {
-      mkdirSync(join(where, name), { recursive: true })
-      writeFileSync(join(where, name, 'SKILL.md'), `---\nname: ${name}\ndescription: How to ${name}.\n---\n`)
-    }
-    skill(join(folder, '.agents/skills'), 'review')
-    skill(join(repository, '.agents/skills'), 'release')
-    // The names stand in one column with those of Vecdo, the longest of which is code-implementation.
-    const row = (name: string, about: string) => `  ${name.padEnd('code-implementation'.length)}  ${about}`
-    expect((await vecdo('skills')).output).toContain(
-      `For all projects, in ~/.agents/skills:\n${row('review', 'How to review.')}\nFor this project, in .agents/skills:\n${row('release', 'How to release.')}\n`,
-    )
-    // Any skill can be turned off now, also one of the user.
-    expect((await vecdo('skills', 'off', 'review')).output).toMatch(/review +off/)
-    await vecdo('skills', 'on', 'review')
-    // From a folder, which is linked, and taken away again.
-    const drafts = join(folder, 'drafts')
-    skill(drafts, 'docs-writer')
-    const linked = await vecdo('skills', 'add', join(drafts, 'docs-writer'))
-    expect(linked.output).toContain('Added from')
-    expect(linked.output).toContain(': docs-writer')
-    expect((await vecdo('skills')).output).toContain(row('docs-writer', 'How to docs-writer.'))
-    expect((await vecdo('skills', 'remove', 'docs-writer')).output).toContain('docs-writer is taken away.')
-    expect((await vecdo('skills')).output).not.toContain('docs-writer')
+test('the skills and the MCP servers that every agent gets', async () => {
+  const { folder, repository, vecdo } = setup()
+  // Only those Vecdo brings along at first.
+  const own = (await vecdo('skills')).output
+  expect(own).toContain('Brought along by Vecdo:\n  bug-fixing')
+  expect(own).toContain('vecdo skills off <name>')
+  const off = (await vecdo('skills', 'off', 'bug-fixing')).output
+  expect(off).toMatch(/bug-fixing +off/)
+  expect((await vecdo('skills', 'on', 'bug-fixing')).output).not.toMatch(/bug-fixing +off/)
+  expect((await vecdo('skills', 'off', 'review')).output).toContain('There is no skill "review". There are: bug-fixing')
+  const skill = (where: string, name: string) => {
+    mkdirSync(join(where, name), { recursive: true })
+    writeFileSync(join(where, name, 'SKILL.md'), `---\nname: ${name}\ndescription: How to ${name}.\n---\n`)
+  }
+  skill(join(folder, '.agents/skills'), 'review')
+  skill(join(repository, '.agents/skills'), 'release')
+  // The names stand in one column with those of Vecdo, the longest of which is code-implementation.
+  const row = (name: string, about: string) => `  ${name.padEnd('code-implementation'.length)}  ${about}`
+  expect((await vecdo('skills')).output).toContain(
+    `For all projects, in ~/.agents/skills:\n${row('review', 'How to review.')}\nFor this project, in .agents/skills:\n${row('release', 'How to release.')}\n`,
+  )
+  // Any skill can be turned off now, also one of the user.
+  expect((await vecdo('skills', 'off', 'review')).output).toMatch(/review +off/)
+  await vecdo('skills', 'on', 'review')
+  // From a folder, which is linked, and taken away again.
+  const drafts = join(folder, 'drafts')
+  skill(drafts, 'docs-writer')
+  const linked = await vecdo('skills', 'add', join(drafts, 'docs-writer'))
+  expect(linked.output).toContain('Added from')
+  expect(linked.output).toContain(': docs-writer')
+  expect((await vecdo('skills')).output).toContain(row('docs-writer', 'How to docs-writer.'))
+  expect((await vecdo('skills', 'remove', 'docs-writer')).output).toContain('docs-writer is taken away.')
+  expect((await vecdo('skills')).output).not.toContain('docs-writer')
 
-    expect((await vecdo('mcp')).output).toContain('No MCP servers yet.')
-    const notes = fileURLToPath(new URL('../../engine/test/fakes/notes-mcp.mjs', import.meta.url))
-    const added = await vecdo('mcp', 'add', 'notes', '--', process.execPath, notes, 'stdio')
-    // Like an agent, a program only starts in the data guard, which only exists on macOS for now.
-    const macOS = process.platform === 'darwin'
-    if (macOS) {
-      // Not trusted yet, so every tool asks.
-      expect(added.output).toContain('notes  3 tools, all ask you first\n')
-      expect(added.output).toContain('Agents get its tools from their next message on.')
-      expect((await vecdo('mcp')).output).toMatch(/^notes {2}3 tools, all ask you first\n {2}\S*node .+\n$/)
-    } else {
-      expect(added.output).toContain('can only run on macOS for now')
-    }
-    const trusted = await vecdo('mcp', 'trust', 'notes')
-    expect(trusted.output).toContain('Agents use the tools notes marks as only reading without asking.')
-    if (macOS) expect(trusted.output).toContain('notes  3 tools, 2 ask you first\n')
-    mkdirSync(join(folder, 'notes'))
-    const given = await vecdo('mcp', 'folders', 'notes', join(folder, 'notes'))
-    expect(given.output).toContain('\n  may change files in ~/notes\n')
-    expect(given.output).toContain('temporary folders, notes may change files in ~/notes.')
-    expect((await vecdo('mcp', 'folders', 'notes')).output).toContain('notes may change files only in its own folder')
-    expect((await vecdo('mcp', 'add', 'notes', '--', 'other')).output).toContain('There is a server "notes" already')
-    expect((await vecdo('mcp', 'add', 'Bad Name', '--', 'x')).output).toContain('Use small letters, digits and hyphens')
-    expect((await vecdo('mcp', 'add', 'nothing')).output).toContain('Say what to start or where it is')
-    expect((await vecdo('mcp', 'add', 'web', '--url', 'https://example.com/mcp', '--header', 'oops')).output).toContain(
-      'A header looks like "Name: value"',
-    )
-    expect((await vecdo('mcp', 'login', 'notes')).output).toContain('notes is a program on this computer')
-    expect((await vecdo('mcp', 'remove', 'notes')).output).toContain('Removed notes.')
-    expect((await vecdo('mcp', 'remove', 'notes')).output).toContain('There is no MCP server "notes"')
-  },
-  150_000,
-)
+  expect((await vecdo('mcp')).output).toContain('No MCP servers yet.')
+  const notes = fileURLToPath(new URL('../../engine/test/fakes/notes-mcp.mjs', import.meta.url))
+  const added = await vecdo('mcp', 'add', 'notes', '--', process.execPath, notes, 'stdio')
+  // Like an agent, a program only starts in the data guard, which only exists on macOS for now.
+  const macOS = process.platform === 'darwin'
+  if (macOS) {
+    // Not trusted yet, so every tool asks.
+    expect(added.output).toContain('notes  3 tools, all ask you first\n')
+    expect(added.output).toContain('Agents get its tools from their next message on.')
+    expect((await vecdo('mcp')).output).toMatch(/^notes {2}3 tools, all ask you first\n {2}\S*node .+\n$/)
+  } else {
+    expect(added.output).toContain('can only run on macOS for now')
+  }
+  const trusted = await vecdo('mcp', 'trust', 'notes')
+  expect(trusted.output).toContain('Agents use the tools notes marks as only reading without asking.')
+  if (macOS) expect(trusted.output).toContain('notes  3 tools, 2 ask you first\n')
+  mkdirSync(join(folder, 'notes'))
+  const given = await vecdo('mcp', 'folders', 'notes', join(folder, 'notes'))
+  expect(given.output).toContain(`\n  may change files in ${NOTES}\n`)
+  expect(given.output).toContain(`temporary folders, notes may change files in ${NOTES}.`)
+  expect((await vecdo('mcp', 'folders', 'notes')).output).toContain('notes may change files only in its own folder')
+  expect((await vecdo('mcp', 'add', 'notes', '--', 'other')).output).toContain('There is a server "notes" already')
+  expect((await vecdo('mcp', 'add', 'Bad Name', '--', 'x')).output).toContain('Use small letters, digits and hyphens')
+  expect((await vecdo('mcp', 'add', 'nothing')).output).toContain('Say what to start or where it is')
+  expect((await vecdo('mcp', 'add', 'web', '--url', 'https://example.com/mcp', '--header', 'oops')).output).toContain(
+    'A header looks like "Name: value"',
+  )
+  expect((await vecdo('mcp', 'login', 'notes')).output).toContain('notes is a program on this computer')
+  expect((await vecdo('mcp', 'remove', 'notes')).output).toContain('Removed notes.')
+  expect((await vecdo('mcp', 'remove', 'notes')).output).toContain('There is no MCP server "notes"')
+}, 150_000)
 
 test('the checks of a repository, found or set', async () => {
   const { repository, vecdo } = setup()
@@ -295,25 +297,21 @@ test('who reviews a change', async () => {
   expect((await vecdo('review', 'sometimes')).output).toContain('Say "vecdo review on"')
 }, 150_000)
 
-notOnWindowsYet(
-  'a folder without git works like a repository, and apply puts a task into it',
-  async () => {
-    const { folder, vecdo } = setup()
-    const plain = join(folder, 'notes')
-    mkdirSync(plain)
-    writeFileSync(join(plain, 'ideas.md'), 'Ideas\n')
-    await vecdo('accounts', 'add', 'echo', 'Parrot', '--default')
-    const started = await vecdo('new', 'Hello', '-p', plain)
-    expect(started.output).toContain('Task hello in notes')
-    expect(started.output).toContain('Hello\n\nDone.')
-    expect((await vecdo('tasks')).output).toContain(`notes ${plain}, no git`)
-    expect((await vecdo('apply', 'hello')).output).toContain('~/notes has all changes of this task already.')
-    expect(existsSync(join(plain, '.git'))).toBe(false)
-    await vecdo('new', 'In the repository')
-    expect((await vecdo('apply', 'in-the-repository')).output).toContain('shop is a repository: merge the branch')
-  },
-  150_000,
-)
+test('a folder without git works like a repository, and apply puts a task into it', async () => {
+  const { folder, vecdo } = setup()
+  const plain = join(folder, 'notes')
+  mkdirSync(plain)
+  writeFileSync(join(plain, 'ideas.md'), 'Ideas\n')
+  await vecdo('accounts', 'add', 'echo', 'Parrot', '--default')
+  const started = await vecdo('new', 'Hello', '-p', plain)
+  expect(started.output).toContain('Task hello in notes')
+  expect(started.output).toContain('Hello\n\nDone.')
+  expect((await vecdo('tasks')).output).toContain(`notes ${plain}, no git`)
+  expect((await vecdo('apply', 'hello')).output).toContain(`${NOTES} has all changes of this task already.`)
+  expect(existsSync(join(plain, '.git'))).toBe(false)
+  await vecdo('new', 'In the repository')
+  expect((await vecdo('apply', 'in-the-repository')).output).toContain('shop is a repository: merge the branch')
+}, 150_000)
 
 test('a task on a new branch from another one, or on one that is there already', async () => {
   const { repository, vecdo } = setup()
@@ -333,34 +331,30 @@ test('a task on a new branch from another one, or on one that is there already',
   expect(again.output).toContain('feature is checked out in the folder of the task "Go on"')
 }, 150_000)
 
-notOnWindowsYet(
-  'a folder without git gets git when you say so, and apply can be undone',
-  async () => {
-    const { folder, vecdo } = setup()
-    // The name of the user for the first commit, in the home folder of the test.
-    writeFileSync(join(folder, '.gitconfig'), '[user]\n\tname = Test\n\temail = test@example.com\n')
-    const plain = join(folder, 'notes')
-    mkdirSync(plain)
-    writeFileSync(join(plain, 'ideas.md'), 'Ideas\n')
-    await vecdo('accounts', 'add', 'echo', 'Parrot', '--default')
-    const started = await vecdo('new', 'Hello', '-p', plain)
-    writeFileSync(join(/Folder (.+)/.exec(started.output)?.[1] ?? '', 'plan.md'), 'Plan\n')
-    expect((await vecdo('git', 'connect', '-p', plain)).output).toContain(
-      'These tasks have changes that are not in ~/notes yet, so it has no git yet:\n  hello: plan.md',
-    )
-    expect(existsSync(join(plain, '.git'))).toBe(false)
-    expect((await vecdo('apply', 'hello')).output).toContain('Put into ~/notes: plan.md')
-    expect((await vecdo('apply', 'hello', '--undo')).output).toContain('Removed from ~/notes: plan.md')
-    expect(existsSync(join(plain, 'plan.md'))).toBe(false)
-    await vecdo('apply', 'hello')
-    expect((await vecdo('git', 'connect', '-p', plain)).output).toMatch(
-      /~\/notes has git now, on the branch \S+, with a first commit of its files\./,
-    )
-    expect(execFileSync('git', ['-C', plain, 'ls-files'], { encoding: 'utf8' })).toBe('ideas.md\nplan.md\n')
-    expect((await vecdo('git', 'connect', '-p', plain)).output).toContain('~/notes has git already.')
-  },
-  150_000,
-)
+test('a folder without git gets git when you say so, and apply can be undone', async () => {
+  const { folder, vecdo } = setup()
+  // The name of the user for the first commit, in the home folder of the test.
+  writeFileSync(join(folder, '.gitconfig'), '[user]\n\tname = Test\n\temail = test@example.com\n')
+  const plain = join(folder, 'notes')
+  mkdirSync(plain)
+  writeFileSync(join(plain, 'ideas.md'), 'Ideas\n')
+  await vecdo('accounts', 'add', 'echo', 'Parrot', '--default')
+  const started = await vecdo('new', 'Hello', '-p', plain)
+  writeFileSync(join(/Folder (.+)/.exec(started.output)?.[1] ?? '', 'plan.md'), 'Plan\n')
+  expect((await vecdo('git', 'connect', '-p', plain)).output).toContain(
+    `These tasks have changes that are not in ${NOTES} yet, so it has no git yet:\n  hello: plan.md`,
+  )
+  expect(existsSync(join(plain, '.git'))).toBe(false)
+  expect((await vecdo('apply', 'hello')).output).toContain(`Put into ${NOTES}: plan.md`)
+  expect((await vecdo('apply', 'hello', '--undo')).output).toContain(`Removed from ${NOTES}: plan.md`)
+  expect(existsSync(join(plain, 'plan.md'))).toBe(false)
+  await vecdo('apply', 'hello')
+  const connected = (await vecdo('git', 'connect', '-p', plain)).output
+  expect(connected).toContain(`${NOTES} has git now, on the branch `)
+  expect(connected).toMatch(/has git now, on the branch \S+, with a first commit of its files\./)
+  expect(execFileSync('git', ['-C', plain, 'ls-files'], { encoding: 'utf8' })).toBe('ideas.md\nplan.md\n')
+  expect((await vecdo('git', 'connect', '-p', plain)).output).toContain(`${NOTES} has git already.`)
+}, 150_000)
 
 test('the model that new tasks start with', async () => {
   const { vecdo } = setup()

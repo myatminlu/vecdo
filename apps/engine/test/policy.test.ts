@@ -4,7 +4,7 @@ import { join } from 'node:path'
 import { expect, test } from 'vitest'
 import { concernOf, concernsOf } from '../src/policy.ts'
 import { callsIn, dialectOf, withoutShell, withoutWay } from '../src/shell.ts'
-import { notOnWindowsYet, temporaryFolder, temporaryRepository } from './helpers.ts'
+import { temporaryFolder, temporaryRepository } from './helpers.ts'
 
 test.each([
   ['push', 'git push'],
@@ -244,7 +244,7 @@ test('scripts are opened and read', () => {
   expect(concernOf('npm run loop', cwd)).toBeNull()
 })
 
-notOnWindowsYet('a command is judged in the folder it runs in', () => {
+test('a command is judged in the folder it runs in', () => {
   const cwd = temporaryFolder()
   mkdirSync(join(cwd, 'apps/web'), { recursive: true })
   writeFileSync(join(cwd, 'apps/web/package.json'), JSON.stringify({ scripts: { up: 'vercel --prod' } }))
@@ -252,7 +252,8 @@ notOnWindowsYet('a command is judged in the folder it runs in', () => {
   for (const command of [
     'cd apps/web && npm run up',
     'cd apps; cd web; npm run up',
-    `cd ${cwd}/apps/web && npm run up`,
+    // Quoted, as in Git Bash on Windows, where a backslash would escape.
+    `cd "${cwd}/apps/web" && npm run up`,
     'npm --prefix apps/web run up',
     'pnpm -C apps/web up',
     'yarn --cwd=apps/web up',
@@ -263,45 +264,43 @@ notOnWindowsYet('a command is judged in the folder it runs in', () => {
   expect(concernOf('cd apps/web && cd "$OLDPWD" && npm run up', cwd)).toMatchObject({ category: 'deploy' })
 })
 
-notOnWindowsYet('the checkout of the user is not changed without asking', () => {
+test('the checkout of the user is not changed without asking', () => {
   const repository = temporaryRepository()
   const workspace = join(temporaryFolder(), 'login')
   execFileSync('git', ['-C', repository, 'worktree', 'add', '--quiet', '-b', 'login', workspace])
   const asks = (command: string, folder?: string) => concernOf(command, workspace, folder)?.category
-  expect(asks(`cd ${repository} && git merge login`)).toBe('history')
-  expect(asks(`git -C ${repository} merge --ff-only login`)).toBe('history')
+  // Quoted, as in Git Bash on Windows, where a backslash would escape.
+  expect(asks(`cd "${repository}" && git merge login`)).toBe('history')
+  expect(asks(`git -C "${repository}" merge --ff-only login`)).toBe('history')
   expect(asks('git commit -am x', repository)).toBe('history')
-  expect(asks(`git -C ${repository} log`)).toBeUndefined()
+  expect(asks(`git -C "${repository}" log`)).toBeUndefined()
   expect(asks('git merge main')).toBeUndefined()
-  expect(asks(`cd ${repository} && ls; cd ${workspace} && git commit -am x`)).toBeUndefined()
-  expect(asks(`cd ${temporaryFolder()} && git init && git commit -m x`)).toBeUndefined()
+  expect(asks(`cd "${repository}" && ls; cd "${workspace}" && git commit -am x`)).toBeUndefined()
+  expect(asks(`cd "${temporaryFolder()}" && git init && git commit -m x`)).toBeUndefined()
 })
 
-notOnWindowsYet(
-  "a task that changes another repository too has its own branch and the user's checkout there as well",
-  () => {
-    const add = (repository: string, branch: string) => {
-      const path = join(temporaryFolder(), branch)
-      execFileSync('git', ['-C', repository, 'worktree', 'add', '--quiet', '-b', branch, path])
-      return path
-    }
-    const app = temporaryRepository()
-    const backend = temporaryRepository()
-    const own = add(app, 'payments')
-    const other = add(backend, 'payments-api')
-    const folders = [own, other]
-    expect(concernOf('git push', folders, other)).toMatchObject({ own: true, rule: 'git push of its own branch' })
-    expect(concernOf(`cd ${other} && git push -u origin payments-api`, folders)).toMatchObject({ own: true })
-    // Not the branch of the task's own folder there.
-    expect(concernOf('git push origin payments', folders, other)?.own).toBeUndefined()
-    // The user's checkouts of both stay theirs.
-    expect(concernOf(`git -C ${backend} commit -am x`, folders)?.category).toBe('history')
-    expect(concernOf('git commit -am x', folders, app)?.category).toBe('history')
-    expect(concernOf('git commit -am x', folders, other)).toBeNull()
-    // Without it among the folders of the task, it is somewhere else.
-    expect(concernOf('git push', own, other)?.own).toBeUndefined()
-  },
-)
+test("a task that changes another repository too has its own branch and the user's checkout there as well", () => {
+  const add = (repository: string, branch: string) => {
+    const path = join(temporaryFolder(), branch)
+    execFileSync('git', ['-C', repository, 'worktree', 'add', '--quiet', '-b', branch, path])
+    return path
+  }
+  const app = temporaryRepository()
+  const backend = temporaryRepository()
+  const own = add(app, 'payments')
+  const other = add(backend, 'payments-api')
+  const folders = [own, other]
+  expect(concernOf('git push', folders, other)).toMatchObject({ own: true, rule: 'git push of its own branch' })
+  expect(concernOf(`cd "${other}" && git push -u origin payments-api`, folders)).toMatchObject({ own: true })
+  // Not the branch of the task's own folder there.
+  expect(concernOf('git push origin payments', folders, other)?.own).toBeUndefined()
+  // The user's checkouts of both stay theirs.
+  expect(concernOf(`git -C "${backend}" commit -am x`, folders)?.category).toBe('history')
+  expect(concernOf('git commit -am x', folders, app)?.category).toBe('history')
+  expect(concernOf('git commit -am x', folders, other)).toBeNull()
+  // Without it among the folders of the task, it is somewhere else.
+  expect(concernOf('git push', own, other)?.own).toBeUndefined()
+})
 
 test('the shell reader keeps quoted text together and finds nested calls', () => {
   expect(callsIn(`FOO=1 git commit -m "a && b" 'c | d' e\\ f 2>&1 > out.txt`).map((c) => c.words)).toEqual([
