@@ -1,16 +1,20 @@
 import type { Behind, FileChange, UpdateFromMain } from '@vecdo/protocol'
 import { type ReactNode, useEffect, useRef, useState } from 'react'
 import iconTasks from '../assets/icon-agents.svg'
+import iconBrowser from '../assets/icon-browser-14.svg'
 import iconFile from '../assets/icon-file-14.svg'
 import iconFolder from '../assets/icon-folder-14.svg'
 import iconNewTab from '../assets/icon-new-tab-14.svg'
 import iconPlus from '../assets/icon-plus-14.svg'
 import iconTerminal from '../assets/icon-terminal-14.svg'
+import { bridge } from '../engine.ts'
 import { Confirm } from '../parts/Confirm.tsx'
 import { Icon } from '../parts/parts.tsx'
 import { ViewTab } from '../parts/ViewTab.tsx'
 import type { EngineState } from '../state/engine-state.ts'
 import type { CheckStep } from '../task/transcript.ts'
+import { BrowserTool } from './BrowserTool.tsx'
+import { forgetAddress } from './browser.ts'
 import { type ChangeGroup, ChangesTool } from './ChangesTool.tsx'
 import { FilesTool } from './FilesTool.tsx'
 import type { TaskFile, TaskFolder } from './files.ts'
@@ -29,6 +33,7 @@ const ICONS: Record<Tool, string> = {
   changes: iconFile,
   files: iconFolder,
   terminal: iconTerminal,
+  browser: iconBrowser,
   tasks: iconTasks,
   new: iconNewTab,
 }
@@ -161,7 +166,7 @@ export function ToolPanel({
   const nameOf = (tool: Tool) => {
     if (tool === 'changes') return changed === null ? 'Changes' : `Changes ${changed}`
     if (tool === 'tasks') return `Tasks ${tasks?.count ?? ''}`.trim()
-    return { files: 'Files', terminal: 'Terminal', new: 'New tab' }[tool]
+    return { files: 'Files', terminal: 'Terminal', browser: 'Browser', new: 'New tab' }[tool]
   }
   // Tasks only in a main chat; in another task the panel shows the tool before it instead.
   const tools = panel.tools.filter((tool) => tool !== 'tasks' || tasks)
@@ -170,6 +175,11 @@ export function ToolPanel({
   const close = (tool: Tool) => {
     // The shell of the task ends with its tab; another tool or task only hides it.
     if (tool === 'terminal') state.closeTerminal(workspaceId)
+    // So does the page of its browser.
+    if (tool === 'browser') {
+      bridge?.browser.close(workspaceId)
+      forgetAddress(workspaceId)
+    }
     onPanel(closeTool(panel, tool))
   }
 
@@ -218,6 +228,7 @@ export function ToolPanel({
       {shownTool === 'terminal' && (
         <TerminalTool key={workspaceId} state={state} workspaceId={workspaceId} focus={!switched} />
       )}
+      {shownTool === 'browser' && <BrowserTool tab={workspaceId} />}
       {shownTool === 'new' && (
         <NewTabTool changed={changed} mac={mac} onChoose={(tool) => onPanel(showTool(panel, tool))} />
       )}

@@ -1,5 +1,6 @@
 import { contextBridge, type IpcRendererEvent, ipcRenderer, webUtils } from 'electron'
 import type { Bridge } from '../shared/bridge.ts'
+import type { BrowserState, PressedKey } from '../shared/browser.ts'
 import type { NoteResponse } from '../shared/notes.ts'
 
 // The only things the window gets from the app. It has no Node.js and no Electron of its own.
@@ -24,6 +25,27 @@ const bridge: Bridge = {
     return () => ipcRenderer.off('vecdo:note', heard)
   },
   lidAwake: (on) => ipcRenderer.invoke('vecdo:lid-awake', on),
+  browser: {
+    go: (tab, url) => ipcRenderer.send('vecdo:browser-go', tab, url),
+    act: (tab, action) => ipcRenderer.send('vecdo:browser-act', tab, action),
+    place: (tab, bounds) => ipcRenderer.send('vecdo:browser-place', tab, bounds),
+    state: (tab) => ipcRenderer.invoke('vecdo:browser-state', tab),
+    still: (tab) => ipcRenderer.invoke('vecdo:browser-still', tab),
+    openOutside: (tab) => ipcRenderer.send('vecdo:browser-outside', tab),
+    close: (tab) => ipcRenderer.send('vecdo:browser-close', tab),
+    keep: (tabs) => ipcRenderer.send('vecdo:browser-keep', tabs),
+    clear: () => ipcRenderer.invoke('vecdo:browser-clear'),
+    onState: (listener) => {
+      const heard = (_: IpcRendererEvent, tab: string, state: BrowserState) => listener(tab, state)
+      ipcRenderer.on('vecdo:browser-state', heard)
+      return () => ipcRenderer.off('vecdo:browser-state', heard)
+    },
+    onKey: (listener) => {
+      const heard = (_: IpcRendererEvent, press: PressedKey) => listener(press)
+      ipcRenderer.on('vecdo:browser-key', heard)
+      return () => ipcRenderer.off('vecdo:browser-key', heard)
+    },
+  },
   platform: process.platform,
   home: process.env.HOME ?? null,
 }
