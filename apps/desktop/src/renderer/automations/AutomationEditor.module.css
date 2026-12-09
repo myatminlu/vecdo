@@ -1,0 +1,520 @@
+/* Screen "New automation" and the page of one: a column 740 wide, like the page of a project. */
+.page {
+  composes: scrollFade from "../fade.module.css";
+  flex: 1;
+  min-height: 0;
+  padding: 24px 24px 40px;
+  overflow-y: auto;
+}
+
+.content {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  width: 740px;
+  max-width: 100%;
+  margin: 0 auto;
+  animation: vecdo-fade var(--motion-fast) ease-out;
+}
+
+.top {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 30px;
+}
+
+.title {
+  composes: pageTitle main cut from "../type.module.css";
+  margin: 0;
+}
+
+.space {
+  flex: 1;
+}
+
+.quiet {
+  composes: meta quiet cut from "../type.module.css";
+}
+
+.intro {
+  composes: meta quiet from "../type.module.css";
+  padding-bottom: 2px;
+}
+
+.runNow {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.more {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 30px;
+  height: 30px;
+  padding: 0;
+  border: none;
+  border-radius: 8px;
+  background: transparent;
+}
+
+.more:hover,
+.more[aria-expanded="true"] {
+  background: var(--bg-control);
+}
+
+/* A part of the form: its label above it. */
+.field {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding-top: 14px;
+}
+
+.label {
+  composes: uiStrong main from "../type.module.css";
+}
+
+.input {
+  composes: reading main from "../type.module.css";
+  height: 36px;
+  padding: 0 12px;
+  border: 1px solid var(--line-card);
+  border-radius: 10px;
+  outline: none;
+  background: var(--bg-raised);
+}
+
+.input:focus {
+  border-color: var(--line-focus);
+}
+
+.input::placeholder {
+  color: var(--text-quiet);
+}
+
+/* For a new one: recipes that fill it in. */
+.recipes {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  padding-top: 6px;
+}
+
+.recipesLabel {
+  composes: meta quiet from "../type.module.css";
+  padding-right: 2px;
+}
+
+.recipe {
+  composes: meta soft from "../type.module.css";
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  height: 26px;
+  padding: 0 10px 0 6px;
+  border: 1px solid var(--line-card);
+  border-radius: 13px;
+  background: transparent;
+}
+
+.recipe:focus-visible {
+  outline: 2px solid var(--line-focus);
+  outline-offset: 2px;
+}
+
+.recipe:hover {
+  border-color: var(--line-focus);
+}
+
+.glyph {
+  display: grid;
+  place-items: center;
+  width: 16px;
+  height: 16px;
+  border-radius: 5px;
+  background: var(--bg-control);
+  font: 600 10px / 1 var(--font-ui);
+}
+
+/* On a schedule, or when something happens, which comes with the watchers. */
+.segments {
+  display: flex;
+  align-self: flex-start;
+  gap: 2px;
+  padding: 2px;
+  border-radius: 9px;
+  background: var(--bg-control);
+}
+
+.segment {
+  composes: uiMedium quiet from "../type.module.css";
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  height: 28px;
+  padding: 0 12px;
+  border: none;
+  border-radius: 7px;
+  background: transparent;
+}
+
+.segment[aria-pressed="true"] {
+  background: var(--line-card);
+  color: var(--text-main);
+}
+
+.segment:disabled {
+  cursor: default;
+  opacity: 0.6;
+}
+
+.segment:focus-visible {
+  outline: 2px solid var(--line-focus);
+  outline-offset: 2px;
+}
+
+/* What it may do: three cards, one chosen, each a radio button. */
+.modes {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 10px;
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  border: none;
+}
+
+.mode {
+  position: relative;
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+  padding: 12px 14px;
+  border: 1px solid var(--line-card);
+  border-radius: 12px;
+  background: var(--bg-raised);
+  cursor: pointer;
+}
+
+.mode:has(input:disabled) {
+  cursor: default;
+  opacity: 0.6;
+}
+
+.mode:has(input:focus-visible) {
+  outline: 2px solid var(--line-focus);
+  outline-offset: 2px;
+}
+
+.mode:has(input:checked) {
+  border-color: var(--line-focus);
+  background: var(--bg-control);
+}
+
+.mode:hover:has(input:enabled) {
+  border-color: var(--line-focus);
+}
+
+/* The radio button itself, which the circle beside it shows. */
+.choice {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  margin: 0;
+  opacity: 0;
+  pointer-events: none;
+}
+
+.radio {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 16px;
+  height: 16px;
+  margin-top: 2px;
+  border: 1.5px solid var(--line-focus);
+  border-radius: 50%;
+}
+
+.mode:has(input:checked) .radio::after {
+  content: "";
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--text-main);
+}
+
+.modeText {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.modeName {
+  composes: uiStrong main from "../type.module.css";
+}
+
+.modeWhat {
+  composes: meta quiet from "../type.module.css";
+}
+
+/* When: the days of the week, Monday first, then the times. */
+.when {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.day {
+  composes: uiMedium quiet from "../type.module.css";
+  display: grid;
+  place-items: center;
+  width: 34px;
+  height: 30px;
+  padding: 0;
+  border: 1px solid var(--line-card);
+  border-radius: 8px;
+  background: transparent;
+}
+
+.dayOn {
+  composes: day;
+  border-color: var(--line-focus);
+  background: var(--bg-control);
+  color: var(--text-main);
+}
+
+.day:focus-visible {
+  outline: 2px solid var(--line-focus);
+  outline-offset: 2px;
+}
+
+.at {
+  composes: ui quiet from "../type.module.css";
+  padding: 0 2px 0 6px;
+}
+
+.time {
+  composes: uiMedium main from "../type.module.css";
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  height: 30px;
+  padding: 0 8px 0 10px;
+  border: none;
+  border-radius: 8px;
+  background: var(--bg-control);
+}
+
+.time[aria-expanded="true"] {
+  background: var(--line-card);
+}
+
+.addTime {
+  composes: ui soft from "../type.module.css";
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  height: 30px;
+  padding: 0 10px;
+  border: 1px dashed var(--line-card);
+  border-radius: 8px;
+  background: transparent;
+}
+
+.addTime:hover {
+  border-color: var(--line-focus);
+}
+
+.hint {
+  composes: meta quiet from "../type.module.css";
+}
+
+/* Composer / Place line, like under the composer of a new conversation. */
+.placeLine {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  height: 28px;
+  padding: 0 4px;
+}
+
+.place {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  max-width: 360px;
+  height: 28px;
+  padding: 0 8px 0 6px;
+  border: none;
+  border-radius: 14px;
+  background: transparent;
+}
+
+.place[aria-expanded="true"] {
+  background: var(--bg-control);
+}
+
+.placeLabel {
+  composes: ui soft cut from "../type.module.css";
+}
+
+.place:focus-visible {
+  outline: 2px solid var(--line-focus);
+  outline-offset: 2px;
+}
+
+.noGit {
+  composes: meta quiet from "../type.module.css";
+  padding-left: 6px;
+  white-space: nowrap;
+}
+
+.problem {
+  composes: meta from "../type.module.css";
+  color: var(--status-danger);
+  overflow-wrap: anywhere;
+}
+
+.actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+  padding-top: 14px;
+}
+
+/* Its notes: what its runs keep for each other, and what the user decided in them. */
+.notes {
+  composes: ui main from "../type.module.css";
+  min-height: 96px;
+  padding: 10px 12px;
+  border: 1px solid var(--line-card);
+  border-radius: 10px;
+  outline: none;
+  background: var(--bg-raised);
+  resize: vertical;
+}
+
+.notes:focus {
+  border-color: var(--line-focus);
+}
+
+.notes::placeholder {
+  color: var(--text-quiet);
+}
+
+.notesActions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+}
+
+.decided {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin: 0;
+  padding: 0 0 0 18px;
+}
+
+.decidedLine {
+  composes: meta soft from "../type.module.css";
+}
+
+/* Its runs, by day. */
+.group {
+  display: flex;
+  flex-direction: column;
+  padding-top: 14px;
+}
+
+.heading {
+  display: flex;
+  align-items: center;
+  padding: 0 4px 2px;
+}
+
+.headingTitle {
+  composes: uiMedium main from "../type.module.css";
+  flex: 1;
+}
+
+.headingNote {
+  composes: meta quiet from "../type.module.css";
+}
+
+.runRow {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  width: 100%;
+  height: 36px;
+  padding: 0 16px;
+  border: none;
+  border-radius: 8px;
+  background: transparent;
+  text-align: left;
+}
+
+.runRow:focus-visible {
+  outline: 2px solid var(--line-focus);
+  outline-offset: -2px;
+}
+
+.runRow:hover:enabled {
+  background: color-mix(in srgb, var(--bg-control) 60%, transparent);
+}
+
+.what {
+  composes: ui soft cut from "../type.module.css";
+  flex: 1;
+}
+
+/* A run that found nothing new, which Vecdo put away. */
+.whatQuiet {
+  composes: what;
+  color: var(--text-quiet);
+}
+
+.waiting,
+.failed {
+  composes: meta cut from "../type.module.css";
+  flex: 0 1 auto;
+  min-width: 0;
+}
+
+.waiting {
+  color: var(--status-waiting);
+}
+
+.failed {
+  color: var(--status-danger);
+}
+
+.branch {
+  composes: meta quiet cut from "../type.module.css";
+  flex: none;
+  max-width: 230px;
+}
+
+.skipped {
+  flex: none;
+  width: 10px;
+  height: 10px;
+  margin: 1px;
+  border: 1.2px dashed var(--text-quiet);
+  border-radius: 50%;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .content {
+    animation: none;
+  }
+}

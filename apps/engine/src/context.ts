@@ -16,6 +16,7 @@ import { basename, dirname, join, resolve } from 'node:path'
 import { promisify } from 'node:util'
 import {
   type ArtifactKind,
+  type Automation,
   type Check,
   type ContextFile,
   type Params,
@@ -49,6 +50,12 @@ import { slug } from './workspaces.ts'
 const exec = promisify(execFile)
 
 const MEMORY_BYTES = 30_000
+/** Where the notes of each automation are, which its runs read and write, by its id. */
+const AUTOMATIONS = 'automations'
+/** What the runs of an automation wrote for the next ones, which the user may change too. */
+const AUTOMATION_NOTES = 'notes.md'
+/** What the user answered in the runs of an automation, which Vecdo writes from its records. */
+const DECIDED = 'decided.md'
 const FACT_LENGTH = 500
 /** Asking git about every turn would take too long in a task that goes on for weeks. */
 const TURNS_WITH_COMMITS = 30
@@ -78,8 +85,19 @@ export class Context {
    * before a copy of the files is kept, so that no copy has the links.
    */
   link(workspaceId: string): Promise<Notes> {
+    const { workspace } = this.#find(workspaceId)
+    return link(workspace.path, this.#notesOf(workspaceId).all)
+  }
+
+  /**
+   * The folders of the notes of a task: of its project and its own, and for a run of an automation also the notes that its
+   * runs keep for each other, `kept`.
+   */
+  #notesOf(workspaceId: string): { all: Notes; kept: string | null } {
     const { workspace, folders } = this.#find(workspaceId)
-    return link(workspace.path, folders)
+    const automation = workspace.automationId ? this.#store.findAutomation(workspace.automationId) : undefined
+    const kept = automation ? this.#refreshAutomation(automation) : null
+    return { all: kept ? { ...folders, automation: kept } : folders, kept }
   }
 
   /**
@@ -94,7 +112,8 @@ export class Context {
   ): Promise<{ instructions: string; notes: Notes; writable: string[] }> {
     const { workspace, project, folders } = this.#find(workspaceId)
     await this.refresh(workspaceId)
-    const notes = linked ?? (await link(workspace.path, folders))
+    const { all, kept } = this.#notesOf(workspaceId)
+    const notes = linked ?? (await link(workspace.path, all))
     // Also when the folder got git later: the task still works in a copy.
     const folder = workspace.copy ? project.path : null
     const projects = this.#store.listProjects()
@@ -110,8 +129,47 @@ export class Context {
     return {
       instructions: instructions(notes, this.#rules(project), checks, folder, repositories, project.access),
       notes,
-      writable: [folders.task],
+      writable: [folders.task, ...(kept ? [kept] : [])],
     }
+  }
+
+  /**
+   * The notes of an automation, as the owner decided on 2026-12-09 (5A): `notes`, what its runs wrote for the next ones,
+   * and `decided`, what the user answered in its runs, from the records.
+   */
+  automationNotes(id: string): { notes: string; decided: string } {
+    const folder = this.#refreshAutomation(this.#store.getAutomation(id))
+    return { notes: read(join(folder, AUTOMATION_NOTES)), decided: read(join(folder, DECIDED)) }
+  }
+
+  /** The user changes what the runs of an automation read. What they decided stays Vecdo's to write. */
+  writeAutomationNotes(id: string, text: string): { notes: string; decided: string } {
+    const folder = this.#refreshAutomation(this.#store.getAutomation(id))
+    replace(join(folder, AUTOMATION_NOTES), text)
+    return this.automationNotes(id)
+  }
+
+  /**
+   * Writes what the user answered in the runs of an automation, and its notes the first time. By its id, so that they stay
+   * when it is renamed or moved to another project. Returns the folder.
+   */
+  #refreshAutomation(automation: Automation): string {
+    const folder = join(this.#root, AUTOMATIONS, automation.id)
+    mkdirSync(folder, { recursive: true, mode: 0o700 })
+    const runs = new Set(
+      this.#store
+        .listWorkspaces()
+        .filter(({ automationId }) => automationId === automation.id)
+        .map(({ id }) => id),
+    )
+    const decided = this.#store
+      .listProjectDecisions(automation.projectId)
+      .filter(({ workspaceId }) => runs.has(workspaceId))
+    replace(join(folder, DECIDED), decisionLog(decided))
+    if (!existsSync(join(folder, AUTOMATION_NOTES))) {
+      replace(join(folder, AUTOMATION_NOTES), `# Notes of the automation "${automation.name}"\n`)
+    }
+    return folder
   }
 
   /** Writes the notes that are made from the work log. */
@@ -306,16 +364,21 @@ export class Context {
  * the real ones when the project has something else in that place.
  */
 async function link(workspace: string, folders: Notes): Promise<Notes> {
-  const inside: Notes = { project: '.context/project', task: '.context/task' }
+  const inside: Notes = {
+    ...{ project: '.context/project', task: '.context/task' },
+    ...(folders.automation ? { automation: '.context/automation' } : {}),
+  }
   try {
     await exclude(workspace, Object.values(inside))
     const parent = join(workspace, '.context')
     mkdirSync(parent, { recursive: true })
     if (lstatSync(parent).isSymbolicLink()) return folders
-    for (const name of ['project', 'task'] as const) {
-      const path = join(workspace, inside[name])
-      if (!lstatSync(path, { throwIfNoEntry: false })) symlinkSync(folders[name], path)
-      else if (readlinkSync(path) !== folders[name]) return folders
+    for (const name of ['project', 'task', 'automation'] as const) {
+      const target = folders[name]
+      const path = inside[name] && join(workspace, inside[name])
+      if (!target || !path) continue
+      if (!lstatSync(path, { throwIfNoEntry: false })) symlinkSync(target, path)
+      else if (readlinkSync(path) !== target) return folders
     }
     return inside
   } catch {
