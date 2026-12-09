@@ -3,6 +3,7 @@ import {
   type Chat,
   DECIDER_DEFAULTS,
   type FoundMcpServer,
+  type McpLogin,
   type McpServer,
   type Settings,
 } from '@vecdo/protocol'
@@ -14,16 +15,19 @@ import {
   answerAfterLabel,
   defaultLabel,
   detailsOf,
+  directStatus,
   effortLabel,
   foundDetail,
   headerOf,
   headingNote,
+  missingLogins,
   modelsOf,
   reviewerChoices,
   reviewerLabel,
   secondLine,
   serverStatus,
   shortPath,
+  signInText,
   splitCommand,
   statusOf,
   toolName,
@@ -176,18 +180,44 @@ test('a server says if it is connected, and how many tools it has and how many a
     { name: 'notes__read_notes', description: 'Reads', asks: false },
     { name: 'notes__delete_notes', description: 'Deletes', asks: true },
   ]
-  expect(serverStatus(server({}))).toEqual({ text: 'Connected', connected: true })
+  expect(serverStatus(server({}))).toEqual({ text: 'Connected', tone: 'done' })
   expect(serverStatus(server({ status: 'login' })).text).toBe('Sign in needed')
   expect(serverStatus(server({ status: 'failed' })).text).toBe('Not connected')
-  expect(serverStatus(server({ status: 'direct' }))).toEqual({
-    text: 'Through Claude Code and Codex',
-    connected: true,
-  })
+  expect(serverStatus(server({ status: 'direct' }))).toEqual({ text: 'Through Claude Code and Codex', tone: 'off' })
   expect(toolsNote(server({ tools }))).toBe('2 tools, 1 ask first')
   expect(toolsNote(server({ tools: tools.map((tool) => ({ ...tool, asks: true })) }))).toBe('2 tools, all ask first')
   expect(toolsNote(server({ tools: tools.slice(0, 1) }))).toBe('1 tool')
   expect(toolName(server({}), 'notes__read_notes')).toBe('read_notes')
   expect(toolName(server({}), 'other')).toBe('other')
+})
+
+test('a server like Figma says how many logins are signed in, as their CLIs say, and which are missing', () => {
+  const login = (accountId: string, state: McpLogin['state'], checkedAt: number | null = null): McpLogin => ({
+    accountId,
+    state,
+    checkedAt,
+  })
+  const now = Date.parse('2026-12-10T01:00:00Z')
+  const some = [
+    login('a', 'signedIn', now - 2 * 60_000),
+    login('b', 'signedOut', now),
+    login('c', 'unknown'),
+    login('d', 'unsupported'),
+  ]
+  expect(directStatus(some)).toEqual({ text: '1 of 3 logins', tone: 'waiting' })
+  expect(directStatus(some.map((each) => ({ ...each, state: 'signedIn' as const })))).toEqual({
+    text: '4 of 4 logins',
+    tone: 'done',
+  })
+  expect(directStatus([login('a', 'unknown'), login('b', 'unknown')])).toEqual({ text: 'Not checked yet', tone: 'off' })
+  expect(directStatus([login('a', 'signingIn'), login('b', 'signedIn')]).text).toBe('Signing in…')
+  expect(directStatus([login('a', 'signedOut')]).text).toBe('Not signed in')
+  expect(directStatus([login('d', 'unsupported')]).text).toBe('Through Claude Code and Codex')
+  expect(missingLogins(some).map(({ accountId }) => accountId)).toEqual(['b', 'c'])
+  expect(signInText(some[0] as McpLogin, 'figma', now)).toBe('Signed in · checked 2m ago')
+  expect(signInText(some[1] as McpLogin, 'figma', now)).toBe('Not signed in · checked just now')
+  expect(signInText(some[2] as McpLogin, 'figma', now)).toBe('Not checked yet')
+  expect(signInText(some[3] as McpLogin, 'figma', now)).toBe('figma does not let it in')
 })
 
 test('a server of another agent says where it comes from and what it is, with the names of its keys only', () => {

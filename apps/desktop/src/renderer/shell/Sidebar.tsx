@@ -217,7 +217,7 @@ export function Sidebar({
           onClick={() => onRoute({ kind: 'settings', page: 'skills' })}
         >
           <Icon src={iconSkills} />
-          <span className={styles.menuName}>Skills and tools</span>
+          <span className={styles.menuName}>MCP and skills</span>
           {tools !== null && <span className={styles.count}>{tools}</span>}
         </button>
       </div>
