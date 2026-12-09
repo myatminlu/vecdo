@@ -247,6 +247,10 @@ export class Hub {
     }
     const account = this.#store.getAccount(turn.accountId)
     const cli = AGENT_NAMES[account.family]
+    if (!this.#servers.canSignIn(account.id))
+      return failure(
+        `${server.name} lets only certain apps sign in, and ${cli} is not one of them, so it cannot use it here. Use the server of the Figma app instead when it is added, or say in your final answer that a task of Claude Code or Codex can do this.`,
+      )
     if ((await this.#servers.isSignedIn(server.name, account.id)) === true)
       return this.#goOn(turn, server.name, account.label)
     const answer = await this.#decisions.signIn(turn, { server: server.name, login: account.label, cli })

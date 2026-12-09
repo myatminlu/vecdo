@@ -32,7 +32,7 @@ async function setup({
   /** Changes the echo agent of the account every test has, like to report what its CLI says. */
   ownEcho = (echo: AgentAdapter): AgentAdapter => echo,
   importTools = false,
-  figmaApp = () => false,
+  figmaApp = (): boolean => false,
 } = {}) {
   const echo = echoAdapter({ delayMs: 0 })
   const withServers = (servers: CliServer[] | undefined) =>
