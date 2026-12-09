@@ -176,6 +176,7 @@ class Connection implements Viewer {
       'account.follow': ({ id }) => runner.follow(id),
       'account.separate': (params) => separateAccount(params),
       'project.add': (params) => workspaces.addProject(params),
+      'project.computer': ({ id }) => workspaces.computer(id),
       'project.clone': (params) => workspaces.cloneProject(params),
       'project.list': () => workspaces.listProjects(),
       'github.repos': ({ refresh }) => github.repos(refresh),

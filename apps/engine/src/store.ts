@@ -592,7 +592,10 @@ export class Store {
    * Adds a folder once. Added again, a project that Vecdo had forgotten comes back without its tasks, and one that was
    * hidden shows again, since the user asked for it.
    */
-  addProject(project: Omit<Project, 'createdAt' | 'usedAt' | 'repositories' | 'hiddenAt' | 'access'>): Project {
+  addProject(
+    project: Omit<Project, 'createdAt' | 'usedAt' | 'repositories' | 'hiddenAt' | 'access' | 'computer'> &
+      Partial<Pick<Project, 'computer'>>,
+  ): Project {
     this.#db
       .insert(projects)
       .values({ ...project, createdAt: Date.now() })
@@ -618,9 +621,9 @@ export class Store {
 
   /** The projects Vecdo knows, without those it has forgotten. */
   #projects(where?: SQL) {
-    const { id, name, path, git, branch, usedAt, createdAt, repositories, hiddenAt, access } = projects
+    const { id, name, path, git, branch, usedAt, createdAt, repositories, hiddenAt, access, computer } = projects
     return this.#db
-      .select({ id, name, path, git, branch, usedAt, createdAt, repositories, hiddenAt, access })
+      .select({ id, name, path, git, branch, usedAt, createdAt, repositories, hiddenAt, access, computer })
       .from(projects)
       .where(and(isNull(projects.removedAt), where))
   }

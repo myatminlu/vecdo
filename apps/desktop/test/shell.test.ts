@@ -46,7 +46,7 @@ const MINUTE = 60_000
 
 const project = (name: string, usedAt: number | null, createdAt = 0): Project => ({
   ...{ id: crypto.randomUUID(), name, path: `/Users/me/${name}`, git: true, branch: 'main' },
-  ...{ usedAt, createdAt, repositories: [], hiddenAt: null, access: 'guarded' },
+  ...{ usedAt, createdAt, repositories: [], hiddenAt: null, access: 'guarded', computer: false },
 })
 
 const workspace = (of: Project): Workspace => ({

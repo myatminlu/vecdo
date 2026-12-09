@@ -912,7 +912,8 @@ export type Settings = z.infer<typeof Settings>
 
 /**
  * A folder on this computer that tasks work on: a git repository, or a folder without git (`git: false`). Vecdo keeps the
- * history of such a folder outside it, and its tasks work in copies until their changes are put into the folder.
+ * history of such a folder outside it, and its tasks work in copies until their changes are put into the folder. One
+ * project can be This computer (`computer`), for chats about no folder.
  */
 export const Project = z.object({
   id: Id,
@@ -933,6 +934,13 @@ export const Project = z.object({
   hiddenAt: z.int().nullable(),
   /** How freely its agents work, see `ProjectAccess`. `guarded` at first. */
   access: ProjectAccess,
+  /**
+   * This computer (`project.computer`), as the owner asked on 2026-12-10: the place for chats about no folder, about
+   * anything and about this computer itself. Its folder is Vecdo's own, without git, and each chat works in a copy of it,
+   * a place for the agent's own scripts and reports. It has no branches, no checks and no reviews. Older engines do not
+   * say it.
+   */
+  computer: z.boolean().default(false),
 })
 export type Project = z.infer<typeof Project>
 
@@ -1639,6 +1647,11 @@ export const methods = {
    * Adding the same folder again returns the project it already is.
    */
   'project.add': { params: z.object({ id: Id, path: z.string(), create: z.boolean().optional() }), result: Project },
+  /**
+   * This computer, the place for chats about no folder (`Project.computer`), made the first time with this `id`. After
+   * that, the same project, whatever the `id`; one that was removed from Vecdo comes back without its tasks.
+   */
+  'project.computer': { params: z.object({ id: Id }), result: Project },
   /**
    * Clones a repository from its address, like `https://github.com/me/shop.git` or `git@github.com:me/shop.git`, into a
    * new folder `path`, and adds it as a project. It takes as long as the download. The same `id` again returns the

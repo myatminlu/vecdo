@@ -78,6 +78,8 @@ export const projects = sqliteTable('project', {
   access: text({ enum: ['guarded', 'full'] })
     .notNull()
     .default('guarded'),
+  /** This computer, the place for chats about no folder, in a folder of Vecdo's own. At most one. */
+  computer: integer({ mode: 'boolean' }).notNull().default(false),
   /** Since when Vecdo has forgotten it, with its tasks. The row stays for what its tasks cost. */
   removedAt: integer('removed_at'),
 })

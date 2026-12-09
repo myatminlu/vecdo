@@ -33,6 +33,7 @@ import {
   checksFailed,
   checksPassWith,
   checksStillFail,
+  computerPlace,
   continuedHere,
   cutOff,
   goOn,
@@ -425,6 +426,10 @@ export class Runner {
    */
   #checksIn(workspaceId: string): Checked[] {
     const { projectId } = this.#store.getWorkspace(workspaceId)
+    // This computer has no code of its own to check, also when an agent leaves a package.json in its folder.
+    if (this.#store.getProject(projectId).computer) {
+      return this.#workspaces.folders(workspaceId).map((folder) => ({ ...folder, checks: [] }))
+    }
     const projects = this.#store.listProjects()
     return this.#workspaces.folders(workspaceId).map((folder) => {
       const owner = folder.repository ? projects.find(({ path }) => path === folder.repository)?.id : projectId
@@ -711,8 +716,10 @@ export class Runner {
       const none = { all: '', project: '', style: '' }
       const workspace = this.#store.getWorkspace(workspaceId)
       const project = this.#store.getProject(workspace.projectId)
+      const computer = project.computer ? computerPlace(workspace.path, this.#dataDir) : null
+      const folder = workspace.copy && !computer ? project.path : null
       return {
-        instructions: instructions(null, none, checks, workspace.copy ? project.path : null, [], project.access),
+        instructions: instructions(null, none, checks, folder, [], project.access, computer),
         notes: null,
         writable: [],
       }
@@ -819,6 +826,8 @@ export class Runner {
     const { review, reviewer } = this.#store.getSettings()
     const { workspaceId, trees } = place
     if (!review || !trees) return finished
+    // What an agent of This computer writes in its folder is no code of a product: scripts and reports, nothing to review.
+    if (this.#store.getProject(this.#store.getWorkspace(workspaceId).projectId).computer) return finished
     const changes: { folder: TaskFolder; from: string; to: string; files: string[]; merged: boolean }[] = []
     for (const folder of place.folders) {
       const start = trees.get(folder.repository)

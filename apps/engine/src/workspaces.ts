@@ -53,6 +53,8 @@ const MAX_PICTURE = 20 * 1024 * 1024
 const TEXT_CHECK = 8_000
 /** The branch in Vecdo's history of a folder without git that has the folder as it was each time. */
 const FOLDER = 'vecdo/folder'
+/** The folder of This computer in Vecdo's data. */
+const COMPUTER = 'computer'
 /** Left out of the history of a folder without git, like the packages of a project, which a task installs itself. */
 const LEFT_OUT = ['node_modules/', '.venv/', 'venv/', '__pycache__/', '.next/', '.turbo/', '.cache/', '.pnpm-store/']
 /** Folders that builds and tools make, which a reviewer may write when git ignores them. */
@@ -235,7 +237,7 @@ export class Workspaces {
    * on, so that new tasks get branches. Nothing is written into it, and its tasks of before stay copies.
    */
   async #noticeGit(project: Project): Promise<Project> {
-    if (project.git || !existsSync(join(project.path, '.git'))) return project
+    if (project.git || project.computer || !existsSync(join(project.path, '.git'))) return project
     const top = await git(project.path, 'rev-parse', '--show-toplevel').catch(() => null)
     if (top === null || real(top) !== project.path || !(await hasCommit(project.path))) return project
     return this.#store.connectGit(project.id, await currentBranch(project.path))
@@ -343,6 +345,28 @@ export class Workspaces {
       if (workspace) this.#store.switchWorkspace(workspace.id, params.branch)
       else this.#store.setProjectBranch(project.id, params.branch)
       return preview
+    })
+  }
+
+  /**
+   * This computer, as the owner asked on 2026-12-10: the place for chats about no folder, about anything and about this
+   * computer itself. Made the first time with this id, in a folder of Vecdo's own without git, so that its chats work in
+   * copies of it like those of any folder without git, and nothing in Vecdo that expects a folder has to change.
+   */
+  async computer(id: string): Promise<Project> {
+    return this.#alone(COMPUTER, async () => {
+      const known = this.#store.listProjects().find((project) => project.computer)
+      if (known) return known
+      const folder = join(real(this.#dataDir), COMPUTER)
+      await mkdir(folder, { recursive: true, mode: 0o700 })
+      return this.#store.addProject({
+        id,
+        name: 'This computer',
+        path: folder,
+        git: false,
+        branch: null,
+        computer: true,
+      })
     })
   }
 
@@ -603,6 +627,7 @@ export class Workspaces {
     return this.#alone(id, async () => {
       const project = this.#store.getProject(id)
       if (project.git) return { project, left: [] }
+      if (project.computer) throw new RequestError('invalid', 'This computer is no folder of yours, so it gets no git')
       if (this.#store.busyChats(id).length > 0) {
         throw new RequestError('busy', `A task of ${project.name} works now. Connect git when it has ended.`)
       }
@@ -801,6 +826,12 @@ export class Workspaces {
   #copy(id: string): { workspace: Workspace; project: Project } {
     const workspace = this.#store.getWorkspace(id)
     const project = this.#store.getProject(workspace.projectId)
+    if (project.computer) {
+      throw new RequestError(
+        'invalid',
+        'A chat of This computer keeps its files in its own folder: there is nothing to put in',
+      )
+    }
     if (!workspace.copy) {
       throw new RequestError('invalid', `${project.name} is a repository: merge the branch ${workspace.branch} instead`)
     }

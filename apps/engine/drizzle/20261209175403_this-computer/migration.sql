@@ -1,0 +1,1 @@
+ALTER TABLE `project` ADD `computer` integer DEFAULT false NOT NULL;

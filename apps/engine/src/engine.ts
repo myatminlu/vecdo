@@ -35,6 +35,7 @@ import { StorageOfData } from './storage.ts'
 import { Store } from './store.ts'
 import { TaskTools } from './task-tools.ts'
 import { Terminals } from './terminals.ts'
+import type { Trash } from './trash.ts'
 
 import { Workspaces } from './workspaces.ts'
 
@@ -79,6 +80,8 @@ interface Options {
    * the home folder and the temporary folders by default. Others in tests, whose folders are all temporary.
    */
   ownFolders?: string[]
+  /** How Vecdo moves files to the Trash for the agents of This computer: the user's own Trash, but in tests. */
+  trash?: Trash
 }
 
 /** How often the settings of the CLIs are looked at again for new MCP servers. */
@@ -159,7 +162,9 @@ export async function startEngine(
     dataDir,
     ...options,
   })
-  hub.useTasks(new TaskTools({ store, workspaces, runner, decisions, context, attachments }))
+  hub.useTasks(
+    new TaskTools({ store, workspaces, runner, decisions, context, attachments, dataDir, trash: options.trash }),
+  )
   const browser = new Browser()
   hub.useBrowser(new BrowserTools({ store, decisions, attachments, browser }))
   runner.useDecider(decider)
