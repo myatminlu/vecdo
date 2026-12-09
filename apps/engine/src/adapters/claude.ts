@@ -618,8 +618,13 @@ const keySetting = (command?: string | null) => (command ? { apiKeyHelper: comma
  */
 function heardSignIns(line: string, { direct, signedIn }: TurnInput): void {
   if (!signedIn || direct.length === 0) return
-  const message = JSON.parse(line)
-  if (message.subtype !== 'init') return
+  let message: Json
+  try {
+    message = JSON.parse(line)
+  } catch {
+    return // not part of the protocol, which the parser leaves out too
+  }
+  if (message?.subtype !== 'init') return
   for (const [name, said] of Object.entries(signInsIn(message.mcp_servers))) {
     if (said !== null && direct.some((server) => server.name === name)) signedIn(name, said)
   }
