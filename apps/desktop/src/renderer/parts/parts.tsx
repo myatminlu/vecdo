@@ -40,6 +40,7 @@ export function Button({
 export function CheckBox({
   id,
   checked,
+  mixed = false,
   disabled = false,
   label,
   onChange,
@@ -47,6 +48,8 @@ export function CheckBox({
   /** For a label around a row that names it. */
   id?: string
   checked: boolean
+  /** Some of what it stands for, like Select all while some rows are ticked: a dash instead of a tick. */
+  mixed?: boolean
   disabled?: boolean
   /** For screen readers, when no text next to it says it. */
   label?: string
@@ -55,6 +58,9 @@ export function CheckBox({
   return (
     <input
       id={id}
+      ref={(box) => {
+        if (box) box.indeterminate = mixed
+      }}
       type="checkbox"
       className={styles.checkBox}
       checked={checked}

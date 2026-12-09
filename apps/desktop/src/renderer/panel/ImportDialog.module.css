@@ -84,6 +84,16 @@
   padding: 0 10px;
 }
 
+/* Select all, above the sites and apart from them. */
+.all {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 34px;
+  padding: 0 12px;
+  border-bottom: 1px solid var(--line-soft);
+}
+
 .list {
   display: flex;
   flex-direction: column;

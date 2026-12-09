@@ -65,6 +65,11 @@
   background: var(--action-fill) url("../assets/icon-check.svg") no-repeat center / 12px 12px;
 }
 
+.checkBox:indeterminate {
+  border: none;
+  background: var(--action-fill) linear-gradient(var(--action-text), var(--action-text)) no-repeat center / 8px 2px;
+}
+
 .checkBox:disabled {
   opacity: 0.4;
 }
