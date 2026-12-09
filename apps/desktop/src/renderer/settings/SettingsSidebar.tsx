@@ -77,12 +77,15 @@ export function SettingsSidebar({
     ...GROUPS,
     {
       title: 'Projects',
-      items: projects.map((project) => ({
-        key: project.id,
-        name: project.name,
-        icon: projectIcon(project),
-        page: `project:${project.id}` as const,
-      })),
+      // This computer first, like in the sidebar of the tasks.
+      items: projects
+        .toSorted((a, b) => Number(b.computer) - Number(a.computer))
+        .map((project) => ({
+          key: project.id,
+          name: project.name,
+          icon: projectIcon(project),
+          page: `project:${project.id}` as const,
+        })),
     },
   ]
     .map((group) => ({ ...group, items: group.items.filter((item) => fits(item.name)) }))

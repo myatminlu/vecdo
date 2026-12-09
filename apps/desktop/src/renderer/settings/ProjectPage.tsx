@@ -232,7 +232,10 @@ export function ProjectPage({
           }
         />
 
-        <SettingsHeading title="Always allowed in this project" note={allowed ? `${allowed.length}` : undefined} />
+        <SettingsHeading
+          title={computer ? 'Always allowed for this computer' : 'Always allowed in this project'}
+          note={allowed ? `${allowed.length}` : undefined}
+        />
         <SettingsList label="Always allowed in this project">
           {allowed === null && <p className={styles.empty}>Looking…</p>}
           {allowed?.length === 0 && (

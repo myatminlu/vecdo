@@ -359,6 +359,24 @@ test('the projects of the sidebar go by the one used last, when they were made, 
   ])
 })
 
+test('This computer stays at the top of the projects, whatever their order', () => {
+  const shop = project('shop', 30, 1)
+  const api = project('api', 20, 3)
+  const computer = { ...project('This computer', 1, 0), git: false, computer: true }
+  const names = (projects: Project[]) => projects.map(({ name }) => name)
+  for (const sort of ['recent', 'created', 'name', 'manual'] as const) {
+    for (const reversed of [false, true]) {
+      const ordered = orderedProjects([shop, computer, api], { sort, reversed, manual: [api.id, computer.id, shop.id] })
+      expect(names(ordered)[0], `${sort}${reversed ? ' reversed' : ''}`).toBe('This computer')
+    }
+  }
+  expect(names(orderedProjects([shop, computer, api], { sort: 'name', reversed: false, manual: [] }))).toEqual([
+    'This computer',
+    'api',
+    'shop',
+  ])
+})
+
 test('the sidebar keeps how it was set up, also the order of before, and a project that is gone filters nothing', () => {
   expect(keptView({ sort: 'name', manual: ['a', 1] })).toEqual({ ...DEFAULT_VIEW, sort: 'name', manual: ['a'] })
   expect(keptView('nonsense')).toEqual(DEFAULT_VIEW)
