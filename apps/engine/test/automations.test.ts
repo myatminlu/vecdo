@@ -285,13 +285,14 @@ test('a run that only reports is refused what changes something, and one that fo
 })
 
 test('an automation that changes code goes on with its one branch until its work is merged', async () => {
-  const { client, save, told, project, github } = await setup()
-  const automation = await save({ mode: 'code' })
+  const { client, save, told, github } = await setup()
+  const project = await client.request('project.add', { id: randomUUID(), path: githubRepositoryAt('shop') })
+  const automation = await save({ mode: 'code', projectId: project.id })
   expect(automation.branch).toBe('vecdo/auto/dependency-check')
   // Changed, it keeps its branch. Another one of the same name gets one of its own.
-  expect((await save({ id: automation.id, mode: 'code', prompt: 'Update the dependencies.' })).branch).toBe(
-    automation.branch,
-  )
+  expect(
+    (await save({ id: automation.id, mode: 'code', projectId: project.id, prompt: 'Update the dependencies.' })).branch,
+  ).toBe(automation.branch)
   expect((await save({ mode: 'code' })).branch).toBe('vecdo/auto/dependency-check-2')
 
   const first = await runNow(client, automation.id)

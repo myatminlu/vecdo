@@ -1,5 +1,6 @@
 import { execFile } from 'node:child_process'
-import { type FSWatcher, watch } from 'node:fs'
+import { existsSync, type FSWatcher, watch } from 'node:fs'
+import { basename, join } from 'node:path'
 import { promisify } from 'node:util'
 import { type AutomationTrigger, type News, RequestError } from '@vecdo/protocol'
 import { cleanEnv } from './agent-process.ts'
@@ -199,8 +200,13 @@ export class FolderWatcher {
       if (this.#watching.has(id)) continue
       const changed = new Map<string, number>()
       try {
+        const own = basename(path)
         const watcher = watch(path, { recursive: true }, (_event, file) => {
-          if (file && !IGNORED.test(file)) changed.set(file.toString(), Date.now())
+          const name = file?.toString()
+          if (!name || IGNORED.test(name)) return
+          // An event of the folder itself, like its making that the system tells late, comes with the name of the folder.
+          if (name === own && !existsSync(join(path, name))) return
+          changed.set(name, Date.now())
         })
         watcher.on('error', () => {
           watcher.close()

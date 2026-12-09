@@ -40,7 +40,7 @@ export class Automations {
   readonly #store: Store
   readonly #workspaces: Workspaces
   readonly #runner: Runner
-  readonly #github: Pick<GitHub, 'pullRequest'> | null
+  readonly #github: Pick<GitHub, 'pullRequestOf'> | null
   readonly #watchers: { github: Pick<GithubWatcher, 'look'>; folders: FolderWatcher }
   readonly #tickMs: number
   readonly #now: () => number
@@ -55,7 +55,7 @@ export class Automations {
     store: Store
     workspaces: Workspaces
     runner: Runner
-    github?: Pick<GitHub, 'pullRequest'> | null | undefined
+    github?: Pick<GitHub, 'pullRequestOf'> | null | undefined
     /** The GitHub CLI for the watchers, `gh` by default. */
     githubCommand?: string[] | undefined
     tickMs?: number | undefined
@@ -348,9 +348,19 @@ export class Automations {
       }
     }
     const github = this.#github
-    return this.#workspaces.automationBranch(project.id, branch, automation.from, (path) =>
-      github ? github.pullRequest(path, branch) : Promise.resolve(null),
-    )
+    // What GitHub knows of its pull request, when the project is on GitHub: the newest one of the branch.
+    const pullRequest = async (path: string) => {
+      if (!github) return null
+      const found = await github.pullRequestOf(await githubRepository(path), branch)
+      return (
+        found &&
+        ({
+          state: found.state === 'OPEN' ? 'open' : found.state === 'MERGED' ? 'merged' : 'closed',
+          head: found.headRefOid,
+        } as const)
+      )
+    }
+    return this.#workspaces.automationBranch(project.id, branch, automation.from, pullRequest)
   }
 
   /**

@@ -1,4 +1,5 @@
-// A GitHub CLI for the tests of automations. `node gh-watch.mjs <folder> pr list …` prints the pull requests in <folder>/github.json, and
+// A GitHub CLI for the tests of automations. `node gh-watch.mjs <folder> pr view <branch> …` prints the first pull request
+// in <folder>/github.json, and
 // `node gh-watch.mjs <folder> api -i [-H "If-None-Match: <etag>"] <address>` answers like `gh api -i` from its "api" part, by
 // the start of the address, with "304 Not Modified" and an error when the ETag is the same. Each call is written to
 // <folder>/calls.log.
@@ -14,8 +15,14 @@ try {
   // nothing set yet
 }
 
-if (command === 'pr') {
-  process.stdout.write(JSON.stringify(Array.isArray(kept) ? kept : (kept.pulls ?? [])))
+if (command === 'pr' && args[0] === 'view') {
+  const [pull] = kept.pulls ?? []
+  if (!pull) {
+    process.stderr.write(`no pull requests found for branch "${args[1]}"\n`)
+    process.exit(1)
+  }
+  const fields = { number: 1, title: 'A pull request', url: 'https://github.com/octo/x/pull/1', isDraft: true }
+  process.stdout.write(JSON.stringify({ ...fields, author: { login: 'me' }, headRefName: args[1], ...pull }))
   process.exit(0)
 }
 if (command === 'api') {
