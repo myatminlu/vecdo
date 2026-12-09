@@ -39,8 +39,18 @@ function takeShellPath(): void {
 
 if (app.isPackaged && process.platform === 'darwin') takeShellPath()
 
-/** The Node.js that runs the engine, the one of this computer. Electron's own is another version. */
-const NODE = process.env.VECDO_NODE || 'node'
+/**
+ * The Node.js that runs the engine: the one inside the app, so that a computer needs none of its own, or the one of this
+ * computer while Vecdo is developed. Electron's own is another version. The agents and the checks still use the Node.js
+ * of the user, from the PATH.
+ */
+const NODE = process.env.VECDO_NODE || insideApp() || 'node'
+
+function insideApp(): string | null {
+  if (!app.isPackaged) return null
+  const node = join(process.resourcesPath, 'node', 'bin', process.platform === 'win32' ? 'node.exe' : 'node')
+  return existsSync(node) ? node : null
+}
 /** To check a screen against the design: a picture of the window goes to this file, without showing it, and the app ends. */
 const CAPTURE = process.env.VECDO_CAPTURE
 /** JavaScript that runs in the window before the picture, like clicks that open a menu. A promise it returns is waited for. */
