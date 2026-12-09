@@ -277,6 +277,7 @@ test('an automation that changes code goes on with its one branch until its work
   expect(told.at(-1)).toContain('has no work of its own yet')
 })
 
+// Seven runs, each with a worktree of its own, take a while where git starts slowly, like on Windows.
 test('of the runs of an automation the newest five tasks stay, and those the user wrote in', async () => {
   const { client, save, project } = await setup()
   const automation = await save()
@@ -304,7 +305,7 @@ test('of the runs of an automation the newest five tasks stay, and those the use
     () => expect(gitIn(project.path, 'branch', '--list', made[1]?.workspace.branch ?? '')).toBe(''),
     PATIENTLY,
   )
-}, 30_000)
+}, 60_000)
 
 test('the runs of an automation keep notes for each other, and the user reads and changes them', async () => {
   const { client, save, inputs } = await setup()
