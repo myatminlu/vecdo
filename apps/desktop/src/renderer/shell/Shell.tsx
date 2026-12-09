@@ -34,6 +34,7 @@ import { SettingsSidebar } from '../settings/SettingsSidebar.tsx'
 import { ShortcutsPage } from '../settings/ShortcutsPage.tsx'
 import { SkillsPage } from '../settings/SkillsPage.tsx'
 import { StoragePage } from '../settings/StoragePage.tsx'
+import { UsagePage } from '../settings/UsagePage.tsx'
 import { EngineState, useEngineData } from '../state/engine-state.ts'
 import { NewTab } from '../task/NewTab.tsx'
 import { TaskView } from '../task/TaskView.tsx'
@@ -74,6 +75,7 @@ const SETTINGS_TITLES: Record<Exclude<SettingsPage, `project:${string}`>, string
   general: 'General',
   notifications: 'Notifications',
   storage: 'Storage',
+  usage: 'Usage',
   shortcuts: 'Keyboard shortcuts',
   agents: 'Accounts',
   instructions: 'Instructions',
@@ -503,6 +505,7 @@ export function Shell({ client }: { client: EngineClient }) {
               ) : null
             })()}
           {route.kind === 'settings' && route.page === 'storage' && <StoragePage state={state} />}
+          {route.kind === 'settings' && route.page === 'usage' && <UsagePage state={state} />}
           {route.kind === 'settings' && data.settings && route.page === 'when' && (
             <WhenToAskPage state={state} settings={data.settings} />
           )}
