@@ -72,6 +72,8 @@ if (option('--session-id') && existsSync(transcript)) {
 
 /** The message that is answered now. */
 let current = null
+/** A command of "job" that runs in the background. It ends with the process. */
+let job = null
 // A command of the last process that still ran in the background when it ended. Like the real one (2.1.339), the next
 // process reports it as stopped, in a round of its own without a model, and queues the message for the round after.
 const left = `${transcript}.background`
@@ -259,6 +261,10 @@ for await (const line of createInterface({ input: process.stdin })) {
     end('ok')
   } else if (request.startsWith('steps ')) {
     steps(Number(request.slice(6)))
+  } else if (request === 'jobs told') {
+    // Whether the agent was told that Vecdo waits for its jobs in the background.
+    text(option('--append-system-prompt')?.includes('# Long work and watching') ? 'told' : 'not told')
+    end('ok')
   } else if (request === 'effort') {
     text(`${option('--effort') ?? 'none'}${settings.ultracode ? ' with ultracode' : ''}`)
     end('ok')
@@ -346,6 +352,28 @@ for await (const line of createInterface({ input: process.stdin })) {
     end('ok')
   } else if (request === 'wait') {
     text('waiting')
+  } else if (request.startsWith('job ')) {
+    // "job <ms> <what>": ends its answer while a command of its own runs in the background, like a render. Like the real
+    // one, it wakes the agent in another round when the command ends, as long as nothing has ended the process.
+    const [, ms, ...what] = request.split(' ')
+    const task = { task_id: 'b1', task_type: 'local_bash', description: what.join(' '), start_time: Date.now() }
+    say({ type: 'system', subtype: 'task_started', ...task, is_backgrounded: true })
+    say({ type: 'system', subtype: 'background_tasks_changed', tasks: [task] })
+    text('it runs in the background')
+    end('ok')
+    job = setTimeout(() => {
+      say({
+        type: 'system',
+        subtype: 'task_notification',
+        task_id: 'b1',
+        status: 'completed',
+        summary: task.description,
+      })
+      say({ type: 'system', subtype: 'background_tasks_changed', tasks: [] })
+      say({ type: 'system', subtype: 'init', session_id: session, model: option('--model') })
+      text(' and it has ended')
+      end('ok')
+    }, Number(ms))
   } else if (request.startsWith('background ')) {
     // "background <what>": leaves a command running in the background at the end of its answer, like a long render.
     writeFileSync(left, request.slice(11))
@@ -377,3 +405,4 @@ for await (const line of createInterface({ input: process.stdin })) {
     end('ok')
   }
 }
+clearTimeout(job)
