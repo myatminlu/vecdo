@@ -24,7 +24,7 @@ import {
 } from '../decider/plan.ts'
 import { DeciderLog } from '../decisions/DeciderLog.tsx'
 import { Menu, type MenuRow, type MenuSection } from '../parts/Menu.tsx'
-import { Segmented } from '../parts/parts.tsx'
+import { logoColour, Segmented } from '../parts/parts.tsx'
 import type { EngineState } from '../state/engine-state.ts'
 import page from './page.module.css'
 import { reviewerChoices } from './plan.ts'
@@ -45,6 +45,7 @@ function agentSections(
     rows: models.map((model) => ({
       key: model.id,
       icon: MODEL_LOGOS[account.family] ?? iconAgents,
+      iconColour: MODEL_LOGOS[account.family] ? logoColour(account.family) : undefined,
       name: model.name,
       detail: model.isDefault ? 'Default' : undefined,
       selected: chosen?.accountId === account.id && chosen.model === model.id,

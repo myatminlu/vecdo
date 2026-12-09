@@ -263,11 +263,6 @@
   opacity: 1;
 }
 
-/* The arrow is drawn dark, for the light button. */
-.ownIdle img {
-  filter: invert(1);
-}
-
 .ownIdle:focus-visible,
 .ownSend:focus-visible,
 .folded:focus-visible {
