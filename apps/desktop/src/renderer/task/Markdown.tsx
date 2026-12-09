@@ -1,5 +1,5 @@
 import { readStatus, STATUS_FENCE } from '@vecdo/protocol'
-import { isValidElement, type ReactNode, useState } from 'react'
+import { isValidElement, memo, type ReactNode, useState } from 'react'
 import ReactMarkdown, { type Components } from 'react-markdown'
 import remarkGfm from 'remark-gfm'
 import { bridge } from '../engine.ts'
@@ -157,15 +157,18 @@ function componentsFor(onRun?: (command: string) => void, onReply?: (point: stri
 /**
  * Text of an agent, drawn like the answers of the design. `onRun`: runs a command of a code block in the terminal.
  * `onReply`: starts an answer to a point the user decides, from the status at the end.
+ *
+ * Reading Markdown takes long, and a chat has hundreds of answers: a text is only read again when it, or what its buttons
+ * do, has changed, not for every letter typed in the composer or every word an agent writes elsewhere in the chat.
  */
-export function Markdown({
+export const Markdown = memo(function Markdown({
   text,
   onRun,
   onReply,
 }: {
   text: string
-  onRun?: (command: string) => void
-  onReply?: (point: string) => void
+  onRun?: ((command: string) => void) | undefined
+  onReply?: ((point: string) => void) | undefined
 }) {
   return (
     <div className={styles.text}>
@@ -174,4 +177,4 @@ export function Markdown({
       </ReactMarkdown>
     </div>
   )
-}
+})

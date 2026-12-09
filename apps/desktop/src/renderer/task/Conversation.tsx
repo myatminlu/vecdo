@@ -1,5 +1,5 @@
 import type { Account, ArtifactKind, Attachment, DeciderRun, Job, SharedFolder } from '@vecdo/protocol'
-import { createContext, useContext, useEffect, useRef, useState } from 'react'
+import { createContext, memo, useContext, useEffect, useRef, useState } from 'react'
 import iconChevronRight from '../assets/icon-chevron-right-12.svg'
 import iconCopy from '../assets/icon-copy.svg'
 import iconDone from '../assets/icon-done-12.svg'
@@ -35,6 +35,7 @@ import {
   type Block,
   doingLine,
   elapsed,
+  JUST_NOW_MS,
   sentAt,
   type ToolStep,
   timeOfDay,
@@ -143,8 +144,8 @@ export function Conversation({
                       block.about && `${block.about.path.split('/').at(-1)} ${block.about.from}–${block.about.to}`
                     }
                     added={block.added?.state ?? null}
-                    attachments={block.attachments ?? []}
-                    folders={block.folders ?? []}
+                    attachments={block.attachments}
+                    folders={block.folders}
                     readAttachment={readAttachment}
                     byDecider={block.byDecider ?? false}
                     byVecdo={block.byVecdo ?? false}
@@ -397,7 +398,11 @@ const ADDED: Record<Added['state'], string | null> = {
   unread: 'It stopped before reading this. It gets it with your next message.',
 }
 
-function UserMessage({
+/**
+ * A message of the user. Drawn again only when it changes, not for every letter typed in the composer: a long chat has
+ * many of them.
+ */
+const UserMessage = memo(function UserMessage({
   text,
   at,
   reference,
@@ -412,10 +417,10 @@ function UserMessage({
   at: number
   reference: string | null
   added: Added['state'] | null
-  attachments?: Attachment[]
+  attachments?: Attachment[] | undefined
   /** The folders that came with it, which its agent reads where they are. */
-  folders?: SharedFolder[]
-  readAttachment?: (id: string) => Promise<{ mediaType: string; data: string }>
+  folders?: SharedFolder[] | undefined
+  readAttachment?: ((id: string) => Promise<{ mediaType: string; data: string }>) | undefined
   /** Written by the Decider in the place of the user. */
   byDecider?: boolean
   /** Written by Vecdo, to go on while the user was away. */
@@ -423,6 +428,7 @@ function UserMessage({
 }) {
   const [copied, setCopied] = useState(false)
   const [viewing, setViewing] = useState<number | null>(null)
+  useLaterThanJustNow(at)
   const copy = () => {
     void navigator.clipboard.writeText(text).then(() => {
       setCopied(true)
@@ -475,6 +481,17 @@ function UserMessage({
       </div>
     </div>
   )
+})
+
+/** Draws a message again when it was sent long enough ago that "Just now" becomes its time. */
+function useLaterThanJustNow(at: number): void {
+  const [, redraw] = useState(0)
+  useEffect(() => {
+    const left = at + JUST_NOW_MS - Date.now()
+    if (left <= 0) return
+    const timer = setTimeout(() => redraw((count) => count + 1), left)
+    return () => clearTimeout(timer)
+  }, [at])
 }
 
 /** The answers of the user to questions asked one after another, in one card, numbered like the questions. */
