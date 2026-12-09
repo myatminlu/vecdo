@@ -219,7 +219,7 @@ test('turned on, it goes on in the place of the user by its own judgment, and le
   expect(told.at(-1)?.text).toContain('2. Buy GitHub Pro for branch protection: the user decides this one')
   // It says once that it answers merging by itself from now on, and what it leaves to the user.
   expect(notices(events)).toEqual([
-    'The Decider answers "Merging into other branches" by itself from now on, as sure as you asked. You can pause it in the Decision Box.',
+    'The Decider answers "Merging pull requests" by itself from now on, as sure as you asked. You can pause it in the Decision Box.',
     'The Decider leaves this to you:\n- Buy GitHub Pro for branch protection: it would answer "not now", but production, deleting, money and access are always yours.\n- Delete the merged branches: it would answer "yes", but production, deleting, money and access are always yours.\n- Show the new login page: it would answer "yes", but you want to see the pages and choose yourself.',
   ])
 })
@@ -304,8 +304,10 @@ test('the answers about the end of a turn and the comparison are read from their
       reason: 'Because of A.',
       evidence: [{ claim: 'The project has a readme', source: 'README.md:1' }],
       leave: null,
+      merges: false,
     },
   ])
+  expect(readDeciderNext(block({ items: [item('B', 'merge', 'yes', { merges: true })] }))?.[0]?.merges).toBe(true)
   expect(readDeciderNext(block({ items: [] }))).toEqual([])
   expect(readDeciderNext('no block')).toBeNull()
   expect(
