@@ -59,6 +59,25 @@ export function findOnPath(name: string): string | null {
   return null
 }
 
+/** PowerShell of this Windows: the newer one when it is installed, the one of Windows otherwise. */
+export function powerShell(): string {
+  return findOnPath('pwsh.exe') ?? 'powershell.exe'
+}
+
+/**
+ * A command line of an agent in PowerShell, which agents write on Windows, ending with the exit code of what failed or
+ * ran last. Encoded, so that no quotes are in the way.
+ */
+export function inPowerShell(command: string): string[] {
+  const script = [
+    command,
+    'if (-not $?) { if ($LASTEXITCODE) { exit $LASTEXITCODE } else { exit 1 } }',
+    'exit $LASTEXITCODE',
+  ].join('\n')
+  const encoded = Buffer.from(script, 'utf16le').toString('base64')
+  return [powerShell(), '-NoLogo', '-NoProfile', '-NonInteractive', '-EncodedCommand', encoded]
+}
+
 /**
  * A command line in the shell of this computer: `sh` on macOS and Linux, and on Windows `cmd.exe`, which npm and pnpm use
  * for their scripts too. Spawn it with `SHELL_OPTIONS`.

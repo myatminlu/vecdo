@@ -206,13 +206,14 @@ export async function builtIn(folder: string): Promise<string[]> {
   }
   await walk(folder, 0)
   if (found.length === 0) return []
-  // Exits with 1 when git ignores none of them.
-  const asked = found.map((path) => `${relative(folder, path)}/`)
+  // Exits with 1 when git ignores none of them. Git writes paths with forward slashes, also on Windows.
+  const inGit = (path: string) => relative(folder, path).split(sep).join('/')
+  const asked = found.map((path) => `${inGit(path)}/`)
   const { stdout } = await exec('git', [...UNGUARDED_GIT, '-C', folder, 'check-ignore', '--', ...asked]).catch(
     (error: { stdout?: string }) => ({ stdout: error.stdout ?? '' }),
   )
   const ignored = new Set(stdout.split('\n').map((line) => line.replace(/\/$/, '')))
-  return found.filter((path) => ignored.has(relative(folder, path)))
+  return found.filter((path) => ignored.has(inGit(path)))
 }
 
 /**

@@ -19,7 +19,7 @@ import type { Attachments } from './attachments.ts'
 import type { Context } from './context.ts'
 import type { Decisions } from './decisions.ts'
 import { handedArtifacts, repositoryComing, repositoryOpened, TASK_TOOLS } from './instructions.ts'
-import { inShell, isWindows, killTree, SHELL_OPTIONS } from './platform.ts'
+import { inPowerShell, inShell, isWindows, killTree } from './platform.ts'
 import { conversation } from './reports.ts'
 import type { Runner } from './runner.ts'
 import type { Store } from './store.ts'
@@ -197,7 +197,11 @@ const DEFINED: (Omit<Tool, 'description'> & { name: keyof typeof TASK_TOOLS })[]
     inputSchema: {
       type: 'object',
       properties: {
-        command: words('The shell command, like "xcrun simctl boot \'iPhone 17\'" or "pnpm check"'),
+        command: words(
+          isWindows
+            ? 'The PowerShell command, like "pnpm check"'
+            : 'The shell command, like "xcrun simctl boot \'iPhone 17\'" or "pnpm check"',
+        ),
         why: words('Why it has to run outside the data guard, in a sentence for the user'),
       },
       required: ['command', 'why'],
@@ -795,9 +799,10 @@ function runOutside(
   ended: () => boolean,
 ): Promise<{ output: string; code: number | null; stopped: 'time' | 'turn' | null }> {
   return new Promise((done) => {
-    const [shell = '', ...args] = inShell(command)
+    // Agents write PowerShell on Windows, and sh elsewhere.
+    const [shell = '', ...args] = isWindows ? inPowerShell(command) : inShell(command)
     // In a group of its own, so that a stop also ends what it started.
-    const child = spawn(shell, args, { cwd, env: process.env, detached: !isWindows, ...SHELL_OPTIONS })
+    const child = spawn(shell, args, { cwd, env: process.env, detached: !isWindows, windowsHide: true })
     let output = ''
     const keep = (chunk: Buffer) => {
       output = (output + chunk.toString('utf8')).slice(-OUTSIDE_OUTPUT * 2)

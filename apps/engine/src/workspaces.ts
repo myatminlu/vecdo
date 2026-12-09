@@ -1524,6 +1524,8 @@ export class Workspaces {
     rmSync(unfinished, { recursive: true, force: true })
     await exec('git', [...UNGUARDED_GIT, 'init', '--quiet', '--bare', unfinished])
     const settings: [string, string][] = [
+      // The files as they are, also on Windows, where git would change their line ends.
+      ['core.autocrlf', 'false'],
       ['core.logAllRefUpdates', 'always'],
       ['gc.reflogExpire', 'never'],
       ['gc.reflogExpireUnreachable', 'never'],

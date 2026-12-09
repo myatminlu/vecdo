@@ -88,6 +88,8 @@ export function isAlive(pid: number): boolean {
   } catch {
     return false
   }
+  // Windows keeps no zombies.
+  if (process.platform === 'win32') return true
   try {
     if (process.platform === 'linux') {
       const stat = readFileSync(`/proc/${pid}/stat`, 'utf8')

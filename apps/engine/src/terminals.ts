@@ -4,7 +4,7 @@ import { basename } from 'node:path'
 import { type Params, RequestError } from '@vecdo/protocol'
 import { type IPty, spawn } from 'node-pty'
 import { cleanEnv } from './agent-process.ts'
-import { findOnPath, isWindows } from './platform.ts'
+import { isWindows, powerShell } from './platform.ts'
 import type { Store } from './store.ts'
 
 /** What a terminal has shown lately, for a client that opens it again. Not stored. */
@@ -46,7 +46,7 @@ interface Terminal {
  * PowerShell, the newer one when it is installed, like Windows Terminal opens it.
  */
 export function userShell(): string[] {
-  if (isWindows) return [findOnPath('pwsh.exe') ?? 'powershell.exe', '-NoLogo']
+  if (isWindows) return [powerShell(), '-NoLogo']
   const shell = process.env.SHELL || userInfo().shell || '/bin/sh'
   return ['bash', 'zsh', 'fish', 'sh', 'ksh', 'dash', 'tcsh', 'csh'].includes(basename(shell)) ? [shell, '-l'] : [shell]
 }
