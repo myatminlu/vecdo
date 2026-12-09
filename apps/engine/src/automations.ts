@@ -1,17 +1,22 @@
 import { randomUUID } from 'node:crypto'
+import { existsSync, statSync } from 'node:fs'
+import { isAbsolute } from 'node:path'
 import {
   type Automation,
   type AutomationRun,
   latestDue,
+  type News,
   type Params,
   type Project,
   RequestError,
-  scheduleWords,
+  triggerWords,
 } from '@vecdo/protocol'
 import type { GitHub } from './github.ts'
 import { type AutomationNote, startedByAutomation } from './instructions.ts'
 import type { Runner } from './runner.ts'
+import type { WatchState } from './schema.ts'
 import type { Store } from './store.ts'
+import { EMPTY, FolderWatcher, GithubWatcher, githubRepository, type Look, WATCH_MS } from './watchers.ts'
 import { AUTOMATION_BRANCHES, slug, type Workspaces } from './workspaces.ts'
 
 // Automations: tasks that Vecdo starts by itself at the times the user set, as the owner decided on 2026-12-09. Each run
@@ -28,12 +33,15 @@ const TICK_MS = 30_000
 const RECENT_RUNS = 20
 /** How many tasks of the runs of each automation stay. Older ones that nobody wrote in are archived (3B). */
 const KEPT_RUNS = 5
+/** How many runs a watcher starts in a day at most (1B). What it finds after that waits for the next day. */
+const RUNS_A_DAY = 10
 
 export class Automations {
   readonly #store: Store
   readonly #workspaces: Workspaces
   readonly #runner: Runner
-  readonly #github: Pick<GitHub, 'pullRequest'> | null
+  readonly #github: Pick<GitHub, 'pullRequestOf'> | null
+  readonly #watchers: { github: Pick<GithubWatcher, 'look'>; folders: FolderWatcher }
   readonly #tickMs: number
   readonly #now: () => number
   #timer: NodeJS.Timeout | null = null
@@ -47,7 +55,9 @@ export class Automations {
     store: Store
     workspaces: Workspaces
     runner: Runner
-    github?: Pick<GitHub, 'pullRequest'> | null | undefined
+    github?: Pick<GitHub, 'pullRequestOf'> | null | undefined
+    /** The GitHub CLI for the watchers, `gh` by default. */
+    githubCommand?: string[] | undefined
     tickMs?: number | undefined
     now?: (() => number) | undefined
   }) {
@@ -55,6 +65,7 @@ export class Automations {
     this.#workspaces = parts.workspaces
     this.#runner = parts.runner
     this.#github = parts.github ?? null
+    this.#watchers = { github: new GithubWatcher(parts.githubCommand), folders: new FolderWatcher() }
     this.#tickMs = parts.tickMs ?? TICK_MS
     this.#now = parts.now ?? Date.now
   }
@@ -77,6 +88,7 @@ export class Automations {
   close(): void {
     this.#closed = true
     if (this.#timer) clearInterval(this.#timer)
+    this.#watchers.folders.close()
   }
 
   /**
@@ -91,8 +103,14 @@ export class Automations {
   async #tick(): Promise<void> {
     if (this.#closed) return
     const now = this.#now()
+    this.#watchFolders()
     for (const automation of this.#store.listAutomations()) {
       if (!automation.on || this.#starting.has(automation.id)) continue
+      if (automation.trigger.kind !== 'schedule') {
+        const state = this.#store.getWatch(automation.id)
+        if (!state || now - state.checkedAt >= WATCH_MS) await this.#watch(automation, state, now)
+        continue
+      }
       const after = Math.max(automation.since, this.#store.lastDue(automation.id) ?? 0)
       const due = latestDue(automation.schedule, after, now)
       if (due !== null) await this.#run(automation, due, randomUUID())
@@ -103,11 +121,62 @@ export class Automations {
     }
   }
 
-  /** "Run now": a run outside its times, also while it is off. Its next time stays. */
+  /**
+   * "Run now": a run outside its times, also while it is off. Its next time stays. One that waits for something to
+   * happen gets what its watcher found and did not give a run yet.
+   */
   async runNow({ id, runId }: Params<'automation.run'>): Promise<AutomationRun> {
     const same = this.#store.findAutomationRun(runId)
     if (same) return same
-    return this.#run(this.#store.getAutomation(id), null, runId)
+    const automation = this.#store.getAutomation(id)
+    return this.#run(automation, null, runId, this.#store.getWatch(id)?.waiting ?? [])
+  }
+
+  /** Watches the folders of the automations that wait for their files to change, while they are on. */
+  #watchFolders(): void {
+    const wanted = new Map<string, string>()
+    const projects = this.#store.listProjects()
+    for (const automation of this.#store.listAutomations()) {
+      if (!automation.on || automation.trigger.kind !== 'folder') continue
+      const path = automation.trigger.path ?? projects.find(({ id }) => id === automation.projectId)?.path
+      if (path) wanted.set(automation.id, path)
+    }
+    this.#watchers.folders.sync(wanted)
+  }
+
+  /**
+   * Looks what is new for an automation that waits for something to happen, and starts a run with all of it, unless the
+   * run before still works or waits, or it ran ten times today: then it waits for the next look. What cannot be looked
+   * at for good, like a project without a repository on GitHub, turns it off; the rest is tried again at the next look.
+   */
+  async #watch(automation: Automation, state: WatchState | null, now: number): Promise<void> {
+    const { trigger } = automation
+    const project = this.#store.getProject(automation.projectId)
+    let look: Look
+    try {
+      if (trigger.kind === 'github') look = await this.#watchers.github.look(trigger, project.path, state, now)
+      else if (trigger.kind === 'folder') {
+        look = this.#watchers.folders.look(automation.id, trigger.path ?? project.path, state, now)
+      } else return
+    } catch (error) {
+      const reason = error instanceof Error ? error.message : String(error)
+      if (error instanceof RequestError && this.#store.findAutomation(automation.id)?.on) {
+        this.#store.stopAutomation(automation.id, `Vecdo could not look for what is new: ${reason}`)
+      } else console.error(`The watcher of "${automation.name}" could not look`, error)
+      this.#store.setWatch(automation.id, { ...(state ?? EMPTY), checkedAt: now })
+      return
+    }
+    this.#store.setWatch(automation.id, look.state)
+    if (look.news.length === 0 || this.#busy(automation) || this.#runsToday(automation, now) >= RUNS_A_DAY) return
+    await this.#run(automation, now, randomUUID(), look.news)
+  }
+
+  /** The runs that Vecdo started itself today, not those the user started with "Run now". */
+  #runsToday(automation: Automation, now: number): number {
+    const today = new Date(now).setHours(0, 0, 0, 0)
+    return this.#store
+      .listAutomationRuns(automation.id, RUNS_A_DAY * 3)
+      .filter(({ dueAt, createdAt, status }) => dueAt !== null && createdAt >= today && status !== 'skipped').length
   }
 
   /**
@@ -134,6 +203,19 @@ export class Automations {
         'invalid',
         `${project.name} has no git, so its runs cannot change code on a branch. Let them report or ask first.`,
       )
+    }
+    const { trigger } = params
+    if (trigger?.kind === 'github') {
+      if (!project.git)
+        throw new RequestError('invalid', `${project.name} has no git, so it has no repository on GitHub`)
+      await githubRepository(project.path)
+      if (trigger.event === 'issueLabeled' && !trigger.label) throw new RequestError('invalid', 'Say which label')
+    }
+    if (trigger?.kind === 'folder' && trigger.path !== null) {
+      const { path } = trigger
+      if (!isAbsolute(path) || !existsSync(path) || !statSync(path).isDirectory()) {
+        throw new RequestError('invalid', `${path} is no folder of this computer`)
+      }
     }
     const branch = await this.#branchOf(params, project)
     return this.#store.saveAutomation({ ...params, branch }, this.#now())
@@ -169,18 +251,26 @@ export class Automations {
     }
   }
 
-  /** A run at `dueAt`, or now with `null`. Skipped while one before still works or waits, unless the user asked now. */
-  async #run(automation: Automation, dueAt: number | null, runId: string): Promise<AutomationRun> {
+  /**
+   * A run at `dueAt`, or now with `null`, with what happened that started it. Skipped while one before still works or
+   * waits, unless the user asked now. The news it gets wait no longer.
+   */
+  async #run(automation: Automation, dueAt: number | null, runId: string, news: News[] = []): Promise<AutomationRun> {
     const busy = dueAt === null ? null : this.#busy(automation)
     const ids = { workspaceId: randomUUID(), chatId: randomUUID() }
     const run = this.#store.addAutomationRun({
-      ...{ id: runId, automationId: automation.id, dueAt },
+      ...{ id: runId, automationId: automation.id, dueAt, news },
       ...(busy
         ? { status: 'skipped', reason: busy, workspaceId: null, chatId: null, turnId: null }
         : { status: 'starting', reason: null, ...ids, turnId: randomUUID() }),
     })
     // Another look of the clock or a repeated request has it already.
     if (run.id !== runId || run.status !== 'starting') return run
+    if (news.length > 0) {
+      const state = this.#store.getWatch(automation.id) ?? EMPTY
+      const given = new Set(news.map(({ key }) => key))
+      this.#store.setWatch(automation.id, { ...state, waiting: state.waiting.filter(({ key }) => !given.has(key)) })
+    }
     const [starting] = this.#store.startingRuns().filter(({ id }) => id === run.id)
     return this.#make(automation, run, starting?.turnId ?? randomUUID())
   }
@@ -204,11 +294,13 @@ export class Automations {
       })
       this.#store.markRun(workspace.id, automation.id)
       this.#store.createChat({ id: chatId, workspaceId: workspace.id, title: automation.name }, null, true)
+      const when = triggerWords(automation.trigger, automation.schedule)
       const note: AutomationNote = {
         name: automation.name,
-        when: run.dueAt === null ? 'the user started it now' : scheduleWords(automation.schedule).toLowerCase(),
+        when: run.dueAt === null ? 'the user started it now' : when.charAt(0).toLowerCase() + when.slice(1),
         mode: automation.mode,
         branch: branch ? { name: branch, from: automation.from ?? project.branch ?? 'main', state } : null,
+        news: run.news,
       }
       this.#runner.start(
         {
@@ -217,6 +309,7 @@ export class Automations {
         },
         'automation',
         startedByAutomation(note),
+        run.news,
       )
       return this.#store.changeAutomationRun(run.id, { status: 'started', reason: null })
     } catch (error) {
@@ -230,6 +323,11 @@ export class Automations {
       // What blocks it for a while, like a branch that another folder has or the engine ending, may work next time. The
       // rest would fail at every time, so it is turned off until the user has fixed it.
       const passing = error instanceof RequestError && error.code === 'busy'
+      // What happened waits for the next run then.
+      if (run.news.length > 0) {
+        const state = this.#store.getWatch(automation.id) ?? EMPTY
+        this.#store.setWatch(automation.id, { ...state, waiting: [...run.news, ...state.waiting] })
+      }
       if (!passing && !this.#closed && this.#store.findAutomation(automation.id)?.on) {
         this.#store.stopAutomation(automation.id, `The run could not start: ${reason}`)
       }
@@ -250,9 +348,19 @@ export class Automations {
       }
     }
     const github = this.#github
-    return this.#workspaces.automationBranch(project.id, branch, automation.from, (path) =>
-      github ? github.pullRequest(path, branch) : Promise.resolve(null),
-    )
+    // What GitHub knows of its pull request, when the project is on GitHub: the newest one of the branch.
+    const pullRequest = async (path: string) => {
+      if (!github) return null
+      const found = await github.pullRequestOf(await githubRepository(path), branch)
+      return (
+        found &&
+        ({
+          state: found.state === 'OPEN' ? 'open' : found.state === 'MERGED' ? 'merged' : 'closed',
+          head: found.headRefOid,
+        } as const)
+      )
+    }
+    return this.#workspaces.automationBranch(project.id, branch, automation.from, pullRequest)
   }
 
   /**

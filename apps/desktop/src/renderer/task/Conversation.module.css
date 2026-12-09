@@ -365,6 +365,34 @@
   gap: 4px;
 }
 
+/* What happened that started a run of an automation, above its words. */
+.news {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  max-width: 100%;
+  padding: 10px 12px;
+  border: 1px solid var(--line-card);
+  border-radius: 12px;
+  background: var(--bg-raised);
+}
+
+.newsTop {
+  composes: meta quiet from "../type.module.css";
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.newsLine {
+  composes: ui soft from "../type.module.css";
+  overflow-wrap: anywhere;
+}
+
+.newsMore {
+  composes: meta quiet from "../type.module.css";
+}
+
 /* A message written while the agent works, until it has taken it in. */
 .addedWaiting {
   composes: meta from "../type.module.css";

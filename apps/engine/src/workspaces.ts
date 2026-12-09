@@ -37,7 +37,7 @@ import {
   type Workspace,
 } from '@vecdo/protocol'
 import { mediaTypeOf } from './attachments.ts'
-import { type Backups, currentTree, type Kept, keepPlain, US } from './backups.ts'
+import { type Backups, currentTree, forgetTree, type Kept, keepPlain, US } from './backups.ts'
 import { UNGUARDED_GIT } from './guard.ts'
 import { isInside, kindOf, ownFolders, realOrNull, wholePath, withRealPaths } from './locate.ts'
 import { realPath } from './platform.ts'
@@ -796,12 +796,16 @@ export class Workspaces {
   }
 
   #treeOf(part: Part): Promise<string> {
-    const index = join(this.#root, `.${scratchOf(part)}.index`)
     return this.#alone(part.queue, async () => {
       // A copy of a folder without git keeps new files, like a video the agent made, without compression.
       if (isPlain(part)) await keepPlain(gitCommonDir(part.path))
-      return currentTree(part.path, index)
+      return currentTree(part.path, this.#indexOf(part), isPlain(part))
     })
+  }
+
+  /** The index of `currentTree` for a folder of a task, which stays for a copy of a folder without git. */
+  #indexOf(part: Pick<Part, 'workspace' | 'repository'>): string {
+    return join(this.#root, `.${scratchOf(part)}.index`)
   }
 
   /**
@@ -1041,6 +1045,7 @@ export class Workspaces {
 
   /** Removes a folder of a task, which is always one of Vecdo's own, and what git knows of it. */
   async #removeFolder(part: Part): Promise<void> {
+    forgetTree(this.#indexOf(part))
     const source = this.#sourceOf(part)
     await git(source, 'worktree', 'remove', '--force', '--force', part.path).catch(() => {})
     if (`${resolve(part.path)}${sep}`.startsWith(`${resolve(this.#root)}${sep}`)) {
@@ -1211,7 +1216,8 @@ export class Workspaces {
   async #plan(project: Project, workspace: Workspace, message: string) {
     const history = await this.#history(project)
     const now = await this.#snapshot(project, history, message)
-    const task = await currentTree(workspace.path, join(this.#root, `.${workspace.id}.index`))
+    // An index of its own: the one of the trees of the task stays, and is used in another queue.
+    const task = await currentTree(workspace.path, join(this.#root, `.${workspace.id}.apply.index`))
     const inFolder = filesOf(await git(history, 'ls-tree', '-r', '-z', '--full-tree', now))
     const changed = diffOf(await git(history, 'diff-tree', '-r', '-z', '--no-renames', workspace.base ?? now, task))
     const changes = changed.map((change) => ({ ...change, folder: inFolder.get(change.path)?.sha ?? null }))
