@@ -255,6 +255,8 @@ class Connection implements Viewer {
       'import.open': (params) => importer.open(params),
       'checks.get': ({ projectId }) => runner.checks(projectId),
       'checks.set': ({ projectId, checks }) => runner.setChecks(projectId, checks),
+      'ci.get': ({ projectId }) => runner.localCi(projectId),
+      'ci.set': ({ projectId, commands }) => runner.setLocalCi(projectId, commands),
       'skill.list': ({ projectId }) => skills.list(projectId ? store.getProject(projectId).path : null),
       'service.get': () => service.get(),
       'service.set': ({ on }) => service.set(on),

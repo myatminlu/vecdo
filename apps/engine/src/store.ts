@@ -12,6 +12,7 @@ import {
   type ChatEvent,
   type ChatStatus,
   type Check,
+  type CiCommand,
   DECIDER_DEFAULTS,
   type DeciderLesson,
   type DeciderRun,
@@ -707,6 +708,17 @@ export class Store {
   setChecks(projectId: string, checks: Check[] | null): void {
     this.getProject(projectId)
     this.#db.update(projects).set({ checks }).where(eq(projects.id, projectId)).run()
+  }
+
+  /** The CI on this computer that the user has set for the project, `null` when nothing is set. */
+  getCi(projectId: string): CiCommand[] | null {
+    const row = this.#db.select({ ci: projects.ci }).from(projects).where(eq(projects.id, projectId)).get()
+    return found('project', projectId, row).ci
+  }
+
+  setCi(projectId: string, ci: CiCommand[] | null): void {
+    this.getProject(projectId)
+    this.#db.update(projects).set({ ci }).where(eq(projects.id, projectId)).run()
   }
 
   addWorkspace(

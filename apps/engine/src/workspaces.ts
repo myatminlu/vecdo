@@ -473,6 +473,42 @@ export class Workspaces {
     return git(this.#store.getWorkspace(workspaceId).path, 'rev-parse', 'HEAD')
   }
 
+  /**
+   * The commit of the task's own folder, and whether its files are exactly those of that commit: nothing changed, added or
+   * deleted that is not committed, besides what git ignores.
+   */
+  async committed(workspaceId: string): Promise<{ head: string; clean: boolean }> {
+    const part = this.#part(workspaceId)
+    const head = await git(part.path, 'rev-parse', 'HEAD')
+    const [files, committed] = await Promise.all([this.#treeOf(part), git(part.path, 'rev-parse', 'HEAD^{tree}')])
+    return { head, clean: files === committed }
+  }
+
+  /** Where origin of the task's own folder is, like https://github.com/me/shop.git. `null` without one. */
+  async origin(workspaceId: string): Promise<string | null> {
+    const { path } = this.#part(workspaceId)
+    return (await git(path, 'remote', 'get-url', 'origin').catch(() => '')) || null
+  }
+
+  /** Whether the history of the task's own folder has `commit`, like one that was pushed before newer ones. */
+  async contains(workspaceId: string, commit: string): Promise<boolean> {
+    return isAncestor(this.#part(workspaceId).path, commit, 'HEAD')
+  }
+
+  /**
+   * Where the task's own folder parted from `base`, the main branch of its repository, as origin has it now: the commit,
+   * and its files as a tree. A pull request of the task brings in what differs from it.
+   */
+  async mergeBase(workspaceId: string, base: string): Promise<{ commit: string; tree: string }> {
+    const { path } = this.#part(workspaceId)
+    const fetch = [...UNGUARDED_GIT, '-C', path, 'fetch', '--quiet', '--no-tags', 'origin', base]
+    await exec('git', fetch, { env: { ...process.env, ...SERVER_ENV }, timeout: START_FETCH_MS }).catch(() => {})
+    const remote = `refs/remotes/origin/${base}`
+    const known = await git(path, 'rev-parse', '--verify', '--quiet', `${remote}^{commit}`).catch(() => '')
+    const commit = await git(path, 'merge-base', 'HEAD', known ? remote : `refs/heads/${base}`)
+    return { commit, tree: await git(path, 'rev-parse', `${commit}^{tree}`) }
+  }
+
   /** Keeps what the folders of a task look like before a turn. Returns the trees of their files. */
   async save(workspaceId: string, turnId: string): Promise<Trees> {
     const trees: Trees = new Map()

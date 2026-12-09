@@ -21,6 +21,7 @@ import { Decider } from './decider.ts'
 import { Decisions } from './decisions.ts'
 import { FileFinder } from './find-files.ts'
 import { GitHub } from './github.ts'
+import { Merging } from './merging.ts'
 import { type Awake, GoingOn, systemAwake } from './going-on.ts'
 import { type Guard, hostGuard } from './guard.ts'
 import { Hub } from './hub.ts'
@@ -72,8 +73,13 @@ interface Options {
    * look at the servers that were found.
    */
   importTools?: boolean
-  /** The GitHub CLI, which lists the repositories of the user. `gh` by default. */
+  /** The GitHub CLI, which lists the repositories of the user and merges what the Decider decided. `gh` by default. */
   githubCommand?: string[]
+  /**
+   * How often a merge of the Decider asks GitHub again, how long it waits for the checks on GitHub, and for them to
+   * show. Shorter in tests.
+   */
+  merging?: { pollMs?: number; waitMs?: number; noChecksMs?: number }
   /**
    * The folders of this computer whose files the links of chats may show besides those of the tasks and their projects:
    * the home folder and the temporary folders by default. Others in tests, whose folders are all temporary.
@@ -163,6 +169,15 @@ export async function startEngine(
   const browser = new Browser()
   hub.useBrowser(new BrowserTools({ store, decisions, attachments, browser }))
   runner.useDecider(decider)
+  const github = new GitHub(options.githubCommand)
+  // What the Decider decided to merge, as the user allowed: the engine verifies everything itself first.
+  decider.useMerging(
+    new Merging({
+      ...{ store, workspaces, github, ...options.merging },
+      green: (turn, how) => runner.greenForMerge(turn, how),
+      localCi: (turn, how) => runner.localCiForMerge(turn, how),
+    }),
+  )
   // It goes on with the account, model and effort of the turn it answers.
   decider.useGoOn(({ chatId, accountId, model, effort }, text) => {
     try {
@@ -291,7 +306,7 @@ export async function startEngine(
     },
     ...{ addAccount, changeAccount, removeAccount, separateAccount },
     service: options.service ?? noService,
-    github: new GitHub(options.githubCommand),
+    github,
     finder: new FileFinder(store, workspaces),
   }
   const server = await startServer(parts, token)
