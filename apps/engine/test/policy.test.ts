@@ -381,6 +381,16 @@ test('in a chat of This computer, deleting outside its own folder is asked, and 
   ]) {
     expect(asks(command), command).toBeNull()
   }
+  // The same in the PowerShell and cmd of Windows.
+  const asksIn = (dialect: 'powershell' | 'cmd', command: string) =>
+    concernsOf(command, own, undefined, 0, true, dialect)[0] ?? null
+  for (const command of ['Remove-Item -Recurse -Force ~/Downloads/old', 'ri ~\\Videos\\x.mp4', 'del ~/old.txt']) {
+    expect(asksIn('powershell', command), command).toMatchObject({ category: 'data' })
+  }
+  expect(asksIn('cmd', 'rd /s /q ~/Old')).toMatchObject({ category: 'data' })
+  expect(asksIn('cmd', 'rmdir /s /q ~/Old')).toMatchObject({ category: 'data' })
+  expect(asksIn('powershell', 'Remove-Item -Recurse -Force scripts')).toBeNull()
+  expect(asksIn('cmd', 'del /f /q notes.txt')).toBeNull()
   // In the chats of a project, Vecdo's data guard keeps the rest of the computer closed already.
   expect(concernOf('rm -rf ~/Library/Developer/Xcode/DerivedData', own)).toBeNull()
   expect(concernOf('docker builder prune --all --force', own)).toBeNull()

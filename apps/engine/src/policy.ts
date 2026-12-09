@@ -507,11 +507,17 @@ const RULES: Record<string, Rule> = {
  */
 const COMPUTER_RULES: Record<string, Rule> = {
   rm: (args, at) => (deletesOutside(operands(args), at) ? data('Delete files?') : null),
-  rmdir: (args, at) => (deletesOutside(operands(args), at) ? data('Delete folders?') : null),
+  rmdir: (args, at) => (deletesOutside(cmdOperands(operands(args)), at) ? data('Delete folders?') : null),
   unlink: (args, at) => (deletesOutside(operands(args), at) ? data('Delete files?') : null),
   srm: (args, at) => (deletesOutside(operands(args), at) ? data('Delete files?') : null),
   shred: (args, at) => (deletesOutside(operands(args), at) ? data('Delete files?') : null),
   trash: (args, at) => (deletesOutside(operands(args), at) ? data('Move to the Trash?') : null),
+  // PowerShell and cmd of Windows, whose program names come here in small letters.
+  'remove-item': (args, at) => (deletesOutside(operands(args), at) ? data('Delete files?') : null),
+  ri: (args, at) => (deletesOutside(operands(args), at) ? data('Delete files?') : null),
+  del: (args, at) => (deletesOutside(cmdOperands(args), at) ? data('Delete files?') : null),
+  erase: (args, at) => (deletesOutside(cmdOperands(args), at) ? data('Delete files?') : null),
+  rd: (args, at) => (deletesOutside(cmdOperands(args), at) ? data('Delete folders?') : null),
   'trash-put': (args, at) => (deletesOutside(operands(args), at) ? data('Move to the Trash?') : null),
   gio: (args, at) =>
     args[0] === 'trash' && deletesOutside(operands(args.slice(1)), at) ? data('Move to the Trash?') : null,
@@ -556,6 +562,11 @@ function operands(args: string[]): string[] {
   return [...before.filter((arg) => !arg.startsWith('-')), ...(end === -1 ? [] : args.slice(end + 1))]
 }
 
+/** The operands of a command of cmd, without its switches like /s, /q or /a:h. */
+function cmdOperands(args: string[]): string[] {
+  return operands(args).filter((arg) => !/^\/[a-z](:\S*)?$/i.test(arg))
+}
+
 /** Whether one of these paths is outside the folders of the task and the temporary folders, or cannot be known. */
 function deletesOutside(paths: string[], at: Place): boolean {
   const own = [...at.workspace, tmpdir(), '/tmp', '/private/tmp', '/var/folders', '/private/var/folders']
@@ -568,7 +579,7 @@ function deletesOutside(paths: string[], at: Place): boolean {
 
 /** A path of a command as a whole path, with ~ and $HOME as the home folder. */
 function placeOf(path: string, at: Place): string {
-  return resolve(at.folder, path.replace(/^(~|\$HOME|\$\{HOME\})(?=\/|$)/, homedir()))
+  return resolve(at.folder, path.replace(/^(~|\$HOME|\$\{HOME\})(?=[\\/]|$)/, homedir()))
 }
 
 function isInside(path: string, folder: string): boolean {
