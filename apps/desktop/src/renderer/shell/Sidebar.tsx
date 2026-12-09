@@ -4,6 +4,8 @@ import { Logo } from '../appearance/Brand.tsx'
 import iconChart from '../assets/icon-chart.svg'
 import iconChevronDown from '../assets/icon-chevron-down.svg'
 import iconChevronRight from '../assets/icon-chevron-right.svg'
+import iconClock from '../assets/icon-clock.svg'
+import iconClock12 from '../assets/icon-clock-12.svg'
 import iconClose from '../assets/icon-close-12.svg'
 import iconDisclosure from '../assets/icon-disclosure.svg'
 import iconFilter from '../assets/icon-filter-14.svg'
@@ -17,7 +19,6 @@ import iconRepository from '../assets/icon-repository.svg'
 import iconSearch from '../assets/icon-search.svg'
 import iconSettings from '../assets/icon-settings.svg'
 import iconShow from '../assets/icon-show.svg'
-import iconSkills from '../assets/icon-skills.svg'
 import iconUsers from '../assets/icon-users.svg'
 import { Menu, type MenuRow, type MenuSection } from '../parts/Menu.tsx'
 import { accountColour, Dot, Icon } from '../parts/parts.tsx'
@@ -151,7 +152,9 @@ export function Sidebar({
     keys: projects.map(({ project }) => project.id),
     onMove: (manual) => keepView({ ...view, sort: 'manual', reversed: false, manual }),
   })
-  const tools = data.skills && data.skills.length + data.servers.reduce((sum, s) => sum + s.tools.length, 0)
+  // MCP and skills are in Settings: the menu has Automations in their place, as the owner planned on 2026-12-09.
+  const automationsOn = data.automations.filter(({ on }) => on).length
+  const onAutomations = route.kind === 'automations' || route.kind === 'automation'
   const selected = route.kind === 'task' ? route.workspaceId : null
   const shownProject = route.kind === 'project' ? route.projectId : null
 
@@ -213,12 +216,13 @@ export function Sidebar({
         </button>
         <button
           type="button"
-          className={`${styles.menuRow} ${route.kind === 'settings' && route.page === 'skills' ? styles.selected : ''}`}
-          onClick={() => onRoute({ kind: 'settings', page: 'skills' })}
+          className={`${styles.menuRow} ${onAutomations ? styles.selected : ''}`}
+          title="Tasks that Vecdo starts by itself at the times you set"
+          onClick={() => onRoute({ kind: 'automations' })}
         >
-          <Icon src={iconSkills} />
-          <span className={styles.menuName}>MCP and skills</span>
-          {tools !== null && <span className={styles.count}>{tools}</span>}
+          <Icon src={iconClock} />
+          <span className={styles.menuName}>Automations</span>
+          {automationsOn > 0 && <span className={styles.count}>{automationsOn}</span>}
         </button>
       </div>
 
@@ -250,7 +254,10 @@ export function Sidebar({
               <span className={styles.boxText}>
                 <span className={styles.boxTop}>
                   <span className={styles.boxTask}>{chat.title}</span>
-                  <span className={styles.time}>{ago(updatedAt)}</span>
+                  <span className={styles.time}>
+                    {workspace.automationId && <RunMark />}
+                    {ago(updatedAt)}
+                  </span>
                 </span>
                 <span className={styles.need}>{need}</span>
               </span>
@@ -572,9 +579,18 @@ function ProjectRows({
   )
 }
 
+/** A run of an automation: a clock before its time, as the owner chose on 2026-12-09 (option 1 of "automations"). */
+function RunMark() {
+  return (
+    <span className={styles.runMark} title="Started by an automation">
+      <Icon src={iconClock12} size={12} />
+    </span>
+  )
+}
+
 /**
  * Sidebar / Task of the design: a dot while it runs or waits, its title, and when it last did something. Under a heading
- * of all projects, the name of its project is under its title.
+ * of all projects, the name of its project is under its title. A run of an automation has a clock before its time.
  */
 function TaskRow({
   task: { workspace, chat },
@@ -616,7 +632,10 @@ function TaskRow({
           {project && <span className={styles.taskProject}>{project}</span>}
         </span>
         {waiting > 0 && <span className={styles.waitingCount}>{waiting}</span>}
-        <span className={isRunning(chat) ? styles.running : styles.time}>{ago(chat.updatedAt)}</span>
+        <span className={isRunning(chat) ? styles.running : styles.time}>
+          {workspace.automationId && <RunMark />}
+          {ago(chat.updatedAt)}
+        </span>
       </button>
       <button
         type="button"

@@ -7,6 +7,8 @@ import {
   type AccountInfo,
   type Allowed,
   type Attachment,
+  type Automation,
+  type AutomationRun,
   type Change,
   type Chat,
   type ChatEvent,
@@ -63,6 +65,8 @@ import { migrate } from 'drizzle-orm/better-sqlite3/migrator'
 import {
   accounts,
   allowedCommands,
+  automationRuns,
+  automations,
   chats,
   costs,
   deciderLessons,
@@ -671,6 +675,9 @@ export class Store {
     this.getProject(id)
     this.#db.update(projects).set({ removedAt: Date.now() }).where(eq(projects.id, id)).run()
     this.#changed({ kind: 'removed', what: 'project', id })
+    // Its automations would only fail from now on. The tasks of their runs went with the project.
+    for (const automation of this.listAutomations().filter(({ projectId }) => projectId === id))
+      this.removeAutomation(automation.id)
   }
 
   /** The other repositories of the same product. Clients hear about the change. */
@@ -732,18 +739,29 @@ export class Store {
   }
 
   addWorkspace(
-    workspace: Omit<Workspace, 'createdAt' | 'repositories' | 'leadChatId' | 'archivedAt'> & {
+    workspace: Omit<Workspace, 'createdAt' | 'repositories' | 'leadChatId' | 'automationId' | 'archivedAt'> & {
       leadChatId?: string | null
     },
   ): Workspace {
     const row = {
-      ...{ ...workspace, repositories: [], leadChatId: workspace.leadChatId ?? null },
+      ...{ ...workspace, repositories: [], leadChatId: workspace.leadChatId ?? null, automationId: null },
       ...{ createdAt: Date.now(), archivedAt: null },
     }
     this.#db.insert(workspaces).values(row).run()
     this.#changed({ kind: 'workspace', workspace: row })
     this.#projectUsed(workspace.projectId)
     return row
+  }
+
+  /** The folders of all tasks there ever were, also of those that were archived or deleted, which keep their names. */
+  workspacePaths(): Set<string> {
+    return new Set(
+      this.#db
+        .select({ path: workspaces.path })
+        .from(workspaces)
+        .all()
+        .map(({ path }) => path),
+    )
   }
 
   /** Another repository of the project that a task may change too, with the task's folder of it. Once each. */
@@ -852,9 +870,15 @@ export class Store {
     this.#changed({ kind: 'removed', what: 'workspace', id })
   }
 
-  createChat({ id, workspaceId, title }: Params<'chat.create'>, continues: FoundChat | null = null): Chat {
+  /** `titled`: its agent writes no other title, like for the run of an automation, which has the name of it. */
+  createChat(
+    { id, workspaceId, title }: Params<'chat.create'>,
+    continues: FoundChat | null = null,
+    titled = false,
+  ): Chat {
     this.getWorkspace(workspaceId)
-    const row = { id, workspaceId, title, createdAt: Date.now(), continues }
+    const now = Date.now()
+    const row = { id, workspaceId, title, createdAt: now, continues, titledAt: titled ? now : null }
     this.#db.insert(chats).values(row).onConflictDoNothing().run()
     return this.#chatChanged(id)
   }
@@ -1035,11 +1059,11 @@ export class Store {
   startTurn(
     { id, chatId, accountId, model, effort = null, text, about = null }: Params<'turn.start'>,
     attachments: Attachment[] = [],
-    by: 'user' | 'decider' | 'vecdo' = 'user',
+    by: 'user' | 'decider' | 'vecdo' | 'automation' = 'user',
     folders: SharedFolder[] = [],
   ): Turn {
     const byDecider = by === 'decider'
-    this.getChat(chatId)
+    const { automationId } = this.getWorkspace(this.getChat(chatId).workspaceId)
     const turn: Turn = {
       ...{ id, chatId, accountId, model, effort, text, about, status: 'running', createdAt: Date.now() },
       ...{ endedAt: null, head: null, result: null, failure: null, byDecider },
@@ -1056,6 +1080,7 @@ export class Store {
         ...{ type: 'turn.started' as const, accountId, model, effort, text },
         ...(byDecider ? { byDecider } : {}),
         ...(by === 'vecdo' ? { byVecdo: true } : {}),
+        ...(by === 'automation' && automationId ? { automationId } : {}),
         ...(about ? { about } : {}),
         ...(attachments.length > 0 ? { attachments } : {}),
         ...(folders.length > 0 ? { folders } : {}),
@@ -1566,6 +1591,213 @@ export class Store {
       .slice(0, limit)
   }
 
+  // ---- Automations ----
+
+  /** The automations that are not removed, the first made first, each with its newest run. */
+  listAutomations(): Automation[] {
+    return this.#db
+      .select()
+      .from(automations)
+      .where(isNull(automations.removedAt))
+      .orderBy(asc(automations.createdAt))
+      .all()
+      .map((row) => this.#automation(row))
+  }
+
+  findAutomation(id: string): Automation | undefined {
+    const row = this.#db
+      .select()
+      .from(automations)
+      .where(and(eq(automations.id, id), isNull(automations.removedAt)))
+      .get()
+    return row && this.#automation(row)
+  }
+
+  getAutomation(id: string): Automation {
+    return found('automation', id, this.findAutomation(id))
+  }
+
+  #automation({ removedAt: _, ...row }: typeof automations.$inferSelect): Automation {
+    const [lastRun = null] = this.listAutomationRuns(row.id, 1)
+    return { ...row, lastRun }
+  }
+
+  #automationChanged(id: string): Automation {
+    const automation = this.getAutomation(id)
+    this.#changed({ kind: 'automation', automation })
+    return automation
+  }
+
+  /**
+   * Makes an automation, or changes it. Its times count from now when it is made or they change, so that a time that has
+   * passed already does not run at once. The same request again changes nothing.
+   */
+  saveAutomation(params: Params<'automation.save'> & { branch: string | null }, now = Date.now()): Automation {
+    const { id, projectId, name, prompt, schedule, accountId, model, branch } = params
+    const fields = {
+      ...{ projectId, name, prompt, schedule, accountId, model, mode: params.mode ?? ('ask' as const), branch },
+      ...{ from: params.from ?? null, repositories: params.repositories ?? [] },
+      effort: params.effort ?? null,
+    }
+    const before = this.#db.select().from(automations).where(eq(automations.id, id)).get()
+    if (before?.removedAt) throw new RequestError('invalid', `"${before.name}" was removed`)
+    if (!before) {
+      this.#db
+        .insert(automations)
+        .values({ id, ...fields, on: true, stopped: null, since: now, createdAt: now })
+        .run()
+      return this.#automationChanged(id)
+    }
+    const sameTimes = JSON.stringify(sortedSchedule(before.schedule)) === JSON.stringify(sortedSchedule(schedule))
+    this.#db
+      .update(automations)
+      .set({ ...fields, ...(sameTimes ? {} : { since: now }) })
+      .where(eq(automations.id, id))
+      .run()
+    return this.#automationChanged(id)
+  }
+
+  /** On, with its times counting from now, or off. Turned on, it forgets why Vecdo turned it off. */
+  switchAutomation(id: string, on: boolean, now = Date.now()): Automation {
+    const automation = this.getAutomation(id)
+    if (automation.on === on) return automation
+    const changes = on ? { on, stopped: null, since: now } : { on }
+    this.#db.update(automations).set(changes).where(eq(automations.id, id)).run()
+    return this.#automationChanged(id)
+  }
+
+  /** Vecdo turns it off itself, and says why, like after a run that could not start. */
+  stopAutomation(id: string, why: string): Automation {
+    this.getAutomation(id)
+    this.#db.update(automations).set({ on: false, stopped: why }).where(eq(automations.id, id)).run()
+    return this.#automationChanged(id)
+  }
+
+  /** The tasks of its runs stay, like other tasks. */
+  removeAutomation(id: string): void {
+    this.getAutomation(id)
+    this.#db.update(automations).set({ removedAt: Date.now() }).where(eq(automations.id, id)).run()
+    this.#changed({ kind: 'removed', what: 'automation', id })
+  }
+
+  /**
+   * Adds a run. A time of the schedule has one run at most, so another for the same time, like from a second look of the
+   * engine, gives the one that is there, and so does the same id again.
+   */
+  addAutomationRun(run: Omit<AutomationRun, 'createdAt' | 'nothing'> & { turnId: string | null }): AutomationRun {
+    const same = this.findAutomationRun(run.id)
+    if (same) return same
+    const inserted = this.#db
+      .insert(automationRuns)
+      .values({ ...run, createdAt: Date.now() })
+      .onConflictDoNothing()
+      .returning({ id: automationRuns.id })
+      .all()
+    if (inserted.length === 0 && run.dueAt !== null) {
+      const due = and(eq(automationRuns.automationId, run.automationId), eq(automationRuns.dueAt, run.dueAt))
+      const row = this.#db.select().from(automationRuns).where(due).get()
+      if (row) return runOf(row)
+    }
+    this.#automationChanged(run.automationId)
+    return this.getAutomationRun(run.id)
+  }
+
+  changeAutomationRun(id: string, changes: Pick<AutomationRun, 'status' | 'reason'>): AutomationRun {
+    const run = this.getAutomationRun(id)
+    this.#db.update(automationRuns).set(changes).where(eq(automationRuns.id, id)).run()
+    if (this.findAutomation(run.automationId)) this.#automationChanged(run.automationId)
+    return this.getAutomationRun(id)
+  }
+
+  /** The run whose task has this chat. */
+  runOfChat(chatId: string): AutomationRun | undefined {
+    const row = this.#db.select().from(automationRuns).where(eq(automationRuns.chatId, chatId)).get()
+    return row && runOf(row)
+  }
+
+  /**
+   * Whether the user wrote in a task themselves, also while it worked: then it is theirs too, and Vecdo does not put it
+   * away by itself. What Vecdo, the Decider or an automation sent does not count.
+   */
+  userWrote(workspaceId: string): boolean {
+    const type = sql`json_extract(${events.event}, '$.type')`
+    const byUser = or(
+      sql`${type} = 'message.added'`,
+      and(
+        sql`${type} = 'turn.started'`,
+        sql`json_extract(${events.event}, '$.byDecider') is not 1`,
+        sql`json_extract(${events.event}, '$.byVecdo') is not 1`,
+        sql`json_extract(${events.event}, '$.automationId') is null`,
+      ),
+    )
+    const row = this.#db
+      .select({ seq: events.seq })
+      .from(events)
+      .innerJoin(chats, eq(chats.id, events.chatId))
+      .where(and(eq(chats.workspaceId, workspaceId), byUser))
+      .limit(1)
+      .get()
+    return row !== undefined
+  }
+
+  /** Its agent found nothing to do or report this time. */
+  markNothing(id: string): AutomationRun {
+    const run = this.getAutomationRun(id)
+    this.#db.update(automationRuns).set({ nothing: true }).where(eq(automationRuns.id, id)).run()
+    if (this.findAutomation(run.automationId)) this.#automationChanged(run.automationId)
+    return this.getAutomationRun(id)
+  }
+
+  findAutomationRun(id: string): AutomationRun | undefined {
+    const row = this.#db.select().from(automationRuns).where(eq(automationRuns.id, id)).get()
+    return row && runOf(row)
+  }
+
+  getAutomationRun(id: string): AutomationRun {
+    return found('run of an automation', id, this.findAutomationRun(id))
+  }
+
+  /** The runs of an automation, the newest first. */
+  listAutomationRuns(automationId: string, limit = 500): AutomationRun[] {
+    return this.#db
+      .select()
+      .from(automationRuns)
+      .where(eq(automationRuns.automationId, automationId))
+      .orderBy(desc(automationRuns.createdAt), desc(sql`rowid`))
+      .limit(limit)
+      .all()
+      .map(runOf)
+  }
+
+  /** The newest time of its schedule that has a run, started or not. */
+  lastDue(automationId: string): number | null {
+    const row = this.#db
+      .select({ due: max(automationRuns.dueAt) })
+      .from(automationRuns)
+      .where(eq(automationRuns.automationId, automationId))
+      .get()
+    return row?.due ?? null
+  }
+
+  /** Runs whose tasks were being made when the engine ended, with the ids they are made with. */
+  startingRuns(): (AutomationRun & { turnId: string | null })[] {
+    return this.#db
+      .select()
+      .from(automationRuns)
+      .where(eq(automationRuns.status, 'starting'))
+      .all()
+      .map((row) => ({ ...runOf(row), turnId: row.turnId }))
+  }
+
+  /** The task is a run of this automation, before its chat is made, so that it is never shown as another task. */
+  markRun(workspaceId: string, automationId: string): Workspace {
+    this.getWorkspace(workspaceId)
+    this.#db.update(workspaces).set({ automationId }).where(eq(workspaces.id, workspaceId)).run()
+    const workspace = this.getWorkspace(workspaceId)
+    this.#changed({ kind: 'workspace', workspace })
+    return workspace
+  }
+
   #publishDecision(id: string): void {
     const decision = this.getDecision(id)
     for (const listener of this.#decisionListeners) listener(decision)
@@ -1638,3 +1870,11 @@ function found<T>(what: string, id: string, row: T | undefined): T {
   if (!row) throw new RequestError('not_found', `No ${what} ${id}`)
   return row
 }
+
+const runOf = ({ turnId: _, ...row }: typeof automationRuns.$inferSelect): AutomationRun => row
+
+/** The same days and times in the same order, so that a schedule written in another order is the same. */
+const sortedSchedule = ({ days, times }: Automation['schedule']) => ({
+  days: days.toSorted((a, b) => a - b),
+  times: times.toSorted(),
+})

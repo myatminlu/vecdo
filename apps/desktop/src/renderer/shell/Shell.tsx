@@ -4,6 +4,7 @@ import { AccountsPage } from '../accounts/AccountsPage.tsx'
 import { KeepAccounts, keepAccountsDue } from '../accounts/KeepAccounts.tsx'
 import { sharedLogins } from '../accounts/plan.ts'
 import iconBranch from '../assets/icon-branch-14.svg'
+import iconClock from '../assets/icon-clock.svg'
 import iconClose from '../assets/icon-close-12.svg'
 import iconFolder from '../assets/icon-folder.svg'
 import iconFolderOpen from '../assets/icon-folder-open.svg'
@@ -12,6 +13,8 @@ import iconRepository from '../assets/icon-repository.svg'
 import iconSettings from '../assets/icon-settings.svg'
 import iconSquarePen from '../assets/icon-square-pen.svg'
 import iconUsers from '../assets/icon-users.svg'
+import { AutomationEditor } from '../automations/AutomationEditor.tsx'
+import { AutomationsPage } from '../automations/AutomationsPage.tsx'
 import type { Command } from '../composer/commands.ts'
 import { saveDraft } from '../composer/drafts.ts'
 import { DecisionsPage } from '../decisions/DecisionsPage.tsx'
@@ -316,20 +319,29 @@ export function Shell({ client }: { client: EngineClient }) {
               const home = data.projects.find(({ id }) => id === route.projectId)
               return { kind: 'page', icon: home?.git ? iconRepository : iconFolder, title: home?.name ?? 'Project' }
             })()
-          : route.kind === 'accounts'
-            ? { kind: 'page', icon: iconUsers, title: 'Accounts' }
-            : route.kind === 'decisions'
-              ? { kind: 'page', icon: iconInbox, title: 'Decision Box' }
-              : route.kind === 'settings'
-                ? {
-                    kind: 'page',
-                    icon: iconSettings,
-                    parent: 'Settings',
-                    title: route.page.startsWith('project:')
-                      ? (data.projects.find(({ id }) => route.page === `project:${id}`)?.name ?? 'Project')
-                      : SETTINGS_TITLES[route.page as Exclude<SettingsPage, `project:${string}`>],
-                  }
-                : { kind: 'page', icon: iconSquarePen, title: 'New conversation' }
+          : route.kind === 'automations'
+            ? { kind: 'page', icon: iconClock, title: 'Automations' }
+            : route.kind === 'automation'
+              ? {
+                  kind: 'page',
+                  icon: iconClock,
+                  parent: 'Automations',
+                  title: data.automations.find(({ id }) => id === route.id)?.name ?? 'New automation',
+                }
+              : route.kind === 'accounts'
+                ? { kind: 'page', icon: iconUsers, title: 'Accounts' }
+                : route.kind === 'decisions'
+                  ? { kind: 'page', icon: iconInbox, title: 'Decision Box' }
+                  : route.kind === 'settings'
+                    ? {
+                        kind: 'page',
+                        icon: iconSettings,
+                        parent: 'Settings',
+                        title: route.page.startsWith('project:')
+                          ? (data.projects.find(({ id }) => route.page === `project:${id}`)?.name ?? 'Project')
+                          : SETTINGS_TITLES[route.page as Exclude<SettingsPage, `project:${string}`>],
+                      }
+                    : { kind: 'page', icon: iconSquarePen, title: 'New conversation' }
 
   /** Goes to a place. A task that is opened becomes a tab above the chat. */
   const go = (next: Route) => {
@@ -496,6 +508,28 @@ export function Shell({ client }: { client: EngineClient }) {
             </p>
           )}
           {manage.dialog}
+          {route.kind === 'automations' && data.loaded && (
+            <AutomationsPage
+              state={state}
+              data={data}
+              onOpen={(workspaceId) => go({ kind: 'task', workspaceId })}
+              onEdit={(id) => go({ kind: 'automation', id })}
+              onNew={(example) => go({ kind: 'automation', id: null, example })}
+            />
+          )}
+          {route.kind === 'automation' && data.loaded && (
+            <AutomationEditor
+              key={route.id ?? `new:${route.example ?? ''}`}
+              state={state}
+              data={data}
+              id={route.id}
+              example={route.example ?? null}
+              onSaved={(id) => go({ kind: 'automation', id })}
+              onOpen={(workspaceId) => go({ kind: 'task', workspaceId })}
+              onDeleted={() => go({ kind: 'automations' })}
+              onAddAccount={() => go({ kind: 'accounts', adding: true })}
+            />
+          )}
           {(route.kind === 'new' || (route.kind === 'draft' && !shown)) && data.loaded && (
             <NewConversation
               state={state}

@@ -2,6 +2,7 @@ import type { BrowserMessage, EngineClient, TerminalMessage } from '@vecdo/clien
 import type {
   Account,
   Agent,
+  Automation,
   Change,
   Chat,
   ChatEvent,
@@ -35,6 +36,8 @@ export interface EngineData {
   servers: McpServer[]
   /** What the Decider thought lately, in no order. */
   deciderRuns: DeciderRun[]
+  /** The tasks that Vecdo starts by itself at the times the user set, the first made first. */
+  automations: Automation[]
 }
 
 export const NO_DATA: EngineData = {
@@ -49,6 +52,7 @@ export const NO_DATA: EngineData = {
   skills: null,
   servers: [],
   deciderRuns: [],
+  automations: [],
 }
 
 /** Puts `item` in place of the one with its id, or adds it at the end. */
@@ -80,6 +84,7 @@ export function applyChange(data: EngineData, change: Change): EngineData {
     case 'removed':
       if (change.what === 'account') return { ...data, accounts: without(data.accounts, change.id) }
       if (change.what === 'mcp') return { ...data, servers: without(data.servers, change.id) }
+      if (change.what === 'automation') return { ...data, automations: without(data.automations, change.id) }
       if (change.what === 'project') {
         // Its tasks were deleted before it, each with a change of its own.
         return { ...data, projects: without(data.projects, change.id) }
@@ -98,6 +103,8 @@ export function applyChange(data: EngineData, change: Change): EngineData {
       return data
     case 'decider':
       return { ...data, deciderRuns: upsert(data.deciderRuns, change.run) }
+    case 'automation':
+      return { ...data, automations: upsert(data.automations, change.automation) }
   }
 }
 
@@ -214,6 +221,7 @@ export class EngineState {
       load('workspaces', client.request('workspace.list', {})),
       load('chats', client.request('chat.list', {})),
       load('waiting', client.request('decision.list', { status: 'waiting' })),
+      load('automations', client.request('automation.list', {})),
     ])
     this.#change((data) => ({ ...data, loaded: true }))
     // Not needed for the first picture.
