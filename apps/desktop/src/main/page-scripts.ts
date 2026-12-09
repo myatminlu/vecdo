@@ -1,0 +1,219 @@
+// What the app runs in a page of the browser for an agent, in a world of its own: the page sees none of it, and it sees
+// the elements of the page. The elements that `look` names, like e12, are kept there until the page is left.
+
+/** The world of these scripts, apart from the page's own JavaScript. */
+export const AGENT_WORLD = 1_001
+
+/** How long the text of a page may be for an agent. */
+export const LOOK_CHARACTERS = 15_000
+
+const SHARED = `
+  const state = (globalThis.__vecdo ??= { ids: new WeakMap(), refs: new Map(), next: 1 })
+  const clean = (text) => String(text ?? '').replace(/\\s+/g, ' ').trim()
+  const cut = (text, most) => (text.length > most ? text.slice(0, most - 1) + '…' : text)
+  const find = (ref) => {
+    const element = state.refs.get(ref)?.deref()
+    return element && element.isConnected ? element : null
+  }
+  const nameOf = (element) =>
+    clean(
+      element.getAttribute('aria-label') ||
+        element.labels?.[0]?.innerText ||
+        element.getAttribute('placeholder') ||
+        element.getAttribute('title') ||
+        element.getAttribute('alt') ||
+        (element.tagName === 'INPUT' ? element.value : element.innerText) ||
+        element.getAttribute('name') ||
+        '',
+    )
+`
+
+/**
+ * The text of the page, with its headings, and its links, buttons and fields each with a name like e12, which stays the
+ * same for an element while the page is open.
+ */
+export function lookScript(): string {
+  return `(() => {
+  ${SHARED}
+  const MOST = ${LOOK_CHARACTERS}
+  const lines = []
+  let size = 0
+  let text = false
+  const add = (line, isText = false) => {
+    if (size > MOST) return
+    if (isText && text && lines.length > 0 && lines[lines.length - 1].length < 300) {
+      lines[lines.length - 1] += ' ' + line
+      size += line.length + 1
+      return
+    }
+    lines.push(line)
+    size += line.length + 1
+    text = isText
+  }
+  const refOf = (element) => {
+    let id = state.ids.get(element)
+    if (!id) {
+      id = 'e' + state.next++
+      state.ids.set(element, id)
+      state.refs.set(id, new WeakRef(element))
+    }
+    return id
+  }
+  const ACTING = new Set(['link', 'button', 'select', 'textbox', 'password', 'checkbox', 'radio', 'slider', 'file',
+    'clickable', 'tab', 'menuitem', 'menuitemcheckbox', 'menuitemradio', 'option', 'switch', 'combobox', 'searchbox',
+    'treeitem'])
+  const roleOf = (element) => {
+    const role = element.getAttribute('role')
+    if (role) return role
+    const tag = element.tagName
+    if (tag === 'A' && element.hasAttribute('href')) return 'link'
+    if (tag === 'BUTTON' || tag === 'SUMMARY') return 'button'
+    if (tag === 'SELECT') return 'select'
+    if (tag === 'TEXTAREA') return 'textbox'
+    if (tag === 'INPUT') {
+      const type = (element.getAttribute('type') || 'text').toLowerCase()
+      if (type === 'hidden') return 'hidden'
+      if (['button', 'submit', 'reset', 'image'].includes(type)) return 'button'
+      if (['checkbox', 'radio', 'file'].includes(type)) return type
+      if (type === 'range') return 'slider'
+      return type === 'password' ? 'password' : 'textbox'
+    }
+    if (element.isContentEditable && element.hasAttribute('contenteditable')) return 'textbox'
+    if (/^H[1-6]$/.test(tag)) return 'heading'
+    if (tag === 'IMG') return 'img'
+    if (element.hasAttribute('onclick') || (element.hasAttribute('tabindex') && element.tabIndex >= 0)) return 'clickable'
+    return null
+  }
+  const SKIPPED = new Set(['SCRIPT', 'STYLE', 'NOSCRIPT', 'TEMPLATE', 'HEAD', 'svg', 'SVG'])
+  const walk = (node) => {
+    for (const child of node.childNodes) {
+      if (size > MOST) return
+      if (child.nodeType === 3) {
+        const words = clean(child.textContent)
+        if (words) add(cut(words, 300), true)
+        continue
+      }
+      if (child.nodeType !== 1 || SKIPPED.has(child.tagName)) continue
+      const element = child
+      const style = getComputedStyle(element)
+      if (style.display === 'none' || style.visibility === 'hidden' || element.getAttribute('aria-hidden') === 'true') continue
+      const role = roleOf(element)
+      if (role === 'hidden') continue
+      if (role === 'heading') {
+        const level = Number(element.tagName[1]) || 2
+        add('#'.repeat(level) + ' ' + cut(clean(element.innerText), 200))
+        continue
+      }
+      if (role === 'img') {
+        const alt = clean(element.getAttribute('alt'))
+        if (alt) add('- picture ' + JSON.stringify(cut(alt, 100)))
+        continue
+      }
+      if (role === 'iframe' || element.tagName === 'IFRAME') {
+        add('- frame ' + JSON.stringify(cut(clean(element.title || element.src), 100)) + ', not read')
+        continue
+      }
+      if (role && ACTING.has(role)) {
+        const parts = ['-', role, JSON.stringify(cut(nameOf(element), 100)), '[' + refOf(element) + ']']
+        const value = 'value' in element ? String(element.value ?? '') : ''
+        if (value && !['button', 'password', 'checkbox', 'radio'].includes(role)) parts.push('value=' + JSON.stringify(cut(value, 100)))
+        if (role === 'password' && value) parts.push('(filled)')
+        if (element.checked || element.getAttribute('aria-checked') === 'true') parts.push('checked')
+        if (element.disabled || element.getAttribute('aria-disabled') === 'true') parts.push('disabled')
+        if (element.getAttribute('aria-expanded') === 'true') parts.push('expanded')
+        if (role === 'link') {
+          const href = element.getAttribute('href') || ''
+          if (href && !href.startsWith('javascript:')) parts.push('to ' + cut(href, 120))
+        }
+        if (role === 'select') parts.push('options: ' + [...element.options].slice(0, 12).map((o) => clean(o.text)).join(' | '))
+        add(parts.join(' '))
+        text = false
+        // A link or a button says what is in it with its name.
+        if (!['select', 'textbox'].includes(role) && element.querySelectorAll('a, button, input, select, textarea').length === 0) continue
+      }
+      if (element.shadowRoot) walk(element.shadowRoot)
+      walk(element)
+    }
+  }
+  walk(document.body ?? document.documentElement)
+  const room = Math.max(0, document.documentElement.scrollHeight - innerHeight)
+  if (size > MOST) lines.push('(The page has more. Scroll, or use browser_run to read a part of it.)')
+  if (room > 0) lines.push('(Scrolled ' + Math.round(scrollY) + ' of ' + Math.round(room) + ' pixels.)')
+  return lines.join('\\n')
+})()`
+}
+
+/** Where to click an element, after it was scrolled into view, and what covers it there. */
+export function pointScript(ref: string): string {
+  return `((ref) => {
+  ${SHARED}
+  const element = find(ref)
+  if (!element) return { missing: true }
+  element.scrollIntoView({ block: 'center', inline: 'center', behavior: 'instant' })
+  const box = element.getBoundingClientRect()
+  if (box.width === 0 || box.height === 0) return { invisible: true, name: cut(nameOf(element), 80) }
+  const x = box.left + box.width / 2
+  const y = box.top + box.height / 2
+  const top = document.elementFromPoint(x, y)
+  const covered = top && top !== element && !element.contains(top) && !top.contains(element)
+  return { x, y, name: cut(nameOf(element), 80), covered: covered ? cut(clean(top.innerText || top.tagName), 80) : null }
+})(${JSON.stringify(ref)})`
+}
+
+/**
+ * Makes a field ready for what an agent types: in view, with the focus and what it has selected, so that typing takes its
+ * place. A list chooses the option itself. Never a password, a code or the number of a card.
+ */
+export function fieldScript(ref: string, text: string): string {
+  return `((ref, text) => {
+  ${SHARED}
+  const element = find(ref)
+  if (!element) return { missing: true }
+  const type = (element.getAttribute('type') || '').toLowerCase()
+  const auto = (element.getAttribute('autocomplete') || '').toLowerCase()
+  if (type === 'password' || /one-time-code|cc-|password/.test(auto)) return { secret: true }
+  element.scrollIntoView({ block: 'center', behavior: 'instant' })
+  if (element.tagName === 'SELECT') {
+    const option = [...element.options].find((o) => clean(o.text) === clean(text) || o.value === text)
+    if (!option) return { problem: 'It has no option ' + JSON.stringify(text) + '. It has: ' + [...element.options].map((o) => clean(o.text)).join(' | ') }
+    element.value = option.value
+    element.dispatchEvent(new Event('input', { bubbles: true }))
+    element.dispatchEvent(new Event('change', { bubbles: true }))
+    return { chosen: true }
+  }
+  const field = element.tagName === 'INPUT' || element.tagName === 'TEXTAREA' || element.isContentEditable
+  if (!field) return { problem: 'This is not a field to type into.' }
+  if (element.disabled || element.readOnly) return { problem: 'This field cannot be changed now.' }
+  element.focus()
+  if (element.isContentEditable) {
+    const range = document.createRange()
+    range.selectNodeContents(element)
+    const selection = getSelection()
+    selection.removeAllRanges()
+    selection.addRange(range)
+  } else {
+    element.select?.()
+  }
+  return { ready: true }
+})(${JSON.stringify(ref)}, ${JSON.stringify(text)})`
+}
+
+/** Scrolls to an element, or the page a screen down or up. */
+export function scrollScript(ref: string | null, down: boolean): string {
+  return `((ref, down) => {
+  ${SHARED}
+  if (ref) {
+    const element = find(ref)
+    if (!element) return { missing: true }
+    element.scrollIntoView({ block: 'center', behavior: 'instant' })
+    return { done: true }
+  }
+  scrollBy({ top: (down ? 1 : -1) * innerHeight * 0.8, behavior: 'instant' })
+  return { done: true }
+})(${JSON.stringify(ref)}, ${down})`
+}
+
+/** Whether the page shows a text now. */
+export function showsScript(text: string): string {
+  return `(document.body?.innerText ?? '').includes(${JSON.stringify(text)})`
+}

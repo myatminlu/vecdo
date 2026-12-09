@@ -10,6 +10,7 @@ import {
   opensInBrowser,
   overlaps,
   type PressedKey,
+  pageKey,
   plainUserAgent,
   problemOf,
   shownAddress,
@@ -138,4 +139,22 @@ test('the page of each task comes back after a restart, and closing its Browser 
   forgetAddress('task-1')
   expect(lastAddress('task-1')).toBeNull()
   expect(lastAddress('task-2')).toBe('https://example.com/')
+})
+
+test('⌘R reloads the page, ⌘[ and ⌘] go back and forward, and Ctrl, F5 and Alt with the arrows elsewhere', () => {
+  const press = (code: string, keys: Partial<PressedKey> = {}): PressedKey => ({
+    ...{ key: '', code, meta: true, control: false, shift: false, alt: false },
+    ...keys,
+  })
+  expect(pageKey(press('KeyR'), true)).toBe('reload')
+  expect(pageKey(press('BracketLeft'), true)).toBe('back')
+  expect(pageKey(press('BracketRight'), true)).toBe('forward')
+  expect(pageKey(press('F5', { meta: false }), true)).toBe('reload')
+  expect(pageKey(press('KeyR', { meta: false, control: true }), false)).toBe('reload')
+  expect(pageKey(press('ArrowLeft', { meta: false, alt: true }), false)).toBe('back')
+  // ⇧⌘[ is the tab before, ⌘R with Shift is not a reload, and a page keeps its own keys.
+  expect(pageKey(press('BracketLeft', { shift: true }), true)).toBeNull()
+  expect(pageKey(press('KeyR', { shift: true }), true)).toBeNull()
+  expect(pageKey(press('KeyC'), true)).toBeNull()
+  expect(pageKey(press('ArrowLeft', { meta: false, alt: true }), true)).toBeNull()
 })

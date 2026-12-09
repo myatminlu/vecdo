@@ -179,6 +179,20 @@ test('claude: a message goes to the queue of the CLI, which takes it in at the n
   expect(events.filter(({ event }) => event.type === 'turn.finished')).toHaveLength(1)
 })
 
+test('claude: the next message is answered also after a command was left running in the background', async () => {
+  const { account, events, send } = await setup()
+  const claude = await account('claude')
+  await send(claude, 'background Render the frames')
+  await ended(events)
+  const turn = await send(claude, 'Is it done?')
+  await ended(events, 2)
+
+  // The CLI first reported the command as stopped, in a round without the message, and answered it in the next round.
+  const second = events.filter(({ turnId }) => turnId === turn.id)
+  expect(textOf(second)).toBe('background Render the frames|Is it done?')
+  expect(second.filter(({ event }) => event.type === 'turn.finished')).toHaveLength(1)
+})
+
 test('codex: a message is steered into the turn that runs', async () => {
   const { account, events, send, seen } = await setup()
   const codex = await account('codex')
@@ -209,6 +223,12 @@ test('claude: what the CLI says about its queue decides whether the run waits fo
   expect(inbox.read(frame('u2', 'cancelled'))).toBeNull()
   expect(inbox.pending).toBe(false)
   expect(inbox.read('{"type":"command_lifecycle", broken')).toBeNull()
+  // The message that starts a run is waited for while it is in the queue, and is no message of the user that was read.
+  inbox.sent('u3', null)
+  expect(inbox.read(frame('u3', 'queued'))).toBeNull()
+  expect(inbox.pending).toBe(true)
+  expect(inbox.read(frame('u3', 'started'))).toBeNull()
+  expect(inbox.pending).toBe(false)
 })
 
 const PIXEL = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=='

@@ -130,9 +130,12 @@ export class ClaudeAdapter implements AgentAdapter {
         },
       )
       if (input.key) process.send(COST_SO_FAR) // a conversation also counts what it has cost before
-      // With an id the CLI says what becomes of a message. So it shows early whether it does that.
+      // With an id the CLI says what becomes of a message. So it shows early whether it does that, and the run waits while
+      // the message is in its queue.
       const text = known ? input.text : input.withoutConversation + input.text
-      process.send(userMessage(randomUUID(), withPictures(text, input.attachments)))
+      const opening = randomUUID()
+      inbox.sent(opening, null)
+      process.send(userMessage(opening, withPictures(text, input.attachments)))
       return { process, isLost: input.session !== null && !known }
     }
     return {
@@ -406,22 +409,25 @@ const userMessage = (uuid: string, content: string | object[]) => ({
 })
 
 /**
- * The messages that the user adds while Claude works. The CLI queues them, takes them in at its next step, and answers
- * those that came too late for that in another round of the same process. It says so with `command_lifecycle`.
+ * The messages of a run in the queue of the CLI. It takes the user's messages that come while Claude works in at its
+ * next step, and answers those that came too late for that in another round of the same process. The message that starts
+ * the run can wait in the queue too: a conversation that goes on first reports the commands that the run before left
+ * running in the background, in a round of its own without the message (seen with 2.1.339). The CLI says what becomes of
+ * each message with `command_lifecycle`.
  */
 export class Inbox {
   /** After the end, a message would come too late. */
   closed = false
   /** Older versions of the CLI say nothing about the queue. */
   #reports = false
-  /** The id that the CLI knows a message by, and ours. */
-  readonly #waiting = new Map<string, string>()
+  /** The id that the CLI knows a message by, and ours. `null` for the message that starts the run. */
+  readonly #waiting = new Map<string, string | null>()
 
-  sent(uuid: string, id: string): void {
+  sent(uuid: string, id: string | null): void {
     this.#waiting.set(uuid, id)
   }
 
-  /** The id of a message that the CLI has taken in, from one of its lines. */
+  /** The id of a message of the user that the CLI has taken in, from one of its lines. */
   read(line: string): string | null {
     if (!line.includes('"command_lifecycle"')) return null
     // biome-ignore lint/suspicious/noExplicitAny: the format belongs to the CLI and changes between versions
@@ -433,8 +439,8 @@ export class Inbox {
     }
     if (frame.type !== 'command_lifecycle' || typeof frame.command_uuid !== 'string') return null
     this.#reports = true
-    const id = this.#waiting.get(frame.command_uuid)
-    if (id === undefined || frame.state === 'queued') return null
+    if (!this.#waiting.has(frame.command_uuid) || frame.state === 'queued') return null
+    const id = this.#waiting.get(frame.command_uuid) ?? null
     this.#waiting.delete(frame.command_uuid)
     // Also "cancelled", "discarded" and "refused": then it never got it, and the engine gives it after the run.
     return frame.state === 'started' || frame.state === 'completed' ? id : null
@@ -484,7 +490,8 @@ async function* follow(
       continue
     }
     for (const event of parse(line)) {
-      if (event.type === 'turn.finished' && inbox.pending) continue // another round answers what came at the end
+      // Another round answers what came at the end, or the message of the run after the CLI reported what was left.
+      if (event.type === 'turn.finished' && inbox.pending) continue
       if (event.type === 'turn.finished' || event.type === 'turn.failed') {
         inbox.closed = true
         // The conversation has to be completely on disk before another turn can continue it.
