@@ -23,6 +23,7 @@ import { inPowerShell, inShell, isWindows, killTree } from './platform.ts'
 import { conversation } from './reports.ts'
 import type { Runner } from './runner.ts'
 import type { Store } from './store.ts'
+import { jobbed } from './windows-helper.ts'
 import { slug, type Workspaces } from './workspaces.ts'
 
 /** What an agent may choose for a task it starts. Ultracode starts many agents, so only the user turns it on. */
@@ -800,7 +801,7 @@ function runOutside(
 ): Promise<{ output: string; code: number | null; stopped: 'time' | 'turn' | null }> {
   return new Promise((done) => {
     // Agents write PowerShell on Windows, and sh elsewhere.
-    const [shell = '', ...args] = isWindows ? inPowerShell(command) : inShell(command)
+    const [shell = '', ...args] = isWindows ? jobbed(inPowerShell(command)) : inShell(command)
     // In a group of its own, so that a stop also ends what it started.
     const child = spawn(shell, args, { cwd, env: process.env, detached: !isWindows, windowsHide: true })
     let output = ''

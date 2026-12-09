@@ -50,6 +50,9 @@ import type { SkillFolders } from '../skills.ts'
 import { onlyReads, readJson, serversOf } from './servers.ts'
 import { TextBlocks } from './text.ts'
 
+/** Code below names a running CLI `process`, so the system is known here. */
+const ON_WINDOWS = process.platform === 'win32'
+
 interface Options {
   guard: Guard
   /** Where the conversations are kept, so that every account can continue them. */
@@ -125,6 +128,8 @@ export class ClaudeAdapter implements AgentAdapter {
         // Every account has to behave the same, so its own settings, skills and servers are left out. The hub and the
         // skills of Vecdo take their place.
         ...['--setting-sources', 'project', '--strict-mcp-config'],
+        // Git Bash does not run in the guard of Windows: there its commands go through the PowerShell tool.
+        ...(ON_WINDOWS && (!input.unguarded || input.readOnly) ? ['--disallowedTools', 'Bash'] : []),
         ...(input.hub || input.direct.length > 0 ? ['--mcp-config', JSON.stringify(mcpConfig(input))] : []),
         ...showSkills(this.#options.linkDir, input.skills).flatMap((folder) => ['--add-dir', folder]),
       ]
@@ -1069,6 +1074,8 @@ function claudeSettings(account: Account): string[] {
 
 function env(account: Account): Record<string, string | undefined> {
   return cleanEnv({
+    // On Windows commands may also go through PowerShell, which needs no Git Bash.
+    ...(ON_WINDOWS ? { CLAUDE_CODE_USE_POWERSHELL_TOOL: '1' } : {}),
     // Naming the default folder would make the CLI look for a different login.
     ...(account.home ? { CLAUDE_CONFIG_DIR: account.home } : {}),
     // Each account would remember other things about the same project.

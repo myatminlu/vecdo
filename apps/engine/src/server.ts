@@ -77,6 +77,8 @@ interface Parts {
   changeAccount(params: Params<'account.change'>): Promise<Account>
   removeAccount(params: Params<'account.remove'>): Promise<Result<'account.remove'>>
   separateAccount(params: Params<'account.separate'>): Promise<Account>
+  /** Ends the engine, after the answer has gone out. */
+  quit(): void
 }
 
 export interface Server {
@@ -181,6 +183,10 @@ class Connection implements Viewer {
         return {}
       },
       'engine.status': () => ({ running: store.runningTurns() }),
+      'engine.quit': () => {
+        setImmediate(() => engine.quit())
+        return {}
+      },
       'settings.get': () => store.getSettings(),
       'settings.set': (params) => store.changeSettings(params),
       'account.add': async (params) => {

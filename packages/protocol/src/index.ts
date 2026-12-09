@@ -1888,6 +1888,11 @@ export const methods = {
    * of another version can ask whether restarting the engine would stop work.
    */
   'engine.status': { params: z.object({}), result: z.object({ running: z.int().min(0) }) },
+  /**
+   * Ends the engine and everything it runs, after the answer, like the signal SIGTERM does on macOS and Linux. Windows
+   * has no such signal: there ending a process from outside gives it no time to stop its agents.
+   */
+  'engine.quit': { params: z.object({}), result: z.object({}) },
   'settings.get': { params: z.object({}), result: Settings },
   /** Whether the engine starts when the user logs in, and again after a crash, which this system may not offer. */
   'service.get': { params: z.object({}), result: z.object({ supported: z.boolean(), on: z.boolean() }) },

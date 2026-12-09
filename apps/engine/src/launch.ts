@@ -94,10 +94,20 @@ export async function openEngine({
   engine.on('error', (error) => {
     failed = new Error(`The engine could not be started with ${node}: ${error.message}`)
   })
-  for (const end = Date.now() + START_TIMEOUT_MS; Date.now() < end && engine.exitCode === null && !failed; ) {
+  const end = Date.now() + START_TIMEOUT_MS
+  for (; Date.now() < end && engine.exitCode === null && !failed; ) {
     await sleep(100)
     const client = readInfo()?.pid === engine.pid ? await connect() : null
     if (client) return client
+  }
+  // Another client started an engine at the same moment, like the app and `vecdo`, and that one won: this one ended
+  // without an error, and the other is the engine of everybody.
+  while (engine.exitCode === 0 && Date.now() < end) {
+    const other = readInfo()
+    const client =
+      other && other.pid !== engine.pid && other.code === codeOf() ? await connect().catch(() => null) : null
+    if (client) return client
+    await sleep(100)
   }
   throw failed ?? new Error(`The engine did not start. See ${logFile}`)
 }
@@ -108,7 +118,14 @@ export async function stopEngine(): Promise<boolean> {
   // Only a connection proves that the number in the file still belongs to the engine, also one that refuses this client.
   const client = await connect().catch((error) => error as Error)
   if (!info || !client) return false
-  process.kill(info.pid, 'SIGTERM')
+  // Politely, which also works on Windows, where SIGTERM ends a process at once. An engine of before only knows SIGTERM.
+  const asked =
+    client instanceof EngineClient &&
+    (await client.request('engine.quit', {}).then(
+      () => true,
+      () => false,
+    ))
+  if (!asked) process.kill(info.pid, 'SIGTERM')
   if (client instanceof EngineClient) await client.closed
   // Until it has ended, so that a new engine does not meet the old one, which takes its file away when it ends.
   for (const end = Date.now() + STOP_TIMEOUT_MS; Date.now() < end && isAlive(info.pid); ) await sleep(50)

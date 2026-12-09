@@ -1,0 +1,34 @@
+[package]
+name = "vecdo-windows"
+version = "0.1.0"
+edition = "2024"
+license = "AGPL-3.0-only"
+description = "What the engine of Vecdo cannot do on Windows with Node.js alone"
+publish = false
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+windows-sys = { version = "0.101", features = [
+  "Win32_Foundation",
+  "Win32_Security",
+  "Win32_Security_Credentials",
+  "Win32_System_JobObjects",
+  "Win32_System_Power",
+  "Win32_System_Threading",
+  "Win32_System_Console",
+  "Win32_Storage_FileSystem",
+  "Win32_System_WindowsProgramming",
+] }
+
+# Microsoft Execution Containers, the data guard on Windows 11 24H2 and later (guard.rs). Built without its telemetry:
+# .cargo/config.toml leaves MXC_TELEMETRY_COMPONENT_PATH empty, so nothing is sent to Microsoft.
+[target.'cfg(windows)'.dependencies]
+mxc-sdk = "=1.2.0"
+
+[profile.release]
+opt-level = "s"
+lto = true
+strip = true
+panic = "abort"
+codegen-units = 1
