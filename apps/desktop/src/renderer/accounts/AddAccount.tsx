@@ -217,7 +217,11 @@ function SignInsOffer({
   const [problem, setProblem] = useState<string | null>(null)
   const server = servers[index]
   const agent = AGENT_NAMES[account.family]
-  const next = () => (index + 1 < servers.length ? setIndex(index + 1) : onClose())
+  const next = () => {
+    setProblem(null)
+    if (index + 1 < servers.length) setIndex(index + 1)
+    else onClose()
+  }
   const stop = () => server && void client.request('mcp.stopLogin', { id: server.id, all: true })
 
   useEffect(() => {
