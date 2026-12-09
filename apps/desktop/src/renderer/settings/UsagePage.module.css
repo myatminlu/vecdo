@@ -208,7 +208,8 @@
 
 .hitOn,
 .hit:hover {
-  fill: rgb(255 255 255 / 0.035);
+  fill: var(--line-highlight);
+  fill-opacity: 0.5;
 }
 
 /* The tooltip of a bar, like every popup. */
@@ -219,7 +220,7 @@
   border: 1px solid var(--line-card);
   border-radius: 10px;
   background: var(--bg-raised);
-  filter: drop-shadow(0 12px 16px rgb(0 0 0 / 0.55));
+  filter: drop-shadow(0 12px 16px rgb(0 0 0 / calc(0.55 * var(--shadow))));
   pointer-events: none;
 }
 
