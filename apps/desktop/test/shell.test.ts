@@ -24,6 +24,7 @@ import {
   usageLeft,
 } from '../src/renderer/new-conversation/plan.ts'
 import { stateOf, tasksByDay } from '../src/renderer/project/plan.ts'
+import { branchRows, since, syncLine } from '../src/renderer/shell/branches.ts'
 import { decisionBoxOf } from '../src/renderer/shell/lead.ts'
 import {
   DEFAULT_VIEW,
@@ -110,6 +111,7 @@ test('projects used last come first, then the newest, and a new conversation sta
 
 const branch = (name: string, extra: Partial<ProjectBranch> = {}): ProjectBranch => ({
   ...{ name, current: false, updatedAt: 0, checkedOutIn: null, workspaceId: null, merged: false },
+  ...{ remote: null, behind: 0, ahead: 0, catchUp: null },
   ...extra,
 })
 
@@ -156,6 +158,95 @@ test('the menu of branches: the branch of the project first, no branches of task
   expect(placeParams(onRelease)).toEqual({ from: null, branch: 'release-2.4' })
   expect(isPicked(onRelease, 'on', release, 'main')).toBe(true)
   expect(isPicked(onRelease, 'from', release, 'main')).toBe(false)
+})
+
+test('the menu of branches says how far each is from its copy on the server, and the line what Sync knows and did', () => {
+  const now = Date.parse('2026-12-09T12:00:00Z')
+  const main = branch('main', { current: true, checkedOutIn: '/Users/me/shop', remote: 'origin/main', behind: 3 })
+  const ready = { ...main, catchUp: 'ready' as const }
+  const research = branch('feat/research', {
+    ...{ checkedOutIn: '/data/research', workspaceId: crypto.randomUUID(), remote: 'origin/feat/research', ahead: 2 },
+  })
+  const queued = branch('feat/queued', {
+    ...{ checkedOutIn: '/data/queued', workspaceId: crypto.randomUUID(), remote: 'origin/main' },
+    ...{ behind: 1, ahead: 1, catchUp: 'apart' as const },
+  })
+  const hotfix = branch('hotfix', { checkedOutIn: '/Users/me/hotfix', remote: 'origin/hotfix', behind: 2 })
+  const elsewhere = { ...hotfix, catchUp: 'elsewhere' as const }
+  const brand = branch('feat/brand', { merged: true })
+  const sync = { server: 'GitHub', at: now - 6 * MINUTE, running: false, problem: null, said: null }
+  const list = { branches: [research, brand, ready, queued, elsewhere], main: 'main', sync }
+
+  // The branch of the project first, the merged ones that Clean up deletes last.
+  const rows = branchRows(list)
+  expect(rows.map(({ branch, badge, where }) => [branch.name, badge?.text ?? null, where ?? null])).toEqual([
+    ['main', '↓3', 'Project folder'],
+    ['feat/research', '↑2', 'In a task'],
+    ['feat/queued', '↓1 ↑1', 'In a task'],
+    ['hotfix', '↓2', 'In another folder'],
+    ['feat/brand', 'merged', null],
+  ])
+  expect(rows.find(({ branch }) => branch.name === 'feat/brand')?.badge?.quiet).toBe(true)
+  expect(rows.map(({ title }) => title)).toEqual([
+    '3 new commits on origin/main. Sync brings them.',
+    '2 commits not pushed yet.',
+    '1 new commit on origin/main. It has commits of its own too: Update from main in the Changes of its task brings main in. 1 commit not pushed yet.',
+    '2 new commits on origin/hotfix. Another folder has it, /Users/me/hotfix, which Sync does not touch.',
+    'All its work is in the main branch, so Clean up deletes it without losing anything.',
+  ])
+
+  const said = (line: ReturnType<typeof syncLine>) => line?.parts.map(({ text }) => text).join('')
+  // What is known, with Update while Sync would bring a branch forward.
+  expect(said(syncLine(list, { now }))).toBe('Synced 6 min ago · main is 3 behind GitHub · 2 more')
+  expect(syncLine(list, { now })?.update).toBe(true)
+  expect(syncLine(list, { now })?.parts.find(({ strong }) => strong)?.text).toBe('main')
+  const changed = { ...list, branches: [{ ...main, catchUp: 'changed' as const }] }
+  expect(said(syncLine(changed, { now }))).toBe(
+    'Synced 6 min ago · main is 3 behind GitHub and has changes not committed',
+  )
+  expect(syncLine(changed, { now })?.update).toBe(false)
+  expect(said(syncLine({ ...list, branches: [elsewhere, research] }, { now }))).toBe(
+    'Synced 6 min ago · hotfix is 2 behind GitHub',
+  )
+  expect(said(syncLine({ ...list, branches: [research] }, { now }))).toBe('Synced 6 min ago')
+
+  // What Sync did, from the branches after it.
+  const after = { ...list, branches: [{ ...main, behind: 0 }, research, queued, brand], sync: { ...sync, at: now } }
+  const outcome = { ...after, updated: [{ name: 'main', commits: 3 }], failed: [] }
+  expect(said(syncLine(after, { now, outcome }))).toBe(
+    'Synced just now · main brought up to date (3 new commits) · 1 branch needs a merge from main',
+  )
+  const kept = { ...after, branches: [{ ...main, catchUp: 'changed' as const }, elsewhere], updated: [], failed: [] }
+  expect(said(syncLine(kept, { now, outcome: kept }))).toBe(
+    'Synced just now · main has changes not committed · 1 branch stays behind',
+  )
+  const nothing = { ...after, branches: [research], updated: [], failed: [] }
+  expect(said(syncLine(nothing, { now, outcome: nothing }))).toBe('Synced just now · Everything is up to date')
+  const broken = { ...nothing, failed: [{ name: 'main', said: 'untracked working tree files would be overwritten' }] }
+  expect(syncLine(nothing, { now, outcome: broken })).toMatchObject({
+    title: 'main: untracked working tree files would be overwritten',
+  })
+  expect(said(syncLine(nothing, { now, outcome: broken }))).toBe('Synced just now · main could not be brought forward')
+
+  // Before the first fetch, while the menu looks; and what went wrong, with what git said for the pointer.
+  const first = { ...list, sync: { ...sync, at: null } }
+  expect(said(syncLine(first, { now, looking: true }))).toBe('Looking at GitHub…')
+  const offline = {
+    ...list,
+    sync: { ...sync, problem: 'offline' as const, said: 'Could not resolve host: github.com' },
+  }
+  expect(syncLine(offline, { now })).toMatchObject({ title: 'Could not resolve host: github.com' })
+  expect(said(syncLine(offline, { now }))).toBe('Synced 6 min ago · Could not reach GitHub')
+  const login = { ...first, sync: { ...first.sync, problem: 'login' as const, said: 'Permission denied (publickey).' } }
+  expect(said(syncLine(login, { now }))).toBe('Sign in to GitHub in a terminal')
+  expect(syncLine(login, { now })?.title).toMatch(/^Permission denied \(publickey\)\. Vecdo never asks for a password/)
+  // Without a server there is nothing to sync.
+  expect(syncLine({ ...list, sync: { ...sync, server: null } }, { now })).toBeNull()
+
+  expect(since(now - 20_000, now)).toBe('just now')
+  expect(since(now - 6 * MINUTE, now)).toBe('6 min ago')
+  expect(since(now - 61 * MINUTE, now)).toBe('1 hour ago')
+  expect(since(now - 50 * 60 * MINUTE, now)).toBe('2 days ago')
 })
 
 test('a new task changes the main repository of the project and those chosen, named on their button', () => {
