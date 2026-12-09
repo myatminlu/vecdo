@@ -1,5 +1,6 @@
 import { execFile } from 'node:child_process'
-import { existsSync, renameSync, rmSync } from 'node:fs'
+import { createHash } from 'node:crypto'
+import { existsSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { copyFile, mkdir } from 'node:fs/promises'
 import { join, resolve } from 'node:path'
 import { promisify } from 'node:util'
@@ -21,6 +22,21 @@ async function git(cwd: string, args: string[], env: Record<string, string> = {}
   return stdout.trim()
 }
 
+/** Lists of a folder with many files are longer than the 1 MB that `git` takes. */
+const LISTS = 256 * 1024 * 1024
+
+/** Git with `input` on its standard input and room for long lists, which it answers as it is. */
+function gitWith(cwd: string, args: string[], input: string, env: Record<string, string> = {}): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const command = [...UNGUARDED_GIT, '-C', cwd, ...args]
+    const options = { env: { ...process.env, ...env }, maxBuffer: LISTS }
+    const child = execFile('git', command, options, (error, stdout) => (error ? reject(error) : resolve(stdout)))
+    // Git may end before it reads, like when it needs nothing: what it answers says how it went.
+    child.stdin?.on('error', () => {})
+    child.stdin?.end(input)
+  })
+}
+
 /**
  * What Vecdo's own repositories of a folder without git are set to: to keep their files without compressing them. Such
  * folders often hold large media, like videos and 3D models, that do not get smaller, and compressing a video of 200 MB
@@ -30,6 +46,9 @@ async function git(cwd: string, args: string[], env: Record<string, string> = {}
 const PLAIN: [string, string][] = [
   ['core.compression', '0'],
   ['pack.compression', '0'],
+  // A file above this, like a video, is kept whole: git does not look for what it shares with the others, which took
+  // longer with each new video. Its changes are not shown line by line, which it has none of anyway.
+  ['core.bigFileThreshold', '10m'],
 ]
 
 /** The repositories that this engine has set to `PLAIN` already. */
@@ -52,17 +71,93 @@ export async function keepPlain(repository: string): Promise<void> {
 /**
  * The files of a worktree as they are now, also those that were never committed, as a git tree. `index` is a place for
  * a file of its own, so that the index of the worktree stays as it is.
+ *
+ * `keep`: a copy of a folder without git, whose own index stays for the next time. Its large files that git does not
+ * track, like the videos an agent made, are then not read again before every message, only those that changed: git read
+ * about 1.6 s per GB of them each time. It starts again from the index of the worktree when what that tracks has
+ * changed, and leaves out again what git leaves out now, so that the tree is the same as one made afresh.
  */
-export async function currentTree(path: string, index: string): Promise<string> {
-  const current = resolve(path, await git(path, ['rev-parse', '--git-path', 'index']))
-  if (existsSync(current)) await copyFile(current, index) // only the changed files have to be read again
+export async function currentTree(path: string, index: string, keep = false): Promise<string> {
   try {
-    const own = { ...US, GIT_INDEX_FILE: index }
-    await git(path, ['add', '--all'], own)
-    return await git(path, ['write-tree'], own)
-  } finally {
-    rmSync(index, { force: true })
+    return await treeOf(path, index, keep)
+  } catch (error) {
+    if (!keep) throw error
+    forgetTree(index) // made afresh, as the next copy would be
+    return treeOf(path, index, keep)
   }
+}
+
+async function treeOf(path: string, index: string, keep: boolean): Promise<string> {
+  const current = resolve(path, await git(path, ['rev-parse', '--git-path', 'index']))
+  const tracked = keep ? await gitWith(path, ['ls-files', '--stage', '-z'], '') : ''
+  const seed = `${index}.tracked`
+  const same =
+    keep &&
+    existsSync(index) &&
+    existsSync(seed) &&
+    readFileSync(seed, 'utf8') === digest(tracked) &&
+    (await stillThere(path, index, tracked))
+  if (!same) {
+    rmSync(index, { force: true })
+    if (existsSync(current)) await copyFile(current, index) // only the changed files have to be read again
+  }
+  const own = { ...US, GIT_INDEX_FILE: index }
+  try {
+    await git(path, ['add', '--all'], own)
+    if (keep) await leaveOutIgnored(path, index, tracked)
+    const tree = await git(path, ['write-tree'], own)
+    // Git builds the tree of a kept index from what it remembers of the last one, which may be cleaned up meanwhile.
+    if (same) await gitWith(path, ['ls-tree', '-r', '-t', '--name-only', tree], '')
+    if (keep) writeFileSync(seed, digest(tracked))
+    return tree
+  } finally {
+    if (!keep) rmSync(index, { force: true })
+  }
+}
+
+/** Forgets the index that `currentTree` kept, like for a folder that is removed. */
+export function forgetTree(index: string): void {
+  for (const file of [index, `${index}.tracked`]) rmSync(file, { force: true })
+}
+
+const digest = (text: string) => createHash('sha256').update(text).digest('hex')
+
+/**
+ * Takes out of a kept index what git leaves out now, like files of a folder that .gitignore names since, unless the
+ * worktree tracks them. `tracked`: what the index of the worktree has, from `git ls-files --stage -z`.
+ */
+async function leaveOutIgnored(path: string, index: string, tracked: string): Promise<void> {
+  const own = { ...US, GIT_INDEX_FILE: index }
+  const ignored = await gitWith(path, ['ls-files', '-z', '--cached', '--ignored', '--exclude-standard'], '', own)
+  const worktree = new Set(pathsOf(tracked))
+  const out = ignored.split('\0').filter((file) => file && !worktree.has(file))
+  if (out.length === 0) return
+  const remove = ['rm', '--cached', '--force', '--quiet', '--ignore-unmatch', '--pathspec-from-file=-']
+  await gitWith(path, [...remove, '--pathspec-file-nul'], out.join('\0'), { ...own, GIT_LITERAL_PATHSPECS: '1' })
+}
+
+/** The paths of a list of `git ls-files --stage -z`. */
+const pathsOf = (staged: string) =>
+  staged
+    .split('\0')
+    .filter(Boolean)
+    .map((line) => line.slice(line.indexOf('\t') + 1))
+
+/**
+ * Whether git still has the files that a kept index names and the worktree does not track. Git cleans up what no commit
+ * names, like after Storage cleaned the backups, and the tree of such an index would name files that are gone: git
+ * builds it from what the index remembers of the last one, without looking.
+ */
+async function stillThere(path: string, index: string, tracked: string): Promise<boolean> {
+  const own = { ...US, GIT_INDEX_FILE: index }
+  const worktree = new Set(tracked.split('\0').filter(Boolean))
+  const others = (await gitWith(path, ['ls-files', '--stage', '-z'], '', own))
+    .split('\0')
+    .filter((line) => line && !worktree.has(line))
+    .map((line) => line.split(' ')[1] ?? '')
+  if (others.length === 0) return true
+  const answers = await gitWith(path, ['cat-file', '--batch-check=%(objectname)'], `${others.join('\n')}\n`)
+  return !/ missing$/m.test(answers)
 }
 
 /**
@@ -101,12 +196,29 @@ export class Backups {
   async save(kept: Kept, name: string): Promise<string> {
     const backup = await this.#repository(kept)
     const { path } = kept
-    const tree = await currentTree(path, join(this.#root, `${kept.scratch}.index`))
-    const commit = await git(path, ['commit-tree', tree, '-p', 'HEAD', '-m', `Before ${name}`], US)
+    const tree = await currentTree(path, this.#indexOf(kept), kept.plain)
+    // The copy before, as a second parent: git then sends the backup only what is new. Else it sent every file that the
+    // worktree does not track again each time, like all the videos an agent had made. Undo goes by the first parent.
+    const before = await this.#latest(kept, backup, path)
+    const parents = ['-p', 'HEAD', ...(before ? ['-p', before] : [])]
+    const commit = await git(path, ['commit-tree', tree, ...parents, '-m', `Before ${name}`], US)
     // The hooks of the project are for real pushes.
     const branches = '+refs/heads/*:refs/heads/*'
     await git(path, ['push', '--quiet', '--no-verify', backup, `+${commit}:${refOf(kept, name)}`, branches])
     return tree
+  }
+
+  /** The newest copy of this folder in the backup, when the repository of the folder still has it. */
+  async #latest(kept: Kept, backup: string, path: string): Promise<string | null> {
+    const newest = await git(backup, [
+      ...['for-each-ref', '--count=1', '--sort=-committerdate', '--format=%(objectname)'],
+      `refs/vecdo/${kept.workspaceId}/`,
+    ]).catch(() => '')
+    if (!newest) return null
+    return git(path, ['cat-file', '-e', `${newest}^{commit}`]).then(
+      () => newest,
+      () => null, // git has cleaned it up there
+    )
   }
 
   /** Whether `save` has kept something under this name. */
@@ -144,6 +256,7 @@ export class Backups {
 
   /** Forgets what was kept of a task that is deleted. Its commits go when git cleans up. */
   async forget(kept: Kept): Promise<void> {
+    forgetTree(this.#indexOf(kept))
     const backup = join(this.#root, `${kept.backup}.git`)
     if (!existsSync(backup)) return
     const refs = await git(backup, ['for-each-ref', '--format=%(refname)', `refs/vecdo/${kept.workspaceId}/`])
@@ -153,6 +266,11 @@ export class Backups {
   /** Forgets all that was kept of a project that Vecdo forgets. */
   drop(backup: string): void {
     rmSync(join(this.#root, `${backup}.git`), { recursive: true, force: true })
+  }
+
+  /** The index of `currentTree` for a folder of a task, which stays for a copy of a folder without git. */
+  #indexOf(kept: Kept): string {
+    return join(this.#root, `${kept.scratch}.index`)
   }
 
   async #repository({ backup: name, source, plain }: Kept): Promise<string> {

@@ -1,6 +1,7 @@
 import type {
   About,
   AccountInfo,
+  AutomationTrigger,
   Check,
   CiCommand,
   DeciderCouncil,
@@ -10,11 +11,25 @@ import type {
   DecisionOption,
   FailureReason,
   FoundChat,
+  News,
   Schedule,
   TaskRepository,
+  TrashItem,
   TurnEvent,
 } from '@vecdo/protocol'
 import { sql } from 'drizzle-orm'
+
+/**
+ * What the watcher of an automation knows, kept between its looks: when it looked last, the keys of what it has seen,
+ * the ETags of GitHub, which make a look that finds nothing new free, and what it found that waits for a run.
+ */
+export interface WatchState {
+  checkedAt: number
+  seen: string[]
+  etags: Record<string, string>
+  waiting: News[]
+}
+
 import { index, integer, primaryKey, real, sqliteTable, text, uniqueIndex } from 'drizzle-orm/sqlite-core'
 
 const FAMILIES = ['claude', 'codex', 'antigravity', 'echo'] as const
@@ -85,6 +100,8 @@ export const projects = sqliteTable('project', {
   access: text({ enum: ['guarded', 'full'] })
     .notNull()
     .default('guarded'),
+  /** This computer, the place for chats about no folder, in a folder of Vecdo's own. At most one. */
+  computer: integer({ mode: 'boolean' }).notNull().default(false),
   /** Since when Vecdo has forgotten it, with its tasks. The row stays for what its tasks cost. */
   removedAt: integer('removed_at'),
 })
@@ -283,6 +300,8 @@ export const decisions = sqliteTable(
     byDecider: integer('by_decider', { mode: 'boolean' }).notNull().default(false),
     /** The Decider thinks about it. */
     deciding: integer({ mode: 'boolean' }).notNull().default(false),
+    /** A move to the Trash: what would go, with the sizes Vecdo measured. */
+    trash: text({ mode: 'json' }).$type<TrashItem[]>(),
   },
   (t) => [index('decision_status').on(t.status), index('decision_chat').on(t.chatId)],
 )
@@ -449,6 +468,10 @@ export const automations = sqliteTable(
     name: text().notNull(),
     prompt: text().notNull(),
     schedule: text({ mode: 'json' }).$type<Schedule>().notNull(),
+    /** What starts its runs: its times, or something that happens in GitHub or in a folder. */
+    trigger: text({ mode: 'json' }).$type<AutomationTrigger>().notNull().default({ kind: 'schedule' }),
+    /** What its watcher knows: when it looked last, what it has seen, and what waits for a run. */
+    watch: text({ mode: 'json' }).$type<WatchState>(),
     /** What its runs may do: only read and report, ask before changes, or change code on its own branch. */
     mode: text({ enum: ['report', 'ask', 'code'] })
       .notNull()
@@ -488,6 +511,8 @@ export const automationRuns = sqliteTable(
     reason: text(),
     /** Its agent found nothing to do or report, so the run was put away at once. */
     nothing: integer({ mode: 'boolean' }).notNull().default(false),
+    /** What happened that started it, for an automation that waits for something to happen. */
+    news: text({ mode: 'json' }).$type<News[]>().notNull().default([]),
     /** Made before the task, so that a run that an end of the engine cut off is made with the same ids. */
     workspaceId: text('workspace_id'),
     chatId: text('chat_id'),

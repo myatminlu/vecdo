@@ -1,9 +1,17 @@
-import { type AutomationRun, EFFORT_NAMES, type ProjectBranch, scheduleWords, timeWords } from '@vecdo/protocol'
+import {
+  type AutomationRun,
+  EFFORT_NAMES,
+  GITHUB_EVENT_WORDS,
+  type ProjectBranch,
+  scheduleWords,
+  timeWords,
+} from '@vecdo/protocol'
 import { useEffect, useRef, useState } from 'react'
 import { isLow } from '../accounts/plan.ts'
 import iconArrowUp from '../assets/icon-arrow-up.svg'
 import iconBranch from '../assets/icon-branch.svg'
 import iconChevronDown from '../assets/icon-chevron-down.svg'
+import iconComputer from '../assets/icon-computer.svg'
 import iconFolder from '../assets/icon-folder.svg'
 import iconMore from '../assets/icon-more.svg'
 import iconPlus from '../assets/icon-plus-14.svg'
@@ -11,21 +19,27 @@ import iconRepository from '../assets/icon-repository.svg'
 import iconTrash from '../assets/icon-trash.svg'
 import { Composer } from '../composer/Composer.tsx'
 import { pickedOf, resolvePicked, startChoice } from '../composer/choice.ts'
+import { bridge } from '../engine.ts'
 import { modelName, relativeDay, usageLeft } from '../new-conversation/plan.ts'
 import { Confirm } from '../parts/Confirm.tsx'
 import { Menu, type MenuSection } from '../parts/Menu.tsx'
-import { Button, Icon, Toggle } from '../parts/parts.tsx'
+import { Button, Icon, projectIcon, Toggle } from '../parts/parts.tsx'
 import { TaskMark } from '../parts/TaskMark.tsx'
 import { useRowMenu } from '../parts/useRowMenu.tsx'
+import { shortPath } from '../settings/plan.ts'
 import { recentProjects } from '../shell/plan.ts'
 import type { EngineData, EngineState } from '../state/engine-state.ts'
 import styles from './AutomationEditor.module.css'
 import { AutomationNotes } from './AutomationNotes.tsx'
 import {
   type AutomationForm,
-  everydayOf,
+  canUse,
+  computerOf,
   formOf,
+  GITHUB_EVENTS,
+  GITHUB_FIRST,
   MODES,
+  newsWords,
   nextWords,
   RECIPES,
   runState,
@@ -47,7 +61,7 @@ const TIMES = Array.from({ length: 96 }, (_, quarter) => {
 /**
  * Screen "New automation", and the page of one automation, as the owner chose on 2026-12-09 (option 1 of "automations",
  * tab 3, and "automations-daily", tab 4): its name, when it runs, what it may do, and what each run does in the composer
- * of a new conversation, with its account and model, and below it the folder, Everyday for work without code, and the
+ * of a new conversation, with its account and model, and below it the folder, This computer for work without code, and the
  * branch. Only logins: a key costs money with every run. A new one can start from a recipe. Of one that exists: on or
  * off, Run now, Delete, the notes its runs keep, and all its runs by day.
  */
@@ -81,19 +95,21 @@ export function AutomationEditor({
   const newId = useRef(crypto.randomUUID())
   const [saving, setSaving] = useState(false)
   const [problem, setProblem] = useState<string | null>(null)
-  const [menu, setMenu] = useState<'folders' | 'branches' | { time: number } | null>(null)
+  const [menu, setMenu] = useState<'folders' | 'branches' | 'source' | 'event' | { time: number } | null>(null)
   const [branches, setBranches] = useState<ProjectBranch[] | null>(null)
   const [runs, setRuns] = useState<AutomationRun[]>([])
   const [removing, setRemoving] = useState(false)
   const folderButton = useRef<HTMLButtonElement>(null)
   const branchButton = useRef<HTMLButtonElement>(null)
   const timeButton = useRef<HTMLButtonElement | null>(null)
+  const sourceButton = useRef<HTMLButtonElement>(null)
+  const eventButton = useRef<HTMLButtonElement>(null)
   const more = useRowMenu(200)
 
-  const everyday = everydayOf(data.projects)
+  const computer = computerOf(data.projects)
   const project = data.projects.find(({ id: projectId }) => projectId === form.projectId) ?? null
-  // Everyday before Vecdo has made it: a folder without git.
-  const git = !form.everyday && (project?.git ?? false)
+  // This computer before Vecdo has made it: no folder and no git.
+  const git = !form.computer && (project?.git ?? false)
   // A folder without git has no branch for code.
   const mode = git || form.mode !== 'code' ? form.mode : 'ask'
   // Only logins run automations, never an API key (6A).
@@ -123,17 +139,18 @@ export function AutomationEditor({
     const prompt = form.prompt.trim()
     if (!name) return setProblem('Give it a name.')
     if (!prompt) return setProblem('Say what each run should do.')
-    if (!project && !form.everyday) return setProblem('Choose a folder for its runs.')
+    if (!project && !form.computer) return setProblem('Choose a folder for its runs.')
     if (!choice) return setProblem('Sign in to an account first. Automations run with logins, never with an API key.')
     setSaving(true)
     setProblem(null)
     try {
-      // Everyday is made the first time an automation goes there.
-      const place = form.everyday ? await client.request('project.everyday', { id: crypto.randomUUID() }) : project
+      // This computer is made the first time something goes there.
+      const place = form.computer ? await client.request('project.computer', { id: crypto.randomUUID() }) : project
       if (!place) return
       const automation = await client.request('automation.save', {
         ...{ id: id ?? newId.current, projectId: place.id, name, prompt, mode },
-        ...{ schedule: { days: form.days, times: form.times }, from: place.git ? form.from : null },
+        ...{ schedule: { days: form.days, times: form.times }, trigger: form.trigger },
+        from: place.git ? form.from : null,
         ...{ accountId: choice.account.id, model: choice.model, effort: choice.effort },
       })
       setForm(null)
@@ -158,18 +175,18 @@ export function AutomationEditor({
 
   const folderSections: MenuSection[] = [
     {
-      key: 'everyday',
+      key: 'computer',
       searched: true,
       rows: [
         {
-          key: 'everyday',
-          icon: iconFolder,
-          name: 'Everyday',
-          detail: everyday ? 'For work without code' : 'For work without code · made when you create it',
-          selected: form.everyday || (everyday !== null && everyday.id === project?.id),
+          key: 'computer',
+          icon: iconComputer,
+          name: 'This computer',
+          detail: 'No folder',
+          selected: form.computer || (computer !== null && computer.id === project?.id),
           onPick: () =>
             setForm({
-              ...{ ...form, projectId: everyday?.id ?? null, everyday: everyday === null, from: null },
+              ...{ ...form, projectId: computer?.id ?? null, computer: computer === null, from: null },
               mode: form.mode === 'code' ? 'ask' : form.mode,
             }),
         },
@@ -180,16 +197,16 @@ export function AutomationEditor({
       heading: 'Recent',
       searched: true,
       rows: recentProjects(data.projects)
-        .filter((other) => other.id !== everyday?.id)
+        .filter((other) => other.id !== computer?.id)
         .map((other) => ({
           key: other.id,
-          icon: other.git ? iconRepository : iconFolder,
+          icon: projectIcon(other),
           name: other.name,
           detail: other.git ? (other.branch ?? undefined) : 'No git',
-          selected: !form.everyday && other.id === project?.id,
+          selected: !form.computer && other.id === project?.id,
           onPick: () =>
             setForm({
-              ...{ ...form, projectId: other.id, everyday: false, from: null },
+              ...{ ...form, projectId: other.id, computer: false, from: null },
               mode: other.git || form.mode !== 'code' ? form.mode : 'ask',
             }),
         })),
@@ -261,7 +278,47 @@ export function AutomationEditor({
     if (free) setForm({ ...form, times: [...form.times, free].toSorted() })
   }
   const fromLabel = form.from ?? project?.branch ?? 'the branch of the folder'
-  const placeName = form.everyday ? 'Everyday' : (project?.name ?? 'Choose a folder')
+  const placeName = form.computer ? 'This computer' : (project?.name ?? 'Choose a folder')
+  const placeIcon = form.computer ? iconComputer : project ? projectIcon(project) : iconFolder
+  /** Changes the branch or the label of a trigger of GitHub. */
+  const setTrigger = (changes: { branch?: string | null; label?: string | null }) =>
+    form.trigger.kind === 'github' && setForm({ ...form, trigger: { ...form.trigger, ...changes } })
+  const sourceSections: MenuSection[] = [
+    {
+      key: 'source',
+      searched: false,
+      rows: [
+        {
+          key: 'github',
+          icon: iconRepository,
+          name: 'GitHub',
+          detail: 'In the repository of the project',
+          selected: form.trigger.kind === 'github',
+          onPick: () => form.trigger.kind !== 'github' && setForm({ ...form, trigger: GITHUB_FIRST }),
+        },
+        {
+          key: 'folder',
+          icon: iconFolder,
+          name: 'A folder',
+          detail: 'When files change in it',
+          selected: form.trigger.kind === 'folder',
+          onPick: () => form.trigger.kind !== 'folder' && setForm({ ...form, trigger: { kind: 'folder', path: null } }),
+        },
+      ],
+    },
+  ]
+  const eventSections: MenuSection[] = [
+    {
+      key: 'event',
+      searched: false,
+      rows: GITHUB_EVENTS.map((event) => ({
+        key: event,
+        name: GITHUB_EVENT_WORDS[event].charAt(0).toUpperCase() + GITHUB_EVENT_WORDS[event].slice(1),
+        selected: form.trigger.kind === 'github' && form.trigger.event === event,
+        onPick: () => setForm({ ...form, trigger: { kind: 'github', event, branch: null, label: null } }),
+      })),
+    },
+  ]
   const branchLabel =
     mode === 'code'
       ? `${existing?.branch && existing.projectId === project?.id ? existing.branch : 'Its own branch'}, from ${fromLabel}`
@@ -327,14 +384,14 @@ export function AutomationEditor({
             ? existing.stopped
               ? `Turned off: ${existing.stopped}`
               : `${nextWords(existing)}${runs.length > 0 ? ` · ${runs.length} ${runs.length === 1 ? 'run' : 'runs'}` : ''}`
-            : 'Vecdo starts this task by itself at the times you choose. Each run is a new task.'}
+            : 'Vecdo starts this task by itself, at the times you choose or when something happens. Each run is a new task.'}
         </p>
 
         {!existing && (
           <div className={styles.recipes}>
             <span className={styles.recipesLabel}>Start from a recipe</span>
             {RECIPES.flatMap((recipe, index) =>
-              recipe.schedule
+              canUse(recipe)
                 ? [
                     <button
                       key={recipe.name}
@@ -368,58 +425,147 @@ export function AutomationEditor({
         <div className={styles.field}>
           <span className={styles.label}>When</span>
           <div className={styles.segments}>
-            <button type="button" className={styles.segment} aria-pressed>
+            <button
+              type="button"
+              className={styles.segment}
+              aria-pressed={form.trigger.kind === 'schedule'}
+              onClick={() => setForm({ ...form, trigger: { kind: 'schedule' } })}
+            >
               On a schedule
             </button>
-            <button type="button" className={styles.segment} aria-pressed={false} disabled>
-              When something happens · soon
+            <button
+              type="button"
+              className={styles.segment}
+              aria-pressed={form.trigger.kind !== 'schedule'}
+              onClick={() => form.trigger.kind === 'schedule' && setForm({ ...form, trigger: GITHUB_FIRST })}
+            >
+              When something happens
             </button>
           </div>
-          <div className={styles.when}>
-            {WEEK.map(({ day, letter, name }) => (
-              <button
-                key={day}
-                type="button"
-                className={form.days.includes(day) ? styles.dayOn : styles.day}
-                aria-pressed={form.days.includes(day)}
-                title={name}
-                onClick={() => setForm({ ...form, days: toggleDay(form.days, day) })}
-              >
-                {letter}
-              </button>
-            ))}
-            <span className={styles.at}>at</span>
-            {form.times.map((time, index) => (
-              <button
-                key={time}
-                ref={(element) => {
-                  if (typeof menu === 'object' && menu?.time === index) timeButton.current = element
-                }}
-                type="button"
-                className={styles.time}
-                aria-haspopup="menu"
-                aria-expanded={typeof menu === 'object' && menu?.time === index}
-                onClick={(event) => {
-                  timeButton.current = event.currentTarget
-                  setMenu(typeof menu === 'object' && menu?.time === index ? null : { time: index })
-                }}
-              >
-                {timeWords(time)}
-                <Icon src={iconChevronDown} size={12} />
-              </button>
-            ))}
-            {form.times.length < 24 && (
-              <button type="button" className={styles.addTime} onClick={addTime}>
-                <Icon src={iconPlus} size={14} />
-                Another time
-              </button>
-            )}
-          </div>
-          <span className={styles.hint}>
-            {scheduleWords({ days: form.days, times: form.times })}.{' '}
-            {nextWords({ on: true, since: Date.now(), schedule: { days: form.days, times: form.times } })}, in the time
-            of this computer.
-          </span>
+          {form.trigger.kind === 'schedule' ? (
+            <>
+              <div className={styles.when}>
+                {WEEK.map(({ day, letter, name }) => (
+                  <button
+                    key={day}
+                    type="button"
+                    className={form.days.includes(day) ? styles.dayOn : styles.day}
+                    aria-pressed={form.days.includes(day)}
+                    title={name}
+                    onClick={() => setForm({ ...form, days: toggleDay(form.days, day) })}
+                  >
+                    {letter}
+                  </button>
+                ))}
+                <span className={styles.at}>at</span>
+                {form.times.map((time, index) => (
+                  <button
+                    key={time}
+                    ref={(element) => {
+                      if (typeof menu === 'object' && menu?.time === index) timeButton.current = element
+                    }}
+                    type="button"
+                    className={styles.time}
+                    aria-haspopup="menu"
+                    aria-expanded={typeof menu === 'object' && menu?.time === index}
+                    onClick={(event) => {
+                      timeButton.current = event.currentTarget
+                      setMenu(typeof menu === 'object' && menu?.time === index ? null : { time: index })
+                    }}
+                  >
+                    {timeWords(time)}
+                    <Icon src={iconChevronDown} size={12} />
+                  </button>
+                ))}
+                {form.times.length < 24 && (
+                  <button type="button" className={styles.addTime} onClick={addTime}>
+                    <Icon src={iconPlus} size={14} />
+                    Another time
+                  </button>
+                )}
+              </div>
+              <span className={styles.hint}>
+                {scheduleWords({ days: form.days, times: form.times })}.{' '}
+                {nextWords({ on: true, since: Date.now(), schedule: { days: form.days, times: form.times } })}, in the
+                time of this computer.
+              </span>
+            </>
+          ) : (
+            <>
+              <div className={styles.when}>
+                <button
+                  ref={sourceButton}
+                  type="button"
+                  className={styles.time}
+                  aria-haspopup="menu"
+                  aria-expanded={menu === 'source'}
+                  onClick={() => setMenu(menu === 'source' ? null : 'source')}
+                >
+                  {form.trigger.kind === 'github' ? 'GitHub' : 'A folder'}
+                  <Icon src={iconChevronDown} size={12} />
+                </button>
+                {form.trigger.kind === 'github' ? (
+                  <>
+                    <button
+                      ref={eventButton}
+                      type="button"
+                      className={styles.time}
+                      aria-haspopup="menu"
+                      aria-expanded={menu === 'event'}
+                      onClick={() => setMenu(menu === 'event' ? null : 'event')}
+                    >
+                      {GITHUB_EVENT_WORDS[form.trigger.event]}
+                      <Icon src={iconChevronDown} size={12} />
+                    </button>
+                    {form.trigger.event === 'checkFailed' && (
+                      <>
+                        <span className={styles.at}>on</span>
+                        <input
+                          className={styles.small}
+                          aria-label="The branch"
+                          value={form.trigger.branch ?? ''}
+                          placeholder={project?.branch ?? 'main'}
+                          onChange={(event) => setTrigger({ branch: event.target.value.trim() || null })}
+                        />
+                      </>
+                    )}
+                    {form.trigger.event === 'issueLabeled' && (
+                      <>
+                        <span className={styles.at}>label</span>
+                        <input
+                          className={styles.small}
+                          aria-label="The label"
+                          value={form.trigger.label ?? ''}
+                          placeholder="vecdo"
+                          onChange={(event) => setTrigger({ label: event.target.value.trim() || null })}
+                        />
+                      </>
+                    )}
+                  </>
+                ) : (
+                  <button
+                    type="button"
+                    className={styles.time}
+                    onClick={() =>
+                      void bridge
+                        ?.pickFolder()
+                        .then((path) => path && setForm({ ...form, trigger: { kind: 'folder', path } }))
+                    }
+                  >
+                    {form.trigger.kind === 'folder' && form.trigger.path
+                      ? shortPath(form.trigger.path, bridge?.home ?? null)
+                      : 'Its own folder'}
+                    <Icon src={iconChevronDown} size={12} />
+                  </button>
+                )}
+              </div>
+              <span className={styles.hint}>
+                {form.trigger.kind === 'github'
+                  ? `Vecdo looks every 15 minutes while this computer is awake, with the GitHub CLI, in the repository of ${placeName}. That uses nothing of your plan: a run starts only when there is something new, with all of it, at most 10 a day.`
+                  : 'Vecdo watches the folder while it runs, and looks every 15 minutes. A run starts only when files changed, with their names, at most 10 a day.'}
+              </span>
+            </>
+          )}
         </div>
 
         <div className={styles.field}>
@@ -488,7 +634,7 @@ export function AutomationEditor({
               aria-expanded={menu === 'folders'}
               onClick={() => setMenu(menu === 'folders' ? null : 'folders')}
             >
-              <Icon src={git ? iconRepository : iconFolder} />
+              <Icon src={placeIcon} />
               <span className={styles.placeLabel}>{placeName}</span>
               <Icon src={iconChevronDown} size={12} />
             </button>
@@ -506,7 +652,12 @@ export function AutomationEditor({
                 <Icon src={iconChevronDown} size={12} />
               </button>
             )}
-            {(project || form.everyday) && !git && (
+            {(form.computer || project?.computer) && (
+              <span className={styles.noGit}>
+                No folder, no git · it reads this computer, and asks before it changes it
+              </span>
+            )}
+            {project && !project.computer && !form.computer && !git && (
               <span className={styles.noGit}>No git · each run works in a copy</span>
             )}
           </div>
@@ -551,7 +702,10 @@ export function AutomationEditor({
                     ) : (
                       <TaskMark status={how} colour="var(--status-running)" />
                     )}
-                    <span className={run.nothing ? styles.whatQuiet : styles.what}>{runTime(run)}</span>
+                    <span className={run.nothing ? styles.whatQuiet : styles.what}>
+                      {runTime(run)}
+                      {run.news.length > 0 && <span className={styles.newsWords}> · {newsWords(run.news)}</span>}
+                    </span>
                     <span
                       className={how === 'waiting' ? styles.waiting : how === 'failed' ? styles.failed : styles.quiet}
                     >
@@ -570,6 +724,12 @@ export function AutomationEditor({
       )}
       {menu === 'branches' && (
         <Menu anchor={branchButton} search="Search branches" sections={branchSections} onClose={() => setMenu(null)} />
+      )}
+      {menu === 'source' && (
+        <Menu anchor={sourceButton} width={260} sections={sourceSections} onClose={() => setMenu(null)} />
+      )}
+      {menu === 'event' && (
+        <Menu anchor={eventButton} width={340} sections={eventSections} onClose={() => setMenu(null)} />
       )}
       {typeof menu === 'object' && menu !== null && (
         <Menu

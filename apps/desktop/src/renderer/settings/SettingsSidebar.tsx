@@ -8,17 +8,15 @@ import iconBell from '../assets/icon-bell.svg'
 import iconChart from '../assets/icon-chart.svg'
 import iconChat from '../assets/icon-chat.svg'
 import iconDecider from '../assets/icon-decider.svg'
-import iconFolder from '../assets/icon-folder.svg'
 import iconKeyboard from '../assets/icon-keyboard.svg'
 import iconModels from '../assets/icon-models.svg'
 import iconPanelLeft from '../assets/icon-panel-left.svg'
-import iconRepository from '../assets/icon-repository.svg'
 import iconSearch from '../assets/icon-search-14.svg'
 import iconSettings from '../assets/icon-settings.svg'
 import iconShield from '../assets/icon-shield-16.svg'
 import iconSkills from '../assets/icon-skills.svg'
 import iconStorage from '../assets/icon-storage.svg'
-import { Icon } from '../parts/parts.tsx'
+import { Icon, projectIcon } from '../parts/parts.tsx'
 import shell from '../shell/Sidebar.module.css'
 import type { SettingsPage } from './plan.ts'
 import styles from './SettingsSidebar.module.css'
@@ -82,7 +80,7 @@ export function SettingsSidebar({
       items: projects.map((project) => ({
         key: project.id,
         name: project.name,
-        icon: project.git ? iconRepository : iconFolder,
+        icon: projectIcon(project),
         page: `project:${project.id}` as const,
       })),
     },

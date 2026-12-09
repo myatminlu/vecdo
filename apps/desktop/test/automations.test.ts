@@ -1,11 +1,14 @@
-import type { Automation, AutomationRun, Chat, Project } from '@vecdo/protocol'
+import { type Automation, type AutomationRun, type Chat, type Project, triggerWords } from '@vecdo/protocol'
 import { describe, expect, it } from 'vitest'
 import {
+  canUse,
+  computerOf,
   dayWords,
   decidedLines,
-  everydayOf,
   formOf,
+  GITHUB_FIRST,
   hasConnection,
+  newsWords,
   nextWords,
   parseTime,
   RECIPES,
@@ -21,13 +24,14 @@ const NOW = at(9, 9, 20)
 
 const automation: Automation = {
   ...{ id: crypto.randomUUID(), projectId: crypto.randomUUID(), name: 'Dependency check', prompt: 'Check.' },
-  ...{ schedule: { days: [1, 2, 3, 4, 5], times: ['09:00'] }, mode: 'ask', from: null, branch: null, repositories: [] },
+  ...{ schedule: { days: [1, 2, 3, 4, 5], times: ['09:00'] }, trigger: { kind: 'schedule' }, mode: 'ask' },
+  ...{ from: null, branch: null, repositories: [] },
   ...{ accountId: crypto.randomUUID(), model: 'opus', effort: null, on: true, stopped: null },
   ...{ since: at(1, 0), createdAt: at(1, 0), lastRun: null },
 }
 const run = (fields: Partial<AutomationRun>): AutomationRun => ({
   ...{ id: crypto.randomUUID(), automationId: automation.id, dueAt: at(9, 9), status: 'started', reason: null },
-  nothing: false,
+  ...{ nothing: false, news: [] },
   ...{ workspaceId: crypto.randomUUID(), chatId: crypto.randomUUID(), createdAt: at(9, 9) },
   ...fields,
 })
@@ -66,6 +70,22 @@ describe('the page of automations', () => {
     expect(runTime(run({ dueAt: null, createdAt: at(9, 14, 5) }))).toBe('2:05 pm, run now')
   })
 
+  it('says what an automation that waits for something does, and what started a run', () => {
+    const watching = { ...automation, trigger: GITHUB_FIRST }
+    expect(nextWords(watching, NOW)).toBe('Looks every 15 minutes')
+    expect(triggerWords(watching.trigger, watching.schedule)).toBe('When a check fails on the main branch in GitHub')
+    expect(
+      triggerWords({ kind: 'github', event: 'issueLabeled', branch: null, label: 'vecdo' }, automation.schedule),
+    ).toBe('When an issue gets the label "vecdo" in GitHub')
+    expect(triggerWords({ kind: 'folder', path: '/Users/me/Invoices' }, automation.schedule)).toBe(
+      'When files change in Invoices',
+    )
+    expect(newsWords([{ title: 'CI failed on main: Sign in breaks' }])).toBe('CI failed on main: Sign in breaks')
+    expect(newsWords([{ title: '#9 Dark mode' }, { title: '#8 Typo' }, { title: '#7 Menu' }])).toBe(
+      '#9 Dark mode and 2 more',
+    )
+  })
+
   it('lists the runs by day, the newest first', () => {
     const today = { ...run({}), automation }
     const yesterday = { ...run({ dueAt: at(8, 9), createdAt: at(8, 9) }), automation }
@@ -98,42 +118,46 @@ describe('the editor of an automation', () => {
   })
 })
 
-describe('recipes and Everyday', () => {
+describe('recipes and This computer', () => {
   const project = (fields: Partial<Project>): Project => ({
     ...{ id: crypto.randomUUID(), name: 'shop-web', path: '/Users/me/shop-web', git: true, branch: 'main' },
-    ...{ usedAt: at(9, 8), createdAt: at(1, 0), repositories: [], hiddenAt: null, access: 'guarded' },
+    ...{ usedAt: at(9, 8), createdAt: at(1, 0), repositories: [], hiddenAt: null, access: 'guarded', computer: false },
     ...fields,
   })
   const shop = project({})
   const notes = project({ name: 'Notes', path: '/Users/me/Notes', git: false, usedAt: at(9, 9) })
-  const everyday = project({ name: 'Everyday', path: '/Users/me/vecdo/everyday', git: false, usedAt: null })
+  const computer = project({ name: 'This computer', path: '/Users/me/vecdo/computer', git: false, computer: true })
 
-  it('fills in a new automation: one without code in Everyday, made when it is saved, one with code where git is', () => {
+  it('fills in a new automation: one without code in This computer, made when it is saved, one with code where git is', () => {
     const inbox = RECIPES.findIndex(({ name }) => name === 'Inbox to zero')
     expect(formOf(null, inbox, [shop, notes])).toMatchObject({
       ...{ name: 'Inbox to zero', days: [1, 2, 3, 4, 5], times: ['08:00'], mode: 'ask' },
-      ...{ projectId: null, everyday: true },
+      ...{ projectId: null, computer: true },
     })
-    expect(formOf(null, inbox, [shop, notes, everyday])).toMatchObject({ projectId: everyday.id, everyday: false })
+    expect(formOf(null, inbox, [shop, notes, computer])).toMatchObject({ projectId: computer.id, computer: false })
     // Notes has no git, so the one that changes code goes to the folder with git that was used last.
     const dependencies = RECIPES.findIndex(({ name }) => name === 'Dependencies and security')
     expect(formOf(null, dependencies, [shop, notes])).toMatchObject({ mode: 'code', projectId: shop.id })
-    expect(formOf(null, null, [shop, notes])).toMatchObject({ mode: 'ask', projectId: notes.id, everyday: false })
+    expect(formOf(null, null, [shop, notes])).toMatchObject({ mode: 'ask', projectId: notes.id, computer: false })
   })
 
-  it('finds Everyday, and says which connections a recipe still needs', () => {
-    expect(everydayOf([shop, notes, everyday])?.id).toBe(everyday.id)
-    expect(everydayOf([shop, { ...notes, name: 'Everyday' }])).toBeNull()
+  it('finds This computer, and says which connections a recipe still needs', () => {
+    expect(computerOf([shop, notes, computer])?.id).toBe(computer.id)
+    expect(computerOf([shop, { ...notes, name: 'This computer' }])).toBeNull()
     expect(hasConnection('GitHub', [])).toBe(true)
     expect(hasConnection('Gmail', [{ name: 'google-gmail' }])).toBe(true)
     expect(hasConnection('Linear', [{ name: 'google-gmail' }])).toBe(false)
     // Each one that starts when something happens waits for the watchers, and each has a prompt.
-    expect(RECIPES.filter(({ schedule }) => schedule !== null).map(({ name }) => name)).toEqual([
+    expect(RECIPES.filter(canUse).map(({ name }) => name)).toEqual([
       'Inbox to zero',
       'Morning brief',
       'Dependencies and security',
       'Weekly release notes',
       'Triage new issues',
+      'CI failed on main',
+      'Reviews asked of me',
+      'Look after my PRs',
+      'Issue to PR',
     ])
     for (const recipe of RECIPES) expect(recipe.prompt.length).toBeGreaterThan(20)
   })

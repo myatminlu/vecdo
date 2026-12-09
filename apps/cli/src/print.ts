@@ -33,9 +33,9 @@ import {
   type Settings,
   type Skill,
   type StatusKind,
-  scheduleWords,
   shownSoFar,
   type TurnEvent,
+  triggerWords,
   type Workspace,
   waitingFor,
 } from '@vecdo/protocol'
@@ -782,8 +782,8 @@ export function describeAutomations(
       ? `last ${whenWords(run.dueAt ?? run.createdAt, now)}: ${ran}${run.reason ? `, ${run.reason}` : ''}`
       : 'not run yet'
     return [
-      `${index + 1}. ${bold(automation.name)}  ${scheduleWords(automation.schedule)} · ${MODE_WORDS[automation.mode]} · ${project} · ${account} ${automation.model}`,
-      `   ${automation.on ? `next ${next === null ? 'never' : whenWords(next, now)}` : `off${automation.stopped ? `: ${automation.stopped}` : ''}`} · ${dim(last)}`,
+      `${index + 1}. ${bold(automation.name)}  ${triggerWords(automation.trigger, automation.schedule)} · ${MODE_WORDS[automation.mode]} · ${project} · ${account} ${automation.model}`,
+      `   ${automation.on ? (automation.trigger.kind === 'schedule' ? `next ${next === null ? 'never' : whenWords(next, now)}` : 'looks every 15 minutes') : `off${automation.stopped ? `: ${automation.stopped}` : ''}`} · ${dim(last)}`,
     ]
   })
 }

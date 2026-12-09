@@ -211,6 +211,7 @@ class Connection implements Viewer {
         return separate
       },
       'project.add': (params) => workspaces.addProject(params),
+      'project.computer': ({ id }) => workspaces.computer(id),
       'project.clone': (params) => workspaces.cloneProject(params),
       'project.list': () => workspaces.listProjects(),
       'github.repos': ({ refresh }) => github.repos(refresh),
@@ -364,7 +365,6 @@ class Connection implements Viewer {
       'automation.runs': ({ id }) => store.listAutomationRuns(id),
       'automation.notes': ({ id }) => context.automationNotes(id),
       'automation.writeNotes': ({ id, text }) => context.writeAutomationNotes(id, text),
-      'project.everyday': ({ id }) => workspaces.everyday(id),
     }
     const timer = setTimeout(() => socket.terminate(), HELLO_TIMEOUT_MS)
     socket.on('close', () => clearTimeout(timer))
