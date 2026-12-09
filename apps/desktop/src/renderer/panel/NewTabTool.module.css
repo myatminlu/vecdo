@@ -1,5 +1,6 @@
 /* Tool=New tab of Panel */
 .tool {
+  composes: scrollFade from "../fade.module.css";
   display: flex;
   flex-direction: column;
   gap: 4px;
