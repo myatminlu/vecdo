@@ -9,7 +9,16 @@ import { echoAdapter } from '../src/adapters/echo.ts'
 import { startEngine } from '../src/engine.ts'
 import { Store } from '../src/store.ts'
 import { trashRefusal } from '../src/trash.ts'
-import { addAccount, collect, connect, ended, memorySecrets, temporaryFolder, textOf } from './helpers.ts'
+import {
+  addAccount,
+  collect,
+  connect,
+  ended,
+  memorySecrets,
+  notOnWindowsYet,
+  temporaryFolder,
+  textOf,
+} from './helpers.ts'
 
 // "This computer", as the owner asked on 2026-12-10: chats without a folder and without git, about anything and about
 // this computer itself, like why its disk is full. Its agents look first, and deleting is asked every time.
@@ -199,7 +208,8 @@ test('with Full access, a command outside the data guard is still asked when it 
   expect(free.text).toContain('exit code 0')
 })
 
-test('move_to_trash measures what goes, asks with the list, and moves only after a yes', async () => {
+// The Trash of these is the one of macOS and Linux, with their paths; the Recycle Bin of Windows comes later.
+notOnWindowsYet('move_to_trash measures what goes, asks with the list, and moves only after a yes', async () => {
   const { chat, home, trashed } = await setup()
   const caches = join(home, 'Library', 'Caches', 'big')
   mkdirSync(caches, { recursive: true })
@@ -232,7 +242,7 @@ test('move_to_trash measures what goes, asks with the list, and moves only after
   expect(trashed).toEqual([caches])
 })
 
-test('the user can keep some of what an agent wants to move to the Trash', async () => {
+notOnWindowsYet('the user can keep some of what an agent wants to move to the Trash', async () => {
   const { chat, home, trashed } = await setup()
   const big = join(home, 'Movies', 'big.mov')
   const small = join(home, 'Downloads', 'old.zip')
@@ -265,29 +275,32 @@ test('the user can keep some of what an agent wants to move to the Trash', async
   expect(trashChosen('Only the movie', asked.trash ?? [])).toBeNull()
 })
 
-test('the Trash never takes the system, the folders of the user as a whole, keys, Vecdo or its projects', () => {
-  const home = realpathSync(temporaryFolder())
-  const dataDir = join(home, 'vecdo')
-  const project = join(home, 'Dev', 'shop')
-  for (const folder of ['Library/Caches/x', 'Documents/old', '.ssh', 'Library/Keychains', 'Dev/shop/node_modules']) {
-    mkdirSync(join(home, folder), { recursive: true })
-  }
-  mkdirSync(dataDir)
-  const refusal = (path: string) => trashRefusal(path, { dataDir, projects: [project], home })
-  expect(refusal('~/Library/Caches/x')).toBeNull()
-  expect(refusal('~/Documents/old')).toBeNull()
-  expect(refusal('~/Dev/shop/node_modules')).toBeNull()
-  expect(refusal('~')).toContain('holds your own things as a whole')
-  expect(refusal('~/Documents')).toContain('holds your own things as a whole')
-  expect(refusal('~/Library')).toContain('holds your own things as a whole')
-  expect(refusal('~/.ssh')).toContain('logins, keys or the Trash')
-  expect(refusal('~/Library/Keychains')).toContain('logins, keys or the Trash')
-  expect(refusal('~/vecdo')).toContain('the data of Vecdo')
-  expect(refusal('~/Dev/shop')).toContain('a project of Vecdo')
-  expect(refusal('~/Dev')).toContain('a project of Vecdo')
-  expect(refusal('/usr/bin')).toContain('outside your home folder')
-  expect(refusal('Library/Caches/x')).toContain('not a whole path')
-})
+notOnWindowsYet(
+  'the Trash never takes the system, the folders of the user as a whole, keys, Vecdo or its projects',
+  () => {
+    const home = realpathSync(temporaryFolder())
+    const dataDir = join(home, 'vecdo')
+    const project = join(home, 'Dev', 'shop')
+    for (const folder of ['Library/Caches/x', 'Documents/old', '.ssh', 'Library/Keychains', 'Dev/shop/node_modules']) {
+      mkdirSync(join(home, folder), { recursive: true })
+    }
+    mkdirSync(dataDir)
+    const refusal = (path: string) => trashRefusal(path, { dataDir, projects: [project], home })
+    expect(refusal('~/Library/Caches/x')).toBeNull()
+    expect(refusal('~/Documents/old')).toBeNull()
+    expect(refusal('~/Dev/shop/node_modules')).toBeNull()
+    expect(refusal('~')).toContain('holds your own things as a whole')
+    expect(refusal('~/Documents')).toContain('holds your own things as a whole')
+    expect(refusal('~/Library')).toContain('holds your own things as a whole')
+    expect(refusal('~/.ssh')).toContain('logins, keys or the Trash')
+    expect(refusal('~/Library/Keychains')).toContain('logins, keys or the Trash')
+    expect(refusal('~/vecdo')).toContain('the data of Vecdo')
+    expect(refusal('~/Dev/shop')).toContain('a project of Vecdo')
+    expect(refusal('~/Dev')).toContain('a project of Vecdo')
+    expect(refusal('/usr/bin')).toContain('outside your home folder')
+    expect(refusal('Library/Caches/x')).toContain('not a whole path')
+  },
+)
 
 test('Full access for This computer is asked like for any project', async () => {
   const { client, computer, chat, data } = await setup()
