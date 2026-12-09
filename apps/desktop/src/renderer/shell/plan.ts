@@ -26,6 +26,10 @@ export type Route =
   | { kind: 'draft'; id: string }
   /** The page of a project: its tasks by day. */
   | { kind: 'project'; projectId: string }
+  /** The tasks that Vecdo starts by itself at the times the user set. */
+  | { kind: 'automations' }
+  /** One automation, to make a new one with `null`, or to change it and see its runs. */
+  | { kind: 'automation'; id: string | null }
 
 /** A new conversation in a tab, not sent yet, so only the app knows it. Its id stands among the ids of the tasks. */
 export interface DraftTab {

@@ -4,6 +4,7 @@ import { AccountsPage } from '../accounts/AccountsPage.tsx'
 import { KeepAccounts, keepAccountsDue } from '../accounts/KeepAccounts.tsx'
 import { sharedLogins } from '../accounts/plan.ts'
 import iconBranch from '../assets/icon-branch-14.svg'
+import iconClock from '../assets/icon-clock.svg'
 import iconClose from '../assets/icon-close-12.svg'
 import iconFolder from '../assets/icon-folder.svg'
 import iconFolderOpen from '../assets/icon-folder-open.svg'
@@ -267,20 +268,29 @@ export function Shell({ client }: { client: EngineClient }) {
               const home = data.projects.find(({ id }) => id === route.projectId)
               return { kind: 'page', icon: home?.git ? iconRepository : iconFolder, title: home?.name ?? 'Project' }
             })()
-          : route.kind === 'accounts'
-            ? { kind: 'page', icon: iconUsers, title: 'Accounts' }
-            : route.kind === 'decisions'
-              ? { kind: 'page', icon: iconInbox, title: 'Decision Box' }
-              : route.kind === 'settings'
-                ? {
-                    kind: 'page',
-                    icon: iconSettings,
-                    parent: 'Settings',
-                    title: route.page.startsWith('project:')
-                      ? (data.projects.find(({ id }) => route.page === `project:${id}`)?.name ?? 'Project')
-                      : SETTINGS_TITLES[route.page as Exclude<SettingsPage, `project:${string}`>],
-                  }
-                : { kind: 'page', icon: iconSquarePen, title: 'New conversation' }
+          : route.kind === 'automations'
+            ? { kind: 'page', icon: iconClock, title: 'Automations' }
+            : route.kind === 'automation'
+              ? {
+                  kind: 'page',
+                  icon: iconClock,
+                  parent: 'Automations',
+                  title: data.automations.find(({ id }) => id === route.id)?.name ?? 'New automation',
+                }
+              : route.kind === 'accounts'
+                ? { kind: 'page', icon: iconUsers, title: 'Accounts' }
+                : route.kind === 'decisions'
+                  ? { kind: 'page', icon: iconInbox, title: 'Decision Box' }
+                  : route.kind === 'settings'
+                    ? {
+                        kind: 'page',
+                        icon: iconSettings,
+                        parent: 'Settings',
+                        title: route.page.startsWith('project:')
+                          ? (data.projects.find(({ id }) => route.page === `project:${id}`)?.name ?? 'Project')
+                          : SETTINGS_TITLES[route.page as Exclude<SettingsPage, `project:${string}`>],
+                      }
+                    : { kind: 'page', icon: iconSquarePen, title: 'New conversation' }
 
   /** Goes to a place. A task that is opened becomes a tab above the chat. */
   const go = (next: Route) => {
