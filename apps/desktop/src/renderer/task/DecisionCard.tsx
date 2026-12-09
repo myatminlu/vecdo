@@ -1,4 +1,4 @@
-import { type DeciderRun, type Decision, FULL_ACCESS, PERMISSION } from '@vecdo/protocol'
+import { type DeciderRun, type Decision, FULL_ACCESS, PERMISSION, type TrashItem, trashOnly } from '@vecdo/protocol'
 import { useState } from 'react'
 import iconArrowUp from '../assets/icon-arrow-up.svg'
 import iconChevronDown from '../assets/icon-chevron-down.svg'
@@ -8,7 +8,10 @@ import iconPrevious from '../assets/icon-previous.svg'
 import iconShield from '../assets/icon-shield.svg'
 import { composing } from '../composer/MessageEditor.tsx'
 import { DeciderAdvice } from '../decider/DeciderAnswer.tsx'
-import { Button, Icon } from '../parts/parts.tsx'
+import { bridge } from '../engine.ts'
+import { Button, CheckBox, Icon } from '../parts/parts.tsx'
+import { shortPath } from '../settings/plan.ts'
+import { formatBytes } from '../settings/storage.ts'
 import styles from './DecisionCard.module.css'
 import {
   CONSEQUENCES,
@@ -83,6 +86,19 @@ export function DecisionCard({
   const choose = (label: string) => {
     if (!decision.multiple) return onAnswer(label)
     setPicked(picked.includes(label) ? picked.filter((other) => other !== label) : [...picked, label])
+  }
+
+  if (decision.trash) {
+    return (
+      <TrashCard
+        decision={decision}
+        items={decision.trash}
+        account={account}
+        task={task}
+        pager={count > 1 ? { position, count, onMove } : null}
+        onAnswer={onAnswer}
+      />
+    )
   }
 
   return (
@@ -234,6 +250,105 @@ export function DecisionCard({
       )}
 
       <OwnAnswer hint={ownAnswerHint(decision)} onAnswer={onAnswer} />
+    </section>
+  )
+}
+
+/**
+ * A move to the Trash, as the owner chose on 2026-12-10: what the agent says, then each item with the size Vecdo measured
+ * itself, all ticked, so that the user can keep some. Only what stays ticked goes, and it can be put back from the Trash.
+ */
+function TrashCard({
+  decision,
+  items,
+  account,
+  task,
+  pager,
+  onAnswer,
+}: {
+  decision: Decision
+  items: TrashItem[]
+  account: string
+  task: string
+  pager: { position: number; count: number; onMove: (step: 1 | -1) => void } | null
+  onAnswer: (answer: string) => void
+}) {
+  const [kept, setKept] = useState<ReadonlySet<string>>(new Set())
+  const going = items.filter(({ path }) => !kept.has(path))
+  const known = going.every(({ bytes }) => bytes !== null)
+  const total = going.reduce((sum, { bytes }) => sum + (bytes ?? 0), 0)
+  const toggle = (path: string, on: boolean) => {
+    const next = new Set(kept)
+    if (on) next.delete(path)
+    else next.add(path)
+    setKept(next)
+  }
+  const move = () => onAnswer(kept.size === 0 ? PERMISSION.once : trashOnly(going.map(({ path }) => path)))
+  return (
+    <section className={styles.card} aria-label={decision.title}>
+      <div className={styles.header}>
+        <Icon src={iconShield} size={14} colour="var(--status-waiting)" />
+        <span className={styles.who}>{account} asks you</span>
+        <span className={styles.task}>{task}</span>
+        {pager && (
+          <span className={styles.pager}>
+            <button
+              type="button"
+              className={styles.pagerButton}
+              aria-label="Previous decision"
+              onClick={() => pager.onMove(-1)}
+            >
+              <Icon src={iconPrevious} size={14} />
+            </button>
+            <span className={styles.position}>
+              {pager.position} of {pager.count}
+            </span>
+            <button
+              type="button"
+              className={styles.pagerButton}
+              aria-label="Next decision"
+              onClick={() => pager.onMove(1)}
+            >
+              <Icon src={iconNext} size={14} />
+            </button>
+          </span>
+        )}
+      </div>
+      <span className={styles.kind}>Move to the Trash</span>
+      <p className={styles.title}>{decision.about ?? decision.title}</p>
+      <p className={styles.consequence}>
+        They go to the Trash, from where the Finder puts them back. Their space is free only when the Trash is emptied.
+      </p>
+      <ul className={styles.trash} aria-label="What goes to the Trash">
+        {items.map(({ path, bytes }, index) => (
+          <li key={path}>
+            <label className={styles.trashItem} htmlFor={`${decision.id}-${index}`}>
+              <CheckBox
+                id={`${decision.id}-${index}`}
+                checked={!kept.has(path)}
+                label={`Move ${path} to the Trash`}
+                onChange={(on) => toggle(path, on)}
+              />
+              <code className={styles.trashPath} title={path}>
+                {shortPath(path, bridge?.home ?? null)}
+              </code>
+              <span className={styles.trashSize}>{bytes === null ? 'Size unknown' : formatBytes(bytes)}</span>
+            </label>
+          </li>
+        ))}
+      </ul>
+      <div className={styles.footer}>
+        <p className={styles.note}>Vecdo measured the sizes itself.</p>
+        <Button look="ghost" onClick={() => onAnswer(PERMISSION.no)}>
+          Don’t allow
+        </Button>
+        <Button disabled={going.length === 0} onClick={move}>
+          {going.length === 0
+            ? 'Move to the Trash'
+            : `Move ${going.length === items.length && items.length > 1 ? 'all ' : ''}${known ? formatBytes(total) : going.length} to the Trash`}
+        </Button>
+      </div>
+      <OwnAnswer hint="Or answer in your own words" onAnswer={onAnswer} />
     </section>
   )
 }

@@ -14,6 +14,7 @@ import type {
   News,
   Schedule,
   TaskRepository,
+  TrashItem,
   TurnEvent,
 } from '@vecdo/protocol'
 import { sql } from 'drizzle-orm'
@@ -99,6 +100,8 @@ export const projects = sqliteTable('project', {
   access: text({ enum: ['guarded', 'full'] })
     .notNull()
     .default('guarded'),
+  /** This computer, the place for chats about no folder, in a folder of Vecdo's own. At most one. */
+  computer: integer({ mode: 'boolean' }).notNull().default(false),
   /** Since when Vecdo has forgotten it, with its tasks. The row stays for what its tasks cost. */
   removedAt: integer('removed_at'),
 })
@@ -297,6 +300,8 @@ export const decisions = sqliteTable(
     byDecider: integer('by_decider', { mode: 'boolean' }).notNull().default(false),
     /** The Decider thinks about it. */
     deciding: integer({ mode: 'boolean' }).notNull().default(false),
+    /** A move to the Trash: what would go, with the sizes Vecdo measured. */
+    trash: text({ mode: 'json' }).$type<TrashItem[]>(),
   },
   (t) => [index('decision_status').on(t.status), index('decision_chat').on(t.chatId)],
 )

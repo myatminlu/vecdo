@@ -528,6 +528,7 @@ export function TaskView({
                   jobs={chat.lastTurn?.status === 'running' ? jobs : null}
                   onStop={stop}
                   folder={task.workspace.path}
+                  computer={data.projects.find(({ id }) => id === task.workspace.projectId)?.computer ?? false}
                   onContinue={goOn}
                   onRun={runInTerminal}
                   onReply={replyTo}
