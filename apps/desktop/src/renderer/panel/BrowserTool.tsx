@@ -141,10 +141,16 @@ export function BrowserTool({ tab }: { tab: string }) {
 
   const blank = state === null || state.url === '' || state.url === 'about:blank'
   const showPage = !blank && state?.problem === null && frozen === null
+  /** Under a menu or a dialog, with its picture in its place: the user still looks at it, so it keeps its size. */
+  const coveredPage = !blank && state?.problem === null && frozen !== null
 
   // The page follows its place in the window, also while the panel slides or the window changes its size.
   useEffect(() => {
     if (!browser) return
+    if (coveredPage) {
+      browser.place(tab, null)
+      return () => browser.place(null, null)
+    }
     if (!showPage) return browser.place(null, null)
     let last = ''
     let frame = 0
@@ -171,7 +177,7 @@ export function BrowserTool({ tab }: { tab: string }) {
       cancelAnimationFrame(frame)
       browser.place(null, null)
     }
-  }, [browser, tab, showPage])
+  }, [browser, tab, showPage, coveredPage])
 
   const go = (text: string) => {
     const url = addressOf(text)

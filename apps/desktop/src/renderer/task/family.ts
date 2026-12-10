@@ -34,23 +34,31 @@ export function familyLines(member: Member, events: ChatEvent[], order: Readonly
   let started = 0
   /** What the agent wrote since it last did something else: what it said at the end of a turn. */
   let words = ''
+  /** Whether what it writes next is a new answer, because Vecdo has checked or reviewed the one before. */
+  let anew = false
   for (const { at, event } of events) {
     switch (event.type) {
       case 'turn.started':
         if (started++ > 0) lines.push({ ...base, at, kind: 'to', text: event.text })
         words = ''
+        anew = false
         break
       case 'message.added':
         lines.push({ ...base, at, kind: 'to', text: event.text })
         break
       case 'text.delta':
+        if (anew) words = ''
+        anew = false
         words += event.text
         break
       case 'tool.started':
       case 'skill.used':
-      case 'check.started':
-      case 'review.started':
         words = ''
+        break
+      // The checks and the review run after the answer: it stays what the agent said, unless it answers again.
+      case 'check.finished':
+      case 'review.finished':
+        anew = true
         break
       case 'turn.finished':
         if (words.trim()) lines.push({ ...base, at, kind: 'said', text: words.trim() })
