@@ -19,7 +19,10 @@ import {
   readdirSync,
   readFileSync,
   realpathSync,
+  rmdirSync,
   rmSync,
+  statSync,
+  unlinkSync,
   writeFileSync,
 } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -146,19 +149,43 @@ function compile() {
 }
 
 /**
- * The packages that pnpm linked from node_modules to their folders become real folders there, because an installer of
- * Windows cannot carry links. Their folders in the stage are not needed then.
+ * Copies a file or folder with what each link in it leads to in place of the link, as an installer of Windows cannot
+ * carry links. cpSync keeps the links inside a folder even with `dereference`.
+ */
+function copyResolved(from, to, above = new Set()) {
+  const real = realpathSync(from)
+  if (!statSync(real).isDirectory()) return copyFileSync(real, to)
+  if (above.has(real)) return // a link back to a folder it is in
+  mkdirSync(to, { recursive: true })
+  for (const name of readdirSync(real)) copyResolved(join(real, name), join(to, name), new Set([...above, real]))
+}
+
+/**
+ * The packages of this repository, which pnpm links into the node_modules of the app (with node-linker=hoisted not at
+ * the top), become real folders there, with the packages they link to in turn. Their own folders in the stage are not
+ * needed then.
  */
 function withoutLinks() {
-  const scope = join(stage, 'node_modules', '@vecdo')
-  for (const name of readdirSync(scope)) {
-    const link = join(scope, name)
-    if (!lstatSync(link).isSymbolicLink()) continue
-    const target = realpathSync(link)
-    rmSync(link, { recursive: true, force: true })
-    cpSync(target, link, { recursive: true, dereference: true })
+  for (const place of [stage, join(stage, 'apps/desktop')]) {
+    const scope = join(place, 'node_modules', '@vecdo')
+    if (!existsSync(scope)) continue
+    for (const name of readdirSync(scope)) {
+      const link = join(scope, name)
+      if (!lstatSync(link).isSymbolicLink()) continue
+      const target = realpathSync(link)
+      // A junction of Windows is a folder: unlink refuses it, rmdir takes it away without what it leads to.
+      try {
+        unlinkSync(link)
+      } catch {
+        rmdirSync(link)
+      }
+      copyResolved(target, link)
+    }
   }
   for (const part of OURS) rmSync(join(stage, part), { recursive: true, force: true })
+  // What the app starts first, so that a change of pnpm cannot leave it without the engine.
+  const engine = join(stage, 'apps/desktop/node_modules/@vecdo/engine/package.json')
+  if (!existsSync(engine)) throw new Error(`The engine is not where the app looks for it: ${engine}`)
 }
 
 try {
