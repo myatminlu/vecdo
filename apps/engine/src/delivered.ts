@@ -11,7 +11,7 @@ import type { Workspaces } from './workspaces.ts'
  * the addresses they will open and the pages it showed, in one place of the last message. The agent names them in its
  * status, so nothing reads its words to guess what is meant for the user. The engine believes none of it: it looks at
  * each, keeps a copy of a file like `show_file` does, so that every client can open it, and stores what it found. When
- * the agent named nothing that is there, the list is what the turn showed.
+ * its status has no such part, or nothing that it named is there, the list is what the turn showed.
  */
 export class Delivery {
   readonly #store: Store
@@ -46,8 +46,11 @@ export class Delivery {
         (named?.items ?? []).map((item) => this.#lookAt(item, workspaceId, projectId, shown)),
       )
       const found = looked.filter((item) => item.kind !== 'missing')
-      // What the agent named and is not there stays in the list, so that the user sees it.
-      const items = unique(found.length > 0 ? looked : [...shown, ...looked]).slice(0, MOST_DELIVERED)
+      // The agent decides what it hands over: a list that it left empty stays empty. Without the part, like in a chat
+      // from before it, or when nothing that it named is there, the list is what the turn showed. What it named and is
+      // not there stays in the list, so that the user sees it.
+      const nothing = named !== null && named.items.length === 0
+      const items = unique(found.length > 0 ? looked : nothing ? [] : [...shown, ...looked]).slice(0, MOST_DELIVERED)
       if (items.length === 0) return
       // The title of the agent belongs to its own list.
       this.#store.append(turn, { type: 'delivered', title: found.length > 0 ? (named?.title ?? null) : null, items })

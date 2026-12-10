@@ -116,7 +116,21 @@ test('when the agent names nothing, the list is what the turn showed, and withou
   })
   expect(delivered(await say('Only words, and nothing shown.'))).toBeNull()
   // What an earlier turn showed is not handed over again.
-  expect(delivered(await say(status([])))).toBeNull()
+  expect(delivered(await say('Still only words.'))).toBeNull()
+})
+
+test('the agent decides what it hands over: a list that it left empty stays empty, whatever the turn showed', async () => {
+  const shown = (deliver?: unknown): TurnEvent[] => [
+    { type: 'artifact', name: 'plan', title: 'Plan', kind: 'html' },
+    says(deliver === undefined ? 'Checked, with a status that names nothing.' : status(deliver)),
+  ]
+  expect(await alone(shown([])).items()).toEqual([])
+  expect(await alone(shown({ title: 'Files', items: [] })).items()).toEqual([])
+  // A status without the part, like one of a chat from before it, and an answer without a status: what the turn showed.
+  const page = { kind: 'page', name: 'plan', title: 'Plan', artifactKind: 'html' }
+  expect(await alone(shown()).items()).toEqual([page])
+  const old = `Done.\n\n\`\`\`vecdo-status\n${JSON.stringify({ done: ['It works'] })}\n\`\`\``
+  expect(await alone([shown()[0] as TurnEvent, says(old)]).items()).toEqual([page])
 })
 
 /** A turn of its own, with the events given, for a look at one answer without an engine. */

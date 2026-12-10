@@ -12,7 +12,7 @@ import {
   workedUntil,
 } from '@vecdo/protocol'
 import { describeAbout, dollars, lastLines, VERBS } from '../print.ts'
-import { STATUS_COLOURS, statusText } from '../status.ts'
+import { deliveredText, STATUS_COLOURS, statusText } from '../status.ts'
 import { Lines, spokenText } from './parts.ts'
 import { amber, blue, bold, colored, green, markdownTheme, quiet, red } from './theme.ts'
 
@@ -150,6 +150,10 @@ export class Transcript extends Container {
         break
       case 'notice':
         this.say(event.text)
+        break
+      case 'delivered':
+        // Under the status of the answer: what the agent handed over, with whole paths and addresses to click.
+        this.#add(new Text(deliveredText(event.title, event.items, bold, quiet), 2, 0))
         break
       case 'jobs':
         if (event.waiting && event.jobs.length > 0) this.say(waitingFor(event.jobs))

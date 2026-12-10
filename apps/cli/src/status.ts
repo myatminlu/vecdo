@@ -1,4 +1,4 @@
-import type { StatusKind, StatusSection } from '@vecdo/protocol'
+import { DELIVER_TITLE, type Delivered, type StatusKind, type StatusSection } from '@vecdo/protocol'
 
 /** One mark each, so that a kind is told without its colour too, like on a terminal without colours. */
 export const STATUS_MARKS: Record<StatusKind, string> = {
@@ -33,6 +33,41 @@ export function statusText(status: StatusSection[], paint: (kind: StatusKind, te
       ].join('\n'),
     )
     .join('\n\n')
+}
+
+/** The mark of what an agent handed over, in front of its title and of each thing. */
+export const DELIVERED_MARK = '↧'
+
+/** One thing that was handed over, in a line: what it is, and its whole path or its address. */
+function deliveredRow(item: Delivered, quiet: (text: string) => string): string {
+  const named = (what: string | null, where: string) => (what ? `${what}: ${where}` : where)
+  switch (item.kind) {
+    case 'file':
+      return named(item.title, item.from ?? item.file.name)
+    case 'large':
+    case 'folder':
+      return named(item.title, item.from)
+    case 'link':
+      return named(item.title, item.url)
+    case 'page':
+      return `${item.title} ${quiet('(a page, in the app)')}`
+    case 'missing':
+      return quiet(`${named(item.title, item.named)} (not found)`)
+  }
+}
+
+/**
+ * What the agent handed over with an answer, as lines for the terminal: each thing with what it is, and its whole path
+ * or its address, which most terminals open with a click. `strong` paints the title, `quiet` what is not there.
+ */
+export function deliveredText(
+  title: string | null,
+  items: readonly Delivered[],
+  strong: (text: string) => string = (text) => text,
+  quiet: (text: string) => string = (text) => text,
+): string {
+  const rows = items.map((item) => `  ${DELIVERED_MARK} ${deliveredRow(item, quiet)}`)
+  return [strong(`${DELIVERED_MARK} ${title ?? DELIVER_TITLE}`), ...rows].join('\n')
 }
 
 /** A colour of the screen, when the terminal shows colours. */

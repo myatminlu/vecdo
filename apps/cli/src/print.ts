@@ -41,7 +41,7 @@ import {
 } from '@vecdo/protocol'
 import { readAnswer } from './answer.ts'
 import { Reading } from './reading.ts'
-import { STATUS_COLOURS, statusText, trueColour } from './status.ts'
+import { deliveredText, STATUS_COLOURS, statusText, trueColour } from './status.ts'
 import { taskName } from './tasks.ts'
 
 export const dim = (text: string) => styleText('dim', text)
@@ -588,6 +588,9 @@ export class Transcript {
         break
       case 'notice':
         this.#line(dim(event.text))
+        break
+      case 'delivered':
+        this.#line(`\n${deliveredText(event.title, event.items, bold, dim)}`)
         break
       case 'jobs':
         if (event.waiting && event.jobs.length > 0) this.#line(dim(waitingFor(event.jobs)))

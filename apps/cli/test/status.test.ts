@@ -1,6 +1,7 @@
 import type { ChatEvent, TurnEvent } from '@vecdo/protocol'
 import { expect, test, vi } from 'vitest'
 import { Transcript as Printer } from '../src/print.ts'
+import { deliveredText } from '../src/status.ts'
 import { Transcript as Screen } from '../src/ui/transcript.ts'
 
 // The status at the end of an answer, in the terminal: a checklist in colour once it is whole, never its JSON, also
@@ -77,4 +78,50 @@ test('the screen of vecdo shows the answer as Markdown and its status as a check
   expect(lines).toContain('✓ ဘာတွေပြီးသွားပြီလဲ')
   expect(lines).toContain('! PR #12 ကို merge လုပ်မလား')
   expect(lines).not.toContain('vecdo-status')
+})
+
+test('what the agent handed over is printed under its status, with whole paths and addresses to click', () => {
+  const file = { id: crypto.randomUUID(), name: 'guide.pdf', mediaType: 'application/pdf', size: 12 }
+  const text = deliveredText('ဖိုင်နဲ့ link များ', [
+    { kind: 'file', file, from: '/work/shop/docs/guide.pdf', title: 'လမ်းညွှန်' },
+    { kind: 'file', file: { ...file, name: 'page.png' }, from: null, title: null },
+    { kind: 'large', name: 'demo.mov', size: 80_000_000, from: '/work/shop/demo.mov', title: null },
+    { kind: 'folder', from: '/work/shop/docs/shots', title: 'Screenshots' },
+    { kind: 'link', url: 'https://github.com/acme/shop/pull/31', title: 'Pull request #31' },
+    { kind: 'page', name: 'plan', title: 'The plan', artifactKind: 'html' },
+    { kind: 'missing', named: 'docs/gone.pdf', title: null },
+  ])
+  expect(text.split('\n')).toEqual([
+    '↧ ဖိုင်နဲ့ link များ',
+    '  ↧ လမ်းညွှန်: /work/shop/docs/guide.pdf',
+    '  ↧ page.png',
+    '  ↧ /work/shop/demo.mov',
+    '  ↧ Screenshots: /work/shop/docs/shots',
+    '  ↧ Pull request #31: https://github.com/acme/shop/pull/31',
+    '  ↧ The plan (a page, in the app)',
+    '  ↧ docs/gone.pdf (not found)',
+  ])
+  expect(deliveredText(null, [])).toBe('↧ Files and links')
+
+  const written: string[] = []
+  const log = vi.spyOn(console, 'log').mockImplementation((...words: unknown[]) => {
+    written.push(`${words.join(' ')}\n`)
+  })
+  const write = vi.spyOn(process.stdout, 'write').mockImplementation((chunk) => {
+    written.push(String(chunk))
+    return true
+  })
+  try {
+    const printer = new Printer([])
+    printer.show(event(1, { type: 'text.delta', text: answer }))
+    const items = [{ kind: 'link' as const, url: 'https://github.com/acme/shop/pull/31', title: null }]
+    printer.show(event(2, { type: 'delivered', title: null, items }))
+    printer.show(event(3, { type: 'turn.finished' }))
+  } finally {
+    write.mockRestore()
+    log.mockRestore()
+  }
+  const out = written.join('').replace(ANSI, '')
+  expect(out).toContain('↧ Files and links\n  ↧ https://github.com/acme/shop/pull/31')
+  expect(out.indexOf('! PR #12')).toBeLessThan(out.indexOf('↧ Files and links'))
 })

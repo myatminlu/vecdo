@@ -49,11 +49,16 @@
   line-height: 17px;
 }
 
-.rows {
+/*
+ * The rows start where the points of a status start, under the title, and their fill under the pointer reaches the
+ * edge of the group. Named with the group, so that the lists of Markdown around a status do not change them.
+ */
+.group .rows {
   display: flex;
   flex-direction: column;
-  margin: 2px -6px 0;
-  padding: 0;
+  gap: 0;
+  margin: 2px -6px 0 0;
+  padding: 0 0 0 18px;
   list-style: none;
 }
 
