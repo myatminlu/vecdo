@@ -353,18 +353,23 @@ export class SkillInstaller {
    * moving replaces nothing but an empty folder and fails otherwise, while copying file by file into the place itself
    * would write into whatever an agent put there meanwhile, like a link to a file from which the shell of the user
    * starts programs. On another disk than the engine's, where nothing can be moved from it, the copy is made next to
-   * its place, under a name that nobody knows before. With `replace`, the skill that is there gives way to the new one,
-   * and comes back when the new one cannot take its place.
+   * its place, under a name that nobody knows before. With `replace`, the skill that is there gives way to the new one:
+   * it waits next to its place, comes back when the new one cannot take its place, and goes only when the new one has.
+   * When something took its place in that moment, so that it cannot come back, it stays where it waits and the user
+   * hears where: a skill of the user is never lost to an update.
    */
   async #put(source: string, target: string, most: Required<Most>, replace = false): Promise<void> {
     const name = basename(target)
     const into = dirname(target)
-    const failed = (why: string) => new RequestError('invalid', `The skill ${name} could not be added: ${why}`)
+    const failed = (why: string) =>
+      new RequestError('invalid', `The skill ${name} could not be ${replace ? 'updated' : 'added'}: ${why}`)
     const root = join(this.#ownStaging(), `put-${randomUUID()}`)
     mkdirSync(root, { mode: 0o700 })
     const near = sameDisk(root, into) ? null : join(into, `.${name}.new-${randomUUID()}`)
     const fresh = near ?? join(root, 'skill')
-    const aside = near ? join(into, `.${name}.old-${randomUUID()}`) : join(root, 'old')
+    // Next to its place, on its own disk and under a name that nobody knows before, and never in the folder of the
+    // engine's copies: what is removed there, like when the engine starts, is never the only one of a skill of the user.
+    const aside = join(into, `.${name}.old-${randomUUID()}`)
     try {
       const how = await copyFolder(source, fresh, most)
       if (how === 'large') throw failed(TOO_LARGE)
@@ -380,29 +385,30 @@ export class SkillInstaller {
         renameSync(fresh, target)
       } catch (error) {
         console.error(`The skill ${name} could not be moved to ${target}`, error)
-        // The skill that was there comes back. Only when something took its place in that moment, it cannot.
+        // The skill that was there comes back. Only when something took its place in that moment, it cannot: then it
+        // stays where it waits, and nothing here removes it.
         let back = true
         if (moved) {
           try {
             renameSync(aside, target)
-          } catch {
+          } catch (again) {
             back = false
+            console.error(`The skill ${name} that was there is kept in ${aside}: it could not come back`, again)
           }
         }
         throw failed(
-          (error as NodeJS.ErrnoException).code === 'EXDEV'
-            ? `Vecdo could not move it into ${shortHome(into)}`
-            : back
-              ? `something else is in its place in ${shortHome(into)}`
-              : `something else took its place in ${shortHome(into)} while it was updated, and the skill that was there is gone. Remove what is there and add the skill again.`,
+          !back
+            ? `something else took its place in ${shortHome(into)} while it was updated. The skill that was there is kept in ${shortHome(aside)}: remove what took its place, and give that folder the name ${name} again.`
+            : (error as NodeJS.ErrnoException).code === 'EXDEV'
+              ? `Vecdo could not move it into ${shortHome(into)}`
+              : `something else is in its place in ${shortHome(into)}`,
         )
       }
+      // Only now that the new one is in its place, the one before goes.
+      if (moved) await removeItself(aside)
     } finally {
       await removeItself(root)
-      if (near) {
-        await removeItself(near)
-        await removeItself(aside)
-      }
+      if (near) await removeItself(near)
     }
   }
 
