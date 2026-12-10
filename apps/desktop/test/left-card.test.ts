@@ -1,0 +1,372 @@
+import { type ChatEvent, leftText, type TurnEvent } from '@vecdo/protocol'
+import type { ReactElement } from 'react'
+import { afterEach, beforeAll, expect, test } from 'vitest'
+import type { CardLeft, CardSource, Carried } from '../src/renderer/task/left.ts'
+import { transcript } from '../src/renderer/task/transcript.ts'
+import { dispatch, FakeEvent, type HTMLElement, type HTMLTextAreaElement, installDom, textOf } from './dom.ts'
+
+// The card of what is left to the user, drawn by react-dom in a small DOM, as the independent review of PR #166 drew
+// it: what the user sees, and what goes to the agent, when they click, type and sign in.
+
+const dom = installDom()
+// Loaded once the DOM is there, which react-dom looks for when it loads.
+let React: typeof import('react')
+let client: typeof import('react-dom/client')
+let LeftCard: typeof import('../src/renderer/task/LeftCard.tsx').LeftCard
+let store: typeof import('../src/renderer/task/left-answers.ts')
+
+beforeAll(async () => {
+  React = await import('react')
+  client = await import('react-dom/client')
+  LeftCard = (await import('../src/renderer/task/LeftCard.tsx')).LeftCard
+  store = await import('../src/renderer/task/left-answers.ts')
+})
+
+const roots: { unmount: () => void }[] = []
+afterEach(() => {
+  for (const root of roots.splice(0)) React.act(() => root.unmount())
+  dom.document.activeElement = dom.document.body
+})
+
+function mount(element: ReactElement) {
+  const container = dom.document.createElement('div')
+  dom.document.body.appendChild(container)
+  const root = client.createRoot(container as unknown as Element)
+  roots.push(root)
+  React.act(() => root.render(element))
+  return {
+    container,
+    render: (next: ReactElement) => React.act(() => root.render(next)),
+    text: () => textOf(container),
+  }
+}
+
+type Props = Parameters<typeof LeftCard>[0]
+const card = (props: Props) => React.createElement(LeftCard, props)
+const strict = (element: ReactElement) => React.createElement(React.StrictMode, null, element)
+const both = (...elements: (ReactElement | false)[]) => React.createElement(React.Fragment, null, ...elements)
+
+const buttons = (container: HTMLElement) => container.all().filter((element) => element.localName === 'button')
+function button(container: HTMLElement, words: string): HTMLElement {
+  const found = buttons(container).find((element) => element.textContent.includes(words))
+  if (!found) throw new Error(`no button "${words}" in:\n${textOf(container)}`)
+  return found
+}
+const click = (element: HTMLElement) => React.act(() => void dispatch(element, new FakeEvent('click')))
+function dot(container: HTMLElement, n: number) {
+  const found = container.all().filter((element) => element.hasAttribute('data-dot'))[n]
+  if (!found) throw new Error('no dot')
+  return found
+}
+function field(container: HTMLElement) {
+  const found = container.querySelector('textarea') as HTMLTextAreaElement | null
+  if (!found) throw new Error(`no field in:\n${textOf(container)}`)
+  return found
+}
+function type(container: HTMLElement, words: string) {
+  const place = field(container)
+  React.act(() => {
+    place.value = words
+    dispatch(place, new FakeEvent('input'))
+  })
+  return place
+}
+const enter = (container: HTMLElement) =>
+  React.act(() => void dispatch(field(container), new FakeEvent('keydown', { key: 'Enter' })))
+/** Lets what waits for a promise go on, like the end of a sign-in. */
+const settle = () => React.act(async () => {})
+
+function deferred() {
+  let resolve: () => void = () => {}
+  let reject: (error: Error) => void = () => {}
+  const promise = new Promise<void>((yes, no) => {
+    resolve = yes
+    reject = no
+  })
+  return { promise, resolve, reject }
+}
+
+const FIGMA = 'Figma ကို Vecdo ကနေ sign in လုပ်ပေးပါ'
+const PRICE = 'Unit price ပေါင်းနည်း'
+/** The agent's points: a sign-in, and a choice. */
+const agentCard = (signIn: string | null): CardLeft => ({
+  items: [
+    {
+      ...{ what: FIGMA, why: '', leaning: null, reason: '', sure: null },
+      ...{ options: [], point: FIGMA, url: null, signIn },
+    },
+    {
+      ...{ what: PRICE, why: '', leaning: 'Unit price × qty', reason: '', sure: null },
+      options: [
+        { label: 'Unit price × qty', means: '', leaning: true },
+        { label: 'Total ပဲ', means: '' },
+      ],
+      ...{ point: PRICE, url: null, signIn: null },
+    },
+  ],
+  next: 'Optional: answer what you want and skip the rest.',
+  decisionId: null,
+})
+
+const deciderCard = (...whats: string[]): CardLeft => ({
+  items: whats.map((what) => ({
+    ...{ what, why: 'it is yours.', leaning: null, reason: '', sure: null, options: [], point: null },
+  })),
+  next: 'The agent goes on now with what the Decider answered, and takes your answers in when they come.',
+  decisionId: null,
+})
+
+/** An agent's card with a sign-in that waits, and what went to the agent. */
+function signingCard(id: string, wrap: (element: ReactElement) => ReactElement = (element) => element) {
+  const signing = deferred()
+  const sent: string[] = []
+  const view = mount(
+    wrap(
+      card({
+        ...{ id, left: agentCard('Figma'), text: '', open: true, answered: null, source: 'agent' },
+        onAnswers: async (words: string) => void sent.push(words),
+        onSignIn: () => signing.promise,
+      }),
+    ),
+  )
+  return { ...view, signing, sent }
+}
+
+test('under StrictMode, as `pnpm app` runs it, a sign-in that worked answers its thing and the card goes on', async () => {
+  const id = `strict:${crypto.randomUUID()}`
+  const view = signingCard(id, strict)
+  click(button(view.container, 'Sign in to Figma'))
+  expect(view.text()).toContain('Signing in to Figma…')
+  view.signing.resolve()
+  await settle()
+  expect(store.keptOf(id)?.answers).toEqual(['Signed in to Figma', null])
+  expect(view.text()).not.toContain('Signing in to Figma…')
+  expect(view.text()).toContain(PRICE)
+  expect(view.sent).toEqual([])
+})
+
+test('under StrictMode, a sign-in that did not work says why in the card, and can be tried again', async () => {
+  const view = signingCard(`strict-problem:${crypto.randomUUID()}`, strict)
+  click(button(view.container, 'Sign in to Figma'))
+  view.signing.reject(new Error('Figma did not answer'))
+  await settle()
+  expect(view.text()).toContain('Figma did not answer')
+  expect(view.text()).toContain('[Sign in to Figma]')
+})
+
+test('a sign-in answers its thing by its place while another thing shows, and nothing goes early', async () => {
+  const id = `place:${crypto.randomUUID()}`
+  const view = signingCard(id)
+  click(button(view.container, 'Sign in to Figma'))
+  // To the second thing with its dot, and back: the sign-in still shows.
+  click(dot(view.container, 1))
+  expect(view.text()).toContain(PRICE)
+  click(dot(view.container, 0))
+  expect(view.text()).toContain('Signing in to Figma…')
+  click(dot(view.container, 1))
+  view.signing.resolve()
+  await settle()
+  expect(store.keptOf(id)?.answers).toEqual(['Signed in to Figma', null])
+  // The second thing still shows, without an answer; nothing went.
+  expect(view.text()).toContain(PRICE)
+  expect(view.sent).toEqual([])
+  click(button(view.container, 'Total ပဲ'))
+  await settle()
+  expect(view.sent).toEqual([`${FIGMA} — Signed in to Figma\n${PRICE} — Total ပဲ`])
+})
+
+test('a sign-in that ends while the user changes another answer sends nothing; the changed answer goes with it', async () => {
+  const id = `changing:${crypto.randomUUID()}`
+  const view = signingCard(id)
+  click(button(view.container, 'Sign in to Figma'))
+  click(dot(view.container, 1))
+  click(button(view.container, 'Unit price × qty'))
+  // Back to the second thing to change its answer, and they start to write another one.
+  click(dot(view.container, 1))
+  click(button(view.container, 'Change'))
+  type(view.container, 'Total ပဲ, ဒါပေမယ့်')
+  view.signing.resolve()
+  await settle()
+  expect(view.sent).toEqual([])
+  expect(store.keptOf(id)?.answers).toEqual(['Signed in to Figma', 'Unit price × qty'])
+  // The words being written stay, and the card offers to send what is answered now.
+  expect(view.text()).toContain('{textarea:Total ပဲ, ဒါပေမယ့်}')
+  expect(view.text()).toContain('[Send the answers]')
+  enter(view.container)
+  await settle()
+  expect(view.sent).toEqual([`${FIGMA} — Signed in to Figma\n${PRICE} — Total ပဲ, ဒါပေမယ့်`])
+})
+
+/** A card of the Decider, and a later one that asks its things again, which it then gives way to. */
+function givingWay(first: CardLeft, second: CardLeft) {
+  const [id1, id2] = [`d1:${crypto.randomUUID()}`, `d2:${crypto.randomUUID()}`]
+  const props = { text: '', answered: null, source: 'decider' as CardSource, onAnswers: async () => {} }
+  const view = (again: boolean) =>
+    both(
+      card({ key: id1, id: id1, left: first, open: !again, again, ...props } as Props),
+      again &&
+        card({ key: id2, id: id2, left: second, open: true, carry: [{ id: id1, left: first }], ...props } as Props),
+    )
+  return { id1, id2, chat: mount(view(false)), view }
+}
+
+test('words begun in a card that gives way are in the field of the card that asks again, at once', () => {
+  const { id2, chat, view } = givingWay(
+    deciderCard('Buy GitHub Pro?', 'Which colour?'),
+    deciderCard('Which colour?', 'Buy GitHub Pro?'),
+  )
+  type(chat.container, 'အခုမဝယ်ပါနဲ့')
+  chat.render(view(true))
+  const text = chat.text()
+  expect(text).toContain('asked again below')
+  // Without the focus, the new card shows its first thing without an answer: "Which colour?".
+  expect(text).toContain('Which colour?')
+  click(dot(chat.container, 1))
+  expect(chat.text()).toContain('{textarea:အခုမဝယ်ပါနဲ့}')
+  expect(store.keptOf(id2)?.drafts).toEqual(['', 'အခုမဝယ်ပါနဲ့'])
+})
+
+test('the card that asks again takes the focus at the same thing, in its field after the words', () => {
+  const { chat, view } = givingWay(
+    deciderCard('Buy GitHub Pro?', 'Which colour?'),
+    deciderCard('Which colour?', 'Buy GitHub Pro?'),
+  )
+  // They write in the first card when the Decider leaves its things again.
+  type(chat.container, 'အခုမဝယ်ပါနဲ့').focus()
+  chat.render(view(true))
+  const [first, second] = chat.container.children
+  expect(textOf(first as HTMLElement)).toContain('asked again below')
+  // The new card shows "Buy GitHub Pro?", where they wrote, and the words go on in its field; not to Show above.
+  expect(textOf(second as HTMLElement)).toContain('Buy GitHub Pro?')
+  expect(dom.document.activeElement).toBe(field(second as HTMLElement))
+  expect(field(second as HTMLElement).value).toBe('အခုမဝယ်ပါနဲ့')
+})
+
+test('a failed send waits for a click; Change after it goes with a new id', async () => {
+  const ids: string[] = []
+  let fail = true
+  const id = `failed:${crypto.randomUUID()}`
+  const view = mount(
+    card({
+      ...{ id, left: deciderCard('Buy GitHub Pro?'), text: '', open: true, answered: null, source: 'decider' },
+      onAnswers: async (_words: string, message: string) => {
+        ids.push(message)
+        if (fail) throw new Error('The engine did not answer')
+      },
+    }),
+  )
+  type(view.container, 'No')
+  enter(view.container)
+  await settle()
+  expect(view.text()).toContain('The engine did not answer')
+  expect(view.text()).toContain('[Try again]')
+  fail = false
+  click(button(view.container, 'Change'))
+  type(view.container, 'Yes')
+  enter(view.container)
+  await settle()
+  expect(ids).toHaveLength(2)
+  expect(ids[0]).not.toBe(ids[1])
+  expect(store.keptOf(id)).toMatchObject({ sent: true, words: 'Buy GitHub Pro? — Yes' })
+})
+
+test('the quiet line of a card that gave way says its answers went when their message closed it', () => {
+  const id = `went:${crypto.randomUUID()}`
+  const message = crypto.randomUUID()
+  store.keep(id, { answers: ['No'], message, words: 'Buy GitHub Pro? — No', sent: false })
+  const view = mount(
+    card({
+      ...{ id, left: deciderCard('Buy GitHub Pro?'), text: '', open: false, answered: null, source: 'decider' },
+      ...{ again: true, replyId: message },
+    }),
+  )
+  expect(view.text()).toContain('Answered')
+  expect(view.text()).not.toContain('asked again below')
+})
+
+test('in the chat, an answer given in the Decider card comes to the card that asks it again, through an agent card', () => {
+  const chatId = crypto.randomUUID()
+  const work = crypto.randomUUID()
+  const PA = 'PR #12 ကို dev ထဲ merge လုပ်မလား'
+  const PB = 'GitHub Pro ဝယ်မလား'
+  const PC = 'Login ခလုတ်ရဲ့ အရောင်'
+  const item = (what: string, point: string) => ({
+    ...{ what, why: 'it is yours.', leaning: null, reason: '', sure: null, options: [], point },
+  })
+  const d1 = { ...deciderCard(), items: [item('Merge PR #12', PA), item('Buy GitHub Pro', PB)] }
+  const d2 = { ...deciderCard(), items: [item('Merge PR #12', PA), item('Buy GitHub Pro', PB), item('Colour', PC)] }
+  const status = (...points: string[]) =>
+    `Done.\n\n\`\`\`vecdo-status\n${JSON.stringify({ decide: { title: 'Decide', items: points } })}\n\`\`\``
+  const all: TurnEvent[] = [
+    { type: 'turn.started', accountId: work, model: 'm', text: 'Build it' },
+    { type: 'text.delta', text: status(PA, PB) },
+    { type: 'turn.finished' },
+    { type: 'notice', text: leftText(d1), left: d1 },
+    { type: 'turn.started', accountId: work, model: 'm', text: 'Go on', byDecider: true },
+    { type: 'text.delta', text: status(PA, PC) },
+    { type: 'turn.finished' },
+    { type: 'notice', text: leftText(d2), left: d2 },
+  ]
+  let turnId = crypto.randomUUID()
+  const events: ChatEvent[] = all.map((event, index) => {
+    if (event.type === 'turn.started') turnId = crypto.randomUUID()
+    return { chatId, seq: index + 1, turnId, at: 1000 * (index + 1), event }
+  })
+  // Like Conversation draws the cards.
+  const cards = (count: number) =>
+    both(
+      ...transcript(events.slice(0, count)).flatMap((block) =>
+        block.type === 'left' && !block.superseded
+          ? [
+              card({
+                ...{ key: block.id, id: block.id, left: block.left, text: block.text, open: block.open },
+                ...{ answered: block.answered, source: block.source, again: block.again ?? false },
+                ...{ carry: block.carry as Carried[], replyId: block.replyId ?? null, dropped: block.dropped ?? false },
+                onAnswers: async () => {},
+              } as Props),
+            ]
+          : [],
+      ),
+    )
+  const view = mount(cards(4))
+  // In the Decider's card: "Merge PR #12" — wait. "Buy GitHub Pro" stays open, so nothing goes.
+  type(view.container, 'ခဏစောင့်ပါ')
+  enter(view.container)
+  // Round 2 ends: the agent's card shows under the Decider's, which still asks.
+  view.render(cards(7))
+  expect(view.container.children).toHaveLength(2)
+  const agent = view.container.children[1] as HTMLElement
+  // In the agent's card the user answers the colour, its second point, and leaves "Merge PR #12" alone there.
+  click(dot(agent, 1))
+  type(agent, 'မီးခိုးရောင်')
+  enter(agent)
+  // The Decider leaves all of it again.
+  view.render(cards(8))
+  const last = transcript(events).findLast((block) => block.type === 'left')
+  expect(store.keptOf(last?.type === 'left' ? last.id : '')?.answers).toEqual(['ခဏစောင့်ပါ', null, 'မီးခိုးရောင်'])
+})
+
+test('two later cards in one render: the newest takes the answer of the first, the middle one passed over', () => {
+  const d = deciderCard('Buy GitHub Pro?', 'Which colour?')
+  const ids = [`e1:${crypto.randomUUID()}`, `e2:${crypto.randomUUID()}`, `e3:${crypto.randomUUID()}`]
+  const one = (n: number, open: boolean, carry?: Carried[]) =>
+    card({
+      ...{ key: ids[n], id: ids[n] ?? '', left: d, open, again: !open, ...(carry ? { carry } : {}) },
+      ...{ text: '', answered: null, source: 'decider', onAnswers: async () => {} },
+    } as Props)
+  const view = mount(both(one(0, true)))
+  type(view.container, 'မဝယ်ပါနဲ့')
+  enter(view.container)
+  view.render(
+    both(
+      one(0, false),
+      one(1, false, [{ id: ids[0] ?? '', left: d }]),
+      one(2, true, [
+        { id: ids[0] ?? '', left: d },
+        { id: ids[1] ?? '', left: d },
+      ]),
+    ),
+  )
+  expect(store.keptOf(ids[1] ?? '')).toBeNull()
+  expect(store.keptOf(ids[2] ?? '')?.answers).toEqual(['မဝယ်ပါနဲ့', null])
+})

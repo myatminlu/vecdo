@@ -49,11 +49,12 @@ import { ViewTab } from '../parts/ViewTab.tsx'
 import { stateOf } from '../project/plan.ts'
 import { familyQuestions, leadOf, type Member, membersOf } from '../shell/lead.ts'
 import { type Task, tasksOf } from '../shell/plan.ts'
-import { shortcutOf } from '../shell/shortcuts.ts'
+import { shortcutOf, taskKeyOf } from '../shell/shortcuts.ts'
 import { type EngineData, type EngineState, useChatEvents, useChatsEvents } from '../state/engine-state.ts'
 import { Conversation, type NameOf } from './Conversation.tsx'
 import { DecisionCard } from './DecisionCard.tsx'
 import { familyLines, plansOf, splitsOf, withFamily } from './family.ts'
+import { foldsNow, isFolded, setFolds, settled, useFolds, withFold } from './fold.ts'
 import { signInProblem } from './left.ts'
 import { Locator } from './paths.ts'
 import { TaskPlaces } from './places.tsx'
@@ -192,6 +193,14 @@ export function TaskView({
   }
   const at = Math.min(shown, Math.max(0, decisions.length - 1))
   const decision = decisions[at] ?? null
+  // Its card folded while the user reads, until they open it again or a new decision comes.
+  const folds = useFolds()
+  const waitingIds = decisions.map(({ id }) => id)
+  const waitingKey = waitingIds.join()
+  const folded = decision !== null && isFolded(folds, chat.id, waitingIds)
+  const fold = (next: boolean) => setFolds(withFold(foldsNow(), chat.id, waitingIds, next))
+  // biome-ignore lint/correctness/useExhaustiveDependencies: the decisions that wait are in their key
+  useEffect(() => setFolds(settled(foldsNow(), chat.id, waitingIds)), [chat.id, waitingKey])
   // What the user picked in the menu of the composer for this task, else what its last turn used.
   const [picked, setPicked] = useState<Picked | null>(null)
   const next = resolvePicked(picked, data.accounts) ?? nextTurnOf(task, data)
@@ -215,11 +224,11 @@ export function TaskView({
     setShown(0)
   }, [chat.id])
   // A chat shows its end, and keeps following what comes in while it is shown there.
-  // biome-ignore lint/correctness/useExhaustiveDependencies: a new block or a new decision is what moves it
+  // biome-ignore lint/correctness/useExhaustiveDependencies: a new block, a new decision or its card folding is what moves it
   useLayoutEffect(() => {
     const box = scroller.current
     if (box && following.current) box.scrollTop = box.scrollHeight
-  }, [shownBlocks, decision?.id])
+  }, [shownBlocks, decision?.id, folded])
 
   // A main chat shows its tasks in the panel, once by itself; after that the user decides.
   // biome-ignore lint/correctness/useExhaustiveDependencies: when it becomes a main chat, or another one is shown
@@ -299,28 +308,39 @@ export function TaskView({
     }
   }
 
-  const answer = (words: string) =>
-    decision &&
-    client
-      .request('decision.answer', { id: decision.id, answer: words })
-      .catch((error: unknown) => setProblem(messageOf(error)))
+  /** Answers the decision of the card, and says whether that went, so that the card keeps what is not sent yet. */
+  const answer = (words: string): Promise<boolean> =>
+    decision
+      ? client.request('decision.answer', { id: decision.id, answer: words }).then(
+          () => true,
+          (error: unknown) => {
+            setProblem(messageOf(error))
+            return false
+          },
+        )
+      : Promise.resolve(false)
 
-  // ⌘L writes a message, ⌘. stops the agent, ⌘↓ goes to the latest message.
-  const keys = useRef({ running, stop: () => {}, latest: () => {} })
+  // ⌘L writes a message, also the answer of a folded card, ⌘. stops the agent, ⌘↓ goes to the latest message.
+  const keys = useRef({ running, stop: () => {}, latest: () => {}, folded, open: () => {} })
   useEffect(() => {
     const mac = (bridge?.platform ?? 'darwin') === 'darwin'
     const press = (event: KeyboardEvent) => {
-      const shortcut = shortcutOf(event, mac)
-      if (shortcut === 'latest') {
-        // In a field with words, ⌘↓ goes to the end of the words, as everywhere else.
-        if (hasWords(document.activeElement)) return
-        event.preventDefault()
-        return keys.current.latest()
-      }
-      if (shortcut !== 'focus' && (shortcut !== 'stop' || !keys.current.running)) return
+      const { running, folded: cardFolded, latest, stop: stopIt, open } = keys.current
+      const key = taskKeyOf(shortcutOf(event, mac), {
+        running,
+        folded: cardFolded,
+        inWords: hasWords(document.activeElement),
+      })
+      if (!key) return
       event.preventDefault()
-      if (shortcut === 'focus') focusComposer(false)
-      else keys.current.stop()
+      if (key === 'latest') latest()
+      else if (key === 'stop') stopIt()
+      else if (key === 'write') focusComposer(false)
+      else {
+        // A folded card opens first, so that its field can take the cursor once it shows, after what was kept in it.
+        open()
+        requestAnimationFrame(() => focusComposer())
+      }
     }
     window.addEventListener('keydown', press, true)
     return () => window.removeEventListener('keydown', press, true)
@@ -393,6 +413,11 @@ export function TaskView({
    */
   const answerLeft = useSteady(async (words: string, id: string) => {
     if (!next) throw new Error('Sign in to an account first.')
+    // At 0% they do not go, like a message of the composer, so that no turn starts only to stop at the limit. The card
+    // keeps them for Try again, with the account chosen in the composer then. Not the Limits menu of the composer: what
+    // it sends with another account is the composer's own words.
+    if (!running && left !== null && left <= 0)
+      throw new Error(`Nothing is left on ${next.account.label} now. Choose another account below, then Try again.`)
     await client.request('turn.start', {
       ...{ id, chatId: chat.id, accountId: next.account.id },
       ...{ model: next.model, effort: next.effort, text: words },
@@ -441,7 +466,7 @@ export function TaskView({
     following.current = true
     box.scrollTo({ top: box.scrollHeight, behavior: lessMotion() ? 'auto' : 'smooth' })
   }
-  keys.current = { running, stop, latest: toLatest }
+  keys.current = { running, stop, latest: toLatest, folded, open: () => fold(false) }
 
   const openFile = useSteady((file: TaskFile) => {
     setFiles((open) => (open.some((other) => isSameFile(other, file)) ? open : [...open, file]))
@@ -609,7 +634,11 @@ export function TaskView({
                   onArtifact={openBeside}
                   beside={panelOpen ? (pageBeside?.name ?? null) : null}
                   onOpenTask={onOpenTask}
-                  onQuestion={(order) => setShown(order)}
+                  onQuestion={(order) => {
+                    // The user goes to answer it: a folded card opens.
+                    setShown(order)
+                    fold(false)
+                  }}
                   onAnswers={answerLeft}
                   onAnswerQuestion={answerQuestion}
                   onSignIn={signIn}
@@ -645,6 +674,10 @@ export function TaskView({
                     onAnswer={answer}
                     folder={task.workspace.path}
                     decider={runOfDecision(data.deciderRuns, decision.id)}
+                    folded={folded}
+                    onFold={fold}
+                    // The Stop of the bar under the open card, which the folded line stands in for.
+                    onStop={chat.lastTurn?.status === 'running' ? stop : null}
                   />
                 )}
                 {task.workspace.archivedAt !== null ? (
@@ -658,16 +691,19 @@ export function TaskView({
                     }
                   />
                 ) : decision ? (
-                  // While a decision waits, it is answered in its card, also in the user's own words.
-                  <div className={styles.waits}>
-                    <span>The composer comes back once you answer.</span>
-                    {/* The chat says it waits, but its turn still runs. */}
-                    {chat.lastTurn?.status === 'running' && (
-                      <button type="button" className={styles.waitsStop} onClick={stop}>
-                        Stop the task
-                      </button>
-                    )}
-                  </div>
+                  // While a decision waits, it is answered in its card, also in the user's own words. Folded, the card
+                  // is one line, with Stop the task in it, and nothing else stands here.
+                  folded ? null : (
+                    <div className={styles.waits}>
+                      <span>The composer comes back once you answer.</span>
+                      {/* The chat says it waits, but its turn still runs. */}
+                      {chat.lastTurn?.status === 'running' && (
+                        <button type="button" className={styles.waitsStop} onClick={stop}>
+                          Stop the task
+                        </button>
+                      )}
+                    </div>
+                  )
                 ) : (
                   <Composer
                     text={text}
@@ -819,6 +855,7 @@ export function TaskView({
                         }}
                         onAnswer={(order) => {
                           setShown(order)
+                          fold(false)
                           toLatest()
                         }}
                         onPlan={openBeside}

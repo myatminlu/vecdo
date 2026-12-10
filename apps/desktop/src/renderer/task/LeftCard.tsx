@@ -24,6 +24,7 @@ import {
   footOf,
   isOpen,
   linkLabel,
+  matchThings,
   messageIdOf,
   nextOpen,
   quietWords,
@@ -54,6 +55,20 @@ const focusIn = (card: HTMLElement | null, selector: string) =>
   requestAnimationFrame(() =>
     requestAnimationFrame(() => card?.querySelector<HTMLElement>(selector)?.focus({ preventScroll: true })),
   )
+
+/**
+ * Where a card that is drawn the first time goes on from one it took on, which had the focus, like words being written
+ * in it when the Decider left its things again: at the same thing, and in its field when the words were. Worked out
+ * while that card is still there with the focus, before it is gone.
+ */
+function focusFrom(items: CardItem[], carry: Carried[]): { at: number; field: boolean } | null {
+  const now = document.activeElement
+  const from = now?.closest<HTMLElement>('[data-left]')
+  const left = from ? carry.find(({ id }) => id === from.dataset.left)?.left : undefined
+  if (!from || !left) return null
+  const at = matchThings(items, left.items).indexOf(Number(from.dataset.place))
+  return at === -1 ? null : { at, field: now instanceof HTMLTextAreaElement }
+}
 
 /** What an answer says in the card: the answer, or that the thing was skipped. */
 const answerWords = (answer: string) => (answer === SKIPPED ? 'Skipped' : `Answered: ${answer}`)
@@ -206,7 +221,8 @@ function Things({
   const answers: Answers = decisionId ? [answered] : (kept?.answers ?? [])
   // The message with its answers came after it, also when the app did not hear back that it went.
   const wentOut = kept?.sent === true || (replyId !== null && kept?.message === replyId)
-  const [at, setAt] = useState(() => nextOpen(answers, count, -1) ?? 0)
+  const [handed] = useState(() => (open && carry.length > 0 ? focusFrom(left.items, carry) : null))
+  const [at, setAt] = useState(() => handed?.at ?? nextOpen(answers, count, -1) ?? 0)
   const [changing, setChanging] = useState<number | null>(null)
   const [shown, setShown] = useState(false)
   const [problem, setProblem] = useState<string | null>(null)
@@ -217,14 +233,17 @@ function Things({
   const card = useRef<HTMLElement>(null)
   /** What a sign-in that ends later needs to know then: that the card is there, still asks, and which thing it shows. */
   const alive = useRef(true)
-  useEffect(
-    () => () => {
+  // Set again in the effect itself: React runs it twice in development (StrictMode), with its cleanup between.
+  useEffect(() => {
+    alive.current = true
+    return () => {
       alive.current = false
-    },
-    [],
-  )
+    }
+  }, [])
   const asking = useRef(false)
   const shownNow = useRef(0)
+  /** The thing whose answer is being changed now: nothing goes meanwhile, also when a sign-in ends. */
+  const changingNow = useRef<number | null>(null)
   /** The card had the focus when it went quiet, which then goes to its Show. */
   const hadFocus = useRef(false)
 
@@ -256,6 +275,15 @@ function Things({
   useLayoutEffect(() => {
     if (carried && keptOf(id) === null) keep(id, carried)
   }, [])
+  // It takes the focus of the card it took on, which is gone now: in the field after the words, or the card itself.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: once, when it is first drawn
+  useLayoutEffect(() => {
+    if (!handed || !lostFocus(null)) return
+    const field = handed.field ? card.current?.querySelector('textarea') : null
+    if (!field) return void card.current?.focus({ preventScroll: true })
+    field.focus({ preventScroll: true })
+    field.setSelectionRange(field.value.length, field.value.length)
+  }, [])
   // Every thing has its answer and they were on their way, but the app was closed before it heard back: they go again
   // now, with the same id, which the engine keeps once. Never after a problem it heard of: then a click sends them.
   // biome-ignore lint/correctness/useExhaustiveDependencies: once, when the card shows
@@ -268,6 +296,7 @@ function Things({
   const item = items[at] ?? items[0]
   asking.current = open && !wentOut
   shownNow.current = at
+  changingNow.current = changing
   if (!item) return null
   // The agent's points that were not answered here stay in its report, like in older chats: no card for them.
   if (optional && !open && !wentOut) return null
@@ -282,7 +311,8 @@ function Things({
         answers={given}
         words={quietWords(count, answeredCount(given, count), answer, { skipped, dropped, again: again && !wentOut })}
         shown={shown}
-        focus={hadFocus.current}
+        // Not when it gave way: then the card below that asks its things takes the focus, when it had it.
+        focus={hadFocus.current && !(again && !wentOut)}
         onShow={() => setShown(!shown)}
       />
     )
@@ -313,7 +343,10 @@ function Things({
     const drafts = [...(before?.drafts ?? [])]
     drafts[place] = ''
     keep(id, { answers: all, drafts })
-    if (place !== shownNow.current) return void (nextOpen(all, count, place) === null && send(all))
+    // Another thing shows: they go when nothing is open any more, but not while the user changes an answer, which then
+    // offers to send them itself.
+    if (place !== shownNow.current)
+      return void (nextOpen(all, count, place) === null && changingNow.current === null && send(all))
     setChanging(null)
     const next = nextOpen(all, count, place)
     if (next === null) void send(all)
@@ -379,6 +412,9 @@ function Things({
       ref={card}
       className={optional ? styles.optional : styles.open}
       aria-label={LEFT_TITLE}
+      // For the card that takes it on, if it gives way while it has the focus: which card, at which thing.
+      data-left={id}
+      data-place={at}
       // biome-ignore lint/a11y/noNoninteractiveTabindex: the arrows go through its things when it has the focus
       tabIndex={0}
       onKeyDown={keys}

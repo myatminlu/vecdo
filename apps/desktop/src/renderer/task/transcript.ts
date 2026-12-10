@@ -398,16 +398,16 @@ export function transcript(events: ChatEvent[]): Block[] {
     }
     block.open = reply === undefined
     const until = reply === undefined ? after : after.slice(0, after.indexOf(reply))
-    const later = until.find(endOfTurn)
-    // The agent's points go to the Decider's card after them. A card of the Decider gives way only to one that asks
-    // every thing of it again; a note that asks the user to act never does.
-    const again =
-      later !== undefined &&
-      endOfTurn(block) &&
-      block.left !== null &&
-      later.left !== null &&
-      asksAll(block.left, later.left)
-    if (later && (block.source === 'agent' || again)) {
+    // The agent's points go to the Decider's card after them. A card of the Decider gives way only to a later one that
+    // asks every thing of it again, also when others came between; a note that asks the user to act never does.
+    const mine = block.left
+    const later =
+      block.source === 'agent'
+        ? until.find(endOfTurn)
+        : endOfTurn(block) && mine !== null
+          ? until.filter(endOfTurn).find((other) => other.left !== null && asksAll(mine, other.left))
+          : undefined
+    if (later) {
       later.carry = [
         ...(later.carry ?? []),
         ...(block.carry ?? []),
