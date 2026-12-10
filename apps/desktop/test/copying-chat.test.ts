@@ -436,3 +436,267 @@ test('Copy at the end of a turn says what ⌥ does only while the pointer is on 
   expect(keysOf('⌥⌘K', false)).toBe('Alt+Ctrl+K')
   expect(keysOf('⌥', true)).toBe('⌥')
 })
+
+// From the re-review of 3774bfe: addresses that keep their %-codes, the edges of parts that say their own words, a drag
+// from the chat into the card of a question, and letters of an address that do not show.
+
+const ENCODED = 'https://my.wikipedia.org/wiki/%E1%80%99%E1%80%BC%E1%80%94%E1%80%BA%E1%80%99%E1%80%AC'
+
+test('an address written with its %-codes, or with letters Markdown %-codes, is copied once, as written', () => {
+  const said = drawn(`Read ${ENCODED} first.`)
+  expect(all(said).plain).toBe(`Read ${ENCODED} first.`)
+  const address = find(said, 'https://')
+  const only = document.createRange()
+  only.setStart(address.node, address.at)
+  only.setEnd(address.node, address.at + ENCODED.length)
+  expect(copiedOf(only)?.plain).toBe(ENCODED)
+  for (const written of [
+    'https://example.com/caf%C3%A9',
+    'https://example.com/api?filter[status]=open',
+    'https://fonts.googleapis.com/css?family=Roboto|Open+Sans',
+    'https://example.com/{id}',
+    'https://example.com/a^b',
+  ])
+    expect(all(drawn(`Open ${written} now.`)).plain).toBe(`Open ${written} now.`)
+  // In a message of the user too.
+  const bubble = chatElement([
+    { type: 'user', key: 'u1', text: `ဒီ link ကိုကြည့်ပါ ${ENCODED}`, about: null, at: Date.now() - 7_200_000 },
+  ]).querySelector('p') as Element
+  const range = document.createRange()
+  range.selectNodeContents(bubble)
+  expect(copiedOf(range)?.plain).toBe(`ဒီ link ကိုကြည့်ပါ ${ENCODED}`)
+})
+
+test('the address after the words of a link keeps the codes of letters that do not show or turn the words around', () => {
+  expect(all(drawn('[invoice](https://files.example/%E2%80%AEfdp.exe)')).plain).toBe(
+    'invoice (https://files.example/%E2%80%AEfdp.exe)',
+  )
+  expect(all(drawn('[report](https://example.com/my%C2%A0report.pdf)')).plain).toBe(
+    'report (https://example.com/my%C2%A0report.pdf)',
+  )
+  expect(all(drawn('[x](https://example.com/a%E2%80%A8b%E2%80%8Bc)')).plain).toBe(
+    'x (https://example.com/a%E2%80%A8b%E2%80%8Bc)',
+  )
+  // Burmese letters and their marks show.
+  expect(all(drawn('[ဝီကီ](https://my.wikipedia.org/wiki/မြန်မာ)')).plain).toBe('ဝီကီ (https://my.wikipedia.org/wiki/မြန်မာ)')
+})
+
+/** A chat as `Conversation` draws it, in the page. */
+function chatElement(blocks: Block[]): Element {
+  document.body.innerHTML = renderToStaticMarkup(
+    createElement(Conversation, {
+      blocks,
+      nameOf: () => ({ name: 'Claude A', account: null }),
+      turn: null,
+      folder: null,
+      onContinue: null,
+    }),
+  )
+  return document.body.firstElementChild as Element
+}
+
+/** The texts of an element, in order. */
+function textsOf(root: Node): Text[] {
+  const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT)
+  const out: Text[] = []
+  for (let node = walker.nextNode(); node; node = walker.nextNode()) out.push(node as Text)
+  return out
+}
+
+/** From the start of `from` to the very first position of an element, like a triple click on what is before it. */
+function toStartOf(root: Element, from: string, element: Element): Range {
+  const start = find(root, from)
+  const range = document.createRange()
+  range.setStart(start.node, start.at)
+  range.setEnd(textsOf(element)[0] as Text, 0)
+  return range
+}
+
+test('a part that says its own words says them only when some of its words are selected, not when only its edge is', () => {
+  const now = Date.now()
+  const answers = chatElement([
+    { type: 'answer', key: 'q1', decisionId: 'd1', question: 'Which colour?', answer: 'Blue', at: now - 60_000 },
+    { type: 'answer', key: 'q2', decisionId: 'd2', question: 'Which size?', answer: 'Large', at: now - 60_000 },
+  ])
+  const rows = answers.querySelectorAll('[data-copy-text]')
+  // Like a triple click on the answer of the first row.
+  expect(copiedOf(toStartOf(answers, 'Blue', rows[1] as Element))?.plain).toBe('1. Which colour?\nBlue')
+  // From the end of the first row into the second.
+  const blue = find(answers, 'Blue')
+  const size = find(answers, 'Which size')
+  const back = document.createRange()
+  back.setStart(blue.node, blue.at + 'Blue'.length)
+  back.setEnd(size.node, size.at + 'Which size'.length)
+  expect(copiedOf(back)?.plain).toBe('2. Which size?\nLarge')
+  // An answer up to the start of a message with a folder, or a file.
+  const messages = chatElement([
+    { type: 'text', key: 'x1', text: 'Here is the plan.' },
+    {
+      type: 'user',
+      key: 'u1',
+      text: 'Look at it',
+      about: null,
+      at: now - 7_200_000,
+      folders: [{ path: '/Users/me/shop', name: 'shop', files: 3, bytes: 100, more: false, entries: [] }],
+    },
+    { type: 'text', key: 'x2', text: 'Sure, reading it.' },
+    {
+      type: 'user',
+      key: 'u2',
+      text: 'And this one',
+      about: null,
+      at: now - 3_600_000,
+      attachments: [{ id: 'f1', name: 'contract.pdf', mediaType: 'application/pdf', size: 1000 }],
+    } as Block,
+  ])
+  const folder = messages.querySelector('[data-copy-text="/Users/me/shop"]') as Element
+  const up = copiedOf(toStartOf(messages, 'Here', folder))
+  expect(up?.plain).toBe('Here is the plan.')
+  expect(up?.html).toBe('<meta charset="utf-8">Here is the plan.')
+  const file = messages.querySelector('[data-copy-text="contract.pdf"]') as Element
+  expect(copiedOf(toStartOf(messages, 'Sure', file))?.plain).toBe('Sure, reading it.')
+  // From the end of the words of the folder card into the bubble under it.
+  const last = textsOf(folder).at(-1) as Text
+  const look = find(messages, 'Look at it')
+  const into = document.createRange()
+  into.setStart(last, last.data.length)
+  into.setEnd(look.node, look.at + 4)
+  expect(copiedOf(into)?.plain).toBe('Look')
+  // A line of a main chat up to the start of an answered line.
+  const at = new Date('2026-12-10T14:15:00').getTime()
+  const main = chatElement([
+    {
+      type: 'member',
+      key: 'm1',
+      line: { at, member: 3, title: 'Login page', kind: 'said', text: 'The login page works.' },
+    },
+    {
+      type: 'member',
+      key: 'm2',
+      line: { at, member: 3, title: 'Login page', kind: 'answered', question: 'Merge it?', answer: 'Yes' },
+    },
+  ] as Block[])
+  const answered = main.querySelector('[data-copy-text]') as Element
+  expect(copiedOf(toStartOf(main, 'The login', answered))?.plain).toBe('The login page works.')
+})
+
+test('a drag over the options of a question gives points', () => {
+  document.body.innerHTML = renderToStaticMarkup(
+    createElement(DecisionCard, {
+      decision: {
+        ...DECISION,
+        category: 'question',
+        title: 'Which colour should the button be?',
+        detail: 'The design shows both.',
+        options: [
+          { label: 'Blue like the links', description: 'like the links' },
+          { label: 'Ember', description: null },
+          { label: 'Grey', description: null },
+        ],
+      } as unknown as Parameters<typeof DecisionCard>[0]['decision'],
+      account: 'Claude A',
+      task: 'Login page',
+      position: 1,
+      count: 1,
+      onMove: () => {},
+      onAnswer: async () => true,
+      folded: false,
+      onFold: () => {},
+    }),
+  )
+  const card = document.body.firstElementChild as Element
+  const blue = find(card, 'Blue')
+  const grey = find(card, 'Grey')
+  const range = document.createRange()
+  range.setStart(blue.node, 0)
+  range.setEnd(grey.node, 4)
+  const copied = copiedOf(range)
+  expect(copied?.plain).toBe('- Blue like the links\n- Ember\n- Grey')
+  expect(copied?.html).toBe('<meta charset="utf-8"><ul><li>Blue like the links</li><li>Ember</li><li>Grey</li></ul>')
+})
+
+test('a drag from the chat into the card of a question under it copies both, and nothing of the composer', async () => {
+  // As TaskView draws them: the chat in its scroller; in the dock under it Latest, the card and the composer.
+  const holder = document.createElement('div')
+  document.body.append(holder)
+  const root = createRoot(holder)
+  await act(async () =>
+    root.render(
+      createElement(
+        'div',
+        null,
+        createElement(
+          'div',
+          { id: 'scroll' },
+          createElement(Conversation, {
+            blocks: [{ type: 'text', key: 'x1', text: 'I need one answer before I go on.' }],
+            nameOf: () => ({ name: 'Claude A', account: null }),
+            turn: null,
+            folder: null,
+            onContinue: null,
+          }),
+        ),
+        createElement(
+          'div',
+          { id: 'dock' },
+          createElement('button', { type: 'button' }, 'Latest'),
+          createElement(DecisionCard, {
+            decision: {
+              ...DECISION,
+              category: 'question',
+              title: 'Which colour should the button be?',
+              detail: null,
+              options: [
+                { label: 'Blue', description: null },
+                { label: 'Ember', description: null },
+              ],
+            } as unknown as Parameters<typeof DecisionCard>[0]['decision'],
+            account: 'Claude A',
+            task: 'Login page',
+            position: 1,
+            count: 1,
+            onMove: () => {},
+            onAnswer: async () => true,
+            folded: false,
+            onFold: () => {},
+          }),
+          createElement('div', { contentEditable: true, suppressContentEditableWarning: true }, 'a draft of mine'),
+        ),
+      ),
+    ),
+  )
+  const copy = async (range: Range) => {
+    document.getSelection()?.removeAllRanges()
+    document.getSelection()?.addRange(range)
+    const data = new Map<string, string>()
+    const event = new Event('copy', { bubbles: true, cancelable: true })
+    Object.defineProperty(event, 'clipboardData', {
+      value: { setData: (type: string, value: string) => data.set(type, value) },
+    })
+    // Chromium fires copy at where the selection starts.
+    const start = range.startContainer
+    await act(() => {
+      ;(start.nodeType === 3 ? start.parentElement : (start as Element))?.dispatchEvent(event)
+    })
+    return { handled: event.defaultPrevented, plain: data.get('text/plain') }
+  }
+  const start = find(holder, 'I need')
+  const title = find(holder, 'Which colour')
+  const toQuestion = document.createRange()
+  toQuestion.setStart(start.node, 0)
+  toQuestion.setEnd(title.node, title.node.data.length)
+  expect(await copy(toQuestion)).toEqual({
+    handled: true,
+    plain: 'I need one answer before I go on.\n\nWhich colour should the button be?',
+  })
+  // Past the card into the composer: all of the card, none of the draft.
+  const draft = find(holder, 'a draft')
+  const past = document.createRange()
+  past.setStart(start.node, 0)
+  past.setEnd(draft.node, 7)
+  expect(await copy(past)).toEqual({
+    handled: true,
+    plain: 'I need one answer before I go on.\n\nWhich colour should the button be?\n\n- Blue\n- Ember',
+  })
+  await act(async () => root.unmount())
+})

@@ -59,10 +59,18 @@ const NONE: ChipPlaces = { fromOf: () => null, home: null }
 /** Marked by the parts of the chat that are no words of a message, like Copy, a time or a summary of steps. */
 export const SKIP = 'skip'
 
+/**
+ * Marks a part of the page whose words a copy reads, like the chat and the card of a question under it: a selection that
+ * runs from one into another reads both, and nothing between them, like the composer.
+ */
+export const AREA = 'data-copy-area'
+
 const TEXT = 3
 const ELEMENT = 1
 /** `NodeFilter.SHOW_TEXT`, for a walk over the texts of an element. */
 const SHOW_TEXT = 4
+/** `Node.DOCUMENT_POSITION_FOLLOWING`. */
+const FOLLOWING = 4
 
 /** Elements whose words are not what they show, or nothing to copy. */
 const NEVER = new Set(['SCRIPT', 'STYLE', 'TEMPLATE', 'NOSCRIPT', 'SVG', 'CANVAS', 'IFRAME', 'TEXTAREA', 'SELECT'])
@@ -82,13 +90,16 @@ const BLOCKS = new Set(['block', 'flex', 'grid', 'list-item', 'table', 'flow-roo
  * browser would not copy the same way, like a selection in a part of the chat that is no message.
  */
 export function copiedOf(range: Range, places: ChipPlaces = NONE): Copied | null {
-  if (range.collapsed) return null
+  const blocks = blocksOfRange(range)
+  return blocks.length > 0 ? copiedOfBlocks(blocks, places) : null
+}
+
+/** The blocks of a selection, from the element that holds all of it. */
+function blocksOfRange(range: Range): Block[] {
+  if (range.collapsed) return []
   const reader = new Reader(range)
   const root = reader.rootOf(range.commonAncestorContainer)
-  if (!root) return null
-  const blocks = reader.blocksOfRoot(root)
-  if (blocks.length === 0) return null
-  return copiedOfBlocks(blocks, places)
+  return root ? reader.blocksOfRoot(root) : []
 }
 
 /** The blocks of the whole of an element, like an answer for Copy at the end of its turn. */
@@ -116,8 +127,10 @@ export function copiedOfBlocks(blocks: Block[], places: ChipPlaces = NONE): Copi
 
 /**
  * Puts the selection in `container` on the clipboard of a copy event as ready words and clean HTML, instead of what the
- * browser would put there. Leaves the copy to the browser in a field, outside `container`, and in parts of the chat that
- * are no message. Whether it did.
+ * browser would put there. A selection that runs out of it reads the other copy areas it reaches too, like the card of a
+ * question under the chat, and nothing else, like the composer. Leaves the copy to the browser in a field, for a
+ * selection that neither starts nor ends in `container`, like after ⌘A, and in parts of the chat that are no message.
+ * Whether it did.
  */
 export function copySelection(event: ClipboardEvent, container: Element, places: ChipPlaces = NONE): boolean {
   const data = event.clipboardData
@@ -127,10 +140,11 @@ export function copySelection(event: ClipboardEvent, container: Element, places:
   if (field?.closest('input, textarea, [contenteditable]:not([contenteditable="false"])')) return false
   const selection = container.ownerDocument.getSelection()
   if (!selection || selection.rangeCount === 0 || selection.isCollapsed) return false
-  const range = withinOf(selection.getRangeAt(0), container)
-  if (!range) return false
-  const copied = copiedOf(range, places)
-  if (!copied) return false
+  const range = selection.getRangeAt(0)
+  if (!container.contains(range.startContainer) && !container.contains(range.endContainer)) return false
+  const blocks = areasOf(range, container).flatMap((area) => blocksOfRange(partIn(range, area)))
+  if (blocks.length === 0) return false
+  const copied = copiedOfBlocks(blocks, places)
   event.preventDefault()
   data.setData('text/plain', copied.plain)
   data.setData('text/html', copied.html)
@@ -138,19 +152,30 @@ export function copySelection(event: ClipboardEvent, container: Element, places:
   return true
 }
 
-/**
- * The part of a selection in `container`. One that runs out of it, like a drag past the last answer into the composer, is
- * cut at its edge. `null` when it does not start or end in it, like after ⌘A, which the browser copies as before.
- */
-function withinOf(range: Range, container: Element): Range | null {
-  const start = container.contains(range.startContainer)
-  const end = container.contains(range.endContainer)
-  if (start && end) return range
-  if (!start && !end) return null
-  const within = range.cloneRange()
-  if (start) within.setEnd(container, container.childNodes.length)
-  else within.setStart(container, 0)
-  return within
+/** `container` and the other copy areas that a selection reaches, in the order of the page; one inside another is read with it. */
+function areasOf(range: Range, container: Element): Element[] {
+  const reached = [...container.ownerDocument.querySelectorAll(`[${AREA}]`)].filter((area) => touches(range, area))
+  const areas = reached.includes(container)
+    ? reached
+    : [...reached, container].sort((one, other) => (one.compareDocumentPosition(other) & FOLLOWING ? -1 : 1))
+  return areas.filter((area) => !areas.some((other) => other !== area && other.contains(area)))
+}
+
+/** The part of a selection in an element that it reaches, cut at the edges of the element. */
+function partIn(range: Range, element: Element): Range {
+  const part = range.cloneRange()
+  if (!element.contains(range.startContainer)) part.setStart(element, 0)
+  if (!element.contains(range.endContainer)) part.setEnd(element, element.childNodes.length)
+  return part
+}
+
+/** Whether a node is in a selection, also in part. */
+function touches(range: Range, node: Node): boolean {
+  try {
+    return range.intersectsNode(node)
+  } catch {
+    return false
+  }
 }
 
 /** Reads the selected part of the page into blocks, from the elements as the window shows them. */
@@ -182,7 +207,11 @@ class Reader {
   blocksOfRoot(root: Element): Block[] {
     // A part that says its words itself, like a line of a main chat, says them also for a selection inside it.
     const said = root.getAttribute('data-copy-text')
-    if (said !== null) return said ? [{ kind: 'paragraph', words: [{ kind: 'text', text: said }] }] : []
+    if (said !== null) {
+      return said && this.#hasSelectedWords(root) ? [{ kind: 'paragraph', words: [{ kind: 'text', text: said }] }] : []
+    }
+    // Parts side by side, like the options of a question, as points.
+    if (root.getAttribute('data-copy') === 'list') return present(this.#points(root))
     const tag = root.tagName
     if (tag === 'LI') {
       // Words of one point come as they are. With more of it, like its points under it, it keeps its own sign.
@@ -238,7 +267,8 @@ class Reader {
     const tag = element.tagName
     const said = element.getAttribute('data-copy-text')
     if (said !== null) {
-      if (said) out.push({ kind: 'paragraph', words: [{ kind: 'text', text: said }] })
+      if (said && this.#hasSelectedWords(element))
+        out.push({ kind: 'paragraph', words: [{ kind: 'text', text: said }] })
       return
     }
     if (/^H[1-6]$/.test(tag)) {
@@ -347,6 +377,18 @@ class Reader {
     return cell.contains(range.startContainer) && hasLetters(cell.textContent ?? '')
   }
 
+  /**
+   * Whether some words or a picture of an element are selected, not only its edge, like a selection that ends at the
+   * start of a card or begins after its last letter.
+   */
+  #hasSelectedWords(element: Element): boolean {
+    const walker = element.ownerDocument.createTreeWalker(element, SHOW_TEXT)
+    for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+      if (this.#touches(node) && hasLetters(this.#sliceOf(node as Text))) return true
+    }
+    return [...element.querySelectorAll('img')].some((picture) => this.#touches(picture))
+  }
+
   /** Whether all the words of an element are selected, like all of a link. A picture alone counts as whole. */
   #isWhole(element: Element): boolean {
     const walker = element.ownerDocument.createTreeWalker(element, SHOW_TEXT)
@@ -378,7 +420,7 @@ class Reader {
     const tag = element.tagName
     const said = element.getAttribute('data-copy-text')
     if (said !== null) {
-      words.text(said, 'pre')
+      if (this.#hasSelectedWords(element)) words.text(said, 'pre')
       return
     }
     const chip = element.getAttribute('data-chip')
@@ -413,11 +455,7 @@ class Reader {
 
   /** Whether a node is in the selection, also in part. */
   #touches(node: Node): boolean {
-    try {
-      return this.#range.intersectsNode(node)
-    } catch {
-      return false
-    }
+    return touches(this.#range, node)
   }
 
   /** The selected letters of a text. */
@@ -620,21 +658,36 @@ function parsed(json: string): unknown {
  * like `www.example.com` or a mail address.
  */
 function linkText(href: string, text: string): string {
-  const address = readable(href)
-  const bare = (value: string) => value.replace(/^(?:https?:\/\/|mailto:)/i, '').replace(/\/$/, '')
-  if (!text) return address
-  if (text === address || bare(text) === bare(address)) return text
-  return `${text} (${address})`
+  // Whether the text is the address: also when one of them has %-codes and the other the letters, like Markdown makes of
+  // `မြန်မာ` or `filter[status]`, and the other way round, like an address copied from the bar of a browser.
+  const bare = (value: string) =>
+    uriOf(value)
+      .replace(/^(?:https?:\/\/|mailto:)/i, '')
+      .replace(/\/$/, '')
+  if (!text) return readable(href)
+  if (bare(text) === bare(href)) return text
+  return `${text} (${readable(href)})`
+}
+
+/** An address with the %-codes read back that `encodeURI` would make, as the chat compares them (`decoded` of Markdown). */
+function uriOf(value: string): string {
+  try {
+    return decodeURI(value)
+  } catch {
+    return value
+  }
 }
 
 /**
  * An address with its letters, like Burmese, instead of the %-codes of UTF-8 that Markdown puts in for them. Other
- * %-codes, like `%20` or `%2F`, mean something in an address and stay.
+ * %-codes, like `%20` or `%2F`, mean something in an address and stay, and so do letters that do not show or that turn
+ * the words around, like U+202E, which could make `fdp.exe` look like `exe.pdf`.
  */
 function readable(href: string): string {
   return href.replace(/(?:%[89a-f][0-9a-f])+/gi, (codes) => {
     try {
-      return decodeURIComponent(codes)
+      const letters = decodeURIComponent(codes)
+      return /[\p{C}\p{Z}]/u.test(letters) ? codes : letters
     } catch {
       return codes
     }

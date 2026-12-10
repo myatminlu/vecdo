@@ -184,6 +184,8 @@ export function Conversation({
       <div
         ref={root}
         className={styles.conversation}
+        // A copy area: a selection from here into the card of a question under the chat reads both.
+        data-copy-area
         onCopy={(event) => copySelection(event.nativeEvent, event.currentTarget, CHIP_PLACES)}
       >
         {shown.map((block) => {

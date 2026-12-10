@@ -351,6 +351,8 @@ function Card({
     <section
       className={folded ? styles.cardFolded : styles.card}
       aria-label={decision.title}
+      // A copy area, read together with the chat above it when a selection runs from one into the other.
+      data-copy-area
       onCopy={(event) => copySelection(event.nativeEvent, event.currentTarget)}
       onFocus={() => {
         focusInside.current = true

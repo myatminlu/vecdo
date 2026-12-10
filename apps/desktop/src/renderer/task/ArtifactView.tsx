@@ -66,7 +66,11 @@ export function ArtifactView({
         <iframe className={styles.frame} title={title} sandbox="allow-scripts" {...frame} />
       )}
       {page?.kind === 'markdown' && (
-        <div className={styles.document} onCopy={(event) => copySelection(event.nativeEvent, event.currentTarget)}>
+        <div
+          className={styles.document}
+          data-copy-area
+          onCopy={(event) => copySelection(event.nativeEvent, event.currentTarget)}
+        >
           <Markdown text={page.text} />
         </div>
       )}
