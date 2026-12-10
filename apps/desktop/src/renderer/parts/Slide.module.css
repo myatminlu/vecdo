@@ -45,6 +45,16 @@
   transform: none;
 }
 
+/*
+ * Over the whole row it is in, like the tool panel over the chat: the row is its place (`position: relative`), and the
+ * slide keeps its room there, since what lies outside the box of the slide is not cut by it.
+ */
+.slide[data-whole] .inside {
+  position: absolute;
+  inset: 0;
+  z-index: 3;
+}
+
 /* The inside takes the whole height, like the panel it holds. */
 .inside > * {
   flex: 1;

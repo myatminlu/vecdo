@@ -1,6 +1,8 @@
+import { execFile } from 'node:child_process'
 import { existsSync } from 'node:fs'
 import { homedir, userInfo } from 'node:os'
 import { basename } from 'node:path'
+import { promisify } from 'node:util'
 import { type Params, RequestError } from '@vecdo/protocol'
 import { type IPty, spawn } from 'node-pty'
 import { cleanEnv } from './agent-process.ts'
@@ -106,6 +108,19 @@ export class Terminals {
     terminal.pty.kill()
   }
 
+  /**
+   * What runs in a terminal now, which closing it would stop, like `node` for `pnpm dev`: the programs in front of its
+   * shell, also the rest of a pipe whose first program has ended, like `cat data.csv | python import.py`, else a job
+   * stopped with Ctrl+Z. `null` while the shell waits for a command. Jobs started with `&` are not told: shells keep
+   * helpers in the background too, like those of a prompt, and from outside they look the same. `null` on Windows, whose
+   * terminals do not say.
+   */
+  async running(id: string): Promise<string | null> {
+    const terminal = this.#open.get(id)
+    if (!terminal || terminal.closing || isWindows) return null
+    return runningIn(terminal.pty.pid, await processTable())
+  }
+
   /** Ends the shells of a task, before its folder goes. Waits until they have ended. */
   async closeTask(workspaceId: string): Promise<void> {
     const ofTask = [...this.#open].filter(([, terminal]) => terminal.workspaceId === workspaceId)
@@ -187,6 +202,71 @@ export class Terminals {
       terminal.pty.resume()
     }, CATCH_UP_MS)
   }
+}
+
+const execFileAsync = promisify(execFile)
+
+/** A process as `ps` of macOS and Linux tells it. */
+export interface ProcessRow {
+  pid: number
+  ppid: number
+  /** Its group. */
+  pgid: number
+  /** The group in front of its terminal. */
+  tpgid: number
+  /** Like `S`, `R+` or `T` for stopped. */
+  stat: string
+  /** Its program, a name or a path. */
+  comm: string
+}
+
+/** Every process, from `ps`; none when it cannot say. */
+async function processTable(): Promise<ProcessRow[]> {
+  try {
+    const fields = ['pid=', 'ppid=', 'pgid=', 'tpgid=', 'stat=', 'comm=']
+    const { stdout } = await execFileAsync('ps', ['-A', '-o', fields.join(',')], { timeout: 2_000, maxBuffer: 8 << 20 })
+    return stdout.split('\n').flatMap((line) => {
+      const found = /^\s*(\d+)\s+(\d+)\s+(\d+)\s+(-?\d+)\s+(\S+)\s+(.+?)\s*$/.exec(line)
+      if (!found) return []
+      const [, pid, ppid, pgid, tpgid, stat = '', comm = ''] = found
+      return [{ pid: Number(pid), ppid: Number(ppid), pgid: Number(pgid), tpgid: Number(tpgid), stat, comm }]
+    })
+  } catch {
+    return []
+  }
+}
+
+/**
+ * What runs in the terminal of the shell `shell`, from the processes `rows`: the last program of the group in front of
+ * the terminal when that is not the shell's own, else the last job of the shell stopped with Ctrl+Z. Programs that the
+ * shell started come first, like `pnpm` (its `node`) before the `esbuild` that `pnpm dev` starts in turn, and the last
+ * of a pipe. `null` when the shell waits for a command.
+ */
+export function runningIn(shell: number, rows: readonly ProcessRow[]): string | null {
+  const own = rows.find(({ pid }) => pid === shell)
+  if (!own) return null
+  const name = (row: ProcessRow | undefined) => (row ? basename(row.comm).replace(/^-/, '') || null : null)
+  /** The last of `found` that the shell started itself, else the last of them. */
+  const first = (found: ProcessRow[]) => {
+    const started = found.filter(({ ppid }) => ppid === shell)
+    return name((started.length > 0 ? started : found).at(-1))
+  }
+  if (own.tpgid > 0 && own.tpgid !== own.pgid) {
+    const ahead = rows.filter(({ pgid, pid }) => pgid === own.tpgid && pid !== shell)
+    if (ahead.length > 0) return first(ahead)
+  }
+  const parents = new Map(rows.map(({ pid, ppid }) => [pid, ppid]))
+  /** Whether a process descends from the shell, so that it is one of its jobs and not of another terminal. */
+  const fromShell = (pid: number) => {
+    let at = parents.get(pid)
+    for (let depth = 0; at !== undefined && at > 1 && depth < 64; depth++) {
+      if (at === shell) return true
+      at = parents.get(at)
+    }
+    return false
+  }
+  const stopped = rows.filter(({ pid, stat }) => pid !== shell && stat.startsWith('T') && fromShell(pid))
+  return stopped.length > 0 ? first(stopped) : null
 }
 
 /** The end of the output, from the beginning of a line, so that it does not start in the middle of a sequence. */

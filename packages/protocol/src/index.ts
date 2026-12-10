@@ -1232,8 +1232,17 @@ export const BranchSyncResult = BranchList.extend({
 })
 export type BranchSyncResult = z.infer<typeof BranchSyncResult>
 
-/** How far the main branch has gone on without a folder of a task: commits of it that the task does not have yet. */
-export const Behind = z.object({ branch: z.string(), commits: z.int().nonnegative() })
+/**
+ * How far the main branch has gone on without a folder of a task: commits of it that the task does not have yet. `titles`:
+ * what came to main meanwhile, the newest first and at most 10, one for each commit along main, a merge of a pull request
+ * by the title of the pull request; `more` of them are not listed. Both are missing from engines of before.
+ */
+export const Behind = z.object({
+  branch: z.string(),
+  commits: z.int().nonnegative(),
+  titles: z.array(z.string()).optional(),
+  more: z.int().nonnegative().optional(),
+})
 export type Behind = z.infer<typeof Behind>
 
 /**
@@ -2417,6 +2426,12 @@ export const methods = {
    * Closing one that has ended does nothing.
    */
   'terminal.close': { params: z.object({ id: Id }), result: z.object({}) },
+  /**
+   * What runs in a terminal now, before the user closes it with other tabs: the name of the program in front of its
+   * shell, like `node` for `pnpm dev` or `vim`. `null` while the shell waits for a command, for a terminal that is not
+   * open, and on Windows, whose terminals do not say. Older engines do not know it.
+   */
+  'terminal.running': { params: z.object({ id: Id }), result: z.object({ command: z.string().nullable() }) },
   /**
    * Puts what a task of a folder without git has changed into the folder: only the files it changed. A file that was
    * changed in the folder too is a conflict, and nothing is written while one is open: `keep` says for each which version
