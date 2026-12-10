@@ -143,7 +143,7 @@ export function DeliveredList({
                 {(facts || isGone) && (
                   <span className={styles.facts}>
                     {facts}
-                    {isGone && <span className={styles.gone}>{facts ? ' · ' : ''}no longer where it was</span>}
+                    {isGone && <span className={styles.gone}>{facts ? ' · ' : ''}not where Vecdo can show it</span>}
                   </span>
                 )}
               </span>

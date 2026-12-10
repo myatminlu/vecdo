@@ -3,6 +3,7 @@ import { basename } from 'node:path'
 import { type Delivered, MOST_DELIVERED, type Named, namedIn, RequestError, type Turn } from '@vecdo/protocol'
 import type { Attachments } from './attachments.ts'
 import type { Context } from './context.ts'
+import { kindOf, wholePath } from './locate.ts'
 import { lastWords, type Store } from './store.ts'
 import type { Workspaces } from './workspaces.ts'
 
@@ -39,12 +40,12 @@ export class Delivery {
     try {
       const events = this.#store.readTurn(turn.id)
       const { workspaceId } = this.#store.getChat(turn.chatId)
-      const { projectId } = this.#store.getWorkspace(workspaceId)
+      const { projectId, path: folder } = this.#store.getWorkspace(workspaceId)
       const shown = shownIn(events)
       const named = namedIn(lastWords(events) ?? '')
       const kept = named && named.items.length > 0 ? this.#store.keptOf(turn.chatId) : []
       const looked = await Promise.all(
-        (named?.items ?? []).map((item) => this.#lookAt(item, { workspaceId, projectId, shown, kept })),
+        (named?.items ?? []).map((item) => this.#lookAt(item, { workspaceId, projectId, folder, shown, kept })),
       )
       const found = looked.filter((item) => item.kind !== 'missing')
       // The agent decides what it hands over: a list that it left empty stays empty. Without the part, like in a chat
@@ -66,7 +67,14 @@ export class Delivery {
    */
   async #lookAt(
     named: Named,
-    known: { workspaceId: string; projectId: string; shown: Delivered[]; kept: ReturnType<Store['keptOf']> },
+    known: {
+      workspaceId: string
+      projectId: string
+      /** The folder of the task, from where a path of the agent counts. */
+      folder: string
+      shown: Delivered[]
+      kept: ReturnType<Store['keptOf']>
+    },
   ): Promise<Delivered> {
     const title = named.title
     if (named.kind === 'link') {
@@ -80,7 +88,9 @@ export class Delivery {
         : { kind: 'missing', named: named.name, title }
     }
     const missing: Delivered = { kind: 'missing', named: named.path, title }
-    const [located] = await this.#workspaces.locate(known.workspaceId, [named.path]).catch(() => [null])
+    const [found] = await this.#workspaces.locate(known.workspaceId, [named.path]).catch(() => [null])
+    // Outside the folders whose files links show, like on another disk, it is still there, and the chat can keep it.
+    const located = found ?? elsewhere(named.path, known.folder)
     if (!located) return missing
     if (located.kind === 'folder') return { kind: 'folder', from: located.disk, title }
     // The copy that the chat has of this file, when it has not changed since: like one that the agent showed in this
@@ -102,6 +112,13 @@ export class Delivery {
         : missing
     }
   }
+}
+
+/** A file or folder of this computer by its path as the agent wrote it, `null` when nothing is there. */
+function elsewhere(written: string, folder: string): { kind: 'file' | 'folder'; disk: string } | null {
+  const disk = wholePath(written, folder)
+  const kind = disk ? kindOf(disk) : null
+  return disk && kind ? { kind, disk } : null
 }
 
 /** What a turn showed the user so far: its files, and its pages as they were shown last. */

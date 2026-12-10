@@ -248,6 +248,34 @@ test('the same thing is listed once, what is no address is not a link, and a lis
   expect(found.at(-1)).toEqual({ kind: 'link', url: 'https://example.com/16', title: null })
 })
 
+test('a file outside the folders whose files links show, like on another disk, is still handed over', async () => {
+  const folder = temporaryFolder()
+  writeFileSync(join(folder, 'here.txt'), 'made')
+  mkdirSync(join(folder, 'elsewhere'))
+  const stored: TurnEvent[] = []
+  const delivery = new Delivery({
+    store: {
+      readTurn: () => [says(status(['here.txt', 'elsewhere', 'gone.txt']))],
+      keptOf: () => [],
+      getChat: () => ({ workspaceId: 'w1' }),
+      getWorkspace: () => ({ projectId: 'p1', path: folder }),
+      append: (_turn: Turn, event: TurnEvent) => void stored.push(event),
+    } as unknown as Store,
+    attachments: new Attachments(join(temporaryFolder(), 'attachments')),
+    // The engine finds nothing for links there, but both are on this computer.
+    workspaces: { locate: async (_id, paths) => paths.map(() => null) },
+    context: { listArtifacts: () => [] },
+  })
+  await delivery.note({ id: 't1', chatId: 'c1' } as Turn)
+  expect(stored.at(-1)).toMatchObject({
+    items: [
+      { kind: 'file', file: { name: 'here.txt', size: 4 }, from: join(folder, 'here.txt') },
+      { kind: 'folder', from: join(folder, 'elsewhere') },
+      { kind: 'missing', named: 'gone.txt' },
+    ],
+  })
+})
+
 test('a page that was never shown is not there, and the pages of the turn come as they were shown last', async () => {
   const shown: TurnEvent[] = [
     { type: 'artifact', name: 'plan', title: 'Plan', kind: 'html' },

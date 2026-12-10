@@ -190,7 +190,7 @@ End every final answer with where the task stands, as a block that Vecdo shows a
   "decide": { "title": "Your decision", "items": ["what only the user can decide or do"] },
   "know": { "title": "Good to know", "items": [] },
   "other": { "title": "Other", "items": [] },
-  "deliver": { "title": "Files and links", "items": [{ "file": "docs/guide.pdf", "title": "what it is" }, { "link": "https://github.com/acme/shop/pull/31", "title": "what it is" }] }
+  "deliver": { "title": "Files and links", "items": [] }
 }
 \`\`\`
 Write the titles and the points in the language the user writes in; the titles above are only the English ones. Sort each point into the kind it is:
