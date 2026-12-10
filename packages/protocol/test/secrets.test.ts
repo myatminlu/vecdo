@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'vitest'
-import { ChatMasker, hideInChat, isSignIn, type Keep, type Place } from '../src/chat-secrets.ts'
+import { ChatMasker, hideInChat, isSignIn, type Keep, type WordsPlace as Place } from '../src/secrets.ts'
 
 // Made of parts, so that no key of a known format is in the repository as it is.
 const GITHUB = `ghp_${'A1b2C3d4'.repeat(5)}`
@@ -25,6 +25,9 @@ function store() {
 }
 
 const prose: Place = { fence: null }
+
+/** Words as base64url, like in a JSON web token. */
+const base64url = (words: string) => btoa(words).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '')
 
 /** The words hidden as they stream in, in pieces of `size`, and every piece that was shown on the way. */
 function streamed(text: string, size: number) {
@@ -114,9 +117,9 @@ describe('what is hidden and kept', () => {
       'token: [hidden sign-in] and [hidden sign-in]',
     )
     expect(kept).toEqual([])
-    const claims = Buffer.from(JSON.stringify({ iss: 'https://auth.openai.com' })).toString('base64url')
+    const claims = base64url(JSON.stringify({ iss: 'https://auth.openai.com' }))
     expect(isSignIn(`eyJhbGciOiJSUzI1NiJ9.${claims}.c2lnbmF0dXJlLXRoYXQtaXMtbG9uZw`)).toBe(true)
-    const other = Buffer.from(JSON.stringify({ iss: 'https://example.com' })).toString('base64url')
+    const other = base64url(JSON.stringify({ iss: 'https://example.com' }))
     expect(isSignIn(`eyJhbGciOiJSUzI1NiJ9.${other}.c2lnbmF0dXJlLXRoYXQtaXMtbG9uZw`)).toBe(false)
   })
 

@@ -3,12 +3,15 @@ import { createWriteStream, rmSync } from 'node:fs'
 import { basename, join } from 'node:path'
 import {
   type Account,
+  ChatMasker,
   type Check,
   type CiCommand,
   CONTINUE,
   dollars,
   FAMILY_NAMES,
   type Family,
+  hideInChat,
+  type Keep,
   type LocalCi,
   loginChanged,
   type MergeStep,
@@ -21,10 +24,10 @@ import {
   type TextChip,
   type Turn,
   type TurnEvent,
+  type WordsPlace,
 } from '@vecdo/protocol'
 import type { AgentAdapter, AgentRun, Permission, Question, TurnInput } from './adapter.ts'
 import { type Attachments, type Kept, textChips } from './attachments.ts'
-import { ChatMasker, hideInChat, type Keep, type Place as WordsPlace } from './chat-secrets.ts'
 import {
   type CheckResult,
   detectChecks,

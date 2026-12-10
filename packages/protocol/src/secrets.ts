@@ -5,7 +5,27 @@
 // hashes of lockfiles, base64 of images, links without a password and code that only names a variable stay as they are.
 // No pattern may start again inside a long word, which would take time that grows with the square of its length.
 
-import { KEY_SHAPES } from './masking.ts'
+/**
+ * Keys and tokens with a known format, hidden as a whole wherever they appear, each with a name for what it is. The chat
+ * uses them too.
+ */
+export const KEY_SHAPES: { find: RegExp; name: string }[] = [
+  { find: /-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z ]*PRIVATE KEY-----/g, name: 'private-key' },
+  { find: /\bsk-ant-[A-Za-z0-9_-]{20,512}/g, name: 'anthropic-key' },
+  { find: /\bsk-(?:proj-)?[A-Za-z0-9_-]{20,512}/g, name: 'openai-key' },
+  { find: /\bgh[pousr]_[A-Za-z0-9]{30,255}\b/g, name: 'github-token' },
+  { find: /\bgithub_pat_[A-Za-z0-9_]{40,255}\b/g, name: 'github-token' },
+  { find: /\bglpat-[A-Za-z0-9_-]{20,255}/g, name: 'gitlab-token' },
+  { find: /\bxox[abposr]-[A-Za-z0-9-]{10,255}/g, name: 'slack-token' },
+  { find: /\b(?:AKIA|ASIA)[0-9A-Z]{16}\b/g, name: 'aws-access-key' },
+  { find: /\bAIza[0-9A-Za-z_-]{35}(?![0-9A-Za-z_-])/g, name: 'google-api-key' },
+  { find: /\b(?:sk|rk)_(?:live|test)_[0-9A-Za-z]{16,255}\b/g, name: 'stripe-key' },
+  { find: /\bnpm_[A-Za-z0-9]{36}\b/g, name: 'npm-token' },
+  { find: /\beyJ[A-Za-z0-9_-]{10,4096}\.eyJ[A-Za-z0-9_-]{10,8192}\.[A-Za-z0-9_-]{10,4096}/g, name: 'token' },
+  // The sign-in of Google, which Vecdo never keeps: an access token and a refresh token.
+  { find: /\bya29\.[A-Za-z0-9_-]{20,2048}/g, name: 'google-sign-in' },
+  { find: /(?<![\w/])1\/\/0[A-Za-z0-9_-]{20,2048}/g, name: 'google-sign-in' },
+]
 
 /** What stands in the chat for a value that Vecdo kept as a secret of the task. */
 export const secretMark = (name: string): string => `🔑 ${name} (hidden)`
@@ -25,13 +45,22 @@ export const NOT_KEPT_MARK = '[hidden]'
  */
 export type Keep = (value: string, name: string, note: string) => string | null
 
+/** The words of base64url, as in a JSON web token, with web APIs alone, so that apps on a phone can use it too. */
+function fromBase64Url(text: string): string {
+  const base64 = text.replace(/-/g, '+').replace(/_/g, '/')
+  const bytes = Uint8Array.from(atob(base64 + '='.repeat((4 - (base64.length % 4)) % 4)), (letter) =>
+    letter.charCodeAt(0),
+  )
+  return new TextDecoder().decode(bytes)
+}
+
 /** Whether a value is a sign-in of Claude, ChatGPT or Google, which the app never reads or keeps. */
 export function isSignIn(value: string): boolean {
   if (/^(?:sk-ant-oat|ya29\.|1\/\/0)/.test(value)) return true
   const [head, payload] = value.split('.')
   if (!head?.startsWith('eyJ') || !payload) return false
   try {
-    const claims: unknown = JSON.parse(Buffer.from(payload, 'base64url').toString('utf8'))
+    const claims: unknown = JSON.parse(fromBase64Url(payload))
     if (typeof claims !== 'object' || claims === null) return false
     const { iss, aud } = claims as { iss?: unknown; aud?: unknown }
     return /openai\.com|chatgpt\.com|accounts\.google\.com|googleapis\.com|anthropic\.com|claude\.ai/i.test(
@@ -127,7 +156,7 @@ const LITERAL_LANGUAGES = new Set([
 const ENV_LINE = /^\s{0,16}(?:export\s{1,4})?[A-Z][A-Z0-9_]{0,80}=/
 
 /** Where words are: in a fence of code, and of which language. */
-export interface Place {
+export interface WordsPlace {
   fence: { mark: string; language: string } | null
 }
 
@@ -158,7 +187,7 @@ function isSecretValue(
 }
 
 /** The name for a secret from the name in the words, like DB_PASSWORD → db-password. */
-export function nameOf(words: string): string {
+export function secretNameOf(words: string): string {
   if (words === 'စကားဝှက်') return 'password'
   const name = words
     .replace(/([a-z0-9])([A-Z])/g, '$1-$2')
@@ -229,7 +258,7 @@ function base64Spans(text: string): Span[] {
 const inside = (spans: Span[], start: number, end: number) => spans.some(([from, to]) => from <= start && end <= to)
 
 /** What is secret in some words, with where each one is. */
-function findIn(text: string, place: Place): Found[] {
+function findIn(text: string, place: WordsPlace): Found[] {
   const found: Found[] = []
   const fenced = place.fence !== null
   const code = codeSpans(text)
@@ -256,8 +285,8 @@ function findIn(text: string, place: Place): Found[] {
       const asWhole = quote === '`' && !fenced
       const inner = raw.slice(1, -1)
       if (!isSecretValue(inner, words, { quoted: true, code: inCode, literal })) continue
-      if (asWhole) add(start, start + raw.length, nameOf(words))
-      else add(start + 1, start + 1 + inner.length, nameOf(words))
+      if (asWhole) add(start, start + raw.length, secretNameOf(words))
+      else add(start + 1, start + 1 + inner.length, secretNameOf(words))
       continue
     }
     // In a link, the value of ?token=… ends at the next & or #.
@@ -272,7 +301,7 @@ function findIn(text: string, place: Place): Found[] {
       value = value.slice(lead.length, -lead.length)
     }
     if (isSecretValue(value, words, { quoted: false, code: inCode, literal })) {
-      add(start, start + value.length, nameOf(words))
+      add(start, start + value.length, secretNameOf(words))
     }
   }
   for (const match of text.matchAll(LINK_LOGIN)) {
@@ -281,7 +310,7 @@ function findIn(text: string, place: Place): Found[] {
     if (password.length < 4 || lowered === user.toLowerCase() || lowered === scheme.toLowerCase()) continue
     if (NOT_SECRET.some((pattern) => pattern.test(password))) continue
     const start = match.index + scheme.length + 3 + user.length + 1
-    add(start, start + password.length, nameOf(`${scheme}-password`))
+    add(start, start + password.length, secretNameOf(`${scheme}-password`))
   }
   const base64 = base64Spans(text)
   for (const { find, name } of KEY_SHAPES) {
@@ -321,7 +350,7 @@ function noteOf(text: string, at: Found, all: Found[]): string {
  * The words from `from` on, with what is secret in them kept and hidden. What comes before `from` was shown already, and
  * only says what the rest is in. `place` says whether it is in code.
  */
-export function hideInChat(text: string, place: Place, keep: Keep, from = 0): string {
+export function hideInChat(text: string, place: WordsPlace, keep: Keep, from = 0): string {
   const found = findIn(text, place)
   let hidden = ''
   let at = from
@@ -380,7 +409,7 @@ const MOST_KEY = 64 * 1024
  */
 export class ChatMasker {
   readonly #keep: Keep
-  readonly #place: Place = { fence: null }
+  readonly #place: WordsPlace = { fence: null }
   /** What was given out of the line that is still coming, in its pieces, so that a long line is not copied each time. */
   #given: string[] = []
   #givenLength = 0

@@ -1,6 +1,6 @@
 import { chmodSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { isSignIn } from './chat-secrets.ts'
+import { isSignIn } from '@vecdo/protocol'
 
 // The secrets of a task, as the owner decided on 2026-12-10: passwords, keys and tokens that the user or an agent gives
 // it, like the login of a test server. Not the keys of accounts and MCP servers, which the keychain keeps (secrets.ts).
