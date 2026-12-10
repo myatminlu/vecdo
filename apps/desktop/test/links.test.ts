@@ -1,5 +1,5 @@
 import { expect, test } from 'vitest'
-import { bareUrl, decodedUrl } from '../src/renderer/task/markdown.ts'
+import { bareUrl, decodedUrl, readableUrl } from '../src/renderer/task/markdown.ts'
 
 test('an address in a sentence ends before the full stop, comma or bracket of the sentence', () => {
   expect(bareUrl('https://github.com/me/shop/pull/5')).toBe('https://github.com/me/shop/pull/5')
@@ -80,4 +80,65 @@ test('the %-codes of an address are read back as letters, also around one that i
   expect(decodedUrl('https://example.com/%e1%80/a%2fb/%e1%80%99')).toBe('https://example.com/%e1%80/a%2fb/မ')
   expect(decodedUrl('%')).toBe('%')
   expect(decodedUrl('')).toBe('')
+})
+
+test('an address in letters has the codes of every letter that does not show or turns the words around', () => {
+  // The letters of the codes, and codes that mean something in an address as they are.
+  expect(readableUrl('https://my.wikipedia.org/wiki/%E1%80%99%E1%80%BC%E1%80%94%E1%80%BA%E1%80%99%E1%80%AC')).toBe(
+    'https://my.wikipedia.org/wiki/မြန်မာ',
+  )
+  expect(readableUrl('https://example.com/a%20b?x=1%2F2&y=100%25')).toBe('https://example.com/a%20b?x=1%2F2&y=100%25')
+  // The letter itself and its codes, small or large, give the same: its codes.
+  for (const [unseen, codes] of [
+    ['\u202E', '%E2%80%AE'], // right to left, over what follows
+    ['\u202D', '%E2%80%AD'],
+    ['\u2066', '%E2%81%A6'],
+    ['\u2067', '%E2%81%A7'],
+    ['\u2068', '%E2%81%A8'],
+    ['\u2069', '%E2%81%A9'],
+    ['\u200E', '%E2%80%8E'],
+    ['\u200F', '%E2%80%8F'],
+    ['\u061C', '%D8%9C'],
+    ['\u200B', '%E2%80%8B'], // zero width: a space, and what joins letters or keeps them apart
+    ['\u200C', '%E2%80%8C'],
+    ['\u200D', '%E2%80%8D'],
+    ['\u2060', '%E2%81%A0'],
+    ['\uFEFF', '%EF%BB%BF'],
+    ['\u00AD', '%C2%AD'], // a soft hyphen
+    ['\u00A0', '%C2%A0'], // spaces
+    ['\u3000', '%E3%80%80'],
+    ['\u2028', '%E2%80%A8'],
+    ['\u3164', '%E3%85%A4'], // fillers of Hangul, which are letters
+    ['\u115F', '%E1%85%9F'],
+    ['\uFFA0', '%EF%BE%A0'],
+    ['\u2800', '%E2%A0%80'], // the blank of Braille, which is a sign
+    ['\uFE0F', '%EF%B8%8F'], // says how the letter before it looks
+    ['\u{E0041}', '%F3%A0%81%81'], // a tag, of two halves
+    ['\u0007', '%07'],
+    ['\n', '%0A'],
+    [' ', '%20'],
+  ] as const) {
+    const safe = `https://files.example/a${codes}fdp.exe?q=${codes}`
+    expect(readableUrl(`https://files.example/a${unseen}fdp.exe?q=${unseen}`)).toBe(safe)
+    expect(readableUrl(safe)).toBe(safe)
+    // Codes of a letter in small letters are read too; one code that is no letter of its own stays as written.
+    if (codes.length > 3) expect(readableUrl(safe.toLowerCase())).toBe(safe)
+    // Read again, it is the same.
+    expect(readableUrl(readableUrl(safe))).toBe(safe)
+  }
+  // Each by itself: the letters around it that show stay letters, in codes and as they are.
+  expect(readableUrl('https://x.example/%E1%80%99%E2%80%8B%E1%80%AC')).toBe('https://x.example/မ%E2%80%8Bာ')
+  expect(readableUrl('https://x.example/မ\u200Bာ')).toBe('https://x.example/မ%E2%80%8Bာ')
+  expect(readableUrl('https://x.example/မ%E2%80%AE\u2066ာ')).toBe('https://x.example/မ%E2%80%AE%E2%81%A6ာ')
+  // A letter of two halves that shows stays; half of one has no codes, and is what a browser sends for it.
+  expect(readableUrl('https://x.example/%F0%9F%98%80/😀')).toBe('https://x.example/😀/😀')
+  expect(readableUrl('https://x.example/a\uD83Db')).toBe('https://x.example/a%EF%BF%BDb')
+  expect(readableUrl('https://x.example/a\uDE00b\uD83D')).toBe('https://x.example/a%EF%BF%BDb%EF%BF%BD')
+  // Codes that are no letter stay as they are, with what does not show beside them as its codes.
+  expect(readableUrl('https://x.example/%E1%80/\u202E%FF')).toBe('https://x.example/%E1%80/%E2%80%AE%FF')
+  // Very many of them are read once.
+  const many = '\u202E'.repeat(100_000)
+  const started = performance.now()
+  expect(readableUrl(`https://x.example/${many}`)).toBe(`https://x.example/${'%E2%80%AE'.repeat(100_000)}`)
+  expect(performance.now() - started).toBeLessThan(2_000)
 })

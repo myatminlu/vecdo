@@ -21,15 +21,15 @@ import { StatusCard, StatusComing } from './StatusCard.tsx'
 
 /**
  * A link to a page of the web, which opens in the browser: the window never leaves the app. Its tip says where it leads,
- * with the letters of the address, like Burmese, and not their codes. `title`: the address as it was written, where the
- * chat itself ended it in a sentence.
+ * with the letters of the address, like Burmese, and not their codes, and always through `readableUrl`: a letter that
+ * does not show or that turns the words around is its codes there, however the address was written.
  */
-export function WebLink({ url, title, children }: { url: string; title?: string; children: ReactNode }) {
+export function WebLink({ url, children }: { url: string; children: ReactNode }) {
   return (
     <a
       className={styles.link}
       href={url}
-      title={title ?? readableUrl(url)}
+      title={readableUrl(url)}
       onClick={(event) => {
         event.preventDefault()
         if (bridge) void bridge.open(url)
@@ -255,9 +255,7 @@ function componentsFor(
         const url = href.endsWith(coded) ? href.slice(0, -coded.length) : address
         return (
           <>
-            <WebLink url={url} title={address}>
-              {address}
-            </WebLink>
+            <WebLink url={url}>{address}</WebLink>
             {after}
           </>
         )

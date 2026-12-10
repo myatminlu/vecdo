@@ -61,18 +61,33 @@ function lettersOf(codes: string): string | null {
 }
 
 /**
+ * Letters of an address that are not shown as they are where it says where it leads: those that do not show, like a zero
+ * width space, a Hangul filler or the blank of Braille, those that are a space, and those that turn the words around,
+ * like U+202E, which could make `fdp.exe` look like `exe.pdf`.
+ */
+const UNSEEN = /[\p{C}\p{Z}\p{Default_Ignorable_Code_Point}\u2800]/gu
+
+/**
  * An address with its letters, like Burmese, instead of the %-codes of UTF-8 that Markdown puts in for them. Other
- * %-codes, like `%20` or `%2F`, mean something in an address and stay, and so do letters that do not show or that turn
- * the words around, like U+202E, which could make `fdp.exe` look like `exe.pdf`. For where a link leads, in a copy and in
- * its tip: the same address, in letters that can be read.
+ * %-codes, like `%20` or `%2F`, mean something in an address and stay. A letter that does not show or that turns the
+ * words around, see `UNSEEN`, is its codes, each by itself among letters that show: also where the address has the
+ * letter itself and not its codes, like one in a message of the user. For where a link leads, in a copy and in its tip:
+ * the same address, in letters that can be read.
  */
 export function readableUrl(href: string): string {
-  return href.replace(/(?:%[89a-f][0-9a-f])+/gi, (codes) => {
+  const letters = href.replace(/(?:%[89a-f][0-9a-f])+/gi, (codes) => {
     try {
-      const letters = decodeURIComponent(codes)
-      return /[\p{C}\p{Z}]/u.test(letters) ? codes : letters
+      return decodeURIComponent(codes)
     } catch {
       return codes
+    }
+  })
+  return letters.replace(UNSEEN, (letter) => {
+    try {
+      return encodeURIComponent(letter)
+    } catch {
+      // Half a letter of two halves, which has no codes: those of U+FFFD, which a browser sends for it.
+      return '%EF%BF%BD'
     }
   })
 }
