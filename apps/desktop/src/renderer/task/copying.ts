@@ -13,7 +13,8 @@ export type Inline =
   | { kind: 'text'; text: string }
   | { kind: 'break' }
   | { kind: 'mark'; tag: Mark; children: Inline[] }
-  | { kind: 'link'; href: string; children: Inline[] }
+  /** `whole`: all of its words are selected, so that its address goes after them. */
+  | { kind: 'link'; href: string; whole: boolean; children: Inline[] }
   | { kind: 'chip'; chip: Chip }
 
 type Mark = 'strong' | 'em' | 'code' | 'del'
@@ -60,6 +61,8 @@ export const SKIP = 'skip'
 
 const TEXT = 3
 const ELEMENT = 1
+/** `NodeFilter.SHOW_TEXT`, for a walk over the texts of an element. */
+const SHOW_TEXT = 4
 
 /** Elements whose words are not what they show, or nothing to copy. */
 const NEVER = new Set(['SCRIPT', 'STYLE', 'TEMPLATE', 'NOSCRIPT', 'SVG', 'CANVAS', 'IFRAME', 'TEXTAREA', 'SELECT'])
@@ -124,8 +127,8 @@ export function copySelection(event: ClipboardEvent, container: Element, places:
   if (field?.closest('input, textarea, [contenteditable]:not([contenteditable="false"])')) return false
   const selection = container.ownerDocument.getSelection()
   if (!selection || selection.rangeCount === 0 || selection.isCollapsed) return false
-  const range = selection.getRangeAt(0)
-  if (!container.contains(range.commonAncestorContainer)) return false
+  const range = withinOf(selection.getRangeAt(0), container)
+  if (!range) return false
   const copied = copiedOf(range, places)
   if (!copied) return false
   event.preventDefault()
@@ -133,6 +136,21 @@ export function copySelection(event: ClipboardEvent, container: Element, places:
   data.setData('text/html', copied.html)
   if (copied.clip) data.setData(CLIP_TYPE, copied.clip)
   return true
+}
+
+/**
+ * The part of a selection in `container`. One that runs out of it, like a drag past the last answer into the composer, is
+ * cut at its edge. `null` when it does not start or end in it, like after ⌘A, which the browser copies as before.
+ */
+function withinOf(range: Range, container: Element): Range | null {
+  const start = container.contains(range.startContainer)
+  const end = container.contains(range.endContainer)
+  if (start && end) return range
+  if (!start && !end) return null
+  const within = range.cloneRange()
+  if (start) within.setEnd(container, container.childNodes.length)
+  else within.setStart(container, 0)
+  return within
 }
 
 /** Reads the selected part of the page into blocks, from the elements as the window shows them. */
@@ -162,6 +180,9 @@ class Reader {
 
   /** The blocks of the selection within its root. */
   blocksOfRoot(root: Element): Block[] {
+    // A part that says its words itself, like a line of a main chat, says them also for a selection inside it.
+    const said = root.getAttribute('data-copy-text')
+    if (said !== null) return said ? [{ kind: 'paragraph', words: [{ kind: 'text', text: said }] }] : []
     const tag = root.tagName
     if (tag === 'LI') {
       // Words of one point come as they are. With more of it, like its points under it, it keeps its own sign.
@@ -222,7 +243,8 @@ class Reader {
     }
     if (/^H[1-6]$/.test(tag)) {
       const words = this.#wordsOf(element)
-      if (words.length > 0) out.push({ kind: 'heading', level: Number(tag[1]), words })
+      const level = integerOf(element.getAttribute('data-level')) ?? Number(tag[1])
+      if (words.length > 0) out.push({ kind: 'heading', level, words })
     } else if (tag === 'P' || tag === 'TD' || tag === 'TH' || tag === 'DT' || tag === 'DD') {
       const words = this.#wordsOf(element)
       if (words.length > 0) out.push({ kind: 'paragraph', words })
@@ -233,7 +255,24 @@ class Reader {
       const blocks: Block[] = []
       this.#blocksIn(element, blocks)
       if (blocks.length > 0) out.push({ kind: 'quote', blocks })
-    } else if (tag !== 'HR') this.#blocksIn(element, out)
+    } else if (element.getAttribute('data-copy') === 'list') out.push(...present(this.#points(element)))
+    else if (tag !== 'HR') this.#blocksIn(element, out)
+  }
+
+  /** Parts that the chat shows side by side, like the options of a question, as the points of a list. */
+  #points(element: Element): Block | null {
+    const items: Item[] = []
+    for (const child of element.children) {
+      if (!this.#touches(child) || this.#isSkipped(child)) continue
+      const blocks: Block[] = []
+      if (this.#isBlock(child)) this.#block(child, blocks)
+      else {
+        const words = this.#wordsOf(child)
+        if (words.length > 0) blocks.push({ kind: 'paragraph', words })
+      }
+      if (blocks.length > 0) items.push({ number: null, checked: null, blocks })
+    }
+    return items.length > 0 ? { kind: 'list', ordered: false, items } : null
   }
 
   /** A list with the real numbers of its points, also when only some of them are selected. */
@@ -287,12 +326,36 @@ class Reader {
       for (const cell of row.children) {
         if (cell.tagName !== 'TD' && cell.tagName !== 'TH') continue
         if (!this.#touches(cell) || this.#isSkipped(cell)) continue
+        const words = this.#wordsOf(cell)
+        if (words.length === 0 && this.#onlyAtItsEdge(cell)) continue
         if (cell.tagName === 'TD') head = false
-        cells.push(this.#wordsOf(cell))
+        cells.push(words)
       }
       if (cells.length > 0) rows.push({ head, cells })
     }
     return rows.length > 0 ? { kind: 'table', rows } : null
+  }
+
+  /**
+   * Whether a cell without selected words is only reached at its edge: the selection ends at its start, like a triple
+   * click on the paragraph above a table, or starts at the end of its words. An empty cell that the selection goes
+   * through stays, so that the columns stay in their places.
+   */
+  #onlyAtItsEdge(cell: Element): boolean {
+    const range = this.#range
+    if (cell.contains(range.endContainer)) return true
+    return cell.contains(range.startContainer) && hasLetters(cell.textContent ?? '')
+  }
+
+  /** Whether all the words of an element are selected, like all of a link. A picture alone counts as whole. */
+  #isWhole(element: Element): boolean {
+    const walker = element.ownerDocument.createTreeWalker(element, SHOW_TEXT)
+    for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+      const text = node as Text
+      if (!hasLetters(text.data)) continue
+      if (!this.#touches(text) || trimmed(this.#sliceOf(text)) !== trimmed(text.data)) return false
+    }
+    return true
   }
 
   /** The words of an element as one paragraph, where a block inside it, rare in a line, starts a new line. */
@@ -342,7 +405,7 @@ class Reader {
     const mark = MARKS[tag]
     const href = tag === 'A' ? element.getAttribute('href') : null
     if (mark) words.open({ kind: 'mark', tag: mark, children: [] })
-    else if (href) words.open({ kind: 'link', href, children: [] })
+    else if (href) words.open({ kind: 'link', href, whole: this.#isWhole(element), children: [] })
     this.#inlineChildren(element, words)
     if (mark || href) words.close()
     if (block) words.break()
@@ -523,13 +586,19 @@ function prune(words: Inline[]): Inline[] {
   })
 }
 
-/** Whether there are words, not only spaces and line breaks of ASCII. A no-break or zero-width space is a word. */
+/** Whether there is more than spaces and line breaks of ASCII. A no-break or zero-width space is a letter. */
+const hasLetters = (text: string) => /[^ \t\n\r\f]/.test(text)
+
+/** Whether there are words, not only spaces and line breaks of ASCII. */
 const hasWords = (words: Inline[]): boolean =>
   words.some((word) =>
     word.kind === 'text'
-      ? /[^ \t\n\r\f]/.test(word.text)
+      ? hasLetters(word.text)
       : word.kind === 'chip' || (word.kind !== 'break' && hasWords(word.children)),
   )
+
+/** Without spaces and line breaks of ASCII at the start and the end. */
+const trimmed = (text: string) => text.replace(/^[ \t\n\r\f]+|[ \t\n\r\f]+$/g, '')
 
 const present = (block: Block | null): Block[] => (block ? [block] : [])
 
@@ -546,12 +615,30 @@ function parsed(json: string): unknown {
 
 // ---- Plain words ----
 
-/** The words of a link: its text, and its address after it unless the text is the address. */
+/**
+ * The words of a whole link: its text as the chat shows it, and its address after it unless the text is the address,
+ * like `www.example.com` or a mail address.
+ */
 function linkText(href: string, text: string): string {
+  const address = readable(href)
   const bare = (value: string) => value.replace(/^(?:https?:\/\/|mailto:)/i, '').replace(/\/$/, '')
-  if (!text) return href
-  if (text === href || bare(text) === bare(href)) return href.startsWith('mailto:') ? text : href
-  return `${text} (${href})`
+  if (!text) return address
+  if (text === address || bare(text) === bare(address)) return text
+  return `${text} (${address})`
+}
+
+/**
+ * An address with its letters, like Burmese, instead of the %-codes of UTF-8 that Markdown puts in for them. Other
+ * %-codes, like `%20` or `%2F`, mean something in an address and stay.
+ */
+function readable(href: string): string {
+  return href.replace(/(?:%[89a-f][0-9a-f])+/gi, (codes) => {
+    try {
+      return decodeURIComponent(codes)
+    } catch {
+      return codes
+    }
+  })
 }
 
 /** The words of inline parts as lines, each a list of parts, where chips stay chips for Vecdo's own composers. */
@@ -572,7 +659,8 @@ function linesOf(words: Inline[]): Part[][] {
         })
       } else if (word.kind === 'break') lines.push([])
       else if (word.kind === 'chip') add(word.chip)
-      else if (word.kind === 'link') add(linkText(word.href, flat(word.children)))
+      // A part of a link is the letters that are selected, without its address.
+      else if (word.kind === 'link') add(word.whole ? linkText(word.href, flat(word.children)) : flat(word.children))
       else walk(word.children)
     }
   }
@@ -619,7 +707,14 @@ function blockLines(block: Block, indent: string): Part[][] {
         const tick = item.checked === null ? '' : item.checked ? '☑ ' : '☐ '
         const inner = `${indent}  `
         const lines = item.blocks.flatMap((inside, index) => {
-          if (inside.kind === 'list') return blockLines(inside, inner)
+          if (inside.kind === 'list') {
+            const nested = blockLines(inside, inner)
+            // Like "2. - a point under it", when the point has no words of its own or they are not selected.
+            const [first, ...rest] = nested
+            const head = first?.[0]
+            if (index > 0 || !first || typeof head !== 'string' || !head.startsWith(inner)) return nested
+            return [[`${indent}${sign}${tick}`, head.slice(inner.length), ...first.slice(1)], ...rest]
+          }
           const own = blockLines(inside, '')
           return own.map((line, at) => {
             if (index === 0 && at === 0) return [`${indent}${sign}${tick}`, ...line]

@@ -48,6 +48,7 @@ import { type Origin, Viewer } from '../parts/Viewer.tsx'
 import { kindOfFile } from '../parts/viewer.ts'
 import { stateOf } from '../project/plan.ts'
 import type { Member } from '../shell/lead.ts'
+import { keysOf } from '../shell/shortcuts.ts'
 import { ChipWords, named } from './ChipWords.tsx'
 import styles from './Conversation.module.css'
 import { blocksOfElement, type ChipPlaces, copiedOfBlocks, copySelection, markdownOf } from './copying.ts'
@@ -557,12 +558,17 @@ function saidByEnd(blocks: Block[]): Map<string, Said> {
   return ends
 }
 
+/** Whether this is a Mac, for the names of keys. */
+const MAC = (bridge?.platform ?? 'darwin') === 'darwin'
+
 /**
  * Copy on the line that ends a turn: what the agent said in it, as words ready for any app and as clean HTML, like a copy
- * of a selection. With ⌥ its Markdown, as the agent wrote it, which the button says while ⌥ is held.
+ * of a selection. With ⌥ its Markdown, as the agent wrote it, which the button says while ⌥ is held over it.
  */
 function CopySaid({ said, root }: { said: Said | undefined; root: RefObject<HTMLDivElement | null> }) {
   const [copied, setCopied] = useState(false)
+  // It says what ⌥ does only while the pointer is on it: ⌥ typed elsewhere, like for – in the composer, changes nothing.
+  const [over, setOver] = useState(false)
   const option = useOptionKey()
   if (!said || said.length === 0) return null
   const copy = (markdown: boolean) => {
@@ -595,10 +601,12 @@ function CopySaid({ said, root }: { said: Said | undefined; root: RefObject<HTML
       <button
         type="button"
         className={styles.copyEnd}
-        title="What it said, ready to paste into any app. ⌥-click copies the Markdown."
+        title={`What it said, ready to paste into any app. ${keysOf('⌥', MAC)}-click copies the Markdown.`}
+        onPointerEnter={() => setOver(true)}
+        onPointerLeave={() => setOver(false)}
         onClick={(event) => copy(event.altKey)}
       >
-        {copied ? 'Copied' : option ? 'Copy as Markdown' : 'Copy'}
+        {copied ? 'Copied' : option && over ? 'Copy as Markdown' : 'Copy'}
       </button>
     </>
   )
@@ -793,7 +801,11 @@ function AnswersCard({ answers }: { answers: AnswerBlock[] }) {
       {answers.map(({ key, question, answer }, index) => {
         const { words, recommended } = answerWords(answer)
         return (
-          <div key={key} className={styles.answerRow}>
+          <div
+            key={key}
+            className={styles.answerRow}
+            data-copy-text={`${index + 1}. ${question ? `${question}\n` : ''}${words}`}
+          >
             <span className={styles.answerNumber}>{index + 1}</span>
             {question && <span className={styles.answerQuestion}>{question}</span>}
             <span className={styles.answerWords}>
@@ -1200,7 +1212,11 @@ function FolderCard({ folder }: { folder: SharedFolder }) {
 
 /** The number of a task of a main chat, in the colour of how it is now. */
 function TaskNumber({ member, tone }: { member: number; tone: 'waiting' | 'running' | 'failed' | 'done' | 'quiet' }) {
-  return <span className={`${styles.number} ${styles[tone]}`}>{member}</span>
+  return (
+    <span className={`${styles.number} ${styles[tone]}`} data-copy="skip">
+      {member}
+    </span>
+  )
 }
 
 const toneOf = (task: Member['task']): 'waiting' | 'running' | 'failed' | 'done' | 'quiet' => {
@@ -1224,6 +1240,7 @@ function SplitCard({ members, onOpen }: { members: Member[]; onOpen?: (workspace
             type="button"
             className={styles.splitRow}
             title="Open this task by itself"
+            data-copy-text={`${member.task.chat.title} · ${tone === 'done' ? 'Done' : text}`}
             onClick={() => onOpen?.(member.task.workspace.id)}
           >
             <TaskNumber member={member.number} tone={tone} />
@@ -1249,7 +1266,9 @@ function MemberLine({
   const who = (
     <span className={styles.memberWho}>
       <span className={styles.memberTitle}>{line.title}</span>
-      <span className={styles.memberTime}>{timeOfDay(line.at)}</span>
+      <span className={styles.memberTime} data-copy="skip">
+        {timeOfDay(line.at)}
+      </span>
     </span>
   )
   switch (line.kind) {
@@ -1273,9 +1292,13 @@ function MemberLine({
         <div className={styles.memberLine}>
           <TaskNumber member={line.member} tone="waiting" />
           <button type="button" className={styles.memberAsks} onClick={() => onQuestion?.(line.order)}>
-            <span className={styles.order}>{line.order + 1}</span>
+            <span className={styles.order} data-copy="skip">
+              {line.order + 1}
+            </span>
             <span className={styles.memberQuestion}>{line.question}</span>
-            <span className={styles.memberHint}>{line.order === 0 ? 'answer it below' : 'waits'}</span>
+            <span className={styles.memberHint} data-copy="skip">
+              {line.order === 0 ? 'answer it below' : 'waits'}
+            </span>
           </button>
         </div>
       )
@@ -1283,11 +1306,13 @@ function MemberLine({
       return (
         <div className={styles.memberLine}>
           <TaskNumber member={line.member} tone="quiet" />
-          <p className={styles.memberAnswered}>
+          <p className={styles.memberAnswered} data-copy-text={`${line.question} → ${line.answer}`}>
             <span className={styles.memberQuestion}>{line.question}</span>
             <span className={styles.memberArrow}>→</span>
             <span className={styles.memberAnswer}>{line.answer}</span>
-            <span className={styles.memberTime}>{timeOfDay(line.at)}</span>
+            <span className={styles.memberTime} data-copy="skip">
+              {timeOfDay(line.at)}
+            </span>
           </p>
         </div>
       )
@@ -1308,9 +1333,13 @@ function MemberLine({
               </span>
               <span className={styles.artifactText}>
                 <span className={styles.artifactTitle}>{line.artifact}</span>
-                <span className={styles.artifactKind}>{line.artifactKind === 'html' ? 'Page' : 'Document'}</span>
+                <span className={styles.artifactKind} data-copy="skip">
+                  {line.artifactKind === 'html' ? 'Page' : 'Document'}
+                </span>
               </span>
-              <span className={styles.artifactOpen}>Open</span>
+              <span className={styles.artifactOpen} data-copy="skip">
+                Open
+              </span>
             </button>
           </div>
         </div>

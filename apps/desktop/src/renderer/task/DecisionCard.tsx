@@ -151,7 +151,7 @@ export function DecisionCard({
                 {whole || !command.cut ? command.text : command.start}
               </pre>
               {(command.cut || about) && (
-                <span className={styles.commandLinks}>
+                <span className={styles.commandLinks} data-copy="skip">
                   {command.cut && (
                     <button type="button" className={styles.more} onClick={() => setWhole(!whole)}>
                       {whole ? 'Show less' : `Show all ${command.lines} lines`}
@@ -174,7 +174,7 @@ export function DecisionCard({
           ))}
 
       {look === 'signIn' && (
-        <div className={styles.choices}>
+        <div className={styles.choices} data-copy="skip">
           {decision.options.map((option, index) => (
             <Button
               key={option.label}
@@ -188,7 +188,8 @@ export function DecisionCard({
       )}
 
       {look === 'question' && decision.options.length > 0 && (
-        <div className={styles.choices}>
+        // What the user can choose is part of the question: copied, its options are points.
+        <div className={styles.choices} data-copy="list">
           {decision.options.map((option) => (
             <Button
               key={option.label}
@@ -204,7 +205,7 @@ export function DecisionCard({
       )}
 
       {(permission || look === 'spend' || note || (look === 'question' && picked.length > 0)) && (
-        <div className={styles.footer}>
+        <div className={styles.footer} data-copy="skip">
           {look === 'scoped' && (
             <label className={styles.scope}>
               <span className={styles.scopeLabel}>{offered.find((choice) => choice.answer === scope)?.label}</span>
@@ -353,7 +354,7 @@ function TrashCard({
           </li>
         ))}
       </ul>
-      <div className={styles.footer}>
+      <div className={styles.footer} data-copy="skip">
         <p className={styles.note}>Vecdo measured the sizes itself.</p>
         <Button look="ghost" onClick={() => onAnswer(PERMISSION.no)}>
           Don’t allow

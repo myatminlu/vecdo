@@ -62,7 +62,7 @@ export const SHORTCUTS: { name: string; keys: string }[] = [
   { name: 'All keyboard shortcuts, this page', keys: '⌘/' },
 ]
 
-/** The keys as this computer writes them: Ctrl+ instead of ⌘ outside a Mac. */
+/** The keys as this computer writes them: Ctrl+ instead of ⌘ and Alt instead of ⌥ outside a Mac. */
 export const keysOf = (keys: string, mac: boolean) =>
   mac
     ? keys
@@ -71,3 +71,5 @@ export const keysOf = (keys: string, mac: boolean) =>
         .replace(/⇧⌘/g, 'Ctrl+Shift+')
         .replace(/⌘/g, 'Ctrl+')
         .replace(/⇧/g, 'Shift+')
+        .replace(/⌥(?=[\s-]|$)/g, 'Alt')
+        .replace(/⌥/g, 'Alt+')

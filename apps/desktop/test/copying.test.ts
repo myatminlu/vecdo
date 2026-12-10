@@ -94,7 +94,7 @@ test('a whole answer becomes words ready for any app: points with "- ", numbers,
   expect(copied.html).toBe(
     [
       '<meta charset="utf-8">',
-      '<h3>ဈေးနှုန်း (Pricing)</h3>',
+      '<h2>ဈေးနှုန်း (Pricing)</h2>',
       '<p>အခုလက်ရှိ ဈေးနှုန်းတွေက ဒီလိုပါ —</p>',
       '<ul><li><strong>Hosting</strong> — လစဉ် ၁၀,၀၀၀ ကျပ်</li><li>Domain (<code>.com</code>) — နှစ်စဉ် ၂၅,၀၀၀ ကျပ်</li>',
       '<li>Maintenance: <a href="https://example.com/prices">ဈေးနှုန်းစာရင်း</a></li></ul>',
@@ -177,7 +177,7 @@ test('headings, marks, links and line breaks lose their Markdown and keep their 
     ].join('\n'),
   )
   const { html } = whole(root)
-  expect(html).toContain('<h3>Title</h3>')
+  expect(html).toContain('<h1>Title</h1>')
   expect(html).toContain('<strong>bold</strong>, <em>em</em>, <code>code</code>, <del>gone</del>')
   expect(html).toContain('<em><strong>both</strong></em>.<br>A second line')
   expect(html).toContain('See <a href="https://example.com/docs">the docs</a>, <a')

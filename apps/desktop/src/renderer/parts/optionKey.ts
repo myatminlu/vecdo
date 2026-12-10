@@ -11,22 +11,22 @@ const set = (now: boolean) => {
   held = now
   for (const listener of listeners) listener()
 }
-const onKey = (event: KeyboardEvent) => set(event.altKey)
+// Keys say it, and so does the pointer: ⌥ let go of while a menu of macOS had the keys never comes as a keyup.
+const onInput = (event: KeyboardEvent | PointerEvent) => set(event.altKey)
 // Let go of in another app, ⌥ does not count any more.
 const onBlur = () => set(false)
+const EVENTS = ['keydown', 'keyup', 'pointermove', 'pointerdown'] as const
 
 function subscribe(listener: () => void): () => void {
   if (listeners.size === 0) {
-    window.addEventListener('keydown', onKey)
-    window.addEventListener('keyup', onKey)
+    for (const type of EVENTS) window.addEventListener(type, onInput, { passive: true })
     window.addEventListener('blur', onBlur)
   }
   listeners.add(listener)
   return () => {
     listeners.delete(listener)
     if (listeners.size > 0) return
-    window.removeEventListener('keydown', onKey)
-    window.removeEventListener('keyup', onKey)
+    for (const type of EVENTS) window.removeEventListener(type, onInput)
     window.removeEventListener('blur', onBlur)
     held = false
   }
