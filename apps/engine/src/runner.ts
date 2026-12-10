@@ -783,10 +783,10 @@ export class Runner {
     }
   }
 
-  /** A note for the user in the chat. `needsYou`: it asks them to act, so that the chat shows it open. */
   /** The projects whose memory was full when the user was told, so that they are told once. */
   readonly #full = new Set<string>()
 
+  /** A note for the user in the chat. `needsYou`: it asks them to act, so that the chat shows it open. */
   #notice(turn: Turn, text: string, needsYou = false): void {
     this.#store.append(turn, { type: 'notice', text, ...(needsYou ? { needsYou } : {}) })
   }

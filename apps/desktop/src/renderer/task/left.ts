@@ -1,4 +1,4 @@
-import type { LeftItem, LeftOption, StatusSection } from '@vecdo/protocol'
+import type { LeftItem, LeftOption, McpServer, StatusSection } from '@vecdo/protocol'
 
 // What the card of what is left to the user does, without React, so that tests can check it. The owner asked on
 // 2026-12-10 for one thing at a time, answered in the card, like a question of an agent. It shows what the Decider
@@ -53,9 +53,35 @@ export const withoutUrl = (text: string, url: string | null): string =>
 
 /** What the button of a link says: a pull request or an issue of GitHub by its number, else that it opens. */
 export function linkLabel(url: string): string {
-  const github = /github\.com\/[^/]+\/[^/]+\/(pull|issues)\/(\d+)/.exec(url)
+  let link: URL
+  try {
+    link = new URL(url)
+  } catch {
+    return 'Open link'
+  }
+  const onGitHub = link.hostname === 'github.com' || link.hostname === 'www.github.com'
+  const github = onGitHub ? /^\/[^/]+\/[^/]+\/(pull|issues)\/(\d+)(?:\/|$)/.exec(link.pathname) : null
   if (github) return `Open ${github[1] === 'pull' ? 'PR' : 'issue'} #${github[2]}`
   return 'Open link'
+}
+
+/**
+ * Why the sign-in of the login of a task to an MCP server did not work, from the server as `mcp.login` gives it back, or
+ * `null` when it did. A server that the CLIs connect to themselves needs that login signed in, as its CLI says now; one
+ * that the engine connects to must neither want a sign-in still nor have failed.
+ */
+export function signInProblem(server: McpServer, accountId: string | null): string | null {
+  const name = server.name.charAt(0).toUpperCase() + server.name.slice(1)
+  const later = 'Try again, or sign in in Settings › MCP and skills.'
+  if (server.status === 'direct') {
+    const login = server.logins.find((one) => one.accountId === accountId)
+    if (login?.state === 'signedIn') return null
+    return login?.error ? `${name}: ${login.error}` : `The login of this task did not sign in to ${name}. ${later}`
+  }
+  if (server.status === 'login' || server.status === 'failed') {
+    return server.error ? `${name}: ${server.error}` : `Vecdo is not signed in to ${name}. ${later}`
+  }
+  return null
 }
 
 /**
@@ -127,21 +153,17 @@ export const skippedCount = (answers: Answers, count: number) =>
 
 /**
  * What the quiet line of a card says once the user has dealt with it: their answer to a question, how many they
- * answered in it, or that they wrote in the chat instead.
+ * answered in it, that they wrote in the chat instead, or that the Decider asks its things again in a card below.
  */
 export function quietWords(
   count: number,
   answered: number,
   question: string | null,
-  {
-    skipped = 0,
-    byDecider = false,
-    dropped = false,
-  }: { skipped?: number; byDecider?: boolean; dropped?: boolean } = {},
+  { skipped = 0, dropped = false, again = false }: { skipped?: number; dropped?: boolean; again?: boolean } = {},
 ): string {
   if (question !== null) return `Answered: ${question}`
   if (dropped) return 'No longer asked: its turn ended'
-  if (byDecider && answered + skipped === 0) return 'The Decider answered'
+  if (again) return count === 1 ? 'Asked again below' : `${count} things · asked again below`
   if (answered + skipped === 0)
     return count === 1 ? 'You replied in the chat' : `${count} things · you replied in the chat`
   if (answered === 0) return count === 1 ? 'Skipped' : `All ${count} skipped`
@@ -150,6 +172,55 @@ export function quietWords(
   ]
   if (skipped > 0) parts.push(`${skipped} skipped`)
   return parts.join(', ')
+}
+
+/** A card whose things another one took on, like the agent's points that the Decider left to the user after them. */
+export interface Carried {
+  id: string
+  left: CardLeft
+}
+
+/** Whether two things are the same: the same point of the agent's status, or the same words. */
+const sameThing = (a: LeftItem, b: LeftItem) =>
+  (a.point !== null && a.point === b.point) || a.what.trim().toLowerCase() === b.what.trim().toLowerCase()
+
+/**
+ * The answers, and the words started for them, that a card takes on from the cards before it that asked the same
+ * things, the newest first, so that nothing given there is lost; `null` when none were given. What went to the agent
+ * already, or was skipped in the agent's optional card, does not come along.
+ */
+export function carriedAnswers(
+  left: CardLeft,
+  carry: Carried[],
+  keptOf: (id: string) => { answers: Answers; drafts?: string[]; sent: boolean; at: number } | null,
+): { answers: Answers; drafts: string[] } | null {
+  const sources = carry
+    .flatMap((card) => {
+      const kept = keptOf(card.id)
+      return kept && !kept.sent ? [{ card, kept }] : []
+    })
+    .sort((a, b) => b.kept.at - a.kept.at)
+  let found = false
+  const answers: Answers = left.items.map(() => null)
+  const drafts = left.items.map(() => '')
+  for (const [n, item] of left.items.entries()) {
+    for (const { card, kept } of sources) {
+      const m = card.left.items.findIndex((other) => sameThing(item, other))
+      const answer = m === -1 ? null : kept.answers[m]
+      const draft = m === -1 ? '' : (kept.drafts?.[m] ?? '')
+      if (answer) {
+        answers[n] = answer
+        drafts[n] = ''
+        found = true
+        break
+      }
+      if (draft.trim() && !drafts[n]) {
+        drafts[n] = draft
+        found = true
+      }
+    }
+  }
+  return found ? { answers, drafts } : null
 }
 
 /** Under the things: what happens next, and that the answers go together. */

@@ -602,7 +602,8 @@ export class Decider {
       return
     }
     const left = items.filter(({ leftToUser }) => leftToUser !== null)
-    if (left.length > 0) this.#tellLeft(ended.id, deciderLeaves(left, goesOn))
+    // Not when the user wrote while it thought: they answered it themselves, and a card under their reply would ask again.
+    if (left.length > 0 && run.userAnswer === null) this.#tellLeft(ended.id, deciderLeaves(left, goesOn))
     if (goesOn) this.#goOn(ended, message)
   }
 

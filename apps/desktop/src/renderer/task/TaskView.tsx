@@ -54,6 +54,7 @@ import { type EngineData, type EngineState, useChatEvents, useChatsEvents } from
 import { Conversation, type NameOf } from './Conversation.tsx'
 import { DecisionCard } from './DecisionCard.tsx'
 import { familyLines, plansOf, splitsOf, withFamily } from './family.ts'
+import { signInProblem } from './left.ts'
 import { Locator } from './paths.ts'
 import { TaskPlaces } from './places.tsx'
 import type { TaskPlace } from './steps.ts'
@@ -385,7 +386,10 @@ export function TaskView({
     const server = data.servers.find((one) => one.name.toLowerCase() === name.toLowerCase())
     if (!server) throw new Error(`${name} is not among the MCP servers of Settings › MCP and skills.`)
     const accountId = chat.lastTurn?.accountId ?? next?.account.id
-    await client.request('mcp.login', { id: server.id, ...(accountId ? { accountId } : {}) })
+    const after = await client.request('mcp.login', { id: server.id, ...(accountId ? { accountId } : {}) })
+    // Done in the browser is not yet signed in: only what the engine says now counts, like when an account is added.
+    const problem = signInProblem(after, accountId ?? null)
+    if (problem) throw new Error(problem)
   })
 
   /** Runs a command of an answer in the terminal of the task, which the panel shows. The user's own shell. */

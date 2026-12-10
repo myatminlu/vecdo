@@ -63,6 +63,8 @@ async function setup() {
     } as unknown,
     /** Whether each claim holds, as the doubter finds. */
     holds: true as boolean | null,
+    /** What the Decider waits for before it answers the end of a turn, like the user writing meanwhile. */
+    thinking: null as Promise<void> | null,
   }
   let turns = 0
   const adapter: AgentAdapter = {
@@ -78,8 +80,10 @@ async function setup() {
           yield { type: 'turn.failed', reason: 'other', message: 'Stopped' }
           return
         }
-        if (input.instructions === DECIDER_NEXT_INSTRUCTIONS) yield { type: 'text.delta', text: block(plan.next) }
-        else if (input.instructions === DECIDER_COMPARE_INSTRUCTIONS)
+        if (input.instructions === DECIDER_NEXT_INSTRUCTIONS) {
+          await plan.thinking
+          yield { type: 'text.delta', text: block(plan.next) }
+        } else if (input.instructions === DECIDER_COMPARE_INSTRUCTIONS)
           yield { type: 'text.delta', text: block(plan.compare) }
         else if (input.instructions === DECIDER_CHALLENGE_INSTRUCTIONS)
           yield {
@@ -309,6 +313,29 @@ test('what it leaves to the user shows everything to decide at once, with Reply 
       'Next: The task waits for your answers, and the agent goes on with them.',
     ].join('\n'),
   )
+})
+
+test('when the user writes while it thinks, it leaves nothing to them under their reply', async () => {
+  const { say, events, settled, mode, plan, runs } = await setup()
+  const status = { decide: { title: 'Your decision', items: ['Buy GitHub Pro for branch protection?'] } }
+  plan.say = (_input, turn) =>
+    turn === 0 ? `Done.\n\n\`\`\`${STATUS_FENCE}\n${JSON.stringify(status)}\n\`\`\`` : 'Thanks, noted.'
+  plan.next = { items: [item('Buy GitHub Pro', 'money', 'no', { leave: 'money is always yours.', point: 1 })] }
+  let think = () => {}
+  plan.thinking = new Promise((resolve) => {
+    think = resolve
+  })
+  await mode('on')
+  const { id: first } = await say('Protect the main branch')
+  await vi.waitFor(async () => expect((await runs())[0]?.status).toBe('thinking'), { timeout: 10_000 })
+  // The user answers the agent's point themselves while the Decider still thinks about it.
+  await say('No, not now')
+  think()
+  await settled(2)
+  await vi.waitFor(async () => expect((await runs()).every(({ status }) => status !== 'thinking')).toBe(true), {
+    timeout: 10_000,
+  })
+  expect(events.filter(({ turnId, event }) => turnId === first && event.type === 'notice' && event.left)).toEqual([])
 })
 
 test('what the council leaves open about a big thing goes to the user, and nothing goes on', async () => {
