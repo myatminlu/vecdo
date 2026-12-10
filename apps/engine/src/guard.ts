@@ -2,7 +2,7 @@ import { execFile } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
 import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, statSync, writeFileSync } from 'node:fs'
 import { homedir, tmpdir } from 'node:os'
-import { dirname, join, sep } from 'node:path'
+import { basename, dirname, join, sep } from 'node:path'
 import { isInside, realPath } from './platform.ts'
 
 /**
@@ -107,6 +107,35 @@ export function keepUnreadable(...paths: string[]): void {
   for (const path of paths) UNREADABLE.add(path)
 }
 
+/**
+ * Folders that nothing in the guard may read but the folders of them that it may change: those of the accounts of Vecdo,
+ * with their logins, like the auth.json of Codex. An agent reads only the folder of its own account, which its adapter
+ * opens. The engine names them when it starts (`keepPrivate`).
+ */
+const PRIVATE = new Set<string>()
+
+/** Keeps these folders from everything in the guard but the folders inside them that it may change, from now on. */
+export function keepPrivate(...folders: string[]): void {
+  for (const folder of folders) PRIVATE.add(folder)
+}
+
+/**
+ * The rules of a profile that keep the folders of `keepPrivate` from being read, but those inside them that are `open`.
+ * Their names and sizes stay visible, so that a path through them still resolves.
+ */
+function privateFolders(open: string[]): string {
+  const folders = [...PRIVATE]
+  const own = open.filter((path) => folders.some((folder) => isInside(folder, path) || isInside(real(folder), path)))
+  const paths = (list: string[]) =>
+    [...new Set(list.flatMap((path) => [path, real(path)]))]
+      .map((path) => `(subpath ${JSON.stringify(path)})`)
+      .join(' ')
+  return [
+    ...(folders.length > 0 ? [`(deny file-read-data ${paths(folders)})`] : []),
+    ...(folders.length > 0 && own.length > 0 ? [`(allow file-read-data ${paths(own)})`] : []),
+  ].join('\n')
+}
+
 /** The rule of a profile that keeps the files of `keepUnreadable` from being read, by their path and their real path. */
 function unreadable(): string {
   const paths = [...new Set([...UNREADABLE].flatMap((path) => [path, real(path)]))]
@@ -200,6 +229,8 @@ export const macGuard: Guard = (command, writable, more = []) => {
     closedEngines(),
     // The key of the engine, with which a task could do what only the user may.
     unreadable(),
+    // The logins of the other accounts: last, so that the folder of the agent's own account stays open.
+    privateFolders(open.map(real)),
   ].join('\n')
   return ['/usr/bin/sandbox-exec', '-p', profile, ...command]
 }
@@ -289,9 +320,14 @@ export function windowsGuard(helper: string, folder: string): Guard {
       .map(realPath)
       // Only what lies in an open folder: the rest of every drive can only be read anyway.
       .filter((path) => open.some((parent) => isInside(parent, path)))
+    // The key of the engine and the folders of the accounts, of which the open folder of its own account wins, as the
+    // more specific path does in MXC. A file that is not there yet is named in its folder that is.
+    const unreadable = [...UNREADABLE, ...PRIVATE]
+      .filter((path) => existsSync(dirname(path)))
+      .map((path) => (existsSync(path) ? realPath(path) : join(realPath(dirname(path)), basename(path))))
     mkdirSync(folder, { recursive: true, mode: 0o700 })
     const file = join(folder, `${randomUUID()}.json`)
-    writeFileSync(file, JSON.stringify({ writable: open, closed }), { mode: 0o600 })
+    writeFileSync(file, JSON.stringify({ writable: open, closed, unreadable }), { mode: 0o600 })
     return [helper, 'run', '--guard', file, '--', ...command]
   }
 }

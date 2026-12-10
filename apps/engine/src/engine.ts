@@ -23,7 +23,7 @@ import { Decisions } from './decisions.ts'
 import { FileFinder } from './find-files.ts'
 import { GitHub } from './github.ts'
 import { type Awake, GoingOn, systemAwake } from './going-on.ts'
-import { type Guard, hostGuard, keepUnreadable } from './guard.ts'
+import { type Guard, hostGuard, keepPrivate, keepUnreadable } from './guard.ts'
 import { Hub } from './hub.ts'
 import { Importer } from './importer.ts'
 import { McpServers } from './mcp-servers.ts'
@@ -118,9 +118,11 @@ export async function startEngine(
     ...options
   }: Options = {},
 ): Promise<Engine> {
-  // The address and the key of the engine are for the user's apps: nothing in the guard may read them.
+  // The address and the key of the engine are for the user's apps: nothing in the guard may read them. Nor the logins of
+  // the accounts in their folders, like the auth.json of Codex: an agent reads only the folder of its own account.
   const file = join(dataDir, 'engine.json')
   keepUnreadable(file, `${file}.new`)
+  keepPrivate(join(dataDir, 'accounts'))
   const logDir = join(dataDir, 'logs')
   mkdirSync(logDir, { recursive: true, mode: 0o700 })
   const store = new Store(join(dataDir, 'data.db'))

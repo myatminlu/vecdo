@@ -269,3 +269,42 @@ test.runIf(process.platform === 'darwin')(
     expect(read(note, true).stdout).toBe('notes')
   },
 )
+
+test.runIf(process.platform === 'darwin')(
+  'in the guard an agent reads the folder of its own account, not the logins of the others',
+  async () => {
+    const data = realpathSync(mkdtempSync(join(base, '.guard-accounts-')))
+    onTestFinished(() => rmSync(data, { recursive: true, force: true }))
+    const dataDir = join(data, 'vecdo')
+    const engine = await startEngine(
+      dataDir,
+      { echo: echoAdapter(), claude: echoAdapter(), codex: echoAdapter(), antigravity: echoAdapter() },
+      { guard: (command) => command, secrets: memorySecrets() },
+    )
+    onTestFinished(() => engine.close())
+    // Like the auth.json of Codex in the folder of each account.
+    const own = join(dataDir, 'accounts', 'own')
+    const other = join(dataDir, 'accounts', 'other')
+    for (const [folder, login] of [
+      [own, 'own login'],
+      [other, 'other login'],
+    ] as const) {
+      mkdirSync(folder, { recursive: true })
+      writeFileSync(join(folder, 'auth.json'), login)
+    }
+    const run = (command: string[]) => {
+      const [program = '', ...args] = macGuard(command, [own])
+      return spawnSync(program, args, { encoding: 'utf8' })
+    }
+    expect(run(['/bin/cat', join(own, 'auth.json')]).stdout).toBe('own login')
+    const others = run(['/bin/cat', join(other, 'auth.json')])
+    expect(others.status).not.toBe(0)
+    expect(others.stdout).not.toContain('other login')
+    expect(run(['/bin/ls', join(dataDir, 'accounts')]).status).not.toBe(0)
+    // The rest of the data of Vecdo stays readable.
+    const note = join(dataDir, 'context', 'note.md')
+    mkdirSync(dirname(note), { recursive: true })
+    writeFileSync(note, 'notes')
+    expect(run(['/bin/cat', note]).stdout).toBe('notes')
+  },
+)
