@@ -48,15 +48,17 @@ export function placementOf(
 
 /**
  * Where a card goes that must not cover what is under its line, like what came to main, whose line has the changed files
- * under it: left of the line, with its top level with the line's, and moved up only as far as the window asks. `null`
- * when it has no room there, like in a panel as wide as the window: then it opens like every popup, by `placementOf`.
+ * under it: left of the line, with its top level with the line's, and moved up only as far as the window asks. `edge`:
+ * the left edge of what the line is in, like its panel, when the card stays clear of all of that. `null` when it has no
+ * room there, like in a panel as wide as the window: then it opens like every popup, by `placementOf`.
  */
 export function besidePlacementOf(
   line: Box,
   size: { width: number; height: number },
   view: { width: number; height: number },
+  edge = line.left,
 ): Placement | null {
-  const left = line.left - GAP - size.width
+  const left = edge - GAP - size.width
   if (left < MARGIN) return null
   const top = Math.max(MARGIN, Math.min(line.top, view.height - MARGIN - size.height))
   return { above: false, beside: true, top, left, maxHeight: Math.max(0, view.height - 2 * MARGIN) }

@@ -8,7 +8,7 @@ import { type ChangeGroup, ChangesTool } from '../src/renderer/panel/ChangesTool
 import { GAP, MARGIN } from '../src/renderer/parts/placing.ts'
 
 // Where the card of "This task is N commits behind main" opens, in the panel as the app draws it. jsdom has no layout,
-// so the boxes of the line, of the files and of the card are given here, as the window would measure them.
+// so the boxes of the panel, of the line, of the files and of the card are given here, as the window would measure them.
 
 interface Box {
   top: number
@@ -23,6 +23,16 @@ const CARD = { width: 320, around: 64, title: 44 }
 
 let line: Box
 let fileRow: Box
+/** How far the left edge of the panel is before its line and its files: its padding. */
+const PADDING = 13
+/** The edge of the panel that the pointer drags: 8 wide, 2 of it before the panel. */
+const handleOf = (panel: Box): Box => ({ ...panel, left: panel.left - 2, right: panel.left + 6 })
+const panelOf = (): Box => ({
+  top: 48,
+  bottom: view.height - 8,
+  left: line.left - PADDING,
+  right: line.right + PADDING,
+})
 const before = new Map<string, PropertyDescriptor | undefined>()
 
 const isCard = (element: Element) => element.getAttribute('role') === 'tooltip'
@@ -53,11 +63,14 @@ beforeEach(() => {
     })
   }
   vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
-    const box = this.classList.contains(styles.behind as string)
-      ? line
-      : this.classList.contains(styles.file as string)
-        ? fileRow
-        : { top: 0, bottom: 0, left: 0, right: 0 }
+    const box =
+      this.tagName === 'ASIDE'
+        ? panelOf()
+        : this.classList.contains(styles.behind as string)
+          ? line
+          : this.classList.contains(styles.file as string)
+            ? fileRow
+            : { top: 0, bottom: 0, left: 0, right: 0 }
     return { ...box, x: box.left, y: box.top, width: box.right - box.left, height: box.bottom - box.top } as DOMRect
   })
 })
@@ -75,9 +88,9 @@ afterEach(() => {
 
 const file = (path: string): FileChange => ({ path, status: 'modified', added: 3, removed: 1 }) as FileChange
 
-/** The Changes of a task that is behind main, with two changed files under the line. */
+/** The Changes of a task that is behind main, with two changed files under the line, in the panel. */
 async function changes(titles: string[], more: number) {
-  const holder = document.createElement('div')
+  const holder = document.createElement('aside')
   document.body.append(holder)
   const root = createRoot(holder)
   const onOpen = vi.fn()
@@ -149,10 +162,11 @@ test('what came to main opens left of its line, level with it, and a file under 
   expect(shownCard.textContent).toContain('Prices in kyat (#15)')
   expect(shownCard.getAttribute('data-popup')).toBe('left')
   const box = boxOf(shownCard)
-  expect(box).toMatchObject({ top: line.top, left: line.left - GAP - CARD.width })
-  // Nothing of the Changes is under it: it ends before the line starts.
-  expect(box.right).toBeLessThanOrEqual(line.left - GAP)
+  expect(box).toMatchObject({ top: line.top, left: panelOf().left - GAP - CARD.width })
+  // Nothing of the panel is under it: it ends before the panel starts, also before the edge that makes it wider.
+  expect(box.right).toBe(panelOf().left - GAP)
   expect(overlap(box, fileRow)).toBe(false)
+  expect(overlap(box, handleOf(panelOf()))).toBe(false)
   // So the pointer goes from the line down to a file and opens it at once, without waiting for the card to go.
   await move(banner, first)
   await act(async () => first.click())
@@ -181,23 +195,31 @@ test('the pointer goes over the gap from the line onto the card beside it, and t
   await close()
 })
 
-test('in a panel as wide as the window the card opens under its line, as there is no room beside it', async () => {
-  line = { top: 120, bottom: 160, left: 16, right: 1424 }
-  fileRow = { top: 166, bottom: 206, left: 16, right: 1424 }
+test('beside a panel as wide as the window the card opens under its line, as there is no room beside it', async () => {
+  line = { top: 120, bottom: 160, left: 14, right: 1426 }
+  fileRow = { top: 166, bottom: 206, left: 14, right: 1426 }
   const full = await changes(english, 0)
   await full.move(null, full.banner)
   await full.wait(300)
   expect(full.card()?.getAttribute('data-popup')).toBe('below')
-  expect(full.boxOf(full.card() as HTMLElement)).toMatchObject({ top: line.bottom + GAP, left: line.left })
+  expect(full.boxOf(full.card() as HTMLElement)).toMatchObject({ top: line.bottom + GAP, left: MARGIN })
   await full.close()
-  // Also when the chat beside the panel is narrower than the card.
-  line = { top: 120, bottom: 160, left: 300, right: 1424 }
+  // Also when the chat beside the panel is narrower than the card: one pixel too little.
+  line = { top: 120, bottom: 160, left: MARGIN + CARD.width + GAP + PADDING - 1, right: 1424 }
   const wide = await changes(english, 0)
   await wide.move(null, wide.banner)
   await wide.wait(300)
   expect(wide.card()?.getAttribute('data-popup')).toBe('below')
   expect(wide.boxOf(wide.card() as HTMLElement)).toMatchObject({ top: line.bottom + GAP, left: line.left })
   await wide.close()
+  // With that pixel it is beside the panel, at the margin of the window.
+  line = { ...line, left: line.left + 1 }
+  const fits = await changes(english, 0)
+  await fits.move(null, fits.banner)
+  await fits.wait(300)
+  expect(fits.card()?.getAttribute('data-popup')).toBe('left')
+  expect(fits.boxOf(fits.card() as HTMLElement)).toMatchObject({ top: line.top, left: MARGIN })
+  await fits.close()
 })
 
 test('ten Burmese titles are all listed beside the line, also low in the window, where it moves up', async () => {
@@ -215,7 +237,27 @@ test('ten Burmese titles are all listed beside the line, also low in the window,
   const box = boxOf(shownCard)
   expect(box.bottom).toBe(view.height - MARGIN)
   expect(box.top).toBeGreaterThanOrEqual(MARGIN)
-  expect(box.right).toBeLessThanOrEqual(line.left - GAP)
+  expect(box.right).toBe(panelOf().left - GAP)
   expect(overlap(box, fileRow)).toBe(false)
   await close()
+})
+
+test('outside a panel the card is beside its line itself', async () => {
+  line = { top: 120, bottom: 160, left: 1092, right: 1424 }
+  fileRow = { top: 166, bottom: 206, left: 1092, right: 1424 }
+  const holder = document.createElement('div')
+  document.body.append(holder)
+  const root = createRoot(holder)
+  const behind = { branch: 'main', commits: 3, titles: english, more: 0 }
+  const group: ChangeGroup = { repository: null, name: 'shop', files: [], problem: null, behind }
+  const update = { busy: false, updating: null, onUpdate: () => {} }
+  const props = { groups: [group], checks: [], opened: null, others: [], onOpen: () => {}, onAlso: () => {}, update }
+  await act(async () => root.render(createElement(ChangesTool, props)))
+  const banner = holder.querySelector(`.${styles.behind}`) as HTMLElement
+  await act(async () => banner.dispatchEvent(new MouseEvent('mouseover', { bubbles: true })))
+  await act(async () => vi.advanceTimersByTime(300))
+  const card = document.querySelector<HTMLElement>('[role="tooltip"]')
+  expect(card?.getAttribute('data-popup')).toBe('left')
+  expect(card?.style.left).toBe(`${line.left - GAP - CARD.width}px`)
+  await act(async () => root.unmount())
 })

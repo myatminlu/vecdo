@@ -35,8 +35,8 @@ const CARD_LEAVE_MS = 150
 /**
  * How far main has gone on without a folder of the task, in the words of git, with Update from main. Resting the pointer
  * on it, or coming to its button with the keys, shows a card with what came to main, which the pointer can go onto too.
- * The card is beside the line, over the chat, so that the files under the line stay free: the pointer goes from the line
- * down to a file and opens it at once.
+ * The card is beside the panel, over the chat, so that the files under the line stay free: the pointer goes from the
+ * line down to a file and opens it at once.
  */
 function BehindBanner({
   behind,
@@ -133,10 +133,16 @@ function BehindBanner({
 }
 
 /**
- * What came to main that the task does not have yet, left of the line that says how far behind it is, level with it, as
- * the owner chose on 2026-12-11: there it covers none of the files under the line. Only without room beside the line,
- * like in a panel as wide as the window, it opens under it. Each title takes two lines at most, and only as many titles
- * as fit in the window are listed; the others are counted with the rest.
+ * The panel the line is in. The card stays clear of all of it, also of its edge, which the pointer drags to make the
+ * panel wider, like to read the line on one line.
+ */
+const panelOf = (line: HTMLElement) => line.closest('aside')
+
+/**
+ * What came to main that the task does not have yet, left of the panel, over the chat, level with the line that says how
+ * far behind the task is, as the owner chose on 2026-12-11: there it covers none of the files under the line. Only
+ * without room there, like beside a panel as wide as the window, it opens under the line. Each title takes two lines at
+ * most, and only as many titles as fit in the window are listed; the others are counted with the rest.
  */
 function BehindCard({
   id,
@@ -155,7 +161,7 @@ function BehindCard({
   const [fit, setFit] = useState(card.titles.length)
   const titles = card.titles.slice(0, fit)
   const more = moreLine(card.more + card.titles.length - titles.length)
-  const placement = usePlacement(anchor, box, { beside: true, content: [...titles, more, card.note].join('\n') })
+  const placement = usePlacement(anchor, box, { beside: panelOf, content: [...titles, more, card.note].join('\n') })
   const placed = placement['data-popup'] !== undefined
   // One title less while it does not fit in the room it was placed in, before the window shows it.
   useLayoutEffect(() => {

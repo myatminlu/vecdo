@@ -32,7 +32,7 @@ export function useSidePlacement(
  * when its rows have come. Until it is placed it is there but not seen, so that a search field in it gets the keys at
  * once: a field that is not visible cannot have the focus. `data-popup` makes it appear like every other popup.
  * `beside`: left of its anchor while it has room there, by `besidePlacementOf`, for a card that must not cover what is
- * under its line.
+ * under its line; or left of what it gives for the anchor, like the panel the anchor is in.
  */
 export function usePlacement(
   anchor: RefObject<HTMLElement | null>,
@@ -41,22 +41,29 @@ export function usePlacement(
     align = 'left',
     content = '',
     beside = false,
-  }: { align?: 'left' | 'right'; content?: string | number; beside?: boolean } = {},
+  }: {
+    align?: 'left' | 'right'
+    content?: string | number
+    beside?: boolean | ((anchor: HTMLElement) => Element | null)
+  } = {},
 ): { style: CSSProperties; 'data-popup'?: 'above' | 'below' | 'left' } {
   const [place, setPlace] = useState<Placement | null>(null)
   // biome-ignore lint/correctness/useExhaustiveDependencies: new content is measured again
   useLayoutEffect(() => {
     const measure = () => {
-      const button = anchor.current?.getBoundingClientRect()
+      const opener = anchor.current
       const box = popup.current
-      if (!button || !box) return
+      if (!opener || !box) return
+      const button = opener.getBoundingClientRect()
       // Its whole height, without the room it had before.
       const before = box.style.maxHeight
       box.style.maxHeight = 'none'
       const size = { width: box.offsetWidth, height: box.offsetHeight }
       box.style.maxHeight = before
       const view = { width: window.innerWidth, height: window.innerHeight }
-      setPlace((beside ? besidePlacementOf(button, size, view) : null) ?? placementOf(button, size, view, align))
+      const clear = beside ? ((typeof beside === 'function' ? beside(opener) : null) ?? opener) : null
+      const left = clear && besidePlacementOf(button, size, view, clear.getBoundingClientRect().left)
+      setPlace(left || placementOf(button, size, view, align))
     }
     measure()
     window.addEventListener('resize', measure)

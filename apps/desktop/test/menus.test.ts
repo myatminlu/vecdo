@@ -74,4 +74,9 @@ test('a card beside its line opens left of it, level with it, and under it only 
   // No room left of the line, like in a panel as wide as the window: no place beside it.
   expect(besidePlacementOf({ ...tight, left: tight.left - 1 }, size, view)).toBeNull()
   expect(besidePlacementOf({ top: 120, bottom: 160, left: 16, right: 1184 }, size, view)).toBeNull()
+  // Left of what the line is in, like its panel, whose edge is 13 before the line: clear of all of it, level as before.
+  const panel = 880 - 13
+  expect(besidePlacementOf(line, size, view, panel)).toMatchObject({ top: 120, left: panel - GAP - 320 })
+  expect(besidePlacementOf(line, size, view, MARGIN + 320 + GAP)?.left).toBe(MARGIN)
+  expect(besidePlacementOf(line, size, view, MARGIN + 320 + GAP - 1)).toBeNull()
 })
