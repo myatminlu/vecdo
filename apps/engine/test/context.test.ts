@@ -539,6 +539,35 @@ test('every agent understands by itself when the user wants to see it first, and
   expect(input.instructions).toContain('browser_screenshot and show_user')
   expect(input.instructions).toContain('--no-sandbox')
   expect(input.instructions).toContain('do not type them: ask the user to do it themselves')
+  // It is the browser for every check, also where a skill or a habit says another, as the owner decided on 2026-12-10:
+  // the screenshots go into the chat, and a password never does.
+  expect(input.instructions).toContain('The browser of this task is the browser for every check that you do yourself')
+  expect(input.instructions).toContain(
+    'also when a skill or your habit says chrome-devtools, Playwright or Puppeteer for it, do what it says with the browser tools of vecdo instead',
+  )
+  // The tests of the project are not a check by hand: they run as the project says.
+  expect(input.instructions).toContain(
+    'The automated tests of the project, like a suite of Playwright, run as the project says',
+  )
+  expect(input.instructions).toContain(
+    'Only when those tools say that the app of Vecdo is not open, or when one of them still fails',
+  )
+  expect(input.instructions).toContain('never as a gallery or a page that they have to open in another browser')
+  // What it made opens in Vecdo, not with open in another app, also in a chat that did so before.
+  expect(input.instructions).toContain('# Show it in Vecdo')
+  expect(input.instructions).toContain(
+    'Do not run open, xdg-open, start, explorer, Invoke-Item or Start-Process to show the user something',
+  )
+  expect(input.instructions).toContain('a server of yours that does not run are no such failure')
+  // The size of the page as it is: a laptop's while the user does not look, the panel's while they do.
+  const { BROWSER_TOOLS } = await import('../src/instructions.ts')
+  expect(BROWSER_TOOLS.browser_open).toContain(
+    'While they do not look at it there, the page is as big as the screen of a laptop, 1280 by 800; while they do, as big as the panel.',
+  )
+  expect(input.instructions).toContain('This counts also when earlier answers in this chat did it another way')
+  expect(input.instructions).toContain(
+    'In your answers and in what you show the user, never write a password, a code or a key',
+  )
 })
 
 test('after the engine was shut down, the agent hears what may be half done', async () => {

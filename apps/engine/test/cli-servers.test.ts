@@ -1,10 +1,18 @@
-import { mkdirSync, symlinkSync, writeFileSync } from 'node:fs'
+import { execFileSync } from 'node:child_process'
+import { chmodSync, mkdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import type { Account } from '@vecdo/protocol'
 import { expect, test } from 'vitest'
 import { ClaudeAdapter } from '../src/adapters/claude.ts'
 import { serversOf } from '../src/adapters/servers.ts'
-import { serverName, takeOver, withoutBrowserSandbox } from '../src/mcp-servers.ts'
+import {
+  chromeChosenInSettings,
+  serverName,
+  smallFileOf,
+  takeOver,
+  withOwnBrowserProfile,
+  withoutBrowserSandbox,
+} from '../src/mcp-servers.ts'
 import { temporaryFolder } from './helpers.ts'
 
 const json = (path: string, value: unknown) => {
@@ -104,4 +112,169 @@ test('a server that starts Chrome starts it without its own sandbox, which canno
   const already = ['npx', 'chrome-devtools-mcp', '--chromeArg=--no-sandbox']
   expect(withoutBrowserSandbox(already)).toEqual(already)
   expect(withoutBrowserSandbox(['node', 'notes-mcp.mjs'])).toEqual(['node', 'notes-mcp.mjs'])
+})
+
+test('chrome-devtools-mcp of the hub gets a profile of its own, so that it never meets the Chrome of another copy', () => {
+  // Like on 2026-12-10: "The browser is already running for …/chrome-devtools-mcp/chrome-profile", beside other agents.
+  expect(withOwnBrowserProfile(['npx', '-y', 'chrome-devtools-mcp@latest'])).toEqual([
+    ...['npx', '-y', 'chrome-devtools-mcp@latest'],
+    '--isolated',
+  ])
+  expect(withOwnBrowserProfile(['node', '/opt/chrome-devtools-mcp/build/src/index.js', '--headless'])).toEqual([
+    ...['node', '/opt/chrome-devtools-mcp/build/src/index.js', '--headless'],
+    '--isolated',
+  ])
+  // The user chose which Chrome it uses: a profile, a Chrome that runs, a file of settings, or this flag itself. Some of
+  // them cannot go together with --isolated, and chrome-devtools-mcp would not start.
+  for (const chosen of [
+    ['--isolated'],
+    ['--isolated=false'],
+    ['--no-isolated'],
+    ['--userDataDir', '/Users/me/chrome'],
+    ['--user-data-dir=/Users/me/chrome'],
+    ['--browserUrl', 'http://127.0.0.1:9222'],
+    ['--browser-url=http://127.0.0.1:9222'],
+    ['-u', 'http://127.0.0.1:9222'],
+    ['--wsEndpoint=ws://127.0.0.1:9222/devtools/browser/1'],
+    ['-w', 'ws://127.0.0.1:9222/devtools/browser/1'],
+    ['--autoConnect'],
+    ['--auto-connect'],
+    ['--config', 'chrome-devtools.json'],
+  ]) {
+    const command = ['npx', '-y', 'chrome-devtools-mcp@latest', ...chosen]
+    expect(withOwnBrowserProfile(command)).toEqual(command)
+  }
+  // Flags of npx before it are not its own, and other servers are left alone, also wrappers with a similar name.
+  expect(withOwnBrowserProfile(['npx', '-u', 'chrome-devtools-mcp'])).toEqual([
+    'npx',
+    '-u',
+    'chrome-devtools-mcp',
+    '--isolated',
+  ])
+  for (const wrapper of [
+    ['npx', 'my-chrome-devtools-mcp-proxy'],
+    ['npx', '@acme/chrome-devtools-mcp-plus'],
+  ]) {
+    expect(withOwnBrowserProfile(wrapper)).toEqual(wrapper)
+    expect(withoutBrowserSandbox(wrapper)).toEqual(wrapper)
+  }
+  const installed = ['node', '/x/node_modules/chrome-devtools-mcp/out/Default/gen/src/bin/chrome-devtools-mcp.js']
+  expect(withOwnBrowserProfile(installed)).toEqual([...installed, '--isolated'])
+  // Its bin file alone, and the shims of npm on Windows.
+  for (const program of [
+    ['node', '/opt/bin/chrome-devtools-mcp.js'],
+    ['C:\\Users\\me\\AppData\\Roaming\\npm\\chrome-devtools-mcp.cmd'],
+    ['chrome-devtools-mcp.exe'],
+  ]) {
+    expect(withoutBrowserSandbox(program)).toEqual([...program, '--chromeArg=--no-sandbox'])
+    expect(withOwnBrowserProfile(program)).toEqual([...program, '--isolated'])
+  }
+  // Its file of settings chose already.
+  expect(withOwnBrowserProfile(['npx', 'chrome-devtools-mcp'], true)).toEqual(['npx', 'chrome-devtools-mcp'])
+  expect(withOwnBrowserProfile(['npx', '@playwright/mcp', '--user-data-dir', 'x'])).toEqual([
+    ...['npx', '@playwright/mcp', '--user-data-dir', 'x'],
+  ])
+  // With the flag for Chrome's sandbox, both.
+  expect(withOwnBrowserProfile(withoutBrowserSandbox(['npx', 'chrome-devtools-mcp']))).toEqual([
+    ...['npx', 'chrome-devtools-mcp', '--chromeArg=--no-sandbox'],
+    '--isolated',
+  ])
+})
+
+test('the file of settings that chrome-devtools-mcp finds by itself decides too, where it would find it', () => {
+  const home = temporaryFolder()
+  const config = (folder: string, settings: string) => {
+    mkdirSync(folder, { recursive: true })
+    writeFileSync(join(folder, 'config.json'), settings)
+  }
+  const unix = (env: Record<string, string>) => chromeChosenInSettings({ HOME: home, ...env }, 'darwin', home)
+  // None: --isolated goes in.
+  expect(unix({})).toBe(false)
+  // ~/.config/cd4a/config.json with a profile or a Chrome that runs: it stays as the user set it.
+  config(join(home, '.config', 'cd4a'), '{"userDataDir": "/Users/me/chrome"}')
+  expect(unix({})).toBe(true)
+  config(join(home, '.config', 'cd4a'), '\uFEFF{"autoConnect": true}')
+  expect(unix({})).toBe(true)
+  config(join(home, '.config', 'cd4a'), '{"isolated": false}')
+  expect(unix({})).toBe(true)
+  config(join(home, '.config', 'cd4a'), '{"headless": true, "autoConnect": false}')
+  expect(unix({})).toBe(false)
+  // As chrome-devtools-mcp counts it, "" and null are given too, and would meet --isolated.
+  config(join(home, '.config', 'cd4a'), '{"userDataDir": ""}')
+  expect(unix({})).toBe(true)
+  config(join(home, '.config', 'cd4a'), '{"userDataDir": null}')
+  expect(unix({})).toBe(true)
+  config(join(home, '.config', 'cd4a'), '{"broken": ')
+  expect(unix({})).toBe(true)
+  // $XDG_CONFIG_HOME comes first when it is a whole path, and only then the folder in home.
+  const xdg = join(home, 'xdg')
+  config(join(xdg, 'cd4a'), '{"categoryEmulation": true}')
+  expect(unix({ XDG_CONFIG_HOME: xdg })).toBe(false)
+  expect(unix({ XDG_CONFIG_HOME: 'relative' })).toBe(true)
+  // $PLUGIN_DATA/cd4a.config.json before both.
+  const plugin = join(home, 'plugin')
+  mkdirSync(plugin, { recursive: true })
+  writeFileSync(join(plugin, 'cd4a.config.json'), '{"browserUrl": "http://127.0.0.1:9222"}')
+  expect(unix({ XDG_CONFIG_HOME: xdg, PLUGIN_DATA: plugin })).toBe(true)
+  // Windows: %LOCALAPPDATA%/Google/cd4a/config.json.
+  const local = join(home, 'local')
+  config(join(local, 'Google', 'cd4a'), '{"wsEndpoint": "ws://127.0.0.1:9222/devtools/browser/1"}')
+  expect(chromeChosenInSettings({ LOCALAPPDATA: local }, 'win32', join(home, 'nobody'))).toBe(true)
+  // Without discovery it reads no file.
+  expect(unix({ PLUGIN_DATA: plugin, CHROME_DEVTOOLS_MCP_NO_CONFIG_DISCOVERY: '1' })).toBe(false)
+  // A folder that cannot be looked into: chrome-devtools-mcp finds no file there either.
+  if (process.platform !== 'win32' && process.getuid?.() !== 0) {
+    const closed = join(home, 'closed')
+    config(join(closed, 'cd4a'), '{"userDataDir": "/Users/me/chrome"}')
+    chmodSync(closed, 0o000)
+    try {
+      expect(unix({ XDG_CONFIG_HOME: closed })).toBe(false)
+      // A $PLUGIN_DATA that cannot be looked into is passed over, and the file in home still counts.
+      expect(unix({ PLUGIN_DATA: closed })).toBe(true)
+    } finally {
+      chmodSync(closed, 0o700)
+    }
+  }
+})
+
+test('the file of settings of chrome-devtools-mcp is read also through a link, but only as a small file, never a pipe', () => {
+  const home = temporaryFolder()
+  const folder = join(home, '.config', 'cd4a')
+  mkdirSync(folder, { recursive: true })
+  const config = join(folder, 'config.json')
+  const unix = () => chromeChosenInSettings({ HOME: home }, 'darwin', home)
+  // A link in its place, like tools for dotfiles make: read as the file it leads to, as chrome-devtools-mcp reads it, on
+  // every system.
+  writeFileSync(join(home, 'plain.json'), '{"headless": true}')
+  symlinkSync(join(home, 'plain.json'), config)
+  expect(smallFileOf(config)).toBe('{"headless": true}')
+  expect(unix()).toBe(false)
+  writeFileSync(join(home, 'plain.json'), '{"userDataDir": "/Users/me/chrome"}')
+  expect(unix()).toBe(true)
+  // Too large to be settings.
+  rmSync(config)
+  writeFileSync(config, `{"a": "${'x'.repeat(70_000)}"}`)
+  expect(smallFileOf(config)).toBeNull()
+  expect(unix()).toBe(true)
+  // A plain small file is read.
+  writeFileSync(config, '{"headless": true}')
+  expect(smallFileOf(config)).toBe('{"headless": true}')
+  expect(unix()).toBe(false)
+  // A pipe, also behind a link, would hold a plain read up for ever: it is no file, and nothing waits for it. There is
+  // then no file of settings, as chrome-devtools-mcp finds none.
+  if (process.platform !== 'win32') {
+    const pipe = join(home, 'pipe')
+    execFileSync('mkfifo', [pipe])
+    rmSync(config)
+    symlinkSync(pipe, config)
+    const started = Date.now()
+    expect(smallFileOf(pipe)).toBeNull()
+    expect(smallFileOf(config)).toBeNull()
+    expect(unix()).toBe(false)
+    rmSync(config)
+    execFileSync('mkfifo', [config])
+    expect(smallFileOf(config)).toBeNull()
+    expect(unix()).toBe(false)
+    expect(Date.now() - started).toBeLessThan(1_000)
+  }
 })

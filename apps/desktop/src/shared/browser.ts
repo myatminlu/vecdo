@@ -168,3 +168,59 @@ export const COVERS = '[role="dialog"], [role="alertdialog"], [role="menu"], [ro
 export function overlaps(a: Bounds, b: Bounds): boolean {
   return a.x < b.x + b.width && b.x < a.x + a.width && a.y < b.y + b.height && b.y < a.y + a.height
 }
+
+/**
+ * The size of a page that an agent uses while the panel does not show it, like the screen of a laptop. A page that the
+ * panel never showed has no size of its own in Electron, 0 by 0, so an agent would read and click a page without room
+ * and every picture of it would be empty; one that it showed keeps the size of the panel, which most apps draw like a
+ * phone or a tablet. While the user looks at it in the panel, it has the size of the panel, as decided on 2026-12-10.
+ */
+export const UNSHOWN_SIZE = { width: 1280, height: 800 } as const
+
+/** What a page needs now: the size that Vecdo gives it, or `null` for its own, the size of the panel that shows it. */
+export function hiddenSize(page: { driven: boolean; visible: boolean }): typeof UNSHOWN_SIZE | null {
+  return page.driven && !page.visible ? UNSHOWN_SIZE : null
+}
+
+/**
+ * Takes a picture with `take` again while it fails, is empty or takes longer than `wait`, like the first picture after a
+ * page has changed, which Chromium refuses now and then ("UnknownVizError"). After `nudgeAfter` failed tries, `nudge`
+ * runs once, to make the page draw again. No try starts after `until`. `null` when no try gave a picture.
+ */
+export async function pictureWithTries<T extends { isEmpty(): boolean }>(
+  take: () => Promise<T>,
+  options: {
+    tries: number
+    pause: number
+    wait: number
+    nudgeAfter?: number
+    nudge?: () => Promise<void>
+    until?: number
+  },
+): Promise<T | null> {
+  const left = () => (options.until === undefined ? options.wait : options.until - Date.now())
+  for (let attempt = 1; attempt <= options.tries && left() > 0; attempt++) {
+    try {
+      const picture = await withinTime(take(), Math.min(options.wait, left()))
+      if (!picture.isEmpty()) return picture
+    } catch {}
+    if (attempt === options.nudgeAfter && options.nudge && left() > 0) {
+      await withinTime(options.nudge(), left()).catch(() => {})
+    }
+    if (attempt < options.tries) await new Promise((resolve) => setTimeout(resolve, options.pause))
+  }
+  return null
+}
+
+/** What `work` gives, or an error after `ms`, like a command of the DevTools protocol to a page that never answers. */
+export async function withinTime<T>(work: Promise<T>, ms: number): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined
+  const late = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => reject(new Error(`No answer within ${ms} ms`)), ms)
+  })
+  try {
+    return await Promise.race([work, late])
+  } finally {
+    clearTimeout(timer)
+  }
+}
