@@ -106,6 +106,9 @@ export function htmlOf(parts: Part[], look: ChipLook, shownOf: (chip: Chip) => C
   return holder.innerHTML
 }
 
+/** The elements that the editing makes of lines and paragraphs, like when a text with line breaks is pasted. */
+const BLOCK = /^(DIV|P|LI|H[1-6]|PRE|BLOCKQUOTE)$/
+
 /**
  * The parts of a box, or of a piece of it, like what is selected. Line breaks of the editing, as "\n" or as <br>, and
  * blocks that pasting or dragging may leave, are new lines. `whole`: the last line break of a whole box only makes
@@ -140,7 +143,7 @@ export function partsOfNode(root: Node, whole: boolean): Part[] {
         add('\n')
         continue
       }
-      const block = /^(DIV|P|LI|H[1-6]|PRE|BLOCKQUOTE)$/.test(child.tagName)
+      const block = BLOCK.test(child.tagName)
       if (block && has() && !words.endsWith('\n')) add('\n')
       walk(child)
     }
@@ -182,17 +185,26 @@ export function selectionOf(box: HTMLElement): { from: number; to: number } | nu
   return { from, to }
 }
 
-/** The point of the box at a place of its flat text: in a text, or before a chip. */
-function pointAt(box: HTMLElement, place: number): { node: Node; offset: number } | { before: Node } | null {
+/**
+ * The point of the box at a place of its flat text: in a text, or before a chip. It counts exactly as `partsOfNode`
+ * reads: a block that the editing made of a line, like the <div> of a pasted line, is a new line only when the words
+ * before it do not end with one already, like after an empty line, which is <div><br></div>.
+ */
+export function pointAt(box: Node, place: number): { node: Node; offset: number } | { before: Node } | null {
   let left = place
   let seen = false
+  /** The words so far end with a line break, of a text or a <br>. */
+  let broken = false
   const visit = (node: Node): ReturnType<typeof pointAt> => {
     for (const child of node.childNodes) {
       if (child.nodeType === Node.TEXT_NODE) {
-        const length = child.textContent?.length ?? 0
-        if (left <= length) return { node: child, offset: left }
-        left -= length
-        seen = seen || length > 0
+        const text = child.textContent ?? ''
+        if (left <= text.length) return { node: child, offset: left }
+        left -= text.length
+        if (text.length > 0) {
+          seen = true
+          broken = text.endsWith('\n')
+        }
         continue
       }
       if (!(child instanceof HTMLElement)) continue
@@ -200,11 +212,13 @@ function pointAt(box: HTMLElement, place: number): { node: Node; offset: number 
         if (left === 0) return { before: child }
         left -= 1
         seen = true
+        broken = child.tagName === 'BR'
         continue
       }
-      if (/^(DIV|P|LI|H[1-6]|PRE|BLOCKQUOTE)$/.test(child.tagName) && seen) {
+      if (BLOCK.test(child.tagName) && seen && !broken) {
         if (left === 0) return { before: child }
         left -= 1
+        broken = true
       }
       const inside = visit(child)
       if (inside) return inside

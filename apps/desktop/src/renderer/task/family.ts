@@ -47,6 +47,7 @@ export function familyLines(member: Member, events: ChatEvent[], order: Readonly
         words += event.text
         break
       case 'tool.started':
+      case 'skill.used':
       case 'check.started':
       case 'review.started':
         words = ''

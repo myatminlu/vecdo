@@ -816,7 +816,13 @@ async function run(
 /** What the agent did in this turn before it asked: its last commands and words. */
 export function workSoFar(events: TurnEvent[]): string {
   const commands = events
-    .flatMap((event) => (event.type === 'tool.started' ? [`- ${event.title.replace(/\s+/g, ' ').slice(0, 200)}`] : []))
+    .flatMap((event) =>
+      event.type === 'tool.started'
+        ? [`- ${event.title.replace(/\s+/g, ' ').slice(0, 200)}`]
+        : event.type === 'skill.used'
+          ? [`- the skill ${event.name}`]
+          : [],
+    )
     .slice(-COMMANDS)
   const words = events.flatMap((event) => (event.type === 'text.delta' ? [event.text] : [])).join('')
   const said = words.length > WORDS ? `… ${words.slice(-WORDS)}` : words

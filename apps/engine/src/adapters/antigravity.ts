@@ -21,6 +21,7 @@ import { inPowerShell } from '../platform.ts'
 import { type Json, RpcError, RpcProcess } from '../rpc-process.ts'
 import { withoutWay } from '../shell.ts'
 import { readJson, serversOf } from './servers.ts'
+import { skillOfFile, skillRoots } from './skill-use.ts'
 import { TextBlocks } from './text.ts'
 
 /** Where its own installer puts agy on Windows, besides PATH. */
@@ -205,7 +206,7 @@ async function* follow(
   onCancel: (cancel: () => void) => void,
 ): AsyncGenerator<AgentEvent> {
   const server = start()
-  const parser = new AntigravityParser(input.cwd)
+  const parser = new AntigravityParser(input.cwd, skillRoots(input))
   const refusals: string[] = []
   const events: AgentEvent[] = []
   let wake = () => {}
@@ -339,13 +340,18 @@ const KINDS: Record<string, ToolKind> = {
 /** Translates the updates of a session. */
 export class AntigravityParser {
   readonly #cwd: string
+  /** The folders of the skills it was given, whose SKILL.md it reads to use one. */
+  readonly #skillFolders: string[]
   readonly #blocks = new TextBlocks()
   readonly #running = new Set<string>()
+  /** The skills of this run so far. A skill that is read again is the same use of it. */
+  readonly #skillsUsed = new Set<string>()
   /** The CLI reports problems like something the agent says, and then ends as if all was well. */
   #warning = ''
 
-  constructor(cwd: string) {
+  constructor(cwd: string, skillFolders: string[] = []) {
     this.#cwd = cwd
+    this.#skillFolders = skillFolders
   }
 
   parse(update: Json): AgentEvent[] {
@@ -363,6 +369,16 @@ export class AntigravityParser {
         if (update.name === QUESTION_TOOL) return [] // the user sees the question itself
         const { toolCallId: id, kind, title, locations } = update
         this.#blocks.start()
+        // Antigravity has no tool for skills: it reads the SKILL.md of one, which the chat shows on a line of its own, ended
+        // by the end of that read.
+        const skill =
+          kind === 'read' && locations?.[0]?.path ? skillOfFile(locations[0].path, this.#skillFolders, this.#cwd) : null
+        if (skill) {
+          if (this.#skillsUsed.has(skill)) return this.#notTheEnd()
+          this.#skillsUsed.add(skill)
+          this.#running.add(id)
+          return [...this.#notTheEnd(), { type: 'skill.used', id, name: skill }, ...this.#finish(update)]
+        }
         this.#running.add(id)
         const path = kind !== 'execute' && locations?.[0]?.path
         const name = path ? relative(this.#cwd, path) : withoutWay(String(title), this.#cwd)

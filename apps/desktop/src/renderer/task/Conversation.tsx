@@ -19,6 +19,7 @@ import iconFile from '../assets/icon-file-14.svg'
 import iconFolder from '../assets/icon-folder-14.svg'
 import iconFolderOpen from '../assets/icon-folder-open.svg'
 import iconProblem from '../assets/icon-problem-12.svg'
+import iconSkill from '../assets/icon-skill.svg'
 import iconZap from '../assets/icon-zap-12.svg'
 import { folderSummary, sizeOf } from '../composer/attachments.ts'
 import { DeciderAnswer, DeciderMessage } from '../decider/DeciderAnswer.tsx'
@@ -55,6 +56,7 @@ import {
   elapsed,
   JUST_NOW_MS,
   sentAt,
+  skillLine,
   type ToolStep,
   timeOfDay,
   timesOf,
@@ -92,6 +94,8 @@ export function Conversation({
   onAnswers,
   onAnswerQuestion,
   onSignIn,
+  skills = [],
+  onOpenSkill,
 }: {
   blocks: Block[]
   nameOf: NameOf
@@ -142,6 +146,10 @@ export function Conversation({
   onAnswerQuestion?: ((decisionId: string, answer: string) => Promise<void>) | undefined
   /** Signs the login of the task in to an MCP server, by its name, for a point that asks only that. */
   onSignIn?: ((server: string) => Promise<void>) | undefined
+  /** The skills of the user, whose description shows on the line of a skill that the agent used. */
+  skills?: { name: string; description: string }[]
+  /** Opens a skill that the agent used in Settings › MCP and skills. */
+  onOpenSkill?: (name: string) => void
 }) {
   const [opened, setOpened] = useState<Set<string>>(new Set())
   const toggle = (key: string) => {
@@ -232,6 +240,38 @@ export function Conversation({
                 </div>
               )
             }
+            case 'skill': {
+              const { before, times, description, known, failed } = skillLine(block, skills)
+              // As the owner chose on 2026-12-10 (7C): their icon in the colour of the words, and the name a little stronger.
+              const parts = (
+                <>
+                  {failed && <span className={styles.markFailed} />}
+                  <Icon src={iconSkill} size={16} colour="var(--text-main)" />
+                  <span className={styles.skillText}>
+                    {before} <span className={styles.skillName}>{block.name}</span>
+                  </span>
+                  {times && <span className={styles.skillTimes}>{times}</span>}
+                </>
+              )
+              // A skill that Vecdo does not list, like one that Claude Code brings itself, has nothing to open.
+              if (!known || !onOpenSkill)
+                return (
+                  <div key={block.key} className={styles.skillQuiet}>
+                    {parts}
+                  </div>
+                )
+              return (
+                <button
+                  key={block.key}
+                  type="button"
+                  className={styles.skill}
+                  title={description ?? undefined}
+                  onClick={() => onOpenSkill(block.name)}
+                >
+                  {parts}
+                </button>
+              )
+            }
             case 'artifact':
               if (block.kind === 'html' && readArtifact && lastOfPage.get(block.name) === block.key)
                 return (
@@ -306,13 +346,18 @@ export function Conversation({
               )
             case 'worked':
               return (
-                <p key={block.key} className={styles.ended}>
-                  <Icon src={iconDone} size={12} />
-                  <span className={styles.endedHow}>Done</span>
-                  <span>· {workedFor(block.ms)}</span>
-                  {block.review === 'fixed' && <span>· the review's problems are fixed</span>}
-                  {block.review === 'open' && <span className={styles.amber}>· the review found problems</span>}
-                </p>
+                <div key={block.key} className={styles.ended}>
+                  <span className={styles.endedLead}>
+                    <span className={styles.endedIcon}>
+                      <Icon src={iconDone} size={12} />
+                    </span>
+                    <span className={styles.endedText}>
+                      <span className={styles.endedHow}>Done</span> · {workedFor(block.ms)}
+                      {block.review === 'fixed' && " · the review's problems are fixed"}
+                      {block.review === 'open' && <span className={styles.amber}> · the review found problems</span>}
+                    </span>
+                  </span>
+                </div>
               )
             case 'answer': {
               const run = decider ? runOfDecision(decider.runs, block.decisionId) : null
@@ -475,7 +520,9 @@ function Working({
           doingLine(last, (id) => nameOf(id).name),
           folder,
         )
-      : null
+      : last?.type === 'skill' && last.uses.some(({ ok }) => ok === null)
+        ? `Activating the skill ${last.name}`
+        : null
   const label = turn.waiting ? 'Waiting for you' : doing || (last?.type === 'text' ? 'Writing' : 'Thinking')
   const running = jobs?.jobs.length ?? 0
   return (
@@ -786,11 +833,17 @@ function Ended({
 }) {
   return (
     <div className={styles.ended}>
-      {problem ? <Icon src={iconProblem} size={12} /> : <span className={styles.stopped} />}
-      <span className={styles.endedHow}>
-        <Linked text={children} />
+      <span className={styles.endedLead}>
+        <span className={styles.endedIcon}>
+          {problem ? <Icon src={iconProblem} size={12} /> : <span className={styles.stopped} />}
+        </span>
+        <span className={styles.endedText}>
+          <span className={styles.endedHow}>
+            <Linked text={children} />
+          </span>
+          {ms !== undefined && ` · ${workedFor(ms)}`}
+        </span>
       </span>
-      {ms !== undefined && <span>· {workedFor(ms)}</span>}
       {action && (
         <Button look="secondary" onClick={action}>
           Continue
