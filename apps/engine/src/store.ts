@@ -854,6 +854,31 @@ export class Store {
     )
   }
 
+  /**
+   * The files that agents showed or handed over in a chat, which it keeps, each with the whole path of its original, in
+   * the order they came: so that a file that has not changed since is not kept again.
+   */
+  keptOf(chatId: string): { file: Attachment; from: string }[] {
+    const kinds = sql`json_extract(${events.event}, '$.type') in ('file.shown', 'delivered')`
+    const rows = this.#db
+      .select({ event: events.event })
+      .from(events)
+      .where(and(eq(events.chatId, chatId), kinds))
+      .orderBy(asc(events.seq))
+      .all()
+    return rows.flatMap(({ event }) =>
+      event.type === 'file.shown'
+        ? event.from
+          ? [{ file: event.file, from: event.from }]
+          : []
+        : event.type === 'delivered'
+          ? event.items.flatMap((item) =>
+              item.kind === 'file' && item.from ? [{ file: item.file, from: item.from }] : [],
+            )
+          : [],
+    )
+  }
+
   /** The whole paths of the folders that the user shared with the messages of a task's chats. */
   sharedFoldersOf(workspaceId: string): string[] {
     const ofTask = this.#db.select({ id: chats.id }).from(chats).where(eq(chats.workspaceId, workspaceId))

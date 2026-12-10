@@ -42,8 +42,9 @@ export class Delivery {
       const { projectId } = this.#store.getWorkspace(workspaceId)
       const shown = shownIn(events)
       const named = namedIn(lastWords(events) ?? '')
+      const kept = named && named.items.length > 0 ? this.#store.keptOf(turn.chatId) : []
       const looked = await Promise.all(
-        (named?.items ?? []).map((item) => this.#lookAt(item, workspaceId, projectId, shown)),
+        (named?.items ?? []).map((item) => this.#lookAt(item, { workspaceId, projectId, shown, kept })),
       )
       const found = looked.filter((item) => item.kind !== 'missing')
       // The agent decides what it hands over: a list that it left empty stays empty. Without the part, like in a chat
@@ -59,28 +60,36 @@ export class Delivery {
     }
   }
 
-  /** One thing that the agent named, as it is on this computer now. */
-  async #lookAt(named: Named, workspaceId: string, projectId: string, shown: Delivered[]): Promise<Delivered> {
+  /**
+   * One thing that the agent named, as it is on this computer now. `shown`: what the turn showed, `kept`: the files that
+   * the chat keeps already.
+   */
+  async #lookAt(
+    named: Named,
+    known: { workspaceId: string; projectId: string; shown: Delivered[]; kept: ReturnType<Store['keptOf']> },
+  ): Promise<Delivered> {
     const title = named.title
     if (named.kind === 'link') {
       const url = addressOf(named.url)
       return url ? { kind: 'link', url, title } : { kind: 'missing', named: named.url, title }
     }
     if (named.kind === 'page') {
-      const page = this.#context.listArtifacts(projectId).find(({ name }) => name === named.name)
+      const page = this.#context.listArtifacts(known.projectId).find(({ name }) => name === named.name)
       return page
         ? { kind: 'page', name: page.name, title: page.title, artifactKind: page.kind }
         : { kind: 'missing', named: named.name, title }
     }
     const missing: Delivered = { kind: 'missing', named: named.path, title }
-    const [located] = await this.#workspaces.locate(workspaceId, [named.path]).catch(() => [null])
+    const [located] = await this.#workspaces.locate(known.workspaceId, [named.path]).catch(() => [null])
     if (!located) return missing
     if (located.kind === 'folder') return { kind: 'folder', from: located.disk, title }
-    // The copy of this turn, when the agent showed the same file before and it has not changed since.
-    const before = shown.findLast(
-      (item) => item.kind === 'file' && item.from === located.disk && this.#attachments.isSame(item.file, located.disk),
-    )
-    if (before?.kind === 'file') return { ...before, title: title ?? before.title }
+    // The copy that the chat has of this file, when it has not changed since: like one that the agent showed in this
+    // turn, whose words about it count when it says nothing now, or handed over in a turn before.
+    const before = known.kept.findLast(({ from }) => from === located.disk)
+    if (before && this.#attachments.isSame(before.file, located.disk)) {
+      const said = known.shown.find((item) => item.kind === 'file' && item.file.id === before.file.id)
+      return { kind: 'file', file: before.file, from: located.disk, title: title ?? said?.title ?? null }
+    }
     try {
       const { path: _copy, ...file } = this.#attachments.keepFile(located.disk)
       return { kind: 'file', file, from: located.disk, title }

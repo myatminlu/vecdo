@@ -119,6 +119,20 @@ test('when the agent names nothing, the list is what the turn showed, and withou
   expect(delivered(await say('Still only words.'))).toBeNull()
 })
 
+test('a file that is handed over again in a later turn is kept once, until it changes', async () => {
+  const { workspace, say } = await setup()
+  const report = join(workspace.path, 'report.pdf')
+  writeFileSync(report, 'the report')
+  const first = delivered(await say(status(['report.pdf'])))?.items[0]
+  const second = delivered(await say(status([{ file: 'report.pdf', title: 'Again' }])))?.items[0]
+  if (first?.kind !== 'file' || second?.kind !== 'file') throw new Error('No file')
+  expect(second).toEqual({ ...first, title: 'Again' })
+  writeFileSync(report, 'the report, with one more page')
+  const third = delivered(await say(status(['report.pdf'])))?.items[0]
+  expect(third).toMatchObject({ kind: 'file', file: { size: 30 } })
+  expect(third?.kind === 'file' && third.file.id).not.toBe(first.file.id)
+})
+
 test('the agent decides what it hands over: a list that it left empty stays empty, whatever the turn showed', async () => {
   const shown = (deliver?: unknown): TurnEvent[] => [
     { type: 'artifact', name: 'plan', title: 'Plan', kind: 'html' },
@@ -134,13 +148,21 @@ test('the agent decides what it hands over: a list that it left empty stays empt
 })
 
 /** A turn of its own, with the events given, for a look at one answer without an engine. */
-function alone(events: TurnEvent[], artifacts: { name: string; title: string; kind: 'html' | 'markdown' }[] = []) {
+function alone(
+  events: TurnEvent[],
+  artifacts: { name: string; title: string; kind: 'html' | 'markdown' }[] = [],
+  earlier: TurnEvent[] = [],
+) {
   const folder = temporaryFolder()
   const attachments = new Attachments(join(temporaryFolder(), 'attachments'))
   const stored: TurnEvent[] = []
   const turn = { id: 't1', chatId: 'c1' } as Turn
   const store = {
     readTurn: () => events,
+    keptOf: () =>
+      [...earlier, ...events].flatMap((event) =>
+        event.type === 'file.shown' && event.from ? [{ file: event.file, from: event.from }] : [],
+      ),
     getChat: () => ({ workspaceId: 'w1' }),
     getWorkspace: () => ({ projectId: 'p1', path: folder }),
     append: (_turn: Turn, event: TurnEvent) => void stored.push(event),
@@ -181,6 +203,21 @@ test('a file that the turn showed and that has not changed since is not kept twi
   const [again] = await items()
   expect(again).toMatchObject({ kind: 'file', file: { name: 'report.pdf', size: 22 }, from: report })
   expect(again?.kind === 'file' && again.file.id).not.toBe(kept.id)
+})
+
+test('a file that an earlier turn of the chat kept and that has not changed since is not kept again', async () => {
+  const earlier: TurnEvent[] = []
+  const { folder, attachments, items } = alone(
+    [says(status([{ file: 'report.pdf', title: 'The report' }]))],
+    [],
+    earlier,
+  )
+  const report = join(folder, 'report.pdf')
+  writeFileSync(report, 'the report')
+  const { path: _path, ...kept } = attachments.keepFile(report)
+  earlier.push({ type: 'file.shown', file: kept, title: 'Shown in a turn before', from: report })
+  // The words of now, not those of the turn before.
+  expect(await items()).toEqual([{ kind: 'file', file: kept, from: report, title: 'The report' }])
 })
 
 test('a file larger than a chat keeps only shows in Finder, and one that may not be kept is not handed over', async () => {
