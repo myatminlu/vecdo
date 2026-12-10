@@ -23,7 +23,7 @@ import { Decisions } from './decisions.ts'
 import { FileFinder } from './find-files.ts'
 import { GitHub } from './github.ts'
 import { type Awake, GoingOn, systemAwake } from './going-on.ts'
-import { type Guard, hostGuard } from './guard.ts'
+import { type Guard, hostGuard, keepUnreadable } from './guard.ts'
 import { Hub } from './hub.ts'
 import { Importer } from './importer.ts'
 import { McpServers } from './mcp-servers.ts'
@@ -118,6 +118,9 @@ export async function startEngine(
     ...options
   }: Options = {},
 ): Promise<Engine> {
+  // The address and the key of the engine are for the user's apps: nothing in the guard may read them.
+  const file = join(dataDir, 'engine.json')
+  keepUnreadable(file, `${file}.new`)
   const logDir = join(dataDir, 'logs')
   mkdirSync(logDir, { recursive: true, mode: 0o700 })
   const store = new Store(join(dataDir, 'data.db'))
@@ -377,7 +380,6 @@ export async function startEngine(
   }
 
   // Apps on this computer read this file to find the engine. Replaced in one step, so nobody reads half of it.
-  const file = join(dataDir, 'engine.json')
   writeFileSync(`${file}.new`, JSON.stringify(info), { mode: 0o600 })
   renameSync(`${file}.new`, file)
 
