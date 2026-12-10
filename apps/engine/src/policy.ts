@@ -1013,6 +1013,8 @@ const keys = (title: string, ...cases: RegExp[]): Rule => {
 
 /** Programs that name a file with keys without showing it, like ssh -i, chmod or ls. */
 const USES_KEYS = new Set([
+  'cd',
+  'pushd',
   'ls',
   'stat',
   'test',

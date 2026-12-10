@@ -257,6 +257,58 @@ export function allOptions(args: readonly string[], short: string[], long: strin
   return found
 }
 
+/** The options of each client that take a value, so that the value, like the SQL of -c, is never taken for more. */
+const CLIENT_VALUES: Record<string, Set<string>> = {
+  postgres: new Set([
+    ...['-c', '--command', '-f', '--file', '-o', '--output', '-L', '--log-file', '-v', '--set', '--variable'],
+    ...[
+      '-P',
+      '--pset',
+      '-F',
+      '--field-separator',
+      '-R',
+      '--record-separator',
+      '-T',
+      '--table-attr',
+      '-U',
+      '--username',
+    ],
+    ...['-p', '--port', '-h', '--host', '-d', '--dbname', '--maintenance-db', '-j', '--jobs', '-n', '--schema'],
+    ...['-t', '--table', '-S', '--superuser', '-O', '--owner', '-E', '--encoding', '-T', '--template', '--role'],
+  ]),
+  sqlite: new Set([
+    '-cmd',
+    '-separator',
+    '-nullvalue',
+    '-newline',
+    '-init',
+    '-vfs',
+    '-maxsize',
+    '-lookaside',
+    '-pagecache',
+    '-mmap',
+    '-heap',
+    '-c',
+    '-s',
+    '-f',
+  ]),
+}
+
+/** The words of a client that are no option nor the value of one, like the name of a database or a file. */
+export function positionals(args: readonly string[], valued: Set<string>): string[] {
+  const found: string[] = []
+  for (let i = 0; i < args.length; i++) {
+    const arg = args[i] ?? ''
+    if (arg === '--') {
+      found.push(...args.slice(i + 1))
+      break
+    }
+    if (valued.has(arg)) i++
+    else if (!arg.startsWith('-')) found.push(arg)
+  }
+  return found
+}
+
 /** The pairs of a connection string of libpq, like "host = db port=5432 dbname='shop'". */
 function conninfo(text: string): Record<string, string> | null {
   if (!/(^|\s)\w+\s*=/.test(text) || /^[a-z][\w+.-]*:\/\//i.test(text)) return null
@@ -298,9 +350,10 @@ function postgresWhere(args: readonly string[], env: Record<string, string | und
     if (env[name] !== undefined || process.env[name] !== undefined) return [{ kind: 'unknown' }]
   }
   const host = lastOption(args, ['-h'], ['--host'])
+  // The name of a database may be an address or a connection string; the SQL of -c never is.
   const values = [
     ...allOptions(args, ['-d'], ['--dbname', '--maintenance-db']),
-    ...args.filter((arg) => !arg.startsWith('-') && arg !== host),
+    ...positionals(args, CLIENT_VALUES.postgres as Set<string>),
   ]
   for (const value of values) {
     if (/^\$|\$\{|\$\(/.test(value)) return [{ kind: 'unknown' }]
@@ -390,16 +443,16 @@ function clientTargets(client: string, args: readonly string[], env: Record<stri
       return mysqlWhere(args, env)
     case 'sqlite3':
     case 'litecli': {
-      if (/\battach\b/i.test(args.join(' '))) return [{ kind: 'unknown' }]
-      const file = args.find((arg) => !arg.startsWith('-'))
+      if (/\battach\b|-init\b/i.test(args.join(' '))) return [{ kind: 'unknown' }]
+      const [file] = positionals(args, CLIENT_VALUES.sqlite as Set<string>)
       return file === undefined || file === ':memory:' ? [{ kind: 'memory' }] : [{ kind: 'file', path: file }]
     }
     case 'duckdb': {
       if (/\battach\b|\b(md|motherduck|s3|gcs|gs|az|https?):|postgres|mysql|sqlite_scan/i.test(args.join(' '))) {
         return [{ kind: 'unknown' }]
       }
-      const file = args.find((arg) => !arg.startsWith('-') && !/\s/.test(arg))
-      return file === undefined ? [{ kind: 'memory' }] : [{ kind: 'file', path: file }]
+      const [file] = positionals(args, CLIENT_VALUES.sqlite as Set<string>)
+      return file === undefined || file === ':memory:' ? [{ kind: 'memory' }] : [{ kind: 'file', path: file }]
     }
     case 'redis-cli':
     case 'valkey-cli': {
@@ -702,6 +755,10 @@ function podmanDefault(): Where {
   return process.platform === 'linux' ? 'here' : 'unknown'
 }
 
+/** Variables of a container that only say who connects, not where. */
+const CREDENTIALS =
+  /^(PGPASSWORD|PGUSER|PGDATABASE|MYSQL_PWD|MYSQL_PASSWORD|MYSQL_USER|MYSQL_DATABASE|REDISCLI_AUTH)(=|$)/
+
 /** A client of a database in a call, with where it runs. */
 export interface Client {
   call: Call
@@ -740,7 +797,15 @@ export function clientIn(call: Call): Client | null {
   while (i < words.length && (words[i] ?? '').startsWith('-')) {
     const word = words[i] ?? ''
     const [name = '', inline] = word.split('=', 2)
-    if (/^(-e|--env|--env-file)$/.test(name) || /^-e./.test(word)) containerEnv = true
+    // A variable that may say where the database is, unlike a password or a user: also a file of them.
+    const value =
+      name === '-e' || name === '--env' ? (inline ?? words[i + 1] ?? '') : /^-e./.test(word) ? word.slice(2) : ''
+    if (
+      name === '--env-file' ||
+      ((name === '-e' || name === '--env' || /^-e./.test(word)) && !CREDENTIALS.test(value))
+    ) {
+      containerEnv = true
+    }
     if (/^(--network|--net)$/.test(name) && (inline ?? words[i + 1]) === 'host') hostNetwork = true
     i += values.has(name) && inline === undefined ? 2 : 1
   }
@@ -1082,3 +1147,6 @@ export function shown(command: string, max = 240): string {
 export function wordsShown(words: readonly string[]): string {
   return words.map((word) => (/^[\w@%+=:,./-]+$/.test(word) ? word : JSON.stringify(word))).join(' ')
 }
+
+/** The options with values of a family of clients, for those who read their statements. */
+export const clientValues = (family: 'postgres' | 'sqlite') => CLIENT_VALUES[family] as Set<string>

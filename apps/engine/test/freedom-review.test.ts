@@ -154,6 +154,13 @@ test('B3: Docker of another computer, by its context or DOCKER_HOST, is never he
   expect(judge('docker compose down -v', folder).told).toHaveLength(1)
   expect(judge('docker volume rm shop_pgdata', folder).told).toHaveLength(1)
   expect(judge('docker exec db psql -c "DROP SCHEMA public CASCADE"', folder).told).toHaveLength(1)
+  // A password for the container says nothing about where it connects; a host or a file of variables does.
+  expect(
+    judge('docker exec -e PGPASSWORD=dev db psql -U app -c "DROP SCHEMA public CASCADE"', folder).told,
+  ).toHaveLength(1)
+  expect(isAsked('docker exec -e PGHOST=db.prod.example.com db psql -c "DROP SCHEMA public CASCADE"', folder)).toBe(
+    true,
+  )
   dockerContext(true)
   for (const command of [
     'docker compose down -v',
@@ -342,6 +349,7 @@ test('SF4: passwords and keys are asked, whatever the program, its options, a li
     'aws ecr get-login-password --region eu-west-1 | docker login --username AWS --password-stdin 123.dkr.ecr.eu-west-1.amazonaws.com',
     'ssh -i ~/.ssh/deploy_key prod uptime',
     'ls -la ~/.ssh',
+    'cd ~/.config/gh && ls',
     'cat ~/.ssh/id_ed25519.pub',
   ]) {
     expect(
@@ -552,4 +560,15 @@ test('a command on another computer that only reads needs no permission, anythin
   ]) {
     expect(concernOf(command, '/'), command).not.toBeNull()
   }
+})
+
+test('the values of options are never taken for more, like SQL that names a host or a command of sqlite3', () => {
+  const task = temporaryFolder()
+  // SQL that says host = … is no connection string.
+  expect(judge(`psql -c "delete from servers where host = 'old.example.com'"`, task).told).toHaveLength(1)
+  // -e of psql only echoes, and a remote query that only reads stays free.
+  expect(judge('psql -e -h db.prod.example.com -c "select 1"', task).concerns).toEqual([])
+  // The file of sqlite3 comes after its options and their values.
+  expect(judge('sqlite3 -cmd ".timeout 1000" dev.db "DROP TABLE users"', task).told).toHaveLength(1)
+  expect(isAsked('sqlite3 -cmd ".timeout 1000" ~/Library/Messages/chat.db "DELETE FROM message"', task)).toBe(true)
 })

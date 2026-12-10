@@ -1,5 +1,5 @@
 import { resolve } from 'node:path'
-import { allOptions, type Client, readSmall } from './databases.ts'
+import { allOptions, type Client, clientValues, positionals, readSmall } from './databases.ts'
 import { type Call, programOf } from './shell.ts'
 
 /**
@@ -148,14 +148,14 @@ export function clientEffect(client: Client, calls: readonly Call[], index: numb
     if (effect !== null && !call.piped && !call.stdin) return effect
     unseen = true
   }
-  // Inline statements.
+  // Inline statements, by the options of each client: -e of psql only echoes.
+  const sqlite = name === 'sqlite3' || name === 'litecli' || name === 'duckdb'
   const inline = [
-    ...allOptions(args, ['-c'], ['--command']),
-    ...allOptions(args, ['-e'], ['--execute', '--eval']),
-    ...allOptions(args, ['-Q', '-q'], []),
-    ...(name === 'sqlite3' || name === 'litecli' || name === 'duckdb'
-      ? args.filter((arg) => !arg.startsWith('-')).slice(1)
-      : []),
+    ...(['psql', 'pgcli', 'usql', 'duckdb'].includes(name) ? allOptions(args, ['-c'], ['--command']) : []),
+    ...(['mysql', 'mariadb', 'mycli'].includes(name) ? allOptions(args, ['-e'], ['--execute']) : []),
+    ...(name === 'mongosh' || name === 'mongo' ? allOptions(args, [], ['--eval']) : []),
+    ...(name === 'sqlcmd' ? allOptions(args, ['-Q', '-q'], []) : []),
+    ...(sqlite ? [...allOptions(args, ['-cmd'], []), ...positionals(args, clientValues('sqlite')).slice(1)] : []),
   ]
   texts.push(...inline)
   // Files of statements, which the client reads.
