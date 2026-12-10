@@ -154,7 +154,7 @@ test('what the tasks did comes into the main chat in the order it happened, with
         at(10, 190, { type: 'turn.finished' }),
       ],
       new Map(),
-    ).map(({ kind, text }) => [kind, text])
+    ).map((line) => [line.kind, 'text' in line ? line.text : null])
   expect(reviewed(null)).toEqual([['said', 'The screen is done.']])
   expect(reviewed('Fixed the empty form.')).toEqual([['said', 'Fixed the empty form.']])
   expect(lines[3]).toMatchObject({ question: 'Use sessions?', answer: 'Sessions' })
