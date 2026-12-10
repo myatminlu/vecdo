@@ -1253,7 +1253,11 @@ export class Store {
     return this.#withAccount(found('decision', id, this.#db.select().from(decisions).where(eq(decisions.id, id)).get()))
   }
 
-  listDecisions(filter: { status?: Decision['status'] | undefined; chatId?: string }): Decision[] {
+  /**
+   * `deleted`: also those of deleted tasks, which are gone for everyone, but whose answers the notes of the project keep
+   * (`listProjectDecisions`).
+   */
+  listDecisions(filter: { status?: Decision['status'] | undefined; chatId?: string; deleted?: boolean }): Decision[] {
     return this.#db
       .select()
       .from(decisions)
@@ -1261,7 +1265,7 @@ export class Store {
         and(
           filter.status ? eq(decisions.status, filter.status) : undefined,
           filter.chatId ? eq(decisions.chatId, filter.chatId) : undefined,
-          notInArray(decisions.chatId, this.#deletedChats()),
+          filter.deleted ? undefined : notInArray(decisions.chatId, this.#deletedChats()),
         ),
       )
       .orderBy(asc(decisions.createdAt))

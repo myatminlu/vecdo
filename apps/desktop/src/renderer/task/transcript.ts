@@ -4,9 +4,12 @@ import {
   type Attachment,
   type ChatEvent,
   type DeciderMerge,
+  findStatus,
+  forUser,
   goesOnAt,
   type Job,
   type News,
+  OLD_LEFT,
   problemsIn,
   type ReviewOutcome,
   type SharedFolder,
@@ -17,6 +20,7 @@ import {
 } from '@vecdo/protocol'
 import type { Member } from '../shell/lead.ts'
 import type { FamilyLine } from './family.ts'
+import { agentLeft, asksAll, type CardLeft, type CardSource, type Carried } from './left.ts'
 
 // What the chat of a task shows, from its stored events. No React here, so that tests can check it.
 
@@ -76,11 +80,16 @@ export type Block =
       byVecdo?: boolean
       /** The words of an automation of the user, which Vecdo sent at one of its times. */
       byAutomation?: boolean
+      /** The id of the message: of its turn, or of the message added to a turn, like the answers of a card. */
+      id?: string
       /** What happened that started this run of an automation, from outside. */
       news?: News[]
     }
-  /** What the agent said. It grows while the agent writes. */
-  | { type: 'text'; key: string; text: string }
+  /**
+   * What the agent said. It grows while the agent writes. `card`: the card under the answer that shows what its status
+   * leaves to the user, with whether that card is `open` or the Decider took them on, when the points go there.
+   */
+  | { type: 'text'; key: string; text: string; card?: { id: string; apart: boolean; replyId?: string } }
   /** Message / Activity: what the agent did between two things it said, with the checks and the review. */
   | { type: 'activity'; key: string; tools: ToolStep[]; checks: CheckStep[]; review: ReviewStep | null }
   /**
@@ -112,6 +121,33 @@ export type Block =
   | { type: 'member'; key: string; line: FamilyLine }
   /** In a main chat: the tasks it split off at one time, with how each one is now. */
   | { type: 'split'; key: string; members: Member[] }
+  /**
+   * What only the user can decide or do, shown open with everything they need, never folded: `left`, what the Decider
+   * leaves to them or what the agent left to them in its status (`source`), or `null` for a note that asks them to act,
+   * whose `text` says it. `open` while nothing came from the user after it, and its question waits. `id`: the same in
+   * every app, for the answers given in it. `answered`: what the user answered to its question, `null` before or without
+   * one. `superseded`: the agent's points, which the Decider took on after them. `again`: what the Decider left at the end
+   * of a turn and left again at the end of a later one, before the user wrote. `carry`: the cards whose things this one
+   * took on, the oldest first, so that answers given in them are not lost. `dropped`: its question is no longer asked,
+   * since its turn ended without an answer. `turnId`: the turn it came in. `replyId`: the id of the message after it that
+   * closed it, which is the card's own when its answers went.
+   */
+  | {
+      type: 'left'
+      key: string
+      id: string
+      turnId: string
+      left: CardLeft | null
+      text: string
+      open: boolean
+      answered: string | null
+      source: CardSource
+      superseded?: boolean
+      again?: boolean
+      carry?: Carried[]
+      dropped?: boolean
+      replyId?: string
+    }
   /** Message / Note: a quiet line from Vecdo. */
   | {
       type: 'note'
@@ -162,6 +198,8 @@ export function transcript(events: ChatEvent[]): Block[] {
   }
   /** Messages of the running turn that its agent has not taken in yet. */
   let waiting: Added[] = []
+  /** What the agent of the running turn said last, whose status ends its answer. */
+  let said: Extract<Block, { type: 'text' }> | null = null
   /** The skills that the answer of the turn has used, by their names. */
   let skills = new Map<string, Extract<Block, { type: 'skill' }>>()
   /**
@@ -183,16 +221,21 @@ export function transcript(events: ChatEvent[]): Block[] {
     unanswered('turn')
   }
 
-  for (const { seq, at, event } of events) {
+  /** Where each turn ended, by its id: a question of it that was not answered by then is no longer asked. */
+  const endedAt = new Map<string, number>()
+  for (const { chatId, seq, at, turnId, event } of events) {
+    if (event.type === 'turn.finished' || event.type === 'turn.failed' || event.type === 'turn.stopped')
+      endedAt.set(turnId, seq)
     const key = String(seq)
     work.add({ at, event })
     reviews.add(event)
     switch (event.type) {
       case 'turn.started':
+        said = null
         skills = new Map()
         unanswered('turn')
         blocks.push({
-          ...{ type: 'user', key, text: event.text, about: event.about ?? null, at },
+          ...{ type: 'user', key, id: turnId, text: event.text, about: event.about ?? null, at },
           ...(event.byDecider ? { byDecider: true } : {}),
           ...(event.byVecdo ? { byVecdo: true } : {}),
           ...(event.automationId ? { byAutomation: true } : {}),
@@ -203,7 +246,10 @@ export function transcript(events: ChatEvent[]): Block[] {
       case 'message.added': {
         const added: Added = { id: event.id, state: 'waiting' }
         waiting.push(added)
-        blocks.push({ type: 'user', key, text: event.text, about: event.about ?? null, at, added, ...filesOf(event) })
+        blocks.push({
+          ...{ type: 'user', key, id: event.id, text: event.text, about: event.about ?? null, at, added },
+          ...filesOf(event),
+        })
         break
       }
       case 'message.read': {
@@ -216,12 +262,27 @@ export function transcript(events: ChatEvent[]): Block[] {
         ended()
         const ms = work.worked?.ms
         if (ms !== undefined) blocks.push({ type: 'worked', key, ms, ...reviews.outcome })
+        // What the agent left to the user in its status: a card of its own under the answer, mostly optional.
+        const id = `${chatId}:${seq}:agent`
+        const left = said ? agentCardOf(id, said.text) : null
+        if (said && left) {
+          said.card = { id, apart: true }
+          blocks.push({
+            ...{ type: 'left', key: `${key}:agent`, id, turnId, left, text: '' },
+            ...{ open: true, answered: null, source: 'agent' },
+          })
+        }
         break
       }
       case 'text.delta': {
         const block = last()
-        if (block?.type === 'text') block.text += event.text
-        else if (event.text.trim()) blocks.push({ type: 'text', key, text: event.text })
+        if (block?.type === 'text') {
+          block.text += event.text
+          said = block
+        } else if (event.text.trim()) {
+          said = { type: 'text', key, text: event.text }
+          blocks.push(said)
+        }
         break
       }
       case 'tool.started':
@@ -293,7 +354,13 @@ export function transcript(events: ChatEvent[]): Block[] {
         note(key, { kind: 'switched', from: event.from, to: event.to, at })
         break
       case 'notice':
-        note(key, { kind: 'notice', text: event.text })
+        if (forUser(event)) {
+          const id = `${chatId}:${seq}`
+          blocks.push({
+            ...{ type: 'left', key, id, turnId, left: event.left ?? null, text: event.text },
+            ...{ open: true, answered: null, source: 'decider' },
+          })
+        } else note(key, { kind: 'notice', text: event.text })
         break
       case 'artifact':
         blocks.push({ type: 'artifact', key, name: event.name, title: event.title, kind: event.kind })
@@ -331,7 +398,134 @@ export function transcript(events: ChatEvent[]): Block[] {
         break
     }
   }
+  // What was left to the user is theirs no more once they wrote after it, or answered its question, or its question is
+  // no longer asked. Only the user's own words count: the Decider, Vecdo or an automation going on in their place leave
+  // what is left to them open, like the things the Decider left while it went on with the rest. A question waits until
+  // it is answered or no longer asked, also when the user wrote something else meanwhile. The agent's points are
+  // optional: any turn after them, also one of the Decider, closes them. What the Decider leaves at the end of a turn
+  // takes the place of the agent's points before it, and of what it left at the end of an earlier turn that the user has
+  // not answered yet, with the answers given in them, so that one card asks, and never an old one.
+  const endOfTurn = (other: Block): other is Extract<Block, { type: 'left' }> =>
+    other.type === 'left' &&
+    other.source === 'decider' &&
+    !other.left?.decisionId &&
+    (other.left !== null || other.text.startsWith(OLD_LEFT))
+  for (const [n, block] of blocks.entries()) {
+    if (block.type !== 'left') continue
+    const after = blocks.slice(n + 1)
+    const own = after.find(
+      (other) => other.type === 'user' && !other.byDecider && !other.byVecdo && !other.byAutomation,
+    )
+    const reply = block.source === 'agent' ? after.find((other) => other.type === 'user') : own
+    if (reply?.type === 'user' && reply.id) block.replyId = reply.id
+    const decisionId = block.left?.decisionId
+    if (decisionId) {
+      const answer = blocks.find((other) => other.type === 'answer' && other.decisionId === decisionId)
+      block.answered = answer?.type === 'answer' ? answer.answer : null
+      const ended = endedAt.get(block.turnId)
+      block.dropped = block.answered === null && ended !== undefined && ended > Number.parseInt(block.key, 10)
+      block.open = block.answered === null && !block.dropped
+      continue
+    }
+    block.open = reply === undefined
+    const until = reply === undefined ? after : after.slice(0, after.indexOf(reply))
+    // The agent's points go to the Decider's card after them. A card of the Decider gives way only to a later one that
+    // asks every thing of it again, also when others came between; a note that asks the user to act never does.
+    const mine = block.left
+    const later =
+      block.source === 'agent'
+        ? until.find(endOfTurn)
+        : endOfTurn(block) && mine !== null
+          ? until.filter(endOfTurn).find((other) => other.left !== null && asksAll(mine, other.left))
+          : undefined
+    if (later) {
+      later.carry = [
+        ...(later.carry ?? []),
+        ...(block.carry ?? []),
+        // With the cards it took on itself, which are all there by now: every card that gives way to it comes before it.
+        ...(block.left
+          ? [
+              {
+                ...{ id: block.id, left: block.left, source: block.source },
+                ...(block.carry?.length ? { took: block.carry.map(({ id }) => id) } : {}),
+              },
+            ]
+          : []),
+      ]
+      if (block.source === 'agent') block.superseded = true
+      else {
+        block.again = true
+        block.open = false
+      }
+    }
+    if (block.source !== 'agent') continue
+    // Its points stay out of the report while its card shows them, or the Decider's card took them on.
+    const report = blocks.slice(0, n).findLast((other) => other.type === 'text' && other.card?.id === block.id)
+    if (report?.type === 'text' && report.card) {
+      report.card = {
+        ...{ id: block.id, apart: block.open || later !== undefined },
+        ...(block.replyId ? { replyId: block.replyId } : {}),
+      }
+    }
+  }
+  // The cards that each card took on, the oldest first, as they came in the chat, and not as they gave way, which a card
+  // of the Decider does past others; and the same list each time, so that the memo of a card holds while the chat is
+  // drawn again and again.
+  const places = new Map<string, number>()
+  for (const [n, block] of blocks.entries()) if (block.type === 'left') places.set(block.id, n)
+  const placeOf = ({ id }: Carried) => places.get(id) ?? 0
+  for (const block of blocks) {
+    if (block.type !== 'left' || !block.carry) continue
+    block.carry = steadyCarry(
+      block.id,
+      block.carry.toSorted((one, other) => placeOf(one) - placeOf(other)),
+    )
+  }
   return blocks
+}
+
+/** The cards that each card took on, by its id, as they were drawn last. */
+const carried = new Map<string, Carried[]>()
+
+/** The list of cards that a card took on, the one from before while it is the same. */
+function steadyCarry(id: string, list: Carried[]): Carried[] {
+  const before = carried.get(id)
+  if (
+    before?.length === list.length &&
+    before.every((card, n) => {
+      const other = list[n]
+      return (
+        card.id === other?.id &&
+        card.left === other.left &&
+        card.source === other.source &&
+        (card.took ?? []).join() === (other.took ?? []).join()
+      )
+    })
+  )
+    return before
+  // The newest few hundred are enough for the chats that are open.
+  if (!before && carried.size >= 500) carried.delete(carried.keys().next().value ?? '')
+  carried.set(id, list)
+  return list
+}
+
+/** The agent's points of each finished answer, once: the same object while the chat is drawn again and again. */
+const agentCards = new Map<string, { text: string; card: CardLeft | null }>()
+
+/**
+ * What the status at the end of a finished answer leaves to the user, as the things of its card, `null` for none. A
+ * finished answer does not change, so its card is made once, and the memo of the card holds while an agent writes; with
+ * other words under the same id, it is made again.
+ */
+function agentCardOf(id: string, text: string): CardLeft | null {
+  const known = agentCards.get(id)
+  if (known?.text === text) return known.card
+  const decide = findStatus(text)?.status?.find(({ kind }) => kind === 'decide')
+  const card = decide ? agentLeft(decide) : null
+  // The newest few hundred are enough for the chats that are open.
+  if (!known && agentCards.size >= 500) agentCards.delete(agentCards.keys().next().value ?? '')
+  agentCards.set(id, { text, card })
+  return card
 }
 
 /**

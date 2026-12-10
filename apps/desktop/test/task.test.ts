@@ -1,5 +1,5 @@
-import type { ChatEvent, Decision, TurnEvent } from '@vecdo/protocol'
-import { goesOnAt, PERMISSION, problemsIn } from '@vecdo/protocol'
+import type { ChatEvent, Decision, LeftToYou, TurnEvent } from '@vecdo/protocol'
+import { goesOnAt, leftText, OLD_LEFT, PERMISSION, problemsIn } from '@vecdo/protocol'
 import { expect, test } from 'vitest'
 import { draftsOf, sizeOf, uploadsOf } from '../src/renderer/composer/attachments.ts'
 import { ownCommand } from '../src/renderer/composer/commands.ts'
@@ -717,6 +717,348 @@ test('a merge of the Decider is one card where it began, which shows how it is n
   expect(cards[0]).toMatchObject({ key: '4', runId, merge: { state: 'merged', method: 'merge' } })
   // Where it began: right after the end of the turn, before the checks it ran.
   expect(blocks.map(({ type }) => type)).toEqual(['user', 'text', 'worked', 'merge', 'activity'])
+})
+
+test('what is left to the user shows open with all of it, and quiet once they wrote after it or answered', () => {
+  const left: LeftToYou = {
+    items: [
+      {
+        ...{
+          what: 'Merge PR #12 into dev',
+          why: 'merging is yours.',
+          leaning: 'yes',
+          reason: 'It is green.',
+          sure: 90,
+        },
+        ...{ options: [{ label: 'yes', means: 'It is merged.', leaning: true }], point: 'Merge PR #12 into dev?' },
+      },
+    ],
+    next: 'The task waits for your reply in the chat, and the agent goes on with it.',
+    decisionId: null,
+  }
+  const question = crypto.randomUUID()
+  const asked: LeftToYou = { ...left, decisionId: question }
+  const lefts = (blocks: Block[]) => blocks.flatMap((block) => (block.type === 'left' ? [block] : []))
+  const first = transcript(
+    events(
+      { type: 'turn.started', accountId: work, model: 'm1', text: 'Build it' },
+      { type: 'text.delta', text: 'Done.' },
+      { type: 'turn.finished' },
+      { type: 'notice', text: leftText(left), left },
+      { type: 'notice', text: 'The Decider went on 10 times in a row, so it waits for you now.', needsYou: true },
+      { type: 'notice', text: 'Remembered one thing for this project:\n- It uses pnpm' },
+    ),
+  )
+  // Everything for the user, and never as a note that folds; what only informs stays a note.
+  expect(lefts(first).map(({ left: shown, open }) => [shown, open])).toEqual([
+    [left, true],
+    [null, true],
+  ])
+  expect(first.filter((block) => block.type === 'note')).toHaveLength(1)
+  // Also what an older engine left to the user, in its words.
+  const older = transcript(
+    events(
+      { type: 'turn.started', accountId: work, model: 'm1', text: 'Build it' },
+      { type: 'turn.finished' },
+      { type: 'notice', text: `${OLD_LEFT}- Merge PR #12 into dev: it would answer "yes", but merging is yours.` },
+    ),
+  )
+  expect(lefts(older).map(({ left: shown, open }) => [shown, open])).toEqual([[null, true]])
+  // The event's own object, so that the card is drawn again only when it changes.
+  const notice = { type: 'notice', text: leftText(left), left } as const
+  const twice = events({ type: 'turn.started', accountId: work, model: 'm1', text: 'Build it' }, notice)
+  expect(lefts(transcript(twice))[0]?.left).toBe(lefts(transcript(twice))[0]?.left)
+
+  const replied = transcript(
+    events(
+      { type: 'turn.started', accountId: work, model: 'm1', text: 'Build it' },
+      { type: 'turn.finished' },
+      { type: 'notice', text: leftText(left), left },
+      { type: 'turn.started', accountId: work, model: 'm1', text: 'Merge PR #12 into dev? — yes' },
+      { type: 'decision.asked', decisionId: question, title: 'Which runner?' },
+      { type: 'notice', text: leftText(asked), left: asked },
+    ),
+  )
+  expect(lefts(replied).map(({ open }) => open)).toEqual([false, true])
+  const answered = transcript(
+    events(
+      { type: 'turn.started', accountId: work, model: 'm1', text: 'Build it' },
+      { type: 'decision.asked', decisionId: question, title: 'Which runner?' },
+      { type: 'notice', text: leftText(asked), left: asked },
+      { type: 'decision.answered', decisionId: question, answer: 'Vitest' },
+    ),
+  )
+  // Its question's answer, for the quiet line, and an id that is the same in every app.
+  expect(lefts(answered).map(({ open, answered: answer, id }) => [open, answer, id])).toEqual([
+    [false, 'Vitest', `${chatId}:3`],
+  ])
+})
+
+test("the agent's own decisions show as a card under its answer, and give way to the Decider's", () => {
+  const status = {
+    done: ['Login page'],
+    decide: { title: 'ဆုံးဖြတ်ပေးရန်', items: ['PR #1 ကို merge လုပ်မလား: https://github.com/someone/shop/pull/1'] },
+  }
+  const answer = `Done.\n\n\`\`\`vecdo-status\n${JSON.stringify(status)}\n\`\`\``
+  const turn = (...more: TurnEvent[]): TurnEvent[] => [
+    { type: 'turn.started', accountId: work, model: 'm1', text: 'Build it' },
+    { type: 'text.delta', text: answer },
+    { type: 'turn.finished' },
+    ...more,
+  ]
+  const cards = (blocks: Block[]) => blocks.flatMap((block) => (block.type === 'left' ? [block] : []))
+  const alone = transcript(events(...turn()))
+  // The answer keeps its report without the points, which the card shows, open and optional.
+  const id = cards(alone)[0]?.id
+  expect(alone.find((block) => block.type === 'text')).toMatchObject({ card: { id, apart: true } })
+  // Drawn again and again while an agent writes, the card is the same object, so that its memo holds.
+  expect(cards(transcript(events(...turn())))[0]?.left).toBe(cards(alone)[0]?.left)
+  expect(
+    cards(alone).map(({ source, open, superseded, left }) => [source, open, superseded, left?.items[0]?.url]),
+  ).toEqual([['agent', true, undefined, 'https://github.com/someone/shop/pull/1']])
+  // A turn that ends without points in its status has no card.
+  const plain = transcript(
+    events(
+      { type: 'turn.started', accountId: work, model: 'm1', text: 'Build it' },
+      { type: 'text.delta', text: 'Done.' },
+      { type: 'turn.finished' },
+    ),
+  )
+  expect(cards(plain)).toEqual([])
+
+  // What the Decider leaves to the user after it takes the place of the agent's card: one card, not two.
+  const left: LeftToYou = {
+    items: [
+      {
+        ...{ what: 'PR #1', why: 'merging is yours.', leaning: 'yes', reason: '', sure: 80, options: [] },
+        point: 'PR #1 ကို merge လုပ်မလား: https://github.com/someone/shop/pull/1',
+      },
+    ],
+    next: 'The task waits for your answers, and the agent goes on with them.',
+    decisionId: null,
+  }
+  const decided = transcript(events(...turn({ type: 'notice', text: leftText(left), left })))
+  expect(cards(decided).map(({ source, superseded }) => [source, superseded])).toEqual([
+    ['agent', true],
+    ['decider', undefined],
+  ])
+  // The card that the Decider took the points on with gets the agent's card, with the answers given in it.
+  expect(cards(decided)[1]?.carry).toEqual([{ id, left: cards(decided)[0]?.left, source: 'agent' }])
+  // When the Decider answered the points and went on, the card closes, and its points stay in the report.
+  const went = transcript(
+    events(...turn({ type: 'turn.started', accountId: work, model: 'm1', text: 'PR #1 — yes', byDecider: true })),
+  )
+  expect(cards(went).map(({ open }) => open)).toEqual([false])
+  // Once the user wrote in the chat instead, the points go back to the report, as in older chats; the Decider's card
+  // that took them on keeps them.
+  const replied = transcript(
+    events(...turn({ type: 'turn.started', accountId: work, model: 'm1', text: 'Merge it later' })),
+  )
+  expect(replied.find((block) => block.type === 'text')).toMatchObject({ card: { apart: false } })
+  const taken = transcript(
+    events(
+      ...turn(
+        { type: 'notice', text: leftText(left), left },
+        { type: 'turn.started', accountId: work, model: 'm1', text: 'Merge it later' },
+      ),
+    ),
+  )
+  expect(taken.find((block) => block.type === 'text')).toMatchObject({ card: { apart: true } })
+})
+
+test("only the user's own words close what is left to them: the Decider, Vecdo or an automation going on do not", () => {
+  const left: LeftToYou = {
+    items: [
+      { what: 'Admin first?', why: 'yours.', leaning: 'yes', reason: '', sure: 70, options: [], point: null },
+      { what: 'Buy Pro?', why: 'money is yours.', leaning: 'no', reason: '', sure: 90, options: [], point: null },
+    ],
+    next: 'The agent goes on now with what the Decider answered, and takes your answers in when they come.',
+    decisionId: null,
+  }
+  const after = (...more: TurnEvent[]) =>
+    transcript(
+      events(
+        { type: 'turn.started', accountId: work, model: 'm1', text: 'Build it' },
+        { type: 'text.delta', text: 'Done. 1. Merge? 2. Admin first? 3. Buy Pro?' },
+        { type: 'turn.finished' },
+        { type: 'notice', text: leftText(left), left },
+        ...more,
+      ),
+    ).flatMap((block) => (block.type === 'left' ? [block.open] : []))
+  // The mixed case: the Decider decided one, left two, and went on with its own message.
+  expect(after({ type: 'turn.started', accountId: work, model: 'm1', text: 'Merge — yes', byDecider: true })).toEqual([
+    true,
+  ])
+  expect(after({ type: 'turn.started', accountId: work, model: 'm1', text: 'Go on', byVecdo: true })).toEqual([true])
+  expect(
+    after({
+      ...{ type: 'turn.started', accountId: work, model: 'm1', text: 'Every morning' },
+      automationId: crypto.randomUUID(),
+    }),
+  ).toEqual([true])
+  expect(after({ type: 'turn.started', accountId: work, model: 'm1', text: 'Admin first — no' })).toEqual([false])
+})
+
+test('a question left to the user is no longer asked once its turn ended without an answer', () => {
+  const question = crypto.randomUUID()
+  const asked: LeftToYou = {
+    items: [
+      { what: 'Which runner?', why: 'yours.', leaning: 'Vitest', reason: '', sure: 80, options: [], point: null },
+    ],
+    next: 'The agent waits for your answer.',
+    decisionId: question,
+  }
+  const ending = (end: TurnEvent) =>
+    transcript(
+      events(
+        { type: 'turn.started', accountId: work, model: 'm1', text: 'Set up tests' },
+        { type: 'decision.asked', decisionId: question, title: 'Which runner?' },
+        { type: 'notice', text: leftText(asked), left: asked },
+        end,
+      ),
+    ).flatMap((block) => (block.type === 'left' ? [[block.open, block.dropped ?? false]] : []))
+  expect(ending({ type: 'turn.stopped', by: 'user' })).toEqual([[false, true]])
+  expect(ending({ type: 'turn.failed', reason: 'other', message: 'It crashed' })).toEqual([[false, true]])
+  expect(ending({ type: 'turn.finished' })).toEqual([[false, true]])
+  // Answered before its turn ended, it is answered, not dropped.
+  expect(ending({ type: 'decision.answered', decisionId: question, answer: 'Vitest' })).toEqual([[false, false]])
+})
+
+test('what the Decider leaves again at the end of a later turn takes the place of the card before, with its answers', () => {
+  const pro: LeftToYou = {
+    items: [
+      { what: 'Buy GitHub Pro', why: 'money is yours.', leaning: 'no', reason: '', sure: 90, options: [], point: null },
+    ],
+    next: 'The agent goes on now with what the Decider answered, and takes your answers in when they come.',
+    decisionId: null,
+  }
+  const round = (n: number): TurnEvent[] => [
+    { type: 'turn.started', accountId: work, model: 'm1', text: `Round ${n}`, ...(n > 1 ? { byDecider: true } : {}) },
+    { type: 'text.delta', text: 'Done. Buy GitHub Pro?' },
+    { type: 'turn.finished' },
+    { type: 'notice', text: leftText(pro), left: pro },
+  ]
+  const cards = (blocks: Block[]) => blocks.flatMap((block) => (block.type === 'left' ? [block] : []))
+  const three = cards(transcript(events(...round(1), ...round(2), ...round(3))))
+  // One card asks: the newest. The ones before say it is asked again below, and their answers come along.
+  expect(three.map(({ open, again }) => [open, again ?? false])).toEqual([
+    [false, true],
+    [false, true],
+    [true, false],
+  ])
+  expect(three[2]?.carry?.map(({ id }) => id)).toEqual([three[0]?.id, three[1]?.id])
+  // Once the user wrote, what the Decider leaves after that is a new question, which takes nothing on.
+  const replied = cards(
+    transcript(
+      events(
+        ...round(1),
+        { type: 'turn.started', accountId: work, model: 'm1', text: 'Not now' },
+        ...round(2).slice(1),
+      ),
+    ),
+  )
+  expect(replied.map(({ open, again, carry }) => [open, again ?? false, carry?.length ?? 0])).toEqual([
+    [false, false, 0],
+    [true, false, 0],
+  ])
+})
+
+test('a card knows the message that closed it, which is its own when its answers went', () => {
+  const pro: LeftToYou = {
+    items: [
+      { what: 'Buy GitHub Pro', why: 'money is yours.', leaning: 'no', reason: '', sure: 90, options: [], point: null },
+    ],
+    next: 'The task waits for your answers, and the agent goes on with them.',
+    decisionId: null,
+  }
+  const answers = crypto.randomUUID()
+  const blocks = transcript([
+    ...events(
+      { type: 'turn.started', accountId: work, model: 'm1', text: 'Build it' },
+      { type: 'turn.finished' },
+      { type: 'notice', text: leftText(pro), left: pro },
+    ),
+    {
+      chatId,
+      seq: 4,
+      turnId: answers,
+      at: 4,
+      event: { type: 'turn.started', accountId: work, model: 'm1', text: 'Buy GitHub Pro — no' },
+    },
+  ])
+  expect(blocks.flatMap((block) => (block.type === 'left' ? [[block.open, block.replyId]] : []))).toEqual([
+    [false, answers],
+  ])
+})
+
+test('a question waits until it is answered, also when the user writes something else meanwhile', () => {
+  const question = crypto.randomUUID()
+  const asked: LeftToYou = {
+    items: [
+      { what: 'Which runner?', why: 'yours.', leaning: 'Vitest', reason: '', sure: 80, options: [], point: null },
+    ],
+    next: 'The agent waits for your answer.',
+    decisionId: question,
+  }
+  const open = transcript(
+    events(
+      { type: 'turn.started', accountId: work, model: 'm1', text: 'Set up tests' },
+      { type: 'decision.asked', decisionId: question, title: 'Which runner?' },
+      { type: 'notice', text: leftText(asked), left: asked },
+      { type: 'message.added', id: crypto.randomUUID(), text: 'Buy GitHub Pro — no' },
+    ),
+  ).flatMap((block) => (block.type === 'left' ? [block.open] : []))
+  expect(open).toEqual([true])
+})
+
+test('a card of the Decider gives way only to one that asks every thing of it, and a note that asks to act never', () => {
+  const thing = (what: string): LeftToYou['items'][number] => ({
+    ...{ what, why: 'yours.', leaning: null, reason: '', sure: null, options: [], point: null },
+  })
+  const card = (...things: string[]): LeftToYou => ({
+    items: things.map(thing),
+    next: 'The agent goes on now with what the Decider answered, and takes your answers in when they come.',
+    decisionId: null,
+  })
+  const round = (n: number, left: LeftToYou, more: TurnEvent[] = []): TurnEvent[] => [
+    { type: 'turn.started', accountId: work, model: 'm1', text: `Round ${n}`, ...(n > 1 ? { byDecider: true } : {}) },
+    ...more,
+    { type: 'turn.finished' },
+    { type: 'notice', text: leftText(left), left },
+  ]
+  const cards = (blocks: Block[]) => blocks.flatMap((block) => (block.type === 'left' ? [block] : []))
+  // The next card asks only of the colour: the one of GitHub Pro still asks, so that nothing is left without a card.
+  const other = cards(transcript(events(...round(1, card('Buy GitHub Pro?')), ...round(2, card('Which colour?')))))
+  expect(other.map(({ open, again }) => [open, again ?? false])).toEqual([
+    [true, false],
+    [true, false],
+  ])
+  // Asked of all of it again, and of more: it gives way, and its answers come along.
+  const all = cards(
+    transcript(
+      events(
+        ...round(1, card('Buy GitHub Pro?', 'Which colour?')),
+        ...round(2, card('Which colour?', 'Buy GitHub Pro?', 'Size?')),
+      ),
+    ),
+  )
+  expect(all.map(({ open, again }) => [open, again ?? false])).toEqual([
+    [false, true],
+    [true, false],
+  ])
+  // "The memory is full" asks the user to act: what the Decider leaves after it at the end of the turn never closes it.
+  const full: TurnEvent = { type: 'notice', text: 'The memory of this project is full.', needsYou: true }
+  const notes = cards(
+    transcript(events(...round(1, card('Buy GitHub Pro?'), [full]), ...round(2, card('Buy GitHub Pro?')))),
+  )
+  expect(notes.map(({ left, open, again }) => [left === null, open, again ?? false])).toEqual([
+    [true, true, false],
+    [false, false, true],
+    [false, true, false],
+  ])
+  // Drawn again and again, a card keeps the same list of the cards it took on, so that its memo holds.
+  const twice = events(...round(1, card('Buy GitHub Pro?')), ...round(2, card('Buy GitHub Pro?')))
+  expect(cards(transcript(twice))[1]?.carry).toBe(cards(transcript(twice))[1]?.carry)
 })
 
 test('a skill that the agent used is a quiet line of its own, outside the tools, once in an answer with how often', () => {

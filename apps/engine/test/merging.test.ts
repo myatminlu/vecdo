@@ -336,10 +336,9 @@ test('a check that ran and failed on GitHub is never merged: the user decides, w
   // The CI on this computer never stands in for a check that failed.
   expect(stepOf(run.merge, 'local')).toBeUndefined()
   expect(run.items?.[0]?.leftToUser).toBe(run.merge?.why)
-  const left = events.flatMap(({ event }) => (event.type === 'notice' ? [event.text] : []))
-  expect(left.some((text) => text.startsWith('The Decider leaves this to you') && text.includes('exit code 1'))).toBe(
-    true,
-  )
+  // The chat shows the merge open as left to the user, with why.
+  const left = events.flatMap(({ event }) => (event.type === 'notice' && event.left ? [event.left] : []))
+  expect(left.flatMap(({ items }) => items.map(({ why }) => why))).toContain(run.merge?.why)
 })
 
 /** Whether Docker runs here, which GitHub's Macs and the Linux container of the slow checks do not have. */

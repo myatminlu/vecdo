@@ -1,6 +1,6 @@
 import { homedir } from 'node:os'
 import { join } from 'node:path'
-import type { About, AutomationMode, Check, News, Turn, TurnEvent } from '@vecdo/protocol'
+import type { About, AutomationMode, Check, DeciderItem, LeftToYou, News, Turn, TurnEvent } from '@vecdo/protocol'
 import { type ProjectAccess, STATUS_FENCE } from '@vecdo/protocol'
 import type { FigmaApp } from './mcp-servers.ts'
 
@@ -227,7 +227,7 @@ Write the titles and the points in the language the user writes in; the titles a
 - done: what is finished in this turn, and how it was checked.
 - running: what goes on after your answer, like a CI run or a deploy on a server. You stop when your answer ends, unless the part "Long work and watching" says otherwise: never promise to report later on something that does not wake you; say how the user can see it instead.
 - left: what is not done yet, and what you would do next.
-- decide: what only the user can decide or do, like merging, choosing between ways, or signing in.
+- decide: what only the user can decide or do, like merging, choosing between ways, or signing in. Vecdo shows these as a card that the user answers in, one at a time, and sends you their answers together. A point with choices can be an object instead of words: { "text": "Which runner for the tests?", "options": ["Vitest", "Jest"], "recommended": "Vitest" }, two to four short options, in the user's language. When the user only needs to sign in to an MCP server, add its name: { "text": "Sign in to Figma", "signIn": "Figma" }, and Vecdo offers the sign-in right there.
 - know: what the user should know, like a risk, a change of plan, or what failed and why.
 - other: what fits none of them.
 Leave a list empty when there is nothing. Keep each point to a sentence: a status, not the whole story again, and do not write these headings as text besides.`
@@ -1108,9 +1108,40 @@ export function readDecider(words: string): DeciderAnswer | null {
 export const deciderAnswered = (answer: string, reason: string, recommended = false) =>
   `The Decider answered: ${answer}${recommended ? ', as the agent recommended' : ''}. ${reason}`.trim()
 
-/** For the user, when the Decider leaves a question to them with its own answer. */
-export const deciderAdvises = (answer: string, reason: string, why: string) =>
-  `The Decider would answer: ${answer}. ${reason} It leaves this to you: ${why}`.replace(/\s+/g, ' ').trim()
+/** What happens next when the Decider leaves a question to the user. */
+export const LEFT_QUESTION_NEXT = 'The agent waits for your answer.'
+
+/**
+ * For the user, when the Decider leaves a question to them: the question with why, the Decider's own answer and its
+ * reasons, the options with what each means, and what happens next, all at once.
+ */
+export function deciderAdvises(
+  question: {
+    id: string
+    title: string
+    options: { label: string; description: string | null }[]
+    multiple: boolean
+  },
+  answer: { text: string; options: string[] },
+  reason: string,
+  sure: number,
+  why: string,
+): LeftToYou {
+  return {
+    items: [
+      {
+        ...{ what: question.title, why, leaning: answer.text, reason, sure, point: null },
+        options: question.options.map(({ label, description }) => ({
+          ...{ label, means: description ?? '' },
+          ...(answer.options.includes(label) ? { leaning: true } : {}),
+        })),
+      },
+    ],
+    next: LEFT_QUESTION_NEXT,
+    decisionId: question.id,
+    ...(question.multiple ? { multiple: true } : {}),
+  }
+}
 
 /** For the user, after they have answered while the Decider learns. */
 export const deciderCompared = (answer: string, agreed: boolean | null) =>
@@ -1127,7 +1158,9 @@ You may only look: read files and the notes, and run commands that change nothin
 
 For each thing, think briefly: the real problem, the facts you have seen yourself (what an agent says is only a claim), the other ways, how likely and how bad, whether it can be undone, the long view, what the user decided before (decisions.md, the newer one counts), and your own biases. Ask what the user would ask: is this the root cause or a patch, did anyone ask for it, does it cost money, can it be undone? Offers that nobody needs, like cleaning up, can wait: answer "not now".
 
-Some things are never yours to decide: the main branch, production or publishing (release), unless the request says that the user allowed you to merge the pull request of this task; deleting data, files outside the task or history (data); money (money); keys, passwords, accounts and another agent, model or key (access). Answer them anyway, with the topic, and the user decides. Everything else, also how the product behaves and looks, decide the way the user would, by your own judgment, and say honestly how sure you are. Leave a thing to the user only when it is theirs by what they said or decided, and say why in "leave", in a few words like "you asked to choose the design yourself". Write "reason" and "leave" the way the user wants to be talked to, when the request says how.
+Some things are never yours to decide: the main branch, production or publishing (release), unless the request says that the user allowed you to merge the pull request of this task; deleting data, files outside the task or history (data); money (money); keys, passwords, accounts and another agent, model or key (access). Answer them anyway, with the topic, and the user decides. Everything else, also how the product behaves and looks, decide the way the user would, by your own judgment, and say honestly how sure you are. Leave a thing to the user only when it is theirs by what they said or decided, and say why in "leave", in a few words like "you asked to choose the design yourself".
+
+For each thing, give the choices the user has in "options", two to four, each with what happens when they choose it in "means"; when one of them is your answer, "answer" is its label. The user reads them to decide what you leave to them. When the request lists the points that the agent left to the user in its status, "point" is the number of the one this thing is, else null. Write "reason", "leave" and the options the way the user wants to be talked to, when the request says how.
 
 End with this JSON block and nothing after it. When the message asks or offers nothing, the list is empty.
 \`\`\`json
@@ -1141,7 +1174,9 @@ End with this JSON block and nothing after it. When the message asks or offers n
       "reason": "one plain sentence for the user",
       "evidence": [{ "claim": "...", "source": "a file and line like src/app.ts:12, or a note like decisions.md" }],
       "leave": null,
-      "merges": false
+      "merges": false,
+      "options": [{ "label": "yes", "means": "what happens when the user chooses it, in a few words" }],
+      "point": null
     }
   ]
 }
@@ -1155,10 +1190,13 @@ export function deciderNextRequest(
   lessons: string[] = [],
   style = '',
   merges = false,
+  points: string[] = [],
 ): string {
   return [
     `What the user asked for in this turn:\n${asked}`,
     `The agent ended its turn with this message:\n${said}`,
+    points.length > 0 &&
+      `The points that the agent left to the user in its status, by number:\n${points.map((point, n) => `${n + 1}. ${point}`).join('\n')}`,
     taught(lessons),
     merges && MERGE_ALLOWED,
     style && `How the user wants to be talked to, also in your JSON block:\n${style}`,
@@ -1180,6 +1218,10 @@ export interface DeciderNextAnswer {
   leave: string | null
   /** Its answer is to merge the pull request of the task into the main branch now. */
   merges: boolean
+  /** The choices of the user, with what each means. */
+  options: { label: string; means: string }[]
+  /** The number of the point of the agent's status that it is, from 1. `null` when it is none of them. */
+  point: number | null
 }
 
 /** What the Decider answers about the end of a turn. `null` when it gave no block that fits. */
@@ -1198,9 +1240,18 @@ export function readDeciderNext(words: string): DeciderNextAnswer[] | null {
       evidence: (Array.isArray(item.evidence) ? item.evidence : [])
         .filter((e): e is Record<string, unknown> => typeof e === 'object' && e !== null)
         .map((e) => ({ claim: text(e.claim), source: text(e.source) })),
+      options: (Array.isArray(item.options) ? item.options : [])
+        .filter((o): o is Record<string, unknown> => typeof o === 'object' && o !== null)
+        .map((o) => ({ label: text(o.label), means: text(o.means) }))
+        .filter(({ label }) => label)
+        .slice(0, MOST_OPTIONS),
+      point: typeof item.point === 'number' && Number.isInteger(item.point) && item.point > 0 ? item.point : null,
     }))
     .filter(({ ask, answer }) => ask && answer)
 }
+
+/** The most choices of a thing that the user reads. */
+const MOST_OPTIONS = 6
 
 /** The object in the last JSON block of an answer, `null` when there is none. */
 function lastBlock(words: string): Record<string, unknown> | null {
@@ -1281,9 +1332,32 @@ export const deciderMergedAnswer = (merge: { number: number; base: string; sha: 
 export const deciderNotYetAnswer = (why: string, work: string) =>
   `Not yet. ${why} Fix this first, and ask again when it is done:\n\n${work}`
 
-/** For the user, when the Decider leaves some of what an agent asked at the end of its turn to them. */
-export const deciderLeaves = (items: { ask: string; answer: string; leftToUser: string | null }[]) =>
-  `The Decider leaves this to you:\n${items.map(({ ask, answer, leftToUser }) => `- ${withoutMark(ask)}: it would answer "${withoutStop(answer)}", but ${leftToUser}`).join('\n')}`
+/** What happens next when the Decider leaves things at the end of a turn: the agent goes on with the rest, or waits. */
+export const leftNext = (goesOn: boolean) =>
+  goesOn
+    ? 'The agent goes on now with what the Decider answered, and takes your answers in when they come.'
+    : 'The task waits for your answers, and the agent goes on with them.'
+
+/**
+ * For the user, when the Decider leaves some of what an agent asked at the end of its turn to them: each thing with why,
+ * the Decider's own answer and its reasons, the options with what each means, and what happens next, all at once.
+ */
+export function deciderLeaves(items: DeciderItem[], goesOn: boolean): LeftToYou {
+  // The option that is its answer, in the same words, whatever their case and the stop at the end.
+  const words = (text: string) => withoutStop(text.replace(/\(recommended\)/i, '').trim()).toLocaleLowerCase()
+  return {
+    items: items.map((item) => ({
+      ...{ what: withoutMark(item.ask), why: item.leftToUser ?? '', leaning: item.answer, reason: item.reason },
+      ...{ sure: item.confidence, point: item.point ?? null },
+      options: (item.options ?? []).map(({ label, means }) => ({
+        ...{ label, means },
+        ...(words(label) === words(item.answer) ? { leaning: true } : {}),
+      })),
+    })),
+    next: leftNext(goesOn),
+    decisionId: null,
+  }
+}
 
 /** For the user, after their reply while the Decider learns. */
 export const deciderComparedNext = (items: { ask: string; answer: string; agreed: boolean | null }[]) =>
