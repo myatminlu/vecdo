@@ -8,7 +8,7 @@ import { expect, onTestFinished, test, vi } from 'vitest'
 import type { AgentAdapter, TurnInput } from '../src/adapter.ts'
 import { echoAdapter } from '../src/adapters/echo.ts'
 import { startEngine } from '../src/engine.ts'
-import { askedAbout } from '../src/instructions.ts'
+import { askedAbout, instructions } from '../src/instructions.ts'
 import { addAccount, collect, connect, ended, temporaryFolder, temporaryRepository } from './helpers.ts'
 
 type Script = (input: TurnInput, stopped: Promise<void>) => AsyncGenerator<AgentEvent>
@@ -430,6 +430,41 @@ test('every final answer ends with where the task stands, as a status block, whi
   expect(instructions).toContain('never promise to report later on something that does not wake you')
   // Before the rules of the user, which come last and win.
   expect(instructions.indexOf('# The end of your answer')).toBeLessThan(instructions.indexOf('# Rules of the user'))
+})
+
+test('agents hear what Update from main is, and that a question about main is about their branch', async () => {
+  const { task } = await setup()
+  const { say } = await task('Login')
+  const told = (await say('main ကို update လုပ်ဖို့ လိုသေးလား?')).input.instructions
+  // Its model understands what the user means from this, like a person would; Vecdo reads no words of the message.
+  expect(told).toContain('# Your branch and main')
+  expect(told).toContain('they mean your branch, unless they say otherwise')
+  expect(told).toContain('how many commits your branch is behind and what they bring')
+  expect(told).toContain("Whether the user's own folder of the project has the newest of main is another question")
+  // The repository of the test has no server: the main branch of the folder itself.
+  expect(told).toContain('The main branch here is `main`, in a repository without a server')
+  expect(told).toContain('with Update from main, which brings the newest of main into your branch')
+  expect(told).toContain('`git log --oneline HEAD..main`')
+  // Before the rules of the user, which come last and win.
+  expect(told.indexOf('# Your branch and main')).toBeLessThan(told.indexOf('# Rules of the user'))
+  const none = { all: '', project: '', style: '' }
+  // With a server, the branch the Changes count against, also when it is not main, like `develop` of git-flow.
+  const develop = instructions(null, none, [], null, [], 'guarded', null, {
+    name: 'develop',
+    ref: 'refs/remotes/origin/develop',
+  })
+  expect(develop).toContain('The main branch here is `develop`, `origin/develop` on the server')
+  expect(develop).toContain(
+    'with Update from develop, which brings the newest of develop from the server into your branch',
+  )
+  expect(develop).toContain('`git fetch origin`, then `git log --oneline HEAD..origin/develop`')
+  expect(develop).not.toContain('HEAD..origin/main')
+  // Not known, like when the notes could not be written: how to find it.
+  const unknown = instructions(null, none, [], null, [], 'guarded', null, null)
+  expect(unknown).toContain('`git symbolic-ref refs/remotes/origin/HEAD` names')
+  expect(unknown).toContain('`git log --oneline HEAD..origin/main` with the name of that branch')
+  // A copy of a folder without git has no branch and no main.
+  expect(instructions(null, none, [], '/Users/me/notes')).not.toContain('# Your branch and main')
 })
 
 test('every agent understands by itself when the user wants to see it first, and shows options on a page', async () => {

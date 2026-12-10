@@ -515,7 +515,10 @@ test('a task brings in the newest of main when the user asks, and leaves to the 
   merge('coupons.ts', 'export const coupons = 1\n', 'Coupons (#2)')
   writeFileSync(join(task.path, 'checkout.ts'), 'export const checkout = 1\n')
   git(repository, 'fetch', '--quiet', 'origin')
-  expect((await client.request('workspace.changes', { id: task.id })).behind).toEqual({ branch: 'main', commits: 1 })
+  expect((await client.request('workspace.changes', { id: task.id })).behind).toEqual({
+    ...{ branch: 'main', commits: 1 },
+    ...{ titles: ['Coupons (#2)'], more: 0 },
+  })
   expect(await update()).toEqual({ state: 'updated', branch: 'main', commits: 1, files: [] })
   expect(existsSync(join(task.path, 'coupons.ts'))).toBe(true)
   expect(existsSync(join(task.path, 'checkout.ts'))).toBe(true)
@@ -534,6 +537,119 @@ test('a task brings in the newest of main when the user asks, and leaves to the 
   commitAt(task.path, '2026-12-09T09:00:00Z', 'Checkout')
   expect(await update()).toEqual({ state: 'agent', branch: 'main', commits: 1, files: ['checkout.ts'] })
   expect(git(task.path, 'status', '--porcelain')).toBe('')
+})
+
+test('the Changes say what came to main: along main, a merged pull request by its title, at most 10', async () => {
+  const { repository, create, client } = await setup()
+  const origin = join(temporaryFolder(), 'origin.git')
+  execFileSync('git', ['clone', '--quiet', '--bare', repository, origin])
+  git(repository, 'remote', 'add', 'origin', origin)
+  git(repository, 'fetch', '--quiet', 'origin')
+  git(repository, 'remote', 'set-head', 'origin', 'main')
+  const other = join(temporaryFolder(), 'other')
+  execFileSync('git', ['clone', '--quiet', origin, other])
+  const commit = (message: string, ...more: string[]) => {
+    writeFileSync(join(other, 'log.txt'), `${message}\n`, { flag: 'a' })
+    git(other, 'add', '-A')
+    git(other, '-c', 'user.name=T', '-c', 'user.email=t@example.com', 'commit', '--quiet', '-m', message, ...more)
+  }
+  const task = await create('Orphan sweep')
+  // A pull request merged on GitHub, with its own commit; then a commit on main itself, and one in Burmese.
+  git(other, 'switch', '--quiet', '-c', 'fix-redirect')
+  commit('Close the redirect')
+  git(other, 'switch', '--quiet', 'main')
+  const merge = ['-c', 'user.name=T', '-c', 'user.email=t@example.com', 'merge', '--quiet', '--no-ff', 'fix-redirect']
+  git(
+    other,
+    ...merge,
+    '-m',
+    'Merge pull request #16 from me/fix-redirect',
+    '-m',
+    'fix(web): close the ?next= open redirect',
+  )
+  commit('fix(lint): the eslint errors (#17)')
+  commit('ဈေးနှုန်းစာမျက်နှာ ပြင်ဆင်ချက်')
+  // A repository whose merges are named by the title of the pull request: the next lines are its description.
+  git(other, 'switch', '--quiet', '-c', 'prices')
+  commit('Prices in kyat')
+  git(other, 'switch', '--quiet', 'main')
+  git(other, ...merge.slice(0, -1), 'prices', '-m', 'Add the price page (#18)', '-m', 'It shows the prices in kyat.')
+  git(other, 'push', '--quiet', 'origin', 'main')
+  git(repository, 'fetch', '--quiet', 'origin')
+  const behind = async () => (await client.request('workspace.changes', { id: task.id })).behind
+  expect(await behind()).toEqual({
+    ...{ branch: 'main', commits: 6, more: 0 },
+    titles: [
+      'Add the price page (#18)',
+      'ဈေးနှုန်းစာမျက်နှာ ပြင်ဆင်ချက်',
+      'fix(lint): the eslint errors (#17)',
+      'fix(web): close the ?next= open redirect (#16)',
+    ],
+  })
+  // Many: the newest 10, and how many more.
+  for (let n = 1; n <= 12; n++) commit(`Step ${n}`)
+  git(other, 'push', '--quiet', 'origin', 'main')
+  git(repository, 'fetch', '--quiet', 'origin')
+  const many = await behind()
+  expect(many).toMatchObject({ commits: 18, more: 6 })
+  expect(many?.titles).toEqual([
+    'Step 12',
+    'Step 11',
+    'Step 10',
+    'Step 9',
+    'Step 8',
+    'Step 7',
+    'Step 6',
+    'Step 5',
+    'Step 4',
+    'Step 3',
+  ])
+})
+
+test('what came to main leaves out the merge of the work of the task itself, and names commits without a message', async () => {
+  const { repository, create, client } = await setup()
+  const origin = join(temporaryFolder(), 'origin.git')
+  execFileSync('git', ['clone', '--quiet', '--bare', repository, origin])
+  git(repository, 'remote', 'add', 'origin', origin)
+  git(repository, 'fetch', '--quiet', 'origin')
+  git(repository, 'remote', 'set-head', 'origin', 'main')
+  const other = join(temporaryFolder(), 'other')
+  execFileSync('git', ['clone', '--quiet', origin, other])
+  const as = ['-c', 'user.name=T', '-c', 'user.email=t@example.com']
+  const task = await create('Fix the login')
+  // The task's own pull request, merged on GitHub with a merge commit; the task goes on from its branch.
+  writeFileSync(join(task.path, 'login.ts'), 'export const login = true\n')
+  git(task.path, 'add', '-A')
+  git(task.path, ...as, 'commit', '--quiet', '-m', 'Fix the login')
+  git(task.path, 'push', '--quiet', 'origin', `HEAD:refs/heads/${task.branch}`)
+  git(other, 'fetch', '--quiet', 'origin')
+  git(
+    other,
+    ...as,
+    'merge',
+    '--quiet',
+    '--no-ff',
+    `origin/${task.branch}`,
+    '-m',
+    `Merge pull request #42 from me/${task.branch}`,
+    '-m',
+    'Fix the login',
+  )
+  git(other, 'push', '--quiet', 'origin', 'main')
+  git(repository, 'fetch', '--quiet', 'origin')
+  const behind = async () => (await client.request('workspace.changes', { id: task.id })).behind
+  // Git counts the merge, but it brings nothing into the task.
+  expect(await behind()).toEqual({ branch: 'main', commits: 1, titles: [], more: 0 })
+  // Then others: one without a message, and one whose message holds the byte that apart records before.
+  writeFileSync(join(other, 'log.txt'), 'a\n')
+  git(other, 'add', '-A')
+  git(other, ...as, 'commit', '--quiet', '--allow-empty-message', '-m', '')
+  writeFileSync(join(other, 'log.txt'), 'b\n', { flag: 'a' })
+  git(other, 'add', '-A')
+  git(other, ...as, 'commit', '--quiet', '-m', 'One\x1etwo')
+  git(other, 'push', '--quiet', 'origin', 'main')
+  git(repository, 'fetch', '--quiet', 'origin')
+  expect(await behind()).toEqual({ branch: 'main', commits: 3, titles: ['One\x1etwo', '(no message)'], more: 0 })
 })
 
 test('merged branches are marked, and the user deletes them at once without losing work', async () => {

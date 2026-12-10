@@ -67,7 +67,9 @@ export function StatusCard({
           <p className={styles.head}>
             <span className={styles.icon}>{ICONS[kind]}</span>
             <span className={styles.title}>{title}</span>
-            <span className={styles.count}>{items.length}</span>
+            <span className={styles.count} data-copy="skip">
+              {items.length}
+            </span>
           </p>
           <ul className={styles.items}>
             {items.map((item, index) => (
@@ -76,7 +78,7 @@ export function StatusCard({
                 <span className={styles.icon}>{ICONS[kind]}</span>
                 <span className={styles.text}>{item}</span>
                 {kind === 'decide' && onReply && (
-                  <button type="button" className={styles.reply} onClick={() => onReply(item)}>
+                  <button type="button" className={styles.reply} data-copy="skip" onClick={() => onReply(item)}>
                     Reply
                   </button>
                 )}
