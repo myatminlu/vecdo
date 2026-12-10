@@ -271,8 +271,8 @@ export function looksLikeCode(value: string, before: string): boolean {
 const UNSPACED =
   /[\p{Script=Myanmar}\p{Script=Thai}\p{Script=Lao}\p{Script=Khmer}\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}]/u
 
-/** Whether a value is written in a script without spaces between the words, like Burmese. */
-export const isUnspaced = (value: string) => UNSPACED.test(value)
+/** Where in a value such a script begins, like at the ပ of "hunter-two!ပါ", or -1. */
+export const unspacedAt = (value: string) => value.search(UNSPACED)
 
 const bareOf = (value: string) => value.replace(/^["']|["']$/g, '').replace(/[.!?)]+$/, '')
 
@@ -357,6 +357,15 @@ export function hideSecrets(text: string): { text: string; kinds: SecretKind[] }
       if (all.startsWith(`${HIDDEN} `, at - HIDDEN.length - 1) || value.startsWith(HIDDEN)) return match
       const bare = bareOf(value)
       if (PLACEHOLDER.test(bare)) return match
+      // In a sentence, a value without quotes ends where a script without spaces begins: the ပါ of "password က
+      // hunter-two!ပါ" is the next word, which stays. Not after a : or =, where all of it is the value.
+      const inSentence = !check && !always && !(named && /[:=]\s*$/.test(before)) && !/^["']/.test(value)
+      const end = inSentence ? unspacedAt(value) : -1
+      const word = end >= 4 ? value.slice(0, end) : ''
+      if (word && !PLACEHOLDER.test(bareOf(word)) && !looksLikeCode(word, before) && looksSecret(word, strict)) {
+        kinds.add(kind)
+        return `${before}${HIDDEN} ${kind}]${value.slice(end)}`
+      }
       const secret = check
         ? check(value, before)
         : always ||

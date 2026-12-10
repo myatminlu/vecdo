@@ -95,6 +95,29 @@ test('a password after what names it is hidden, in English and Burmese', () => {
   // A header named like a token, whose secret is short.
   expect(withoutSecrets('curl -H "X-Token: Bearer abc123def456"')).toBe('curl -H "X-Token: Bearer [hidden key]"')
   expect(withoutSecrets('ပတ်စ်ဝဒ်က Sunshine2026 ပါ')).toBe('ပတ်စ်ဝဒ်က [hidden password] ပါ')
+  // Burmese has no space before the next word, like ပါ or လို့: the password ends where the letters of such a script
+  // begin, and those stay. So do Thai and the others that are written without spaces.
+  const beforeTheNextWord: [string, string][] = [
+    ['staging ရဲ့ password က hunter-two!ပါ', 'staging ရဲ့ password က [hidden password]ပါ'],
+    ['စကားဝှက်က correcthorsebatteryပါ', 'စကားဝှက်က [hidden password]ပါ'],
+    ['password က correcthorsebatteryပါ', 'password က [hidden password]ပါ'],
+    [
+      'admin account ရဲ့ password က Pa$$word!ပါ၊ login ဝင်ပြီး စစ်ပေးပါ',
+      'admin account ရဲ့ password က [hidden password]ပါ၊ login ဝင်ပြီး စစ်ပေးပါ',
+    ],
+    ['password က Pa$$word! ပါ', 'password က [hidden password] ပါ'],
+    ['password ကို Pa$$word!လို့ ပြောင်းထားတယ်', 'password ကို [hidden password]လို့ ပြောင်းထားတယ်'],
+    ['staging ရဲ့ password က Hunter2ပါ', 'staging ရဲ့ password က [hidden password]ပါ'],
+    ['token is abcd1234efghပါ', 'token is [hidden key]ပါ'],
+    ['password is hunter-two!ครับ', 'password is [hidden password]ครับ'],
+    // After a : or an = all of it is the value, also in such a script, and so is a word with a digit after its letters.
+    ['password=パスワード123', 'password=[hidden password]'],
+    ['password: hunter2ပါword', 'password: [hidden password]'],
+    ['password က Sunshineပါ2026', 'password က [hidden password]'],
+  ]
+  for (const [text, hidden] of beforeTheNextWord) expect(withoutSecrets(text), text).toBe(hidden)
+  // The notice that a message seems to have a password counts on this.
+  expect(hideSecrets('admin ရဲ့ password က hunter-two!ပါ').kinds).toEqual(['password'])
   expect(withoutSecrets('api key = abcd-efgh-ijkl')).toBe('api key = [hidden key]')
   expect(withoutSecrets('curl -H "Authorization: Bearer abcdefghijklmnop1234"')).toBe(
     'curl -H "Authorization: Bearer [hidden key]"',
@@ -239,6 +262,8 @@ test('words of a sentence and code stay as they are', () => {
     'oauth: token received from the server',
     'ပတ်စ်ဝဒ် ပြောင်းတဲ့ စာမျက်နှာ ထည့်ပေးပါ',
     'login page မှာ password ပြောင်းလို့ရအောင် လုပ်ပေး',
+    'password က မှားနေလို့ login ဝင်မရပါ',
+    'password က <STAGING_PASSWORD>ပါ',
     'scp -r dist root@10.0.0.5:/srv/app2',
     'ssh root@10.0.0.5 ls /srv/app2',
     'PASSWORD_HASH_ROUNDS=100000',
