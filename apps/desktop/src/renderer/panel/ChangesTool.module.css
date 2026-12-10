@@ -35,9 +35,12 @@
   background: var(--bg-raised);
 }
 
+/* It says all of it, on two lines next to the button when the panel is narrow, never cut off. */
 .behindText {
-  composes: meta soft cut from "../type.module.css";
+  composes: meta soft from "../type.module.css";
   flex: 1;
+  min-width: 0;
+  text-wrap: balance;
 }
 
 .update {
