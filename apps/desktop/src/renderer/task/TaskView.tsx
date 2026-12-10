@@ -89,6 +89,7 @@ export function TaskView({
   onPanel,
   whole = false,
   onWhole = () => {},
+  wholeNews = null,
   pages,
   onPages,
   mac,
@@ -109,6 +110,8 @@ export function TaskView({
   /** The panel lies over the whole window, the chat under it where it was, as the owner chose on 2026-12-10 (1A). */
   whole?: boolean
   onWhole?: (whole: boolean) => void
+  /** What the chat has that the user has not seen while the panel is over it, for Back to the chat. */
+  wholeNews?: ReactNode
   /** The pages of this task opened beside the chat, as tabs of the panel. */
   pages: TaskPages
   onPages: (change: (pages: TaskPages) => TaskPages) => void
@@ -786,6 +789,7 @@ export function TaskView({
           <ToolPanel
             whole={wholeNow}
             onWhole={onWhole}
+            news={wholeNews}
             state={state}
             workspaceId={task.workspace.id}
             projectId={task.workspace.projectId}

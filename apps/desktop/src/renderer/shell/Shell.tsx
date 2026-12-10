@@ -66,7 +66,7 @@ import styles from './Shell.module.css'
 import { ShortcutHints } from './ShortcutHints.tsx'
 import { Sidebar } from './Sidebar.tsx'
 import { shortcutOf } from './shortcuts.ts'
-import { TabBar, type TabItem } from './TabBar.tsx'
+import { TabBar, type TabItem, TabMarkIcon } from './TabBar.tsx'
 import { TitleBar, type TitleBarProps } from './TitleBar.tsx'
 import { UpdateCard } from './UpdateCard.tsx'
 
@@ -162,7 +162,7 @@ export function Shell({ client }: { client: EngineClient }) {
   }, [data.loaded, data.accounts, keeping])
 
   // A key of the app pressed while a page had the keys, of the browser or of an agent in the chat or the panel, comes
-  // here, as if it was pressed in the window. So does Esc from a page of an agent, which the page gets too.
+  // here, as if it was pressed in the window.
   useEffect(
     () =>
       bridge?.browser.onKey((press) => {
@@ -205,24 +205,35 @@ export function Shell({ client }: { client: EngineClient }) {
   useEffect(() => {
     if (!panel.open) setWhole(false)
   }, [panel.open])
-  // Esc takes the panel back beside the chat, unless the terminal, a field, a menu or a dialog has the key.
+  // Esc takes the panel back beside the chat, unless the terminal, a field, a menu or a dialog has the key. Whether a menu
+  // or a dialog was open is seen before anything handles the key, so that the Esc that closes a dialog closes only it.
   useEffect(() => {
     if (!wholeNow) return
+    const OVER = '[role="menu"], [role="dialog"], [role="alertdialog"], [data-dim]'
+    let overAtPress = false
+    const onPress = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') overAtPress = document.querySelector(OVER) !== null
+    }
     const onEscape = (event: KeyboardEvent) => {
       if (event.key !== 'Escape' || event.metaKey || event.ctrlKey || event.altKey || event.shiftKey) return
       const target = event.target instanceof Element ? event.target : null
       const at = {
         terminal: target?.closest('.xterm') != null,
         field: target?.closest('input, textarea, select, [contenteditable="true"], [contenteditable=""]') != null,
-        over: document.querySelector('[role="menu"], [role="dialog"], [role="alertdialog"], [data-dim]') !== null,
+        over: overAtPress || document.querySelector(OVER) !== null,
         taken: event.defaultPrevented,
       }
+      overAtPress = false
       if (!escapeLeavesWhole(at)) return
       event.preventDefault()
       setWhole(false)
     }
+    window.addEventListener('keydown', onPress, true)
     window.addEventListener('keydown', onEscape)
-    return () => window.removeEventListener('keydown', onEscape)
+    return () => {
+      window.removeEventListener('keydown', onPress, true)
+      window.removeEventListener('keydown', onEscape)
+    }
   }, [wholeNow])
   /** The sidebar, also from the whole window, which it then leaves. */
   const showSidebar = () => {
@@ -230,9 +241,11 @@ export function Shell({ client }: { client: EngineClient }) {
     setWhole(false)
     if (!sidebar) toggleSidebar()
   }
+  /** Whether ⇧⌘↩ does something here: in a task with a folder, whose panel can open. */
+  const canWhole = task !== undefined && task.workspace.archivedAt === null
   /** ⇧⌘↩: the panel over the whole window and back, opening it first when it is closed. */
   const toggleWhole = () => {
-    if (!task || task.workspace.archivedAt !== null) return
+    if (!canWhole) return
     if (!panel.open) setPanel((now) => ({ ...now, open: true }))
     setWhole(!wholeNow)
   }
@@ -246,7 +259,7 @@ export function Shell({ client }: { client: EngineClient }) {
   // What comes into the chat shown while the window is in front is seen. The engine keeps that, for every app, and the
   // tab of a chat shows a dot for what the user has not seen yet.
   const front = useInFront()
-  const seeing = front && task ? task.chat : null
+  const seeing = front && task && !wholeNow ? task.chat : null
   const seeingId = seeing?.id ?? null
   const seeingLast = seeing?.lastSeq ?? 0
   const seeingRead = seeing?.readSeq
@@ -425,12 +438,14 @@ export function Shell({ client }: { client: EngineClient }) {
 
   // The keys of the app, from anywhere. Writing a message, stopping and going to the latest message belong to the task,
   // which handles them.
-  const latest = useRef({ go, openTab, newTab, shown, tabs: shownTabs, showSidebar, toggleWhole })
-  latest.current = { go, openTab, newTab, shown, tabs: shownTabs, showSidebar, toggleWhole }
+  const latest = useRef({ go, openTab, newTab, shown, tabs: shownTabs, showSidebar, toggleWhole, canWhole })
+  latest.current = { go, openTab, newTab, shown, tabs: shownTabs, showSidebar, toggleWhole, canWhole }
   useEffect(() => {
     const keys = (event: KeyboardEvent) => {
       const shortcut = shortcutOf(event, mac)
       if (!shortcut || shortcut === 'focus' || shortcut === 'stop' || shortcut === 'latest') return
+      // ⇧⌘↩ elsewhere stays with what has the keys, like a new line in the composer of a new conversation.
+      if (shortcut === 'whole' && !latest.current.canWhole) return
       event.preventDefault()
       event.stopPropagation()
       const {
@@ -453,8 +468,10 @@ export function Shell({ client }: { client: EngineClient }) {
       else if (shortcut === 'shortcuts') open({ kind: 'settings', page: 'shortcuts' })
       else if (shortcut === 'decisions') open({ kind: 'decisions' })
       else if (shortcut === 'sidebar') showSidebar()
-      else if (shortcut === 'whole') toggleWhole()
-      else if (shortcut === 'previousTab') tab(at - 1)
+      // Held down, it does it once, instead of flipping the panel back and forth.
+      else if (shortcut === 'whole') {
+        if (!event.repeat) toggleWhole()
+      } else if (shortcut === 'previousTab') tab(at - 1)
       else if (shortcut === 'nextTab') tab(at + 1)
       else if (opened[shortcut.tab - 1]) tab(shortcut.tab - 1)
     }
@@ -490,9 +507,12 @@ export function Shell({ client }: { client: EngineClient }) {
     const account = turn ? data.allAccounts.find(({ id: other }) => other === turn.accountId) : undefined
     // Pixel V in the colour of the agent of the last turn, like in the sidebar.
     const colour = account ? accountColour(account) : 'var(--status-running)'
-    const mark = tabMark(open.chat, colour, front && id === shown)
+    const mark = tabMark(open.chat, colour, front && id === shown && !wholeNow)
     return [{ id, title: open.chat.title, account: account ?? null, mark }]
   })
+  /** What the chat under the panel has that the user has not seen, on Back to the chat, while the panel is over it. */
+  const wholeMark = wholeNow ? tabItems.find(({ id }) => id === shown)?.mark : null
+  const wholeNews = wholeMark ? <TabMarkIcon mark={wholeMark} /> : null
   const tabBar = shown && (
     <TabBar
       tabs={tabItems}
@@ -687,6 +707,7 @@ export function Shell({ client }: { client: EngineClient }) {
               onPanel={setPanel}
               whole={wholeNow}
               onWhole={setWhole}
+              wholeNews={wholeNews}
               pages={pages.get(task.workspace.id) ?? NO_PAGES}
               onPages={(change) => setPages((all) => changePages(all, task.workspace.id, change))}
               mac={mac}

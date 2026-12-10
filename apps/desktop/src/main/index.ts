@@ -164,8 +164,8 @@ function createWindow(): void {
     })
   }
   // The keys of Vecdo also while a page of an agent has them, in the chat or the panel, like in the browser: ⌘K, or ⇧⌘↩
-  // for the panel over the whole window. Esc goes on to the page too, and takes the panel back beside the chat. Keys of
-  // the window itself reach it as they are.
+  // for the panel over the whole window. Esc stays with the page, like with a field. A key held down does it once. Keys
+  // of the window itself reach it as they are.
   window.webContents.on('before-input-event', (event, input) => {
     const contents = window.webContents
     const frame = contents.focusedFrame
@@ -174,10 +174,9 @@ function createWindow(): void {
       ...{ key: input.key, code: input.code, meta: input.meta, control: input.control },
       ...{ shift: input.shift, alt: input.alt },
     }
-    const isEscape = input.key === 'Escape' && !input.meta && !input.control && !input.alt && !input.shift
-    if (!isEscape && !isAppKey(press, process.platform === 'darwin')) return
-    if (!isEscape) event.preventDefault()
-    contents.send('vecdo:browser-key', press)
+    if (!isAppKey(press, process.platform === 'darwin')) return
+    event.preventDefault()
+    if (!input.isAutoRepeat) contents.send('vecdo:browser-key', press)
   })
   // Whether the window is in front, for what the user has seen. A page of the browser that takes the keys keeps it there.
   const front = () => {
