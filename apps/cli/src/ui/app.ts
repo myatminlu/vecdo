@@ -311,7 +311,8 @@ class App {
   #status(width: number): string[] {
     if (!this.#turn) return []
     const frame = FRAMES[Math.floor(Date.now() / 100) % FRAMES.length] ?? ''
-    const time = duration(Date.now() - this.#turn.createdAt)
+    // Only the time it really worked: while it waits for the user, the question says for how long.
+    const time = duration(this.#transcript.workedUntil(Date.now()))
     const doing = this.#decision ? strongAmber('Waiting for you') : `${blue(frame)} ${this.#doing || 'Working'}`
     return [ends(` ${doing}`, quiet(`${time} · esc to stop `), width)]
   }
@@ -327,13 +328,15 @@ class App {
       return [` ${isHighlighted ? strongBlue(`❯ ${text}`) : `  ${text}`}`, ...about]
     })
     const title = new Text(strongAmber(decision.title), 1, 0).render(width)
+    // How long it has waited for the user, above it like in the app: here, and never on the clock of the status line.
+    const waited = new Text(quiet(`Waiting for your answer · ${duration(Date.now() - decision.createdAt)}`), 1, 0)
     // What the agent says its command does, before the command.
     const about = decision.about ? new Text(decision.about, 1, 0).render(width).slice(0, 4) : []
     const detail = decision.detail
       ? new Text(decision.about ? quiet(decision.detail) : decision.detail, 1, 0).render(width).slice(0, 12)
       : []
     const several = decision.multiple ? [quiet('   Several are possible, like 1,3')] : []
-    return ['', ...title, ...about, ...detail, ...options, ...several]
+    return ['', ...waited.render(width), ...title, ...about, ...detail, ...options, ...several]
   }
 
   #footer(width: number): string[] {
