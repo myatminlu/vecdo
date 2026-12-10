@@ -374,3 +374,22 @@ test('in a command only keys, passwords in links and assignments like API_TOKEN=
   )
   expect(kept.map(({ name }) => name)).toEqual(['api-token', 'github-token', 'postgres-password'])
 })
+
+test('keys of every known format are held while they stream in, and hidden whole', () => {
+  const keys = [
+    `hf_${'Ab1Cd2Ef3G'.repeat(4)}`,
+    `whsec_${'Zm9vYmFy'.repeat(4)}`,
+    `xapp-1-${'A1B2C3D4E5'.repeat(3)}`,
+    `xoxe-${'1234567890'}-${'abcdefghij'}`,
+    `123456789:AA${'Hh7Kk9Mm2Pp4'.repeat(3)}`,
+  ]
+  for (const key of keys) {
+    const { shown, pieces } = streamed(`The token is ${key} for now\nnext`, 3)
+    expect(shown, key).not.toContain(key)
+    expect(
+      pieces.some((piece) => piece.includes(key.slice(0, 8))),
+      key,
+    ).toBe(false)
+    expect(shown, key).toMatch(/The token is 🔑 [a-z-]+ \(hidden\) for now\nnext/)
+  }
+})
