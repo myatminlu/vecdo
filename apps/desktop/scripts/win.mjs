@@ -25,6 +25,7 @@ import {
   unlinkSync,
   writeFileSync,
 } from 'node:fs'
+import { createRequire } from 'node:module'
 import { tmpdir } from 'node:os'
 import { dirname, join, relative } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -244,7 +245,8 @@ try {
     'provider: github\nowner: myatminlu\nrepo: vecdo\nupdaterCacheDirName: vecdo-updater\n',
   )
 
-  const electron = JSON.parse(readFileSync(join(root, 'node_modules/electron/package.json'), 'utf8'))
+  // Electron as the app has it, like scripts/dmg.mjs.
+  const electron = JSON.parse(readFileSync(createRequire(import.meta.url).resolve('electron/package.json'), 'utf8'))
   const icon = join(root, 'docs/brand/app-icon/windows/vecdo.ico')
   const [built] = await packager({
     dir: stage,
@@ -271,6 +273,9 @@ try {
   const config = {
     appId,
     productName: appName,
+    // The version and Electron of what packager made, not those of apps/desktop/package.json.
+    extraMetadata: { version },
+    electronVersion: electron.version,
     directories: { output: dist },
     win: { icon },
     nsis: {
