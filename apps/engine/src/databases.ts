@@ -1211,14 +1211,50 @@ export function toolWhere(
   }
   switch (tool) {
     case 'prisma': {
+      // Prisma 7 names the database in prisma.config.ts, which loads .env itself only with dotenv/config, as the
+      // re-review of the freedom fixes asked. Any other way to load variables cannot be told.
+      const config = ['prisma.config.ts', 'prisma.config.js', 'prisma.config.mjs', 'prisma.config.mts']
+        .map((file) => readSmall(join(place.folder, file)))
+        .find((text) => text !== null)
+      if (config) {
+        const loadsEnv = /['"]dotenv\/config['"]/.test(config) && !/config\(\s*\{|\.env\.|loadEnvFile/.test(config)
+        const literal = /\burl\s*:\s*["'`]([^"'`$]+)["'`]/.exec(config)?.[1]
+        if (literal) return addressOfTool(literal, place)
+        const name = /\burl\s*:\s*env\(\s*["'](\w+)["']\s*\)|process\.env\.(\w+)/.exec(config)
+        const variable = name?.[1] ?? name?.[2]
+        if (!variable) {
+          // A config that only names the schema: the datasource is in the schema, as before.
+          if (/datasource\s*:/.test(config)) return 'unknown'
+        } else {
+          const found =
+            env[variable] ??
+            process.env[variable] ??
+            (loadsEnv ? fromFiles(variable, [join(place.folder, '.env')]) : undefined)
+          return found === undefined ? 'unknown' : addressOfTool(found, place)
+        }
+      }
       const schemaPath = lastOption(args, [], ['--schema']) ?? 'prisma/schema.prisma'
-      const schemaFile = [resolve(place.folder, schemaPath), resolve(place.folder, 'schema.prisma')].find((file) =>
-        existsSync(file),
+      // A schema in several files has its datasource in one of the files of prisma/schema.
+      const folderFiles = (folder: string) => {
+        try {
+          return readdirSync(folder)
+            .filter((name) => name.endsWith('.prisma'))
+            .map((name) => join(folder, name))
+        } catch {
+          return []
+        }
+      }
+      const candidates = [
+        resolve(place.folder, schemaPath),
+        resolve(place.folder, 'schema.prisma'),
+        ...folderFiles(resolve(place.folder, 'prisma/schema')),
+        ...folderFiles(resolve(place.folder, schemaPath)),
+      ]
+      const schemaFile = candidates.find(
+        (file) => existsSync(file) && /datasource\s+\w+\s*\{/.test(readSmall(file) ?? ''),
       )
       if (!schemaFile) return 'unknown'
-      // A config of Prisma 6 may load its own variables.
-      const configs = ['prisma.config.ts', 'prisma.config.js', 'prisma.config.mjs']
-      if (configs.some((file) => existsSync(join(place.folder, file)))) return 'unknown'
+      if (config && !/['"]dotenv\/config['"]/.test(config)) return 'unknown'
       const source = /datasource\s+\w+\s*\{([^}]*)\}/.exec(readSmall(schemaFile) ?? '')?.[1] ?? ''
       const literal = /\burl\s*=\s*"([^"]+)"/.exec(source)?.[1]
       if (literal) return addressOfTool(literal, place)

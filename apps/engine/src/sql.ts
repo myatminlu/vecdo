@@ -90,15 +90,33 @@ function callsOnlyReading(statement: string): boolean {
 
 /** Whether SQL visibly only reads: each of its statements, split at ;. */
 export function onlyReads(sql: string): boolean {
+  // Comments say nothing about what a statement does.
   const statements = sql
+    .replace(/--[^\n]*/g, ' ')
+    .replace(/\/\*[\s\S]*?\*\//g, ' ')
     .split(/;|\n(?=\s*\\)/)
     .map((statement) => statement.trim())
     .filter((statement) => statement !== '')
   if (statements.length === 0) return false
-  return statements.every(
-    (statement) => READS.test(statement) && !WRITES_IN_READS.test(statement) && callsOnlyReading(statement),
-  )
+  return statements.every((statement) => {
+    // (SELECT 1) UNION ALL (SELECT 2) reads like the SELECT in it.
+    const body = statement.replace(/^\(+\s*/, '')
+    // Settings of the session and transactions, as the re-review of the freedom fixes asked: not those of the server.
+    if (SESSION.test(body)) return true
+    const words = body.replace(/'(?:[^']|'')*'/g, "''")
+    // A WITH whose parts only read, unlike one with DELETE … RETURNING in it.
+    const reads = /^with\b/i.test(body) ? !CHANGES_IN_WITH.test(words) : READS.test(body)
+    return reads && !WRITES_IN_READS.test(body) && callsOnlyReading(body)
+  })
 }
+
+/** Statements of the session and of transactions, which change no data: not SET GLOBAL or PERSIST of MySQL. */
+const SESSION =
+  /^(set(?!\s+(global|persist|persist_only|@@global|@@persist)\b)|reset|begin|commit|rollback|end|abort|start\s+transaction|savepoint|release)\b/i
+
+/** What a part of a WITH can do that changes data. */
+const CHANGES_IN_WITH =
+  /\b(insert|update|delete|merge|truncate|drop|alter|create|grant|revoke|copy|call|do|lock|vacuum|refresh)\b/i
 
 /** The commands of redis that only read. */
 const REDIS_READS = new Set([

@@ -262,3 +262,45 @@ test('S12: a command that Vecdo cannot check is asked, never a turn that waits f
   expect(() => concernsOf('git -C /var/root fetch origin main:main', temporaryFolder())).not.toThrow()
   expect(() => concernsOf('cd /var/root && git checkout -B main', temporaryFolder())).not.toThrow()
 })
+
+test('O1: queries that only read stay free elsewhere, also with WITH, comments, SET or parentheses', () => {
+  for (const command of [
+    'psql -h db.prod.example.com -c "WITH t AS (SELECT status, count(*) n FROM orders GROUP BY 1) SELECT * FROM t"',
+    'psql -h db.prod.example.com -c "-- how many\nSELECT count(*) FROM orders"',
+    'psql -h db.prod.example.com -c "/* how many */ SELECT count(*) FROM orders"',
+    `psql -h db.prod.example.com -c "SET statement_timeout = '5s'; SELECT count(*) FROM orders"`,
+    'psql -h db.prod.example.com -c "(SELECT 1) UNION ALL (SELECT 2)"',
+    'psql -h db.prod.example.com -c "BEGIN; SELECT count(*) FROM orders; COMMIT"',
+  ]) {
+    expect(judge(command).asked, command).toEqual([])
+  }
+  // A WITH that deletes, or SET GLOBAL of MySQL, changes.
+  for (const command of [
+    'psql -h db.prod.example.com -c "WITH gone AS (DELETE FROM orders RETURNING *) SELECT count(*) FROM gone"',
+    'psql -h db.prod.example.com -c "WITH t AS (UPDATE users SET admin = true RETURNING id) SELECT * FROM t"',
+    'mysql -h db.prod.example.com shop -e "SET GLOBAL max_connections = 1"',
+  ]) {
+    expect(isAsked(command), command).toBe(true)
+  }
+})
+
+test('O2: Prisma 7 with prisma.config.ts that loads .env, and a schema in several files, find their database', () => {
+  const project = temporaryFolder()
+  mkdirSync(join(project, 'prisma/schema'), { recursive: true })
+  writeFileSync(join(project, 'prisma/schema/base.prisma'), 'datasource db {\n  provider = "postgresql"\n}\n')
+  writeFileSync(
+    join(project, 'prisma.config.ts'),
+    "import 'dotenv/config'\nimport { defineConfig, env } from 'prisma/config'\nexport default defineConfig({ schema: 'prisma/schema', datasource: { url: env('DATABASE_URL') } })\n",
+  )
+  writeFileSync(join(project, '.env'), 'DATABASE_URL="postgresql://app@localhost:5432/shop"\n')
+  expect(judge('npx prisma migrate reset --force', project).told).toHaveLength(1)
+  writeFileSync(join(project, '.env'), 'DATABASE_URL="postgresql://app@db.prod.example.com/shop"\n')
+  expect(isAsked('npx prisma migrate reset --force', project)).toBe(true)
+  // A config that loads another file, or none, cannot be told.
+  writeFileSync(
+    join(project, 'prisma.config.ts'),
+    "import { config } from 'dotenv'\nconfig({ path: '.env.production' })\nexport default { datasource: { url: process.env.DATABASE_URL } }\n",
+  )
+  writeFileSync(join(project, '.env'), 'DATABASE_URL="postgresql://app@localhost:5432/shop"\n')
+  expect(isAsked('npx prisma migrate reset --force', project)).toBe(true)
+})
