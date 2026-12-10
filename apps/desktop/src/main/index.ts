@@ -2,9 +2,9 @@
 import './test-home.ts'
 import { execFile, execFileSync } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
-import { delimiter, isAbsolute, join, normalize } from 'node:path'
+import { basename, delimiter, dirname, isAbsolute, join, normalize } from 'node:path'
 import { OtherVersion, openEngine, readInfo } from '@vecdo/engine/launch'
 import { BrowserCommand } from '@vecdo/protocol'
 import {
@@ -422,9 +422,18 @@ ipcMain.handle('vecdo:save-file', async (event, name: unknown, data: unknown, on
     ? await dialog.showSaveDialog(window, { defaultPath })
     : await dialog.showSaveDialog({ defaultPath })
   if (chosen.canceled || !chosen.filePath) return false
-  writeFileSync(chosen.filePath, Buffer.from(data, 'base64'), onlyMe === true ? { mode: 0o600 } : {})
-  // Also a file that was there before, whose mode writing keeps.
-  if (onlyMe === true) chmodSync(chosen.filePath, 0o600)
+  if (onlyMe !== true) writeFileSync(chosen.filePath, Buffer.from(data, 'base64'))
+  else {
+    // A new file of its own that takes the place of one that was there, whose mode writing into it would keep.
+    const fresh = join(dirname(chosen.filePath), `.${basename(chosen.filePath)}.${randomUUID()}`)
+    try {
+      writeFileSync(fresh, Buffer.from(data, 'base64'), { mode: 0o600 })
+      renameSync(fresh, chosen.filePath)
+    } catch (error) {
+      rmSync(fresh, { force: true })
+      throw error
+    }
+  }
   return true
 })
 

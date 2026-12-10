@@ -1,6 +1,6 @@
 import type { MouseEvent } from 'react'
 import iconClose from '../assets/icon-close-12.svg'
-import { Icon } from './parts.tsx'
+import { Dot, Icon } from './parts.tsx'
 import styles from './ViewTab.module.css'
 
 /**
@@ -16,6 +16,7 @@ export function ViewTab({
   arriving = false,
   scrolls = false,
   lit = false,
+  dot,
   onSelect,
   onClose,
   onMenu,
@@ -32,6 +33,11 @@ export function ViewTab({
   scrolls?: boolean
   /** Its menu is open. */
   lit?: boolean
+  /**
+   * A quiet dot after its name, for something new in it, like what an agent did in the browser. Its words are for screen
+   * readers.
+   */
+  dot?: string
   onSelect: () => void
   onClose?: () => void
   /** Its menu, by a right click or the key of menus, like the tabs of a browser. */
@@ -59,6 +65,7 @@ export function ViewTab({
       >
         <Icon src={icon} size={14} />
         <span className={styles.name}>{name}</span>
+        {dot && <Dot colour="var(--status-running)" label={dot} />}
       </button>
       {selected && onClose && (
         <button type="button" className={styles.close} aria-label={`Close ${name}`} onClick={onClose}>

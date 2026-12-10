@@ -45,3 +45,40 @@ test('streamed text waits where a status block begins, or may begin', () => {
   expect(shownSoFar('Run:\n```bash\npnpm test')).toBe(22)
   expect(shownSoFar('Costs 3 `x`')).toBe(11)
 })
+
+test('a point the user decides may offer options, the one the agent recommends, and a sign-in Vecdo can start', () => {
+  const decide = {
+    title: 'ဆုံးဖြတ်ပေးရန်',
+    items: [
+      'PR #1 ကို ကြည့်ပြီး merge လုပ်ဖို့ ဆုံးဖြတ်ပေးပါ: https://github.com/someone/shop/pull/1',
+      {
+        text: 'Unit price ပေါင်းနည်းကို client ဆီ မေးပေးပါ',
+        options: ['Unit price × qty', 'Total ပဲ', '  '],
+        recommended: 'Unit price × qty',
+      },
+      { text: 'Figma ကို Vecdo ကနေ sign in လုပ်ပေးပါ', signIn: 'Figma' },
+      { text: '  ' },
+      { options: ['no words'] },
+    ],
+  }
+  expect(readStatus(JSON.stringify({ decide }))).toEqual([
+    {
+      kind: 'decide',
+      title: 'ဆုံးဖြတ်ပေးရန်',
+      items: [
+        'PR #1 ကို ကြည့်ပြီး merge လုပ်ဖို့ ဆုံးဖြတ်ပေးပါ: https://github.com/someone/shop/pull/1',
+        'Unit price ပေါင်းနည်းကို client ဆီ မေးပေးပါ',
+        'Figma ကို Vecdo ကနေ sign in လုပ်ပေးပါ',
+      ],
+      points: [
+        null,
+        { options: ['Unit price × qty', 'Total ပဲ'], recommended: 'Unit price × qty', signIn: null },
+        { options: [], recommended: null, signIn: 'Figma' },
+      ],
+    },
+  ])
+  // Elsewhere a point is words alone, and a status of words only has no points.
+  expect(readStatus(JSON.stringify({ done: [{ text: 'x' }, 'Login page'] }))).toEqual([
+    { kind: 'done', title: STATUS_TITLES.done, items: ['Login page'] },
+  ])
+})

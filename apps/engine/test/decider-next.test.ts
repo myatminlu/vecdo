@@ -1,6 +1,13 @@
 import { randomUUID } from 'node:crypto'
 import { join } from 'node:path'
-import type { AgentEvent, ChatEvent, DeciderRun } from '@vecdo/protocol'
+import {
+  type AgentEvent,
+  type ChatEvent,
+  type DeciderRun,
+  type LeftToYou,
+  leftText,
+  STATUS_FENCE,
+} from '@vecdo/protocol'
 import { expect, onTestFinished, test, vi } from 'vitest'
 import type { AgentAdapter, TurnInput } from '../src/adapter.ts'
 import { echoAdapter } from '../src/adapters/echo.ts'
@@ -11,6 +18,7 @@ import {
   DECIDER_NEXT_INSTRUCTIONS,
   DECIDER_SKEPTIC_INSTRUCTIONS,
   deciderGoesOn,
+  leftNext,
   readDeciderCompare,
   readDeciderNext,
 } from '../src/instructions.ts'
@@ -55,6 +63,8 @@ async function setup() {
     } as unknown,
     /** Whether each claim holds, as the doubter finds. */
     holds: true as boolean | null,
+    /** What the Decider waits for before it answers the end of a turn, like the user writing meanwhile. */
+    thinking: null as Promise<void> | null,
   }
   let turns = 0
   const adapter: AgentAdapter = {
@@ -70,8 +80,10 @@ async function setup() {
           yield { type: 'turn.failed', reason: 'other', message: 'Stopped' }
           return
         }
-        if (input.instructions === DECIDER_NEXT_INSTRUCTIONS) yield { type: 'text.delta', text: block(plan.next) }
-        else if (input.instructions === DECIDER_COMPARE_INSTRUCTIONS)
+        if (input.instructions === DECIDER_NEXT_INSTRUCTIONS) {
+          await plan.thinking
+          yield { type: 'text.delta', text: block(plan.next) }
+        } else if (input.instructions === DECIDER_COMPARE_INSTRUCTIONS)
           yield { type: 'text.delta', text: block(plan.compare) }
         else if (input.instructions === DECIDER_CHALLENGE_INSTRUCTIONS)
           yield {
@@ -131,6 +143,10 @@ async function setup() {
 
 const notices = (events: ChatEvent[]) =>
   events.flatMap(({ event }) => (event.type === 'notice' && event.text.startsWith('The Decider') ? [event.text] : []))
+
+/** What the Decider left to the user, which the chat shows open, with its words. */
+const lefts = (events: ChatEvent[]) =>
+  events.flatMap(({ event }) => (event.type === 'notice' && event.left ? [{ ...event.left, text: event.text }] : []))
 
 test('while it learns, it answers the end of a turn for itself, and compares with what the user replies', async () => {
   const { say, thought, events, started, settled, mode, told, runs } = await setup()
@@ -217,11 +233,109 @@ test('turned on, it goes on in the place of the user by its own judgment, and le
     ]),
   )
   expect(told.at(-1)?.text).toContain('2. Buy GitHub Pro for branch protection: the user decides this one')
-  // It says once that it answers merging by itself from now on, and what it leaves to the user.
+  // It says once that it answers merging by itself from now on, and what it leaves to the user, at once.
   expect(notices(events)).toEqual([
     'The Decider answers "Merging pull requests" by itself from now on, as sure as you asked. You can pause it in the Decision Box.',
-    'The Decider leaves this to you:\n- Buy GitHub Pro for branch protection: it would answer "not now", but production, deleting, money and access are always yours.\n- Delete the merged branches: it would answer "yes", but production, deleting, money and access are always yours.\n- Show the new login page: it would answer "yes", but you want to see the pages and choose yourself.',
   ])
+  const always = 'production, deleting, money and access are always yours.'
+  const thing = (what: string, why: string, leaning: string) => ({
+    ...{ what, why, leaning, reason: `Because of ${what}.`, sure: 90, options: [], point: null },
+  })
+  const left: LeftToYou = {
+    items: [
+      thing('Buy GitHub Pro for branch protection', always, 'not now'),
+      thing('Delete the merged branches', always, 'yes'),
+      thing('Show the new login page', 'you want to see the pages and choose yourself.', 'yes'),
+    ],
+    next: leftNext(true),
+    decisionId: null,
+  }
+  expect(lefts(events)).toEqual([{ ...left, text: leftText(left) }])
+})
+
+test('what it leaves to the user shows everything to decide at once, with Reply where the agent named it', async () => {
+  const { say, thought, events, started, settled, mode, plan, told } = await setup()
+  const status = {
+    done: ['The login API works'],
+    decide: { title: 'Your decision', items: ['Merge PR #12 into dev?', 'Which colour has the new button?'] },
+  }
+  plan.say = () => `Login API is done.\n\n\`\`\`${STATUS_FENCE}\n${JSON.stringify(status)}\n\`\`\``
+  const options = [
+    { label: 'Grey', means: 'Like the other buttons.' },
+    { label: 'Ember', means: 'The colour of the brand, which only Send has now.' },
+  ]
+  plan.next = {
+    items: [
+      item('Colour of the new button', 'taste', 'grey', {
+        leave: 'you asked to choose the look yourself.',
+        options,
+        point: 2,
+      }),
+      item('Something the status does not name', 'taste', 'yes', { leave: 'it is yours.', point: 7 }),
+    ],
+  }
+  await mode('on')
+  await say('Build the login API')
+  await settled(1)
+  expect(await thought()).toMatchObject({ status: 'advised' })
+  // The Decider is told the points by number, and names the one it is.
+  const next = told.find(({ instructions }) => instructions === DECIDER_NEXT_INSTRUCTIONS)
+  expect(next?.text).toContain(
+    'The points that the agent left to the user in its status, by number:\n1. Merge PR #12 into dev?\n2. Which colour has the new button?',
+  )
+  // Nothing was decided, so nothing goes on: the task waits for the user.
+  expect(started()).toHaveLength(1)
+  const [left] = lefts(events)
+  expect(left?.next).toBe(leftNext(false))
+  expect(left?.items).toEqual([
+    {
+      ...{ what: 'Colour of the new button', why: 'you asked to choose the look yourself.', leaning: 'grey' },
+      ...{ reason: 'Because of Colour of the new button.', sure: 90, point: 'Which colour has the new button?' },
+      options: [{ ...options[0], leaning: true }, options[1]],
+    },
+    {
+      ...{ what: 'Something the status does not name', why: 'it is yours.', leaning: 'yes' },
+      ...{ reason: 'Because of Something the status does not name.', sure: 90, point: null, options: [] },
+    },
+  ])
+  expect(left?.text).toBe(
+    [
+      'Left to you:',
+      '1. Colour of the new button',
+      '   Why it is yours: you asked to choose the look yourself.',
+      '   The Decider would answer: grey, 90% sure. Because of Colour of the new button.',
+      '   Options:',
+      "   - Grey (the Decider's answer): Like the other buttons.",
+      '   - Ember: The colour of the brand, which only Send has now.',
+      '2. Something the status does not name',
+      '   Why it is yours: it is yours.',
+      '   The Decider would answer: yes, 90% sure. Because of Something the status does not name.',
+      'Next: The task waits for your answers, and the agent goes on with them.',
+    ].join('\n'),
+  )
+})
+
+test('when the user writes while it thinks, it leaves nothing to them under their reply', async () => {
+  const { say, events, settled, mode, plan, runs } = await setup()
+  const status = { decide: { title: 'Your decision', items: ['Buy GitHub Pro for branch protection?'] } }
+  plan.say = (_input, turn) =>
+    turn === 0 ? `Done.\n\n\`\`\`${STATUS_FENCE}\n${JSON.stringify(status)}\n\`\`\`` : 'Thanks, noted.'
+  plan.next = { items: [item('Buy GitHub Pro', 'money', 'no', { leave: 'money is always yours.', point: 1 })] }
+  let think = () => {}
+  plan.thinking = new Promise((resolve) => {
+    think = resolve
+  })
+  await mode('on')
+  const { id: first } = await say('Protect the main branch')
+  await vi.waitFor(async () => expect((await runs())[0]?.status).toBe('thinking'), { timeout: 10_000 })
+  // The user answers the agent's point themselves while the Decider still thinks about it.
+  await say('No, not now')
+  think()
+  await settled(2)
+  await vi.waitFor(async () => expect((await runs()).every(({ status }) => status !== 'thinking')).toBe(true), {
+    timeout: 10_000,
+  })
+  expect(events.filter(({ turnId, event }) => turnId === first && event.type === 'notice' && event.left)).toEqual([])
 })
 
 test('what the council leaves open about a big thing goes to the user, and nothing goes on', async () => {
@@ -246,9 +360,10 @@ test('what the council leaves open about a big thing goes to the user, and nothi
     await settled(1)
     expect(await thought(), why).toMatchObject({ status: 'advised' })
     expect(started(), why).toHaveLength(1)
-    expect(notices(events), why).toEqual([
-      `The Decider leaves this to you:\n- Merge PR #12 into dev: it would answer "yes", but ${why}`,
-    ])
+    expect(
+      lefts(events).map(({ items, next }) => [items.map((thing) => [thing.what, thing.leaning, thing.why]), next]),
+      why,
+    ).toEqual([[[['Merge PR #12 into dev', 'yes', why]], leftNext(false)]])
   }
 })
 
@@ -305,9 +420,22 @@ test('the answers about the end of a turn and the comparison are read from their
       evidence: [{ claim: 'The project has a readme', source: 'README.md:1' }],
       leave: null,
       merges: false,
+      options: [],
+      point: null,
     },
   ])
   expect(readDeciderNext(block({ items: [item('B', 'merge', 'yes', { merges: true })] }))?.[0]?.merges).toBe(true)
+  // The options with a label, and the number of a point of the status, or nothing.
+  const options = [{ label: 'yes', means: 'It merges.' }, { label: '', means: 'nothing' }, 'no', { label: 'later' }]
+  expect(readDeciderNext(block({ items: [item('C', 'merge', 'yes', { options, point: 2 })] }))?.[0]).toMatchObject({
+    options: [
+      { label: 'yes', means: 'It merges.' },
+      { label: 'later', means: '' },
+    ],
+    point: 2,
+  })
+  for (const point of [0, 1.5, '2', -1])
+    expect(readDeciderNext(block({ items: [item('D', 'merge', 'yes', { point })] }))?.[0]?.point).toBeNull()
   expect(readDeciderNext(block({ items: [] }))).toEqual([])
   expect(readDeciderNext('no block')).toBeNull()
   expect(

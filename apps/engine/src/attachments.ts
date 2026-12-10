@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto'
-import { copyFileSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { lstatSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { basename, extname, join } from 'node:path'
 import {
   ATTACHMENT_BYTES,
@@ -9,6 +9,8 @@ import {
   RequestError,
   type TextChip,
 } from '@vecdo/protocol'
+import { type Copied, copyAsAgent } from './as-agent.ts'
+import type { Guard } from './guard.ts'
 
 /** A file of a message as the engine keeps it: where an agent reads it. */
 export type Kept = Attachment & { path: string }
@@ -22,9 +24,12 @@ export const PICTURES = new Set(['image/png', 'image/jpeg', 'image/gif', 'image/
  */
 export class Attachments {
   readonly #root: string
+  readonly #guard: Guard | null
 
-  constructor(root: string) {
+  /** `guard`: the data guard of this computer, in which a file that an agent names is copied. */
+  constructor(root: string, guard: Guard | null = null) {
     this.#root = root
+    this.#guard = guard
   }
 
   /** Keeps the files of a message, before the message is stored. */
@@ -47,20 +52,32 @@ export class Attachments {
 
   /**
    * Keeps a copy of a file that an agent shows the user, like a screenshot of the app it tested, so that the chat still
-   * has it when the agent's file is gone.
+   * has it when the agent's file is gone. Agents read the kept files where they are, so the engine does not even look
+   * at the file itself: it is looked at and copied in the data guard (see as-agent.ts), and what nothing in the guard
+   * may read, like the key of the engine or the login of another account, is not kept. `path` is a whole path.
    */
-  keepFile(path: string): Kept {
-    const kind = statSync(path, { throwIfNoEntry: false })
-    if (!kind?.isFile()) throw new RequestError('not_found', `No file ${path}`)
-    if (kind.size > SHOWN_BYTES) throw new RequestError('invalid', `${basename(path)} is larger than 50 MB`)
+  async keepFile(path: string): Promise<Kept> {
     const id = randomUUID()
     const name = safeName(basename(path))
     const mediaType = mediaTypeOf(name)
     const folder = join(this.#root, id)
     mkdirSync(folder, { recursive: true, mode: 0o700 })
-    copyFileSync(path, join(folder, name))
-    writeFileSync(join(folder, TYPE_FILE), mediaType, { mode: 0o600 })
-    return { id, name, mediaType, size: kind.size, path: join(folder, name) }
+    const copy = join(folder, name)
+    try {
+      // In the same step as its folder, and only as a new file: while the file is copied, nothing can put a link in
+      // its place, through which the engine would write into another file.
+      writeFileSync(join(folder, TYPE_FILE), mediaType, { flag: 'wx', mode: 0o600 })
+      const how = await copyAsAgent(this.#guard, 'file', path, copy, folder, { bytes: SHOWN_BYTES })
+      if (how !== 'copied') throw new RequestError(how === 'missing' ? 'not_found' : 'invalid', NOT_KEPT[how](path))
+      // What was copied counts, and only a file itself: the file of the agent may have become another one meanwhile.
+      const kept = lstatSync(copy, { throwIfNoEntry: false })
+      if (!kept?.isFile()) throw new RequestError('invalid', NOT_KEPT.failed(path))
+      if (kept.size > SHOWN_BYTES) throw new RequestError('invalid', NOT_KEPT.large(path))
+      return { id, name, mediaType, size: kept.size, path: copy }
+    } catch (error) {
+      rmSync(folder, { recursive: true, force: true })
+      throw error
+    }
   }
 
   /** Where a kept file is, for a message whose agent did not get it before. */
@@ -91,6 +108,15 @@ export class Attachments {
 
 /** At most this big is a file that an agent shows, like a short video of the app. */
 const SHOWN_BYTES = 50 * 1024 * 1024
+
+/** Why a file is not kept, for the agent that named it. */
+const NOT_KEPT: Record<Exclude<Copied, 'copied'>, (path: string) => string> = {
+  missing: (path) => `No file ${path}`,
+  large: (path) => `${basename(path)} is larger than 50 MB`,
+  closed: (path) =>
+    `Vecdo does not show ${basename(path)}: agents may not read it, like the key of the engine or the login of another account`,
+  failed: (path) => `${basename(path)} could not be copied for the chat`,
+}
 
 /** The media type of a file by its name, for the chat to show it the right way. */
 export function mediaTypeOf(name: string): string {
