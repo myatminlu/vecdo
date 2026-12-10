@@ -313,7 +313,7 @@ export function builtImage(folder: string, context: string, dockerfile = 'Docker
   if (text === null) return undefined
   const stages = new Set<string>()
   const images: string[] = []
-  for (const [, image = '', stage] of text.matchAll(/^\s*FROM\s+(?:--platform=\S+\s+)?(\S+)(?:\s+AS\s+(\S+))?/gim)) {
+  for (const [, image = '', stage] of text.matchAll(/^[ \t]*FROM\s+(?:--platform=\S+\s+)?(\S+)(?:\s+AS\s+(\S+))?/gim)) {
     if (!stages.has(image.toLowerCase())) images.push(image)
     if (stage) stages.add(stage.toLowerCase())
   }
@@ -884,7 +884,7 @@ function mysqlWhere(args: readonly string[], env: Record<string, string | undefi
   // A host in an option file or a login path counts like one given.
   if (existsSync(join(homedir(), '.mylogin.cnf'))) return [{ kind: 'unknown' }]
   for (const file of MYSQL_OPTION_FILES()) {
-    const host = /^\s*host\s*=\s*["']?([^"'\s#]+)/m.exec(readSmall(file) ?? '')?.[1]
+    const host = /^[ \t]*host[ \t]*=[ \t]*["']?([^"'\s#]+)/m.exec(readSmall(file) ?? '')?.[1]
     if (host && !isLoopback(host)) return [{ kind: 'unknown' }]
   }
   return [{ kind: 'default', port }]

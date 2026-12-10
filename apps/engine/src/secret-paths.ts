@@ -47,7 +47,9 @@ const SECRET_PATTERNS: RegExp[] = [
  * where a relative path starts.
  */
 export function isSecretPath(path: string, folder = process.cwd()): boolean {
-  if (path === '' || /[\n]/.test(path)) return false
+  // Longer than any system opens, so it reads nothing, and walking up its folders would take long, as the re-review of
+  // ead0d89 found.
+  if (path === '' || /[\n]/.test(path) || path.length > 4096) return false
   const whole = wholePath(path, folder)
   const candidates = new Set([path, whole])
   try {

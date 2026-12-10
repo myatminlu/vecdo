@@ -246,8 +246,9 @@ test('2: a script that the shell reads from a file of the task is read, also aft
   // What comes in through xargs is only words of the line of -c or of a file of the task.
   expect(titles("find . -name '*.ts' | xargs sh -c 'wc -l \"$@\"' sh", task)).toEqual([])
   expect(titles('find . -name "*.ts" | xargs bash scripts/lint.sh', task)).toEqual([])
-  // A script that is not there runs nothing.
-  expect(titles('sh scripts/missing.sh', task)).toEqual([])
+  // A script that is not there yet is asked, as the line may make it in a way that Vecdo does not see, as the re-review
+  // of ead0d89 asked.
+  expect(titles('sh scripts/missing.sh', task)).toEqual([UNREADABLE])
 })
 
 test('2: tools that set up a shell may be run by eval, and nothing else is let through with them', () => {

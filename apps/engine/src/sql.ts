@@ -225,7 +225,8 @@ export function onlyReads(sql: string, rules: SqlRules = UNSURE): boolean {
   const read = readSql(sql, rules)
   if (read === null) return false
   const statements = read
-    .split(/;|\n(?=\s*\\)/)
+    // Not \s* before the backslash, which reads a long run of empty lines again at each of them.
+    .split(/;|\n(?=[ \t]*\\)/)
     .map((statement) => statement.trim())
     .filter((statement) => statement !== '')
   if (statements.length === 0) return false
@@ -468,7 +469,7 @@ function statementsOf(
     }
   }
   // Statements that load others, which Vecdo does not follow.
-  const loads = /\\i\b|\\ir\b|\\include\b|\.read\s|\bsource\s|(^|[;\n])\s*\\\.\s|(^|\n)\s*:r\s/
+  const loads = /\\i\b|\\ir\b|\\include\b|\.read\s|\bsource\s|(^|[;\n])[ \t]*\\\.\s|(^|\n)[ \t]*:r\s/
   if (texts.some((text) => loads.test(text))) unseen = true
   return { texts, unseen }
 }
@@ -498,7 +499,7 @@ export function clientEffect(client: Client, calls: readonly Call[], index: numb
   unseen ||= statements.unseen
   const all = texts.join('\n')
   // .restore of sqlite3 puts another database in place of this one.
-  if (/(^|\n)\s*\.restore\b/.test(all)) return 'delete'
+  if (/(^|\n)[ \t]*\.restore\b/.test(all)) return 'delete'
   if (name === 'mongosh' || name === 'mongo') {
     if (DESTROYS_DATA.test(all)) return 'delete'
     return !unseen && all.trim() !== '' ? mongoEffect(all) : 'change'

@@ -12,6 +12,10 @@ export interface Call {
   /** The files that it reads with <, and those it writes with > or >>, which are among its words too. */
   inputs?: string[]
   outputs?: string[]
+  /** Those of `outputs` that it adds to, with >>. */
+  appends?: string[]
+  /** Its heredoc has a word without quotes after <<, so that $ and ` in it run when the line runs. */
+  expands?: boolean
 }
 
 /**
@@ -31,13 +35,39 @@ export function callsIn(text: string, dialect: Dialect = 'sh'): Call[] {
   return callsInSh(text)
 }
 
+/**
+ * How deep $(…), `…`, <(…) and the groups of PowerShell may nest before Vecdo stops reading a line, which then counts
+ * as one that it cannot read, as the re-review of ead0d89 found 20,000 of them overflow the stack.
+ */
+const MAX_NESTING = 64
+let nesting = 0
+
+/** A line that Vecdo cannot read, like one that nests deeper than `MAX_NESTING`. */
+export class UnreadableLine extends Error {}
+
+function nested<T>(read: () => T): T {
+  if (nesting >= MAX_NESTING) throw new UnreadableLine('The line nests too deep to read.')
+  nesting++
+  try {
+    return read()
+  } finally {
+    nesting--
+  }
+}
+
 function callsInSh(text: string): Call[] {
+  return nested(() => readSh(text))
+}
+
+function readSh(text: string): Call[] {
   const calls: Call[] = []
   let call: Call = { words: [], stdin: '' }
   let word: string | null = null
   let heredocs: { end: string; tabs: boolean; call: Call }[] = []
   /** Where the next word goes besides the words: the file of a < or of a >, or the text of a <<<, its input. */
   let redirect: 'in' | 'out' | 'string' | null = null
+  /** The redirect is >>, which adds to its file. */
+  let appending = false
 
   /** Which of the words of the call are files of < or >. */
   let files: boolean[] = []
@@ -67,7 +97,9 @@ function callsInSh(text: string): Call[] {
       }
       if (redirect === 'in') call.inputs = [...(call.inputs ?? []), word]
       if (redirect === 'out') call.outputs = [...(call.outputs ?? []), word]
+      if (redirect === 'out' && appending) call.appends = [...(call.appends ?? []), word]
       redirect = null
+      appending = false
     }
     word = null
   }
@@ -132,6 +164,7 @@ function callsInSh(text: string): Call[] {
       const match = /^<<(-?)\s*(['"]?)([\w.-]+)\2/.exec(text.slice(i))
       endWord()
       if (match) heredocs.push({ end: match[3] ?? '', tabs: match[1] === '-', call })
+      if (match && match[2] === '') call.expands = true
       i += (match?.[0].length ?? 2) - 1
     } else if (c === '\n') {
       endCall()
@@ -150,7 +183,8 @@ function callsInSh(text: string): Call[] {
       if (duplicate && duplicate.replace(/^>/, '').length > 1) i += duplicate.length
       else {
         redirect = c === '<' ? 'in' : 'out'
-        if (next === '>') i++ // >>
+        appending = c === '>' && next === '>'
+        if (c === '>' && (next === '>' || next === '|')) i++ // >>, and >| past noclobber
       }
     } else if (c === '&' && next === '>') {
       endWord()
@@ -328,17 +362,26 @@ export function programOf(path: string): string {
  * can run what stands in $(…). Script blocks and parentheses can run commands too, so their calls count.
  */
 function callsInPowerShell(text: string): Call[] {
+  return nested(() => readPowerShell(text))
+}
+
+function readPowerShell(text: string): Call[] {
   const calls: Call[] = []
   let call: Call = { words: [], stdin: '' }
   let word: string | null = null
   /** Which of the words of the call are files of a redirection, and whether the next word is one. */
   let files: boolean[] = []
   let file = false
+  /** The next word is a file that the call writes, or adds to with >>. */
+  let writes: 'out' | 'append' | null = null
   const endWord = () => {
     if (word !== null) {
       call.words.push(word)
       files.push(file)
+      if (writes) call.outputs = [...(call.outputs ?? []), word]
+      if (writes === 'append') call.appends = [...(call.appends ?? []), word]
       file = false
+      writes = null
     }
     word = null
   }
@@ -347,6 +390,7 @@ function callsInPowerShell(text: string): Call[] {
     call.words = asRun(call.words, files, false, false)
     files = []
     file = false
+    writes = null
     const ended = call
     if (call.words.length) calls.push(call)
     call = { words: [], stdin: '' }
@@ -414,6 +458,7 @@ function callsInPowerShell(text: string): Call[] {
       const more = /^>?(&\d)?/.exec(text.slice(i + 1))?.[0] ?? '' // like 2>&1 or >>
       i += more.length
       file = !more.includes('&')
+      writes = file && c === '>' ? (more.startsWith('>') ? 'append' : 'out') : null
     } else if (c === '&' && next !== '&' && word === null && call.words.length === 0) {
       // The call operator: what follows is the program.
     } else if (c === '\n' || c === ';' || c === '|' || c === '&') {
@@ -439,11 +484,16 @@ function callsInCmd(text: string): Call[] {
   /** Which of the words of the call are files of a redirection, and whether the next word is one. */
   let files: boolean[] = []
   let file = false
+  /** The next word is a file that the call writes, or adds to with >>. */
+  let writes: 'out' | 'append' | null = null
   const endWord = () => {
     if (word !== null) {
       call.words.push(word)
       files.push(file)
+      if (writes) call.outputs = [...(call.outputs ?? []), word]
+      if (writes === 'append') call.appends = [...(call.appends ?? []), word]
       file = false
+      writes = null
     }
     word = null
   }
@@ -452,6 +502,7 @@ function callsInCmd(text: string): Call[] {
     call.words = asRun(call.words, files, false, false)
     files = []
     file = false
+    writes = null
     const ended = call
     if (call.words.length && !/^rem$/i.test(call.words[0] ?? '')) calls.push(call)
     call = { words: [], stdin: '' }
@@ -481,6 +532,7 @@ function callsInCmd(text: string): Call[] {
       const more = /^>?(&\d)?/.exec(text.slice(i + 1))?.[0] ?? '' // like 2>&1 or >>
       i += more.length
       file = !more.includes('&')
+      writes = file && c === '>' ? (more.startsWith('>') ? 'append' : 'out') : null
     } else if (/\s/.test(c)) {
       endWord()
     } else {
