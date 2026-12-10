@@ -26,6 +26,21 @@ async function git(cwd: string, args: string[], env: Record<string, string> = {}
 /** Lists of a folder with many files are longer than the 1 MB that `git` takes. */
 const LISTS = 256 * 1024 * 1024
 
+/**
+ * `git add --all` of the engine, outside the guard, without the submodules of the index: git looks into each one that it
+ * adds, with the settings of the git folder that its `.git` file names, which an agent can make in its workspace, like
+ * a filter, whose program would run here (the review of 2026-12-11). No setting keeps `add` out of them, unlike the
+ * other commands (`UNGUARDED_GIT`). A submodule whose commit a task changed is added by the agent itself.
+ */
+export async function addAll(cwd: string, env: Record<string, string>): Promise<void> {
+  const submodules = (await gitWith(cwd, ['ls-files', '--stage', '-z'], '', env))
+    .split('\0')
+    .filter((entry) => entry.startsWith('160000 '))
+    .map((entry) => entry.slice(entry.indexOf('\t') + 1))
+  const paths = ['.', ...submodules.map((path) => `:(exclude,literal)${path}`)].map((path) => `${path}\0`).join('')
+  await gitWith(cwd, ['add', '--all', '--pathspec-from-file=-', '--pathspec-file-nul'], paths, env)
+}
+
 /** Git with `input` on its standard input and room for long lists, which it answers as it is. */
 function gitWith(cwd: string, args: string[], input: string, env: Record<string, string> = {}): Promise<string> {
   return new Promise((resolve, reject) => {
@@ -112,7 +127,7 @@ async function treeOf(path: string, index: string, keep: boolean): Promise<strin
   }
   const own = { ...US, GIT_INDEX_FILE: index }
   try {
-    await git(path, ['add', '--all'], own)
+    await addAll(path, own)
     if (keep) await leaveOutIgnored(path, index, tracked)
     const tree = await git(path, ['write-tree'], own)
     // Git builds the tree of a kept index from what it remembers of the last one, which may be cleaned up meanwhile.

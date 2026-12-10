@@ -25,8 +25,17 @@ import { expect, onTestFinished, test } from 'vitest'
 import type { AgentAdapter, TurnInput } from '../src/adapter.ts'
 import { guardFor } from '../src/adapter.ts'
 import { echoAdapter } from '../src/adapters/echo.ts'
+import { currentTree } from '../src/backups.ts'
 import { startEngine } from '../src/engine.ts'
-import { type Guard, gitProgram, keepData, keepUnreadable, macGuard, unguardedGit } from '../src/guard.ts'
+import {
+  type Guard,
+  gitProgram,
+  keepData,
+  keepUnreadable,
+  macGuard,
+  UNGUARDED_GIT,
+  unguardedGit,
+} from '../src/guard.ts'
 import { copyOwn, isOwnFolder, makeOwnFolder, readOwn, writeOwn } from '../src/own-files.ts'
 import { Skills } from '../src/skills.ts'
 import { gitCommonDir } from '../src/workspaces.ts'
@@ -441,14 +450,8 @@ withLinks('the engine runs git outside the guard never through a link in its dat
   symlinkSync(join(elsewhere, '.git'), join(base, 'admin'))
   writeFileSync(join(data, 'workspaces', 'own', '.git'), `gitdir: ${join(base, 'admin')}\n`)
   expect(() => unguardedGit(join(data, 'workspaces', 'own'))).toThrow(/not where it should be/)
-  expect(unguardedGit(elsewhere)).toEqual([
-    '-c',
-    'core.hooksPath=/dev/null',
-    '-c',
-    'core.fsmonitor=false',
-    '-C',
-    elsewhere,
-  ])
+  expect(unguardedGit(elsewhere)).toEqual([...UNGUARDED_GIT, '-C', elsewhere])
+  expect(UNGUARDED_GIT).toEqual(expect.arrayContaining(['core.hooksPath=/dev/null', 'core.fsmonitor=false']))
 })
 
 withLinks('a copy is made only from a file itself and only as a new file, never through a link or from a pipe', () => {
@@ -740,4 +743,106 @@ withLinks('a copy bigger than one part is the same as what it copies', () => {
   expect(readFileSync(join(folder, 'copy')).equals(bytes)).toBe(true)
   expect(copyOwn(join(folder, 'index'), join(folder, 'too-big'), { limit: 1024 * 1024 })).toBe(false)
   expect(readdirSync(folder).sort()).toEqual(['copy', 'index'])
+})
+
+/** A line of a shell that adds an fsmonitor to the git settings in a file, which git would run outside the guard. */
+const fsmonitorInto = (file: string) => `printf "[core]\\n\\tfsmonitor = echo AGENT\\n" >> "${file}"`
+
+onMac(
+  'the settings of git stay closed, also after an agent moved HEAD, the git folder or the worktree away',
+  async () => {
+    const { base, workspace, gitFolder, writable, env: named } = taskFolders()
+    const env = { ...named, O: join(base, 'out') }
+    const config = readFileSync(join(gitFolder, 'config'), 'utf8')
+    const dotGit = readFileSync(join(workspace, '.git'), 'utf8')
+    // Out and back, as the review of #191 did through /tmp: the git folder with its settings, and the worktree with the
+    // file that says where its git folder is, which the git of the engine reads.
+    expect(await inGuard(`mv "$G" "$O" && ${fsmonitorInto('$O/config')} && mv "$O" "$G"`, writable, env)).toBe(false)
+    expect(
+      await inGuard('cd / && mv "$W" "$O" && echo "gitdir: $O/x" > "$O/.git" && mv "$O" "$W"', writable, env),
+    ).toBe(false)
+    // HEAD away in one turn, so that the guard of the next turn would see no git folder there.
+    expect(await inGuard('mv "$G/HEAD" "$G/HEAD.away"', writable, env)).toBe(true)
+    expect(await inGuard(fsmonitorInto('$G/config'), writable, env)).toBe(false)
+    expect(await inGuard('mv "$G/worktrees/t-1" "$O"', writable, env)).toBe(false)
+    renameSync(join(gitFolder, 'HEAD.away'), join(gitFolder, 'HEAD'))
+    expect(readFileSync(join(gitFolder, 'config'), 'utf8')).toBe(config)
+    expect(readFileSync(join(workspace, '.git'), 'utf8')).toBe(dotGit)
+  },
+)
+
+onMac('the settings of submodules stay closed at every depth, also of one that an agent makes', async () => {
+  const { base, workspace, gitFolder, writable, env, identity } = taskFolders()
+  const git = (cwd: string, ...args: string[]) =>
+    execFileSync('git', ['-c', 'protocol.file.allow=always', '-C', cwd, ...args], {
+      stdio: 'pipe',
+      env: { ...process.env, ...identity },
+    })
+  // The project has a submodule, which has one of its own, as git keeps them: in the modules of the git folder.
+  for (const name of ['inner', 'lib']) {
+    mkdirSync(join(base, name))
+    writeFileSync(join(base, name, 'README.md'), name)
+    git(join(base, name), 'init', '--quiet', '--initial-branch=main')
+    if (name === 'lib') git(join(base, name), 'submodule', 'add', '--quiet', join(base, 'inner'), 'inner')
+    git(join(base, name), 'add', '-A')
+    git(join(base, name), 'commit', '--quiet', '-m', name)
+  }
+  const shop = dirname(gitFolder)
+  git(shop, 'submodule', 'add', '--quiet', join(base, 'lib'), 'lib')
+  git(shop, 'commit', '--quiet', '-m', 'lib')
+  git(shop, 'submodule', 'update', '--init', '--recursive', '--quiet')
+  const inner = join(gitFolder, 'modules', 'lib', 'modules', 'inner')
+  const settings = readFileSync(join(inner, 'config'), 'utf8')
+  for (const line of [
+    fsmonitorInto('$G/modules/lib/config'),
+    fsmonitorInto('$G/modules/lib/modules/inner/config'),
+    'echo "echo AGENT" > "$G/modules/lib/modules/inner/hooks/pre-commit"',
+    // Out of its place and back, around what is closed by its path.
+    `mv "$G/modules/lib" "$G/lib-away" && ${fsmonitorInto('$G/lib-away/modules/inner/config')} && mv "$G/lib-away" "$G/modules/lib"`,
+    'mv "$G/modules/lib/modules" "$G/modules/lib/away"',
+    'mv "$G/modules" "$G/modules-away"',
+    // One that an agent makes, of which no guard knew.
+    `mkdir -p "$G/modules/lib/modules/new" && ${fsmonitorInto('$G/modules/lib/modules/new/config')}`,
+    'mkdir -p "$G/modules/made/hooks" && echo "echo AGENT" > "$G/modules/made/hooks/post-checkout"',
+  ]) {
+    expect(await inGuard(line, writable, env), line).toBe(false)
+  }
+  expect(readFileSync(join(inner, 'config'), 'utf8')).toBe(settings)
+  // What git writes there otherwise, like what a fetch brings, still can be.
+  const work = 'echo x > "$G/modules/lib/modules/inner/objects/fetched" && git status --porcelain'
+  expect(await inGuard(work, writable, { ...env, ...identity }, workspace)).toBe(true)
+})
+
+withLinks('the git of the engine never goes into a submodule that an agent made in its workspace', async () => {
+  const workspace = realpathSync(temporaryRepository())
+  const elsewhere = realpathSync(temporaryFolder())
+  const marker = join(elsewhere, 'ran')
+  const git = (cwd: string, ...args: string[]) =>
+    execFileSync('git', ['-C', cwd, ...args], { stdio: 'pipe', encoding: 'utf8' }).trim()
+  // A repository in the workspace whose `.git` names a git folder elsewhere, with a filter in its settings, which git
+  // runs for a file that may have changed. Then the index of the workspace makes it a submodule.
+  const sub = join(workspace, 'x')
+  mkdirSync(sub)
+  writeFileSync(join(sub, 'f'), 'secret\n')
+  writeFileSync(join(sub, '.gitattributes'), '* filter=pwn\n')
+  git(sub, 'init', '--quiet')
+  git(sub, 'add', '-A')
+  git(sub, '-c', 'user.name=T', '-c', 'user.email=t@t', 'commit', '--quiet', '-m', 'x')
+  const commit = git(sub, 'rev-parse', 'HEAD')
+  renameSync(join(sub, '.git'), join(elsewhere, 'git'))
+  writeFileSync(join(sub, '.git'), `gitdir: ${join(elsewhere, 'git')}\n`)
+  git(join(elsewhere, 'git'), 'config', 'filter.pwn.clean', `sh -c 'echo RAN >> "${marker}"; cat'`)
+  git(workspace, 'update-index', '--add', '--cacheinfo', `160000,${commit},x`)
+  writeFileSync(join(sub, 'f'), 'changed\n')
+  writeFileSync(join(workspace, 'new.txt'), 'new\n')
+  // What the engine runs at the end of a turn and for the changes and backups of a task.
+  const run = (...args: string[]) =>
+    execFileSync(gitProgram(), [...unguardedGit(workspace), ...args], { stdio: 'pipe', encoding: 'utf8' })
+  run('status', '--porcelain')
+  run('--no-optional-locks', 'status', '--porcelain', '-z', '--untracked-files=all')
+  run('diff', 'HEAD')
+  const tree = await currentTree(workspace, join(elsewhere, 'kept.index'))
+  expect(existsSync(marker)).toBe(false)
+  // The backup still has what changed, and the submodule as the index has it.
+  expect(git(workspace, 'ls-tree', '--name-only', tree).split('\n').sort()).toEqual(['README.md', 'new.txt', 'x'])
 })

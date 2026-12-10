@@ -26,7 +26,7 @@ import {
   type Workspace,
 } from '@vecdo/protocol'
 import { mediaTypeOf } from './attachments.ts'
-import { type Backups, currentTree, forgetTree, type Kept, keepPlain, US } from './backups.ts'
+import { addAll, type Backups, currentTree, forgetTree, type Kept, keepPlain, US } from './backups.ts'
 import { gitProgram, isWhereItShouldBe, UNGUARDED_GIT, unguardedGit } from './guard.ts'
 import { isInside, kindOf, ownFolders, realOrNull, wholePath, withRealPaths } from './locate.ts'
 import {
@@ -1767,13 +1767,16 @@ export class Workspaces {
   /** Keeps the folder as it is now, when it has changed since the last time. Returns that commit. */
   async #snapshot(project: Project, history: string, message: string): Promise<string> {
     // An index of its own, so that only changed files are read again.
-    const env = { ...process.env, ...US, GIT_DIR: history, GIT_WORK_TREE: project.path }
-    const own = { ...env, GIT_INDEX_FILE: join(history, 'folder.index') }
-    const run = async (args: string[], withIndex = false) =>
+    const folder = { ...US, GIT_DIR: history, GIT_WORK_TREE: project.path }
+    const withIndex = { ...folder, GIT_INDEX_FILE: join(history, 'folder.index') }
+    const run = async (args: string[], own = false) =>
       (
-        await exec(gitProgram(), [...UNGUARDED_GIT, ...args], { cwd: project.path, env: withIndex ? own : env })
+        await exec(gitProgram(), [...UNGUARDED_GIT, ...args], {
+          cwd: project.path,
+          env: { ...process.env, ...(own ? withIndex : folder) },
+        })
       ).stdout.trim()
-    await run(['add', '--all'], true)
+    await addAll(project.path, withIndex)
     const tree = await run(['write-tree'], true)
     const last = await run(['rev-parse', '--verify', '--quiet', `refs/heads/${FOLDER}`]).catch(() => null)
     if (last && (await run(['rev-parse', `${last}^{tree}`])) === tree) return last

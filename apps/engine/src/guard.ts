@@ -1,6 +1,15 @@
 import { execFile } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
-import { existsSync, lstatSync, mkdirSync, readdirSync, realpathSync, statSync, writeFileSync } from 'node:fs'
+import {
+  type Dirent,
+  existsSync,
+  lstatSync,
+  mkdirSync,
+  readdirSync,
+  realpathSync,
+  statSync,
+  writeFileSync,
+} from 'node:fs'
 import { homedir, tmpdir } from 'node:os'
 import { basename, delimiter, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { readItself, wayIsClear } from './own-files.ts'
@@ -15,9 +24,15 @@ export type Guard = (command: string[], writable: string[], closed?: string[]) =
 
 /**
  * What the engine adds to every git command that it runs itself, outside the guard, so that nothing an agent has put in
- * a worktree runs there: no hooks, which can be in the worktree, and no fsmonitor.
+ * a worktree runs there: no hooks, which can be in the worktree, and no fsmonitor. Nor does git go into a submodule,
+ * which an agent can make in its workspace with a `.git` file that names a git folder of its own: git would take the
+ * settings of that folder there, like a filter, whose program would run outside the guard, as `git status` did at the
+ * end of a turn (the review of 2026-12-11). `git add` goes in all the same, so the engine adds without them (`addAll`).
  */
-export const UNGUARDED_GIT = ['-c', 'core.hooksPath=/dev/null', '-c', 'core.fsmonitor=false']
+export const UNGUARDED_GIT = [
+  ...['-c', 'core.hooksPath=/dev/null', '-c', 'core.fsmonitor=false'],
+  ...['-c', 'diff.ignoreSubmodules=dirty', '-c', 'submodule.recurse=false', '-c', 'fetch.recurseSubmodules=false'],
+]
 
 /** The programs that the engine runs itself, outside the guard, by their whole paths as `findPrograms` found them. */
 const PROGRAMS = ['git', 'gh', 'docker'] as const
@@ -252,10 +267,12 @@ export const macGuard: Guard = (command, writable, more = []) => {
   const caches = CACHES.map((cache) => join(home, cache))
   const opened = [...writable.flatMap((path) => asFound(path)), ...caches.flatMap((path) => asFound(path, home))]
   const open = [...opened, ...[tmpdir(), '/tmp', '/var/tmp', '/dev'].map(real)]
+  const gits = gitFolders(opened)
   const closed = [
     ...AUTORUN.map((path) => join(home, path)),
     ...SYSTEM_AUTORUN,
-    ...opened.flatMap(gitSettings),
+    ...opened.flatMap(worktreeFiles),
+    ...gits.flatMap(settingsOf),
     ...more,
   ]
   const profile = [
@@ -268,9 +285,9 @@ export const macGuard: Guard = (command, writable, more = []) => {
     // data folder is in one, like /tmp.
     closedData(opened),
     // The open folders themselves stay where they are, after the lines that open them.
-    pinned(open),
+    pinned(open, gits),
     // Last, so that it wins in the open folders too.
-    `(deny file-write-data file-write-unlink file-write-create file-write-mode ${closed.map(real).map(filter).join(' ')})`,
+    `(deny file-write-data file-write-unlink file-write-create file-write-mode ${[...closed.map(real).map(filter), ...submoduleRules(gits)].join(' ')})`,
     // The folders of the programs that the engine and the user run by their names.
     closedPrograms(),
     // Docker and the like: only the engine starts a container, for the CI of a project, with no folder of this computer.
@@ -322,13 +339,14 @@ const toldClosed = new Set<string>()
  * there, so that a tool can still make its cache the first time: one made as a link is never opened (`asFound`). Not
  * those of a pattern either, like the temporary files of pnpm, which come and go, nor those that builds make (`isBuilt`).
  */
-function pinned(open: string[]): string {
-  const folders = open.filter(
-    (path) => !path.includes('*') && lstatSync(path, { throwIfNoEntry: false }) && !isBuilt(path),
-  )
-  const gits = [...new Set(folders.flatMap(gitFolderOf).flatMap((path) => [path, real(path)]))]
+function pinned(open: string[], gits: string[]): string {
+  const folders = open.filter((path) => !path.includes('*') && kindOf(path, false) && !isBuilt(path, gits))
   const worktrees = gits.map((git) => join(git, 'worktrees'))
-  const entries = [...new Set([...folders, ...gits, ...worktrees])].map((path) => `(literal ${JSON.stringify(path)})`)
+  // And those of the submodules, with the folders on the way to them, whose settings are closed by their paths.
+  const modules = gits.flatMap((git) => submodulesOf(git).folders)
+  const entries = [...new Set([...folders, ...gits, ...worktrees, ...modules])].map(
+    (path) => `(literal ${JSON.stringify(path)})`,
+  )
   const admins = worktrees.map((path) => `(regex ${JSON.stringify(`^${escaped(path)}/[^/]+$`)})`)
   return `(deny file-write-unlink file-write-create ${[...entries, ...admins].join(' ')})`
 }
@@ -340,12 +358,12 @@ function pinned(open: string[]): string {
  * again, as `npm ci` and `rm -rf dist` do (the review of 2026-12-11). A link that something in the guard put in its place
  * keeps it closed at the next build (`asFound`).
  */
-function isBuilt(folder: string): boolean {
+function isBuilt(folder: string, gits: string[]): boolean {
   const data = dataFolderOf(folder)
-  if (data === null || lstatSync(join(folder, '.git'), { throwIfNoEntry: false })) return false
-  if (gitFolderOf(folder).includes(folder)) return false
+  if (data === null || kindOf(join(folder, '.git'), false)) return false
+  if (gits.includes(folder) || gits.includes(real(folder))) return false
   for (let up = dirname(folder); isInside(data, up) && up !== data; up = dirname(up)) {
-    if (lstatSync(join(up, '.git'), { throwIfNoEntry: false })) return true
+    if (kindOf(join(up, '.git'), false)) return true
   }
   return false
 }
@@ -380,32 +398,153 @@ function closedPrograms(): string {
 
 /**
  * What makes git start programs later, also outside the guard, like when the user commits or an editor looks at the
- * repository: the settings and hooks of a git folder, and the file of a worktree that says where its git folder is.
+ * repository: the settings and hooks of the git folders of `folder` and of their submodules, and the file of a
+ * worktree that says where its git folder is. For both guards; the macOS guard adds the rules of `submoduleRules`.
  */
 function gitSettings(folder: string): string[] {
+  return [...worktreeFiles(folder), ...gitFoldersOf(folder).flatMap(settingsOf)]
+}
+
+/**
+ * The `.git` file of a worktree, which says where its git folder is, and a `.git` that cannot even be looked at, like a
+ * link that leads to itself, which an agent can make in the git folder of its project: it stays closed as it is, and
+ * the guard is still made.
+ */
+function worktreeFiles(folder: string): string[] {
   const dotGit = join(folder, '.git')
-  if (statSync(dotGit, { throwIfNoEntry: false })?.isFile()) return [dotGit]
-  const [root] = gitFolderOf(folder)
-  if (!root) return []
-  const modules = join(root, 'modules')
+  const kind = kindOf(dotGit)
+  return kind === 'file' || kind === 'unknown' ? [dotGit] : []
+}
+
+/** The git folders of the folders that a guard opens, each once, as the system finds them (`gitFoldersOf`). */
+function gitFolders(opened: string[]): string[] {
+  return [...new Set(opened.flatMap(gitFoldersOf).map(real))]
+}
+
+/**
+ * The git folders of a folder that the guard opens, as git finds them from there: the `.git` folder of a repository,
+ * and the git folder that a worktree shares, from its `.git` file and the `commondir` of its admin folder. The guard
+ * keeps these closed and where they are (`pinned`), so what they say stays as the engine made it. Not only from what a
+ * git folder has in it, like `HEAD` and `objects`: an agent can move them away for a turn, after which the next guard
+ * would no longer see a git folder there, and leave its settings open (the review of 2026-12-11). A folder that has
+ * them, like the git folder that the runner opens next to its worktree, counts as well, which only closes more.
+ */
+function gitFoldersOf(folder: string): string[] {
+  const dotGit = join(folder, '.git')
+  const kind = kindOf(dotGit)
+  const own = existsSync(join(folder, 'HEAD')) && existsSync(join(folder, 'objects')) ? [folder] : []
+  if (kind === 'folder') return [dotGit, ...own]
+  if (kind === 'file') return [...sharedOf(folder), ...own]
+  return own
+}
+
+/** The git folder of a worktree: what the `commondir` of the folder that its `.git` file names says, or that folder. */
+function sharedOf(worktree: string): string[] {
+  const admin = named(join(worktree, '.git'), /^gitdir: (.+)$/m)
+  if (admin === null) return []
+  return [named(join(admin, 'commondir'), /^(.+)$/m) ?? admin]
+}
+
+/** The path that a small file of git names, relative to the folder of the file. `null` when it cannot be read. */
+function named(file: string, form: RegExp): string | null {
+  const text = readItself(file, { limit: 64 * 1024, follow: true })?.toString('utf8')
+  const name = text === undefined ? undefined : form.exec(text)?.[1]?.trim()
+  return name ? resolve(dirname(file), name) : null
+}
+
+/**
+ * The settings and hooks of a git folder, those of its worktrees, and those of its submodules that are there, at every
+ * depth (`submodulesOf`).
+ */
+function settingsOf(git: string): string[] {
+  const { gits, unread } = submodulesOf(git)
   return [
-    join(root, 'config'),
-    join(root, 'hooks'),
-    join(root, 'worktrees/*/commondir'),
-    join(root, 'worktrees/*/config.worktree'),
-    // Those of the submodules that are there. An agent may still get one that is missing.
-    ...(existsSync(modules) ? readdirSync(modules) : []).flatMap((name) => [
-      join(modules, name, 'config'),
-      join(modules, name, 'hooks'),
-    ]),
+    join(git, 'config'),
+    join(git, 'hooks'),
+    join(git, 'worktrees/*/commondir'),
+    join(git, 'worktrees/*/config.worktree'),
+    ...unread,
+    ...gits.flatMap((module) => [join(module, 'config'), join(module, 'hooks')]),
   ]
 }
 
-/** The git folder of a repository, or of a git folder itself, like the one with the commits of a worktree. */
-function gitFolderOf(folder: string): string[] {
-  const dotGit = join(folder, '.git')
-  if (statSync(dotGit, { throwIfNoEntry: false })?.isDirectory()) return [dotGit]
-  return existsSync(join(folder, 'HEAD')) && existsSync(join(folder, 'objects')) ? [folder] : []
+/** How far `submodulesOf` looks, so that a folder an agent fills never keeps the guard from being made. */
+const SUBMODULE_DEPTH = 16
+const SUBMODULE_FOLDERS = 4096
+
+/**
+ * The git folders of the submodules of a git folder and of its worktrees, at every depth: git keeps them in a `modules`
+ * folder, by names that may have `/` in them, and those of a submodule in the `modules` of its own git folder. With
+ * every folder on the way, which `pinned` keeps where it is, so that nothing in the guard can move one out, change the
+ * settings in it and move it back (the review of 2026-12-11). Only what is there: `submoduleRules` closes the settings
+ * of one made later. A folder that cannot be read stays closed as a whole, and the guard is still made.
+ */
+function submodulesOf(git: string): { gits: string[]; folders: string[]; unread: string[] } {
+  const found = { gits: [] as string[], folders: [] as string[], unread: [] as string[] }
+  const visit = (folder: string, depth: number): void => {
+    if (depth > SUBMODULE_DEPTH || found.folders.length >= SUBMODULE_FOLDERS) return
+    let entries: Dirent[]
+    try {
+      entries = readdirSync(folder, { withFileTypes: true })
+    } catch {
+      found.unread.push(folder)
+      return
+    }
+    found.folders.push(folder)
+    // The git folder of a submodule; what else is in it, like its objects, is no business of the guard.
+    if (entries.some((entry) => entry.name === 'config' && entry.isFile())) {
+      found.gits.push(folder)
+      if (entries.some((entry) => entry.name === 'modules' && entry.isDirectory()))
+        visit(join(folder, 'modules'), depth + 1)
+      return
+    }
+    for (const entry of entries) if (entry.isDirectory()) visit(join(folder, entry.name), depth + 1)
+  }
+  for (const top of [git, ...worktreeAdmins(git)].map((folder) => join(folder, 'modules'))) {
+    if (kindOf(top, false) === 'folder') visit(top, 0)
+  }
+  return found
+}
+
+/** The admin folders of the worktrees of a git folder. */
+function worktreeAdmins(git: string): string[] {
+  try {
+    return readdirSync(join(git, 'worktrees'), { withFileTypes: true })
+      .filter((entry) => entry.isDirectory())
+      .map((entry) => join(git, 'worktrees', entry.name))
+  } catch {
+    return [] // none, or one that cannot be read, whose admin folders `pinned` keeps where they are all the same
+  }
+}
+
+/**
+ * The rules of a macOS profile that close the settings and hooks of the submodules of these git folders at every
+ * depth, also of one that something makes later: `config`, `config.worktree`, `commondir` and `hooks` anywhere below
+ * their `modules`, where git finds the submodules of the repository (the review of 2026-12-11). Git keeps the refs of a
+ * submodule there too, of which one named like them cannot be written in the guard then.
+ */
+function submoduleRules(gits: string[]): string[] {
+  return gits.flatMap((git) => {
+    const below = `^${escaped(join(git, 'modules'))}/.+/`
+    return [
+      `(regex ${JSON.stringify(`${below}(config|config\\.worktree|commondir)$`)})`,
+      `(regex ${JSON.stringify(`${below}hooks(/.*)?$`)})`,
+    ]
+  })
+}
+
+/**
+ * What is at `path`: a file, a folder, something else, nothing (`null`), or `unknown` when it cannot even be looked
+ * at, like a link that leads to itself. Through a link at its end, unless `follow` is false.
+ */
+function kindOf(path: string, follow = true): 'file' | 'folder' | 'other' | 'unknown' | null {
+  try {
+    const found = follow ? statSync(path, { throwIfNoEntry: false }) : lstatSync(path, { throwIfNoEntry: false })
+    if (!found) return null
+    return found.isFile() ? 'file' : found.isDirectory() ? 'folder' : 'other'
+  } catch {
+    return 'unknown'
+  }
 }
 
 /** `text` for a regular expression of a profile, which finds it as it is. */
