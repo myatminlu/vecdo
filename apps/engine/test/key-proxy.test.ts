@@ -5,7 +5,7 @@ import { connect } from 'node:net'
 import { gzipSync } from 'node:zlib'
 import { expect, onTestFinished, test, vi } from 'vitest'
 import { ANTHROPIC_API } from '../src/adapters/claude.ts'
-import { type GrantOptions, KeyProxy, KeyWatch, SOMEONE_ELSE, type Usage } from '../src/key-proxy.ts'
+import { estimateTokens, type GrantOptions, KeyProxy, KeyWatch, SOMEONE_ELSE, type Usage } from '../src/key-proxy.ts'
 
 const REAL = 'sk-ant-api03-the-real-key_000'
 
@@ -663,4 +663,82 @@ test('an answer that reached its end counts as one, also when the CLI closes the
   // So it is held against what the CLI says: here it said so.
   expect(grant.heard(161)).toBe(false)
   expect(grant.heard(161, true)).toBe(false)
+})
+
+test('an answer that does not reach its end counts at least 200,000 tokens, also after its start said less', async () => {
+  const { grant, api } = await setup((_, response) => {
+    response.writeHead(200, { 'content-type': 'text/event-stream' })
+    response.write(sse(START)) // and nothing more
+  })
+  const { hostname, port } = new URL(grant.url)
+  // Like a command that sends a PDF by its address, which the API reads for far more than its few letters, and gives up
+  // on each answer once it started.
+  const pdf = { type: 'document', source: { type: 'url', url: 'https://example.com/a.pdf' } }
+  const cut = async () => {
+    const request = http.request({
+      ...{ hostname, port, method: 'POST', path: '/v1/messages' },
+      headers: { 'x-api-key': grant.token },
+    })
+    request.on('error', () => {})
+    request.end(JSON.stringify({ model: 'm', messages: [{ role: 'user', content: [pdf] }] }))
+    const [response] = (await once(request, 'response')) as [IncomingMessage]
+    response.on('error', () => {})
+    await once(response, 'data')
+    request.destroy()
+  }
+  for (let n = 1; n <= 10; n++) {
+    await cut()
+    await vi.waitFor(() => expect(grant.counted()).toBeGreaterThanOrEqual(n * 200_000))
+  }
+  expect(api.closed).toHaveLength(10)
+  // What the answers said they used stays what they said.
+  expect(grant.used()).toMatchObject({ input: 120, cacheRead: 1_000 })
+  // Ten of them are as much as the CLI could use unsaid: the next is refused, and the key is stopped.
+  const next = await send(grant.url, { headers: { 'x-api-key': grant.token }, body: bodyOf(10) })
+  expect(next.status).toBe(403)
+  expect(grant.stopped()).toBe('someone else')
+})
+
+test('only a picture in base64 is estimated at what the API counts for it, a document or a text by its letters', () => {
+  const data = 'A'.repeat(300_000) // like base64
+  const estimate = (source: object) =>
+    estimateTokens(
+      Buffer.from(JSON.stringify({ messages: [{ role: 'user', content: [{ type: 'document', source }] }] })),
+      ANTHROPIC_API.isPicture,
+    )
+  expect(estimate({ type: 'base64', media_type: 'image/png', data })).toBeLessThan(2_000)
+  expect(estimate({ type: 'base64', media_type: 'application/pdf', data })).toBeGreaterThanOrEqual(100_000)
+  expect(estimate({ type: 'text', media_type: 'text/plain', data })).toBeGreaterThanOrEqual(100_000)
+  expect(estimateTokens(Buffer.from(JSON.stringify({ data })), ANTHROPIC_API.isPicture)).toBeGreaterThanOrEqual(100_000)
+})
+
+test('a request to the model that comes packed is estimated by what it holds, and goes on as it came', async () => {
+  const held: ServerResponse[] = []
+  const { grant, api } = await setup((_, response) => void held.push(response)) // and never answers
+  const { hostname, port } = new URL(grant.url)
+  const packed = gzipSync(bodyOf(900_000))
+  expect(packed.length).toBeLessThan(10_000)
+  const request = http.request({
+    ...{ hostname, port, method: 'POST', path: '/v1/messages' },
+    headers: { 'x-api-key': grant.token, 'content-encoding': 'gzip' },
+  })
+  request.on('error', () => {})
+  request.end(packed)
+  await vi.waitFor(() => expect(held).toHaveLength(1))
+  expect(grant.counted()).toBeGreaterThanOrEqual(900_000)
+  expect(api.heard[0]?.body.equals(packed)).toBe(true)
+  expect(api.heard[0]?.headers['content-encoding']).toBe('gzip')
+  // Packed in a way that it does not know, broken, or more than it takes once unpacked: refused, and never sent on.
+  const tries = [
+    { coding: 'compress', body: Buffer.from('x'), status: 403 },
+    { coding: 'toString', body: Buffer.from('x'), status: 403 },
+    { coding: 'gzip', body: Buffer.from('not gzip'), status: 403 },
+    { coding: 'gzip', body: gzipSync(Buffer.alloc(65 * 1024 * 1024)), status: 413 },
+  ]
+  for (const { coding, body, status } of tries) {
+    const refused = await send(grant.url, { headers: { 'x-api-key': grant.token, 'content-encoding': coding }, body })
+    expect(refused.status, coding).toBe(status)
+  }
+  expect(api.heard).toHaveLength(1)
+  request.destroy()
 })

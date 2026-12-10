@@ -4,7 +4,17 @@ import http, { type IncomingHttpHeaders, type IncomingMessage, type ServerRespon
 import https from 'node:https'
 import type { AddressInfo } from 'node:net'
 import type { Transform } from 'node:stream'
-import { createBrotliDecompress, createGunzip, createInflate, createZstdDecompress } from 'node:zlib'
+import { promisify } from 'node:util'
+import {
+  brotliDecompress,
+  createBrotliDecompress,
+  createGunzip,
+  createInflate,
+  createZstdDecompress,
+  gunzip,
+  inflate,
+  zstdDecompress,
+} from 'node:zlib'
 
 /**
  * The API that a CLI sends its requests to with an API key, as its adapter knows it (`AgentAdapter.keyApi`). Vecdo's
@@ -29,6 +39,11 @@ export interface KeyApi {
    * soon as it comes. `end`: this was its end; `error`: the API ended it with an error, which costs nothing.
    */
   count(data: unknown, used: Usage): 'end' | 'error' | undefined
+  /**
+   * Whether a part of a request to the model is a picture given as data, which the API counts by its size in pixels, not
+   * by its letters: it is estimated at a fixed amount (`estimateTokens`).
+   */
+  isPicture(part: Record<string, unknown>): boolean
   /** An error that the CLI understands, in the format of the API. */
   error(problem: Problem, message: string): { status: number; body: unknown }
 }
@@ -107,10 +122,19 @@ const AT_ONCE = 16
 const MAX_BODY = 64 * 1024 * 1024
 
 /**
- * What a picture or another file in a request, given as base64 data, is estimated at, in tokens: a picture of the most
- * that the API takes is about this much, and more of its bytes would count far too much.
+ * What a picture in a request, given as data, is estimated at, in tokens: one of the most that the API takes is about
+ * this much, and its bytes would count far too much. Any other file, like a PDF or a text, counts by its letters.
  */
-const BLOB_TOKENS = 1_600
+const PICTURE_TOKENS = 1_600
+
+/**
+ * What an answer that did not reach its end counts at least, in tokens: one that was cut off or cannot be read, also
+ * after its start said what went in. Its input could have been far more than the estimate of its body, like a PDF named
+ * by its address, and the API may still count what it did before the connection was closed: about ten of them are as
+ * much as the CLI could use without saying it (`UNSAID_TOKENS`). The CLI rarely gives up on an answer, like when the
+ * user stops a turn.
+ */
+const CUT_TOKENS = 200_000
 
 /**
  * Whether something other than the CLI uses the key of a turn, like a command of the agent that found it. Answers that
@@ -351,11 +375,19 @@ export class KeyProxy {
     // Its body first, so that what it costs counts from the start, also when its answer never comes.
     granted.asking += 1
     bodyOf(request).then(
-      (body) => {
-        const estimate = estimateTokens(body)
+      async (body) => {
+        const unpacked = await unpackedBody(body, request.headers)
+        const estimate = typeof unpacked === 'string' ? 0 : estimateTokens(unpacked, api.isPicture)
         if (this.#grants.get(token) !== granted) {
           granted.asking -= 1
           answer(response, api.error('key', 'Vecdo does not know this key of a turn, or its turn has ended'))
+        } else if (unpacked === 'too big') {
+          granted.asking -= 1
+          answer(response, api.error('too big', 'Vecdo takes requests to the model up to 64 MB'))
+        } else if (unpacked === 'unreadable') {
+          granted.asking -= 1
+          const message = `Vecdo reads a request to the model before it sends it on, and cannot read one packed as ${request.headers['content-encoding']}`
+          answer(response, api.error('refused', message))
         } else if (granted.watch.unsaid(estimate)) {
           granted.asking -= 1
           this.#someoneElse(token, granted, response)
@@ -464,9 +496,10 @@ export class KeyProxy {
         counting.onUsage?.({ ...flight.usage })
         return
       }
-      // Cut off by the CLI or on the way, or with an answer that cannot be read: what it said it used, or the estimate.
+      // Cut off by the CLI or on the way, or with an answer that cannot be read: what it said it used, and as much more as
+      // its estimate, or at least CUT_TOKENS, would be.
       if (said) add(counting.cut, flight.usage)
-      else counting.guessed += flight.estimate
+      counting.guessed += Math.max(0, Math.max(CUT_TOKENS, flight.estimate) - tokensOf(flight.usage))
     }
     outgoing.on('response', (incoming) => {
       status = incoming.statusCode ?? 502
@@ -515,7 +548,10 @@ function usedBy({ ended, cut, flights }: Granted): Usage {
   return sum
 }
 
-/** All tokens that went through a grant, with the estimates of the requests whose answers said nothing (yet). */
+/**
+ * All tokens that went through a grant, with the estimates of the requests whose answers said nothing yet, and what those
+ * that did not reach their end count at least.
+ */
 function allTokens(granted: Granted): number {
   let estimates = granted.guessed
   for (const { usage, estimate } of granted.flights) if (tokensOf(usage) === 0) estimates += estimate
@@ -546,11 +582,40 @@ function bodyOf(request: IncomingMessage): Promise<Buffer> {
 }
 
 /**
- * What the input of a request to the model is estimated at, in tokens, before its answer says: a token for about every
- * three letters of its text, and a fixed amount for each picture or file in base64. Text that is not JSON counts by its
- * bytes.
+ * The body of a request as the API reads it, unpacked when it came packed, like with gzip, at most `MAX_BODY`: so that
+ * its estimate is that of what it holds. Its codings are undone from the last. Only for the estimate: the API gets it as
+ * it came.
  */
-export function estimateTokens(body: Buffer): number {
+async function unpackedBody(body: Buffer, headers: IncomingHttpHeaders): Promise<Buffer | 'too big' | 'unreadable'> {
+  const codings = listed(String(headers['content-encoding'] ?? '')).filter((coding) => coding !== 'identity')
+  let data = body
+  for (const coding of codings.reverse()) {
+    const unpack = UNPACK.get(coding)
+    if (!unpack) return 'unreadable'
+    try {
+      data = await unpack(data, { maxOutputLength: MAX_BODY })
+    } catch (error) {
+      return (error as NodeJS.ErrnoException).code === 'ERR_BUFFER_TOO_LARGE' ? 'too big' : 'unreadable'
+    }
+  }
+  return data
+}
+
+/** How each content coding that the proxy knows is undone, at once. A Map, so that no name of an object counts. */
+const UNPACK = new Map<string, (data: Buffer, options: { maxOutputLength: number }) => Promise<Buffer>>([
+  ['gzip', promisify(gunzip)],
+  ['x-gzip', promisify(gunzip)],
+  ['br', promisify(brotliDecompress)],
+  ['deflate', promisify(inflate)],
+  ['zstd', promisify(zstdDecompress)],
+])
+
+/**
+ * What the input of a request to the model is estimated at, in tokens, before its answer says: a token for about every
+ * three letters of its text, and a fixed amount for each picture given as data (`isPicture`). Text that is not JSON
+ * counts by its bytes.
+ */
+export function estimateTokens(body: Buffer, isPicture: (part: Record<string, unknown>) => boolean): number {
   let json: unknown
   try {
     json = JSON.parse(body.toString('utf8'))
@@ -558,17 +623,15 @@ export function estimateTokens(body: Buffer): number {
     return Math.ceil(body.length / 3)
   }
   let tokens = 0
-  const walk = (value: unknown, key: string): void => {
-    if (typeof value === 'string') {
-      const blob = key === 'data' && value.length > 1_000 && /^[A-Za-z0-9+/=_-]+$/.test(value.slice(0, 256))
-      tokens += blob ? BLOB_TOKENS : Math.ceil(value.length / 3)
-    } else if (Array.isArray(value)) {
-      for (const item of value) walk(item, key)
-    } else if (value && typeof value === 'object') {
-      for (const [name, item] of Object.entries(value)) walk(item, name)
+  const walk = (value: unknown): void => {
+    if (typeof value === 'string') tokens += Math.ceil(value.length / 3)
+    else if (Array.isArray(value)) for (const item of value) walk(item)
+    else if (value && typeof value === 'object') {
+      if (isPicture(value as Record<string, unknown>)) tokens += PICTURE_TOKENS
+      else for (const item of Object.values(value)) walk(item)
     }
   }
-  walk(json, '')
+  walk(json)
   return tokens
 }
 

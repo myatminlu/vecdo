@@ -532,6 +532,9 @@ export const ANTHROPIC_API: KeyApi = {
     }
     return event?.type === 'message_stop' || event?.type === 'message' ? 'end' : undefined
   },
+  // The source of a picture in base64. One of a document, like a PDF, counts by its letters, as the API reads its pages.
+  isPicture: ({ type, media_type: media, data }) =>
+    type === 'base64' && typeof media === 'string' && media.startsWith('image/') && typeof data === 'string',
   error(problem, message) {
     const [status, type] = (
       {
