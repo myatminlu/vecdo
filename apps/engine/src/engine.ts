@@ -20,7 +20,7 @@ import { codeOf } from './code.ts'
 import { Context } from './context.ts'
 import { Decider } from './decider.ts'
 import { Decisions } from './decisions.ts'
-import { collectDiagnostics } from './diagnostics.ts'
+import { collectDiagnostics, type DiagnosticsAsk, lastTaskOf } from './diagnostics.ts'
 import { FileFinder } from './find-files.ts'
 import { GitHub } from './github.ts'
 import { type Awake, GoingOn, systemAwake } from './going-on.ts'
@@ -356,7 +356,8 @@ export async function startEngine(
     finder: new FileFinder(store, workspaces),
     // Not before the engine is there, which a client cannot ask before it has started anyway.
     quit: () => (options.quit ? options.quit() : void engine?.close()),
-    diagnostics: (client?: string) => collectDiagnostics({ store, adapters, dataDir, secrets: [token] }, client),
+    diagnostics: (ask: DiagnosticsAsk) => collectDiagnostics({ store, adapters, dataDir, secrets: [token] }, ask),
+    diagnosticsTask: () => lastTaskOf(store),
   }
   const server = await startServer(parts, token)
   const info: EngineInfo = { url: server.url, token, pid: process.pid, code: codeOf() }

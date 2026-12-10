@@ -370,10 +370,12 @@ for await (const line of createInterface({ input: process.stdin })) {
     writeFileSync(join(process.cwd(), request.slice(6)), 'written\n')
     text('wrote')
     end('ok')
-  } else if (request.startsWith('uses ')) {
+  } else if (request.startsWith('uses ') || existsSync(join(home, 'uses.json'))) {
     // "uses <file>": uses the tools that the file lists as JSON, like [{"name": "Read", "input": {"file_path": "a.ts"}}],
-    // one after the other, and then says what the file's "said" is.
-    const { tools, said = 'done' } = JSON.parse(readFileSync(request.slice(5), 'utf8'))
+    // one after the other, and then says what the file's "said" is. With uses.json in the folder of the login, any
+    // message does that, so that pictures of the app show words of a person.
+    const file = request.startsWith('uses ') ? request.slice(5) : join(home, 'uses.json')
+    const { tools, said = 'done' } = JSON.parse(readFileSync(file, 'utf8'))
     tools.forEach(({ name, input, failed = false }, n) => {
       const id = `use-${n}`
       say({

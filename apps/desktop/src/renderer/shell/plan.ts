@@ -20,8 +20,8 @@ export type Route =
   | { kind: 'accounts'; adding: boolean }
   /** What was decided, and what is always allowed. What waits is in the sidebar. */
   | { kind: 'decisions' }
-  /** A page of Settings, which has a sidebar of its own. */
-  | { kind: 'settings'; page: SettingsPage }
+  /** A page of Settings, which has a sidebar of its own. `skill`: a skill to open there, like one that an agent used. */
+  | { kind: 'settings'; page: SettingsPage; skill?: string }
   /** A new conversation in a tab beside the open tasks of its project. */
   | { kind: 'draft'; id: string }
   /** The page of a project: its tasks by day. */

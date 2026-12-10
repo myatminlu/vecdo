@@ -10,18 +10,30 @@
  * uses them too.
  */
 export const KEY_SHAPES: { find: RegExp; name: string }[] = [
-  { find: /-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z ]*PRIVATE KEY-----/g, name: 'private-key' },
+  // Also of PGP, and no longer than a key, so that a start without its end takes no time.
+  {
+    find: /-----BEGIN [A-Z ]*PRIVATE KEY(?: BLOCK)?-----[\s\S]{0,20000}?-----END [A-Z ]*PRIVATE KEY(?: BLOCK)?-----/g,
+    name: 'private-key',
+  },
+  // The private lines of a key of PuTTY.
+  { find: /Private-Lines:\s*\d+\r?\n(?:[A-Za-z0-9+/=]{16,}\r?\n?){1,100}/g, name: 'private-key' },
   { find: /\bsk-ant-[A-Za-z0-9_-]{20,512}/g, name: 'anthropic-key' },
   { find: /\bsk-(?:proj-)?[A-Za-z0-9_-]{20,512}/g, name: 'openai-key' },
   { find: /\bgh[pousr]_[A-Za-z0-9]{30,255}\b/g, name: 'github-token' },
   { find: /\bgithub_pat_[A-Za-z0-9_]{40,255}\b/g, name: 'github-token' },
   { find: /\bglpat-[A-Za-z0-9_-]{20,255}/g, name: 'gitlab-token' },
-  { find: /\bxox[abposr]-[A-Za-z0-9-]{10,255}/g, name: 'slack-token' },
+  { find: /\bxox[abposre]-[A-Za-z0-9-]{10,255}/g, name: 'slack-token' },
+  { find: /\bxapp-\d-[A-Za-z0-9-]{10,255}/g, name: 'slack-token' },
   { find: /\b(?:AKIA|ASIA)[0-9A-Z]{16}\b/g, name: 'aws-access-key' },
   { find: /\bAIza[0-9A-Za-z_-]{35}(?![0-9A-Za-z_-])/g, name: 'google-api-key' },
   { find: /\b(?:sk|rk)_(?:live|test)_[0-9A-Za-z]{16,255}\b/g, name: 'stripe-key' },
+  { find: /\bwhsec_[A-Za-z0-9+/=]{20,255}/g, name: 'stripe-webhook-secret' },
   { find: /\bnpm_[A-Za-z0-9]{36}\b/g, name: 'npm-token' },
-  { find: /\beyJ[A-Za-z0-9_-]{10,4096}\.eyJ[A-Za-z0-9_-]{10,8192}\.[A-Za-z0-9_-]{10,4096}/g, name: 'token' },
+  { find: /\bhf_[A-Za-z0-9]{30,255}\b/g, name: 'huggingface-token' },
+  // The token of a Telegram bot.
+  { find: /(?<!\d)\d{8,10}:AA[A-Za-z0-9_-]{30,255}/g, name: 'telegram-bot-token' },
+  // A JWT, also one that was cut after its second part.
+  { find: /\beyJ[A-Za-z0-9_-]{10,4096}\.eyJ[A-Za-z0-9_-]{10,8192}(?:\.[A-Za-z0-9_-]{0,4096})?/g, name: 'token' },
   // The sign-in of Google, which Vecdo never keeps: an access token and a refresh token.
   { find: /\bya29\.[A-Za-z0-9_-]{20,2048}/g, name: 'google-sign-in' },
   { find: /(?<![\w/])1\/\/0[A-Za-z0-9_-]{20,2048}/g, name: 'google-sign-in' },
@@ -401,7 +413,12 @@ const MAY_BEGIN = new RegExp(
     String.raw`\bgh[pousr]_`,
     String.raw`\bgithub_pat_`,
     String.raw`\bglpat-`,
-    String.raw`\bxox[abposr]-`,
+    String.raw`\bxox[abposre]-`,
+    String.raw`\bxapp-`,
+    String.raw`\bwhsec_`,
+    String.raw`\bhf_`,
+    String.raw`(?<!\d)\d{8,10}:AA`,
+    'Private-Lines:',
     String.raw`\b(?:AKIA|ASIA)`,
     String.raw`\bAIza`,
     String.raw`\bnpm_`,

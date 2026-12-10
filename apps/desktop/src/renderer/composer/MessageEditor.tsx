@@ -5,6 +5,7 @@ import {
   CLIP_TYPE,
   clipOf,
   keptFile,
+  oneLineBreak,
   type Part,
   partsOfClip,
   plainOf,
@@ -178,11 +179,25 @@ export function MessageEditor({
     if (range) select(element, range.from, range.to)
     else if (!selectionOf(element)) selectEnd(element)
     const start = selectionOf(element)?.from ?? 0
-    if (parts.length === 0) document.execCommand('delete')
-    else if (parts.every((part) => typeof part === 'string')) document.execCommand('insertText', false, parts.join(''))
-    else document.execCommand('insertHTML', false, htmlOf(parts, look, latest.current.shownOf))
-    // The cursor goes after what came in, also after a chip, which the editing leaves it before.
-    select(element, start + parts.reduce((sum, part) => sum + (typeof part === 'string' ? part.length : 1), 0))
+    // Line breaks of Windows and old Macs, as from many apps, are the ones of the box, which reads "\n" alone.
+    const lines = parts.map((part) => (typeof part === 'string' ? oneLineBreak(part) : part))
+    if (lines.length === 0) document.execCommand('delete')
+    else if (lines.every((part) => typeof part === 'string')) {
+      // The editing puts the cursor right after the words itself, whatever it made of their lines, like a <div> for
+      // each: counting it again could only miss. Setting it again where it is makes the paste a step of Undo of its
+      // own, which what is typed next does not join.
+      document.execCommand('insertText', false, lines.join(''))
+      const selection = getSelection()
+      const after = selection && selection.rangeCount > 0 ? selection.getRangeAt(0) : null
+      if (selection && after) {
+        selection.removeAllRanges()
+        selection.addRange(after)
+      }
+    } else {
+      document.execCommand('insertHTML', false, htmlOf(lines, look, latest.current.shownOf))
+      // The cursor goes after what came in, also after a chip, which the editing leaves it before.
+      select(element, start + lines.reduce((sum, part) => sum + (typeof part === 'string' ? part.length : 1), 0))
+    }
     read()
   }
 
