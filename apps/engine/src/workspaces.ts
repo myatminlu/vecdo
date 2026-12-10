@@ -1895,19 +1895,95 @@ function notCommitted(status: string): string[] {
   return paths.filter(Boolean)
 }
 
-/** How many commits the main branch has that a folder of a task does not, `null` without a main branch. */
+/** How many of what came to main a folder of a task lists at most, see `Behind`. */
+const BEHIND_TITLES = 10
+/** GitHub's own message of a merge of a pull request, whose next line is the title of the pull request. */
+const PULL_MERGE = /^Merge pull request (#\d+) from /
+
+/**
+ * How many commits the main branch has that a folder of a task does not, `null` without a main branch, with what came to
+ * main meanwhile: along main, so that a merged pull request is one, by its own title, and not again with its commits.
+ * A merge of what the folder already has, like the task's own pull request after it was merged, brings nothing into it
+ * and is left out of the titles, though git counts it.
+ */
 async function behindOf(path: string): Promise<Behind | null> {
   const into = await mainOf(path)
   if (!into) return null
-  const commits = Number(await git(path, 'rev-list', '--count', `HEAD..${into.ref}`).catch(() => '0'))
-  return { branch: into.name, commits }
+  const missing = `HEAD..${into.ref}`
+  const commits = Number(await git(path, 'rev-list', '--count', missing).catch(() => '0'))
+  if (commits === 0) return { branch: into.name, commits }
+  // One commit a record, apart by NUL, which no message can hold: its hash, the commits it merged and its subject, each
+  // on a line. No signature is checked, which `log.showSignature` of the user would do for every commit.
+  const format = '--format=%H%n%P%n%s'
+  const [along, listed] = await Promise.all([
+    git(path, 'rev-list', '--first-parent', '--count', missing).catch(() => '0'),
+    git(path, 'log', '--first-parent', '--no-show-signature', '-z', `-n${BEHIND_TITLES}`, format, missing, '--').catch(
+      () => '',
+    ),
+  ])
+  const entries = listed
+    .split('\0')
+    .filter((record) => record.trim())
+    .map((record) => {
+      const [hash = '', parents = '', subject = ''] = record.replace(/^\n/, '').split('\n')
+      return { hash: hash.trim(), merged: parents.split(' ').filter(Boolean).slice(1), subject }
+    })
+  const known = await Promise.all(entries.map(({ merged }) => merged.length > 0 && allIn(path, merged)))
+  const titles = await titlesOf(
+    path,
+    entries.filter((_, index) => !known[index]),
+  )
+  return { branch: into.name, commits, titles, more: Math.max(0, Number(along) - entries.length) }
+}
+
+/** Whether a folder has all of these commits. */
+async function allIn(path: string, commits: string[]): Promise<boolean> {
+  const answers = await Promise.all(
+    commits.map((commit) =>
+      git(path, 'merge-base', '--is-ancestor', commit, 'HEAD').then(
+        () => true,
+        () => false,
+      ),
+    ),
+  )
+  return answers.every(Boolean)
+}
+
+/**
+ * What commits along main brought: each its subject. A merge of a pull request with GitHub's own message, "Merge pull
+ * request #16 from me/fix-redirect", has the title of the pull request on its next line, which comes with its number
+ * instead. Any other merge says what it brought in its subject, like the title of the pull request where a repository
+ * chose that, and its next lines may be a description.
+ */
+async function titlesOf(path: string, entries: { hash: string; merged: string[]; subject: string }[]) {
+  const pulls = entries.filter(({ merged, subject }) => merged.length > 0 && PULL_MERGE.test(subject))
+  const bodies = new Map<string, string>()
+  if (pulls.length > 0) {
+    const hashes = pulls.map(({ hash }) => hash)
+    const shown = await git(path, 'show', '-s', '--no-show-signature', '-z', '--format=%H%n%b', ...hashes).catch(
+      () => '',
+    )
+    for (const record of shown.split('\0')) {
+      const [hash = '', ...body] = record.replace(/^\n/, '').split('\n')
+      if (hash) bodies.set(hash.trim(), body.join('\n'))
+    }
+  }
+  return entries.map(({ hash, subject }) => {
+    const pull = PULL_MERGE.exec(subject)?.[1]
+    const title = (bodies.get(hash) ?? '')
+      .split('\n')
+      .map((line) => line.trim())
+      .find(Boolean)
+    if (pull && title) return `${title} (${pull})`
+    return subject.trim() || '(no message)'
+  })
 }
 
 /**
  * The main branch of a repository, which tasks go into: the default branch of origin when it has one, else main or
  * master, on origin first. `null` when there is none of these.
  */
-async function mainOf(path: string): Promise<{ name: string; ref: string } | null> {
+export async function mainOf(path: string): Promise<{ name: string; ref: string } | null> {
   const head = await git(path, 'symbolic-ref', '--quiet', 'refs/remotes/origin/HEAD').catch(() => '')
   if (head.startsWith('refs/remotes/origin/')) return { name: head.slice('refs/remotes/origin/'.length), ref: head }
   for (const name of ['main', 'master']) {
