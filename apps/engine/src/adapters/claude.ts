@@ -899,7 +899,7 @@ function isRefusedKey(line: string): boolean {
 
 interface ControlRequest {
   request_id: string
-  request: { subtype: string; tool_name: string; input: Record<string, unknown> }
+  request: { subtype: string; tool_name: string; input: Record<string, unknown>; tool_use_id?: unknown }
 }
 
 function requestIn(line: string): ControlRequest | null {
@@ -945,7 +945,9 @@ async function answerRequest(
   } else if (typeof input.command === 'string') {
     // Claude Code says in "description" what the command does.
     const about = typeof input.description === 'string' ? input.description : null
-    const permission = await permit(input.command, undefined, about, tool_name === 'PowerShell' ? 'powershell' : 'sh')
+    const shell = tool_name === 'PowerShell' ? 'powershell' : 'sh'
+    const tool = typeof request.tool_use_id === 'string' ? request.tool_use_id : undefined
+    const permission = await permit(input.command, undefined, about, shell, tool)
     if (!permission.allowed) response = { behavior: 'deny', message: permission.message }
   } else {
     // A tool of a server it connects to itself: those that only read run, the others ask, like the hub's.

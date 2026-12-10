@@ -78,7 +78,7 @@ import {
 import { hideSecrets, withoutSecrets } from './masking.ts'
 import type { Secrets } from './secrets.ts'
 import { sharedFolder } from './shared-folders.ts'
-import type { Dialect } from './shell.ts'
+import { type Dialect, withoutShell } from './shell.ts'
 import type { Skills } from './skills.ts'
 import type { Store } from './store.ts'
 import { gitCommonDir, type TaskFolder, type Trees, type Workspaces } from './workspaces.ts'
@@ -1533,10 +1533,10 @@ export class Runner {
           input.log(line)
         },
         ask: (question) => wait(input.ask(question)),
-        permit: async (command, folder, about, shell) => {
+        permit: async (command, folder, about, shell, tool) => {
           const permission = await wait<Permission>(input.permit(command, folder, about, shell))
           if (!permission.allowed || !permission.told) return permission
-          told.after(command, permission.told)
+          told.after(command, permission.told, tool)
           return { allowed: true }
         },
       })
@@ -1650,50 +1650,64 @@ export class Runner {
 export class Told {
   readonly #say: (text: string) => void
   readonly #open: { id: string; title: string }[] = []
-  readonly #waiting: { command: string; tool: string | null; texts: string[] }[] = []
+  readonly #waiting: { command: string; tool: string | null; started: boolean; texts: string[] }[] = []
 
   constructor(say: (text: string) => void) {
     this.#say = say
   }
 
   /**
-   * What to say once `command` has run well: the notice goes with the command that runs with these words, now or when
-   * it starts, never with another one, as the re-review of the freedom fixes asked.
+   * What to say once `command` has run well, as the re-reviews of the freedom fixes asked: with the tool of `tool`, the
+   * id that the CLI gave with its request, or else with the tool whose title is the command; never with another one.
    */
-  after(command: string, texts: string[]): void {
+  after(command: string, texts: string[], tool?: string): void {
+    if (tool !== undefined) {
+      this.#waiting.push({ command, tool, started: this.#open.some(({ id }) => id === tool), texts })
+      return
+    }
     const taken = new Set(this.#waiting.map(({ tool }) => tool))
-    const tool = this.#open.find(({ id, title }) => !taken.has(id) && sameCommand(title, command))
-    this.#waiting.push({ command, tool: tool?.id ?? null, texts })
+    const open = this.#open.find(({ id, title }) => !taken.has(id) && sameCommand(title, command))
+    this.#waiting.push({ command, tool: open?.id ?? null, started: open !== undefined, texts })
   }
 
   started(id: string, title: string): void {
     this.#open.push({ id, title })
-    // Allowed before the CLI said that it starts it: the notice of the same words.
-    const waiting = this.#waiting.find(({ tool, command }) => tool === null && sameCommand(title, command))
-    if (waiting) waiting.tool = id
+    // Allowed before the CLI said that it starts it: by its id, or else the notice of the same words.
+    const waiting =
+      this.#waiting.find(({ tool }) => tool === id) ??
+      this.#waiting.find(({ tool, command }) => tool === null && sameCommand(title, command))
+    if (!waiting) return
+    waiting.tool = id
+    waiting.started = true
   }
 
   finished(id: string, ok: boolean): void {
     const at = this.#open.findIndex((tool) => tool.id === id)
     if (at >= 0) this.#open.splice(at, 1)
-    for (const waiting of this.#waiting.filter(({ tool }) => tool === id)) {
+    for (const waiting of this.#waiting.filter(({ tool, started }) => tool === id && started)) {
       this.#waiting.splice(this.#waiting.indexOf(waiting), 1)
       if (ok) for (const text of waiting.texts) this.#say(text)
     }
   }
 
   /**
-   * At the end of a run: what started and never said its end may have run, so it is told. What never started, like
-   * after a Stop, did not run.
+   * At the end of a run: what started and never said its end may have run, so it is told, and so is a notice that
+   * Vecdo could not pair with a tool, as it cannot know that its command did not run. Only a command whose id the CLI
+   * gave and which never started, like after a Stop, did not run.
    */
   rest(): void {
-    for (const { texts, tool } of this.#waiting.splice(0)) if (tool !== null) for (const text of texts) this.#say(text)
+    for (const { texts, tool, started } of this.#waiting.splice(0)) {
+      if (started || tool === null) for (const text of texts) this.#say(text)
+    }
   }
 }
 
-/** Whether the title of a tool that a CLI shows is the command that was allowed, also shortened or without its shell. */
+/**
+ * Whether the title of a tool that a CLI shows is the command that was allowed, also shortened or without its shell,
+ * like Codex shows `psql -c "…'u1'…"` for the `/bin/zsh -lc '…'"'"'u1'"'"'…'` that it asks about.
+ */
 function sameCommand(title: string, command: string): boolean {
-  const a = title.trim()
-  const b = command.trim()
+  const a = withoutShell(title).trim()
+  const b = withoutShell(command).trim()
   return a !== '' && b !== '' && (a === b || (a.length >= 3 && b.includes(a)) || (b.length >= 3 && a.includes(b)))
 }

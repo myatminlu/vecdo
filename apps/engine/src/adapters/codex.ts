@@ -677,7 +677,8 @@ async function answerRequest(
       const about = typeof params.reason === 'string' ? params.reason : null
       // Codex runs its commands in PowerShell on Windows.
       const shell = process.platform === 'win32' ? 'powershell' : 'sh'
-      const permission = await permit(params.command ?? '', params.cwd ?? undefined, about, shell)
+      const tool = typeof params.itemId === 'string' ? params.itemId : undefined
+      const permission = await permit(params.command ?? '', params.cwd ?? undefined, about, shell, tool)
       if (permission.allowed) return { decision: 'accept' }
       steer(permission.message) // the answer itself has no place for the reason
       return { decision: 'decline' }

@@ -95,7 +95,7 @@ export function echoAdapter({ delayMs = 50 } = {}): AgentAdapter {
             const [command = '', about = null] = rest.split(' — ')
             const id = randomUUID()
             yield { type: 'tool.started' as const, id, kind: 'command' as const, title: command }
-            const permission = await permit(command, undefined, about)
+            const permission = await permit(command, undefined, about, 'sh', id)
             yield { type: 'tool.finished' as const, id, ok: permission.allowed }
             text = permission.allowed ? `I would run it now: ${command}` : permission.message
           } else if (verb === 'tool' || verb === 'tools') {

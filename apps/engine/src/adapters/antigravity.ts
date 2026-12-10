@@ -302,7 +302,7 @@ const conversationFile = (folder: string, id: string) => join(folder, 'antigravi
 /** Antigravity wants to use a tool or ask the user something. */
 async function answerRequest({ method, params }: Json, { ask, permit }: TurnInput, refusals: string[]): Promise<Json> {
   if (method === 'session/request_permission') {
-    const { kind, title, args } = params.toolCall
+    const { kind, title, args, toolCallId } = params.toolCall
     const choose = (wanted: string) => {
       const option = params.options.find((o: Json) => o.kind === wanted) ?? params.options[0]
       return { outcome: { outcome: 'selected', optionId: option.optionId } }
@@ -312,7 +312,14 @@ async function answerRequest({ method, params }: Json, { ask, permit }: TurnInpu
     const command = args?.CommandLine ?? title ?? ''
     const about = typeof title === 'string' && title.trim() && title.trim() !== command.trim() ? title : null
     // Antigravity runs its commands in PowerShell on Windows.
-    const permission = await permit(command, args?.Cwd, about, process.platform === 'win32' ? 'powershell' : 'sh')
+    const shell = process.platform === 'win32' ? 'powershell' : 'sh'
+    const permission = await permit(
+      command,
+      args?.Cwd,
+      about,
+      shell,
+      typeof toolCallId === 'string' ? toolCallId : undefined,
+    )
     if (permission.allowed) return choose('allow_once')
     refusals.push(permission.message)
     return choose('reject_once')

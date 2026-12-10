@@ -80,9 +80,10 @@ export interface TurnInput {
   /**
    * To be called before every command the agent runs. Asks the user only when it matters. `about`: what the agent says
    * the command does, in its own words, which the user reads first. `shell`: the language of the command, sh unless the
-   * agent wrote PowerShell or cmd, as on Windows.
+   * agent wrote PowerShell or cmd, as on Windows. `tool`: the id of the tool that will run it, when the CLI gives one
+   * with its request, so that what is told goes with exactly that tool.
    */
-  permit(command: string, folder?: string, about?: string | null, shell?: Dialect): Promise<Permission>
+  permit(command: string, folder?: string, about?: string | null, shell?: Dialect, tool?: string): Promise<Permission>
   /** Keeps what the CLI said, word for word, for finding mistakes in an adapter. */
   log(line: string): void
 }

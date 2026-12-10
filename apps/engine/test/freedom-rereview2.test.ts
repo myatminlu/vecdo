@@ -229,8 +229,8 @@ test('S-1: a notice goes only with the command of its own words, and never for o
   told.finished('c', true)
   told.finished('d', false)
   expect(said).toEqual(['dropped z'])
-  // Never started, like after a Stop: not told.
-  told.after('psql -c "DROP TABLE w"', ['dropped w'])
+  // Never started, like after a Stop: not told, as the CLI gave its id and it never started.
+  told.after('psql -c "DROP TABLE w"', ['dropped w'], 'w')
   told.rest()
   expect(said).toEqual(['dropped z'])
 })
