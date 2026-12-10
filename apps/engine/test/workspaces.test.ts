@@ -12,7 +12,7 @@ import {
   writeFileSync,
 } from 'node:fs'
 import { join } from 'node:path'
-import { fileURLToPath } from 'node:url'
+import { fileURLToPath, pathToFileURL } from 'node:url'
 import type { Change } from '@vecdo/protocol'
 import Database from 'better-sqlite3'
 import { drizzle } from 'drizzle-orm/better-sqlite3'
@@ -84,6 +84,22 @@ function onMain(cwd: string, commits: ({ message: string } | { pull: number; tit
     return `${work}\n${main(`Merge pull request #${each.pull} from me/pull-${each.pull}\n\n${each.title}`, `merge ${branch}`)}`
   })
   execFileSync('git', ['-C', cwd, 'fast-import', '--quiet'], { input: `${stream.join('\n')}\n`, stdio: 'pipe' })
+}
+
+/**
+ * The Changes of a task, and what git was started for to walk the commits of main, read them, or ask whether the task
+ * has one of them: as git itself says it, a line for each of its processes.
+ */
+async function look(client: Awaited<ReturnType<typeof setup>>['client'], id: string) {
+  const trace = join(temporaryFolder(), 'git-trace.txt')
+  writeFileSync(trace, '')
+  vi.stubEnv('GIT_TRACE', trace)
+  const { behind } = await client.request('workspace.changes', { id }).finally(() => vi.unstubAllEnvs())
+  const started = readFileSync(trace, 'utf8')
+    .split('\n')
+    .flatMap((line) => /trace: built-in: git (.*)$/.exec(line)?.[1] ?? [])
+  const walks = started.filter((command) => /^(rev-list|log|show)\b|^merge-base --is-ancestor \S+ HEAD$/.test(command))
+  return { behind, walks }
 }
 
 test('every workspace has its own folder and branch, also when many are made at once', async () => {
@@ -763,21 +779,7 @@ test('what came to main is read again only when the task or main has moved', asy
   pulls(1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12)
   git(other, 'push', '--quiet', 'origin', 'main')
   git(repository, 'fetch', '--quiet', 'origin')
-  // What git is started for, as git itself says it: a line for each of its processes.
-  const trace = join(temporaryFolder(), 'git-trace.txt')
-  const read = async () => {
-    writeFileSync(trace, '')
-    vi.stubEnv('GIT_TRACE', trace)
-    const { behind } = await client.request('workspace.changes', { id: task.id }).finally(() => vi.unstubAllEnvs())
-    const started = readFileSync(trace, 'utf8')
-      .split('\n')
-      .flatMap((line) => /trace: built-in: git (.*)$/.exec(line)?.[1] ?? [])
-    // The ones that walk the commits of main, read them, or ask whether the task has one of them.
-    const walks = started.filter((command) =>
-      /^(rev-list|log|show)\b|^merge-base --is-ancestor \S+ HEAD$/.test(command),
-    )
-    return { behind, walks }
-  }
+  const read = () => look(client, task.id)
   const titles = [12, 11, 10, 9, 8, 7, 6, 5, 4, 3].map((n) => `Pull ${n} (#${n})`)
   const first = await read()
   expect(first.behind).toEqual({ branch: 'main', commits: 24, titles, more: 2 })
@@ -800,6 +802,34 @@ test('what came to main is read again only when the task or main has moved', asy
   expect(merged.behind).toMatchObject({ commits: 24, more: 2 })
   expect(merged.behind?.titles?.at(-1)).toBe('Pull 4 (#4)')
   expect((await read()).walks).toEqual([])
+})
+
+test('in a shallow repository, what came to main is read every time, because more of its history can come', async () => {
+  const { client } = await setup()
+  const origin = join(temporaryFolder(), 'origin.git')
+  execFileSync('git', ['clone', '--quiet', '--bare', temporaryRepository(), origin])
+  const other = join(temporaryFolder(), 'other')
+  execFileSync('git', ['clone', '--quiet', origin, other])
+  onMain(other, [{ message: 'Second' }])
+  git(other, 'push', '--quiet', 'origin', 'main')
+  // The folder of the user has only the newest commit, like after `git clone --depth 1`.
+  const shallow = join(temporaryFolder(), 'shallow')
+  execFileSync('git', ['clone', '--quiet', '--depth', '1', pathToFileURL(origin).href, shallow])
+  expect(git(shallow, 'rev-parse', '--is-shallow-repository')).toBe('true')
+  const project = await client.request('project.add', { id: randomUUID(), path: shallow })
+  const task = await client.request('workspace.create', { id: randomUUID(), projectId: project.id, name: 'Shallow' })
+  expect((await client.request('workspace.changes', { id: task.id })).behind).toEqual({ branch: 'main', commits: 0 })
+  onMain(other, [{ pull: 1, title: 'Pull 1' }])
+  git(other, 'push', '--quiet', 'origin', 'main')
+  git(shallow, 'fetch', '--quiet', 'origin')
+  const first = await look(client, task.id)
+  expect(first.behind).toEqual({ branch: 'main', commits: 2, titles: ['Pull 1 (#1)'], more: 0 })
+  expect(first.walks).toHaveLength(3)
+  expect((await look(client, task.id)).walks).toHaveLength(3)
+  // With all of its history it is kept, like in any repository.
+  git(shallow, 'fetch', '--quiet', '--unshallow', 'origin')
+  expect((await look(client, task.id)).walks).toHaveLength(3)
+  expect((await look(client, task.id)).walks).toEqual([])
 })
 
 test('merged branches are marked, and the user deletes them at once without losing work', async () => {
