@@ -246,6 +246,25 @@ test('an agent shows a file it made in the chat, like a screenshot of the app it
   expect(await here.say(tool('show_file', { path: 'gone.mp4' }))).toContain('No file')
 })
 
+// The engine reads an artifact outside the data guard, so a name must never lead to another file.
+test('an artifact is read by its name only, never by a path to another file', async () => {
+  const { task, data } = await setup()
+  const here = await task('Plan')
+  await here.say(tool('show_artifact', { title: 'Plan', name: 'plan', markdown: '# Plan' }))
+  // A file that is no artifact, like the notes of another account in its folder, which no agent but its own may read.
+  const notes = join(data, 'accounts', 'another', 'notes.md')
+  mkdirSync(dirname(notes), { recursive: true })
+  writeFileSync(notes, 'the notes of another account')
+  const paths = ['../../../accounts/another/notes', notes.replace(/\.md$/, ''), '../artifacts/plan', 'plan.md', '']
+  for (const name of paths) {
+    const said = await here.say(tool('read_artifact', { name }))
+    expect(said).not.toContain('the notes of another account')
+    expect(said).not.toContain('# Plan')
+    expect(said).toMatch(/^Failed: /)
+  }
+  expect(await here.say(tool('read_artifact', { name: 'plan' }))).toBe('# Plan')
+})
+
 // Agents read the kept files where they are, so a copy of the key of the engine there would open it to them.
 test.runIf(process.platform === 'darwin')(
   'show_file keeps nothing that the data guard closes to agents, like the key of the engine, also behind a link',

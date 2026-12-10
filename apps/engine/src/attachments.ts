@@ -1,16 +1,5 @@
-import { execFileSync } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
-import {
-  accessSync,
-  constants,
-  copyFileSync,
-  mkdirSync,
-  readdirSync,
-  readFileSync,
-  rmSync,
-  statSync,
-  writeFileSync,
-} from 'node:fs'
+import { accessSync, constants, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { basename, extname, join } from 'node:path'
 import {
   ATTACHMENT_BYTES,
@@ -20,6 +9,7 @@ import {
   RequestError,
   type TextChip,
 } from '@vecdo/protocol'
+import { copyAsAgent, sameAsAgent } from './as-agent.ts'
 import type { Guard } from './guard.ts'
 
 /** A file of a message as the engine keeps it: where an agent reads it. */
@@ -63,7 +53,8 @@ export class Attachments {
   /**
    * Keeps a copy of a file that an agent shows the user, like a screenshot of the app it tested, so that the chat still
    * has it when the agent's file is gone. Agents read the kept files where they are, so the copy is made in the data
-   * guard: what nothing in the guard may read, like the key of the engine or the login of another account, is not kept.
+   * guard (see as-agent.ts): what nothing in the guard may read, like the key of the engine or the login of another
+   * account, is not kept. `path` is a whole path.
    */
   keepFile(path: string): Kept {
     const kind = statSync(path, { throwIfNoEntry: false })
@@ -76,7 +67,8 @@ export class Attachments {
     mkdirSync(folder, { recursive: true, mode: 0o700 })
     const copy = join(folder, name)
     try {
-      this.#copy(path, copy, folder)
+      if (!copyAsAgent(this.#guard, 'file', path, copy, folder))
+        throw new RequestError('invalid', isReadable(path) ? closedToAgents(basename(path)) : `No file ${path}`)
       // What was copied counts: the file may have become another one since it was looked at.
       const { size } = statSync(copy)
       if (size > SHOWN_BYTES) throw new RequestError('invalid', `${basename(path)} is larger than 50 MB`)
@@ -89,38 +81,15 @@ export class Attachments {
   }
 
   /**
-   * Copies a file that an agent named into `folder`, as an agent could read it itself: in the data guard, where the
-   * system refuses what is closed to agents when the file is opened, also behind a link that is changed meanwhile. A
-   * computer without a guard runs agents only as the user, with Full access, and has nothing to keep from them.
-   */
-  #copy(from: string, to: string, folder: string): void {
-    let guarded: string[] | null = null
-    try {
-      guarded = this.#guard?.([process.execPath, '-e', COPY, from, to], [folder]) ?? null
-    } catch {} // this computer has no guard
-    if (!guarded) {
-      copyFileSync(from, to)
-      return
-    }
-    const [program = '', ...args] = guarded
-    try {
-      execFileSync(program, args, { stdio: 'ignore', timeout: COPY_MS })
-    } catch {
-      throw new RequestError('invalid', isReadable(from) ? closedToAgents(basename(from)) : `No file ${from}`)
-    }
-  }
-
-  /**
    * Whether a kept file still has the bytes of the file at `path`, so that the same file is not kept twice when an
-   * agent shows it and hands it over at the end.
+   * agent shows it and hands it over at the end. The file of the agent is read as the agent could read it itself.
    */
   isSame(file: Pick<Attachment, 'id' | 'name'>, path: string): boolean {
     try {
       const kept = this.pathOf(file)
-      if (statSync(kept).size !== statSync(path).size) return false
-      return readFileSync(kept).equals(readFileSync(path))
+      return statSync(kept).size === statSync(path).size && sameAsAgent(this.#guard, kept, path)
     } catch {
-      return false // one of them is not there, or cannot be read
+      return false // one of them is not there
     }
   }
 
@@ -152,12 +121,6 @@ export class Attachments {
 
 /** At most this big is a file that an agent shows, like a short video of the app. */
 const SHOWN_BYTES = 50 * 1024 * 1024
-
-/** What Node runs in the guard to copy a file: from its first argument to its second. */
-const COPY = "require('node:fs').copyFileSync(process.argv[1], process.argv[2])"
-
-/** How long a copy in the guard may take. */
-const COPY_MS = 60_000
 
 /** Why a file that the engine can read is not kept: the guard refused it to the copy. */
 const closedToAgents = (name: string) =>

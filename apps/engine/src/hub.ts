@@ -1,9 +1,9 @@
 import { randomBytes, randomUUID } from 'node:crypto'
 import { once } from 'node:events'
-import { existsSync, readFileSync } from 'node:fs'
+import { lstatSync, readFileSync } from 'node:fs'
 import { createServer, type Server as HttpServer, type IncomingMessage, type ServerResponse } from 'node:http'
 import type { AddressInfo } from 'node:net'
-import { join, resolve, sep } from 'node:path'
+import { join, resolve } from 'node:path'
 import { localhostHostValidation, toNodeHandler } from '@modelcontextprotocol/node'
 import { type CallToolResult, createMcpHandler, Server, type Tool } from '@modelcontextprotocol/server'
 import { type Account, AGENT_NAMES, isLocalPage, type Turn } from '@vecdo/protocol'
@@ -20,6 +20,7 @@ import {
   SEARCH_HISTORY,
   SIGN_IN,
 } from './instructions.ts'
+import { isInside, realOrNull } from './locate.ts'
 import { withoutSecrets } from './masking.ts'
 import { asks, isFigma, type McpServers, onlyReading, toolName } from './mcp-servers.ts'
 import type { SkillInstaller } from './skill-install.ts'
@@ -404,10 +405,15 @@ export class Hub {
     const { workspaceId } = this.#store.getChat(turn.chatId)
     const workspace = this.#store.getWorkspace(workspaceId).path
     const path = resolve(workspace, folder || '.')
-    if (path !== workspace && !path.startsWith(`${workspace}${sep}`))
+    // Where the folder really is: a link in the workspace must not lead out of it, like to the folder of another
+    // account, because the engine reads and copies outside the data guard.
+    const [real, own] = [realOrNull(path), realOrNull(workspace)]
+    if (!real || !own || !isInside(own, real))
       return failure(`Give the folder of the skill in your workspace, ${workspace}`)
-    if (!existsSync(join(path, 'SKILL.md'))) return failure(`There is no SKILL.md in ${path}`)
-    const { name, description } = frontMatter(readFileSync(join(path, 'SKILL.md'), 'utf8'))
+    // A file that the agent wrote itself, not a link to one elsewhere.
+    if (!lstatSync(join(real, 'SKILL.md'), { throwIfNoEntry: false })?.isFile())
+      return failure(`There is no SKILL.md in ${path}`)
+    const { name, description } = frontMatter(readFileSync(join(real, 'SKILL.md'), 'utf8'))
     if (!name || !description)
       return failure('Its SKILL.md needs a name and a description of when to use it, in the front matter at its top')
     const permission = await this.#decisions.allowTool(
@@ -417,8 +423,10 @@ export class Hub {
     )
     if (!permission.allowed) return failure(permission.message)
     const id = randomUUID()
-    await installer.look(id, { folder: path })
-    const [added] = await installer.add(id, [name], undefined, true)
+    // After the answer, which may take long, the folder is where it was: copied as the agent could read it itself.
+    if (realOrNull(path) !== real) return failure(`The folder ${path} is no longer where it was. Add it again.`)
+    await installer.look(id, { folder: real })
+    const [added] = await installer.add(id, [name], undefined, true, true)
     if (added) installer.noteWritten(added, 'an agent in Vecdo')
     return text(
       `The skill ${name} is added for every project. Every agent of every account has it from its next message.`,

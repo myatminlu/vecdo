@@ -1,9 +1,13 @@
 import { execFile } from 'node:child_process'
 import {
   appendFileSync,
+  closeSync,
+  constants,
   existsSync,
+  fstatSync,
   lstatSync,
   mkdirSync,
+  openSync,
   readFileSync,
   renameSync,
   rmSync,
@@ -14,6 +18,7 @@ import { basename, dirname, join, resolve } from 'node:path'
 import { promisify } from 'node:util'
 import {
   type ArtifactKind,
+  ArtifactName,
   type Automation,
   type Check,
   type ContextFile,
@@ -240,7 +245,7 @@ export class Context {
     const file = join(folders.task, 'learned.md')
     const memoryFile = join(this.#folderOf(project), 'memory.md')
     const memory = read(memoryFile)
-    const facts = factsIn(read(file))
+    const facts = factsIn(readWritten(file))
       .map(withoutSecrets)
       .filter((fact) => !memory.includes(fact))
     const day = new Date().toISOString().slice(0, 10)
@@ -306,8 +311,12 @@ export class Context {
     return { kind: file.endsWith('.md') ? 'markdown' : 'html', text: readFileSync(file, 'utf8') }
   }
 
-  /** The whole path of the file of an artifact, which every agent can read. */
+  /**
+   * The whole path of the file of an artifact, which every agent can read. By its name and nothing else: the engine
+   * reads it outside the data guard, where a path in the place of a name would lead to any file of the computer.
+   */
   artifactFile(projectId: string, name: string): string {
+    if (!ArtifactName.safeParse(name).success) throw new RequestError('not_found', `There is no artifact ${name}`)
     const folder = this.#artifacts(projectId)
     for (const extension of Object.values(ARTIFACT_FILES)) {
       const file = join(folder, `${name}.${extension}`)
@@ -437,6 +446,24 @@ function read(file: string): string {
     return readFileSync(file, 'utf8')
   } catch {
     return '' // not written yet
+  }
+}
+
+/**
+ * What an agent wrote into a file of its notes, which the engine reads outside the data guard and passes on to other
+ * agents: only a file itself, never what a link in its place leads to, like the login of another account.
+ */
+function readWritten(file: string): string {
+  let opened: number | null = null
+  try {
+    // Windows has no O_NOFOLLOW: there the look at the link comes first.
+    if (lstatSync(file).isSymbolicLink()) return ''
+    opened = openSync(file, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0))
+    return fstatSync(opened).isFile() ? readFileSync(opened, 'utf8') : ''
+  } catch {
+    return '' // not written, or a link
+  } finally {
+    if (opened !== null) closeSync(opened)
   }
 }
 
