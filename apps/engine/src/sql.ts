@@ -52,7 +52,7 @@ const READING_FUNCTIONS = new Set(
   database schema found_rows row_count last_insert_id connection_id uuid uuid_short utc_date utc_time utc_timestamp
   convert_tz convert typeof printf julianday strftime strptime datetime unixepoch total likelihood likely unlikely glob
   quote randomblob zeroblob changes total_changes sqlite_version sqlite_source_id soundex today epoch epoch_ms
-  read_csv read_csv_auto read_parquet read_json read_json_auto`.split(/\s+/),
+  read_csv read_csv_auto read_parquet read_json read_json_auto sleep pg_sleep pg_sleep_for pg_sleep_until`.split(/\s+/),
 )
 
 /** The families of functions that only compute, like json_extract, to_char, date_trunc or st_distance of PostGIS. */
@@ -124,8 +124,8 @@ export function readSql(sql: string): string | null {
 function functionsCalled(statement: string): string[] | null {
   const read = readSql(statement)
   if (read === null) return null
-  // A name with the names of its columns, like AS g(n), calls nothing.
-  const plain = read.replace(/"x"|`x`/g, 'x').replace(/\bas\s+[a-z_][\w$]*\s*\(/gi, 'as (')
+  // A name with the names of its columns, like AS g(n) or t(n) of WITH RECURSIVE t(n) AS (…), calls nothing.
+  const plain = withoutColumnsOfWith(read.replace(/"x"|`x`/g, 'x')).replace(/\bas\s+[a-z_][\w$]*\s*\(/gi, 'as (')
   const names: string[] = []
   for (const [, first = '', second] of plain.matchAll(/([a-z_][\w$]*)(?:\s*\.\s*([a-z_][\w$]*))?\s*\(/gi)) {
     if (second === undefined) names.push(first.toLowerCase())
@@ -133,6 +133,41 @@ function functionsCalled(statement: string): string[] | null {
     else return null
   }
   return names
+}
+
+/**
+ * A statement read by `readSql` without the names of the columns of the parts of its WITH, like (n) of WITH RECURSIVE
+ * t(n) AS (…), which would look like a call of t. Only the parts of the WITH itself, one after the other: what does not
+ * read like them stays as it is, so that it counts as a call that Vecdo does not know.
+ */
+function withoutColumnsOfWith(read: string): string {
+  const head = /^\s*\(*\s*with\s+(recursive\s+)?/i.exec(read)
+  if (!head) return read
+  let at = head[0].length
+  let out = read.slice(0, at)
+  for (;;) {
+    const part =
+      /^([a-z_][\w$]*)\s*(\(\s*[a-z_][\w$]*(\s*,\s*[a-z_][\w$]*)*\s*\))?\s*as\s+(not\s+)?(materialized\s+)?\(/i.exec(
+        read.slice(at),
+      )
+    if (!part) return read
+    out += `${part[1]} as (`
+    at += part[0].length
+    // Its body, to the parenthesis that closes it.
+    const body = at
+    let depth = 1
+    while (at < read.length && depth > 0) {
+      if (read[at] === '(') depth++
+      else if (read[at] === ')') depth--
+      at++
+    }
+    if (depth > 0) return read
+    out += read.slice(body, at)
+    const comma = /^\s*,\s*/.exec(read.slice(at))
+    if (!comma) return out + read.slice(at)
+    out += comma[0]
+    at += comma[0].length
+  }
 }
 
 /** Whether a statement calls only functions that read, like count or now, and none of the user that may write. */
@@ -157,6 +192,13 @@ export function onlyReads(sql: string): boolean {
     const body = statement.replace(/^\(+\s*/, '')
     // A short list of settings of the session and of transactions, as the re-review of the freedom fixes asked.
     if (SESSION.some((pattern) => pattern.test(body))) return true
+    // COPY … TO STDOUT only sends rows to the client: of a table, or of a query that only reads itself. Never TO a file
+    // or a PROGRAM of the server, and never FROM.
+    const copy =
+      /^copy\s+(?:\((.*)\)|[a-z_][\w$]*(?:\s*\.\s*[a-z_][\w$]*)?(?:\s*\([\w$\s,]*\))?)\s+to\s+stdout\b([\w\s,()=']*)$/is.exec(
+        body,
+      )
+    if (copy) return (copy[1] === undefined || onlyReads(copy[1])) && !/\bprogram\b/i.test(copy[2] ?? '')
     // A WITH whose parts only read, unlike one with DELETE … RETURNING in it.
     const reads = /^with\b/i.test(body) ? !CHANGES_IN_WITH.test(body) : READS.test(body)
     return reads && !WRITES_IN_READS.test(body) && callsOnlyReading(body)
