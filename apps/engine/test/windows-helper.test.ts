@@ -8,6 +8,7 @@ import { echoAdapter } from '../src/adapters/echo.ts'
 import { startEngine } from '../src/engine.ts'
 import { windowsGuard, windowsHasGuard } from '../src/guard.ts'
 import { testCredentials } from '../src/secrets.ts'
+import { TaskSecrets } from '../src/task-secrets.ts'
 import { windowsHelper } from '../src/windows-helper.ts'
 import { memorySecrets, temporaryFolder } from './helpers.ts'
 
@@ -117,6 +118,38 @@ test.runIf(guarded)(
     const [file = '', ...args] = guard([process.execPath, '-e', script], [own])
     const said = execFileSync(file, args, { encoding: 'utf8', windowsHide: true })
     expect(said.trim().split(/\r?\n/)).toEqual(['key no', 'other no', 'own yes', 'note yes'])
+  },
+  120_000,
+)
+
+test.runIf(guarded)(
+  'in the guard of Windows an agent reads the secrets of its own task, cannot change them, and never those of others',
+  async () => {
+    const data = temporaryFolder()
+    const dataDir = join(data, 'vecdo')
+    const engine = await startEngine(
+      dataDir,
+      { echo: echoAdapter(), claude: echoAdapter(), codex: echoAdapter(), antigravity: echoAdapter() },
+      { guard: (command) => command, secrets: memorySecrets() },
+    )
+    onTestFinished(() => engine.close())
+    const secrets = new TaskSecrets(join(dataDir, 'secrets'))
+    const [mine, theirs] = [randomUUID(), randomUUID()]
+    secrets.keep(mine, { name: 'test-admin', value: 'own password', note: '', by: 'user' })
+    secrets.keep(theirs, { name: 'test-admin', value: 'their password', note: '', by: 'user' })
+    const guard = windowsGuard(helper as string, join(data, 'policies'))
+    const script = [
+      "const fs = require('node:fs')",
+      "const tryTo = (what, act) => { try { act(); console.log(what + ' yes') } catch { console.log(what + ' no') } }",
+      `tryTo('own', () => fs.readFileSync(${JSON.stringify(secrets.pathOf(mine, 'test-admin'))}))`,
+      `tryTo('change', () => fs.writeFileSync(${JSON.stringify(secrets.pathOf(mine, 'test-admin'))}, 'changed'))`,
+      `tryTo('other', () => fs.readFileSync(${JSON.stringify(secrets.pathOf(theirs, 'test-admin'))}))`,
+    ].join('; ')
+    // The data of Vecdo lies in the folder of temporary files here, which the guard opens: what is closed in it wins.
+    const [file = '', ...args] = guard([process.execPath, '-e', script], [], [], [secrets.folderOf(mine)])
+    const said = execFileSync(file, args, { encoding: 'utf8', windowsHide: true })
+    expect(said.trim().split(/\r?\n/)).toEqual(['own yes', 'change no', 'other no'])
+    expect(readFileSync(secrets.pathOf(mine, 'test-admin'), 'utf8')).toBe('own password')
   },
   120_000,
 )

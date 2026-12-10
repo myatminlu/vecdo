@@ -1,4 +1,5 @@
 import { execFile, execFileSync, spawnSync } from 'node:child_process'
+import { randomUUID } from 'node:crypto'
 import {
   existsSync,
   mkdirSync,
@@ -16,6 +17,7 @@ import { expect, onTestFinished, test } from 'vitest'
 import { echoAdapter } from '../src/adapters/echo.ts'
 import { startEngine } from '../src/engine.ts'
 import { hostGuard, macGuard } from '../src/guard.ts'
+import { TaskSecrets } from '../src/task-secrets.ts'
 import { memorySecrets } from './helpers.ts'
 
 // Temporary folders are always writable, so the files to protect have to be somewhere else.
@@ -306,5 +308,37 @@ test.runIf(process.platform === 'darwin')(
     mkdirSync(dirname(note), { recursive: true })
     writeFileSync(note, 'notes')
     expect(run(['/bin/cat', note]).stdout).toBe('notes')
+  },
+)
+
+test.runIf(process.platform === 'darwin')(
+  'in the guard an agent reads the secrets of its own task, cannot change them, and never reads those of others',
+  async () => {
+    const data = realpathSync(mkdtempSync(join(base, '.guard-secrets-')))
+    onTestFinished(() => rmSync(data, { recursive: true, force: true }))
+    const dataDir = join(data, 'vecdo')
+    const engine = await startEngine(
+      dataDir,
+      { echo: echoAdapter(), claude: echoAdapter(), codex: echoAdapter(), antigravity: echoAdapter() },
+      { guard: (command) => command, secrets: memorySecrets() },
+    )
+    onTestFinished(() => engine.close())
+    const secrets = new TaskSecrets(join(dataDir, 'secrets'))
+    const [mine, theirs] = [randomUUID(), randomUUID()]
+    secrets.keep(mine, { name: 'test-admin', value: 'own password', note: '', by: 'user' })
+    secrets.keep(theirs, { name: 'test-admin', value: 'their password', note: '', by: 'user' })
+    const own = secrets.pathOf(mine, 'test-admin')
+    const run = (command: string[], readable: string[]) => {
+      const [program = '', ...args] = macGuard(command, [], [], readable)
+      return spawnSync(program, args, { encoding: 'utf8' })
+    }
+    expect(run(['/bin/cat', own], [secrets.folderOf(mine)]).stdout).toBe('own password')
+    expect(run(['/bin/sh', '-c', `echo changed > "${own}"`], [secrets.folderOf(mine)]).status).not.toBe(0)
+    expect(readFileSync(own, 'utf8')).toBe('own password')
+    const others = run(['/bin/cat', secrets.pathOf(theirs, 'test-admin')], [secrets.folderOf(mine)])
+    expect(others.status).not.toBe(0)
+    expect(others.stdout).not.toContain('their password')
+    // One that only looks, like a reviewer or the Decider, gets no secrets at all.
+    expect(run(['/bin/cat', own], []).stdout).not.toContain('own password')
   },
 )
