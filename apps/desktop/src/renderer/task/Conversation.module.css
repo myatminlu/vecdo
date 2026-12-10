@@ -418,6 +418,24 @@
   background: var(--bg-control);
 }
 
+/*
+ * Copy at the end of the words of the line that ends a turn, "Done · 8m 19s · Copy", so that it wraps with them. As tall
+ * as the line, so that the line stays as high as without it.
+ */
+.copyEnd {
+  composes: meta quiet from "../type.module.css";
+  margin-left: -5px;
+  padding: 0 5px;
+  border: none;
+  border-radius: 6px;
+  background: transparent;
+  vertical-align: baseline;
+}
+
+.copyEnd:hover {
+  background: var(--bg-control);
+}
+
 .answered {
   display: flex;
   flex-direction: column;
