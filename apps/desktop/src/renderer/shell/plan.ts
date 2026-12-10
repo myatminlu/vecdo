@@ -1,5 +1,6 @@
 import { ago, type Chat, type GithubRepo, type Project, searchWords, type Workspace } from '@vecdo/protocol'
 import { dayLabel } from '../decisions/plan.ts'
+import { shownAfter } from '../parts/closing.ts'
 import { leadOf, type Member, membersByLead } from './lead.ts'
 
 // What the sidebar shows, from the data of the engine. No React here, so that tests can check it.
@@ -304,6 +305,20 @@ export function withoutTab(tabs: string[], workspaceId: string): { tabs: string[
   const at = tabs.indexOf(workspaceId)
   const rest = tabs.filter((id) => id !== workspaceId)
   return { tabs: rest, next: rest[Math.min(Math.max(0, at), rest.length - 1)] ?? null }
+}
+
+/**
+ * The tabs after several closed together, from the menu of the tab `at` or the list of all tabs, and the tab to show
+ * when the one shown closed (see `shownAfter`). Only the tabs go: their tasks go on, so closing never stops one.
+ */
+export function withoutTabs(
+  tabs: string[],
+  gone: readonly string[],
+  shown: string | null,
+  at: string | null = null,
+): { tabs: string[]; next: string | null } {
+  const closed = new Set(gone)
+  return { tabs: tabs.filter((id) => !closed.has(id)), next: shownAfter(tabs, closed, shown, at) }
 }
 
 /** The name of the folder of a clone: the last part of the address, without ".git". */

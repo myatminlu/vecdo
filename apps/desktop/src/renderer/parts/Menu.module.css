@@ -50,6 +50,11 @@
   overflow-y: auto;
 }
 
+/* The last section under the rows that scroll, always in sight, like Close all at the end of the list of all tabs. */
+.pinned {
+  flex: none;
+}
+
 /* Menu / Section heading */
 .heading {
   composes: meta quiet from "../type.module.css";
