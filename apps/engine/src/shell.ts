@@ -41,11 +41,27 @@ function callsInSh(text: string): Call[] {
 
   /** Which of the words of the call are files of < or >. */
   let files: boolean[] = []
+  /**
+   * The groups that are open, ( … ) and { …; }, with the pipe into them: every call in a group may read what the pipe
+   * gives it, like sh in echo '…' | (cd /tmp && sh), as the re-review of ead0d89 found. `null` for one without a pipe.
+   */
+  const groups: { kind: '(' | '{'; pipe: { producer?: Call } | null }[] = []
+  /** The pipe of the group that a new call is in, unless a pipe of its own goes into it. */
+  const inherit = () => {
+    const pipe = groups.at(-1)?.pipe
+    if (pipe && !call.piped) call = { ...call, piped: true, ...(pipe.producer ? { producer: pipe.producer } : {}) }
+  }
+  /** The pipe into the call, for a group that it starts, or that of the group around it. */
+  const pipeOf = (): { producer?: Call } | null =>
+    call.piped ? (call.producer ? { producer: call.producer } : {}) : (groups.at(-1)?.pipe ?? null)
 
   const endWord = () => {
     if (word !== null) {
       if (redirect === 'string') call.stdin += `${word}\n`
       else {
+        // { as the first word starts a group, and } as the first word ends one.
+        if (call.words.length === 0 && redirect === null && word === '{') groups.push({ kind: '{', pipe: pipeOf() })
+        if (call.words.length === 0 && redirect === null && word === '}' && groups.at(-1)?.kind === '{') groups.pop()
         call.words.push(word)
         files.push(redirect === 'in' || redirect === 'out')
       }
@@ -61,9 +77,12 @@ function callsInSh(text: string): Call[] {
     call.words = asRun(call.words, files, (call.inputs?.length ?? 0) > 0, true)
     files = []
     const ended = call
-    if (call.words.length) calls.push(call)
+    // The } that ends a group is no program.
+    if (call.words.length && !(call.words.length === 1 && call.words[0] === '}')) calls.push(call)
     call = { words: [], stdin: '' }
     if (piped) call = ended.words.length ? { ...call, piped, producer: ended } : { ...call, piped }
+    else if (ended.words.length === 0 && ended.piped) call = carried(ended)
+    else inherit()
   }
   const add = (more: string) => {
     word = (word ?? '') + more
@@ -141,7 +160,18 @@ function callsInSh(text: string): Call[] {
     } else if (c === '|') {
       endCall(true)
       if (next === '&') i++ // |& gives the errors through the pipe too
-    } else if (';&()'.includes(c)) {
+    } else if (c === '(') {
+      const pipe = call.words.length === 0 && word === null ? pipeOf() : (groups.at(-1)?.pipe ?? null)
+      endCall()
+      groups.push({ kind: '(', pipe })
+      inherit()
+    } else if (c === ')') {
+      endCall()
+      if (groups.at(-1)?.kind === '(') groups.pop()
+      // The call after the group gets no pipe of it.
+      call = { words: [], stdin: '' }
+      inherit()
+    } else if (';&'.includes(c)) {
       endCall()
     } else if (/\s/.test(c)) {
       endWord()
@@ -151,6 +181,14 @@ function callsInSh(text: string): Call[] {
   }
   endCall()
   return calls
+}
+
+/**
+ * A new call with the pipe of a call that had no words, like after | at the end of a line, a comment or a (: the pipe
+ * goes on to the next call, like bash in curl … |⏎ bash, which the re-review of ead0d89 found let through.
+ */
+function carried({ producer }: Call): Call {
+  return { words: [], stdin: '', piped: true, ...(producer ? { producer } : {}) }
 }
 
 /** A word of sh that sets a variable for the call, like X=1 in X=1 make. */
@@ -313,6 +351,7 @@ function callsInPowerShell(text: string): Call[] {
     if (call.words.length) calls.push(call)
     call = { words: [], stdin: '' }
     if (piped) call = ended.words.length ? { ...call, piped, producer: ended } : { ...call, piped }
+    else if (ended.words.length === 0 && ended.piped) call = carried(ended)
   }
   const add = (more: string) => {
     word = (word ?? '') + more
@@ -417,6 +456,7 @@ function callsInCmd(text: string): Call[] {
     if (call.words.length && !/^rem$/i.test(call.words[0] ?? '')) calls.push(call)
     call = { words: [], stdin: '' }
     if (piped) call = ended.words.length ? { ...call, piped, producer: ended } : { ...call, piped }
+    else if (ended.words.length === 0 && ended.piped) call = carried(ended)
   }
   for (let i = 0; i < text.length; i++) {
     const c = text.charAt(i)
