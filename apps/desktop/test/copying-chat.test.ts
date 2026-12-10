@@ -314,7 +314,7 @@ const DECISION = {
 }
 
 /** A decision card, copied whole. */
-function cardOf(decision: Record<string, unknown>): string {
+function cardOf(decision: Record<string, unknown>, folded = false): string {
   document.body.innerHTML = renderToStaticMarkup(
     createElement(DecisionCard, {
       decision: { ...DECISION, ...decision } as unknown as Parameters<typeof DecisionCard>[0]['decision'],
@@ -323,7 +323,9 @@ function cardOf(decision: Record<string, unknown>): string {
       position: 1,
       count: 1,
       onMove: () => {},
-      onAnswer: () => {},
+      onAnswer: async () => true,
+      folded,
+      onFold: () => {},
     }),
   )
   return all(document.body.firstElementChild as Element).plain
@@ -341,6 +343,18 @@ test('a decision card copies its question and its options as points, without its
       ],
     }),
   ).toBe('Which colour should the button be?\n\nThe design shows both.\n\n- Blue\n- Ember')
+  // Folded while the user reads, it is its question.
+  expect(
+    cardOf(
+      {
+        category: 'question',
+        title: 'Which colour should the button be?',
+        detail: 'The design shows both.',
+        options: [{ label: 'Blue', description: null }],
+      },
+      true,
+    ),
+  ).toBe('Which colour should the button be?')
   const permission = cardOf({
     category: 'command',
     title: 'Run a command',

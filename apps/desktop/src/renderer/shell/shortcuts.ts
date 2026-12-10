@@ -41,6 +41,24 @@ export function shortcutOf(event: KeyPress, mac: boolean): Shortcut | null {
   return digit ? { tab: Number(digit) } : null
 }
 
+/** What a key does on the screen of a task: to the end of the chat, stop the agent, or write, after opening a folded card. */
+export type TaskKey = 'latest' | 'stop' | 'write' | 'open and write'
+
+/**
+ * What a shortcut does on the screen of a task now, or `null` when it is not its own. ⌘L writes, into the field of a
+ * question when one waits, which a folded card opens for first. ⌘. stops a running agent and never folds or opens a card.
+ * ⌘↓ in a field with words goes to their end, as everywhere else.
+ */
+export function taskKeyOf(
+  shortcut: Shortcut | null,
+  now: { running: boolean; folded: boolean; inWords: boolean },
+): TaskKey | null {
+  if (shortcut === 'latest') return now.inWords ? null : 'latest'
+  if (shortcut === 'stop') return now.running ? 'stop' : null
+  if (shortcut === 'focus') return now.folded ? 'open and write' : 'write'
+  return null
+}
+
 /** Every key of the app, for Settings, Keyboard shortcuts: `keys` as on a Mac, with ⌘ for Ctrl elsewhere. */
 export const SHORTCUTS: { name: string; keys: string }[] = [
   { name: 'New conversation', keys: '⌘N' },
