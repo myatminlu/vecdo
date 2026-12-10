@@ -89,13 +89,17 @@ async function fakeDocker(answer: object = usage) {
     }
     if (url.pathname === '/system/df') return reply(200, answer)
     const task = /vecdo\.task=([\w-]+)/.exec(decodeURIComponent(url.search))?.[1] ?? ''
-    const containers = usage.ContainerUsage.Items.filter(({ Labels }) => Labels[TASK_LABEL] === task)
+    const containers = usage.ContainerUsage.Items.filter(
+      ({ Labels }) => (Labels as Record<string, string>)[TASK_LABEL] === task,
+    )
     if (url.pathname === '/containers/json')
       return reply(
         200,
         containers.map(({ Id }) => ({ Id })),
       )
-    const images = usage.ImageUsage.Items.filter(({ Labels }) => Labels[TASK_LABEL] === task)
+    const images = usage.ImageUsage.Items.filter(
+      ({ Labels }) => (Labels as Record<string, string>)[TASK_LABEL] === task,
+    )
     if (url.pathname === '/images/json')
       return reply(
         200,
