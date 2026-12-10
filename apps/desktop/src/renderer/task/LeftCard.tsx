@@ -1,4 +1,4 @@
-import { LEFT_TITLE, OLD_LEFT } from '@vecdo/protocol'
+import { LEFT_TITLE, type LeftOption, OLD_LEFT } from '@vecdo/protocol'
 import { type KeyboardEvent, memo, type ReactNode, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import iconArrowUp from '../assets/icon-arrow-up.svg'
 import iconDecider from '../assets/icon-decider.svg'
@@ -40,6 +40,15 @@ const messageOf = (error: unknown) => (error instanceof Error ? error.message : 
 
 /** Words that begin a sentence of their own, like why after a label: with a capital, when their script has one. */
 const sentence = (text: string) => text.charAt(0).toLocaleUpperCase() + text.slice(1)
+
+/** What marks the Decider's own answer among the options, with how sure it is. */
+const recommendedOf = (item: CardItem) => `Recommended${item.sure === null ? '' : ` · ${item.sure}% sure`}`
+
+/** An option as a copy of the chat gives it: its label, whether it is recommended, and what it means under them. */
+const optionWords = (option: LeftOption, item: CardItem) =>
+  [`${option.label}${option.leaning ? ` · ${recommendedOf(item)}` : ''}`, option.means.trim()]
+    .filter(Boolean)
+    .join('\n')
 
 /**
  * Whether nothing has the focus, as when what had it went with the thing before, or `inside` has it, where it may move
@@ -161,13 +170,18 @@ function Head({ source, children }: { source: CardSource | null; children?: Reac
         <DecideMark />
       </span>
       <span className={styles.title}>{LEFT_TITLE}</span>
+      {/* Who left it is no words of the things, like who asks on the card of a question: a copy leaves it out. */}
       {source === 'decider' && (
-        <span className={styles.from}>
+        <span className={styles.from} data-copy="skip">
           <Icon src={iconDecider} size={12} />
           The Decider
         </span>
       )}
-      {source === 'agent' && <span className={styles.from}>The agent · Optional</span>}
+      {source === 'agent' && (
+        <span className={styles.from} data-copy="skip">
+          The agent · Optional
+        </span>
+      )}
       {children}
     </div>
   )
@@ -424,7 +438,7 @@ function Things({
     >
       <Head source={source}>
         {count > 1 && (
-          <span className={styles.pager}>
+          <span className={styles.pager} data-copy="skip">
             <button type="button" className={styles.pagerButton} aria-label="Previous" onClick={() => move(-1)}>
               <Icon src={iconPrevious} size={14} />
             </button>
@@ -455,6 +469,7 @@ function Things({
             <button
               type="button"
               className={styles.change}
+              data-copy="skip"
               disabled={busy}
               onClick={() => {
                 setChanging(at)
@@ -486,20 +501,22 @@ function Things({
         </>
       )}
       {problem && (
-        <p className={styles.problem} role="alert">
+        <p className={styles.problem} role="alert" data-copy="skip">
           {problem}
         </p>
       )}
       {!decisionId && state === 'ready' && !busy && (
         // Every thing has its answer, but they have not gone, like after a problem: they go with this.
-        <div className={styles.ready}>
+        <div className={styles.ready} data-copy="skip">
           <span className={styles.readyWords}>All answered.</span>
           <button type="button" className={styles.action} data-retry onClick={() => void send(answers)}>
             {problem || kept?.failed ? 'Try again' : 'Send the answers'}
           </button>
         </div>
       )}
-      <p className={styles.foot}>{footOf(left)}</p>
+      <p className={styles.foot} data-copy="skip">
+        {footOf(left)}
+      </p>
     </section>
   )
 }
@@ -512,9 +529,7 @@ function Elsewhere({ item }: { item: CardItem }) {
         {item.options.map((option) => (
           <li key={option.label} className={styles.readOption}>
             <span className={styles.optionLabel}>{option.label}</span>
-            {option.leaning && (
-              <span className={styles.recommended}>Recommended{item.sure === null ? '' : ` · ${item.sure}% sure`}</span>
-            )}
+            {option.leaning && <span className={styles.recommended}>{recommendedOf(item)}</span>}
             {option.means && <span className={styles.means}>{option.means}</span>}
           </li>
         ))}
@@ -527,7 +542,9 @@ function Elsewhere({ item }: { item: CardItem }) {
           </span>
         </p>
       )}
-      <p className={styles.elsewhere}>More than one can be chosen: pick them in the question below.</p>
+      <p className={styles.elsewhere} data-copy="skip">
+        More than one can be chosen: pick them in the question below.
+      </p>
     </>
   )
 }
@@ -552,7 +569,7 @@ function Actions({
   const { url, signIn } = item
   if (!url && !(signIn && onSignIn)) return null
   return (
-    <div className={styles.actions}>
+    <div className={styles.actions} data-copy="skip">
       {url && (
         <button
           type="button"
@@ -657,23 +674,22 @@ function Choices({
   return (
     <>
       {choices.length > 0 && (
-        <div className={styles.options}>
+        // What the user can choose is part of the thing: copied, its options are points, like those of a question.
+        <div className={styles.options} data-copy="list">
           {choices.map((option) => (
             <button
               key={option.label}
               type="button"
               className={styles.option}
               data-choice
+              // Copied with more of the card, an option is one point as the card shows it, with what it means.
+              data-copy-text={optionWords(option, item)}
               disabled={disabled}
               onClick={() => onChoose(option.label)}
             >
               <span className={styles.optionTop}>
                 <span className={styles.optionLabel}>{option.label}</span>
-                {option.leaning && (
-                  <span className={styles.recommended}>
-                    Recommended{item.sure === null ? '' : ` · ${item.sure}% sure`}
-                  </span>
-                )}
+                {option.leaning && <span className={styles.recommended}>{recommendedOf(item)}</span>}
               </span>
               {option.means && <span className={styles.means}>{option.means}</span>}
             </button>
@@ -688,7 +704,7 @@ function Choices({
           </span>
         </p>
       )}
-      <div className={styles.ownRow}>
+      <div className={styles.ownRow} data-copy="skip">
         <form
           className={styles.own}
           onSubmit={(event) => {
@@ -759,7 +775,8 @@ function Quiet({
   }, [])
   return (
     <section className={styles.quiet} aria-label={LEFT_TITLE}>
-      <div className={styles.quietLine} role="status">
+      {/* Copied, the line is what became of the things, without Show. */}
+      <div className={styles.quietLine} role="status" data-copy-text={`${LEFT_TITLE} · ${words}`}>
         <Icon src={iconDone} size={12} />
         <span className={styles.quietTitle}>{LEFT_TITLE}</span>
         <span className={styles.quietWords}>· {words}</span>

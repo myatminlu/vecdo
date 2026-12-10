@@ -51,10 +51,18 @@ import type { Member } from '../shell/lead.ts'
 import { keysOf } from '../shell/shortcuts.ts'
 import { ChipWords, named } from './ChipWords.tsx'
 import styles from './Conversation.module.css'
-import { blocksOfElement, type ChipPlaces, copiedOfBlocks, copySelection, markdownOf } from './copying.ts'
+import {
+  blocksOfElement,
+  type ChipPlaces,
+  copiedOfBlocks,
+  copySelection,
+  markdownOf,
+  statusBlocks,
+  statusIn,
+} from './copying.ts'
 import type { FamilyLine } from './family.ts'
 import { LeftCard } from './LeftCard.tsx'
-import { useKept } from './left-answers.ts'
+import { type Kept, keptOf, useKept } from './left-answers.ts'
 import { Linked, Markdown, WebLink } from './Markdown.tsx'
 import { PagePreview } from './PagePreview.tsx'
 import type { Locator } from './paths.ts'
@@ -586,15 +594,21 @@ const CHIP_PLACES: ChipPlaces = {
   },
 }
 
-/** What the agent said in a turn: the keys and Markdown of its text blocks. */
-type Said = { key: string; text: string }[]
+/**
+ * What the agent said in a turn: the keys and Markdown of its text blocks, with the card of an answer whose status
+ * leaves things to the user.
+ */
+type Said = { key: string; text: string; card: TextCard | null }[]
+
+/** The card of an answer that leaves things to the user, see `Report`. */
+type TextCard = NonNullable<Extract<Block, { type: 'text' }>['card']>
 
 /** What the agent said in each turn, by the key of the line that ends the turn: Done, or how it stopped. */
 function saidByEnd(blocks: Block[]): Map<string, Said> {
   const ends = new Map<string, Said>()
   let said: Said = []
   for (const block of blocks) {
-    if (block.type === 'text') said.push({ key: block.key, text: block.text })
+    if (block.type === 'text') said.push({ key: block.key, text: block.text, card: block.card ?? null })
     else if (block.type === 'user' && !block.added) said = []
     else if (block.type === 'worked' || (block.type === 'note' && /^(failed|stopped)$/.test(block.note.kind))) {
       ends.set(block.key, said)
@@ -626,9 +640,13 @@ function CopySaid({ said, root }: { said: Said | undefined; root: RefObject<HTML
       void navigator.clipboard.writeText(said.map(({ text }) => markdownOf(text)).join('\n\n')).then(done)
       return
     }
-    const blocks = said.flatMap(({ key }) => {
+    const blocks = said.flatMap(({ key, text, card }) => {
       const element = root.current?.querySelector(`[data-said="${CSS.escape(key)}"]`)
-      return element ? blocksOfElement(element) : []
+      const drawn = element ? blocksOfElement(element) : []
+      if (!card || !decidesApart(card.apart, card.replyId ?? null, keptOf(card.id))) return drawn
+      // What the user decides shows in the card under the answer, not in it, and is still what the agent said, like
+      // with ⌥: its points come after the answer, where the card is.
+      return [...drawn, ...statusBlocks(statusIn(text).filter(({ kind }) => kind === 'decide'))]
     })
     const { plain, html } = copiedOfBlocks(blocks, CHIP_PLACES)
     const item = new ClipboardItem({
@@ -888,9 +906,23 @@ function Report({
   links: ChatLinks | null
 }) {
   const kept = useKept(card)
-  // Like its card: the answers went when they were sent, also when the app did not hear back but their message came.
-  const went = kept?.sent === true || (replyId !== null && kept?.message === replyId)
-  return <Markdown text={text} onRun={onRun} onReply={onReply} links={links} decideApart={apart || went} />
+  return (
+    <Markdown
+      text={text}
+      onRun={onRun}
+      onReply={onReply}
+      links={links}
+      decideApart={decidesApart(apart, replyId, kept)}
+    />
+  )
+}
+
+/**
+ * Whether what the user decides in an answer shows apart from it, in its card: while the card shows it, and, like the
+ * card, once the answers went, also when the app did not hear back but their message came.
+ */
+function decidesApart(apart: boolean, replyId: string | null, kept: Kept | null): boolean {
+  return apart || kept?.sent === true || (replyId !== null && kept?.message === replyId)
 }
 
 /**
