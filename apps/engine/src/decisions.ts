@@ -176,17 +176,56 @@ export class Decisions {
     run: 'report' | 'code' | null = null,
     shell: Dialect = 'sh',
   ): Promise<Permission> {
-    // In a chat of This computer, deleting outside the agent's own folder is asked too.
-    const { computer } = this.#store.getProject(this.#store.projectOf(turn.chatId))
-    // Every concern of the line counts, the most severe first: what was allowed before never lets another one pass.
-    const concerns = bySeverity(concernsOf(command, workspace, folder, 0, computer, shell))
-    const [worst] = concerns
+    const line = this.#judge(turn, command, workspace, folder, run, shell)
+    const { worst, open, detail } = line
     if (run === 'report' && worst) {
       return { allowed: false, message: onlyReports(worst.title.replace(/\?$/, '').toLowerCase()) }
     }
+    const [first, ...rest] = open
+    if (!first) {
+      if (line.own) {
+        const text = `The automation changes code on its own branch, so nobody was asked: ${detail}`
+        this.#store.append(turn, { type: 'notice', text })
+      }
+      line.ran()
+      return { allowed: true }
+    }
+    // A refusal holds up the whole line, also the harmless parts that the agent still needs.
+    const others =
+      callsIn(detail, dialectOf(command, shell)).length > 1
+        ? ' Nothing of this command has run. Run its other parts without it.'
+        : ''
+    const asked = distinct([first, ...rest].map(({ category, title, rule = detail }) => ({ category, title, rule })))
+    const decision = { category: first.category, title: first.title, detail, about: aboutOf(about), also: line.also }
+    const permission = await this.#ask(turn, decision, asked, others)
+    if (permission.allowed) line.ran()
+    return permission
+  }
+
+  /**
+   * What a command line does, the most severe first, so that what was allowed before never lets another part pass: what
+   * the user allowed already goes without a question (`ran` writes in the chat what went so, once the line may run), and
+   * the rest is `open`, for one question about the first, which names the others in `also`. Never two for one line.
+   */
+  #judge(
+    turn: Turn,
+    command: string,
+    workspace: string | readonly string[],
+    folder: string | undefined,
+    run: 'report' | 'code' | null,
+    shell: Dialect,
+  ): {
+    worst: Concern | undefined
+    open: Concern[]
+    also: Decision['also']
+    own: boolean
+    detail: string
+    ran: () => void
+  } {
+    // In a chat of This computer, deleting outside the agent's own folder is asked too.
+    const { computer } = this.#store.getProject(this.#store.projectOf(turn.chatId))
+    const concerns = bySeverity(concernsOf(command, workspace, folder, 0, computer, shell))
     const detail = withoutShell(command)
-    // What the user has allowed already, for this task or for good, goes without a question. All the rest is one
-    // question, about the most severe, which names the others: never two for one line.
     const before = this.#store.listDecisions({ status: 'answered', chatId: turn.chatId })
     const given: { concern: Concern; given: Given }[] = []
     const open: Concern[] = []
@@ -197,41 +236,25 @@ export class Decisions {
       if (found) given.push({ concern, given: found })
       else open.push(concern)
     }
+    const [first, ...rest] = open
+    // The same question, not everything of its kind: allowing a push does not allow merging a pull request.
+    const also = distinct(
+      rest
+        .filter(({ category, title }) => category !== first?.category || title !== first?.title)
+        .map(({ category, title }) => ({ category, title })),
+    )
     // Data on this computer that the project makes again, like a database on localhost, goes without a question, as the
     // owner decided on 2026-12-10, and the chat says what went and how to make it again, once the command may run.
     const told = concerns.flatMap(({ told }) => (told ? [told] : []))
-    const allow = (): Permission => {
+    const ran = () => {
       // Beside a question about other parts, a part is named by itself, not by the whole line.
       const texts = given.map(({ concern, given }) =>
         noticeOf(given, open.length > 0 ? (concern.rule ?? concern.title.replace(/\?$/, '')) : detail),
       )
       for (const text of new Set([...texts, ...told])) if (text) this.#store.append(turn, { type: 'notice', text })
-      return { allowed: true }
     }
-    const [first, ...rest] = open
-    if (!first) {
-      const own = run === 'code' ? concerns.filter((concern) => concern.own && this.#asks(concern)) : []
-      if (own.length > 0) {
-        const text = `The automation changes code on its own branch, so nobody was asked: ${detail}`
-        this.#store.append(turn, { type: 'notice', text })
-      }
-      return allow()
-    }
-    // A refusal holds up the whole line, also the harmless parts that the agent still needs.
-    const others =
-      callsIn(detail, dialectOf(command, shell)).length > 1
-        ? ' Nothing of this command has run. Run its other parts without it.'
-        : ''
-    const asked = distinct([first, ...rest].map(({ category, title, rule = detail }) => ({ category, title, rule })))
-    // The same question, not everything of its kind: allowing a push does not allow merging a pull request.
-    const also = distinct(
-      rest
-        .filter(({ category, title }) => category !== first.category || title !== first.title)
-        .map(({ category, title }) => ({ category, title })),
-    )
-    const decision = { category: first.category, title: first.title, detail, about: aboutOf(about), also }
-    const permission = await this.#ask(turn, decision, asked, others)
-    return permission.allowed ? allow() : permission
+    const own = run === 'code' && concerns.some((concern) => concern.own && this.#asks(concern))
+    return { worst: concerns[0], open, also, own, detail, ran }
   }
 
   /**
@@ -267,8 +290,16 @@ export class Decisions {
    * Asks before a command that the data guard blocked runs outside it: once, or with Full access for the whole project
    * from now on. Only the user answers it, like every permission, never the Decider or the time.
    */
-  async outsideGuard(turn: Turn, command: string, why: string): Promise<'once' | 'full' | { refused: string }> {
+  async outsideGuard(
+    turn: Turn,
+    command: string,
+    why: string,
+    workspace: readonly string[],
+  ): Promise<'once' | 'full' | { refused: string }> {
     const project = this.#store.getProject(this.#store.projectOf(turn.chatId))
+    // What else the line does that is asked comes into the same question: one for the line, and nothing hides behind it.
+    const line = this.#judge(turn, command, workspace, undefined, null, 'sh')
+    const also = distinct(line.open.map(({ category, title }) => ({ category, title })))
     const options: DecisionOption[] = [
       { label: PERMISSION.once, description: 'Only this command runs outside the guard, as you.' },
       {
@@ -277,8 +308,15 @@ export class Decisions {
       },
       { label: PERMISSION.no, description: null },
     ]
-    const decision = { category: 'guard' as const, title: 'Run outside the data guard', detail: command, about: why }
+    const decision = {
+      category: 'guard' as const,
+      title: 'Run outside the data guard',
+      detail: command,
+      about: why,
+      also,
+    }
     const answer = await this.#wait(turn, { ...decision, options, multiple: false })
+    if (answer === PERMISSION.once || answer === FULL_ACCESS) line.ran()
     if (answer === PERMISSION.once) return 'once'
     if (answer === FULL_ACCESS) return 'full'
     const words = answer === PERMISSION.no ? '' : ` They said: ${answer}`
@@ -363,17 +401,24 @@ export class Decisions {
     rule: string | null,
     before: readonly Decision[],
   ): Given | null {
-    if (before.some((earlier) => earlier.answer === PERMISSION.forTask && asksAbout(earlier, category, title))) {
+    // What can lose data is asked every time, as the card of the app says: not even "for this task" lets it pass.
+    if (ALWAYS_ASKED.has(category)) return null
+    const permissions = before.filter(isPermission)
+    if (permissions.some((earlier) => earlier.answer === PERMISSION.forTask && asksAbout(earlier, category, title))) {
       return { by: 'task' }
     }
-    if (ALWAYS_ASKED.has(category)) return null
     const projectId = this.#store.projectOf(turn.chatId)
     // A project with Full access works as in the user's own terminal: only what can lose data is still asked, and money
     // has its own question, as the owner decided on 2026-12-09.
     if (this.#store.getProject(projectId).access === 'full') return { by: 'full' }
     // The user bypassed all permissions in this task: only what can lose data is still asked, and money has its own
-    // question. Also the answer of older versions, which said "Allow everything in this task".
-    if (before.some(({ answer }) => answer !== null && BYPASS_ANSWERS.has(answer))) return { by: 'bypass' }
+    // question. Also the answer of older versions, which said "Allow everything in this task". Only where it was offered:
+    // the same words to another question, or in the user's own words where it was not offered, bypass nothing.
+    const bypassed = (earlier: Decision) =>
+      earlier.answer !== null &&
+      BYPASS_ANSWERS.has(earlier.answer) &&
+      earlier.options.some(({ label }) => BYPASS_ANSWERS.has(label))
+    if (permissions.some(bypassed)) return { by: 'bypass' }
     // Before, "Always" allowed only exactly the same command. Those rules still count.
     const allowed =
       this.#store.findAllowed(projectId, { category, title, detail: rule }) ??
@@ -395,19 +440,24 @@ export class Decisions {
     extra: { label: string; description: string; chosen: () => void } | null = null,
     covering: string | null = null,
   ): Promise<Permission> {
-    const { category, title } = decision
     const projectId = this.#store.projectOf(turn.chatId)
+    // What can lose data is asked every time: only once, never for the task or for good.
     const canAlways = asked.every((each) => !ALWAYS_ASKED.has(each.category))
-    // Allowed again and again: the user probably wants it for good.
-    const times = this.#store
+    // Allowed again and again: the user probably wants it for good. Each part of the line, so that "Always" is never
+    // suggested for a part that was not allowed before.
+    const allowedBefore = this.#store
       .listDecisions({ status: 'answered' })
-      .filter((d) => d.category === category && d.title === title)
+      .filter(isPermission)
       .filter((d) => d.answer === PERMISSION.once || d.answer === PERMISSION.forTask)
-      .filter((d) => this.#store.projectOf(d.chatId) === projectId).length
+      .filter((d) => this.#store.projectOf(d.chatId) === projectId)
+    const times = Math.min(
+      ...asked.map((each) => allowedBefore.filter((d) => asksAbout(d, each.category, each.title)).length),
+    )
     const suggested = canAlways && times >= SUGGEST_AFTER
     const covers = covering ?? inWords([...new Set(asked.map(({ rule }) => rule ?? 'this tool'))])
     const options: DecisionOption[] = Object.values(PERMISSION)
-      .filter((label) => label !== PERMISSION.everything && (canAlways || label !== PERMISSION.always))
+      .filter((label) => label !== PERMISSION.everything)
+      .filter((label) => canAlways || (label !== PERMISSION.always && label !== PERMISSION.forTask))
       .map((label) =>
         label === PERMISSION.always
           ? {
@@ -440,7 +490,7 @@ export class Decisions {
       }
       return { allowed: true }
     }
-    if (answer === PERMISSION.once || answer === PERMISSION.forTask) return { allowed: true }
+    if (answer === PERMISSION.once || (answer === PERMISSION.forTask && canAlways)) return { allowed: true }
     if (answer === PERMISSION.everything && canAlways) return { allowed: true }
     const words = answer === PERMISSION.no ? '' : ` They said: ${answer}`
     return {
@@ -469,7 +519,7 @@ export class Decisions {
 
   #wait(
     turn: Turn,
-    decision: Pick<Decision, 'category'> & Question & Partial<Pick<Decision, 'about' | 'trash'>>,
+    decision: Pick<Decision, 'category'> & Question & Partial<Pick<Decision, 'about' | 'trash' | 'also'>>,
     id: string = randomUUID(),
   ): Promise<string> {
     return new Promise((resolve, reject) => {
@@ -489,6 +539,13 @@ function noticeOf(given: Given, what: string): string | null {
   if (given.by === 'always') return `It is always allowed in this project, so nobody was asked: ${given.what}`
   return null // the user allowed the same for this task, and the chat shows that answer
 }
+
+/**
+ * Whether an earlier decision was a permission that the user answered: not a question of an agent, whose options it
+ * writes itself, and not an answer of the Decider or of Vecdo, which never answer permissions.
+ */
+const isPermission = (earlier: Decision) =>
+  earlier.category !== 'question' && earlier.category !== 'signIn' && !earlier.byDecider && !earlier.byVecdo
 
 /** Whether an earlier answer was about this, also as one of the other things of a line that it allowed. */
 const asksAbout = (earlier: Decision, category: Decision['category'], title: string) =>

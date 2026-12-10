@@ -678,11 +678,13 @@ export class Runner {
       const text = await this.#answer(title, used, {
         ...input,
         ...{ account, model: now.model, effort: low ? 'low' : null, key: null, session: null },
-        ...{ writable: [], readOnly: true, hub: null, log: () => {} },
+        // Like a reviewer: none of the task's servers, tools or permissions. It reads what the agent answered.
+        ...{ writable: [], readOnly: true, hub: null, direct: [], log: () => {} },
         ...{ instructions: TITLE_INSTRUCTIONS, withoutConversation: '' },
         text: titleRequest(this.#asked(now), answer),
         attachments: [],
         ask: async () => NO_QUESTIONS,
+        useTool: async () => ({ allowed: false, message: 'Only answer with the title.' }),
         permit: async () => ({ allowed: false, message: 'Only answer with the title.' }),
       })
       const words = text === null ? null : readTitle(text)

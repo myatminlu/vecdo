@@ -170,7 +170,7 @@ test('what may lose data is never allowed for good', async () => {
   const { client, task } = await setup()
   const shop = await task()
   const forced = await shop.say('run git push --force origin main', PERMISSION.always)
-  expect(labels(forced.asked)).toEqual(['Allow', 'Allow for this task', "Don't allow"])
+  expect(labels(forced.asked)).toEqual(['Allow', "Don't allow"])
   // Without the option, the words are only words, and they do not allow it.
   expect(forced.text).toContain(`The user did not allow this. They said: ${PERMISSION.always}`)
   expect(await client.request('allowed.list', {})).toEqual([])
@@ -208,10 +208,10 @@ test('everything in a task is allowed in one click, but what can lose data is st
   expect(tool.notices).toEqual([
     'You bypassed all permissions in this task, so nobody was asked: Use add_note of notes',
   ])
-  // Deleting is still asked, and only "once" or "for this task" is offered.
+  // Deleting is still asked, and only "once" is offered: it is asked every time.
   const forced = await shop.say('run git push --force origin main', PERMISSION.no)
   expect(forced.asked?.category).toBe('data')
-  expect(labels(forced.asked)).toEqual(['Allow', 'Allow for this task', "Don't allow"])
+  expect(labels(forced.asked)).toEqual(['Allow', "Don't allow"])
   // Another task asks again.
   const other = await task()
   expect((await other.say('run git push origin main', PERMISSION.once)).asked?.title).toBe('Push to the server?')
@@ -268,7 +268,7 @@ test('a push that is always allowed does not let a drop of a database after it p
   const line = 'git push origin main && psql -h db.prod.example.com -c "DROP TABLE users"'
   const refused = await shop.say(`run ${line}`, PERMISSION.no)
   expect(refused.asked).toMatchObject({ category: 'data', title: 'Delete database data?', detail: line, also: [] })
-  expect(labels(refused.asked)).toEqual(['Allow', 'Allow for this task', "Don't allow"])
+  expect(labels(refused.asked)).toEqual(['Allow', "Don't allow"])
   expect(refused.text).toContain('The user did not allow this.')
   expect(refused.text).toContain('Nothing of this command has run.')
   expect(refused.notices).toEqual([]) // nothing ran, so nothing went without a question
@@ -332,10 +332,10 @@ test('a line that does three things is asked once, about the most severe, and th
   ])
   expect((await shop.say('run npm publish')).asked).toBeNull()
 
-  // With a deletion in it, the deletion is the question, and nothing can be allowed for good.
+  // With a deletion in it, the deletion is the question, and it can only be allowed once.
   const other = await task()
   const severe = 'git push origin main && npm publish && psql -h db.example.com -c "DROP TABLE users"'
-  const asked = await other.say(`run ${severe}`, PERMISSION.forTask)
+  const asked = await other.say(`run ${severe}`, PERMISSION.once)
   expect(asked.asked).toMatchObject({
     ...{ category: 'data', title: 'Delete database data?' },
     also: [
@@ -343,14 +343,41 @@ test('a line that does three things is asked once, about the most severe, and th
       { category: 'push', title: 'Push to the server?' },
     ],
   })
-  expect(labels(asked.asked)).toEqual(['Allow', 'Allow for this task', "Don't allow"])
-  // What was answered for this task is not asked twice, also what the question named beside the deletion.
-  expect((await other.say('run npm publish')).asked).toBeNull()
-  expect((await other.say('run git push origin main')).asked).toBeNull()
-  expect((await other.say('run psql -h db.example.com -c "DROP TABLE orders"')).asked).toBeNull()
-  // Only one question for a line, and none about what is answered already.
+  expect(labels(asked.asked)).toEqual(['Allow', "Don't allow"])
+  expect(asked.text).toBe(`I would run it now: ${severe}`)
+  // One question for the line.
   const decisions = await client.request('decision.list', {})
   expect(decisions.filter(({ chatId }) => chatId === asked.asked?.chatId)).toHaveLength(1)
+  // "Allow for this task" in the user's own words does not let a deletion pass later either.
+  await other.say('run psql -h db.example.com -c "DROP TABLE orders"', PERMISSION.forTask)
+  expect((await other.say('run psql -h db.example.com -c "DROP TABLE orders"', PERMISSION.no)).asked).not.toBeNull()
+})
+
+test('a question that covers more than what was allowed before does not suggest "Always"', async () => {
+  const { task } = await setup()
+  const shop = await task()
+  await shop.say('run vercel deploy --prod', PERMISSION.once)
+  await shop.say('run vercel deploy --prod', PERMISSION.once)
+  const alone = await shop.say('run vercel deploy --prod', PERMISSION.no)
+  expect(alone.asked?.options[2]).toMatchObject({ recommended: true })
+  const more = await shop.say('run vercel deploy --prod && npm publish', PERMISSION.no)
+  expect(more.asked).toMatchObject({ category: 'deploy', also: [{ category: 'publish', title: 'Publish a package?' }] })
+  expect(more.asked?.options[2]).toEqual({
+    label: PERMISSION.always,
+    description: 'Also later in this project: vercel deploy --prod and npm publish',
+  })
+})
+
+test('only the user bypasses all permissions, where it was offered', async () => {
+  const { task } = await setup()
+  const shop = await task()
+  // An agent cannot offer the bypass in a question of its own.
+  await shop.say(`ask How should I go on? | ${PERMISSION.everything} | Ask me each time`, PERMISSION.everything)
+  expect((await shop.say('run git push origin main', PERMISSION.no)).asked?.title).toBe('Push to the server?')
+  // Nor do the words bypass anything where it was not offered, like for a deletion.
+  const forced = await shop.say('run git push --force origin main', PERMISSION.everything)
+  expect(forced.text).toContain('The user did not allow this.')
+  expect((await shop.say('run git push origin main', PERMISSION.no)).asked?.title).toBe('Push to the server?')
 })
 
 test('what is allowed for this task is not asked again, beside what is still asked in the same line', async () => {
@@ -374,7 +401,7 @@ test('a merge that is always allowed does not let a forced push after it pass', 
   const forced = await shop.say(`run ${line}`, PERMISSION.always)
   expect(forced.asked).toMatchObject({ category: 'data', title: 'Push and overwrite what is on the server?', also: [] })
   // "Always" is not offered for what can lose data, so the words only refuse.
-  expect(labels(forced.asked)).toEqual(['Allow', 'Allow for this task', "Don't allow"])
+  expect(labels(forced.asked)).toEqual(['Allow', "Don't allow"])
   expect(forced.text).toContain(`The user did not allow this. They said: ${PERMISSION.always}`)
   expect((await client.request('allowed.list', {})).map(({ detail }) => detail)).toEqual(['gh pr merge'])
 })
