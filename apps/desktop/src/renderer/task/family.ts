@@ -1,5 +1,6 @@
 import type { ArtifactKind, ChatEvent } from '@vecdo/protocol'
 import type { Member } from '../shell/lead.ts'
+import type { Shown } from './shown.ts'
 import type { Block } from './transcript.ts'
 
 // What the tasks of a main chat did, said and were asked, as lines of the main chat in the order they happened, so that
@@ -17,6 +18,11 @@ export type FamilyEvent =
   | { kind: 'answered'; question: string; answer: string }
   /** A page it showed, like a plan or a design. */
   | { kind: 'artifact'; name: string; artifact: string; artifactKind: ArtifactKind }
+  /**
+   * Pictures and files it showed one after the other in a turn, like screenshots of designs, as the owner chose on
+   * 2026-12-10, with its workspace, where their originals are.
+   */
+  | { kind: 'files'; files: Shown[]; workspaceId: string }
   /** A turn that did not end well. */
   | { kind: 'ended'; how: 'failed' | 'stopped'; text: string }
 
@@ -34,7 +40,10 @@ export function familyLines(member: Member, events: ChatEvent[], order: Readonly
   let started = 0
   /** What the agent wrote since it last did something else: what it said at the end of a turn. */
   let words = ''
-  for (const { at, event } of events) {
+  /** The turn of the last line, when that line has files that the next file of the same turn joins. */
+  let filesOf: string | null = null
+  for (const { at, event, turnId } of events) {
+    const before = lines.length
     switch (event.type) {
       case 'turn.started':
         if (started++ > 0) lines.push({ ...base, at, kind: 'to', text: event.text })
@@ -77,7 +86,17 @@ export function familyLines(member: Member, events: ChatEvent[], order: Readonly
       case 'artifact':
         lines.push({ ...base, at, kind: 'artifact', name: event.name, artifact: event.title, artifactKind: event.kind })
         break
+      case 'file.shown': {
+        const shown = { file: event.file, title: event.title, from: event.from ?? null }
+        const last = lines.at(-1)
+        if (last?.kind === 'files' && filesOf === turnId) last.files.push(shown)
+        else lines.push({ ...base, at, kind: 'files', files: [shown], workspaceId: member.task.workspace.id })
+        filesOf = turnId
+        continue
+      }
     }
+    // Another line, or another turn, starts a new line of files.
+    if (lines.length > before || event.type === 'turn.started') filesOf = null
   }
   return lines
 }

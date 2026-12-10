@@ -1,0 +1,201 @@
+import { useEffect, useReducer, useRef, useState } from 'react'
+import iconFile from '../assets/icon-file-14.svg'
+import { sizeOf } from '../composer/attachments.ts'
+import { bridge } from '../engine.ts'
+import { Icon } from '../parts/parts.tsx'
+import { type Origin, type ViewedFile, Viewer } from '../parts/Viewer.tsx'
+import { kindOfFile } from '../parts/viewer.ts'
+import type { Locator } from './paths.ts'
+import { REVEAL_LABEL, useWhereOf } from './places.tsx'
+import styles from './ShownFiles.module.css'
+import { isPicture, type Shown } from './shown.ts'
+
+/** Reads a file that a chat keeps, like with `attachment.read`. */
+export type Read = (id: string) => Promise<{ mediaType: string; data: string }>
+
+/**
+ * Pictures and files that an agent showed, as the owner chose on 2026-12-10: the pictures in a row, each with what it
+ * shows in two lines at most, and any other file as a card with its name. A click opens them in the viewer, where the
+ * original shows in Finder. A picture is only read when it comes near the screen, so that a long main chat stays light.
+ */
+export function ShownFiles({
+  files,
+  read,
+  locator = null,
+  label,
+}: {
+  files: readonly Shown[]
+  read?: Read | undefined
+  /** Where their originals are: of the task that showed them. */
+  locator?: Locator | null
+  /** Words before them, like "Shown before it asked". */
+  label?: string
+}) {
+  const [viewing, setViewing] = useState<number | null>(null)
+  const originOf = useOrigins(viewing === null ? null : locator, files)
+  if (files.length === 0) return null
+  const view = read ? (shown: Shown) => setViewing(files.indexOf(shown)) : undefined
+  const pictures = files.filter(isPicture)
+  const others = files.filter((one) => !isPicture(one))
+  return (
+    <div className={styles.shown}>
+      {label && <p className={styles.label}>{label}</p>}
+      {pictures.length > 0 && (
+        <div className={styles.row}>
+          {pictures.map((shown) => (
+            <Thumb key={shown.file.id} shown={shown} read={read} onView={view && (() => view(shown))} />
+          ))}
+        </div>
+      )}
+      {others.length > 0 && (
+        <div className={styles.cards}>
+          {others.map((shown) => (
+            <FileCard key={shown.file.id} shown={shown} onView={view && (() => view(shown))} />
+          ))}
+        </div>
+      )}
+      {viewing !== null && read && (
+        <Viewer
+          files={files.map(({ file }) => file)}
+          start={viewing}
+          read={read}
+          originOf={originOf}
+          onClose={() => setViewing(null)}
+        />
+      )}
+    </div>
+  )
+}
+
+/** A picture in a row, with what it shows under it. */
+function Thumb({ shown, read, onView }: { shown: Shown; read?: Read | undefined; onView?: (() => void) | undefined }) {
+  const caption = shown.title || shown.file.name
+  return (
+    <button
+      type="button"
+      className={styles.thumb}
+      title={shown.file.name}
+      aria-label={`View ${caption}`}
+      disabled={!onView}
+      onClick={onView}
+    >
+      <LazyPicture file={shown.file} read={read} className={styles.frame} />
+      <span className={styles.caption}>{caption}</span>
+    </button>
+  )
+}
+
+/** A file that is no picture, like a PDF or a page, as a card with what it is, its name and its size. */
+function FileCard({ shown, onView }: { shown: Shown; onView?: (() => void) | undefined }) {
+  const { file } = shown
+  const kind = kindOfFile(file.mediaType, file.name)
+  const badge =
+    kind === 'pdf'
+      ? 'PDF'
+      : /^text\/html$|\.html?$/i.test(file.mediaType) || /\.html?$/i.test(file.name)
+        ? 'HTML'
+        : null
+  return (
+    <button
+      type="button"
+      className={styles.card}
+      title={shown.title ? `${shown.title}\n${file.name}` : file.name}
+      disabled={!onView}
+      onClick={onView}
+    >
+      <span className={styles.badge}>{badge ?? <Icon src={iconFile} size={14} />}</span>
+      <span className={styles.name}>{file.name}</span>
+      <span className={styles.size}>{sizeOf(file.size)}</span>
+      {onView && <span className={styles.open}>Open</span>}
+    </button>
+  )
+}
+
+/**
+ * A picture that is read only once it comes near the screen, and kept for the other places that show it, like the card
+ * of a question below its line in the main chat.
+ */
+export function LazyPicture({
+  file,
+  read,
+  className,
+}: {
+  file: ViewedFile
+  read?: Read | undefined
+  className?: string | undefined
+}) {
+  const box = useRef<HTMLSpanElement>(null)
+  const [near, setNear] = useState(false)
+  const [picture, setPicture] = useState<string | null>(() => pictures.get(file.id)?.ready ?? null)
+  useEffect(() => {
+    const element = box.current
+    if (!element || near || picture) return
+    const watcher = new IntersectionObserver((seen) => seen.some((one) => one.isIntersecting) && setNear(true), {
+      rootMargin: '240px',
+    })
+    watcher.observe(element)
+    return () => watcher.disconnect()
+  }, [near, picture])
+  useEffect(() => {
+    if (!near || picture || !read) return
+    let gone = false
+    pictureOf(file.id, read).then(
+      (url) => !gone && setPicture(url),
+      () => {}, // it stays empty, its name says what it is
+    )
+    return () => {
+      gone = true
+    }
+  }, [near, picture, read, file.id])
+  return (
+    <span ref={box} className={className}>
+      {picture && <img src={picture} alt="" draggable={false} />}
+    </span>
+  )
+}
+
+/** The pictures read last, so that the same one is not read again for every place that shows it. */
+const pictures = new Map<string, { promise: Promise<string>; ready: string | null }>()
+const MOST_PICTURES = 120
+
+function pictureOf(id: string, read: Read): Promise<string> {
+  const known = pictures.get(id)
+  if (known) return known.promise
+  const entry: { promise: Promise<string>; ready: string | null } = {
+    promise: read(id).then(({ mediaType, data }) => {
+      entry.ready = `data:${mediaType};base64,${data}`
+      return entry.ready
+    }),
+    ready: null,
+  }
+  entry.promise.catch(() => pictures.delete(id))
+  pictures.set(id, entry)
+  for (const oldest of pictures.keys()) {
+    if (pictures.size <= MOST_PICTURES) break
+    pictures.delete(oldest)
+  }
+  return entry.promise
+}
+
+/** Where the originals of the files are, once the viewer is open: for its Show in Finder. */
+export function useOrigins(locator: Locator | null, files: readonly Shown[]): (file: ViewedFile) => Origin | null {
+  const [, heard] = useReducer((count: number) => count + 1, 0)
+  const whereOf = useWhereOf()
+  const paths = files.flatMap(({ from }) => (from ? [from] : []))
+  const key = paths.join('\n')
+  // biome-ignore lint/correctness/useExhaustiveDependencies: the paths are in their key
+  useEffect(() => {
+    if (!locator) return
+    const stops = paths.filter((path) => locator.known(path) === undefined).map((path) => locator.want(path, heard))
+    return () => {
+      for (const stop of stops) stop()
+    }
+  }, [locator, key])
+  return (file) => {
+    const from = files.find((one) => one.file.id === file.id)?.from
+    const original = locator && from ? locator.known(from) : null
+    return original?.kind === 'file' && bridge?.reveal
+      ? { where: whereOf(original.disk), label: REVEAL_LABEL, reveal: () => void bridge?.reveal(original.disk) }
+      : null
+  }
+}

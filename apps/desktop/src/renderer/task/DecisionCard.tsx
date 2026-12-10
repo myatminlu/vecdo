@@ -11,6 +11,7 @@ import { composing } from '../composer/MessageEditor.tsx'
 import { DeciderAdvice } from '../decider/DeciderAnswer.tsx'
 import { bridge } from '../engine.ts'
 import { Button, CheckBox, Icon } from '../parts/parts.tsx'
+import { Viewer } from '../parts/Viewer.tsx'
 import { shortPath } from '../settings/plan.ts'
 import { formatBytes } from '../settings/storage.ts'
 import styles from './DecisionCard.module.css'
@@ -26,6 +27,9 @@ import {
   startingScope,
 } from './decisions.ts'
 import { cardDraft, escapeFolds, focusAfter, forgetCardDraft, keepCardDraft, keptNote } from './fold.ts'
+import type { Locator } from './paths.ts'
+import { LazyPicture, type Read, ShownFiles, useOrigins } from './ShownFiles.tsx'
+import { alsoShown, choicePictures, type Shown } from './shown.ts'
 import { elapsed } from './transcript.ts'
 
 /** The other decisions that wait, which the card goes through one at a time. */
@@ -53,6 +57,9 @@ export function DecisionCard({
   folded = false,
   onFold = () => {},
   onStop = null,
+  shown = [],
+  read,
+  locator = null,
 }: {
   decision: Decision
   /** What the Decider thinks of it, when it is turned on: that it thinks, or its advice. */
@@ -73,6 +80,14 @@ export function DecisionCard({
   onFold?: (folded: boolean) => void
   /** Stops the turn that still runs while the decision waits, from the folded line, which is all there is then. */
   onStop?: (() => void) | null
+  /**
+   * What the turn of the question showed before it asked, like screenshots of designs, as the owner chose on 2026-12-10,
+   * so that the user decides on them in the card, also in the main chat.
+   */
+  shown?: readonly Shown[]
+  read?: Read | undefined
+  /** Where the originals of its pictures are: of the task that asked. */
+  locator?: Locator | null
 }) {
   const look = lookOf(decision)
   const permission = look === 'scoped' || look === 'once'
@@ -116,6 +131,9 @@ export function DecisionCard({
           : scope === PERMISSION.always
             ? scopeNote(decision, scope)
             : null
+
+  // Choices with pictures, which the agent gave with ask_user: each picture on its choice, the rest beside them.
+  const withPictures = look === 'question' && decision.options.some(({ picture }) => picture)
 
   const choose = (label: string) => {
     if (!decision.multiple) return onAnswer(label)
@@ -205,7 +223,21 @@ export function DecisionCard({
         </div>
       )}
 
-      {look === 'question' && decision.options.length > 0 && (
+      {/* A question shows what its turn showed before it asked; a permission does not. */}
+      {look === 'question' &&
+        (withPictures ? (
+          <PictureChoices
+            decision={decision}
+            picked={picked}
+            read={read}
+            locator={locator}
+            onChoose={(label) => choose(label)}
+          />
+        ) : (
+          <ShownFiles files={shown} read={read} locator={locator} label="Shown before it asked" />
+        ))}
+
+      {look === 'question' && decision.options.length > 0 && !withPictures && (
         <div className={styles.choices}>
           {decision.options.map((option) => (
             <Button
@@ -219,6 +251,9 @@ export function DecisionCard({
             </Button>
           ))}
         </div>
+      )}
+      {withPictures && (
+        <ShownFiles files={alsoShown(shown, decision.options)} read={read} locator={locator} label="Also shown" />
       )}
 
       {(permission || look === 'spend' || note || (look === 'question' && picked.length > 0)) && (
@@ -280,6 +315,75 @@ export function DecisionCard({
 
       <OwnAnswer hint={ownAnswerHint(decision)} words={words} onWords={setWords} onAnswer={onAnswer} />
     </Card>
+  )
+}
+
+/**
+ * The choices of a question with their pictures, as the owner chose on 2026-12-10: each picture on its choice, which a
+ * click picks, and a View that opens all of them large, with the original in Finder. A choice without a picture shows
+ * its words only.
+ */
+function PictureChoices({
+  decision,
+  picked,
+  read,
+  locator,
+  onChoose,
+}: {
+  decision: Decision
+  picked: readonly string[]
+  read?: Read | undefined
+  locator: Locator | null
+  onChoose: (label: string) => void
+}) {
+  const pictures = choicePictures(decision.options)
+  const [viewing, setViewing] = useState<number | null>(null)
+  const originOf = useOrigins(viewing === null ? null : locator, pictures)
+  return (
+    <div className={styles.pictureChoices}>
+      {decision.options.map((option) => {
+        const at = pictures.findIndex(({ title }) => title === option.label)
+        const picture = pictures[at]
+        const on = picked.includes(option.label)
+        return (
+          <div key={option.label} className={styles.pictureChoice}>
+            <button
+              type="button"
+              className={on ? styles.pictureChosen : styles.pictureChoose}
+              aria-pressed={decision.multiple ? on : undefined}
+              title={option.description ?? undefined}
+              onClick={() => onChoose(option.label)}
+            >
+              {picture ? (
+                <LazyPicture file={picture.file} read={read} className={styles.pictureFrame} />
+              ) : (
+                <span className={styles.pictureNone} />
+              )}
+              <span className={styles.pictureLabel}>{option.label}</span>
+            </button>
+            {picture && read && (
+              <button
+                type="button"
+                className={styles.pictureView}
+                aria-label={`View ${option.label}`}
+                onClick={() => setViewing(at)}
+              >
+                View
+              </button>
+            )}
+          </div>
+        )
+      })}
+      {viewing !== null && read && (
+        <Viewer
+          files={pictures.map(({ file }) => file)}
+          start={viewing}
+          read={read}
+          originOf={originOf}
+          onClose={() => setViewing(null)}
+        />
+      )}
+    </div>
   )
 }
 

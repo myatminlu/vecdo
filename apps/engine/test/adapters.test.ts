@@ -37,7 +37,7 @@ const fake = (name: string) => [process.execPath, fileURLToPath(new URL(`fakes/$
 
 /** The engine's own tools in the hub, before those of the servers of the user. */
 const OWN_TOOLS = [
-  'search_history sign_in add_skill list_projects list_tasks read_task list_accounts new_task new_tasks show_artifact show_file list_artifacts read_artifact message_task add_project move_to_trash run_outside_guard change_repository switch_branch stop_task',
+  'search_history sign_in add_skill list_projects list_tasks read_task list_accounts new_task new_tasks show_artifact show_file ask_user list_artifacts read_artifact message_task add_project move_to_trash run_outside_guard change_repository switch_branch stop_task',
   'browser_open browser_look browser_click browser_type browser_press browser_scroll browser_history browser_screenshot browser_logs browser_run browser_wait',
 ].join(' ')
 
@@ -1202,3 +1202,45 @@ test('numbers of a context window that are no numbers of tokens are left out', (
     { type: 'turn.finished' },
   ])
 })
+
+test.each(['claude', 'codex', 'antigravity'] as const)(
+  '%s: ask_user of the hub asks with a picture on each choice that has one, and the agent hears the answer',
+  async (family) => {
+    const { account, client, say, workspace } = await setup()
+    const one = await account(family, 'one')
+    // Screenshots of designs that the agent made in its folder.
+    writeFileSync(join(workspace.path, 'sheet.png'), 'a sheet')
+    writeFileSync(join(workspace.path, 'page.png'), 'a page')
+    const question = {
+      question: 'Which form should take the payments?',
+      options: [
+        { label: '1 Sheet (Recommended)', picture: 'sheet.png' },
+        { label: '2 Page', description: 'Two columns on a desktop', picture: join(workspace.path, 'page.png') },
+        { label: '3 In the money tab' },
+      ],
+    }
+    const said = say(one, `hubtool ask_user ${JSON.stringify(question)}`)
+    const asked = await vi.waitFor(
+      async () => {
+        const [waiting] = await client.request('decision.list', { status: 'waiting' })
+        if (!waiting) throw new Error('Nothing asked yet')
+        return waiting
+      },
+      { timeout: 20_000, interval: 50 },
+    )
+    expect(asked).toMatchObject({ category: 'question', title: question.question, multiple: false })
+    const [sheet, page, tab] = asked.options
+    expect(sheet).toMatchObject({ label: '1 Sheet (Recommended)', recommended: true, description: null })
+    expect(sheet?.picture).toMatchObject({ name: 'sheet.png', mediaType: 'image/png', size: 7 })
+    expect(sheet?.picture?.from).toBe(join(workspace.path, 'sheet.png'))
+    expect(page).toMatchObject({ label: '2 Page', description: 'Two columns on a desktop' })
+    expect(page?.picture?.name).toBe('page.png')
+    expect(tab?.picture).toBeUndefined()
+    // A copy that the chat keeps, also when the agent's file is gone.
+    rmSync(join(workspace.path, 'page.png'))
+    const kept = await client.request('attachment.read', { id: page?.picture?.id ?? '' })
+    expect(Buffer.from(kept.data, 'base64').toString()).toBe('a page')
+    await client.request('decision.answer', { id: asked.id, answer: '2 Page' })
+    expect((await said).text).toBe('The user answered: 2 Page')
+  },
+)

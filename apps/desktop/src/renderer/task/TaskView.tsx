@@ -57,6 +57,7 @@ import { familyLines, plansOf, splitsOf, withFamily } from './family.ts'
 import { foldsNow, isFolded, setFolds, settled, useFolds, withFold } from './fold.ts'
 import { Locator } from './paths.ts'
 import { TaskPlaces } from './places.tsx'
+import { shownBefore } from './shown.ts'
 import type { TaskPlace } from './steps.ts'
 import { TasksTool } from './TasksTool.tsx'
 import styles from './TaskView.module.css'
@@ -371,6 +372,23 @@ export function TaskView({
     lastLocator.current = { id, locator: next }
     return next
   }, [task.workspace.id, version])
+  // Where the files of the tasks of a main chat are, each in its own workspace, for Show in Finder of what they showed.
+  const memberLocators = useRef(new Map<string, Locator>())
+  const locatorOf = useCallback(
+    (workspaceId: string) => {
+      if (workspaceId === task.workspace.id) return locator
+      const known = memberLocators.current.get(workspaceId)
+      if (known) return known
+      const made = new Locator((paths) => asking.current.request('workspace.locate', { id: workspaceId, paths }))
+      memberLocators.current.set(workspaceId, made)
+      return made
+    },
+    [locator, task.workspace.id],
+  )
+  // What the turn of the shown question showed before it asked, from the chat that asked it: this one or a task's.
+  const askedIn = decision ? (decision.chatId === chat.id ? events : (memberEvents.get(decision.chatId) ?? null)) : null
+  const showedBefore = useMemo(() => (decision && askedIn ? shownBefore(askedIn, decision) : []), [decision, askedIn])
+  const askedWhere = decision ? (askerOf(decision.id)?.task.workspace.id ?? task.workspace.id) : task.workspace.id
   const readArtifact = useCallback(
     (name: string) => client.request('artifact.read', { projectId: task.workspace.projectId, name }),
     [client, task.workspace.projectId],
@@ -577,6 +595,7 @@ export function TaskView({
                     setShown(order)
                     fold(false)
                   }}
+                  locatorOf={locatorOf}
                   skills={data.skills ?? []}
                   onOpenSkill={onOpenSkill}
                 />
@@ -612,6 +631,9 @@ export function TaskView({
                     onFold={fold}
                     // The Stop of the bar under the open card, which the folded line stands in for.
                     onStop={chat.lastTurn?.status === 'running' ? stop : null}
+                    shown={showedBefore}
+                    read={readAttachment}
+                    locator={locatorOf(askedWhere)}
                   />
                 )}
                 {task.workspace.archivedAt !== null ? (

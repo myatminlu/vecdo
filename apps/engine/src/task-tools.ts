@@ -45,6 +45,8 @@ const MOST_AT_ONCE = 10
 const MOST_ARTIFACT = 2_000_000
 /** The most of an artifact that read_artifact gives at once. */
 const MOST_READ = 200_000
+/** The choices of one question of ask_user, like those of the question tools of the CLIs. */
+const MOST_CHOICES = 10
 /** How a tool takes the artifacts that another task should read. */
 const ARTIFACT_NAMES = {
   type: 'array',
@@ -155,6 +157,35 @@ const DEFINED: (Omit<Tool, 'description'> & { name: keyof typeof TASK_TOOLS })[]
         title: words('What it shows, like "The new login page, after the fix"'),
       },
       required: ['path'],
+    },
+    annotations: READS,
+  },
+  {
+    name: 'ask_user',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        question: words('The question, like "Which form should take the payments?"'),
+        options: {
+          type: 'array',
+          minItems: 2,
+          maxItems: MOST_CHOICES,
+          description: 'The choices, with "(Recommended)" after the label of the one you recommend',
+          items: {
+            type: 'object',
+            properties: {
+              label: words('The choice in a few words, like "1 Sheet (Recommended)"'),
+              description: words('What it means, in a sentence, when the label does not say it'),
+              picture: words(
+                'A picture of it that you made, like a screenshot of the design: its whole path or its path in the folder of this task',
+              ),
+            },
+            required: ['label'],
+          },
+        },
+        multiple: { type: 'boolean', description: 'The user may pick more than one' },
+      },
+      required: ['question', 'options'],
     },
     annotations: READS,
   },
@@ -386,6 +417,8 @@ export class TaskTools {
         return this.#showArtifact(caller, text('title'), text('name'), args.html, args.markdown)
       case 'show_file':
         return this.#showFile(caller, text('path'), text('title'))
+      case 'ask_user':
+        return this.#askUser(caller, text('question'), args.options, args.multiple === true)
       case 'list_artifacts':
         return this.#listArtifacts(caller, text('project'))
       case 'read_artifact':
@@ -790,6 +823,60 @@ export class TaskTools {
     // Where the agent's file is, the original, for Show in Finder.
     this.#store.append(caller.turn, { type: 'file.shown', file, title: title.slice(0, 200) || null, from })
     return `The user sees ${file.name} in the chat now.`
+  }
+
+  /**
+   * A question with a picture on each choice that has one, as the owner chose on 2026-12-10, so that the user sees
+   * what they choose, also in the main chat of the task. The pictures are kept with the chat, like those of show_file.
+   * The user may also answer in their own words.
+   */
+  async #askUser(caller: Caller, question: string, given: unknown, multiple: boolean): Promise<string> {
+    if (!question) throw new Refused('Give the question.')
+    const listed = Array.isArray(given) ? given : []
+    const choices = listed.flatMap((option) => {
+      if (typeof option !== 'object' || option === null) return []
+      const { label, description, picture } = option as Record<string, unknown>
+      const name = typeof label === 'string' ? label.trim() : ''
+      if (!name) return []
+      return [
+        {
+          label: name.slice(0, 200),
+          description: typeof description === 'string' && description.trim() ? description.trim().slice(0, 500) : null,
+          picture: typeof picture === 'string' ? picture.trim() : '',
+        },
+      ]
+    })
+    if (choices.length < 2) throw new Refused('Give at least two options, each with a label.')
+    if (choices.length > MOST_CHOICES) throw new Refused(`At most ${MOST_CHOICES} options.`)
+    if (new Set(choices.map(({ label }) => label)).size !== choices.length) {
+      throw new Refused('Give each option a label of its own.')
+    }
+    const { path: folder } = this.#store.getWorkspace(this.#store.getChat(caller.turn.chatId).workspaceId)
+    // Copies that the chat keeps, like what show_file shows. A file that is no picture or cannot be kept refuses the
+    // whole question, and the copies made before it go.
+    const kept: string[] = []
+    const options = choices.map(({ label, description, picture }) => {
+      if (!picture) return { label, description }
+      try {
+        const from = resolve(folder, picture)
+        const { path: _copy, ...file } = this.#attachments.keepFile(from)
+        kept.push(file.id)
+        if (!file.mediaType.startsWith('image/')) {
+          throw new Refused(`${file.name} of "${label}" is no picture. Show other files with show_file.`)
+        }
+        return { label, description, picture: { ...file, from } }
+      } catch (error) {
+        this.#attachments.forget(kept)
+        throw error
+      }
+    })
+    const answer = await this.#decisions.ask(caller.turn, {
+      title: question.slice(0, 500),
+      detail: null,
+      options,
+      multiple,
+    })
+    return `The user answered: ${answer}`
   }
 
   /** The folder of a project or of a task on another branch, after the user has read what that does. */

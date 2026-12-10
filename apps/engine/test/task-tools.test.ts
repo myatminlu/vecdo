@@ -1,6 +1,6 @@
 import { execFileSync } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
-import { existsSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { basename, dirname, join, sep } from 'node:path'
 import { type ChatEvent, FULL_ACCESS, PERMISSION } from '@vecdo/protocol'
 import { expect, onTestFinished, test, vi } from 'vitest'
@@ -24,8 +24,9 @@ import {
 /** An engine with the echo agent, which uses a tool of the hub with "tool <name> <arguments>". */
 async function setup() {
   const echo = echoAdapter({ delayMs: 0 })
+  const dataDir = join(temporaryFolder(), 'data')
   const engine = await startEngine(
-    join(temporaryFolder(), 'data'),
+    dataDir,
     { echo, claude: echo, codex: echo, antigravity: echo },
     { secrets: memorySecrets(), guard: (command: string[]) => command },
   )
@@ -65,7 +66,7 @@ async function setup() {
     await client.request('decision.answer', { id: asked.id, answer })
     return asked
   }
-  return { client, accountId, project, task, answerIn }
+  return { client, accountId, project, task, answerIn, dataDir }
 }
 
 const tool = (name: string, args: object = {}) => `tool ${name} ${JSON.stringify(args)}`
@@ -230,6 +231,33 @@ test('an agent shows a file it made in the chat, like a screenshot of the app it
     data: png.toString('base64'),
   })
   expect(await here.say(tool('show_file', { path: 'gone.mp4' }))).toContain('No file')
+})
+
+test('ask_user refuses what it cannot show, keeps nothing then, and the user may answer in their own words', async () => {
+  const { task, dataDir } = await setup()
+  const here = await task('Payment form')
+  writeFileSync(join(here.workspace.path, 'sheet.png'), 'a sheet')
+  writeFileSync(join(here.workspace.path, 'notes.pdf'), 'a pdf')
+  const kept = () => (existsSync(join(dataDir, 'attachments')) ? readdirSync(join(dataDir, 'attachments')).length : 0)
+  const ask = (options: object[]) => tool('ask_user', { question: 'Which form?', options })
+  expect(await here.say(ask([{ label: 'Sheet', picture: 'sheet.png' }]))).toContain('at least two options')
+  expect(await here.say(ask([{ label: 'Sheet' }, { label: 'Sheet' }]))).toContain('a label of its own')
+  const before = kept()
+  expect(
+    await here.say(
+      ask([
+        { label: 'Sheet', picture: 'sheet.png' },
+        { label: 'Notes', picture: 'notes.pdf' },
+      ]),
+    ),
+  ).toContain('notes.pdf of "Notes" is no picture')
+  // The copy of the picture before it went with the refusal.
+  expect(kept()).toBe(before)
+  expect(await here.say(ask([{ label: 'Sheet', picture: 'gone.png' }, { label: 'Page' }]))).toContain('No file')
+  expect(kept()).toBe(before)
+  expect(await here.say(ask([{ label: 'Sheet', picture: 'sheet.png' }, { label: 'Page' }]), 'Neither, a dialog')).toBe(
+    'The user answered: Neither, a dialog',
+  )
 })
 
 test('agents hand context over as artifacts, and a fresh chat goes on where this task is', async () => {

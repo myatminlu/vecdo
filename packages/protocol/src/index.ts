@@ -362,6 +362,12 @@ export const DecisionOption = z.object({
   description: z.string().nullable(),
   /** What the agent recommends, or what the engine suggests, like "Always" after the user has allowed it a few times. */
   recommended: z.boolean().optional(),
+  /**
+   * A picture of this choice, like a screenshot of a design, which the agent gave with ask_user of the hub. It is kept
+   * with the files of the chat, which clients read with attachment.read. `from`: the whole path of the agent's file,
+   * the original, which `workspace.locate` finds for Show in Finder.
+   */
+  picture: Attachment.extend({ from: z.string().optional() }).optional(),
 })
 export type DecisionOption = z.infer<typeof DecisionOption>
 

@@ -48,6 +48,8 @@ export const TASK_TOOLS = {
     'Moves files and folders of this computer to the Trash, from where the user can put them back: give their whole paths and why they can go. Vecdo measures each and asks the user with the list and the sizes, every time. Use it instead of rm or trash for what is outside your own folder, after the user chose what goes. It refuses the system, the folders of the user as a whole, like Documents, logins and keys, and the data and projects of Vecdo.',
   show_file:
     'Shows the user a file that you made in the chat, where they can look at it, play it or open it: a screenshot of the app you tested, a short video of it, a PDF, audio or a document. Give its path, absolute or in the folder of this task, and what it is. Vecdo keeps a copy with the chat, at most 50 MB.',
+  ask_user:
+    'Asks the user a question whose choices you show as pictures, like screenshots or mock-ups of screens or designs that you made as files: give each option its picture, which the user sees on its choice, also in the main chat of this task. Use it instead of your question tool when the options are pictures. Give 2 to 4 options and put "(Recommended)" after the label of the one you recommend. The user may also answer in their own words. It waits for the answer and gives it.',
   list_artifacts:
     'Lists the artifacts of a project, the pages that its agents showed, newest first: their names, titles, which task showed them and when. Look here for context that other agents left, like a plan or a handoff. Without a project, the one of this task.',
   read_artifact:
@@ -114,7 +116,7 @@ Understand from what the user means, not from single words, whether they want to
 
 With the skill show-ui-first, also draw anything people will see on a screen this way before you build or change it, as the skill says, unless the user said to just build it, or the change is as small as one colour or one word.
 
-When you ask the user how something should look or work on a screen, show the options on such a page first, so that they can see what they choose, and keep the numbers the same in your question.`
+When you ask the user how something should look or work on a screen, show the options on such a page first, so that they can see what they choose, and keep the numbers the same in your question. When the options are pictures that you made as files instead, like screenshots of each design, ask with ask_user of ${HUB} and give each option its picture, so that the user sees each picture on its choice.`
 
 /**
  * Checking one's own work, like the owner sees Claude do in Conductor, as they asked on 2026-12-08: without being told,
@@ -854,7 +856,11 @@ The topic is approach for how to build something, priority for what comes first,
 
 /** What the Decider is asked: the question, and what it needs to find the rest itself. */
 export function deciderRequest(
-  question: { title: string; detail: string | null; options: { label: string; description: string | null }[] },
+  question: {
+    title: string
+    detail: string | null
+    options: { label: string; description: string | null; picture?: { name: string; from?: string } }[]
+  },
   multiple: boolean,
   asked: string,
   before: string,
@@ -863,13 +869,17 @@ export function deciderRequest(
   merges = false,
 ): string {
   const options = question.options.map(
-    ({ label, description }, n) => `${n + 1}. ${label}${description ? ` — ${description}` : ''}`,
+    ({ label, description, picture }, n) =>
+      `${n + 1}. ${label}${description ? ` — ${description}` : ''}${picture ? ` (its picture: ${picture.from ?? picture.name})` : ''}`,
   )
+  const pictures = question.options.some(({ picture }) => picture)
   return [
     `The agent asked the user:\n${question.title}${question.detail ? `\n${question.detail}` : ''}`,
     options.length > 0
       ? `Its options${multiple ? ', of which several can be chosen' : ''}:\n${options.join('\n')}`
       : 'It gave no options.',
+    pictures &&
+      'The user sees each option with its picture. Look at the pictures with your tools when what they show matters for the answer.',
     `What the user asked for in this turn:\n${asked}`,
     before && `What the agent did in this turn before it asked:\n${before}`,
     taught(lessons),
