@@ -304,6 +304,8 @@ export class TaskSecrets {
     writeWhole(folder, name, value)
     const note = secret.note.replace(/\s+/g, ' ').trim().slice(0, NOTE_LENGTH)
     const was = index.has(name)
+    // Last among the names, so that the list has it last also when another was kept in the same millisecond.
+    index.delete(name)
     index.set(name, { note, by: secret.by, at: Date.now() })
     try {
       this.#write(folder, index)

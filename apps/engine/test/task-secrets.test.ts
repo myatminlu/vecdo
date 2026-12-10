@@ -61,6 +61,22 @@ test('the same value keeps its name, another one gets a number, and save_secret 
   expect(secrets.list(chat).map(({ name }) => name)).toEqual(['password-2', 'password'])
 })
 
+test('the list is in the order in which they were kept, also within one millisecond', () => {
+  const { secrets, chat } = setup()
+  const now = vi.spyOn(Date, 'now').mockReturnValue(1_800_000_000_000)
+  try {
+    for (const name of ['first', 'second', 'third'])
+      secrets.keep(chat, { name, value: `${name}-1111`, note: '', by: 'agent' })
+    expect(secrets.list(chat).map(({ name }) => name)).toEqual(['first', 'second', 'third'])
+    // One that is replaced is the newest again, and another store reads the same order from the file.
+    secrets.keep(chat, { name: 'first', value: 'again-2222', note: '', by: 'user' }, { replace: true })
+    expect(secrets.list(chat).map(({ name }) => name)).toEqual(['second', 'third', 'first'])
+    expect(new TaskSecrets(secrets.root).list(chat).map(({ name }) => name)).toEqual(['second', 'third', 'first'])
+  } finally {
+    now.mockRestore()
+  }
+})
+
 test('never a sign-in of Claude, ChatGPT or Google, nor an empty or a huge value', () => {
   const { secrets, chat } = setup()
   const keep = (value: string) => () => secrets.keep(chat, { name: 'x', value, note: '', by: 'user' })
