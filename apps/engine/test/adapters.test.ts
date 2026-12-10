@@ -14,8 +14,8 @@ import {
   type TurnEvent,
 } from '@vecdo/protocol'
 import { expect, onTestFinished, test, vi } from 'vitest'
-import { AntigravityAdapter, AntigravityParser } from '../src/adapters/antigravity.ts'
 import type { TurnInput } from '../src/adapter.ts'
+import { AntigravityAdapter, AntigravityParser } from '../src/adapters/antigravity.ts'
 import { ClaudeAdapter, claudeInfo, claudeParser, KEYCHAIN_CLOSED } from '../src/adapters/claude.ts'
 import { CodexAdapter, codexParser } from '../src/adapters/codex.ts'
 import { echoAdapter } from '../src/adapters/echo.ts'
