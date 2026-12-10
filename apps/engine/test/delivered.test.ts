@@ -307,7 +307,7 @@ test('a file that the turn showed and that has not changed since is not kept twi
   const { folder, attachments, items } = alone(events)
   const report = join(folder, 'report.pdf')
   writeFileSync(report, 'the report')
-  const { path: _path, ...kept } = attachments.keepFile(report)
+  const { path: _path, ...kept } = await attachments.keepFile(report)
   events.push(
     { type: 'tool.started', id: 'a', kind: 'other', title: 'show_file' },
     { type: 'file.shown', file: kept, title: 'A report', from: report },
@@ -331,7 +331,7 @@ test('a file that an earlier turn of the chat kept and that has not changed sinc
   )
   const report = join(folder, 'report.pdf')
   writeFileSync(report, 'the report')
-  const { path: _path, ...kept } = attachments.keepFile(report)
+  const { path: _path, ...kept } = await attachments.keepFile(report)
   earlier.push({ type: 'file.shown', file: kept, title: 'Shown in a turn before', from: report })
   // The words of now, not those of the turn before.
   expect(await items()).toEqual([{ kind: 'file', file: kept, from: report, title: 'The report' }])
@@ -343,8 +343,8 @@ test('a file larger than a chat keeps only shows in Finder, and one that may not
   // A file of 50 MB and one byte, with nothing in it.
   writeFileSync(join(folder, 'demo.mov'), '')
   truncateSync(join(folder, 'demo.mov'), SHOWN_BYTES + 1)
-  const keep = attachments.keepFileLater.bind(attachments)
-  attachments.keepFileLater = async (path: string) => {
+  const keep = attachments.keepFile.bind(attachments)
+  attachments.keepFile = async (path: string) => {
     if (basename(path) === 'key.json') throw new RequestError('invalid', 'Vecdo does not show key.json')
     return keep(path)
   }
@@ -462,7 +462,7 @@ test('when nothing that the agent named is there, what the turn showed is listed
   const { folder, attachments, items, stored } = alone([])
   const shot = join(folder, 'shot.png')
   writeFileSync(shot, 'a picture')
-  const { path: _path, ...kept } = attachments.keepFile(shot)
+  const { path: _path, ...kept } = await attachments.keepFile(shot)
   const events: TurnEvent[] = [
     { type: 'file.shown', file: kept, title: null, from: shot },
     says(status({ title: 'ဖိုင်များ', items: ['gone.pdf'] })),

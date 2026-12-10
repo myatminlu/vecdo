@@ -18,7 +18,7 @@ import { homedir } from 'node:os'
 import { basename, dirname, extname, isAbsolute, join, posix, relative, resolve, sep } from 'node:path'
 import { inflateRawSync } from 'node:zlib'
 import { type FoundSkill, RequestError, type SkillOrigin, type SkillSource } from '@vecdo/protocol'
-import { copyAsAgent, copyFolder } from './as-agent.ts'
+import { copyAsAgent, copyFolder, readFileItself } from './as-agent.ts'
 import type { Guard } from './guard.ts'
 import { frontMatter } from './skills.ts'
 import type { Store } from './store.ts'
@@ -110,6 +110,34 @@ export class SkillInstaller {
     return this.#user
   }
 
+  /**
+   * A copy of a folder that an agent named, made in the data guard before anything of it is read (see as-agent.ts): what
+   * the agent itself may not read is not in it, nor its links, and what the user says yes to afterwards is this copy,
+   * whatever the agent does with its folder meanwhile. Gives the folder of the copy, which `unstage` removes.
+   */
+  async stage(id: string, folder: string): Promise<string> {
+    const root = join(this.#staging, basename(id))
+    mkdirSync(root, { recursive: true, mode: 0o700 })
+    const copy = join(root, 'skill')
+    const how = await copyAsAgent(this.#guard, 'folder', folder, copy, root)
+    if (how === 'copied') return copy
+    this.unstage(id)
+    throw new RequestError(
+      how === 'missing' ? 'not_found' : 'invalid',
+      how === 'missing'
+        ? `There is no folder ${folder}`
+        : how === 'closed'
+          ? `The skill in ${folder} could not be copied: agents may not read all of it`
+          : `The skill in ${folder} could not be copied`,
+    )
+  }
+
+  /** Removes the copy that `stage` made, and what was looked at of it. */
+  unstage(id: string): void {
+    this.#looked.delete(id)
+    rmSync(join(this.#staging, basename(id)), { recursive: true, force: true, maxRetries: 3 })
+  }
+
   /** Looks for skills in a repository, a folder or a file. The same `id` gives what was found before. */
   async look(
     id: string,
@@ -129,7 +157,7 @@ export class SkillInstaller {
     const into = this.folderFor(projectId)
     const skills = [...looked.folders].map(([name, folder]) => {
       const path = join(looked.root, folder)
-      const text = readFileSync(join(path, 'SKILL.md'), 'utf8')
+      const text = readFileItself(join(path, 'SKILL.md'), { links: true }) ?? ''
       return {
         ...{ name, description: frontMatter(text).description, folder, files: countFiles(path) },
         ...{
@@ -143,10 +171,9 @@ export class SkillInstaller {
 
   /**
    * Adds skills that `look` found. A folder of the user is linked unless `copy`; the others are copied. Those of a
-   * repository are noted in the list of `npx skills` when they are for every project. Gives their folders. `byAgent`: the
-   * folder was named by an agent, so it is copied as the agent could read it itself, in the data guard (as-agent.ts).
+   * repository are noted in the list of `npx skills` when they are for every project. Gives their folders.
    */
-  async add(id: string, names: string[], projectId?: string, copy = false, byAgent = false): Promise<string[]> {
+  async add(id: string, names: string[], projectId?: string, copy = false): Promise<string[]> {
     const looked = this.#looked.get(id)
     if (!looked) throw new RequestError('not_found', 'Look for the skills again: Vecdo was started again meanwhile')
     const into = this.folderFor(projectId)
@@ -166,13 +193,8 @@ export class SkillInstaller {
         }
         throw new RequestError('invalid', `There is a skill "${name}" already in ${shortHome(into)}`)
       }
-      if (byAgent) {
-        if (!copyAsAgent(this.#guard, 'folder', source, target, into)) {
-          rmSync(target, { recursive: true, force: true })
-          throw new RequestError('invalid', `The skill "${name}" could not be copied: agents may not read all of it`)
-        }
-      } else if (looked.kind === 'folder' && !copy) symlinkSync(source, target, 'dir')
-      else copyFolder(source, target)
+      if (looked.kind === 'folder' && !copy) symlinkSync(source, target, 'dir')
+      else await copyFolder(source, target)
       this.#store.noteSkillOrigin(target, { kind: looked.kind, from: looked.from, addedAt: Date.now() })
       if (looked.git && !projectId)
         await this.#note(installName(name), looked.git, folder, await treeHash(looked.root, folder))
@@ -232,7 +254,7 @@ export class SkillInstaller {
       if (!existsSync(join(clone.root, folder, 'SKILL.md')))
         throw new RequestError('not_found', `The repository has no skill at ${entry.skillPath} any more`)
       const fresh = `${path}.new-${process.pid}`
-      copyFolder(join(clone.root, folder), fresh)
+      await copyFolder(join(clone.root, folder), fresh)
       rmSync(path, { recursive: true, force: true, maxRetries: 3 })
       renameSync(fresh, path)
       await this.#note(basename(path), { ...entryGit(entry), commit: clone.git?.commit ?? '' }, folder, hash)
@@ -419,7 +441,8 @@ export function skillFolders(root: string): Map<string, string> {
   const found = new Map<string, string>()
   const walk = (folder: string, depth: number) => {
     if (existsSync(join(folder, 'SKILL.md'))) {
-      const name = frontMatter(readFileSync(join(folder, 'SKILL.md'), 'utf8')).name || basename(folder)
+      // Never from a pipe, which would hold the engine up for good.
+      const name = frontMatter(readFileItself(join(folder, 'SKILL.md'), { links: true }) ?? '').name || basename(folder)
       // With "/" on every system, like git and the list of `npx skills` write a folder of a repository.
       if (!found.has(name)) found.set(name, relative(root, folder).split(sep).join('/') || '.')
       return

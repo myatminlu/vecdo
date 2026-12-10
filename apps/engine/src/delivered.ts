@@ -155,7 +155,7 @@ export class Delivery {
     }
     if (size > SHOWN_BYTES || size > room) return { kind: 'large', name: basename(disk), size, from: disk, title }
     try {
-      const { path: _copy, ...file } = await this.#attachments.keepFileLater(disk)
+      const { path: _copy, ...file } = await this.#attachments.keepFile(disk)
       return { kind: 'file', file, from: disk, title }
     } catch {
       return { kind: 'missing', named: written, title }

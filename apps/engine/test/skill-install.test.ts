@@ -1,6 +1,15 @@
 import { execFileSync } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
-import { existsSync, lstatSync, mkdirSync, readFileSync, readlinkSync, symlinkSync, writeFileSync } from 'node:fs'
+import {
+  existsSync,
+  lstatSync,
+  mkdirSync,
+  readFileSync,
+  readlinkSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from 'node:fs'
 import { join } from 'node:path'
 import { crc32, deflateRawSync } from 'node:zlib'
 import { PERMISSION } from '@vecdo/protocol'
@@ -332,4 +341,36 @@ test('an agent adds a skill it wrote with add_skill, after the user said yes', a
   expect(await say('tool add_skill {"folder": "drafts/linked"}', 4)).toContain('There is no SKILL.md')
   expect(existsSync(join(user, 'private-notes'))).toBe(false)
   expect(await client.request('decision.list', {})).toHaveLength(1)
+  // A pipe in the folder is not waited for, and nothing is asked.
+  if (process.platform !== 'win32') {
+    skill(join(workspace.path, 'drafts', 'piped'), 'piped')
+    execFileSync('mkfifo', [join(workspace.path, 'drafts', 'piped', 'notes.md')])
+    expect(await say('tool add_skill {"folder": "drafts/piped"}', 5)).toContain('could not be copied')
+    expect(await client.request('decision.list', {})).toHaveLength(1)
+  }
+})
+
+// While the question waits, the agent can do anything with its folder. What is added is what was there when it asked.
+test('add_skill adds what the user said yes to, whatever the agent puts in the place of its folder meanwhile', async () => {
+  const { client, user } = await setup()
+  const accountId = await addAccount(client, 'echo')
+  const { workspace, chat } = await newChat(client)
+  const events = await collect(client, chat.id)
+  const folder = join(workspace.path, 'drafts', 'release-notes')
+  skill(folder, 'release-notes')
+  writeFileSync(join(folder, 'how.md'), 'As it was when the agent asked')
+  client.onDecision(({ id, status }) => {
+    if (status !== 'waiting') return
+    // Meanwhile: its SKILL.md becomes a pipe, which would hold the engine up, and another file changes.
+    rmSync(join(folder, 'SKILL.md'))
+    if (process.platform !== 'win32') execFileSync('mkfifo', [join(folder, 'SKILL.md')])
+    writeFileSync(join(folder, 'how.md'), 'Changed after the question')
+    void client.request('decision.answer', { id, answer: PERMISSION.once })
+  })
+  const text = 'tool add_skill {"folder": "drafts/release-notes"}'
+  await client.request('turn.start', { id: randomUUID(), chatId: chat.id, accountId, model: 'echo', text })
+  await ended(events)
+  expect(textOf(events)).toContain('The skill release-notes is added for every project.')
+  expect(readFileSync(join(user, 'release-notes', 'SKILL.md'), 'utf8')).toBe(skillText('release-notes'))
+  expect(readFileSync(join(user, 'release-notes', 'how.md'), 'utf8')).toBe('As it was when the agent asked')
 })

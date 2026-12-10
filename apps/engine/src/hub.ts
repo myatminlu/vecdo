@@ -1,6 +1,5 @@
 import { randomBytes, randomUUID } from 'node:crypto'
 import { once } from 'node:events'
-import { lstatSync, readFileSync } from 'node:fs'
 import { createServer, type Server as HttpServer, type IncomingMessage, type ServerResponse } from 'node:http'
 import type { AddressInfo } from 'node:net'
 import { join, resolve } from 'node:path'
@@ -8,6 +7,7 @@ import { localhostHostValidation, toNodeHandler } from '@modelcontextprotocol/no
 import { type CallToolResult, createMcpHandler, Server, type Tool } from '@modelcontextprotocol/server'
 import { type Account, AGENT_NAMES, isLocalPage, type Turn } from '@vecdo/protocol'
 import type { DirectServer } from './adapter.ts'
+import { isElsewhere, readFileItself } from './as-agent.ts'
 import type { BrowserTools } from './browser.ts'
 import type { Decisions } from './decisions.ts'
 import {
@@ -404,33 +404,44 @@ export class Hub {
   async #addSkill({ turn }: Caller, installer: SkillInstaller, folder: string): Promise<CallToolResult> {
     const { workspaceId } = this.#store.getChat(turn.chatId)
     const workspace = this.#store.getWorkspace(workspaceId).path
+    const inWorkspace = failure(`Give the folder of the skill in your workspace, ${workspace}`)
+    // Before anything looks at it: a path of another computer would sign the user in to that server.
+    if (isElsewhere(folder)) return inWorkspace
     const path = resolve(workspace, folder || '.')
     // Where the folder really is: a link in the workspace must not lead out of it, like to the folder of another
     // account, because the engine reads and copies outside the data guard.
     const [real, own] = [realOrNull(path), realOrNull(workspace)]
-    if (!real || !own || !isInside(own, real))
-      return failure(`Give the folder of the skill in your workspace, ${workspace}`)
-    // A file that the agent wrote itself, not a link to one elsewhere.
-    if (!lstatSync(join(real, 'SKILL.md'), { throwIfNoEntry: false })?.isFile())
-      return failure(`There is no SKILL.md in ${path}`)
-    const { name, description } = frontMatter(readFileSync(join(real, 'SKILL.md'), 'utf8'))
-    if (!name || !description)
-      return failure('Its SKILL.md needs a name and a description of when to use it, in the front matter at its top')
-    const permission = await this.#decisions.allowTool(
-      turn,
-      `Add the skill ${name} for every project`,
-      `${description}\n\nFrom ${path}, into ~/.agents/skills, where every agent of every account reads it.`,
-    )
-    if (!permission.allowed) return failure(permission.message)
+    if (!real || !own || !isInside(own, real)) return inWorkspace
+    // A copy made in the guard, as the agent could read the folder itself: only that is read, shown to the user and
+    // added, whatever the agent does with its folder while the question waits, like a link or a pipe in its place.
     const id = randomUUID()
-    // After the answer, which may take long, the folder is where it was: copied as the agent could read it itself.
-    if (realOrNull(path) !== real) return failure(`The folder ${path} is no longer where it was. Add it again.`)
-    await installer.look(id, { folder: real })
-    const [added] = await installer.add(id, [name], undefined, true, true)
-    if (added) installer.noteWritten(added, 'an agent in Vecdo')
-    return text(
-      `The skill ${name} is added for every project. Every agent of every account has it from its next message.`,
-    )
+    let staged: string
+    try {
+      staged = await installer.stage(id, real)
+    } catch (error) {
+      return failure(error instanceof Error ? error.message : String(error))
+    }
+    try {
+      const written = readFileItself(join(staged, 'SKILL.md'))
+      if (written === null) return failure(`There is no SKILL.md in ${path}`)
+      const { name, description } = frontMatter(written)
+      if (!name || !description)
+        return failure('Its SKILL.md needs a name and a description of when to use it, in the front matter at its top')
+      const permission = await this.#decisions.allowTool(
+        turn,
+        `Add the skill ${name} for every project`,
+        `${description}\n\nFrom ${path}, into ~/.agents/skills, where every agent of every account reads it.`,
+      )
+      if (!permission.allowed) return failure(permission.message)
+      await installer.look(id, { folder: staged })
+      const [added] = await installer.add(id, [name], undefined, true)
+      if (added) installer.noteWritten(added, 'an agent in Vecdo')
+      return text(
+        `The skill ${name} is added for every project. Every agent of every account has it from its next message.`,
+      )
+    } finally {
+      installer.unstage(id)
+    }
   }
 
   /** After a sign-in: the CLI that works connects again, or else the task goes on by itself after this answer. */

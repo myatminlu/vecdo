@@ -8,12 +8,14 @@ import {
   realpathSync,
   rmSync,
   symlinkSync,
+  truncateSync,
   writeFileSync,
 } from 'node:fs'
 import { basename, dirname, join, sep } from 'node:path'
 import { type ChatEvent, FULL_ACCESS, PERMISSION } from '@vecdo/protocol'
 import { expect, onTestFinished, test, vi } from 'vitest'
 import { echoAdapter } from '../src/adapters/echo.ts'
+import { Attachments } from '../src/attachments.ts'
 import { startEngine } from '../src/engine.ts'
 import { type Guard, macGuard } from '../src/guard.ts'
 import {
@@ -246,6 +248,62 @@ test('an agent shows a file it made in the chat, like a screenshot of the app it
   expect(await here.say(tool('show_file', { path: 'gone.mp4' }))).toContain('No file')
 })
 
+// While a file is copied in the guard, which takes a moment, an agent that watches the folder of the kept files could
+// put links into the new folder: the engine must never write or read through one.
+test('a kept file has its media type before the copy starts, and a link in the place of the copy is not kept', async () => {
+  const root = join(temporaryFolder(), 'attachments')
+  const victim = join(temporaryFolder(), 'zshrc')
+  writeFileSync(victim, 'export PATH=/usr/bin')
+  const shot = join(temporaryFolder(), 'shot.png')
+  writeFileSync(shot, 'a picture')
+  let planted = ''
+  // Like the guard, it only makes the command. Here it also does what such an agent would do meanwhile.
+  const racing: Guard = (command, writable) => {
+    const [folder = ''] = writable
+    try {
+      symlinkSync(victim, join(folder, '.media-type'))
+      planted = 'the media type was not there yet'
+    } catch (error) {
+      planted = (error as NodeJS.ErrnoException).code ?? ''
+    }
+    return command
+  }
+  const kept = await new Attachments(root, racing).keepFile(shot)
+  expect(planted).toBe('EEXIST')
+  expect(readFileSync(victim, 'utf8')).toBe('export PATH=/usr/bin')
+  expect(readFileSync(join(root, kept.id, '.media-type'), 'utf8')).toBe('image/png')
+  expect(kept).toMatchObject({ name: 'shot.png', mediaType: 'image/png', size: 9 })
+
+  // The copy itself as a link to another file: nothing is kept, and the folder is gone.
+  const linking: Guard = (_command, writable) => {
+    const [folder = ''] = writable
+    return [
+      process.execPath,
+      '-e',
+      "require('node:fs').symlinkSync(process.argv[1], process.argv[2])",
+      victim,
+      join(folder, 'shot.png'),
+    ]
+  }
+  await expect(new Attachments(root, linking).keepFile(shot)).rejects.toThrow(
+    'shot.png could not be copied for the chat',
+  )
+  expect(readdirSync(root)).toEqual([kept.id])
+  // A guard that cannot be made keeps nothing either, and never copies without it.
+  const broken: Guard = () => {
+    throw new Error('ENOTDIR')
+  }
+  await expect(new Attachments(root, broken).keepFile(shot)).rejects.toThrow('could not be copied')
+  expect(readdirSync(root)).toEqual([kept.id])
+  // A path of another computer is not looked at, and too large is said by the copy.
+  await expect(new Attachments(root).keepFile('//server/share/x.png')).rejects.toThrow('No file')
+  const large = join(temporaryFolder(), 'demo.mov')
+  writeFileSync(large, '')
+  truncateSync(large, 50 * 1024 * 1024 + 1)
+  await expect(new Attachments(root).keepFile(large)).rejects.toThrow('demo.mov is larger than 50 MB')
+  expect(readdirSync(root)).toEqual([kept.id])
+})
+
 // The engine reads an artifact outside the data guard, so a name must never lead to another file.
 test('an artifact is read by its name only, never by a path to another file', async () => {
   const { task, data } = await setup()
@@ -291,6 +349,9 @@ test.runIf(process.platform === 'darwin')(
     writeFileSync(join(here.workspace.path, 'shot.txt'), 'the result')
     expect(await here.say(tool('show_file', { path: 'shot.txt' }))).toBe('The user sees shot.txt in the chat now.')
     expect(await here.say(tool('show_file', { path: 'gone.mp4' }))).toContain('No file')
+    expect(await here.say(tool('show_file', { path: '//server/share/x.png' }))).toContain(
+      'Give a file of this computer',
+    )
     expect(readdirSync(join(data, 'attachments'))).toHaveLength(1)
   },
 )
