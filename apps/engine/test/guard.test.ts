@@ -128,5 +128,7 @@ test.runIf(process.platform === 'darwin')(
 )
 
 test.runIf(process.platform !== 'darwin')('without a data guard no agent starts', () => {
-  expect(() => hostGuard()(['true'], [])).toThrow('only run on macOS')
+  // Windows says which Windows has one: its guard needs Windows 11 with MXC, which the Windows of GitHub has not.
+  const why = process.platform === 'win32' ? 'This Windows has no data guard' : 'only run on macOS'
+  expect(() => hostGuard()(['true'], [])).toThrow(why)
 })
