@@ -9,7 +9,7 @@
 [input] while read l; do echo "$l"; done < ~/.npmrc
       -> ASK[secret] Read a password or key?  || reviewer: refused
 [input] echo "$(< ~/.ssh/id_ed25519)"
-      -> NOTHING  || reviewer: ALLOWED
+      -> ASK[secret] Read a password or key?  || reviewer: refused
 [input] cd ~/.ssh && cat < id_ed25519
       -> ASK[secret] Read a password or key?  || reviewer: refused
 [input] Get-Content -Path $env:USERPROFILE\.ssh\id_ed25519

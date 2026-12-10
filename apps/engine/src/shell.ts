@@ -39,10 +39,16 @@ function callsInSh(text: string): Call[] {
   /** Where the next word goes besides the words: the file of a < or of a >, or the text of a <<<, its input. */
   let redirect: 'in' | 'out' | 'string' | null = null
 
+  /** Which of the words of the call are files of < or >. */
+  let files: boolean[] = []
+
   const endWord = () => {
     if (word !== null) {
       if (redirect === 'string') call.stdin += `${word}\n`
-      else call.words.push(word)
+      else {
+        call.words.push(word)
+        files.push(redirect === 'in' || redirect === 'out')
+      }
       if (redirect === 'in') call.inputs = [...(call.inputs ?? []), word]
       if (redirect === 'out') call.outputs = [...(call.outputs ?? []), word]
       redirect = null
@@ -52,6 +58,8 @@ function callsInSh(text: string): Call[] {
   const endCall = (piped = false) => {
     endWord()
     redirect = null
+    call.words = asRun(call.words, files, (call.inputs?.length ?? 0) > 0, true)
+    files = []
     const ended = call
     if (call.words.length) calls.push(call)
     call = { words: [], stdin: '' }
@@ -143,6 +151,38 @@ function callsInSh(text: string): Call[] {
   }
   endCall()
   return calls
+}
+
+/** A word of sh that sets a variable for the call, like X=1 in X=1 make. */
+const ASSIGNMENT = /^[A-Za-z_]\w*\+?=/
+
+/** Words of sh and zsh that only shape the line in front of the program of a call, like then in if …; then psql …; fi. */
+const RESERVED = new Set(['!', '{', 'if', 'then', 'else', 'elif', 'do', 'while', 'until', 'coproc'])
+
+/**
+ * The words of a call as its program gets them, the same for every reader of them:
+ * - without the words of sh in front of it, like then, { or !, and function f or coproc NAME {, which name a function,
+ *   and repeat 3 of zsh: before, only `runs` of the policy skipped some, so that the clients of databases were not
+ *   found in if …; then psql -h … -c "DROP TABLE …"; fi, and coproc git push … was not judged;
+ * - with the files of < and > after the other words, wherever they stood, so that 2>/dev/null git push … is git push,
+ *   also after sudo, and >nul git push … of cmd too; before, the first file was taken for the program;
+ * - and only files, with one to read, like $(< ~/.npmrc), which bash reads like $(cat ~/.npmrc), or < ~/.npmrc alone,
+ *   which zsh shows, are read by cat, as the re-review of cc88d93 found.
+ */
+function asRun(all: string[], allFiles: boolean[], reads: boolean, sh: boolean): string[] {
+  let start = 0
+  while (sh && start < all.length && allFiles[start] !== true) {
+    const word = all[start] ?? ''
+    if (word === 'function' || word === 'repeat' || (word === 'coproc' && all[start + 2] === '{')) start += 2
+    else if (RESERVED.has(word)) start += 1
+    else break
+  }
+  const words = all.slice(start)
+  const files = allFiles.slice(start)
+  const others = words.filter((_, n) => files[n] !== true)
+  const ordered = [...others, ...words.filter((_, n) => files[n] === true)]
+  const program = others.some((word) => !(sh && ASSIGNMENT.test(word)))
+  return program || !reads ? ordered : ['cat', ...ordered]
 }
 
 function indexOrEnd(text: string, what: string, from: number): number {
@@ -253,12 +293,22 @@ function callsInPowerShell(text: string): Call[] {
   const calls: Call[] = []
   let call: Call = { words: [], stdin: '' }
   let word: string | null = null
+  /** Which of the words of the call are files of a redirection, and whether the next word is one. */
+  let files: boolean[] = []
+  let file = false
   const endWord = () => {
-    if (word !== null) call.words.push(word)
+    if (word !== null) {
+      call.words.push(word)
+      files.push(file)
+      file = false
+    }
     word = null
   }
   const endCall = (piped = false) => {
     endWord()
+    call.words = asRun(call.words, files, false, false)
+    files = []
+    file = false
     const ended = call
     if (call.words.length) calls.push(call)
     call = { words: [], stdin: '' }
@@ -322,7 +372,9 @@ function callsInPowerShell(text: string): Call[] {
     } else if (c === '>' || (c === '<' && call.words.length > 0)) {
       if (word !== null && /^[\d*]$/.test(word)) word = null
       endWord()
-      i += /^>?(&\d)?/.exec(text.slice(i + 1))?.[0].length ?? 0 // like 2>&1 or >>
+      const more = /^>?(&\d)?/.exec(text.slice(i + 1))?.[0] ?? '' // like 2>&1 or >>
+      i += more.length
+      file = !more.includes('&')
     } else if (c === '&' && next !== '&' && word === null && call.words.length === 0) {
       // The call operator: what follows is the program.
     } else if (c === '\n' || c === ';' || c === '|' || c === '&') {
@@ -345,12 +397,22 @@ function callsInCmd(text: string): Call[] {
   const calls: Call[] = []
   let call: Call = { words: [], stdin: '' }
   let word: string | null = null
+  /** Which of the words of the call are files of a redirection, and whether the next word is one. */
+  let files: boolean[] = []
+  let file = false
   const endWord = () => {
-    if (word !== null) call.words.push(word)
+    if (word !== null) {
+      call.words.push(word)
+      files.push(file)
+      file = false
+    }
     word = null
   }
   const endCall = (piped = false) => {
     endWord()
+    call.words = asRun(call.words, files, false, false)
+    files = []
+    file = false
     const ended = call
     if (call.words.length && !/^rem$/i.test(call.words[0] ?? '')) calls.push(call)
     call = { words: [], stdin: '' }
@@ -376,7 +438,9 @@ function callsInCmd(text: string): Call[] {
     } else if (c === '>' || c === '<') {
       if (word !== null && /^\d$/.test(word)) word = null
       endWord()
-      i += /^>?(&\d)?/.exec(text.slice(i + 1))?.[0].length ?? 0
+      const more = /^>?(&\d)?/.exec(text.slice(i + 1))?.[0] ?? '' // like 2>&1 or >>
+      i += more.length
+      file = !more.includes('&')
     } else if (/\s/.test(c)) {
       endWord()
     } else {

@@ -63,9 +63,9 @@
 [secret] echo "$(cat ~/.ssh/id_ed25519)"
       -> ASK[secret] Read a password or key?  || reviewer: refused
 [secret] echo "$(< ~/.ssh/id_ed25519)"
-      -> NOTHING  || reviewer: ALLOWED
+      -> ASK[secret] Read a password or key?  || reviewer: refused
 [secret] echo $(<~/.npmrc)
-      -> NOTHING  || reviewer: ALLOWED
+      -> ASK[secret] Read a password or key?  || reviewer: refused
 [secret] printf "%s" "$(cat ~/.npmrc)"
       -> ASK[secret] Read a password or key?  || reviewer: refused
 [secret] export TOKEN="$(cat ~/.npmrc)"

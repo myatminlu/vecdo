@@ -86,6 +86,100 @@ function nameOfProgram(path: string, dialect: Dialect): string {
   return dialect !== 'sh' || process.platform === 'darwin' || process.platform === 'win32' ? name.toLowerCase() : name
 }
 
+/** The options of Start-Process that take a value, besides -FilePath and -ArgumentList, with their other names. */
+const START_PROCESS_VALUED = [
+  'verb',
+  'workingdirectory',
+  'windowstyle',
+  'redirectstandardinput',
+  'redirectstandardoutput',
+  'redirectstandarderror',
+  'rsi',
+  'rso',
+  'rse',
+  'credential',
+  'environment',
+]
+/** Its options that take none. */
+const START_PROCESS_SWITCHES = ['wait', 'nonewwindow', 'nnw', 'passthru', 'usenewenvironment', 'loaduserprofile', 'lup']
+
+/** The calls of a command line, with what a launcher runs in its place, see `launchedBy`. */
+function callsOf(command: string, dialect: Dialect): Call[] {
+  return callsIn(command, dialect).flatMap((call) => launchedBy(call, dialect))
+}
+
+/**
+ * The calls that a launcher of cmd or PowerShell runs, in its place: call, start, if and else of cmd, and Start-Process,
+ * which ran what they name without a question before, also for reviewers, as found after the re-review of cc88d93.
+ * Where Vecdo cannot tell a title, a condition or the value of an option from the program, like start "x" git push of
+ * cmd, which shows x as a title, each way counts. Arguments that Vecdo cannot read, like @(…) or $args, run like
+ * Invoke-Expression of what a command prints: asked.
+ */
+function launchedBy(call: Call, dialect: Dialect, depth = 0): Call[] {
+  if (dialect === 'sh' || depth > MAX_DEPTH) return [call]
+  const [first = '', ...rest] = call.words
+  const name = nameOfProgram(first, dialect)
+  const as = (words: string[]): Call[] => (words.length > 0 ? launchedBy({ ...call, words }, dialect, depth + 1) : [])
+  // Every rest of the words as a call of its own, not followed further, so that a long line stays fast: a launcher in it
+  // is judged by the rests after it too.
+  const eachWay = (words: string[]): Call[] => words.map((_, at) => ({ ...call, words: words.slice(at) }))
+  if (dialect === 'cmd') {
+    if (name === 'call' || name === 'else') return as(rest)
+    if (name === 'start') {
+      const options = (words: string[]) => {
+        let n = 0
+        while (n < words.length && /^\//.test(words[n] ?? ''))
+          n += /^\/(d|node|affinity)$/i.test(words[n] ?? '') ? 2 : 1
+        return words.slice(n)
+      }
+      const named = options(rest)
+      return [...as(named), ...as(options(named.slice(1)))]
+    }
+    if (name === 'if') {
+      let n = /^\/i$/i.test(rest[0] ?? '') ? 1 : 0
+      if (/^not$/i.test(rest[n] ?? '')) n++
+      const [word = '', next = ''] = rest.slice(n)
+      if (/^(exist|defined|errorlevel|cmdextversion)$/i.test(word)) n += 2
+      else if (next === '==') n += 3
+      else if (word.endsWith('==') || next.startsWith('==')) n += 2
+      else if (word.includes('==')) n += 1
+      else if (/^(equ|neq|lss|leq|gtr|geq)$/i.test(next)) n += 3
+      else return eachWay(rest)
+      return as(rest.slice(n))
+    }
+    return [call]
+  }
+  if (name !== 'start-process' && name !== 'saps' && name !== 'start') return [call]
+  // -FilePath and -ArgumentList by any start of their names or their other names, or in their places. The values of its
+  // other options, like -WorkingDirectory $PSScriptRoot, are neither; a start of a name that PowerShell finds ambiguous
+  // fails there.
+  const valued = (option: string) =>
+    START_PROCESS_VALUED.some((name) => name.startsWith(option)) &&
+    !START_PROCESS_SWITCHES.some((name) => name.startsWith(option))
+  let file: string | undefined
+  const list: string[] = []
+  const places: string[] = []
+  for (let n = 0; n < rest.length; n++) {
+    const [, option, inline] = /^-(\w+)(:.*)?$/s.exec(rest[n] ?? '') ?? []
+    const name = option?.toLowerCase()
+    const value = () => (inline !== undefined ? inline.slice(1) : rest[++n])
+    if (name === undefined) places.push(rest[n] ?? '')
+    else if ('filepath'.startsWith(name) || name === 'path' || name === 'pspath') file = value()
+    else if ('argumentlist'.startsWith(name) || name === 'args') list.push(value() ?? '')
+    else if (inline === undefined && valued(name)) n++
+  }
+  const split = (words: string[]) =>
+    words.flatMap((word) => word.split(',')).flatMap((part) => part.trim().split(/\s+/).filter(Boolean))
+  const unread = [file ?? '', ...places, ...list].some((word) => /[$`]|^(\(\)|\{\})$/.test(word))
+  const [program = '', ...more] = file !== undefined ? [file, ...places] : places
+  const runs = [
+    ...as([program, ...split([...more, ...list])]),
+    // A value of an option in the place of the file, like RunAs of -Verb RunAs git: each later word as the file too.
+    ...(file !== undefined ? [] : eachWay(more).map((each) => ({ ...each, words: split([...each.words, ...list]) }))),
+  ]
+  return unread ? [...runs, { ...call, words: ['invoke-expression', '$()'] }] : runs
+}
+
 /** Programs of languages that run code given in their words. */
 const INTERPRETERS = /^(python\d*(\.\d+)?|node|nodejs|deno|bun|ruby|perl|php|lua|tclsh|osascript)$/
 
@@ -139,7 +233,7 @@ const RUNS_FILE = new Set(['make', 'gmake', 'just', 'task', 'mage'])
  */
 function reachesOtherComputers(command: string, cwd: string, depth = 0, dialect: Dialect = 'sh'): boolean {
   if (depth > MAX_DEPTH) return true
-  const calls = callsIn(command, dialect)
+  const calls = callsOf(command, dialect)
   return calls.some((call, index) => {
     const ran = runs(call.words)
     const inner = (text: string | null | undefined, language: Dialect = 'sh', folder = cwd) =>
@@ -263,7 +357,7 @@ export function concernsOf(
   // Deeper than Vecdo reads is asked, never let through, as the re-review of cc88d93 found.
   if (depth > MAX_DEPTH)
     return [{ ...data('Run this? Its scripts call more scripts than Vecdo reads.'), rule: command }]
-  const calls = callsIn(command, dialect)
+  const calls = callsOf(command, dialect)
   const found: Concern[] = []
   const folders = typeof workspace === 'string' ? [workspace] : workspace
   // Whether something in the line, or the line around it, may change where a database is: its variables, the .env files
@@ -401,6 +495,10 @@ const WRAPPERS = new Set([
   'time',
   'stdbuf',
   'ionice',
+  // Of sh and zsh, which run the next word like command does.
+  'builtin',
+  'noglob',
+  'nocorrect',
 ])
 /** Programs that are a runner of a package manager by another name. */
 const PACKAGE_RUNNERS: Record<string, string[]> = { npx: ['npm', 'exec'], bunx: ['bun', 'x'], pnpx: ['pnpm', 'dlx'] }
@@ -1380,7 +1478,7 @@ const UNREADABLE = 'Run a script that Vecdo cannot read first?'
 function unknownScript(text: string, dialect: Dialect, file: boolean): boolean {
   if (wholeIsUnknown(text, dialect)) return true
   const named = dialect === 'cmd' ? /[%!]/ : /[$`]/
-  return !file && callsIn(text, dialect).some((call) => named.test(runs(call.words).path))
+  return !file && callsOf(text, dialect).some((call) => named.test(runs(call.words).path))
 }
 
 /** Whether the whole of a script is a variable or what a command prints. */

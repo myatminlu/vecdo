@@ -1007,6 +1007,10 @@ export const WRAPPERS = new Set([
   'stdbuf',
   'ionice',
   'xargs',
+  // Of sh and zsh, which run the next word like command does.
+  'builtin',
+  'noglob',
+  'nocorrect',
 ])
 
 /**
