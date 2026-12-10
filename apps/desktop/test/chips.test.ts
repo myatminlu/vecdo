@@ -5,6 +5,7 @@ import {
   chipsIn,
   clipOf,
   flatOf,
+  forChat,
   type KeptFile,
   keepFile,
   outgoing,
@@ -122,4 +123,28 @@ test('a long name keeps its start and its end on a chip', () => {
   expect(short.startsWith('brand-guidelines-')).toBe(true)
   expect(short.endsWith('final.pdf')).toBe(true)
   expect(short).toContain('…')
+})
+
+test('a secret is a chip of its name: the agent reads where its file is, and the value is never in the words', () => {
+  const chatId = '44444444-4444-4444-8444-444444444444'
+  const secret: Chip = {
+    k: 'secret',
+    chatId,
+    name: 'stripe-test-key',
+    path: '/home/me/vecdo/secrets/x/stripe-test-key',
+  }
+  const text = textOf(['Use ', secret, ' for checkout'])
+  expect(partsOf(text)).toEqual(['Use ', secret, ' for checkout'])
+  const sent = outgoing(text)
+  const words = `the secret "stripe-test-key" (in ${secret.path}: read the file when you need it, and never write its value)`
+  expect(sent.words).toBe(`Use ${words} for checkout`)
+  expect(sent.chips).toEqual([{ at: 4, length: words.length, secret: 'stripe-test-key' }])
+  expect(sent.files).toEqual([])
+  expect(sent.folders).toEqual([])
+  // Other apps get its name; the composers of Vecdo get the chip, but only that of its own task.
+  expect(plainOf(['Use ', secret], () => null, '/home/me')).toBe('Use 🔑 stripe-test-key')
+  expect(partsOfClip(clipOf(['Use ', secret]))).toEqual(['Use ', secret])
+  expect(forChat(['Use ', secret], chatId)).toEqual(['Use ', secret])
+  expect(forChat(['Use ', secret, ' now'], '55555555-5555-4555-8555-555555555555')).toEqual(['Use stripe-test-key now'])
+  expect(partsOfClip('{"version":1,"parts":[{"k":"secret","name":"x"}]}')).toEqual([])
 })

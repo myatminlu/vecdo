@@ -1,10 +1,12 @@
-import type { Storage, StorageClean } from '@vecdo/protocol'
+import type { Storage, StorageClean, TaskSecret } from '@vecdo/protocol'
 import { useCallback, useEffect, useState } from 'react'
 import iconDisclosure from '../assets/icon-disclosure.svg'
 import { bridge } from '../engine.ts'
+import { relativeDay } from '../new-conversation/plan.ts'
 import { Button, Icon, projectIcon } from '../parts/parts.tsx'
 import { tasksOf } from '../shell/plan.ts'
 import { type EngineState, useEngineData } from '../state/engine-state.ts'
+import { REVEAL_LABEL } from '../task/places.tsx'
 import page from './page.module.css'
 import { shortPath } from './plan.ts'
 import { SettingsHeading, SettingsList, SettingsRow } from './rows.tsx'
@@ -28,7 +30,12 @@ export function StoragePage({ state }: { state: EngineState }) {
   const [note, setNote] = useState<string | null>(null)
   const [problem, setProblem] = useState<string | null>(null)
   const [opened, setOpened] = useState<string | null>(null)
+  /** The secrets of all tasks, without their values, as the owner decided on 2026-12-10. */
+  const [secrets, setSecrets] = useState<TaskSecret[]>([])
   const home = bridge?.home ?? null
+  useEffect(() => {
+    client.request('secret.list', {}).then(setSecrets, () => setSecrets([]))
+  }, [client])
 
   const measure = useCallback(() => {
     setMeasuring(true)
@@ -241,6 +248,31 @@ export function StoragePage({ state }: { state: EngineState }) {
             </SettingsList>
           </>
         )}
+
+        <SettingsHeading title="Secrets" note="Values never show here. They go away with their task." />
+        <SettingsList label="Secrets">
+          {secrets.length === 0 && <p className={own.empty}>No task has a password or a key.</p>}
+          {secrets.map((secret) => (
+            <SettingsRow
+              key={`${secret.chatId}:${secret.name}`}
+              name={secret.name}
+              detail={[
+                data.chats.find(({ id }) => id === secret.chatId)?.title ?? 'A task',
+                `${secret.by === 'agent' ? 'kept by its agent' : 'from you'} ${relativeDay(secret.at).toLowerCase()}`,
+                secret.note,
+              ]
+                .filter(Boolean)
+                .join(' · ')}
+              control={
+                bridge?.reveal ? (
+                  <Button look="secondary" onClick={() => void bridge?.reveal(secret.path)}>
+                    {REVEAL_LABEL}
+                  </Button>
+                ) : null
+              }
+            />
+          ))}
+        </SettingsList>
       </div>
     </div>
   )

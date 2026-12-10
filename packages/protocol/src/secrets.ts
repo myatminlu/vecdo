@@ -352,6 +352,7 @@ function noteOf(text: string, at: Found, all: Found[]): string {
     .replace(/[`*_>#|"']+/g, ' ')
     .replace(/^\s*[-+]\s+/, '')
     .replace(/\s+/g, ' ')
+    .replace(/[\s:=]+$/, '')
     .trim()
   return words.length > 80 ? `…${words.slice(-79)}` : words
 }

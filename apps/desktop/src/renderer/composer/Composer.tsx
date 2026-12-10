@@ -31,6 +31,7 @@ import {
   type Chip,
   chipsIn,
   flatOf,
+  forChat,
   type KeptFile,
   keepFile,
   keepFolder,
@@ -406,7 +407,8 @@ export function Composer({
     let count = files.length
     let folders = foldersNow()
     const out: Part[] = []
-    for (const part of parts) {
+    // A secret only into the composer of its own task, whose agent can read it; elsewhere its name.
+    for (const part of forChat(parts, secrets?.chatId ?? null)) {
       if (typeof part === 'string') out.push(part)
       else if (part.k === 'folder') {
         const folder =
@@ -414,10 +416,8 @@ export function Composer({
         if (folder) keepFolder(folder)
         if (folder) folders++
         out.push(folder ? { k: 'folder', path: folder.path } : part.path)
-      } else if (part.k === 'secret') {
-        // Only into the composer of its own task, whose agent can read it; elsewhere it is its name.
-        out.push(part.chatId === secrets?.chatId ? part : part.name)
-      } else {
+      } else if (part.k === 'secret') out.push(part)
+      else {
         // A file of a sent message comes from the engine, which keeps it.
         const kept = count < MOST_FILES ? (keptFile(part.id) ?? (await sentFile(part.id))) : null
         if (!kept || bytes + kept.size > MESSAGE_ATTACHMENT_BYTES) {

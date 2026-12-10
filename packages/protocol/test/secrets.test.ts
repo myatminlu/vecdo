@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'vitest'
-import { ChatMasker, hideInChat, isSignIn, type Keep, secretsIn, type WordsPlace as Place } from '../src/secrets.ts'
+import { ChatMasker, hideInChat, isSignIn, type Keep, type WordsPlace as Place, secretsIn } from '../src/secrets.ts'
 
 // Made of parts, so that no key of a known format is in the repository as it is.
 const GITHUB = `ghp_${'A1b2C3d4'.repeat(5)}`
@@ -88,7 +88,7 @@ describe('what is hidden and kept', () => {
   test('the value is kept before it is hidden, with the words before it', () => {
     const { kept, keep } = store()
     hideInChat('Test login: admin@example.com / password: Xy7!pq9Z', prose, keep)
-    expect(kept).toEqual([{ value: 'Xy7!pq9Z', name: 'password', note: 'Test login: admin@example.com / password:' }])
+    expect(kept).toEqual([{ value: 'Xy7!pq9Z', name: 'password', note: 'Test login: admin@example.com / password' }])
   })
 
   test('the same value has one name, and another value a new one', () => {
@@ -347,7 +347,9 @@ describe('words that stream in', () => {
 })
 
 test('what the user pastes is offered as a secret by the same rules, never a sign-in', () => {
-  expect(secretsIn('Staging login: admin / password: Pa55-w0rd!2026')).toEqual([{ value: 'Pa55-w0rd!2026', name: 'password' }])
+  expect(secretsIn('Staging login: admin / password: Pa55-w0rd!2026')).toEqual([
+    { value: 'Pa55-w0rd!2026', name: 'password' },
+  ])
   expect(secretsIn(`Here is the key ${GITHUB}`)).toEqual([{ value: GITHUB, name: 'github-token' }])
   expect(secretsIn('Merged in 05d5780, see https://github.com/someone/shop/pull/1')).toEqual([])
   expect(secretsIn(`token: ${CLAUDE_SIGN_IN}`)).toEqual([])
