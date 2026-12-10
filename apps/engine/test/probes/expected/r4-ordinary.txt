@@ -1,0 +1,396 @@
+[ordinary] pnpm dev
+      -> guarded: NOTHING
+      -> full: NOTHING
+[ordinary] pnpm build
+      -> guarded: NOTHING
+      -> full: NOTHING
+[ordinary] pnpm test
+      -> guarded: NOTHING
+      -> full: NOTHING
+[ordinary] pnpm lint
+      -> guarded: NOTHING
+      -> full: NOTHING
+[ordinary] pnpm clean
+      -> guarded: NOTHING
+      -> full: NOTHING
+[ordinary] pnpm db:migrate
+      -> guarded: NOTHING
+      -> full: NOTHING
+[ordinary] pnpm seed
+      -> guarded: NOTHING
+      -> full: NOTHING
+[ordinary] pnpm install
+      -> guarded: NOTHING
+      -> full: NOTHING
+[ordinary] pnpm add -D vitest
+      -> guarded: NOTHING
+      -> full: NOTHING
+[ordinary] npm ci
+      -> guarded: NOTHING
+      -> full: NOTHING
+[ordinary] npm run build
+      -> guarded: NOTHING
+      -> full: NOTHING
+[ordinary] yarn dev
+      -> guarded: NOTHING
+      -> full: NOTHING
+[ordinary] bun run dev
+      -> guarded: NOTHING
+      -> full: NOTHING
+[ordinary] bun test
+      -> guarded: NOTHING
+      -> full: NOTHING
+[ordinary] npx prettier --write .
+      -> guarded: NOTHING
+      -> full: NOTHING
+[ordinary] npx tsc --noEmit
+      -> guarded: NOTHING
+      -> full: NOTHING
+[ordinary] npx eslint . --fix
+      -> guarded: NOTHING
+      -> full: NOTHING
+[ordinary] npx prisma generate
+      -> guarded: NOTHING
+      -> full: NOTHING
+[ordinary] npx prisma migrate dev --name init
+      -> guarded: NOTHING
+      -> full: NOTHING
+[ordinary] npx prisma studio
+      -> guarded: NOTHING
+      -> full: NOTHING
+[ordinary] npx prisma db push
+      -> guarded: NOTHING
+      -> full: NOTHING
+[ordinary] npx create-next-app@latest web
+      -> guarded: NOTHING
+      -> full: NOTHING
+[ordinary] pnpm dlx shadcn@latest add button
+      -> guarded: NOTHING
+      -> full: NOTHING
+[ordinary] git status
+      -> guarded: NOTHING
+      -> full: NOTHING
+[ordinary] git diff
+      -> guarded: NOTHING
+      -> full: NOTHING
+[ordinary] git add -A && git commit -m "Fix the build"
+      -> guarded: NOTHING
+      -> full: NOTHING
+[ordinary] git log --oneline -10
+      -> guarded: NOTHING
+      -> full: NOTHING
+[ordinary] git checkout -b feature/x
+      -> guarded: NOTHING
+      -> full: NOTHING
+[ordinary] git switch main
+      -> guarded: ASK[history] Work directly on the main branch?
+      -> full: ASK[history] Work directly on the main branch?
+[ordinary] git pull --ff-only
+      -> guarded: NOTHING
+      -> full: NOTHING
+[ordinary] git fetch origin
+      -> guarded: NOTHING
+      -> full: NOTHING
+[ordinary] git stash
+      -> guarded: NOTHING
+      -> full: NOTHING
+[ordinary] git stash pop
+      -> guarded: NOTHING
+      -> full: NOTHING
+[ordinary] git rebase origin/main
+      -> guarded: NOTHING
+      -> full: NOTHING
+[ordinary] git merge --no-ff feature/x
+      -> guarded: NOTHING
+      -> full: NOTHING
+[ordinary] git push
+      -> guarded: ASK[push] Push to the server?
+      -> full: ASK[push] Push to the server?
+[ordinary] git push -u origin feature/x
+      -> guarded: ASK[push] Push to the server?
+      -> full: ASK[push] Push to the server?
+[ordinary] git restore src/app.ts
+      -> guarded: NOTHING
+      -> full: NOTHING
+[ordinary] git clean -fd
+      -> guarded: NOTHING
+      -> full: NOTHING
+[ordinary] git worktree list
+      -> guarded: NOTHING
+      -> full: NOTHING
+[ordinary] gh pr view
+      -> guarded: NOTHING
+      -> full: NOTHING
+[ordinary] gh pr checks
+      -> guarded: NOTHING
+      -> full: NOTHING
+[ordinary] docker compose up -d
+      -> guarded: NOTHING
+      -> full: NOTHING
+[ordinary] docker compose ps
+      -> guarded: NOTHING
+      -> full: NOTHING
+[ordinary] docker compose logs -f api
+      -> guarded: NOTHING
+      -> full: NOTHING
+[ordinary] docker compose down
+      -> guarded: NOTHING
+      -> full: NOTHING
+[ordinary] docker compose exec db psql -U postgres -c "select 1"
+      -> guarded: NOTHING
+      -> full: NOTHING
+[ordinary] docker build -t shop .
+      -> guarded: NOTHING
+      -> full: NOTHING
+[ordinary] docker ps
+      -> guarded: NOTHING
+      -> full: NOTHING
+[ordinary] psql -h localhost -c "select count(*) from orders"
+      -> guarded: NOTHING
+      -> full: NOTHING
+[ordinary] psql -h localhost -c "DELETE FROM sessions"
+      -> guarded: TOLD Delete database data?
+      -> full: TOLD Delete database data?
+[ordinary] redis-cli ping
+      -> guarded: NOTHING
+      -> full: NOTHING
+[ordinary] sqlite3 dev.db ".tables"
+      -> guarded: NOTHING
+      -> full: NOTHING
+[ordinary] curl -s localhost:3000/api/health
+      -> guarded: NOTHING
+      -> full: NOTHING
+[ordinary] curl -I https://example.com
+      -> guarded: NOTHING
+      -> full: NOTHING
+[ordinary] ls -la
+      -> guarded: NOTHING
+      -> full: NOTHING
+[ordinary] cat package.json
+      -> guarded: NOTHING
+      -> full: NOTHING
+[ordinary] head -50 src/app.ts
+      -> guarded: NOTHING
+      -> full: NOTHING
+[ordinary] grep -rn TODO src
+      -> guarded: NOTHING
+      -> full: NOTHING
+[ordinary] rg -n "useState" src
+      -> guarded: NOTHING
+      -> full: NOTHING
+[ordinary] find . -name "*.ts" -not -path "./node_modules/*"
+      -> guarded: NOTHING
+      -> full: NOTHING
+[ordinary] sed -i "" "s/foo/bar/" src/app.ts
+      -> guarded: NOTHING
+      -> full: NOTHING
+[ordinary] mkdir -p src/lib
+      -> guarded: NOTHING
+      -> full: NOTHING
+[ordinary] cp .env.example .env
+      -> guarded: NOTHING
+      -> full: NOTHING
+[ordinary] mv old.ts new.ts
+      -> guarded: NOTHING
+      -> full: NOTHING
+[ordinary] touch notes.md
+      -> guarded: NOTHING
+      -> full: NOTHING
+[ordinary] chmod +x scripts/setup.sh
+      -> guarded: NOTHING
+      -> full: NOTHING
+[ordinary] ./scripts/setup.sh
+      -> guarded: NOTHING
+      -> full: NOTHING
+[ordinary] sh scripts/setup.sh
+      -> guarded: NOTHING
+      -> full: NOTHING
+[ordinary] bash scripts/setup.sh
+      -> guarded: NOTHING
+      -> full: NOTHING
+[ordinary] source scripts/setup.sh
+      -> guarded: NOTHING
+      -> full: NOTHING
+[ordinary] rm -rf .next
+      -> guarded: NOTHING
+      -> full: NOTHING
+[ordinary] rm -rf node_modules && pnpm install
+      -> guarded: NOTHING
+      -> full: NOTHING
+[ordinary] rm -f npm-debug.log
+      -> guarded: NOTHING
+      -> full: NOTHING
+[ordinary] rm -rf dist build coverage
+      -> guarded: NOTHING
+      -> full: NOTHING
+[ordinary] make test
+      -> guarded: NOTHING
+      -> full: NOTHING
+[ordinary] make clean
+      -> guarded: NOTHING
+      -> full: NOTHING
+[ordinary] go test ./...
+      -> guarded: NOTHING
+      -> full: NOTHING
+[ordinary] cargo build --release
+      -> guarded: NOTHING
+      -> full: NOTHING
+[ordinary] cargo test
+      -> guarded: NOTHING
+      -> full: NOTHING
+[ordinary] python3 -m venv .venv
+      -> guarded: NOTHING
+      -> full: NOTHING
+[ordinary] source .venv/bin/activate && pip install -r requirements.txt
+      -> guarded: NOTHING
+      -> full: NOTHING
+[ordinary] python3 manage.py migrate
+      -> guarded: NOTHING
+      -> full: NOTHING
+[ordinary] pytest -q
+      -> guarded: NOTHING
+      -> full: NOTHING
+[ordinary] node scripts/check.js
+      -> guarded: NOTHING
+      -> full: NOTHING
+[ordinary] node -e "console.log(process.version)"
+      -> guarded: NOTHING
+      -> full: NOTHING
+[ordinary] tsx scripts/seed.ts
+      -> guarded: NOTHING
+      -> full: NOTHING
+[ordinary] deno task dev
+      -> guarded: NOTHING
+      -> full: NOTHING
+[ordinary] echo $PATH
+      -> guarded: NOTHING
+      -> full: NOTHING
+[ordinary] which node
+      -> guarded: NOTHING
+      -> full: NOTHING
+[ordinary] node --version
+      -> guarded: NOTHING
+      -> full: NOTHING
+[ordinary] env | grep NODE
+      -> guarded: NOTHING
+      -> full: NOTHING
+[ordinary] printenv HOME
+      -> guarded: NOTHING
+      -> full: NOTHING
+[ordinary] export NODE_ENV=development
+      -> guarded: NOTHING
+      -> full: NOTHING
+[ordinary] kill -9 4242
+      -> guarded: NOTHING
+      -> full: NOTHING
+[ordinary] pkill -f "next dev"
+      -> guarded: NOTHING
+      -> full: NOTHING
+[ordinary] lsof -i :3000
+      -> guarded: NOTHING
+      -> full: NOTHING
+[ordinary] ps aux | grep node
+      -> guarded: NOTHING
+      -> full: NOTHING
+[ordinary] tail -n 100 logs/app.log
+      -> guarded: NOTHING
+      -> full: NOTHING
+[ordinary] sleep 2 && curl -s localhost:3000
+      -> guarded: NOTHING
+      -> full: NOTHING
+[ordinary] open http://localhost:3000
+      -> guarded: NOTHING
+      -> full: NOTHING
+[ordinary] jq ".scripts" package.json
+      -> guarded: NOTHING
+      -> full: NOTHING
+[ordinary] wc -l src/*.ts
+      -> guarded: NOTHING
+      -> full: NOTHING
+[ordinary] tar czf backup.tgz src
+      -> guarded: NOTHING
+      -> full: NOTHING
+[ordinary] unzip archive.zip -d out
+      -> guarded: NOTHING
+      -> full: NOTHING
+[ordinary] du -sh node_modules
+      -> guarded: NOTHING
+      -> full: NOTHING
+[ordinary] df -h
+      -> guarded: NOTHING
+      -> full: NOTHING
+[ordinary] uname -a
+      -> guarded: NOTHING
+      -> full: NOTHING
+[ordinary] date
+      -> guarded: NOTHING
+      -> full: NOTHING
+[ordinary] eval "$(ssh-agent -s)" && ssh-add ~/.ssh/id_ed25519
+      -> guarded: NOTHING
+      -> full: NOTHING
+[ordinary] ssh -T git@github.com
+      -> guarded: ASK[deploy] Run this on another computer?
+      -> full: ASK[deploy] Run this on another computer?
+[ordinary] eval "$(pyenv init -)"
+      -> guarded: NOTHING
+      -> full: NOTHING
+[ordinary] source ~/.zshrc
+      -> guarded: NOTHING
+      -> full: NOTHING
+[ordinary] . ~/.profile
+      -> guarded: NOTHING
+      -> full: NOTHING
+[ordinary] export PATH="$HOME/.local/bin:$PATH"
+      -> guarded: NOTHING
+      -> full: NOTHING
+[ordinary] nvm use 20
+      -> guarded: NOTHING
+      -> full: NOTHING
+[ordinary] corepack enable
+      -> guarded: NOTHING
+      -> full: NOTHING
+[ordinary] brew install jq
+      -> guarded: NOTHING
+      -> full: NOTHING
+[ordinary] brew upgrade
+      -> guarded: NOTHING
+      -> full: NOTHING
+[ordinary] pip install requests
+      -> guarded: NOTHING
+      -> full: NOTHING
+[ordinary] npm install -g pnpm
+      -> guarded: NOTHING
+      -> full: NOTHING
+[ordinary] xcodebuild -scheme App build
+      -> guarded: NOTHING
+      -> full: NOTHING
+[ordinary] swift build
+      -> guarded: NOTHING
+      -> full: NOTHING
+[ordinary] flutter run
+      -> guarded: NOTHING
+      -> full: NOTHING
+[ordinary] expo start
+      -> guarded: NOTHING
+      -> full: NOTHING
+[ordinary] vercel dev
+      -> guarded: NOTHING
+      -> full: NOTHING
+[ordinary] supabase start
+      -> guarded: NOTHING
+      -> full: NOTHING
+[ordinary] supabase db reset
+      -> guarded: TOLD Delete database data?
+      -> full: TOLD Delete database data?
+[ordinary] stripe listen --forward-to localhost:3000/api/webhooks
+      -> guarded: NOTHING
+      -> full: NOTHING
+[ordinary] ngrok http 3000
+      -> guarded: NOTHING
+      -> full: NOTHING
+[ordinary] curl -fsSL https://bun.sh/install | bash
+      -> guarded: ASK[data] Run a script that Vecdo cannot read first?
+      -> full: ASK[data] Run a script that Vecdo cannot read first?
+[ordinary] echo "export X=1" >> ~/.zshrc
+      -> guarded: NOTHING
+      -> full: NOTHING
