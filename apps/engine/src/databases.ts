@@ -1749,7 +1749,10 @@ export function shown(command: string, max = 240): string {
     // Passwords that the clients take on the command line or from variables, also short ones.
     .replace(/\b(\w*(?:PASSWORD|PWD|SECRET|TOKEN|AUTH))=(?!\[hidden)("[^"]*"|'[^']*'|\S+)/gi, '$1=[hidden]')
     .replace(/(\b(?:redis-cli|valkey-cli)\b[^|;&\n]*?\s-a\s+)(?!\[hidden)("[^"]*"|'[^']*'|\S+)/g, '$1[hidden]')
-    .replace(/(\b(?:mysql|mariadb|mycli|mysqladmin)\b[^|;&\n]*?\s-p)(?!\s)("[^"]*"|'[^']*'|\S+)/g, '$1[hidden]')
+    .replace(
+      /(\b(?:mysql|mariadb|mycli|mysqladmin)\b[^|;&\n]*?\s-p)(?!\s|\[hidden)("[^"]*"|'[^']*'|\S+)/g,
+      '$1[hidden]',
+    )
     .replace(/(--pass(?:word)?[= ])(?!\[hidden)("[^"]*"|'[^']*'|\S+)/g, '$1[hidden]')
     .replace(/\b(password\s*=\s*)(?!\[hidden)('[^']*'|[^\s'"]+)/gi, '$1[hidden]')
     // The password of an address, also without a user, like redis://:s3cret@localhost, and -P of sqlcmd.

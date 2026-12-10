@@ -17,10 +17,10 @@ mongosh "mongodb://u:s3cret@localhost/shop" --eval "db.dropDatabase()"
    -> TOLD: Deletes data of a database on this computer, without asking: mongosh "mongodb://u:[hidden password]@localhost/shop" --eval "db.dropDatabase()". Vecdo found no migrations or seed of the project that make it again.
    reviewer: refused
 redis-cli -u redis://:s3cret@localhost:6379 FLUSHALL
-   -> TOLD: Deletes data of a database on this computer, without asking: redis-cli -u redis://:[hidden]@localhost:6379 FLUSHALL. Vecdo found no migrations or seed of the project that make it again.
+   -> TOLD: Deletes data of a database on this computer, without asking: redis-cli -u redis://:[hidden password]@localhost:6379 FLUSHALL. Vecdo found no migrations or seed of the project that make it again.
    reviewer: refused
 sqlcmd -S localhost -U sa -P s3cret -Q "DROP TABLE x"
-   -> TOLD: Deletes data of a database on this computer, without asking: sqlcmd -S localhost -U sa -P [hidden] -Q "DROP TABLE x". Vecdo found no migrations or seed of the project that make it again.
+   -> TOLD: Deletes data of a database on this computer, without asking: sqlcmd -S localhost -U sa -P [hidden password] -Q "DROP TABLE x". Vecdo found no migrations or seed of the project that make it again.
    reviewer: refused
 docker exec -e MYSQL_PWD=s3cret db mysql -e "DROP DATABASE shop"
    -> ASK[data] Delete database data?
