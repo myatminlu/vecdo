@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto'
-import { mkdirSync, readdirSync, readFileSync, statSync } from 'node:fs'
+import { mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs'
 import { createServer, type IncomingHttpHeaders } from 'node:http'
 import type { AddressInfo } from 'node:net'
 import { join } from 'node:path'
@@ -9,7 +9,7 @@ import { expect, onTestFinished, test, vi } from 'vitest'
 import { ClaudeAdapter } from '../src/adapters/claude.ts'
 import { echoAdapter } from '../src/adapters/echo.ts'
 import { startEngine } from '../src/engine.ts'
-import { KeyProxy } from '../src/key-proxy.ts'
+import { KeyProxy, SOMEONE_ELSE } from '../src/key-proxy.ts'
 import type { Secrets } from '../src/secrets.ts'
 import { addAccount, collect, connect, ended, newChat, temporaryFolder, textOf } from './helpers.ts'
 
@@ -109,6 +109,10 @@ const maxBudget = (guard: { mock: { lastCall?: [string[]] | undefined } }) => {
   return words[words.indexOf('--max-budget-usd') + 1]
 }
 
+/** The name of the file with the key of the turn, from the helper in the settings of the CLI's last start. */
+const settingsKeyName = (words: string[]): string =>
+  /turn-keys\/([\w-]+)'$/.exec(JSON.parse(words[words.indexOf('--settings') + 1] ?? '{}').apiKeyHelper ?? '')?.[1] ?? ''
+
 const costOf = (events: ChatEvent[]) =>
   events.reduce((sum, { event }) => sum + (event.type === 'cost' ? event.usd : 0), 0)
 
@@ -139,9 +143,12 @@ test('a key stays in the engine: the agent gets a key of its turn, which only th
     attribution: { commit: '', pr: '', sessionUrl: false },
     includeCoAuthoredBy: false,
     permissions: { ask: ['Bash', 'PowerShell'] },
-    // From a variable that no SDK reads by itself. On Windows in the words, the same in every shell.
+    // From a file of the account, which only its own turns read in the guard. On Windows in the words, the same in every
+    // shell.
     apiKeyHelper:
-      process.platform === 'win32' ? expect.stringMatching(/^echo vecdo-turn-[\w-]{43}$/) : 'printenv VECDO_TURN_KEY',
+      process.platform === 'win32'
+        ? expect.stringMatching(/^echo vecdo-turn-[\w-]{43}$/)
+        : `cat '${join(dataDir, 'accounts', account.id, 'turn-keys')}/${settingsKeyName(words)}'`,
   })
   expect(words[words.indexOf('--max-budget-usd') + 1]).toBe('20')
 
@@ -158,6 +165,8 @@ test('a key stays in the engine: the agent gets a key of its turn, which only th
   expect(keys).toBe(false) // no key of Anthropic anywhere in what the agent's commands inherit
   expect(names).not.toContain('ANTHROPIC_API_KEY')
   for (const file of filesIn(dataDir)) expect(readFileSync(file, 'latin1').includes(GOOD), file).toBe(false)
+  // The file with the key of the turn is gone with the turn.
+  if (process.platform !== 'win32') expect(readdirSync(join(dataDir, 'accounts', account.id, 'turn-keys'))).toEqual([])
 
   // After the turn its key is refused.
   const turnKey = readFileSync(join(dataDir, 'accounts', account.id, 'key-of-turn'), 'utf8')
@@ -363,7 +372,7 @@ test('when something other than the CLI uses the key of a turn, the turn stops a
 
   const file = join(dataDir, 'accounts', id, 'key-of-turn')
   const before = readFileSync(file, 'utf8')
-  const turn = say(id, 'steps 12')
+  const turn = say(id, 'steps after misuse 4')
   await vi.waitFor(() => expect(readFileSync(file, 'utf8')).not.toBe(before), { timeout: 20_000 })
   // What a command of the agent could do with the key of the turn that it found: ask the model through the proxy.
   const turnKey = readFileSync(file, 'utf8')
@@ -377,15 +386,13 @@ test('when something other than the CLI uses the key of a turn, the turn stops a
     })
   expect((await misuse()).status).toBe(200)
   expect((await misuse()).status).toBe(200)
+  writeFileSync(join(dataDir, 'accounts', id, 'misused'), '')
   const { end, events, text } = await turn
   expect(end).toEqual({
     ...{ type: 'turn.failed', reason: 'other' },
-    message: 'Vecdo stopped the key "Key" for this turn: something other than Claude Code used it',
+    message: 'Vecdo stopped the key "Key" for this turn: something other than its agent used it',
   })
-  expect(text).not.toContain('step 12')
-  expect(events.map(({ event }) => event)).toContainEqual({
-    type: 'notice',
-    text: expect.stringContaining('Vecdo stopped it at once'),
-  })
+  expect(text).not.toContain('step 4')
+  expect(events.map(({ event }) => event)).toContainEqual({ type: 'notice', text: SOMEONE_ELSE })
   expect((await misuse()).status).toBe(401)
 }, 60_000)

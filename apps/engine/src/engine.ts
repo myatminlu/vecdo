@@ -28,10 +28,10 @@ import { type Guard, hostGuard, keepPrivate, keepUnreadable } from './guard.ts'
 import { Hub } from './hub.ts'
 import { Importer } from './importer.ts'
 import { KeyProxy } from './key-proxy.ts'
-import { McpServers } from './mcp-servers.ts'
+import { McpServers, secretsOfServer } from './mcp-servers.ts'
 import { Merging } from './merging.ts'
 import { type Adapters, Runner } from './runner.ts'
-import { hostSecrets, type Secrets, sealKeyFile } from './secrets.ts'
+import { type HostSecrets, hostSecrets, sealKey, sealKeyFile } from './secrets.ts'
 import { startServer } from './server.ts'
 import type { Service } from './service.ts'
 import { SkillInstaller } from './skill-install.ts'
@@ -50,7 +50,7 @@ export interface Engine extends EngineInfo {
 
 interface Options {
   silenceMs?: number
-  secrets?: Secrets
+  secrets?: HostSecrets
   /** Talks to the APIs for the CLIs of accounts with an API key. Tests give one that talks to a stand-in. */
   keys?: KeyProxy
   /** The folder with the skills of the user for all projects, usually `~/.agents/skills`. */
@@ -127,11 +127,24 @@ export async function startEngine(
   // seals the secrets in the keychain. Nor the logins of the accounts in their folders, like the auth.json of Codex: an
   // agent reads only the folder of its own account.
   const file = join(dataDir, 'engine.json')
-  keepUnreadable(file, `${file}.new`, sealKeyFile(dataDir))
+  const sealedAll = join(dataDir, 'secrets-sealed')
+  keepUnreadable(file, `${file}.new`, sealKeyFile(dataDir), sealedAll)
   keepPrivate(join(dataDir, 'accounts'))
+  // Made before anything can run in the guard, which may not make it either: a key planted there first would be used.
+  try {
+    sealKey(sealKeyFile(dataDir))
+  } catch (error) {
+    console.error('The key that seals the secrets could not be made', error)
+  }
   const logDir = join(dataDir, 'logs')
   mkdirSync(logDir, { recursive: true, mode: 0o700 })
   const store = new Store(join(dataDir, 'data.db'))
+  // Secrets kept before they were sealed are sealed now, once, before any agent runs.
+  if (secrets.migrate && !existsSync(sealedAll)) {
+    const keys = store.listAccounts().flatMap(({ id, kind }) => (kind === 'key' ? [id] : []))
+    const texts = store.listMcpServers().flatMap(secretsOfServer)
+    if (await secrets.migrate({ keys, texts }).catch(() => false)) writeFileSync(sealedAll, '', { mode: 0o600 })
+  }
   // The programs the user has chosen for the agents, now and whenever they change.
   const useClis = ({ cliPaths }: Settings) => {
     for (const family of Family.options) adapters[family].useCli?.(cliPaths[family] ?? null)
@@ -285,7 +298,10 @@ export async function startEngine(
     store.removeAccount(id)
     automations.accountRemoved(id)
     if (store.getSettings().reviewer?.accountId === id) store.changeSettings({ reviewer: null })
-    if (account.kind === 'key') await secrets.remove(id)
+    if (account.kind === 'key') {
+      keys.revokeAccount(id)
+      await secrets.remove(id)
+    }
     return {}
   }
   /**
@@ -391,8 +407,10 @@ export async function startEngine(
     })
   }
 
-  // Apps on this computer read this file to find the engine. Replaced in one step, so nobody reads half of it.
-  writeFileSync(`${file}.new`, JSON.stringify(info), { mode: 0o600 })
+  // Apps on this computer read this file to find the engine. Replaced in one step, so nobody reads half of it. Only a new
+  // file of its own: never through a link that was there, which would write the key of the engine somewhere else.
+  rmSync(`${file}.new`, { force: true })
+  writeFileSync(`${file}.new`, JSON.stringify(info), { mode: 0o600, flag: 'wx' })
   renameSync(`${file}.new`, file)
 
   engine = {

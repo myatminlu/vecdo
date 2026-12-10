@@ -845,6 +845,13 @@ export class McpServers {
 
 const secretOf = (id: string, what: 'headers' | 'login' | 'env') => `mcp.${id}.${what}`
 
+/** The names of the secrets of a server in the keychain: its headers, the environment of its program and its login. */
+export const secretsOfServer = (server: { id: string; headers: unknown[]; env: unknown[]; url: string | null }) => [
+  ...(server.headers.length > 0 ? [secretOf(server.id, 'headers')] : []),
+  ...(server.env.length > 0 ? [secretOf(server.id, 'env')] : []),
+  ...(server.url ? [secretOf(server.id, 'login')] : []),
+]
+
 /** What a CLI answered about a sign-in, kept with the time it said it. */
 const signInFrom = (said: boolean | null): SignIn => ({
   state: said === true ? 'signedIn' : said === false ? 'signedOut' : 'unknown',

@@ -58,6 +58,9 @@ import {
 } from './tasks.ts'
 import { openApp } from './ui/app.ts'
 
+// It holds the key of the engine: a process of a task could start the debugger of Node with this signal and read it.
+if (process.platform !== 'win32') process.on('SIGUSR1', () => {})
+
 const HELP = `
 ${bold('vecdo')}: run coding agents on all your accounts
 

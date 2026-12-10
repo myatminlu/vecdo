@@ -364,6 +364,14 @@ for await (const line of createInterface({ input: process.stdin })) {
   } else if (request.startsWith('pictures')) {
     text(`pictures: ${pictures.map((block) => `${block.source.media_type} ${block.source.data.length}`).join(', ')}`)
     end('ok')
+  } else if (request.startsWith('steps after misuse ')) {
+    // Works on once the test has used the key of the turn itself, and says what it used after each step.
+    const count = Number(request.slice('steps after misuse '.length))
+    working = true
+    void (async () => {
+      while (!existsSync(join(home, 'misused'))) await new Promise((resolve) => setTimeout(resolve, 50))
+      await steps(count)
+    })()
   } else if (request.startsWith('steps ')) {
     steps(Number(request.slice(6)))
   } else if (request === 'jobs told') {

@@ -28,7 +28,7 @@ test.runIf(helper !== null)('keys and long texts are kept sealed in the Credenti
   expect(await secrets.read('key')).toBe('sk-ant-api03-abc_DEF-123')
   // What anything that runs the helper gets is sealed: only the key file opens it, which the guard keeps closed.
   const env = { ...process.env, VECDO_SECRETS: prefix }
-  const kept = execFileSync(helper as string, ['secret', 'get', 'key'], { encoding: 'utf8', env })
+  const kept = execFileSync(helper as string, ['secret', 'get', 'sealed.key'], { encoding: 'utf8', env })
   expect(kept).toMatch(/^v1\./)
   expect(kept).not.toContain('sk-ant')
   await expect(secrets.save('key', 'not "a" key')).rejects.toThrow('This is not a key')
@@ -45,7 +45,7 @@ test.runIf(helper !== null)('keys and long texts are kept sealed in the Credenti
   await secrets.remove('key')
   expect(await secrets.read('key')).toBeNull()
   expect(() =>
-    execFileSync(helper as string, ['secret', 'get', 'key'], { encoding: 'utf8', env, stdio: 'pipe' }),
+    execFileSync(helper as string, ['secret', 'get', 'sealed.key'], { encoding: 'utf8', env, stdio: 'pipe' }),
   ).toThrow()
 })
 

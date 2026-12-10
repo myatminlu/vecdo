@@ -11,6 +11,7 @@ import {
   readSync,
   rmSync,
   statSync,
+  writeFileSync,
 } from 'node:fs'
 import { homedir, tmpdir } from 'node:os'
 import { basename, dirname, join, relative } from 'node:path'
@@ -43,7 +44,7 @@ import { PICTURES } from '../attachments.ts'
 import type { Guard } from '../guard.ts'
 import { HUB_NAME, toolTitle } from '../hub.ts'
 import { BACKGROUND } from '../instructions.ts'
-import { type KeyApi, KeyWatch } from '../key-proxy.ts'
+import type { KeyApi } from '../key-proxy.ts'
 import { inPowerShell, linkFolder, linkTargetOf, realPath, samePath } from '../platform.ts'
 import type { Json } from '../rpc-process.ts'
 import { withoutWay } from '../shell.ts'
@@ -115,7 +116,9 @@ export class ClaudeAdapter implements AgentAdapter {
   run(input: TurnInput): AgentRun {
     let process: AgentProcess | undefined
     const inbox = new Inbox()
+    let keyAt: string | null = null
     const start = () => {
+      keyAt = keyFile(input.account, input.key)
       const history = shareHistory(this.#options.historyDir, input)
       const sessionId = input.session?.id ?? randomUUID()
       const known = existsSync(join(history, `${sessionId}.jsonl`))
@@ -140,7 +143,7 @@ export class ClaudeAdapter implements AgentAdapter {
         ...[
           '--settings',
           JSON.stringify({
-            ...{ ...safe(input.key), ...UNSIGNED },
+            ...{ ...safe(input.key, keyAt), ...UNSIGNED },
             ...(input.effort === 'ultracode' ? { ultracode: true } : {}),
             // Also the tools of the servers it connects to itself, which the hub cannot ask about. PowerShell is the tool
             // for commands on Windows.
@@ -166,7 +169,7 @@ export class ClaudeAdapter implements AgentAdapter {
         guardFor(this.#options.guard, input)(command, writable, claudeSettings(input.account)),
         {
           cwd: input.cwd,
-          env: { ...env(input.account), ...hub, ...keyEnv(input.key) },
+          env: { ...env(input.account), ...hub },
         },
       )
       // A conversation also counts what it has cost before, so the cost of this run starts from there.
@@ -185,6 +188,7 @@ export class ClaudeAdapter implements AgentAdapter {
           yield* follow(start, input, inbox)
         } finally {
           inbox.closed = true
+          if (keyAt) rmSync(keyAt, { force: true })
         }
       })(),
       stop() {
@@ -219,14 +223,23 @@ export class ClaudeAdapter implements AgentAdapter {
   }
 
   async check(account: Account, key: KeyAddress | null): Promise<AccountInfo> {
+    const keyAt = keyFile(account, key)
+    try {
+      return await this.#check(account, key, keyAt)
+    } finally {
+      if (keyAt) rmSync(keyAt, { force: true })
+    }
+  }
+
+  async #check(account: Account, key: KeyAddress | null, keyAt: string | null): Promise<AccountInfo> {
     const command = [
       ...this.#command(),
       '-p',
       ...['--input-format', 'stream-json', '--output-format', 'stream-json', '--verbose'],
       ...['--no-session-persistence', '--setting-sources', 'project', '--strict-mcp-config'],
-      ...['--settings', JSON.stringify(safe(key))],
+      ...['--settings', JSON.stringify(safe(key, keyAt))],
     ]
-    const process = new AgentProcess(command, { cwd: tmpdir(), env: { ...env(account), ...keyEnv(key) } })
+    const process = new AgentProcess(command, { cwd: tmpdir(), env: env(account) })
     const timer = setTimeout(() => process.kill(), CHECK_TIMEOUT_MS)
     // biome-ignore lint/suspicious/noExplicitAny: the format belongs to the CLI and changes between versions
     const answers = new Map<string, any>()
@@ -341,7 +354,7 @@ export class ClaudeAdapter implements AgentAdapter {
       '-p',
       ...['--input-format', 'stream-json', '--output-format', 'stream-json', '--verbose'],
       ...['--no-session-persistence', '--setting-sources', 'project', '--strict-mcp-config'],
-      ...['--settings', JSON.stringify(safe(null)), '--mcp-config', JSON.stringify(config)],
+      ...['--settings', JSON.stringify(safe(null, null)), '--mcp-config', JSON.stringify(config)],
     ]
     return new AgentProcess(command, { cwd: tmpdir(), env: env(account) })
   }
@@ -479,21 +492,33 @@ const oneLine = (text: string) => text.replace(/\s+/g, ' ').trim()
 
 /**
  * The settings of a repository could send the login or the key to another server. These win over them: the API of
- * Anthropic, or with an API key Vecdo's proxy on this computer, which talks to it (key-proxy.ts). The CLI gets the key
- * of the turn from `VECDO_TURN_KEY`, not from ANTHROPIC_API_KEY, so that the commands of the agent, which inherit the
- * environment, never use it by chance, like an app of the project that calls the API with a key of its own. Other
- * settings of the repository still count, so only trusted repositories belong in Vecdo, as in Claude Code itself.
+ * Anthropic, or with an API key Vecdo's proxy on this computer, which talks to it (key-proxy.ts), with the key of the
+ * turn from `keyFile`. Other settings of the repository still count, so only trusted repositories belong in Vecdo, as
+ * in Claude Code itself.
  */
-const safe = (key: KeyAddress | null) => ({
+const safe = (key: KeyAddress | null, file: string | null) => ({
   env: { ANTHROPIC_BASE_URL: key?.url ?? 'https://api.anthropic.com' },
-  // On Windows the same in every shell that the CLI may run it with, and other users do not see the commands there.
-  ...(key ? { apiKeyHelper: ON_WINDOWS ? `echo ${key.token}` : `printenv ${KEY_VARIABLE}` } : {}),
+  ...(key ? { apiKeyHelper: file ? `cat ${quoted(file)}` : `echo ${key.token}` } : {}),
 })
 
-/** Where the CLI finds the key of the turn, which only Vecdo's proxy takes. */
-const KEY_VARIABLE = 'VECDO_TURN_KEY'
+/** A path for the shell, as one word whatever it holds. */
+const quoted = (path: string) => `'${path.replaceAll("'", `'\\''`)}'`
 
-const keyEnv = (key: KeyAddress | null) => (key && !ON_WINDOWS ? { [KEY_VARIABLE]: key.token } : {})
+/**
+ * Where the CLI finds the key of the turn, which only Vecdo's proxy takes: a file in the folder of the account, which in
+ * the data guard only the turns of this account can read. Not the environment, which every process of the user can
+ * read, also one of another task, and not ANTHROPIC_API_KEY, which the commands of the agent inherit and would use by
+ * chance, like an app of the project that calls the API with a key of its own. On Windows in the words of its helper
+ * instead (`safe`), which are the same in every shell that the CLI may run it with. Removed after the turn.
+ */
+function keyFile(account: Account, key: KeyAddress | null): string | null {
+  if (!key || ON_WINDOWS) return null
+  const folder = join(claudeHome(account), 'turn-keys')
+  mkdirSync(folder, { recursive: true, mode: 0o700 })
+  const file = join(folder, randomUUID())
+  writeFileSync(file, key.token, { mode: 0o600, flag: 'wx' })
+  return file
+}
 
 /**
  * The API of Anthropic as Claude Code uses it with an API key, which Vecdo's proxy talks to for it. Other requests with
@@ -507,23 +532,27 @@ export const ANTHROPIC_API: KeyApi = {
   kind(method, path) {
     if (method === 'POST' && path === '/v1/messages') return 'model'
     if (method === 'POST' && path === '/v1/messages/count_tokens') return 'free'
-    if (method === 'GET' && /^\/v1\/models(\/[\w.@:-]+)?$/.test(path)) return 'free'
+    // The list of models, or one of them by its name, which never is "." or "..".
+    if (method === 'GET' && /^\/v1\/models(\/[\w@:-][\w.@:-]*)?$/.test(path)) return 'free'
     return null
   },
   count(data, used) {
     // biome-ignore lint/suspicious/noExplicitAny: the format belongs to the API
     const event = data as any
+    if (event?.type === 'error') return 'error'
     const message = event?.type === 'message_start' ? event.message : event?.type === 'message' ? event : null
     if (typeof message?.model === 'string') used.model = message.model
     // The numbers of message_delta are those of the whole answer so far, like those of message_start.
     const usage = message?.usage ?? (event?.type === 'message_delta' ? event.usage : null)
-    if (!usage || typeof usage !== 'object') return
-    const take = (value: unknown, now: number) =>
-      Number.isSafeInteger(value) && (value as number) >= 0 ? (value as number) : now
-    used.input = take(usage.input_tokens, used.input)
-    used.output = take(usage.output_tokens, used.output)
-    used.cacheRead = take(usage.cache_read_input_tokens, used.cacheRead)
-    used.cacheWrite = take(usage.cache_creation_input_tokens, used.cacheWrite)
+    if (usage && typeof usage === 'object') {
+      const take = (value: unknown, now: number) =>
+        Number.isSafeInteger(value) && (value as number) >= 0 ? (value as number) : now
+      used.input = take(usage.input_tokens, used.input)
+      used.output = take(usage.output_tokens, used.output)
+      used.cacheRead = take(usage.cache_read_input_tokens, used.cacheRead)
+      used.cacheWrite = take(usage.cache_creation_input_tokens, used.cacheWrite)
+    }
+    return event?.type === 'message_stop' || event?.type === 'message' ? 'end' : undefined
   },
   error(problem, message) {
     const [status, type] = (
@@ -531,6 +560,9 @@ export const ANTHROPIC_API: KeyApi = {
         key: [401, 'authentication_error'],
         refused: [403, 'permission_error'],
         budget: [400, 'invalid_request_error'],
+        // Claude Code tries again a little later.
+        busy: [429, 'rate_limit_error'],
+        'someone else': [403, 'permission_error'],
         unreachable: [502, 'api_error'],
       } as const
     )[problem]
@@ -800,8 +832,9 @@ async function* follow(
   if (isLost) yield { type: 'notice', text: CONVERSATION_LOST }
   const parse = claudeParser(input.cwd)
   const costs = input.key && new CostMeter()
-  // Whether something other than the CLI uses the key of the turn, from what the CLI says it used after each tool.
-  const watch = input.key && new KeyWatch(input.key.used)
+  // What the conversation had used before this run, in tokens: nothing for a new one, else its first word about it,
+  // which it gives before the message, so before it asks the model.
+  let before: number | null = fresh ? 0 : null
   const usage = new UsageMeter(fresh)
   // A reviewer or the Decider only looks: what it left running ends with it.
   const background = new Background(!input.readOnly)
@@ -829,13 +862,13 @@ async function* follow(
     yield* usage.read(line)
     if (costs) {
       yield* costs.read(line)
-      const used = watch && line.includes('"model_usage"') ? conversationTokens(line) : null
-      if (used !== null && watch?.heard(used)) {
-        input.key?.revoke()
+      // Whether something other than the CLI uses the key of the turn, from what the CLI says it used after each tool.
+      const used = line.includes('"model_usage"') ? conversationTokens(line) : null
+      if (used !== null) before ??= used
+      if (used !== null && input.key?.heard(used - (before ?? used))) {
+        // The proxy has ended the key already, and the runner says why.
         process.kill()
-        yield { type: 'notice', text: SOMEONE_ELSE }
-        const message = `Vecdo stopped the key "${input.account.label}" for this turn: something other than Claude Code used it`
-        yield { type: 'turn.failed', reason: 'other', message }
+        yield { type: 'turn.failed', reason: 'other', message: 'Vecdo stopped the key of this turn' }
         return
       }
       // After every answer of the model that used a tool.
@@ -874,10 +907,6 @@ async function* follow(
   }
   throw new Error(process.stderr.trim() || 'Claude ended without a result')
 }
-
-/** What the chat says when something other than the CLI used the key of a turn. */
-const SOMEONE_ELSE =
-  'More went through the key of this turn than Claude Code used, so something else in the task used it, like a command of the agent. Vecdo stopped it at once. The key itself never left Vecdo, and a new turn gets a new key of its own.'
 
 /** The tokens that the whole conversation has used, all models together, from the answer to "get_usage". */
 function conversationTokens(line: string): number | null {

@@ -13,6 +13,10 @@ import { hostGuard, windowsGuard, windowsHasGuard } from './guard.ts'
 import { hostService } from './service.ts'
 import { windowsHelper } from './windows-helper.ts'
 
+// A process of a task could start the debugger of Node with this signal and read the keys of the engine. Started without
+// --disable-sigusr1, like by hand, a listener of its own keeps the debugger off as well.
+if (process.platform !== 'win32') process.on('SIGUSR1', () => {})
+
 // On Windows the guard is there when the helper finds that this Windows has it.
 const helper = windowsHelper()
 const guard = hostGuard(helper && (await windowsHasGuard(helper)) ? windowsGuard(helper, join(dataDir, 'guard')) : null)
@@ -24,7 +28,7 @@ const adapters = {
 }
 // As a service of the user's session it starts the same way, with what it needs to find the CLIs.
 const service = hostService({
-  command: [process.execPath, fileURLToPath(import.meta.url)],
+  command: [process.execPath, '--disable-sigusr1', fileURLToPath(import.meta.url)],
   env: Object.fromEntries(
     ['PATH', 'VECDO_HOME', 'VECDO_NODE'].flatMap((name) => (process.env[name] ? [[name, process.env[name]]] : [])),
   ),

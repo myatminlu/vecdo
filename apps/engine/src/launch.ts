@@ -84,7 +84,8 @@ export async function openEngine({
   mkdirSync(dataDir, { recursive: true, mode: 0o700 })
   const logFile = join(dataDir, 'engine.log')
   const log = openSync(logFile, 'a', 0o600)
-  const engine = spawn(node, [fileURLToPath(import.meta.resolve('@vecdo/engine/main'))], {
+  // A process of a task could start the debugger of the engine with a signal, and read its keys from there.
+  const engine = spawn(node, ['--disable-sigusr1', fileURLToPath(import.meta.resolve('@vecdo/engine/main'))], {
     detached: true,
     stdio: ['ignore', log, log],
     windowsHide: true,

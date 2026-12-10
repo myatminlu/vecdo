@@ -136,12 +136,16 @@ function privateFolders(open: string[]): string {
   ].join('\n')
 }
 
-/** The rule of a profile that keeps the files of `keepUnreadable` from being read, by their path and their real path. */
+/**
+ * The rules of a profile that keep the files of `keepUnreadable` from being read, by their path and their real path, and
+ * from being made or changed: a file planted there before the engine makes it, like a key of its own or a link, would be
+ * used by the engine.
+ */
 function unreadable(): string {
   const paths = [...new Set([...UNREADABLE].flatMap((path) => [path, real(path)]))]
-  return paths.length === 0
-    ? ''
-    : `(deny file-read* ${paths.map((path) => `(literal ${JSON.stringify(path)})`).join(' ')})`
+  if (paths.length === 0) return ''
+  const literals = paths.map((path) => `(literal ${JSON.stringify(path)})`).join(' ')
+  return `(deny file-read* ${literals})\n(deny file-write* ${literals})`
 }
 
 /** The API of Docker over TCP on this computer, without and with TLS. */

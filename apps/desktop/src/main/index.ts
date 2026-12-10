@@ -42,6 +42,9 @@ import {
 
 // The desktop app is one window. It is a client of the engine, like the terminal command, and both share one engine.
 
+// It holds the key of the engine: a process of a task could start the debugger with this signal and read it.
+if (process.platform !== 'win32') process.on('SIGUSR1', () => {})
+
 /** Around the PATH that the shell of the user prints, so that what its profile prints too is left out. */
 const MARK = '__VECDO_PATH__'
 

@@ -1,7 +1,18 @@
 import { execFile, spawn } from 'node:child_process'
 import { createCipheriv, createDecipheriv, randomBytes } from 'node:crypto'
 import { once } from 'node:events'
-import { closeSync, mkdirSync, openSync, readFileSync, writeSync } from 'node:fs'
+import {
+  closeSync,
+  constants,
+  fstatSync,
+  linkSync,
+  mkdirSync,
+  openSync,
+  readFileSync,
+  renameSync,
+  rmSync,
+  writeSync,
+} from 'node:fs'
 import { dirname, join } from 'node:path'
 import { promisify } from 'node:util'
 import { RequestError } from '@vecdo/protocol'
@@ -39,18 +50,17 @@ export const sealKeyFile = (dataDir: string) => join(dataDir, 'seal.key')
 /** The words that a key and the name of a secret may have, which are safe in a command line. */
 const isWord = (word: string) => /^[\w.-]+$/.test(word)
 
-/** How one place keeps short secrets, from which `inPieces` makes the rest of `Secrets`. */
+/** How one place keeps short secrets, from which `inPieces` makes texts of any length. */
 interface Store {
   read(id: string): Promise<string | null>
   save(id: string, secret: string): Promise<void>
   remove(id: string): Promise<void>
 }
 
-/** Any text of any length, in pieces of letters and digits that the store takes without problems. */
-function inPieces(store: Store, size: number): Secrets {
+/** Texts of any length, in pieces of letters and digits that the store takes without problems. */
+function inPieces(store: Store, size: number): Pick<Secrets, 'saveText' | 'readText'> {
   const { read, save, remove } = store
   return {
-    ...store,
     async saveText(id, text) {
       const pieces =
         text === null
@@ -74,78 +84,162 @@ function inPieces(store: Store, size: number): Secrets {
   }
 }
 
-/** What a sealed secret starts with. Nothing that was kept before starts like it: keys, "pieces-" and base64url. */
+/** What a sealed secret starts with, and the start of the names that sealed secrets are kept under. */
 const SEALED = 'v1.'
+const SEALED_NAME = 'sealed.'
 
 /**
- * Seals every secret before the store keeps it, with AES-256-GCM and a key in `keyFile`. The keychain cannot be closed
- * to what runs in the data guard, because the system reads it in the process that asks, so anything there could print
- * a secret with `security`: sealed, it only gets what it cannot use. The key file is closed to the guard like
- * engine.json. A secret kept before is sealed when the engine reads it.
+ * Seals every secret before the store keeps it, with AES-256-GCM and the key in `keyFile` (`sealKey`), under a name of
+ * its own. The keychain cannot be closed to what runs in the data guard, because the system reads it in the process
+ * that asks, so anything there could print a secret with `security`: sealed, it only gets what cannot be used. A secret
+ * kept before is sealed under the new name, checked, and only then removed under the old one (`migrate`), so that it is
+ * never lost on the way, also as a text in pieces of another size.
  */
-export function sealed(store: Store, keyFile: string): Store {
+export function sealed(
+  store: Store,
+  keyFile: string,
+  size: number,
+): Secrets & { migrate(ids: SecretIds): Promise<boolean> } {
   let key: Buffer | null = null
-  const sealKey = (): Buffer => {
-    key ??= readOrMakeKey(keyFile)
+  const sealKeyNow = (): Buffer => {
+    key ??= sealKey(keyFile)
     return key
   }
   const seal = (id: string, secret: string): string => {
     const iv = randomBytes(12)
-    const cipher = createCipheriv('aes-256-gcm', sealKey(), iv).setAAD(Buffer.from(id))
+    const cipher = createCipheriv('aes-256-gcm', sealKeyNow(), iv).setAAD(Buffer.from(id))
     const data = Buffer.concat([cipher.update(secret, 'utf8'), cipher.final()])
     return SEALED + Buffer.concat([iv, cipher.getAuthTag(), data]).toString('base64url')
   }
   const open = (id: string, kept: string): string | null => {
+    if (!kept.startsWith(SEALED)) return null
     try {
       const all = Buffer.from(kept.slice(SEALED.length), 'base64url')
-      const decipher = createDecipheriv('aes-256-gcm', sealKey(), all.subarray(0, 12)).setAAD(Buffer.from(id))
+      const decipher = createDecipheriv('aes-256-gcm', sealKeyNow(), all.subarray(0, 12)).setAAD(Buffer.from(id))
       decipher.setAuthTag(all.subarray(12, 28))
       return Buffer.concat([decipher.update(all.subarray(28)), decipher.final()]).toString('utf8')
     } catch {
-      return null // sealed with another key, like one of a data folder that is gone
+      return null // sealed with another key, like one of a data folder that is gone, or changed
     }
   }
-  return {
-    async read(id) {
-      const kept = await store.read(id)
-      if (kept === null) return null
-      if (kept.startsWith(SEALED)) return open(id, kept)
-      // Kept before secrets were sealed: from now on sealed. It still counts when that does not work this time.
-      try {
-        await store.save(id, seal(id, kept))
-      } catch {
-        // The next read tries again.
-      }
-      return kept
+  /** The sealed secrets, under their own names. */
+  const now: Store = {
+    read: async (id) => {
+      const kept = await store.read(SEALED_NAME + id)
+      return kept === null ? null : open(id, kept)
     },
+    save: async (id, secret) => store.save(SEALED_NAME + id, seal(id, secret)),
+    remove: (id) => store.remove(SEALED_NAME + id),
+  }
+  const texts = inPieces(now, size)
+  /** Those kept before secrets were sealed, under their names then. Only read, and removed. */
+  const before = inPieces(store, size)
+  // Until it is sealed, which is tried again the next time, it stays as it was. A text only counts once its index is
+  // there, which is written last, so half of one is never read.
+  const fromBefore = {
+    async read(id: string): Promise<string | null> {
+      const old = await store.read(id)
+      if (old === null || old.startsWith(SEALED)) return null
+      try {
+        await now.save(id, old)
+        if ((await now.read(id)) === old) await store.remove(id)
+      } catch {}
+      return old
+    },
+    async readText(id: string): Promise<string | null> {
+      const old = await before.readText(id)
+      if (old === null) return null
+      try {
+        await texts.saveText(id, old)
+        if ((await texts.readText(id)) === old) await before.saveText(id, null)
+      } catch {}
+      return old
+    },
+  }
+  return {
     async save(id, secret) {
       if (!isWord(secret)) throw new RequestError('invalid', 'This is not a key')
-      await store.save(id, seal(id, secret))
+      await now.save(id, secret)
+      await store.remove(id)
     },
-    remove: (id) => store.remove(id),
+    read: async (id) => (await now.read(id)) ?? fromBefore.read(id),
+    async remove(id) {
+      await now.remove(id)
+      await store.remove(id)
+    },
+    async saveText(id, text) {
+      await texts.saveText(id, text)
+      await before.saveText(id, null)
+    },
+    readText: async (id) => (await texts.readText(id)) ?? fromBefore.readText(id),
+    async migrate({ keys, texts: ids }) {
+      let all = true
+      for (const id of keys) {
+        await this.read(id).catch(() => null)
+        if ((await store.read(id).catch(() => '')) !== null) all = false
+      }
+      for (const id of ids) {
+        await this.readText(id).catch(() => null)
+        if ((await before.readText(id).catch(() => '')) !== null) all = false
+      }
+      return all
+    },
   }
 }
 
-/** The key in `file`, made the first time, readable only by this user. */
-function readOrMakeKey(file: string): Buffer {
-  try {
-    const key = Buffer.from(readFileSync(file, 'utf8').trim(), 'base64')
-    if (key.length === 32) return key
-    throw new Error(`${file} does not hold a key`)
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error
+/** The secrets that the engine keeps: API keys by themselves, and texts, like the logins of MCP servers. */
+export interface SecretIds {
+  keys: string[]
+  texts: string[]
+}
+
+/**
+ * The key in `file`, made the first time, readable only by this user. Made whole or not at all, and never through a
+ * link: what runs in the guard cannot write it, but a file planted before would be used.
+ */
+export function sealKey(file: string): Buffer {
+  for (let tries = 0; tries < 3; tries++) {
+    let fd: number
+    try {
+      // Not through a link, and not waiting for a writer, which a pipe planted there would do.
+      fd = openSync(file, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0))
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'ENOENT')
+        throw new Error(`${file} cannot be read`, { cause: error })
+      makeKey(file)
+      continue
+    }
+    try {
+      if (!fstatSync(fd).isFile()) throw new Error(`${file} is not a file`)
+      const key = Buffer.from(readFileSync(fd, 'utf8').trim(), 'base64')
+      if (key.length !== 32) throw new Error(`${file} does not hold a key`)
+      return key
+    } finally {
+      closeSync(fd)
+    }
   }
+  throw new Error(`${file} could not be made`)
+}
+
+/** A new key in `file`, unless there is one already: written in full first, then put in place at once. */
+function makeKey(file: string): void {
   mkdirSync(dirname(file), { recursive: true, mode: 0o700 })
-  const key = randomBytes(32)
+  const part = `${file}.${process.pid}.${randomBytes(6).toString('hex')}`
+  const fd = openSync(part, 'wx', 0o600)
   try {
-    // Only if there is none yet: another engine of the same folder may make it at the same time.
-    const fd = openSync(file, 'wx', 0o600)
-    writeSync(fd, `${key.toString('base64')}\n`)
+    writeSync(fd, `${randomBytes(32).toString('base64')}\n`)
+  } finally {
     closeSync(fd)
-    return key
+  }
+  try {
+    // Fails when another engine of the same folder made one at the same time, whose key counts then.
+    linkSync(part, file)
   } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === 'EEXIST') return readOrMakeKey(file)
-    throw error
+    const code = (error as NodeJS.ErrnoException).code
+    // A disk without hard links, like one of FAT: moved in place instead, which only another key could beat.
+    if (code !== 'EEXIST') renameSync(part, file)
+  } finally {
+    rmSync(part, { force: true })
   }
 }
 
@@ -209,13 +303,19 @@ export function windowsCredentials(helper: string, prefix = SERVICE): Store {
 }
 
 /**
+ * The secrets of the engine, which `migrate` seals when some were kept before they were sealed. `true`: none is left
+ * unsealed.
+ */
+export type HostSecrets = Secrets & { migrate?(ids: SecretIds): Promise<boolean> }
+
+/**
  * The place for secrets on this computer, sealed with the key in `keyFile`: the keychain of macOS, the Credential
  * Manager of Windows.
  */
-export function hostSecrets(keyFile: string): Secrets {
-  if (process.platform === 'darwin') return inPieces(sealed(macKeychain(SERVICE), keyFile), MAC_PIECE)
+export function hostSecrets(keyFile: string): HostSecrets {
+  if (process.platform === 'darwin') return sealed(macKeychain(SERVICE), keyFile, MAC_PIECE)
   const helper = windowsHelper()
-  if (helper) return inPieces(sealed(windowsCredentials(helper), keyFile), WINDOWS_PIECE)
+  if (helper) return sealed(windowsCredentials(helper), keyFile, WINDOWS_PIECE)
   const refuse = () => {
     throw new RequestError(
       'invalid',
@@ -234,10 +334,9 @@ export function hostSecrets(keyFile: string): Secrets {
   }
 }
 
-/** For the tests of Windows: the Credential Manager with names of their own, sealed and in pieces like the engine's. */
-export const testCredentials = (helper: string, prefix: string, keyFile: string): Secrets =>
-  inPieces(sealed(windowsCredentials(helper, prefix), keyFile), WINDOWS_PIECE)
+/** For the tests of Windows: the Credential Manager with names of their own, sealed like the engine's. */
+export const testCredentials = (helper: string, prefix: string, keyFile: string) =>
+  sealed(windowsCredentials(helper, prefix), keyFile, WINDOWS_PIECE)
 
-/** For the tests of macOS: the keychain with a service of their own, sealed and in pieces like the engine's. */
-export const testKeychain = (service: string, keyFile: string): Secrets =>
-  inPieces(sealed(macKeychain(service), keyFile), MAC_PIECE)
+/** For the tests of macOS: the keychain with a service of their own, sealed like the engine's. */
+export const testKeychain = (service: string, keyFile: string) => sealed(macKeychain(service), keyFile, MAC_PIECE)

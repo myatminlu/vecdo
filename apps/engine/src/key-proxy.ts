@@ -4,7 +4,7 @@ import http, { type IncomingHttpHeaders, type IncomingMessage, type ServerRespon
 import https from 'node:https'
 import type { AddressInfo } from 'node:net'
 import type { Transform } from 'node:stream'
-import { createBrotliDecompress, createGunzip, createInflate } from 'node:zlib'
+import { createBrotliDecompress, createGunzip, createInflate, createZstdDecompress } from 'node:zlib'
 
 /**
  * The API that a CLI sends its requests to with an API key, as its adapter knows it (`AgentAdapter.keyApi`). Vecdo's
@@ -24,16 +24,19 @@ export interface KeyApi {
    * of the account.
    */
   kind(method: string, path: string): 'model' | 'free' | null
-  /** Adds what an answer of the model used to `used`: once for a whole answer in JSON, or for each event of a stream. */
-  count(data: unknown, used: Usage): void
+  /**
+   * Adds what an answer of the model used to `used`: once for a whole answer in JSON, or for each event of a stream, as
+   * soon as it comes. `end`: this was its end; `error`: the API ended it with an error, which costs nothing.
+   */
+  count(data: unknown, used: Usage): 'end' | 'error' | undefined
   /** An error that the CLI understands, in the format of the API. */
   error(problem: Problem, message: string): { status: number; body: unknown }
 }
 
 /** Why the proxy answers a request itself. */
-export type Problem = 'key' | 'refused' | 'budget' | 'unreachable'
+export type Problem = 'key' | 'refused' | 'budget' | 'busy' | 'someone else' | 'unreachable'
 
-/** What one answer of the model used, in tokens. */
+/** What answers of the model used, in tokens. */
 export interface Usage {
   model: string | null
   input: number
@@ -48,25 +51,29 @@ export interface Grant {
   url: string
   /** The key of the turn. Only this proxy takes it, and only until `revoke`. */
   token: string
-  /** What all answers of the model together used so far, and how many requests are still under way. */
-  used(): { usage: Usage; running: number }
+  /** What all answers of the model together used so far, also those still on the way. */
+  used(): Usage
+  /**
+   * What the CLI says it has used in this run, in tokens, each time it says so. `true`: something other than the CLI uses
+   * the key, which is ended then (`KeyWatch`).
+   */
+  heard(run: number): boolean
+  /** Why the proxy refused a request of the turn, when it did: the money it may spend, or someone else using its key. */
+  stopped(): 'budget' | 'someone else' | null
   /** From now on the token is refused. A request that is under way ends too. */
   revoke(): void
 }
 
 export interface GrantOptions {
   api: KeyApi
+  /** The account of the key, so that its grants end when it is removed. */
+  account: string
   /** The real key, which stays in the memory of the engine. */
   key: string
   /** What may still be spent in US dollars. At 0 or less, a request that costs money is refused. */
   left(): number
   /** Each answer of the model, when it has ended. */
   onUsage?(usage: Usage): void
-}
-
-interface Granted extends GrantOptions {
-  used: Usage
-  running: Set<() => void>
 }
 
 const empty = (): Usage => ({ model: null, input: 0, output: 0, cacheRead: 0, cacheWrite: 0 })
@@ -82,14 +89,24 @@ export const tokensOf = ({ input, output, cacheRead, cacheWrite }: Usage): numbe
 const SLACK_TOKENS = 100_000
 
 /**
+ * What may go through the key of a turn more than the CLI has said it used, before the proxy stops it by itself: also
+ * while the CLI says nothing for a long time, like during a long command, which may be the one that uses the key. Its
+ * own answers on the way stay far below, also those of its agents together. A quarter of what it used counts as well.
+ */
+const UNSAID_TOKENS = 2_000_000
+
+/** Requests to the model at the same time with one key: the CLI and its agents need far fewer. */
+const AT_ONCE = 16
+
+/**
  * Whether something other than the CLI uses the key of a turn, like a command of the agent that found it: more tokens
  * went through the proxy than the CLI says it used, twice in a row, by more than answers on the way could explain. As
  * the owner chose on 2026-12-10, the money counts as the CLI says, and this only finds who else uses the key.
  */
 export class KeyWatch {
   readonly #counted: () => number
-  /** What the CLI had used before the run, from its first word about it. */
-  #before: number | null = null
+  /** What the CLI has said it used in this run. */
+  #said = 0
   #over = 0
 
   /** `counted`: the tokens that went through the proxy with the key of the turn so far. */
@@ -97,15 +114,32 @@ export class KeyWatch {
     this.#counted = counted
   }
 
-  /** What the CLI says the whole conversation has used, in tokens. `true`: something else uses the key. */
-  heard(conversation: number): boolean {
+  /** What the CLI says it has used in this run, in tokens. `true`: something else uses the key. */
+  heard(run: number): boolean {
     const counted = this.#counted()
-    this.#before ??= conversation - counted
-    const run = conversation - this.#before
-    const over = counted - run > Math.max(SLACK_TOKENS, run / 10)
+    this.#said = Math.max(this.#said, run)
+    const over = counted - this.#said > Math.max(SLACK_TOKENS, this.#said / 10)
     this.#over = over ? this.#over + 1 : 0
     return this.#over >= 2
   }
+
+  /** Whether more went through than the CLI could have used without saying it yet, also before it says anything. */
+  unsaid(): boolean {
+    return this.#counted() - this.#said > Math.max(UNSAID_TOKENS, this.#said / 4)
+  }
+}
+
+interface Granted extends GrantOptions {
+  /** What ended answers used. Those on the way are in `running`. */
+  used: Usage
+  running: Usage[]
+  ends: Set<() => void>
+  /** Requests to the model under way. */
+  asking: number
+  watch: KeyWatch
+  stopped: 'budget' | 'someone else' | null
+  /** Connections of its own to the API, which no other request uses. */
+  agent: http.Agent
 }
 
 /** How the key of a turn starts, so that the proxy knows it from a key of the user's own, which it does not touch. */
@@ -125,6 +159,9 @@ const HOP_BY_HOP = new Set([
   'host',
 ])
 
+/** Headers that say where a body ends: what a Connection header names never takes them away (`#pass`). */
+const FRAMING = new Set(['content-length', 'transfer-encoding', 'host'])
+
 /** More of an answer in JSON is not read for what it used. The CLI still gets all of it. */
 const MAX_JSON = 16 * 1024 * 1024
 
@@ -137,14 +174,13 @@ export interface KeyProxyOptions {
  * A server on this computer that takes the requests of a CLI with the key of a turn, puts the real key in its place and
  * sends them on to the official API, unchanged but for that header. Answers come back as they come, also a stream of
  * events, and what they used is counted. A request without the key of a turn goes on as it is, because the commands of
- * the agent inherit the base URL of the CLI. Each API gets its own port with the first grant for it, so that nothing
- * listens before an API key is used.
+ * the agent inherit the base URL of the CLI, on a connection of its own. Each API gets its own port with the first grant
+ * for it, so that nothing listens before an API key is used.
  */
 export class KeyProxy {
   readonly #grants = new Map<string, Granted>()
   readonly #servers = new Map<KeyApi, { server: http.Server; port: Promise<number> }>()
   readonly #upstream: KeyProxyOptions['upstream']
-  readonly #agent = new https.Agent({ keepAlive: true })
 
   constructor(options: KeyProxyOptions = {}) {
     this.#upstream = options.upstream
@@ -154,25 +190,39 @@ export class KeyProxy {
   async grant(options: GrantOptions): Promise<Grant> {
     const port = await this.#listen(options.api)
     const token = `${TOKEN_START}${randomBytes(32).toString('base64url')}`
-    const granted: Granted = { ...options, used: empty(), running: new Set() }
+    const secure = (this.#upstream?.(options.api).protocol ?? 'https:') === 'https:'
+    const agent = secure ? new https.Agent({ keepAlive: true }) : new http.Agent({ keepAlive: true })
+    const granted: Granted = {
+      ...options,
+      ...{ used: empty(), running: [], ends: new Set(), asking: 0, stopped: null, agent },
+      watch: new KeyWatch(() => tokensOf(total(granted))),
+    }
     this.#grants.set(token, granted)
+    const revoke = () => this.#end(token)
     return {
       url: `http://127.0.0.1:${port}`,
       token,
-      used: () => ({ usage: { ...granted.used }, running: granted.running.size }),
-      revoke: () => {
-        this.#grants.delete(token)
-        for (const end of granted.running) end()
+      used: () => total(granted),
+      heard: (run) => {
+        if (!granted.watch.heard(run)) return false
+        granted.stopped = 'someone else'
+        revoke()
+        return true
       },
+      stopped: () => granted.stopped,
+      revoke,
     }
   }
 
+  /** Ends the grants of an account, like when it is removed while a turn runs. */
+  revokeAccount(account: string): void {
+    for (const [token, granted] of this.#grants) if (granted.account === account) this.#end(token)
+  }
+
   async close(): Promise<void> {
-    for (const granted of this.#grants.values()) for (const end of granted.running) end()
-    this.#grants.clear()
+    for (const token of [...this.#grants.keys()]) this.#end(token)
     const servers = [...this.#servers.values()]
     this.#servers.clear()
-    this.#agent.destroy()
     await Promise.all(
       servers.map(async ({ server, port }) => {
         await port.catch(() => {})
@@ -180,6 +230,14 @@ export class KeyProxy {
         await new Promise<void>((resolve) => server.close(() => resolve()))
       }),
     )
+  }
+
+  #end(token: string): void {
+    const granted = this.#grants.get(token)
+    if (!granted) return
+    this.#grants.delete(token)
+    for (const end of granted.ends) end()
+    granted.agent.destroy()
   }
 
   #listen(api: KeyApi): Promise<number> {
@@ -225,17 +283,30 @@ export class KeyProxy {
       answer(response, api.error('refused', message))
       return
     }
-    if (kind === 'model' && !(granted.left() > 0)) {
-      const message = 'Vecdo stopped this request: what the task may spend with this key is used up'
-      answer(response, api.error('budget', message))
-      return
+    if (kind === 'model') {
+      if (granted.watch.unsaid()) {
+        granted.stopped = 'someone else'
+        this.#end(token)
+        answer(response, api.error('someone else', SOMEONE_ELSE))
+        return
+      }
+      if (!(granted.left() > 0)) {
+        granted.stopped = 'budget'
+        const message = 'Vecdo stopped this request: what the task may spend with this key is used up'
+        answer(response, api.error('budget', message))
+        return
+      }
+      if (granted.asking >= AT_ONCE) {
+        answer(response, api.error('busy', 'Vecdo lets one key ask the model only so often at the same time'))
+        return
+      }
     }
     this.#pass(request, response, api, granted, kind === 'model')
   }
 
   /**
-   * Sends the request on: with the real key of `granted` in place of the key of the turn, or as it is. `count`: what the
-   * answer used counts.
+   * Sends the request on: with the real key of `granted` in place of the key of the turn, on a connection of the grant,
+   * or as it is, on a connection of its own. `count`: what the answer used is the grant's.
    */
   #pass(
     request: IncomingMessage,
@@ -245,10 +316,14 @@ export class KeyProxy {
     count: boolean,
   ): void {
     const headers: Record<string, string | string[]> = {}
-    const dropped = new Set([...HOP_BY_HOP, ...(granted ? api.keyHeaders : []), ...listed(request.headers.connection)])
+    const named = listed(request.headers.connection).filter((name) => !FRAMING.has(name))
+    const dropped = new Set([...HOP_BY_HOP, ...(granted ? api.keyHeaders : []), ...named])
     for (const [name, value] of Object.entries(request.headers)) {
       if (value !== undefined && !dropped.has(name)) headers[name] = value
     }
+    // Where its body ends, as it came: without it a body could run into the next request on the same connection.
+    if (/\bchunked\b/i.test(String(request.headers['transfer-encoding'] ?? '')))
+      headers['transfer-encoding'] = 'chunked'
     headers.host = api.host
     if (granted) Object.assign(headers, api.auth(granted.key))
     const to = this.#upstream?.(api) ?? new URL(`https://${api.host}`)
@@ -260,14 +335,38 @@ export class KeyProxy {
       method: request.method,
       path: request.url,
       headers,
-      ...(to.protocol === 'https:' ? { agent: this.#agent, servername: api.host } : {}),
+      // A request without the key of a turn never shares a connection with one that has the real key.
+      agent: granted ? granted.agent : false,
+      ...(to.protocol === 'https:' ? { servername: api.host } : {}),
     })
     const end = () => {
       outgoing.destroy()
       response.destroy()
     }
-    granted?.running.add(end)
-    const finish = () => void granted?.running.delete(end)
+    granted?.ends.add(end)
+    const counting = count ? granted : null
+    const running = empty()
+    if (counting) {
+      counting.asking += 1
+      counting.running.push(running)
+    }
+    let counter: Counter | null = null
+    let done = false
+    const finish = async (how: 'ended' | 'cut' | 'failed') => {
+      if (done) return
+      done = true
+      granted?.ends.delete(end)
+      if (!counting) return
+      counting.asking -= 1
+      // An answer that the CLI cut off was used up to there, and costs that. One that the API ended with an error, or
+      // that broke on the way from it, costs nothing.
+      const usage = how === 'failed' || !counter ? null : await counter.end(how === 'cut')
+      counting.running.splice(counting.running.indexOf(running), 1)
+      if (usage) {
+        add(counting.used, usage)
+        counting.onUsage?.(usage)
+      }
+    }
     outgoing.on('response', (incoming) => {
       const back: Record<string, string | string[]> = {}
       const droppedBack = new Set([...HOP_BY_HOP, ...listed(incoming.headers.connection)])
@@ -276,33 +375,40 @@ export class KeyProxy {
       }
       response.writeHead(incoming.statusCode ?? 502, back)
       response.flushHeaders()
-      const counting = granted && count && incoming.statusCode === 200 ? new Counter(api, incoming.headers) : null
-      incoming.on('data', (chunk: Buffer) => counting?.write(chunk))
-      incoming.on('end', async () => {
-        const usage = await counting?.end()
-        if (granted && usage) {
-          add(granted.used, usage)
-          granted.onUsage?.(usage)
-        }
-        finish()
-      })
+      counter = counting && incoming.statusCode === 200 ? new Counter(api, incoming.headers, running) : null
+      incoming.on('data', (chunk: Buffer) => counter?.write(chunk))
+      incoming.on('end', () => void finish('ended'))
       incoming.on('close', () => {
-        if (!incoming.complete) end()
+        if (incoming.complete) return
+        end()
+        void finish('failed')
       })
       incoming.pipe(response)
     })
     outgoing.on('error', (error) => {
-      finish()
+      void finish(response.headersSent ? 'cut' : 'failed')
       if (response.headersSent) return void response.destroy()
       answer(response, api.error('unreachable', `Vecdo could not reach ${api.host}: ${error.message}`))
     })
     // The CLI gave up on it, like when the user stops the turn.
     response.on('close', () => {
-      if (!response.writableFinished) end()
-      finish()
+      if (response.writableFinished) return
+      end()
+      void finish('cut')
     })
     request.pipe(outgoing)
   }
+}
+
+/** What the chat says when the proxy stopped the key of a turn because something other than the CLI used it. */
+export const SOMEONE_ELSE =
+  'Vecdo stopped the key of this turn: more went through it than the agent used, so something else in the task used it, like a command of the agent'
+
+/** What ended answers used together with those on the way. */
+function total({ used, running }: Granted): Usage {
+  const sum = { ...used }
+  for (const usage of running) add(sum, usage)
+  return sum
 }
 
 /** The key of a turn in one of the headers `names`, also after "Bearer". `null` when none has one. */
@@ -317,7 +423,7 @@ function turnKeyIn(headers: IncomingHttpHeaders, names: string[]): string | null
   return null
 }
 
-/** The names in a Connection header, which belong to that connection only. */
+/** The names in a Connection or Content-Encoding header. */
 const listed = (value: string | undefined): string[] =>
   (value ?? '')
     .split(',')
@@ -339,53 +445,77 @@ const add = (to: Usage, usage: Usage) => {
   to.cacheWrite += usage.cacheWrite
 }
 
-/** Reads what an answer used from a copy of it, as it comes: unpacked like the CLI does, a stream event by event. */
+/** The unpacker of one content coding, `null` for one that is not known. */
+function unpacker(coding: string): Transform | null {
+  if (coding === 'gzip' || coding === 'x-gzip') return createGunzip()
+  if (coding === 'br') return createBrotliDecompress()
+  if (coding === 'deflate') return createInflate()
+  if (coding === 'zstd') return createZstdDecompress()
+  return null
+}
+
+/**
+ * Reads what an answer used from a copy of it, as it comes: unpacked like the CLI does, a stream event by event, into
+ * `used`, which counts while the answer is still on the way.
+ */
 class Counter {
   readonly #api: KeyApi
   readonly #stream: boolean
-  readonly #unpack: Transform | null
+  /** The first unpacker, which the bytes go into, and the last, which gives the text. */
+  readonly #unpack: { first: Transform; last: Transform } | null
   readonly #decoder = new TextDecoder()
-  readonly #used = empty()
+  readonly #used: Usage
   #text = ''
   #size = 0
-  #broken = false
+  /** The bytes cannot be read: packed in a way that is not known, or broken. */
+  #unreadable = false
+  #ended: 'end' | 'error' | undefined
 
-  constructor(api: KeyApi, headers: IncomingHttpHeaders) {
+  constructor(api: KeyApi, headers: IncomingHttpHeaders, used: Usage) {
     this.#api = api
+    this.#used = used
     this.#stream = /text\/event-stream/i.test(String(headers['content-type'] ?? ''))
-    const encoding = String(headers['content-encoding'] ?? '').toLowerCase()
-    this.#unpack =
-      encoding === 'gzip' || encoding === 'x-gzip'
-        ? createGunzip()
-        : encoding === 'br'
-          ? createBrotliDecompress()
-          : encoding === 'deflate'
-            ? createInflate()
-            : null
-    this.#unpack?.on('data', (chunk: Buffer) => this.#read(chunk))
-    this.#unpack?.on('error', () => {
-      this.#broken = true
-    })
+    // Several codings come in the order in which they were applied, so they are undone from the last.
+    const codings = listed(String(headers['content-encoding'] ?? '')).filter((coding) => coding !== 'identity')
+    const unpackers = codings.reverse().map(unpacker)
+    const chain = unpackers.filter((one): one is Transform => one !== null)
+    this.#unreadable = chain.length < unpackers.length
+    for (const [n, one] of chain.entries()) {
+      one.on('error', () => {
+        this.#unreadable = true
+      })
+      const next = chain[n + 1]
+      if (next) one.pipe(next)
+    }
+    const first = chain[0]
+    const last = chain.at(-1)
+    this.#unpack = first && last ? { first, last } : null
+    this.#unpack?.last.on('data', (chunk: Buffer) => this.#read(chunk))
   }
 
   write(chunk: Buffer): void {
-    if (this.#broken) return
-    if (this.#unpack) this.#unpack.write(chunk)
+    if (this.#unreadable) return
+    if (this.#unpack) this.#unpack.first.write(chunk)
     else this.#read(chunk)
   }
 
-  /** What the whole answer used, `null` when it said nothing about it. */
-  async end(): Promise<Usage | null> {
-    if (this.#unpack && !this.#broken) {
-      const unpacked = once(this.#unpack, 'end').catch(() => {})
-      this.#unpack.end()
+  /**
+   * What the whole answer used, `null` when it said nothing about it, or when the API ended it with an error. `cut`: the
+   * CLI did not wait for the end, so what came so far counts.
+   */
+  async end(cut: boolean): Promise<Usage | null> {
+    if (this.#unpack && !this.#unreadable) {
+      const unpacked = once(this.#unpack.last, 'end').catch(() => {})
+      this.#unpack.first.end()
       await unpacked
     }
-    this.#add(this.#decoder.decode())
-    if (this.#stream) this.#events(this.#text)
-    else this.#json(this.#text)
-    const { input, output, cacheRead, cacheWrite } = this.#used
-    return input + output + cacheRead + cacheWrite > 0 ? this.#used : null
+    if (!this.#unreadable) {
+      this.#add(this.#decoder.decode())
+      if (this.#stream) this.#events(this.#text)
+      else if (!cut) this.#json(this.#text)
+    }
+    if (this.#ended === 'error') return null
+    return tokensOf(this.#used) > 0 ? { ...this.#used } : null
   }
 
   #read(chunk: Buffer): void {
@@ -419,7 +549,7 @@ class Counter {
 
   #json(text: string): void {
     try {
-      this.#api.count(JSON.parse(text), this.#used)
+      this.#ended = this.#api.count(JSON.parse(text), this.#used) ?? this.#ended
     } catch {
       // Not JSON, like the end of a stream of some APIs: nothing was used there.
     }

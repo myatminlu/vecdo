@@ -75,7 +75,7 @@ import {
   withoutConversation,
   writtenMeanwhile,
 } from './instructions.ts'
-import { type Grant, type KeyProxy, tokensOf } from './key-proxy.ts'
+import { type Grant, type KeyProxy, SOMEONE_ELSE } from './key-proxy.ts'
 import { hideSecrets, withoutSecrets } from './masking.ts'
 import type { Secrets } from './secrets.ts'
 import { sharedFolder } from './shared-folders.ts'
@@ -194,8 +194,7 @@ const turnKey = (grant: Grant, left: number): TurnKey => ({
   url: grant.url,
   token: grant.token,
   left,
-  used: () => tokensOf(grant.used().usage),
-  revoke: () => grant.revoke(),
+  heard: grant.heard,
 })
 
 /** Runs turns and writes what the agents report to the store. */
@@ -1613,13 +1612,20 @@ export class Runner {
     // The next run gets what this one did not take in.
     for (const message of running.messages) message.given &&= message.read
     if (end.type === 'turn.failed') end = this.#overBudget(id) ?? end
-    // At the cap of the task the CLI stops itself, because it was its budget, or the engine has stopped it.
+    // Something other than the agent used the key of the turn, so the proxy ended it.
+    const stopped = grant?.stopped() ?? null
+    if (stopped === 'someone else') {
+      this.#notice(turn, SOMEONE_ELSE)
+      const message = `Vecdo stopped the key "${input.account.label}" for this turn: something other than its agent used it`
+      end = { type: 'turn.failed', reason: 'other', message }
+    }
+    // At the cap of the task the CLI stops itself, because it was its budget, or the engine or the proxy has stopped it.
     const cliCap = taskLeft < monthLeft && end.type === 'turn.failed' && end.reason === 'limit'
     const capped =
       kind === 'key' &&
       end.type !== 'turn.finished' &&
       !this.#overBudget(id) &&
-      (cliCap || this.#taskLeft(turn.chatId, id) === 0)
+      (cliCap || this.#taskLeft(turn.chatId, id) === 0 || stopped === 'budget')
     return { end, worked, hung, capped }
   }
 
@@ -1633,7 +1639,7 @@ export class Runner {
     const key = await this.#secrets.read(account.id)
     if (!key)
       throw new RequestError('invalid', `The key of "${account.label}" is no longer in the keychain. Add it again.`)
-    return this.#keys.grant({ api, key, left })
+    return this.#keys.grant({ api, account: account.id, key, left })
   }
 
   /** What an account with an API key may still spend this month, in US dollars. */

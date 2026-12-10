@@ -40,10 +40,11 @@ export interface KeyAddress {
 export interface TurnKey extends KeyAddress {
   /** What may still be spent in US dollars. */
   left: number
-  /** The tokens of all answers of the model that went through the proxy with this key so far. */
-  used(): number
-  /** Ends the key at once, when something other than the CLI uses it. */
-  revoke(): void
+  /**
+   * What the CLI says it has used in this run, in tokens, each time it says so. `true`: more went through the proxy with
+   * this key than the CLI used, so something else uses it, and the proxy has ended it.
+   */
+  heard(run: number): boolean
 }
 
 export interface TurnInput {

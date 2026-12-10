@@ -1,10 +1,11 @@
 import { once } from 'node:events'
 import http, { type IncomingHttpHeaders, type IncomingMessage, type ServerResponse } from 'node:http'
 import type { AddressInfo } from 'node:net'
+import { connect } from 'node:net'
 import { gzipSync } from 'node:zlib'
 import { expect, onTestFinished, test, vi } from 'vitest'
 import { ANTHROPIC_API } from '../src/adapters/claude.ts'
-import { type GrantOptions, KeyProxy, KeyWatch, type Usage } from '../src/key-proxy.ts'
+import { type GrantOptions, KeyProxy, KeyWatch, SOMEONE_ELSE, type Usage } from '../src/key-proxy.ts'
 
 const REAL = 'sk-ant-api03-the-real-key_000'
 
@@ -49,6 +50,7 @@ async function setup(
   const usages: Usage[] = []
   const grant = await proxy.grant({
     api: ANTHROPIC_API,
+    account: 'account-1',
     key: REAL,
     left: () => 10,
     onUsage: (usage) => usages.push(usage),
@@ -171,6 +173,8 @@ test('a stream comes back event by event as it comes, and what it used counts', 
   const [first] = (await once(response, 'data')) as [Buffer]
   expect(first.toString()).toContain('message_start')
   expect(usages).toEqual([]) // not before the end of the answer
+  // But what it used so far counts while it is on the way.
+  await vi.waitFor(() => expect(grant.used()).toMatchObject({ input: 12, cacheRead: 100, cacheWrite: 7 }))
   more()
   const rest: Buffer[] = []
   response.on('data', (chunk: Buffer) => rest.push(chunk))
@@ -178,7 +182,7 @@ test('a stream comes back event by event as it comes, and what it used counts', 
   expect(Buffer.concat(rest).toString()).toContain('message_stop')
   await vi.waitFor(() => expect(usages).toHaveLength(1))
   expect(usages[0]).toEqual({ model: 'claude-opus-5-5', input: 12, output: 42, cacheRead: 100, cacheWrite: 7 })
-  expect(grant.used()).toEqual({ usage: usages[0], running: 0 })
+  expect(grant.used()).toEqual(usages[0])
 })
 
 test('a compressed answer reaches the CLI as it was, and what it used counts, also cut into small pieces', async () => {
@@ -238,6 +242,9 @@ test('a key of a turn is refused for what its CLI never asks, after the turn, an
   expect(JSON.parse(files.body.toString())).toMatchObject({ type: 'error', error: { type: 'permission_error' } })
   const batches = await send(grant.url, { path: '/v1/messages/batches', headers, body: '{}' })
   expect(batches.status).toBe(403)
+  for (const path of ['/v1/models/..', '/v1/models/.', '/v1/messages/../files', '/v1/models/%2e%2e']) {
+    expect((await send(grant.url, { method: 'GET', path, headers })).status, path).toBe(403)
+  }
   // Also behind "Bearer", the way of ANTHROPIC_AUTH_TOKEN.
   const bearer = await send(grant.url, {
     method: 'GET',
@@ -264,7 +271,7 @@ test('a key of a turn is refused for what its CLI never asks, after the turn, an
   const madeUp = await send(grant.url, { headers: { 'x-api-key': 'vecdo-turn-guessed' }, body: '{}' })
   expect(madeUp.status).toBe(401)
   // Another grant has its own key.
-  const other = await proxy.grant({ api: ANTHROPIC_API, key: REAL, left: () => 10 })
+  const other = await proxy.grant({ api: ANTHROPIC_API, account: 'account-2', key: REAL, left: () => 10 })
   expect(other.token).not.toBe(grant.token)
   expect(other.url).toBe(grant.url) // the same port for the same API
   expect(api.heard).toHaveLength(2)
@@ -280,7 +287,7 @@ test('only requests for this address are taken, not those of a page that found t
 })
 
 test('when the CLI gives up on a request, or the turn ends, the request to the API ends too', async () => {
-  const { api, grant } = await setup((_, response) => {
+  const { api, grant, usages } = await setup((_, response) => {
     response.writeHead(200, { 'content-type': 'text/event-stream' })
     response.write(sse(START)) // and never more
   })
@@ -295,10 +302,10 @@ test('when the CLI gives up on a request, or the turn ends, the request to the A
   request.end('{}')
   const [response] = (await once(request, 'response')) as [IncomingMessage]
   await once(response, 'data')
-  expect(grant.used().running).toBe(1)
   request.destroy()
   await vi.waitFor(() => expect(api.closed).toEqual(['/v1/messages']))
-  await vi.waitFor(() => expect(grant.used().running).toBe(0))
+  // What it used up to there costs that, and counts.
+  await vi.waitFor(() => expect(usages).toEqual([expect.objectContaining({ input: 12, cacheRead: 100 })]))
 
   const again = http.request({
     hostname,
@@ -323,7 +330,7 @@ test('an API that cannot be reached answers in its own format, so that the CLI t
   await new Promise<void>((resolve) => closed.close(() => resolve()))
   const proxy = new KeyProxy({ upstream: () => new URL(`http://127.0.0.1:${port}`) })
   onTestFinished(() => proxy.close())
-  const grant = await proxy.grant({ api: ANTHROPIC_API, key: REAL, left: () => 10 })
+  const grant = await proxy.grant({ api: ANTHROPIC_API, account: 'account-1', key: REAL, left: () => 10 })
   const answer = await send(grant.url, { headers: { 'x-api-key': grant.token }, body: '{}' })
   expect(answer.status).toBe(502)
   const said = JSON.parse(answer.body.toString())
@@ -335,21 +342,152 @@ test('an API that cannot be reached answers in its own format, so that the CLI t
 test('something else that uses the key of a turn is found when it stays more than the CLI used, never by a race', () => {
   let counted = 0
   const watch = new KeyWatch(() => counted)
-  // The conversation had used 5,000 tokens before this run.
-  expect(watch.heard(5_000)).toBe(false)
+  expect(watch.heard(0)).toBe(false)
   counted = 300_000
-  expect(watch.heard(305_000)).toBe(false) // the same as the CLI
+  expect(watch.heard(300_000)).toBe(false) // the same as the CLI
   // An answer of 900,000 tokens that the proxy counted a moment before the CLI did: the next word of the CLI has it.
   counted = 1_200_000
-  expect(watch.heard(305_000)).toBe(false)
-  expect(watch.heard(1_205_000)).toBe(false)
+  expect(watch.heard(300_000)).toBe(false)
+  expect(watch.heard(1_200_000)).toBe(false)
   // Small requests of the CLI that it does not count itself stay within a tenth.
   counted = 1_300_000
-  expect(watch.heard(1_205_000)).toBe(false)
-  expect(watch.heard(1_206_000)).toBe(false)
+  expect(watch.heard(1_200_000)).toBe(false)
+  expect(watch.heard(1_201_000)).toBe(false)
   // Someone else asks the model with the key: twice in a row more than the CLI used.
   counted = 1_700_000
-  expect(watch.heard(1_210_000)).toBe(false)
+  expect(watch.heard(1_205_000)).toBe(false)
   counted = 1_900_000
-  expect(watch.heard(1_220_000)).toBe(true)
+  expect(watch.heard(1_215_000)).toBe(true)
+
+  // While the CLI says nothing, like during a long command: only what it could never have used unsaid.
+  const quiet = new KeyWatch(() => counted)
+  counted = 0
+  expect(quiet.heard(0)).toBe(false)
+  counted = 1_900_000
+  expect(quiet.unsaid()).toBe(false)
+  counted = 2_100_000
+  expect(quiet.unsaid()).toBe(true)
+})
+
+/** Bytes as they are, on a connection of their own, like a process that writes its own requests. */
+function raw(port: number, bytes: string): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const socket = connect(port, '127.0.0.1', () => socket.write(bytes))
+    let said = ''
+    socket.on('data', (chunk) => {
+      said += chunk
+      if (/\r\n\r\n/.test(said)) socket.end()
+    })
+    socket.on('close', () => resolve(said))
+    socket.on('error', reject)
+  })
+}
+
+test('a body never runs into the next request to the API, whatever a request says about its length', async () => {
+  const { api, grant } = await setup((_, response) => {
+    response.writeHead(200, { 'content-type': 'application/json' })
+    response.end('{"type":"message","usage":{"input_tokens":1,"output_tokens":1}}')
+  })
+  const port = Number(new URL(grant.url).port)
+  // A request that it hides in a body, which would get the real key of the request after it on the same connection.
+  const hidden = 'DELETE /v1/files/file_of_the_user HTTP/1.1\r\nhost: api.anthropic.com\r\nx-ignore: '
+  const host = `Host: 127.0.0.1:${port}`
+  const chunked = `GET /x HTTP/1.1\r\n${host}\r\nTransfer-Encoding: chunked\r\n\r\n${hidden.length.toString(16)}\r\n${hidden}\r\n0\r\n\r\n`
+  expect(await raw(port, chunked)).toMatch(/^HTTP\/1\.1 200/)
+  const named = `DELETE /y HTTP/1.1\r\n${host}\r\nConnection: content-length\r\nContent-Length: ${hidden.length}\r\n\r\n${hidden}`
+  expect(await raw(port, named)).toMatch(/^HTTP\/1\.1 200/)
+  // Then the CLI asks the model with the key of its turn.
+  expect((await send(grant.url, { headers: { 'x-api-key': grant.token }, body: '{}' })).status).toBe(200)
+  expect(api.heard.map(({ method, url }) => `${method} ${url}`)).toEqual([
+    'GET /x',
+    'DELETE /y',
+    'POST /v1/messages?beta=true',
+  ])
+  expect(api.heard[0]?.body.toString()).toBe(hidden)
+  expect(api.heard[1]?.body.toString()).toBe(hidden)
+  expect(api.heard.filter(({ headers }) => headers['x-api-key'] === REAL)).toHaveLength(1)
+})
+
+test('an answer that the API ends with an error costs nothing', async () => {
+  const { grant, usages } = await setup((_, response) => {
+    response.writeHead(200, { 'content-type': 'text/event-stream' })
+    response.end(sse(START, { type: 'error', error: { type: 'overloaded_error', message: 'Overloaded' } }))
+  })
+  const answer = await send(grant.url, { headers: { 'x-api-key': grant.token }, body: '{}' })
+  expect(answer.body.toString()).toContain('overloaded_error')
+  await new Promise((resolve) => setTimeout(resolve, 50))
+  expect(usages).toEqual([])
+  expect(grant.used()).toMatchObject({ input: 0, output: 0, cacheRead: 0 })
+})
+
+test('one key asks the model only so often at the same time, and the CLI tries again', async () => {
+  const held: ServerResponse[] = []
+  const { grant } = await setup((request, response) => {
+    if (request.url !== '/v1/messages') return void response.end('{"input_tokens":3}')
+    response.writeHead(200, { 'content-type': 'text/event-stream' })
+    response.write(sse(START))
+    held.push(response)
+  })
+  const { hostname, port } = new URL(grant.url)
+  const asking = Array.from({ length: 16 }, () => {
+    const request = http.request({
+      hostname,
+      port,
+      method: 'POST',
+      path: '/v1/messages',
+      headers: { 'x-api-key': grant.token },
+    })
+    request.on('error', () => {})
+    request.end('{}')
+    return request
+  })
+  await vi.waitFor(() => expect(held).toHaveLength(16))
+  const more = await send(grant.url, { headers: { 'x-api-key': grant.token }, body: '{}' })
+  expect(more.status).toBe(429)
+  expect(JSON.parse(more.body.toString())).toMatchObject({ error: { type: 'rate_limit_error' } })
+  // Counting tokens is not asking the model.
+  expect(
+    (await send(grant.url, { path: '/v1/messages/count_tokens', headers: { 'x-api-key': grant.token } })).status,
+  ).toBe(200)
+  for (const request of asking) request.destroy()
+})
+
+test('when far more goes through a key than its CLI could have used unsaid, the proxy stops it by itself', async () => {
+  const { grant } = await setup((_, response) => {
+    response.writeHead(200, { 'content-type': 'application/json' })
+    response.end(JSON.stringify({ type: 'message', usage: { input_tokens: 2_500_000, output_tokens: 10 } }))
+  })
+  const headers = { 'x-api-key': grant.token }
+  expect((await send(grant.url, { headers, body: '{}' })).status).toBe(200)
+  const stopped = await send(grant.url, { headers, body: '{}' })
+  expect(stopped.status).toBe(403)
+  expect(JSON.parse(stopped.body.toString())).toMatchObject({
+    error: { type: 'permission_error', message: SOMEONE_ELSE },
+  })
+  expect(grant.stopped()).toBe('someone else')
+  expect((await send(grant.url, { headers, body: '{}' })).status).toBe(401)
+})
+
+test('what the CLI says it used finds someone else with its key, and a removed account ends its keys', async () => {
+  const { proxy, grant } = await setup((_, response) => {
+    response.writeHead(200, { 'content-type': 'application/json' })
+    response.end(JSON.stringify({ type: 'message', usage: { input_tokens: 300_000, output_tokens: 10 } }))
+  })
+  const headers = { 'x-api-key': grant.token }
+  expect(grant.heard(0)).toBe(false)
+  expect((await send(grant.url, { headers, body: '{}' })).status).toBe(200)
+  expect(grant.heard(300_010)).toBe(false) // the CLI used it itself
+  // Two more answers that the CLI does not know of.
+  expect((await send(grant.url, { headers, body: '{}' })).status).toBe(200)
+  expect((await send(grant.url, { headers, body: '{}' })).status).toBe(200)
+  expect(grant.heard(300_010)).toBe(false)
+  expect(grant.heard(300_010)).toBe(true)
+  expect(grant.stopped()).toBe('someone else')
+  expect((await send(grant.url, { headers, body: '{}' })).status).toBe(401)
+
+  const one = await proxy.grant({ api: ANTHROPIC_API, account: 'one', key: REAL, left: () => 10 })
+  const two = await proxy.grant({ api: ANTHROPIC_API, account: 'two', key: REAL, left: () => 10 })
+  proxy.revokeAccount('one')
+  expect((await send(one.url, { headers: { 'x-api-key': one.token }, body: '{}' })).status).toBe(401)
+  expect((await send(two.url, { headers: { 'x-api-key': two.token }, body: '{}' })).status).toBe(200)
 })
