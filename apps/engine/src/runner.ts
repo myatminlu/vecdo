@@ -186,10 +186,13 @@ type Seen = { trees: Map<string | null, string>; head: string | null }
 
 /** What the agent said in a turn after its first `from` events, for the reviewer of its fixes: its end, at most 4,000 letters. */
 function answerSince(events: readonly TurnEvent[], from: number): string {
-  const text = events
-    .slice(from)
-    .flatMap((event) => (event.type === 'text.delta' ? [event.text] : []))
-    .join('')
+  // Without the passwords and keys that the user pasted, also those that it repeats, before a cut could split one.
+  const text = withoutSecrets(
+    events
+      .slice(from)
+      .flatMap((event) => (event.type === 'text.delta' ? [event.text] : []))
+      .join(''),
+  )
   return text.length > 4000 ? `…${text.slice(-4000)}` : text
 }
 
@@ -965,7 +968,8 @@ export class Runner {
     let seen: Seen = { trees: new Map(), head: await this.#workspaces.head(workspaceId).catch(() => null) }
     for (const folder of place.folders) {
       const start = trees.get(folder.repository)
-      const to = start && (await this.#workspaces.tree(workspaceId, folder.repository).catch(() => null))
+      // Also a folder that the turn added, so that a fix that changes nothing there is not checked again.
+      const to = await this.#workspaces.tree(workspaceId, folder.repository).catch(() => null)
       if (to) seen.trees.set(folder.repository, to)
       if (!start || !to || to === start) continue
       // What came with a merge of another branch, like main, is not the agent's work.
@@ -1011,6 +1015,8 @@ export class Runner {
     // reviewer looks at only what the fix changed, with what it was to fix. What is still there is left to the user.
     let left = first.findings
     const gated = place.folders.some(({ checks }) => checks.length > 0)
+    // Whether a fix merged another branch into the task's own folder, which no review of the fixes looks at.
+    let merged = false
     for (let round = 1; round <= REVIEW_FIXES; round++) {
       this.#notice(
         turn,
@@ -1032,12 +1038,12 @@ export class Runner {
         if (running.stoppedBy) return running.stoppedBy
         if (typeof end === 'string' || end.type !== 'turn.finished') return end
       }
-      // Reviewers do not get the passwords and keys that the user pasted, also not from what the agent repeats of them.
-      const answer = withoutSecrets(answerSince(this.#store.readTurn(turn.id), said))
+      const answer = answerSince(this.#store.readTurn(turn.id), said)
       const findings = left
       const request = async () => {
         const fixed = await this.#fixedChanges(workspaceId, place.folders, seen)
         seen = fixed.seen
+        merged ||= fixed.merged
         return fixesReviewRequest(this.#asked(turn), findings, fixed.shown, answer, fixed.checking)
       }
       const review = await this.#reviewOnce(turn, running, input, place, {
@@ -1048,9 +1054,11 @@ export class Runner {
       if (review === null) return finished
       if (review.ok) {
         // The first review, and all that changed after it, which the reviews of the fixes have looked at and found fixed,
-        // as long as nothing has changed since.
+        // as long as nothing has changed since. What a fix merged in, like the commit of someone else, nobody looked at:
+        // then the merge reviews the whole pull request again.
         const to = seen.trees.get(null)
-        const now = green && own && to ? await this.#workspaces.tree(workspaceId, null).catch(() => null) : null
+        const now =
+          green && own && to && !merged ? await this.#workspaces.tree(workspaceId, null).catch(() => null) : null
         if (green && own && to && now === to) green.reviewed = { from: own.from, to }
         return finished
       }
@@ -1084,9 +1092,11 @@ export class Runner {
     }
     const end = await this.#agents(turn, running, tell, { takesMessages: false })
     if (running.stoppedBy) return running.stoppedBy
-    if (typeof end === 'string') return end
-    // The work is done and checked, and what is left is in the chat: a report that could not be written fails nothing.
-    if (end.type === 'turn.failed') this.#notice(turn, `The agent could not say what is left: ${end.message}`)
+    // The work is done and checked, and what is left is in the chat: a report that could not be written fails nothing,
+    // also not when the user allowed no more spending for it, which the chat says already.
+    if (typeof end !== 'string' && end.type === 'turn.failed') {
+      this.#notice(turn, `The agent could not say what is left: ${end.message}`)
+    }
     if (await this.#changedSince(place.workspaceId, place.folders, seen, false)) {
       this.#notice(
         turn,
@@ -1179,10 +1189,11 @@ export class Runner {
     workspaceId: string,
     folders: TaskFolder[],
     before: Seen,
-  ): Promise<{ shown: ReviewedChange[]; checking: string[]; seen: Seen }> {
+  ): Promise<{ shown: ReviewedChange[]; checking: string[]; seen: Seen; merged: boolean }> {
     const changed: { folder: TaskFolder; from: string; to: string; merged: boolean }[] = []
     const head = await this.#workspaces.head(workspaceId).catch(() => null)
     const seen: Seen = { trees: new Map(before.trees), head }
+    let ownMerged = false
     for (const folder of folders) {
       const start = before.trees.get(folder.repository)
       const to = start && (await this.#workspaces.tree(workspaceId, folder.repository).catch(() => null))
@@ -1194,6 +1205,7 @@ export class Runner {
         folder.repository === null && before.head
           ? await this.#workspaces.ownBase(workspaceId, start, before.head, null).catch(() => unmerged)
           : unmerged
+      ownMerged ||= merged
       if (to !== from) changed.push({ folder, from, to, merged })
     }
     const shown: ReviewedChange[] = []
@@ -1206,7 +1218,7 @@ export class Runner {
       const found = await this.#checkingFiles(workspaceId, from, to, files, folder.repository)
       checking.push(...found.map((file) => fileIn(folder, file)))
     }
-    return { shown, checking, seen }
+    return { shown, checking, seen, merged: ownMerged }
   }
 
   /**
@@ -1361,7 +1373,8 @@ export class Runner {
     }
     const who = `${FAMILY_NAMES[account.family]} ${account.label}`
     step({ kind: 'review', state: 'running', text: `${who} reviews all that it brings into ${base}` })
-    this.#store.append(turn, { type: 'review.started', accountId: account.id, model })
+    // Of the pull request, not of the turn: what the turn's reviews found is not changed by it.
+    this.#store.append(turn, { type: 'review.started', accountId: account.id, model, merge: true })
     const folder = this.#workspaces.folders(workspaceId).find(({ repository }) => repository === null)
     const { path: cwd } = this.#store.getWorkspace(workspaceId)
     const change = await this.#workspaces.patchBetween(workspaceId, from, tree, REVIEW_PATCH)
@@ -1388,7 +1401,7 @@ export class Runner {
       return { ok: false, fix: false, why: `The review could not run: ${result.failed}` }
     }
     const { ok, findings } = readReview(result.text)
-    this.#store.append(turn, { type: 'review.finished', ok, findings })
+    this.#store.append(turn, { type: 'review.finished', ok, findings, merge: true })
     if (!ok) {
       const count = problemsIn(findings)
       step({ kind: 'review', state: 'failed', text: `found ${count === 1 ? 'a problem' : `${count} problems`}` })
@@ -1708,8 +1721,10 @@ export class Runner {
       : { ...input, session }
   }
 
-  /** One account works on the turn until it ends in one way or another. */
-  /** One run of an agent. `takesMessages`: whether what the user writes meanwhile goes to it. */
+  /**
+   * One account works on the turn until it ends in one way or another. `takesMessages`: whether what the user writes
+   * meanwhile goes to it.
+   */
   async #attempt(turn: Turn, running: Running, input: TurnInput, takesMessages = true) {
     let end: TurnEvent = { type: 'turn.failed', reason: 'crashed', message: 'The agent ended without a result' }
     let worked = false

@@ -26,7 +26,7 @@ test('the verdict and the problems are read from the answer of a reviewer', () =
 })
 
 /** An agent that does what `plan` says for each message, and keeps what it was given. */
-type Plan = { files?: Record<string, string>; say: string; fail?: boolean; run?: (cwd: string) => void }
+type Plan = { files?: Record<string, string>; say: string; fail?: boolean; run?: (cwd: string) => void; cost?: number }
 
 function agent(plan: (input: TurnInput) => Plan) {
   const told: TurnInput[] = []
@@ -38,7 +38,7 @@ function agent(plan: (input: TurnInput) => Plan) {
       return {
         stop() {},
         events: (async function* (): AsyncGenerator<AgentEvent> {
-          const { files = {}, say, fail, run } = plan(input)
+          const { files = {}, say, fail, run, cost } = plan(input)
           run?.(input.cwd)
           for (const [name, text] of Object.entries(files)) {
             mkdirSync(dirname(join(input.cwd, name)), { recursive: true })
@@ -46,6 +46,8 @@ function agent(plan: (input: TurnInput) => Plan) {
           }
           yield { type: 'session.started', nativeSessionId: input.session?.id ?? randomUUID() }
           yield { type: 'text.delta', text: say }
+          // What an API key was charged for it.
+          if (cost) yield { type: 'cost', usd: cost }
           yield fail
             ? { type: 'turn.failed', reason: 'limit', message: 'You have hit your limit' }
             : { type: 'turn.finished' }
@@ -587,6 +589,25 @@ test('a reviewer of fixes does not get the passwords and keys that the user past
   expect(fixes).not.toContain('Pa55word!')
 })
 
+test('a key is hidden from the reviewer of fixes also where its words are cut, at 4,000 letters', async () => {
+  const key = 'sk-ant-api03-Zq7Xw9Lm2Np4Rs6Tu8Vb1Cd3Ef5Gh0Jk'
+  // Cut before it is hidden, its last 20 letters would be left, which have the form of no key.
+  const said = `Used ${key}${'.'.repeat(3980)}`
+  const worker = agent((input) =>
+    isFix(input)
+      ? { files: { 'code.txt': 'version 3' }, say: said }
+      : { files: { 'code.txt': 'version 1' }, say: 'Done.' },
+  )
+  const reviewer = agent((input) => ({ say: isFixesReview(input) ? 'VERDICT: OK' : STILL }))
+  const { client, say, reviewerId } = await setup(worker, reviewer)
+  await client.request('settings.set', { reviewer: { accountId: reviewerId, model: 'r1' } })
+  await say(`Log in with ${key} and write version 3 into code.txt`)
+  const fixes = reviewer.told.find(isFixesReview)?.text ?? ''
+  expect(fixes).toContain('> Used [hidden key]...')
+  expect(fixes).not.toContain(key.slice(-20, -5))
+  expect(fixes).not.toContain(key.slice(-5))
+})
+
 test('without a reviewer in Settings, the fixes are reviewed by the account that works now, also after a limit', async () => {
   let first = ''
   const worker = agent((input): Plan => {
@@ -642,4 +663,40 @@ test('the work is done also when the agent cannot say what is left, and files it
   expect(notices(writing.events).at(-1)).toBe(
     'Files changed while the agent said what is left. Neither the checks nor a review have seen them.',
   )
+})
+
+test('the work is done also when a key is at the cap of the task as the agent should say what is left', async () => {
+  let fixes = 0
+  const worker = agent((input): Plan => {
+    if (isLeft(input)) return { say: 'Left to you: code.txt.', cost: 0.25 }
+    // The work and its two fixes spend exactly the dollar that the user allowed for the task.
+    if (isFix(input)) return { files: { 'code.txt': `version ${++fixes + 1}` }, say: 'Fixed.', cost: 0.25 }
+    return { files: { 'code.txt': 'version 1' }, say: 'Done.', cost: 0.5 }
+  })
+  const reviewer = agent((input) => ({ say: isFixesReview(input) ? STILL : CHANGES }))
+  const { client, events, chat, reviewerId } = await setup(worker, reviewer)
+  await client.request('settings.set', { reviewer: { accountId: reviewerId, model: 'r1' } })
+  const key = await client.request('account.add', {
+    ...{ id: randomUUID(), family: 'claude', label: 'Key' },
+    key: { secret: 'sk-ant-api03-good', budget: 20 },
+  })
+  // A dollar for the task, and nothing more when it asks again.
+  const answers = ['1', "Don't spend"]
+  const asked: string[] = []
+  client.onDecision((decision) => {
+    if (decision.category !== 'spend' || decision.status !== 'waiting') return
+    asked.push(decision.title)
+    void client.request('decision.answer', { id: decision.id, answer: answers.shift() ?? "Don't spend" })
+  })
+  await client.request('turn.start', { id: randomUUID(), chatId: chat.id, accountId: key.id, model: 'w1', text: 'Go' })
+  await ended(events, 1)
+  expect(asked).toEqual([
+    'Use the key "Key" for this task, up to $5?',
+    expect.stringMatching(/^This task has spent the \$1 allowed with "Key"\. Spend up to \$5 more\?$/),
+  ])
+  expect(worker.told.filter(isFix)).toHaveLength(2)
+  expect(worker.told.some(isLeft)).toBe(false)
+  // What is left is in the chat already, from the last review of the fixes.
+  expect(kinds(events).slice(-3)).toEqual(['problems', 'notice', 'turn.finished'])
+  expect(notices(events).at(-1)).toBe('The task does not spend more with "Key", as you chose.')
 })

@@ -19,19 +19,21 @@ type Reviewed = { fixes: boolean; ok: boolean | null; findings: string }
 /**
  * The reviews of the turn that runs, from its events, and what became of what they found. Each review of the change
  * starts a round of its own, with the reviews of its fixes after it. A turn that takes in what the user wrote meanwhile
- * reviews only what changed after that, so a later round that finds nothing does not fix what an earlier one left.
+ * reviews only what changed after that, so a later round that finds nothing does not fix what an earlier one left. The
+ * review of a pull request before a merge of the Decider is none of the turn's, also when it runs while the turn waits
+ * for an answer or after it.
  */
 export class TurnReviews {
   #rounds: Reviewed[][] = []
 
   add(event: TurnEvent): void {
     if (event.type === 'turn.started') this.#rounds = []
-    else if (event.type === 'review.started') {
+    else if (event.type === 'review.started' && event.merge !== true) {
       const review = { fixes: event.fixes === true, ok: null, findings: '' }
       const round = this.#rounds.at(-1)
       if (review.fixes && round) round.push(review)
       else this.#rounds.push([review])
-    } else if (event.type === 'review.finished') {
+    } else if (event.type === 'review.finished' && event.merge !== true) {
       const review = this.#rounds.at(-1)?.at(-1)
       if (review) Object.assign(review, { ok: event.ok, findings: event.findings })
     }

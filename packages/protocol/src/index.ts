@@ -306,12 +306,20 @@ export const TurnEvent = z.discriminatedUnion('type', [
      * and whether the fix brought a new one. Older engines do not say it.
      */
     fixes: z.boolean().optional(),
+    /**
+     * A review of all that a pull request brings into the main branch, before the engine merges it for the Decider, and
+     * not one of the turn's own: what became of the problems of the turn does not change with it. Older engines do not
+     * say it.
+     */
+    merge: z.boolean().optional(),
   }),
   z.object({
     type: z.literal('review.finished'),
     ok: z.boolean(),
     /** The problems it found, one per line. */
     findings: z.string(),
+    /** It ends a review of a pull request before a merge, see `review.started`. */
+    merge: z.boolean().optional(),
   }),
   // A merge that the Decider decided, as the engine verifies and does it: the whole of it again each time it changes,
   // so that a client shows the newest of a run as one card, and a terminal adds a line.

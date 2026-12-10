@@ -1,0 +1,40 @@
+import { expect, test } from 'vitest'
+import { problemsIn, type TurnEvent, TurnReviews } from '../src/index.ts'
+
+// What became of the problems that the reviews of a turn found, which the end of the turn shows, as the owner decided on
+// 2026-12-10 (A).
+
+const FOUND = '- login.ts:1 lets everyone in\n- the README says otherwise'
+const start: TurnEvent = { type: 'turn.started', accountId: crypto.randomUUID(), model: 'opus', text: 'Go' }
+const review = (ok: boolean, how: { fixes?: true; merge?: true } = {}): TurnEvent[] => [
+  { type: 'review.started', accountId: crypto.randomUUID(), model: 'opus', ...how },
+  { type: 'review.finished', ok, findings: ok ? '' : FOUND, ...(how.merge ? { merge: true } : {}) },
+]
+const outcome = (events: TurnEvent[]) => {
+  const reviews = new TurnReviews()
+  for (const event of events) reviews.add(event)
+  return reviews.outcome
+}
+
+test('the review of a pull request before a merge of the Decider is none of the turn’s', () => {
+  const merge = (ok: boolean) => review(ok, { merge: true })
+  const fixes = (ok: boolean) => review(ok, { fixes: true })
+  // While the turn waits for an answer, before its own review: what it found the agent fixes, and the turn's own review
+  // decides.
+  expect(outcome([start, ...merge(false), ...review(false), ...fixes(true)])).toEqual({ review: 'fixed' })
+  expect(outcome([start, ...merge(false), ...review(true)])).toBeNull()
+  // While a fix waits for an answer: the review of the fixes still belongs to the first review.
+  expect(outcome([start, ...review(false), ...merge(false), ...fixes(true)])).toEqual({ review: 'fixed' })
+  expect(outcome([start, ...review(false), ...merge(true), ...fixes(false)])).toEqual({ review: 'open', left: FOUND })
+  // One that could not run ends without its answer, and the next review of the turn is still the turn's.
+  const unfinished = merge(false)[0] as TurnEvent
+  expect(outcome([start, unfinished, ...review(false), ...fixes(true)])).toEqual({ review: 'fixed' })
+  // Whatever it found, also after the turn.
+  expect(outcome([start, ...review(true), ...merge(false)])).toBeNull()
+})
+
+test('the problems of a review are counted by the lines of their list, and there is at least one', () => {
+  expect(problemsIn(FOUND)).toBe(2)
+  expect(problemsIn('1. The tests fail\n2) The build fails\nas the log says')).toBe(2)
+  expect(problemsIn('The tests fail.')).toBe(1)
+})

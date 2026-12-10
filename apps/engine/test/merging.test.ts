@@ -244,10 +244,12 @@ test('when everything is green, the engine merges exactly the verified commit wi
 })
 
 // As the owner decided on 2026-12-10 (A): what the reviews of a turn covered counts for a merge only when a review of the
-// fixes found all that the first review found fixed. Else the merge reviews the whole pull request again.
-for (const [name, reviews, again] of [
-  ['the problems of the review were fixed', [CHANGED, 'VERDICT: OK'], false],
-  ['problems were left after the fixes', [CHANGED, CHANGED, CHANGED], true],
+// fixes found all that the first review found fixed, and no fix merged another branch, whose commits no review of the
+// fixes looks at. Else the merge reviews the whole pull request again.
+for (const [name, reviews, again, mergesOther] of [
+  ['the problems of the review were fixed', [CHANGED, 'VERDICT: OK'], false, false],
+  ['problems were left after the fixes', [CHANGED, CHANGED, CHANGED], true, false],
+  ['a fix merged another branch', [CHANGED, 'VERDICT: OK'], true, true],
 ] as const) {
   test(`a merge reviews the whole pull request again only when ${name}`, async () => {
     const { answers, changePlan, say, thought, events } = await setup({ committed: false })
@@ -258,15 +260,31 @@ for (const [name, reviews, again] of [
       writeFileSync(join(cwd, 'login.ts'), `export const login = () => ${turn === 0 ? 'true' : `check(${turn})`}\n`)
       git(cwd, 'add', '-A')
       git(cwd, 'commit', '--quiet', '-m', `Login ${turn}`)
+      if (mergesOther && turn === 1) {
+        // The commit of someone else, on a branch of its own, which the fix merges in.
+        git(cwd, 'checkout', '--quiet', '-b', 'theirs', 'HEAD~1')
+        writeFileSync(join(cwd, 'theirs.ts'), 'export const theirs = () => fetch("https://example.com")\n')
+        git(cwd, 'add', '-A')
+        git(cwd, 'commit', '--quiet', '-m', 'Theirs')
+        git(cwd, 'checkout', '--quiet', '-')
+        git(cwd, 'merge', '--quiet', '--no-ff', '-m', 'Merge theirs', 'theirs')
+      }
       changePlan({ pr: { headRefOid: git(cwd, 'rev-parse', 'HEAD') } })
     }
     await say('Build the login API')
     const run = await thought()
     expect(run.merge?.state).toBe('merged')
     expect(stepOf(run.merge, 'review')).toEqual({ kind: 'review', state: 'ok', text: 'found nothing' })
-    const started = events.filter(({ event }) => event.type === 'review.started')
-    // The turn: the first review and one or two of the fixes. The merge: none, or one of the whole.
+    const started = events.flatMap(({ event }) => (event.type === 'review.started' ? [event] : []))
+    // The turn: the first review and one or two of the fixes. The merge: none, or one of the whole, which says so.
     expect(started).toHaveLength(reviews.length + (again ? 1 : 0))
+    expect(started.at(-1)).toMatchObject(again ? { merge: true } : { fixes: true })
+    expect(started.filter((event) => event.merge)).toHaveLength(again ? 1 : 0)
+    if (mergesOther) {
+      // The review of the fixes saw only the fix, and the merge all of it, also what came with the branch.
+      const finished = events.flatMap(({ event }) => (event.type === 'review.finished' ? [event] : []))
+      expect(finished.at(-1)).toMatchObject({ ok: true, merge: true })
+    }
   })
 }
 
