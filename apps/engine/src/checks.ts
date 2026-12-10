@@ -137,12 +137,13 @@ export function runCheck(
   writable: string[],
   signal: AbortSignal,
   timeoutMs = TIMEOUT_MS,
+  more: Record<string, string> = {},
 ): Promise<CheckResult> {
   const started = Date.now()
   const shell = shellStart(guard(inShell(command), writable))
   const [file = '', ...args] = shell.command
-  // Tools run once and without questions when they see CI.
-  const env = { ...cleanEnv({}), CI: '1', FORCE_COLOR: '0', NO_COLOR: '1' }
+  // Tools run once and without questions when they see CI. `more`, like the filter of Docker of the task.
+  const env = { ...cleanEnv({}), CI: '1', FORCE_COLOR: '0', NO_COLOR: '1', ...more }
   const child = spawn(file, args, {
     cwd,
     env,

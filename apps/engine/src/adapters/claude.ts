@@ -33,6 +33,7 @@ import {
   CONVERSATION_LOST,
   contextUpdated,
   type DirectServer,
+  dockerEnv,
   guardFor,
   type SkillSource,
   type TurnInput,
@@ -163,7 +164,7 @@ export class ClaudeAdapter implements AgentAdapter {
         guardFor(this.#options.guard, input)(command, writable, claudeSettings(input.account)),
         {
           cwd: input.cwd,
-          env: { ...env(input.account), ...hub },
+          env: { ...env(input.account), ...hub, ...dockerEnv(input) },
         },
       )
       // A conversation also counts what it has cost before, so the cost of this run starts from there.

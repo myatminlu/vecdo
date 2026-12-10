@@ -57,6 +57,11 @@ export interface TurnInput {
   /** The MCP server of the engine, with the key for this turn. The key has to stay out of the arguments of a command. */
   hub: { url: string; token: string } | null
   /**
+   * The socket of Vecdo's filter of Docker for the task, when its agent works in the data guard: docker and docker
+   * compose go through it without a question (`docker-filter.ts`). `null` without the guard or the filter.
+   */
+  docker?: string | null
+  /**
    * Servers that let only certain apps sign in, like Figma. A CLI on their list connects to them itself, with its own
    * sign-in, as the owner decided; the others leave them out.
    */
@@ -183,6 +188,16 @@ export interface AgentAdapter {
   check(account: Account, keyCommand: string | null): Promise<AccountInfo>
   /** Runs the sign-in of the CLI, which opens the browser. Ends when the user is done. */
   login(account: Account): Promise<void>
+}
+
+/**
+ * The variables that send docker, docker compose and Testcontainers to Vecdo's filter of the task, in the guard. Ryuk of
+ * Testcontainers would need the socket of Docker in a container, which the filter refuses, and the labels of the filter
+ * let Settings › Storage clean up after the tests instead.
+ */
+export function dockerEnv(input: Pick<TurnInput, 'docker' | 'unguarded' | 'readOnly'>): Record<string, string> {
+  if (!input.docker || input.readOnly || input.unguarded) return {}
+  return { DOCKER_HOST: `unix://${input.docker}`, TESTCONTAINERS_RYUK_DISABLED: 'true' }
 }
 
 /** The data guard for a turn: none for an agent of a project with Full access, but always for one that only looks. */

@@ -144,6 +144,42 @@ function unreadable(): string {
     : `(deny file-read* ${paths.map((path) => `(literal ${JSON.stringify(path)})`).join(' ')})`
 }
 
+/**
+ * The sockets of Vecdo's filter of Docker (`docker-filter.ts`), by the folder of the task they belong to, and the folder
+ * they are in. A command in the guard reaches only the socket of its own task, never that of another one, which would
+ * let a container see the folders of that task.
+ */
+const DOCKER_SOCKETS = new Map<string, string>()
+let dockerFolder: string | null = null
+
+/** Where the sockets of the filter are, all closed in the guard but the one of the task. */
+export function keepDockerSockets(folder: string): void {
+  dockerFolder = folder
+}
+
+/** Lets the commands of a task with this folder reach its socket of the filter. */
+export function openDocker(taskFolder: string, socket: string): void {
+  DOCKER_SOCKETS.set(taskFolder, socket)
+}
+
+/** The rule of a profile that closes the sockets of the filter, except the one of the task that a writable folder is. */
+function ownDocker(writable: string[]): string {
+  if (!dockerFolder) return ''
+  const own = writable.flatMap((folder) => {
+    const socket = DOCKER_SOCKETS.get(folder)
+    return socket ? [socket, real(socket)] : []
+  })
+  const folder = [...new Set([dockerFolder, real(dockerFolder)])]
+  return [
+    `(deny network-outbound ${folder.map((path) => `(remote unix-socket (subpath ${JSON.stringify(path)}))`).join(' ')})`,
+    ...(own.length > 0
+      ? [
+          `(allow network-outbound ${[...new Set(own)].map((path) => `(remote unix-socket (literal ${JSON.stringify(path)}))`).join(' ')})`,
+        ]
+      : []),
+  ].join('\n')
+}
+
 /** The API of Docker over TCP on this computer, without and with TLS. */
 const CONTAINER_PORTS = [2375, 2376]
 
@@ -225,8 +261,10 @@ export const macGuard: Guard = (command, writable, more = []) => {
     `(allow file-write-data file-write-unlink ${open.map(real).map(filter).join(' ')})`,
     // Last, so that it wins in the open folders too.
     `(deny file-write-data file-write-unlink file-write-create file-write-mode ${closed.map(real).map(filter).join(' ')})`,
-    // Docker and the like: only the engine starts a container, for the CI of a project, with no folder of this computer.
+    // Docker and the like: only through Vecdo's filter of the task, and the engine starts a container itself for the CI
+    // of a project, with no folder of this computer.
     closedEngines(),
+    ownDocker(writable),
     // The key of the engine, with which a task could do what only the user may.
     unreadable(),
     // The logins of the other accounts: last, so that the folder of the agent's own account stays open.

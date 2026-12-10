@@ -20,6 +20,7 @@ import {
   CONVERSATION_LOST,
   contextUpdated,
   type DirectServer,
+  dockerEnv,
   guardFor,
   type Permission,
   type SkillSource,
@@ -100,7 +101,7 @@ export class CodexAdapter implements AgentAdapter {
         codexSettings(input.account),
       )
       const hub: Record<string, string> = input.hub ? { [TOKEN_VARIABLE]: input.hub.token } : {}
-      server = new AppServer(command, input.cwd, input.account, hub)
+      server = new AppServer(command, input.cwd, input.account, { ...hub, ...dockerEnv(input) })
       return server
     }
     return {
