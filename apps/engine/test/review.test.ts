@@ -645,7 +645,10 @@ test('the agent that says what is left takes in nothing the user writes meanwhil
 test('a reviewer of fixes does not get the passwords and keys that the user pasted, also not from the agent', async () => {
   const worker = agent((input) =>
     isFix(input)
-      ? { files: { 'code.txt': 'version 3' }, say: 'Fixed, and logged in with password: Pa55word! again.' }
+      ? {
+          files: { 'code.txt': 'version 3' },
+          say: 'Fixed, and logged in with password: Pa55word! and Bearer abcdefghijklmnop1234 again.',
+        }
       : { files: { 'code.txt': 'version 1' }, say: 'Done.' },
   )
   const reviewer = agent((input) => ({ say: isFixesReview(input) ? 'VERDICT: OK' : STILL }))
@@ -653,14 +656,21 @@ test('a reviewer of fixes does not get the passwords and keys that the user past
   await client.request('settings.set', { reviewer: { accountId: reviewerId, model: 'r1' } })
   await say('Log in with password: Pa55word! and write version 3 into code.txt')
   const fixes = reviewer.told.find(isFixesReview)?.text ?? ''
-  expect(fixes).toContain('> Fixed, and logged in with password: [hidden password] again.')
+  expect(fixes).toContain('Log in with password: [hidden password] and write version 3')
+  // Of what the agent wrote, a password in a clear shape is a secret of the task before its words are stored, with its
+  // name in its place. What only the rules of the notes know, like a token after Bearer, goes on the way to the reviewer.
+  expect(fixes).toContain('> Fixed, and logged in with password: 🔑 password (hidden) and Bearer [hidden key] again.')
   expect(fixes).not.toContain('Pa55word!')
+  expect(fixes).not.toContain('abcdefghijklmnop1234')
 })
 
 test('a key is hidden from the reviewer of fixes also where its words are cut, at 4,000 letters', async () => {
   const key = 'sk-ant-api03-Zq7Xw9Lm2Np4Rs6Tu8Vb1Cd3Ef5Gh0Jk'
-  // Cut before it is hidden, its last 20 letters would be left, which have the form of no key.
-  const said = `Used ${key}${'.'.repeat(3980)}`
+  // A key of a known format is a secret of the task before the words of the agent are stored. A token after Bearer is
+  // hidden only on the way to the reviewer: cut before it is hidden, its last 20 letters would be left, which have the
+  // form of no key.
+  const token = 'Zq7Xw9Lm2Np4Rs6Tu8Vb1Cd3Ef5Gh0JkQw'
+  const said = `Used ${key} and Bearer ${token}${' x'.repeat(1990)}`
   const worker = agent((input) =>
     isFix(input)
       ? { files: { 'code.txt': 'version 3' }, say: said }
@@ -671,9 +681,12 @@ test('a key is hidden from the reviewer of fixes also where its words are cut, a
   await client.request('settings.set', { reviewer: { accountId: reviewerId, model: 'r1' } })
   await say(`Log in with ${key} and write version 3 into code.txt`)
   const fixes = reviewer.told.find(isFixesReview)?.text ?? ''
-  expect(fixes).toContain('> Used [hidden key]...')
-  expect(fixes).not.toContain(key.slice(-20, -5))
-  expect(fixes).not.toContain(key.slice(-5))
+  expect(fixes).toContain('Log in with [hidden key] and write version 3')
+  expect(fixes).toContain('Bearer [hidden key] x x')
+  for (const secret of [key, token]) {
+    expect(fixes).not.toContain(secret.slice(-20, -5))
+    expect(fixes).not.toContain(secret.slice(-5))
+  }
 })
 
 test('without a reviewer in Settings, the fixes are reviewed by the account that works now, also after a limit', async () => {
