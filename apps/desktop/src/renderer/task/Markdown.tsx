@@ -12,7 +12,7 @@ import { useRowMenu } from '../parts/useRowMenu.tsx'
 import { DeliveredList } from './Delivered.tsx'
 import type { HandedOver } from './delivered.ts'
 import styles from './Markdown.module.css'
-import { bareUrl, commandIn, wordParts } from './markdown.ts'
+import { bareUrl, commandIn, decodedUrl, wordParts } from './markdown.ts'
 import { pathOfCode, pathOfHref, pathsIn, withoutLine } from './paths.ts'
 import { type ChatLinks, REVEAL_LABEL, useLocated } from './places.tsx'
 import { StatusCard, StatusComing } from './StatusCard.tsx'
@@ -232,7 +232,7 @@ function CodeBlock({ text, language, onRun }: { text: string; language: string; 
   return (
     <div className={styles.block}>
       <pre className={styles.code}>{text}</pre>
-      <div className={styles.blockActions}>
+      <div className={styles.blockActions} data-copy="skip">
         <button type="button" className={styles.blockAction} onClick={copy}>
           {copied ? 'Copied' : 'Copy'}
         </button>
@@ -249,15 +249,6 @@ function CodeBlock({ text, language, onRun }: { text: string; language: string; 
       </div>
     </div>
   )
-}
-
-/** An address as it was written, without the %-codes that Markdown puts in for letters like ။. */
-function decoded(url: string): string {
-  try {
-    return decodeURI(url)
-  } catch {
-    return url
-  }
 }
 
 /** The words of a node, for a code block. */
@@ -317,7 +308,11 @@ function HandedOverInCard({ handedOver }: { handedOver: HandedOver }) {
 }
 
 /** How the parts of Markdown are drawn in the chat. */
-function componentsFor(onRun?: (command: string) => void, onReply?: (point: string) => void): Components {
+function componentsFor(
+  onRun?: (command: string) => void,
+  onReply?: (point: string) => void,
+  decideApart = false,
+): Components {
   return {
     // A block of code comes as <pre><code class="language-…">: drawn with Copy and Run.
     pre: ({ children }) => {
@@ -327,7 +322,9 @@ function componentsFor(onRun?: (command: string) => void, onReply?: (point: stri
       // Where the task stands, which the agent ends its answer with: a checklist. Half written, it is not shown yet;
       // whole but not a status, it is shown as it was written.
       if (language === STATUS_FENCE) {
-        const status = readStatus(text)
+        // What the user decides shows apart, in the card of what is left to them, when the chat has one for it. What
+        // the agent handed over stays here, also when the card has no other point left.
+        const status = readStatus(text)?.filter(({ kind }) => !decideApart || kind !== 'decide')
         if (status) return <Status status={status} json={text} onReply={onReply} />
         if (!text.trimEnd().endsWith('}')) return <StatusComing />
       }
@@ -346,7 +343,7 @@ function componentsFor(onRun?: (command: string) => void, onReply?: (point: stri
       }
       // An address written in a sentence ends before its full stop or ။, which GitHub's Markdown keeps.
       const written = textOf(children)
-      const plain = decoded(href)
+      const plain = decodedUrl(href)
       if (written === plain && bareUrl(plain) !== plain) {
         const address = bareUrl(plain)
         return (
@@ -382,12 +379,37 @@ function componentsFor(onRun?: (command: string) => void, onReply?: (point: stri
       type === 'checkbox' ? (
         <input className={styles.check} type="checkbox" checked={checked ?? false} readOnly />
       ) : null,
-    h1: ({ children }) => <h3 className={styles.h1}>{children}</h3>,
-    h2: ({ children }) => <h3 className={styles.h2}>{children}</h3>,
-    h3: ({ children }) => <h4 className={styles.heading}>{children}</h4>,
-    h4: ({ children }) => <h4 className={styles.heading}>{children}</h4>,
-    h5: ({ children }) => <h4 className={styles.heading}>{children}</h4>,
-    h6: ({ children }) => <h4 className={styles.heading}>{children}</h4>,
+    // Smaller than in a document, in a chat. `data-level` keeps the level of the Markdown for a copy.
+    h1: ({ children }) => (
+      <h3 className={styles.h1} data-level={1}>
+        {children}
+      </h3>
+    ),
+    h2: ({ children }) => (
+      <h3 className={styles.h2} data-level={2}>
+        {children}
+      </h3>
+    ),
+    h3: ({ children }) => (
+      <h4 className={styles.heading} data-level={3}>
+        {children}
+      </h4>
+    ),
+    h4: ({ children }) => (
+      <h4 className={styles.heading} data-level={4}>
+        {children}
+      </h4>
+    ),
+    h5: ({ children }) => (
+      <h4 className={styles.heading} data-level={5}>
+        {children}
+      </h4>
+    ),
+    h6: ({ children }) => (
+      <h4 className={styles.heading} data-level={6}>
+        {children}
+      </h4>
+    ),
   }
 }
 
@@ -404,6 +426,7 @@ export const Markdown = memo(function Markdown({
   onReply,
   links = null,
   handedOver = null,
+  decideApart = false,
 }: {
   text: string
   onRun?: ((command: string) => void) | undefined
@@ -412,6 +435,8 @@ export const Markdown = memo(function Markdown({
   links?: ChatLinks | null
   /** What the agent handed over with this answer, which the card of its status ends with. */
   handedOver?: HandedOver | null
+  /** What the user decides in its status shows in the card of what is left to them instead. */
+  decideApart?: boolean | undefined
 }) {
   const paths = links !== null
   // When the task may have changed its files, the paths of the text look again, without the text being read again.
@@ -419,14 +444,14 @@ export const Markdown = memo(function Markdown({
     () => (
       <ReactMarkdown
         remarkPlugins={paths ? [remarkGfm, remarkPaths] : [remarkGfm]}
-        components={componentsFor(onRun, onReply)}
+        components={componentsFor(onRun, onReply, decideApart)}
         urlTransform={urlOf}
         skipHtml
       >
         {text}
       </ReactMarkdown>
     ),
-    [text, onRun, onReply, paths],
+    [text, onRun, onReply, paths, decideApart],
   )
   // The same while the answer and what it handed over stay the same, so that the card is not drawn again.
   const withStatus = useMemo(() => {

@@ -17,7 +17,10 @@ import {
   type FoundChat,
   type FoundProject,
   findStatus,
+  forUser,
   goesOnAt,
+  LEFT_TITLE,
+  type LeftToYou,
   type LimitWindow,
   LOW_LEFT,
   type LocalCi,
@@ -25,10 +28,12 @@ import {
   type McpLogin,
   type McpServer,
   nextDue,
+  OLD_LEFT,
   type Project,
   type ProjectBranch,
   type ProjectChecks,
   percentLeft,
+  problemsIn,
   runsOutAt,
   type Settings,
   type Skill,
@@ -47,6 +52,19 @@ import { taskName } from './tasks.ts'
 export const dim = (text: string) => styleText('dim', text)
 export const bold = (text: string) => styleText('bold', text)
 const warn = (text: string) => styleText('yellow', text)
+
+/**
+ * What only the user can decide or do, in full and never folded, like in the app: its first line with "!" in the colour
+ * of what waits, which `paint` gives. A note that asks the user to act has its words under the title.
+ */
+export function forUserWords(
+  notice: { text: string; left?: LeftToYou | undefined },
+  paint: (text: string) => string,
+): string {
+  const [first = '', ...rest] = notice.text.split('\n')
+  if (!notice.left && !notice.text.startsWith(OLD_LEFT)) return `${paint(`! ${LEFT_TITLE}`)}\n${notice.text}`
+  return [paint(`! ${first}`), ...rest].join('\n')
+}
 
 const PERIODS: Record<LimitWindow['period'], string> = {
   session: 'now',
@@ -534,6 +552,8 @@ export class Transcript {
   readonly #titles = new Map<string, string>()
   /** The skills that the answer of now has used, which show once each. */
   readonly #skills = new Set<string>()
+  /** Whether the review of now looks at only what the agent changed for the problems of the review before. */
+  #fixes = false
 
   constructor(accounts: Account[]) {
     this.#accounts = new Map(accounts.map((account) => [account.id, account]))
@@ -587,7 +607,7 @@ export class Transcript {
         this.#line(dim(`Answer: ${event.answer}\n`))
         break
       case 'notice':
-        this.#line(dim(event.text))
+        this.#line(forUser(event) ? forUserWords(event, warn) : dim(event.text))
         break
       case 'delivered':
         this.#line(`\n${deliveredText(event.title, event.items, bold, dim)}`)
@@ -599,12 +619,32 @@ export class Transcript {
         this.#line(warn(goesOnAt(event.until)))
         break
       case 'review.started':
-        this.#line(dim(`  Review by ${this.#name(event.accountId)}, ${event.model}, in a clean session`))
+        this.#fixes = event.fixes === true
+        this.#line(
+          dim(
+            this.#fixes
+              ? `  ${this.#name(event.accountId)} checks the fixes, ${event.model}, in a clean session`
+              : `  Review by ${this.#name(event.accountId)}, ${event.model}, in a clean session`,
+          ),
+        )
         break
-      case 'review.finished':
-        if (event.ok) this.#line(dim('  The review found no problems.'))
-        else this.#line(`${warn('  The review found problems:')}\n${dim(lastLines(event.findings, 20))}`)
+      case 'review.finished': {
+        // What the review of the fixes was not shown, which nobody looked at again, is left, as in the app.
+        const unseen = event.unseen ?? ''
+        const more = unseen ? problemsIn(unseen) : 0
+        const one = more === 1
+        const notShown = `${more} ${one ? 'problem was' : 'problems were'} not shown to it, and ${one ? 'is' : 'are'} left`
+        if (event.ok && more === 0) {
+          this.#line(dim(this.#fixes ? '  The problems are fixed.' : '  The review found no problems.'))
+        } else if (event.ok) {
+          this.#line(`${warn(`  The problems it was shown are fixed. ${notShown}:`)}\n${dim(lastLines(unseen, 20))}`)
+        } else {
+          const found = this.#fixes ? '  These problems are left:' : '  The review found problems:'
+          this.#line(`${warn(found)}\n${dim(lastLines(event.findings, 20))}`)
+          if (more > 0) this.#line(warn(`  ${notShown} too.`))
+        }
         break
+      }
       case 'check.started':
         this.#line(dim(`  Check ${event.name}: ${event.command}`))
         break

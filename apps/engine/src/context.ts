@@ -46,7 +46,7 @@ export interface ArtifactEntry {
   at: number
 }
 
-import { slug } from './workspaces.ts'
+import { mainOf, slug } from './workspaces.ts'
 
 const exec = promisify(execFile)
 
@@ -131,8 +131,11 @@ export class Context {
         task: there ? { path: task.path, branch: task.branch, checks: more.get(path) ?? [] } : null,
       }
     })
+    // The branch that the Changes compare the task with, which its agent compares with too.
+    const main = folder || computer ? null : await mainOf(workspace.path).catch(() => null)
+    const rules = this.#rules(project)
     return {
-      instructions: instructions(notes, this.#rules(project), checks, folder, repositories, project.access, computer),
+      instructions: instructions(notes, rules, checks, folder, repositories, project.access, computer, main),
       notes,
       writable: [folders.task, ...(kept ? [kept] : [])],
     }

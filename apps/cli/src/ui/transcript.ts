@@ -4,14 +4,17 @@ import {
   EFFORT_NAMES,
   type Effort,
   findStatus,
+  forUser,
   goesOnAt,
+  problemsIn,
   shownSoFar,
   type TurnEvent,
+  TurnReviews,
   WorkClock,
   waitingFor,
   workedUntil,
 } from '@vecdo/protocol'
-import { describeAbout, dollars, lastLines, VERBS } from '../print.ts'
+import { describeAbout, dollars, forUserWords, lastLines, VERBS } from '../print.ts'
 import { deliveredText, STATUS_COLOURS, statusText } from '../status.ts'
 import { Lines, spokenText } from './parts.ts'
 import { amber, blue, bold, colored, green, markdownTheme, quiet, red } from './theme.ts'
@@ -36,6 +39,9 @@ export class Transcript extends Container {
   /** How long the turn has really worked, without the time it waited for the user. */
   readonly #work = new WorkClock()
   #cost = 0
+  /** The reviews of the turn, and whether the one of now looks at only the fixes of what the one before found. */
+  readonly #reviews = new TurnReviews()
+  #fixes = false
 
   constructor(accountName: (id: string) => string) {
     super()
@@ -80,6 +86,7 @@ export class Transcript extends Container {
 
   show({ event, at }: Pick<ChatEvent, 'event' | 'at'>): void {
     this.#work.add({ at, event })
+    this.#reviews.add(event)
     if (event.type !== 'text.delta' && this.#text) {
       this.#showText(true)
       this.#text = null
@@ -149,7 +156,9 @@ export class Transcript extends Container {
         )
         break
       case 'notice':
-        this.say(event.text)
+        // What only the user can decide or do is shown whole, in the colour of what waits for them.
+        if (forUser(event)) this.#add(new Text(forUserWords(event, amber), 2, 0))
+        else this.say(event.text)
         break
       case 'delivered':
         // Under the status of the answer: what the agent handed over, with whole paths and addresses to click.
@@ -161,17 +170,23 @@ export class Transcript extends Container {
       case 'turn.waits':
         this.say(goesOnAt(event.until), amber)
         break
-      case 'review.started':
+      case 'review.started': {
         this.#lastTool = 'review'
-        this.#tool(
-          `  ${blue('◆')} ${quiet(`Review by ${this.#accountName(event.accountId)}, ${event.model}, in a clean session`)}`,
-        )
+        this.#fixes = event.fixes === true
+        const who = this.#accountName(event.accountId)
+        const what = this.#fixes
+          ? `${who} checks the fixes, ${event.model}, in a clean session`
+          : `Review by ${who}, ${event.model}, in a clean session`
+        this.#tool(`  ${blue('◆')} ${quiet(what)}`)
         break
+      }
       case 'review.finished': {
         const name = this.#lastTool === 'review' ? '' : ' review'
-        if (event.ok) this.#tool(`  ${green('└ no problems')}${quiet(name)}`)
+        // What the review of the fixes was not shown, which nobody looked at again.
+        const unseen = event.unseen ? amber(`, ${problemsIn(event.unseen)} not shown`) : ''
+        if (event.ok) this.#tool(`  ${green(this.#fixes ? '└ fixed' : '└ no problems')}${unseen}${quiet(name)}`)
         else {
-          this.#tool(`  ${amber('└ problems')}${quiet(name)}`)
+          this.#tool(`  ${amber(this.#fixes ? '└ problems left' : '└ problems')}${unseen}${quiet(name)}`)
           this.#tool(quiet(lastLines(event.findings, 20)))
         }
         break
@@ -253,7 +268,21 @@ export class Transcript extends Container {
 
   #end(event: Extract<TurnEvent, { type: 'turn.finished' | 'turn.failed' | 'turn.stopped' }>): void {
     const took = duration(this.#work.worked?.ms ?? 0) + (this.#cost ? ` · ${dollars(this.#cost)}` : '')
-    if (event.type === 'turn.finished') this.say(`Done in ${took}`)
+    // What became of the problems that a review found, as the owner decided (A): fixed, or left to the user. Or that
+    // nobody has reviewed the change, because its review gave no answer.
+    const outcome = this.#reviews.outcome
+    if (event.type === 'turn.finished' && outcome?.review === 'fixed') {
+      this.say(`Done in ${took} · ${green('review problems fixed')}`)
+    } else if (event.type === 'turn.finished' && outcome?.review === 'open' && outcome.left.trim()) {
+      this.say(`Done in ${took} · ${amber(`${problemsIn(outcome.left)} left`)}`)
+      this.#tool(quiet(lastLines(outcome.left, 20)))
+    } else if (event.type === 'turn.finished' && outcome?.review === 'open') {
+      this.say(`Done in ${took} · ${amber('problems left')}`)
+    } else if (event.type === 'turn.finished' && outcome?.review === 'found') {
+      this.say(`Done in ${took} · ${amber('the review found problems')}`)
+    } else if (event.type === 'turn.finished' && outcome?.review === 'skipped') {
+      this.say(`Done in ${took} · ${amber('not reviewed')}`)
+    } else if (event.type === 'turn.finished') this.say(`Done in ${took}`)
     else if (event.type === 'turn.failed') {
       this.say(`Failed: ${event.message}`, red)
       if (event.reason === 'limit') this.say('Choose another account or agent with /account, then /continue')

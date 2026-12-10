@@ -2,9 +2,9 @@
 import './test-home.ts'
 import { execFile, execFileSync } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
-import { delimiter, isAbsolute, join, normalize } from 'node:path'
+import { basename, delimiter, dirname, isAbsolute, join, normalize } from 'node:path'
 import { OtherVersion, openEngine, readInfo } from '@vecdo/engine/launch'
 import { BrowserCommand } from '@vecdo/protocol'
 import {
@@ -20,7 +20,7 @@ import {
   shell,
 } from 'electron'
 import { BUTTON_COLOURS, isThemeChoice, WINDOW_COLOURS } from '../shared/appearance.ts'
-import { boundsOf, isBrowserAction, isBrowserTab } from '../shared/browser.ts'
+import { boundsOf, isAppKey, isBrowserAction, isBrowserTab } from '../shared/browser.ts'
 import { appName, extensionOf, fileNameOf, OPENER_SCRIPT, opensSafely, shownPath } from '../shared/files.ts'
 import type { Note } from '../shared/notes.ts'
 import { PAGE_POLICY, PAGE_SCHEME, PAGES_KEPT, SHOWN_TYPES } from '../shared/page.ts'
@@ -163,6 +163,21 @@ function createWindow(): void {
       app.quit()
     })
   }
+  // The keys of Vecdo also while a page of an agent has them, in the chat or the panel, like in the browser: ⌘K, or ⇧⌘↩
+  // for the panel over the whole window. Esc stays with the page, like with a field. A key held down does it once. Keys
+  // of the window itself reach it as they are.
+  window.webContents.on('before-input-event', (event, input) => {
+    const contents = window.webContents
+    const frame = contents.focusedFrame
+    if (input.type !== 'keyDown' || !frame || frame === contents.mainFrame) return
+    const press = {
+      ...{ key: input.key, code: input.code, meta: input.meta, control: input.control },
+      ...{ shift: input.shift, alt: input.alt },
+    }
+    if (!isAppKey(press, process.platform === 'darwin')) return
+    event.preventDefault()
+    if (!input.isAutoRepeat) contents.send('vecdo:browser-key', press)
+  })
   // Whether the window is in front, for what the user has seen. A page of the browser that takes the keys keeps it there.
   const front = () => {
     if (!window.isDestroyed()) window.webContents.send('vecdo:front', isFront(window))
@@ -407,9 +422,18 @@ ipcMain.handle('vecdo:save-file', async (event, name: unknown, data: unknown, on
     ? await dialog.showSaveDialog(window, { defaultPath })
     : await dialog.showSaveDialog({ defaultPath })
   if (chosen.canceled || !chosen.filePath) return false
-  writeFileSync(chosen.filePath, Buffer.from(data, 'base64'), onlyMe === true ? { mode: 0o600 } : {})
-  // Also a file that was there before, whose mode writing keeps.
-  if (onlyMe === true) chmodSync(chosen.filePath, 0o600)
+  if (onlyMe !== true) writeFileSync(chosen.filePath, Buffer.from(data, 'base64'))
+  else {
+    // A new file of its own that takes the place of one that was there, whose mode writing into it would keep.
+    const fresh = join(dirname(chosen.filePath), `.${basename(chosen.filePath)}.${randomUUID()}`)
+    try {
+      writeFileSync(fresh, Buffer.from(data, 'base64'), { mode: 0o600 })
+      renameSync(fresh, chosen.filePath)
+    } catch (error) {
+      rmSync(fresh, { force: true })
+      throw error
+    }
+  }
   return true
 })
 

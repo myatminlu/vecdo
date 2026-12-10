@@ -1280,7 +1280,11 @@ export class Store {
     return this.#withAccount(found('decision', id, this.#db.select().from(decisions).where(eq(decisions.id, id)).get()))
   }
 
-  listDecisions(filter: { status?: Decision['status'] | undefined; chatId?: string }): Decision[] {
+  /**
+   * `deleted`: also those of deleted tasks, which are gone for everyone, but whose answers the notes of the project keep
+   * (`listProjectDecisions`).
+   */
+  listDecisions(filter: { status?: Decision['status'] | undefined; chatId?: string; deleted?: boolean }): Decision[] {
     return this.#db
       .select()
       .from(decisions)
@@ -1288,7 +1292,7 @@ export class Store {
         and(
           filter.status ? eq(decisions.status, filter.status) : undefined,
           filter.chatId ? eq(decisions.chatId, filter.chatId) : undefined,
-          notInArray(decisions.chatId, this.#deletedChats()),
+          filter.deleted ? undefined : notInArray(decisions.chatId, this.#deletedChats()),
         ),
       )
       .orderBy(asc(decisions.createdAt))
@@ -1942,12 +1946,18 @@ function windowOf(tx: Pick<ReturnType<typeof drizzle>, 'select'>, model: string)
   return row?.size == null ? null : Number(row.size)
 }
 
-/** What the agent said last in a turn: its words after the last thing it did. `null` when it said nothing. */
+/** Steps after which the agent answers anew: what it did, and what Vecdo checked and reviewed after its answer. */
+const ANSWERS_ANEW = new Set<TurnEvent['type']>(['tool.started', 'skill.used', 'check.finished', 'review.finished'])
+
+/**
+ * The last answer of the agent in a turn, like the report after a review of its fixes, without the answers before.
+ * `null` when it said nothing.
+ */
 export function lastWords(events: TurnEvent[]): string | null {
   const words: string[] = []
   for (const event of events.toReversed()) {
     if (event.type === 'text.delta') words.push(event.text)
-    else if ((event.type === 'tool.started' || event.type === 'skill.used') && words.some((word) => word.trim())) break
+    else if (ANSWERS_ANEW.has(event.type) && words.some((word) => word.trim())) break
   }
   return words.reverse().join('').trim() || null
 }

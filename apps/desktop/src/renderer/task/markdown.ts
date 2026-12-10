@@ -28,6 +28,39 @@ export function commandIn(part: Code): string | null {
 }
 
 /**
+ * An address as it was written, without the %-codes that Markdown puts in for letters like ။: what `decodeURI` gives.
+ * Where one of its codes is no letter, like one that was cut off in the middle, that one stays as it is and the others
+ * around it are read all the same; `decodeURI` reads none of them then.
+ */
+export function decodedUrl(url: string): string {
+  try {
+    return decodeURI(url)
+  } catch {
+    return url.replace(/(?:%[0-9a-f]{2})+/gi, (run) => {
+      const codes = run.match(/%../g) ?? []
+      let read = ''
+      // As many codes as the first one of a letter says; when they are no letter, only that one stays.
+      for (let at = 0; at < codes.length; ) {
+        const first = Number.parseInt((codes[at] ?? '').slice(1), 16)
+        const length = first >= 0xf0 ? 4 : first >= 0xe0 ? 3 : first >= 0xc0 ? 2 : 1
+        const letter = lettersOf(codes.slice(at, at + length).join(''))
+        read += letter ?? codes[at]
+        at += letter === null ? 1 : length
+      }
+      return read
+    })
+  }
+}
+
+function lettersOf(codes: string): string | null {
+  try {
+    return decodeURI(codes)
+  } catch {
+    return null
+  }
+}
+
+/**
  * An address written in a sentence, without what follows it in the sentence: a full stop, a comma, a closing bracket that
  * was not opened in it, or the Burmese ။ and ၊.
  */

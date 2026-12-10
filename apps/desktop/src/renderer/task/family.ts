@@ -69,11 +69,13 @@ export function familyLines(member: Member, events: ChatEvent[], order: Readonly
       case 'text.delta':
         words += event.text
         break
-      // What the agent hands over comes with an answer, and so do the checks and the review of Vecdo after one.
+      // What the agent hands over comes with an answer.
       case 'delivered':
         answered()
         handedOver = handedOverOf(event.title, event.items)
         break
+      // The checks and the review of Vecdo come after an answer: until 2026-12-10 they wiped it, so that a task of a
+      // project with checks never showed in its main chat what it had said.
       case 'check.started':
       case 'review.started':
         answered()

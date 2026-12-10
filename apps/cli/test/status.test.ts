@@ -1,7 +1,7 @@
 import type { ChatEvent, TurnEvent } from '@vecdo/protocol'
 import { expect, test, vi } from 'vitest'
 import { Transcript as Printer } from '../src/print.ts'
-import { deliveredText } from '../src/status.ts'
+import { deliveredText, statusText } from '../src/status.ts'
 import { Transcript as Screen } from '../src/ui/transcript.ts'
 
 // The status at the end of an answer, in the terminal: a checklist in colour once it is whole, never its JSON, also
@@ -124,4 +124,32 @@ test('what the agent handed over is printed under its status, with whole paths a
   const out = written.join('').replace(ANSI, '')
   expect(out).toContain('↧ Files and links\n  ↧ https://github.com/acme/shop/pull/31')
   expect(out.indexOf('! PR #12')).toBeLessThan(out.indexOf('↧ Files and links'))
+})
+
+test('a point the user decides shows its options with the recommended one, and how to sign in', () => {
+  const text = statusText(
+    [
+      {
+        kind: 'decide',
+        title: 'Your decision',
+        items: ['Which runner?', 'Sign in to Figma', 'Merge PR #1?'],
+        points: [
+          { options: ['Vitest', 'Jest'], recommended: 'Vitest', signIn: null },
+          { options: [], recommended: null, signIn: 'Figma' },
+          null,
+        ],
+      },
+    ],
+    (_kind, words) => words,
+  )
+  expect(text).toBe(
+    [
+      '! Your decision',
+      '  ! Which runner?',
+      '    Vitest (recommended) · Jest',
+      '  ! Sign in to Figma',
+      '    Sign in to Figma: vecdo mcp login Figma',
+      '  ! Merge PR #1?',
+    ].join('\n'),
+  )
 })

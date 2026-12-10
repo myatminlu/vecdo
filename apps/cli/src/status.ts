@@ -22,14 +22,25 @@ export const STATUS_COLOURS: Record<StatusKind, string> = {
 
 /**
  * Where the task stands, as lines for the terminal: each kind with its mark and title in its colour, and its points
- * under it with the mark.
+ * under it with the mark. A point the user decides shows its options under it, the recommended one marked, and the
+ * server it asks to sign in to.
  */
 export function statusText(status: StatusSection[], paint: (kind: StatusKind, text: string) => string): string {
   return status
-    .map(({ kind, title, items }) =>
+    .map(({ kind, title, items, points }) =>
       [
         paint(kind, `${STATUS_MARKS[kind]} ${title}`),
-        ...items.map((item) => `  ${paint(kind, STATUS_MARKS[kind])} ${item}`),
+        ...items.flatMap((item, n) => {
+          const point = points?.[n]
+          const options = (point?.options ?? []).map((option) =>
+            option === point?.recommended ? `${option} (recommended)` : option,
+          )
+          return [
+            `  ${paint(kind, STATUS_MARKS[kind])} ${item}`,
+            ...(options.length > 0 ? [`    ${options.join(' · ')}`] : []),
+            ...(point?.signIn ? [`    Sign in to ${point.signIn}: vecdo mcp login ${point.signIn}`] : []),
+          ]
+        }),
       ].join('\n'),
     )
     .join('\n\n')
