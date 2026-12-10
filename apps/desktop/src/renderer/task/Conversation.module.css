@@ -617,10 +617,9 @@
   background: var(--bg-control);
 }
 
-/* A dot: blue while it runs, green when it worked, red when it failed. */
-.markRunning,
-.markDone,
-.markFailed {
+/* A dot: blue while it runs, green when it worked, red when it failed. In the middle of a line of one line. */
+.mark {
+  composes: meta from "../type.module.css";
   flex: none;
   align-self: center;
   width: 6px;
@@ -629,16 +628,29 @@
 }
 
 .markRunning {
+  composes: mark;
   background: var(--status-running);
   animation: pulse 1.2s ease-in-out infinite;
 }
 
 .markDone {
+  composes: mark;
   background: color-mix(in srgb, var(--status-done) 75%, transparent);
 }
 
 .markFailed {
+  composes: mark;
   background: var(--status-danger);
+}
+
+/*
+ * In a step or a check, whose whole command can show on several lines: in the middle of the first line, which has the
+ * line of the meta and code type like the dot.
+ */
+.step > .mark,
+.checkRow > .mark {
+  align-self: flex-start;
+  margin-top: calc((1lh - 6px) / 2);
 }
 
 @keyframes pulse {
@@ -832,20 +844,41 @@
   font-variant-numeric: tabular-nums;
 }
 
-/* How a turn ended: done, stopped by the user, cut off or stopped by a problem, with how long it worked. */
+/*
+ * How a turn ended: done, stopped by the user, cut off or stopped by a problem, with how long it worked. Its icon stays
+ * on the first line of the words, which wrap as one paragraph, and Continue stands beside them.
+ */
 .ended {
   composes: meta quiet from "../type.module.css";
   display: flex;
-  flex-wrap: wrap;
   align-items: center;
   gap: 6px;
   margin-top: -4px;
 }
 
+.endedLead {
+  flex: 0 1 auto;
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+  min-width: 0;
+}
+
+.endedIcon {
+  flex: none;
+  display: grid;
+  place-items: center;
+  height: 1lh;
+}
+
+.endedText {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
 .endedHow {
   color: var(--text-soft);
   font-weight: 500;
-  overflow-wrap: anywhere;
 }
 
 /* Stopped by the user: the square of a stopped task, like in the sidebar. */
@@ -914,10 +947,14 @@
   animation: none;
 }
 
-/* Message / Note */
+/*
+ * Message / Note: the mark, and the rule after the words, in the middle of the first line, also when the words wrap. The
+ * line of the UI type gives `1lh`.
+ */
 .note {
+  composes: ui from "../type.module.css";
   display: flex;
-  align-items: center;
+  align-items: flex-start;
   gap: 8px;
   width: 100%;
   padding: 0;
@@ -948,7 +985,12 @@
   display: grid;
   place-items: center;
   width: 14px;
-  height: 18px;
+  height: 1lh;
+}
+
+.note > .chevron {
+  height: 1lh;
+  align-items: center;
 }
 
 .sentence {
@@ -973,6 +1015,7 @@
 .line {
   flex: 1 0 40px;
   height: 1px;
+  margin-top: calc(0.5lh - 0.5px);
   background: var(--line-card);
 }
 
@@ -1143,6 +1186,22 @@
   gap: 10px;
 }
 
+/*
+ * The number of the task, 20 high: in the middle of the first line of what it says or of its title, which have the line
+ * of the meta type like the number, and in the middle of a card of one line, a question or an answer.
+ */
+.memberLine > .number {
+  margin-top: calc((1lh - 20px) / 2);
+}
+
+.memberLine:has(> .memberAsks, > .memberAnswered) {
+  align-items: center;
+}
+
+.memberLine:has(> .memberAsks, > .memberAnswered) > .number {
+  margin-top: 0;
+}
+
 .memberBody {
   flex: 1;
   min-width: 0;
@@ -1242,5 +1301,4 @@
 
 .memberEnded {
   composes: meta quiet from "../type.module.css";
-  padding-top: 1px;
 }
