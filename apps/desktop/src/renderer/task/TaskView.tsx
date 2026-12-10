@@ -306,11 +306,17 @@ export function TaskView({
     }
   }
 
-  const answer = (words: string) =>
-    decision &&
-    client
-      .request('decision.answer', { id: decision.id, answer: words })
-      .catch((error: unknown) => setProblem(messageOf(error)))
+  /** Answers the decision of the card, and says whether that went, so that the card keeps what is not sent yet. */
+  const answer = (words: string): Promise<boolean> =>
+    decision
+      ? client.request('decision.answer', { id: decision.id, answer: words }).then(
+          () => true,
+          (error: unknown) => {
+            setProblem(messageOf(error))
+            return false
+          },
+        )
+      : Promise.resolve(false)
 
   // ⌘L writes a message, also the answer of a folded card, ⌘. stops the agent, ⌘↓ goes to the latest message.
   const keys = useRef({ running, stop: () => {}, latest: () => {}, folded, open: () => {} })
@@ -604,8 +610,8 @@ export function TaskView({
                     decider={runOfDecision(data.deciderRuns, decision.id)}
                     folded={folded}
                     onFold={fold}
-                    // Stops this chat's turn, so only beside a question of this chat, not of one of its tasks.
-                    onStop={chat.lastTurn?.status === 'running' && decision.chatId === chat.id ? stop : null}
+                    // The Stop of the bar under the open card, which the folded line stands in for.
+                    onStop={chat.lastTurn?.status === 'running' ? stop : null}
                   />
                 )}
                 {task.workspace.archivedAt !== null ? (

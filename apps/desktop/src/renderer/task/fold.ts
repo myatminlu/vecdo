@@ -93,13 +93,19 @@ const NOTHING: CardDraft = { picked: [], words: '' }
 const DRAFTS_KEY = 'vecdo.cardDrafts'
 /** At most this many are kept, the oldest go first. */
 const MOST_DRAFTS = 100
+/** Words longer than this are not kept whole, like in the composer. */
+const LONGEST = 100_000
 
 type KeptDrafts = Record<string, CardDraft & { at: number }>
 
 function readDrafts(): KeptDrafts {
   try {
     const kept: unknown = JSON.parse(localStorage.getItem(DRAFTS_KEY) ?? '{}')
-    return typeof kept === 'object' && kept !== null ? (kept as KeptDrafts) : {}
+    if (typeof kept !== 'object' || kept === null) return {}
+    // What a broken storage left, which is not a draft, goes.
+    return Object.fromEntries(
+      Object.entries(kept).filter(([, draft]) => typeof draft === 'object' && draft !== null && !Array.isArray(draft)),
+    ) as KeptDrafts
   } catch {
     return {}
   }
@@ -120,9 +126,9 @@ export function cardDraft(decisionId: string): CardDraft {
 export function keepCardDraft(decisionId: string, draft: CardDraft, now = Date.now()): void {
   const kept = readDrafts()
   if (draft.picked.length === 0 && !draft.words && draft.scope === undefined) delete kept[decisionId]
-  else kept[decisionId] = { ...draft, picked: [...draft.picked], at: now }
+  else kept[decisionId] = { ...draft, picked: [...draft.picked], words: draft.words.slice(0, LONGEST), at: now }
   const newest = Object.entries(kept)
-    .sort(([, a], [, b]) => (b.at ?? 0) - (a.at ?? 0))
+    .sort(([, a], [, b]) => (Number(b.at) || 0) - (Number(a.at) || 0))
     .slice(0, MOST_DRAFTS)
   try {
     localStorage.setItem(DRAFTS_KEY, JSON.stringify(Object.fromEntries(newest)))

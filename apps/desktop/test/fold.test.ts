@@ -47,7 +47,7 @@ const drawn = (shown: Decision, more: { folded?: boolean; onStop?: (() => void) 
       position: 1,
       count: more.count ?? 2,
       onMove: () => {},
-      onAnswer: () => {},
+      onAnswer: async () => true,
       folded: more.folded ?? false,
       onStop: more.onStop ?? null,
     }),
@@ -136,11 +136,16 @@ test('what was picked and typed in a card stays on this computer while its decis
   keepCardDraft(first, { picked: [], words: 'first' }, 1)
   for (let n = 0; n < 100; n++) keepCardDraft(crypto.randomUUID(), { picked: [], words: `${n}` }, 2 + n)
   expect(cardDraft(first).words).toBe('')
-  // What an older Vecdo or a broken storage left is read as nothing, not as an error.
-  stored.set('vecdo.cardDrafts', JSON.stringify({ [id]: { picked: 'x', words: 3 } }))
+  // What an older Vecdo or a broken storage left is read as nothing, not as an error, also when one is kept after it.
+  stored.set('vecdo.cardDrafts', JSON.stringify({ [id]: { picked: 'x', words: 3 }, other: null, list: [1] }))
   expect(cardDraft(id)).toEqual({ picked: [], words: '' })
+  keepCardDraft(first, { picked: [], words: 'again' })
+  expect(cardDraft(first).words).toBe('again')
   stored.set('vecdo.cardDrafts', 'not json')
   expect(cardDraft(id)).toEqual({ picked: [], words: '' })
+  // Words longer than the composer keeps are not kept whole either.
+  keepCardDraft(id, { picked: [], words: 'x'.repeat(200_000) })
+  expect(cardDraft(id).words).toHaveLength(100_000)
 })
 
 test('a card drawn again, like after the Decision Box or another task, still has what was picked and typed', () => {

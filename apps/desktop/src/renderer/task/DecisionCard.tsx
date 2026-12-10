@@ -66,7 +66,8 @@ export function DecisionCard({
   position: number
   count: number
   onMove: (step: 1 | -1) => void
-  onAnswer: (answer: string) => void
+  /** Sends an answer, and says whether it went. */
+  onAnswer: (answer: string) => Promise<boolean>
   /** Folded while the user reads, to a line with the question. What was picked or typed in it stays. */
   folded?: boolean
   onFold?: (folded: boolean) => void
@@ -81,17 +82,19 @@ export function DecisionCard({
   const [picked, setPicked] = useState<readonly string[]>(() => cardDraft(decision.id).picked)
   const [whole, setWhole] = useState(false)
   const [words, setWords] = useState(() => cardDraft(decision.id).words)
+  const starting = startingScope(decision)
+  const isTrash = decision.trash !== null
   useEffect(() => {
     // A move to the Trash keeps its own, in its card.
-    if (decision.trash) return
-    const chosen = scope === startingScope(decision) ? undefined : scope
-    keepCardDraft(decision.id, chosen === undefined ? { picked, words } : { picked, words, scope: chosen })
-  }, [decision, picked, words, scope])
-  /** An answer, from any part of the card: what was kept for it goes. */
-  const onAnswer = (answer: string) => {
-    forgetCardDraft(decision.id)
-    answerIt(answer)
-  }
+    if (isTrash) return
+    keepCardDraft(decision.id, scope === starting ? { picked, words } : { picked, words, scope })
+  }, [decision.id, isTrash, starting, picked, words, scope])
+  /** An answer, from any part of the card: what was kept for it goes once it went. */
+  const onAnswer = (answer: string) =>
+    answerIt(answer).then((done) => {
+      if (done) forgetCardDraft(decision.id)
+      return done
+    })
   const command = decision.detail === null ? null : commandOf(decision.detail, folder)
   // What the agent says the command does comes first; the command opens under it. A sign-in says what it is for.
   const about = permission || look === 'signIn' ? decision.about : null
@@ -353,6 +356,11 @@ function Card({
         if (!event.currentTarget.contains(event.relatedTarget)) focusInside.current = false
       }}
       onKeyDown={(event) => {
+        // A held Return presses a button of the card once, not the arrow and Show again and again.
+        if (event.key === 'Enter' && event.repeat && event.target instanceof HTMLButtonElement) {
+          event.preventDefault()
+          return
+        }
         const { key, altKey, ctrlKey, metaKey, shiftKey, defaultPrevented } = event
         const press = { key, altKey, ctrlKey, metaKey, shiftKey, defaultPrevented, composing: composing(event) }
         if (folded || !escapeFolds(press)) return
@@ -479,7 +487,7 @@ function TrashCard({
   account: string
   task: string
   pager: Pager | null
-  onAnswer: (answer: string) => void
+  onAnswer: (answer: string) => Promise<boolean>
   folded: boolean
   onFold: (folded: boolean) => void
   onStop: (() => void) | null
@@ -487,10 +495,11 @@ function TrashCard({
   const [kept, setKept] = useState<ReadonlySet<string>>(() => new Set(cardDraft(decision.id).picked))
   const [words, setWords] = useState(() => cardDraft(decision.id).words)
   useEffect(() => keepCardDraft(decision.id, { picked: [...kept], words }), [decision.id, kept, words])
-  const onAnswer = (answer: string) => {
-    forgetCardDraft(decision.id)
-    answerIt(answer)
-  }
+  const onAnswer = (answer: string) =>
+    answerIt(answer).then((done) => {
+      if (done) forgetCardDraft(decision.id)
+      return done
+    })
   const going = items.filter(({ path }) => !kept.has(path))
   const known = going.every(({ bytes }) => bytes !== null)
   const total = going.reduce((sum, { bytes }) => sum + (bytes ?? 0), 0)
@@ -591,12 +600,16 @@ function OwnAnswer({
   hint: string
   words: string
   onWords: (words: string) => void
-  onAnswer: (answer: string) => void
+  onAnswer: (answer: string) => Promise<boolean>
 }) {
   const send = () => {
     if (!words.trim()) return
-    onAnswer(words.trim())
+    const sent = words
     setWords('')
+    // Not sent, like while the engine starts again: the words come back.
+    void onAnswer(sent.trim()).then((done) => {
+      if (!done) setWords(sent)
+    })
   }
   return (
     <form
