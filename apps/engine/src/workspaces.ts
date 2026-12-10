@@ -39,7 +39,7 @@ import {
   wayIsClear,
   writeOwn,
 } from './own-files.ts'
-import { realPath } from './platform.ts'
+import { realPath, sshCommand } from './platform.ts'
 import type { Store } from './store.ts'
 
 const exec = promisify(execFile)
@@ -84,7 +84,7 @@ const FETCH_EVERY_MS = 2 * 60_000
 /** How long a new task waits for the server for the newest commit of its branch, before it starts from what is here. */
 const START_FETCH_MS = 10_000
 /** Git talks to a server without asking for anything, so that it never waits for a password or a host key. */
-const SERVER_ENV = { GIT_TERMINAL_PROMPT: '0', GIT_SSH_COMMAND: 'ssh -o BatchMode=yes' }
+const serverEnv = () => ({ GIT_TERMINAL_PROMPT: '0', GIT_SSH_COMMAND: sshCommand() })
 /** How long a fetch of all branches may take, like the first one of a large repository over a slow connection. */
 const SYNC_FETCH_MS = 60_000
 /** Opening the menu of branches this soon after a fetch of all branches that worked asks the server nothing. */
@@ -230,7 +230,7 @@ export class Workspaces {
     if (existsSync(path)) throw new RequestError('invalid', `${path} is there already. Choose another name.`)
     try {
       await exec(gitProgram(), [...UNGUARDED_GIT, 'clone', '--quiet', '--', url, path], {
-        env: { ...process.env, ...SERVER_ENV },
+        env: { ...process.env, ...serverEnv() },
         timeout: CLONE_TIMEOUT_MS,
       })
     } catch (error) {
@@ -509,7 +509,7 @@ export class Workspaces {
     const fetch = async () => {
       const args = [...UNGUARDED_GIT, '-C', project.path, 'fetch', '--quiet', '--prune', '--no-tags', 'origin']
       // In English, so that what went wrong can be told apart.
-      const env = { ...process.env, ...SERVER_ENV, LC_ALL: 'C' }
+      const env = { ...process.env, ...serverEnv(), LC_ALL: 'C' }
       const once = () => exec(gitProgram(), args, { env, timeout: SYNC_FETCH_MS })
       const before = this.#fetched.get(repository)?.at ?? null
       try {
@@ -777,7 +777,9 @@ export class Workspaces {
   async mergeBase(workspaceId: string, base: string): Promise<{ commit: string; tree: string }> {
     const { path } = this.#part(workspaceId)
     const fetch = [...unguardedGit(path), 'fetch', '--quiet', '--no-tags', 'origin', base]
-    await exec(gitProgram(), fetch, { env: { ...process.env, ...SERVER_ENV }, timeout: START_FETCH_MS }).catch(() => {})
+    await exec(gitProgram(), fetch, { env: { ...process.env, ...serverEnv() }, timeout: START_FETCH_MS }).catch(
+      () => {},
+    )
     const remote = `refs/remotes/origin/${base}`
     const known = await git(path, 'rev-parse', '--verify', '--quiet', `${remote}^{commit}`).catch(() => '')
     const commit = await git(path, 'merge-base', 'HEAD', known ? remote : `refs/heads/${base}`)
@@ -1421,7 +1423,7 @@ export class Workspaces {
       if (!into) throw new RequestError('invalid', `${part.name} has no main branch to update from.`)
       if (into.ref.startsWith('refs/remotes/')) {
         const fetch = [...unguardedGit(part.path), 'fetch', '--quiet', '--no-tags', 'origin', into.name]
-        await exec(gitProgram(), fetch, { env: { ...process.env, ...SERVER_ENV }, timeout: START_FETCH_MS }).catch(
+        await exec(gitProgram(), fetch, { env: { ...process.env, ...serverEnv() }, timeout: START_FETCH_MS }).catch(
           () => {},
         )
       }
@@ -1614,7 +1616,7 @@ export class Workspaces {
     if (Date.now() - last < FETCH_EVERY_MS) return
     this.#fetchedAt.set(origin.id, Date.now())
     const args = [...UNGUARDED_GIT, '-C', origin.path, 'fetch', '--quiet', '--no-tags', 'origin', origin.branch]
-    exec(gitProgram(), args, { env: { ...process.env, ...SERVER_ENV }, timeout: 60_000 }).catch(() => {})
+    exec(gitProgram(), args, { env: { ...process.env, ...serverEnv() }, timeout: 60_000 }).catch(() => {})
   }
 
   /** One at a time per project or other repository, because git locks the repository. */
@@ -1684,7 +1686,9 @@ export class Workspaces {
     const name = from ?? (await currentBranch(project.path))
     if (!name) return here
     const fetch = [...UNGUARDED_GIT, '-C', project.path, 'fetch', '--quiet', '--no-tags', 'origin', name]
-    await exec(gitProgram(), fetch, { env: { ...process.env, ...SERVER_ENV }, timeout: START_FETCH_MS }).catch(() => {})
+    await exec(gitProgram(), fetch, { env: { ...process.env, ...serverEnv() }, timeout: START_FETCH_MS }).catch(
+      () => {},
+    )
     this.#fetchedAt.set(project.id, Date.now())
     const remote = `refs/remotes/origin/${name}`
     const known = await git(project.path, 'rev-parse', '--verify', '--quiet', `${remote}^{commit}`).catch(() => '')
@@ -1702,7 +1706,7 @@ export class Workspaces {
       const project = this.#store.getProject(projectId)
       if (!project.git) return []
       const prune = [...UNGUARDED_GIT, '-C', project.path, 'remote', 'prune', 'origin']
-      await exec(gitProgram(), prune, { env: { ...process.env, ...SERVER_ENV }, timeout: 30_000 }).catch(() => {})
+      await exec(gitProgram(), prune, { env: { ...process.env, ...serverEnv() }, timeout: 30_000 }).catch(() => {})
       const merged = (await this.#local(project)).filter(cleanable)
       const deleted: string[] = []
       for (const { name } of merged) {
@@ -1764,6 +1768,8 @@ export class Workspaces {
       ['gc.reflogExpireUnreachable', 'never'],
     ]
     for (const [key, value] of settings) await git(unfinished, 'config', key, value)
+    // Made without git's template folder (`UNGUARDED_GIT`), which would have made `info`.
+    await mkdir(join(unfinished, 'info'), { recursive: true })
     writeFileSync(join(unfinished, 'info', 'exclude'), `${LEFT_OUT.join('\n')}\n`)
     renameSync(unfinished, history)
     // What it keeps of the folder, often large media, is not compressed.

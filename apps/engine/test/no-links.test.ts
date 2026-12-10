@@ -37,10 +37,12 @@ import {
   keepData,
   keepUnreadable,
   macGuard,
+  program,
   UNGUARDED_GIT,
   unguardedGit,
 } from '../src/guard.ts'
 import { copyOwn, isOwnFolder, makeOwnFolder, readOwn, writeOwn } from '../src/own-files.ts'
+import { sshCommand } from '../src/platform.ts'
 import { Skills } from '../src/skills.ts'
 import { gitCommonDir } from '../src/workspaces.ts'
 import {
@@ -105,7 +107,7 @@ async function setup(data = join(temporaryFolder(), 'data')) {
     const projectNotes = realpathSync(join(workspace.path, '.context', 'project'))
     return { workspace, say, taskNotes, projectNotes }
   }
-  return { engine, close, client, task, data, inputs, token: engine.token }
+  return { engine, close, client, task, data, inputs, token: engine.token, accountId }
 }
 
 const tool = (name: string, args: object = {}) => `tool ${name} ${JSON.stringify(args)}`
@@ -266,8 +268,19 @@ withLinks('the helpers read and write only files themselves, in folders with no 
 })
 
 /** Runs a shell line as an agent does: in the real macOS data guard, with these folders open. */
-const inGuard = (line: string, writable: string[], env: Record<string, string>, cwd?: string): Promise<boolean> => {
+const inGuard = (line: string, writable: string[], env: Record<string, string>, cwd?: string): Promise<boolean> =>
+  inGuardAfter(() => {}, line, env, writable, cwd)
+
+/** The same, with `meanwhile` done after the guard was made and before the line runs in it. */
+const inGuardAfter = (
+  meanwhile: () => void,
+  line: string,
+  env: Record<string, string>,
+  writable: string[] = [],
+  cwd?: string,
+): Promise<boolean> => {
   const [program = '', ...args] = macGuard(['/bin/sh', '-c', line], writable, [])
+  meanwhile()
   const options = { env: { ...process.env, ...env }, timeout: 20_000, cwd }
   return new Promise((resolve) => execFile(program, args, options, (error) => resolve(error === null)))
 }
@@ -670,10 +683,14 @@ onMac(
       expect(await inGuard(line, [], env), line).toBe(false)
     }
     expect(readdirSync(local)).toEqual([])
-    // Where it is missing, it is not made, as a link either.
+    // Where it is missing, it is not made, as a link either: ~/.local is made by the engine before the guard (C7), and
+    // when it is missing all the same while the guard runs, it is not made there.
     rmSync(join(home, '.local'), { recursive: true })
+    expect(await inGuard('mkdir -p "$H/.local/bin" && echo x > "$H/.local/bin/agy"', [], env)).toBe(false)
+    expect(readdirSync(join(home, '.local'))).toEqual([])
+    const gone = () => rmSync(join(home, '.local'), { recursive: true, force: true })
     for (const line of ['mkdir -p "$H/.local/bin" && echo x > "$H/.local/bin/agy"', 'ln -s "$H" "$H/.local"']) {
-      expect(await inGuard(line, [], env), line).toBe(false)
+      expect(await inGuardAfter(gone, line, env), line).toBe(false)
     }
     expect(existsSync(join(home, '.local'))).toBe(false)
     // The other two are the system's, where this test makes nothing: the guard closes them the same way.
@@ -705,6 +722,119 @@ onMac('in the guard nothing is made where Homebrew keeps the settings of its git
     expect(existsSync(probe)).toBe(false)
   }
 })
+
+onMac(
+  'a missing ~/.config is made by the engine before the guard, and in the guard it is not moved, replaced or linked',
+  async () => {
+    const home = join(outsideTemporary(), 'home')
+    mkdirSync(home)
+    const before = process.env.HOME
+    process.env.HOME = home
+    onTestFinished(() => {
+      process.env.HOME = before
+    })
+    // What an agent prepares in a folder it may write: the settings of git with a filter, and an attribute for every
+    // file, which git reads in ~/.config/git (C7, the review of 2026-12-11).
+    const free = realpathSync(temporaryFolder())
+    const marker = join(free, 'ran')
+    for (const name of ['c1', 'c2']) {
+      mkdirSync(join(free, name, 'git'), { recursive: true })
+      writeFileSync(join(free, name, 'git', 'config'), `[filter "agent"]\n\tclean = touch '${marker}' && cat\n`)
+      writeFileSync(join(free, name, 'git', 'attributes'), '* filter=agent\n')
+    }
+    const env = { H: home, F: free }
+    // The engine makes it, and ~/.local, for the user only, before a guard.
+    expect(await inGuard('true', [], env)).toBe(true)
+    for (const name of ['.config', '.local']) {
+      const made = lstatSync(join(home, name))
+      expect(made.isDirectory() && (made.mode & 0o777) === 0o700, name).toBe(true)
+    }
+    for (const line of [
+      'mv "$H/.config" "$F/old"', // to put another one in its place
+      'mv "$F/c1/git" "$H/.config/git"',
+      'ln -s "$F/c1/git" "$H/.config/git"',
+      'mv "$H/.local" "$F/old"',
+    ]) {
+      expect(await inGuard(line, [], env), line).toBe(false)
+    }
+    // Tools in the guard still make their settings and data there, like gh and uv.
+    const tools = 'mkdir -p "$H/.config/gh" "$H/.local/share/uv" && echo x > "$H/.config/gh/hosts.yml"'
+    expect(await inGuard(tools, [], env)).toBe(true)
+    // When it is missing all the same while the guard runs, it is not made there, as a link or as a folder moved there.
+    const gone = () => rmSync(join(home, '.config'), { recursive: true, force: true })
+    for (const line of ['ln -s "$F/c2" "$H/.config"', 'mv "$F/c2" "$H/.config"']) {
+      expect(await inGuardAfter(gone, line, env), line).toBe(false)
+    }
+    // So the git of the engine, as at the end of every turn, runs no filter of the agent. It would, were it there.
+    const repository = temporaryRepository()
+    let changed = 0
+    const status = () => {
+      // A file that keeps its size makes git read it again, through the filter.
+      writeFileSync(join(repository, 'README.md'), `# Tes${++changed}\n`)
+      const env = gitEnv({ ...process.env, XDG_CONFIG_HOME: join(home, '.config') })
+      execFileSync(gitProgram(), [...unguardedGit(repository), '--no-optional-locks', 'status', '--porcelain'], {
+        stdio: 'pipe',
+        env,
+      })
+      return existsSync(marker)
+    }
+    expect(status()).toBe(false)
+    mkdirSync(join(home, '.config'))
+    renameSync(join(free, 'c2', 'git'), join(home, '.config', 'git'))
+    expect(status()).toBe(true)
+  },
+)
+
+withLinks(
+  "the repositories that the engine makes get nothing from git's template folder, where an agent could put a filter",
+  async () => {
+    const { client, accountId } = await setup()
+    const repository = temporaryRepository()
+    const skills = temporaryRepository()
+    mkdirSync(join(skills, 'pdf'))
+    writeFileSync(join(skills, 'pdf', 'SKILL.md'), '---\nname: pdf\ndescription: Reads PDFs\n---\n# PDF\n')
+    execFileSync('git', ['-C', skills, 'add', '-A'], { stdio: 'pipe' })
+    execFileSync('git', ['-C', skills, 'commit', '--quiet', '-m', 'Skill'], { stdio: 'pipe' })
+    const folder = temporaryFolder()
+    writeFileSync(join(folder, 'notes.md'), '# Notes\n')
+    // Homebrew's git keeps its template folder in a folder of the user, which an agent could fill (C8, the review of
+    // 2026-12-11): settings with a filter, and an attribute for every file. Named here in the settings of the user.
+    const templates = temporaryFolder()
+    const marker = join(temporaryFolder(), 'ran')
+    mkdirSync(join(templates, 'info'))
+    const run = `touch '${marker}' && cat`
+    writeFileSync(join(templates, 'config'), `[filter "agent"]\n\tclean = ${run}\n\tsmudge = ${run}\n`)
+    writeFileSync(join(templates, 'info', 'attributes'), '* filter=agent\n')
+    const settings = join(temporaryFolder(), 'gitconfig')
+    writeFileSync(settings, `[init]\n\ttemplateDir = ${templates}\n[user]\n\tname = Test\n\temail = test@example.com\n`)
+    const before = process.env.GIT_CONFIG_GLOBAL
+    process.env.GIT_CONFIG_GLOBAL = settings
+    onTestFinished(() => {
+      if (before === undefined) delete process.env.GIT_CONFIG_GLOBAL
+      else process.env.GIT_CONFIG_GLOBAL = before
+    })
+    // A git without the settings of the engine runs it.
+    execFileSync('git', ['clone', '--quiet', repository, join(temporaryFolder(), 'plain')], { stdio: 'pipe' })
+    expect(existsSync(marker)).toBe(true)
+    rmSync(marker)
+    // The engine's: a clone for the user, the history and the backup of a folder without git, git connected to that
+    // folder, and the repository of a skill.
+    const cloned = join(temporaryFolder(), 'cloned')
+    await client.request('project.clone', { id: randomUUID(), url: `file://${repository}`, path: cloned })
+    const plain = await client.request('project.add', { id: randomUUID(), path: folder })
+    const workspace = await client.request('workspace.create', { id: randomUUID(), projectId: plain.id, name: 'Notes' })
+    const chat = await client.request('chat.create', { id: randomUUID(), workspaceId: workspace.id, title: 'Notes' })
+    const events = await collect(client, chat.id)
+    await client.request('turn.start', { id: randomUUID(), chatId: chat.id, accountId, model: 'echo', text: 'a.md=A' })
+    await ended(events, 1)
+    await client.request('project.connectGit', { id: plain.id, anyway: true })
+    const look = { id: randomUUID(), source: { git: `file://${skills}` }, projectId: plain.id }
+    expect((await client.request('skill.look', look)).skills.map(({ name }) => name)).toEqual(['pdf'])
+    expect(existsSync(marker)).toBe(false)
+    expect(existsSync(join(cloned, '.git', 'description'))).toBe(false)
+    expect(existsSync(join(folder, '.git', 'description'))).toBe(false)
+  },
+)
 
 onMac(
   'the git of the engine never runs a filter from the settings of the system, which an agent could make for Homebrew',
@@ -751,6 +881,13 @@ withLinks(
     expect(existsSync(marker)).toBe(false)
   },
 )
+
+withLinks('the git of the engine fetches and clones with ssh by the whole path it found when it started', () => {
+  // Git runs it in a shell, which would otherwise find ssh by its name on PATH (S6, the review of 2026-12-11).
+  const ssh = program('ssh')
+  expect(sshCommand()).toBe(`'${ssh}' -o BatchMode=yes`)
+  if (existsSync('/usr/bin/ssh')) expect(isAbsolute(ssh)).toBe(true)
+})
 
 withLinks('a workspace that became a link outside the guard is never taken for a folder of the task', async () => {
   const { data, workspace, notes, writable, env } = taskFolders()

@@ -28,9 +28,12 @@ export type Guard = (command: string[], writable: string[], closed?: string[]) =
  * which an agent can make in its workspace with a `.git` file that names a git folder of its own: git would take the
  * settings of that folder there, like a filter, whose program would run outside the guard, as `git status` did at the
  * end of a turn (the review of 2026-12-11). `git add` goes in all the same, so the engine adds without them (`addAll`).
+ * Nor does a repository that it makes, with `init` or `clone`, get the files of git's template folder: Homebrew's git
+ * keeps it in a folder of the user, where an agent could add settings with a filter, which the engine's git would then
+ * run in the new repository (C8, the review of 2026-12-11).
  */
 export const UNGUARDED_GIT = [
-  ...['-c', 'core.hooksPath=/dev/null', '-c', 'core.fsmonitor=false'],
+  ...['-c', 'core.hooksPath=/dev/null', '-c', 'core.fsmonitor=false', '-c', 'init.templateDir='],
   ...['-c', 'diff.ignoreSubmodules=dirty', '-c', 'submodule.recurse=false', '-c', 'fetch.recurseSubmodules=false'],
 ]
 
@@ -99,6 +102,42 @@ const AUTORUN = [
   '.config/git',
   '.npmrc',
 ]
+
+/**
+ * The folders of the home folder above places that the guard closes, like ~/.config of ~/.config/git and ~/.local of
+ * ~/.local/bin, which the engine makes when they are missing, before it makes a guard. Missing, one could be made in the
+ * guard as a link to a folder of the agent, or be its folder moved there, with the settings of git in it, which the git
+ * of the engine would read outside the guard, like `git status` at the end of every turn (C7, the review of 2026-12-11).
+ * There, the guard keeps them where they are, and tools in the guard can make their own settings and data in them.
+ */
+const HOME_FOLDERS = ['.config', '.local']
+
+/** Makes the `HOME_FOLDERS` that are missing, like XDG says, for the user only. */
+function makeHomeFolders(home: string): void {
+  for (const name of HOME_FOLDERS) {
+    try {
+      mkdirSync(join(home, name), { mode: 0o700 })
+    } catch {} // there already, or it cannot be made: then the guard keeps it from being made (`aboveAutorun`)
+  }
+}
+
+/**
+ * The rule of a profile that keeps the folders above the places of AUTORUN where they are, like ~/.config and
+ * ~/.oh-my-zsh, by their names and as the system finds them, with the folders above those: none may be made, moved away
+ * or replaced, as a link to a folder of the agent either, also where the user keeps one as a link into an open folder.
+ * The guard closes the places themselves, which a folder above them would otherwise bring along (C7).
+ */
+function aboveAutorun(home: string): string {
+  const above = new Set<string>()
+  for (const place of AUTORUN) {
+    for (let up = dirname(join(home, place)); up !== home && up !== dirname(up); up = dirname(up)) {
+      above.add(up)
+      for (let found = real(up); found !== dirname(found); found = dirname(found)) above.add(found)
+    }
+  }
+  const entries = [...above].map((folder) => `(literal ${JSON.stringify(folder)})`)
+  return entries.length === 0 ? '' : `(deny file-write-unlink file-write-create ${entries.join(' ')})`
+}
 
 /**
  * The same outside the home folder: the jobs of cron and at, and the settings of Homebrew's programs, which are the
@@ -253,6 +292,7 @@ function closedEngines(): string {
  */
 export const macGuard: Guard = (command, writable, more = []) => {
   const home = homedir()
+  makeHomeFolders(home)
   // As the system finds them, but never through a link that something in the guard put there (`asFound`). A cache only
   // with no link on the way from the home folder: something in the guard may have made it, or a missing folder above it,
   // like ~/go of go/pkg, as a link to a folder of the user. The temporary folders are the system's.
@@ -280,6 +320,8 @@ export const macGuard: Guard = (command, writable, more = []) => {
     pinned(open, gits),
     // Last, so that it wins in the open folders too.
     `(deny file-write-data file-write-unlink file-write-create file-write-mode ${closed.map(real).map(filter).join(' ')})`,
+    // And the folders above those of the home folder, like ~/.config.
+    aboveAutorun(home),
     // The folders of the programs that the engine and the user run by their names.
     closedPrograms(),
     // Docker and the like: only the engine starts a container, for the CI of a project, with no folder of this computer.

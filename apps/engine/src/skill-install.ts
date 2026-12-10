@@ -21,6 +21,7 @@ import { inflateRawSync } from 'node:zlib'
 import { type FoundSkill, RequestError, type SkillOrigin, type SkillSource } from '@vecdo/protocol'
 import { copyAsAgent, copyFolder, type Most, notPlainFolder, readFileItself, removeItself } from './as-agent.ts'
 import { type Guard, gitProgram } from './guard.ts'
+import { sshCommand } from './platform.ts'
 import { frontMatter } from './skills.ts'
 import type { Store } from './store.ts'
 
@@ -470,8 +471,10 @@ export class SkillInstaller {
     const root = join(this.#ownStaging(), id)
     rmSync(root, { recursive: true, force: true })
     const args = [
-      // A skill is copied as its repository has it, also where git would change its line ends, like on Windows.
+      // A skill is copied as its repository has it, also where git would change its line ends, like on Windows, and
+      // without the files of git's template folder, which an agent may have changed (C8, see `UNGUARDED_GIT`).
       ...['-c', 'core.hooksPath=/dev/null', '-c', 'core.fsmonitor=false', '-c', 'core.autocrlf=false'],
+      ...['-c', 'init.templateDir='],
       ...['clone', '--depth', '1', '--quiet', ...(git.ref ? ['--branch', git.ref] : []), '--', git.url, root],
     ]
     await runGit(args, this.#staging).catch((error: Error) => {
@@ -802,7 +805,10 @@ function runGit(args: string[], cwd: string): Promise<string> {
     execFile(
       gitProgram(),
       args,
-      { cwd, timeout: CLONE_TIMEOUT_MS, maxBuffer: 10_000_000, env: { ...process.env, GIT_TERMINAL_PROMPT: '0' } },
+      {
+        ...{ cwd, timeout: CLONE_TIMEOUT_MS, maxBuffer: 10_000_000 },
+        env: { ...process.env, GIT_TERMINAL_PROMPT: '0', GIT_SSH_COMMAND: sshCommand() },
+      },
       (error, stdout, stderr) => (error ? fail(new Error(String(stderr || error.message))) : done(String(stdout))),
     ),
   )

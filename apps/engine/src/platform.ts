@@ -72,9 +72,9 @@ export function cliFolders(): string[] {
 
 /**
  * The programs of the user that the engine runs itself, outside the guard, by their whole paths as `findPrograms`
- * found them. PowerShell 7 and winget are used only on Windows.
+ * found them. PowerShell 7 and winget are used only on Windows, ssh only elsewhere (`sshCommand`).
  */
-const PROGRAMS = ['git', 'gh', 'docker', 'pwsh', 'winget'] as const
+const PROGRAMS = ['git', 'gh', 'docker', 'pwsh', 'winget', 'ssh'] as const
 const found = new Map<(typeof PROGRAMS)[number], string | null>()
 
 /**
@@ -99,12 +99,23 @@ export function foundProgram(name: (typeof PROGRAMS)[number]): string | null {
  * runs in, which is looked at first there. By its name only when it was not there then, like a CLI installed later; the
  * guard keeps the folders of PATH closed too (`closedPrograms`).
  */
-export function program(name: 'git' | 'gh' | 'docker'): string {
+export function program(name: 'git' | 'gh' | 'docker' | 'ssh'): string {
   return foundProgram(name) ?? name
 }
 
 /** The git that the engine runs itself, see `program`. */
 export const gitProgram = () => program('git')
+
+/**
+ * The ssh with which the git of the engine fetches and clones, never asking for anything (`BatchMode`), so that it never
+ * waits for a password or a host key: a line that git runs in a shell, with ssh by its whole path, see `program`. On
+ * Windows by its name, so that Git for Windows takes its own, as it always did: there nothing in the guard can make a
+ * program in a folder of PATH.
+ */
+export function sshCommand(): string {
+  const ssh = isWindows ? 'ssh' : `'${program('ssh').replaceAll("'", `'\\''`)}'`
+  return `${ssh} -o BatchMode=yes`
+}
 
 /**
  * The folders of the programs of the system, which only an administrator can change: never a folder of PATH that the
