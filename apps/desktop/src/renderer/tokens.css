@@ -163,9 +163,18 @@
 :root {
   --radius-small: 6px;
 
-  --font-display: "Michroma", "Inter", system-ui, sans-serif;
-  --font-ui: "Inter", system-ui, sans-serif;
-  --font-code: "Geist Mono", ui-monospace, monospace;
+  --font-display: "Michroma", "Inter", "Noto Sans Myanmar", system-ui, sans-serif;
+  --font-ui: "Inter", "Noto Sans Myanmar", system-ui, sans-serif;
+  --font-code: "Geist Mono", ui-monospace, "Noto Sans Myanmar", monospace;
+  /* Where macOS draws its three buttons at the left of the window, and Windows its three at the right. */
+  --window-buttons-left: 84px;
+  --window-buttons-right: 0px;
+}
+
+[data-platform="win32"] {
+  --window-buttons-left: 0px;
+  /* Three buttons of 46 px, as Windows draws them over the title bar. */
+  --window-buttons-right: 138px;
 }
 
 * {

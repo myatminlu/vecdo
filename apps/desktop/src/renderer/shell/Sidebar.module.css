@@ -22,10 +22,14 @@
   -webkit-app-region: drag;
 }
 
-/* Where macOS draws its three buttons: 12 px each, 8 px apart. */
+/* Where macOS draws its three buttons: 12 px each, 8 px apart. Windows draws its own at the right of the title bar. */
 .windowButtons {
   flex: none;
   width: 52px;
+}
+
+:global([data-platform="win32"]) .windowButtons {
+  width: 0;
 }
 
 .space {

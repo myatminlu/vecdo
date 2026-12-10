@@ -14,7 +14,8 @@ import type { PlaceInTask, TaskPlace } from './steps.ts'
 export const TaskPlaces = createContext<TaskPlace[]>([])
 
 /** What the menus call it on this computer. */
-export const REVEAL_LABEL = (bridge?.platform ?? 'darwin') === 'darwin' ? 'Show in Finder' : 'Show in folder'
+export const REVEAL_LABEL =
+  { darwin: 'Show in Finder', win32: 'Show in Explorer' }[bridge?.platform ?? 'darwin'] ?? 'Show in folder'
 
 /** Where a file or folder of the task is on the disk, `null` when the task has no folder of that repository. */
 export function diskPathOf(places: TaskPlace[], repository: string | null, path: string): string | null {
