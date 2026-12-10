@@ -100,11 +100,18 @@ function whereOf(value: string, inContainer: boolean): Where {
  * Where the database is that the client at `index` of a call talks to: by its options and the variables in front of the
  * call, and by what runs it, like docker exec, which runs it in a container here, or ssh, which runs it elsewhere.
  */
-export function clientWhere(words: readonly string[], index: number, env: Record<string, string | undefined>): Where {
+export function clientWhere(
+  words: readonly string[],
+  index: number,
+  env: Record<string, string | undefined>,
+  /** It runs in a container already, like in sh -c of docker compose exec. */
+  inside = false,
+): Where {
   const before = words.slice(0, index).map(programOf)
   if (before.some((word) => OTHER_COMPUTERS.has(word))) return 'elsewhere'
   const engine = before.findIndex((word) => CONTAINER_ENGINES.has(word))
-  const inContainer = engine >= 0 && before.slice(engine + 1).some((word) => word === 'exec' || word === 'run')
+  const inContainer =
+    inside || (engine >= 0 && before.slice(engine + 1).some((word) => word === 'exec' || word === 'run'))
   if (inContainer) {
     // A container engine of another computer, like docker -H ssh://server or a context of it.
     const options = words.slice(engine + 1, index)

@@ -795,9 +795,8 @@ test('what runners, scripts and parts of a line set is not lost on the way', () 
   ]) {
     expect(concernOf(command, withPrisma(prod)), command).toMatchObject({ category: 'data' })
   }
-  // What a part of the line sets for the next ones.
+  // What a part of the line exports for the next ones; what it only sets in the shell does not reach them.
   asked(`export APP_DATABASE=${prod} && npx prisma migrate reset --force`)
-  asked('source .env.production && npx prisma migrate reset --force')
   asked('set -a && . ./.env.production && set +a && npx prisma migrate reset --force')
   asked('export $(cat .env.production | xargs) && npx prisma migrate reset --force')
   told('export APP_DATABASE=postgresql://me:x@localhost/dev && npx prisma migrate reset --force')
@@ -848,12 +847,21 @@ test('runners say what they can of where their variables come from', () => {
 test('a container gets the variables given to it, and an engine elsewhere is elsewhere however it is written', () => {
   const compose = withPrisma('postgresql://me:x@db:5432/dev')
   writeFileSync(join(compose, '.env.production'), 'APP_DATABASE=postgresql://me:x@db.example.com/prod\n')
+  writeFileSync(
+    join(compose, 'compose.yaml'),
+    // biome-ignore lint/suspicious/noTemplateCurlyInString: a variable of compose, not of JavaScript
+    'services:\n  api:\n    environment:\n      APP_DATABASE: ${APP_DATABASE}\n',
+  )
   const prod = 'postgresql://me:x@db.example.com/prod'
+  expect(concernOf('docker compose run api npx prisma migrate reset --force', compose)?.told).toMatch(/without asking/)
   for (const command of [
     `docker compose run --rm -e APP_DATABASE=${prod} api npx prisma migrate reset --force`,
     'docker run --rm --env-file .env.production node:22 npx prisma migrate reset --force',
     'docker exec -e NODE_ENV=production api npx prisma migrate reset --force',
     'docker compose --env-file .env.production run api npx prisma migrate reset --force',
+    `APP_DATABASE=${prod} docker compose run api npx prisma migrate reset --force`,
+    'dotenv -e .env.production -- docker compose run api npx prisma migrate reset --force',
+    `APP_DATABASE=${prod} docker run -e APP_DATABASE node:22 npx prisma migrate reset --force`,
     'docker -Hssh://server compose run api npx prisma migrate reset --force',
     'DOCKER_CONTEXT=prod docker compose run api npx prisma migrate reset --force',
     'podman --connection prod run --rm node:22 npx prisma migrate reset --force',
@@ -893,4 +901,135 @@ test('more spellings of the same, which were missed before', () => {
     expect(concernOf(command, '/'), command).toMatchObject({ category: 'data' })
   }
   expect(concernOf('rails db:migrate', '/')).toBeNull()
+})
+
+// From the second review, on the final head.
+
+test('only what a line exports reaches what runs after it, as in a shell', () => {
+  const local = 'postgresql://me:x@localhost/dev'
+  const project = withPrisma('postgresql://me:x@db.example.com/prod')
+  writeFileSync(join(project, '.env.test'), `APP_DATABASE=${local}\n`)
+  writeFileSync(join(project, '.env.exported'), `export APP_DATABASE=${local}\n`)
+  const asked = (command: string) => expect(concernOf(command, project)?.told, command).toBeUndefined()
+  const told = (command: string) => expect(concernOf(command, project)?.told, command).toMatch(/without asking/)
+  // Set in the shell only: prisma still reads .env, which is elsewhere.
+  asked('source .env.test && npx prisma migrate reset --force')
+  asked(`APP_DATABASE=${local}; npx prisma migrate reset --force`)
+  expect(concernOf('. ./.env.test && npx prisma db push', project)).toMatchObject({
+    title: 'Change a database elsewhere?',
+  })
+  // Exported.
+  told('set -a && source .env.test && set +a && npx prisma migrate reset --force')
+  told('source .env.exported && npx prisma migrate reset --force')
+  told(`APP_DATABASE=${local}; export APP_DATABASE; npx prisma migrate reset --force`)
+  told(`export APP_DATABASE=${local} && npx prisma migrate reset --force`)
+  // On Windows too.
+  const prod = 'postgresql://me:x@db.example.com/prod'
+  const here = withPrisma(local)
+  expect(
+    concernsOf(
+      `$env:APP_DATABASE="${prod}"; npx prisma migrate reset --force`,
+      here,
+      undefined,
+      0,
+      false,
+      'powershell',
+    )[0]?.told,
+  ).toBeUndefined()
+  expect(
+    concernsOf(`set APP_DATABASE=${prod} && npx prisma migrate reset --force`, here, undefined, 0, false, 'cmd')[0]
+      ?.told,
+  ).toBeUndefined()
+})
+
+test('files of variables that Vecdo cannot read, or reads in another order, are not taken for this computer', () => {
+  const prod = 'postgresql://me:x@db.example.com/prod'
+  const project = withPrisma('postgresql://me:x@localhost/dev')
+  writeFileSync(join(project, '.env.production'), `# live\nAPP_DATABASE=${prod}\n`)
+  writeFileSync(join(project, '.env.test'), 'APP_DATABASE=postgresql://me:x@localhost/test\n')
+  writeFileSync(
+    join(project, 'package.json'),
+    JSON.stringify({ scripts: { reset: 'dotenv -e .env.test -- prisma migrate reset --force' } }),
+  )
+  const asked = (command: string) => expect(concernOf(command, project)?.told, command).toBeUndefined()
+  asked("export $(grep -v '^#' .env.production | xargs) && npx prisma migrate reset --force")
+  asked('export $(xargs < .env.production) && npx prisma migrate reset --force')
+  asked('source "$ENV_FILE" && npx prisma migrate reset --force')
+  asked('set -a && eval "$(cat .env.production)" && npx prisma migrate reset --force')
+  asked('env $(cat .env.production | xargs) npx prisma migrate reset --force')
+  // dotenv keeps what is set already, and with -o the later file wins.
+  asked('APP_DATABASE=$PROD_URL pnpm reset')
+  asked('dotenv -o -e .env.test -e .env.production -- npx prisma migrate reset --force')
+  // env-cmd -e reads .env-cmdrc, and names like prod-eu are of production.
+  writeFileSync(join(project, '.env-cmdrc.json'), JSON.stringify({ qa: { APP_DATABASE: prod }, dev: {} }))
+  asked('env-cmd -e qa npx prisma migrate reset --force')
+  asked('env-cmd -e prod-eu npx prisma migrate reset --force')
+  expect(concernOf('env-cmd -e dev npx prisma migrate reset --force', project)?.told).toMatch(/without asking/)
+})
+
+test('compose is read as it runs: its files, overrides, env_file and variables', () => {
+  const prod = 'postgresql://me:x@db.example.com/prod'
+  const project = withPrisma('postgresql://me:x@db:5432/dev')
+  writeFileSync(join(project, 'compose.yaml'), 'services:\n  api:\n    image: node:22\n')
+  writeFileSync(
+    join(project, 'compose.prod.yaml'),
+    `services:\n  api:\n    environment:\n      - APP_DATABASE=${prod}\n`,
+  )
+  const run = 'run --rm api npx prisma migrate reset --force'
+  const asked = (command: string) => expect(concernOf(command, project)?.told, command).toBeUndefined()
+  expect(concernOf(`docker compose ${run}`, project)?.told).toMatch(/without asking/)
+  asked(`docker compose -f compose.prod.yaml ${run}`)
+  asked(`COMPOSE_FILE=compose.prod.yaml docker compose ${run}`)
+  asked(`docker-compose -f compose.prod.yaml ${run}`)
+  asked(`docker compose -f no-such-file.yaml ${run}`)
+  writeFileSync(join(project, 'compose.override.yaml'), 'services:\n  api:\n    env_file: .env.production\n')
+  writeFileSync(join(project, '.env.production'), `APP_DATABASE=${prod}\n`)
+  asked(`docker compose ${run}`)
+  // An engine elsewhere, however it is written, for clients and for compose.
+  asked('DOCKER_CONTEXT=prod docker compose exec db psql -U postgres -c "DROP SCHEMA public CASCADE"')
+  expect(concernOf('podman --connection prod system prune -af', '/')).toMatchObject({ category: 'data' })
+  expect(concernOf('podman --remote volume rm shop_db', '/')?.told).toBeUndefined()
+  expect(concernOf('docker-compose -H ssh://server down -v', '/')?.told).toBeUndefined()
+  // A local context of this computer is here.
+  expect(concernOf('DOCKER_CONTEXT=orbstack docker compose down -v', '/')?.told).toMatch(/without asking/)
+})
+
+test('what cannot be read is asked instead of breaking, and long lines stay fast', () => {
+  const project = withPrisma('postgresql://me:x@db:5432/dev')
+  writeFileSync(
+    join(project, 'compose.yaml'),
+    'services:\n  api:\n    environment:\n      X: postgres://u@h/db?host=%E0%A4%A\n',
+  )
+  expect(() => concernsOf('docker compose run api npx prisma migrate reset --force', project)).not.toThrow()
+  expect(concernsOf(`${'echo $('.repeat(20_000)}x${')'.repeat(20_000)}`, '/')).toEqual([
+    { category: 'data', title: 'Run this? Vecdo could not tell what it changes.' },
+  ])
+  writeFileSync(join(project, '.env.big'), `APP_DATABASE=${' '.repeat(60_000)}x\n`)
+  const started = performance.now()
+  concernsOf('dotenv -e .env.big -- npx prisma migrate reset --force', project)
+  concernsOf(`echo ${'word '.repeat(100_000)}`, project)
+  expect(performance.now() - started).toBeLessThan(2_000)
+})
+
+test('wrappers with options, containers on This computer, and tools that were not seen', () => {
+  for (const command of [
+    'sudo -u deploy npx prisma migrate reset --force',
+    'sudo -u postgres dropdb shop',
+    'timeout -s KILL 60 npx prisma migrate reset --force',
+    'npx -p prisma prisma migrate reset --force',
+    'python manage.py flush --noinput',
+    'uv run python manage.py flush',
+    'RAILS_ENV=production bin/rails runner "User.delete_all"',
+    'echo "DROP TABLE users;" | npx prisma db execute --stdin',
+    './vendor/bin/sail artisan migrate:fresh',
+  ]) {
+    expect(concernOf(command, '/'), command).toMatchObject({ category: 'data' })
+  }
+  expect(concernOf('terragrunt run-all destroy', '/')).toMatchObject({ category: 'deploy' })
+  // In a container, paths are its own, not those of this computer.
+  expect(concernsOf('docker exec api rm -rf /app/cache', '/', undefined, 0, true)).toEqual([])
+  // A client in a container sees the other containers as here.
+  expect(concernOf(`docker compose exec api sh -c "psql -h db -c 'DROP TABLE users'"`, '/')?.told).toMatch(
+    /without asking/,
+  )
 })
