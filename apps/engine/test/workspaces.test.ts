@@ -758,6 +758,94 @@ test('a merge request of GitLab and a pull request of Bitbucket are named by the
   })
 })
 
+test('who signed a merge off, approved it or wrote it is never its title, and a pull request without one is called by its branch', async () => {
+  const { repository, create, client } = await setup()
+  const origin = join(temporaryFolder(), 'origin.git')
+  execFileSync('git', ['clone', '--quiet', '--bare', repository, origin])
+  git(repository, 'remote', 'add', 'origin', origin)
+  git(repository, 'fetch', '--quiet', 'origin')
+  git(repository, 'remote', 'set-head', 'origin', 'main')
+  const other = join(temporaryFolder(), 'other')
+  execFileSync('git', ['clone', '--quiet', origin, other])
+  const as = ['-c', 'user.name=T', '-c', 'user.email=t@example.com']
+  const task = await create('Checkout')
+  let merges = 0
+  /** A merge on main of a branch with one commit: its subject, and each paragraph after it. */
+  const merge = (...message: string[]) => {
+    const branch = `work-${++merges}`
+    git(other, 'switch', '--quiet', '-c', branch, 'main')
+    writeFileSync(join(other, `${branch}.txt`), `${branch}\n`)
+    git(other, 'add', '-A')
+    git(other, ...as, 'commit', '--quiet', '-m', `Work on ${branch}`)
+    git(other, 'switch', '--quiet', 'main')
+    git(other, ...as, 'merge', '--quiet', '--no-ff', branch, ...message.flatMap((part) => ['-m', part]))
+  }
+  /** What came to main, the oldest first, after these merges. */
+  const titlesAfter = async (merged: () => void) => {
+    const before = merges
+    merged()
+    git(other, 'push', '--quiet', 'origin', 'main')
+    git(repository, 'fetch', '--quiet', 'origin')
+    const { behind } = await client.request('workspace.changes', { id: task.id })
+    return (behind?.titles ?? []).slice(0, merges - before).reverse()
+  }
+  const signed = 'Signed-off-by: Thiri <thiri@example.com>'
+  const github = await titlesAfter(() => {
+    // GitHub's own message where sign-offs are required, and its words were taken out: only who signed it off.
+    merge('Merge pull request #31 from me/sign-off', signed)
+    // With its title, and who signed it off and wrote it after it.
+    merge('Merge pull request #32 from me/price-page', 'Add the price page', `${signed}\nCo-authored-by: Min <min@example.com>`)
+    // Nothing after it at all, and a branch in folders: what is after its last slash.
+    merge('Merge pull request #33 from me/myat/no-words')
+    merge(
+      'Merge pull request #34 from dependabot/npm_and_yarn/lodash-4.17.21',
+      'Co-authored-by: A Very Long Name\n  <long@example.com>\nsigned-off-by : B <b@example.com>\nAcked-by: C',
+    )
+    // Titles in the form of a trailer of git, which git itself reads as one: they stay titles.
+    merge('Merge pull request #35 from me/redirect', 'fix: close the redirect')
+    merge('Merge pull request #36 from me/kyat', 'SHOP-12: prices in kyat', 'Reviewed-by: Thiri')
+    merge('Merge pull request #37 from me/closes', 'Closes: #12', signed)
+    // Even one that ends like who, before what is said about it: only the last lines of a message say who.
+    merge('Merge pull request #38 from me/sort', 'Sort-by: keep the order of equal rows', 'It was not stable.', signed)
+    // The subject goes on with other words: as it is.
+    merge('Merge pull request #39 from me/words and more', signed)
+  })
+  expect(github).toEqual([
+    'sign-off (#31)',
+    'Add the price page (#32)',
+    'no-words (#33)',
+    'lodash-4.17.21 (#34)',
+    'fix: close the redirect (#35)',
+    'SHOP-12: prices in kyat (#36)',
+    'Closes: #12 (#37)',
+    'Sort-by: keep the order of equal rows (#38)',
+    'Merge pull request #39 from me/words and more',
+  ])
+  const others = await titlesAfter(() => {
+    // A repository whose merges are named by the title of the pull request: its subject, whatever follows.
+    merge('Add the price page (#40)', signed)
+    // A template of GitLab without the title, with who reviewed and approved it before or after the merge request.
+    merge("Merge branch 'reviewed' into 'main'", 'Reviewed-by: Thiri\nApproved-by: Min', 'See merge request me/shop!41')
+    merge("Merge branch 'approved' into 'main'", 'See merge request me/shop!42', 'Approved-by: Min')
+    // With the title, it is the title.
+    merge(
+      "Merge branch 'prices' into 'main'",
+      'ဈေးနှုန်း စာမျက်နှာ',
+      'See merge request me/shop!43',
+      'Approved-by: Min\nCo-authored-by: Thiri <thiri@example.com>',
+    )
+    // Bitbucket's own, with only who approved it.
+    merge('Merged in approved (pull request #44)', 'Approved-by: Thiri')
+  })
+  expect(others).toEqual([
+    'Add the price page (#40)',
+    "Merge branch 'reviewed' into 'main'",
+    "Merge branch 'approved' into 'main'",
+    'ဈေးနှုန်း စာမျက်နှာ (!43)',
+    'Merged in approved (pull request #44)',
+  ])
+})
+
 test('what came to main is read again only when the task or main has moved', async () => {
   const { repository, create, client } = await setup()
   const origin = join(temporaryFolder(), 'origin.git')
