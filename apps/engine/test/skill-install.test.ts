@@ -499,10 +499,13 @@ test.runIf(process.platform === 'darwin')(
       const id = randomUUID()
       const how = await skills.stage(id, join(drafts, 'mine')).then(
         (staged) => {
-          // Whatever was copied is a folder of the engine's own, with the skill of the agent and nothing of the other.
+          // Whatever was copied is a folder of the engine's own, with the skill of the agent and nothing of the other:
+          // or with nothing at all, when the folder was a link at the moment it was copied.
           expect(lstatSync(staged).isDirectory()).toBe(true)
           expect(realpathSync(staged)).toBe(join(realpathSync(staging), id, 'skill'))
-          expect(readdirSync(staged)).toEqual(['SKILL.md'])
+          const copied = readdirSync(staged)
+          if (copied.length === 0) return 'an empty folder'
+          expect(copied).toEqual(['SKILL.md'])
           expect(readFileSync(join(staged, 'SKILL.md'), 'utf8')).toBe(skillText('mine'))
           return 'the skill of the agent'
         },
