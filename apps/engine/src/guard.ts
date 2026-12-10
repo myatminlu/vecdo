@@ -189,7 +189,8 @@ const SECRET_READS = [
   '.terraform.d/credentials.tfrc.json',
   '.password-store',
   '.gnupg/private-keys-v1.d',
-  'Library/Keychains',
+  // Not the keychains: the Security framework reads their files in the process that asks, like Claude Code, gh and git
+  // over https do, as the re-review of the freedom fixes found. Reading them is asked in commands instead.
   'Library/Cookies',
   'Library/Containers/com.apple.Safari/Data/Library/Cookies',
 ]

@@ -383,6 +383,35 @@ test.runIf(process.platform === 'darwin')(
   },
 )
 
+// Only on the computers of CI, which GitHub sets CI=true on: making a keychain changes the list of keychains of the user,
+// which is never done on a computer of a person.
+test.runIf(process.platform === 'darwin' && process.env.CI === 'true')(
+  'a keychain in the home folder can be read in the guard, as Claude Code, gh and git over https read their logins',
+  () => {
+    const home = realpathSync(mkdtempSync(join(tmpdir(), 'vh-')))
+    const before = process.env.HOME
+    process.env.HOME = home
+    const keychain = join(home, 'Library', 'Keychains', 'vecdo-test.keychain-db')
+    mkdirSync(dirname(keychain), { recursive: true })
+    const security = (...args: string[]) => execFileSync('/usr/bin/security', args, { encoding: 'utf8' })
+    security('create-keychain', '-p', 'test', keychain)
+    onTestFinished(() => {
+      process.env.HOME = before
+      try {
+        security('delete-keychain', keychain)
+      } catch {
+        // It went with the folder.
+      }
+      rmSync(home, { recursive: true, force: true })
+    })
+    security('unlock-keychain', '-p', 'test', keychain)
+    security('add-generic-password', '-a', 'vecdo', '-s', 'vecdo-guard-test', '-w', 'the login', keychain)
+    const find = ['/usr/bin/security', 'find-generic-password', '-a', 'vecdo', '-s', 'vecdo-guard-test', '-w', keychain]
+    const [file = '', ...args] = macGuard(find, [])
+    expect(spawnSync(file, args, { encoding: 'utf8' }).stdout.trim()).toBe('the login')
+  },
+)
+
 test.runIf(process.platform === 'darwin')(
   'files with passwords, keys and tokens and the cookies of browsers cannot be read in the guard, the rest can',
   () => {
@@ -398,7 +427,6 @@ test.runIf(process.platform === 'darwin')(
         '.aws/credentials',
         '.netrc',
         '.config/gcloud/application_default_credentials.json',
-        'Library/Keychains/login.keychain-db',
         'Library/Application Support/Google/Chrome/Default/Login Data',
         'Library/Application Support/Google/Chrome/Profile 1/Cookies',
         'Library/Application Support/Firefox/Profiles/abc.default/logins.json',
