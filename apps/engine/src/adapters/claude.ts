@@ -933,7 +933,8 @@ interface ClaudeQuestion {
 /** Translates the output of `claude --output-format stream-json`. */
 export function claudeParser(cwd: string): (line: string) => AgentEvent[] {
   const blocks = new TextBlocks()
-  const questions = new Set<string>()
+  /** Tools that are not shown among the tools, so their results are not either: questions and skills. */
+  const hidden = new Set<string>()
   let session: string | undefined
   let failure: AgentEvent | undefined
   /** The last request of the turn: what it sent and got back is what the context window holds now. */
@@ -996,21 +997,26 @@ export function claudeParser(cwd: string): (line: string) => AgentEvent[] {
           ...context(),
           ...message.message.content
             .filter((c: { type: string }) => c.type === 'tool_use')
-            .flatMap((c: { id: string; name: string; input: Record<string, unknown> }) => {
+            .flatMap((c: { id: string; name: string; input: Record<string, unknown> }): AgentEvent[] => {
               // The user sees the question itself.
-              if (c.name === QUESTION_TOOL) questions.add(c.id)
-              return c.name === QUESTION_TOOL
-                ? []
-                : [{ type: 'tool.started', id: c.id, ...describeTool(c.name, c.input, cwd) }]
+              if (c.name === QUESTION_TOOL) {
+                hidden.add(c.id)
+                return []
+              }
+              // A skill shows on a line of its own, not among the tools.
+              const skill = c.name === SKILL_TOOL ? skillOf(c.input) : null
+              if (skill) {
+                hidden.add(c.id)
+                return [{ type: 'skill.used', name: skill }]
+              }
+              return [{ type: 'tool.started', id: c.id, ...describeTool(c.name, c.input, cwd) }]
             }),
         ]
 
       case 'user':
         if (!Array.isArray(message.message.content)) return []
         return message.message.content
-          .filter(
-            (c: { type: string; tool_use_id: string }) => c.type === 'tool_result' && !questions.has(c.tool_use_id),
-          )
+          .filter((c: { type: string; tool_use_id: string }) => c.type === 'tool_result' && !hidden.has(c.tool_use_id))
           .map((c: { tool_use_id: string; is_error?: boolean }) => ({
             type: 'tool.finished',
             id: c.tool_use_id,
@@ -1040,6 +1046,15 @@ export function claudeParser(cwd: string): (line: string) => AgentEvent[] {
 }
 
 const LOGIN_PROBLEM = /Failed to refresh OAuth token|not logged in|please run \/login|claude auth login/i
+
+/** Claude Code's own tool for skills, like `{"skill": "code-review", "args": "…"}` (2.1.340). */
+const SKILL_TOOL = 'Skill'
+
+/** The name of the skill that Claude's tool for skills uses. */
+function skillOf(input: Record<string, unknown>): string | null {
+  const name = input.skill ?? input.command
+  return typeof name === 'string' && name.trim() ? name.trim() : null
+}
 
 /**
  * The tools a turn leaves out: Git Bash in the guard of Windows, whose commands go through the PowerShell tool there, and

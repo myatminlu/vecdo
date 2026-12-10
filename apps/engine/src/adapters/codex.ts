@@ -35,6 +35,7 @@ import { type Json, RpcProcess } from '../rpc-process.ts'
 import { withoutShell, withoutWay } from '../shell.ts'
 import { skillsOf } from '../skills.ts'
 import { onlyReads, textsOf } from './servers.ts'
+import { skillOfFile, skillRoots } from './skill-use.ts'
 import { TextBlocks } from './text.ts'
 
 /**
@@ -381,7 +382,9 @@ async function* follow(
 ): AsyncGenerator<AgentEvent> {
   const sessionId = input.session ? bringSession(input.session, input.account) : null
   const server = start()
-  const parse = codexParser(input.cwd)
+  // Codex reads skills from its own folders as well, and those of the user and of the repository.
+  const own = [join(codexHome(input.account), 'skills'), join(codexHome(input.account), 'skills', '.system')]
+  const parse = codexParser(input.cwd, skillRoots(input, [...own, join(homedir(), '.agents', 'skills')]))
   const tokens = new CodexTokens()
   /** What the conversation had cost before this run, as Codex estimates it. A new one has cost nothing. */
   let before: Promise<number | null> = Promise.resolve(sessionId ? null : 0)
@@ -736,8 +739,10 @@ function periodOf(minutes: number | null): LimitWindow['period'] {
 }
 
 /** Translates the notifications of `codex app-server`. */
-export function codexParser(cwd: string): (message: Json) => AgentEvent[] {
+export function codexParser(cwd: string, skillFolders: string[] = []): (message: Json) => AgentEvent[] {
   const blocks = new TextBlocks()
+  /** Commands that only read the SKILL.md of skills, which show as those skills instead. */
+  const skillReads = new Set<string>()
   return ({ method, params }) => {
     switch (method) {
       case 'item/agentMessage/delta':
@@ -745,10 +750,18 @@ export function codexParser(cwd: string): (message: Json) => AgentEvent[] {
       case 'item/started': {
         if (params.item.type === 'agentMessage') blocks.start()
         const tool = describeItem(params.item, cwd)
-        return tool ? [{ type: 'tool.started', id: params.item.id, ...tool }] : []
+        if (!tool) return []
+        // Codex has no tool for skills: it reads the SKILL.md of one, which the chat shows on a line of its own.
+        const { skills, only } = skillsRead(params.item, skillFolders, cwd)
+        const used = skills.map((name): AgentEvent => ({ type: 'skill.used', name }))
+        if (only) {
+          skillReads.add(params.item.id)
+          return used
+        }
+        return [...used, { type: 'tool.started', id: params.item.id, ...tool }]
       }
       case 'item/completed':
-        if (!describeItem(params.item, cwd)) return []
+        if (!describeItem(params.item, cwd) || skillReads.delete(params.item.id)) return []
         return [{ type: 'tool.finished', id: params.item.id, ok: !['failed', 'declined'].includes(params.item.status) }]
       case 'thread/tokenUsage/updated': {
         // "last" is the request that was just made, so it is what the window holds now. "total" counts every request.
@@ -775,6 +788,21 @@ function failureReason(error: Json): Extract<AgentEvent, { type: 'turn.failed' }
   // Connection problems come as an object, like { httpConnectionFailed: { httpStatusCode: 401 } }.
   const details = info && typeof info === 'object' ? Object.values<Json>(info)[0] : null
   return details?.httpStatusCode === 401 ? 'auth' : 'other'
+}
+
+/**
+ * The skills whose SKILL.md a command reads, as Codex itself parses it (`commandActions`, 0.174.0), and whether that is
+ * all the command does.
+ */
+function skillsRead(item: Json, folders: string[], cwd: string): { skills: string[]; only: boolean } {
+  if (item.type !== 'commandExecution' || !Array.isArray(item.commandActions)) return { skills: [], only: false }
+  const actions: Json[] = item.commandActions
+  const of = (action: Json) =>
+    action?.type === 'read' && typeof action.path === 'string'
+      ? skillOfFile(action.path, folders, item.cwd ?? cwd)
+      : null
+  const skills = [...new Set(actions.map(of).filter((name): name is string => name !== null))]
+  return { skills, only: skills.length > 0 && actions.every((action) => of(action) !== null) }
 }
 
 /** Nothing for items that are not tools, like messages and reasoning. */

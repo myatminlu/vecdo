@@ -25,6 +25,7 @@ import {
   list,
   problemsIn,
   sentAt,
+  skillLine,
   timesOf,
   transcript,
   withAnswersTogether,
@@ -524,4 +525,51 @@ test('a merge of the Decider is one card where it began, which shows how it is n
   expect(cards[0]).toMatchObject({ key: '4', runId, merge: { state: 'merged', method: 'merge' } })
   // Where it began: right after the end of the turn, before the checks it ran.
   expect(blocks.map(({ type }) => type)).toEqual(['user', 'text', 'worked', 'merge', 'activity'])
+})
+
+test('a skill that the agent used is a quiet line of its own, outside the tools, once in an answer with how often', () => {
+  const blocks = transcript(
+    events(
+      { type: 'turn.started', accountId: work, model: 'opus', text: 'Review the branch' },
+      { type: 'tool.started', id: 't1', kind: 'command', title: 'git diff main' },
+      { type: 'tool.finished', id: 't1', ok: true },
+      { type: 'skill.used', name: 'code-review' },
+      { type: 'tool.started', id: 't2', kind: 'read', title: 'src/app.ts' },
+      { type: 'tool.finished', id: 't2', ok: true },
+      { type: 'skill.used', name: 'code-review' },
+      { type: 'skill.used', name: 'figma:figma-use' },
+      { type: 'text.delta', text: 'Two problems.' },
+      { type: 'turn.finished' },
+      // The next answer has a line of its own again.
+      { type: 'turn.started', accountId: work, model: 'opus', text: 'Fix them' },
+      { type: 'skill.used', name: 'code-review' },
+    ),
+  )
+  expect(blocks.map((block) => (block.type === 'skill' ? `skill ${block.name} ${block.count}` : block.type))).toEqual([
+    'user',
+    'activity',
+    'skill code-review 2',
+    'activity',
+    'skill figma:figma-use 1',
+    'text',
+    'worked',
+    'user',
+    'skill code-review 1',
+  ])
+  // Not among the tools of an activity.
+  const tools = blocks.flatMap((block) => (block.type === 'activity' ? block.tools.map(({ id }) => id) : []))
+  expect(tools).toEqual(['t1', 't2'])
+  const skills = [
+    { name: 'code-review', description: 'Review the current diff for bugs' },
+    { name: 'figma-use', description: 'Mandatory before every use_figma call' },
+  ]
+  const [review, figma] = blocks.filter((block) => block.type === 'skill')
+  expect(review && skillLine(review, skills)).toEqual({
+    text: 'Used the skill code-review',
+    times: '×2',
+    description: 'Review the current diff for bugs',
+  })
+  // A skill of a plugin is found by its name after the plugin; one the user does not have shows without a description.
+  expect(figma && skillLine(figma, skills).description).toBe('Mandatory before every use_figma call')
+  expect(figma && skillLine(figma, []).description).toBeNull()
 })

@@ -74,6 +74,11 @@ export type Block =
   | { type: 'text'; key: string; text: string }
   /** Message / Activity: what the agent did between two things it said, with the checks and the review. */
   | { type: 'activity'; key: string; tools: ToolStep[]; checks: CheckStep[]; review: ReviewStep | null }
+  /**
+   * A skill that the agent used, on a line of its own where it first used it in an answer, with how often it used it in
+   * that answer.
+   */
+  | { type: 'skill'; key: string; name: string; count: number }
   /** A question or a permission that is answered, with the answer of the user or of the Decider. */
   | { type: 'answer'; key: string; decisionId: string; question: string; answer: string; at: number }
   /**
@@ -148,6 +153,8 @@ export function transcript(events: ChatEvent[]): Block[] {
   }
   /** Messages of the running turn that its agent has not taken in yet. */
   let waiting: Added[] = []
+  /** The skills that the answer of the turn has used, by their names. */
+  let skills = new Map<string, Extract<Block, { type: 'skill' }>>()
   const ended = () => {
     for (const added of waiting) added.state = 'unread'
     waiting = []
@@ -159,6 +166,7 @@ export function transcript(events: ChatEvent[]): Block[] {
     switch (event.type) {
       case 'turn.started':
         reviews = []
+        skills = new Map()
         blocks.push({
           ...{ type: 'user', key, text: event.text, about: event.about ?? null, at },
           ...(event.byDecider ? { byDecider: true } : {}),
@@ -204,6 +212,16 @@ export function transcript(events: ChatEvent[]): Block[] {
         )
         const tool = step?.type === 'activity' ? step.tools.find((t) => t.id === event.id) : undefined
         if (tool) tool.ok = event.ok
+        break
+      }
+      case 'skill.used': {
+        const used = skills.get(event.name)
+        if (used) used.count++
+        else {
+          const line: Extract<Block, { type: 'skill' }> = { type: 'skill', key, name: event.name, count: 1 }
+          skills.set(event.name, line)
+          blocks.push(line)
+        }
         break
       }
       case 'check.started':
@@ -315,6 +333,23 @@ const TOOL_WORDS: Record<ToolKind, (count: number) => string> = {
 }
 
 const ORDER: ToolKind[] = ['read', 'search', 'edit', 'command', 'web', 'other']
+
+/**
+ * The line of a skill that the agent used, like "Used the skill code-review ×2", and its description when the user has
+ * it, by its name or, for a skill of a plugin like "figma:figma-use", by the name after the plugin.
+ */
+export function skillLine(
+  { name, count }: Extract<Block, { type: 'skill' }>,
+  skills: { name: string; description: string }[],
+): { text: string; times: string | null; description: string | null } {
+  const own = name.includes(':') ? name.slice(name.lastIndexOf(':') + 1) : name
+  const skill = skills.find((each) => each.name === name) ?? skills.find((each) => each.name === own)
+  return {
+    text: `Used the skill ${name}`,
+    times: count > 1 ? `×${count}` : null,
+    description: skill?.description ?? null,
+  }
+}
 
 /** "a", "a and b", "a, b and c". */
 export function list(parts: string[]): string {

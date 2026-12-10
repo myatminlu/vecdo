@@ -103,6 +103,7 @@ function saidIn(events: TurnEvent[]): string[] {
   for (const event of events) {
     if (event.type === 'text.delta') add('text', event.text)
     if (event.type === 'tool.started') add('tools', `- ${event.kind}: ${cut(oneLine(event.title), 200)}`, '\n')
+    if (event.type === 'skill.used') add('tools', `- skill: ${event.name}`, '\n')
     if (event.type === 'decision.asked') add('other', `**Question to the user:** ${event.title}`)
     if (event.type === 'decision.answered') add('other', `**User:** ${event.answer}`)
     if (event.type === 'message.added') {

@@ -26,6 +26,8 @@ export class Transcript extends Container {
   #text: { component: Markdown; text: string; status: Text | null } | null = null
   #last: 'tool' | 'other' = 'other'
   readonly #tools = new Map<string, string>()
+  /** The skills that the answer of now has used, which show once each. */
+  readonly #skills = new Set<string>()
   readonly #questions = new Map<string, string>()
   /** What was shown of each merge of the Decider, by its run, so that a state shows once. */
   readonly #merges = new Map<string, Set<string>>()
@@ -85,6 +87,7 @@ export class Transcript extends Container {
     switch (event.type) {
       case 'turn.started': {
         this.#cost = 0
+        this.#skills.clear()
         // Above the message, like in the composer of the app.
         if (event.about) this.#add(new Text(quiet(describeAbout(event.about)), 3, 0))
         if (event.byDecider) this.#add(new Text(quiet('The Decider, in your place:'), 3, 0))
@@ -110,6 +113,12 @@ export class Transcript extends Container {
         this.#tool(`  ${blue('●')} ${quiet(title)}`)
         break
       }
+      case 'skill.used':
+        // A line of its own, quiet like the tools, once for each skill in an answer.
+        if (this.#skills.has(event.name)) break
+        this.#skills.add(event.name)
+        this.#tool(quiet(`  ✦ Skill: ${event.name}`))
+        break
       case 'tool.finished':
         // Right below it when nothing came in between, otherwise with the name.
         if (!event.ok) {

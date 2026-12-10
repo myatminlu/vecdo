@@ -19,6 +19,7 @@ import iconFile from '../assets/icon-file-14.svg'
 import iconFolder from '../assets/icon-folder-14.svg'
 import iconFolderOpen from '../assets/icon-folder-open.svg'
 import iconProblem from '../assets/icon-problem-12.svg'
+import iconSparkle from '../assets/icon-sparkle-12.svg'
 import iconZap from '../assets/icon-zap-12.svg'
 import { folderSummary, sizeOf } from '../composer/attachments.ts'
 import { DeciderAnswer, DeciderMessage } from '../decider/DeciderAnswer.tsx'
@@ -53,6 +54,7 @@ import {
   elapsed,
   JUST_NOW_MS,
   sentAt,
+  skillLine,
   type ToolStep,
   timeOfDay,
   timesOf,
@@ -87,6 +89,8 @@ export function Conversation({
   beside = null,
   onOpenTask,
   onQuestion,
+  skills = [],
+  onOpenSkill,
 }: {
   blocks: Block[]
   nameOf: NameOf
@@ -131,6 +135,10 @@ export function Conversation({
   onOpenTask?: (workspaceId: string) => void
   /** In a main chat: shows the question at this place among those that wait, above the composer. */
   onQuestion?: (order: number) => void
+  /** The skills of the user, whose description shows on the line of a skill that the agent used. */
+  skills?: { name: string; description: string }[]
+  /** Opens a skill that the agent used in Settings › MCP and skills. */
+  onOpenSkill?: (name: string) => void
 }) {
   const [opened, setOpened] = useState<Set<string>>(new Set())
   const toggle = (key: string) => {
@@ -206,6 +214,22 @@ export function Conversation({
                   </button>
                   {opened.has(block.key) && <Steps block={block} nameOf={nameOf} folder={folder} />}
                 </div>
+              )
+            }
+            case 'skill': {
+              const { text, times, description } = skillLine(block, skills)
+              return (
+                <button
+                  key={block.key}
+                  type="button"
+                  className={styles.skill}
+                  title={description ?? 'Open it in Settings › MCP and skills'}
+                  onClick={() => onOpenSkill?.(block.name)}
+                >
+                  <Icon src={iconSparkle} size={12} />
+                  <span className={styles.skillText}>{text}</span>
+                  {times && <span className={styles.skillTimes}>{times}</span>}
+                </button>
               )
             }
             case 'artifact':
