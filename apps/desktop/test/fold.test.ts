@@ -3,7 +3,16 @@ import { createElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { expect, test } from 'vitest'
 import { DecisionCard } from '../src/renderer/task/DecisionCard.tsx'
-import { escapeFolds, isFolded, keptNote, type Press, settled, withFold } from '../src/renderer/task/fold.ts'
+import {
+  cardDraft,
+  escapeFolds,
+  isFolded,
+  keepCardDraft,
+  keptNote,
+  type Press,
+  settled,
+  withFold,
+} from '../src/renderer/task/fold.ts'
 
 const decision = (fields: Partial<Decision>): Decision => ({
   ...{ id: crypto.randomUUID(), chatId: crypto.randomUUID(), turnId: crypto.randomUUID(), accountId: 'a' },
@@ -83,6 +92,28 @@ test('the folded line says what stays in the card: what was picked and the words
   expect(keptNote(2, '')).toBe('2 picked')
   expect(keptNote(0, 'ဆက်တင်မှာ ဖွင့်မှ')).toBe('draft kept')
   expect(keptNote(0, '  \n')).toBeNull()
+})
+
+test('what was picked and typed in a card stays while its decision waits, the oldest of many go', () => {
+  const id = crypto.randomUUID()
+  expect(cardDraft(id)).toEqual({ picked: [], words: '' })
+  keepCardDraft(id, { picked: ['On for everyone'], words: 'but only in Myanmar' })
+  expect(cardDraft(id)).toEqual({ picked: ['On for everyone'], words: 'but only in Myanmar' })
+  // Sent, the words go; nothing left, nothing is kept.
+  keepCardDraft(id, { picked: [], words: '' })
+  expect(cardDraft(id)).toEqual({ picked: [], words: '' })
+  const first = crypto.randomUUID()
+  keepCardDraft(first, { picked: [], words: 'first' })
+  for (let n = 0; n < 100; n++) keepCardDraft(crypto.randomUUID(), { picked: [], words: `${n}` })
+  expect(cardDraft(first).words).toBe('')
+})
+
+test('a card drawn again, like after the Decision Box or another task, still has what was picked and typed', () => {
+  const shown = decision({ options, multiple: true })
+  keepCardDraft(shown.id, { picked: ['On for everyone'], words: 'ဆက်တင်မှာ ဖွင့်မှ' })
+  const html = drawn(shown, { folded: true })
+  expect(html.slice(0, html.indexOf('hidden=""'))).toContain('1 picked · draft kept')
+  expect(html).toContain('ဆက်တင်မှာ ဖွင့်မှ</textarea>')
 })
 
 test('an open card has the arrow that folds it, and what it asks shows', () => {

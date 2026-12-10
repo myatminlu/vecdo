@@ -61,6 +61,33 @@ export function keptNote(picked: number, draft: string): string | null {
   return parts.length > 0 ? parts.join(' · ') : null
 }
 
+/** What the user picked and typed in the card of a decision before answering: options, or items to keep, and words. */
+export interface CardDraft {
+  picked: readonly string[]
+  words: string
+}
+
+const EMPTY: CardDraft = { picked: [], words: '' }
+/** As many cards as anyone answers at once, and more. The oldest go first. */
+const CARD_DRAFTS = 100
+const drafts = new Map<string, CardDraft>()
+
+/**
+ * What was picked and typed in the card of a decision, kept while the card is drawn again, like after another task or
+ * screen was shown, or another decision of the card: so the folded line can say "draft kept" and mean it.
+ */
+export const cardDraft = (decisionId: string): CardDraft => drafts.get(decisionId) ?? EMPTY
+
+export function keepCardDraft(decisionId: string, draft: CardDraft): void {
+  drafts.delete(decisionId)
+  if (draft.picked.length === 0 && !draft.words) return
+  drafts.set(decisionId, draft)
+  for (const oldest of drafts.keys()) {
+    if (drafts.size <= CARD_DRAFTS) break
+    drafts.delete(oldest)
+  }
+}
+
 // The folds of this window, also while another screen, like Settings or the Decision Box, is shown. A new window or a
 // start of the app shows every card open.
 let current: Folds = new Map()

@@ -25,7 +25,7 @@ import {
   scopeNote,
   startingScope,
 } from './decisions.ts'
-import { escapeFolds, keptNote } from './fold.ts'
+import { cardDraft, escapeFolds, keepCardDraft, keptNote } from './fold.ts'
 import { elapsed } from './transcript.ts'
 
 /** The other decisions that wait, which the card goes through one at a time. */
@@ -77,9 +77,11 @@ export function DecisionCard({
   const permission = look === 'scoped' || look === 'once'
   const offered = SCOPES.filter((scope) => decision.options.some((option) => option.label === scope.answer))
   const [scope, setScope] = useState<string>(() => startingScope(decision))
-  const [picked, setPicked] = useState<string[]>([])
+  // What was picked and typed stays while the decision waits, also when the card is drawn again.
+  const [picked, setPicked] = useState<readonly string[]>(() => cardDraft(decision.id).picked)
   const [whole, setWhole] = useState(false)
-  const [words, setWords] = useState('')
+  const [words, setWords] = useState(() => cardDraft(decision.id).words)
+  useEffect(() => keepCardDraft(decision.id, { picked, words }), [decision.id, picked, words])
   const command = decision.detail === null ? null : commandOf(decision.detail, folder)
   // What the agent says the command does comes first; the command opens under it. A sign-in says what it is for.
   const about = permission || look === 'signIn' ? decision.about : null
@@ -303,13 +305,19 @@ function Card({
   const foldButton = useRef<HTMLButtonElement>(null)
   const showButton = useRef<HTMLButtonElement>(null)
   // Where the focus goes after the user folded or opened it, so that the keys stay in it. A new decision that opens the
-  // card moves nothing, like the focus of someone who writes elsewhere.
+  // card takes no focus from elsewhere, like from someone who writes in the terminal; only the focus that was on its
+  // line, which is gone then, goes on to the arrow.
   const focusAfter = useRef<'show' | 'inside' | null>(null)
-  // biome-ignore lint/correctness/useExhaustiveDependencies: folding or opening is what moves the focus
+  const focusInside = useRef(false)
   useLayoutEffect(() => {
     const to = focusAfter.current
     focusAfter.current = null
-    if (to === 'show') showButton.current?.focus()
+    if (to === 'show') {
+      showButton.current?.focus()
+      focusInside.current = true
+    }
+    const lost = document.activeElement === null || document.activeElement === document.body
+    if (to === null && !folded && focusInside.current && lost) foldButton.current?.focus()
     if (to !== 'inside') return
     // Back to the end of what was typed, else to the button that folds it again.
     const field = inside.current?.querySelector('textarea')
@@ -327,6 +335,12 @@ function Card({
     <section
       className={folded ? styles.cardFolded : styles.card}
       aria-label={decision.title}
+      onFocus={() => {
+        focusInside.current = true
+      }}
+      onBlur={(event) => {
+        if (!event.currentTarget.contains(event.relatedTarget)) focusInside.current = false
+      }}
       onKeyDown={(event) => {
         const { key, altKey, ctrlKey, metaKey, shiftKey, defaultPrevented } = event
         const press = { key, altKey, ctrlKey, metaKey, shiftKey, defaultPrevented, composing: composing(event) }
@@ -451,8 +465,9 @@ function TrashCard({
   onFold: (folded: boolean) => void
   onStop: (() => void) | null
 }) {
-  const [kept, setKept] = useState<ReadonlySet<string>>(new Set())
-  const [words, setWords] = useState('')
+  const [kept, setKept] = useState<ReadonlySet<string>>(() => new Set(cardDraft(decision.id).picked))
+  const [words, setWords] = useState(() => cardDraft(decision.id).words)
+  useEffect(() => keepCardDraft(decision.id, { picked: [...kept], words }), [decision.id, kept, words])
   const going = items.filter(({ path }) => !kept.has(path))
   const known = going.every(({ bytes }) => bytes !== null)
   const total = going.reduce((sum, { bytes }) => sum + (bytes ?? 0), 0)
