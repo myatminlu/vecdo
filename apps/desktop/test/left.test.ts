@@ -149,6 +149,59 @@ test("the agent's points become things of the card, with a button for a link and
   expect(withoutUrl('Deploy it?', null)).toBe('Deploy it?')
 })
 
+test('the words of a point lose their link with what enclosed it alone, so that no empty brackets are left', () => {
+  const pull = 'https://github.com/someone/shop/pull/31'
+  const words = (text: string) => {
+    const url = urlIn(text)
+    return [withoutUrl(text, url), url]
+  }
+  // As it was found on main: "Merge pull request #31 ()?".
+  expect(words(`Merge pull request #31 (${pull})?`)).toEqual(['Merge pull request #31?', pull])
+  expect(words(`Merge pull request #31 ( ${pull} )?`)).toEqual(['Merge pull request #31?', pull])
+  expect(words(`See the report [${pull}]`)).toEqual(['See the report', pull])
+  expect(words(`See the report [${pull}], then decide`)).toEqual(['See the report, then decide', pull])
+  expect(words(`Merge it <${pull}>?`)).toEqual(['Merge it?', pull])
+  expect(words(`Merge it: "${pull}"?`)).toEqual(['Merge it?', pull])
+  expect(words(`Merge \`${pull}\` now?`)).toEqual(['Merge now?', pull])
+  expect(words(`Merge it ([${pull}])?`)).toEqual(['Merge it?', pull])
+  // Brackets with more words in them stay, without a space or a colon left in front of the closing one.
+  expect(words(`Merge it (see ${pull})?`)).toEqual(['Merge it (see)?', pull])
+  expect(words(`Merge it (PR: ${pull})?`)).toEqual(['Merge it (PR)?', pull])
+  expect(words(`Merge it (${pull} has the checks)?`)).toEqual(['Merge it (has the checks)?', pull])
+  // Marks between two quoted words are theirs.
+  expect(words(`Say "yes" ${pull} "no"?`)).toEqual(['Say "yes" "no"?', pull])
+  // A link of Markdown leaves its words, and one with the address as its words leaves nothing.
+  expect(words(`Merge [PR #31](${pull})?`)).toEqual(['Merge PR #31?', pull])
+  expect(words(`Merge [](${pull}) now?`)).toEqual(['Merge now?', pull])
+  expect(words(`Merge [${pull}](${pull}) now?`)).toEqual(['Merge now?', pull])
+  // In the middle, at the start and at the end of the words: one space, and no colon or dash that leads nowhere.
+  expect(words(`Look at ${pull} and decide`)).toEqual(['Look at and decide', pull])
+  expect(words(`${pull} — merge it?`)).toEqual(['merge it?', pull])
+  expect(words(`Merge it: ${pull}?`)).toEqual(['Merge it?', pull])
+  expect(words(`Merge it - ${pull}`)).toEqual(['Merge it', pull])
+  // Burmese, whose ။ and ၊ end a sentence or a part of it.
+  expect(words(`PR #31 ကို merge လုပ်မလား (${pull})။`)).toEqual(['PR #31 ကို merge လုပ်မလား။', pull])
+  expect(words(`PR #31 ကို ကြည့်ပါ [${pull}]၊ ပြီးရင် ဆုံးဖြတ်ပါ`)).toEqual(['PR #31 ကို ကြည့်ပါ၊ ပြီးရင် ဆုံးဖြတ်ပါ', pull])
+  expect(words(`PR #31 (ဒီမှာ ကြည့်ပါ ${pull}) ကို merge လုပ်မလား။`)).toEqual(['PR #31 (ဒီမှာ ကြည့်ပါ) ကို merge လုပ်မလား။', pull])
+  expect(words(`PR #31 ကို merge လုပ်မလား: ${pull}။`)).toEqual(['PR #31 ကို merge လုပ်မလား။', pull])
+  // The wide brackets and the quotes of other writings.
+  expect(words(`合并 PR #31（${pull}）？`)).toEqual(['合并 PR #31？', pull])
+  expect(words(`He wrote “${pull}” there`)).toEqual(['He wrote there', pull])
+  // An address keeps the brackets that it opened itself.
+  const wiki = 'https://en.wikipedia.org/wiki/Rust_(programming_language)'
+  expect(words(`Read (${wiki}) first`)).toEqual(['Read first', wiki])
+  // A point that is only its link stays as it is, so that the card has words, and so does one without a link.
+  expect(words(`(${pull})`)).toEqual([`(${pull})`, pull])
+  expect(words(pull)).toEqual([pull, pull])
+  expect(words('Deploy it (to staging)?')).toEqual(['Deploy it (to staging)?', null])
+  expect(words('Empty brackets () of the agent stay')).toEqual(['Empty brackets () of the agent stay', null])
+  // The card of the agent's points gets these words, and the answer still names the point as the agent wrote it.
+  const left = agentLeft({ kind: 'decide', title: 'x', items: [`Merge pull request #31 (${pull})?`] })
+  expect(left.items.map(({ what, url, point }) => [what, url, point])).toEqual([
+    ['Merge pull request #31?', pull, `Merge pull request #31 (${pull})?`],
+  ])
+})
+
 test('a skipped point counts as dealt with, is not sent, and the quiet line says so', () => {
   expect(nextOpen([SKIPPED, null, 'b'], 3, 0)).toBe(1)
   expect(nextOpen([SKIPPED, 'a', 'b'], 3, 0)).toBeNull()
