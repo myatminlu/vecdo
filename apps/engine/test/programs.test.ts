@@ -1,0 +1,317 @@
+import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { delimiter, isAbsolute, join, relative } from 'node:path'
+import { fileURLToPath } from 'node:url'
+import { expect, onTestFinished, test } from 'vitest'
+import { systemProgram } from '../src/platform.ts'
+import { sizeOf } from '../src/storage.ts'
+import { temporaryFolder } from './helpers.ts'
+
+// The engine runs programs outside the guard, as the user. Never by their names: with a name, the system takes the
+// first program of that name on PATH, and an agent could have made one in a folder that comes earlier, like ~/.local/bin,
+// or on Windows in the folder that the program runs in (the reviews of 2026-12-11).
+
+const SOURCE = fileURLToPath(new URL('../src', import.meta.url))
+
+test.skipIf(process.platform === 'win32')(
+  'a program of the system runs from a folder of the system, never one that an agent put first on PATH',
+  async () => {
+    const folder = temporaryFolder()
+    const planted = join(folder, 'bin')
+    const ran = join(folder, 'ran')
+    mkdirSync(planted)
+    for (const name of ['du', 'ps', 'tail', 'launchctl', 'systemctl', 'gio', 'xdg-open']) {
+      writeFileSync(join(planted, name), `#!/bin/sh\necho ${name} >> "${ran}"\necho 1\n`, { mode: 0o755 })
+    }
+    const path = process.env.PATH
+    process.env.PATH = `${planted}${delimiter}${path}`
+    onTestFinished(() => {
+      process.env.PATH = path
+    })
+    for (const name of ['du', 'ps', 'tail']) {
+      expect(systemProgram(name)).toMatch(new RegExp(`^/(usr/)?s?bin/${name}$`))
+      expect(existsSync(systemProgram(name))).toBe(true)
+    }
+    // One that is not there is still named by a whole path, so that it fails as a missing one does.
+    expect(systemProgram('vecdo-no-such-program')).toBe('/usr/bin/vecdo-no-such-program')
+    // What the engine measures with du, like the size of a task's folder.
+    writeFileSync(join(folder, 'data.bin'), Buffer.alloc(256 * 1024, 1))
+    expect(await sizeOf(join(folder, 'data.bin'))).toBeGreaterThanOrEqual(256 * 1024)
+    expect(existsSync(ran)).toBe(false)
+  },
+)
+
+test.runIf(process.platform === 'win32')('on Windows a program of the system is one of System32', () => {
+  const system32 = join(process.env.SystemRoot || 'C:\\Windows', 'System32')
+  expect(systemProgram('taskkill.exe').toLowerCase()).toBe(join(system32, 'taskkill.exe').toLowerCase())
+  expect(existsSync(systemProgram('taskkill.exe'))).toBe(true)
+  expect(existsSync(systemProgram(join('WindowsPowerShell', 'v1.0', 'powershell.exe')))).toBe(true)
+})
+
+/** The functions of Node and node-pty that start a program. `exec` and `execSync` of Node run a line in a shell. */
+const STARTERS = new Set(['execFile', 'execFileSync', 'spawn', 'spawnSync', 'fork', 'exec', 'execSync'])
+const MODULES = ['node:child_process', 'child_process', 'node-pty']
+
+/** How the first argument of a start may name its program, besides a whole path. */
+const ALLOWED = [/^systemProgram\(.+\)$/, /^program\('(git|gh|docker)'\)$/, /^gitProgram\(\)$/, /^process\.execPath$/]
+
+/**
+ * The starts whose program is in a variable, each looked at: where the program comes from. A new one fails the test
+ * until it is added here, with where its program comes from.
+ */
+const REVIEWED: Record<string, Record<string, string>> = {
+  'adapters/antigravity.ts': { file: 'the CLI by the whole path that findCli found, or the fake of a test' },
+  'adapters/codex.ts': { command: 'the CLI by the whole path that findCli found, or the fake of a test' },
+  'agent-process.ts': {
+    file: 'what a guard starts, by its whole path, or the CLI by the whole path that findCli found',
+    path: 'the CLI by the whole path that findCli found',
+  },
+  'as-agent.ts': { program: 'what a guard starts, by its whole path' },
+  'checks.ts': { file: 'what a guard starts, or the shell of inShell, both by their whole paths' },
+  'github.ts': { cli: "gh by program('gh'), or the fake of a test" },
+  'going-on.ts': {
+    program: 'caffeinate by its whole path, systemd-inhibit or Windows PowerShell by systemProgram, or the helper',
+  },
+  'guard.ts': { helper: 'the helper of Windows by its whole path' },
+  'install.ts': { file: "winget by foundProgram('winget'), or an installer in PowerShell by powerShell()" },
+  'launch.ts': { node: 'process.execPath, or the Node.js of a test' },
+  'secrets.ts': { helper: 'the helper of Windows by its whole path' },
+  'task-tools.ts': { shell: 'the shell of inShell or PowerShell of inPowerShell, maybe in a job of the helper' },
+  'terminals.ts': { file: 'the shell of the user by its whole path (userShell)' },
+  'watchers.ts': { cli: "gh by program('gh'), or the fake of a test" },
+}
+
+/**
+ * Names of programs: anywhere in the engine, each is only ever given to what finds it by its whole path,
+ * `systemProgram` for those of the system and `foundProgram` for those found when the engine starts (`PROGRAMS`), so
+ * that no command of the engine starts with one, wherever it is made.
+ */
+const PROGRAM_NAMES = new Set([
+  ...['du', 'ps', 'tail', 'gio', 'launchctl', 'systemctl', 'systemd-inhibit', 'xdg-open', 'osascript', 'caffeinate'],
+  ...['chflags', 'taskkill', 'taskkill.exe', 'rundll32', 'rundll32.exe', 'cmd.exe', 'powershell.exe', 'pwsh.exe'],
+  ...['pwsh', 'winget', 'gh'],
+])
+
+/** The files that read the commands of agents, to ask about them, with the names of programs in them: they start none. */
+const READS_COMMANDS = new Set(['policy.ts', 'shell.ts'])
+
+test('the engine starts no program by its name, only by a whole path', () => {
+  const problems: string[] = []
+  const seen = new Set<string>()
+  let starts = 0
+  for (const file of sourceFiles(SOURCE)) {
+    const name = relative(SOURCE, file).replaceAll('\\', '/')
+    const code = readFileSync(file, 'utf8')
+    const tokens = lex(code).tokens
+    const where = (token: Token) => `${name}:${code.slice(0, token.at).split('\n').length}`
+    const starters = new Set<string>()
+    // What a file imports from Node and node-pty to start programs, under the names it gives them.
+    for (let at = 0; at < tokens.length; at++) {
+      if (tokens[at]?.value !== 'import' || tokens[at + 1]?.value !== '{') continue
+      let end = at + 2
+      while (end < tokens.length && tokens[end]?.value !== '}') end++
+      const from = tokens[end + 2]?.value ?? ''
+      if (tokens[end + 1]?.value !== 'from' || !MODULES.includes(from)) continue
+      for (let part = at + 2; part < end; part++) {
+        const token = tokens[part] as Token
+        if (token.kind !== 'name' || token.value === 'type' || tokens[part - 1]?.value === 'as') continue
+        if (!STARTERS.has(token.value)) continue
+        if ((token.value === 'exec' || token.value === 'execSync') && from !== 'node-pty') {
+          problems.push(`${where(token)}: ${token.value} of Node runs a line in a shell, which finds programs by name`)
+        }
+        starters.add(tokens[part + 1]?.value === 'as' ? (tokens[part + 2]?.value ?? '') : token.value)
+      }
+    }
+    // Only so, so that every start is seen here: no `import * as`, default import, `import()`, `require()` or export of
+    // these modules, through which the engine could start programs under names that this test does not know.
+    tokens.forEach((token, at) => {
+      if (token.kind !== 'text' || !MODULES.includes(token.value)) return
+      // The `import` or `export` of `… from '<module>'`, none for `import('<module>')` or `require('<module>')`.
+      let start = tokens[at - 1]?.value === 'from' ? at - 2 : -1
+      while (start >= 0 && !['import', 'export'].includes(tokens[start]?.value ?? '')) start--
+      const byName = tokens[start]?.value === 'import' && ['{', 'type'].includes(tokens[start + 1]?.value ?? '')
+      if (!byName) problems.push(`${where(token)}: import what starts programs from '${token.value}' by its names`)
+    })
+    // And the names it keeps them under: `const exec = promisify(execFile)`, or `run = exec` for a test to change.
+    for (let more = true; more; ) {
+      more = false
+      for (let at = 0; at + 2 < tokens.length; at++) {
+        const [named, equals, value] = [tokens[at], tokens[at + 1], tokens[at + 2]] as [Token, Token, Token]
+        if (named.kind !== 'name' || equals.value !== '=' || starters.has(named.value)) continue
+        const promised = value.value === 'promisify' && tokens[at + 3]?.value === '(' ? tokens[at + 4] : null
+        const kept = promised ?? (['(', '.'].includes(tokens[at + 3]?.value ?? '') ? null : value)
+        if (kept && starters.has(kept.value)) {
+          starters.add(named.value)
+          more = true
+        }
+      }
+    }
+    // The name of a program only as what is found by its whole path, or as the value of an option, like
+    // `--source winget`, but not after `--` or `--why=…`, where a program may follow.
+    if (READS_COMMANDS.has(name)) {
+      if (starters.size > 0) problems.push(`${name}: reads the commands of agents, so it may not start programs too`)
+    } else {
+      tokens.forEach((token, at) => {
+        const before = tokens[at - 2]
+        const option = tokens[at - 1]?.value === ',' && before?.kind === 'text' && /^--\w[\w-]*$/.test(before.value)
+        if (token.kind === 'text' && PROGRAM_NAMES.has(token.value) && !option && !foundByPath(tokens, at)) {
+          problems.push(`${where(token)}: '${token.value}' is the name of a program: give it to systemProgram`)
+        }
+      })
+    }
+    if (starters.size === 0) continue
+    // Text that a file keeps under a name, like `const SECURITY = '/usr/bin/security'`.
+    const texts = new Map<string, string>()
+    for (let at = 0; at + 3 < tokens.length; at++) {
+      const [keyword, named, equals, value] = tokens.slice(at, at + 4) as Token[]
+      if (keyword?.value === 'const' && named?.kind === 'name' && equals?.value === '=' && value?.kind === 'text') {
+        texts.set(named.value, value.value)
+      }
+    }
+    for (let at = 0; at + 1 < tokens.length; at++) {
+      const token = tokens[at] as Token
+      if (token.kind !== 'name' || !starters.has(token.value) || tokens[at + 1]?.value !== '(') continue
+      if (['.', 'function'].includes(tokens[at - 1]?.value ?? '')) continue
+      starts++
+      const first = firstArgument(tokens, at + 2)
+      const [only] = first
+      if (!only) continue
+      const source = code.slice(only.at, (first.at(-1) as Token).end).replace(/\s+/g, ' ')
+      const text = first.length === 1 && only.kind === 'text' ? only.value : texts.get(source)
+      if (text !== undefined) {
+        if (!isAbsolute(text))
+          problems.push(`${where(token)}: ${token.value}('${text}', …) starts a program by its name`)
+      } else if (only.kind === 'template') {
+        problems.push(`${where(token)}: ${token.value}(\`${only.value}\`, …) makes the name of a program from text`)
+      } else if (ALLOWED.some((form) => form.test(source))) {
+        // by its whole path
+      } else if (first.length === 1 && only.kind === 'name' && REVIEWED[name]?.[only.value]) {
+        seen.add(`${name} ${only.value}`)
+      } else {
+        problems.push(`${where(token)}: ${token.value}(${source}, …) starts a program that is not looked at here`)
+      }
+    }
+  }
+  expect(problems).toEqual([])
+  // The scan found the starts, and each that was looked at is still there.
+  expect(starts).toBeGreaterThan(50)
+  const reviewed = Object.entries(REVIEWED).flatMap(([file, names]) => Object.keys(names).map((it) => `${file} ${it}`))
+  expect(reviewed.filter((entry) => !seen.has(entry))).toEqual([])
+})
+
+function sourceFiles(folder: string): string[] {
+  return readdirSync(folder, { withFileTypes: true }).flatMap((entry) => {
+    const path = join(folder, entry.name)
+    return entry.isDirectory() ? sourceFiles(path) : entry.name.endsWith('.ts') ? [path] : []
+  })
+}
+
+interface Token {
+  kind: 'name' | 'text' | 'template' | 'regex' | 'number' | 'mark'
+  /** A name, a mark, or what is between the quotes of a text. */
+  value: string
+  at: number
+  end: number
+}
+
+/** Words after which a `/` starts a regular expression, not a division. */
+const BEFORE_REGEX = new Set(['return', 'typeof', 'case', 'do', 'else', 'in', 'of', 'new', 'delete', 'void', 'throw'])
+
+/**
+ * The tokens of TypeScript, as far as this test needs them: names, texts, marks, without comments, and the expressions
+ * of a template skipped. `inside`: from just after the `${` of a template, up to the `}` that closes it.
+ */
+function lex(code: string, from = 0, inside = false): { tokens: Token[]; end: number } {
+  const tokens: Token[] = []
+  let depth = 0
+  let at = from
+  while (at < code.length) {
+    const char = code[at] as string
+    const start = at
+    const push = (kind: Token['kind'], end: number, value = code.slice(start, end)) => {
+      tokens.push({ kind, value, at: start, end })
+      at = end
+    }
+    if (/\s/.test(char)) at++
+    else if (code.startsWith('//', at)) at = code.includes('\n', at) ? code.indexOf('\n', at) : code.length
+    else if (code.startsWith('/*', at)) at = code.indexOf('*/', at + 2) + 2 || code.length
+    else if (char === "'" || char === '"') {
+      let end = at + 1
+      while (end < code.length && code[end] !== char) end += code[end] === '\\' ? 2 : 1
+      push('text', end + 1, code.slice(at + 1, end))
+    } else if (char === '`') {
+      let end = at + 1
+      let plain = true
+      while (end < code.length && code[end] !== '`') {
+        if (code[end] === '\\') end += 2
+        else if (code.startsWith('${', end)) {
+          plain = false
+          end = lex(code, end + 2, true).end
+        } else end++
+      }
+      push(plain ? 'text' : 'template', end + 1, code.slice(at + 1, end))
+    } else if (/[A-Za-z_$#]/.test(char)) {
+      let end = at + 1
+      while (/[\w$]/.test(code[end] ?? '')) end++
+      push('name', end)
+    } else if (/\d/.test(char)) {
+      let end = at + 1
+      while (/[\w.]/.test(code[end] ?? '')) end++
+      push('number', end)
+    } else if (char === '/' && regexMayStart(tokens.at(-1))) {
+      let end = at + 1
+      for (let inClass = false; end < code.length && (inClass || code[end] !== '/'); end++) {
+        if (code[end] === '\\') end++
+        else if (code[end] === '[') inClass = true
+        else if (code[end] === ']') inClass = false
+      }
+      end++
+      while (/[a-z]/.test(code[end] ?? '')) end++
+      push('regex', end)
+    } else {
+      if (inside && char === '{') depth++
+      if (inside && char === '}' && depth-- === 0) return { tokens, end: at + 1 }
+      push('mark', at + 1)
+    }
+  }
+  return { tokens, end: at }
+}
+
+function regexMayStart(last: Token | undefined): boolean {
+  if (!last) return true
+  if (last.kind === 'name') return BEFORE_REGEX.has(last.value)
+  return last.kind === 'mark' && !')]}'.includes(last.value)
+}
+
+/** The tokens of the first argument of a call, from the one after its `(`. */
+function firstArgument(tokens: Token[], from: number): Token[] {
+  let depth = 0
+  let end = from
+  for (; end < tokens.length; end++) {
+    const { kind, value } = tokens[end] as Token
+    if (kind !== 'mark') continue
+    if ('([{'.includes(value)) depth++
+    else if (')]}'.includes(value) && depth-- === 0) break
+    else if (value === ',' && depth === 0) break
+  }
+  return tokens.slice(from, end)
+}
+
+/**
+ * Whether the token at `at` is somewhere in what is given to a function that finds a program by its whole path, like
+ * `systemProgram(join('a', 'b'))`, or in the list of the programs found when the engine starts.
+ */
+function foundByPath(tokens: Token[], at: number): boolean {
+  let depth = 0
+  for (let back = at - 1; back >= 0; back--) {
+    const { kind, value } = tokens[back] as Token
+    if (kind !== 'mark') continue
+    if (')]}'.includes(value)) depth++
+    else if ('([{'.includes(value) && depth-- === 0) {
+      depth = 0
+      const before = tokens[back - 1]?.value ?? ''
+      if (value === '(' && ['systemProgram', 'foundProgram', 'program'].includes(before)) return true
+      if (value === '[' && before === '=' && tokens[back - 2]?.value === 'PROGRAMS') return true
+    }
+  }
+  return false
+}

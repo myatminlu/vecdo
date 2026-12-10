@@ -4,6 +4,7 @@ import { homedir } from 'node:os'
 import { dirname, isAbsolute, join, normalize, sep } from 'node:path'
 import { promisify } from 'node:util'
 import type { TrashItem } from '@vecdo/protocol'
+import { systemProgram } from './platform.ts'
 
 const exec = promisify(execFile)
 
@@ -93,9 +94,10 @@ export async function measure(paths: string[]): Promise<TrashItem[]> {
 async function sizeOf(path: string): Promise<number | null> {
   if (lstatSync(path).isSymbolicLink()) return lstatSync(path).size
   // du says what it could read when it cannot read everything, like a folder that macOS keeps private, and exits with 1.
-  const { stdout } = await exec('du', ['-sk', '--', path], { timeout: MEASURE_MS, maxBuffer: 1024 * 1024 }).catch(
-    (error: { stdout?: string; killed?: boolean }) => ({ stdout: error.killed ? '' : (error.stdout ?? '') }),
-  )
+  const { stdout } = await exec(systemProgram('du'), ['-sk', '--', path], {
+    timeout: MEASURE_MS,
+    maxBuffer: 1024 * 1024,
+  }).catch((error: { stdout?: string; killed?: boolean }) => ({ stdout: error.killed ? '' : (error.stdout ?? '') }))
   const kilobytes = Number.parseInt(stdout, 10)
   return Number.isFinite(kilobytes) ? kilobytes * 1024 : null
 }
@@ -156,5 +158,5 @@ function trashOne(path: string): Promise<unknown> {
       'function run(argv) { ObjC.import("Foundation"); const ok = $.NSFileManager.defaultManager.trashItemAtURLResultingItemURLError($.NSURL.fileURLWithPath(argv[0]), null, null); if (!ok) throw new Error("It could not be moved to the Trash"); }'
     return exec('/usr/bin/osascript', ['-l', 'JavaScript', '-e', script, path])
   }
-  return exec('gio', ['trash', '--', path])
+  return exec(systemProgram('gio'), ['trash', '--', path])
 }

@@ -100,7 +100,7 @@ export class GitHub {
    * checks` while checks still run. Fails with what the user can do, in their words.
    */
   async #gh(args: string[], allowed: number[] = []): Promise<string> {
-    const [cli = 'gh', ...first] = this.#command
+    const [cli = program('gh'), ...first] = this.#command
     try {
       const { stdout } = await exec(cli, [...first, ...args], {
         env: cleanEnv({ GH_PROMPT_DISABLED: '1', NO_COLOR: '1', GH_NO_UPDATE_NOTIFIER: '1' }),

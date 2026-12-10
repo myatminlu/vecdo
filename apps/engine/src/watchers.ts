@@ -119,7 +119,7 @@ export class GithubWatcher {
 
   /** One answer of the API of GitHub, `body: null` when it has not changed since the ETag. */
   async #get(address: string, etag: string | null): Promise<{ body: unknown; etag: string | null }> {
-    const [cli = 'gh', ...first] = this.#command
+    const [cli = program('gh'), ...first] = this.#command
     const args = [...first, 'api', '-i', ...(etag ? ['-H', `If-None-Match: ${etag}`] : []), address]
     const options = {
       env: cleanEnv({ GH_PROMPT_DISABLED: '1', NO_COLOR: '1' }),

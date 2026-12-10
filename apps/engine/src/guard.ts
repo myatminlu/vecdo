@@ -13,7 +13,7 @@ import {
 import { homedir, tmpdir } from 'node:os'
 import { basename, delimiter, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { readItself, wayIsClear } from './own-files.ts'
-import { findOnPath, isInside, isWindows, realPath } from './platform.ts'
+import { isInside, realPath } from './platform.ts'
 
 /**
  * Wraps a command so that it cannot destroy files outside the `writable` folders, nor change or make anything in the
@@ -34,33 +34,8 @@ export const UNGUARDED_GIT = [
   ...['-c', 'diff.ignoreSubmodules=dirty', '-c', 'submodule.recurse=false', '-c', 'fetch.recurseSubmodules=false'],
 ]
 
-/** The programs that the engine runs itself, outside the guard, by their whole paths as `findPrograms` found them. */
-const PROGRAMS = ['git', 'gh', 'docker'] as const
-const found = new Map<(typeof PROGRAMS)[number], string | null>()
-
-/**
- * Finds the programs that the engine runs itself, outside the guard: when it starts, before any agent runs, and on
- * Windows again after git was installed. PATH keeps only whole paths: a folder like `.` would name the folder that a
- * program runs in, like a workspace, where an agent can make one (the review of 2026-12-11).
- */
-export function findPrograms(): void {
-  process.env.PATH = (process.env.PATH ?? '').split(delimiter).filter(isAbsolute).join(delimiter)
-  for (const name of PROGRAMS) found.set(name, findOnPath(isWindows ? `${name}.exe` : name))
-}
-
-/**
- * A program that the engine runs itself, outside the guard: by the whole path that `findPrograms` found, never by its
- * name, which an agent could give a program in a folder that comes earlier on PATH, or on Windows in the folder that it
- * runs in, which is looked at first there. By its name only when it was not there then, like a CLI installed later; the
- * guard keeps the folders of PATH closed too (`closedPrograms`).
- */
-export function program(name: (typeof PROGRAMS)[number]): string {
-  if (!found.has(name)) findPrograms()
-  return found.get(name) ?? name
-}
-
-/** The git that the engine runs itself, see `program`. */
-export const gitProgram = () => program('git')
+// The programs that the engine runs itself, outside the guard, by their whole paths: see there.
+export { findPrograms, gitProgram, program } from './platform.ts'
 
 /**
  * Every way of writing, for the rules that close a place also where an open folder allows writing: the operations that
