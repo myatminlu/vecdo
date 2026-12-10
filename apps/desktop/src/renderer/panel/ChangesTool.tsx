@@ -1,17 +1,20 @@
 import type { Behind, FileChange } from '@vecdo/protocol'
+import { type RefObject, useEffect, useId, useRef, useState } from 'react'
+import { createPortal } from 'react-dom'
 import iconCheck from '../assets/icon-check-16.svg'
 import iconCopy from '../assets/icon-copy.svg'
 import iconFile from '../assets/icon-file.svg'
 import iconFolderOpen from '../assets/icon-folder-open.svg'
 import iconPlus from '../assets/icon-plus.svg'
 import { Icon } from '../parts/parts.tsx'
+import { usePlacement } from '../parts/placement.ts'
 import { useRowMenu } from '../parts/useRowMenu.tsx'
 import { REVEAL_LABEL, useOnDisk } from '../task/places.tsx'
 import type { CheckStep } from '../task/transcript.ts'
 import styles from './ChangesTool.module.css'
 import { nameAndFolder, totals } from './diff.ts'
 import { isSameFile, lastName, type TaskFile, type TaskFolder } from './files.ts'
-import { behindLabel } from './update.ts'
+import { behindCard, behindLabel } from './update.ts'
 
 /** Changed lines: added in green, removed in red. */
 export function ChangedLines({ added, removed }: { added: number | null; removed: number | null }) {
@@ -21,6 +24,111 @@ export function ChangedLines({ added, removed }: { added: number | null; removed
       <span className={styles.added}>+{added ?? 0}</span>
       <span className={styles.removed}>−{removed ?? 0}</span>
     </span>
+  )
+}
+
+/** How long the pointer rests on the line before its card shows, so that it does not flash when the pointer passes. */
+const CARD_AFTER_MS = 300
+
+/**
+ * How far main has gone on without a folder of the task, in the words of git, with Update from main. Resting the pointer
+ * on it, or coming to its button with the keys, shows a card with what came to main.
+ */
+function BehindBanner({
+  behind,
+  update,
+  updating,
+  onUpdate,
+}: {
+  behind: Behind
+  update: { busy: boolean; updating: string | null }
+  /** This folder is being updated. */
+  updating: boolean
+  onUpdate: () => void
+}) {
+  const banner = useRef<HTMLDivElement>(null)
+  const timer = useRef<number | undefined>(undefined)
+  const [shown, setShown] = useState(false)
+  const id = useId()
+  const card = behindCard(behind, update.busy)
+  const show = (now: boolean) => {
+    window.clearTimeout(timer.current)
+    if (now) setShown(true)
+    else timer.current = window.setTimeout(() => setShown(true), CARD_AFTER_MS)
+  }
+  const hide = () => {
+    window.clearTimeout(timer.current)
+    setShown(false)
+  }
+  useEffect(() => () => window.clearTimeout(timer.current), [])
+  // Something that scrolls under it would leave it behind.
+  useEffect(() => {
+    if (!shown) return
+    const away = () => setShown(false)
+    window.addEventListener('scroll', away, true)
+    return () => window.removeEventListener('scroll', away, true)
+  }, [shown])
+  return (
+    // biome-ignore lint/a11y/noStaticElementInteractions: the card shows with the keys on its button too, and only says what the button brings
+    <div
+      ref={banner}
+      className={styles.behind}
+      onMouseEnter={() => card && show(false)}
+      onMouseLeave={hide}
+      // Only with the keys: a click on Update from main focuses it too.
+      onFocus={(event) => card && event.target.matches(':focus-visible') && show(true)}
+      onBlur={hide}
+      onKeyDown={(event) => event.key === 'Escape' && hide()}
+    >
+      <span className={styles.behindText}>{behindLabel(behind)}</span>
+      <button
+        type="button"
+        className={styles.update}
+        disabled={update.busy || update.updating !== null}
+        // The card says it, when there is one.
+        title={
+          card
+            ? undefined
+            : update.busy
+              ? 'When the agent is done'
+              : `Brings the newest of ${behind.branch} into this task`
+        }
+        aria-describedby={shown && card ? id : undefined}
+        onClick={onUpdate}
+      >
+        {updating ? 'Updating…' : `Update from ${behind.branch}`}
+      </button>
+      {shown && card && <BehindCard id={id} anchor={banner} card={card} />}
+    </div>
+  )
+}
+
+/** What came to main that the task does not have yet, under the line that says how far behind it is. */
+function BehindCard({
+  id,
+  anchor,
+  card,
+}: {
+  id: string
+  anchor: RefObject<HTMLDivElement | null>
+  card: NonNullable<ReturnType<typeof behindCard>>
+}) {
+  const box = useRef<HTMLDivElement>(null)
+  const placement = usePlacement(anchor, box, { content: [...card.titles, card.more, card.note].join('\n') })
+  return createPortal(
+    <div ref={box} id={id} role="tooltip" className={styles.behindCard} {...placement}>
+      <p className={styles.behindHeading}>{card.heading}</p>
+      <ul className={styles.behindTitles}>
+        {card.titles.map((title, index) => (
+          // The same title can come twice, like two merges of one branch.
+          // biome-ignore lint/suspicious/noArrayIndexKey: the list is drawn anew each time and never reordered
+          <li key={index}>{title}</li>
+        ))}
+      </ul>
+      {card.more && <p className={styles.behindMore}>{card.more}</p>}
+      <p className={styles.behindNote}>{card.note}</p>
+    </div>,
+    document.body,
   )
 }
 
@@ -150,18 +258,12 @@ function ChangedFiles({
         </div>
       )}
       {update && behind && behind.commits > 0 && (
-        <div className={styles.behind}>
-          <span className={styles.behindText}>{behindLabel(behind)}</span>
-          <button
-            type="button"
-            className={styles.update}
-            disabled={update.busy || update.updating !== null}
-            title={update.busy ? 'When the agent is done' : `Brings the newest of ${behind.branch} into this task`}
-            onClick={() => update.onUpdate(repository)}
-          >
-            {updating ? 'Updating…' : `Update from ${behind.branch}`}
-          </button>
-        </div>
+        <BehindBanner
+          behind={behind}
+          update={update}
+          updating={updating}
+          onUpdate={() => update.onUpdate(repository)}
+        />
       )}
       {files?.map((file) => {
         const { name, folder } = nameAndFolder(file.path)

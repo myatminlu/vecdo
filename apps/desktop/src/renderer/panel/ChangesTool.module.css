@@ -60,6 +60,51 @@
   background: var(--line-card);
 }
 
+/* What came to main, under the line that says how far behind it the task is. It appears like every popup, see `data-popup`. */
+.behindCard {
+  position: fixed;
+  z-index: 10;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  box-sizing: border-box;
+  width: 320px;
+  max-width: calc(100vw - 32px);
+  padding: 12px 14px;
+  overflow: hidden;
+  border: 1px solid var(--line-card);
+  border-radius: 12px;
+  background: var(--bg-raised);
+  filter: drop-shadow(0 16px 20px rgb(0 0 0 / calc(0.55 * var(--shadow))));
+  pointer-events: none;
+}
+
+.behindHeading {
+  composes: uiStrong main from "../type.module.css";
+  margin: 0;
+}
+
+.behindTitles {
+  composes: ui soft from "../type.module.css";
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin: 0;
+  padding-left: 16px;
+  overflow-wrap: anywhere;
+}
+
+.behindMore {
+  composes: meta quiet from "../type.module.css";
+  margin: 0;
+  padding-left: 16px;
+}
+
+.behindNote {
+  composes: meta quiet from "../type.module.css";
+  margin: 0;
+}
+
 /* Changed lines */
 .lines {
   flex: none;

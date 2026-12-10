@@ -105,6 +105,18 @@ The user is asked automatically before a command pushes, publishes, deploys, del
 const WORK = `${WORK_IN_GIT}\n\n${WORK_ANYWHERE}`
 
 /**
+ * What "Update from main" is, and what the user means when they ask about main, as the owner asked on 2026-12-10: the
+ * Changes of a task said that main had 5 new commits, and its agent, asked whether to update, compared the user's own
+ * main with GitHub and said that nothing had to be updated. The agent understands from what the user means, like a person
+ * would; no word list of Vecdo decides it.
+ */
+const BRANCH_AND_MAIN = `# Your branch and main
+
+Your branch started from the main branch of the repository, or from another branch the user chose, and main goes on while you work. The Changes beside the chat show the user how many commits of main your branch does not have yet, with Update from main, which brings the newest of main from the server into your branch with a merge.
+
+So when the user asks about main or about updating, like whether main has changed or whether the task needs an update, they mean your branch, unless they say otherwise. Look in your folder at what main on the server has that your branch does not: \`git fetch origin\`, then \`git log --oneline HEAD..origin/main\`, with the name of the main branch of this repository (\`HEAD..main\` in a repository without a server), and answer with how many commits your branch is behind and what they bring, like the pull requests that came in. The same goes for your folders of other repositories. Whether the user's own folder of the project has the newest of main is another question, about that folder and not your branch: answer it when they ask about it.`
+
+/**
  * Show first, like the owner asked on 2026-12-08: an agent that is asked to show first, or asks how something on a screen
  * should be, shows it on a page before anything is built, so that the user sees what they choose. The agent understands
  * this from what the user means, like a person would, and no word list of Vecdo decides it, as the owner wanted.
@@ -256,7 +268,8 @@ export function instructions(
   }
   const parts = [
     ...[WORK, SHOW_FIRST, CHECK_IT, access === 'full' ? FULL_ACCESS_NOTE : GUARD_NOTE],
-    ...[folder && aboutFolder(folder), aboutRepositories(repositories)],
+    // A copy of a folder without git has no branch and no main.
+    ...[folder ? aboutFolder(folder) : BRANCH_AND_MAIN, aboutRepositories(repositories)],
     ...[aboutChecks(checks), notes && aboutNotes(notes), END, RULES],
   ]
   return [...parts, ...sections(rules)].filter(Boolean).join('\n\n')

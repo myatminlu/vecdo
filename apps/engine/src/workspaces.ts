@@ -1895,12 +1895,48 @@ function notCommitted(status: string): string[] {
   return paths.filter(Boolean)
 }
 
-/** How many commits the main branch has that a folder of a task does not, `null` without a main branch. */
+/** How many of what came to main a folder of a task lists at most, see `Behind`. */
+const BEHIND_TITLES = 10
+
+/**
+ * How many commits the main branch has that a folder of a task does not, `null` without a main branch, with what came to
+ * main meanwhile: along main, so that a merged pull request is one, by its own title, and not again with its commits.
+ */
 async function behindOf(path: string): Promise<Behind | null> {
   const into = await mainOf(path)
   if (!into) return null
-  const commits = Number(await git(path, 'rev-list', '--count', `HEAD..${into.ref}`).catch(() => '0'))
-  return { branch: into.name, commits }
+  const missing = `HEAD..${into.ref}`
+  const commits = Number(await git(path, 'rev-list', '--count', missing).catch(() => '0'))
+  if (commits === 0) return { branch: into.name, commits }
+  const format = '--format=%P%x00%s%x00%b%x1e'
+  const [along, listed] = await Promise.all([
+    git(path, 'rev-list', '--first-parent', '--count', missing).catch(() => '0'),
+    git(path, 'log', '--first-parent', `-n${BEHIND_TITLES}`, format, missing, '--').catch(() => ''),
+  ])
+  const titles = listed
+    .split('\x1e')
+    .map((entry) => entry.replace(/^\n/, ''))
+    .filter(Boolean)
+    .map(titleOf)
+  return { branch: into.name, commits, titles, more: Math.max(0, Number(along) - titles.length) }
+}
+
+/**
+ * What a commit along main brought: its subject, and for a merge the title of what it merged, the first line of its
+ * message after the subject, like the title of a pull request, with its number when GitHub names it.
+ */
+function titleOf(entry: string): string {
+  const [parents = '', subject = '', body = ''] = entry.split('\0')
+  const merge = parents.split(' ').filter(Boolean).length > 1
+  const title = merge
+    ? body
+        .split('\n')
+        .map((line) => line.trim())
+        .find(Boolean)
+    : undefined
+  if (!title) return subject
+  const pull = /^Merge pull request (#\d+) /.exec(subject)?.[1]
+  return pull ? `${title} (${pull})` : title
 }
 
 /**

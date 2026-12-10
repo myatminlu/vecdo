@@ -515,7 +515,10 @@ test('a task brings in the newest of main when the user asks, and leaves to the 
   merge('coupons.ts', 'export const coupons = 1\n', 'Coupons (#2)')
   writeFileSync(join(task.path, 'checkout.ts'), 'export const checkout = 1\n')
   git(repository, 'fetch', '--quiet', 'origin')
-  expect((await client.request('workspace.changes', { id: task.id })).behind).toEqual({ branch: 'main', commits: 1 })
+  expect((await client.request('workspace.changes', { id: task.id })).behind).toEqual({
+    ...{ branch: 'main', commits: 1 },
+    ...{ titles: ['Coupons (#2)'], more: 0 },
+  })
   expect(await update()).toEqual({ state: 'updated', branch: 'main', commits: 1, files: [] })
   expect(existsSync(join(task.path, 'coupons.ts'))).toBe(true)
   expect(existsSync(join(task.path, 'checkout.ts'))).toBe(true)
@@ -534,6 +537,67 @@ test('a task brings in the newest of main when the user asks, and leaves to the 
   commitAt(task.path, '2026-12-09T09:00:00Z', 'Checkout')
   expect(await update()).toEqual({ state: 'agent', branch: 'main', commits: 1, files: ['checkout.ts'] })
   expect(git(task.path, 'status', '--porcelain')).toBe('')
+})
+
+test('the Changes say what came to main: along main, a merged pull request by its title, at most 10', async () => {
+  const { repository, create, client } = await setup()
+  const origin = join(temporaryFolder(), 'origin.git')
+  execFileSync('git', ['clone', '--quiet', '--bare', repository, origin])
+  git(repository, 'remote', 'add', 'origin', origin)
+  git(repository, 'fetch', '--quiet', 'origin')
+  git(repository, 'remote', 'set-head', 'origin', 'main')
+  const other = join(temporaryFolder(), 'other')
+  execFileSync('git', ['clone', '--quiet', origin, other])
+  const commit = (message: string, ...more: string[]) => {
+    writeFileSync(join(other, 'log.txt'), `${message}\n`, { flag: 'a' })
+    git(other, 'add', '-A')
+    git(other, '-c', 'user.name=T', '-c', 'user.email=t@example.com', 'commit', '--quiet', '-m', message, ...more)
+  }
+  const task = await create('Orphan sweep')
+  // A pull request merged on GitHub, with its own commit; then a commit on main itself, and one in Burmese.
+  git(other, 'switch', '--quiet', '-c', 'fix-redirect')
+  commit('Close the redirect')
+  git(other, 'switch', '--quiet', 'main')
+  const merge = ['-c', 'user.name=T', '-c', 'user.email=t@example.com', 'merge', '--quiet', '--no-ff', 'fix-redirect']
+  git(
+    other,
+    ...merge,
+    '-m',
+    'Merge pull request #16 from me/fix-redirect',
+    '-m',
+    'fix(web): close the ?next= open redirect',
+  )
+  commit('fix(lint): the eslint errors (#17)')
+  commit('ဈေးနှုန်းစာမျက်နှာ ပြင်ဆင်ချက်')
+  git(other, 'push', '--quiet', 'origin', 'main')
+  git(repository, 'fetch', '--quiet', 'origin')
+  const behind = async () => (await client.request('workspace.changes', { id: task.id })).behind
+  expect(await behind()).toEqual({
+    ...{ branch: 'main', commits: 4, more: 0 },
+    titles: [
+      'ဈေးနှုန်းစာမျက်နှာ ပြင်ဆင်ချက်',
+      'fix(lint): the eslint errors (#17)',
+      'fix(web): close the ?next= open redirect (#16)',
+    ],
+  })
+  // Many: the newest 10, and how many more.
+  for (let n = 1; n <= 12; n++) commit(`Step ${n}`)
+  git(other, 'push', '--quiet', 'origin', 'main')
+  git(repository, 'fetch', '--quiet', 'origin')
+  const many = await behind()
+  expect(many).toMatchObject({ commits: 16, more: 5 })
+  expect(many?.titles).toEqual([
+    'Step 12',
+    'Step 11',
+    'Step 10',
+    'Step 9',
+    'Step 8',
+    'Step 7',
+    'Step 6',
+    'Step 5',
+    'Step 4',
+    'Step 3',
+  ])
 })
 
 test('merged branches are marked, and the user deletes them at once without losing work', async () => {
