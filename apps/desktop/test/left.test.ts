@@ -5,6 +5,7 @@ import {
   agentLeft,
   answeredCount,
   answersMessage,
+  asksAll,
   cardState,
   carriedAnswers,
   choicesOf,
@@ -12,6 +13,7 @@ import {
   footOf,
   linkLabel,
   MOST_DOTS,
+  matchThings,
   messageIdOf,
   nextOpen,
   quietWords,
@@ -19,6 +21,7 @@ import {
   signInProblem,
   skippedCount,
   urlIn,
+  withActions,
   withoutUrl,
 } from '../src/renderer/task/left.ts'
 
@@ -243,4 +246,68 @@ test('a sign-in counts only when the login of the task is signed in now, else it
   expect(signInProblem(server({ status: 'failed', error: 'It did not answer' }), account)).toBe(
     'Figma: It did not answer',
   )
+})
+
+test('things are the same only by a point that each card has once, or by words that each has once, one to one', () => {
+  const at = (what: string, point: string | null) => thing(what, point)
+  // Two things of one point are told apart by nothing: neither takes an answer.
+  expect(
+    matchThings([at('Use A', 'Pick one'), at('Use B', 'Pick one')], [at('Use A', 'Pick one'), at('Use B', 'Pick one')]),
+  ).toEqual([null, null])
+  // Different points with the same words are different things, like the merge of PR #12 and of PR #13.
+  expect(matchThings([at('Merge the PR into dev', 'PR #13?')], [at('Merge the PR into dev', 'PR #12?')])).toEqual([
+    null,
+  ])
+  // The same point, once in each card, is the same thing, whatever its words; without points, the same words.
+  expect(
+    matchThings([at('Merge it', 'PR #12?'), at('Colour', null)], [at('Colour', null), at('Merge PR #12', 'PR #12?')]),
+  ).toEqual([1, 0])
+  // Never two of one card onto one of the other.
+  expect(matchThings([at('Colour', null), at('Colour', null)], [at('Colour', null)])).toEqual([null, null])
+  expect(asksAll({ ...left, items: [left.items[2]] } as LeftToYou, left)).toBe(true)
+  expect(asksAll(left, { ...left, items: [left.items[0]] } as LeftToYou)).toBe(false)
+})
+
+test('the newest card that has a thing says what comes along, also when it was skipped or only begun there', () => {
+  const older = { id: 'older', left: { ...left, items: [left.items[2]] } as LeftToYou }
+  const newer = { id: 'newer', left: agentLeft({ kind: 'decide', title: 'x', items: ['GitHub Pro ဝယ်မလား'] }) }
+  const answeredYes = { answers: ['ဝယ်ပါ'], sent: false }
+  // Skipped in the newer card: the older answer does not come back.
+  expect(
+    carriedAnswers(left, [older, newer], (id) => (id === 'older' ? answeredYes : { answers: [SKIPPED], sent: false })),
+  ).toBeNull()
+  // Begun in the newer card: those words come along, not the older answer.
+  expect(
+    carriedAnswers(left, [older, newer], (id) =>
+      id === 'older' ? answeredYes : { answers: [null], drafts: ['နောက်မှ'], sent: false },
+    ),
+  ).toEqual({ answers: [null, null, null], drafts: ['', '', 'နောက်မှ'] })
+  // A newer card that nobody looked at has nothing to say: the older answer comes along.
+  expect(carriedAnswers(left, [older, newer], (id) => (id === 'older' ? answeredYes : null))).toEqual({
+    answers: [null, null, 'ဝယ်ပါ'],
+    drafts: ['', '', ''],
+  })
+  // Two things of one point both answered: neither answer comes along, so the agent never gets one for the other.
+  const twice = { ...left, items: [thing('Use A', 'Pick one'), thing('Use B', 'Pick one')] } as LeftToYou
+  expect(
+    carriedAnswers(twice, [{ id: 'twice', left: twice }], () => ({ answers: ['No', 'Yes'], sent: false })),
+  ).toBeNull()
+})
+
+test('a point of the agent that the Decider left to the user keeps its link and its sign-in', () => {
+  const agent = agentLeft({
+    kind: 'decide',
+    title: 'x',
+    items: ['PR #1 ကို merge လုပ်မလား: https://github.com/someone/shop/pull/1', 'Figma'],
+    points: [null, { options: [], recommended: null, signIn: 'Figma' }],
+  })
+  const decider = [thing('PR #1', agent.items[0]?.point ?? null), thing('Figma', 'Figma'), thing('Other', null)]
+  const items = withActions(decider, [{ id: 'agent', left: agent }])
+  expect(items.map(({ url, signIn }) => [url ?? null, signIn ?? null])).toEqual([
+    ['https://github.com/someone/shop/pull/1', null],
+    [null, 'Figma'],
+    [null, null],
+  ])
+  // Nothing to add: the same things, so that the memo of the card holds.
+  expect(withActions(decider, [])).toBe(decider)
 })

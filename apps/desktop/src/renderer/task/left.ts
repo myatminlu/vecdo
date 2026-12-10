@@ -180,44 +180,88 @@ export interface Carried {
   left: CardLeft
 }
 
-/** Whether two things are the same: the same point of the agent's status, or the same words. */
-const sameThing = (a: LeftItem, b: LeftItem) =>
-  (a.point !== null && a.point === b.point) || a.what.trim().toLowerCase() === b.what.trim().toLowerCase()
+/** The words of a thing, to find it again: without case and spaces at their ends. */
+const wordsOf = (item: LeftItem) => item.what.trim().toLowerCase()
+
+/**
+ * Which thing of `older` each thing of `newer` is, by its place there, `null` for none. Things that both have a point
+ * of the agent's status are the same only by it, and only when no other thing of either card has that point, like two
+ * things of one point that are not the same; otherwise by their words, as long as those are only once in each card.
+ * Never two things of one card are the same thing of the other.
+ */
+export function matchThings(newer: LeftItem[], older: LeftItem[]): (number | null)[] {
+  const once = <T>(items: LeftItem[], key: (item: LeftItem) => T, value: T) =>
+    items.filter((item) => key(item) === value).length === 1
+  const same = (a: LeftItem, b: LeftItem) => {
+    if (a.point !== null && b.point !== null) {
+      return a.point === b.point && once(newer, (x) => x.point, a.point) && once(older, (x) => x.point, b.point)
+    }
+    const words = wordsOf(a)
+    return words === wordsOf(b) && once(newer, wordsOf, words) && once(older, wordsOf, words)
+  }
+  const used = new Set<number>()
+  return newer.map((item) => {
+    const at = older.findIndex((other, m) => !used.has(m) && same(item, other))
+    if (at === -1) return null
+    used.add(at)
+    return at
+  })
+}
+
+/**
+ * The things of a card with the link and the sign-in of the same thing in a card it took on, like a point of the agent
+ * with "Sign in to Figma" that the Decider left to the user: the same things when there is nothing to add.
+ */
+export function withActions(items: CardItem[], carry: Carried[]): CardItem[] {
+  let added = false
+  const out = items.map((item, n) => {
+    if (item.url || item.signIn) return item
+    for (const card of carry.toReversed()) {
+      const at = matchThings(items, card.left.items)[n]
+      const other = at === null || at === undefined ? undefined : card.left.items[at]
+      if (!other?.url && !other?.signIn) continue
+      added = true
+      return { ...item, url: other.url ?? null, signIn: other.signIn ?? null }
+    }
+    return item
+  })
+  return added ? out : items
+}
+
+/** Whether a later card asks every thing of an earlier one again, which it then takes the place of. */
+export const asksAll = (earlier: CardLeft, later: CardLeft): boolean =>
+  matchThings(earlier.items, later.items).every((at) => at !== null)
 
 /**
  * The answers, and the words started for them, that a card takes on from the cards before it that asked the same
- * things, the newest first, so that nothing given there is lost; `null` when none were given. What went to the agent
- * already, or was skipped in the agent's optional card, does not come along.
+ * things, so that nothing given there is lost; `null` when none were given. For each thing the newest card that has it
+ * and was looked at says what it is, also when it was skipped there or only begun. What went to the agent already does
+ * not come along, and neither does a skip, since a thing of the Decider cannot be skipped.
  */
 export function carriedAnswers(
   left: CardLeft,
   carry: Carried[],
-  keptOf: (id: string) => { answers: Answers; drafts?: string[]; sent: boolean; at: number } | null,
+  keptOf: (id: string) => { answers: Answers; drafts?: string[]; sent: boolean } | null,
 ): { answers: Answers; drafts: string[] } | null {
-  const sources = carry
-    .flatMap((card) => {
-      const kept = keptOf(card.id)
-      return kept && !kept.sent ? [{ card, kept }] : []
-    })
-    .sort((a, b) => b.kept.at - a.kept.at)
+  // The newest last, as the cards come in the chat.
+  const sources = carry.flatMap((card) => {
+    const kept = keptOf(card.id)
+    return kept ? [{ kept, matched: matchThings(left.items, card.left.items) }] : []
+  })
   let found = false
   const answers: Answers = left.items.map(() => null)
   const drafts = left.items.map(() => '')
-  for (const [n, item] of left.items.entries()) {
-    for (const { card, kept } of sources) {
-      const m = card.left.items.findIndex((other) => sameThing(item, other))
-      const answer = m === -1 ? null : kept.answers[m]
-      const draft = m === -1 ? '' : (kept.drafts?.[m] ?? '')
-      if (answer) {
-        answers[n] = answer
-        drafts[n] = ''
-        found = true
-        break
-      }
-      if (draft.trim() && !drafts[n]) {
-        drafts[n] = draft
-        found = true
-      }
+  for (const n of left.items.keys()) {
+    for (const { kept, matched } of sources.toReversed()) {
+      const m = matched[n]
+      if (m === null || m === undefined) continue
+      if (kept.sent) break
+      const answer = kept.answers[m]
+      const draft = kept.drafts?.[m] ?? ''
+      if (answer) answers[n] = answer
+      else if (answer !== SKIPPED && draft.trim()) drafts[n] = draft
+      found ||= Boolean(answers[n] || drafts[n])
+      break
     }
   }
   return found ? { answers, drafts } : null

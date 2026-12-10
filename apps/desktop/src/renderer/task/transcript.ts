@@ -17,7 +17,7 @@ import {
 } from '@vecdo/protocol'
 import type { Member } from '../shell/lead.ts'
 import type { FamilyLine } from './family.ts'
-import { agentLeft, type CardLeft, type CardSource } from './left.ts'
+import { agentLeft, asksAll, type CardLeft, type CardSource, type Carried } from './left.ts'
 
 // What the chat of a task shows, from its stored events. No React here, so that tests can check it.
 
@@ -80,7 +80,7 @@ export type Block =
    * What the agent said. It grows while the agent writes. `card`: the card under the answer that shows what its status
    * leaves to the user, with whether that card is `open` or the Decider took them on, when the points go there.
    */
-  | { type: 'text'; key: string; text: string; card?: { id: string; apart: boolean } }
+  | { type: 'text'; key: string; text: string; card?: { id: string; apart: boolean; replyId?: string } }
   /** Message / Activity: what the agent did between two things it said, with the checks and the review. */
   | { type: 'activity'; key: string; tools: ToolStep[]; checks: CheckStep[]; review: ReviewStep | null }
   /** A question or a permission that is answered, with the answer of the user or of the Decider. */
@@ -371,7 +371,15 @@ export function transcript(events: ChatEvent[]): Block[] {
     block.open = reply === undefined
     const until = reply === undefined ? after : after.slice(0, after.indexOf(reply))
     const later = until.find(endOfTurn)
-    if (later) {
+    // The agent's points go to the Decider's card after them. A card of the Decider gives way only to one that asks
+    // every thing of it again; a note that asks the user to act never does.
+    const again =
+      later !== undefined &&
+      endOfTurn(block) &&
+      block.left !== null &&
+      later.left !== null &&
+      asksAll(block.left, later.left)
+    if (later && (block.source === 'agent' || again)) {
       later.carry = [
         ...(later.carry ?? []),
         ...(block.carry ?? []),
@@ -386,9 +394,33 @@ export function transcript(events: ChatEvent[]): Block[] {
     if (block.source !== 'agent') continue
     // Its points stay out of the report while its card shows them, or the Decider's card took them on.
     const report = blocks.slice(0, n).findLast((other) => other.type === 'text' && other.card?.id === block.id)
-    if (report?.type === 'text' && report.card) report.card = { id: block.id, apart: block.open || later !== undefined }
+    if (report?.type === 'text' && report.card) {
+      report.card = {
+        ...{ id: block.id, apart: block.open || later !== undefined },
+        ...(block.replyId ? { replyId: block.replyId } : {}),
+      }
+    }
   }
+  // The same list of cards each time, so that the memo of a card holds while the chat is drawn again and again.
+  for (const block of blocks) if (block.type === 'left' && block.carry) block.carry = steadyCarry(block.id, block.carry)
   return blocks
+}
+
+/** The cards that each card took on, by its id, as they were drawn last. */
+const carried = new Map<string, Carried[]>()
+
+/** The list of cards that a card took on, the one from before while it is the same. */
+function steadyCarry(id: string, list: Carried[]): Carried[] {
+  const before = carried.get(id)
+  if (
+    before?.length === list.length &&
+    before.every((card, n) => card.id === list[n]?.id && card.left === list[n]?.left)
+  )
+    return before
+  // The newest few hundred are enough for the chats that are open.
+  if (!before && carried.size >= 500) carried.delete(carried.keys().next().value ?? '')
+  carried.set(id, list)
+  return list
 }
 
 /** The agent's points of each finished answer, once: the same object while the chat is drawn again and again. */

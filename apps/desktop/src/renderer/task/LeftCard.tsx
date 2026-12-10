@@ -1,5 +1,5 @@
 import { LEFT_TITLE, OLD_LEFT } from '@vecdo/protocol'
-import { type KeyboardEvent, memo, type ReactNode, useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { type KeyboardEvent, memo, type ReactNode, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import iconArrowUp from '../assets/icon-arrow-up.svg'
 import iconDecider from '../assets/icon-decider.svg'
 import iconDone from '../assets/icon-done-12.svg'
@@ -29,6 +29,7 @@ import {
   quietWords,
   SKIPPED,
   skippedCount,
+  withActions,
 } from './left.ts'
 import { keep, keptOf, sent, startSending, useKept } from './left-answers.ts'
 import { Linked } from './Markdown.tsx'
@@ -190,8 +191,16 @@ function Things({
   onAnswerQuestion?: ((decisionId: string, answer: string) => Promise<void>) | undefined
   onSignIn?: ((server: string) => Promise<void>) | undefined
 }) {
-  const kept = useKept(id)
-  const { items, decisionId } = left
+  const { decisionId } = left
+  // A point of the agent that the Decider left to the user keeps its link and its sign-in.
+  const items = useMemo(() => withActions(left.items, carry), [left.items, carry])
+  // Answers given in the cards that this one took on, like the agent's points or what the Decider left before, worked
+  // out before it is first drawn, so that the words begun there are in their field at once.
+  const [carried] = useState(() =>
+    !decisionId && open && keptOf(id) === null && carry.length > 0 ? carriedAnswers(left, carry, keptOf) : null,
+  )
+  const stored = useKept(id)
+  const kept = stored ?? (carried ? { ...carried, message: null, sent: false, at: 0 } : null)
   const count = items.length
   const optional = source === 'agent'
   const answers: Answers = decisionId ? [answered] : (kept?.answers ?? [])
@@ -202,7 +211,20 @@ function Things({
   const [shown, setShown] = useState(false)
   const [problem, setProblem] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
+  /** The things whose sign-in is open in the browser now, and why one did not work, by their places. */
+  const [signing, setSigning] = useState<number[]>([])
+  const [signProblems, setSignProblems] = useState<Record<number, string>>({})
   const card = useRef<HTMLElement>(null)
+  /** What a sign-in that ends later needs to know then: that the card is there, still asks, and which thing it shows. */
+  const alive = useRef(true)
+  useEffect(
+    () => () => {
+      alive.current = false
+    },
+    [],
+  )
+  const asking = useRef(false)
+  const shownNow = useRef(0)
   /** The card had the focus when it went quiet, which then goes to its Show. */
   const hadFocus = useRef(false)
 
@@ -229,14 +251,10 @@ function Things({
       setBusy(false)
     }
   }
-  // Answers given in the cards that this one took on, like the agent's points or what the Decider left before.
+  // What it took on is kept as its own, once, before the card is first seen.
   // biome-ignore lint/correctness/useExhaustiveDependencies: once, before the card is first seen
   useLayoutEffect(() => {
-    if (decisionId || !open || keptOf(id) !== null || carry.length === 0) return
-    const taken = carriedAnswers(left, carry, keptOf)
-    if (!taken) return
-    keep(id, taken)
-    setAt(nextOpen(taken.answers, count, -1) ?? 0)
+    if (carried && keptOf(id) === null) keep(id, carried)
   }, [])
   // Every thing has its answer and they were on their way, but the app was closed before it heard back: they go again
   // now, with the same id, which the engine keeps once. Never after a problem it heard of: then a click sends them.
@@ -248,6 +266,8 @@ function Things({
   }, [])
 
   const item = items[at] ?? items[0]
+  asking.current = open && !wentOut
+  shownNow.current = at
   if (!item) return null
   // The agent's points that were not answered here stay in its report, like in older chats: no card for them.
   if (optional && !open && !wentOut) return null
@@ -260,7 +280,7 @@ function Things({
       <Quiet
         left={left}
         answers={given}
-        words={quietWords(count, answeredCount(given, count), answer, { skipped, dropped, again })}
+        words={quietWords(count, answeredCount(given, count), answer, { skipped, dropped, again: again && !wentOut })}
         shown={shown}
         focus={hadFocus.current}
         onShow={() => setShown(!shown)}
@@ -276,7 +296,8 @@ function Things({
       const element = card.current
       if (element && !element.contains(document.activeElement)) element.focus({ preventScroll: true })
     })
-  const choose = (answer: string) => {
+  /** Answers a thing by its place: the one shown, or one whose sign-in ended while another was shown. */
+  const answerAt = (place: number, answer: string) => {
     setProblem(null)
     hadFocus.current = card.current?.contains(document.activeElement) ?? false
     if (decisionId) {
@@ -288,17 +309,42 @@ function Things({
     }
     // From the store, which a second click in the same moment already sees.
     const before = keptOf(id)
-    const all = Array.from({ length: count }, (_, n) => (n === at ? answer : (before?.answers[n] ?? null)))
+    const all = Array.from({ length: count }, (_, n) => (n === place ? answer : (before?.answers[n] ?? null)))
     const drafts = [...(before?.drafts ?? [])]
-    drafts[at] = ''
+    drafts[place] = ''
     keep(id, { answers: all, drafts })
+    if (place !== shownNow.current) return void (nextOpen(all, count, place) === null && send(all))
     setChanging(null)
-    const next = nextOpen(all, count, at)
+    const next = nextOpen(all, count, place)
     if (next === null) void send(all)
     else {
       setAt(next)
       if (hadFocus.current) keepFocus()
     }
+  }
+  const choose = (answer: string) => answerAt(at, answer)
+  /**
+   * Signs the login of the task in to a server that a thing asks for. It is the card's, not its buttons': going to
+   * another thing meanwhile keeps it, and when it ends the thing it was for is answered, only while the card still asks
+   * and nobody answered it otherwise.
+   */
+  const signInFor = (place: number, server: string) => {
+    if (!onSignIn || signing.includes(place)) return
+    setSigning((now) => [...now, place])
+    setSignProblems(({ [place]: _, ...rest }) => rest)
+    const done = () => setSigning((now) => now.filter((other) => other !== place))
+    onSignIn(server).then(
+      () => {
+        if (!alive.current) return
+        done()
+        if (asking.current && isOpen(keptOf(id)?.answers ?? [], place)) answerAt(place, `Signed in to ${server}`)
+      },
+      (error: unknown) => {
+        if (!alive.current) return
+        done()
+        setSignProblems((now) => ({ ...now, [place]: messageOf(error) }))
+      },
+    )
   }
   const draft = (words: string) => {
     const drafts = [...(keptOf(id)?.drafts ?? [])]
@@ -383,7 +429,12 @@ function Things({
         </p>
       ) : (
         <>
-          <Actions key={`actions-${at}`} item={item} onSignIn={onSignIn} onSignedIn={choose} />
+          <Actions
+            item={item}
+            signing={signing.includes(at)}
+            problem={signProblems[at] ?? null}
+            onSignIn={onSignIn ? (server) => signInFor(at, server) : null}
+          />
           <Choices
             key={at}
             item={item}
@@ -448,40 +499,19 @@ function Elsewhere({ item }: { item: CardItem }) {
  */
 function Actions({
   item,
+  signing,
+  problem,
   onSignIn,
-  onSignedIn,
 }: {
   item: CardItem
-  onSignIn?: ((server: string) => Promise<void>) | undefined
-  onSignedIn: (answer: string) => void
+  /** Its sign-in is open in the browser now. */
+  signing: boolean
+  /** Why its sign-in did not work. */
+  problem: string | null
+  onSignIn: ((server: string) => void) | null
 }) {
-  const [signing, setSigning] = useState(false)
-  const [problem, setProblem] = useState<string | null>(null)
-  // A sign-in can take minutes in the browser: when the card has closed meanwhile, it answers nothing.
-  const shown = useRef(true)
-  useEffect(
-    () => () => {
-      shown.current = false
-    },
-    [],
-  )
   const { url, signIn } = item
   if (!url && !(signIn && onSignIn)) return null
-  const signInNow = (server: string) => {
-    if (!onSignIn) return
-    setSigning(true)
-    setProblem(null)
-    onSignIn(server).then(
-      () => {
-        if (shown.current) onSignedIn(`Signed in to ${server}`)
-      },
-      (error: unknown) => {
-        if (!shown.current) return
-        setSigning(false)
-        setProblem(messageOf(error))
-      },
-    )
-  }
   return (
     <div className={styles.actions}>
       {url && (
@@ -495,7 +525,7 @@ function Actions({
         </button>
       )}
       {signIn && onSignIn && (
-        <button type="button" className={styles.action} disabled={signing} onClick={() => signInNow(signIn)}>
+        <button type="button" className={styles.action} disabled={signing} onClick={() => onSignIn(signIn)}>
           {signing ? `Signing in to ${signIn}…` : `Sign in to ${signIn}`}
         </button>
       )}

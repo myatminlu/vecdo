@@ -204,6 +204,7 @@ export function Conversation({
                     text={block.text}
                     card={block.card.id}
                     apart={block.card.apart}
+                    replyId={block.card.replyId ?? null}
                     onRun={onRun}
                     onReply={onReply}
                     links={links}
@@ -704,6 +705,7 @@ function Report({
   text,
   card,
   apart,
+  replyId,
   onRun,
   onReply,
   links,
@@ -711,14 +713,16 @@ function Report({
   text: string
   card: string
   apart: boolean
+  /** The message that closed its card, which is the card's own when its answers went. */
+  replyId: string | null
   onRun?: ((command: string) => void) | undefined
   onReply?: ((point: string) => void) | undefined
   links: ChatLinks | null
 }) {
   const kept = useKept(card)
-  return (
-    <Markdown text={text} onRun={onRun} onReply={onReply} links={links} decideApart={apart || kept?.sent === true} />
-  )
+  // Like its card: the answers went when they were sent, also when the app did not hear back but their message came.
+  const went = kept?.sent === true || (replyId !== null && kept?.message === replyId)
+  return <Markdown text={text} onRun={onRun} onReply={onReply} links={links} decideApart={apart || went} />
 }
 
 /**

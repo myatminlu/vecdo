@@ -817,3 +817,53 @@ test('a question waits until it is answered, also when the user writes something
   ).flatMap((block) => (block.type === 'left' ? [block.open] : []))
   expect(open).toEqual([true])
 })
+
+test('a card of the Decider gives way only to one that asks every thing of it, and a note that asks to act never', () => {
+  const thing = (what: string): LeftToYou['items'][number] => ({
+    ...{ what, why: 'yours.', leaning: null, reason: '', sure: null, options: [], point: null },
+  })
+  const card = (...things: string[]): LeftToYou => ({
+    items: things.map(thing),
+    next: 'The agent goes on now with what the Decider answered, and takes your answers in when they come.',
+    decisionId: null,
+  })
+  const round = (n: number, left: LeftToYou, more: TurnEvent[] = []): TurnEvent[] => [
+    { type: 'turn.started', accountId: work, model: 'm1', text: `Round ${n}`, ...(n > 1 ? { byDecider: true } : {}) },
+    ...more,
+    { type: 'turn.finished' },
+    { type: 'notice', text: leftText(left), left },
+  ]
+  const cards = (blocks: Block[]) => blocks.flatMap((block) => (block.type === 'left' ? [block] : []))
+  // The next card asks only of the colour: the one of GitHub Pro still asks, so that nothing is left without a card.
+  const other = cards(transcript(events(...round(1, card('Buy GitHub Pro?')), ...round(2, card('Which colour?')))))
+  expect(other.map(({ open, again }) => [open, again ?? false])).toEqual([
+    [true, false],
+    [true, false],
+  ])
+  // Asked of all of it again, and of more: it gives way, and its answers come along.
+  const all = cards(
+    transcript(
+      events(
+        ...round(1, card('Buy GitHub Pro?', 'Which colour?')),
+        ...round(2, card('Which colour?', 'Buy GitHub Pro?', 'Size?')),
+      ),
+    ),
+  )
+  expect(all.map(({ open, again }) => [open, again ?? false])).toEqual([
+    [false, true],
+    [true, false],
+  ])
+  // "The memory is full" asks the user to act: what the Decider leaves after it at the end of the turn never closes it.
+  const full: TurnEvent = { type: 'notice', text: 'The memory of this project is full.', needsYou: true }
+  const notes = cards(
+    transcript(events(...round(1, card('Buy GitHub Pro?'), [full]), ...round(2, card('Buy GitHub Pro?')))),
+  )
+  expect(notes.map(({ left, open, again }) => [left === null, open, again ?? false])).toEqual([
+    [true, true, false],
+    [false, false, true],
+    [false, true, false],
+  ])
+  // Drawn again and again, a card keeps the same list of the cards it took on, so that its memo holds.
+  const twice = events(...round(1, card('Buy GitHub Pro?')), ...round(2, card('Buy GitHub Pro?')))
+  expect(cards(transcript(twice))[1]?.carry).toBe(cards(transcript(twice))[1]?.carry)
+})
