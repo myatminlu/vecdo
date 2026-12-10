@@ -1,8 +1,18 @@
 import { execFile } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
-import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, statSync, writeFileSync } from 'node:fs'
+import {
+  existsSync,
+  lstatSync,
+  mkdirSync,
+  readdirSync,
+  readFileSync,
+  realpathSync,
+  statSync,
+  writeFileSync,
+} from 'node:fs'
 import { homedir, tmpdir } from 'node:os'
-import { basename, dirname, join, sep } from 'node:path'
+import { basename, dirname, join, relative, resolve, sep } from 'node:path'
+import { readItself, wayIsClear } from './own-files.ts'
 import { isInside, realPath } from './platform.ts'
 
 /**
@@ -136,12 +146,10 @@ export function keepClosed(...folders: string[]): void {
  * Their names and sizes stay visible, so that a path through them still resolves.
  */
 function privateFolders(open: string[]): string {
-  const folders = [...PRIVATE]
-  const own = open.filter((path) => folders.some((folder) => isInside(folder, path) || isInside(real(folder), path)))
-  const paths = (list: string[]) =>
-    [...new Set(list.flatMap((path) => [path, real(path)]))]
-      .map((path) => `(subpath ${JSON.stringify(path)})`)
-      .join(' ')
+  const folders = [...new Set([...PRIVATE].flatMap((folder) => [folder, real(folder)]))]
+  // As the guard found them, never through a link again.
+  const own = open.filter((path) => folders.some((folder) => isInside(folder, path)))
+  const paths = (list: string[]) => list.map((path) => `(subpath ${JSON.stringify(path)})`).join(' ')
   return [
     ...(folders.length > 0 ? [`(deny file-read-data ${paths(folders)})`] : []),
     ...(folders.length > 0 && own.length > 0 ? [`(allow file-read-data ${paths(own)})`] : []),
@@ -226,11 +234,16 @@ function closedEngines(): string {
  */
 export const macGuard: Guard = (command, writable, more = [], readable = []) => {
   const home = homedir()
-  const open = [...writable, tmpdir(), '/tmp', '/var/tmp', '/dev', ...CACHES.map((cache) => join(home, cache))]
+  // As the system finds them, but never through a link that something in the guard put there (`asFound`). A cache that
+  // is a link is not opened: something in the guard may have made it where none was. The temporary folders are the
+  // system's.
+  const caches = CACHES.map((cache) => join(home, cache))
+  const opened = [...writable.flatMap((path) => asFound(path)), ...caches.flatMap((path) => asFound(path, false))]
+  const open = [...opened, ...[tmpdir(), '/tmp', '/var/tmp', '/dev'].map(real)]
   const closed = [
     ...AUTORUN.map((path) => join(home, path)),
     ...SYSTEM_AUTORUN,
-    ...writable.flatMap(gitSettings),
+    ...opened.flatMap(gitSettings),
     ...CLOSED,
     ...more,
   ]
@@ -239,10 +252,12 @@ export const macGuard: Guard = (command, writable, more = [], readable = []) => 
     '(allow default)',
     '(deny file-write-data file-write-unlink (subpath "/"))',
     // The operations have to be named again. "file-write*" would not win against the line above.
-    `(allow file-write-data file-write-unlink ${open.map(real).map(filter).join(' ')})`,
+    `(allow file-write-data file-write-unlink ${open.map(filter).join(' ')})`,
     // The data folder of the engine, but its own folders there: after the open folders, so that it wins also when the
     // data folder is in one, like /tmp.
-    closedData(writable),
+    closedData(opened),
+    // The open folders themselves stay where they are, after the lines that open them.
+    pinned(open),
     // Last, so that it wins in the open folders too.
     `(deny file-write-data file-write-unlink file-write-create file-write-mode ${closed.map(real).map(filter).join(' ')})`,
     // Docker and the like: only the engine starts a container, for the CI of a project, with no folder of this computer.
@@ -251,9 +266,71 @@ export const macGuard: Guard = (command, writable, more = [], readable = []) => 
     unreadable(),
     // The logins of the other accounts and the keys of other turns: last, so that the folder of the agent's own account
     // and the key of its own turn stay open.
-    privateFolders([...open, ...readable].map(real)),
+    privateFolders([...open, ...readable.flatMap(fileAsFound)]),
   ].join('\n')
   return ['/usr/bin/sandbox-exec', '-p', profile, ...command]
+}
+
+/**
+ * A folder that the guard opens, as the system finds it. Something in the guard may have moved an open folder away in
+ * an earlier turn, and put a link or another folder in its place, or have made a missing one as a link: then the next
+ * guard would open what that leads to, like the data folder of the engine, and so would the engine when it runs git
+ * there (the reviews of 2026-12-10). So in a data folder of the engine, only the links of the data folder itself are
+ * resolved, and a folder with a link or a file on the way stays closed. Elsewhere, where the user may keep a folder
+ * as a link, like the settings of a CLI with their other settings, it is never a data folder, one above it or in it,
+ * and without `links` never a link either.
+ */
+function asFound(path: string, links = true): string[] {
+  const star = path.indexOf('*')
+  const fixed = star === -1 ? path : dirname(path.slice(0, star + 1))
+  const data = dataFolderOf(fixed)
+  let found: string | null
+  if (data !== null) {
+    found = wayIsClear(fixed, data) ? join(real(data), relative(data, path)) : null
+  } else {
+    const kind = lstatSync(fixed, { throwIfNoEntry: false })
+    found = kind?.isSymbolicLink() && !links ? null : real(path)
+    const reached = found === null ? '' : star === -1 ? found : dirname(found.slice(0, found.indexOf('*') + 1))
+    if (
+      found !== null &&
+      [...DATA].map(real).some((folder) => isInside(folder, reached) || isInside(reached, folder))
+    ) {
+      found = null
+    }
+  }
+  if (found === null) console.error(`${path} is not where it should be, so the guard keeps it closed`)
+  return found === null ? [] : [found]
+}
+
+/**
+ * A file in a private folder that a command may read, like the key of its own turn, as the system finds it: only a file
+ * itself, and in a data folder with no link on the way from there (`asFound`). Through a link that something put there,
+ * the guard would let read what it leads to, like the login of another account.
+ */
+function fileAsFound(path: string): string[] {
+  const data = dataFolderOf(path)
+  const isFile = lstatSync(path, { throwIfNoEntry: false })?.isFile() ?? false
+  let found: string | null = null
+  if (isFile && data === null) found = real(path)
+  if (isFile && data !== null && wayIsClear(dirname(path), data)) found = join(real(data), relative(data, path))
+  if (found === null) console.error(`${path} is not where it should be, so the guard keeps it closed`)
+  return found === null ? [] : [found]
+}
+
+/**
+ * The rule of a profile that keeps the open folders where they are: nothing in the guard may move one away, or put a
+ * link or another folder in its place, nor so the admin folders of the worktrees in an open git folder, which say where
+ * git finds the settings of a worktree (the reviews of 2026-12-10). What is in them stays open. Only those that are
+ * there, so that a tool can still make its cache the first time: one made as a link is never opened (`asFound`). Not
+ * those of a pattern either, like the temporary folders of pnpm, which come and go.
+ */
+function pinned(open: string[]): string {
+  const folders = open.filter((path) => !path.includes('*') && lstatSync(path, { throwIfNoEntry: false }))
+  const gits = [...new Set(folders.flatMap(gitFolderOf).flatMap((path) => [path, real(path)]))]
+  const worktrees = gits.map((git) => join(git, 'worktrees'))
+  const entries = [...new Set([...folders, ...gits, ...worktrees])].map((path) => `(literal ${JSON.stringify(path)})`)
+  const admins = worktrees.map((path) => `(regex ${JSON.stringify(`^${escaped(path)}/[^/]+$`)})`)
+  return `(deny file-write-unlink file-write-create ${[...entries, ...admins].join(' ')})`
 }
 
 /**
@@ -262,11 +339,8 @@ export const macGuard: Guard = (command, writable, more = [], readable = []) => 
  */
 function gitSettings(folder: string): string[] {
   const dotGit = join(folder, '.git')
-  const kind = statSync(dotGit, { throwIfNoEntry: false })
-  if (kind?.isFile()) return [dotGit]
-  // A repository, or a git folder itself, like the one with the commits of a worktree.
-  const isGit = (path: string) => existsSync(join(path, 'HEAD')) && existsSync(join(path, 'objects'))
-  const root = kind?.isDirectory() ? dotGit : isGit(folder) ? folder : null
+  if (statSync(dotGit, { throwIfNoEntry: false })?.isFile()) return [dotGit]
+  const [root] = gitFolderOf(folder)
   if (!root) return []
   const modules = join(root, 'modules')
   return [
@@ -282,6 +356,16 @@ function gitSettings(folder: string): string[] {
   ]
 }
 
+/** The git folder of a repository, or of a git folder itself, like the one with the commits of a worktree. */
+function gitFolderOf(folder: string): string[] {
+  const dotGit = join(folder, '.git')
+  if (statSync(dotGit, { throwIfNoEntry: false })?.isDirectory()) return [dotGit]
+  return existsSync(join(folder, 'HEAD')) && existsSync(join(folder, 'objects')) ? [folder] : []
+}
+
+/** `text` for a regular expression of a profile, which finds it as it is. */
+const escaped = (text: string) => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+
 /** The path as the system sees it: links are resolved in the part that exists. */
 function real(path: string): string {
   const star = path.indexOf('*')
@@ -293,10 +377,7 @@ function real(path: string): string {
 /** A path for the sandbox, with `*` as in `Guard`. A string, not a #"…" literal, because names may have quotes. */
 function filter(path: string): string {
   if (!path.includes('*')) return `(subpath ${JSON.stringify(path)})`
-  const pattern = path
-    .split('*')
-    .map((part) => part.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'))
-    .join('[^/]*')
+  const pattern = path.split('*').map(escaped).join('[^/]*')
   return `(regex ${JSON.stringify(`^${pattern}`)})`
 }
 
@@ -429,18 +510,60 @@ export function keepData(...folders: string[]): void {
   for (const folder of folders) DATA.add(folder)
 }
 
-/** The rules of a macOS profile for the data folders: closed for writing, but the folders of `writable` in them. */
-function closedData(writable: string[]): string {
+/**
+ * The rules of a macOS profile for the data folders: closed for writing, but the folders of `opened` in them, as
+ * `asFound` found them.
+ */
+function closedData(opened: string[]): string {
   if (DATA.size === 0) return ''
   const data = [...new Set([...DATA].flatMap((folder) => [folder, real(folder)]))]
-  const inside = writable.filter((path) =>
-    data.some((folder) => isInside(folder, path) || isInside(folder, real(path))),
-  )
+  const inside = opened.filter((path) => data.some((folder) => isInside(folder, path)))
   const above = new Set<string>()
   for (const folder of data) for (let up = dirname(folder); up !== dirname(up); up = dirname(up)) above.add(up)
+  // The operations that the open folders allow have to be named: "file-write*" alone would not win against them, so in
+  // a data folder in /tmp a command could change engine.json or move it into its own folder, where it reads it.
+  const operations = 'file-write* file-write-data file-write-unlink file-write-create file-write-mode'
   return [
-    `(deny file-write* ${data.map((folder) => `(subpath ${JSON.stringify(folder)})`).join(' ')})`,
-    ...(inside.length > 0 ? [`(allow file-write* ${inside.map(real).map(filter).join(' ')})`] : []),
+    `(deny ${operations} ${data.map((folder) => `(subpath ${JSON.stringify(folder)})`).join(' ')})`,
+    ...(inside.length > 0 ? [`(allow ${operations} ${inside.map(filter).join(' ')})`] : []),
     `(deny file-write-unlink ${[...data, ...above].map((folder) => `(literal ${JSON.stringify(folder)})`).join(' ')})`,
   ].join('\n')
+}
+
+/** The data folder that `path` is in, in the form in which `path` names it, `null` when it is in none. */
+function dataFolderOf(path: string): string | null {
+  for (const folder of DATA) for (const form of new Set([folder, real(folder)])) if (isInside(form, path)) return form
+  return null
+}
+
+/**
+ * The start of a git command that the engine runs itself, outside the guard, in `cwd`: UNGUARDED_GIT, and in a data
+ * folder of the engine only in a folder of its own, with no link on the way, nor in the place of the admin folder of a
+ * worktree. Through a link that something in the guard put there, git would take the settings of a repository of the
+ * agent, like a filter, and start its program outside the guard (the reviews of 2026-12-10).
+ */
+export function unguardedGit(cwd: string): string[] {
+  const data = dataFolderOf(cwd)
+  if (data !== null && (!wayIsClear(cwd, data) || !adminIsOwn(cwd))) {
+    throw new Error(`${cwd} is not where it should be, so Vecdo does not run git there`)
+  }
+  return [...UNGUARDED_GIT, '-C', cwd]
+}
+
+/** Whether the .git of `folder`, when it is a file that names the admin folder of a worktree, and that folder are no links. */
+function adminIsOwn(folder: string): boolean {
+  const dotGit = join(folder, '.git')
+  const kind = lstatSync(dotGit, { throwIfNoEntry: false })
+  if (!kind || kind.isDirectory()) return true // no git, or a repository itself
+  const text = readItself(dotGit, { limit: 64 * 1024 })
+  if (!text) return false // a link
+  const admin = resolve(
+    folder,
+    text
+      .toString('utf8')
+      .replace(/^gitdir: /, '')
+      .trim(),
+  )
+  const found = lstatSync(admin, { throwIfNoEntry: false })
+  return !found || found.isDirectory() // git says itself when it is gone
 }

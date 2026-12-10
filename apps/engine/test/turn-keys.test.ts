@@ -13,7 +13,7 @@ import { join } from 'node:path'
 import { expect, onTestFinished, test } from 'vitest'
 import { echoAdapter } from '../src/adapters/echo.ts'
 import { startEngine } from '../src/engine.ts'
-import { keepClosed, keepPrivate, macGuard } from '../src/guard.ts'
+import { keepClosed, keepData, keepPrivate, macGuard } from '../src/guard.ts'
 import { fingerprintOf, sealKeyFile } from '../src/secrets.ts'
 import { memorySecrets, temporaryFolder } from './helpers.ts'
 
@@ -53,6 +53,24 @@ test.runIf(process.platform === 'darwin')(
     }
     expect(readdirSync(folder).sort()).toEqual(['other', 'own'])
     expect(readFileSync(own, 'utf8')).toBe('vecdo-turn-own')
+  },
+)
+
+test.runIf(process.platform === 'darwin')(
+  'the guard never lets a turn read its key through a link in the place of the folder of the turn keys',
+  async () => {
+    const data = join(temporaryFolder(), 'data')
+    const other = join(data, 'accounts', 'other')
+    mkdirSync(other, { recursive: true, mode: 0o700 })
+    writeFileSync(join(other, 'key'), 'vecdo-login-other', { mode: 0o600 })
+    keepData(data) // as the engine does when it starts
+    keepPrivate(join(data, 'accounts'), join(data, 'turn-keys'))
+    // Something in an older guard put a link there, to the folder of another account.
+    symlinkSync(other, join(data, 'turn-keys'))
+    const key = join(data, 'turn-keys', 'key')
+    const read = await inGuard(`cat '${key}'`, [key])
+    expect(read.ok).toBe(false)
+    expect(read.out).not.toContain('vecdo-login-other')
   },
 )
 

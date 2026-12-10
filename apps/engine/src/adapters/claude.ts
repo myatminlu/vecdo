@@ -1,8 +1,9 @@
 import { createHash, randomUUID } from 'node:crypto'
 import {
   closeSync,
-  copyFileSync,
+  constants,
   existsSync,
+  fstatSync,
   globSync,
   lstatSync,
   mkdirSync,
@@ -44,6 +45,7 @@ import type { Guard } from '../guard.ts'
 import { HUB_NAME, toolTitle } from '../hub.ts'
 import { BACKGROUND } from '../instructions.ts'
 import type { KeyApi } from '../key-proxy.ts'
+import { copyOwn, makeOwnFolder } from '../own-files.ts'
 import { inPowerShell, linkFolder, linkTargetOf, realPath, samePath } from '../platform.ts'
 import type { Json } from '../rpc-process.ts'
 import { withoutWay } from '../shell.ts'
@@ -417,9 +419,16 @@ export class ClaudeAdapter implements AgentAdapter {
   /** Claude finds a conversation below the name of the folder it works in, which is shared by all accounts. */
   adopt(chat: CliChat, cwd: string): void {
     if (!chat.file) throw new Error('This conversation has no file')
-    const shared = join(this.#options.historyDir, 'claude', cwd.replace(/[^a-zA-Z0-9]/g, '-'))
-    mkdirSync(shared, { recursive: true, mode: 0o700 })
-    copyFileSync(chat.file, join(shared, `${chat.sessionId}.jsonl`))
+    const root = this.#options.historyDir
+    const shared = join(root, 'claude', cwd.replace(/[^a-zA-Z0-9]/g, '-'))
+    // Agents may write both folders: only the file itself, never what a link in its place leads to, like the key of the
+    // engine, never into what one leads to, and never waiting for a pipe.
+    mkdirSync(root, { recursive: true, mode: 0o700 })
+    if (!makeOwnFolder(shared, root, { heal: true })) throw new Error(`${shared} could not be made`)
+    const copy = join(shared, `${chat.sessionId}.jsonl`)
+    if (!copyOwn(chat.file, copy, { limit: 1024 * 1024 * 1024, toRoot: root })) {
+      throw new Error('This conversation is no file of its own any more')
+    }
   }
 
   #command(): string[] {
@@ -436,10 +445,11 @@ const TITLE_LENGTH = 100
 /** The folder, the title and whether it belongs to an agent that Claude started, from the start of a conversation. */
 function readStart(file: string): { cwd: string | null; title: string; isSidechain: boolean } {
   const buffer = Buffer.alloc(START_BYTES)
-  const handle = openSync(file, 'r')
+  // Never waiting for a pipe in its place, which an agent of the login may have put there.
+  const handle = openSync(file, constants.O_RDONLY | (constants.O_NONBLOCK ?? 0))
   let length = 0
   try {
-    length = readSync(handle, buffer, 0, START_BYTES, 0)
+    if (fstatSync(handle).isFile()) length = readSync(handle, buffer, 0, START_BYTES, 0)
   } finally {
     closeSync(handle)
   }

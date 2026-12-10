@@ -1,9 +1,10 @@
 import { createHash } from 'node:crypto'
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, statSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, renameSync, rmSync, statSync } from 'node:fs'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import type { Skill, SkillOrigin } from '@vecdo/protocol'
 import type { SkillSource } from './adapter.ts'
+import { readOwn } from './own-files.ts'
 import { linkFolder } from './platform.ts'
 
 /**
@@ -179,7 +180,7 @@ function skillsIn(folder: string, scope: Skill['scope']): Skill[] {
     const file = join(path, 'SKILL.md')
     if (name.startsWith('.') || !existsSync(file)) return []
     try {
-      const about = frontMatter(readFileSync(file, 'utf8'))
+      const about = frontMatter(readOwn(file)) // never through a link, never waiting for a pipe
       return [{ name: about.name || name, description: about.description.slice(0, DESCRIPTION_LENGTH), scope, path }]
     } catch {
       return [] // a link that leads nowhere, or a file that cannot be read

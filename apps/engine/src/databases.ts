@@ -1,7 +1,8 @@
-import { readFileSync, statSync } from 'node:fs'
+import { statSync } from 'node:fs'
 import { hostname } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { withoutSecrets } from './masking.ts'
+import { readItself } from './own-files.ts'
 import { isInside } from './platform.ts'
 import { programOf } from './shell.ts'
 
@@ -292,8 +293,8 @@ function upTo(folder: string, root: string): string[] {
 
 function readSmall(path: string): string | null {
   try {
-    const stat = statSync(path)
-    return stat.isFile() && stat.size < 200_000 ? readFileSync(path, 'utf8') : null
+    // Opened once, so that a pipe put in its place after a look never keeps the engine waiting.
+    return readItself(path, { limit: 200_000, follow: true })?.toString('utf8') ?? null
   } catch {
     return null
   }

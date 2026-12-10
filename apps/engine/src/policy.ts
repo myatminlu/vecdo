@@ -1,4 +1,3 @@
-import { readFileSync, statSync } from 'node:fs'
 import { homedir, tmpdir } from 'node:os'
 import { basename, join, resolve, sep } from 'node:path'
 import type { DecisionCategory } from '@vecdo/protocol'
@@ -12,6 +11,7 @@ import {
   type Where,
   wordsShown,
 } from './databases.ts'
+import { readItself } from './own-files.ts'
 import { isInside as isWithin, realPath } from './platform.ts'
 import { type Call, callsIn, type Dialect, powerShellScript, programOf } from './shell.ts'
 
@@ -276,9 +276,8 @@ function concernsOfPackage(program: string, args: string[], at: Place, depth: nu
 
 function read(file: string | undefined, cwd: string): string | null {
   try {
-    const path = resolve(cwd, file ?? '')
-    const stat = statSync(path)
-    return stat.isFile() && stat.size < 200_000 ? readFileSync(path, 'utf8') : null
+    // Opened once, so that a pipe put in its place after a look never keeps the engine waiting.
+    return readItself(resolve(cwd, file ?? ''), { limit: 200_000, follow: true })?.toString('utf8') ?? null
   } catch {
     return null
   }

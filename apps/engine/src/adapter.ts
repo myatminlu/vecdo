@@ -1,3 +1,5 @@
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import type { Account, AccountInfo, AgentEvent, Decision, Effort } from '@vecdo/protocol'
 import type { Guard } from './guard.ts'
 import type { KeyApi } from './key-proxy.ts'
@@ -216,7 +218,20 @@ export interface AgentAdapter {
   login(account: Account): Promise<void>
 }
 
-/** The data guard for a turn: none for an agent of a project with Full access, but always for one that only looks. */
+/**
+ * The data guard for a turn: none for an agent of a project with Full access, but always for one that only looks. One
+ * that only looks, like a reviewer, cannot make new files in the workspace, which the guard keeps closed, so on macOS
+ * the caches that its tools make by themselves, like those of Python and pytest, go to the temporary folder instead.
+ */
 export function guardFor(guard: Guard, input: Pick<TurnInput, 'unguarded' | 'readOnly'>): Guard {
+  if (input.readOnly && process.platform === 'darwin') {
+    return (command, ...rest) => guard(['/usr/bin/env', ...lookingEnv(), ...command], ...rest)
+  }
   return input.unguarded && !input.readOnly ? (command) => command : guard
+}
+
+/** Where the tools of an agent that only looks keep their caches: not in the workspace. */
+function lookingEnv(): string[] {
+  const pytest = `${process.env.PYTEST_ADDOPTS ?? ''} -p no:cacheprovider`.trim()
+  return [`PYTHONPYCACHEPREFIX=${join(tmpdir(), 'vecdo-pycache')}`, `PYTEST_ADDOPTS=${pytest}`]
 }
