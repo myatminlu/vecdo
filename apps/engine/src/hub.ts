@@ -78,10 +78,14 @@ const ADD_SKILL_TOOL: Tool = {
   annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: false },
 }
 
-/** What the runner does for a sign-in from a task: the CLI that works connects again, or the task goes on later. */
+/**
+ * What the runner does for a sign-in from a task: the CLI that works connects again, or the task goes on later. And it
+ * says in the chat what went wrong.
+ */
 interface Running {
   reconnect(turnId: string, server: string): Promise<boolean>
   goOnAfter(turnId: string, text: string): void
+  notice(turnId: string, text: string): void
 }
 
 /** The tool of a run of an automation that found nothing to do this time. */
@@ -359,10 +363,20 @@ export class Hub {
         `The user does not sign in to ${server.name} now.${said} Go on without it, and say in your final answer what needs it.`,
       )
     }
-    const signedIn = await this.#servers.signInLogin(server.name, account.id).catch((error: unknown) => {
+    const result = await this.#servers.signInLogin(server.name, account.id).catch((error: unknown) => {
       throw new Error(`The sign-in did not start: ${error instanceof Error ? error.message : String(error)}`)
     })
-    if (!signedIn)
+    if (result.error) {
+      // In the chat, in the words of the CLI, and not only in what the agent makes of it.
+      this.#running?.notice(
+        turn.id,
+        `${account.label} could not sign in to ${server.name}. ${cli} said: ${result.error}`,
+      )
+      return failure(
+        `${account.label} could not sign in to ${server.name}. ${cli} said: ${result.error}. Tell the user so in plain words; it is in the chat as well. Go on without it, and say in your final answer what needs it.`,
+      )
+    }
+    if (!result.signedIn)
       return failure(
         `${account.label} did not sign in to ${server.name}: the user closed the page or skipped it. Go on without it, and say in your final answer what needs it.`,
       )

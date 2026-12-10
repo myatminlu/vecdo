@@ -15,7 +15,7 @@ import {
 } from '@vecdo/protocol'
 import { expect, onTestFinished, test, vi } from 'vitest'
 import { AntigravityAdapter, AntigravityParser } from '../src/adapters/antigravity.ts'
-import { ClaudeAdapter, claudeInfo, claudeParser } from '../src/adapters/claude.ts'
+import { ClaudeAdapter, claudeInfo, claudeParser, KEYCHAIN_CLOSED } from '../src/adapters/claude.ts'
 import { CodexAdapter, codexParser } from '../src/adapters/codex.ts'
 import { echoAdapter } from '../src/adapters/echo.ts'
 import { startEngine } from '../src/engine.ts'
@@ -31,6 +31,7 @@ import {
   temporaryFolder,
   textOf,
 } from './helpers.ts'
+import { browser } from './notes-server.ts'
 
 const fake = (name: string) => [process.execPath, fileURLToPath(new URL(`fakes/${name}.mjs`, import.meta.url))]
 
@@ -48,7 +49,13 @@ async function setup() {
   mkdirSync(join(userSkills, 'review'), { recursive: true })
   writeFileSync(join(userSkills, 'review/SKILL.md'), '---\nname: review\ndescription: Reviews.\n---\n')
   // The MCP server runs without the data guard here, because it only exists on macOS. The agents have their own above.
-  const options = { userSkills, secrets: memorySecrets(), guard: (command: string[]) => command }
+  // The pages of sign-ins are followed like a browser would, never opened in the one of this computer.
+  const opened: string[] = []
+  const openBrowser = async (url: string) => {
+    opened.push(url)
+    await browser(url)
+  }
+  const options = { userSkills, secrets: memorySecrets(), guard: (command: string[]) => command, openBrowser }
   const engine = await startEngine(
     join(folder, 'data'),
     {
@@ -82,7 +89,7 @@ async function setup() {
     await ended(events, ++turns)
     return { id, events: events.slice(from), text: textOf(events.slice(from)), end: events.at(-1)?.event }
   }
-  return { folder, guard, client, account, chat, workspace, project, events, say }
+  return { folder, guard, client, account, chat, workspace, project, events, say, opened }
 }
 
 test.each([
@@ -328,7 +335,7 @@ test('claude: a login that cannot be renewed in the data guard is renewed outsid
   expect(events.at(-1)?.event).toEqual({ type: 'turn.finished' })
   expect(events.find(({ event }) => event.type === 'notice')?.event).toEqual({
     type: 'notice',
-    text: 'The login of one had to be renewed. The agent goes on.',
+    text: 'The login of one could not be renewed in the data guard, which keeps the keychain closed, so Vecdo renewed it outside. The agent goes on.',
   })
   expect(text).toBe('a')
   // Once per turn, so that a login that is gone ends the turn.
@@ -462,7 +469,7 @@ test('claude: Figma, which lets only certain apps sign in, is given to Claude it
 })
 
 test('claude: what Claude says when it starts shows whether the login is signed in to Figma, and its own sign-in changes that', async () => {
-  const { client, account, folder, say } = await setup()
+  const { client, account, folder, say, opened } = await setup()
   const id = await account('claude', 'one')
   const figma = await client.request('mcp.add', { id: randomUUID(), name: 'figma', url: 'https://mcp.figma.com/mcp' })
   const stateOf = async () =>
@@ -472,13 +479,50 @@ test('claude: what Claude says when it starts shows whether the login is signed 
   expect(await stateOf()).toMatchObject({ state: 'signedOut', checkedAt: expect.any(Number) })
   // The next turn is told, so that it does not look for another way.
   expect((await say(id, 'instructions')).text).toContain('has not signed in to figma yet')
-  // Claude's sign-in needs the server in the settings of the login, so it is added there first.
+  // `claude mcp login` refuses without a terminal, so a session of the login starts Claude's sign-in, and Vecdo opens its
+  // page in the browser. Claude's own settings stay as they are.
   const after = await client.request('mcp.login', { id: figma.id })
-  expect(readFileSync(join(folder, 'claude-one/mcp-added'), 'utf8')).toBe('figma\n')
-  expect(after.logins.find((login) => login.accountId === id)?.state).toBe('signedIn')
+  expect(opened).toEqual([expect.stringMatching(/^http:\/\/127\.0\.0\.1:\d+\/authorize\?server=figma$/)])
+  expect(existsSync(join(folder, 'claude-one/mcp-added'))).toBe(false)
+  expect(after.logins.find((login) => login.accountId === id)).toMatchObject({ state: 'signedIn', error: null })
   expect((await client.request('mcp.check', { id: figma.id })).logins.find((l) => l.accountId === id)?.state).toBe(
     'signedIn',
   )
+})
+
+test('claude: a sign-in that fails says why in the words of Claude, on the row of its login and in the chat', async () => {
+  const { client, account, say, events } = await setup()
+  const id = await account('claude', 'one')
+  // A server that lets only certain apps sign in, whose sign-in refuses Claude Code here.
+  const refuses = await client.request('mcp.add', {
+    ...{ id: randomUUID(), name: 'refuses', url: 'https://mcp.figma.com/mcp' },
+  })
+  const why = 'The authorization server of refuses does not let Claude Code register'
+  const after = await client.request('mcp.login', { id: refuses.id })
+  expect(after.logins.find((login) => login.accountId === id)).toMatchObject({ state: 'signedOut', error: why })
+  // From a task: the agent hears it, and so does the user, in the chat.
+  answering(client, 'Sign in to Refuses')
+  const said = (await say(id, 'signin refuses')).text
+  expect(said).toContain(`one could not sign in to refuses. Claude Code said: ${why}`)
+  expect(events.map(({ event }) => event)).toContainEqual({
+    type: 'notice',
+    text: `one could not sign in to refuses. Claude Code said: ${why}`,
+  })
+})
+
+test('claude: no task signs in itself inside the data guard, which keeps the keychain closed, and the user hears when a CLI tried', async () => {
+  const { client, account, say, events } = await setup()
+  const id = await account('claude', 'one')
+  await client.request('mcp.add', { id: randomUUID(), name: 'figma', url: 'https://mcp.figma.com/mcp' })
+  // Claude's own sign-in tools of the server are left out of the turn, and refused if one comes anyway: sign_in of the
+  // hub signs in outside the guard.
+  expect((await say(id, 'disallowed')).text).toBe('mcp__figma__authenticate,mcp__figma__complete_authentication')
+  expect((await say(id, 'mcptool mcp__figma__authenticate')).text).toBe(
+    'Sign in to figma with sign_in of vecdo instead: Vecdo runs the sign-in outside the data guard.',
+  )
+  // A CLI that tried anyway, which makes macOS show "Keychain Not Found": the chat says what it was, in plain words.
+  await say(id, 'keychain')
+  expect(events.map(({ event }) => event)).toContainEqual({ type: 'notice', text: KEYCHAIN_CLOSED })
 })
 
 test('claude: a task signs in to Figma from the chat, and Claude connects again while the agent works', async () => {
@@ -526,6 +570,17 @@ test('codex: Figma, which lets only certain apps sign in, is given to Codex itse
   )
   // As Codex lists it afterwards.
   expect(after.logins.find((login) => login.accountId === id)?.state).toBe('signedIn')
+  // One that fails says why, in Codex's words.
+  const refuses = await client.request('mcp.add', {
+    ...{ id: randomUUID(), name: 'refuses', url: 'https://mcp.figma.com/mcp' },
+  })
+  const failed = await client.request('mcp.login', { id: refuses.id })
+  expect(failed.logins.find((login) => login.accountId === id)).toMatchObject({
+    state: 'signedOut',
+    error: expect.stringContaining(
+      'OAuth login failed for `refuses`: the authorization server refused the registration',
+    ),
+  })
 })
 
 test('codex: a command is judged in the folder it runs in', async () => {
