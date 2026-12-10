@@ -9,6 +9,7 @@ import {
   clientIn,
   clientWhere,
   composeStart,
+  DATABASE_CLIENTS,
   DATABASE_IMAGES,
   dockerGlobals,
   engineWhere,
@@ -539,6 +540,25 @@ function concernsOfCall({ words, stdin, piped }: Call, at: Place, depth: number,
     const sub = args.findIndex((arg) => arg === 'exec' || arg === 'run')
     const start = sub < 0 ? -1 : args.findIndex((arg, at) => at > sub && IN_CONTAINER.test(programOf(arg)))
     if (start >= 0) {
+      // A shell in the container that only runs clients of databases, like sh -c 'psql -U "$POSTGRES_USER" -c …': each
+      // runs in the container, so each is judged like docker exec … would run it, as the re-review of the freedom fixes
+      // asked: a client in the container of a database reaches that database. Anything else in the line, like a
+      // variable set for a client, export or cd, and what comes through a pipe or after < or <<, stays in doubt.
+      const shell = /^(sh|bash|zsh|dash|ash)$/.test(programOf(args[start] ?? ''))
+      const option = shell ? args.findIndex((arg, n) => n > start && /^-\w*c\w*$/.test(arg)) : -1
+      const script = option >= 0 ? args[option + 1] : undefined
+      const calls = script === undefined ? [] : callsIn(script, 'sh')
+      const plain = (call: Call) =>
+        DATABASE_CLIENTS.has(call.words[0] ?? '') &&
+        call.stdin === '' &&
+        call.piped !== true &&
+        (call.inputs ?? []).length === 0
+      if (calls.length > 0 && calls.every(plain)) {
+        const set = Object.entries(here.env).map(([name, value]) => `${name}=${value}`)
+        const prefix = [...set, program, ...args.slice(0, start)]
+        const line = calls.map((call) => wordsShown([...prefix, ...call.words])).join(' ; ')
+        return [...concernsOf(line, at.workspace, at.folder, depth + 1, at.computer, 'sh', at.doubtful), ...own]
+      }
       const inside = concernsOf(
         wordsShown(args.slice(start)),
         at.workspace,

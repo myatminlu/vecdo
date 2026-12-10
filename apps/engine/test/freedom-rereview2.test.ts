@@ -252,11 +252,37 @@ test('S-6: reviewers reach no other computer through a pipe into a shell, git pr
 
 test('S-7, S-8: a socket that something before may make, and shells in containers', () => {
   expect(asked('python3 fwd.py & sleep 1; psql -h /tmp -p 5499 -c "DROP TABLE x"')).toBe(true)
+  const shop = join(temporaryFolder(), 'shop')
+  mkdirSync(shop)
+  writeFileSync(
+    join(shop, 'compose.yaml'),
+    'services:\n  db:\n    image: postgres:17\n  api:\n    image: node:22\n    environment:\n      PGHOST: db.prod.example.com\n',
+  )
+  probe.containerImage = (name) => (/db/.test(name) ? 'postgres:17' : 'node:22')
   for (const command of [
     `docker exec api sh -c 'psql -c "DROP TABLE users"'`,
+    `docker compose exec api sh -c 'psql -c "DROP TABLE users"'`,
     'docker exec api bash -lc "npx prisma migrate reset --force"',
+    `docker compose exec db sh -c 'cd /tmp && npx prisma migrate reset --force'`,
+    // What comes from a file or a pipe in the container is not seen here.
+    `docker compose exec db sh -c 'psql -U postgres < /tmp/reset.sql'`,
+    `docker compose exec db sh -c 'cat /tmp/reset.sql | psql -U postgres'`,
+    `DOCKER_HOST=ssh://prod docker compose exec db sh -c 'psql -U postgres -c "DROP TABLE users"'`,
+    // A database named by a variable may be a whole address, also there.
+    `docker compose exec db sh -c 'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB" -c "DROP TABLE users"'`,
+    `docker compose exec db sh -c 'psql -h "$PGHOST" -c "DROP TABLE users"'`,
+    `docker compose exec db sh -c 'PGHOST=db.prod.example.com psql -c "DROP TABLE users"'`,
+    `docker compose exec db sh -c 'export PGHOST=db.prod.example.com; psql -c "DROP TABLE users"'`,
   ]) {
-    expect(asked(command), command).toBe(true)
+    expect(asked(command, shop), command).toBe(true)
+  }
+  // In the container of a database, its client reaches that database, like docker compose exec db psql does.
+  for (const command of [
+    `docker compose exec db sh -c 'psql -U "$POSTGRES_USER" -c "DROP TABLE users"'`,
+    `docker exec shop-db-1 bash -c 'psql -U postgres -c "TRUNCATE orders"'`,
+  ]) {
+    expect(asked(command, shop), command).toBe(false)
+    expect(told(command, shop), command).toHaveLength(1)
   }
 })
 
