@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto'
+import { writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { type Change, type Decision, PERMISSION } from '@vecdo/protocol'
@@ -229,4 +230,30 @@ test('a tool that is always allowed is that tool, whatever it is given', async (
   expect(again.notices).toEqual(['It is always allowed in this project, so nobody was asked: Use add_note of notes'])
   // Another tool of the same server is asked.
   expect((await shop.say('tool notes__delete_notes {}', PERMISSION.no)).asked?.title).toBe('Use delete_notes of notes')
+})
+
+test('data of a database on this computer goes without a question, and the chat says what went and how to make it again', async () => {
+  const { task } = await setup()
+  const shop = await task()
+  writeFileSync(join(shop.workspace.path, 'pnpm-lock.yaml'), '')
+  writeFileSync(
+    join(shop.workspace.path, 'package.json'),
+    JSON.stringify({ scripts: { 'db:migrate': 'drizzle-kit migrate', 'db:seed': 'tsx seed.ts' } }),
+  )
+  const reset = await shop.say('run docker exec shop-db psql -U shop -c "DROP SCHEMA public CASCADE"')
+  expect(reset.asked).toBeNull()
+  expect(reset.text).toBe('I would run it now: docker exec shop-db psql -U shop -c "DROP SCHEMA public CASCADE"')
+  expect(reset.notices).toEqual([
+    'Deletes data of a database on this computer, without asking: docker exec shop-db psql -U shop -c "DROP SCHEMA public CASCADE". To make it again: pnpm db:migrate, then pnpm db:seed.',
+  ])
+  // Elsewhere it is asked, and nothing is told when the user says no.
+  const remote = await shop.say('run psql -h db.example.com -c "DROP TABLE users"', PERMISSION.no)
+  expect(remote.asked).toMatchObject({ category: 'data', title: 'Delete database data?' })
+  expect(remote.notices).toEqual([])
+  // With something else that is asked in the same line, it is told once that is allowed.
+  const both = await shop.say('run docker volume rm shop_db && git push origin main', PERMISSION.once)
+  expect(both.asked?.title).toBe('Push to the server?')
+  expect(both.notices).toEqual([
+    'Deletes Docker volumes on this computer with their data, without asking: docker volume rm shop_db. To make it again: pnpm db:migrate, then pnpm db:seed.',
+  ])
 })

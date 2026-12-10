@@ -2,6 +2,16 @@ import { readFileSync, statSync } from 'node:fs'
 import { homedir, tmpdir } from 'node:os'
 import { basename, join, resolve, sep } from 'node:path'
 import type { DecisionCategory } from '@vecdo/protocol'
+import {
+  clientWhere,
+  DATABASE_CLIENTS,
+  dropdbWhere,
+  remakeOf,
+  shown,
+  toolWhere,
+  type Where,
+  wordsShown,
+} from './databases.ts'
 import { isInside as isWithin, realPath } from './platform.ts'
 import { type Call, callsIn, type Dialect, powerShellScript, programOf } from './shell.ts'
 
@@ -16,6 +26,11 @@ export interface Concern {
   rule?: string
   /** The task's own branch or its pull request, which can be undone: asked only when the user wants that. */
   own?: true
+  /**
+   * Data on this computer that the project can make again, like a database on localhost or in a container of Docker: not
+   * asked, as the owner decided on 2026-12-10, but told in the chat with this text, what goes and how to make it again.
+   */
+  told?: string
 }
 
 /** Scripts call scripts. Deeper than this is not followed. */
@@ -53,17 +68,68 @@ export function concernsOf(
   const found: Concern[] = []
   const folders = typeof workspace === 'string' ? [workspace] : workspace
   let at: Place = { workspace: folders, folder: folder ?? folders[0] ?? '', computer, dialect }
+  const clients: { call: Call; at: Place }[] = []
   for (const call of calls) {
     found.push(...concernsOfCall(call, at, depth, dialect))
+    if (call.words.some((word) => DATABASE_CLIENTS.has(programOf(word)))) clients.push({ call, at })
     const [program = '', ...rest] = call.words
     // Options of cd: -P of sh, /d of cmd, -Path of PowerShell.
     const target = rest.find((word) => !(dialect === 'sh' ? /^-/ : /^[-/]/).test(word))
     if (CHANGES_FOLDER.has(dialect === 'sh' ? program : program.toLowerCase()) && target) at = inFolder(at, target)
   }
-  // SQL can come from anywhere in the line, for example through a pipe.
-  if (calls.some(({ words }) => words.some((w) => DATABASE_CLIENTS.has(programOf(w)))) && DESTROYS_DATA.test(command))
-    found.push({ category: 'data', title: 'Delete database data?' })
+  found.push(...databaseConcerns(command, clients))
   return found
+}
+
+/**
+ * What the clients of databases in a line do, like psql or docker exec db psql. SQL can come from anywhere in the line,
+ * for example through a pipe, or from a file that a client reads. Deleting data of a database on this computer is told,
+ * as the owner decided on 2026-12-10, deleting it elsewhere or where Vecdo cannot tell is asked, and so is changing a
+ * database that is known to be elsewhere. Only reading is never asked.
+ */
+function databaseConcerns(command: string, clients: { call: Call; at: Place }[]): Concern[] {
+  if (clients.length === 0) return []
+  const placed = clients.map(({ call, at }) => {
+    const index = call.words.findIndex((word) => DATABASE_CLIENTS.has(programOf(word)))
+    return { call, at, where: clientWhere(call.words, index, assignments(call.words)) }
+  })
+  const away = placed.filter(({ where }) => where !== 'here')
+  // What the clients that are not here read from files, like psql -f migrate.sql or mysql shop < dump.sql.
+  const files = away.flatMap(({ call, at }) =>
+    call.words.filter((word) => /\.(sql|psql|js|mongodb)$/i.test(word)).map((word) => read(word, at.folder) ?? ''),
+  )
+  const sql = [command, ...files].join('\n')
+  const [first] = placed
+  if (DESTROYS_DATA.test(sql)) {
+    const asked = data('Delete database data?')
+    if (away.length > 0 || !first || first.at.computer) return [asked]
+    const what = command.length <= 240 ? command : wordsShown(first.call.words)
+    return [{ ...asked, told: toldDeleting('Deletes data of a database on this computer', what, first.at) }]
+  }
+  if (away.some(({ where }) => where === 'elsewhere') && CHANGES_DATA.test(sql)) {
+    return [data('Change a database elsewhere?')]
+  }
+  return []
+}
+
+/** The notice of data on this computer that goes without a question: what, and how the project makes it again. */
+function toldDeleting(what: string, command: string, at: Place): string {
+  const remake = remakeOf(at.folder, at.workspace[0] ?? at.folder)
+  const again = remake
+    ? `To make it again: ${remake}.`
+    : 'Vecdo found no migrations or seed of the project that make it again.'
+  return `${what}, without asking: ${shown(command).replace(/[.;\s]+$/, '')}. ${again}`
+}
+
+/** The variables that a call sets for itself, like DATABASE_URL=… in DATABASE_URL=… npx prisma migrate deploy. */
+function assignments(words: readonly string[]): Record<string, string> {
+  const env: Record<string, string> = {}
+  for (const word of words) {
+    const assignment = /^(\w+)=(.*)$/s.exec(word)
+    if (assignment) env[assignment[1] ?? ''] = assignment[2] ?? ''
+    else if (!WRAPPERS.has(programOf(word)) && !/^-/.test(word)) break
+  }
+  return env
 }
 
 interface Place {
@@ -74,6 +140,8 @@ interface Place {
   computer: boolean
   /** The language of the command: sh, or the PowerShell and cmd of Windows. */
   dialect: Dialect
+  /** The variables that the call sets for itself, like DATABASE_URL=… in front of it. */
+  env?: Record<string, string>
 }
 
 /** What changes the folder of the next commands: cd of sh and cmd, and Set-Location of PowerShell. */
@@ -111,9 +179,11 @@ const RUNNERS = new Set([
   'poetry run',
 ])
 const SHELLS = new Set(['sh', 'bash', 'zsh', 'dash', 'fish'])
-const DATABASE_CLIENTS = new Set(['psql', 'mysql', 'mariadb', 'sqlite3', 'mongosh', 'redis-cli', 'duckdb', 'sqlcmd'])
 const DESTROYS_DATA =
   /\b(drop\s+(table|database|schema|view|column|type|role|user)\b|truncate\s+["\w]|delete\s+from\b|flushall|flushdb|dropDatabase|deleteMany)|\.drop\(/i
+/** What changes a database without deleting from it: writing rows, its tables and its users. */
+const CHANGES_DATA =
+  /\b(insert\s+into|update\s+[\w."`[\]]+\s+set|alter\s+(table|database|schema|index|view|type|role|user|sequence)|create\s+(or\s+replace\s+)?(table|database|schema|index|view|function|trigger|type|role|user|extension|sequence)|grant|revoke|merge\s+into|copy\s+[\w."]+\s+from|insertOne|insertMany|updateOne|updateMany|replaceOne|bulkWrite|createCollection|renameCollection)\b/i
 
 function concernsOfCall({ words, stdin }: Call, at: Place, depth: number, dialect: Dialect): Concern[] {
   let rest = words
@@ -172,7 +242,8 @@ function concernsOfCall({ words, stdin }: Call, at: Place, depth: number, dialec
   }
   if (['npm', 'pnpm', 'yarn', 'bun'].includes(program)) return concernsOfPackage(program, args, at, depth)
 
-  const concern = RULES[program]?.(args, at) ?? (at.computer ? (COMPUTER_RULES[program]?.(args, at) ?? null) : null)
+  const here = { ...at, env: assignments(words) }
+  const concern = RULES[program]?.(args, here) ?? (at.computer ? (COMPUTER_RULES[program]?.(args, here) ?? null) : null)
   return concern ? [{ ...concern, rule: concern.rule ?? [program, ...args].join(' ') }] : []
 }
 
@@ -220,6 +291,7 @@ const publish = (title: string): Concern => ({ category: 'publish', title })
 const deploy = (title: string): Concern => ({ category: 'deploy', title })
 const data = (title: string): Concern => ({ category: 'data', title })
 const history = (title: string): Concern => ({ category: 'history', title })
+const secret = (title: string): Concern => ({ category: 'secret', title })
 
 /** Asks for everything except the words that only look. */
 const unless = (concern: Concern, ...harmless: string[]): Rule => {
@@ -274,10 +346,20 @@ const git: Rule = (all, start) => {
   }
   const [command = '', ...rest] = args
   const has = (...options: string[]) => rest.some((arg) => options.includes(arg))
-  if (CHANGES_CHECKOUT.has(command) && isOfUser(at)) return history('Change your own checkout of the project?')
+  if (CHANGES_CHECKOUT.has(command) && isOfUser(at) && !forwardToServer(command, rest, at)) {
+    return history('Change your own checkout of the project?')
+  }
   switch (command) {
-    case 'fetch':
-      return rest.some((arg) => /:(refs\/heads\/)?(main|master)$/.test(arg)) ? history('Change the main branch?') : null
+    case 'fetch': {
+      // Like git fetch origin main:main, which only moves main forward to the server's. Not with + or --force, and not
+      // from this repository itself, like git fetch . HEAD:main, which puts the work of the task on main.
+      const intoMain = rest.filter((arg) => /:(refs\/heads\/)?(main|master)$/.test(arg))
+      const [remote] = rest.filter((arg) => !arg.startsWith('-'))
+      const forced = has('--force', '-f') || intoMain.some((arg) => arg.startsWith('+'))
+      return intoMain.length > 0 && (forced || remote === '.' || remote === undefined)
+        ? history('Change the main branch?')
+        : null
+    }
     case 'push': {
       if (has('--dry-run', '-n')) return null
       if (has('--delete', '-d') || rest.some((arg) => /^:./.test(arg))) return data('Delete a branch on the server?')
@@ -317,6 +399,7 @@ const git: Rule = (all, start) => {
 
 const gh: Rule = (args, at) => {
   const [group = '', verb = ''] = args.filter((arg) => !arg.startsWith('-'))
+  const has = (...options: string[]) => args.some((arg) => options.includes(arg))
   if (group === 'api') {
     const writes = args.some((arg) => /^(-f|-F|--field|--raw-field|--input)/.test(arg))
     const method = /(?:-X|--method)[ =]?(\w+)/.exec(args.join(' '))?.[1]?.toUpperCase()
@@ -333,6 +416,9 @@ const gh: Rule = (args, at) => {
     }
   if (group === 'release' && verb === 'create') return { ...publish('Publish a release?'), rule: 'gh release create' }
   if (group === 'repo' && verb === 'delete') return data('Delete the repository on GitHub?')
+  if (group === 'auth' && (verb === 'token' || (verb === 'status' && has('-t', '--show-token')))) {
+    return secret('Show the key of GitHub?')
+  }
   const looks = ['view', 'list', 'status', 'diff', 'checks', 'watch', 'download', 'clone', 'checkout', 'browse']
   const concern = unless(
     push('Change something on GitHub?'),
@@ -345,6 +431,24 @@ const gh: Rule = (args, at) => {
   )(args, at)
   // Like a comment on any issue or pull request. A call of the API stays this one call.
   return concern && group && verb ? { ...concern, rule: `gh ${group} ${verb}` } : concern
+}
+
+/**
+ * Whether a command only moves the checkout forward to the commits of the server, like git pull --ff-only or git merge
+ * --ff-only origin/main, which needs no permission, as the owner decided on 2026-12-10: git refuses when it would lose
+ * work. Not to a branch of this computer, like that of the task, which would put its work in the user's checkout.
+ */
+function forwardToServer(command: string, args: string[], at: Place): boolean {
+  if (!args.includes('--ff-only')) return false
+  const refs = args.filter((arg) => !arg.startsWith('-'))
+  if (command === 'pull') return refs[0] !== '.'
+  if (command !== 'merge' || refs.length === 0) return false
+  const remotes = [...(read('.git/config', at.folder) ?? '').matchAll(/^\s*\[remote "([^"]+)"\]/gm)].map(
+    (match) => match[1] ?? '',
+  )
+  return refs.every((ref) =>
+    (remotes.length > 0 ? remotes : ['origin', 'upstream']).some((name) => ref.startsWith(`${name}/`)),
+  )
 }
 
 /** Branches that others work on too. A push to them is never only the task's own business. */
@@ -396,11 +500,47 @@ const byName = when([
   /(^|[\s:#])((deploy|publish|release)(:\S*)?|deploy[-_]\S*)(\s|$)/,
   deploy('Run this? By its name it deploys or publishes.'),
 ])
-const containers = when(
-  [/^push\b/, publish('Publish an image?')],
-  [/^(volume (rm|prune)|system prune)\b/, data('Delete Docker data?')],
-  [/^compose\b.* down\b.*( -v| --volumes)\b/, data('Delete Docker data?')],
-)
+/**
+ * Docker and Podman. Deleting volumes by their name or of the project of compose is told, as the owner decided on
+ * 2026-12-10, since they are on this computer and the project makes them again. Pruning deletes those of all projects,
+ * so it is asked, and so is everything on an engine of another computer.
+ */
+const containers: Rule = (args, at) => {
+  if (args.includes('--dry-run') || args.includes('--help')) return null
+  const line = args.join(' ')
+  if (/^(image )?push\b/.test(line)) return publish('Publish an image?')
+  const prunes = /^(volume prune|system prune)\b/.test(line)
+  const named = /^volume (rm|remove)\b/.test(line) || /^compose\b.* down\b.*( -v| --volumes)\b/.test(line)
+  if (!prunes && !named) return null
+  const asked = data('Delete Docker data?')
+  const elsewhere = /(^|\s)(-H|--host|-c|--context)(\s|=|$)/.test(line) || /^(tcp|ssh):/.test(at.env?.DOCKER_HOST ?? '')
+  if (prunes || elsewhere || at.computer) return asked
+  return {
+    ...asked,
+    told: toldDeleting('Deletes Docker volumes on this computer with their data', `docker ${line}`, at),
+  }
+}
+
+/**
+ * A tool that changes a database by the settings of the project, like prisma or rails: deleting data is told when the
+ * database is on this computer and asked otherwise, and changing it is asked when it is known to be elsewhere. `asks`:
+ * changes that are asked also where Vecdo cannot tell, like prisma migrate deploy, which is how production is changed.
+ */
+const databaseTool =
+  (tool: string, deletes: RegExp, changes: RegExp | null = null, asks: RegExp | null = null): Rule =>
+  (args, at) => {
+    if (args.includes('--dry-run') || args.includes('--help')) return null
+    const line = args.join(' ')
+    const drops = deletes.test(line)
+    if (!drops && !changes?.test(line) && !asks?.test(line)) return null
+    const where: Where = toolWhere(tool, args, at.env ?? {}, at.folder, at.workspace[0] ?? at.folder)
+    if (drops) {
+      if (where !== 'here' || at.computer) return sql
+      return { ...sql, told: toldDeleting('Deletes data of a database on this computer', `${tool} ${line}`, at) }
+    }
+    if (where === 'elsewhere') return data('Change a database elsewhere?')
+    return where === 'unknown' && asks?.test(line) ? data('Change the database?') : null
+  }
 const cloud: Rule = (args) => {
   const reads =
     /^(list|ls|describe|get|show|help|version|info|lookup|wait|tail|filter|sts|configure|config|sso|auth|login)/
@@ -408,10 +548,68 @@ const cloud: Rule = (args) => {
   return verbs.length === 0 || verbs.some((verb) => reads.test(verb)) ? null : deploy('Change something in the cloud?')
 }
 const otherComputer: Rule = () => deploy('Run this on another computer?')
-const copy: Rule = (args) =>
-  args.some((arg) => /^[\w.@-]+:/.test(arg)) ? deploy('Copy files to or from another computer?') : null
+/**
+ * scp and rsync. Copying from another computer only reads there, as the owner decided on 2026-12-10, and needs no
+ * permission. Copying to it, or deleting what was copied there, is asked.
+ */
+const copy: Rule = (args) => {
+  const withValue = new Set(['-c', '-D', '-F', '-i', '-J', '-l', '-o', '-P', '-S', '-X', '-e', '-f', '-B', '-T'])
+  const words: string[] = []
+  for (let i = 0; i < args.length; i++) {
+    const arg = args[i] ?? ''
+    if (withValue.has(arg)) i++
+    else if (!arg.startsWith('-')) words.push(arg)
+  }
+  const isRemote = (word: string) => /^rsync:\/\//.test(word) || /^([\w.-]+@)?[\w.-]{2,}:/.test(word)
+  const target = words.at(-1)
+  if (target === undefined || !words.some(isRemote)) return null
+  if (isRemote(target) || args.some((arg) => arg.startsWith('--remove-source-files'))) {
+    return deploy('Copy files to another computer?')
+  }
+  return null
+}
 const sql = data('Delete database data?')
 const site = deploy('Deploy?')
+
+/** Commands that show a password, a key or a token, which agents never read, as the owner decided on 2026-12-10. */
+const keys = (title: string, ...cases: RegExp[]): Rule => {
+  return (args) => (cases.some((pattern) => pattern.test(args.join(' '))) ? secret(title) : null)
+}
+
+/**
+ * Files in the home folder with passwords, keys and tokens: of ssh, of cloud tools and CLIs, of the logins of the agents
+ * and of browsers. Reading everything else needs no permission, as the owner decided on 2026-12-10.
+ */
+const SECRET_FILES = [
+  /^(\.ssh|\.aws|\.azure|\.gnupg|\.password-store|\.config\/gcloud|Library\/Keychains)\/?$/,
+  /^\.ssh\/(?!.*\.pub$|config$|known_hosts|authorized_keys)./,
+  /^\.aws\/(credentials|sso\/cache\/)/,
+  /^\.config\/gcloud\/(credentials\.db|access_tokens\.db|application_default_credentials\.json|legacy_credentials\/)/,
+  /^\.azure\/(msal_token_cache|accessTokens\.json)/,
+  /^\.(netrc|git-credentials|npmrc|pypirc|pgpass|my\.cnf)$/,
+  /^\.config\/(gh\/hosts\.yml|hub)$/,
+  /^\.docker\/config\.json$/,
+  /^\.kube\/config$/,
+  /^\.cargo\/credentials(\.toml)?$/,
+  /^\.gem\/credentials$/,
+  /^\.terraform\.d\/credentials\.tfrc\.json$/,
+  /^\.(gnupg|password-store)\//,
+  /^\.claude\/\.credentials\.json$/,
+  /^\.codex\/auth\.json$/,
+  /^\.gemini\/oauth_creds\.json$/,
+  /^Library\/Keychains\//,
+  /\/(Cookies|Login Data|Web Data)$/,
+]
+
+/** Programs that show or copy what a file holds, like cat or cp, asked about when the file has keys in it. */
+const showsFiles: Rule = (args, at) => {
+  const home = homedir()
+  const secretIn = (path: string) => {
+    const whole = placeOf(path, at)
+    return isWithin(home, whole) && SECRET_FILES.some((pattern) => pattern.test(whole.slice(home.length + 1)))
+  }
+  return operands(args).some(secretIn) ? secret('Read a password or key?') : null
+}
 
 const RULES: Record<string, Rule> = {
   git,
@@ -456,7 +654,9 @@ const RULES: Record<string, Rule> = {
   flyctl: unless(site, 'status', 'logs', 'apps', 'list', 'info', 'proxy'),
   railway: when([/^(up|down|redeploy|delete)\b/, site]),
   heroku: when([/^(container:release|pg:reset|apps:destroy|releases:rollback|run)\b/, site]),
-  supabase: when([/^db (reset|push)\b/, sql], [/^(functions deploy|secrets set|projects delete)\b/, site]),
+  supabase: (args, at) =>
+    when([/^(functions deploy|secrets set|projects delete)\b/, site])(args, at) ??
+    databaseTool('supabase', /^db reset\b/, /^db push\b/)(args, at),
   serverless: when([/^(deploy|remove)\b/, site]),
   sls: when([/^(deploy|remove)\b/, site]),
   sst: when([/^(deploy|remove)\b/, site]),
@@ -473,9 +673,6 @@ const RULES: Record<string, Rule> = {
     [/^(install|upgrade|uninstall|rollback)\b/, deploy('Change the cluster?')],
     [/^push\b/, publish('Publish a chart?')],
   ),
-  aws: cloud,
-  gcloud: cloud,
-  az: cloud,
   ssh: otherComputer,
   diskutil: when([
     /^(erase\w*|zeroDisk|randomDisk|secureErase|reformat|partitionDisk|apfs (deleteVolume|deleteContainer|eraseVolume))\b/,
@@ -488,17 +685,67 @@ const RULES: Record<string, Rule> = {
   ]),
   scp: copy,
   rsync: copy,
-  dropdb: () => sql,
-  prisma: when(
-    [/^migrate reset\b|--accept-data-loss\b|--force-reset\b/, sql],
-    [/^migrate deploy\b/, data('Change the database?')],
+  dropdb: (args, at) => {
+    if (dropdbWhere(args, at.env ?? {}) !== 'here' || at.computer) return sql
+    return { ...sql, told: toldDeleting('Deletes a database on this computer', `dropdb ${args.join(' ')}`, at) }
+  },
+  prisma: databaseTool(
+    'prisma',
+    /^migrate reset\b|--accept-data-loss\b|--force-reset\b/,
+    /^(db (push|execute)|migrate dev)\b/,
+    /^migrate deploy\b/,
   ),
-  'drizzle-kit': when([/^(drop|push\b.* --force)\b/, sql]),
-  sequelize: when([/^db:(drop|migrate:undo:all)\b/, sql]),
-  knex: when([/^migrate:rollback\b/, sql]),
-  rails: when([/^db:(drop|reset|migrate:reset|schema:load)\b/, sql]),
-  rake: when([/^db:(drop|reset|migrate:reset|schema:load)\b/, sql]),
-  artisan: when([/^(migrate:(fresh|reset|refresh)|db:wipe)\b/, sql]),
+  'drizzle-kit': databaseTool('drizzle-kit', /^(drop|push\b.* --force)\b/, /^(push|migrate)\b/),
+  sequelize: databaseTool('sequelize', /^db:(drop|migrate:undo:all)\b/, /^db:(migrate|seed)/),
+  knex: databaseTool('knex', /^migrate:rollback\b/, /^(migrate:(latest|up)|seed:run)\b/),
+  rails: databaseTool('rails', /^db:(drop|reset|migrate:reset|schema:load)\b/, /^db:(migrate|seed)\b/),
+  rake: databaseTool('rake', /^db:(drop|reset|migrate:reset|schema:load)\b/, /^db:(migrate|seed)\b/),
+  artisan: databaseTool('artisan', /^(migrate:(fresh|reset|refresh)|db:wipe)\b/, /^(migrate|db:seed)\b/),
+  aws: (args, at) =>
+    keys(
+      'Show a password or key of AWS?',
+      /^secretsmanager get-secret-value\b/,
+      /^ssm get-parameters?\b.*--with-decryption/,
+      /^configure (get|export-credentials)\b/,
+      /^ecr get-login-password\b/,
+    )(args, at) ?? cloud(args, at),
+  gcloud: (args, at) =>
+    keys(
+      'Show a password or key of Google Cloud?',
+      /^secrets versions access\b/,
+      /^auth (print-access-token|print-identity-token|application-default print-access-token)\b/,
+    )(args, at) ?? cloud(args, at),
+  az: (args, at) =>
+    keys(
+      'Show a password or key of Azure?',
+      /^keyvault secret (show|download)\b/,
+      /^account get-access-token\b/,
+    )(args, at) ?? cloud(args, at),
+  op: keys('Show a password of 1Password?', /^(read|inject|item get|document get)\b/),
+  ...Object.fromEntries(
+    [
+      'cat',
+      'less',
+      'more',
+      'head',
+      'tail',
+      'bat',
+      'base64',
+      'xxd',
+      'od',
+      'hexdump',
+      'strings',
+      'cp',
+      'ditto',
+      'tar',
+      'zip',
+      'openssl',
+      'jq',
+      'yq',
+    ].map((program) => [program, showsFiles]),
+  ),
+  vault: keys('Show a secret of Vault?', /^(read|kv get|kv\s+get)\b/),
+  doppler: keys('Show the secrets of Doppler?', /^(secrets|run)\b/),
   php: (args, at) => (basename(args[0] ?? '') === 'artisan' ? (RULES.artisan?.(args.slice(1), at) ?? null) : null),
 }
 

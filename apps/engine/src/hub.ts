@@ -6,7 +6,7 @@ import type { AddressInfo } from 'node:net'
 import { join, resolve, sep } from 'node:path'
 import { localhostHostValidation, toNodeHandler } from '@modelcontextprotocol/node'
 import { type CallToolResult, createMcpHandler, Server, type Tool } from '@modelcontextprotocol/server'
-import { type Account, AGENT_NAMES, type Turn } from '@vecdo/protocol'
+import { type Account, AGENT_NAMES, isLocalPage, type Turn } from '@vecdo/protocol'
 import type { DirectServer } from './adapter.ts'
 import type { BrowserTools } from './browser.ts'
 import type { Decisions } from './decisions.ts'
@@ -94,6 +94,19 @@ const NOTHING: Tool = {
 
 /** Tools of the browser that only go to a page, which a run that only reports needs to read the web. */
 const GOES_TO_PAGE = new Set(['browser_open', 'browser_history'])
+
+/**
+ * Whether a tool of another server, like new_page of chrome-devtools, opens a page of this computer and nothing else, like
+ * the app that the task runs on localhost or a file. That needs no permission, as the owner decided on 2026-12-10, like in
+ * the browser of the task.
+ */
+export function opensPageHere(tool: string, args: Record<string, unknown>): boolean {
+  if (!/(^|_)(new_page|navigate|navigate_page|goto|open|open_page|open_url|tab_new|new_tab)$/i.test(tool)) return false
+  const addresses = Object.values(args).filter(
+    (value): value is string => typeof value === 'string' && /^[a-z][\w+.-]*:/i.test(value),
+  )
+  return addresses.length > 0 && addresses.every((address) => address.startsWith('file:') || isLocalPage(address))
+}
 
 interface Caller {
   turn: Turn
@@ -308,7 +321,7 @@ export class Hub {
     if (caller.onlyReads && !onlyReading(found.tool, found.url)) {
       return failure(onlyReports(`use ${found.tool.name} of ${found.server}`))
     }
-    if (asks(found.tool, found)) {
+    if (asks(found.tool, found) && !opensPageHere(found.tool.name, args)) {
       // The server says this tool only reads. Once trusted, all such tools of it run without asking.
       const trust =
         !found.trusted && !asks(found.tool, { ...found, trusted: true })

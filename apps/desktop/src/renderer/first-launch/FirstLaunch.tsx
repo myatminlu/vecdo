@@ -235,6 +235,10 @@ export function FirstLaunch({ client, onDone }: { client: EngineClient; onDone: 
           <Ask text="Spends money" alwaysOn />
         </div>
       </div>
+      <p className={styles.askNote}>
+        Agents read anything but passwords and keys, and reset a database on this computer without asking: Vecdo tells
+        you what went. Settings › When to ask says what they may do.
+      </p>
 
       <div className={styles.footer}>
         {problem ? (

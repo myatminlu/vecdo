@@ -10,6 +10,7 @@ import type { AgentAdapter, CliServer } from '../src/adapter.ts'
 import { echoAdapter } from '../src/adapters/echo.ts'
 import { startEngine } from '../src/engine.ts'
 import { type Guard, macGuard } from '../src/guard.ts'
+import { opensPageHere } from '../src/hub.ts'
 import { addAccount, collect, connect, ended, memorySecrets, newChat, temporaryFolder, textOf } from './helpers.ts'
 import { browser, startNotes } from './notes-server.ts'
 
@@ -637,4 +638,16 @@ test('only the agents of a running turn can use the hub', async () => {
     requestInit: { headers: { authorization: `Bearer ${token}` } },
   })
   await expect(client.connect(transport)).rejects.toThrow()
+})
+
+test('a tool of another server that opens a page of this computer needs no permission, other sites do', () => {
+  expect(opensPageHere('new_page', { url: 'http://localhost:3917', background: true })).toBe(true)
+  expect(opensPageHere('navigate_page', { url: 'http://app.localhost:5273/login' })).toBe(true)
+  expect(opensPageHere('new_page', { url: 'file:///Users/me/brand/options.html' })).toBe(true)
+  expect(opensPageHere('browser_navigate', { url: 'http://127.0.0.1:8080' })).toBe(true)
+  expect(opensPageHere('new_page', { url: 'https://www.figma.com/design/x' })).toBe(false)
+  expect(opensPageHere('new_page', {})).toBe(false)
+  // What a tool does on the page is not opening it.
+  expect(opensPageHere('click', { uid: 'e12' })).toBe(false)
+  expect(opensPageHere('evaluate_script', { function: '() => fetch("http://localhost:3000")' })).toBe(false)
 })

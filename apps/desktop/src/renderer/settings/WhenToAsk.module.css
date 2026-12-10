@@ -1,0 +1,56 @@
+/* What agents may do: three groups in cards, each a heading with a dot of its colour and the things in it. */
+.group {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 14px 16px;
+}
+
+.groupTitle {
+  composes: uiStrong main from "../type.module.css";
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.dot {
+  flex: none;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+}
+
+.done {
+  background: var(--status-done);
+}
+
+.asked {
+  background: var(--status-waiting);
+}
+
+.never {
+  background: var(--status-danger);
+}
+
+.items {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin: 2px 0 0;
+  padding: 0;
+  list-style: none;
+}
+
+.item {
+  composes: ui soft from "../type.module.css";
+  position: relative;
+  padding-left: 14px;
+  overflow-wrap: anywhere;
+}
+
+.item::before {
+  content: "–";
+  position: absolute;
+  left: 0;
+  color: var(--text-quiet);
+}

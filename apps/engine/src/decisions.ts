@@ -175,13 +175,22 @@ export class Decisions {
     if (run === 'report' && first) {
       return { allowed: false, message: onlyReports(first.title.replace(/\?$/, '').toLowerCase()) }
     }
-    const [concern] = concerns.filter((concern) => this.#asks(concern) && !(run === 'code' && concern.own))
+    // Data on this computer that the project makes again, like a database on localhost, goes without a question, as the
+    // owner decided on 2026-12-10, and the chat says what went and how to make it again, once the command may run.
+    const told = concerns.flatMap(({ told }) => (told ? [told] : []))
+    const tell = () => {
+      for (const text of told) this.#store.append(turn, { type: 'notice', text })
+    }
+    const [concern] = concerns.filter(
+      (concern) => !concern.told && this.#asks(concern) && !(run === 'code' && concern.own),
+    )
     if (!concern) {
       const own = run === 'code' ? concerns.filter((concern) => concern.own && this.#asks(concern)) : []
       if (own.length > 0) {
         const text = `The automation changes code on its own branch, so nobody was asked: ${withoutShell(command)}`
         this.#store.append(turn, { type: 'notice', text })
       }
+      tell()
       return { allowed: true }
     }
     const detail = withoutShell(command)
@@ -193,7 +202,9 @@ export class Decisions {
     // The same question, not everything of its kind: allowing a push does not allow merging a pull request.
     const isSame = (earlier: Decision) => earlier.category === concern.category && earlier.title === concern.title
     const { category, title, rule = detail } = concern
-    return this.#allow(turn, { category, title, detail, about: aboutOf(about) }, rule, isSame, others)
+    const permission = await this.#allow(turn, { category, title, detail, about: aboutOf(about) }, rule, isSame, others)
+    if (permission.allowed) tell()
+    return permission
   }
 
   /**
