@@ -8,15 +8,18 @@ import {
   ago,
   type BranchList,
   type BranchSyncResult,
+  CACHE_NAMES,
   type ChatEvent,
   type DeciderAgent,
   type DeciderRun,
   type DeciderSettings,
   type Decision,
+  dockerTotals,
   FAMILY_NAMES,
   type FoundChat,
   type FoundProject,
   findStatus,
+  formatBytes,
   goesOnAt,
   type LimitWindow,
   LOW_LEFT,
@@ -33,6 +36,8 @@ import {
   type Settings,
   type Skill,
   type StatusKind,
+  type Storage,
+  safeParts,
   shownSoFar,
   type TurnEvent,
   triggerWords,
@@ -787,4 +792,67 @@ export function describeAutomations(
       `   ${automation.on ? (automation.trigger.kind === 'schedule' ? `next ${next === null ? 'never' : whenWords(next, now)}` : 'looks every 15 minutes') : `off${automation.stopped ? `: ${automation.stopped}` : ''}`} · ${dim(last)}`,
     ]
   })
+}
+
+/**
+ * What `vecdo storage` shows, like Settings › Storage: Vecdo's folder, Safe to clean with its command, Docker by task with
+ * Vecdo's part, and the caches of tools. `nameOf` names a task.
+ */
+export function describeStorage(storage: Storage, nameOf: (workspaceId: string) => string): string[] {
+  const sum = (values: number[]) => values.reduce((all, value) => all + value, 0)
+  const tasks = storage.projects.flatMap(({ tasks }) => tasks)
+  const backups = sum(storage.projects.map(({ backups, history }) => backups + history))
+  const lines = [
+    `Vecdo keeps ${formatBytes(storage.bytes)} in ${home(storage.folder)}.${storage.free === null ? '' : ` ${formatBytes(storage.free)} are free.`}`,
+    `  Tasks ${formatBytes(sum(tasks.map(({ bytes }) => bytes)))} · backups ${formatBytes(backups)} · logs ${formatBytes(storage.logs)} · database copies ${formatBytes(storage.copies)}`,
+    '',
+  ]
+  const safe = safeParts(storage)
+  const safeBytes = sum(safe.map(({ bytes }) => bytes))
+  lines.push(
+    safeBytes > 0
+      ? `${bold('Safe to clean')}: ${formatBytes(safeBytes)}, loses no work`
+      : `${bold('Safe to clean')}: nothing now`,
+    ...safe.map(({ name, bytes }) => `  ${name} ${formatBytes(bytes)}`),
+    ...(safeBytes > 0 ? [dim('  vecdo storage clean --safe')] : []),
+    '',
+  )
+  const docker = storage.docker
+  if (docker) {
+    const { all, ours } = dockerTotals(docker)
+    lines.push(`${bold('Docker')}: ${formatBytes(all)}, of which Vecdo's ${formatBytes(ours)}`)
+    for (const task of docker.tasks) {
+      const state = task.state === 'open' ? (task.running ? 'runs now' : 'open') : task.state
+      const name = task.state === 'deleted' ? 'A deleted task' : nameOf(task.workspaceId)
+      const volumes = task.volumes.map(({ name: volume, bytes }) => `volume ${volume} ${formatBytes(bytes)} (data)`)
+      const parts = [
+        `${task.containers} ${task.containers === 1 ? 'container' : 'containers'} ${formatBytes(task.containerBytes)}`,
+        `${task.images} ${task.images === 1 ? 'image' : 'images'} ${formatBytes(task.imageBytes)}`,
+        ...volumes,
+      ]
+      const id = task.state === 'open' ? dim('  not touched') : dim(`  ${task.workspaceId.slice(0, 8)}`)
+      lines.push(`  ${name} (${state})  ${parts.join(' · ')}${id}`)
+    }
+    lines.push(
+      `  Build cache  ${formatBytes(docker.buildCache)}, shared with your own builds${dim('  not touched')}`,
+      `  Not made by Vecdo  ${formatBytes(Math.max(0, all - ours - docker.buildCache))}${dim('  never touched')}`,
+      '',
+    )
+  } else {
+    lines.push(dim('Docker does not run, or Vecdo cannot find it.'), '')
+  }
+  if (storage.caches.length > 0) {
+    lines.push(
+      bold('Caches that agents fill'),
+      `  ${storage.caches.map(({ kind, bytes }) => `${CACHE_NAMES[kind].name} ${formatBytes(bytes)}`).join(' · ')}`,
+      '',
+    )
+  }
+  lines.push(
+    dim('Clean: vecdo storage clean docker            containers and images of archived and deleted tasks'),
+    dim('       vecdo storage clean volumes <task>    also their volumes: their data goes'),
+    dim('       vecdo storage clean cache [pnpm ...]  the caches that come back by themselves, or those named'),
+    dim('       vecdo storage clean built             node_modules and builds in tasks that do not work now'),
+  )
+  return lines
 }

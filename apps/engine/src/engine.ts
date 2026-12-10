@@ -35,7 +35,7 @@ import { startServer } from './server.ts'
 import type { Service } from './service.ts'
 import { SkillInstaller } from './skill-install.ts'
 import { Skills } from './skills.ts'
-import { StorageOfData } from './storage.ts'
+import { type OutsideStorage, StorageOfData } from './storage.ts'
 import { Store } from './store.ts'
 import { TaskTools } from './task-tools.ts'
 import { Terminals } from './terminals.ts'
@@ -77,6 +77,8 @@ interface Options {
   goOnRetryMs?: number
   /** After how long nobody has used a task it counts as unused for the storage. 30 days but in tests. */
   unusedMs?: number
+  /** Settings › Storage measures and cleans Docker and the caches of tools too. Only the engine of the user, not tests. */
+  outside?: OutsideStorage | null
   /** How the engine starts with the user's session. Not set up in tests. */
   service?: Service
   /** What `engine.quit` does: the program of the engine ends. Only the engine closes in tests. */
@@ -327,7 +329,10 @@ export async function startEngine(
     context.forgetTask(workspace.id)
     for (const turn of store.listTurns(workspace.id)) rmSync(join(logDir, `${turn.id}.jsonl`), { force: true })
   })
-  const storage = new StorageOfData(dataDir, store, workspaces, { unusedMs: options.unusedMs })
+  const storage = new StorageOfData(dataDir, store, workspaces, {
+    unusedMs: options.unusedMs,
+    outside: options.outside,
+  })
   let engine: Engine | null = null
   const parts = {
     adapters,

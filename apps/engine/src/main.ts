@@ -8,6 +8,7 @@ import { ClaudeAdapter } from './adapters/claude.ts'
 import { CodexAdapter } from './adapters/codex.ts'
 import { echoAdapter } from './adapters/echo.ts'
 import { dataDir } from './data-dir.ts'
+import { dockerSocket } from './docker-filter.ts'
 import { startEngine } from './engine.ts'
 import { hostGuard, windowsGuard, windowsHasGuard } from './guard.ts'
 import { hostService } from './service.ts'
@@ -43,6 +44,8 @@ const engine = await startEngine(dataDir, adapters, {
   figmaApp: () => FIGMA_APPS.some((path) => existsSync(path)),
   guard,
   defaultLogins: true,
+  // Settings › Storage shows what agents left in Docker and in the caches of tools, and cleans it.
+  outside: { docker: () => dockerSocket(), caches: true },
   titles: true,
   importTools: true,
   service,

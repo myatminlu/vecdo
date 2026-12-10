@@ -3,8 +3,9 @@ import { existsSync, readdirSync, rmSync, statSync } from 'node:fs'
 import { lstat, readdir, statfs } from 'node:fs/promises'
 import { join, relative, resolve, sep } from 'node:path'
 import { promisify } from 'node:util'
-import type { Chat, ProjectStorage, Storage, StorageClean, TaskStorage, Workspace } from '@vecdo/protocol'
+import type { CacheKind, Chat, ProjectStorage, Storage, StorageClean, TaskStorage, Workspace } from '@vecdo/protocol'
 import { UNGUARDED_GIT } from './guard.ts'
+import { cleanCaches, cleanDocker, measureCaches, measureDocker } from './outside-storage.ts'
 import { isWindows } from './platform.ts'
 import type { Store } from './store.ts'
 import { BUILT, type Workspaces } from './workspaces.ts'
@@ -30,13 +31,24 @@ export class StorageOfData {
   readonly #store: Store
   readonly #workspaces: Workspaces
   readonly #unusedMs: number
+  readonly #outside: OutsideStorage | null
 
-  /** `unusedMs`: after how long nobody has used a task it counts as unused. Shorter in tests. */
-  constructor(dataDir: string, store: Store, workspaces: Workspaces, { unusedMs = UNUSED_MS } = {}) {
+  /**
+   * `unusedMs`: after how long nobody has used a task it counts as unused. Shorter in tests. `outside`: what agents left
+   * outside Vecdo's folder is measured and cleaned too, Docker and the caches of tools. Only for the engine of the user,
+   * never in tests, which must not touch the caches of this computer.
+   */
+  constructor(
+    dataDir: string,
+    store: Store,
+    workspaces: Workspaces,
+    { unusedMs = UNUSED_MS, outside = null }: { unusedMs?: number | undefined; outside?: OutsideStorage | null } = {},
+  ) {
     this.#dataDir = resolve(dataDir)
     this.#store = store
     this.#workspaces = workspaces
     this.#unusedMs = unusedMs
+    this.#outside = outside
   }
 
   async measure(): Promise<Storage> {
@@ -74,18 +86,41 @@ export class StorageOfData {
       copied +
       logs
     const space = await statfs(this.#dataDir).catch(() => null)
+    const outside = this.#outside
+    const [docker, caches] = await Promise.all([
+      outside ? measureDocker(this.#store.listWorkspaces(), outside.docker()) : null,
+      outside?.caches ? measureCaches(sizeOf) : [],
+    ])
     return {
       ...{ folder: this.#dataDir, bytes, free: space ? space.bavail * space.bsize : null, projects },
       ...{ attachments, database, copies: copied, logs, oldLogs, other: Math.max(0, bytes - known) },
+      ...{ docker, caches },
       measuredAt: Date.now(),
     }
   }
 
   /** Frees what `what` says, see `storage.clean`. Returns how many bytes it freed. */
-  async clean(what: StorageClean, workspaceIds?: string[]): Promise<number> {
+  async clean(what: StorageClean, workspaceIds?: string[], caches?: CacheKind[]): Promise<number> {
     if (what === 'copies') return this.#remove(this.#copies())
     if (what === 'logs') return this.#remove(this.#oldLogs())
     if (what === 'backups') return this.#compact()
+    const outside = this.#outside
+    if (what === 'docker' || what === 'volumes') {
+      if (!outside) return 0
+      // Volumes are data: only those of the tasks named, never all at once.
+      if (what === 'volumes' && !workspaceIds) return 0
+      const all = this.#store.listWorkspaces()
+      return cleanDocker(all, { volumes: what === 'volumes', workspaceIds }, outside.docker())
+    }
+    if (what === 'caches') return outside?.caches ? (await cleanCaches(caches, sizeOf)).freed : 0
+    if (what === 'safe') {
+      // All that loses no work, one after the other: never volumes, and of the caches only those that come back.
+      let freed = 0
+      for (const part of ['built', 'copies', 'logs', 'backups', 'docker', 'caches'] as const) {
+        freed += await this.clean(part).catch(() => 0)
+      }
+      return freed
+    }
     const chats = this.#store.listChats()
     const chosen = this.#store
       .listWorkspaces()
@@ -173,6 +208,12 @@ export class StorageOfData {
     }
     return Math.max(0, before - (await sizesOf(repositories)))
   }
+}
+
+/** Where Docker listens, and whether the caches of tools count. */
+export interface OutsideStorage {
+  docker: () => string | null
+  caches: boolean
 }
 
 const isBusy = (workspace: Workspace, chats: Chat[]) =>

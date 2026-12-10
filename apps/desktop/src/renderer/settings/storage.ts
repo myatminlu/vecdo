@@ -1,17 +1,14 @@
-import type { Chat, Storage, TaskStorage, Workspace } from '@vecdo/protocol'
+import { type Chat, formatBytes, type Storage, type TaskStorage, type Workspace } from '@vecdo/protocol'
 
-/** Like the Finder: 1.2 GB, 640 MB, 12 KB, in powers of 1000. */
-export function formatBytes(bytes: number): string {
-  if (bytes < 1000) return `${bytes} B`
-  const units = ['KB', 'MB', 'GB', 'TB']
-  let value = bytes / 1000
-  let unit = 0
-  while (value >= 1000 && unit < units.length - 1) {
-    value /= 1000
-    unit++
-  }
-  return `${value < 10 ? value.toFixed(1) : Math.round(value)} ${units[unit]}`
-}
+// Shared with `vecdo storage`.
+export {
+  CACHE_NAMES,
+  dockerTaskBytes,
+  dockerTotals,
+  formatBytes,
+  type SafePart,
+  safeParts,
+} from '@vecdo/protocol'
 
 /** One line of what takes the space, with its share of the largest one for its bar. */
 export interface StorageLine {

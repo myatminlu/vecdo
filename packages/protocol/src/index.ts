@@ -1400,6 +1400,61 @@ export const ProjectStorage = z.object({
 })
 export type ProjectStorage = z.infer<typeof ProjectStorage>
 
+/**
+ * What one task made in Docker, by the labels of Vecdo's filter of Docker. Only what tasks that are archived or deleted
+ * made is cleaned, never while a task is open, and a volume only on its own, since it is data.
+ */
+export const DockerTaskStorage = z.object({
+  /** The task, also when it is deleted and only its label is left. */
+  workspaceId: z.string(),
+  state: z.enum(['open', 'archived', 'deleted']),
+  containers: z.int(),
+  /** What its containers wrote themselves. */
+  containerBytes: z.int(),
+  images: z.int(),
+  imageBytes: z.int(),
+  /** Its volumes, with the image of the database that uses one, like postgres:17, when Vecdo can tell. */
+  volumes: z.array(z.object({ name: z.string(), bytes: z.int(), database: z.string().nullable() })),
+  /** One of its containers runs now. */
+  running: z.boolean(),
+})
+export type DockerTaskStorage = z.infer<typeof DockerTaskStorage>
+
+/** What Docker takes on this computer, as docker system df counts it, and the part that the agents of Vecdo made. */
+export const DockerStorage = z.object({
+  images: z.int(),
+  containers: z.int(),
+  volumes: z.int(),
+  /** Shared by all builds, also the user's own, so Vecdo cannot tell a task's part and never cleans it. */
+  buildCache: z.int(),
+  ours: z.object({ images: z.int(), containers: z.int(), volumes: z.int() }),
+  tasks: z.array(DockerTaskStorage),
+})
+export type DockerStorage = z.infer<typeof DockerStorage>
+
+/** Caches of tools on this computer that agents fill, like the store of pnpm. */
+export const CacheKind = z.enum([
+  'pnpm',
+  'npm',
+  'yarn',
+  'bun',
+  'xcode',
+  'simulators',
+  'homebrew',
+  'gradle',
+  'cocoapods',
+  'playwright',
+])
+export type CacheKind = z.infer<typeof CacheKind>
+
+export const CacheStorage = z.object({
+  kind: CacheKind,
+  bytes: z.int(),
+  /** It comes back by itself when needed, so it is in Safe to clean. Else, like the browsers of Playwright, not. */
+  safe: z.boolean(),
+})
+export type CacheStorage = z.infer<typeof CacheStorage>
+
 /** What Vecdo's own folder takes on the disk, measured when it is asked for. */
 export const Storage = z.object({
   /** Where Vecdo keeps its data, like ~/vecdo. */
@@ -1419,9 +1474,92 @@ export const Storage = z.object({
   oldLogs: z.int(),
   /** The rest, like the folders of accounts, the conversations of the CLIs, skills and MCP servers. */
   other: z.int(),
+  /** `null` when Docker does not run on this computer. */
+  docker: DockerStorage.nullable(),
+  /** The caches of tools that are on this computer, the biggest first. */
+  caches: z.array(CacheStorage),
   measuredAt: z.int(),
 })
 export type Storage = z.infer<typeof Storage>
+
+/** Like the Finder: 1.2 GB, 640 MB, 12 KB, in powers of 1000. */
+export function formatBytes(bytes: number): string {
+  if (bytes < 1000) return `${bytes} B`
+  const units = ['KB', 'MB', 'GB', 'TB']
+  let value = bytes / 1000
+  let unit = 0
+  while (value >= 1000 && unit < units.length - 1) {
+    value /= 1000
+    unit++
+  }
+  return `${value < 10 ? value.toFixed(1) : Math.round(value)} ${units[unit]}`
+}
+
+/** The names of the caches of tools, and how each comes back, for the Storage page and `vecdo storage`. */
+export const CACHE_NAMES: Record<CacheKind, { name: string; detail: string }> = {
+  pnpm: { name: 'pnpm store', detail: 'pnpm store prune removes only packages that no project uses any more.' },
+  npm: { name: 'npm cache', detail: 'Downloads of npm. The next install downloads what it needs.' },
+  yarn: { name: 'Yarn cache', detail: 'Downloads of Yarn. The next install downloads what it needs.' },
+  bun: { name: 'Bun cache', detail: 'Downloads of Bun. The next install downloads what it needs.' },
+  xcode: { name: 'Xcode DerivedData', detail: 'Built apps and indexes. The next build in Xcode makes them again.' },
+  simulators: {
+    name: 'Unavailable simulators',
+    detail: 'Of iOS versions that are no longer installed, so they cannot start any more.',
+  },
+  homebrew: { name: 'Homebrew downloads', detail: 'brew cleanup removes old versions and downloads.' },
+  gradle: { name: 'Gradle caches', detail: 'The next build of Gradle downloads what it needs.' },
+  cocoapods: { name: 'CocoaPods cache', detail: 'The next pod install downloads what it needs.' },
+  playwright: {
+    name: 'Browsers for tests (Playwright)',
+    detail: 'Not in Safe to clean: tests need npx playwright install again.',
+  },
+}
+
+/** A part of Safe to clean: what it is and how much of it goes. */
+export interface SafePart {
+  key: string
+  name: string
+  bytes: number
+}
+
+/**
+ * Everything that can go at once without losing work, as the owner asked on 2026-12-10: what installs and builds make
+ * again in tasks that do not work now, copies of the database, old logs, what archived and deleted tasks made in Docker
+ * without their volumes, and the caches that come back by themselves. Never volumes, which are data.
+ */
+export function safeParts(storage: Storage): SafePart[] {
+  const sum = (values: number[]) => values.reduce((all, value) => all + value, 0)
+  const tasks = storage.projects.flatMap(({ tasks }) => tasks)
+  const docker = (storage.docker?.tasks ?? []).filter(({ state }) => state !== 'open')
+  const parts: SafePart[] = [
+    {
+      key: 'built',
+      name: 'Installed and built files of tasks that do not work now',
+      bytes: sum(tasks.filter(({ busy }) => !busy).map(({ built }) => built)),
+    },
+    { key: 'copies', name: 'Copies of the database', bytes: storage.copies },
+    { key: 'logs', name: 'Logs older than a week', bytes: storage.oldLogs },
+    {
+      key: 'docker',
+      name: 'Containers and images of archived and deleted tasks',
+      bytes: sum(docker.map(({ containerBytes, imageBytes }) => containerBytes + imageBytes)),
+    },
+    ...storage.caches
+      .filter(({ safe }) => safe)
+      .map(({ kind, bytes }) => ({ key: `cache:${kind}`, name: CACHE_NAMES[kind].name, bytes })),
+  ]
+  return parts.filter(({ bytes }) => bytes > 0)
+}
+
+/** What the agents of Vecdo made in Docker in all, and the rest, which is not Vecdo's. */
+export function dockerTotals(docker: DockerStorage): { all: number; ours: number } {
+  const { images, containers, volumes, buildCache, ours } = docker
+  return { all: images + containers + volumes + buildCache, ours: ours.images + ours.containers + ours.volumes }
+}
+
+/** What a task made in Docker, without or with its volumes. */
+export const dockerTaskBytes = (task: DockerTaskStorage, volumes = true) =>
+  task.containerBytes + task.imageBytes + (volumes ? task.volumes.reduce((all, { bytes }) => all + bytes, 0) : 0)
 
 /** Who did the work in the usage: the logins of an agent, or the API keys, which cost money. */
 export const UsageGroup = z.enum(['claude', 'codex', 'antigravity', 'echo', 'key'])
@@ -1505,7 +1643,17 @@ export const LimitCheck = z.object({
 export type LimitCheck = z.infer<typeof LimitCheck>
 
 /** What `storage.clean` frees, each without losing work. */
-export const StorageClean = z.enum(['built', 'copies', 'logs', 'backups', 'unused'])
+export const StorageClean = z.enum([
+  'built',
+  'copies',
+  'logs',
+  'backups',
+  'unused',
+  'docker',
+  'volumes',
+  'caches',
+  'safe',
+])
 export type StorageClean = z.infer<typeof StorageClean>
 
 /** What the user calls a task: the name of its branch, without the `vecdo/` of the branches that Vecdo makes. */
@@ -2215,10 +2363,18 @@ export const methods = {
    * Frees the disk without losing work. `built`: what git ignores and an install or a build makes again, in the folders
    * of tasks that do not work or wait now, all or those of `workspaceIds`. `copies`: copies of the database that Vecdo
    * does not read. `logs`: logs older than a week. `backups`: what deleted tasks left in the backups. `unused`: archives
-   * the tasks that nobody has used for 30 days, all or those of `workspaceIds`. Returns how much was freed.
+   * the tasks that nobody has used for 30 days, all or those of `workspaceIds`. `docker`: the containers and images that
+   * archived or deleted tasks made in Docker, all or those of `workspaceIds`. `volumes`: their volumes too, which are data,
+   * only those of `workspaceIds`. `caches`: the caches of `caches`, or all that are safe. `safe`: all of Safe to clean at
+   * once, which loses no work: built files, copies, old logs, backups, Docker of archived and deleted tasks without their
+   * volumes, and the caches that come back by themselves. Returns how much was freed.
    */
   'storage.clean': {
-    params: z.object({ what: StorageClean, workspaceIds: z.array(Id).optional() }),
+    params: z.object({
+      what: StorageClean,
+      workspaceIds: z.array(z.string()).optional(),
+      caches: z.array(CacheKind).optional(),
+    }),
     result: z.object({ freed: z.int() }),
   },
   /**

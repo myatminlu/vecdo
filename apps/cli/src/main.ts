@@ -7,6 +7,7 @@ import { openEngine, stopEngine } from '@vecdo/engine/launch'
 import {
   type Account,
   type Automation,
+  type CacheKind,
   type Chat,
   CONTINUE,
   type DeciderSettings,
@@ -14,8 +15,10 @@ import {
   FAMILY_NAMES,
   Family,
   type FoundProject,
+  formatBytes,
   newTaskModel,
   PERMISSION,
+  type StorageClean,
   type Workspace,
 } from '@vecdo/protocol'
 import { parseAnswer, readSecret } from './answer.ts'
@@ -38,6 +41,7 @@ import {
   describeReview,
   describeServers,
   describeSkills,
+  describeStorage,
   describeSync,
   describeTakenOut,
   dim,
@@ -161,6 +165,12 @@ ${bold('vecdo')}: run coding agents on all your accounts
   vecdo ci set "<command>" ...            like: vecdo ci set "pnpm check" --container "pnpm install && pnpm check" --image node:26
   vecdo ci auto                           the checks of this repository count as its CI here (the default)
 
+  vecdo storage                           what Vecdo, Docker and the caches of tools take on this disk, and what can go
+  vecdo storage clean --safe              all that loses no work at once: built files, copies, old logs, backups,
+                                          Docker of archived tasks without volumes, and caches that come back
+  vecdo storage clean <what>              built, copies, logs, backups, docker or cache [pnpm npm xcode ...]
+  vecdo storage clean volumes <task>      the volumes of an archived or deleted task, which are data
+
   vecdo skills                            the skills every agent sees: Vecdo's, your other agents', ~/.agents/skills and the repository's
   vecdo skills off <name>                 agents do not get this skill. On: they do again
   vecdo skills add <source> [name...]     add skills from owner/repo of GitHub, a git address, a folder or a .skill file,
@@ -223,6 +233,7 @@ const OPTIONS = {
   copy: { type: 'boolean' },
   container: { type: 'string', multiple: true },
   image: { type: 'string' },
+  safe: { type: 'boolean' },
   help: { type: 'boolean', short: 'h' },
 } as const
 
@@ -609,6 +620,51 @@ const commands: Record<string, (client: EngineClient, args: string[]) => Promise
       ? await client.request('ci.set', { projectId, commands: action === 'set' ? set : null })
       : await client.request('ci.get', { projectId })
     for (const line of describeCi(result)) console.log(line)
+  },
+
+  async storage(client, [action, what, ...rest]) {
+    const [workspaces, chats] = await Promise.all([
+      client.request('workspace.list', {}),
+      client.request('chat.list', {}),
+    ])
+    const nameOf = (workspaceId: string) =>
+      chats.find((chat) => chat.workspaceId === workspaceId)?.title ??
+      workspaces.find(({ id }) => id === workspaceId)?.name ??
+      'A deleted task'
+    if (action === 'clean') {
+      const kind = options.safe ? 'safe' : what
+      const kinds = ['built', 'copies', 'logs', 'backups', 'docker', 'volumes', 'cache', 'safe']
+      if (!kind || !kinds.includes(kind))
+        throw new Error('Say what to clean: vecdo storage clean --safe, or built, copies, logs, backups, docker, cache')
+      // Volumes are data: only those of the tasks named, by the start of their id, as vecdo storage shows it.
+      const storage = kind === 'volumes' ? await client.request('storage.get', {}) : null
+      const workspaceIds =
+        kind === 'volumes'
+          ? (storage?.docker?.tasks ?? [])
+              .filter(
+                ({ workspaceId, state }) =>
+                  state !== 'open' &&
+                  rest
+                    .concat(what === 'volumes' ? [] : [what ?? ''])
+                    .some((given) => given && workspaceId.startsWith(given)),
+              )
+              .map(({ workspaceId }) => workspaceId)
+          : undefined
+      if (kind === 'volumes' && workspaceIds?.length === 0)
+        throw new Error(
+          'Name the archived or deleted task whose volumes go, like: vecdo storage clean volumes 1a2b3c4d',
+        )
+      const caches = kind === 'cache' && rest.length > 0 ? rest : undefined
+      const { freed } = await client.request('storage.clean', {
+        what: kind === 'cache' ? 'caches' : (kind as StorageClean),
+        ...(workspaceIds ? { workspaceIds } : {}),
+        ...(caches ? { caches: caches as CacheKind[] } : {}),
+      })
+      return console.log(freed > 0 ? `${formatBytes(freed)} freed.` : 'Nothing was left to free.')
+    }
+    if (action) throw new Error(`Unknown: storage ${action}`)
+    console.log(dim('Measuring…'))
+    for (const line of describeStorage(await client.request('storage.get', {}), nameOf)) console.log(line)
   },
 
   async skills(client, [action, name, ...rest]) {
