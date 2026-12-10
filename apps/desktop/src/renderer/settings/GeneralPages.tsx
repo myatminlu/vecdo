@@ -293,6 +293,7 @@ const RISK: { look: 'done' | 'asked' | 'never'; title: string; items: string[] }
       'Read anything, also outside the task: files, git and its remotes, cloud tools and databases with queries that only read. Not passwords and keys.',
       'Change, add and delete the files of the task. Undo brings back what a message changed.',
       'Install packages and run tests, builds and servers. Settings › Storage shows what they leave and cleans it.',
+      'Use Docker and docker compose. Vecdo refuses only a container that would reach your files or the system, and labels the rest with the task.',
       'Change and reset a database on this computer, on localhost, in Docker or in a SQLite file. The chat says what went and how to make it again.',
       "Push the task's own branch and open its pull request, unless you turn that on below.",
       "Move a branch forward to the server's commits, like git pull --ff-only, and open pages of this computer in a browser.",

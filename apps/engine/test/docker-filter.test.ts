@@ -1,4 +1,4 @@
-import { execFileSync, spawnSync } from 'node:child_process'
+import { execFile, execFileSync, spawnSync } from 'node:child_process'
 import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { createServer, request } from 'node:http'
 import { connect } from 'node:net'
@@ -359,21 +359,63 @@ test.runIf(dockerHere)(
     const workspaceId = `test-${Date.now()}`
     const socket = filter.open({ workspaceId, projectId: 'p', folders: [folder] }, (text) => told.push(text))
     await filter.ready(workspaceId)
+    // Not spawnSync: the filter answers in this same process.
     const run = (...args: string[]) =>
-      spawnSync('docker', args, {
-        env: { ...process.env, DOCKER_HOST: `unix://${socket}` },
-        encoding: 'utf8',
-        timeout: 120_000,
+      new Promise<{ status: number | null; stdout: string; stderr: string }>((done) => {
+        const env = { ...process.env, DOCKER_HOST: `unix://${socket}` }
+        execFile('docker', args, { env, encoding: 'utf8', timeout: 120_000 }, (error, stdout, stderr) =>
+          done({ status: error ? ((error as { code?: number }).code ?? 1) : 0, stdout, stderr }),
+        )
       })
     const name = `vecdo-filter-test-${Date.now()}`
     onTestFinished(() => void spawnSync('docker', ['rm', '-f', name]))
-    const seen = run('run', '--name', name, '-v', `${folder}/data:/data`, 'alpine:3', 'cat', '/data/hello.txt')
+    const seen = await run('run', '--name', name, '-v', `${folder}/data:/data`, 'alpine:3', 'cat', '/data/hello.txt')
     expect(seen.stdout.trim(), seen.stderr).toBe('hi')
     const labels = spawnSync('docker', ['inspect', '-f', '{{json .Config.Labels}}', name], { encoding: 'utf8' })
     expect(JSON.parse(labels.stdout)).toMatchObject({ [PROJECT_LABEL]: 'p' })
-    const away = run('run', '--rm', '-v', '/etc:/x', 'alpine:3', 'ls', '/x')
+    const away = await run('run', '--rm', '-v', '/etc:/x', 'alpine:3', 'ls', '/x')
     expect(away.status).not.toBe(0)
     expect(away.stderr).toMatch(/Vecdo's data guard refused a container that would see \/etc/)
     expect(told).toHaveLength(1)
+  },
+)
+
+test.runIf(dockerHere)(
+  'docker compose works through the filter, and what it makes has the labels of the task',
+  async () => {
+    const dir = mkdtempSync('/tmp/vd-')
+    onTestFinished(() => rmSync(dir, { recursive: true, force: true }))
+    folder = taskFolder()
+    const project = `vecdofilter${Date.now()}`
+    writeFileSync(
+      join(folder, 'compose.yaml'),
+      'services:\n  app:\n    image: alpine:3\n    command: ["sh", "-c", "cat /data/hello.txt"]\n    volumes:\n      - ./data:/data\n      - cache:/cache\nvolumes:\n  cache: {}\n',
+    )
+    writeFileSync(join(folder, 'data', 'hello.txt'), 'from compose\n')
+    const filter = new DockerFilter({ folder: dir })
+    onTestFinished(() => filter.closeAll())
+    const workspaceId = `compose-${Date.now()}`
+    const socket = filter.open({ workspaceId, projectId: 'p', folders: [folder] }, () => {})
+    await filter.ready(workspaceId)
+    const compose = (...args: string[]) =>
+      new Promise<{ status: number; stdout: string; stderr: string }>((done) => {
+        const env = { ...process.env, DOCKER_HOST: `unix://${socket}` }
+        execFile(
+          'docker',
+          ['compose', '-p', project, ...args],
+          { cwd: folder, env, encoding: 'utf8', timeout: 180_000 },
+          (error, stdout, stderr) => done({ status: error ? 1 : 0, stdout, stderr }),
+        )
+      })
+    onTestFinished(() => void spawnSync('docker', ['compose', '-p', project, 'down', '-v'], { cwd: folder }))
+    const up = await compose('up', '--abort-on-container-exit')
+    expect(up.status, up.stderr).toBe(0)
+    expect(up.stdout).toMatch(/from compose/)
+    const label = (kind: string, name: string) =>
+      JSON.parse(spawnSync('docker', [kind, 'inspect', '-f', '{{json .Labels}}', name], { encoding: 'utf8' }).stdout)
+    expect(label('volume', `${project}_cache`)).toMatchObject({ [TASK_LABEL]: workspaceId, [PROJECT_LABEL]: 'p' })
+    expect(label('network', `${project}_default`)).toMatchObject({ [TASK_LABEL]: workspaceId })
+    const down = await compose('down', '-v')
+    expect(down.status, down.stderr).toBe(0)
   },
 )
