@@ -103,7 +103,7 @@ export function SecretDialog({
           git, and it goes away with the task.
         </p>
         {problem && (
-          <p className={dialog.problem} role="alert">
+          <p className={styles.problem} role="alert">
             {problem}
           </p>
         )}
