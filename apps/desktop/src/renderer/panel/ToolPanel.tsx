@@ -116,8 +116,8 @@ export function ToolPanel({
   /** It lies over the whole window, the chat under it. */
   whole?: boolean
   onWhole?: (whole: boolean) => void
-  /** What the chat under it has that the user has not seen, like a new answer, on Back to the chat. */
-  news?: ReactNode
+  /** What the chat under it has that the user has not seen, like a new answer, on Back to the chat, and its words. */
+  news?: { icon: ReactNode; label: string } | null
 }) {
   /** The changes of each folder, by its repository, `''` for the task's own. */
   const [changes, setChanges] = useState<ReadonlyMap<string, Changes>>(new Map())
@@ -282,8 +282,14 @@ export function ToolPanel({
     return taskNow.current === asked ? command : undefined
   }
   /**
+   * The panel as it is now, also after the engine was asked what runs in the Terminal and while its question waits, when
+   * the agent may have opened its browser or the user closed another tab.
+   */
+  const now = useRef({ panel, pages, tools, shownTool, busy })
+  now.current = { panel, pages, tools, shownTool, busy }
+  /**
    * The Terminal's tab closes like the others, but asks first while a program runs in it, which closing stops, as
-   * decided on 2026-12-10: from its ×, a middle click and its menu's Close alike.
+   * decided on 2026-12-10: from its ×, a middle click and its menu's Close alike. It closes in the panel as it is then.
    */
   const closeTerminal = async () => {
     const command = await runningNow()
@@ -291,16 +297,13 @@ export function ToolPanel({
     const terminal = toolKey('terminal')
     const question = panelCloseQuestion([terminal], terminal, command, { pages: false, browser: false })
     const yes = () => {
-      close('terminal')
+      endOf('terminal')
+      onPanel(closeTool(now.current.panel, 'terminal'))
       focusShown()
     }
     if (question) setAsking({ question, yes, keep: null })
     else yes()
   }
-
-  /** The panel as it is now, also after the engine was asked what runs in the Terminal. */
-  const now = useRef({ panel, pages, tools, shownTool, busy })
-  now.current = { panel, pages, tools, shownTool, busy }
   /**
    * Closes tabs together; the panel stays open, with New tab when no tool is left. The shell of the Terminal ends. The
    * Browser's page goes too, unless the agent of the task works and may be using it, and then it stays behind, unseen;
@@ -406,7 +409,13 @@ export function ToolPanel({
           className={whole ? styles.back : styles.addTab}
           data-whole-toggle
           data-shortcut="⇧⌘↩"
-          aria-label={whole ? 'Back to the chat' : 'Over the whole window'}
+          aria-label={
+            whole
+              ? news
+                ? `Back to the chat, ${news.label.toLowerCase()}`
+                : 'Back to the chat'
+              : 'Over the whole window'
+          }
           title={whole ? `Back to the chat (Esc, ${wholeKeys})` : `Over the whole window (${wholeKeys})`}
           onClick={() => onWhole(!whole)}
         >
@@ -414,7 +423,7 @@ export function ToolPanel({
           {whole && (
             <>
               <span>Back to the chat</span>
-              {news}
+              {news?.icon}
               <kbd className={styles.key}>Esc</kbd>
             </>
           )}

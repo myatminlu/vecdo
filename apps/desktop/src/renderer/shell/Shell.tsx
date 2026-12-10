@@ -66,7 +66,7 @@ import styles from './Shell.module.css'
 import { ShortcutHints } from './ShortcutHints.tsx'
 import { Sidebar } from './Sidebar.tsx'
 import { shortcutOf } from './shortcuts.ts'
-import { TabBar, type TabItem, TabMarkIcon } from './TabBar.tsx'
+import { MARK_NAMES, TabBar, type TabItem, TabMarkIcon } from './TabBar.tsx'
 import { TitleBar, type TitleBarProps } from './TitleBar.tsx'
 import { UpdateCard } from './UpdateCard.tsx'
 
@@ -512,7 +512,7 @@ export function Shell({ client }: { client: EngineClient }) {
   })
   /** What the chat under the panel has that the user has not seen, on Back to the chat, while the panel is over it. */
   const wholeMark = wholeNow ? tabItems.find(({ id }) => id === shown)?.mark : null
-  const wholeNews = wholeMark ? <TabMarkIcon mark={wholeMark} /> : null
+  const wholeNews = wholeMark ? { icon: <TabMarkIcon mark={wholeMark} />, label: MARK_NAMES[wholeMark.kind] } : null
   const tabBar = shown && (
     <TabBar
       tabs={tabItems}

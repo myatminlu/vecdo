@@ -32,7 +32,7 @@ export interface TabItem {
 }
 
 /** What each mark means, for those who hear the screen. */
-const MARK_NAMES = { working: 'Working', answer: 'Something new', question: 'Asks you something' } as const
+export const MARK_NAMES = { working: 'Working', answer: 'Something new', question: 'Asks you something' } as const
 
 /** What each mark means in the question before tabs close together. */
 const NEWS_WORDS = { working: 'Working', answer: 'New answer', question: 'Asks you' } as const

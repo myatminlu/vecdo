@@ -110,8 +110,8 @@ export function TaskView({
   /** The panel lies over the whole window, the chat under it where it was, as the owner chose on 2026-12-10 (1A). */
   whole?: boolean
   onWhole?: (whole: boolean) => void
-  /** What the chat has that the user has not seen while the panel is over it, for Back to the chat. */
-  wholeNews?: ReactNode
+  /** What the chat has that the user has not seen while the panel is over it, for Back to the chat, and its words. */
+  wholeNews?: { icon: ReactNode; label: string } | null
   /** The pages of this task opened beside the chat, as tabs of the panel. */
   pages: TaskPages
   onPages: (change: (pages: TaskPages) => TaskPages) => void
@@ -430,6 +430,8 @@ export function TaskView({
   }
 
   const openFile = useSteady((file: TaskFile) => {
+    // A file opened from the panel over the whole window shows beside the chat, so the panel goes back there first.
+    if (whole) onWhole(false)
     setFiles((open) => (open.some((other) => isSameFile(other, file)) ? open : [...open, file]))
     setShownFile(file)
   })
@@ -503,6 +505,15 @@ export function TaskView({
   }
 
   const wholeNow = whole && panelOpen
+  /**
+   * What the panel does in the chat, like Message and Answer of the tasks of a main chat: over the whole window the panel
+   * goes back beside the chat first, so that it is seen, and the composer can take the keys once it shows.
+   */
+  const inSight = (then: () => void) => {
+    if (!wholeNow) return then()
+    onWhole(false)
+    requestAnimationFrame(then)
+  }
   // The keys stay in reach: from the chat, which goes under the panel, they go to the button that brings it back.
   useLayoutEffect(() => {
     if (wholeNow && chatView.current?.contains(document.activeElement))
@@ -814,7 +825,7 @@ export function TaskView({
                         onOpen={onOpenTask}
                         onMessage={(member) => {
                           setTarget(member.task.workspace.id)
-                          focusComposer(false)
+                          inSight(() => focusComposer(false))
                         }}
                         onStop={(member) => {
                           const turn = member.task.chat.lastTurn
@@ -826,7 +837,7 @@ export function TaskView({
                         onAnswer={(order) => {
                           setShown(order)
                           fold(false)
-                          toLatest()
+                          inSight(toLatest)
                         }}
                         onPlan={openBeside}
                       />
