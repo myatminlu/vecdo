@@ -95,6 +95,26 @@ const SYSTEM_CONTAINER_SOCKETS = [
   '/run/containerd',
 ]
 
+/**
+ * Files that nothing in the guard may read, like the address and the key of the engine in engine.json: with them, a
+ * process of a task could talk to the engine as the user, and give its project Full access or answer its own questions.
+ * The engine names them when it starts (`keepUnreadable`).
+ */
+const UNREADABLE = new Set<string>()
+
+/** Keeps these files from everything in the guard, from now on. */
+export function keepUnreadable(...paths: string[]): void {
+  for (const path of paths) UNREADABLE.add(path)
+}
+
+/** The rule of a profile that keeps the files of `keepUnreadable` from being read, by their path and their real path. */
+function unreadable(): string {
+  const paths = [...new Set([...UNREADABLE].flatMap((path) => [path, real(path)]))]
+  return paths.length === 0
+    ? ''
+    : `(deny file-read* ${paths.map((path) => `(literal ${JSON.stringify(path)})`).join(' ')})`
+}
+
 /** The API of Docker over TCP on this computer, without and with TLS. */
 const CONTAINER_PORTS = [2375, 2376]
 
@@ -156,8 +176,8 @@ function closedEngines(): string {
 /**
  * macOS: new files may be created anywhere, but existing files outside the list cannot be changed, replaced or
  * deleted. The settings and hooks of git and the places that start programs stay closed, also in the open folders, and
- * so do the container engines, through which a container could change every file. The system enforces it for every
- * process the command starts.
+ * so do the container engines, through which a container could change every file, and the key of the engine. The system
+ * enforces it for every process the command starts, also one that leaves it.
  */
 export const macGuard: Guard = (command, writable, more = []) => {
   const home = homedir()
@@ -178,6 +198,8 @@ export const macGuard: Guard = (command, writable, more = []) => {
     `(deny file-write-data file-write-unlink file-write-create file-write-mode ${closed.map(real).map(filter).join(' ')})`,
     // Docker and the like: only the engine starts a container, for the CI of a project, with no folder of this computer.
     closedEngines(),
+    // The key of the engine, with which a task could do what only the user may.
+    unreadable(),
   ].join('\n')
   return ['/usr/bin/sandbox-exec', '-p', profile, ...command]
 }
