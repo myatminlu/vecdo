@@ -301,7 +301,7 @@ test('what it leaves to the user shows everything to decide at once, with Reply 
       '   Why it is yours: you asked to choose the look yourself.',
       '   The Decider would answer: grey, 90% sure. Because of Colour of the new button.',
       '   Options:',
-      "   - Grey: Like the other buttons. (the Decider's answer)",
+      "   - Grey (the Decider's answer): Like the other buttons.",
       '   - Ember: The colour of the brand, which only Send has now.',
       '2. Something the status does not name',
       '   Why it is yours: it is yours.',

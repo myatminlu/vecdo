@@ -60,7 +60,7 @@ export function leftText({ items, next }: LeftToYou): string {
       item.options.length > 0 && 'Options:',
       ...item.options.map(
         (option) =>
-          `- ${option.label}${option.means ? `: ${option.means}` : ''}${option.leaning ? " (the Decider's answer)" : ''}`,
+          `- ${option.label}${option.leaning ? " (the Decider's answer)" : ''}${option.means ? `: ${option.means}` : ''}`,
       ),
     ].filter((row): row is string => typeof row === 'string')
     return [one ? `${LEFT_TITLE}: ${item.what}` : `${n + 1}. ${item.what}`, ...rows.map((row) => `${indent}${row}`)]

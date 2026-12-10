@@ -273,7 +273,7 @@ test('turned on, it answers by its own judgment, and leaves to the user what the
       'Why it is yours: you asked to choose the test runner yourself.',
       'The Decider would answer: Vitest, 90% sure. Vitest is the default now and the project has no tests yet.',
       'Options:',
-      "- Vitest: The new default (the Decider's answer)",
+      "- Vitest (the Decider's answer): The new default",
       '- Jest',
       'Next: The agent waits for your answer to its question below.',
     ].join('\n'),
