@@ -1,6 +1,6 @@
 import { execFileSync } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
-import { existsSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import type { EngineClient } from '@vecdo/client'
 import { type AgentEvent, CONTINUE, readStatus, STATUS_KINDS, type TurnEvent } from '@vecdo/protocol'
@@ -351,6 +351,32 @@ test('what agents learn is there for later tasks, also when they work at the sam
   expect(noticesIn((await two.say('d2')).events)).toEqual([])
   await client.request('context.write', { projectId: project.id, name: 'memory.md', text: '' })
   expect(noticesIn((await two.say('e')).events)).toEqual([expect.stringContaining('does not fit')])
+})
+
+// The engine reads what an agent learned outside the data guard and puts it where every agent of the project reads.
+test('what an agent learned is read from the file it wrote, never through a link to another file', async () => {
+  const { task, project, notes } = await setup()
+  const secret = join(temporaryFolder(), 'tokens.md')
+  writeFileSync(secret, '- The token of another account is abc123.\n')
+  const links: Script = async function* ({ cwd }) {
+    rmSync(join(cwd, '.context/task/learned.md'), { force: true })
+    symlinkSync(secret, join(cwd, '.context/task/learned.md'))
+    yield* says('ok')
+  }
+  const one = await task('One')
+  expect(noticesIn((await one.say('a', links)).events)).toEqual([])
+  expect((await notes({ projectId: project.id }))['memory.md'] ?? '').not.toContain('abc123')
+  // The file that the link led to stays as it is.
+  expect(readFileSync(secret, 'utf8')).toContain('abc123')
+  // A pipe in its place, which nobody writes to, does not hold the engine up: the turn ends, and the next one too.
+  if (process.platform === 'win32') return
+  const pipes: Script = async function* ({ cwd }) {
+    rmSync(join(cwd, '.context/task/learned.md'), { force: true })
+    execFileSync('mkfifo', [join(cwd, '.context/task/learned.md')])
+    yield* says('ok')
+  }
+  expect(noticesIn((await one.say('b', pipes)).events)).toEqual([])
+  expect(noticesIn((await one.say('c')).events)).toEqual([])
 })
 
 test('agents get the rules, and hear about it once when they change', async () => {
