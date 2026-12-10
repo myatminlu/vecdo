@@ -1,5 +1,6 @@
 import type { TurnEvent } from '@vecdo/protocol'
-import { expect, test } from 'vitest'
+import { expect, test, vi } from 'vitest'
+import { Transcript as Printer } from '../src/print.ts'
 import { Transcript } from '../src/ui/transcript.ts'
 
 // How long a turn worked, on the screen of vecdo: without the time it waited for the user.
@@ -29,4 +30,60 @@ test('a turn that the user stopped while a question waited worked until the ques
   show(60, { type: 'turn.stopped', by: 'user' })
   const lines = screen.render(80).map((line) => line.replace(ANSI, '').trimEnd())
   expect(lines).toContain('  Stopped after 3m 0s')
+})
+
+// What became of the problems that a review found, as the owner decided on 2026-12-10 (A): a review of only the fixes,
+// at most two fixes, and the end of the turn says whether they are fixed or how many are left.
+const FOUND = '- src/form.ts:42 lets an empty address through\n- src/form.test.ts:10 does not test it'
+const reviewed = (fixes: boolean, ok: boolean, findings = ok ? '' : FOUND): TurnEvent[] => [
+  { type: 'review.started', accountId: 'a2', model: 'sonnet', ...(fixes ? { fixes } : {}) },
+  { type: 'review.finished', ok, findings },
+]
+
+test('the end of a turn says that the problems of the review are fixed, or how many are left, with them', () => {
+  const end = (reviews: TurnEvent[]) => {
+    const screen = new Transcript((id) => (id === 'a2' ? 'Saya' : 'Parrot'))
+    const show = (event: TurnEvent) => screen.show({ event, at: 0 })
+    show({ type: 'turn.started', accountId: 'a1', model: 'opus', text: 'Fix the order form' })
+    for (const event of reviews) show(event)
+    show({ type: 'turn.finished' })
+    return screen
+      .render(100)
+      .map((line) => line.replace(ANSI, '').trimEnd())
+      .join('\n')
+  }
+  const fixed = end([...reviewed(false, false), ...reviewed(true, true)])
+  expect(fixed).toContain('◆ Saya checks the fixes, sonnet, in a clean session')
+  expect(fixed).toContain('└ fixed')
+  expect(fixed).toContain('Done in 0s · review problems fixed')
+  const left = end([...reviewed(false, false), ...reviewed(true, false), ...reviewed(true, false)])
+  expect(left).toContain('└ problems left')
+  expect(left).toMatch(/Done in 0s · 2 left\n[\s\S]*- src\/form\.ts:42 lets an empty address through/)
+  // A first review that found nothing says nothing more at the end.
+  expect(end(reviewed(false, true))).toMatch(/Done in 0s$/)
+})
+
+test('vecdo new says the same of a review of the fixes', () => {
+  const written: string[] = []
+  const write = vi.spyOn(process.stdout, 'write').mockImplementation((chunk) => {
+    written.push(String(chunk))
+    return true
+  })
+  const log = vi.spyOn(console, 'log').mockImplementation((...words: unknown[]) => {
+    written.push(`${words.join(' ')}\n`)
+  })
+  try {
+    const printer = new Printer([])
+    const events = [...reviewed(false, false), ...reviewed(true, false), ...reviewed(true, true)]
+    for (const [seq, event] of events.entries()) printer.show({ chatId: 'chat', seq, turnId: 'turn', at: 0, event })
+  } finally {
+    write.mockRestore()
+    log.mockRestore()
+  }
+  const out = written.join('').replace(ANSI, '')
+  expect(out).toContain('Review by')
+  expect(out).toMatch(/The review found problems:\n\s+- src\/form\.ts:42/)
+  expect(out).toContain('An account checks the fixes, sonnet, in a clean session')
+  expect(out).toMatch(/These problems are left:\n\s+- src\/form\.ts:42/)
+  expect(out).toContain('The problems are fixed.')
 })

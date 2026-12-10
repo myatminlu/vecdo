@@ -534,6 +534,8 @@ export class Transcript {
   readonly #titles = new Map<string, string>()
   /** The skills that the answer of now has used, which show once each. */
   readonly #skills = new Set<string>()
+  /** Whether the review of now looks at only what the agent changed for the problems of the review before. */
+  #fixes = false
 
   constructor(accounts: Account[]) {
     this.#accounts = new Map(accounts.map((account) => [account.id, account]))
@@ -596,11 +598,21 @@ export class Transcript {
         this.#line(warn(goesOnAt(event.until)))
         break
       case 'review.started':
-        this.#line(dim(`  Review by ${this.#name(event.accountId)}, ${event.model}, in a clean session`))
+        this.#fixes = event.fixes === true
+        this.#line(
+          dim(
+            this.#fixes
+              ? `  ${this.#name(event.accountId)} checks the fixes, ${event.model}, in a clean session`
+              : `  Review by ${this.#name(event.accountId)}, ${event.model}, in a clean session`,
+          ),
+        )
         break
       case 'review.finished':
-        if (event.ok) this.#line(dim('  The review found no problems.'))
-        else this.#line(`${warn('  The review found problems:')}\n${dim(lastLines(event.findings, 20))}`)
+        if (event.ok) this.#line(dim(this.#fixes ? '  The problems are fixed.' : '  The review found no problems.'))
+        else {
+          const found = this.#fixes ? '  These problems are left:' : '  The review found problems:'
+          this.#line(`${warn(found)}\n${dim(lastLines(event.findings, 20))}`)
+        }
         break
       case 'check.started':
         this.#line(dim(`  Check ${event.name}: ${event.command}`))
