@@ -49,8 +49,8 @@ export function memorySecrets(): Secrets & { kept: Map<string, string> } {
   return {
     kept,
     save: async (id, secret) => void kept.set(id, secret),
+    read: async (id) => kept.get(id) ?? null,
     remove: async (id) => void kept.delete(id),
-    command: (id) => `echo ${kept.get(id)}`,
     saveText: async (id, text) => void (text === null ? kept.delete(id) : kept.set(id, text)),
     readText: async (id) => kept.get(id) ?? null,
   }

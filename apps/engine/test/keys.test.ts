@@ -1,5 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import { mkdirSync, readdirSync, readFileSync, statSync } from 'node:fs'
+import { createServer, type IncomingHttpHeaders } from 'node:http'
+import type { AddressInfo } from 'node:net'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import type { ChatEvent, Decision } from '@vecdo/protocol'
@@ -7,23 +9,54 @@ import { expect, onTestFinished, test, vi } from 'vitest'
 import { ClaudeAdapter } from '../src/adapters/claude.ts'
 import { echoAdapter } from '../src/adapters/echo.ts'
 import { startEngine } from '../src/engine.ts'
+import { KeyProxy } from '../src/key-proxy.ts'
 import type { Secrets } from '../src/secrets.ts'
 import { addAccount, collect, connect, ended, newChat, temporaryFolder, textOf } from './helpers.ts'
 
 const GOOD = 'sk-ant-api03-good_1-2'
 
-/** An engine with the stand-in for Claude. Secrets are only in the memory of the test. */
+/** A stand-in for the API of Anthropic, which takes the keys of the tests but "sk-ant-wrong", and what it was sent. */
+async function fakeApi() {
+  const heard: { method: string; url: string; headers: IncomingHttpHeaders; body: string }[] = []
+  const server = createServer((request, response) => {
+    let body = ''
+    request.on('data', (chunk) => {
+      body += chunk
+    })
+    request.on('end', () => {
+      heard.push({ method: request.method ?? '', url: request.url ?? '', headers: request.headers, body })
+      if (request.headers['x-api-key'] === 'sk-ant-wrong') {
+        response.writeHead(401, { 'content-type': 'application/json' })
+        response.end('{"type":"error","error":{"type":"authentication_error","message":"invalid x-api-key"}}')
+        return
+      }
+      const usage = { input_tokens: 10, output_tokens: 1 }
+      response.writeHead(200, { 'content-type': 'text/event-stream' })
+      response.end(
+        `event: message_start\ndata: ${JSON.stringify({ type: 'message_start', message: { model: 'claude-opus-5-5', usage } })}\n\n` +
+          `event: message_delta\ndata: ${JSON.stringify({ type: 'message_delta', usage: { output_tokens: 3 } })}\n\n`,
+      )
+    })
+  })
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve))
+  onTestFinished(() => new Promise<void>((resolve) => server.close(() => resolve())))
+  return { url: new URL(`http://127.0.0.1:${(server.address() as AddressInfo).port}`), heard }
+}
+
+/** An engine with the stand-in for Claude, whose proxy talks to the stand-in of the API. Secrets are only in memory. */
 async function setup() {
   const folder = temporaryFolder()
   const dataDir = join(folder, 'data')
   const kept = new Map<string, string>()
   const secrets: Secrets = {
     save: async (id, secret) => void kept.set(id, secret),
+    read: async (id) => kept.get(id) ?? null,
     remove: async (id) => void kept.delete(id),
-    command: (id) => `echo ${kept.get(id)}`,
     saveText: async () => {},
     readText: async () => null,
   }
+  const api = await fakeApi()
+  const keys = new KeyProxy({ upstream: () => api.url })
   const command = [process.execPath, fileURLToPath(new URL('fakes/claude.mjs', import.meta.url))]
   const guard = vi.fn((words: string[]) => words)
   const claude = new ClaudeAdapter({
@@ -33,7 +66,7 @@ async function setup() {
     command,
   })
   const echo = echoAdapter({ delayMs: 0 })
-  const engine = await startEngine(dataDir, { claude, echo, codex: echo, antigravity: echo }, { secrets })
+  const engine = await startEngine(dataDir, { claude, echo, codex: echo, antigravity: echo }, { secrets, keys })
   onTestFinished(() => engine.close())
   const client = await connect(engine)
   /** What the user answers when a task asks how much it may spend with a key. Up to the whole budget, unless a test says. */
@@ -66,7 +99,7 @@ async function setup() {
   }
   const spent = async (id: string) =>
     (await client.request('account.list', {})).find((account) => account.id === id)?.spent
-  return { dataDir, client, guard, kept, addKey, login, task, spent, spending, asked }
+  return { dataDir, client, guard, kept, addKey, login, task, spent, spending, asked, api }
 }
 
 /** What the CLI was allowed to spend, from its last start. */
@@ -83,8 +116,8 @@ const filesIn = (folder: string): string[] =>
     .map((name) => join(folder, name))
     .filter((path) => statSync(path).isFile())
 
-test('a key is only in the keychain, and the agent gets a command that reads it', async () => {
-  const { dataDir, client, guard, kept, addKey, task } = await setup()
+test('a key stays in the engine: the agent gets a key of its turn, which only the proxy takes', async () => {
+  const { dataDir, client, guard, kept, addKey, task, api } = await setup()
   const account = await addKey(20)
   expect(account).toMatchObject({ kind: 'key', budget: 20, spent: 0, label: 'Key', keyHint: '_1-2' })
   expect(kept.get(account.id)).toBe(GOOD)
@@ -96,17 +129,45 @@ test('a key is only in the keychain, and the agent gets a command that reads it'
   const { say } = await task()
   expect((await say(account.id, 'a')).text).toBe('a')
   const [words = []] = guard.mock.lastCall ?? []
-  expect(JSON.parse(words[words.indexOf('--settings') + 1] ?? '')).toEqual({
-    env: { ANTHROPIC_BASE_URL: 'https://api.anthropic.com' }, // a repository cannot send it elsewhere
+  expect(JSON.stringify(words)).not.toContain(GOOD)
+  const settings = JSON.parse(words[words.indexOf('--settings') + 1] ?? '')
+  expect(settings).toEqual({
+    // Vecdo's proxy on this computer, and a repository cannot send it elsewhere.
+    env: { ANTHROPIC_BASE_URL: expect.stringMatching(/^http:\/\/127\.0\.0\.1:\d+$/) },
     // Commits and pull requests are the user's, without the name of Claude Code.
     attribution: { commit: '', pr: '', sessionUrl: false },
     includeCoAuthoredBy: false,
     permissions: { ask: ['Bash', 'PowerShell'] },
-    apiKeyHelper: `echo ${GOOD}`,
+    // From a variable that no SDK reads by itself. On Windows in the words, the same in every shell.
+    apiKeyHelper:
+      process.platform === 'win32' ? expect.stringMatching(/^echo vecdo-turn-[\w-]{43}$/) : 'printenv VECDO_TURN_KEY',
   })
   expect(words[words.indexOf('--max-budget-usd') + 1]).toBe('20')
-  expect((await say(account.id, 'environment')).text).not.toContain('ANTHROPIC')
+
+  // The API got the real key, and never the key of the turn, which the CLI sent.
+  const asked = api.heard.filter(({ url }) => url.startsWith('/v1/messages'))
+  expect(asked.length).toBeGreaterThan(0)
+  for (const { headers, url } of asked) {
+    expect(headers['x-api-key']).toBe(GOOD)
+    expect(headers.host).toBe('api.anthropic.com')
+    expect(url).toBe('/v1/messages?beta=true')
+    expect(JSON.stringify(headers)).not.toContain('vecdo-turn-')
+  }
+  const { names, keys } = JSON.parse((await say(account.id, 'environment')).text)
+  expect(keys).toBe(false) // no key of Anthropic anywhere in what the agent's commands inherit
+  expect(names).not.toContain('ANTHROPIC_API_KEY')
   for (const file of filesIn(dataDir)) expect(readFileSync(file, 'latin1').includes(GOOD), file).toBe(false)
+
+  // After the turn its key is refused.
+  const turnKey = readFileSync(join(dataDir, 'accounts', account.id, 'key-of-turn'), 'utf8')
+  expect(turnKey).toMatch(/^vecdo-turn-/)
+  const after = await fetch(`${settings.env.ANTHROPIC_BASE_URL}/v1/messages`, {
+    method: 'POST',
+    headers: { 'x-api-key': turnKey, 'content-type': 'application/json' },
+    body: '{}',
+  })
+  expect(after.status).toBe(401)
+  expect(await after.json()).toMatchObject({ error: { type: 'authentication_error' } })
 })
 
 test('wrong keys are refused, and only keys have a budget', async () => {

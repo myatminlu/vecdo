@@ -40,9 +40,21 @@ if (args[0] === 'auth' && args[1] === 'login') {
   process.exit(0)
 }
 
-// An API key comes from a command in the settings. The cost belongs to the conversation, also in the next process.
+// An API key comes from a command in the settings, and goes to the base URL of the settings. The cost belongs to the
+// conversation, also in the next process.
 const settings = JSON.parse(args.includes('--settings') ? args[args.indexOf('--settings') + 1] : '{}')
 const key = settings.apiKeyHelper && execSync(settings.apiKeyHelper).toString().trim()
+if (key) writeFileSync(join(home, 'key-of-turn'), key) // for the tests, which try it after the turn
+
+/** Asks the model through the base URL with the key, like the real one with an API key. The status of the answer. */
+async function askModel() {
+  const base = settings.env?.ANTHROPIC_BASE_URL ?? 'https://api.anthropic.com'
+  const body = { model: option('--model'), max_tokens: 1, stream: true, messages: [{ role: 'user', content: 'hi' }] }
+  const headers = { 'x-api-key': key, 'anthropic-version': '2023-06-01', 'content-type': 'application/json' }
+  const response = await fetch(`${base}/v1/messages?beta=true`, { method: 'POST', headers, body: JSON.stringify(body) })
+  await response.text()
+  return response.status
+}
 const bill = () => (existsSync(`${transcript}.cost`) ? Number(readFileSync(`${transcript}.cost`, 'utf8')) : 0)
 
 // Who is signed in: someone else after a sign-in in the terminal, when the folder says so.
@@ -263,6 +275,11 @@ for await (const line of createInterface({ input: process.stdin })) {
   current = message
   lifecycle(message, 'started')
   appendFileSync(transcript, '') // the real one keeps every message
+  if (key && (await askModel()) === 401) {
+    // Like the real one with a key that the API does not take: it tries again, and the engine ends it.
+    say({ type: 'system', subtype: 'api_retry', attempt: 3, error_status: 401, error: 'authentication_failed' })
+    continue
+  }
   if (existsSync(join(home, 'token-expired'))) {
     // In the data guard, as seen with Claude Code 2.1.337.
     const why = "Failed to refresh OAuth token: can't save to the Keychain. If locked, run `security unlock-keychain`."
@@ -319,8 +336,6 @@ for await (const line of createInterface({ input: process.stdin })) {
         end('ok')
       })
     }
-  } else if (key === 'sk-ant-wrong') {
-    say({ type: 'system', subtype: 'api_retry', attempt: 3, error_status: 401, error: 'authentication_failed' })
   } else if (request.startsWith('spend ')) {
     const [, usd, steps] = request.split(' ').map(Number)
     spend(usd, steps)
@@ -448,7 +463,10 @@ for await (const line of createInterface({ input: process.stdin })) {
     text(skillsIn([process.cwd(), ...added].map((folder) => join(folder, '.claude/skills'))) || 'no skills')
     end('ok')
   } else if (request === 'environment') {
-    text(JSON.stringify(Object.keys(process.env).filter((name) => /CLAUDE|ANTHROPIC|OPENAI|CODEX|VECDO/.test(name))))
+    const names = Object.keys(process.env).filter((name) => /CLAUDE|ANTHROPIC|OPENAI|CODEX|VECDO/.test(name))
+    // Whether a real key of Anthropic is anywhere in it.
+    const keys = Object.values(process.env).some((value) => value?.includes('sk-ant-'))
+    text(JSON.stringify({ names, keys }))
     end('ok')
   } else if (request === 'wait') {
     text('waiting')

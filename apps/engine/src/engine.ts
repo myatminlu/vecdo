@@ -27,10 +27,11 @@ import { type Awake, GoingOn, systemAwake } from './going-on.ts'
 import { type Guard, hostGuard, keepPrivate, keepUnreadable } from './guard.ts'
 import { Hub } from './hub.ts'
 import { Importer } from './importer.ts'
+import { KeyProxy } from './key-proxy.ts'
 import { McpServers } from './mcp-servers.ts'
 import { Merging } from './merging.ts'
 import { type Adapters, Runner } from './runner.ts'
-import { hostSecrets, type Secrets } from './secrets.ts'
+import { hostSecrets, type Secrets, sealKeyFile } from './secrets.ts'
 import { startServer } from './server.ts'
 import type { Service } from './service.ts'
 import { SkillInstaller } from './skill-install.ts'
@@ -50,6 +51,8 @@ export interface Engine extends EngineInfo {
 interface Options {
   silenceMs?: number
   secrets?: Secrets
+  /** Talks to the APIs for the CLIs of accounts with an API key. Tests give one that talks to a stand-in. */
+  keys?: KeyProxy
   /** The folder with the skills of the user for all projects, usually `~/.agents/skills`. */
   userSkills?: string | null
   /** Whether the Figma desktop app is on this computer, whose own server is suggested then. Not in tests. */
@@ -110,7 +113,8 @@ export async function startEngine(
   dataDir: string,
   adapters: Adapters,
   {
-    secrets = hostSecrets(),
+    secrets = hostSecrets(sealKeyFile(dataDir)),
+    keys = new KeyProxy(),
     userSkills = null,
     figmaApp = () => false,
     openBrowser = openInBrowser,
@@ -119,10 +123,11 @@ export async function startEngine(
     ...options
   }: Options = {},
 ): Promise<Engine> {
-  // The address and the key of the engine are for the user's apps: nothing in the guard may read them. Nor the logins of
-  // the accounts in their folders, like the auth.json of Codex: an agent reads only the folder of its own account.
+  // The address and the key of the engine are for the user's apps: nothing in the guard may read them, nor the key that
+  // seals the secrets in the keychain. Nor the logins of the accounts in their folders, like the auth.json of Codex: an
+  // agent reads only the folder of its own account.
   const file = join(dataDir, 'engine.json')
-  keepUnreadable(file, `${file}.new`)
+  keepUnreadable(file, `${file}.new`, sealKeyFile(dataDir))
   keepPrivate(join(dataDir, 'accounts'))
   const logDir = join(dataDir, 'logs')
   mkdirSync(logDir, { recursive: true, mode: 0o700 })
@@ -182,6 +187,7 @@ export async function startEngine(
     decisions,
     adapters,
     secrets,
+    keys,
     skills,
     hub,
     guard,
@@ -397,6 +403,7 @@ export async function startEngine(
       automations.close()
       await decider.close()
       await runner.close()
+      await keys.close()
       goingOn.close()
       await server.close()
       await mcp.close()

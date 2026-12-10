@@ -36,12 +36,14 @@ import {
   guardFor,
   type SkillSource,
   type TurnInput,
+  type TurnKey,
 } from '../adapter.ts'
 import { AgentProcess, cleanEnv, detectCli, findCli, runLogin } from '../agent-process.ts'
 import { PICTURES } from '../attachments.ts'
 import type { Guard } from '../guard.ts'
 import { HUB_NAME, toolTitle } from '../hub.ts'
 import { BACKGROUND } from '../instructions.ts'
+import type { KeyApi } from '../key-proxy.ts'
 import { inPowerShell, linkFolder, linkTargetOf, realPath, samePath } from '../platform.ts'
 import type { Json } from '../rpc-process.ts'
 import { withoutWay } from '../shell.ts'
@@ -101,6 +103,7 @@ const TOOL_TIMEOUT_MS = 24 * 60 * 60_000
 
 export class ClaudeAdapter implements AgentAdapter {
   readonly keyPattern = /^sk-ant-(?!admin)[\w-]+$/
+  readonly keyApi = ANTHROPIC_API
   readonly #options: Options
   /** The program the user has chosen, `null` to look for it. */
   #chosen: string | null = null
@@ -137,7 +140,7 @@ export class ClaudeAdapter implements AgentAdapter {
         ...[
           '--settings',
           JSON.stringify({
-            ...{ ...SAFE, ...UNSIGNED, ...keySetting(input.key?.command) },
+            ...{ ...safe(input.key), ...UNSIGNED },
             ...(input.effort === 'ultracode' ? { ultracode: true } : {}),
             // Also the tools of the servers it connects to itself, which the hub cannot ask about. PowerShell is the tool
             // for commands on Windows.
@@ -163,7 +166,7 @@ export class ClaudeAdapter implements AgentAdapter {
         guardFor(this.#options.guard, input)(command, writable, claudeSettings(input.account)),
         {
           cwd: input.cwd,
-          env: { ...env(input.account), ...hub },
+          env: { ...env(input.account), ...hub, ...keyEnv(input.key) },
         },
       )
       // A conversation also counts what it has cost before, so the cost of this run starts from there.
@@ -215,15 +218,15 @@ export class ClaudeAdapter implements AgentAdapter {
     }
   }
 
-  async check(account: Account, keyCommand: string | null): Promise<AccountInfo> {
+  async check(account: Account, key: Omit<TurnKey, 'left'> | null): Promise<AccountInfo> {
     const command = [
       ...this.#command(),
       '-p',
       ...['--input-format', 'stream-json', '--output-format', 'stream-json', '--verbose'],
       ...['--no-session-persistence', '--setting-sources', 'project', '--strict-mcp-config'],
-      ...['--settings', JSON.stringify({ ...SAFE, ...keySetting(keyCommand) })],
+      ...['--settings', JSON.stringify(safe(key))],
     ]
-    const process = new AgentProcess(command, { cwd: tmpdir(), env: env(account) })
+    const process = new AgentProcess(command, { cwd: tmpdir(), env: { ...env(account), ...keyEnv(key) } })
     const timer = setTimeout(() => process.kill(), CHECK_TIMEOUT_MS)
     // biome-ignore lint/suspicious/noExplicitAny: the format belongs to the CLI and changes between versions
     const answers = new Map<string, any>()
@@ -338,7 +341,7 @@ export class ClaudeAdapter implements AgentAdapter {
       '-p',
       ...['--input-format', 'stream-json', '--output-format', 'stream-json', '--verbose'],
       ...['--no-session-persistence', '--setting-sources', 'project', '--strict-mcp-config'],
-      ...['--settings', JSON.stringify(SAFE), '--mcp-config', JSON.stringify(config)],
+      ...['--settings', JSON.stringify(safe(null)), '--mcp-config', JSON.stringify(config)],
     ]
     return new AgentProcess(command, { cwd: tmpdir(), env: env(account) })
   }
@@ -475,10 +478,65 @@ function textOf(content: unknown): string {
 const oneLine = (text: string) => text.replace(/\s+/g, ' ').trim()
 
 /**
- * The settings of a repository could send the login or the key to another server. These win over them. Other
+ * The settings of a repository could send the login or the key to another server. These win over them: the API of
+ * Anthropic, or with an API key Vecdo's proxy on this computer, which talks to it (key-proxy.ts). The CLI gets the key
+ * of the turn from `VECDO_TURN_KEY`, not from ANTHROPIC_API_KEY, so that the commands of the agent, which inherit the
+ * environment, never use it by chance, like an app of the project that calls the API with a key of its own. Other
  * settings of the repository still count, so only trusted repositories belong in Vecdo, as in Claude Code itself.
  */
-const SAFE = { env: { ANTHROPIC_BASE_URL: 'https://api.anthropic.com' } }
+const safe = (key: Omit<TurnKey, 'left'> | null) => ({
+  env: { ANTHROPIC_BASE_URL: key?.url ?? 'https://api.anthropic.com' },
+  // On Windows the same in every shell that the CLI may run it with, and other users do not see the commands there.
+  ...(key ? { apiKeyHelper: ON_WINDOWS ? `echo ${key.token}` : `printenv ${KEY_VARIABLE}` } : {}),
+})
+
+/** Where the CLI finds the key of the turn, which only Vecdo's proxy takes. */
+const KEY_VARIABLE = 'VECDO_TURN_KEY'
+
+const keyEnv = (key: Pick<TurnKey, 'token'> | null) => (key && !ON_WINDOWS ? { [KEY_VARIABLE]: key.token } : {})
+
+/**
+ * The API of Anthropic as Claude Code uses it with an API key, which Vecdo's proxy talks to for it. Other requests with
+ * the key of a turn are refused: Claude Code makes none with a base URL that is not Anthropic's, as Claude Code 2.1.340
+ * showed in a container, and the files or batches of the account would show data or spend money unseen.
+ */
+export const ANTHROPIC_API: KeyApi = {
+  host: 'api.anthropic.com',
+  keyHeaders: ['x-api-key', 'authorization'],
+  auth: (key) => ({ 'x-api-key': key }),
+  kind(method, path) {
+    if (method === 'POST' && path === '/v1/messages') return 'model'
+    if (method === 'POST' && path === '/v1/messages/count_tokens') return 'free'
+    if (method === 'GET' && /^\/v1\/models(\/[\w.@:-]+)?$/.test(path)) return 'free'
+    return null
+  },
+  count(data, used) {
+    // biome-ignore lint/suspicious/noExplicitAny: the format belongs to the API
+    const event = data as any
+    const message = event?.type === 'message_start' ? event.message : event?.type === 'message' ? event : null
+    if (typeof message?.model === 'string') used.model = message.model
+    // The numbers of message_delta are those of the whole answer so far, like those of message_start.
+    const usage = message?.usage ?? (event?.type === 'message_delta' ? event.usage : null)
+    if (!usage || typeof usage !== 'object') return
+    const take = (value: unknown, now: number) =>
+      Number.isSafeInteger(value) && (value as number) >= 0 ? (value as number) : now
+    used.input = take(usage.input_tokens, used.input)
+    used.output = take(usage.output_tokens, used.output)
+    used.cacheRead = take(usage.cache_read_input_tokens, used.cacheRead)
+    used.cacheWrite = take(usage.cache_creation_input_tokens, used.cacheWrite)
+  },
+  error(problem, message) {
+    const [status, type] = (
+      {
+        key: [401, 'authentication_error'],
+        refused: [403, 'permission_error'],
+        budget: [400, 'invalid_request_error'],
+        unreachable: [502, 'api_error'],
+      } as const
+    )[problem]
+    return { status, body: { type: 'error', error: { type, message } } }
+  },
+}
 
 /**
  * Commits and pull requests are the user's, under their own git name: without the trailer and the line of Claude Code.
@@ -486,7 +544,6 @@ const SAFE = { env: { ANTHROPIC_BASE_URL: 'https://api.anthropic.com' } }
  */
 const UNSIGNED = { attribution: { commit: '', pr: '', sessionUrl: false }, includeCoAuthoredBy: false }
 
-/** The key comes from the environment, because other programs can see the arguments. */
 /** The hub, and the servers that Claude connects to itself, like Figma, which lets only certain apps sign in. */
 const mcpConfig = ({ hub, direct }: Pick<TurnInput, 'hub' | 'direct'>) => ({
   mcpServers: {
@@ -698,9 +755,6 @@ export class Background {
     return { type: 'jobs', jobs: [...this.#jobs], waiting: this.#waiting }
   }
 }
-
-/** The CLI runs the command itself, so the key is not in the environment of what the agent starts. */
-const keySetting = (command?: string | null) => (command ? { apiKeyHelper: command } : {})
 
 /**
  * What Claude says when it starts about the servers it connects to itself: whether the login is signed in to them. The

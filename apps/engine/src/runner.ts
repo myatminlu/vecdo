@@ -75,6 +75,7 @@ import {
   withoutConversation,
   writtenMeanwhile,
 } from './instructions.ts'
+import type { Grant, KeyProxy } from './key-proxy.ts'
 import { hideSecrets, withoutSecrets } from './masking.ts'
 import type { Secrets } from './secrets.ts'
 import { sharedFolder } from './shared-folders.ts'
@@ -196,6 +197,8 @@ export class Runner {
   readonly #decisions: Decisions
   readonly #adapters: Adapters
   readonly #secrets: Secrets
+  /** Talks to the API for the CLIs of accounts with an API key, which never get the key themselves. */
+  readonly #keys: KeyProxy
   readonly #skills: Skills
   readonly #hub: Hub
   readonly #guard: Guard
@@ -226,6 +229,7 @@ export class Runner {
     decisions: Decisions
     adapters: Adapters
     secrets: Secrets
+    keys: KeyProxy
     skills: Skills
     hub: Hub
     /** For the checks, because an agent may have changed what they run. */
@@ -244,6 +248,7 @@ export class Runner {
     this.#decisions = parts.decisions
     this.#adapters = parts.adapters
     this.#secrets = parts.secrets
+    this.#keys = parts.keys
     this.#skills = parts.skills
     this.#hub = parts.hub
     this.#guard = parts.guard
@@ -276,12 +281,16 @@ export class Runner {
 
   async #checkNow(id: string): Promise<Account> {
     const account = this.#store.usableAccount(id)
+    // A check sends nothing to the model, and could not spend more than is left this month.
+    const grant = account.kind === 'key' ? await this.#grant(account, () => this.#monthLeft(id)) : null
     try {
-      const keyCommand = account.kind === 'key' ? this.#secrets.command(id) : null
-      return this.#store.saveAccountInfo(id, await this.#adapters[account.family].check(account, keyCommand))
+      const key = grant ? { url: grant.url, token: grant.token } : null
+      return this.#store.saveAccountInfo(id, await this.#adapters[account.family].check(account, key))
     } catch (error) {
       if (error instanceof RequestError) throw error
       throw new RequestError('internal', `${account.label} could not be checked: ${(error as Error).message}`)
+    } finally {
+      grant?.revoke()
     }
   }
 
@@ -1310,7 +1319,13 @@ export class Runner {
     const { id, kind, budget, spent } = input.account
     const over = this.#overBudget(id)
     if (over) return { text: '', failed: over.message }
-    const key = kind === 'key' ? { command: this.#secrets.command(id), left: (budget ?? 0) - spent } : null
+    let grant: Grant | null = null
+    try {
+      grant = kind === 'key' ? await this.#grant(input.account, () => this.#monthLeft(id)) : null
+    } catch (error) {
+      return { text: '', failed: (error as Error).message }
+    }
+    const key = grant ? { url: grant.url, token: grant.token, left: (budget ?? 0) - spent } : null
     let text = ''
     let failed: string | null = 'The reviewer ended without a result'
     const timer = setTimeout(() => running.run?.stop(), REVIEW_MS)
@@ -1331,6 +1346,7 @@ export class Runner {
       failed = error instanceof Error ? error.message : String(error)
     }
     clearTimeout(timer)
+    grant?.revoke()
     running.run = null
     return { text, failed }
   }
@@ -1505,7 +1521,20 @@ export class Runner {
     const taskLeft = kind === 'key' ? this.#taskLeft(turn.chatId, id) : Number.POSITIVE_INFINITY
     if (taskLeft === 0) return { end, worked, hung, capped: true }
     const monthLeft = (budget ?? 0) - spent
-    const key = kind === 'key' ? { command: this.#secrets.command(id), left: Math.min(monthLeft, taskLeft) } : null
+    let grant: Grant | null = null
+    try {
+      // Other tasks spend from the same budget at the same time, so what is left is asked each time.
+      const left = () => Math.min(this.#monthLeft(id), this.#taskLeft(turn.chatId, id))
+      grant = kind === 'key' ? await this.#grant(input.account, left) : null
+    } catch (error) {
+      return {
+        end: { type: 'turn.failed', reason: 'auth', message: (error as Error).message } as const,
+        worked,
+        hung,
+        capped: false,
+      }
+    }
+    const key = grant ? { url: grant.url, token: grant.token, left: Math.min(monthLeft, taskLeft) } : null
     const busy = new Set<string>()
     const timer = setTimeout(() => {
       if (busy.size > 0) return void timer.refresh()
@@ -1569,6 +1598,7 @@ export class Runner {
       end = { type: 'turn.failed', reason: 'crashed', message: error instanceof Error ? error.message : String(error) }
     }
     clearTimeout(timer)
+    grant?.revoke()
     running.run = null
     running.worker = null
     // The next run gets what this one did not take in.
@@ -1582,6 +1612,25 @@ export class Runner {
       !this.#overBudget(id) &&
       (cliCap || this.#taskLeft(turn.chatId, id) === 0)
     return { end, worked, hung, capped }
+  }
+
+  /**
+   * The key of one turn of an account with an API key, which its CLI gets instead of the real one: until `revoke`, the
+   * proxy puts the real key in its place (key-proxy.ts), and a request that costs money only while `left` is above 0.
+   */
+  async #grant(account: Account, left: () => number): Promise<Grant> {
+    const api = this.#adapters[account.family].keyApi
+    if (!api) throw new RequestError('invalid', `"${account.label}" is an API key, which this agent cannot use here`)
+    const key = await this.#secrets.read(account.id)
+    if (!key)
+      throw new RequestError('invalid', `The key of "${account.label}" is no longer in the keychain. Add it again.`)
+    return this.#keys.grant({ api, key, left })
+  }
+
+  /** What an account with an API key may still spend this month, in US dollars. */
+  #monthLeft(accountId: string): number {
+    const { budget, spent } = this.#store.getAccount(accountId)
+    return (budget ?? 0) - spent
   }
 
   /** What a task may still spend with a key, in US dollars. */

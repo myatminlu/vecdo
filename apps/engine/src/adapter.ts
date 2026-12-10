@@ -1,5 +1,6 @@
 import type { Account, AccountInfo, AgentEvent, Decision, Effort } from '@vecdo/protocol'
 import type { Guard } from './guard.ts'
+import type { KeyApi } from './key-proxy.ts'
 import type { Dialect } from './shell.ts'
 import type { SkillFolders } from './skills.ts'
 
@@ -27,13 +28,26 @@ export interface SkillSource {
   from: string
 }
 
+/** The key of a turn of an account with an API key (key-proxy.ts). */
+export interface TurnKey {
+  /** The base URL of the API for the CLI: the proxy on this computer. */
+  url: string
+  /** What the CLI sends instead of the key. Only the proxy takes it, and only while the turn runs. */
+  token: string
+  /** What may still be spent in US dollars. */
+  left: number
+}
+
 export interface TurnInput {
   account: Account
   model: string
   /** `null` when the CLI decides. */
   effort: Effort | null
-  /** For an account with an API key: the shell command that prints it, and what may still be spent in US dollars. */
-  key: { command: string; left: number } | null
+  /**
+   * For an account with an API key: where the CLI sends its requests, Vecdo's proxy on this computer, with a key for this
+   * turn that only the proxy takes, and what may still be spent in US dollars. The CLI never gets the real key.
+   */
+  key: TurnKey | null
   /** What the agent is told before the conversation. Not every CLI notices when it changes later. */
   instructions: string
   text: string
@@ -176,11 +190,13 @@ export interface AgentAdapter {
   skillFolders?(account: Account): SkillSource[]
   /** What an API key for this CLI looks like, when it can use one. It then reports `cost` events. */
   readonly keyPattern?: RegExp
+  /** The API that the CLI sends its requests to with an API key, which Vecdo's proxy talks to for it. */
+  readonly keyApi?: KeyApi
   /** The CLI keeps one login for the whole computer, so there can only be one account. */
   readonly hasOneLogin?: boolean
   run(input: TurnInput): AgentRun
-  /** Asks the CLI about the login. Must not use anything of the plan. */
-  check(account: Account, keyCommand: string | null): Promise<AccountInfo>
+  /** Asks the CLI about the login. Must not use anything of the plan. `key`: like that of a turn, for an API key. */
+  check(account: Account, key: Omit<TurnKey, 'left'> | null): Promise<AccountInfo>
   /** Runs the sign-in of the CLI, which opens the browser. Ends when the user is done. */
   login(account: Account): Promise<void>
 }
