@@ -63,7 +63,7 @@
   background: var(--line-card);
 }
 
-/* What came to main, under the line that says how far behind it the task is. It appears like every popup, see `data-popup`. */
+/* What came to main, beside the line that says how far behind it the task is. It appears like every popup, see `data-popup`. */
 .behindCard {
   position: fixed;
   z-index: 10;
