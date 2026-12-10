@@ -59,13 +59,47 @@ const READING_FUNCTIONS = new Set(
 const READING_PREFIXES =
   /^(json|jsonb|array|list|struct|regexp|to|st|date|time|pg_get|pg_stat_get|pg_size|has|current|make|string|str|ts|percentile|regr|var|stddev|covar|bit|bool|uuid_generate|gen_random)_/
 
+/** How a client reads what differs between databases, as the re-review of cc88d93 found. */
+export interface SqlRules {
+  /** PostgreSQL: one setting in a SET, whose value may be a list, like SET search_path TO a, b. */
+  postgres: boolean
+  /** Whether -- is a comment also before other than a space: PostgreSQL reads --x as one, MySQL reads 1--1 as a sum. */
+  dashes: boolean
+  /** Whether $tag$ starts a quote, as in PostgreSQL. MySQL has none, and $ may be part of a name, like foo$x$. */
+  dollars: boolean
+  /** Whether # is a comment to the end of its line, as in MySQL, or a sign, as in PostgreSQL; `null` when either. */
+  hash: boolean | null
+  /** Whether a backslash may escape a quote in a string, like E'…' of PostgreSQL or a string of MySQL. */
+  backslash: boolean
+}
+
+/** The rules of SQL that a client of a database reads by. */
+export function sqlRules(client: string): SqlRules {
+  if (client === 'psql' || client === 'pgcli') {
+    return { postgres: true, dashes: true, dollars: true, hash: false, backslash: true }
+  }
+  if (client === 'mysql' || client === 'mariadb' || client === 'mycli') {
+    return { postgres: false, dashes: false, dollars: false, hash: true, backslash: true }
+  }
+  if (client === 'sqlite3' || client === 'litecli' || client === 'sqlcmd') {
+    return { postgres: false, dashes: true, dollars: false, hash: false, backslash: false }
+  }
+  return UNSURE
+}
+
+/** The rules of a client whose database Vecdo cannot tell, like usql or duckdb: the reading that sees the most. */
+const UNSURE: SqlRules = { postgres: false, dashes: false, dollars: false, hash: null, backslash: true }
+
 /**
  * SQL read in one pass with its quotes, as the re-review of the freedom fixes asked: its comments go, and what stands in
- * strings, in dollar quotes and in quoted names is emptied, so that a -- or a ; in a string hides nothing. A backslash
- * escapes nothing here, which can only make more of the text count. `null` for what cannot be read so: a quote that is
- * not closed, and /*! … *\/, which MySQL runs although it looks like a comment.
+ * strings, in dollar quotes and in quoted names is emptied, so that a -- or a ; in a string hides nothing. `null` for
+ * what cannot be read so, as the client may read it otherwise: a quote that is not closed; /*! … *\/, which MySQL runs
+ * although it looks like a comment; a quote after a backslash, which E'…' of PostgreSQL and MySQL may take as part of
+ * the string; and, where the database may be either, a # before a quote on its line, a comment for MySQL and a sign for
+ * PostgreSQL. A dollar quote starts only where no name goes on, and -- is a comment only before a space, where the client
+ * may be MySQL.
  */
-export function readSql(sql: string): string | null {
+export function readSql(sql: string, rules: SqlRules = UNSURE): string | null {
   let out = ''
   let i = 0
   while (i < sql.length) {
@@ -76,6 +110,11 @@ export function readSql(sql: string): string | null {
       for (;;) {
         if (j >= sql.length) return null
         if (sql[j] === c) {
+          if (c !== '`' && rules.backslash) {
+            let run = 0
+            while (j - 1 - run > i && sql[j - 1 - run] === '\\') run++
+            if (run % 2 === 1) return null
+          }
           if (sql[j + 1] === c) {
             j += 2
             continue
@@ -89,7 +128,8 @@ export function readSql(sql: string): string | null {
       i = j + 1
       continue
     }
-    const tag = c === '$' ? /^\$[A-Za-z_][\w]*\$|^\$\$/.exec(sql.slice(i))?.[0] : undefined
+    const inName = /[A-Za-z0-9_$]/.test(sql[i - 1] ?? '')
+    const tag = c === '$' && rules.dollars && !inName ? /^\$[A-Za-z_][\w]*\$|^\$\$/.exec(sql.slice(i))?.[0] : undefined
     if (tag) {
       const end = sql.indexOf(tag, i + tag.length)
       if (end === -1) return null
@@ -97,12 +137,16 @@ export function readSql(sql: string): string | null {
       i = end + tag.length
       continue
     }
-    if (c === '-' && next === '-') {
+    const line = () => {
       const end = sql.indexOf('\n', i)
+      return end === -1 ? sql.length : end
+    }
+    if ((c === '-' && next === '-' && (rules.dashes || /^\s?$/.test(sql[i + 2] ?? ''))) || (c === '#' && rules.hash)) {
       out += ' '
-      i = end === -1 ? sql.length : end
+      i = line()
       continue
     }
+    if (c === '#' && rules.hash === null && /['"`]/.test(sql.slice(i, line()))) return null
     if (c === '/' && next === '*') {
       if (sql[i + 2] === '!') return null
       const end = sql.indexOf('*/', i + 2)
@@ -118,12 +162,10 @@ export function readSql(sql: string): string | null {
 }
 
 /**
- * The functions that a statement calls, read by `readSql`. `null` when Vecdo cannot tell, like for a function of a
- * schema of the user.
+ * The functions that a statement calls, already read by `readSql`. `null` when Vecdo cannot tell, like for a function of
+ * a schema of the user.
  */
-function functionsCalled(statement: string): string[] | null {
-  const read = readSql(statement)
-  if (read === null) return null
+function functionsCalled(read: string): string[] | null {
   // A name with the names of its columns, like AS g(n) or t(n) of WITH RECURSIVE t(n) AS (…), calls nothing.
   const plain = withoutColumnsOfWith(read.replace(/"x"|`x`/g, 'x')).replace(/\bas\s+[a-z_][\w$]*\s*\(/gi, 'as (')
   const names: string[] = []
@@ -177,10 +219,10 @@ function callsOnlyReading(statement: string): boolean {
   return functionsCalled(statement)?.every(reading) === true
 }
 
-/** Whether SQL visibly only reads: each of its statements, split at ;. */
-export function onlyReads(sql: string): boolean {
+/** Whether SQL visibly only reads: each of its statements, split at ;, read by the rules of its client. */
+export function onlyReads(sql: string, rules: SqlRules = UNSURE): boolean {
   // Comments and strings say nothing about what a statement does, read in one pass so that none hides another.
-  const read = readSql(sql)
+  const read = readSql(sql, rules)
   if (read === null) return false
   const statements = read
     .split(/;|\n(?=\s*\\)/)
@@ -191,14 +233,14 @@ export function onlyReads(sql: string): boolean {
     // (SELECT 1) UNION ALL (SELECT 2) reads like the SELECT in it.
     const body = statement.replace(/^\(+\s*/, '')
     // A short list of settings of the session and of transactions, as the re-review of the freedom fixes asked.
-    if (SESSION.some((pattern) => pattern.test(body))) return true
+    if (SESSION.some((pattern) => pattern.test(body)) || setsTheSession(body, rules)) return true
     // COPY … TO STDOUT only sends rows to the client: of a table, or of a query that only reads itself. Never TO a file
     // or a PROGRAM of the server, and never FROM.
     const copy =
       /^copy\s+(?:\((.*)\)|[a-z_][\w$]*(?:\s*\.\s*[a-z_][\w$]*)?(?:\s*\([\w$\s,]*\))?)\s+to\s+stdout\b([\w\s,()=']*)$/is.exec(
         body,
       )
-    if (copy) return (copy[1] === undefined || onlyReads(copy[1])) && !/\bprogram\b/i.test(copy[2] ?? '')
+    if (copy) return (copy[1] === undefined || onlyReads(copy[1], rules)) && !/\bprogram\b/i.test(copy[2] ?? '')
     // A WITH whose parts only read, unlike one with DELETE … RETURNING in it.
     const reads = /^with\b/i.test(body) ? !CHANGES_IN_WITH.test(body) : READS.test(body)
     return reads && !WRITES_IN_READS.test(body) && callsOnlyReading(body)
@@ -206,12 +248,54 @@ export function onlyReads(sql: string): boolean {
 }
 
 /**
- * Statements of the session and of transactions that change no data, and nothing else: not SET PASSWORD, SET DEFAULT
- * ROLE, SET GLOBAL or PERSIST, RESET MASTER or REPLICA, or COMMIT PREPARED.
+ * Whether a SET only sets the session, every one of its settings, as the re-review of cc88d93 found SET autocommit = 1,
+ * GLOBAL read_only = 0: a variable of the session or of the user, like @x or @@session.sql_mode, its names, role, time
+ * zone or transaction, with values that only read. Not GLOBAL, PERSIST, PASSWORD or DEFAULT ROLE, and not a value that
+ * calls a function that Vecdo does not know, which may write.
+ */
+function setsTheSession(body: string, rules: SqlRules): boolean {
+  const set = /^set\s+(.*)$/is.exec(body)
+  if (!set) return false
+  // MySQL sets more than one in a list; a SET of PostgreSQL is one, whose value may be a list.
+  const items = rules.postgres ? [set[1] ?? ''] : outsideParentheses(set[1] ?? '', ',')
+  return items.every((item) => {
+    const text = item.trim()
+    if (
+      /^(session\s+|local\s+)?(names|character\s+set|charset|role|time\s+zone|transaction|constraints)\b/i.test(text)
+    ) {
+      return callsOnlyReading(text)
+    }
+    if (/^session\s+authorization\b/i.test(text)) return callsOnlyReading(text)
+    const variable =
+      /^((session|local)\s+(?!@)|@@((session|local)\.)?(?!(global|persist|persist_only)\.)|@)?(?!(global|persist|persist_only|password|default)\b)[a-z_][\w$]*(\.[a-z_][\w$]*)?\s*(:=|=|\bto\b)(.*)$/is.exec(
+        text,
+      )
+    return variable !== null && !WRITES_IN_READS.test(variable.at(-1) ?? '') && callsOnlyReading(variable.at(-1) ?? '')
+  })
+}
+
+/** The parts of a text between a sign, outside parentheses, like the settings of SET a = f(1, 2), b = 3. */
+function outsideParentheses(text: string, sign: string): string[] {
+  const parts: string[] = []
+  let depth = 0
+  let from = 0
+  for (let i = 0; i < text.length; i++) {
+    if (text[i] === '(') depth++
+    else if (text[i] === ')') depth--
+    else if (text[i] === sign && depth === 0) {
+      parts.push(text.slice(from, i))
+      from = i + 1
+    }
+  }
+  parts.push(text.slice(from))
+  return parts
+}
+
+/**
+ * Statements of the session and of transactions that change no data, and nothing else: not RESET MASTER or REPLICA, or
+ * COMMIT PREPARED. SET is read by `setsTheSession`.
  */
 const SESSION = [
-  /^set\s+(session\s+|local\s+)?(?!password\b|default\s+role\b|global\b|persist\b|persist_only\b|@@global|@@persist)[a-z_][\w.]*\s*(=|to\b)/i,
-  /^set\s+(session\s+|local\s+)?(role|names|time\s+zone|transaction\s+(isolation\s+level|read\s+only))\b/i,
   /^reset\s+(?!master\b|slave\b|replica\b|binary\b|persist\b|query\b)([a-z_][\w.]*|all)\s*$/i,
   /^(begin|start\s+transaction|end|abort)(\s+(work|transaction))?(\s+read\s+only)?\s*$/i,
   /^(commit|rollback)(\s+(work|transaction))?(\s+and\s+(no\s+)?chain)?\s*$/i,
@@ -421,7 +505,7 @@ export function clientEffect(client: Client, calls: readonly Call[], index: numb
   }
   if (DESTROYS_DATA.test(all)) return 'delete'
   if (unseen || all.trim() === '') return 'change'
-  return onlyReads(all) ? 'read' : 'change'
+  return onlyReads(all, sqlRules(name)) ? 'read' : 'change'
 }
 
 /** What the statements of a client do besides SQL. */
