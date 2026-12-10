@@ -77,6 +77,19 @@ export class AntigravityAdapter implements AgentAdapter {
     this.#options = options
   }
 
+  /**
+   * The token of the one login of Antigravity in the folder of the user's own Antigravity, and those of the Gemini CLI
+   * next to it, which every agent of Antigravity may use.
+   */
+  loginFiles(): string[] {
+    const home = this.#home()
+    return [
+      join(home, 'antigravity-cli', 'antigravity-oauth-token'),
+      join(home, 'oauth_creds.json'),
+      join(home, 'mcp-oauth-tokens.json'),
+    ]
+  }
+
   run(input: TurnInput): AgentRun {
     const folder = join(this.#options.rootDir, input.cwd.replace(/[^a-zA-Z0-9]/g, '-'))
     let server: RpcProcess | undefined
@@ -96,7 +109,12 @@ export class AntigravityAdapter implements AgentAdapter {
       writeOrRemove(join(folder, 'config', 'skills.json'), skills)
       const command = [...this.#cli(), '--settings', JSON.stringify(SETTINGS), 'acp', '--gemini-dir', folder]
       const writable = [...(input.readOnly ? [] : [input.cwd]), ...input.writable, folder]
-      server = connect(guardFor(this.#options.guard, input)(command, writable), input.cwd, dockerEnv(input))
+      // There is one login of Antigravity for the whole computer: every agent of it may read its token.
+      server = connect(
+        guardFor(this.#options.guard, input)(command, writable, [], this.loginFiles()),
+        input.cwd,
+        dockerEnv(input),
+      )
       return server
     }
     return {

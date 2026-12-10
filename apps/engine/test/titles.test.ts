@@ -91,6 +91,9 @@ test('the agent of a chat writes its title as soon as the first message is sent,
   expect(asked[0]?.text).toContain('the login does not work any more since the new server')
   expect(asked[0]?.text).not.toContain('The answer began with')
   expect(await asked[0]?.permit('ls')).toMatchObject({ allowed: false })
+  // None of the task's servers or tools either: it reads what the agent answered, which may have words of others in it.
+  expect(asked[0]).toMatchObject({ direct: [] })
+  expect(await asked[0]?.useTool('figma', 'create_file', {})).toMatchObject({ allowed: false })
   // Watching clients hear it, and its words are not part of the chat.
   expect(
     changes.some((c) => c.kind === 'chat' && c.chat.id === first.id && c.chat.title === 'Fix the login page'),
@@ -134,6 +137,18 @@ test('a title of the user stays, keys write none, and when the first try did not
   const failing = await chat()
   await failing.say('fail')
   await until(async () => expect(await failing.title()).toBe('အကောင့်ဝင်တာ ပြင်ခြင်း'))
+})
+
+test('a title is written in the language and the way that the user wants to be talked to', async () => {
+  const { client, asked, chat } = await setup()
+  await client.request('context.write', { name: 'style.md', text: 'Always reply me in Burmese.' })
+  const { say, title } = await chat()
+  await say('the login does not work any more')
+  await until(async () => expect(await title()).toBe('Fix the login page'))
+  expect(asked[0]?.text).toContain(
+    'in the language and the way that the user wants to be talked to:\nAlways reply me in Burmese.',
+  )
+  expect(asked[0]?.text).not.toContain('in the language the user wrote in')
 })
 
 test('a title is the first line of the answer, without marks around it, and short', () => {

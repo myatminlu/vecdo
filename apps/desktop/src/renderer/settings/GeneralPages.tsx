@@ -1,6 +1,7 @@
 import { type Account, FAMILY_NAMES, type Settings } from '@vecdo/protocol'
 import { useEffect, useRef, useState } from 'react'
 import iconAgents from '../assets/icon-agents.svg'
+import { base64Of } from '../composer/attachments.ts'
 import { MODEL_LOGOS } from '../composer/ModelMenu.tsx'
 import { bridge } from '../engine.ts'
 import { Menu, type MenuSection } from '../parts/Menu.tsx'
@@ -219,8 +220,50 @@ export function GeneralPage({
         )}
         {problem && <p className={page.problem}>{problem}</p>}
         <UpdatesSection goOnAfterRestart={settings.goOnAfterRestart} />
+        <HelpSection state={state} />
       </div>
     </div>
+  )
+}
+
+/**
+ * Help: one file for whoever helps the user, like the friend who tries Vecdo on Windows and sends it to the owner. What
+ * is in it is in diagnostics.ts of the engine. Only in the app, which saves it where the user chooses.
+ */
+function HelpSection({ state }: { state: EngineState }) {
+  const [said, setSaid] = useState<string | null>(null)
+  if (!bridge) return null
+  const save = async () => {
+    setSaid(null)
+    try {
+      const status = await bridge?.updates.status()
+      const electron = /Electron\/([\d.]+)/.exec(navigator.userAgent)?.[1]
+      const client = `Vecdo ${status?.version ?? 'unknown'}${electron ? `, Electron ${electron}` : ''}`
+      const { name, text } = await state.client.request('diagnostics.collect', { client })
+      if (await bridge?.saveFile(name, base64Of(new TextEncoder().encode(text)))) {
+        setSaid('Saved. Send this file to whoever helps you.')
+      }
+    } catch (error) {
+      setSaid(messageOf(error))
+    }
+  }
+  return (
+    <>
+      <SettingsHeading title="Help" />
+      <SettingsList>
+        <SettingsRow
+          name="Save diagnostics"
+          wrap
+          detail="One file for whoever helps you: the versions, the data guard, the agents found and your last task with its logs. No keys, logins, names of accounts or other chats."
+          control={
+            <Button look="secondary" onClick={() => void save()}>
+              Save…
+            </Button>
+          }
+        />
+      </SettingsList>
+      {said && <p className={page.problem}>{said}</p>}
+    </>
   )
 }
 
@@ -290,11 +333,11 @@ const RISK: { look: 'done' | 'asked' | 'never'; title: string; items: string[] }
     look: 'done',
     title: 'Done, then told',
     items: [
-      'Read anything, also outside the task: files, git and its remotes, cloud tools and databases with queries that only read. Not passwords and keys.',
+      'Read anything, also outside the task: files, git and its remotes, cloud tools and databases with queries that only read. Not passwords and keys, which are asked.',
       'Change, add and delete the files of the task. Undo brings back what a message changed.',
       'Install packages and run tests, builds and servers. Settings › Storage shows what they leave and cleans it.',
       'Use Docker and docker compose. Vecdo refuses only a container that would reach your files or the system, and labels the rest with the task.',
-      'Change and reset a database on this computer, on localhost, in Docker or in a SQLite file. The chat says what went and how to make it again.',
+      'Change and reset a database that is surely on this computer: a server here, a container of your Docker or a file of the task. The chat says what went and how to make it again. Behind a tunnel or where Vecdo cannot tell, it is asked.',
       "Push the task's own branch and open its pull request, unless you turn that on below.",
       "Move a branch forward to the server's commits, like git pull --ff-only, and open pages of this computer in a browser.",
     ],
@@ -307,7 +350,7 @@ const RISK: { look: 'done' | 'asked' | 'never'; title: string; items: string[] }
       'Deleting or changing a database elsewhere, like staging or production.',
       'Pushing to main or other shared branches, and merging, as the switches below say.',
       'Force pushing, rewriting git history and deleting branches on the server.',
-      'Changing or deleting your files outside the task, which runs outside the data guard.',
+      'In the data guard, changing or deleting your files outside the task, which then runs outside it.',
       'Showing a password, a key or a token, like gh auth token or a file in ~/.ssh.',
       'Spending money, like with an API key or AI credits, and sites in the browser where you are signed in.',
     ],
@@ -316,7 +359,7 @@ const RISK: { look: 'done' | 'asked' | 'never'; title: string; items: string[] }
     look: 'never',
     title: 'Never',
     items: [
-      'Reading the files of Vecdo itself, like engine.json, with which a task could act as you, give itself Full access or answer its own questions.',
+      'In the data guard, reading the files of Vecdo itself, like engine.json and its database, with which a task could act as you, and files with passwords, keys and tokens.',
       'Changing the settings and hooks of git or what starts programs, like LaunchAgents and the files of your shell.',
       'Typing a password, a code or the number of a card in the browser of the task.',
       'The Decider deciding about production, deleting, money, keys, passwords or accounts.',
@@ -348,7 +391,7 @@ function RiskGroups() {
       ))}
       <p className={page.note}>
         A project with Full access has no data guard: like in your own terminal, only deleting data, rewriting git
-        history and spending money are asked.
+        history, spending money and showing passwords, keys or tokens are asked.
       </p>
     </>
   )

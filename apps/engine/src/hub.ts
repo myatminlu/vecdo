@@ -109,7 +109,8 @@ export function opensPageHere(tool: string, args: Record<string, unknown>): bool
   const addresses = Object.values(args).filter(
     (value): value is string => typeof value === 'string' && /^[a-z][\w+.-]*:/i.test(value),
   )
-  return addresses.length > 0 && addresses.every((address) => address.startsWith('file:') || isLocalPage(address))
+  // Only pages of a server here, like the browser of the task: never file:, with which a page could show a file with keys.
+  return addresses.length > 0 && addresses.every((address) => /^https?:\/\//i.test(address) && isLocalPage(address))
 }
 
 interface Caller {
@@ -325,7 +326,9 @@ export class Hub {
     if (caller.onlyReads && !onlyReading(found.tool, found.url)) {
       return failure(onlyReports(`use ${found.tool.name} of ${found.server}`))
     }
-    if (asks(found.tool, found) && !opensPageHere(found.tool.name, args)) {
+    // A page of this computer opens without a question, but only with a server that the user trusts, as the review of
+    // #167 asked, since an untrusted one could do anything with a tool of that name.
+    if (asks(found.tool, found) && !(found.trusted && opensPageHere(found.tool.name, args))) {
       // The server says this tool only reads. Once trusted, all such tools of it run without asking.
       const trust =
         !found.trusted && !asks(found.tool, { ...found, trusted: true })

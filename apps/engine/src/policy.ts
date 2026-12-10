@@ -1,19 +1,28 @@
-import { readFileSync, statSync } from 'node:fs'
+import { existsSync, readFileSync, statSync } from 'node:fs'
 import { homedir, tmpdir } from 'node:os'
 import { basename, join, resolve, sep } from 'node:path'
 import type { DecisionCategory } from '@vecdo/protocol'
 import {
+  changesEnv,
+  changesEnvIn,
+  clientIn,
   clientWhere,
-  DATABASE_CLIENTS,
-  dropdbWhere,
+  composeStart,
+  dockerGlobals,
+  engineWhere,
+  opensTunnel,
+  readSmall,
   remakeOf,
   shown,
   toolWhere,
   type Where,
+  withoutWrappers,
   wordsShown,
 } from './databases.ts'
 import { isInside as isWithin, realPath } from './platform.ts'
+import { holdsSecrets, secretWords } from './secret-paths.ts'
 import { type Call, callsIn, type Dialect, powerShellScript, programOf } from './shell.ts'
+import { clientEffect, clientEscapes } from './sql.ts'
 
 /** Why the user is asked before a command runs. */
 export interface Concern {
@@ -54,6 +63,149 @@ export function concernOf(
   return concernsOf(command, workspace, folder, 0, computer)[0] ?? null
 }
 
+/**
+ * Whether a reviewer or the Decider, which may only look, may run a command: one without a concern that reaches no
+ * other computer, as the review of #167 asked, so also not ssh or kubectl exec that only read.
+ */
+export function forReadOnlyTurns(command: string, cwd: string, folder?: string, dialect: Dialect = 'sh'): boolean {
+  return (
+    concernsOf(command, cwd, folder, 0, false, dialect).length === 0 &&
+    !reachesOtherComputers(command, folder ?? cwd, 0, dialect)
+  )
+}
+
+/**
+ * The name of a program as the system finds it: PowerShell and cmd, and the file systems of macOS and Windows, do not
+ * tell capitals from small letters, so SECURITY is security there, as the re-review of the freedom fixes found.
+ */
+function nameOfProgram(path: string, dialect: Dialect): string {
+  const name = programOf(path)
+  return dialect !== 'sh' || process.platform === 'darwin' || process.platform === 'win32' ? name.toLowerCase() : name
+}
+
+/** Settings of git that run a program of their own, like core.sshCommand, an alias with !, a pager or a helper. */
+const GIT_RUNS =
+  /sshcommand$|^alias\.|^core\.(pager|editor|askpass|fsmonitor|hookspath)$|\.helper$|^(diff|merge|filter)\..*\.(command|driver|textconv|clean|smudge|process)$|^gpg\.|^url\.|^remote\..*\.(uploadpack|receivepack|proxy)$|^core\.gitproxy$|^http\.proxy$|^pager\./i
+/** Variables that make git, a client of a database or another program run a program of their choice. */
+const RUNS_PROGRAM =
+  /^(GIT_SSH|GIT_SSH_COMMAND|GIT_PAGER|GIT_EXTERNAL_DIFF|GIT_ASKPASS|GIT_EDITOR|GIT_SEQUENCE_EDITOR|GIT_PROXY_COMMAND|GIT_CONFIG_PARAMETERS|GIT_CONFIG_COUNT|GIT_CONFIG_KEY_\d+|GIT_CONFIG_VALUE_\d+|PAGER|PSQL_PAGER|MYSQL_PAGER|MANPAGER|LESSOPEN|EDITOR|VISUAL|DOCKER_CONFIG|DOCKER_HOST|DOCKER_CONTEXT|CONTAINER_HOST|KUBECONFIG)$/
+
+/** Whether git runs an alias of its settings that is a shell command, like alias.x = !ssh prod. */
+function shellAlias(folder: string, name: string): boolean {
+  const configs = [
+    gitFolders(folder)?.common && join(gitFolders(folder)?.common ?? '', 'config'),
+    join(homedir(), '.gitconfig'),
+    join(homedir(), '.config', 'git', 'config'),
+  ].filter((file): file is string => typeof file === 'string')
+  const line = new RegExp(`^\\s*${name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\s*=\\s*!`, 'im')
+  return configs.some((file) => {
+    const text = readSmall(file) ?? ''
+    return [...text.matchAll(/^\s*\[alias\]([^[]*)/gim)].some(([, section = '']) => line.test(section))
+  })
+}
+
+/** Programs that end without leaving something behind that listens on a port. */
+const ENDS = new Set(
+  `cd pushd popd echo printf cat sleep true false test [ pwd ls which command type set unset export source . grep egrep
+  rg head tail sort uniq wc sed awk tr cut date env mkdir touch cp mv rm ln chmod git psql mysql mariadb sqlite3 duckdb
+  redis-cli valkey-cli mongosh mongo pg_dump pg_restore dropdb createdb mysqladmin sqlcmd jq`.split(/\s+/),
+)
+
+/** Programs that run what a file of the project says, which a turn that may only look cannot follow. */
+const RUNS_FILE = new Set(['make', 'gmake', 'just', 'task', 'mage'])
+
+/**
+ * Whether a command reaches another computer or a cluster, also in what a shell, eval, env -S, a script of the project,
+ * a script of package.json or the shell of a client of a database runs, like sh -c "ssh prod …" or \\! ssh prod of
+ * psql. What a turn that may only look cannot follow, like make or a program that git runs by its settings, counts as
+ * reaching one, as the re-review of the freedom fixes asked.
+ */
+function reachesOtherComputers(command: string, cwd: string, depth = 0, dialect: Dialect = 'sh'): boolean {
+  if (depth > MAX_DEPTH) return true
+  const calls = callsIn(command, dialect)
+  return calls.some((call, index) => {
+    const ran = runs(call.words)
+    const inner = (text: string | null | undefined, language: Dialect = 'sh', folder = cwd) =>
+      typeof text === 'string' && text !== '' && reachesOtherComputers(text, folder, depth + 1, language)
+    if (ran.inner !== null) return inner(ran.inner)
+    const { path, args: rest, env } = ran
+    if (Object.keys(env).some((name) => RUNS_PROGRAM.test(name))) return true
+    const program = nameOfProgram(path, dialect)
+    const verb = rest.find((word) => !word.startsWith('-')) ?? ''
+    // A script of the project: what it runs counts, and one that cannot be read could run anything. Not the programs
+    // that the packages of the project installed.
+    if (/^(\.{0,2}[\\/]|[a-z]:[\\/])/i.test(path) && !/node_modules[\\/]\.bin[\\/]/.test(path)) {
+      if (/\.(ba|z|k)?sh$/i.test(path)) return inner(read(path, cwd) ?? 'unread')
+      if (/\.ps1$/i.test(path)) return inner(read(path, cwd) ?? 'unread', 'powershell')
+      return true
+    }
+    if (path === 'unread') return true
+    if (RUNS_FILE.has(program)) return true
+    if (SHELLS.has(program)) {
+      const option = rest.findIndex((arg) => /^-\w*c\w*$/.test(arg))
+      if (option >= 0) return inner(rest[option + 1])
+      const file = rest.find((arg) => !arg.startsWith('-'))
+      return file ? inner(read(file, cwd) ?? 'unread') : inner(call.stdin)
+    }
+    if (program === 'eval') return inner(rest.join(' '))
+    if (program === 'powershell' || program === 'pwsh') return inner(powerShellScript(rest) ?? call.stdin, 'powershell')
+    if (program === 'cmd') {
+      const option = rest.findIndex((arg) => /^\/[ck]$/i.test(arg))
+      return inner(option >= 0 ? rest.slice(option + 1).join(' ') : call.stdin, 'cmd')
+    }
+    // PowerShell's own way to run commands on other computers.
+    if (/^(invoke-command|icm)$/.test(program)) {
+      return rest.some((arg) =>
+        /^-(computername|cn|session|hostname|vmname|vmid|containerid|connectionuri|uri)$/i.test(arg),
+      )
+    }
+    if (/^(enter-pssession|etsn|new-pssession|nsn|invoke-wsmanaction|enter-pshostprocess)$/.test(program)) return true
+    if (program === 'git') {
+      // -c and --config-env before the command of git, and a shell alias of its settings.
+      const keys = rest.flatMap((arg, at) =>
+        rest[at - 1] === '-c' || rest[at - 1] === '--config-env' ? [arg.split('=')[0] ?? ''] : [],
+      )
+      if (keys.some((key) => GIT_RUNS.test(key))) return true
+      const named = rest.find(
+        (arg, at) =>
+          !arg.startsWith('-') &&
+          !['-c', '-C', '--config-env', '--git-dir', '--work-tree', '--namespace'].includes(rest[at - 1] ?? ''),
+      )
+      if (named && shellAlias(cwd, named)) return true
+    }
+    const client = clientIn(call)
+    if (client) {
+      // A pager of the client is a program of its own choice.
+      if (client.args.some((arg) => /^--pager(=|$)/.test(arg) || /^pager[\s=]/i.test(arg))) return true
+      const { commands, server } = clientEscapes(client, calls, index, cwd)
+      if ([...commands, ...server].some((text) => inner(text))) return true
+    }
+    if (['npm', 'pnpm', 'yarn', 'bun'].includes(program)) {
+      const at: Place = { workspace: [cwd], folder: cwd, computer: false, dialect: 'sh' }
+      const { place, script, name, extra } = packageRun(program, rest, at)
+      if (script) return inner(extra.length > 0 ? `${script} ${wordsShown(extra)}` : script, 'sh', place.folder)
+      if (program !== 'npm' && name !== '' && !PACKAGE_COMMANDS.has(name)) return inner(wordsShown([name, ...extra]))
+    }
+    if (['ssh', 'scp', 'sftp', 'mosh', 'telnet', 'rsh', 'autossh'].includes(program)) return true
+    if (program === 'rsync') return rest.some((word) => /^rsync:\/\/|^([\w.-]+@)?[\w.-]{2,}:/.test(word))
+    if (program === 'kubectl' || program === 'oc') {
+      return /^(exec|cp|port-forward|attach|debug|run|proxy)$/.test(kubectlWords(rest)[0] ?? '')
+    }
+    if (program === 'docker' || program === 'podman') {
+      // Another folder of settings may hold another current context, like one over ssh.
+      const { options } = dockerGlobals(rest, 0)
+      if (options.some((option) => /^--config(=|$)/.test(option))) return true
+      return engineWhere(program, options, env) !== 'here'
+    }
+    if (program === 'fly' || program === 'flyctl') return /^(ssh|proxy|console)$/.test(verb)
+    if (program === 'heroku') return /^(run|ps:exec|pg:psql)$/.test(verb)
+    if (program === 'gcloud') return /\b(compute\s+ssh|start-iap-tunnel|sql\s+connect)\b/.test(rest.join(' '))
+    if (program === 'aws') return /\bssm\s+start-session\b/.test(rest.join(' '))
+    if (program === 'az') return /\b(ssh|bastion)\b/.test(rest.join(' '))
+    return false
+  })
+}
+
 /** Every concern of a command line, in the order of its parts, so that none hides behind another. */
 export function concernsOf(
   command: string,
@@ -62,54 +214,84 @@ export function concernsOf(
   depth = 0,
   computer = false,
   dialect: Dialect = 'sh',
+  doubt = false,
 ): Concern[] {
   if (depth > MAX_DEPTH) return []
   const calls = callsIn(command, dialect)
   const found: Concern[] = []
   const folders = typeof workspace === 'string' ? [workspace] : workspace
-  let at: Place = { workspace: folders, folder: folder ?? folders[0] ?? '', computer, dialect }
-  const clients: { call: Call; at: Place }[] = []
+  // Whether something in the line, or the line around it, may change where a database is: its variables, the .env files
+  // of tools, a tunnel.
+  const doubtful = doubt || changesEnvIn(command) || calls.some((call) => changesEnv(call) || opensTunnel(call))
+  let at: Place = { workspace: folders, folder: folder ?? folders[0] ?? '', computer, dialect, doubtful, line: command }
+  const placed: { call: Call; at: Place }[] = []
   for (const call of calls) {
     found.push(...concernsOfCall(call, at, depth, dialect))
-    if (call.words.some((word) => DATABASE_CLIENTS.has(programOf(word)))) clients.push({ call, at })
+    placed.push({ call, at })
     const [program = '', ...rest] = call.words
     // Options of cd: -P of sh, /d of cmd, -Path of PowerShell.
     const target = rest.find((word) => !(dialect === 'sh' ? /^-/ : /^[-/]/).test(word))
     if (CHANGES_FOLDER.has(dialect === 'sh' ? program : program.toLowerCase()) && target) at = inFolder(at, target)
   }
-  found.push(...databaseConcerns(command, clients))
+  found.push(...databaseConcerns(command, placed, depth))
   return found
 }
 
 /**
- * What the clients of databases in a line do, like psql or docker exec db psql. SQL can come from anywhere in the line,
- * for example through a pipe, or from a file that a client reads. Deleting data of a database on this computer is told,
- * as the owner decided on 2026-12-10, deleting it elsewhere or where Vecdo cannot tell is asked, and so is changing a
- * database that is known to be elsewhere. Only reading is never asked.
+ * What the clients of databases in a line do, like psql or docker exec db psql, as the review of #167 asked: their
+ * statements come from their options, the files they read, a heredoc or a pipe. Deleting data of a database that is
+ * provably on this computer is told; deleting or changing one elsewhere, or where Vecdo cannot tell, is asked, unless
+ * the statements visibly only read.
  */
-function databaseConcerns(command: string, clients: { call: Call; at: Place }[]): Concern[] {
-  if (clients.length === 0) return []
-  const placed = clients.map(({ call, at }) => {
-    const index = call.words.findIndex((word) => DATABASE_CLIENTS.has(programOf(word)))
-    return { call, at, where: clientWhere(call.words, index, assignments(call.words)) }
+function databaseConcerns(command: string, placed: { call: Call; at: Place }[], depth: number): Concern[] {
+  const calls = placed.map(({ call }) => call)
+  const concerns: Concern[] = []
+  // Something that the line starts in the background, like node fwd.js &, may listen by the time a client runs.
+  const background = /(^|[^&|>])&(?![&>])/.test(command.replace(/'[^']*'|"(?:[^"\\]|\\.)*"/g, "''"))
+  const judged = placed.flatMap(({ call, at }, index) => {
+    const client = clientIn(call)
+    if (!client) return []
+    // Or a program before it that Vecdo does not know to end without leaving something that listens.
+    const before =
+      background ||
+      placed.slice(0, index).some(({ call: earlier }) => !ENDS.has(nameOfProgram(runs(earlier.words).path, 'sh')))
+    const place = { folder: at.folder, task: at.workspace, before }
+    // What its statements do besides SQL: a shell of the client, like \! of psql or .shell of sqlite3, counts like a
+    // command of its own, also COPY … TO PROGRAM of a server here; connecting elsewhere, like \c, makes it unknown.
+    const escapes = clientEscapes(client, calls, index, at.folder)
+    const effect = clientEffect(client, calls, index, at.folder)
+    // Where a client that only reads goes does not matter, so it is not looked for, as the re-review of the freedom
+    // fixes asked: finding out what listens on a port takes a moment.
+    const where: Where =
+      at.doubtful || escapes.switches
+        ? 'unknown'
+        : effect === 'read' && escapes.server.length === 0
+          ? 'here'
+          : clientWhere(client, place)
+    for (const inner of [...escapes.commands, ...(where === 'here' ? escapes.server : [])]) {
+      concerns.push(...concernsOf(inner, at.workspace, at.folder, depth + 1, at.computer, 'sh', at.doubtful))
+    }
+    if (escapes.unreadable) concerns.push(data('Run a command through the database client?'))
+    return [{ client, at, where, effect }]
   })
-  const away = placed.filter(({ where }) => where !== 'here')
-  // What the clients that are not here read from files, like psql -f migrate.sql or mysql shop < dump.sql.
-  const files = away.flatMap(({ call, at }) =>
-    call.words.filter((word) => /\.(sql|psql|js|mongodb)$/i.test(word)).map((word) => read(word, at.folder) ?? ''),
-  )
-  const sql = [command, ...files].join('\n')
-  const [first] = placed
-  if (DESTROYS_DATA.test(sql)) {
-    const asked = data('Delete database data?')
-    if (away.length > 0 || !first || first.at.computer) return [asked]
-    const what = command.length <= 240 ? command : wordsShown(first.call.words)
-    return [{ ...asked, told: toldDeleting('Deletes data of a database on this computer', what, first.at) }]
+  const away = ({ where, at }: { where: Where; at: Place }) => where !== 'here' || at.computer
+  const deleting = judged.filter(({ effect }) => effect === 'delete')
+  const changing = judged.filter(({ effect }) => effect === 'change')
+  if (deleting.some(away)) concerns.push(data('Delete database data?'))
+  if (changing.some(away)) {
+    const elsewhere = changing.some(({ where }) => where === 'elsewhere')
+    concerns.push(data(elsewhere ? 'Change a database elsewhere?' : 'Change the database?'))
   }
-  if (away.some(({ where }) => where === 'elsewhere') && CHANGES_DATA.test(sql)) {
-    return [data('Change a database elsewhere?')]
+  const local = deleting.filter((judgedOne) => !away(judgedOne))
+  const [first] = local
+  if (first) {
+    const what = command.length <= 240 ? command : wordsShown(first.client.call.words)
+    concerns.push({
+      ...data('Delete database data?'),
+      told: toldDeleting('Deletes data of a database on this computer', what, first.at),
+    })
   }
-  return []
+  return concerns
 }
 
 /** The notice of data on this computer that goes without a question: what, and how the project makes it again. */
@@ -119,17 +301,6 @@ function toldDeleting(what: string, command: string, at: Place): string {
     ? `To make it again: ${remake}.`
     : 'Vecdo found no migrations or seed of the project that make it again.'
   return `${what}, without asking: ${shown(command).replace(/[.;\s]+$/, '')}. ${again}`
-}
-
-/** The variables that a call sets for itself, like DATABASE_URL=… in DATABASE_URL=… npx prisma migrate deploy. */
-function assignments(words: readonly string[]): Record<string, string> {
-  const env: Record<string, string> = {}
-  for (const word of words) {
-    const assignment = /^(\w+)=(.*)$/s.exec(word)
-    if (assignment) env[assignment[1] ?? ''] = assignment[2] ?? ''
-    else if (!WRAPPERS.has(programOf(word)) && !/^-/.test(word)) break
-  }
-  return env
 }
 
 interface Place {
@@ -142,6 +313,13 @@ interface Place {
   dialect: Dialect
   /** The variables that the call sets for itself, like DATABASE_URL=… in front of it. */
   env?: Record<string, string>
+  /** Something in the line may change where a database is, like export, a .env file or a tunnel. */
+  doubtful?: boolean
+  /** The whole line, for rules that look at what goes with a call, like docker login after a password. */
+  line?: string
+  /** The call gets its input through a pipe, or from a heredoc. */
+  piped?: boolean
+  stdin?: boolean
 }
 
 /** What changes the folder of the next commands: cd of sh and cmd, and Set-Location of PowerShell. */
@@ -153,7 +331,7 @@ function inFolder(at: Place, target: string): Place {
   return /^-|\$|%/.test(path) ? at : { ...at, folder: resolve(at.folder, path) }
 }
 
-const SHELL_WORDS = new Set(['if', 'then', 'else', 'elif', 'do', 'while', 'until', '!', '{', 'time', 'function'])
+const SHELL_WORDS = new Set(['if', 'then', 'else', 'elif', 'do', 'while', 'until', '!', '{', 'function']) // time is a wrapper, with -p
 const WRAPPERS = new Set([
   'sudo',
   'env',
@@ -164,6 +342,9 @@ const WRAPPERS = new Set([
   'timeout',
   'xargs',
   'caffeinate',
+  'time',
+  'stdbuf',
+  'ionice',
   'npx',
   'bunx',
 ])
@@ -179,29 +360,74 @@ const RUNNERS = new Set([
   'poetry run',
 ])
 const SHELLS = new Set(['sh', 'bash', 'zsh', 'dash', 'fish'])
-const DESTROYS_DATA =
-  /\b(drop\s+(table|database|schema|view|column|type|role|user)\b|truncate\s+["\w]|delete\s+from\b|flushall|flushdb|dropDatabase|deleteMany)|\.drop\(/i
-/** What changes a database without deleting from it: writing rows, its tables and its users. */
-const CHANGES_DATA =
-  /\b(insert\s+into|update\s+[\w."`[\]]+\s+set|alter\s+(table|database|schema|index|view|type|role|user|sequence)|create\s+(or\s+replace\s+)?(table|database|schema|index|view|function|trigger|type|role|user|extension|sequence)|grant|revoke|merge\s+into|copy\s+[\w."]+\s+from|insertOne|insertMany|updateOne|updateMany|replaceOne|bulkWrite|createCollection|renameCollection)\b/i
+/** Programs that run another one with variables of their own. */
+/**
+ * The command that a program runs with variables from elsewhere, like prisma in dotenv -e .env.production -- prisma …,
+ * or op run -- …: `null` when it runs none.
+ */
+function runnerCommand(program: string, args: string[]): string[] | null {
+  const after = (from: number) => {
+    const end = args.indexOf('--')
+    if (end >= 0) return args.slice(end + 1)
+    const rest = args.slice(from)
+    const first = rest.findIndex((arg) => !arg.startsWith('-'))
+    return first === -1 ? [] : rest.slice(first)
+  }
+  if (['dotenv', 'env-cmd', 'with-env', 'envchain'].includes(program)) return after(0)
+  if (['op', 'doppler', 'infisical', 'dotenvx'].includes(program)) return args[0] === 'run' ? after(1) : null
+  if (['aws-vault', 'direnv', 'chamber'].includes(program)) return args[0] === 'exec' ? after(2) : null
+  return null
+}
 
-function concernsOfCall({ words, stdin }: Call, at: Place, depth: number, dialect: Dialect): Concern[] {
-  let rest = words
-  // What stands in front of the program that really runs.
+/**
+ * The program that a call really runs, with its words: after shell words like if, ! or {, variables set for it,
+ * wrappers with their own options, like sudo -iu postgres, xargs -I {} or caffeinate -t 600, and runners like npm exec.
+ * `inner`: a command line that a wrapper runs itself, like env -S '…'. The same for every check, as the re-review of
+ * the freedom fixes asked, so that none of them is easier to get around than another.
+ */
+function runs(words: readonly string[]): {
+  path: string
+  args: string[]
+  env: Record<string, string>
+  inner: string | null
+} {
+  let rest = [...words]
+  const env: Record<string, string> = {}
   for (;;) {
     const [first = '', second = ''] = rest
-    if (SHELL_WORDS.has(first) || /^\w+=/.test(first)) rest = rest.slice(1)
-    else if (WRAPPERS.has(programOf(first))) {
+    const assignment = /^(\w+)=(.*)$/s.exec(first)
+    if (SHELL_WORDS.has(first)) rest = rest.slice(1)
+    else if (assignment) {
+      env[assignment[1] ?? ''] = assignment[2] ?? ''
       rest = rest.slice(1)
-      while (/^(-.*|\w+=.*|\d+[smh]?)$/.test(rest[0] ?? '')) rest = rest.slice(1)
+    } else if (WRAPPERS.has(programOf(first))) {
+      // The options of the wrapper only, like sudo -u postgres, never those of the program after it.
+      const { start, env: set, split } = withoutWrappers(rest)
+      Object.assign(env, set)
+      if (split !== undefined) {
+        const after = rest.slice(start)
+        return { path: '', args: [], env, inner: after.length > 0 ? `${split} ${wordsShown(after)}` : split }
+      }
+      rest = start > 0 ? rest.slice(start) : rest.slice(1)
+      while (/^(-.*|\w+=.*|\d+[smh]?)$/.test(rest[0] ?? '') && ['npx', 'bunx'].includes(programOf(first))) {
+        rest = rest.slice(1)
+      }
     } else if (RUNNERS.has(`${first} ${second}`)) {
       rest = rest.slice(2)
       while (rest[0]?.startsWith('-')) rest = rest.slice(1)
     } else break
   }
   const [path = '', ...args] = rest
-  // PowerShell and cmd do not tell capitals from small letters in the names of programs.
-  const program = dialect === 'sh' ? programOf(path) : programOf(path).toLowerCase()
+  return { path, args, env, inner: null }
+}
+
+function concernsOfCall({ words, stdin, piped }: Call, at: Place, depth: number, dialect: Dialect): Concern[] {
+  const ran = runs(words)
+  // What a wrapper runs itself, like env -S 'git push --force'.
+  if (ran.inner !== null)
+    return concernsOf(ran.inner, at.workspace, at.folder, depth + 1, at.computer, 'sh', at.doubtful)
+  const { path, args } = ran
+  const program = nameOfProgram(path, dialect)
 
   if (program === 'powershell' || program === 'pwsh') {
     const inner = powerShellScript(args) ?? (stdin || null)
@@ -237,41 +463,172 @@ function concernsOfCall({ words, stdin }: Call, at: Place, depth: number, dialec
     return inner ? concernsOf(inner, at.workspace, at.folder, depth + 1, at.computer) : []
   }
   if (program === 'eval') return concernsOf(args.join(' '), at.workspace, at.folder, depth + 1, at.computer)
+  // Programs that run another one with variables from elsewhere, like dotenv -e .env.production -- prisma …: what they run
+  // counts, and where its database is cannot be known.
+  const inner = runnerCommand(program, args)
+  if (inner) {
+    return inner.length > 0
+      ? concernsOf(wordsShown(inner), at.workspace, at.folder, depth + 1, at.computer, 'sh', true)
+      : []
+  }
   if (/^\.{0,2}\//.test(path) && /\.(ba|z)?sh$/.test(path)) {
     return concernsOf(read(path, at.folder) ?? '', at.workspace, at.folder, depth + 1, at.computer)
   }
   if (['npm', 'pnpm', 'yarn', 'bun'].includes(program)) return concernsOfPackage(program, args, at, depth)
 
-  const here = { ...at, env: assignments(words) }
+  const here = { ...at, env: withoutWrappers(words).env, piped: piped ?? false, stdin: stdin !== '' }
+  // A file with passwords or keys, named by any program that may show or copy it, as the review of #167 asked.
+  if (
+    !USES_KEYS.has(program) &&
+    secretWords(program === 'git' ? withoutSshCommand(args) : args, at.folder, { program }).length > 0
+  ) {
+    return [{ ...secret('Read a password or key?'), rule: [program, ...args].join(' ') }]
+  }
+  // All of a folder that holds such files, like grep -r … ~ or tar of the home folder, reads them too.
+  if (readsAllOf(program, args, at.folder)) {
+    return [{ ...secret('Read files with passwords or keys?'), rule: [program, ...args].join(' ') }]
+  }
   const concern = RULES[program]?.(args, here) ?? (at.computer ? (COMPUTER_RULES[program]?.(args, here) ?? null) : null)
-  return concern ? [{ ...concern, rule: concern.rule ?? [program, ...args].join(' ') }] : []
+  const own = concern ? [{ ...concern, rule: concern.rule ?? [program, ...args].join(' ') }] : []
+  // A tool of a database that runs in a container, like docker exec api npx prisma migrate reset: its settings there
+  // are not those of the folder, so where its database is cannot be told, as the re-review of the freedom fixes asked.
+  if (['docker', 'podman', 'docker-compose', 'nerdctl'].includes(program)) {
+    const sub = args.findIndex((arg) => arg === 'exec' || arg === 'run')
+    const start = sub < 0 ? -1 : args.findIndex((arg, at) => at > sub && IN_CONTAINER.test(programOf(arg)))
+    if (start >= 0) {
+      const inside = concernsOf(
+        wordsShown(args.slice(start)),
+        at.workspace,
+        at.folder,
+        depth + 1,
+        at.computer,
+        'sh',
+        true,
+      )
+      return [...inside, ...own]
+    }
+  }
+  return own
+}
+
+/** Tools of databases and what starts them, as they run in a container. Not the clients, which are judged apart. */
+const IN_CONTAINER =
+  /^(npx|bunx|pnpm|yarn|bun|bundle|php|prisma|drizzle-kit|sequelize|sequelize-cli|rails|rake|knex|supabase|typeorm|alembic|flask|django-admin)$/
+
+/**
+ * Programs that read every file in a folder, with the option that makes them do so: `true` when they always do. tar only
+ * when it makes an archive, find only when it runs something on what it finds.
+ */
+const READS_ALL: Record<string, RegExp | true> = {
+  grep: /^(-[a-zA-Z]*[rR][a-zA-Z0-9]*|--recursive|--dereference-recursive)$/,
+  egrep: /^(-[a-zA-Z]*[rR][a-zA-Z0-9]*|--recursive)$/,
+  fgrep: /^(-[a-zA-Z]*[rR][a-zA-Z0-9]*|--recursive)$/,
+  rg: true,
+  ag: true,
+  ack: true,
+  tar: /^(-?[a-zA-Z]*c[a-zA-Z]*|--create)$/,
+  zip: /^(-[a-zA-Z]*r[a-zA-Z]*|--recurse-paths)$/,
+  '7z': /^a$/,
+  cp: /^(-[a-zA-Z]*[rRa][a-zA-Z]*|--recursive|--archive)$/,
+  rsync: /^(-[a-zA-Z]*[ra][a-zA-Z]*|--recursive|--archive)$/,
+  scp: /^-[a-zA-Z]*r[a-zA-Z]*$/,
+  find: /^-(exec|execdir|ok|okdir)$/,
+}
+
+/** Whether a call reads all of a folder that holds files with secrets, like the home folder or ~/.config. */
+function readsAllOf(program: string, args: readonly string[], folder: string): boolean {
+  const reads = READS_ALL[program]
+  if (!reads) return false
+  // The first word of tar may be its options without a dash, like czf.
+  if (
+    reads !== true &&
+    !args.some((arg, at) => reads.test(arg) || (program === 'tar' && at === 0 && reads.test(arg)))
+  ) {
+    return false
+  }
+  // Not the pattern of grep, rg, ag or ack, unless -e or -f gives it.
+  const searches = ['grep', 'egrep', 'fgrep', 'rg', 'ag', 'ack'].includes(program)
+  const given = args.some((arg) => /^(-e|--regexp|-f|--file)(=|$)/.test(arg) || /^-e./.test(arg))
+  const pattern = searches && !given ? args.findIndex((arg) => !arg.startsWith('-')) : -1
+  return args.some((arg, at) => at !== pattern && !arg.startsWith('-') && holdsSecrets(arg, folder))
 }
 
 /** `npm run something`, where what counts is the command behind it. */
 function concernsOfPackage(program: string, args: string[], at: Place, depth: number): Concern[] {
   if (args.includes('--dry-run') || args.includes('--help')) return []
+  const { place, words, name, script, extra, filtered } = packageRun(program, args, at)
+  // A package of the workspace, like --filter api, works in a folder that is not known here: where its database is,
+  // cannot be told.
+  const doubt = filtered || place.doubtful === true
+  // A script with what comes after its name, as the review of #167 asked, like pnpm db migrate reset --force.
+  if (script) {
+    const line = extra.length > 0 ? `${script} ${wordsShown(extra)}` : script
+    return concernsOf(line, place.workspace, place.folder, depth + 1, place.computer, 'sh', doubt)
+  }
+  // Without a script of that name, pnpm, yarn and bun run the program of the project, like pnpm prisma migrate reset.
+  const binary =
+    program !== 'npm' && name !== '' && !PACKAGE_COMMANDS.has(name)
+      ? concernsOf(wordsShown([name, ...extra]), place.workspace, place.folder, depth + 1, place.computer, 'sh', doubt)
+      : []
+  const concern = registry(words, place) ?? byName([name], place)
+  return [...binary, ...(concern ? [{ ...concern, rule: concern.rule ?? [program, ...args].join(' ') }] : [])]
+}
+
+/** The commands of npm, pnpm, yarn and bun themselves, which are no program of the project. */
+const PACKAGE_COMMANDS = new Set(
+  `install i add remove rm uninstall un update up upgrade outdated list ls why link unlink pack publish run run-script
+  exec dlx x create init test t start stop restart build audit config get set store cache info view version patch
+  patch-commit rebuild prune dedupe deploy env workspace workspaces import fetch licenses doctor setup server root bin
+  help login logout whoami owner team access token star stars search unpublish deprecate dist-tag ci clean-install
+  install-test it explain query sbom completion pm`.split(/\s+/),
+)
+
+/** What `npm run something` and the like run: the folder, the words, the name and the script of package.json. */
+function packageRun(
+  program: string,
+  args: string[],
+  at: Place,
+): { place: Place; words: string[]; name: string; script: string | null; extra: string[]; filtered: boolean } {
   const folders = ['-C', '--dir', '--prefix', '--cwd']
   const packages = ['-F', '--filter', '--workspace', ...(program === 'npm' ? ['-w'] : [])]
   let place = at
-  let words: string[] = []
+  let filtered = false
+  const words: string[] = []
+  // The options of the program itself up to the name of what it runs, after run, or workspace and a name of yarn. All
+  // after that name is for what it runs, like --force of pnpm prisma migrate reset --force.
+  let named = -1
   for (let i = 0; i < args.length; i++) {
-    const [option = '', value] = args[i]?.split('=', 2) ?? []
-    if (!option.startsWith('-')) words.push(option)
+    const arg = args[i] ?? ''
+    if (!arg.startsWith('-')) {
+      words.push(arg)
+      const before = words.length === 1 && (arg === 'run' || arg === 'run-script')
+      const workspace = words[0] === 'workspace' && words.length <= 2
+      if (workspace && words.length === 2) filtered = true
+      if (!before && !workspace) {
+        named = i
+        break
+      }
+      continue
+    }
+    const [option = '', value] = arg.split('=', 2)
     if (folders.includes(option)) place = inFolder(place, value ?? args[i + 1] ?? '')
+    if (packages.includes(option)) filtered = true
     if (value === undefined && [...folders, ...packages].includes(option)) i++
   }
-  if (words[0] === 'workspace') words = words.slice(2) // of yarn
-  const name = words[words[0] === 'run' || words[0] === 'run-script' ? 1 : 0] ?? ''
+  const name = named >= 0 ? (args[named] ?? '') : ''
+  const after = named >= 0 ? args.slice(named + 1) : []
+  const extra = after[0] === '--' ? after.slice(1) : after
+  // Words of the whole line too, for what is judged by them, like publish.
+  words.push(...extra.filter((arg) => !arg.startsWith('-')))
   let scripts: Record<string, string> = {}
   try {
     scripts = JSON.parse(read('package.json', place.folder) ?? '{}').scripts ?? {}
   } catch {
     // Not valid right now, the agent may be editing it.
   }
-  const script = Object.hasOwn(scripts, name) && scripts[name]
-  if (script) return concernsOf(script, place.workspace, place.folder, depth + 1, place.computer)
-  const concern = registry(words, place) ?? byName([name], place)
-  return concern ? [{ ...concern, rule: concern.rule ?? [program, ...args].join(' ') }] : []
+  const script = Object.hasOwn(scripts, name) ? (scripts[name] ?? null) : null
+  const found = typeof script === 'string' && script !== '' ? script : null
+  return { place, words: words[0] === 'workspace' ? words.slice(2) : words, name, script: found, extra, filtered }
 }
 
 function read(file: string | undefined, cwd: string): string | null {
@@ -340,29 +697,57 @@ const CHANGES_CHECKOUT = new Set(
 const git: Rule = (all, start) => {
   let args = all
   let at = start
+  // Settings for this command, like -c remote.origin.mirror=true, which can change what pull, fetch or push do.
+  const settings: string[] = []
   while (args[0]?.startsWith('-')) {
     if (args[0] === '-C' || args[0] === '--work-tree') at = inFolder(at, args[1] ?? '')
-    args = args.slice(['-C', '-c', '--git-dir', '--work-tree'].includes(args[0]) ? 2 : 1)
+    if (args[0] === '-c' || args[0] === '--config-env') settings.push((args[1] ?? '').split('=')[0] ?? '')
+    else if (/^-c./.test(args[0])) settings.push(args[0].slice(2).split('=')[0] ?? '')
+    args = args.slice(['-C', '-c', '--git-dir', '--work-tree', '--config-env'].includes(args[0]) ? 2 : 1)
   }
+  const configured = settings.length > 0 || Object.keys(start.env ?? {}).some((name) => /^GIT_CONFIG(_|$)/.test(name))
   const [command = '', ...rest] = args
   const has = (...options: string[]) => rest.some((arg) => options.includes(arg))
-  if (CHANGES_CHECKOUT.has(command) && isOfUser(at) && !forwardToServer(command, rest, at)) {
+  if (CHANGES_CHECKOUT.has(command) && isOfUser(at) && (configured || !forwardToServer(command, rest, at))) {
     return history('Change your own checkout of the project?')
   }
   switch (command) {
+    case 'credential':
+    case 'credential-osxkeychain':
+    case 'credential-manager':
+    case 'credential-store':
+    case 'credential-cache':
+      // Prints the password or token that git keeps for a server.
+      return has('fill', 'get') ? secret('Show a password of git?') : null
     case 'fetch': {
-      // Like git fetch origin main:main, which only moves main forward to the server's. Not with + or --force, and not
-      // from this repository itself, like git fetch . HEAD:main, which puts the work of the task on main.
-      const intoMain = rest.filter((arg) => /:(refs\/heads\/)?(main|master)$/.test(arg))
-      const [remote] = rest.filter((arg) => !arg.startsWith('-'))
-      const forced = has('--force', '-f') || intoMain.some((arg) => arg.startsWith('+'))
-      return intoMain.length > 0 && (forced || remote === '.' || remote === undefined)
-        ? history('Change the main branch?')
-        : null
+      // Only git fetch <remote> main:main, which moves main forward to the same branch of a real remote, as the review of
+      // #167 asked. Not from a path, like git fetch ./ HEAD:main, not another branch of the server onto main, and not
+      // with +, --force or --update-head-ok, which put the work of the task on main.
+      const [remote, ...specs] = rest.filter((arg) => !arg.startsWith('-'))
+      // A refspec of the settings, like -c remote.origin.fetch=+refs/heads/*:refs/heads/*, can move every branch.
+      if (settings.some((key) => /^remote\..*\.fetch$/i.test(key))) return history('Change the main branch?')
+      const intoMain = specs.filter((spec) => /:(refs\/heads\/)?(main|master)$/.test(spec))
+      if (intoMain.length === 0) return null
+      const forced = has('--force', '-f', '--update-head-ok', '-u') || intoMain.some((spec) => spec.startsWith('+'))
+      const branch = (ref: string) => ref.replace(/^refs\/heads\//, '')
+      const sameName = intoMain.every((spec) => {
+        const [source = '', target = ''] = spec.split(':')
+        return branch(source) === branch(target)
+      })
+      const fromRemote = remote !== undefined && remotesOf(at.folder).includes(remote)
+      return fromRemote && sameName && !forced && !configured ? null : history('Change the main branch?')
     }
     case 'push': {
       if (has('--dry-run', '-n')) return null
       if (has('--delete', '-d') || rest.some((arg) => /^:./.test(arg))) return data('Delete a branch on the server?')
+      // A mirror, --prune or a push refspec of the settings deletes or moves the branches of others, as the re-review of
+      // the freedom fixes found.
+      if (
+        has('--prune', '--mirror') ||
+        settings.some((key) => /^remote\..*\.(mirror|push)$|^push\.default$/i.test(key))
+      ) {
+        return data('Delete or overwrite branches on the server?')
+      }
       const forced = rest.some((arg) => /^(-f|--force.*|--mirror|\+.+)$/.test(arg))
       // Not the same category, so that a standing permission to push does not cover it.
       if (forced) return data('Push and overwrite what is on the server?')
@@ -373,10 +758,18 @@ const git: Rule = (all, start) => {
       return { ...push('Push to the server?'), ...(targets ? { rule: `git push to ${targets.join(' ')}` } : {}) }
     }
     case 'switch':
-    case 'checkout':
+    case 'checkout': {
+      // -B and -C put a branch that is there where the task is, like git branch -f: also main.
+      const name = rest.flatMap((arg, at) => {
+        if (['-B', '-C', '--force-create'].includes(arg)) return [rest[at + 1] ?? '']
+        if (/^-[BC]./.test(arg)) return [arg.slice(2)]
+        return arg.startsWith('--force-create=') ? [arg.slice('--force-create='.length)] : []
+      })[0]
+      if (name && name !== ownBranch(at) && branchExists(at.folder, name)) return history('Delete or move a branch?')
       return has('main', 'master') && !has('--', '-b', '-B', '-c', '-C')
         ? history('Work directly on the main branch?')
         : null
+    }
     case 'branch':
       return has('-D', '-M', '-f', '--force') ? history('Delete or move a branch?') : null
     case 'update-ref':
@@ -403,6 +796,15 @@ const gh: Rule = (args, at) => {
   if (group === 'api') {
     const writes = args.some((arg) => /^(-f|-F|--field|--raw-field|--input)/.test(arg))
     const method = /(?:-X|--method)[ =]?(\w+)/.exec(args.join(' '))?.[1]?.toUpperCase()
+    if (method === 'DELETE') return data('Delete something on GitHub?')
+    // A query of GraphQL only reads; a mutation changes.
+    const graphql = args.includes('graphql')
+    if (graphql && method === undefined) {
+      const query = args
+        .map((arg, at) => (/^(-f|-F|--field|--raw-field)$/.test(args[at - 1] ?? '') ? arg : ''))
+        .join(' ')
+      return /\bmutation\b/i.test(query) || !/\bquery\s*=/.test(query) ? push('Change something on GitHub?') : null
+    }
     return (method ?? (writes ? 'POST' : 'GET')) === 'GET' ? null : push('Change something on GitHub?')
   }
   // Its own pull request can be closed again, like its branch can be deleted.
@@ -434,21 +836,69 @@ const gh: Rule = (args, at) => {
 }
 
 /**
- * Whether a command only moves the checkout forward to the commits of the server, like git pull --ff-only or git merge
- * --ff-only origin/main, which needs no permission, as the owner decided on 2026-12-10: git refuses when it would lose
- * work. Not to a branch of this computer, like that of the task, which would put its work in the user's checkout.
+ * Whether a command only moves the user's checkout forward to the commits of its own branch on the server, which needs
+ * no permission, as the owner decided on 2026-12-10: git pull --ff-only of its upstream or of <remote> <its branch>, and
+ * git merge --ff-only <remote>/<its branch>. Not from a path or another branch, which would put the work of the task in
+ * the user's checkout, as the review of #167 asked.
  */
 function forwardToServer(command: string, args: string[], at: Place): boolean {
   if (!args.includes('--ff-only')) return false
   const refs = args.filter((arg) => !arg.startsWith('-'))
-  if (command === 'pull') return refs[0] !== '.'
-  if (command !== 'merge' || refs.length === 0) return false
-  const remotes = [...(read('.git/config', at.folder) ?? '').matchAll(/^\s*\[remote "([^"]+)"\]/gm)].map(
-    (match) => match[1] ?? '',
-  )
-  return refs.every((ref) =>
-    (remotes.length > 0 ? remotes : ['origin', 'upstream']).some((name) => ref.startsWith(`${name}/`)),
-  )
+  const remotes = remotesOf(at.folder)
+  const current = currentBranch(at.folder)
+  if (command === 'pull') {
+    if (refs.length === 0) return true
+    const [remote = '', ...branches] = refs
+    return remotes.includes(remote) && branches.length <= 1 && (branches.length === 0 || branches[0] === current)
+  }
+  if (command !== 'merge' || refs.length === 0 || current === null) return false
+  return refs.every((ref) => remotes.some((remote) => ref === `${remote}/${current}`))
+}
+
+/** The git folder of the checkout or worktree that a folder is in, and the folder with its settings. */
+function gitFolders(folder: string): { gitDir: string; common: string } | null {
+  let place = folder
+  for (;;) {
+    const dotGit = join(place, '.git')
+    let kind: ReturnType<typeof statSync> | undefined
+    try {
+      kind = statSync(dotGit, { throwIfNoEntry: false })
+    } catch {
+      return null // a folder that this user may not look into, like /var/root
+    }
+    if (kind?.isDirectory()) return { gitDir: dotGit, common: dotGit }
+    if (kind?.isFile()) {
+      const pointer = /^gitdir: (.+)$/m.exec(read('.git', place) ?? '')?.[1]?.trim()
+      if (!pointer) return null
+      const gitDir = resolve(place, pointer)
+      return { gitDir, common: resolve(gitDir, read('commondir', gitDir)?.trim() ?? '.') }
+    }
+    const up = resolve(place, '..')
+    if (up === place) return null
+    place = up
+  }
+}
+
+/** The remotes of a repository by their names, like origin: not paths or addresses. */
+function remotesOf(folder: string): string[] {
+  const found = gitFolders(folder)
+  if (!found) return []
+  return [...(read('config', found.common) ?? '').matchAll(/^\s*\[remote "([^"]+)"\]/gm)].map((match) => match[1] ?? '')
+}
+
+/** Whether a branch is there in the repository of a folder; true when Vecdo cannot tell. */
+function branchExists(folder: string, name: string): boolean {
+  const found = gitFolders(folder)
+  if (!found) return true
+  if (read(`refs/heads/${name}`, found.common) !== null) return true
+  return (read('packed-refs', found.common) ?? '').split('\n').some((line) => line.endsWith(` refs/heads/${name}`))
+}
+
+/** The branch that a checkout is on, or null when it is on no branch. */
+function currentBranch(folder: string): string | null {
+  const found = gitFolders(folder)
+  if (!found) return null
+  return /^ref: refs\/heads\/(.+)$/m.exec(read('HEAD', found.gitDir) ?? '')?.[1]?.trim() ?? null
 }
 
 /** Branches that others work on too. A push to them is never only the task's own business. */
@@ -501,24 +951,188 @@ const byName = when([
   deploy('Run this? By its name it deploys or publishes.'),
 ])
 /**
- * Docker and Podman. Deleting volumes by their name or of the project of compose is told, as the owner decided on
- * 2026-12-10, since they are on this computer and the project makes them again. Pruning deletes those of all projects,
- * so it is asked, and so is everything on an engine of another computer.
+ * Docker and Podman. Deleting the volumes of the project of compose in this folder, which only its databases use, is
+ * told, as the owner decided on 2026-12-10, since the project makes them again. Pruning or volumes of other projects,
+ * volumes of something else than a database, and everything on an engine that is not provably this computer are asked,
+ * as the review of #167 asked.
  */
-const containers: Rule = (args, at) => {
-  if (args.includes('--dry-run') || args.includes('--help')) return null
-  const line = args.join(' ')
-  if (/^(image )?push\b/.test(line)) return publish('Publish an image?')
-  const prunes = /^(volume prune|system prune)\b/.test(line)
-  const named = /^volume (rm|remove)\b/.test(line) || /^compose\b.* down\b.*( -v| --volumes)\b/.test(line)
-  if (!prunes && !named) return null
-  const asked = data('Delete Docker data?')
-  const elsewhere = /(^|\s)(-H|--host|-c|--context)(\s|=|$)/.test(line) || /^(tcp|ssh):/.test(at.env?.DOCKER_HOST ?? '')
-  if (prunes || elsewhere || at.computer) return asked
-  return {
-    ...asked,
-    told: toldDeleting('Deletes Docker volumes on this computer with their data', `docker ${line}`, at),
+const containersOf =
+  (program: 'docker' | 'podman' | 'docker-compose'): Rule =>
+  (args, at) => {
+    if (args.includes('--dry-run') || args.includes('--help')) return null
+    const globals = program === 'docker-compose' ? { options: [], next: 0 } : dockerGlobals(args, 0)
+    const rest = program === 'docker-compose' ? ['compose', ...args] : args.slice(globals.next)
+    const line = rest.join(' ')
+    if (/^(image )?push\b/.test(line)) return publish('Publish an image?')
+    // An engine of another computer, like a context over ssh, which also works from inside the data guard: everything
+    // but looking is running something there.
+    const engine = engineWhere(program === 'podman' ? 'podman' : 'docker', globals.options, at.env ?? {})
+    const looks =
+      /^((container|image|volume|network|context|system) )?(ps|logs|inspect|images|ls|list|stats|top|version|info|port|df|events|history|show)\b/
+    if (
+      engine !== 'here' &&
+      rest.length > 0 &&
+      !looks.test(line) &&
+      !/^compose\b.*\b(ps|logs|config|ls|images|top|version)\b/.test(line)
+    ) {
+      return deploy('Run this on another computer?')
+    }
+    const prunes = /^(volume prune|system prune)\b/.test(line)
+    const compose = rest[0] === 'compose' ? composeStart(rest, 1) : null
+    const withVolumes = (words: readonly string[]) =>
+      words.some((arg) => /^--volumes(=(true|1))?$/.test(arg) || /^-[a-z]*v/.test(arg))
+    const downWithVolumes = compose?.sub === 'down' && withVolumes(rest.slice(compose.next))
+    const removesVolumes = /^volume (rm|remove)\b/.test(line)
+    // A container with its anonymous volumes, often the data folder of a database.
+    const removesWithVolumes =
+      (compose?.sub === 'rm' && withVolumes(rest.slice(compose.next))) ||
+      (/^(container )?(rm|remove)\b/.test(line) && withVolumes(rest.slice(1)))
+    if (!prunes && !downWithVolumes && !removesVolumes && !removesWithVolumes) return null
+    const asked = data('Delete Docker data?')
+    if (prunes || removesWithVolumes || at.computer || at.doubtful || engine !== 'here') return asked
+    const project = composeProject(compose?.options ?? [], at)
+    if (!project || project.volumes.length === 0) return asked
+    if (removesVolumes) {
+      // Each volume named has to be of a database of this project.
+      const named = rest.slice(2).filter((arg) => !arg.startsWith('-'))
+      const databases = new Set(project.volumes.filter(({ database }) => database).map(({ name }) => name))
+      if (named.length === 0 || !named.every((name) => databases.has(name))) return asked
+    } else if (!project.volumes.every(({ database }) => database)) return asked
+    const what = `Deletes the Docker volumes of the databases of ${project.name} on this computer with their data`
+    return {
+      ...asked,
+      told: toldDeleting(what, `${program === 'docker-compose' ? 'docker-compose' : program} ${args.join(' ')}`, at),
+    }
   }
+
+/** A variable of a .env file, like COMPOSE_FILE, which compose reads itself. */
+function fromDotEnv(name: string, file: string): string | undefined {
+  const line = new RegExp(`^\\s*(?:export\\s+)?${name}\\s*=\\s*["']?([^"'\\n]*)`, 'm').exec(readSmall(file) ?? '')
+  return line?.[1]
+}
+
+/** The images of databases, whose volumes the project makes again with its migrations and seed. */
+const DATABASE_IMAGES =
+  /(^|\/)(postgres|postgis|pgvector|timescaledb|mysql|mariadb|mongo|redis|valkey|clickhouse|cockroach|supabase\/postgres|mssql|azure-sql-edge)(:|@|$)/i
+
+/**
+ * The project of compose in the folder of a command: its name as compose makes it, and its volumes with their names in
+ * Docker and whether only databases use each. `null` when Vecdo cannot read it.
+ */
+function composeProject(
+  options: readonly string[],
+  at: Place,
+): { name: string; volumes: { name: string; database: boolean }[] } | null {
+  const given = options.flatMap((option, n) => (option === '-f' || option === '--file' ? [options[n + 1] ?? ''] : []))
+  // Only one plain file of compose, as the re-review of the freedom fixes asked: compose also merges an override file,
+  // several -f, include:, COMPOSE_FILE of the variables or of .env, and another --project-directory, whose services
+  // Vecdo would not see.
+  if (given.length > 1 || options.some((option) => /^--project-directory(=|$)/.test(option))) return null
+  const dotEnv = join(at.folder, '.env')
+  const variable = (name: string) => at.env?.[name] ?? process.env[name] ?? fromDotEnv(name, dotEnv)
+  if (variable('COMPOSE_FILE') !== undefined || variable('COMPOSE_PATH_SEPARATOR') !== undefined) return null
+  const overrides = [
+    'compose.override.yaml',
+    'compose.override.yml',
+    'docker-compose.override.yaml',
+    'docker-compose.override.yml',
+  ]
+  if (given.length === 0 && overrides.some((name) => existsSync(resolve(at.folder, name)))) return null
+  const files = given.length > 0 ? given : ['compose.yaml', 'compose.yml', 'docker-compose.yaml', 'docker-compose.yml']
+  const file = files.map((name) => resolve(at.folder, name)).find((path) => readSmall(path) !== null)
+  if (!file) return null
+  const text = readSmall(file) ?? ''
+  if (/^include\s*:/m.test(text) || /^\s+extends\s*:/m.test(text)) return null
+  const parsed = composeFile(text)
+  if (!parsed) return null
+  const explicit = options.flatMap((option, n) =>
+    option === '-p' || option === '--project-name' ? [options[n + 1] ?? ''] : [],
+  )[0]
+  const raw = explicit ?? variable('COMPOSE_PROJECT_NAME') ?? parsed.name ?? basename(at.folder)
+  const name = raw.toLowerCase().replace(/[^a-z0-9_-]/g, '')
+  const volumes = Object.entries(parsed.volumes)
+    .filter(([, volume]) => !volume.external)
+    .map(([key, volume]) => {
+      const users = Object.values(parsed.services).filter((service) => service.volumes.includes(key))
+      const database = users.length > 0 && users.every((service) => DATABASE_IMAGES.test(service.image ?? ''))
+      return { name: volume.name ?? `${name}_${key}`, database }
+    })
+  return { name, volumes }
+}
+
+/** The parts of a compose file that count here, read by its indentation. `null` for what Vecdo cannot follow. */
+function composeFile(text: string): {
+  name?: string
+  services: Record<string, { image?: string; volumes: string[] }>
+  volumes: Record<string, { name?: string; external?: boolean }>
+} | null {
+  if (/<<:|\*\w|&\w/.test(text)) return null // anchors and merges
+  const services: Record<string, { image?: string; volumes: string[] }> = {}
+  const volumes: Record<string, { name?: string; external?: boolean }> = {}
+  let name: string | undefined
+  let section = ''
+  let service = ''
+  let serviceIndent = -1
+  let inVolumes = false
+  let volumeKey = ''
+  let volumeIndent = -1
+  for (const raw of text.split('\n')) {
+    const line = raw.replace(/\s+#.*$/, '')
+    if (line.trim() === '' || line.trim().startsWith('#')) continue
+    const indent = line.length - line.trimStart().length
+    const content = line.trim()
+    if (indent === 0) {
+      section = /^(\w+):/.exec(content)?.[1] ?? ''
+      if (section === 'name') name = content.replace(/^name:\s*/, '').replace(/^["']|["']$/g, '')
+      service = ''
+      volumeKey = ''
+      continue
+    }
+    if (section === 'services') {
+      if (serviceIndent === -1 || indent <= serviceIndent) {
+        const key = /^([\w.-]+):\s*$/.exec(content)?.[1]
+        if (key) {
+          serviceIndent = indent
+          service = key
+          services[service] = { volumes: [] }
+          inVolumes = false
+          continue
+        }
+      }
+      const current = services[service]
+      if (!current) continue
+      const image = /^image:\s*["']?([^"'\s]+)/.exec(content)?.[1]
+      if (image) current.image = image
+      if (/^volumes:\s*$/.test(content)) {
+        inVolumes = true
+        continue
+      }
+      if (/^\w[\w-]*:/.test(content) && !content.startsWith('source:') && !content.startsWith('type:'))
+        inVolumes = false
+      if (inVolumes) {
+        const short = /^-\s*["']?([^"':\s]+):/.exec(content)?.[1]
+        const source = /^(?:-\s*)?source:\s*["']?([^"'\s]+)/.exec(content)?.[1]
+        const volume = short ?? source
+        if (volume && !/^[.~/$]/.test(volume)) current.volumes.push(volume)
+      }
+    } else if (section === 'volumes') {
+      if (volumeIndent === -1 || indent <= volumeIndent) {
+        const key = /^([\w.-]+):/.exec(content)?.[1]
+        if (key) {
+          volumeIndent = indent
+          volumeKey = key
+          volumes[volumeKey] = {}
+          continue
+        }
+      }
+      const current = volumes[volumeKey]
+      if (!current) continue
+      const own = /^name:\s*["']?([^"'\s]+)/.exec(content)?.[1]
+      if (own) current.name = own
+      if (/^external:\s*true/.test(content)) current.external = true
+    }
+  }
+  return { ...(name ? { name } : {}), services, volumes }
 }
 
 /**
@@ -533,7 +1147,16 @@ const databaseTool =
     const line = args.join(' ')
     const drops = deletes.test(line)
     if (!drops && !changes?.test(line) && !asks?.test(line)) return null
-    const where: Where = toolWhere(tool, args, at.env ?? {}, at.folder, at.workspace[0] ?? at.folder)
+    // Rake and rails take NAME=value after the task as variables too, like RAILS_ENV=staging.
+    const assigned = Object.fromEntries(
+      args.flatMap((arg) => {
+        const set = /^([A-Z][A-Z0-9_]*)=(.*)$/s.exec(arg)
+        return set ? [[set[1] ?? '', set[2] ?? '']] : []
+      }),
+    )
+    const where: Where = at.doubtful
+      ? 'unknown'
+      : toolWhere(tool, args, { ...(at.env ?? {}), ...assigned }, { folder: at.folder, task: at.workspace })
     if (drops) {
       if (where !== 'here' || at.computer) return sql
       return { ...sql, told: toldDeleting('Deletes data of a database on this computer', `${tool} ${line}`, at) }
@@ -548,71 +1171,141 @@ const cloud: Rule = (args) => {
   return verbs.length === 0 || verbs.some((verb) => reads.test(verb)) ? null : deploy('Change something in the cloud?')
 }
 /**
- * ssh. A command on the other computer that only reads, like tail of a log, needs no permission, as the owner decided on
- * 2026-12-10. Everything else is asked, also a shell without a command, since what it will do cannot be known.
+ * ssh. A command on the other computer that visibly only reads, like tail of a log, needs no permission, as the owner
+ * decided on 2026-12-10. Everything else is asked: a shell without a command, a tunnel, a command that gets something
+ * through the pipe, and anything that may write, as the review of #167 asked.
  */
-const otherComputer: Rule = (args) => {
+const otherComputer: Rule = (args, at) => {
   const withValue = /^-[bcDEeFIiJLlmOopQRSWw]$/
+  if (args.some((arg) => /^-[A-Za-z]*[LRDWwN]/.test(arg))) return deploy('Run this on another computer?')
   let i = 0
   while (i < args.length && args[i]?.startsWith('-')) i += withValue.test(args[i] ?? '') ? 2 : 1
   const remote = args.slice(i + 1).join(' ')
-  return remote && readsOnly(remote) ? null : deploy('Run this on another computer?')
+  return remote && !at.piped && readsOnly(remote) ? null : deploy('Run this on another computer?')
 }
 
-/** Programs that only show something, here or on another computer, with what they may be asked to show. */
-const READERS: Record<string, RegExp | null> = {
-  cat: null,
-  head: null,
-  tail: null,
-  less: null,
-  ls: null,
-  df: null,
-  du: null,
-  free: null,
-  uptime: null,
-  uname: null,
-  whoami: null,
-  id: null,
-  hostname: null,
-  ps: null,
-  pwd: null,
-  grep: null,
-  egrep: null,
-  rg: null,
-  wc: null,
-  stat: null,
-  file: null,
-  date: null,
-  sort: null,
-  uniq: null,
-  cut: null,
-  which: null,
-  echo: null,
-  journalctl: null,
-  find: /^(?!.*\s-(delete|exec|execdir|ok|okdir|fprint\w*|fls)\b)/,
-  systemctl: /^(status|is-active|is-enabled|is-failed|list-units|list-timers|show)\b/,
-  docker: /^((container|image) )?(ps|logs|inspect|images|ls|stats|top|version|info|port)\b/,
-  kubectl: /^(get|describe|logs|top|version|explain|api-resources)\b/,
-  git: /^(log|status|show|diff|rev-parse|remote -v|describe|blame)\b/,
+const always = () => true
+/** Programs that only show something, here or on another computer, with the arguments with which they only show. */
+const READERS: Record<string, (args: string[]) => boolean> = {
+  cat: always,
+  head: always,
+  tail: always,
+  ls: always,
+  df: always,
+  du: always,
+  free: always,
+  uptime: always,
+  uname: always,
+  whoami: always,
+  id: always,
+  pwd: always,
+  wc: always,
+  stat: always,
+  which: always,
+  echo: always,
+  cut: always,
+  ps: always,
+  grep: always,
+  egrep: always,
+  fgrep: always,
+  hostname: (args) => args.every((arg) => /^-[sfidaAI]+$/.test(arg)),
+  date: (args) => args.every((arg) => arg.startsWith('+') || /^-(u|R|j|-utc|-rfc-\w+|-iso-\w+)$/.test(arg)),
+  file: (args) => !args.some((arg) => /^-[A-Za-z]*C|^--compile/.test(arg)),
+  rg: (args) => !args.some((arg) => /^--pre(-glob)?(=|$)/.test(arg)),
+  sort: (args) => !args.some((arg) => /^--output(=|$)/.test(arg) || /^-[A-Za-z]*o/.test(arg)),
+  uniq: (args) => args.filter((arg) => !arg.startsWith('-')).length <= 1,
+  journalctl: (args) =>
+    !args.some((arg) => /^--(vacuum|rotate|flush|sync|relinquish-var|setup-keys|update-catalog)/.test(arg)),
+  find: (args) => !args.some((arg) => /^-(delete|exec|execdir|ok|okdir|fprint\w*|fls)$/.test(arg)),
+  systemctl: (args) =>
+    /^(status|is-active|is-enabled|is-failed|list-units|list-timers|list-unit-files|show|cat)$/.test(
+      args.find((arg) => !arg.startsWith('-')) ?? '',
+    ),
+  docker: (args) => {
+    const globals = dockerGlobals(args, 0)
+    const line = args.slice(globals.next).join(' ')
+    return /^((container|image) )?(ps|logs|inspect|images|ls|stats|top|version|info|port)\b/.test(line)
+  },
+  kubectl: (args) => {
+    const line = kubectlWords(args).join(' ')
+    return (
+      /^(get|describe|logs|top|version|explain|api-resources|api-versions|cluster-info)\b/.test(line) &&
+      !/^(get|describe)\s+secrets?\b/.test(line)
+    )
+  },
+  git: (args) => {
+    const [verb = '', ...rest] = args
+    if (!/^(log|status|show|diff|rev-parse|describe|blame|branch|remote|tag|shortlog)$/.test(verb)) return false
+    if (rest.some((arg) => /^(-o|--output)(=|$)/.test(arg))) return false
+    if (
+      verb === 'branch' &&
+      rest.some((arg) => /^-[A-Za-z]*[dDmMcCf]|^--(delete|move|copy|force|set-upstream)/.test(arg))
+    ) {
+      return false
+    }
+    return !((verb === 'remote' || verb === 'tag') && rest.some((arg) => !arg.startsWith('-') || arg === '-d'))
+  },
+}
+
+/** The words of kubectl without its options, like -n prod, so that its verb comes first. */
+function kubectlWords(args: readonly string[]): string[] {
+  const valued = new Set([
+    '-n',
+    '--namespace',
+    '--context',
+    '--kubeconfig',
+    '--cluster',
+    '--user',
+    '-s',
+    '--server',
+    '--as',
+    '--as-group',
+    '--request-timeout',
+    '-c',
+    '--container',
+    '-l',
+    '--selector',
+    '-o',
+    '--output',
+    '-f',
+    '--filename',
+  ])
+  const words: string[] = []
+  for (let i = 0; i < args.length; i++) {
+    const arg = args[i] ?? ''
+    if (arg === '--') {
+      words.push(...args.slice(i))
+      break
+    }
+    if (valued.has(arg)) i++
+    else if (!arg.startsWith('-')) words.push(arg)
+  }
+  return words
 }
 
 /**
- * Whether a command, like one for another computer, only reads: each of its programs only shows something, nothing is
- * written into a file, and SQL in it neither deletes nor changes. Passwords and keys are not read either.
+ * Whether a command, like one for another computer, visibly only reads: each of its programs, after sudo with its own
+ * options only, is a reader with arguments that only show, nothing is written into a file, no path has secrets, and a
+ * client of a database gets only statements that read, inline. A file or a pipe that Vecdo cannot read is not reading.
  */
 function readsOnly(command: string): boolean {
-  const writes = command.replace(/\d*>&\d+/g, '').replace(/\d*>\s*\/dev\/null/g, '')
-  if (/>/.test(writes) || DESTROYS_DATA.test(command) || CHANGES_DATA.test(command)) return false
-  return callsIn(command).every(({ words }) => {
-    const [program = '', ...rest] = words[0] === 'sudo' ? words.slice(1).filter((word) => !word.startsWith('-')) : words
-    const name = programOf(program)
-    if (DATABASE_CLIENTS.has(name)) return true
-    if (!Object.hasOwn(READERS, name)) return false
-    const allowed = READERS[name]
-    if (allowed && !allowed.test(rest.join(' '))) return false
-    return !rest.some((word) => SECRET_FILES.some((pattern) => pattern.test(word.replace(/^~\//, ''))))
+  // A > in quotes, like in SQL that compares, writes no file, as the re-review of the freedom fixes found.
+  const unquoted = command.replace(/'[^']*'|"(?:[^"\\]|\\.)*"/g, "''")
+  const writes = unquoted.replace(/\d*>&\d+/g, '').replace(/\d*>\s*\/dev\/null/g, '')
+  if (/>/.test(writes)) return false
+  const calls = callsIn(command)
+  return calls.every((call, index) => {
+    const { start } = withoutWrappers(call.words)
+    const [path = '', ...rest] = call.words.slice(start)
+    if (secretWords(rest, '/', { program: programOf(path), onDisk: false }).length > 0) return false
+    const client = clientIn(call)
+    // Files there are not those of this computer, as the re-review of the freedom fixes found.
+    if (client) return clientEffect(client, calls, index, null) === 'read'
+    const reader = READERS[programOf(path)]
+    return reader?.(rest) === true
   })
 }
+
 /**
  * scp and rsync. Copying from another computer only reads there, as the owner decided on 2026-12-10, and needs no
  * permission. Copying to it, or deleting what was copied there, is asked.
@@ -635,48 +1328,80 @@ const copy: Rule = (args) => {
 }
 const sql = data('Delete database data?')
 const site = deploy('Deploy?')
+const FLY = unless(site, 'status', 'logs', 'apps', 'list', 'info', 'proxy')
+const RULES_HEROKU = when([/^(container:release|pg:reset|apps:destroy|releases:rollback|run)\b/, site])
 
-/** Commands that show a password, a key or a token, which agents never read, as the owner decided on 2026-12-10. */
-const keys = (title: string, ...cases: RegExp[]): Rule => {
-  return (args) => (cases.some((pattern) => pattern.test(args.join(' '))) ? secret(title) : null)
+/** The options of command line tools of clouds that take a value, which can stand before their command. */
+const CLOUD_VALUES = new Set([
+  '--profile',
+  '--region',
+  '--output',
+  '-o',
+  '--endpoint-url',
+  '--query',
+  '--color',
+  '--ca-bundle',
+  '--cli-read-timeout',
+  '--cli-connect-timeout',
+  '--cli-binary-format',
+  '--project',
+  '--account',
+  '--configuration',
+  '--format',
+  '--verbosity',
+  '--impersonate-service-account',
+  '--billing-project',
+  '--subscription',
+  '--vault-name',
+])
+
+/** The words of a command without its options and their values, so that `aws --profile prod secretsmanager …` matches. */
+function verbsOf(args: readonly string[]): string {
+  const words: string[] = []
+  for (let i = 0; i < args.length; i++) {
+    const arg = args[i] ?? ''
+    if (CLOUD_VALUES.has(arg)) i++
+    else if (!arg.startsWith('-')) words.push(arg)
+  }
+  return words.join(' ')
 }
 
 /**
- * Files in the home folder with passwords, keys and tokens: of ssh, of cloud tools and CLIs, of the logins of the agents
- * and of browsers. Reading everything else needs no permission, as the owner decided on 2026-12-10.
+ * Commands that show a password, a key or a token, which agents never read, as the owner decided on 2026-12-10,
+ * whatever options stand before their command.
  */
-const SECRET_FILES = [
-  /^(\.ssh|\.aws|\.azure|\.gnupg|\.password-store|\.config\/gcloud|Library\/Keychains)\/?$/,
-  /^\.ssh\/(?!.*\.pub$|config$|known_hosts|authorized_keys)./,
-  /^\.aws\/(credentials|sso\/cache\/)/,
-  /^\.config\/gcloud\/(credentials\.db|access_tokens\.db|application_default_credentials\.json|legacy_credentials\/)/,
-  /^\.azure\/(msal_token_cache|accessTokens\.json)/,
-  /^\.(netrc|git-credentials|npmrc|pypirc|pgpass|my\.cnf)$/,
-  /^\.config\/(gh\/hosts\.yml|hub)$/,
-  /^\.docker\/config\.json$/,
-  /^\.kube\/config$/,
-  /^\.cargo\/credentials(\.toml)?$/,
-  /^\.gem\/credentials$/,
-  /^\.terraform\.d\/credentials\.tfrc\.json$/,
-  /^\.(gnupg|password-store)\//,
-  /^\.claude\/\.credentials\.json$/,
-  /^\.codex\/auth\.json$/,
-  /^\.gemini\/oauth_creds\.json$/,
-  /^Library\/Keychains\//,
-  /\/(Cookies|Login Data|Web Data)$/,
-]
-
-/** Programs that show or copy what a file holds, like cat or cp, asked about when the file has keys in it. */
-const showsFiles: Rule = (args, at) => {
-  const home = homedir()
-  const secretIn = (path: string) => {
-    const whole = placeOf(path, at)
-    // With / also on Windows, like the patterns.
-    const inHome = whole.slice(home.length + 1).replaceAll('\\', '/')
-    return isWithin(home, whole) && SECRET_FILES.some((pattern) => pattern.test(inHome))
-  }
-  return operands(args).some(secretIn) ? secret('Read a password or key?') : null
+const keys = (title: string, ...cases: RegExp[]): Rule => {
+  return (args) => (cases.some((pattern) => pattern.test(verbsOf(args))) ? secret(title) : null)
 }
+
+/**
+ * The words of git without the ssh command of its settings, like -c core.sshCommand="ssh -i ~/.ssh/deploy", which uses a
+ * key without showing it. Any other file with keys, like in git diff --no-index, counts.
+ */
+const withoutSshCommand = (args: string[]) => args.filter((arg) => !/^(core\.sshcommand=)?ssh\s/i.test(arg))
+
+/** Programs that name a file with keys without showing it, like ssh -i, chmod or ls. */
+const USES_KEYS = new Set([
+  'cd',
+  'pushd',
+  'ls',
+  'stat',
+  'test',
+  '[',
+  'chmod',
+  'chown',
+  'ssh',
+  'ssh-add',
+  'ssh-keygen',
+  'file',
+  'du',
+  'wc',
+  'realpath',
+  'basename',
+  'dirname',
+  'mkdir',
+  'touch',
+])
 
 const RULES: Record<string, Rule> = {
   git,
@@ -697,8 +1422,9 @@ const RULES: Record<string, Rule> = {
   vsce: when([/^publish\b/, publish('Publish the extension?')]),
   eas: when([/^(submit|update)\b/, publish('Send the app to users?')]),
   fastlane: () => publish('Run fastlane? It can send the app to users.'),
-  docker: containers,
-  podman: containers,
+  docker: containersOf('docker'),
+  podman: containersOf('podman'),
+  'docker-compose': containersOf('docker-compose'),
   vercel: unless(
     site,
     'ls',
@@ -717,10 +1443,7 @@ const RULES: Record<string, Rule> = {
   netlify: when([/^(deploy|sites:delete|env:(set|unset))\b/, site]),
   wrangler: when([/^(deploy|publish|delete|rollback)\b/, site], [/^d1 .*--remote\b/, sql], [/^secret\b/, site]),
   firebase: when([/^(deploy|hosting:disable|firestore:delete|database:remove)\b/, site]),
-  fly: unless(site, 'status', 'logs', 'apps', 'list', 'info', 'proxy'),
-  flyctl: unless(site, 'status', 'logs', 'apps', 'list', 'info', 'proxy'),
   railway: when([/^(up|down|redeploy|delete)\b/, site]),
-  heroku: when([/^(container:release|pg:reset|apps:destroy|releases:rollback|run)\b/, site]),
   supabase: (args, at) =>
     when([/^(functions deploy|secrets set|projects delete)\b/, site])(args, at) ??
     databaseTool('supabase', /^db reset\b/, /^db push\b/)(args, at),
@@ -733,13 +1456,25 @@ const RULES: Record<string, Rule> = {
   pulumi: when([/^(up|update|destroy)\b/, deploy('Change the servers?')]),
   'ansible-playbook': () => deploy('Change the servers?'),
   kubectl: (args, at) => {
-    // What runs in a container of the cluster, after --, needs no permission when it only reads.
+    const words = kubectlWords(args)
+    const line = words.join(' ')
+    if (/^config\s+view\b/.test(line) && args.some((arg) => /^--(raw|flatten)/.test(arg))) {
+      return secret('Show the keys of Kubernetes?')
+    }
+    if (/^(get\s+secrets?|create\s+token)\b/.test(line)) return secret('Show the keys of Kubernetes?')
+    // What runs in a container of the cluster, after --, needs no permission when it visibly only reads, and gets
+    // nothing through a pipe.
     const end = args.indexOf('--')
-    if (args[0] === 'exec' && end > 0 && readsOnly(args.slice(end + 1).join(' '))) return null
-    return when([
-      /^(apply|delete|create|replace|patch|scale|rollout (restart|undo)|drain|edit|set|exec)\b/,
-      deploy('Change the cluster?'),
-    ])(args, at)
+    const takesInput = args.slice(0, end).some((arg) => /^(--stdin|-[a-z]*i[a-z]*)$/.test(arg))
+    if (words[0] === 'exec' && end > 0 && !(takesInput && (at.piped || at.stdin))) {
+      // kubectl exec gives the words as they are, with no shell between: quoted again, so that a > in them stays a word.
+      if (readsOnly(wordsShown(args.slice(end + 1)))) return null
+    }
+    return /^(apply|delete|create|replace|patch|scale|rollout (restart|undo)|drain|edit|set|exec|cp|debug|attach|run|annotate|label|taint|cordon|uncordon)\b/.test(
+      line,
+    )
+      ? deploy('Change the cluster?')
+      : null
   },
   helm: when(
     [/^(install|upgrade|uninstall|rollback)\b/, deploy('Change the cluster?')],
@@ -751,16 +1486,17 @@ const RULES: Record<string, Rule> = {
     data('Erase a disk?'),
   ]),
   tmutil: when([/^(delete|deletelocalsnapshots|thinlocalsnapshots)\b/, data('Delete backups of Time Machine?')]),
-  security: when([
-    /^(find-(generic|internet)-password|dump-keychain|export)\b/,
-    { category: 'secret', title: 'Read a password from the keychain?' },
-  ]),
+  // Whatever its options, like security -q find-generic-password -s Vecdo -w, which reads the keys of Vecdo.
+  security: (args) =>
+    args.some((arg) =>
+      /^(find-(generic|internet)-password|dump-keychain|export|find-key|find-certificate|show-keychain-info)$/.test(
+        arg,
+      ),
+    )
+      ? secret('Read a password from the keychain?')
+      : null,
   scp: copy,
   rsync: copy,
-  dropdb: (args, at) => {
-    if (dropdbWhere(args, at.env ?? {}) !== 'here' || at.computer) return sql
-    return { ...sql, told: toldDeleting('Deletes a database on this computer', `dropdb ${args.join(' ')}`, at) }
-  },
   prisma: databaseTool(
     'prisma',
     /^migrate reset\b|--accept-data-loss\b|--force-reset\b/,
@@ -773,19 +1509,37 @@ const RULES: Record<string, Rule> = {
   rails: databaseTool('rails', /^db:(drop|reset|migrate:reset|schema:load)\b/, /^db:(migrate|seed)\b/),
   rake: databaseTool('rake', /^db:(drop|reset|migrate:reset|schema:load)\b/, /^db:(migrate|seed)\b/),
   artisan: databaseTool('artisan', /^(migrate:(fresh|reset|refresh)|db:wipe)\b/, /^(migrate|db:seed)\b/),
-  aws: (args, at) =>
-    keys(
+  aws: (args, at) => {
+    // A password of the registry that goes straight into docker login is how images are pulled, not shown.
+    // Only when the password goes through a pipe straight into a login that reads it, as the re-review of the freedom
+    // fixes asked: not a comment or another part of the line that only says so.
+    const intoLogin =
+      /^ecr get-login-password\b/.test(verbsOf(args)) &&
+      /\becr\s+get-login-password\b[^|;&#\n]*\|\s*(sudo\s+)?(docker|podman|finch|nerdctl|helm|oras|crane)\s+(registry\s+)?login\b[^|;&#\n]*--password-stdin/.test(
+        at.line ?? '',
+      )
+    if (intoLogin) return null
+    const keyOf = keys(
       'Show a password or key of AWS?',
       /^secretsmanager get-secret-value\b/,
-      /^ssm get-parameters?\b.*--with-decryption/,
+      /^ssm get-parameters?\b/,
+      /^sts (get-session-token|assume-role\w*|get-federation-token)\b/,
       /^configure (get|export-credentials)\b/,
-      /^ecr get-login-password\b/,
-    )(args, at) ?? cloud(args, at),
+      /^ecr (get-login-password|get-authorization-token)\b/,
+      /^iam create-access-key\b/,
+      /^codeartifact get-authorization-token\b/,
+      /^rds generate-db-auth-token\b/,
+    )(args, at)
+    if (keyOf && /^ssm get-parameters?\b/.test(verbsOf(args)) && !args.includes('--with-decryption'))
+      return cloud(args, at)
+    return keyOf ?? cloud(args, at)
+  },
   gcloud: (args, at) =>
     keys(
       'Show a password or key of Google Cloud?',
       /^secrets versions access\b/,
       /^auth (print-access-token|print-identity-token|application-default print-access-token)\b/,
+      /^sql generate-login-token\b/,
     )(args, at) ?? cloud(args, at),
   az: (args, at) =>
     keys(
@@ -794,30 +1548,14 @@ const RULES: Record<string, Rule> = {
       /^account get-access-token\b/,
     )(args, at) ?? cloud(args, at),
   op: keys('Show a password of 1Password?', /^(read|inject|item get|document get)\b/),
-  ...Object.fromEntries(
-    [
-      'cat',
-      'less',
-      'more',
-      'head',
-      'tail',
-      'bat',
-      'base64',
-      'xxd',
-      'od',
-      'hexdump',
-      'strings',
-      'cp',
-      'ditto',
-      'tar',
-      'zip',
-      'openssl',
-      'jq',
-      'yq',
-    ].map((program) => [program, showsFiles]),
-  ),
-  vault: keys('Show a secret of Vault?', /^(read|kv get|kv\s+get)\b/),
-  doppler: keys('Show the secrets of Doppler?', /^(secrets|run)\b/),
+  heroku: (args, at) =>
+    keys('Show the secrets of Heroku?', /^(config|config:get|auth:token)(\s|$)/)(args, at) ?? RULES_HEROKU(args, at),
+  fly: (args, at) => keys('Show a key of Fly?', /^auth token\b/)(args, at) ?? FLY(args, at),
+  flyctl: (args, at) => keys('Show a key of Fly?', /^auth token\b/)(args, at) ?? FLY(args, at),
+
+  vault: keys('Show a secret of Vault?', /^(read|kv get|print token|token lookup)\b/),
+  // doppler run gives a program its variables without showing them, like the user's own terminal.
+  doppler: keys('Show the secrets of Doppler?', /^secrets(\s+(get|download))?(\s|$)/),
   php: (args, at) => (basename(args[0] ?? '') === 'artisan' ? (RULES.artisan?.(args.slice(1), at) ?? null) : null),
 }
 
