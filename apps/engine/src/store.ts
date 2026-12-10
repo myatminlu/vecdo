@@ -1233,12 +1233,12 @@ export class Store {
   addDecision(
     turn: Pick<Turn, 'id' | 'chatId' | 'accountId'>,
     decision: Pick<Decision, 'id' | 'category' | 'title' | 'detail' | 'options' | 'multiple'> &
-      Partial<Pick<Decision, 'about' | 'trash'>>,
+      Partial<Pick<Decision, 'about' | 'trash' | 'also'>>,
   ): void {
     // At a limit, another account may have gone on with the turn.
     const accountId = this.findTurn(turn.id)?.accountId ?? turn.accountId
     const row = {
-      ...{ ...decision, about: decision.about ?? null, trash: decision.trash ?? null },
+      ...{ ...decision, about: decision.about ?? null, trash: decision.trash ?? null, also: decision.also ?? [] },
       ...{ chatId: turn.chatId, turnId: turn.id, accountId, status: 'waiting' as const },
     }
     this.#db
@@ -1919,7 +1919,7 @@ function lastWords(events: TurnEvent[]): string | null {
   const words: string[] = []
   for (const event of events.toReversed()) {
     if (event.type === 'text.delta') words.push(event.text)
-    else if (event.type === 'tool.started' && words.some((word) => word.trim())) break
+    else if ((event.type === 'tool.started' || event.type === 'skill.used') && words.some((word) => word.trim())) break
   }
   return words.reverse().join('').trim() || null
 }

@@ -29,6 +29,7 @@ import iconFile from '../assets/icon-file-14.svg'
 import iconFolder from '../assets/icon-folder-14.svg'
 import iconFolderOpen from '../assets/icon-folder-open.svg'
 import iconProblem from '../assets/icon-problem-12.svg'
+import iconSkill from '../assets/icon-skill.svg'
 import iconZap from '../assets/icon-zap-12.svg'
 import { folderSummary, sizeOf } from '../composer/attachments.ts'
 import { keptFile } from '../composer/chips.ts'
@@ -66,6 +67,7 @@ import {
   elapsed,
   JUST_NOW_MS,
   sentAt,
+  skillLine,
   type ToolStep,
   timeOfDay,
   timesOf,
@@ -100,6 +102,8 @@ export function Conversation({
   beside = null,
   onOpenTask,
   onQuestion,
+  skills = [],
+  onOpenSkill,
 }: {
   blocks: Block[]
   nameOf: NameOf
@@ -144,6 +148,10 @@ export function Conversation({
   onOpenTask?: (workspaceId: string) => void
   /** In a main chat: shows the question at this place among those that wait, above the composer. */
   onQuestion?: (order: number) => void
+  /** The skills of the user, whose description shows on the line of a skill that the agent used. */
+  skills?: { name: string; description: string }[]
+  /** Opens a skill that the agent used in Settings › MCP and skills. */
+  onOpenSkill?: (name: string) => void
 }) {
   const [opened, setOpened] = useState<Set<string>>(new Set())
   const toggle = (key: string) => {
@@ -232,6 +240,39 @@ export function Conversation({
                 </div>
               )
             }
+            case 'skill': {
+              const { before, times, description, known, failed } = skillLine(block, skills)
+              // As the owner chose on 2026-12-10 (7C): their icon in the colour of the words, and the name a little stronger.
+              const parts = (
+                <>
+                  {failed && <span className={styles.markFailed} />}
+                  <Icon src={iconSkill} size={16} colour="var(--text-main)" />
+                  <span className={styles.skillText}>
+                    {before} <span className={styles.skillName}>{block.name}</span>
+                  </span>
+                  {times && <span className={styles.skillTimes}>{times}</span>}
+                </>
+              )
+              // A skill that Vecdo does not list, like one that Claude Code brings itself, has nothing to open.
+              if (!known || !onOpenSkill)
+                return (
+                  <div key={block.key} className={styles.skillQuiet} data-copy="skip">
+                    {parts}
+                  </div>
+                )
+              return (
+                <button
+                  key={block.key}
+                  type="button"
+                  className={styles.skill}
+                  title={description ?? undefined}
+                  data-copy="skip"
+                  onClick={() => onOpenSkill(block.name)}
+                >
+                  {parts}
+                </button>
+              )
+            }
             case 'artifact':
               if (block.kind === 'html' && readArtifact && lastOfPage.get(block.name) === block.key)
                 return (
@@ -287,14 +328,19 @@ export function Conversation({
               return <SplitCard key={block.key} members={block.members} onOpen={onOpenTask} />
             case 'worked':
               return (
-                <p key={block.key} className={styles.ended} data-copy="skip">
-                  <Icon src={iconDone} size={12} />
-                  <span className={styles.endedHow}>Done</span>
-                  <span>· {workedFor(block.ms)}</span>
-                  {block.review === 'fixed' && <span>· the review's problems are fixed</span>}
-                  {block.review === 'open' && <span className={styles.amber}>· the review found problems</span>}
-                  <CopySaid said={said.get(block.key)} root={root} />
-                </p>
+                <div key={block.key} className={styles.ended} data-copy="skip">
+                  <span className={styles.endedLead}>
+                    <span className={styles.endedIcon}>
+                      <Icon src={iconDone} size={12} />
+                    </span>
+                    <span className={styles.endedText}>
+                      <span className={styles.endedHow}>Done</span> · {workedFor(block.ms)}
+                      {block.review === 'fixed' && " · the review's problems are fixed"}
+                      {block.review === 'open' && <span className={styles.amber}> · the review found problems</span>}
+                      <CopySaid said={said.get(block.key)} root={root} />
+                    </span>
+                  </span>
+                </div>
               )
             case 'answer': {
               const run = decider ? runOfDecision(decider.runs, block.decisionId) : null
@@ -464,7 +510,9 @@ function Working({
           doingLine(last, (id) => nameOf(id).name),
           folder,
         )
-      : null
+      : last?.type === 'skill' && last.uses.some(({ ok }) => ok === null)
+        ? `Activating the skill ${last.name}`
+        : null
   const label = turn.waiting ? 'Waiting for you' : doing || (last?.type === 'text' ? 'Writing' : 'Thinking')
   const running = jobs?.jobs.length ?? 0
   return (
@@ -543,7 +591,7 @@ function CopySaid({ said, root }: { said: Said | undefined; root: RefObject<HTML
   }
   return (
     <>
-      <span>·</span>
+      {' · '}
       <button
         type="button"
         className={styles.copyEnd}
@@ -823,12 +871,18 @@ function Ended({
 }) {
   return (
     <div className={styles.ended} data-copy="skip">
-      {problem ? <Icon src={iconProblem} size={12} /> : <span className={styles.stopped} />}
-      <span className={styles.endedHow}>
-        <Linked text={children} />
+      <span className={styles.endedLead}>
+        <span className={styles.endedIcon}>
+          {problem ? <Icon src={iconProblem} size={12} /> : <span className={styles.stopped} />}
+        </span>
+        <span className={styles.endedText}>
+          <span className={styles.endedHow}>
+            <Linked text={children} />
+          </span>
+          {ms !== undefined && ` · ${workedFor(ms)}`}
+          {copy}
+        </span>
       </span>
-      {ms !== undefined && <span>· {workedFor(ms)}</span>}
-      {copy}
       {action && (
         <Button look="secondary" onClick={action}>
           Continue

@@ -328,6 +328,12 @@ class App {
       return [` ${isHighlighted ? strongBlue(`❯ ${text}`) : `  ${text}`}`, ...about]
     })
     const title = new Text(strongAmber(decision.title), 1, 0).render(width)
+    // One answer for the whole line: the question is about the most severe of what it does, and names the others.
+    const also = decision.also.length
+      ? new Text(quiet(`Also in this command: ${decision.also.map(({ title }) => title).join(' · ')}`), 1, 0).render(
+          width,
+        )
+      : []
     // How long it has waited for the user, above it like in the app: here, and never on the clock of the status line.
     const waited = new Text(quiet(`Waiting for your answer · ${duration(Date.now() - decision.createdAt)}`), 1, 0)
     // What the agent says its command does, before the command.
@@ -336,7 +342,7 @@ class App {
       ? new Text(decision.about ? quiet(decision.detail) : decision.detail, 1, 0).render(width).slice(0, 12)
       : []
     const several = decision.multiple ? [quiet('   Several are possible, like 1,3')] : []
-    return ['', ...waited.render(width), ...title, ...about, ...detail, ...options, ...several]
+    return ['', ...waited.render(width), ...title, ...also, ...about, ...detail, ...options, ...several]
   }
 
   #footer(width: number): string[] {
