@@ -1,17 +1,18 @@
 import type { Family } from '@vecdo/protocol'
-import { type DragEvent, useEffect, useLayoutEffect, useRef } from 'react'
-import { lessMotion } from '../appearance/prefs.ts'
+import { type DragEvent, useEffect, useLayoutEffect, useRef, useState } from 'react'
+import iconChevron from '../assets/icon-chevron-down-14.svg'
 import iconClose from '../assets/icon-close-12.svg'
 import iconPlus from '../assets/icon-plus.svg'
 import { CLIP_TYPE } from '../composer/chips.ts'
+import { Confirm } from '../parts/Confirm.tsx'
+import { type CloseQuestion, type CloseWhat, chatCloseQuestion, closeCounts, tabsToClose } from '../parts/closing.ts'
 import { PixelV } from '../parts/PixelV.tsx'
 import { Dot, Icon, Tile } from '../parts/parts.tsx'
 import { useSortable } from '../parts/sortable.ts'
+import { AllTabs, TabMenu } from '../parts/TabMenus.tsx'
+import { useTabStrip } from '../parts/tabStrip.ts'
 import type { TabMark } from './plan.ts'
 import styles from './TabBar.module.css'
-
-/** How far the tab shown stays from the soft edges when it is scrolled into view. */
-const EDGE_PX = 28
 
 /** How long chips or files are held over a tab before it opens, so that passing over it on the way opens nothing. */
 const OPEN_ON_DRAG_MS = 600
@@ -33,17 +34,42 @@ export interface TabItem {
 /** What each mark means, for those who hear the screen. */
 const MARK_NAMES = { working: 'Working', answer: 'Something new', question: 'Asks you something' } as const
 
+/** What each mark means in the question before tabs close together. */
+const NEWS_WORDS = { working: 'Working', answer: 'New answer', question: 'Asks you' } as const
+
+/** How many tabs with news the question names; the rest it counts. */
+const NAMED = 5
+
+/** What closing a tab above the chat does, at the end of its menu. */
+const CLOSING_NOTE = 'Tasks keep working. Closing only hides the tab; the sidebar still has it.'
+
+/** What a tab has that the user has not seen: Pixel V in the colour of its agent while it works, else a dot. */
+function Mark({ mark }: { mark: NonNullable<TabMark> }) {
+  return (
+    <span className={styles.mark} role="img" aria-label={MARK_NAMES[mark.kind]}>
+      {mark.kind === 'working' ? (
+        <PixelV colour={mark.colour} size={12} />
+      ) : (
+        <Dot colour={mark.kind === 'question' ? 'var(--status-waiting)' : 'var(--status-running)'} size={7} />
+      )}
+    </span>
+  )
+}
+
 /**
  * The open tasks of the project shown, as tabs, and the "+" that opens a new conversation beside the tab shown, at the
  * right end. A tab closes with its ×, which shows while the pointer is on it, or a middle click, and moves when it is
- * dragged, like in a browser. Tabs that do not fit scroll sideways, with soft edges where more are hidden, and the one
- * shown scrolls into view.
+ * dragged, like in a browser. Its menu, by a right click, closes it, the others, those to its right or left, those seen
+ * or all, as the owner chose on 2026-12-10; closing only hides tabs, and when some that close have news it asks once.
+ * Tabs that do not fit scroll sideways, with soft edges where more are hidden, the one shown scrolls into view, and a
+ * button at the end lists them all.
  */
 export function TabBar({
   tabs,
   selected,
   onOpen,
   onClose,
+  onCloseTabs,
   onMove,
   onNew,
 }: {
@@ -51,6 +77,8 @@ export function TabBar({
   selected: string
   onOpen: (id: string) => void
   onClose: (id: string) => void
+  /** Closes several at once, from the menu of the tab `at` or the list of all tabs. Their tasks go on. */
+  onCloseTabs: (ids: string[], at: string | null) => void
   /** The tabs of the project in their new order. */
   onMove: (order: string[]) => void
   onNew: () => void
@@ -70,34 +98,69 @@ export function TabBar({
     [],
   )
 
-  // A trackpad scrolls sideways by itself. A wheel that turns up or down moves the tabs sideways too, also with Shift.
-  useEffect(() => {
-    const box = strip.current
-    if (!box) return
-    const wheel = (event: WheelEvent) => {
-      if (box.scrollWidth <= box.clientWidth || Math.abs(event.deltaY) <= Math.abs(event.deltaX)) return
-      event.preventDefault()
-      box.scrollLeft += event.deltaMode === WheelEvent.DOM_DELTA_LINE ? event.deltaY * 16 : event.deltaY
-    }
-    box.addEventListener('wheel', wheel, { passive: false })
-    return () => box.removeEventListener('wheel', wheel)
-  }, [])
+  const overflows = useTabStrip(strip, selected, tabs.length)
 
-  // The tab shown comes into view, away from the soft edges: at once the first time, smoothly after that.
-  const placed = useRef(false)
-  // biome-ignore lint/correctness/useExhaustiveDependencies: another tab shown, or tabs that come or go, move it
+  /** The tab whose menu is open. */
+  const [menu, setMenu] = useState<string | null>(null)
+  const menuAnchor = useRef<HTMLElement | null>(null)
+  /** The list of all tabs is open. */
+  const [listing, setListing] = useState(false)
+  const listAnchor = useRef<HTMLButtonElement>(null)
+  /** Tabs that close once the user answers, and the question: tabs as they were when it was asked. */
+  const [asking, setAsking] = useState<{
+    ids: string[]
+    at: string | null
+    question: CloseQuestion
+    named: TabItem[]
+  } | null>(null)
+  // The list goes with its button, when the tabs fit again.
+  useEffect(() => {
+    if (!overflows) setListing(false)
+  }, [overflows])
+
+  const keys = tabs.map(({ id }) => id)
+  const markOf = (id: string) => tabs.find((tab) => tab.id === id)?.mark ?? null
+  const seen = (id: string) => markOf(id) === null
+
+  /** After tabs closed from a menu, the list or the question, the keys go to the tab shown, to go on from there. */
+  const refocus = useRef(false)
+  // biome-ignore lint/correctness/useExhaustiveDependencies: the tab shown and the tabs that stay are what change it
   useLayoutEffect(() => {
-    const box = strip.current
-    const tab = box?.querySelector<HTMLElement>('[aria-selected="true"]')
-    if (!box || !tab) return
-    const from = tab.offsetLeft - EDGE_PX
-    const to = tab.offsetLeft + tab.offsetWidth + EDGE_PX - box.clientWidth
-    // A tab wider than the room shows its start.
-    const left = box.scrollLeft > from ? from : box.scrollLeft < to ? Math.min(to, from) : null
-    const smooth = placed.current && !lessMotion()
-    placed.current = true
-    if (left !== null) box.scrollTo({ left: Math.max(0, left), behavior: smooth ? 'smooth' : 'auto' })
+    if (!refocus.current) return
+    refocus.current = false
+    strip.current?.querySelector<HTMLElement>('[aria-selected="true"]')?.focus()
   }, [selected, tabs.length])
+  /** A menu or the question that closed without closing tabs leaves the keys on the tab shown, not nowhere. */
+  const keepKeys = () =>
+    requestAnimationFrame(() => {
+      const now = document.activeElement
+      if (now === null || now === document.body)
+        strip.current?.querySelector<HTMLElement>('[aria-selected="true"]')?.focus()
+    })
+
+  const finish = (ids: string[], at: string | null) => {
+    if (ids.length === 0) return
+    refocus.current = true
+    onCloseTabs(ids, at)
+  }
+  /** Closes what a row of a menu or the list says, asking once when some that close together have news. */
+  const closeSome = (what: CloseWhat, at: string | null) => {
+    const ids = tabsToClose(keys, what, at, selected, seen)
+    const [first] = ids
+    if (first === undefined) return
+    // Like its ×.
+    if (what === 'close') {
+      refocus.current = true
+      return onClose(first)
+    }
+    const closing = tabs.filter(({ id }) => ids.includes(id))
+    const question =
+      what === 'seen' ? null : chatCloseQuestion(closing.map(({ id, mark }) => ({ key: id, news: mark?.kind ?? null })))
+    if (!question) return finish(ids, at)
+    setAsking({ ids, at, question, named: closing.filter(({ id }) => question.keep.includes(id)) })
+  }
+
+  const allAsk = chatCloseQuestion(tabs.map(({ id, mark }) => ({ key: id, news: mark?.kind ?? null }))) !== null
 
   return (
     <div className={styles.tabs}>
@@ -114,10 +177,18 @@ export function TabBar({
               role="tab"
               tabIndex={0}
               aria-selected={id === selected}
+              aria-haspopup="menu"
+              data-tab
               data-shortcut={place < 9 ? `⌘${place + 1}` : undefined}
-              className={`${styles.tab} ${id === selected ? styles.selectedTab : ''} ${sortable.isDragged(id) ? styles.dragged : ''}`}
+              className={`${styles.tab} ${id === selected ? styles.selectedTab : ''} ${sortable.isDragged(id) ? styles.dragged : ''} ${menu === id ? styles.menuOpen : ''}`}
               title={title}
               onClick={() => onOpen(id)}
+              onContextMenu={(event) => {
+                event.preventDefault()
+                menuAnchor.current = event.currentTarget
+                setListing(false)
+                setMenu(id)
+              }}
               onKeyDown={(event) => {
                 if (event.key === 'Enter' || event.key === ' ') {
                   event.preventDefault()
@@ -139,18 +210,7 @@ export function TabBar({
               {account && <Tile name={account.label} family={account.family} />}
               <span className={styles.tabTitle}>{title}</span>
               <span className={styles.slot}>
-                {mark && (
-                  <span className={styles.mark} role="img" aria-label={MARK_NAMES[mark.kind]}>
-                    {mark.kind === 'working' ? (
-                      <PixelV colour={mark.colour} size={12} />
-                    ) : (
-                      <Dot
-                        colour={mark.kind === 'question' ? 'var(--status-waiting)' : 'var(--status-running)'}
-                        size={7}
-                      />
-                    )}
-                  </span>
-                )}
+                {mark && <Mark mark={mark} />}
                 <button
                   type="button"
                   className={styles.close}
@@ -180,6 +240,95 @@ export function TabBar({
       >
         <Icon src={iconPlus} />
       </button>
+      {overflows && (
+        <button
+          ref={listAnchor}
+          type="button"
+          className={`${styles.newTab} ${listing ? styles.listOpen : ''}`}
+          aria-label="All tabs"
+          aria-haspopup="menu"
+          aria-expanded={listing}
+          title="All tabs"
+          onClick={() => {
+            setMenu(null)
+            setListing((open) => !open)
+          }}
+        >
+          <Icon src={iconChevron} size={14} />
+        </button>
+      )}
+      {menu !== null && keys.includes(menu) && (
+        <TabMenu
+          anchor={menuAnchor}
+          counts={closeCounts(keys, menu, selected, seen)}
+          seen
+          note={CLOSING_NOTE}
+          onPick={(what) => closeSome(what, menu)}
+          onClose={() => {
+            setMenu(null)
+            keepKeys()
+          }}
+        />
+      )}
+      {listing && overflows && (
+        <AllTabs
+          anchor={listAnchor}
+          tabs={tabs.map(({ id, title, account, mark }) => ({
+            key: id,
+            name: title,
+            lead: account ? <Tile name={account.label} family={account.family} /> : <span className={styles.noTile} />,
+            end: mark ? <Mark mark={mark} /> : undefined,
+          }))}
+          shown={selected}
+          seen={tabsToClose(keys, 'seen', null, selected, seen).length}
+          asks={allAsk}
+          onShow={(id) => {
+            refocus.current = true
+            onOpen(id)
+          }}
+          onPick={(what) => closeSome(what, null)}
+          onClose={() => {
+            setListing(false)
+            keepKeys()
+          }}
+        />
+      )}
+      {asking && (
+        <Confirm
+          title={asking.question.title}
+          action={asking.question.closeLabel}
+          look="primary"
+          other={
+            asking.question.keepLabel
+              ? {
+                  label: asking.question.keepLabel,
+                  onClick: () =>
+                    finish(
+                      asking.ids.filter((id) => !asking.question.keep.includes(id)),
+                      asking.at,
+                    ),
+                }
+              : undefined
+          }
+          onConfirm={async () => finish(asking.ids, asking.at)}
+          onClose={() => {
+            setAsking(null)
+            keepKeys()
+          }}
+        >
+          <p>{asking.question.words}</p>
+          <ul className={styles.news}>
+            {asking.named.slice(0, NAMED).map(({ id, title, mark }) => (
+              <li key={id} className={styles.newsRow}>
+                <span className={styles.newsMark}>{mark && <Mark mark={mark} />}</span>
+                <span className={styles.newsTitle}>{title}</span>
+                <span className={styles.newsWhat}>{mark ? NEWS_WORDS[mark.kind] : ''}</span>
+              </li>
+            ))}
+            {asking.named.length > NAMED && <li className={styles.newsMore}>and {asking.named.length - NAMED} more</li>}
+          </ul>
+        </Confirm>
+      )}
     </div>
   )
 }

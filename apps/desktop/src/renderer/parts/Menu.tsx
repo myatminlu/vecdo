@@ -40,6 +40,10 @@ export interface MenuRow {
   badge?: { text: string; quiet?: boolean }
   /** What the row means, when the pointer rests on it. */
   title?: string
+  /** Before its name instead of an icon, like the letter tile of an account in the list of all tabs. */
+  lead?: ReactNode
+  /** After its detail, like what a tab has that the user has not seen. */
+  end?: ReactNode
   onPick?: () => void
 }
 
@@ -381,6 +385,7 @@ function Panel({
               const inside = (
                 <>
                   {row.icon && <Icon src={row.icon} colour={row.iconColour} />}
+                  {row.lead}
                   <span className={row.danger ? styles.dangerName : row.quiet ? styles.quietName : styles.name}>
                     {row.name}
                   </span>
@@ -389,6 +394,7 @@ function Panel({
                     <span className={row.badge.quiet ? styles.quietBadge : styles.badge}>{row.badge.text}</span>
                   )}
                   {row.detail && <span className={styles.detail}>{row.detail}</span>}
+                  {row.end}
                   {row.opens ? (
                     <Icon src={iconNext} size={14} />
                   ) : row.selected ? (

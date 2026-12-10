@@ -22,7 +22,7 @@ import { bridge } from '../engine.ts'
 import { NewConversation } from '../new-conversation/NewConversation.tsx'
 import { useNotifications } from '../notify/useNotifications.ts'
 import { changePages, NO_PAGES, showPage, type TaskPages } from '../panel/pages.ts'
-import { PANEL_START, type PanelState, shortcutTool, showTool, toggleTool } from '../panel/tools.ts'
+import { escapeLeavesWhole, PANEL_START, type PanelState, shortcutTool, showTool, toggleTool } from '../panel/tools.ts'
 import { Menu } from '../parts/Menu.tsx'
 import { accountColour, projectIcon } from '../parts/parts.tsx'
 import { Slide } from '../parts/Slide.tsx'
@@ -59,6 +59,7 @@ import {
   tabMark,
   tasksOf,
   withoutTab,
+  withoutTabs,
   withTab,
 } from './plan.ts'
 import styles from './Shell.module.css'
@@ -113,6 +114,8 @@ export function Shell({ client }: { client: EngineClient }) {
   /** Something to know after an action that is no problem, like a branch that stays after a delete. */
   const [note, setNote] = useState<string | null>(null)
   const [sidebar, setSidebar] = useState(() => localStorage.getItem(SIDEBAR_KEY) !== 'hidden')
+  /** The panel lies over the whole window, the chat and the sidebar under it, as the owner chose on 2026-12-10 (1A). */
+  const [whole, setWhole] = useState(false)
   /** Once a start, when accounts share the login of the terminal: Vecdo gives them folders of their own. */
   const [keeping, setKeeping] = useState<boolean | null>(null)
   /** The branch of the title bar while its menu is open. */
@@ -158,7 +161,8 @@ export function Shell({ client }: { client: EngineClient }) {
     setKeeping(sharedLogins(data.accounts).length > 0 && keepAccountsDue())
   }, [data.loaded, data.accounts, keeping])
 
-  // A key of the app pressed while a page of the browser had the keys comes here, as if it was pressed in the window.
+  // A key of the app pressed while a page had the keys, of the browser or of an agent in the chat or the panel, comes
+  // here, as if it was pressed in the window. So does Esc from a page of an agent, which the page gets too.
   useEffect(
     () =>
       bridge?.browser.onKey((press) => {
@@ -193,6 +197,45 @@ export function Shell({ client }: { client: EngineClient }) {
 
   const tasks = tasksOf(data.workspaces, data.chats)
   const task = route.kind === 'task' ? tasks.find(({ workspace }) => workspace.id === route.workspaceId) : undefined
+  /** Only for a task on the screen with its panel open; an archived task has none. */
+  const wholeNow = whole && panel.open && task !== undefined && task.workspace.archivedAt === null
+  // Another task, another page or a closed panel ends it.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: the task shown is what ends it
+  useEffect(() => setWhole(false), [shownTask])
+  useEffect(() => {
+    if (!panel.open) setWhole(false)
+  }, [panel.open])
+  // Esc takes the panel back beside the chat, unless the terminal, a field, a menu or a dialog has the key.
+  useEffect(() => {
+    if (!wholeNow) return
+    const onEscape = (event: KeyboardEvent) => {
+      if (event.key !== 'Escape' || event.metaKey || event.ctrlKey || event.altKey || event.shiftKey) return
+      const target = event.target instanceof Element ? event.target : null
+      const at = {
+        terminal: target?.closest('.xterm') != null,
+        field: target?.closest('input, textarea, select, [contenteditable="true"], [contenteditable=""]') != null,
+        over: document.querySelector('[role="menu"], [role="dialog"], [role="alertdialog"], [data-dim]') !== null,
+        taken: event.defaultPrevented,
+      }
+      if (!escapeLeavesWhole(at)) return
+      event.preventDefault()
+      setWhole(false)
+    }
+    window.addEventListener('keydown', onEscape)
+    return () => window.removeEventListener('keydown', onEscape)
+  }, [wholeNow])
+  /** The sidebar, also from the whole window, which it then leaves. */
+  const showSidebar = () => {
+    if (!wholeNow) return toggleSidebar()
+    setWhole(false)
+    if (!sidebar) toggleSidebar()
+  }
+  /** ⇧⌘↩: the panel over the whole window and back, opening it first when it is closed. */
+  const toggleWhole = () => {
+    if (!task || task.workspace.archivedAt !== null) return
+    if (!panel.open) setPanel((now) => ({ ...now, open: true }))
+    setWhole(!wholeNow)
+  }
   const draft = route.kind === 'draft' ? drafts.find(({ id }) => id === route.id) : undefined
   const projectId = task?.workspace.projectId ?? draft?.projectId
   const project = projectId ? data.projects.find(({ id }) => id === projectId) : undefined
@@ -382,15 +425,23 @@ export function Shell({ client }: { client: EngineClient }) {
 
   // The keys of the app, from anywhere. Writing a message, stopping and going to the latest message belong to the task,
   // which handles them.
-  const latest = useRef({ go, openTab, newTab, shown, tabs: shownTabs, toggleSidebar })
-  latest.current = { go, openTab, newTab, shown, tabs: shownTabs, toggleSidebar }
+  const latest = useRef({ go, openTab, newTab, shown, tabs: shownTabs, showSidebar, toggleWhole })
+  latest.current = { go, openTab, newTab, shown, tabs: shownTabs, showSidebar, toggleWhole }
   useEffect(() => {
     const keys = (event: KeyboardEvent) => {
       const shortcut = shortcutOf(event, mac)
       if (!shortcut || shortcut === 'focus' || shortcut === 'stop' || shortcut === 'latest') return
       event.preventDefault()
       event.stopPropagation()
-      const { go: open, openTab: show, newTab: added, shown: now, tabs: opened, toggleSidebar: toggle } = latest.current
+      const {
+        go: open,
+        openTab: show,
+        newTab: added,
+        shown: now,
+        tabs: opened,
+        showSidebar,
+        toggleWhole,
+      } = latest.current
       const at = now ? opened.indexOf(now) : -1
       const tab = (index: number) => {
         const id = opened[(index + opened.length) % opened.length]
@@ -401,7 +452,8 @@ export function Shell({ client }: { client: EngineClient }) {
       else if (shortcut === 'settings') open({ kind: 'settings', page: 'general' })
       else if (shortcut === 'shortcuts') open({ kind: 'settings', page: 'shortcuts' })
       else if (shortcut === 'decisions') open({ kind: 'decisions' })
-      else if (shortcut === 'sidebar') toggle()
+      else if (shortcut === 'sidebar') showSidebar()
+      else if (shortcut === 'whole') toggleWhole()
       else if (shortcut === 'previousTab') tab(at - 1)
       else if (shortcut === 'nextTab') tab(at + 1)
       else if (opened[shortcut.tab - 1]) tab(shortcut.tab - 1)
@@ -416,6 +468,17 @@ export function Shell({ client }: { client: EngineClient }) {
     setDrafts(drafts.filter((other) => other.id !== id))
     if (shown !== id) return
     if (after.next) openTab(after.next)
+    else setRoute({ kind: 'new', projectId: project?.id ?? null })
+  }
+
+  /** Closes tabs above the chat together, from the menu of a tab or the list of all tabs. Only the tabs go. */
+  const closeTabs = (ids: string[], at: string | null) => {
+    const gone = new Set(ids)
+    const { next } = withoutTabs(shownTabs, ids, shown, at)
+    setTabs((open) => open.filter((id) => !gone.has(id)))
+    setDrafts((open) => open.filter((draft) => !gone.has(draft.id)))
+    if (shown === null || !gone.has(shown)) return
+    if (next) openTab(next)
     else setRoute({ kind: 'new', projectId: project?.id ?? null })
   }
 
@@ -436,6 +499,7 @@ export function Shell({ client }: { client: EngineClient }) {
       selected={shown}
       onOpen={openTab}
       onClose={close}
+      onCloseTabs={closeTabs}
       onMove={(order) => setTabs((open) => movedTabs(open, order))}
       onNew={newTab}
     />
@@ -472,7 +536,7 @@ export function Shell({ client }: { client: EngineClient }) {
           onBack={() => go(beforeSettings)}
         />
       ) : (
-        <Slide open={sidebar} side="left" width={SIDEBAR_WIDTH}>
+        <Slide open={sidebar && !wholeNow} side="left" width={SIDEBAR_WIDTH}>
           <Sidebar
             data={data}
             tasks={tasks}
@@ -496,7 +560,9 @@ export function Shell({ client }: { client: EngineClient }) {
       <div className={styles.main}>
         <TitleBar
           {...title}
-          sidebar={sidebar || route.kind === 'settings' ? undefined : { macOS: mac, onShow: toggleSidebar }}
+          sidebar={
+            (sidebar && !wholeNow) || route.kind === 'settings' ? undefined : { macOS: mac, onShow: showSidebar }
+          }
         />
         <main className={styles.panel}>
           {problem && <p className={styles.problem}>{problem}</p>}
@@ -618,6 +684,8 @@ export function Shell({ client }: { client: EngineClient }) {
               onCommand={command}
               panel={panel}
               onPanel={setPanel}
+              whole={wholeNow}
+              onWhole={setWhole}
               pages={pages.get(task.workspace.id) ?? NO_PAGES}
               onPages={(change) => setPages((all) => changePages(all, task.workspace.id, change))}
               mac={mac}

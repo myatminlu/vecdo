@@ -56,7 +56,10 @@ test('after closing, the tab shown stays, else the one of the menu, else the nea
 
 test('closing tabs above the chat only hides them: the tasks stay, and the one shown moves to a tab that stays', () => {
   // Closing is only a list of tabs and the next one; nothing in it reaches a task.
-  expect(withoutTabs(['t1', 't2', 'new:1', 't3'], ['t2', 'new:1'], 't2', 't3')).toEqual({ tabs: ['t1', 't3'], next: 't3' })
+  expect(withoutTabs(['t1', 't2', 'new:1', 't3'], ['t2', 'new:1'], 't2', 't3')).toEqual({
+    tabs: ['t1', 't3'],
+    next: 't3',
+  })
   expect(withoutTabs(['t1', 't2'], ['t1', 't2'], 't1')).toEqual({ tabs: [], next: null })
   expect(withoutTabs(['t1', 't2', 't3'], ['t3'], 't1')).toEqual({ tabs: ['t1', 't2'], next: 't1' })
 })

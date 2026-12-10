@@ -86,6 +86,8 @@ export function TaskView({
   onCommand,
   panel,
   onPanel,
+  whole = false,
+  onWhole = () => {},
   pages,
   onPages,
   mac,
@@ -102,6 +104,9 @@ export function TaskView({
   /** The tool panel on the right, with the same tools for every task. */
   panel: PanelState
   onPanel: (panel: PanelState) => void
+  /** The panel lies over the whole window, the chat under it where it was, as the owner chose on 2026-12-10 (1A). */
+  whole?: boolean
+  onWhole?: (whole: boolean) => void
   /** The pages of this task opened beside the chat, as tabs of the panel. */
   pages: TaskPages
   onPages: (change: (pages: TaskPages) => TaskPages) => void
@@ -124,6 +129,8 @@ export function TaskView({
   const windowWidth = useWindowWidth()
   /** The row of the chat and the panel, and how wide it is, for how wide the panel may be. */
   const row = useRef<HTMLDivElement>(null)
+  /** The chat, under the panel while that lies over the whole window. */
+  const chatView = useRef<HTMLDivElement>(null)
   const room = useWidthOf(row)
   /** How wide the user made the panel by dragging its edge, the same for every task on this computer. */
   const [chosenWidth, setChosenWidth] = useState(keptPanelWidth)
@@ -301,20 +308,26 @@ export function TaskView({
       .catch((error: unknown) => setProblem(messageOf(error)))
 
   // ⌘L writes a message, ⌘. stops the agent, ⌘↓ goes to the latest message.
-  const keys = useRef({ running, stop: () => {}, latest: () => {} })
+  const keys = useRef({ running, stop: () => {}, latest: () => {}, whole, leaveWhole: () => {} })
   useEffect(() => {
     const mac = (bridge?.platform ?? 'darwin') === 'darwin'
     const press = (event: KeyboardEvent) => {
       const shortcut = shortcutOf(event, mac)
+      /** The chat is under the panel while that lies over the whole window: it comes back first, then this happens. */
+      const inChat = (then: () => void) => {
+        if (!keys.current.whole) return then()
+        keys.current.leaveWhole()
+        requestAnimationFrame(then)
+      }
       if (shortcut === 'latest') {
         // In a field with words, ⌘↓ goes to the end of the words, as everywhere else.
         if (hasWords(document.activeElement)) return
         event.preventDefault()
-        return keys.current.latest()
+        return inChat(() => keys.current.latest())
       }
       if (shortcut !== 'focus' && (shortcut !== 'stop' || !keys.current.running)) return
       event.preventDefault()
-      if (shortcut === 'focus') focusComposer(false)
+      if (shortcut === 'focus') inChat(() => focusComposer(false))
       else keys.current.stop()
     }
     window.addEventListener('keydown', press, true)
@@ -381,7 +394,7 @@ export function TaskView({
     following.current = true
     box.scrollTo({ top: box.scrollHeight, behavior: lessMotion() ? 'auto' : 'smooth' })
   }
-  keys.current = { running, stop, latest: toLatest }
+  keys.current = { running, stop, latest: toLatest, whole, leaveWhole: () => onWhole(false) }
 
   const openFile = useSteady((file: TaskFile) => {
     setFiles((open) => (open.some((other) => isSameFile(other, file)) ? open : [...open, file]))
@@ -456,10 +469,21 @@ export function TaskView({
     keepPanelWidth(chosen)
   }
 
+  const wholeNow = whole && panelOpen
+  // The keys stay in reach: from the chat, which goes under the panel, they go to the button that brings it back.
+  useLayoutEffect(() => {
+    if (wholeNow && chatView.current?.contains(document.activeElement))
+      row.current?.querySelector<HTMLElement>('[data-whole-toggle]')?.focus()
+  }, [wholeNow])
   return (
     <TaskPlaces.Provider value={places}>
-      <div ref={row} className={styles.beside} style={{ '--panel-width': `${width}px` } as CSSProperties}>
-        <div className={styles.view}>
+      <div
+        ref={row}
+        className={styles.beside}
+        data-whole={wholeNow || undefined}
+        style={{ '--panel-width': `${width}px` } as CSSProperties}
+      >
+        <div ref={chatView} className={styles.view} aria-hidden={wholeNow || undefined}>
           {tabBar}
 
           <div className={styles.body}>
@@ -705,7 +729,7 @@ export function TaskView({
             </div>
           </div>
         </div>
-        {panelOpen && (
+        {panelOpen && !wholeNow && (
           <PanelEdge
             row={row}
             width={width}
@@ -715,8 +739,10 @@ export function TaskView({
             onReset={() => chooseWidth(null)}
           />
         )}
-        <Slide open={panelOpen} side="right" width="var(--panel-width)" still={resizing}>
+        <Slide open={panelOpen} side="right" width="var(--panel-width)" still={resizing} whole={wholeNow}>
           <ToolPanel
+            whole={wholeNow}
+            onWhole={onWhole}
             state={state}
             workspaceId={task.workspace.id}
             projectId={task.workspace.projectId}

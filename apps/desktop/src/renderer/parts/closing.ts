@@ -111,7 +111,8 @@ export function chatCloseQuestion(closing: readonly { key: string; news: NewsKin
     title: `Close ${closing.length} tabs?`,
     words: `${listed(parts)}. They keep their work: closing only hides the tabs, and the sidebar still has them.`,
     keep: keep.map(({ key }) => key),
-    keepLabel: keep.length < closing.length ? `Keep ${keep.length === 1 ? 'that one' : `those ${keep.length}`} open` : null,
+    keepLabel:
+      keep.length < closing.length ? `Keep ${keep.length === 1 ? 'that one' : `those ${keep.length}`} open` : null,
     closeLabel: `Close all ${closing.length}`,
   }
 }

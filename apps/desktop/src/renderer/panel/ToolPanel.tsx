@@ -1,7 +1,10 @@
 import type { Behind, FileChange, UpdateFromMain } from '@vecdo/protocol'
-import { type ReactNode, useEffect, useRef, useState } from 'react'
+import { type ReactNode, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import iconTasks from '../assets/icon-agents.svg'
 import iconBrowser from '../assets/icon-browser-14.svg'
+import iconChevron from '../assets/icon-chevron-down-14.svg'
+import iconCollapse from '../assets/icon-collapse.svg'
+import iconExpand from '../assets/icon-expand.svg'
 import iconFile from '../assets/icon-file-14.svg'
 import iconFolder from '../assets/icon-folder-14.svg'
 import iconNewTab from '../assets/icon-new-tab-14.svg'
@@ -9,7 +12,10 @@ import iconPlus from '../assets/icon-plus-14.svg'
 import iconTerminal from '../assets/icon-terminal-14.svg'
 import { bridge } from '../engine.ts'
 import { Confirm } from '../parts/Confirm.tsx'
+import { type CloseQuestion, type CloseWhat, closeCounts, panelCloseQuestion, tabsToClose } from '../parts/closing.ts'
 import { Icon } from '../parts/parts.tsx'
+import { AllTabs, TabMenu } from '../parts/TabMenus.tsx'
+import { useTabStrip } from '../parts/tabStrip.ts'
 import { ViewTab } from '../parts/ViewTab.tsx'
 import type { EngineState } from '../state/engine-state.ts'
 import { ArtifactView } from '../task/ArtifactView.tsx'
@@ -23,11 +29,15 @@ import { NewTabTool } from './NewTabTool.tsx'
 import { closePage, showPage, type TaskPages } from './pages.ts'
 import { TerminalTool } from './TerminalTool.tsx'
 import styles from './ToolPanel.module.css'
+import { closePanelTabs, pageKey, panelKeys, toolKey } from './tabs.ts'
 import { closeTool, type PanelState, shortcutLabel, showTool, type Tool } from './tools.ts'
 import { clashText, updateWords } from './update.ts'
 
 /** How often the changes of a task are read again while the panel shows them. */
 const CHANGES_EVERY_MS = 60_000
+
+/** What closing a tab of the panel does, at the end of its menu. */
+const CLOSING_NOTE = 'Pages open again from the chat. Closing the Terminal ends its shell.'
 
 const messageOf = (error: unknown) => (error instanceof Error ? error.message : String(error))
 
@@ -46,7 +56,9 @@ type Changes = { files: FileChange[] | null; problem: string | null; behind: Beh
  * Panel: the tools of a task on the right, opened with the panel button of the title bar, from the top of the window
  * with its tabs on the line of the tabs of the chat, as the owner chose on 2026-12-09. Each open tool is a tab: Changes,
  * Files and Terminal, and the plus opens New tab, the list of tools. The pages of the chat that were opened beside it
- * are tabs after them.
+ * are tabs after them. As the owner chose on 2026-12-10, its tabs scroll sideways like those of the chat, with a list
+ * of all of them when they do not fit; the menu of a tab closes it, the others, those to its right or left, or all;
+ * and the button at the end lays the panel over the whole window and back.
  */
 export function ToolPanel({
   state,
@@ -68,6 +80,8 @@ export function ToolPanel({
   onAskAgent,
   tasks,
   revealed = null,
+  whole = false,
+  onWhole = () => {},
 }: {
   state: EngineState
   workspaceId: string
@@ -98,6 +112,9 @@ export function ToolPanel({
   revealed?: { repository: string | null; path: string; at: number } | null
   /** In a main chat: its tasks and its plans and designs, for the tab Tasks. Elsewhere there is no such tab. */
   tasks?: { count: number; view: ReactNode }
+  /** It lies over the whole window, the chat under it. */
+  whole?: boolean
+  onWhole?: (whole: boolean) => void
 }) {
   /** The changes of each folder, by its repository, `''` for the task's own. */
   const [changes, setChanges] = useState<ReadonlyMap<string, Changes>>(new Map())
@@ -192,21 +209,105 @@ export function ToolPanel({
     onPanel(showTool(panel, tool))
   }
 
-  const close = (tool: Tool) => {
-    // The shell of the task ends with its tab; another tool or task only hides it.
+  /** What goes with a tool: the shell of the task ends with its tab, and so does the page of its browser. */
+  const endOf = (tool: Tool) => {
     if (tool === 'terminal') state.closeTerminal(workspaceId)
-    // So does the page of its browser.
     if (tool === 'browser') {
       bridge?.browser.close(workspaceId)
       forgetAddress(workspaceId)
     }
+  }
+  // Another tool or task only hides them.
+  const close = (tool: Tool) => {
+    endOf(tool)
     onPanel(closeTool(panel, tool))
   }
 
+  /** The tabs in their order, as keys, and the one shown. */
+  const order = panelKeys(tools, pages)
+  const shownTab = page ? pageKey(page.name) : toolKey(shownTool)
+  const strip = useRef<HTMLDivElement>(null)
+  const overflows = useTabStrip(strip, shownTab, order.length)
+  /** The tab whose menu is open, the list of all tabs, and tabs that close once the user answers the question. */
+  const [menu, setMenu] = useState<string | null>(null)
+  const menuAnchor = useRef<HTMLElement | null>(null)
+  const [listing, setListing] = useState(false)
+  const listAnchor = useRef<HTMLButtonElement>(null)
+  const [asking, setAsking] = useState<{ keys: string[]; at: string | null; question: CloseQuestion } | null>(null)
+  useEffect(() => {
+    if (!overflows) setListing(false)
+  }, [overflows])
+  // They are about the tabs of one task.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: another task is what closes them
+  useEffect(() => {
+    setMenu(null)
+    setListing(false)
+    setAsking(null)
+  }, [workspaceId])
+
+  /** After tabs closed from a menu, the list or the question, the keys go to the tab shown, to go on from there. */
+  const refocus = useRef(false)
+  // biome-ignore lint/correctness/useExhaustiveDependencies: the tab shown and the tabs that stay are what change it
+  useLayoutEffect(() => {
+    if (!refocus.current) return
+    refocus.current = false
+    strip.current?.querySelector<HTMLElement>('[aria-selected="true"]')?.focus()
+  }, [shownTab, order.length])
+  /** A menu or the question that closed without closing tabs leaves the keys on the tab shown, not nowhere. */
+  const keepKeys = () =>
+    requestAnimationFrame(() => {
+      const now = document.activeElement
+      if (now === null || now === document.body)
+        strip.current?.querySelector<HTMLElement>('[aria-selected="true"]')?.focus()
+    })
+
+  /** The panel as it is now, also after the engine was asked what runs in the Terminal. */
+  const now = useRef({ panel, pages, tools, shownTool })
+  now.current = { panel, pages, tools, shownTool }
+  /** Closes tabs together; the panel stays open, with New tab when no tool is left. */
+  const finish = (keys: string[], at: string | null) => {
+    if (keys.length === 0) return
+    refocus.current = true
+    for (const key of keys) if (key.startsWith('tool:')) endOf(key.slice('tool:'.length) as Tool)
+    const { panel: before, pages: open, tools: shown, shownTool: tool } = now.current
+    const after = closePanelTabs(before, open, shown, tool, keys, at)
+    onPanel(after.panel)
+    onPages(() => after.pages)
+  }
+  /** Closes what a row of a menu or the list says; asks once when the Terminal goes with others while something runs. */
+  const closeSome = async (what: CloseWhat, at: string | null) => {
+    const keys = tabsToClose(order, what, at, shownTab)
+    const [first] = keys
+    if (first === undefined) return
+    // Like its ×.
+    if (what === 'close') {
+      refocus.current = true
+      if (first.startsWith('tool:')) close(first.slice('tool:'.length) as Tool)
+      else onPages((open) => closePage(open, first.slice('page:'.length)))
+      return
+    }
+    const terminal = toolKey('terminal')
+    const command = keys.includes(terminal) ? await state.terminalRunning(workspaceId) : null
+    const question = panelCloseQuestion(
+      keys,
+      terminal,
+      command,
+      keys.some((key) => key.startsWith('page:')),
+    )
+    if (!question) return finish(keys, at)
+    setAsking({ keys, at, question })
+  }
+  const openMenu = (key: string, anchor: HTMLElement) => {
+    menuAnchor.current = anchor
+    setListing(false)
+    setMenu(key)
+  }
+  const wholeKeys = mac ? '⇧⌘↩' : 'Ctrl+Shift+Enter'
+
   return (
-    <aside className={styles.panel} aria-label="Tool panel">
+    <aside className={styles.panel} aria-label="Tool panel" data-whole={whole || undefined}>
       <div className={styles.tabs}>
-        <div className={styles.strip} role="tablist">
+        <div ref={strip} className={styles.strip} role="tablist">
           {tools.map((tool) => (
             <ViewTab
               key={tool}
@@ -214,8 +315,11 @@ export function ToolPanel({
               name={nameOf(tool)}
               selected={!page && tool === shownTool}
               shortcut={tool === 'new' || tool === 'tasks' ? undefined : shortcutLabel(tool, true)}
+              scrolls
+              lit={menu === toolKey(tool)}
               onSelect={() => show(tool)}
               onClose={() => close(tool)}
+              onMenu={(event) => openMenu(toolKey(tool), event.currentTarget)}
             />
           ))}
           {pages.list.map(({ name, title }) => (
@@ -226,15 +330,123 @@ export function ToolPanel({
               title={title}
               selected={name === page?.name}
               arriving={name === pages.arriving}
-              onSelect={() => onPages((now) => showPage(now, name))}
-              onClose={() => onPages((now) => closePage(now, name))}
+              scrolls
+              lit={menu === pageKey(name)}
+              onSelect={() => onPages((open) => showPage(open, name))}
+              onClose={() => onPages((open) => closePage(open, name))}
+              onMenu={(event) => openMenu(pageKey(name), event.currentTarget)}
             />
           ))}
         </div>
         <button type="button" className={styles.addTab} aria-label="New tab" onClick={() => show('new')}>
           <Icon src={iconPlus} size={14} />
         </button>
+        {overflows && (
+          <button
+            ref={listAnchor}
+            type="button"
+            className={`${styles.addTab} ${listing ? styles.on : ''}`}
+            aria-label="All tabs"
+            aria-haspopup="menu"
+            aria-expanded={listing}
+            title="All tabs"
+            onClick={() => {
+              setMenu(null)
+              setListing((open) => !open)
+            }}
+          >
+            <Icon src={iconChevron} size={14} />
+          </button>
+        )}
+        {/* One button both ways, so that the keys stay on it. */}
+        <button
+          type="button"
+          className={whole ? styles.back : styles.addTab}
+          data-whole-toggle
+          data-shortcut="⇧⌘↩"
+          aria-label={whole ? 'Back to the chat' : 'Over the whole window'}
+          aria-pressed={whole}
+          title={whole ? `Back to the chat (Esc, ${wholeKeys})` : `Over the whole window (${wholeKeys})`}
+          onClick={() => onWhole(!whole)}
+        >
+          <Icon src={whole ? iconCollapse : iconExpand} size={14} />
+          {whole && (
+            <>
+              <span>Back to the chat</span>
+              <kbd className={styles.key}>Esc</kbd>
+            </>
+          )}
+        </button>
       </div>
+      {menu !== null && order.includes(menu) && (
+        <TabMenu
+          anchor={menuAnchor}
+          counts={closeCounts(order, menu, shownTab)}
+          seen={false}
+          note={CLOSING_NOTE}
+          onPick={(what) => void closeSome(what, menu)}
+          onClose={() => {
+            setMenu(null)
+            keepKeys()
+          }}
+        />
+      )}
+      {listing && overflows && (
+        <AllTabs
+          anchor={listAnchor}
+          tabs={[
+            ...tools.map((tool) => ({
+              key: toolKey(tool),
+              name: nameOf(tool),
+              lead: <Icon src={ICONS[tool]} size={14} />,
+            })),
+            ...pages.list.map(({ name, title }) => ({
+              key: pageKey(name),
+              name: title,
+              lead: <Icon src={iconFile} size={14} />,
+            })),
+          ]}
+          shown={shownTab}
+          seen={null}
+          asks={false}
+          onShow={(key) => {
+            refocus.current = true
+            if (key.startsWith('page:')) onPages((open) => showPage(open, key.slice('page:'.length)))
+            else show(key.slice('tool:'.length) as Tool)
+          }}
+          onPick={(what) => void closeSome(what, null)}
+          onClose={() => {
+            setListing(false)
+            keepKeys()
+          }}
+        />
+      )}
+      {asking && (
+        <Confirm
+          title={asking.question.title}
+          action={asking.question.closeLabel}
+          look="primary"
+          other={
+            asking.question.keepLabel
+              ? {
+                  label: asking.question.keepLabel,
+                  onClick: () =>
+                    finish(
+                      asking.keys.filter((key) => !asking.question.keep.includes(key)),
+                      asking.at,
+                    ),
+                }
+              : undefined
+          }
+          onConfirm={async () => finish(asking.keys, asking.at)}
+          onClose={() => {
+            setAsking(null)
+            keepKeys()
+          }}
+        >
+          {asking.question.words}
+        </Confirm>
+      )}
       {page ? (
         // It slides in from the side when it was just opened, and the chat stays where it is.
         <div

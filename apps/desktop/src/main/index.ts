@@ -20,7 +20,7 @@ import {
   shell,
 } from 'electron'
 import { BUTTON_COLOURS, isThemeChoice, WINDOW_COLOURS } from '../shared/appearance.ts'
-import { boundsOf, isBrowserAction, isBrowserTab } from '../shared/browser.ts'
+import { boundsOf, isAppKey, isBrowserAction, isBrowserTab } from '../shared/browser.ts'
 import { appName, extensionOf, fileNameOf, OPENER_SCRIPT, opensSafely, shownPath } from '../shared/files.ts'
 import type { Note } from '../shared/notes.ts'
 import { PAGE_POLICY, PAGE_SCHEME, PAGES_KEPT, SHOWN_TYPES } from '../shared/page.ts'
@@ -163,6 +163,22 @@ function createWindow(): void {
       app.quit()
     })
   }
+  // The keys of Vecdo also while a page of an agent has them, in the chat or the panel, like in the browser: ⌘K, or ⇧⌘↩
+  // for the panel over the whole window. Esc goes on to the page too, and takes the panel back beside the chat. Keys of
+  // the window itself reach it as they are.
+  window.webContents.on('before-input-event', (event, input) => {
+    const contents = window.webContents
+    const frame = contents.focusedFrame
+    if (input.type !== 'keyDown' || !frame || frame === contents.mainFrame) return
+    const press = {
+      ...{ key: input.key, code: input.code, meta: input.meta, control: input.control },
+      ...{ shift: input.shift, alt: input.alt },
+    }
+    const escape = input.key === 'Escape' && !input.meta && !input.control && !input.alt && !input.shift
+    if (!escape && !isAppKey(press, process.platform === 'darwin')) return
+    if (!escape) event.preventDefault()
+    contents.send('vecdo:browser-key', press)
+  })
   // Whether the window is in front, for what the user has seen. A page of the browser that takes the keys keeps it there.
   const front = () => {
     if (!window.isDestroyed()) window.webContents.send('vecdo:front', isFront(window))
