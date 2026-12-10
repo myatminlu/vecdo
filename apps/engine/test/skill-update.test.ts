@@ -145,4 +145,5 @@ test('an update never loses the skill that was there: when something takes its p
   expect(readdirSync(staging).filter((name) => name !== id)).toEqual([])
   expect(await update(`Version ${++version}.`)).toBe(`updated: Version ${version}.`)
   expect(beside()).toEqual([])
-})
+  // Six updates, each with a clone, and the engine started again twice: more than a slow computer does in the usual time.
+}, 180_000)
