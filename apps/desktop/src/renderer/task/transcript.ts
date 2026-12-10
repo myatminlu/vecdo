@@ -406,7 +406,15 @@ export function transcript(events: ChatEvent[]): Block[] {
       later.carry = [
         ...(later.carry ?? []),
         ...(block.carry ?? []),
-        ...(block.left ? [{ id: block.id, left: block.left, source: block.source }] : []),
+        // With the cards it took on itself, which are all there by now: every card that gives way to it comes before it.
+        ...(block.left
+          ? [
+              {
+                ...{ id: block.id, left: block.left, source: block.source },
+                ...(block.carry?.length ? { took: block.carry.map(({ id }) => id) } : {}),
+              },
+            ]
+          : []),
       ]
       if (block.source === 'agent') block.superseded = true
       else {
@@ -448,7 +456,15 @@ function steadyCarry(id: string, list: Carried[]): Carried[] {
   const before = carried.get(id)
   if (
     before?.length === list.length &&
-    before.every((card, n) => card.id === list[n]?.id && card.left === list[n]?.left && card.source === list[n]?.source)
+    before.every((card, n) => {
+      const other = list[n]
+      return (
+        card.id === other?.id &&
+        card.left === other.left &&
+        card.source === other.source &&
+        (card.took ?? []).join() === (other.took ?? []).join()
+      )
+    })
   )
     return before
   // The newest few hundred are enough for the chats that are open.

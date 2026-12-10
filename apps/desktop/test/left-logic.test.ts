@@ -271,9 +271,10 @@ test('points and words that differ only in what does not show, like a zero width
 test('words the user deleted in a card of the Decider that asked again do not come back from the card before it', () => {
   const c = card(thing('Buy GitHub Pro?', null), thing('Which colour?', null))
   const [d1, d2, d3] = lefts(transcript(events(...roundOf(1, c), ...roundOf(2, c), ...roundOf(3, c))))
-  expect(d3?.carry?.map(({ id, source }) => [id, source])).toEqual([
-    [d1?.id, 'decider'],
-    [d2?.id, 'decider'],
+  // d2 took on d1 itself.
+  expect(d3?.carry?.map(({ id, source, took }) => [id, source, took])).toEqual([
+    [d1?.id, 'decider', undefined],
+    [d2?.id, 'decider', [d1?.id]],
   ])
   const kept: Record<string, Kept> = {
     // Begun in the first card, which the second had when it was first drawn, and the user deleted there.
@@ -281,6 +282,74 @@ test('words the user deleted in a card of the Decider that asked again do not co
     [d2?.id ?? '']: { answers: [null, null], drafts: ['', ''], sent: false },
   }
   expect(carriedAnswers(c, d3?.carry ?? [], (id) => kept[id] ?? null)).toBeNull()
+  // An answer that d2 had from d1 comes along, and what the user emptied in d2 stays empty.
+  const answered: Record<string, Kept> = {
+    [d1?.id ?? '']: { answers: ['ဝယ်ပါ', null], drafts: ['', 'အပြာ'], sent: false },
+    [d2?.id ?? '']: { answers: ['ဝယ်ပါ', null], drafts: ['', ''], sent: false },
+  }
+  expect(carriedAnswers(c, d3?.carry ?? [], (id) => answered[id] ?? null)).toEqual({
+    answers: ['ဝယ်ပါ', null],
+    drafts: ['', ''],
+  })
+})
+
+test('an answer given in one open card of the Decider comes along past another open one that asks it too', () => {
+  const X = thing('Buy GitHub Pro?', null)
+  const dA = card(X, thing('Which colour?', null))
+  const dB = card(X, thing('Size?', null))
+  const dC = card(X, thing('Which colour?', null), thing('Size?', null))
+  const [a, b, c] = lefts(transcript(events(...roundOf(1, dA), ...roundOf(2, dB), ...roundOf(3, dC))))
+  // dB does not ask "Which colour?", so dA stays open beside it, and dC takes on both. dB took on no card.
+  expect([a?.open, b?.open, c?.open]).toEqual([false, false, true])
+  expect(c?.carry?.map(({ id, took }) => [id, took])).toEqual([
+    [a?.id, undefined],
+    [b?.id, undefined],
+  ])
+  const taken = (kept: Record<string, Kept>) => carriedAnswers(dC, c?.carry ?? [], (id) => kept[id] ?? null)
+  // "Buy GitHub Pro?" was answered in dA. In dB the user went past it, answered above, and answered "Size?".
+  expect(
+    taken({
+      [a?.id ?? '']: { answers: ['ဝယ်ပါ', null], drafts: ['', ''], sent: false },
+      [b?.id ?? '']: { answers: [null, 'L'], drafts: ['', ''], sent: false },
+    }),
+  ).toEqual({ answers: ['ဝယ်ပါ', null, 'L'], drafts: ['', '', ''] })
+  // Words only begun for it in dA come along the same way.
+  expect(
+    taken({
+      [a?.id ?? '']: { answers: [null, null], drafts: ['အခုမဝယ်ပါနဲ့', ''], sent: false },
+      [b?.id ?? '']: { answers: [null, null], drafts: ['', 'L'], sent: false },
+    }),
+  ).toEqual({ answers: [null, null, null], drafts: ['အခုမဝယ်ပါနဲ့', '', 'L'] })
+})
+
+test('the same past a card of the Decider that took on only an agent card, which never had the thing', () => {
+  const X = thing('Buy GitHub Pro?', null)
+  const dA = card(X, thing('Which colour?', null))
+  const dB = card(X, thing('Size?', null))
+  const dC = card(X, thing('Which colour?', null), thing('Size?', null))
+  const [a, agent, b, c] = lefts(
+    transcript(
+      events(
+        ...roundOf(1, dA),
+        { type: 'turn.started', accountId: work, model: 'm', text: 'Round 2', byDecider: true },
+        { type: 'text.delta', text: status('Size?') },
+        { type: 'turn.finished' },
+        { type: 'notice', text: leftText(dB), left: dB },
+        ...roundOf(3, dC),
+      ),
+    ),
+  )
+  expect([a?.source, agent?.source, b?.source, c?.open]).toEqual(['decider', 'agent', 'decider', true])
+  expect(c?.carry?.map(({ id, took }) => [id, took])).toEqual([
+    [a?.id, undefined],
+    [agent?.id, undefined],
+    [b?.id, [agent?.id]],
+  ])
+  const kept: Record<string, Kept> = {
+    [a?.id ?? '']: { answers: ['ဝယ်ပါ', null], drafts: ['', ''], sent: false },
+    [b?.id ?? '']: { answers: [null, 'L'], drafts: ['', ''], sent: false },
+  }
+  expect(carriedAnswers(dC, c?.carry ?? [], (id) => kept[id] ?? null)?.answers).toEqual(['ဝယ်ပါ', null, 'L'])
 })
 
 test('a card takes on the ones before it as they came in the chat, also past one between: the newest answer wins', () => {

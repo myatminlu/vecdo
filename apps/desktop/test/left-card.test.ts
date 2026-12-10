@@ -435,3 +435,48 @@ test('words written to change an answer go on in Change of the card that asks ag
   expect(store.keptOf(id2)?.answers).toEqual(['မဝယ်ပါနဲ့၊ ခဏ', null])
   expect(textOf(second)).toContain('Which colour?')
 })
+
+test('an answer given in one open card comes to the card that asks all, past another open card used for something else', () => {
+  const chat = deciderRounds(
+    deciderCard('Buy GitHub Pro?', 'Which colour?'),
+    deciderCard('Buy GitHub Pro?', 'Size?'),
+    deciderCard('Buy GitHub Pro?', 'Which colour?', 'Size?'),
+  )
+  const view = mount(chat.cards(2))
+  const section = (n: number) => view.container.children[n] as HTMLElement
+  // Both are open: the second does not ask "Which colour?". The user answers "Buy GitHub Pro?" in the first.
+  expect(view.container.children).toHaveLength(2)
+  type(section(0), 'ဝယ်ပါ')
+  enter(section(0))
+  // In the second they go past "Buy GitHub Pro?", answered above, and answer "Size?".
+  click(dot(section(1), 1))
+  type(section(1), 'L')
+  enter(section(1))
+  view.render(chat.cards(3))
+  expect(store.keptOf(chat.ids[2] ?? '')?.answers).toEqual(['ဝယ်ပါ', null, 'L'])
+  expect(textOf(section(2))).toContain('[1. Buy GitHub Pro?Answered: ဝယ်ပါ]')
+})
+
+test('words written to change an answer, while the user writes elsewhere: the card that asks again has them in Change', () => {
+  const c = deciderCard('Buy GitHub Pro?', 'Which colour?')
+  const chat = deciderRounds(c, c)
+  const composer = dom.document.createElement('textarea')
+  dom.document.body.appendChild(composer)
+  const view = mount(chat.cards(1))
+  type(view.container, 'ဝယ်ပါ')
+  enter(view.container)
+  click(dot(view.container, 0))
+  click(button(view.container, 'Change'))
+  type(view.container, 'မဝယ်ပါနဲ့၊ ခဏ')
+  composer.focus()
+  view.render(chat.cards(2))
+  dom.frames()
+  const second = view.container.children[1] as HTMLElement
+  // Nothing takes the keys from the composer, and the answer shows; Change has the words.
+  expect(dom.document.activeElement).toBe(composer)
+  expect(textOf(second)).toContain('Answered: ဝယ်ပါ')
+  click(dot(second, 0))
+  click(button(second, 'Change'))
+  expect(field(second).value).toBe('မဝယ်ပါနဲ့၊ ခဏ')
+  dom.document.body.removeChild(composer)
+})
