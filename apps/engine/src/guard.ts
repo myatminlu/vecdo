@@ -100,6 +100,22 @@ const SYSTEM_CONTAINER_SOCKETS = [
 ]
 
 /**
+ * Whether a socket is one of a container engine of this computer, by where those keep theirs, as the re-review of the
+ * freedom fixes asked: not one that DOCKER_HOST names elsewhere, which ssh may forward from another computer.
+ */
+export function isEngineSocket(path: string, home = homedir()): boolean {
+  const folders = [
+    ...CONTAINER_SOCKETS.map((folder) => join(home, folder)),
+    ...SYSTEM_CONTAINER_SOCKETS,
+    join(tmpdir(), 'podman'),
+  ]
+  const paths = new Set([path, real(path)])
+  return [...paths].some((candidate) =>
+    folders.some((folder) => candidate === folder || isInside(folder, candidate) || isInside(real(folder), candidate)),
+  )
+}
+
+/**
  * Files that nothing in the guard may read, like the address and the key of the engine in engine.json: with them, a
  * process of a task could talk to the engine as the user, and give its project Full access or answer its own questions.
  * The engine names them when it starts (`keepUnreadable`).
@@ -258,7 +274,14 @@ function keysInAgent(home: string): string[] {
  * since git and ssh would read the others; their public halves stay open.
  */
 function closedSecrets(home = homedir()): string {
-  const paths = [...new Set(SECRET_READS.flatMap((path) => [join(home, path), real(join(home, path))]))]
+  // Not the real path of what lies in the container of another app, like Safari's: looking there may ask the user.
+  const paths = [
+    ...new Set(
+      SECRET_READS.flatMap((path) =>
+        path.startsWith('Library/Containers/') ? [join(home, path)] : [join(home, path), real(join(home, path))],
+      ),
+    ),
+  ]
   const patterns = [home, real(home)].flatMap((base) =>
     SECRET_READ_PATTERNS.map((pattern) => `^${literally(base)}/${pattern.slice(1)}`),
   )

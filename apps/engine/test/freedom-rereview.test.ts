@@ -389,3 +389,101 @@ test('S14: a push that deletes or moves the branches of others is asked as data,
     ).toContain('data')
   }
 })
+
+/** A folder of settings of docker whose current context is on another computer, over ssh. */
+function prodDocker(): string {
+  const config = temporaryFolder()
+  mkdirSync(join(config, 'contexts/meta/abc'), { recursive: true })
+  writeFileSync(join(config, 'config.json'), JSON.stringify({ currentContext: 'prod' }))
+  writeFileSync(
+    join(config, 'contexts/meta/abc/meta.json'),
+    JSON.stringify({ Name: 'prod', Endpoints: { docker: { Host: 'ssh://deploy@prod.example.com' } } }),
+  )
+  return config
+}
+
+test('S5, S6: the settings of docker of the call itself, and a socket that is no engine of this computer, count', () => {
+  const config = prodDocker()
+  // A socket that ssh forwards from another computer, which is there.
+  const forwarded = join(temporaryFolder(), 'prod-docker.sock')
+  writeFileSync(forwarded, '')
+  for (const command of [
+    `DOCKER_CONFIG="${config}" docker compose down -v`,
+    `docker --config "${config}" compose down -v`,
+    `DOCKER_CONFIG="${config}" docker run --rm -v /:/host alpine rm -rf /host/srv`,
+    `DOCKER_HOST="unix://${forwarded}" docker compose down -v`,
+  ]) {
+    expect(isAsked(command, shop()), command).toBe(true)
+  }
+  expect(judge('docker compose down -v', shop()).told).toHaveLength(1)
+})
+
+test('S2: a file of SQLite given as an address counts by its path', () => {
+  const task = temporaryFolder()
+  expect(isAsked('sqlite3 "file:/Users/someone/analytics.db" "DELETE FROM events"', task)).toBe(true)
+  expect(isAsked('sqlite3 "file:///Users/someone/analytics.db?mode=rw" "DELETE FROM events"', task)).toBe(true)
+  expect(judge('sqlite3 "file:dev.db?mode=rw" "DELETE FROM events"', task).told).toHaveLength(1)
+})
+
+test('S8: mongosh runs its files of JavaScript, and CLIENT KILL or SLOWLOG RESET of redis change', () => {
+  const task = temporaryFolder()
+  writeFileSync(join(task, 'wipe.js'), 'db.orders.deleteMany({})\n')
+  for (const command of [
+    'mongosh mongodb://db.prod.example.com/shop --eval "db.orders.find()" wipe.js',
+    'mongosh mongodb://db.prod.example.com/shop --eval "db.orders.find()" missing.js',
+    'redis-cli -h cache.prod.example.com CLIENT PAUSE 3600000',
+    'redis-cli -h cache.prod.example.com CLIENT KILL TYPE normal',
+    'redis-cli -h cache.prod.example.com SLOWLOG RESET',
+  ]) {
+    expect(isAsked(command, task), command).toBe(true)
+  }
+  for (const command of [
+    'redis-cli -h cache.prod.example.com CLIENT LIST',
+    'redis-cli -h cache.prod.example.com SLOWLOG GET 10',
+  ]) {
+    expect(judge(command, task).asked, command).toEqual([])
+  }
+})
+
+test('S11: eval and more ways of PowerShell to set a variable make the database of the line unknown', () => {
+  expect(isAsked('eval "export PGHOST=db.prod.example.com"; psql -c "DROP TABLE users"')).toBe(true)
+  for (const command of [
+    '${env:PGHOST} = "db.prod.example.com"; psql -c "DROP TABLE users"',
+    'Set-Item -LiteralPath env:PGHOST -Value db.prod.example.com; psql -c "DROP TABLE users"',
+  ]) {
+    expect(
+      concernsOf(command, temporaryFolder(), undefined, 0, false, 'powershell').some((concern) => !concern.told),
+      command,
+    ).toBe(true)
+  }
+})
+
+test('N2, N3, N4: the login of ECR only through a pipe, files of another computer, and .restore of sqlite3', () => {
+  expect(readsSecret('aws ecr get-login-password --region eu-west-1 # login --password-stdin')).toBe(true)
+  expect(
+    readsSecret(
+      'aws ecr get-login-password --region eu-west-1 | docker login --username AWS --password-stdin 1.dkr.ecr.eu-west-1.amazonaws.com',
+    ),
+  ).toBe(false)
+  // A local file of the same path says nothing about the file there.
+  const local = join(temporaryFolder(), 'x.sql')
+  writeFileSync(local, 'select 1;\n')
+  expect(concernsOf(`ssh prod "psql -f ${local.replaceAll('\\', '/')}"`, '/').length).toBeGreaterThan(0)
+  expect(judge('sqlite3 dev.db ".restore /tmp/empty.db"').told).toHaveLength(1)
+})
+
+test('N1: data of a database on this computer is told, with how the project makes it again', () => {
+  const task = temporaryFolder()
+  writeFileSync(join(task, 'package.json'), JSON.stringify({ scripts: { 'db:migrate': 'drizzle-kit migrate' } }))
+  for (const command of [
+    'docker exec nanlu-postgres-1 psql -U nanlu nanlu -c "DROP SCHEMA public CASCADE; CREATE SCHEMA public;"',
+    'redis-cli FLUSHALL',
+    'supabase db reset',
+  ]) {
+    const { told } = judge(command, task)
+    expect(told, command).toHaveLength(1)
+    expect(told[0]?.told, command).toMatch(/To make it again: npm run db:migrate\.$/)
+  }
+  probe.listener = () => ['postgres']
+  expect(judge('psql -h localhost -p 5433 shop -c "DROP TABLE x"', task).told).toHaveLength(1)
+})

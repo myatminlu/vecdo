@@ -3,6 +3,7 @@ import { existsSync, readdirSync, readFileSync, realpathSync, statSync } from 'n
 import { homedir, hostname, tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { withoutSecrets } from './masking.ts'
+import { isEngineSocket } from './guard.ts'
 import { isInside } from './platform.ts'
 import { type Call, programOf } from './shell.ts'
 
@@ -593,6 +594,21 @@ function postgresWhere(args: readonly string[], env: Record<string, string | und
   return targets.length > 0 ? targets : at(host, port)
 }
 
+/**
+ * A file of SQLite, also given as an address like file:/Users/someone/analytics.db?mode=rw, whose path counts, as the
+ * re-review of the freedom fixes found. One that Vecdo cannot read as a path is unknown.
+ */
+function sqliteFile(file: string): Target {
+  if (!/^file:/i.test(file)) return { kind: 'file', path: file }
+  const path = /^file:(?:\/\/(?:localhost)?(?=\/))?([^?#]*)/i.exec(file)?.[1]
+  if (!path) return { kind: 'unknown' }
+  try {
+    return { kind: 'file', path: decodeURIComponent(path) }
+  } catch {
+    return { kind: 'unknown' }
+  }
+}
+
 /** Several hosts of -h, PGHOST or a connection string, each with its own port or the one given, all of which count. */
 function hostsOf(hosts: string, port?: string): Target[] {
   if (/[$`]/.test(hosts) || /[$`]/.test(port ?? '')) return [{ kind: 'unknown' }]
@@ -657,7 +673,7 @@ function clientTargets(client: string, args: readonly string[], env: Record<stri
     case 'litecli': {
       if (/\battach\b|-init\b/i.test(args.join(' '))) return [{ kind: 'unknown' }]
       const [file] = positionals(args, CLIENT_VALUES.sqlite as Set<string>)
-      return file === undefined || file === ':memory:' ? [{ kind: 'memory' }] : [{ kind: 'file', path: file }]
+      return file === undefined || file === ':memory:' ? [{ kind: 'memory' }] : [sqliteFile(file)]
     }
     case 'duckdb': {
       if (/\battach\b|\b(md|motherduck|s3|gcs|gs|az|https?):|postgres|mysql|sqlite_scan/i.test(args.join(' '))) {
@@ -928,27 +944,29 @@ export function engineWhere(
   }
   const host = lastOption(options, ['-H'], ['--host']) ?? variable('DOCKER_HOST')
   if (host !== undefined) return addressWhere(host)
-  const context = lastOption(options, ['-c'], ['--context']) ?? variable('DOCKER_CONTEXT') ?? currentContext()
+  // The settings that this call uses, as the re-review of the freedom fixes asked: --config or its DOCKER_CONFIG.
+  const config = lastOption(options, [], ['--config']) ?? variable('DOCKER_CONFIG') ?? join(homedir(), '.docker')
+  const context = lastOption(options, ['-c'], ['--context']) ?? variable('DOCKER_CONTEXT') ?? currentContext(config)
   if (!context || context === 'default') return 'here'
-  const address = contextHost(context)
+  const address = contextHost(context, config)
   return address === null ? 'unknown' : addressWhere(address)
 }
 
 /** A socket of docker on this computer is here, any other address is not. */
 function addressWhere(address: string): Where {
-  if (/^(unix|npipe):\/\//.test(address)) return 'here'
+  if (/^npipe:\/\//.test(address)) return 'here'
+  // A socket where the engines of this computer keep theirs, or one that a server here listens on: not one that ssh
+  // forwards from another computer, as the re-review of the freedom fixes found.
+  const socket = /^unix:\/\/(.+)$/.exec(address)?.[1]
+  if (socket !== undefined) return isEngineSocket(socket) ? 'here' : listenerWhere({ socket })
   const local = /^tcp:\/\/(localhost|127\.0\.0\.1|\[::1\])(?::(\d+))?\/?$/.exec(address)
   if (local) return listenerWhere({ port: Number(local[2]) || 2375 })
   return address === '' ? 'unknown' : 'elsewhere'
 }
 
-function dockerConfig(): string {
-  return process.env.DOCKER_CONFIG || join(homedir(), '.docker')
-}
-
-function currentContext(): string | null {
+function currentContext(config: string): string | null {
   try {
-    const value = JSON.parse(readFileSync(join(dockerConfig(), 'config.json'), 'utf8'))?.currentContext
+    const value = JSON.parse(readFileSync(join(config, 'config.json'), 'utf8'))?.currentContext
     return typeof value === 'string' ? value : null
   } catch {
     return null
@@ -956,8 +974,8 @@ function currentContext(): string | null {
 }
 
 /** The address of a context of docker by its name, from its settings. */
-function contextHost(name: string): string | null {
-  const meta = join(dockerConfig(), 'contexts', 'meta')
+function contextHost(name: string, config: string): string | null {
+  const meta = join(config, 'contexts', 'meta')
   try {
     for (const folder of readdirSync(meta)) {
       const found = JSON.parse(readFileSync(join(meta, folder, 'meta.json'), 'utf8'))
@@ -1159,7 +1177,7 @@ export function changesEnv(call: Call): boolean {
   const { start } = withoutWrappers(words)
   const program = programOf(words[start] ?? '').toLowerCase()
   const rest = words.slice(start + 1)
-  if (ENV_PROGRAMS.has(program)) return true
+  if (ENV_PROGRAMS.has(program) || program === 'eval') return true
   if (program === 'set' && rest.some((word) => /^(-a|-o|allexport|\w+=)/.test(word))) return true
   if (program === 'op' && rest[0] === 'run') return true
   if (program === 'vercel' && /^env\s+pull/.test(rest.join(' '))) return true
@@ -1186,7 +1204,9 @@ function switchesEngine(program: string, rest: readonly string[]): boolean {
 
 /** The same in the text of a line, which PowerShell writes like $env:PGHOST = "…" or Set-Item env:PGHOST. */
 export const changesEnvIn = (text: string) =>
-  /\$env:\w+\s*=|\[Environment\]::SetEnvironmentVariable|\b(set-item|new-item|si|ni)\s+(-path\s+)?['"]?env:/i.test(text)
+  /\$env:\w+\s*=|\$\{env:\w+\}\s*=|\[Environment\]::SetEnvironmentVariable|\b(set-item|new-item|si|ni)\s+(-(literal)?path\s+)?['"]?env:/i.test(
+    text,
+  )
 
 /** The environments of a project that are this computer. Any other, like production_eu, is unknown. */
 const LOCAL_ENVIRONMENTS = /^(development|dev|local|test|testing)$/i

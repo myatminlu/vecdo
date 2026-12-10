@@ -1211,7 +1211,8 @@ function readsOnly(command: string): boolean {
     const [path = '', ...rest] = call.words.slice(start)
     if (secretWords(rest, '/', { program: programOf(path), onDisk: false }).length > 0) return false
     const client = clientIn(call)
-    if (client) return clientEffect(client, calls, index, '/') === 'read'
+    // Files there are not those of this computer, as the re-review of the freedom fixes found.
+    if (client) return clientEffect(client, calls, index, null) === 'read'
     const reader = READERS[programOf(path)]
     return reader?.(rest) === true
   })
@@ -1421,8 +1422,13 @@ const RULES: Record<string, Rule> = {
   artisan: databaseTool('artisan', /^(migrate:(fresh|reset|refresh)|db:wipe)\b/, /^(migrate|db:seed)\b/),
   aws: (args, at) => {
     // A password of the registry that goes straight into docker login is how images are pulled, not shown.
+    // Only when the password goes through a pipe straight into a login that reads it, as the re-review of the freedom
+    // fixes asked: not a comment or another part of the line that only says so.
     const intoLogin =
-      /^ecr get-login-password\b/.test(verbsOf(args)) && /\blogin\b.*--password-stdin/.test(at.line ?? '')
+      /^ecr get-login-password\b/.test(verbsOf(args)) &&
+      /\becr\s+get-login-password\b[^|;&#\n]*\|\s*(sudo\s+)?(docker|podman|finch|nerdctl|helm|oras|crane)\s+(registry\s+)?login\b[^|;&#\n]*--password-stdin/.test(
+        at.line ?? '',
+      )
     if (intoLogin) return null
     const keyOf = keys(
       'Show a password or key of AWS?',
