@@ -88,6 +88,16 @@ A task that works or waits for you is not archived or deleted: stop it first.
 
 **Settings › Storage** shows what Vecdo's own folder takes on the disk, largest first, by project and by task, and frees it without losing work: what an install or a build makes again (like `node_modules`, `.next` or `dist`, only what git ignores, and never in a task that works now), tasks nobody used for 30 days (archived), copies of the database, logs older than a week, and what deleted tasks left in the backups. The folders of your projects are yours, and are never counted or touched.
 
+It also shows what agents left outside it, as the owner asked on 2026-12-10, so that you see what takes how much where and whether it can go. **Safe to clean** at the top gathers all that loses no work, with its size and one **Clean all**. Docker is shown by task, from the labels of Vecdo's filter, next to the total of `docker system df`. Only what archived or deleted tasks made is cleaned, never while a task is open and never what Vecdo did not make. A volume is data: it has its own red button and is never in Clean all. Databases that agents made in Docker are named. The caches of tools that agents fill are shown with their sizes: the pnpm store (`pnpm store prune`), npm, Yarn, Bun, Xcode DerivedData, unavailable simulators, Homebrew, Gradle and CocoaPods come back by themselves. The browsers of Playwright need `npx playwright install` again, so they are not in Clean all. The same in the terminal:
+
+```sh
+vecdo storage                      # what Vecdo, Docker and the caches take, and what can go
+vecdo storage clean --safe         # all that loses no work at once
+vecdo storage clean docker         # containers and images of archived and deleted tasks
+vecdo storage clean volumes <task> # their volumes too: the data goes
+vecdo storage clean cache pnpm     # one cache, or all that come back without a name
+```
+
 **Settings › Usage** shows where the work of agents went: the time they worked, without the time they waited for you or for the checks, by day of a month or by month of a year, by project and task, by account and by model. Beside it, and never added up, what the work of the subscriptions would cost at API prices, as their CLIs estimate it, and what API keys were charged, so that you see what each costs. Claude Code says its tokens and that estimate with each answer. Codex says its tokens, but no price for a subscription (0.174), and Antigravity says neither, so their work counts in time and tokens. A click on a bar shows that day in the lists. Below are the limits of each login, with the line of its week from what its CLI said at each check, and what each API key has left of its budget. The chart button at the bottom of the sidebar opens it.
 
 ## Updates
