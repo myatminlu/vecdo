@@ -577,7 +577,8 @@ const TOO_LARGE = `it is too large for a skill, which has at most ${MAX_FILES} f
  * The folder where skills go, made when it is not there, as a folder itself, like the one above it, `.agents`. Where
  * nothing is yet, an agent can put a link, to make the engine write a skill into a folder that is closed to agents, like
  * one from which the shell of the user loads its plugins. So Vecdo adds nothing through a link there, also not through
- * one of the user's own, which it cannot tell from the other.
+ * one of the user's own, which it cannot tell from the other, and says why, as the owner decided on 2026-12-11. The
+ * links that other agents have to a skill in this folder, like `npx skills` makes them, are not touched by that.
  */
 function folderItself(into: string): void {
   const above = dirname(into)
