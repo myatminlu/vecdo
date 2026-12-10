@@ -1,4 +1,5 @@
 import { type CSSProperties, type RefObject, useLayoutEffect, useState } from 'react'
+import { flushSync } from 'react-dom'
 import { besidePlacementOf, type Placement, placementOf, sidePlacementOf } from './placing.ts'
 
 export { GAP, MARGIN, MENU_INSET } from './placing.ts'
@@ -49,8 +50,9 @@ export function useSidePlacement(
  * when its rows have come. Until it is placed it is there but not seen, so that a search field in it gets the keys at
  * once: a field that is not visible cannot have the focus. `data-popup` makes it appear like every other popup.
  * `beside`: left of its anchor while it has room there, by `besidePlacementOf`, for a card that must not cover what is
- * under its line; or left of what it gives for the anchor, see `Beside`. Those are measured again when their size
- * changes without the window, like a panel that gets wider when a page opens in it, or when the sidebar opens.
+ * under its line; or left of what it gives for the anchor, see `Beside`. Those are measured again when their size, or
+ * the size of what `clear` is in, changes without the window, like a panel that gets wider when a page opens in it, on
+ * every step of its way, or when the sidebar opens.
  */
 export function usePlacement(
   anchor: RefObject<HTMLElement | null>,
@@ -95,8 +97,18 @@ export function usePlacement(
     measure()
     window.addEventListener('resize', measure)
     const around = anchor.current && typeof beside === 'function' ? beside(anchor.current) : null
-    const sizes = around && typeof ResizeObserver !== 'undefined' ? new ResizeObserver(measure) : null
-    for (const part of [around?.clear, around?.within]) if (part) sizes?.observe(part)
+    // In the frame that brings the new size, before it is drawn: a popup that follows a frame later lies over the panel
+    // on its way, by as much as the panel went in that frame.
+    const follow = () => flushSync(measure)
+    const sizes = around && typeof ResizeObserver !== 'undefined' ? new ResizeObserver(follow) : null
+    if (around && sizes) {
+      // Also what `clear` is in, up to `within`: a panel in a slide has its new width at once, and only then glides to
+      // its new place while the slide around it grows, so its own size says nothing about where it is on the way.
+      const last = around.within ?? document.body
+      for (let part: Element | null = around.clear; part && part !== last; part = part.parentElement)
+        sizes.observe(part)
+      if (around.within) sizes.observe(around.within)
+    }
     return () => {
       window.removeEventListener('resize', measure)
       sizes?.disconnect()

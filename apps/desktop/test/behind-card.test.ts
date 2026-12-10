@@ -95,10 +95,12 @@ const file = (path: string): FileChange => ({ path, status: 'modified', added: 3
 
 /** The Changes of a task that is behind main, with two changed files under the line, in the panel. */
 async function changes(titles: string[], more: number) {
-  // As in the app: the panel is in the part of the window beside the sidebar.
+  // As in the app: the panel is in the part of the window beside the sidebar, in the slide that gives it its room.
   const main = document.createElement('main')
+  const slide = document.createElement('div')
   const holder = document.createElement('aside')
-  main.append(holder)
+  slide.append(holder)
+  main.append(slide)
   document.body.append(main)
   const root = createRoot(holder)
   const onOpen = vi.fn()
@@ -262,50 +264,61 @@ test('beside a chat that is narrower than the card, the card opens under its lin
   await less.close()
 })
 
-test('the card follows a panel that gets wider, and a sidebar that opens, without a change of the window', async () => {
-  // What the window tells when a part of it changes its size.
-  const told: { parts: Element[]; tell: () => void }[] = []
+test('the card follows a panel that gets wider, on every step of its way, and a sidebar that opens', async () => {
+  // What the window tells when a part of it changes its size: only to those who watch that part.
+  const watchers: { parts: Element[]; tell: () => void }[] = []
   vi.stubGlobal(
     'ResizeObserver',
     class {
       readonly #entry: { parts: Element[]; tell: () => void }
       constructor(tell: () => void) {
         this.#entry = { parts: [], tell }
-        told.push(this.#entry)
+        watchers.push(this.#entry)
       }
       observe(part: Element) {
         this.#entry.parts.push(part)
       }
       disconnect() {
-        told.splice(told.indexOf(this.#entry), 1)
+        watchers.splice(watchers.indexOf(this.#entry), 1)
       }
     },
   )
+  const resized = (part: Element | null) =>
+    act(async () => {
+      for (const { parts, tell } of [...watchers]) if (part && parts.includes(part)) tell()
+    })
   line = { top: 120, bottom: 160, left: 1092, right: 1424 }
   fileRow = { top: 166, bottom: 206, left: 1092, right: 1424 }
   const { banner, card, move, wait, boxOf, close } = await changes(english, 0)
+  const panel = banner.closest('aside') as HTMLElement
+  const slide = panel.parentElement as HTMLElement
+  const main = panel.closest('main') as HTMLElement
   await move(null, banner)
   await wait(300)
   expect(boxOf(card() as HTMLElement).right).toBe(panelOf().left - GAP)
-  // It watches the panel and the part of the window beside the sidebar, and nothing else.
-  expect(told.flatMap(({ parts }) => parts.map((part) => part.tagName))).toEqual(['ASIDE', 'MAIN'])
-  // A page opens beside the Changes: the panel is 200 wider, and the line with it.
-  line = { ...line, left: line.left - 200 }
-  await act(async () => {
-    for (const { tell } of [...told]) tell()
-  })
-  const moved = boxOf(card() as HTMLElement)
-  expect(moved.right).toBe(panelOf().left - GAP)
-  expect(overlap(moved, panelOf())).toBe(false)
+  // It watches the panel, the slide it is in, and the part of the window beside the sidebar; nothing else.
+  expect(watchers.flatMap(({ parts }) => parts)).toEqual([panel, slide, main])
+  // A page opens beside the Changes, and the panel will be 200 wider. As the window does it: the panel has its new
+  // width at once, still where it was, and nothing moves yet.
+  const first = boxOf(card() as HTMLElement)
+  await resized(panel)
+  expect(boxOf(card() as HTMLElement)).toEqual(first)
+  // Then the slide around it grows, frame by frame, and the panel and its line glide to the left with it: the card
+  // goes with them on every step, and never lies over the panel.
+  for (const step of [60, 150, 200]) {
+    line = { ...line, left: 1092 - step }
+    await resized(slide)
+    const moved = boxOf(card() as HTMLElement)
+    expect(moved.right).toBe(panelOf().left - GAP)
+    expect(overlap(moved, panelOf())).toBe(false)
+  }
   // The sidebar opens, and the chat is narrower than the card now: under the line.
   sidebar = 600
-  await act(async () => {
-    for (const { tell } of [...told]) tell()
-  })
+  await resized(main)
   expect(card()?.getAttribute('data-popup')).toBe('below')
   await close()
   // Gone with the card: nothing is watched any more.
-  expect(told).toEqual([])
+  expect(watchers).toEqual([])
   vi.unstubAllGlobals()
 })
 
