@@ -354,3 +354,23 @@ test('what the user pastes is offered as a secret by the same rules, never a sig
   expect(secretsIn('Merged in 05d5780, see https://github.com/someone/shop/pull/1')).toEqual([])
   expect(secretsIn(`token: ${CLAUDE_SIGN_IN}`)).toEqual([])
 })
+
+test('in a command only keys, passwords in links and assignments like API_TOKEN=… count, never a pattern', () => {
+  const command: Place = { fence: { mark: '```', language: 'sh' }, command: true }
+  const { kept, keep } = store()
+  expect(hideInChat("sed -i 's/token: .*/token: REDACTED/' config.yml", command, keep)).toBe(
+    "sed -i 's/token: .*/token: REDACTED/' config.yml",
+  )
+  expect(hideInChat('grep -rn "password: " src', command, keep)).toBe('grep -rn "password: " src')
+  expect(hideInChat("jq '.token' auth.json", command, keep)).toBe("jq '.token' auth.json")
+  expect(hideInChat('export API_TOKEN=abc-12345 && npm test', command, keep)).toBe(
+    'export API_TOKEN=🔑 api-token (hidden) && npm test',
+  )
+  expect(hideInChat(`curl -H "Authorization: token ${GITHUB}" api`, command, keep)).toContain(
+    '🔑 github-token (hidden)',
+  )
+  expect(hideInChat('psql postgres://app:Xy7pq9zz@localhost/shop', command, keep)).toBe(
+    'psql postgres://app:🔑 postgres-password (hidden)@localhost/shop',
+  )
+  expect(kept.map(({ name }) => name)).toEqual(['api-token', 'github-token', 'postgres-password'])
+})

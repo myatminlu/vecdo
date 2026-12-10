@@ -107,7 +107,7 @@ type Running = {
 }
 
 /** A command of an agent, which is read like a line of a shell: `TOKEN=…` names its value. */
-const IN_SHELL: WordsPlace = { fence: { mark: '```', language: 'sh' } }
+const IN_SHELL: WordsPlace = { fence: { mark: '```', language: 'sh' }, command: true }
 /** The agent that writes the title of a chat. */
 type Titling = { chatId: string; run: AgentRun | null; done: Promise<void> }
 

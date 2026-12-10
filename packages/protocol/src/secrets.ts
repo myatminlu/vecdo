@@ -158,6 +158,11 @@ const ENV_LINE = /^\s{0,16}(?:export\s{1,4})?[A-Z][A-Z0-9_]{0,80}=/
 /** Where words are: in a fence of code, and of which language. */
 export interface WordsPlace {
   fence: { mark: string; language: string } | null
+  /**
+   * A command that an agent runs: only keys of a known format, passwords in links and assignments like `API_TOKEN=…`
+   * count, since a pattern of sed or grep there names words that are no secret, like "token: .".
+   */
+  command?: boolean
 }
 
 interface Found {
@@ -270,6 +275,7 @@ function findIn(text: string, place: WordsPlace): Found[] {
   }
   for (const match of text.matchAll(NAMED)) {
     const [, words = '', between = '', raw = ''] = match
+    if (place.command && !(/^[A-Z][A-Z0-9_]*$/.test(words) && between.trim() === '=')) continue
     const prefix = words.replace(new RegExp(`${SECRET_WORD}$`, 'iu'), '').replace(/[_-]+$/, '')
     if (/token$/i.test(words) && NOT_SECRET_TOKEN.test(prefix)) continue
     let start = match.index + words.length + between.length
