@@ -1,4 +1,6 @@
-// First: a build for the test of updates has a data folder of its own.
+// First, before any other code runs: no debugger by a signal, which could read the key of the engine.
+import './no-debugger.ts'
+// Then: a build for the test of updates has a data folder of its own.
 import './test-home.ts'
 import { execFile, execFileSync } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
@@ -41,9 +43,6 @@ import {
 } from './updates.ts'
 
 // The desktop app is one window. It is a client of the engine, like the terminal command, and both share one engine.
-
-// It holds the key of the engine: a process of a task could start the debugger with this signal and read it.
-if (process.platform !== 'win32') process.on('SIGUSR1', () => {})
 
 /** Around the PATH that the shell of the user prints, so that what its profile prints too is left out. */
 const MARK = '__VECDO_PATH__'

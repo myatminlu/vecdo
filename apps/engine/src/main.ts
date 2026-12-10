@@ -1,3 +1,5 @@
+// First, before any other code runs.
+import './no-debugger.ts'
 import { existsSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
@@ -12,10 +14,6 @@ import { startEngine } from './engine.ts'
 import { hostGuard, windowsGuard, windowsHasGuard } from './guard.ts'
 import { hostService } from './service.ts'
 import { windowsHelper } from './windows-helper.ts'
-
-// A process of a task could start the debugger of Node with this signal and read the keys of the engine. Started without
-// --disable-sigusr1, like by hand, a listener of its own keeps the debugger off as well.
-if (process.platform !== 'win32') process.on('SIGUSR1', () => {})
 
 // On Windows the guard is there when the helper finds that this Windows has it.
 const helper = windowsHelper()

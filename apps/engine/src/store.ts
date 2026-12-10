@@ -123,6 +123,8 @@ const ASK_BEFORE = { push: true, publish: true, branch: false }
 const REMOVED_MCP = 'removedMcpServers'
 /** Where the skills came from that Vecdo added, by their folder. */
 const SKILL_ORIGINS = 'skillOrigins'
+/** What the engine knows of the key that seals the secrets of the keychain (`sealState`). Clients never see it. */
+const SEAL = 'secretSeal'
 
 /** Events after which a chat looks different: another status, decision, account or fullness of the context window. */
 const CHANGES_CHAT = new Set<TurnEvent['type']>([
@@ -235,6 +237,27 @@ export class Store {
   removedMcpServers(): string[] {
     const row = this.#db.select().from(settings).where(eq(settings.key, REMOVED_MCP)).get()
     return Array.isArray(row?.value) ? row.value.filter((item): item is string => typeof item === 'string') : []
+  }
+
+  /**
+   * The key that seals the secrets, by its fingerprint, and whether every secret of before is sealed now. In the database,
+   * which nothing in the data guard can change, unlike a new file in the folder of the engine.
+   */
+  sealState(): { fingerprint: string | null; sealedAll: boolean } {
+    const row = this.#db.select().from(settings).where(eq(settings.key, SEAL)).get()
+    const value = (row?.value ?? {}) as { fingerprint?: unknown; sealedAll?: unknown }
+    return {
+      fingerprint: typeof value.fingerprint === 'string' ? value.fingerprint : null,
+      sealedAll: value.sealedAll === true,
+    }
+  }
+
+  setSealState(value: { fingerprint: string | null; sealedAll: boolean }): void {
+    this.#db
+      .insert(settings)
+      .values({ key: SEAL, value })
+      .onConflictDoUpdate({ target: settings.key, set: { value } })
+      .run()
   }
 
   /** Where the skills came from that Vecdo added or wrote, by their folder. */

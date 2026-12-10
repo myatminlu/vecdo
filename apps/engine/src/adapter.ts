@@ -34,6 +34,11 @@ export interface KeyAddress {
   url: string
   /** What the CLI sends instead of the key. Only the proxy takes it, and only while the turn runs. */
   token: string
+  /**
+   * A file with `token`, which in the data guard only this turn reads, so that the token is in no environment or command
+   * line of a process. `null` on Windows, whose guard reads no single file in a closed folder.
+   */
+  file: string | null
 }
 
 /** The key of a turn of an account with an API key. */
@@ -41,10 +46,11 @@ export interface TurnKey extends KeyAddress {
   /** What may still be spent in US dollars. */
   left: number
   /**
-   * What the CLI says it has used in this run, in tokens, each time it says so. `true`: more went through the proxy with
-   * this key than the CLI used, so something else uses it, and the proxy has ended it.
+   * What the CLI says it has used in this run, in tokens, each time it says so; `final` at the end of a round, when it has
+   * counted all its answers. `true`: more went through the proxy with this key than the CLI used, so something else uses
+   * it, and the proxy has ended it.
    */
-  heard(run: number): boolean
+  heard(run: number, final?: boolean): boolean
 }
 
 export interface TurnInput {

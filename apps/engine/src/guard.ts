@@ -8,9 +8,10 @@ import { isInside, realPath } from './platform.ts'
 /**
  * Wraps a command so that it cannot destroy files outside the `writable` folders, nor change or make anything in the
  * `closed` ones, also inside `writable`. In an entry, `*` stands for any part of a name, and at the end for every path
- * that starts like it.
+ * that starts like it. `readable`: paths inside the folders of `keepPrivate` that it may read but not change, like the
+ * file with the key of its own turn.
  */
-export type Guard = (command: string[], writable: string[], closed?: string[]) => string[]
+export type Guard = (command: string[], writable: string[], closed?: string[], readable?: string[]) => string[]
 
 /**
  * What the engine adds to every git command that it runs itself, outside the guard, so that nothing an agent has put in
@@ -120,6 +121,17 @@ export function keepPrivate(...folders: string[]): void {
 }
 
 /**
+ * Folders in which nothing in the guard may change or make anything, like the one with the keys of the turns, which a
+ * file or link planted there could catch. The engine names them when it starts (`keepClosed`).
+ */
+const CLOSED = new Set<string>()
+
+/** Keeps everything in the guard from changing or making anything in these folders, from now on. */
+export function keepClosed(...folders: string[]): void {
+  for (const folder of folders) CLOSED.add(folder)
+}
+
+/**
  * The rules of a profile that keep the folders of `keepPrivate` from being read, but those inside them that are `open`.
  * Their names and sizes stay visible, so that a path through them still resolves.
  */
@@ -212,13 +224,14 @@ function closedEngines(): string {
  * so do the container engines, through which a container could change every file, and the key of the engine. The system
  * enforces it for every process the command starts, also one that leaves it.
  */
-export const macGuard: Guard = (command, writable, more = []) => {
+export const macGuard: Guard = (command, writable, more = [], readable = []) => {
   const home = homedir()
   const open = [...writable, tmpdir(), '/tmp', '/var/tmp', '/dev', ...CACHES.map((cache) => join(home, cache))]
   const closed = [
     ...AUTORUN.map((path) => join(home, path)),
     ...SYSTEM_AUTORUN,
     ...writable.flatMap(gitSettings),
+    ...CLOSED,
     ...more,
   ]
   const profile = [
@@ -233,8 +246,9 @@ export const macGuard: Guard = (command, writable, more = []) => {
     closedEngines(),
     // The key of the engine, with which a task could do what only the user may.
     unreadable(),
-    // The logins of the other accounts: last, so that the folder of the agent's own account stays open.
-    privateFolders(open.map(real)),
+    // The logins of the other accounts and the keys of other turns: last, so that the folder of the agent's own account
+    // and the key of its own turn stay open.
+    privateFolders([...open, ...readable].map(real)),
   ].join('\n')
   return ['/usr/bin/sandbox-exec', '-p', profile, ...command]
 }
@@ -311,7 +325,7 @@ const WINDOWS_CACHES = [
  * macOS, new files cannot be made anywhere else. The policy goes to the helper in a file of `folder`, which it removes.
  */
 export function windowsGuard(helper: string, folder: string): Guard {
-  return (command, writable, more = []) => {
+  return (command, writable, more = [], readable = []) => {
     const home = homedir()
     // What is there of them, by their long names, like C:\Users\runneradmin and not C:\Users\RUNNER~1, as programs name
     // them. MXC knows no patterns, so a path with *, like ~\.claude.json* of the default login of Claude Code, opens the
@@ -324,6 +338,8 @@ export function windowsGuard(helper: string, folder: string): Guard {
       .map(realPath)
       // Only what lies in an open folder: the rest of every drive can only be read anyway.
       .filter((path) => open.some((parent) => isInside(parent, path)))
+      // And what it may read inside a folder that cannot be read, which MXC reads only: the more specific path wins.
+      .concat(readable.filter((path) => existsSync(path)).map(realPath))
     // The key of the engine and the folders of the accounts, of which the open folder of its own account wins, as the
     // more specific path does in MXC. A file that is not there yet is named in its folder that is.
     const unreadable = [...UNREADABLE, ...PRIVATE]

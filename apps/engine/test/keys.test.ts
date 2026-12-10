@@ -35,7 +35,8 @@ async function fakeApi() {
       response.writeHead(200, { 'content-type': 'text/event-stream' })
       response.end(
         `event: message_start\ndata: ${JSON.stringify({ type: 'message_start', message: { model: 'claude-opus-5-5', usage } })}\n\n` +
-          `event: message_delta\ndata: ${JSON.stringify({ type: 'message_delta', usage: { output_tokens: 3 } })}\n\n`,
+          `event: message_delta\ndata: ${JSON.stringify({ type: 'message_delta', usage: { output_tokens: 3 } })}\n\n` +
+          `event: message_stop\ndata: ${JSON.stringify({ type: 'message_stop' })}\n\n`,
       )
     })
   })
@@ -57,9 +58,10 @@ async function setup() {
     readText: async () => null,
   }
   const api = await fakeApi()
-  const keys = new KeyProxy({ upstream: () => api.url })
+  // The stand-in of the CLI says what it used at once, so the proxy need not wait for it.
+  const keys = new KeyProxy({ upstream: () => api.url, watchLagMs: 0 })
   const command = [process.execPath, fileURLToPath(new URL('fakes/claude.mjs', import.meta.url))]
-  const guard = vi.fn((words: string[]) => words)
+  const guard = vi.fn((words: string[], _writable?: string[], _closed?: string[], _readable?: string[]) => words)
   const claude = new ClaudeAdapter({
     guard,
     historyDir: join(dataDir, 'history'),
@@ -104,7 +106,7 @@ async function setup() {
 }
 
 /** What the CLI was allowed to spend, from its last start. */
-const maxBudget = (guard: { mock: { lastCall?: [string[]] | undefined } }) => {
+const maxBudget = (guard: { mock: { lastCall?: [string[], ...unknown[]] | undefined } }) => {
   const words = guard.mock.lastCall?.[0] ?? []
   return words[words.indexOf('--max-budget-usd') + 1]
 }
@@ -133,7 +135,7 @@ test('a key stays in the engine: the agent gets a key of its turn, which only th
   })
   const { say } = await task()
   expect((await say(account.id, 'a')).text).toBe('a')
-  const [words = []] = guard.mock.lastCall ?? []
+  const [words = [], , , readable = []] = guard.mock.lastCall ?? []
   expect(JSON.stringify(words)).not.toContain(GOOD)
   const settings = JSON.parse(words[words.indexOf('--settings') + 1] ?? '')
   expect(settings).toEqual({
@@ -143,12 +145,12 @@ test('a key stays in the engine: the agent gets a key of its turn, which only th
     attribution: { commit: '', pr: '', sessionUrl: false },
     includeCoAuthoredBy: false,
     permissions: { ask: ['Bash', 'PowerShell'] },
-    // From a file of the account, which only its own turns read in the guard. On Windows in the words, the same in every
-    // shell.
+    // From a file in a folder of the engine, which in the guard only this turn reads. On Windows in the words, the same
+    // in every shell.
     apiKeyHelper:
       process.platform === 'win32'
         ? expect.stringMatching(/^echo vecdo-turn-[\w-]{43}$/)
-        : `cat '${join(dataDir, 'accounts', account.id, 'turn-keys')}/${settingsKeyName(words)}'`,
+        : `cat '${join(dataDir, 'turn-keys')}/${settingsKeyName(words)}'`,
   })
   expect(words[words.indexOf('--max-budget-usd') + 1]).toBe('20')
 
@@ -165,8 +167,9 @@ test('a key stays in the engine: the agent gets a key of its turn, which only th
   expect(keys).toBe(false) // no key of Anthropic anywhere in what the agent's commands inherit
   expect(names).not.toContain('ANTHROPIC_API_KEY')
   for (const file of filesIn(dataDir)) expect(readFileSync(file, 'latin1').includes(GOOD), file).toBe(false)
-  // The file with the key of the turn is gone with the turn.
-  if (process.platform !== 'win32') expect(readdirSync(join(dataDir, 'accounts', account.id, 'turn-keys'))).toEqual([])
+  // The file with the key of the turn is gone with the turn, and the guard of the turn could read only that file there.
+  expect(readdirSync(join(dataDir, 'turn-keys'))).toEqual([])
+  if (process.platform !== 'win32') expect(readable).toEqual([join(dataDir, 'turn-keys', settingsKeyName(words))])
 
   // After the turn its key is refused.
   const turnKey = readFileSync(join(dataDir, 'accounts', account.id, 'key-of-turn'), 'utf8')

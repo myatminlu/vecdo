@@ -24,14 +24,14 @@ import { collectDiagnostics, type DiagnosticsAsk, lastTaskOf } from './diagnosti
 import { FileFinder } from './find-files.ts'
 import { GitHub } from './github.ts'
 import { type Awake, GoingOn, systemAwake } from './going-on.ts'
-import { type Guard, hostGuard, keepPrivate, keepUnreadable } from './guard.ts'
+import { type Guard, hostGuard, keepClosed, keepPrivate, keepUnreadable } from './guard.ts'
 import { Hub } from './hub.ts'
 import { Importer } from './importer.ts'
 import { KeyProxy } from './key-proxy.ts'
 import { McpServers, secretsOfServer } from './mcp-servers.ts'
 import { Merging } from './merging.ts'
 import { type Adapters, Runner } from './runner.ts'
-import { type HostSecrets, hostSecrets, sealKey, sealKeyFile } from './secrets.ts'
+import { type HostSecrets, hostSecrets, ownSealKey, sealKeyFile } from './secrets.ts'
 import { startServer } from './server.ts'
 import type { Service } from './service.ts'
 import { SkillInstaller } from './skill-install.ts'
@@ -113,7 +113,7 @@ export async function startEngine(
   dataDir: string,
   adapters: Adapters,
   {
-    secrets = hostSecrets(sealKeyFile(dataDir)),
+    secrets: givenSecrets,
     keys = new KeyProxy(),
     userSkills = null,
     figmaApp = () => false,
@@ -125,25 +125,37 @@ export async function startEngine(
 ): Promise<Engine> {
   // The address and the key of the engine are for the user's apps: nothing in the guard may read them, nor the key that
   // seals the secrets in the keychain. Nor the logins of the accounts in their folders, like the auth.json of Codex: an
-  // agent reads only the folder of its own account.
+  // agent reads only the folder of its own account. Nor the keys of the turns of API keys (key-proxy.ts), of which each
+  // turn reads only its own, and in whose folder nothing in the guard changes or makes anything.
   const file = join(dataDir, 'engine.json')
-  const sealedAll = join(dataDir, 'secrets-sealed')
-  keepUnreadable(file, `${file}.new`, sealKeyFile(dataDir), sealedAll)
-  keepPrivate(join(dataDir, 'accounts'))
-  // Made before anything can run in the guard, which may not make it either: a key planted there first would be used.
-  try {
-    sealKey(sealKeyFile(dataDir))
-  } catch (error) {
-    console.error('The key that seals the secrets could not be made', error)
-  }
+  const sealFile = sealKeyFile(dataDir)
+  const turnKeys = join(dataDir, 'turn-keys')
+  keepUnreadable(file, `${file}.new`, sealFile)
+  keepPrivate(join(dataDir, 'accounts'), turnKeys)
+  keepClosed(turnKeys)
+  // What an engine before left there, which no turn uses now.
+  rmSync(turnKeys, { recursive: true, force: true })
+  mkdirSync(turnKeys, { recursive: true, mode: 0o700 })
   const logDir = join(dataDir, 'logs')
   mkdirSync(logDir, { recursive: true, mode: 0o700 })
   const store = new Store(join(dataDir, 'data.db'))
-  // Secrets kept before they were sealed are sealed now, once, before any agent runs.
-  if (secrets.migrate && !existsSync(sealedAll)) {
+  // The key that seals the secrets: one that this engine made, known in the database, which nothing in the guard
+  // changes. Made before anything runs in the guard, which may not make it either.
+  let { sealedAll } = store.sealState()
+  try {
+    store.setSealState({ fingerprint: ownSealKey(sealFile, store.sealState().fingerprint), sealedAll })
+  } catch (error) {
+    console.error('The key that seals the secrets could not be made', error)
+  }
+  const secrets: HostSecrets = givenSecrets ?? hostSecrets(sealFile, () => !sealedAll)
+  // Secrets kept before they were sealed are sealed now, before any agent runs, and old names count no more after.
+  if (secrets.migrate && !sealedAll) {
     const keys = store.listAccounts().flatMap(({ id, kind }) => (kind === 'key' ? [id] : []))
     const texts = store.listMcpServers().flatMap(secretsOfServer)
-    if (await secrets.migrate({ keys, texts }).catch(() => false)) writeFileSync(sealedAll, '', { mode: 0o600 })
+    if (await secrets.migrate({ keys, texts }).catch(() => false)) {
+      sealedAll = true
+      store.setSealState({ ...store.sealState(), sealedAll })
+    }
   }
   // The programs the user has chosen for the agents, now and whenever they change.
   const useClis = ({ cliPaths }: Settings) => {
@@ -201,6 +213,7 @@ export async function startEngine(
     adapters,
     secrets,
     keys,
+    turnKeys,
     skills,
     hub,
     guard,

@@ -43,9 +43,10 @@ async function fakeApi(answer: (request: IncomingMessage, response: ServerRespon
 async function setup(
   answer: (request: IncomingMessage, response: ServerResponse, body: Buffer) => void,
   options: Partial<GrantOptions> = {},
+  { watchLagMs }: { watchLagMs?: number } = {},
 ) {
   const api = await fakeApi(answer)
-  const proxy = new KeyProxy({ upstream: () => api.url })
+  const proxy = new KeyProxy({ upstream: () => api.url, ...(watchLagMs === undefined ? {} : { watchLagMs }) })
   onTestFinished(() => proxy.close())
   const usages: Usage[] = []
   const grant = await proxy.grant({
@@ -304,8 +305,10 @@ test('when the CLI gives up on a request, or the turn ends, the request to the A
   await once(response, 'data')
   request.destroy()
   await vi.waitFor(() => expect(api.closed).toEqual(['/v1/messages']))
-  // What it used up to there costs that, and counts.
-  await vi.waitFor(() => expect(usages).toEqual([expect.objectContaining({ input: 12, cacheRead: 100 })]))
+  // What it used up to there costs that, and counts, but not as an answer that ended, which the CLI counts.
+  await new Promise((resolve) => setTimeout(resolve, 50))
+  expect(grant.used()).toMatchObject({ input: 12, cacheRead: 100, cacheWrite: 7 })
+  expect(usages).toEqual([])
 
   const again = http.request({
     hostname,
@@ -339,34 +342,49 @@ test('an API that cannot be reached answers in its own format, so that the CLI t
   expect(JSON.stringify(said)).not.toContain(REAL)
 })
 
-test('something else that uses the key of a turn is found when it stays more than the CLI used, never by a race', () => {
-  let counted = 0
-  const watch = new KeyWatch(() => counted)
+test('the watch holds against what the CLI said only answers that ended a while before, twice, or once at the end', () => {
+  let clock = 0
+  let flying = 0
+  const ends: { at: number; tokens: number }[] = []
+  const ended = (asOf: number) => ends.findLast(({ at }) => at <= asOf)?.tokens ?? 0
+  const end = (tokens: number) => ends.push({ at: clock, tokens: (ends.at(-1)?.tokens ?? 0) + tokens })
+  const options = { ended, all: () => (ends.at(-1)?.tokens ?? 0) + flying, now: () => clock, lagMs: 1_000 }
+  const watch = new KeyWatch(options)
+  // An answer of the CLI that ended a moment before it said what it used: not yet held against it.
+  clock = 10_000
+  end(300_000)
+  clock = 10_050
   expect(watch.heard(0)).toBe(false)
-  counted = 300_000
-  expect(watch.heard(300_000)).toBe(false) // the same as the CLI
-  // An answer of 900,000 tokens that the proxy counted a moment before the CLI did: the next word of the CLI has it.
-  counted = 1_200_000
+  expect(watch.heard(0)).toBe(false)
+  clock = 12_000
   expect(watch.heard(300_000)).toBe(false)
-  expect(watch.heard(1_200_000)).toBe(false)
+  // Answers of its subagents on the way count for nothing here, however big.
+  flying = 900_000
+  expect(watch.heard(300_000)).toBe(false)
+  expect(watch.heard(300_000)).toBe(false)
+  flying = 0
   // Small requests of the CLI that it does not count itself stay within a tenth.
-  counted = 1_300_000
-  expect(watch.heard(1_200_000)).toBe(false)
-  expect(watch.heard(1_201_000)).toBe(false)
-  // Someone else asks the model with the key: twice in a row more than the CLI used.
-  counted = 1_700_000
-  expect(watch.heard(1_205_000)).toBe(false)
-  counted = 1_900_000
-  expect(watch.heard(1_215_000)).toBe(true)
+  end(100_000)
+  clock = 14_000
+  expect(watch.heard(300_000)).toBe(false)
+  expect(watch.heard(300_000)).toBe(false)
+  // Someone else asks the model with the key: twice in a row more had ended than the CLI says.
+  end(500_000)
+  clock = 16_000
+  expect(watch.heard(310_000)).toBe(false)
+  clock = 17_000
+  expect(watch.heard(320_000)).toBe(true)
 
-  // While the CLI says nothing, like during a long command: only what it could never have used unsaid.
-  const quiet = new KeyWatch(() => counted)
-  counted = 0
-  expect(quiet.heard(0)).toBe(false)
-  counted = 1_900_000
+  // At the end of a round, when the CLI has counted all its answers, once is enough.
+  expect(new KeyWatch(options).heard(900_000, true)).toBe(false)
+  expect(new KeyWatch(options).heard(400_000, true)).toBe(true)
+
+  // While the CLI says nothing, like during a long command: only what it could never have used unsaid, also with what
+  // is about to go.
+  const quiet = new KeyWatch({ ended: () => 0, all: () => flying, now: () => clock })
+  flying = 1_900_000
   expect(quiet.unsaid()).toBe(false)
-  counted = 2_100_000
-  expect(quiet.unsaid()).toBe(true)
+  expect(quiet.unsaid(200_000)).toBe(true)
 })
 
 /** Bytes as they are, on a connection of their own, like a process that writes its own requests. */
@@ -469,10 +487,11 @@ test('when far more goes through a key than its CLI could have used unsaid, the 
 })
 
 test('what the CLI says it used finds someone else with its key, and a removed account ends its keys', async () => {
-  const { proxy, grant } = await setup((_, response) => {
+  const answer = (_: IncomingMessage, response: ServerResponse) => {
     response.writeHead(200, { 'content-type': 'application/json' })
     response.end(JSON.stringify({ type: 'message', usage: { input_tokens: 300_000, output_tokens: 10 } }))
-  })
+  }
+  const { proxy, grant } = await setup(answer, {}, { watchLagMs: 0 })
   const headers = { 'x-api-key': grant.token }
   expect(grant.heard(0)).toBe(false)
   expect((await send(grant.url, { headers, body: '{}' })).status).toBe(200)
@@ -490,4 +509,127 @@ test('what the CLI says it used finds someone else with its key, and a removed a
   proxy.revokeAccount('one')
   expect((await send(one.url, { headers: { 'x-api-key': one.token }, body: '{}' })).status).toBe(401)
   expect((await send(two.url, { headers: { 'x-api-key': two.token }, body: '{}' })).status).toBe(200)
+})
+
+/** A body of about `tokens` tokens of text, as the proxy estimates it. */
+const bodyOf = (tokens: number) =>
+  JSON.stringify({ model: 'm', messages: [{ role: 'user', content: 'x'.repeat(tokens * 3) }] })
+
+test('a request to the model counts its estimate from the start, also when its answer is cut off or never comes', async () => {
+  const held: ServerResponse[] = []
+  const { grant, api } = await setup((_, response) => void held.push(response)) // and never answers
+  const { hostname, port } = new URL(grant.url)
+  const ask = () => {
+    const request = http.request({
+      ...{ hostname, port, method: 'POST', path: '/v1/messages' },
+      headers: { 'x-api-key': grant.token, 'content-type': 'application/json' },
+    })
+    request.on('error', () => {})
+    request.end(bodyOf(900_000))
+    return request
+  }
+  // On the way, before any answer: its estimate counts at once.
+  const first = ask()
+  await vi.waitFor(() => expect(held).toHaveLength(1))
+  expect(grant.counted()).toBeGreaterThanOrEqual(900_000)
+  expect(grant.used()).toMatchObject({ input: 0, output: 0 })
+  // Cut off before the answer, as a command could do again and again: it still counts.
+  first.destroy()
+  await vi.waitFor(() => expect(api.closed).toHaveLength(1))
+  const second = ask()
+  await vi.waitFor(() => expect(held).toHaveLength(2))
+  second.destroy()
+  await vi.waitFor(() => expect(api.closed).toHaveLength(2))
+  expect(grant.counted()).toBeGreaterThanOrEqual(1_800_000)
+  // The next would go past what the CLI could have used unsaid: refused, and the key is stopped.
+  const third = await send(grant.url, { headers: { 'x-api-key': grant.token }, body: bodyOf(900_000) })
+  expect(third.status).toBe(403)
+  expect(JSON.parse(third.body.toString())).toMatchObject({ error: { message: SOMEONE_ELSE } })
+  expect(grant.stopped()).toBe('someone else')
+  expect(held).toHaveLength(2)
+})
+
+test('requests to the model on the way count together, so that many at once cannot get past the limit', async () => {
+  const held: ServerResponse[] = []
+  const { grant } = await setup((_, response) => void held.push(response))
+  const { hostname, port } = new URL(grant.url)
+  const statuses = await Promise.all(
+    [1, 2, 3].map(
+      (n) =>
+        new Promise<number>((resolve) => {
+          const request = http.request(
+            {
+              ...{ hostname, port, method: 'POST', path: '/v1/messages' },
+              headers: { 'x-api-key': grant.token, 'content-type': 'application/json' },
+            },
+            (response) => resolve(response.statusCode ?? 0),
+          )
+          request.on('error', () => resolve(-1))
+          // One after another, so that the order is known.
+          setTimeout(() => request.end(bodyOf(800_000)), n * 100)
+          // The first two are held by the API and never answer: they end with the test.
+          setTimeout(() => resolve(0), 2_000)
+        }),
+    ),
+  )
+  // 800,000 + 800,000 on the way, and 800,000 more would be past 2,000,000: refused, and the two on the way end with the
+  // key.
+  expect(statuses).toEqual([-1, -1, 403])
+  expect(held).toHaveLength(2)
+})
+
+test('answers on the way and answers cut off are never held against what the CLI said, only those that ended', async () => {
+  let more: (() => void)[] = []
+  const { grant } = await setup(
+    (_, response) => {
+      response.writeHead(200, { 'content-type': 'text/event-stream' })
+      response.write(sse({ type: 'message_start', message: { model: 'm', usage: { input_tokens: 400_000 } } }))
+      more.push(() => response.end(sse(DELTA, { type: 'message_stop' })))
+    },
+    {},
+    { watchLagMs: 0 },
+  )
+  const { hostname, port } = new URL(grant.url)
+  const stream = () => {
+    const request = http.request({
+      ...{ hostname, port, method: 'POST', path: '/v1/messages' },
+      headers: { 'x-api-key': grant.token },
+    })
+    request.on('error', () => {})
+    request.end('{}')
+    return once(request, 'response').then(([response]) => {
+      ;(response as IncomingMessage).on('data', () => {}).on('error', () => {})
+      return request
+    })
+  }
+  // Like subagents of the CLI: three answers on the way at each word of the CLI, which has not counted them yet.
+  const flying = await Promise.all([stream(), stream(), stream()])
+  await vi.waitFor(() => expect(grant.used().input).toBe(1_200_000))
+  expect(grant.heard(0)).toBe(false)
+  expect(grant.heard(0)).toBe(false)
+  expect(grant.heard(0)).toBe(false)
+  // One that the CLI gave up on, like when it tried again: neither.
+  flying[0]?.destroy()
+  await new Promise((resolve) => setTimeout(resolve, 50))
+  expect(grant.heard(0)).toBe(false)
+  expect(grant.heard(0)).toBe(false)
+  // When the others end, the CLI says so too.
+  for (const end of more.splice(1)) end()
+  await vi.waitFor(() => expect(grant.used().output).toBe(84))
+  expect(grant.heard(800_084)).toBe(false)
+  expect(grant.heard(800_084, true)).toBe(false)
+  expect(grant.stopped()).toBeNull()
+  more = []
+})
+
+test('an answer packed in a way that the proxy cannot read counts its estimate, as it cannot say what it used', async () => {
+  const { grant, usages } = await setup((_, response) => {
+    response.writeHead(200, { 'content-type': 'application/json', 'content-encoding': 'compress' })
+    response.end('not readable')
+  })
+  const answer = await send(grant.url, { headers: { 'x-api-key': grant.token }, body: bodyOf(500_000) })
+  expect(answer.status).toBe(200)
+  expect(answer.body.toString()).toBe('not readable')
+  await vi.waitFor(() => expect(grant.counted()).toBeGreaterThanOrEqual(500_000))
+  expect(usages).toEqual([]) // not as an answer that ended, which the CLI counts
 })

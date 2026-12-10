@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto'
-import { createWriteStream, rmSync } from 'node:fs'
+import { createWriteStream, rmSync, writeFileSync } from 'node:fs'
 import { basename, join } from 'node:path'
 import {
   type Account,
@@ -190,12 +190,14 @@ const CHECK_EVERY_MS = 5 * 60_000
 const CHECKED_LATELY_MS = 60_000
 
 /** The key of a turn for its CLI, from the proxy's grant, with what may still be spent in US dollars. */
-const turnKey = (grant: Grant, left: number): TurnKey => ({
-  url: grant.url,
-  token: grant.token,
+const turnKey = (grant: TurnGrant, left: number): TurnKey => ({
+  ...{ url: grant.url, token: grant.token, file: grant.file },
   left,
   heard: grant.heard,
 })
+
+/** A grant of the proxy, with the file of its key, which `revoke` removes too. */
+type TurnGrant = Grant & { file: string | null }
 
 /** Runs turns and writes what the agents report to the store. */
 export class Runner {
@@ -207,6 +209,8 @@ export class Runner {
   readonly #secrets: Secrets
   /** Talks to the API for the CLIs of accounts with an API key, which never get the key themselves. */
   readonly #keys: KeyProxy
+  /** Where the key of each turn of an API key is, in a file that in the guard only that turn reads. */
+  readonly #turnKeys: string
   readonly #skills: Skills
   readonly #hub: Hub
   readonly #guard: Guard
@@ -238,6 +242,7 @@ export class Runner {
     adapters: Adapters
     secrets: Secrets
     keys: KeyProxy
+    turnKeys: string
     skills: Skills
     hub: Hub
     /** For the checks, because an agent may have changed what they run. */
@@ -257,6 +262,7 @@ export class Runner {
     this.#adapters = parts.adapters
     this.#secrets = parts.secrets
     this.#keys = parts.keys
+    this.#turnKeys = parts.turnKeys
     this.#skills = parts.skills
     this.#hub = parts.hub
     this.#guard = parts.guard
@@ -292,7 +298,7 @@ export class Runner {
     // A check sends nothing to the model, and could not spend more than is left this month.
     const grant = account.kind === 'key' ? await this.#grant(account, () => this.#monthLeft(id)) : null
     try {
-      const key = grant ? { url: grant.url, token: grant.token } : null
+      const key = grant ? { url: grant.url, token: grant.token, file: grant.file } : null
       return this.#store.saveAccountInfo(id, await this.#adapters[account.family].check(account, key))
     } catch (error) {
       if (error instanceof RequestError) throw error
@@ -1327,7 +1333,7 @@ export class Runner {
     const { id, kind, budget, spent } = input.account
     const over = this.#overBudget(id)
     if (over) return { text: '', failed: over.message }
-    let grant: Grant | null = null
+    let grant: TurnGrant | null = null
     try {
       grant = kind === 'key' ? await this.#grant(input.account, () => this.#monthLeft(id)) : null
     } catch (error) {
@@ -1529,7 +1535,7 @@ export class Runner {
     const taskLeft = kind === 'key' ? this.#taskLeft(turn.chatId, id) : Number.POSITIVE_INFINITY
     if (taskLeft === 0) return { end, worked, hung, capped: true }
     const monthLeft = (budget ?? 0) - spent
-    let grant: Grant | null = null
+    let grant: TurnGrant | null = null
     try {
       // Other tasks spend from the same budget at the same time, so what is left is asked each time.
       const left = () => Math.min(this.#monthLeft(id), this.#taskLeft(turn.chatId, id))
@@ -1633,13 +1639,32 @@ export class Runner {
    * The key of one turn of an account with an API key, which its CLI gets instead of the real one: until `revoke`, the
    * proxy puts the real key in its place (key-proxy.ts), and a request that costs money only while `left` is above 0.
    */
-  async #grant(account: Account, left: () => number): Promise<Grant> {
+  async #grant(account: Account, left: () => number): Promise<TurnGrant> {
     const api = this.#adapters[account.family].keyApi
     if (!api) throw new RequestError('invalid', `"${account.label}" is an API key, which this agent cannot use here`)
     const key = await this.#secrets.read(account.id)
     if (!key)
       throw new RequestError('invalid', `The key of "${account.label}" is no longer in the keychain. Add it again.`)
-    return this.#keys.grant({ api, account: account.id, key, left })
+    const grant = await this.#keys.grant({ api, account: account.id, key, left })
+    // Not on Windows, whose guard reads no single file in a closed folder: there the CLI gets the key in its settings.
+    let file: string | null = null
+    try {
+      if (process.platform !== 'win32') {
+        file = join(this.#turnKeys, randomUUID())
+        writeFileSync(file, grant.token, { mode: 0o600, flag: 'wx' })
+      }
+    } catch (error) {
+      grant.revoke()
+      throw error
+    }
+    return {
+      ...grant,
+      file,
+      revoke() {
+        grant.revoke()
+        if (file) rmSync(file, { force: true })
+      },
+    }
   }
 
   /** What an account with an API key may still spend this month, in US dollars. */

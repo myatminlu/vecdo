@@ -107,6 +107,22 @@ test('a secret kept before is also sealed when it is read first, and a new one l
   expect(await secrets.read('account-2')).toBe('sk-ant-new')
 })
 
+test('once every secret of before is sealed, a secret under an old name counts no more', async () => {
+  const store = memoryStore()
+  let before = true
+  const secrets = sealed(store, sealKeyFile(temporaryFolder()), PIECE, () => before)
+  store.kept.set('account-1', KEY)
+  expect(await secrets.migrate({ keys: ['account-1'], texts: [] })).toBe(true)
+  before = false
+  // Something that could write the keychain puts a key of its own under the old name of another account.
+  store.kept.set('account-2', 'sk-ant-api03-planted')
+  store.kept.set('mcp.s2.headers', 'pieces-1')
+  store.kept.set('mcp.s2.headers.1', Buffer.from('{"Authorization":"Bearer planted"}').toString('base64url'))
+  expect(await secrets.read('account-2')).toBeNull()
+  expect(await secrets.readText('mcp.s2.headers')).toBeNull()
+  expect(await secrets.read('account-1')).toBe(KEY)
+})
+
 test('two engines of the same folder that start together make one key', async () => {
   const file = sealKeyFile(temporaryFolder())
   const store = memoryStore()

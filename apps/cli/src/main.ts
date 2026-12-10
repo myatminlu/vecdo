@@ -1,3 +1,5 @@
+// First, before any other code runs.
+import './no-debugger.ts'
 import { randomUUID } from 'node:crypto'
 import { existsSync } from 'node:fs'
 import { basename, resolve } from 'node:path'
@@ -57,9 +59,6 @@ import {
   taskName,
 } from './tasks.ts'
 import { openApp } from './ui/app.ts'
-
-// It holds the key of the engine: a process of a task could start the debugger of Node with this signal and read it.
-if (process.platform !== 'win32') process.on('SIGUSR1', () => {})
 
 const HELP = `
 ${bold('vecdo')}: run coding agents on all your accounts

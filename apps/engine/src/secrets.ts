@@ -1,11 +1,12 @@
 import { execFile, spawn } from 'node:child_process'
-import { createCipheriv, createDecipheriv, randomBytes } from 'node:crypto'
+import { createCipheriv, createDecipheriv, createHash, randomBytes } from 'node:crypto'
 import { once } from 'node:events'
 import {
   closeSync,
   constants,
   fstatSync,
   linkSync,
+  lstatSync,
   mkdirSync,
   openSync,
   readFileSync,
@@ -93,12 +94,14 @@ const SEALED_NAME = 'sealed.'
  * its own. The keychain cannot be closed to what runs in the data guard, because the system reads it in the process
  * that asks, so anything there could print a secret with `security`: sealed, it only gets what cannot be used. A secret
  * kept before is sealed under the new name, checked, and only then removed under the old one (`migrate`), so that it is
- * never lost on the way, also as a text in pieces of another size.
+ * never lost on the way, also as a text in pieces of another size. `before`: whether secrets of before may still be
+ * there; once they are all sealed, a secret under an old name is never taken, as something else could have put it there.
  */
 export function sealed(
   store: Store,
   keyFile: string,
   size: number,
+  before: () => boolean = () => true,
 ): Secrets & { migrate(ids: SecretIds): Promise<boolean> } {
   let key: Buffer | null = null
   const sealKeyNow = (): Buffer => {
@@ -133,27 +136,27 @@ export function sealed(
   }
   const texts = inPieces(now, size)
   /** Those kept before secrets were sealed, under their names then. Only read, and removed. */
-  const before = inPieces(store, size)
+  const old = inPieces(store, size)
   // Until it is sealed, which is tried again the next time, it stays as it was. A text only counts once its index is
   // there, which is written last, so half of one is never read.
   const fromBefore = {
     async read(id: string): Promise<string | null> {
-      const old = await store.read(id)
-      if (old === null || old.startsWith(SEALED)) return null
+      const secret = await store.read(id)
+      if (secret === null || secret.startsWith(SEALED)) return null
       try {
-        await now.save(id, old)
-        if ((await now.read(id)) === old) await store.remove(id)
+        await now.save(id, secret)
+        if ((await now.read(id)) === secret) await store.remove(id)
       } catch {}
-      return old
+      return secret
     },
     async readText(id: string): Promise<string | null> {
-      const old = await before.readText(id)
-      if (old === null) return null
+      const text = await old.readText(id)
+      if (text === null) return null
       try {
-        await texts.saveText(id, old)
-        if ((await texts.readText(id)) === old) await before.saveText(id, null)
+        await texts.saveText(id, text)
+        if ((await texts.readText(id)) === text) await old.saveText(id, null)
       } catch {}
-      return old
+      return text
     },
   }
   return {
@@ -162,25 +165,25 @@ export function sealed(
       await now.save(id, secret)
       await store.remove(id)
     },
-    read: async (id) => (await now.read(id)) ?? fromBefore.read(id),
+    read: async (id) => (await now.read(id)) ?? (before() ? fromBefore.read(id) : null),
     async remove(id) {
       await now.remove(id)
       await store.remove(id)
     },
     async saveText(id, text) {
       await texts.saveText(id, text)
-      await before.saveText(id, null)
+      await old.saveText(id, null)
     },
-    readText: async (id) => (await texts.readText(id)) ?? fromBefore.readText(id),
+    readText: async (id) => (await texts.readText(id)) ?? (before() ? fromBefore.readText(id) : null),
     async migrate({ keys, texts: ids }) {
       let all = true
       for (const id of keys) {
-        await this.read(id).catch(() => null)
+        await fromBefore.read(id).catch(() => null)
         if ((await store.read(id).catch(() => '')) !== null) all = false
       }
       for (const id of ids) {
-        await this.readText(id).catch(() => null)
-        if ((await before.readText(id).catch(() => '')) !== null) all = false
+        await fromBefore.readText(id).catch(() => null)
+        if ((await old.readText(id).catch(() => '')) !== null) all = false
       }
       return all
     },
@@ -195,30 +198,59 @@ export interface SecretIds {
 
 /**
  * The key in `file`, made the first time, readable only by this user. Made whole or not at all, and never through a
- * link: what runs in the guard cannot write it, but a file planted before would be used.
+ * link: what runs in the guard cannot write it, but a file planted before would be used (`ownSealKey`).
  */
 export function sealKey(file: string): Buffer {
   for (let tries = 0; tries < 3; tries++) {
-    let fd: number
-    try {
-      // Not through a link, and not waiting for a writer, which a pipe planted there would do.
-      fd = openSync(file, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0))
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== 'ENOENT')
-        throw new Error(`${file} cannot be read`, { cause: error })
-      makeKey(file)
-      continue
-    }
-    try {
-      if (!fstatSync(fd).isFile()) throw new Error(`${file} is not a file`)
-      const key = Buffer.from(readFileSync(fd, 'utf8').trim(), 'base64')
-      if (key.length !== 32) throw new Error(`${file} does not hold a key`)
-      return key
-    } finally {
-      closeSync(fd)
-    }
+    const key = readSealKey(file)
+    if (key) return key
+    makeKey(file)
   }
   throw new Error(`${file} could not be made`)
+}
+
+/** The key in `file`, `null` when there is none. Only a regular file with a whole key, never through a link. */
+function readSealKey(file: string): Buffer | null {
+  let fd: number
+  try {
+    // Not through a link, and not waiting for a writer, which a pipe planted there would do.
+    fd = openSync(file, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0))
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null
+    throw new Error(`${file} cannot be read`, { cause: error })
+  }
+  try {
+    if (!fstatSync(fd).isFile()) throw new Error(`${file} is not a file`)
+    const key = Buffer.from(readFileSync(fd, 'utf8').trim(), 'base64')
+    if (key.length !== 32) throw new Error(`${file} does not hold a key`)
+    return key
+  } finally {
+    closeSync(fd)
+  }
+}
+
+/** What a key is known by, without telling anything of it. */
+export const fingerprintOf = (key: Buffer): string =>
+  createHash('sha256').update('vecdo-seal-key').update(key).digest('base64url').slice(0, 22)
+
+/**
+ * Makes sure that `file` holds the key that this engine made, which it knows by the fingerprint `recorded`, and gives the
+ * fingerprint of the key there now. Any other, like one that something put there before the engine made its own, or
+ * none, is set aside, never removed, and a new one is made: with a key that it knows, something could open every secret.
+ */
+export function ownSealKey(file: string, recorded: string | null): string {
+  if (lstatSync(file, { throwIfNoEntry: false })) {
+    let found: string | null = null
+    try {
+      const key = readSealKey(file)
+      found = key ? fingerprintOf(key) : null
+    } catch {
+      found = null // a link, a folder, a pipe or half a key
+    }
+    if (found !== null && found === recorded) return found
+    renameSync(file, `${file}.unknown-${Date.now()}`)
+  }
+  return fingerprintOf(sealKey(file))
 }
 
 /** A new key in `file`, unless there is one already: written in full first, then put in place at once. */
@@ -310,12 +342,12 @@ export type HostSecrets = Secrets & { migrate?(ids: SecretIds): Promise<boolean>
 
 /**
  * The place for secrets on this computer, sealed with the key in `keyFile`: the keychain of macOS, the Credential
- * Manager of Windows.
+ * Manager of Windows. `before`: whether secrets of before may still be there (`sealed`).
  */
-export function hostSecrets(keyFile: string): HostSecrets {
-  if (process.platform === 'darwin') return sealed(macKeychain(SERVICE), keyFile, MAC_PIECE)
+export function hostSecrets(keyFile: string, before: () => boolean = () => true): HostSecrets {
+  if (process.platform === 'darwin') return sealed(macKeychain(SERVICE), keyFile, MAC_PIECE, before)
   const helper = windowsHelper()
-  if (helper) return sealed(windowsCredentials(helper), keyFile, WINDOWS_PIECE)
+  if (helper) return sealed(windowsCredentials(helper), keyFile, WINDOWS_PIECE, before)
   const refuse = () => {
     throw new RequestError(
       'invalid',

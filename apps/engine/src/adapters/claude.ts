@@ -116,9 +116,7 @@ export class ClaudeAdapter implements AgentAdapter {
   run(input: TurnInput): AgentRun {
     let process: AgentProcess | undefined
     const inbox = new Inbox()
-    let keyAt: string | null = null
     const start = () => {
-      keyAt = keyFile(input.account, input.key)
       const history = shareHistory(this.#options.historyDir, input)
       const sessionId = input.session?.id ?? randomUUID()
       const known = existsSync(join(history, `${sessionId}.jsonl`))
@@ -143,7 +141,7 @@ export class ClaudeAdapter implements AgentAdapter {
         ...[
           '--settings',
           JSON.stringify({
-            ...{ ...safe(input.key, keyAt), ...UNSIGNED },
+            ...{ ...safe(input.key), ...UNSIGNED },
             ...(input.effort === 'ultracode' ? { ultracode: true } : {}),
             // Also the tools of the servers it connects to itself, which the hub cannot ask about. PowerShell is the tool
             // for commands on Windows.
@@ -166,7 +164,8 @@ export class ClaudeAdapter implements AgentAdapter {
       if (!input.account.home) writable.push(join(homedir(), '.claude.json*'))
       const hub = input.hub ? { [TOKEN_VARIABLE]: input.hub.token, MCP_TOOL_TIMEOUT: String(TOOL_TIMEOUT_MS) } : {}
       process = new AgentProcess(
-        guardFor(this.#options.guard, input)(command, writable, claudeSettings(input.account)),
+        // The file with the key of the turn, which only this turn reads.
+        guardFor(this.#options.guard, input)(command, writable, claudeSettings(input.account), keyFiles(input.key)),
         {
           cwd: input.cwd,
           env: { ...env(input.account), ...hub },
@@ -188,7 +187,6 @@ export class ClaudeAdapter implements AgentAdapter {
           yield* follow(start, input, inbox)
         } finally {
           inbox.closed = true
-          if (keyAt) rmSync(keyAt, { force: true })
         }
       })(),
       stop() {
@@ -223,21 +221,12 @@ export class ClaudeAdapter implements AgentAdapter {
   }
 
   async check(account: Account, key: KeyAddress | null): Promise<AccountInfo> {
-    const keyAt = keyFile(account, key)
-    try {
-      return await this.#check(account, key, keyAt)
-    } finally {
-      if (keyAt) rmSync(keyAt, { force: true })
-    }
-  }
-
-  async #check(account: Account, key: KeyAddress | null, keyAt: string | null): Promise<AccountInfo> {
     const command = [
       ...this.#command(),
       '-p',
       ...['--input-format', 'stream-json', '--output-format', 'stream-json', '--verbose'],
       ...['--no-session-persistence', '--setting-sources', 'project', '--strict-mcp-config'],
-      ...['--settings', JSON.stringify(safe(key, keyAt))],
+      ...['--settings', JSON.stringify(safe(key))],
     ]
     const process = new AgentProcess(command, { cwd: tmpdir(), env: env(account) })
     const timer = setTimeout(() => process.kill(), CHECK_TIMEOUT_MS)
@@ -354,7 +343,7 @@ export class ClaudeAdapter implements AgentAdapter {
       '-p',
       ...['--input-format', 'stream-json', '--output-format', 'stream-json', '--verbose'],
       ...['--no-session-persistence', '--setting-sources', 'project', '--strict-mcp-config'],
-      ...['--settings', JSON.stringify(safe(null, null)), '--mcp-config', JSON.stringify(config)],
+      ...['--settings', JSON.stringify(safe(null)), '--mcp-config', JSON.stringify(config)],
     ]
     return new AgentProcess(command, { cwd: tmpdir(), env: env(account) })
   }
@@ -492,33 +481,23 @@ const oneLine = (text: string) => text.replace(/\s+/g, ' ').trim()
 
 /**
  * The settings of a repository could send the login or the key to another server. These win over them: the API of
- * Anthropic, or with an API key Vecdo's proxy on this computer, which talks to it (key-proxy.ts), with the key of the
- * turn from `keyFile`. Other settings of the repository still count, so only trusted repositories belong in Vecdo, as
- * in Claude Code itself.
+ * Anthropic, or with an API key Vecdo's proxy on this computer, which talks to it (key-proxy.ts). The CLI reads the key
+ * of the turn from its file, which in the data guard only this turn reads: not from the environment, which every process
+ * of the user can read, also one of another task, and not from ANTHROPIC_API_KEY, which the commands of the agent inherit
+ * and would use by chance, like an app of the project that calls the API with a key of its own. On Windows, which has no
+ * file of it, in the words of the helper, the same in every shell that the CLI may run it with. Other settings of the
+ * repository still count, so only trusted repositories belong in Vecdo, as in Claude Code itself.
  */
-const safe = (key: KeyAddress | null, file: string | null) => ({
+const safe = (key: KeyAddress | null) => ({
   env: { ANTHROPIC_BASE_URL: key?.url ?? 'https://api.anthropic.com' },
-  ...(key ? { apiKeyHelper: file ? `cat ${quoted(file)}` : `echo ${key.token}` } : {}),
+  ...(key ? { apiKeyHelper: key.file ? `cat ${quoted(key.file)}` : `echo ${key.token}` } : {}),
 })
 
 /** A path for the shell, as one word whatever it holds. */
 const quoted = (path: string) => `'${path.replaceAll("'", `'\\''`)}'`
 
-/**
- * Where the CLI finds the key of the turn, which only Vecdo's proxy takes: a file in the folder of the account, which in
- * the data guard only the turns of this account can read. Not the environment, which every process of the user can
- * read, also one of another task, and not ANTHROPIC_API_KEY, which the commands of the agent inherit and would use by
- * chance, like an app of the project that calls the API with a key of its own. On Windows in the words of its helper
- * instead (`safe`), which are the same in every shell that the CLI may run it with. Removed after the turn.
- */
-function keyFile(account: Account, key: KeyAddress | null): string | null {
-  if (!key || ON_WINDOWS) return null
-  const folder = join(claudeHome(account), 'turn-keys')
-  mkdirSync(folder, { recursive: true, mode: 0o700 })
-  const file = join(folder, randomUUID())
-  writeFileSync(file, key.token, { mode: 0o600, flag: 'wx' })
-  return file
-}
+/** The files that a turn reads in the data guard besides its folders: that of the key of the turn. */
+const keyFiles = (key: KeyAddress | null): string[] => (key?.file ? [key.file] : [])
 
 /**
  * The API of Anthropic as Claude Code uses it with an API key, which Vecdo's proxy talks to for it. Other requests with
@@ -563,6 +542,7 @@ export const ANTHROPIC_API: KeyApi = {
         // Claude Code tries again a little later.
         busy: [429, 'rate_limit_error'],
         'someone else': [403, 'permission_error'],
+        'too big': [413, 'request_too_large'],
         unreachable: [502, 'api_error'],
       } as const
     )[problem]
@@ -862,10 +842,11 @@ async function* follow(
     yield* usage.read(line)
     if (costs) {
       yield* costs.read(line)
-      // Whether something other than the CLI uses the key of the turn, from what the CLI says it used after each tool.
-      const used = line.includes('"model_usage"') ? conversationTokens(line) : null
-      if (used !== null) before ??= used
-      if (used !== null && input.key?.heard(used - (before ?? used))) {
+      // Whether something other than the CLI uses the key of the turn, from what the CLI says it used after each tool, and
+      // at the end of each round, when it has counted all of its answers.
+      const said = reportedTokens(line)
+      if (said) before ??= said.tokens
+      if (said && input.key?.heard(said.tokens - (before ?? said.tokens), said.final)) {
         // The proxy has ended the key already, and the runner says why.
         process.kill()
         yield { type: 'turn.failed', reason: 'other', message: 'Vecdo stopped the key of this turn' }
@@ -908,10 +889,16 @@ async function* follow(
   throw new Error(process.stderr.trim() || 'Claude ended without a result')
 }
 
-/** The tokens that the whole conversation has used, all models together, from the answer to "get_usage". */
-function conversationTokens(line: string): number | null {
+/**
+ * The tokens that the whole conversation has used, all models together: from the answer to "get_usage", or from the
+ * result at the end of a round (`final`), when the CLI has counted all of its answers.
+ */
+function reportedTokens(line: string): { tokens: number; final: boolean } | null {
+  const final = line.startsWith('{"type":"result"')
+  if (!line.includes(final ? '"modelUsage"' : '"model_usage"')) return null
+  const message = JSON.parse(line)
   // biome-ignore lint/suspicious/noExplicitAny: the format belongs to the CLI and changes between versions
-  const models: any = JSON.parse(line).response?.response?.session?.model_usage
+  const models: any = final ? message.modelUsage : message.response?.response?.session?.model_usage
   if (!models || typeof models !== 'object') return null
   let total = 0
   for (const used of Object.values(models) as Record<string, unknown>[]) {
@@ -920,7 +907,7 @@ function conversationTokens(line: string): number | null {
       if (Number.isSafeInteger(value) && (value as number) >= 0) total += value as number
     }
   }
-  return total
+  return { tokens: total, final }
 }
 
 /** Turns the running total of the CLI into what was added each time. */

@@ -1,0 +1,105 @@
+import { execFile } from 'node:child_process'
+import {
+  existsSync,
+  lstatSync,
+  mkdirSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from 'node:fs'
+import { join } from 'node:path'
+import { expect, onTestFinished, test } from 'vitest'
+import { echoAdapter } from '../src/adapters/echo.ts'
+import { startEngine } from '../src/engine.ts'
+import { keepClosed, keepPrivate, macGuard } from '../src/guard.ts'
+import { fingerprintOf, sealKeyFile } from '../src/secrets.ts'
+import { memorySecrets, temporaryFolder } from './helpers.ts'
+
+/** Runs a shell command in the data guard, which may read `readable`, with whether it worked and what it printed. */
+const inGuard = (script: string, readable: string[] = []): Promise<{ ok: boolean; out: string }> => {
+  const [file = '', ...args] = macGuard(['/bin/sh', '-c', script], [], [], readable)
+  return new Promise((resolve) =>
+    execFile(file, args, { timeout: 20_000 }, (error, out) => resolve({ ok: error === null, out: String(out) })),
+  )
+}
+
+test.runIf(process.platform === 'darwin')(
+  'in the guard a turn reads only the file with its own key, and nothing there can be changed, made or moved',
+  async () => {
+    const folder = join(temporaryFolder(), 'turn-keys')
+    mkdirSync(folder, { mode: 0o700 })
+    keepPrivate(folder) // as the engine does when it starts
+    keepClosed(folder)
+    const own = join(folder, 'own')
+    const other = join(folder, 'other')
+    writeFileSync(own, 'vecdo-turn-own', { mode: 0o600 })
+    writeFileSync(other, 'vecdo-turn-other', { mode: 0o600 })
+
+    expect(await inGuard(`cat '${own}'`, [own])).toEqual({ ok: true, out: 'vecdo-turn-own' })
+    expect((await inGuard(`cat '${other}'`, [own])).ok).toBe(false)
+    expect((await inGuard(`cat '${folder}'/*`, [own])).out).not.toContain('vecdo-turn-other')
+    // Nothing may plant a file or a link there, change or remove a key, or move the folder away.
+    for (const script of [
+      `echo x > '${join(folder, 'planted')}'`,
+      `ln -s /tmp '${join(folder, 'link')}'`,
+      `mkdir '${join(folder, 'sub')}'`,
+      `echo x > '${own}'`,
+      `rm -f '${own}'`,
+      `mv '${folder}' '${folder}-moved'`,
+    ]) {
+      expect((await inGuard(script, [own])).ok, script).toBe(false)
+    }
+    expect(readdirSync(folder).sort()).toEqual(['other', 'own'])
+    expect(readFileSync(own, 'utf8')).toBe('vecdo-turn-own')
+  },
+)
+
+test('the engine uses only the key of the secrets that it made itself, and sets any other aside', async () => {
+  const dataDir = join(temporaryFolder(), 'data')
+  mkdirSync(dataDir, { recursive: true })
+  const file = sealKeyFile(dataDir)
+  // A key that something put there before the engine made its own, like a task under an older version.
+  const planted = `${Buffer.alloc(32, 7).toString('base64')}\n`
+  writeFileSync(file, planted, { mode: 0o600 })
+  const echo = echoAdapter()
+  const adapters = { claude: echo, echo, codex: echo, antigravity: echo }
+  const start = () => startEngine(dataDir, adapters, { secrets: memorySecrets(), guard: (command) => command })
+  const aside = () => readdirSync(dataDir).filter((name) => name.startsWith('seal.key.unknown-'))
+
+  const first = await start()
+  const made = readFileSync(file, 'utf8')
+  expect(made).not.toBe(planted)
+  expect(aside()).toHaveLength(1)
+  expect(readFileSync(join(dataDir, aside()[0] ?? ''), 'utf8')).toBe(planted) // kept, never removed
+  await first.close()
+
+  // Its own key stays.
+  const second = await start()
+  expect(readFileSync(file, 'utf8')).toBe(made)
+  expect(aside()).toHaveLength(1)
+  await second.close()
+
+  // A key put in its place later, or a link, is set aside again.
+  writeFileSync(file, planted)
+  const third = await start()
+  expect(readFileSync(file, 'utf8')).not.toBe(planted)
+  expect(aside()).toHaveLength(2)
+  await third.close()
+  const elsewhere = join(dataDir, 'elsewhere.key')
+  writeFileSync(elsewhere, planted)
+  rmSync(file)
+  symlinkSync(elsewhere, file)
+  const fourth = await start()
+  expect(lstatSync(file).isSymbolicLink()).toBe(false)
+  expect(fingerprintOf(Buffer.from(readFileSync(file, 'utf8').trim(), 'base64'))).toHaveLength(22)
+  await fourth.close()
+
+  // And the folder of the keys of the turns is made empty at the start.
+  writeFileSync(join(dataDir, 'turn-keys', 'left-over'), 'vecdo-turn-old')
+  const fifth = await start()
+  onTestFinished(() => fifth.close())
+  expect(existsSync(join(dataDir, 'turn-keys'))).toBe(true)
+  expect(readdirSync(join(dataDir, 'turn-keys'))).toEqual([])
+})
