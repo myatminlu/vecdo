@@ -20,7 +20,8 @@ stop_own() {
     kill -KILL "$job" 2>/dev/null || true
     wait "$job" 2>/dev/null || true
   fi
-  if docker rm -f "$name" >/dev/null 2>&1; then echo "Stopped the container $name" >&2; fi
+  # Docker removes a container that ended a moment after its client: only a stop or Ctrl+C is worth a word.
+  if docker rm -f "$name" >/dev/null 2>&1 && [ "$status" -ge 128 ]; then echo "Stopped the container $name" >&2; fi
   exit "$status"
 }
 trap stop_own EXIT
