@@ -174,9 +174,9 @@ function createWindow(): void {
       ...{ key: input.key, code: input.code, meta: input.meta, control: input.control },
       ...{ shift: input.shift, alt: input.alt },
     }
-    const escape = input.key === 'Escape' && !input.meta && !input.control && !input.alt && !input.shift
-    if (!escape && !isAppKey(press, process.platform === 'darwin')) return
-    if (!escape) event.preventDefault()
+    const isEscape = input.key === 'Escape' && !input.meta && !input.control && !input.alt && !input.shift
+    if (!isEscape && !isAppKey(press, process.platform === 'darwin')) return
+    if (!isEscape) event.preventDefault()
     contents.send('vecdo:browser-key', press)
   })
   // Whether the window is in front, for what the user has seen. A page of the browser that takes the keys keeps it there.

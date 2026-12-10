@@ -123,6 +123,7 @@ export function AllTabs({
       anchor={anchor}
       align="right"
       width={340}
+      pinLast
       sections={[
         {
           key: 'tabs',

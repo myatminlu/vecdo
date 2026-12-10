@@ -83,6 +83,7 @@ export function Menu({
   width,
   searchEnd,
   status,
+  pinLast = false,
   onClose,
 }: {
   anchor: RefObject<HTMLElement | null>
@@ -97,6 +98,8 @@ export function Menu({
   searchEnd?: ReactNode
   /** Between the search field and the rows, like the line of Sync in the menu of branches. */
   status?: ReactNode
+  /** Its last section stays under the rows that scroll, like Close all at the end of the list of all tabs. */
+  pinLast?: boolean
   onClose: () => void
 }) {
   const menu = useRef<HTMLDivElement>(null)
@@ -153,6 +156,7 @@ export function Menu({
         searchEnd={searchEnd}
         status={status}
         sections={sections}
+        pinLast={pinLast}
         focusFirst={false}
         opened={side?.key ?? null}
         openers={openers.current}
@@ -235,6 +239,7 @@ function Panel({
   searchEnd,
   status,
   sections,
+  pinLast = false,
   focusFirst,
   autoFocus = true,
   opened = null,
@@ -253,6 +258,7 @@ function Panel({
   searchEnd?: ReactNode
   status?: ReactNode
   sections: MenuSection[]
+  pinLast?: boolean
   /** Starts on its chosen row, else its first, as when it was opened with the keys. */
   focusFirst: boolean
   autoFocus?: boolean
@@ -315,8 +321,13 @@ function Panel({
       event.preventDefault()
       if (rows.length === 0) return
       const step = event.key === 'ArrowDown' ? 1 : -1
-      setHighlighted(next(at === -1 ? (step === 1 ? -1 : rows.length) : at, step))
+      const chosen = next(at === -1 ? (step === 1 ? -1 : rows.length) : at, step)
+      setHighlighted(chosen)
       onRest?.(null)
+      // In a long list it stays in view.
+      requestAnimationFrame(() =>
+        box.current?.querySelector(`[data-row="${chosen}"]`)?.scrollIntoView({ block: 'nearest' }),
+      )
     } else if (event.key === 'ArrowRight' && rows[at]?.opens) {
       event.preventDefault()
       onOpen?.(rows[at].key, true)
@@ -332,6 +343,102 @@ function Panel({
       onEscape()
     }
   }
+
+  /** The last section stays under the rows that scroll, like Close all at the end of the list of all tabs. */
+  const pinned = pinLast && shown.length > 1 ? shown.at(-1) : undefined
+  const drawSection = (section: MenuSection, index: number) => (
+    <div key={section.key}>
+      {index > 0 && (
+        <div className={styles.divider}>
+          <div className={styles.line} />
+        </div>
+      )}
+      {section.heading && <p className={styles.heading}>{section.heading}</p>}
+      {section.note && section.rows.length === 0 && <p className={styles.note}>{section.note}</p>}
+      {section.rows.map((row) => {
+        const index = rows.indexOf(row)
+        const lit = index === at || opened === row.key
+        const className = `${styles.row} ${lit && !row.disabled ? styles.highlighted : ''}`
+        const enter = () => {
+          if (row.disabled) return
+          setHighlighted(index)
+          onRest?.(row.opens ? row.key : null)
+        }
+        const inside = (
+          <>
+            {row.icon && <Icon src={row.icon} colour={row.iconColour} />}
+            {row.lead}
+            <span className={row.danger ? styles.dangerName : row.quiet ? styles.quietName : styles.name}>
+              {row.name}
+            </span>
+            <span className={styles.space} />
+            {row.badge && <span className={row.badge.quiet ? styles.quietBadge : styles.badge}>{row.badge.text}</span>}
+            {row.detail && <span className={styles.detail}>{row.detail}</span>}
+            {row.end}
+            {row.opens ? (
+              <Icon src={iconNext} size={14} />
+            ) : row.selected ? (
+              <Icon src={iconCheck} />
+            ) : (
+              <span className={styles.noCheck} />
+            )}
+          </>
+        )
+        if (row.opens)
+          return (
+            <button
+              key={row.key}
+              ref={(node) => {
+                if (node) openers?.set(row.key, node)
+                else openers?.delete(row.key)
+              }}
+              type="button"
+              role="menuitem"
+              aria-haspopup="menu"
+              aria-expanded={opened === row.key}
+              title={row.title}
+              className={className}
+              data-row={index}
+              disabled={row.disabled}
+              onMouseEnter={enter}
+              onClick={() => pick(row)}
+            >
+              {inside}
+            </button>
+          )
+        return row.toggles ? (
+          <button
+            key={row.key}
+            type="button"
+            role="menuitemcheckbox"
+            aria-checked={Boolean(row.selected)}
+            title={row.title}
+            className={className}
+            data-row={index}
+            disabled={row.disabled}
+            onMouseEnter={enter}
+            onClick={() => pick(row)}
+          >
+            {inside}
+          </button>
+        ) : (
+          <button
+            key={row.key}
+            type="button"
+            role="menuitem"
+            title={row.title}
+            className={className}
+            data-row={index}
+            disabled={row.disabled}
+            onMouseEnter={enter}
+            onClick={() => pick(row)}
+          >
+            {inside}
+          </button>
+        )
+      })}
+    </div>
+  )
 
   return (
     <div
@@ -364,99 +471,9 @@ function Panel({
       {status}
       <div className={styles.rows}>
         {nothing && <p className={styles.note}>Nothing is called like that</p>}
-        {shown.map((section, index) => (
-          <div key={section.key}>
-            {index > 0 && (
-              <div className={styles.divider}>
-                <div className={styles.line} />
-              </div>
-            )}
-            {section.heading && <p className={styles.heading}>{section.heading}</p>}
-            {section.note && section.rows.length === 0 && <p className={styles.note}>{section.note}</p>}
-            {section.rows.map((row) => {
-              const index = rows.indexOf(row)
-              const lit = index === at || opened === row.key
-              const className = `${styles.row} ${lit && !row.disabled ? styles.highlighted : ''}`
-              const enter = () => {
-                if (row.disabled) return
-                setHighlighted(index)
-                onRest?.(row.opens ? row.key : null)
-              }
-              const inside = (
-                <>
-                  {row.icon && <Icon src={row.icon} colour={row.iconColour} />}
-                  {row.lead}
-                  <span className={row.danger ? styles.dangerName : row.quiet ? styles.quietName : styles.name}>
-                    {row.name}
-                  </span>
-                  <span className={styles.space} />
-                  {row.badge && (
-                    <span className={row.badge.quiet ? styles.quietBadge : styles.badge}>{row.badge.text}</span>
-                  )}
-                  {row.detail && <span className={styles.detail}>{row.detail}</span>}
-                  {row.end}
-                  {row.opens ? (
-                    <Icon src={iconNext} size={14} />
-                  ) : row.selected ? (
-                    <Icon src={iconCheck} />
-                  ) : (
-                    <span className={styles.noCheck} />
-                  )}
-                </>
-              )
-              if (row.opens)
-                return (
-                  <button
-                    key={row.key}
-                    ref={(node) => {
-                      if (node) openers?.set(row.key, node)
-                      else openers?.delete(row.key)
-                    }}
-                    type="button"
-                    role="menuitem"
-                    aria-haspopup="menu"
-                    aria-expanded={opened === row.key}
-                    title={row.title}
-                    className={className}
-                    disabled={row.disabled}
-                    onMouseEnter={enter}
-                    onClick={() => pick(row)}
-                  >
-                    {inside}
-                  </button>
-                )
-              return row.toggles ? (
-                <button
-                  key={row.key}
-                  type="button"
-                  role="menuitemcheckbox"
-                  aria-checked={Boolean(row.selected)}
-                  title={row.title}
-                  className={className}
-                  disabled={row.disabled}
-                  onMouseEnter={enter}
-                  onClick={() => pick(row)}
-                >
-                  {inside}
-                </button>
-              ) : (
-                <button
-                  key={row.key}
-                  type="button"
-                  role="menuitem"
-                  title={row.title}
-                  className={className}
-                  disabled={row.disabled}
-                  onMouseEnter={enter}
-                  onClick={() => pick(row)}
-                >
-                  {inside}
-                </button>
-              )
-            })}
-          </div>
-        ))}
+        {(pinned ? shown.slice(0, -1) : shown).map(drawSection)}
       </div>
+      {pinned && <div className={styles.pinned}>{drawSection(pinned, 1)}</div>}
     </div>
   )
 }

@@ -27,9 +27,8 @@ export function useTabStrip(strip: RefObject<HTMLElement | null>, shown: string 
     return () => box.removeEventListener('wheel', wheel)
   }, [strip])
 
-  const placed = useRef(false)
-  // biome-ignore lint/correctness/useExhaustiveDependencies: another tab shown, or tabs that come or go, move it
-  useLayoutEffect(() => {
+  /** Brings the tab shown into view, away from the soft edges. */
+  const place = (smooth: boolean) => {
     const box = strip.current
     const selected = box?.querySelector<HTMLElement>('[aria-selected="true"]')
     const tab = selected?.closest<HTMLElement>('[data-tab]') ?? selected
@@ -38,22 +37,33 @@ export function useTabStrip(strip: RefObject<HTMLElement | null>, shown: string 
     const to = tab.offsetLeft + tab.offsetWidth + EDGE_PX - box.clientWidth
     // A tab wider than the room shows its start.
     const left = box.scrollLeft > from ? from : box.scrollLeft < to ? Math.min(to, from) : null
-    const smooth = placed.current && !lessMotion()
-    placed.current = true
     if (left !== null) box.scrollTo({ left: Math.max(0, left), behavior: smooth ? 'smooth' : 'auto' })
+  }
+  const placed = useRef(false)
+  // biome-ignore lint/correctness/useExhaustiveDependencies: another tab shown, or tabs that come or go, move it
+  useLayoutEffect(() => {
+    place(placed.current && !lessMotion())
+    placed.current = true
   }, [shown, count])
 
-  // Whether they all fit: after every change of the tabs, and when the room changes, like a window made smaller.
+  // Whether they all fit: after every change of the tabs, and when the room changes, like a window made smaller or the
+  // panel back from the whole window, which also keeps the tab shown in view.
   const measure = () => {
     const box = strip.current
     if (box) setOverflows(box.scrollWidth > box.clientWidth + 1)
   }
   useLayoutEffect(measure)
-  // biome-ignore lint/correctness/useExhaustiveDependencies: `measure` reads the row itself
+  // biome-ignore lint/correctness/useExhaustiveDependencies: `measure` and `place` read the row itself
   useEffect(() => {
     const box = strip.current
     if (!box) return
-    const watching = new ResizeObserver(measure)
+    let width = box.clientWidth
+    const watching = new ResizeObserver(() => {
+      measure()
+      if (box.clientWidth === width) return
+      width = box.clientWidth
+      place(false)
+    })
     watching.observe(box)
     return () => watching.disconnect()
   }, [strip])
