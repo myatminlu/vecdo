@@ -4,10 +4,12 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'nod
 import { homedir } from 'node:os'
 import { join } from 'node:path'
 import { expect, onTestFinished, test } from 'vitest'
+import { echoAdapter } from '../src/adapters/echo.ts'
+import { startEngine } from '../src/engine.ts'
 import { windowsGuard, windowsHasGuard } from '../src/guard.ts'
 import { testCredentials } from '../src/secrets.ts'
 import { windowsHelper } from '../src/windows-helper.ts'
-import { temporaryFolder } from './helpers.ts'
+import { memorySecrets, temporaryFolder } from './helpers.ts'
 
 // vecdo-windows.exe, which CI builds on Windows before the tests. Elsewhere there is none, and these do not run.
 const helper = windowsHelper()
@@ -72,6 +74,49 @@ test.runIf(guarded)(
     const said = execFileSync(file, args, { encoding: 'utf8', windowsHide: true })
     expect(said.trim().split(/\r?\n/)).toEqual(['write yes', 'change no', 'create no', 'hook no', 'read yes'])
     expect(readFileSync(join(outside, 'mine.txt'), 'utf8')).toBe('mine')
+  },
+  120_000,
+)
+
+test.runIf(guarded)(
+  'in the guard of Windows neither the key of the engine nor the logins of the other accounts can be read',
+  async () => {
+    const data = temporaryFolder()
+    const dataDir = join(data, 'vecdo')
+    const engine = await startEngine(
+      dataDir,
+      { echo: echoAdapter(), claude: echoAdapter(), codex: echoAdapter(), antigravity: echoAdapter() },
+      { guard: (command) => command, secrets: memorySecrets() },
+    )
+    onTestFinished(() => engine.close())
+    const key = join(dataDir, 'engine.json')
+    expect(readFileSync(key, 'utf8')).toContain(engine.token)
+    // Like the auth.json of Codex in the folder of each account.
+    const own = join(dataDir, 'accounts', 'own')
+    const other = join(dataDir, 'accounts', 'other')
+    for (const [folder, login] of [
+      [own, 'own login'],
+      [other, 'other login'],
+    ] as const) {
+      mkdirSync(folder, { recursive: true })
+      writeFileSync(join(folder, 'auth.json'), login)
+    }
+    const note = join(dataDir, 'context', 'note.md')
+    mkdirSync(join(dataDir, 'context'), { recursive: true })
+    writeFileSync(note, 'notes')
+    const guard = windowsGuard(helper as string, join(data, 'policies'))
+    const script = [
+      "const fs = require('node:fs')",
+      "const tryTo = (what, act) => { try { act(); console.log(what + ' yes') } catch { console.log(what + ' no') } }",
+      `tryTo('key', () => fs.readFileSync(${JSON.stringify(key)}))`,
+      `tryTo('other', () => fs.readFileSync(${JSON.stringify(join(other, 'auth.json'))}))`,
+      `tryTo('own', () => fs.readFileSync(${JSON.stringify(join(own, 'auth.json'))}))`,
+      `tryTo('note', () => fs.readFileSync(${JSON.stringify(note)}))`,
+    ].join('; ')
+    // The data of Vecdo lies in the folder of temporary files here, which the guard opens: what is closed in it wins.
+    const [file = '', ...args] = guard([process.execPath, '-e', script], [own])
+    const said = execFileSync(file, args, { encoding: 'utf8', windowsHide: true })
+    expect(said.trim().split(/\r?\n/)).toEqual(['key no', 'other no', 'own yes', 'note yes'])
   },
   120_000,
 )
