@@ -1,5 +1,6 @@
 import { findStatus, type StatusSection } from '@vecdo/protocol'
 import { type Chip, CLIP_TYPE, chipOf, clipOf, type Part, plainOf } from '../composer/chips.ts'
+import { decodedUrl } from './markdown.ts'
 
 // What a copy from the chat puts on the clipboard, as the owner asked on 2026-12-10: words that are ready to paste into
 // any app, like Messenger, Notes, Mail or Sheets. Points of a list start with "- ", numbered ones keep their numbers,
@@ -379,14 +380,19 @@ class Reader {
 
   /**
    * Whether some words or a picture of an element are selected, not only its edge, like a selection that ends at the
-   * start of a card or begins after its last letter.
+   * start of a card or begins after its last letter. What is not copied does not count: a selection that only reaches
+   * the name or a button on the folded line of a question has none of its question.
    */
   #hasSelectedWords(element: Element): boolean {
-    const walker = element.ownerDocument.createTreeWalker(element, SHOW_TEXT)
-    for (let node = walker.nextNode(); node; node = walker.nextNode()) {
-      if (this.#touches(node) && hasLetters(this.#sliceOf(node as Text))) return true
+    for (const child of element.childNodes) {
+      if (!this.#touches(child)) continue
+      if (child.nodeType === TEXT) {
+        if (hasLetters(this.#sliceOf(child as Text))) return true
+      } else if (child.nodeType === ELEMENT && !this.#isSkipped(child as Element)) {
+        if ((child as Element).tagName === 'IMG' || this.#hasSelectedWords(child as Element)) return true
+      }
     }
-    return [...element.querySelectorAll('img')].some((picture) => this.#touches(picture))
+    return false
   }
 
   /** Whether all the words of an element are selected, like all of a link. A picture alone counts as whole. */
@@ -659,23 +665,15 @@ function parsed(json: string): unknown {
  */
 function linkText(href: string, text: string): string {
   // Whether the text is the address: also when one of them has %-codes and the other the letters, like Markdown makes of
-  // `မြန်မာ` or `filter[status]`, and the other way round, like an address copied from the bar of a browser.
+  // `မြန်မာ` or `filter[status]`, and the other way round, like an address copied from the bar of a browser. Read back
+  // as the chat does it, also around a code that is no letter.
   const bare = (value: string) =>
-    uriOf(value)
+    decodedUrl(value)
       .replace(/^(?:https?:\/\/|mailto:)/i, '')
       .replace(/\/$/, '')
   if (!text) return readable(href)
   if (bare(text) === bare(href)) return text
   return `${text} (${readable(href)})`
-}
-
-/** An address with the %-codes read back that `encodeURI` would make, as the chat compares them (`decoded` of Markdown). */
-function uriOf(value: string): string {
-  try {
-    return decodeURI(value)
-  } catch {
-    return value
-  }
 }
 
 /**
