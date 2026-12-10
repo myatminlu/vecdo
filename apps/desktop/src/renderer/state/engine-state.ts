@@ -16,6 +16,7 @@ import type {
 } from '@vecdo/protocol'
 import { useCallback, useRef, useSyncExternalStore } from 'react'
 import { bridge } from '../engine.ts'
+import { Browsed } from '../panel/browsed.ts'
 
 /** What the screens show of the engine. Its changes keep it up to date, so nothing is asked twice. */
 export interface EngineData {
@@ -144,7 +145,8 @@ export class EngineState {
   readonly #terminals = new Map<string, string>()
   readonly #terminalListeners = new Map<string, Set<(message: TerminalMessage) => void>>()
   #agents: { paths: string; list: Promise<Agent[]> } | null = null
-  readonly #browsingListeners = new Set<(message: BrowserMessage) => void>()
+  /** The tasks whose browser an agent used while the user did not see it, for a dot on the tab Browser of their panel. */
+  readonly browsed = new Browsed()
 
   constructor(client: EngineClient) {
     this.client = client
@@ -166,16 +168,13 @@ export class EngineState {
     return () => this.#listeners.delete(listener)
   }
 
-  /** What an agent does in the browser of a task, as the app starts to do it, like to show that browser. */
-  onBrowsing = (listener: (message: BrowserMessage) => void): (() => void) => {
-    this.#browsingListeners.add(listener)
-    return () => this.#browsingListeners.delete(listener)
-  }
-
-  /** Does what an agent asked in the browser, in the page of its task, and tells the engine how it went. */
+  /**
+   * Does what an agent asked in the browser, in the page of its task, and tells the engine how it went. The panel stays as
+   * the user left it: its tab Browser gets a dot, unless the user sees that browser now.
+   */
   async #browse(message: BrowserMessage): Promise<void> {
     if (!bridge) return
-    for (const listener of this.#browsingListeners) listener(message)
+    this.browsed.used(message.tab, message.command)
     const reply = await bridge.browser.run(message.tab, message.command).catch((error: unknown) => ({
       ok: false as const,
       error: error instanceof Error ? error.message : String(error),
@@ -348,6 +347,11 @@ export class EngineState {
 /** The data of the engine, drawn again whenever it changes. */
 export function useEngineData(state: EngineState): EngineData {
   return useSyncExternalStore(state.subscribe, state.get)
+}
+
+/** Whether an agent used the browser of a task since the user last saw it in the panel. */
+export function useBrowsed(state: EngineState, tab: string): boolean {
+  return useSyncExternalStore(state.browsed.subscribe, () => state.browsed.tabs().has(tab))
 }
 
 /** The events of a chat, drawn again when new ones come. */
