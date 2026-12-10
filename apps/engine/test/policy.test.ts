@@ -545,9 +545,10 @@ test('fast-forwarding the checkout of the user is not asked, other changes of it
   const checkout = temporaryRepository()
   execFileSync('git', ['-C', checkout, 'worktree', 'add', '-q', '-b', 'task', join(checkout, '.wt')])
   const task = join(checkout, '.wt')
-  expect(concernOf(`cd ${checkout} && git pull --ff-only -q origin dev`, task)).toBeNull()
-  expect(concernOf(`git -C ${checkout} merge --ff-only origin/main`, task)).toBeNull()
-  expect(concernOf(`cd ${checkout} && git pull --rebase`, task)).toMatchObject({
+  // Quoted, as in Git Bash on Windows, where a backslash would escape.
+  expect(concernOf(`cd "${checkout}" && git pull --ff-only -q origin dev`, task)).toBeNull()
+  expect(concernOf(`git -C "${checkout}" merge --ff-only origin/main`, task)).toBeNull()
+  expect(concernOf(`cd "${checkout}" && git pull --rebase`, task)).toMatchObject({
     title: 'Change your own checkout of the project?',
   })
 })
