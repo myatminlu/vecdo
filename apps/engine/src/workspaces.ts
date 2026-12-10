@@ -1922,21 +1922,22 @@ async function behindOf(path: string): Promise<Behind | null> {
 }
 
 /**
- * What a commit along main brought: its subject, and for a merge the title of what it merged, the first line of its
- * message after the subject, like the title of a pull request, with its number when GitHub names it.
+ * What a commit along main brought: its subject. A merge of a pull request with GitHub's own message, "Merge pull request
+ * #16 from me/fix-redirect", has the title of the pull request on the next line, which comes with its number instead. Any
+ * other merge says what it brought in its subject, like the title of the pull request where a repository chose that, and
+ * its next lines may be a description.
  */
 function titleOf(entry: string): string {
   const [parents = '', subject = '', body = ''] = entry.split('\0')
   const merge = parents.split(' ').filter(Boolean).length > 1
-  const title = merge
+  const pull = merge ? /^Merge pull request (#\d+) from /.exec(subject)?.[1] : undefined
+  const title = pull
     ? body
         .split('\n')
         .map((line) => line.trim())
         .find(Boolean)
     : undefined
-  if (!title) return subject
-  const pull = /^Merge pull request (#\d+) /.exec(subject)?.[1]
-  return pull ? `${title} (${pull})` : title
+  return pull && title ? `${title} (${pull})` : subject
 }
 
 /**

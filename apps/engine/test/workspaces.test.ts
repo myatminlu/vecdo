@@ -569,12 +569,18 @@ test('the Changes say what came to main: along main, a merged pull request by it
   )
   commit('fix(lint): the eslint errors (#17)')
   commit('ဈေးနှုန်းစာမျက်နှာ ပြင်ဆင်ချက်')
+  // A repository whose merges are named by the title of the pull request: the next lines are its description.
+  git(other, 'switch', '--quiet', '-c', 'prices')
+  commit('Prices in kyat')
+  git(other, 'switch', '--quiet', 'main')
+  git(other, ...merge.slice(0, -1), 'prices', '-m', 'Add the price page (#18)', '-m', 'It shows the prices in kyat.')
   git(other, 'push', '--quiet', 'origin', 'main')
   git(repository, 'fetch', '--quiet', 'origin')
   const behind = async () => (await client.request('workspace.changes', { id: task.id })).behind
   expect(await behind()).toEqual({
-    ...{ branch: 'main', commits: 4, more: 0 },
+    ...{ branch: 'main', commits: 6, more: 0 },
     titles: [
+      'Add the price page (#18)',
       'ဈေးနှုန်းစာမျက်နှာ ပြင်ဆင်ချက်',
       'fix(lint): the eslint errors (#17)',
       'fix(web): close the ?next= open redirect (#16)',
@@ -585,7 +591,7 @@ test('the Changes say what came to main: along main, a merged pull request by it
   git(other, 'push', '--quiet', 'origin', 'main')
   git(repository, 'fetch', '--quiet', 'origin')
   const many = await behind()
-  expect(many).toMatchObject({ commits: 16, more: 5 })
+  expect(many).toMatchObject({ commits: 18, more: 6 })
   expect(many?.titles).toEqual([
     'Step 12',
     'Step 11',
