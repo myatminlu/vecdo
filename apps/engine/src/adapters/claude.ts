@@ -13,6 +13,7 @@ import {
   rmSync,
   statSync,
 } from 'node:fs'
+import type { IncomingHttpHeaders } from 'node:http'
 import { homedir, tmpdir } from 'node:os'
 import { basename, dirname, join, relative } from 'node:path'
 import { setTimeout as sleep } from 'node:timers/promises'
@@ -44,7 +45,7 @@ import { PICTURES } from '../attachments.ts'
 import type { Guard } from '../guard.ts'
 import { HUB_NAME, toolTitle } from '../hub.ts'
 import { BACKGROUND } from '../instructions.ts'
-import type { KeyApi } from '../key-proxy.ts'
+import { type KeyApi, weightOf } from '../key-proxy.ts'
 import { copyOwn, makeOwnFolder } from '../own-files.ts'
 import { inPowerShell, linkFolder, linkTargetOf, realPath, samePath } from '../platform.ts'
 import type { Json } from '../rpc-process.ts'
@@ -174,6 +175,13 @@ export class ClaudeAdapter implements AgentAdapter {
       )
       // A conversation also counts what it has cost before, so the cost of this run starts from there.
       if (input.key || known) process.send(COST_SO_FAR)
+      // Also when the proxy asks, before it would stop the key: the CLI answers while it runs a tool too.
+      const asking = process
+      input.key?.asks(() => {
+        try {
+          asking.send(COST_SO_FAR)
+        } catch {} // the run has ended
+      })
       // With an id the CLI says what becomes of a message. So it shows early whether it does that, and the run waits while
       // the message is in its queue.
       const text = known ? input.text : input.withoutConversation + input.text
@@ -526,11 +534,33 @@ const PICTURE_TOKENS = 1_600
  */
 const PDF_TOKENS = 100_000
 
-/** How much the context of a request holds: as much as Claude's models take, unless it asks for more. */
+/** How much the context of a request to a model of `SMALL_CONTEXT` holds, unless it asks for more. */
 const CONTEXT_TOKENS = 200_000
 
-/** How much the context holds of a request that asks for the large one, with the beta `context-1m`. */
+/**
+ * How much the context holds of a request that asks for the large one, with the beta `context-1m`, or to a model that
+ * is not among those of `SMALL_CONTEXT`, which may take as much without asking (review round 5, finding 5).
+ */
 const LARGE_CONTEXT_TOKENS = 1_000_000
+
+/** The models that take at most `CONTEXT_TOKENS` unless a request asks for more: Claude 3 and the first ones of 4. */
+const SMALL_CONTEXT = /^claude-(?:3[-.]|(?:opus|sonnet|haiku)-4(?:-[015])?(?:-\d{8})?$)/
+
+/**
+ * What a request with the key of a turn may not ask of the API, which Claude Code never asks with an API key, as it
+ * runs its tools, servers and skills itself (review round 5, finding 3): servers of MCP that the API reaches itself, a
+ * container that runs code, and the betas for those and for the files of the account.
+ */
+const NEVER_FIELDS = ['mcp_servers', 'container']
+const NEVER_BETAS = /^(?:mcp-client|skills|code-execution|files-api)-/
+
+/** The betas that a request asks for, in its headers `anthropic-beta`, each without spaces and in small letters. */
+const betasOf = (headers: IncomingHttpHeaders): string[] =>
+  [headers['anthropic-beta'] ?? []]
+    .flat()
+    .flatMap((value) => value.split(','))
+    .map((name) => name.trim().toLowerCase())
+    .filter(Boolean)
 
 export const ANTHROPIC_API: KeyApi = {
   host: 'api.anthropic.com',
@@ -573,18 +603,32 @@ export const ANTHROPIC_API: KeyApi = {
     if (block.type === 'document') return { entry: 'source', tokens: Math.min(Math.ceil(data.length / 3), PDF_TOKENS) }
     return null
   },
+  refuses(request, headers) {
+    const fields = request && typeof request === 'object' && !Array.isArray(request) ? Object.keys(request) : []
+    const field = fields.find((name) => NEVER_FIELDS.includes(name))
+    if (field !== undefined)
+      return `Vecdo does not let the key of a turn ask the API for ${field}, which Claude Code never asks`
+    const beta = betasOf(headers).find((name) => NEVER_BETAS.test(name))
+    if (beta !== undefined)
+      return `Vecdo does not let the key of a turn use the beta ${beta}, which Claude Code never uses`
+    return null
+  },
   bounds(request, headers) {
-    const { max_tokens: most, tools } = (request && typeof request === 'object' ? request : {}) as Record<
-      string,
-      unknown
-    >
+    const {
+      max_tokens: most,
+      tools,
+      model,
+    } = (request && typeof request === 'object' ? request : {}) as Record<string, unknown>
     // A tool of the API itself, like a search on the web, which may ask the model again, has a type with its version.
     const ofTheApi =
       Array.isArray(tools) && tools.some((tool) => typeof tool?.type === 'string' && tool.type !== 'custom')
-    const betas = [headers['anthropic-beta'] ?? []].flat().join(',')
+    const small = typeof model === 'string' && SMALL_CONTEXT.test(model)
     return {
       output: !ofTheApi && Number.isSafeInteger(most) && (most as number) > 0 ? (most as number) : null,
-      context: /\bcontext-1m\b/.test(betas) ? LARGE_CONTEXT_TOKENS : CONTEXT_TOKENS,
+      context:
+        small && !betasOf(headers).some((name) => name.startsWith('context-1m'))
+          ? CONTEXT_TOKENS
+          : LARGE_CONTEXT_TOKENS,
     }
   },
   error(problem, message) {
@@ -956,12 +1000,19 @@ function reportedTokens(line: string): { tokens: number; final: boolean } | null
   // biome-ignore lint/suspicious/noExplicitAny: the format belongs to the CLI and changes between versions
   const models: any = final ? message.modelUsage : message.response?.response?.session?.model_usage
   if (!models || typeof models !== 'object') return null
+  // By what it weighs for the watch of the key, like what went through it (`weightOf`).
   let total = 0
   for (const used of Object.values(models) as Record<string, unknown>[]) {
-    for (const name of ['inputTokens', 'outputTokens', 'cacheReadInputTokens', 'cacheCreationInputTokens']) {
+    const of = (name: string) => {
       const value = used?.[name]
-      if (Number.isSafeInteger(value) && (value as number) >= 0) total += value as number
+      return Number.isSafeInteger(value) && (value as number) >= 0 ? (value as number) : 0
     }
+    total += weightOf({
+      input: of('inputTokens'),
+      output: of('outputTokens'),
+      cacheRead: of('cacheReadInputTokens'),
+      cacheWrite: of('cacheCreationInputTokens'),
+    })
   }
   return { tokens: total, final }
 }

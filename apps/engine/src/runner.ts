@@ -195,6 +195,7 @@ const turnKey = (grant: TurnGrant, left: number): TurnKey => ({
   ...{ url: grant.url, token: grant.token, file: grant.file },
   left,
   heard: grant.heard,
+  asks: grant.asks,
 })
 
 /** A grant of the proxy, with the file of its key, which `revoke` removes too. */

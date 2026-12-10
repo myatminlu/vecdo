@@ -48,11 +48,16 @@ export interface TurnKey extends KeyAddress {
   /** What may still be spent in US dollars. */
   left: number
   /**
-   * What the CLI says it has used in this run, in tokens, each time it says so; `final` at the end of a round, when it has
-   * counted all its answers. `true`: more went through the proxy with this key than the CLI used, so something else uses
-   * it, and the proxy has ended it.
+   * What the CLI says it has used in this run, by what it weighs (`weightOf` in key-proxy.ts), each time it says so;
+   * `final` at the end of a round, when it has counted all its answers. `true`: more went through the proxy with this key
+   * than the CLI used, so something else uses it, and the proxy has ended it.
    */
   heard(run: number, final?: boolean): boolean
+  /**
+   * How the proxy asks the CLI to say what it used, which the adapter gives on through `heard`: before the proxy stops a
+   * key through which more went than the CLI said, as answers that ended may not be in what it said yet.
+   */
+  asks(ask: () => void): void
 }
 
 export interface TurnInput {

@@ -41,6 +41,12 @@ export interface KeyApi {
    * its context holds, which its input is never more than.
    */
   bounds(request: unknown, headers: IncomingHttpHeaders): Bounds
+  /**
+   * Why a request to the model with the key of a turn does not go on, though it is of a kind that the CLI makes: it asks
+   * for what the CLI never asks, by which the API could run code, or reach servers and files, for the key at a cost
+   * that no answer says (review round 5, finding 3). `null`: it goes on.
+   */
+  refuses(request: unknown, headers: IncomingHttpHeaders): string | null
   /** An error that the CLI understands, in the format of the API. */
   error(problem: Problem, message: string): { status: number; body: unknown }
 }
@@ -73,13 +79,22 @@ export interface Grant {
   token: string
   /** What the answers of the model said they used so far, also those still on the way and those cut off. */
   used(): Usage
-  /** All tokens that went through the key so far, also what the proxy could only estimate. */
+  /**
+   * What the watch holds against the key so far (`KeyWatch`): the requests whose answers ended, broke or were cut off, by
+   * what they weigh (`weightOf`), and as much as those that broke or were cut off could have cost.
+   */
   counted(): number
   /**
-   * What the CLI says it has used in this run, in tokens, each time it says so; `final` at the end of a round, when it has
-   * counted all its answers. `true`: something other than the CLI uses the key, which is ended then (`KeyWatch`).
+   * What the CLI says it has used in this run, by what it weighs (`weightOf`), each time it says so; `final` at the end of
+   * a round, when it has counted all its answers. `true`: something other than the CLI uses the key, which is ended then
+   * (`KeyWatch`).
    */
   heard(run: number, final?: boolean): boolean
+  /**
+   * How the proxy asks the CLI to say what it used, which it says through `heard`: before it stops a key through which
+   * more went than the CLI said, as answers that ended may not be in what the CLI said yet, like while it runs a tool.
+   */
+  asks(ask: () => void): void
   /** Why the proxy refused a request of the turn, when it did: the money it may spend, or someone else using its key. */
   stopped(): 'budget' | 'someone else' | null
   /** From now on the token is refused. A request that is under way ends too. */
@@ -104,6 +119,15 @@ const empty = (): Usage => ({ model: null, input: 0, output: 0, cacheRead: 0, ca
 export const tokensOf = ({ input, output, cacheRead, cacheWrite }: Usage): number =>
   input + output + cacheRead + cacheWrite
 
+/**
+ * What a usage weighs for the watch (`KeyWatch`), in tokens: what was read again from the cache counts a tenth, as it
+ * costs a tenth (review round 5, F3 and N1). Otherwise a large context that the CLI and its agents send again and again
+ * counts ten times what it costs, also in answers that broke on the way and that the CLI asked again, and stops a key
+ * that only the CLI used. What the CLI says it used weighs the same (`Grant.heard`).
+ */
+export const weightOf = ({ input, output, cacheRead, cacheWrite }: Omit<Usage, 'model'>): number =>
+  input + output + cacheWrite + Math.ceil(cacheRead / 10)
+
 /** Small requests of the CLI that it may not count itself. A tenth of what it used counts as well. */
 const SLACK_TOKENS = 100_000
 
@@ -120,6 +144,12 @@ const UNSAID_TOKENS = 2_000_000
  */
 const LAG_MS = 1_000
 
+/**
+ * How long the proxy waits for the CLI to say what it used, when more went through a key than the CLI said: it asks the
+ * CLI first (`Grant.asks`), which answers within moments, also while it runs a tool, before it stops the key.
+ */
+const ASK_MS = 5_000
+
 /** Requests to the model at the same time with one key: the CLI and its agents need far fewer. */
 const AT_ONCE = 16
 
@@ -127,16 +157,18 @@ const AT_ONCE = 16
 const MAX_BODY = 64 * 1024 * 1024
 
 /**
- * Whether something other than the CLI uses the key of a turn, like a command of the agent that found it. Answers that
- * ended a while before the CLI said what it used must be in what it said: when more ended than it said, twice in a row,
- * or once at the end of a round, by more than its small requests explain, someone else used the key (`heard`). And when
- * far more went through, also what is on the way or was cut off, than the CLI could have used without saying it, the
- * proxy stops the key by itself (`unsaid`). As the owner chose on 2026-12-10, the money counts as the CLI says, and this
- * only finds who else uses the key.
+ * Whether something other than the CLI uses the key of a turn, like a command of the agent that found it, by what its
+ * requests weigh (`weightOf`). Answers that ended a while before the CLI said what it used must be in what it said: when
+ * more ended than it said, twice in a row, or once at the end of a round, by more than its small requests explain,
+ * someone else used the key (`heard`). And when far more went through, also what broke or was cut off on the way, than
+ * the CLI could have used without saying it, the proxy stops the key by itself (`unsaid`), after it asked the CLI once
+ * more. A request counts once its answer ended, broke or was cut off: before, the CLI cannot have said it, and at most
+ * `AT_ONCE` are on the way (review round 5, N1). As the owner chose on 2026-12-10, the money counts as the CLI says,
+ * and this only finds who else uses the key.
  */
 export class KeyWatch {
   readonly #ended: (asOf: number) => number
-  readonly #all: () => number
+  readonly #cutOff: () => number
   readonly #now: () => number
   readonly #lagMs: number
   /** What the CLI has said it used in this run. */
@@ -144,24 +176,24 @@ export class KeyWatch {
   #over = 0
 
   /**
-   * `ended`: the tokens of the answers that had ended at a time; `all`: all tokens that went through the key so far,
-   * also those of answers on the way, cut off or only estimated.
+   * `ended`: what the answers that had ended at a time weigh; `cutOff`: what the requests whose answers broke or were cut
+   * off weigh, with as much as they could have cost, which the CLI never says.
    */
   constructor({
     ended,
-    all,
+    cutOff,
     now = Date.now,
     lagMs = LAG_MS,
-  }: { ended: (asOf: number) => number; all: () => number; now?: () => number; lagMs?: number }) {
+  }: { ended: (asOf: number) => number; cutOff: () => number; now?: () => number; lagMs?: number }) {
     this.#ended = ended
-    this.#all = all
+    this.#cutOff = cutOff
     this.#now = now
     this.#lagMs = lagMs
   }
 
   /**
-   * What the CLI says it has used in this run, in tokens. `final`: at the end of a round, when it has counted all of its
-   * answers, so that once is enough. `true`: something else uses the key.
+   * What the CLI says it has used in this run, by what it weighs (`weightOf`). `final`: at the end of a round, when it has
+   * counted all of its answers, so that once is enough. `true`: something else uses the key.
    */
   heard(run: number, final = false): boolean {
     this.#said = Math.max(this.#said, run)
@@ -173,10 +205,12 @@ export class KeyWatch {
 
   /**
    * Whether more went through than the CLI could have used without saying it yet, also before it says anything, with
-   * `more` that is about to go.
+   * `more` that is about to go: the answers that ended a while before, like for `heard`, and all that broke or was cut
+   * off.
    */
   unsaid(more = 0): boolean {
-    return this.#all() + more - this.#said > Math.max(UNSAID_TOKENS, this.#said / 4)
+    const through = this.#ended(this.#now() - this.#lagMs) + this.#cutOff()
+    return through + more - this.#said > Math.max(UNSAID_TOKENS, this.#said / 4)
   }
 }
 
@@ -191,12 +225,15 @@ interface Flight {
 }
 
 interface Granted extends GrantOptions {
+  /** The key of the turn. */
+  token: string
   /** What the answers that ended used: what the CLI counts. */
   ended: Usage
-  /** The tokens of the answers that ended so far, by when: for `KeyWatch`. */
+  /** What the answers that ended so far weigh (`weightOf`), by when: for `KeyWatch`. */
   endedAt: { at: number; tokens: number }[]
-  /** What answers that were cut off said they used, and the estimates of those that said nothing. */
+  /** What answers that broke or were cut off said they used. */
   cut: Usage
+  /** As much more as those could have cost, by what it weighs: for `KeyWatch`. */
   guessed: number
   flights: Set<Flight>
   ends: Set<() => void>
@@ -206,6 +243,10 @@ interface Granted extends GrantOptions {
   stopped: 'budget' | 'someone else' | null
   /** Connections of its own to the API, which no other request uses. */
   agent: http.Agent
+  /** How the CLI is asked to say what it used (`Grant.asks`). */
+  ask: (() => void) | null
+  /** What waits for the CLI to say what it used, after it was asked. */
+  waiting: (() => void)[]
 }
 
 /** How the key of a turn starts, so that the proxy knows it from a key of the user's own, which it does not touch. */
@@ -236,6 +277,8 @@ export interface KeyProxyOptions {
   upstream?: (api: KeyApi) => URL
   /** Only for tests: how long the CLI may take to count an answer (`KeyWatch`). */
   watchLagMs?: number
+  /** Only for tests: how long the proxy waits for the CLI to say what it used, when it asked (`ASK_MS`). */
+  watchAskMs?: number
 }
 
 /**
@@ -250,10 +293,12 @@ export class KeyProxy {
   readonly #servers = new Map<KeyApi, { server: http.Server; port: Promise<number> }>()
   readonly #upstream: KeyProxyOptions['upstream']
   readonly #lagMs: number
+  readonly #askMs: number
 
   constructor(options: KeyProxyOptions = {}) {
     this.#upstream = options.upstream
     this.#lagMs = options.watchLagMs ?? LAG_MS
+    this.#askMs = options.watchAskMs ?? ASK_MS
   }
 
   /** A key for one turn: until `revoke`, its requests reach `api` with `key`. */
@@ -264,11 +309,12 @@ export class KeyProxy {
     const agent = secure ? new https.Agent({ keepAlive: true }) : new http.Agent({ keepAlive: true })
     const granted: Granted = {
       ...options,
+      token,
       ...{ ended: empty(), endedAt: [], cut: empty(), guessed: 0, flights: new Set(), ends: new Set() },
-      ...{ asking: 0, stopped: null, agent },
+      ...{ asking: 0, stopped: null, agent, ask: null, waiting: [] },
       watch: new KeyWatch({
         ended: (asOf) => granted.endedAt.findLast(({ at }) => at <= asOf)?.tokens ?? 0,
-        all: () => allTokens(granted),
+        cutOff: () => cutOffTokens(granted),
         lagMs: this.#lagMs,
       }),
     }
@@ -278,12 +324,18 @@ export class KeyProxy {
       url: `http://127.0.0.1:${port}`,
       token,
       used: () => usedBy(granted),
-      counted: () => allTokens(granted),
+      counted: () => weightOf(granted.ended) + cutOffTokens(granted),
       heard: (run, final) => {
-        if (!granted.watch.heard(run, final)) return false
-        granted.stopped = 'someone else'
-        revoke()
-        return true
+        const someoneElse = granted.watch.heard(run, final)
+        if (someoneElse) {
+          granted.stopped = 'someone else'
+          revoke()
+        }
+        for (const wake of granted.waiting.splice(0)) wake()
+        return someoneElse
+      },
+      asks: (ask) => {
+        granted.ask = ask
       },
       stopped: () => granted.stopped,
       revoke,
@@ -349,7 +401,7 @@ export class KeyProxy {
     }
     const granted = this.#grants.get(token)
     if (!granted || granted.api !== api) {
-      answer(response, api.error('key', 'Vecdo does not know this key of a turn, or its turn has ended'))
+      answer(response, api.error('key', UNKNOWN_KEY))
       return
     }
     const path = target.split('?')[0] ?? '/'
@@ -363,45 +415,86 @@ export class KeyProxy {
       this.#pass(request, response, api, granted, null)
       return
     }
-    if (!this.#admits(token, granted, response)) return
-    // Its body first, so that what it costs counts from the start, also when its answer never comes.
+    if (!this.#admits(granted, response)) return
     granted.asking += 1
-    bodyOf(request)
-      .then(
-        (body) => {
-          const asked = askedOf(body, request.headers, api)
-          if (this.#grants.get(token) !== granted) {
-            granted.asking -= 1
-            answer(response, api.error('key', 'Vecdo does not know this key of a turn, or its turn has ended'))
-          } else if (asked === 'packed') {
-            granted.asking -= 1
-            const message = `Vecdo reads a request to the model before it sends it on, and takes it only as it is, not packed as ${request.headers['content-encoding']}`
-            answer(response, api.error('refused', message))
-          } else if (granted.watch.unsaid(asked.estimate)) {
-            granted.asking -= 1
-            this.#someoneElse(token, granted, response)
-          } else this.#pass(request, response, api, granted, { ...asked, usage: empty() }, body)
-        },
-        (error: Error & { tooBig?: boolean }) => {
-          granted.asking -= 1
-          if (error.tooBig) answer(response, api.error('too big', 'Vecdo takes requests to the model up to 64 MB'))
-          else response.destroy()
-        },
-      )
-      // Never an error that stops the engine, whatever a request holds.
-      .catch((error) => {
-        console.error('A request to the model could not be sent on', error)
-        response.destroy()
+    // Never an error that stops the engine, whatever a request holds.
+    this.#toModel(granted, request, response).catch((error) => {
+      console.error('A request to the model could not be sent on', error)
+      response.destroy()
+    })
+  }
+
+  /**
+   * A request to the model with the key of a turn that `#admits` let in. Its body first, so that what it may cost is
+   * known before it goes, and it goes only while the CLI could have used all that went through (`#goesOn`). Its place
+   * among those at once (`asking`) comes back when its answer ends, or here when it does not go.
+   */
+  async #toModel(granted: Granted, request: IncomingMessage, response: ServerResponse): Promise<void> {
+    const { api, token } = granted
+    let sent = false
+    try {
+      const body = await bodyOf(request).catch((error: Error & { tooBig?: boolean }) => {
+        if (error.tooBig) answer(response, api.error('too big', 'Vecdo takes requests to the model up to 64 MB'))
+        else response.destroy()
+        return null
       })
+      if (body === null) return
+      const asked = askedOf(body, request.headers, api)
+      if (typeof asked === 'string') {
+        answer(response, api.error('refused', asked))
+        return
+      }
+      const goesOn = this.#grants.get(token) === granted && (await this.#goesOn(granted, asked.estimate))
+      if (this.#grants.get(token) !== granted) {
+        // Ended meanwhile: with the turn, or because someone else used the key.
+        if (granted.stopped === 'someone else') answer(response, api.error('someone else', SOMEONE_ELSE))
+        else answer(response, api.error('key', UNKNOWN_KEY))
+      } else if (!goesOn) this.#someoneElse(token, granted, response)
+      else {
+        this.#pass(request, response, api, granted, { ...asked, usage: empty() }, asked.body)
+        sent = true
+      }
+    } finally {
+      if (!sent) granted.asking -= 1
+    }
+  }
+
+  /**
+   * Whether the key of a turn goes on although more went through it than the CLI said (`KeyWatch.unsaid`), with `more`
+   * that is about to go. The CLI is asked to say what it used first, and the watch decides again when it did, or after
+   * `ASK_MS`: answers that ended may not be in what it said yet, like while it runs a tool, or when large ones ended
+   * together (review round 5). Without a way to ask, like for the check of an account, at once.
+   */
+  async #goesOn(granted: Granted, more = 0): Promise<boolean> {
+    if (!granted.watch.unsaid(more)) return true
+    const { ask } = granted
+    if (!ask) return false
+    await new Promise<void>((resolve) => {
+      const timer = setTimeout(wake, this.#askMs)
+      function wake() {
+        clearTimeout(timer)
+        // Also when the CLI did not say it in time, so that the next time it is asked again.
+        const at = granted.waiting.indexOf(wake)
+        if (at !== -1) granted.waiting.splice(at, 1)
+        resolve()
+      }
+      // Once for all that wait at the same time.
+      if (granted.waiting.push(wake) === 1) ask()
+    })
+    return !granted.watch.unsaid(more)
+  }
+
+  /** After an answer ended, broke or was cut off: the key goes on (`#goesOn`), or is stopped. */
+  async #watchAfter(granted: Granted): Promise<void> {
+    if (this.#grants.get(granted.token) !== granted) return
+    if ((await this.#goesOn(granted)) || this.#grants.get(granted.token) !== granted) return
+    granted.stopped = 'someone else'
+    this.#end(granted.token)
   }
 
   /** Whether a request to the model with the key of a turn may go, or why not, which it answers itself. */
-  #admits(token: string, granted: Granted, response: ServerResponse): boolean {
+  #admits(granted: Granted, response: ServerResponse): boolean {
     const { api } = granted
-    if (granted.watch.unsaid()) {
-      this.#someoneElse(token, granted, response)
-      return false
-    }
     if (!(granted.left() > 0)) {
       granted.stopped = 'budget'
       answer(
@@ -442,8 +535,10 @@ export class KeyProxy {
     for (const [name, value] of Object.entries(request.headers)) {
       if (value !== undefined && !dropped.has(name)) headers[name] = value
     }
-    // Where its body ends, as it came: without it a body could run into the next request on the same connection.
-    if (/\bchunked\b/i.test(String(request.headers['transfer-encoding'] ?? '')))
+    // Where its body ends: by the length of the body that the proxy read and sends itself, or as it came, without which a
+    // body could run into the next request on the same connection.
+    if (body) headers['content-length'] = String(body.length)
+    else if (/\bchunked\b/i.test(String(request.headers['transfer-encoding'] ?? '')))
       headers['transfer-encoding'] = 'chunked'
     headers.host = api.host
     if (granted) Object.assign(headers, api.auth(granted.key))
@@ -469,6 +564,8 @@ export class KeyProxy {
     if (counting && flight) counting.flights.add(flight)
     let counter: Counter | null = null
     let status: number | null = null
+    /** Whether anything of its answer came from the API. */
+    let came = false
     let done = false
     const finish = async (how: 'ended' | 'cut' | 'broken') => {
       if (done) return
@@ -479,21 +576,27 @@ export class KeyProxy {
       const read = counter ? await counter.end(how !== 'ended') : null
       counting.flights.delete(flight)
       const said = tokensOf(flight.usage) > 0
-      if (read?.ended === 'error' || (status !== null && status !== 200) || (status === null && how === 'broken')) {
-        // The API ended it with an error, or did not answer it at all: it costs nothing.
+      // The API ended it with an error: it costs nothing.
+      if (read?.ended === 'error' || (status !== null && status !== 200)) return
+      if (how === 'broken' && !came) {
+        // The API or the network broke it before anything of its answer came: it costs nothing, or the CLI asks again,
+        // which counts. No command can have a hand in it, as one can only hold up an answer that comes, by not reading
+        // it (review round 5, F3).
         return
       }
-      // It reached its end, also when the CLI closed the connection as soon as it read the end, as Claude Code does.
       if (read?.ended === 'end' && !read.unreadable) {
+        // It reached its end, also when the CLI closed the connection as soon as it read the end, as Claude Code does.
         add(counting.ended, flight.usage)
-        counting.endedAt.push({ at: Date.now(), tokens: tokensOf(counting.ended) })
+        counting.endedAt.push({ at: Date.now(), tokens: weightOf(counting.ended) })
         counting.onUsage?.({ ...flight.usage })
-        return
+      } else {
+        // Cut off by the CLI, broke on the way, or with an answer that cannot be read: what it said it used, and as much
+        // more as it could have cost (`mostOf`).
+        if (said) add(counting.cut, flight.usage)
+        counting.guessed += Math.max(0, mostOf(flight) - weightOf(flight.usage))
       }
-      // Cut off by the CLI or on the way, or with an answer that cannot be read: what it said it used, and as much more as
-      // it could have cost (`mostOf`).
-      if (said) add(counting.cut, flight.usage)
-      counting.guessed += Math.max(0, mostOf(flight) - tokensOf(flight.usage))
+      // When the CLI could have counted it: whether all that went through is still what the CLI could have used.
+      setTimeout(() => void this.#watchAfter(counting), this.#lagMs + 1).unref()
     }
     outgoing.on('response', (incoming) => {
       status = incoming.statusCode ?? 502
@@ -505,7 +608,10 @@ export class KeyProxy {
       response.writeHead(status, back)
       response.flushHeaders()
       counter = flight && status === 200 ? new Counter(api, incoming.headers, flight.usage) : null
-      incoming.on('data', (chunk: Buffer) => counter?.write(chunk))
+      incoming.on('data', (chunk: Buffer) => {
+        came = true
+        counter?.write(chunk)
+      })
       incoming.on('end', () => void finish('ended'))
       incoming.on('close', () => {
         if (incoming.complete) return
@@ -534,6 +640,9 @@ export class KeyProxy {
 export const SOMEONE_ELSE =
   'Vecdo stopped the key of this turn: more went through it than the agent used, so something else in the task used it, like a command of the agent'
 
+/** What the CLI hears with a key of a turn that the proxy does not know, or no longer. */
+const UNKNOWN_KEY = 'Vecdo does not know this key of a turn, or its turn has ended'
+
 /** What the answers of a grant said they used: those that ended, were cut off, and are on the way. */
 function usedBy({ ended, cut, flights }: Granted): Usage {
   const sum = { ...ended }
@@ -543,13 +652,11 @@ function usedBy({ ended, cut, flights }: Granted): Usage {
 }
 
 /**
- * All tokens that went through a grant, with the estimates of the requests whose answers said nothing yet, and what those
- * that did not reach their end count at least.
+ * What the requests of a grant whose answers broke or were cut off weigh (`weightOf`), with as much more as they could
+ * have cost: what the CLI never says.
  */
-function allTokens(granted: Granted): number {
-  let estimates = granted.guessed
-  for (const { usage, estimate } of granted.flights) if (tokensOf(usage) === 0) estimates += estimate
-  return tokensOf(usedBy(granted)) + estimates
+function cutOffTokens({ cut, guessed }: Granted): number {
+  return weightOf(cut) + guessed
 }
 
 /** The whole body of a request, at most `MAX_BODY`. */
@@ -577,29 +684,43 @@ function bodyOf(request: IncomingMessage): Promise<Buffer> {
 
 /**
  * What the proxy knows of a request to the model before it sends it on: what its input is estimated at
- * (`estimateTokens`), and the most that it may cost besides (`KeyApi.bounds`). Text that is not JSON counts by its
- * bytes. `packed`: it came packed, like with gzip, which the proxy does not take (review round 4, F4): Node unpacks only
- * the first of several streams one after another, also of gzip after a few zeros, so the estimate could be far less
- * than what the API counts. The CLI never packs one. This never throws, so that no request can stop the engine or keep
- * its place among those at once (F5).
+ * (`estimateTokens`), the most that it may cost besides (`KeyApi.bounds`), and the body that goes on. Text that is not
+ * JSON counts by its bytes and goes on as it came, which the API refuses without cost. JSON goes on as the proxy read
+ * it, written again: an object with a name twice, like two `max_tokens`, could mean one thing here and another to the
+ * API (review round 5, finding 6). Or why it does not go on, for what the CLI never sends: a request packed, like with
+ * gzip (review round 4, F4: Node unpacks only the first of several streams one after another, also of gzip after a few
+ * zeros, so the estimate could be far less than what the API counts), what the API may not run for a key of a turn
+ * (`KeyApi.refuses`), or JSON nested too deep to be written again. This never throws, so that no request can stop the
+ * engine or keep its place among those at once (F5).
  */
 function askedOf(
   body: Buffer,
   headers: IncomingHttpHeaders,
   api: KeyApi,
-): Pick<Flight, 'estimate' | 'bounds'> | 'packed' {
-  if (listed(String(headers['content-encoding'] ?? '')).some((coding) => coding !== 'identity')) return 'packed'
+): (Pick<Flight, 'estimate' | 'bounds'> & { body: Buffer }) | string {
+  const packing = listed(String(headers['content-encoding'] ?? '')).find((coding) => coding !== 'identity')
+  if (packing !== undefined) {
+    return `Vecdo reads a request to the model before it sends it on, and takes it only as it is, not packed as ${packing}`
+  }
   let json: unknown = null
   try {
     json = JSON.parse(body.toString('utf8'))
   } catch {
-    // Counts by its bytes, which the API refuses without cost.
+    // Counts by its bytes.
+  }
+  let sent = body
+  try {
+    if (json !== null) sent = Buffer.from(JSON.stringify(json))
+  } catch {
+    return 'Vecdo reads a request to the model before it sends it on, and this one is nested too deep to be read'
   }
   try {
+    const refused = api.refuses(json, headers)
+    if (refused !== null) return refused
     const estimate = json !== null && typeof json === 'object' ? estimateTokens(json, api) : Math.ceil(body.length / 3)
-    return { estimate, bounds: api.bounds(json, headers) }
+    return { estimate, bounds: api.bounds(json, headers), body: sent }
   } catch {
-    return { estimate: Math.ceil(body.length / 3), bounds: { output: null, context: MOST_CONTEXT } }
+    return { estimate: Math.ceil(body.length / 3), bounds: { output: null, context: MOST_CONTEXT }, body: sent }
   }
 }
 
@@ -607,38 +728,39 @@ function askedOf(
 const MOST_CONTEXT = 1_000_000
 
 /**
- * The most that a request to the model whose answer did not reach its end could have cost, in tokens, also when it was
- * cut off on the way (review round 4, F3). Once the start of its answer said what went in: that, and as much as it may
- * answer, unless the API does more for it. Before that: as much as its context holds, or its estimate, as its input
- * could have been far more than its body, like a PDF named by its address, and the API may count what it did before
- * the connection was closed. The CLI rarely gives up on an answer, like when the user stops a turn.
+ * The most that a request to the model whose answer did not reach its end could have cost, by what it weighs
+ * (`weightOf`), also when it was cut off on the way (review round 4, F3). Once the start of its answer said what went
+ * in: that, and as much as it may answer, unless the API does more for it. Before that: as much as its context holds,
+ * or its estimate, as its input could have been far more than its body, and the API may count what it did before the
+ * connection was closed. The CLI rarely gives up on an answer, like when the user stops a turn.
  */
 function mostOf({ estimate, bounds, usage }: Flight): number {
   const input = usage.input + usage.cacheRead + usage.cacheWrite
-  if (input > 0 && bounds.output !== null) return input + bounds.output
+  if (input > 0 && bounds.output !== null) return weightOf({ ...usage, output: 0 }) + bounds.output
   return Math.max(bounds.context, estimate)
 }
 
 /**
  * What the input of a request to the model is estimated at, in tokens, before its answer says: a token for about every
  * three letters of its text and of its names, and what `api.countsAs` says for a part that the API does not count by
- * its letters, like a picture or a PDF given as data. Walked without calling itself, so that no depth of nesting stops
- * the engine (review round 4, F5).
+ * its letters, like a picture or a PDF given as data, but in the input of a tool, which is only text to the API (review
+ * round 5, finding 4). Walked without calling itself, so that no depth of nesting stops the engine (review round 4, F5).
  */
 export function estimateTokens(json: unknown, api: Pick<KeyApi, 'countsAs'>): number {
   let tokens = 0
-  const next: [unknown, string | null][] = [[json, null]]
+  // Each value with the name that it has in its object, and whether it is in the input of a tool.
+  const next: [unknown, string | null, boolean][] = [[json, null, false]]
   for (let item = next.pop(); item; item = next.pop()) {
-    const [value, parent] = item
+    const [value, parent, input] = item
     if (typeof value === 'string') tokens += Math.ceil(value.length / 3)
-    else if (Array.isArray(value)) for (const one of value) next.push([one, parent])
+    else if (Array.isArray(value)) for (const one of value) next.push([one, parent, input])
     else if (value && typeof value === 'object') {
-      const part = api.countsAs(value as Record<string, unknown>, parent)
+      const part = input ? null : api.countsAs(value as Record<string, unknown>, parent)
       tokens += part?.tokens ?? 0
       for (const [name, one] of Object.entries(value)) {
         if (name === part?.entry) continue
         tokens += Math.ceil(name.length / 3)
-        next.push([one, name])
+        next.push([one, name, input || name === 'input'])
       }
     } else if (value !== undefined) tokens += Math.ceil(String(value).length / 3)
   }
