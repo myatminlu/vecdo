@@ -104,6 +104,23 @@ test('the engine starts no program by its name, only by a whole path', () => {
     const tokens = lex(code).tokens
     const where = (token: Token) => `${name}:${code.slice(0, token.at).split('\n').length}`
     const starters = new Set<string>()
+    // That this test reads the file right: a text in quotes or a regular expression never goes over lines, else a `/`
+    // read wrongly, as a division or as the start of a regular expression, made it skip code that may start programs.
+    for (const token of tokens) {
+      const quoted = token.kind === 'text' && `'"`.includes(code[token.at] ?? '')
+      if ((quoted || token.kind === 'regex') && /(^|[^\\])\n/.test(token.value)) {
+        problems.push(`${where(token)}: this test reads the file wrongly from here, so write this line more plainly`)
+      }
+    }
+    // No option `shell` of Node, like `spawn(file, args, { shell: true })`, which runs a line in a shell that finds the
+    // programs in it by name, wherever the options are made: as a key or a short one, `{ cwd, shell }`, or set later.
+    tokens.forEach((token, at) => {
+      if (token.kind !== 'name' || token.value !== 'shell') return
+      const [before, after] = [tokens[at - 1]?.value ?? '', tokens[at + 1]?.value ?? '']
+      const key = enclosing(tokens, at) === '{' && ['{', ','].includes(before) && [':', ',', '}'].includes(after)
+      const set = before === '.' && after === '=' && tokens[at + 2]?.value !== '='
+      if (key || set) problems.push(`${where(token)}: the option shell of Node runs a line that finds programs by name`)
+    })
     // What a file imports from Node and node-pty to start programs, under the names it gives them.
     for (let at = 0; at < tokens.length; at++) {
       if (tokens[at]?.value !== 'import' || tokens[at + 1]?.value !== '{') continue
@@ -217,18 +234,22 @@ interface Token {
 const BEFORE_REGEX = new Set(['return', 'typeof', 'case', 'do', 'else', 'in', 'of', 'new', 'delete', 'void', 'throw'])
 
 /**
- * The tokens of TypeScript, as far as this test needs them: names, texts, marks, without comments, and the expressions
- * of a template skipped. `inside`: from just after the `${` of a template, up to the `}` that closes it.
+ * The tokens of TypeScript, as far as this test needs them: names, texts, marks, without comments. A template is one
+ * token, followed by the tokens of its expressions, so that a start in one is seen too. `inside`: from just after the
+ * `${` of a template, up to the `}` that closes it.
  */
 function lex(code: string, from = 0, inside = false): { tokens: Token[]; end: number } {
   const tokens: Token[] = []
+  /** The last token of this level, not of the expressions of a template: whether a `/` after it divides. */
+  let last: Token | undefined
   let depth = 0
   let at = from
   while (at < code.length) {
     const char = code[at] as string
     const start = at
     const push = (kind: Token['kind'], end: number, value = code.slice(start, end)) => {
-      tokens.push({ kind, value, at: start, end })
+      last = { kind, value, at: start, end }
+      tokens.push(last)
       at = end
     }
     if (/\s/.test(char)) at++
@@ -241,14 +262,18 @@ function lex(code: string, from = 0, inside = false): { tokens: Token[]; end: nu
     } else if (char === '`') {
       let end = at + 1
       let plain = true
+      const expressions: Token[] = []
       while (end < code.length && code[end] !== '`') {
         if (code[end] === '\\') end += 2
         else if (code.startsWith('${', end)) {
           plain = false
-          end = lex(code, end + 2, true).end
+          const expression = lex(code, end + 2, true)
+          expressions.push(...expression.tokens)
+          end = expression.end
         } else end++
       }
       push(plain ? 'text' : 'template', end + 1, code.slice(at + 1, end))
+      tokens.push(...expressions)
     } else if (/[A-Za-z_$#]/.test(char)) {
       let end = at + 1
       while (/[\w$]/.test(code[end] ?? '')) end++
@@ -257,7 +282,7 @@ function lex(code: string, from = 0, inside = false): { tokens: Token[]; end: nu
       let end = at + 1
       while (/[\w.]/.test(code[end] ?? '')) end++
       push('number', end)
-    } else if (char === '/' && regexMayStart(tokens.at(-1))) {
+    } else if (char === '/' && regexMayStart(last)) {
       let end = at + 1
       for (let inClass = false; end < code.length && (inClass || code[end] !== '/'); end++) {
         if (code[end] === '\\') end++
@@ -294,6 +319,18 @@ function firstArgument(tokens: Token[], from: number): Token[] {
     else if (value === ',' && depth === 0) break
   }
   return tokens.slice(from, end)
+}
+
+/** The bracket that the token at `at` is directly in, `(`, `[` or `{`, or '' when it is in none. */
+function enclosing(tokens: Token[], at: number): string {
+  let depth = 0
+  for (let back = at - 1; back >= 0; back--) {
+    const { kind, value } = tokens[back] as Token
+    if (kind !== 'mark') continue
+    if (')]}'.includes(value)) depth++
+    else if ('([{'.includes(value) && depth-- === 0) return value
+  }
+  return ''
 }
 
 /**
