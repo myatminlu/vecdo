@@ -11,7 +11,7 @@ import { bridge } from '../engine.ts'
 import { Confirm } from '../parts/Confirm.tsx'
 import { Icon } from '../parts/parts.tsx'
 import { ViewTab } from '../parts/ViewTab.tsx'
-import type { EngineState } from '../state/engine-state.ts'
+import { type EngineState, useBrowsed } from '../state/engine-state.ts'
 import { ArtifactView } from '../task/ArtifactView.tsx'
 import type { CheckStep } from '../task/transcript.ts'
 import { BrowserTool } from './BrowserTool.tsx'
@@ -23,7 +23,7 @@ import { NewTabTool } from './NewTabTool.tsx'
 import { closePage, showPage, type TaskPages } from './pages.ts'
 import { TerminalTool } from './TerminalTool.tsx'
 import styles from './ToolPanel.module.css'
-import { closeTool, type PanelState, shortcutLabel, showTool, type Tool } from './tools.ts'
+import { closeTool, type PanelState, shortcutLabel, showTool, type Tool, withBrowsed } from './tools.ts'
 import { clashText, updateWords } from './update.ts'
 
 /** How often the changes of a task are read again while the panel shows them. */
@@ -180,8 +180,13 @@ export function ToolPanel({
     if (tool === 'tasks') return `Tasks ${tasks?.count ?? ''}`.trim()
     return { files: 'Files', terminal: 'Terminal', browser: 'Browser', new: 'New tab' }[tool]
   }
+  /** Whether an agent used the browser of this task while the user did not see it: its tab has a quiet dot. */
+  const browsed = useBrowsed(state, workspaceId)
   // Tasks only in a main chat; in another task the panel shows the tool before it instead.
-  const tools = panel.tools.filter((tool) => tool !== 'tasks' || tasks)
+  const tools = withBrowsed(
+    panel.tools.filter((tool) => tool !== 'tasks' || tasks),
+    browsed,
+  )
   const shownTool = panel.shown === 'tasks' && !tasks ? (tools[0] ?? 'new') : panel.shown
   /** A page shown instead of the tool. */
   const page = pages.list.find(({ name }) => name === pages.shown) ?? null
@@ -195,10 +200,11 @@ export function ToolPanel({
   const close = (tool: Tool) => {
     // The shell of the task ends with its tab; another tool or task only hides it.
     if (tool === 'terminal') state.closeTerminal(workspaceId)
-    // So does the page of its browser.
+    // So does the page of its browser, and what the agent did in it.
     if (tool === 'browser') {
       bridge?.browser.close(workspaceId)
       forgetAddress(workspaceId)
+      state.browsed.forget(workspaceId)
     }
     onPanel(closeTool(panel, tool))
   }
@@ -213,6 +219,7 @@ export function ToolPanel({
               icon={ICONS[tool]}
               name={nameOf(tool)}
               selected={!page && tool === shownTool}
+              dot={tool === 'browser' && browsed ? 'The agent used the browser' : undefined}
               shortcut={tool === 'new' || tool === 'tasks' ? undefined : shortcutLabel(tool, true)}
               onSelect={() => show(tool)}
               onClose={() => close(tool)}

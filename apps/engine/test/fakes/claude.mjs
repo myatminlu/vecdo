@@ -411,6 +411,23 @@ for await (const line of createInterface({ input: process.stdin })) {
     )
     text(hub ? await callHub(hub.url, headers, 'show_file', { path, title }) : 'no hub')
     end('ok')
+  } else if (request.startsWith('hubtools ')) {
+    // "hubtools [[name, arguments], …]": calls tools of the hub one after another, like an agent that checks its work in
+    // the browser of the task, and says what each answered.
+    const calls = JSON.parse(request.slice(9))
+    const config = JSON.parse(option('--mcp-config') ?? '{"mcpServers":{}}')
+    const hub = config.mcpServers.vecdo
+    const headers = Object.fromEntries(
+      Object.entries(hub?.headers ?? {}).map(([key, value]) => [
+        key,
+        value.replace(/\$\{(\w+)\}/g, (_, v) => process.env[v] ?? ''),
+      ]),
+    )
+    const said = []
+    for (const [name, input] of calls)
+      said.push(`${name}: ${hub ? await callHub(hub.url, headers, name, input) : 'no hub'}`)
+    text(said.join('\n\n'))
+    end('ok')
   } else if (request.startsWith('show ')) {
     // "show <file>": shows the HTML page in the file with show_artifact of the hub, like an agent that draws a screen.
     const html = readFileSync(request.slice(5).trim(), 'utf8')

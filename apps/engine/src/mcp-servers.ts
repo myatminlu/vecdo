@@ -805,10 +805,10 @@ export class McpServers {
       // its own, where it starts, and in those the user gave it.
       const folder = this.folderOf(server.id)
       mkdirSync(folder, { recursive: true, mode: 0o700 })
-      const [command = '', ...args] = this.#options.guard(withoutBrowserSandbox(server.command), [
-        folder,
-        ...server.folders,
-      ])
+      const [command = '', ...args] = this.#options.guard(
+        withOwnBrowserProfile(withoutBrowserSandbox(server.command)),
+        [folder, ...server.folders],
+      )
       const own = server.env.length > 0 ? await this.#options.secrets.readText(secretOf(server.id, 'env')) : null
       const env = Object.fromEntries(
         Object.entries(cleanEnv({ ...BROWSER_ENV, ...(own ? JSON.parse(own) : {}) })).filter(
@@ -1008,4 +1008,24 @@ export function withoutBrowserSandbox(command: string[]): string[] {
   if (!command.some((part) => part.includes('chrome-devtools-mcp'))) return command
   if (command.some((part) => part.includes('--no-sandbox'))) return command
   return [...command, '--chromeArg=--no-sandbox']
+}
+
+/**
+ * The flags of chrome-devtools-mcp that say which Chrome it uses: a profile of the user's choice, a Chrome that runs
+ * already, a file with its settings, or `--isolated` itself. With one of them, the user chose, and it stays as it is.
+ */
+const CHOSEN_CHROME =
+  /^(--isolated|--no-isolated|--user-?data-?dir|--browser-?url|-u|--ws-?endpoint|-w|--auto-?connect|--config)(=|$)/i
+
+/**
+ * chrome-devtools-mcp keeps one profile of Chrome for every copy of it on this computer, and a second one that starts
+ * fails at once with "The browser is already running for …/chrome-devtools-mcp/chrome-profile", like beside the agents
+ * of another app. The one that the hub starts gets a profile of its own with `--isolated`, made for it and removed when
+ * its Chrome ends, unless the user chose which Chrome it uses.
+ */
+export function withOwnBrowserProfile(command: string[]): string[] {
+  const at = command.findIndex((part) => part.includes('chrome-devtools-mcp'))
+  if (at === -1) return command
+  if (command.slice(at + 1).some((part) => CHOSEN_CHROME.test(part))) return command
+  return [...command, '--isolated']
 }

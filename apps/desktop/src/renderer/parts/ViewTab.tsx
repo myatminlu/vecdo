@@ -1,5 +1,5 @@
 import iconClose from '../assets/icon-close-12.svg'
-import { Icon } from './parts.tsx'
+import { Dot, Icon } from './parts.tsx'
 import styles from './ViewTab.module.css'
 
 /**
@@ -13,6 +13,7 @@ export function ViewTab({
   title,
   shortcut,
   arriving = false,
+  dot,
   onSelect,
   onClose,
 }: {
@@ -24,6 +25,11 @@ export function ViewTab({
   shortcut?: string
   /** It was just opened, like a page beside the chat, and slides in from the side. */
   arriving?: boolean
+  /**
+   * A quiet dot after its name, for something new in it, like what an agent did in the browser. Its words are for screen
+   * readers.
+   */
+  dot?: string
   onSelect: () => void
   onClose?: () => void
 }) {
@@ -41,6 +47,7 @@ export function ViewTab({
       >
         <Icon src={icon} size={14} />
         <span className={styles.name}>{name}</span>
+        {dot && <Dot colour="var(--status-running)" label={dot} />}
       </button>
       {selected && onClose && (
         <button type="button" className={styles.close} aria-label={`Close ${name}`} onClick={onClose}>

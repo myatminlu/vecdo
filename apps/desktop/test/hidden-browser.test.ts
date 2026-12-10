@@ -1,0 +1,119 @@
+import type { BrowserCommand } from '@vecdo/protocol'
+import { expect, test, vi } from 'vitest'
+import { Browsed } from '../src/renderer/panel/browsed.ts'
+import { withBrowsed } from '../src/renderer/panel/tools.ts'
+import { hiddenSize, pictureWithTries, UNSHOWN_SIZE, withinTime } from '../src/shared/browser.ts'
+
+// The browser of a task while the panel does not show it, as in the task of the owner on 2026-12-10: the agent opened the
+// app on localhost while the user looked at the chat, and every picture of it failed. In Electron 45 such a page has no
+// size at all, 0 by 0, so its pictures are empty; the DevTools protocol's own screenshot waits for ever for a page that
+// is not on the screen. scripts/browser-test.mjs checks the same in Electron itself.
+
+test('a hidden page that an agent uses gets the size of a laptop screen until the panel gives it one', () => {
+  expect(UNSHOWN_SIZE).toEqual({ width: 1280, height: 800 })
+  expect(hiddenSize({ driven: true, visible: false, sized: false })).toEqual(UNSHOWN_SIZE)
+  // Shown in the panel, it has the size of the panel; once shown, it keeps that size while hidden.
+  expect(hiddenSize({ driven: true, visible: true, sized: false })).toBeNull()
+  expect(hiddenSize({ driven: true, visible: false, sized: true })).toBeNull()
+  // A page only of the user is left as it is.
+  expect(hiddenSize({ driven: false, visible: false, sized: false })).toBeNull()
+})
+
+/** A picture as Electron gives it: empty or not. */
+const image = (empty: boolean) => ({ isEmpty: () => empty, empty })
+const QUICK = { pause: 1, wait: 50 }
+
+test('a picture is taken again when Chromium refuses the first one, or gives an empty one', async () => {
+  const answers = [new Error('UnknownVizError'), image(true), image(false)]
+  const take = vi.fn(async () => {
+    const answer = answers.shift()
+    if (answer instanceof Error) throw answer
+    return answer ?? image(false)
+  })
+  const picture = await pictureWithTries(take, { tries: 10, ...QUICK })
+  expect(picture?.empty).toBe(false)
+  expect(take).toHaveBeenCalledTimes(3)
+})
+
+test('a try that never answers does not hold the picture up: the next one is taken', async () => {
+  let calls = 0
+  const take = () => {
+    calls++
+    return calls === 1 ? new Promise<ReturnType<typeof image>>(() => {}) : Promise.resolve(image(false))
+  }
+  expect((await pictureWithTries(take, { tries: 3, ...QUICK }))?.empty).toBe(false)
+  expect(calls).toBe(2)
+})
+
+test('after some failed tries the page is made to draw again, once, and then its picture comes', async () => {
+  let drawn = false
+  const nudge = vi.fn(async () => {
+    drawn = true
+  })
+  const take = vi.fn(async () => {
+    if (!drawn) throw new Error('Current display surface not available for capture')
+    return image(false)
+  })
+  expect(await pictureWithTries(take, { tries: 10, ...QUICK, nudgeAfter: 3, nudge })).not.toBeNull()
+  expect(nudge).toHaveBeenCalledTimes(1)
+  expect(take).toHaveBeenCalledTimes(4)
+})
+
+test('when no try gives a picture, there is none, and a nudge that fails changes nothing', async () => {
+  const nudge = vi.fn(async () => {
+    throw new Error('No answer')
+  })
+  const take = vi.fn(async () => image(true))
+  expect(await pictureWithTries(take, { tries: 5, ...QUICK, nudgeAfter: 2, nudge })).toBeNull()
+  expect(take).toHaveBeenCalledTimes(5)
+  expect(nudge).toHaveBeenCalledTimes(1)
+})
+
+test('a command that never answers ends with an error after its time', async () => {
+  await expect(withinTime(new Promise(() => {}), 5)).rejects.toThrow('No answer within 5 ms')
+  expect(await withinTime(Promise.resolve('done'), 1_000)).toBe('done')
+})
+
+const open: BrowserCommand = { action: 'open', url: 'http://localhost:3000/' }
+
+test('what an agent does in a browser the user does not see leaves a dot, and only looking or closing takes it away', () => {
+  const browsed = new Browsed()
+  const changes = vi.fn()
+  browsed.subscribe(changes)
+  const before = browsed.tabs()
+
+  // Asking where the page is, before the engine lets the agent act, is no use of the browser.
+  browsed.used('shop', { action: 'where' })
+  expect(browsed.tabs().size).toBe(0)
+  browsed.used('shop', open)
+  browsed.used('shop', { action: 'screenshot' })
+  expect([...browsed.tabs()]).toEqual(['shop'])
+  expect(browsed.tabs()).not.toBe(before)
+  expect(changes).toHaveBeenCalledTimes(1)
+
+  // The user looks at it in the panel: the dot goes, and what the agent does while they watch leaves none.
+  browsed.watch('shop')
+  expect(browsed.tabs().size).toBe(0)
+  browsed.used('shop', { action: 'look' })
+  expect(browsed.tabs().size).toBe(0)
+  // Another task, which the user does not watch, gets one.
+  browsed.used('blog', open)
+  expect([...browsed.tabs()]).toEqual(['blog'])
+  // The user looks elsewhere again.
+  browsed.watch(null)
+  browsed.used('shop', open)
+  expect([...browsed.tabs()].sort()).toEqual(['blog', 'shop'])
+  // Its browser was closed.
+  browsed.forget('blog')
+  expect([...browsed.tabs()]).toEqual(['shop'])
+  const same = browsed.tabs()
+  browsed.forget('blog')
+  expect(browsed.tabs()).toBe(same)
+})
+
+test('the panel of a task with a dot has the tab Browser, also when it was not open, without showing it', () => {
+  expect(withBrowsed(['changes', 'terminal'], true)).toEqual(['changes', 'terminal', 'browser'])
+  expect(withBrowsed(['browser', 'changes'], true)).toEqual(['browser', 'changes'])
+  const tools = ['changes' as const]
+  expect(withBrowsed(tools, false)).toBe(tools)
+})

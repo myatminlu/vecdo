@@ -4,7 +4,7 @@ import type { Account } from '@vecdo/protocol'
 import { expect, test } from 'vitest'
 import { ClaudeAdapter } from '../src/adapters/claude.ts'
 import { serversOf } from '../src/adapters/servers.ts'
-import { serverName, takeOver, withoutBrowserSandbox } from '../src/mcp-servers.ts'
+import { serverName, takeOver, withOwnBrowserProfile, withoutBrowserSandbox } from '../src/mcp-servers.ts'
 import { temporaryFolder } from './helpers.ts'
 
 const json = (path: string, value: unknown) => {
@@ -104,4 +104,51 @@ test('a server that starts Chrome starts it without its own sandbox, which canno
   const already = ['npx', 'chrome-devtools-mcp', '--chromeArg=--no-sandbox']
   expect(withoutBrowserSandbox(already)).toEqual(already)
   expect(withoutBrowserSandbox(['node', 'notes-mcp.mjs'])).toEqual(['node', 'notes-mcp.mjs'])
+})
+
+test('chrome-devtools-mcp of the hub gets a profile of its own, so that it never meets the Chrome of another copy', () => {
+  // Like on 2026-12-10: "The browser is already running for …/chrome-devtools-mcp/chrome-profile", beside other agents.
+  expect(withOwnBrowserProfile(['npx', '-y', 'chrome-devtools-mcp@latest'])).toEqual([
+    ...['npx', '-y', 'chrome-devtools-mcp@latest'],
+    '--isolated',
+  ])
+  expect(withOwnBrowserProfile(['node', '/opt/chrome-devtools-mcp/build/src/index.js', '--headless'])).toEqual([
+    ...['node', '/opt/chrome-devtools-mcp/build/src/index.js', '--headless'],
+    '--isolated',
+  ])
+  // The user chose which Chrome it uses: a profile, a Chrome that runs, a file of settings, or this flag itself. Some of
+  // them cannot go together with --isolated, and chrome-devtools-mcp would not start.
+  for (const chosen of [
+    ['--isolated'],
+    ['--isolated=false'],
+    ['--no-isolated'],
+    ['--userDataDir', '/Users/me/chrome'],
+    ['--user-data-dir=/Users/me/chrome'],
+    ['--browserUrl', 'http://127.0.0.1:9222'],
+    ['--browser-url=http://127.0.0.1:9222'],
+    ['-u', 'http://127.0.0.1:9222'],
+    ['--wsEndpoint=ws://127.0.0.1:9222/devtools/browser/1'],
+    ['-w', 'ws://127.0.0.1:9222/devtools/browser/1'],
+    ['--autoConnect'],
+    ['--auto-connect'],
+    ['--config', 'chrome-devtools.json'],
+  ]) {
+    const command = ['npx', '-y', 'chrome-devtools-mcp@latest', ...chosen]
+    expect(withOwnBrowserProfile(command)).toEqual(command)
+  }
+  // Flags of npx before it are not its own, and other servers are left alone.
+  expect(withOwnBrowserProfile(['npx', '-u', 'chrome-devtools-mcp'])).toEqual([
+    'npx',
+    '-u',
+    'chrome-devtools-mcp',
+    '--isolated',
+  ])
+  expect(withOwnBrowserProfile(['npx', '@playwright/mcp', '--user-data-dir', 'x'])).toEqual([
+    ...['npx', '@playwright/mcp', '--user-data-dir', 'x'],
+  ])
+  // With the flag for Chrome's sandbox, both.
+  expect(withOwnBrowserProfile(withoutBrowserSandbox(['npx', 'chrome-devtools-mcp']))).toEqual([
+    ...['npx', 'chrome-devtools-mcp', '--chromeArg=--no-sandbox'],
+    '--isolated',
+  ])
 })

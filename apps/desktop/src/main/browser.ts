@@ -16,17 +16,56 @@ import {
   BROWSER_PARTITION,
   type BrowserAction,
   type BrowserState,
+  hiddenSize,
   isAppKey,
   opensInBrowser,
   pageKey,
+  pictureWithTries,
   plainUserAgent,
   problemOf,
+  UNSHOWN_SIZE,
+  withinTime,
 } from '../shared/browser.ts'
 
 const mac = process.platform === 'darwin'
 
 /** How many lines of the console and of failed requests are kept for each page. */
 const LOG_LINES = 100
+
+/** How long a command of the DevTools protocol may take, like one to a page whose renderer does not answer. */
+const DEVTOOLS_MS = 3_000
+
+/**
+ * The DevTools protocol of a page, attached once: agents act in the page through it, and Vecdo gives a hidden page its
+ * size. The page behaves as if it had the focus, also while the window has not. `null` when it cannot be attached.
+ */
+export async function devtools(contents: WebContents): Promise<WebContents['debugger'] | null> {
+  const tools = contents.debugger
+  if (tools.isAttached()) return tools
+  try {
+    tools.attach('1.3')
+  } catch {
+    return null
+  }
+  try {
+    await withinTime(tools.sendCommand('Emulation.setFocusEmulationEnabled', { enabled: true }), DEVTOOLS_MS)
+  } catch {
+    // Attached without the focus, it would stay so: the next time tries again.
+    try {
+      tools.detach()
+    } catch {}
+    return null
+  }
+  return tools
+}
+
+/** A size for the DevTools protocol, with the pixels of the screen as they are, as on a computer and not a phone. */
+const metrics = ({ width, height }: { width: number; height: number }) => ({
+  width: Math.round(width),
+  height: Math.round(height),
+  deviceScaleFactor: 0,
+  mobile: false,
+})
 
 /** Who hears of the requests of pages that failed: one listener of the storage for all pages. */
 const failedListeners = new Set<(contentsId: number, line: string) => void>()
@@ -57,18 +96,15 @@ export function setUpBrowserSession(appToken: string): void {
 }
 
 /**
- * A picture of a page, also of one that is hidden. The first picture of a page fails now and then ("UnknownVizError"),
- * and the next one works.
+ * A picture of a page as it is drawn, also of one that is hidden. It copies what Chromium drew last, which works for a
+ * hidden page too, unlike `Page.captureScreenshot` of the DevTools protocol, which waits for ever for a page that is not
+ * on the screen (tried in Electron 45). The first picture after a page has changed fails now and then
+ * ("UnknownVizError"), and one 150 ms later works. `nudge` makes the page draw again, when the tries alone do not help.
  */
-export async function pictureOf(view: WebContentsView): Promise<NativeImage | null> {
-  for (let attempt = 0; attempt < 3; attempt++) {
-    try {
-      const picture = await view.webContents.capturePage(undefined, view.getVisible() ? {} : { stayHidden: true })
-      if (!picture.isEmpty()) return picture
-    } catch {}
-    await new Promise((resolve) => setTimeout(resolve, 80))
-  }
-  return null
+export function pictureOf(view: WebContentsView, nudge?: () => Promise<void>): Promise<NativeImage | null> {
+  const take = () => view.webContents.capturePage(undefined, view.getVisible() ? {} : { stayHidden: true })
+  // At most about 20 seconds, within the time that the engine waits for a picture.
+  return pictureWithTries(take, { tries: nudge ? 8 : 4, pause: 150, wait: 2_000, nudgeAfter: 3, nudge })
 }
 
 /** Forgets what the sites of the browser stored: cookies, sign-ins, caches. */
@@ -94,6 +130,14 @@ export class Browsers {
   readonly #problems = new Map<string, string>()
   /** What the console of each page said, and its requests that failed, since it was opened. */
   readonly #logs = new Map<string, string[]>()
+  /** The pages that an agent has used: while hidden, they always have a size. */
+  readonly #driven = new Set<string>()
+  /** The pages with a size of their own, which the panel gave them when it showed them, and they keep while hidden. */
+  readonly #sized = new Set<string>()
+  /** The pages that are drawn at a size that Vecdo gave them through the DevTools protocol, not at their own. */
+  readonly #emulated = new Set<string>()
+  /** What changes the size of each page, one after another, so that the last word counts. */
+  readonly #fitting = new Map<string, Promise<void>>()
   readonly #failed = (contentsId: number, line: string) => {
     for (const [tab, view] of this.#pages) if (view.webContents.id === contentsId) this.#log(tab, `[request] ${line}`)
   }
@@ -111,11 +155,6 @@ export class Browsers {
   /** The page of a task, `null` when it has none. */
   existing(tab: string): WebContents | null {
     return this.#pages.get(tab)?.webContents ?? null
-  }
-
-  /** Whether the page of a task is shown in the panel now. */
-  visible(tab: string): boolean {
-    return this.#pages.get(tab)?.getVisible() ?? false
   }
 
   problem(tab: string): string | null {
@@ -154,9 +193,92 @@ export class Browsers {
   place(tab: string | null, bounds: Bounds | null): void {
     for (const [name, view] of this.#pages) {
       const shown = name === tab && bounds !== null
-      if (shown) view.setBounds(this.#pixels(bounds))
+      const was = view.getVisible()
+      if (shown) {
+        const pixels = this.#pixels(bounds)
+        view.setBounds(pixels)
+        // The page takes this size, and keeps it while hidden. A panel that is sliding in may give it no room yet.
+        if (pixels.width > 0 && pixels.height > 0) this.#sized.add(name)
+        else this.#sized.delete(name)
+      }
       view.setVisible(shown)
+      if (shown !== was) void this.#fit(name)
     }
+  }
+
+  /**
+   * An agent uses the page of a task. Until the panel shows the page, it has the size of a laptop's screen, so that the
+   * agent reads, clicks and sees a page with room, also when the user never looked at it.
+   */
+  drive(tab: string): Promise<void> {
+    this.#driven.add(tab)
+    return this.#fit(tab)
+  }
+
+  /**
+   * A picture of the page of a task as the agent and the user see it, also while it is hidden, never shown, or the window
+   * is closed. `null` when Chromium gives none.
+   */
+  async picture(tab: string): Promise<NativeImage | null> {
+    const view = this.#pages.get(tab)
+    if (!view) return null
+    await this.#fit(tab)
+    const picture = await pictureOf(view, () => this.#redraw(tab))
+    // The size that only made it draw again goes, when the page has one of its own.
+    await this.#fit(tab)
+    return picture
+  }
+
+  /** Changes the size of a page to what it needs now, after what changed it before. */
+  #fit(tab: string): Promise<void> {
+    return this.#serially(tab, () => this.#fitNow(tab))
+  }
+
+  /** Runs what changes the size of a page after what changed it before, so that the last word counts. */
+  #serially(tab: string, work: () => Promise<void>): Promise<void> {
+    const next = (this.#fitting.get(tab) ?? Promise.resolve()).then(work).catch(() => {})
+    this.#fitting.set(tab, next)
+    return next
+  }
+
+  /**
+   * A page that an agent uses gets a size while hidden when it has none of its own, and loses it when the panel shows it,
+   * which gives it the size of the panel. Done with the DevTools protocol: in Electron 45 a hidden page takes no size from
+   * its bounds (tried: still 0 wide), and one that takes a size this way draws while it is hidden.
+   */
+  async #fitNow(tab: string): Promise<void> {
+    const view = this.#pages.get(tab)
+    if (!view || view.webContents.isDestroyed()) return
+    const contents = view.webContents
+    // Before its first page has come, there is no renderer to take a size, and the command would wait for ever. The
+    // first page calls this again.
+    if (contents.getURL() === '') return
+    const size = hiddenSize({ driven: this.#driven.has(tab), visible: view.getVisible(), sized: this.#sized.has(tab) })
+    if ((size !== null) === this.#emulated.has(tab)) return
+    const tools = await devtools(contents)
+    if (!tools) return
+    try {
+      if (size) await withinTime(tools.sendCommand('Emulation.setDeviceMetricsOverride', metrics(size)), DEVTOOLS_MS)
+      else await withinTime(tools.sendCommand('Emulation.clearDeviceMetricsOverride'), DEVTOOLS_MS)
+      if (size) this.#emulated.add(tab)
+      else this.#emulated.delete(tab)
+    } catch {}
+  }
+
+  /**
+   * Makes a page draw again at the size it has, like a hidden page whose window is closed, which Chromium has no drawing
+   * of to copy. The same size again changes nothing for the page; `#fit` takes it away after the picture.
+   */
+  #redraw(tab: string): Promise<void> {
+    return this.#serially(tab, async () => {
+      const view = this.#pages.get(tab)
+      if (!view || view.webContents.isDestroyed() || view.webContents.getURL() === '') return
+      const tools = await devtools(view.webContents)
+      if (!tools) return
+      const { width, height } = this.#sized.has(tab) ? view.getBounds() : UNSHOWN_SIZE
+      await withinTime(tools.sendCommand('Emulation.setDeviceMetricsOverride', metrics({ width, height })), DEVTOOLS_MS)
+      this.#emulated.add(tab)
+    })
   }
 
   /** What the page of a task shows, `null` before it has one. */
@@ -194,6 +316,8 @@ export class Browsers {
     this.#pages.delete(tab)
     this.#problems.delete(tab)
     this.#logs.delete(tab)
+    for (const pages of [this.#driven, this.#sized, this.#emulated]) pages.delete(tab)
+    this.#fitting.delete(tab)
     if (!this.#window.isDestroyed()) this.#window.contentView.removeChildView(view)
     view.webContents.close()
   }
@@ -267,8 +391,11 @@ export class Browsers {
       this.#problems.set(tab, problem)
       tell()
     })
-    // A new page starts with empty logs.
-    contents.on('did-navigate', () => this.#logs.delete(tab))
+    // A new page starts with empty logs. The first page of an agent gets its size as soon as it has a renderer.
+    contents.on('did-navigate', () => {
+      this.#logs.delete(tab)
+      void this.#fit(tab)
+    })
     contents.on('console-message', ({ level, message, sourceId, lineNumber }) => {
       // Electron says this of every page while Vecdo is developed; it is not about the page.
       if (message.startsWith('Electron Security Warning')) return
@@ -277,6 +404,8 @@ export class Browsers {
     })
     contents.on('render-process-gone', () => {
       this.#problems.set(tab, 'The page stopped. Reload it to start it again.')
+      // The renderer that comes next gets its size again.
+      this.#emulated.delete(tab)
       tell()
     })
     // The keys of Vecdo, like ⌘K, belong to the window also while the page has the keys.

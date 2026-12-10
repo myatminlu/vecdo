@@ -169,18 +169,13 @@ export function Shell({ client }: { client: EngineClient }) {
     [],
   )
 
-  // When the agent of the task on the screen opens a page, its browser shows, so that the user sees what it does, also
-  // in place of a page of the chat.
+  // The browser that the user sees in the panel now. What an agent does in a browser that the user does not see leaves a
+  // quiet dot on the tab Browser of its panel, and the panel, the tab shown and the focus stay as the user left them, as
+  // the owner decided on 2026-12-10: the agent works in the page while it is hidden.
   const shownTask = route.kind === 'task' ? route.workspaceId : null
-  useEffect(
-    () =>
-      state.onBrowsing(({ tab, command }) => {
-        if (command.action !== 'open' || tab !== shownTask) return
-        setPages((all) => (all.get(tab)?.shown ? changePages(all, tab, (own) => showPage(own, null)) : all))
-        setPanel((now) => showTool(now, 'browser'))
-      }),
-    [state, shownTask],
-  )
+  const watchedBrowser =
+    shownTask !== null && panel.open && panel.shown === 'browser' && !pages.get(shownTask)?.shown ? shownTask : null
+  useEffect(() => state.browsed.watch(watchedBrowser), [state, watchedBrowser])
 
   // The page of the browser of a task ends when the task is gone or archived.
   const browsing = data.workspaces

@@ -43,6 +43,13 @@ export function toggleTool(panel: PanelState, tool: Tool): PanelState {
   return panel.open && panel.shown === tool ? { ...panel, open: false } : showTool(panel, tool)
 }
 
+/**
+ * The tabs of the panel of a task. When an agent used the browser of the task while the user did not see it, the tab
+ * Browser is there with its dot, also when it was not open; the tab shown stays the same.
+ */
+export const withBrowsed = (tools: Tool[], browsed: boolean): Tool[] =>
+  browsed && !tools.includes('browser') ? [...tools, 'browser'] : tools
+
 /** How wide the panel is while it shows the browser: wide enough for a page, and the chat keeps its room. */
 export const browserWidth = (window: number) => Math.round(Math.min(760, Math.max(440, window * 0.42)))
 
