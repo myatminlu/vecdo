@@ -370,3 +370,16 @@ export function skillFits(skill: Skill, words: string): boolean {
   if (!wanted) return true
   return [skill.name, skill.description, skillSource(skill) ?? ''].some((text) => text.toLowerCase().includes(wanted))
 }
+
+/**
+ * A skill of the list by its name, like one that an agent used, also a skill of a plugin like "figma:figma-use" by the
+ * name after the plugin. `null` when the list does not have it.
+ */
+export function findSkill(skills: { skill: Skill }[], name: string): Skill | null {
+  const own = name.includes(':') ? name.slice(name.lastIndexOf(':') + 1) : name
+  return (
+    skills.find(({ skill }) => skill.name === name)?.skill ??
+    skills.find(({ skill }) => skill.name === own)?.skill ??
+    null
+  )
+}
