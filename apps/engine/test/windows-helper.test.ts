@@ -1,6 +1,6 @@
 import { execFileSync, execSync } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
 import { expect, onTestFinished, test } from 'vitest'
@@ -137,6 +137,8 @@ test.runIf(guarded)(
     const [mine, theirs] = [randomUUID(), randomUUID()]
     secrets.keep(mine, { name: 'test-admin', value: 'own password', note: '', by: 'user' })
     secrets.keep(theirs, { name: 'test-admin', value: 'their password', note: '', by: 'user' })
+    const log = join(dataDir, 'logs', `${randomUUID()}.jsonl`)
+    writeFileSync(log, '{"name":"save_secret","input":{"value":"their password"}}')
     const guard = windowsGuard(helper as string, join(data, 'policies'))
     const script = [
       "const fs = require('node:fs')",
@@ -144,12 +146,31 @@ test.runIf(guarded)(
       `tryTo('own', () => fs.readFileSync(${JSON.stringify(secrets.pathOf(mine, 'test-admin'))}))`,
       `tryTo('change', () => fs.writeFileSync(${JSON.stringify(secrets.pathOf(mine, 'test-admin'))}, 'changed'))`,
       `tryTo('other', () => fs.readFileSync(${JSON.stringify(secrets.pathOf(theirs, 'test-admin'))}))`,
+      // Nor does it put anything into the folder of the secrets, where the engine would find it in the place of a file
+      // or a folder of its own: in the folder of its own task, of another task or next to them.
+      `tryTo('new', () => fs.writeFileSync(${JSON.stringify(join(secrets.folderOf(mine), 'new'))}, 'x'))`,
+      `tryTo('remove', () => fs.rmSync(${JSON.stringify(secrets.pathOf(mine, 'test-admin'))}))`,
+      `tryTo('theirs', () => fs.writeFileSync(${JSON.stringify(join(secrets.folderOf(theirs), 'new'))}, 'x'))`,
+      `tryTo('folder', () => fs.mkdirSync(${JSON.stringify(join(secrets.root, randomUUID()))}))`,
+      // The log of a turn has what its CLI said as it said it, like a value given to save_secret: no task reads it.
+      `tryTo('log', () => fs.readFileSync(${JSON.stringify(log)}))`,
     ].join('; ')
     // The data of Vecdo lies in the folder of temporary files here, which the guard opens: what is closed in it wins.
     const [file = '', ...args] = guard([process.execPath, '-e', script], [], [], [secrets.folderOf(mine)])
     const said = execFileSync(file, args, { encoding: 'utf8', windowsHide: true })
-    expect(said.trim().split(/\r?\n/)).toEqual(['own yes', 'change no', 'other no'])
+    expect(said.trim().split(/\r?\n/)).toEqual([
+      'own yes',
+      'change no',
+      'other no',
+      'new no',
+      'remove no',
+      'theirs no',
+      'folder no',
+      'log no',
+    ])
     expect(readFileSync(secrets.pathOf(mine, 'test-admin'), 'utf8')).toBe('own password')
+    expect(readdirSync(secrets.folderOf(mine)).sort()).toEqual(['.secrets.json', 'test-admin'])
+    expect(readdirSync(secrets.root).sort()).toEqual([mine, theirs].sort())
   },
   120_000,
 )

@@ -24,7 +24,7 @@ import { collectDiagnostics, type DiagnosticsAsk, lastTaskOf } from './diagnosti
 import { FileFinder } from './find-files.ts'
 import { GitHub } from './github.ts'
 import { type Awake, GoingOn, systemAwake } from './going-on.ts'
-import { type Guard, hostGuard, keepPrivate, keepUnreadable } from './guard.ts'
+import { type Guard, hostGuard, keepClosed, keepPrivate, keepUnreadable } from './guard.ts'
 import { Hub } from './hub.ts'
 import { Importer } from './importer.ts'
 import { McpServers } from './mcp-servers.ts'
@@ -125,10 +125,16 @@ export async function startEngine(
   const file = join(dataDir, 'engine.json')
   keepUnreadable(file, `${file}.new`)
   // Nor the secrets of the tasks: the agent of a task reads only those of its own task (`readable` of its turn).
+  // And nothing in the guard changes or makes anything in their folder, which the engine alone writes: no link or
+  // pipe in the place of a file of the engine. It is made now, before anything runs in the guard.
   const taskSecrets = new TaskSecrets(join(dataDir, 'secrets'))
-  keepPrivate(join(dataDir, 'accounts'), taskSecrets.root)
+  taskSecrets.prepare()
   const logDir = join(dataDir, 'logs')
   mkdirSync(logDir, { recursive: true, mode: 0o700 })
+  // Nor the logs of the turns, which have all that a CLI said as it said it: also a value that an agent gave to
+  // save_secret or read from a secret of its task, which another task must not find there.
+  keepPrivate(join(dataDir, 'accounts'), taskSecrets.root, logDir)
+  keepClosed(taskSecrets.root)
   const store = new Store(join(dataDir, 'data.db'))
   // The programs the user has chosen for the agents, now and whenever they change.
   const useClis = ({ cliPaths }: Settings) => {

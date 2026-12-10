@@ -138,6 +138,29 @@ function privateFolders(open: string[]): string {
   ].join('\n')
 }
 
+/**
+ * Folders of the engine's own in which nothing in the guard may change or make anything: no new file, folder or link
+ * either, which the engine would find in the place of its own later and follow outside the guard. The secrets of the
+ * tasks, which only the engine writes. Also when they are in an open folder, like a data folder in /tmp. The engine names
+ * them when it starts (`keepClosed`).
+ */
+const CLOSED = new Set<string>()
+
+/** Keeps everything in the guard from changing or making anything in these folders, from now on. */
+export function keepClosed(...folders: string[]): void {
+  for (const folder of folders) CLOSED.add(folder)
+}
+
+/** The rule of a profile that keeps the folders of `keepClosed` as they are, by their path and their real path. */
+function closedFolders(): string {
+  const paths = [...new Set([...CLOSED].flatMap((path) => [path, real(path)]))]
+  // The operations that the open folders allow are named too: "file-write*" alone would not win against them.
+  const operations = 'file-write* file-write-data file-write-unlink file-write-create file-write-mode'
+  return paths.length === 0
+    ? ''
+    : `(deny ${operations} ${paths.map((path) => `(subpath ${JSON.stringify(path)})`).join(' ')})`
+}
+
 /** The rule of a profile that keeps the files of `keepUnreadable` from being read, by their path and their real path. */
 function unreadable(): string {
   const paths = [...new Set([...UNREADABLE].flatMap((path) => [path, real(path)]))]
@@ -227,6 +250,8 @@ export const macGuard: Guard = (command, writable, more = [], readable = []) => 
     `(allow file-write-data file-write-unlink ${open.map(real).map(filter).join(' ')})`,
     // Last, so that it wins in the open folders too.
     `(deny file-write-data file-write-unlink file-write-create file-write-mode ${closed.map(real).map(filter).join(' ')})`,
+    // The secrets of the tasks, which only the engine writes: nothing new there either, wherever the folder is.
+    closedFolders(),
     // Docker and the like: only the engine starts a container, for the CI of a project, with no folder of this computer.
     closedEngines(),
     // The key of the engine, with which a task could do what only the user may.
@@ -341,7 +366,8 @@ export function windowsGuard(helper: string, folder: string): Guard {
       // path wins.
       .concat(readable.filter((path) => existsSync(path)).map(realPath))
     // The key of the engine and the folders of the accounts, of which the open folder of its own account wins, as the
-    // more specific path does in MXC. A file that is not there yet is named in its folder that is.
+    // more specific path does in MXC. A file that is not there yet is named in its folder that is. The folders of
+    // `keepClosed` are among them (`keepPrivate`), so nothing is made in them either, also in an open folder.
     const unreadable = [...UNREADABLE, ...PRIVATE]
       .filter((path) => existsSync(dirname(path)))
       .map((path) => (existsSync(path) ? realPath(path) : join(realPath(dirname(path)), basename(path))))
