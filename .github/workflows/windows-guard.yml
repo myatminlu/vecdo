@@ -1,13 +1,15 @@
 name: Windows guard
 
 # The data guard of Windows needs Windows 11 24H2 or later with its update of October 2026, which only this image of
-# GitHub has. It runs only for pull requests that change the guard or its helper, and by hand, so that it never holds up
-# other pull requests or shows on main. Not a required check.
+# GitHub has. It runs only for pull requests that change the guard, its helper or what the engine copies in the guard, and
+# by hand, so that it never holds up other pull requests or shows on main. Not a required check.
 on:
   pull_request:
     paths:
       - apps/engine/native/windows/**
       - apps/engine/src/guard.ts
+      - apps/engine/src/as-agent.ts
+      - apps/engine/src/attachments.ts
       - apps/engine/src/windows-helper.ts
       - apps/engine/test/windows-helper.test.ts
       - .github/workflows/windows-guard.yml

@@ -350,6 +350,53 @@ notOnWindows(
   },
 )
 
+// On Windows everyone may make a junction, the link to a folder, and a file may be marked as not to be written.
+test.runIf(process.platform === 'win32')(
+  'on Windows what the engine made is removed with its junctions and files that may not be written, never what a junction leads to',
+  async () => {
+    const { work, into } = places()
+    const victim = join(work, 'victim')
+    mkdirSync(join(victim, 'deeper'), { recursive: true })
+    writeFileSync(join(victim, 'kept.txt'), 'of the user')
+    writeFileSync(join(victim, 'deeper', 'kept.txt'), 'of the user too')
+    const left = join(into, 'left')
+    mkdirSync(join(left, 'closed', 'deeper'), { recursive: true })
+    writeFileSync(join(left, 'closed', 'deeper', 'a.md'), 'x')
+    writeFileSync(join(left, 'closed', 'locked.md'), 'x')
+    // Like with "attrib +R".
+    chmodSync(join(left, 'closed', 'locked.md'), 0o444)
+    symlinkSync(victim, join(left, 'junction'), 'junction')
+    symlinkSync(join(victim, 'deeper'), join(left, 'closed', 'deeper', 'junction'), 'junction')
+    expect(lstatSync(join(left, 'junction')).isSymbolicLink()).toBe(true)
+    expect(readdirSync(join(left, 'junction')).toSorted()).toEqual(['deeper', 'kept.txt'])
+    expect(await removeItself(left)).toBe(true)
+    expect(existsSync(left)).toBe(false)
+    const untouched = () => {
+      expect(readdirSync(victim).toSorted()).toEqual(['deeper', 'kept.txt'])
+      expect(readFileSync(join(victim, 'kept.txt'), 'utf8')).toBe('of the user')
+      expect(readFileSync(join(victim, 'deeper', 'kept.txt'), 'utf8')).toBe('of the user too')
+    }
+    untouched()
+    // A junction itself goes, not what it leads to.
+    symlinkSync(victim, join(into, 'only-a-junction'), 'junction')
+    expect(await removeItself(join(into, 'only-a-junction'))).toBe(true)
+    expect(lstatSync(join(into, 'only-a-junction'), { throwIfNoEntry: false })).toBeUndefined()
+    untouched()
+    // A junction is no plain folder, and nothing in a folder with one is read by the engine outside the guard.
+    symlinkSync(victim, join(into, 'again'), 'junction')
+    expect(notPlainFolder(join(into, 'again'), { files: 10, bytes: 1_000 })).toBe('it is no folder')
+    mkdirSync(join(into, 'with-one'))
+    symlinkSync(victim, join(into, 'with-one', 'junction'), 'junction')
+    expect(notPlainFolder(join(into, 'with-one'), { files: 10, bytes: 1_000 })).toBe('it has a link')
+    // Nor copied through: the copy of a folder leaves its junctions out, and a junction itself is no folder to copy.
+    writeFileSync(join(into, 'with-one', 'mine.md'), 'mine')
+    expect(await copyFolder(join(into, 'with-one'), join(into, 'copy'))).toBe('copied')
+    expect(readdirSync(join(into, 'copy'))).toEqual(['mine.md'])
+    expect(await copyFolder(join(into, 'again'), join(into, 'copy-of-a-junction'))).toBe('missing')
+    expect(existsSync(join(into, 'copy-of-a-junction'))).toBe(false)
+  },
+)
+
 onMac(
   'two files are compared in the data guard, so that the engine does not even compare what is closed to agents',
   async () => {
