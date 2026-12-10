@@ -273,6 +273,108 @@ function closedSecrets(home = homedir()): string {
   return rules.join('\n')
 }
 
+/**
+ * Where browsers of Chromium keep their profiles on Windows, in the home folder: Chrome and its other channels, Chromium,
+ * Edge, Brave, Vivaldi, Opera, Arc and the browser of Vecdo itself. The profiles lie in them, like Default or Profile 1,
+ * but Opera keeps its one profile in the folder itself, and Vecdo in Partitions.
+ */
+const WINDOWS_CHROMIUM = [
+  'AppData/Local/Google/Chrome*/User Data',
+  'AppData/Local/Chromium/User Data',
+  'AppData/Local/Microsoft/Edge*/User Data',
+  'AppData/Local/BraveSoftware/Brave-Browser*/User Data',
+  'AppData/Local/Vivaldi/User Data',
+  'AppData/Roaming/Opera Software/Opera*',
+  'AppData/Local/Packages/TheBrowserCompany.Arc_*/LocalCache/Local/Arc/User Data',
+  'AppData/Roaming/Vecdo',
+]
+
+/**
+ * The files of SECRET_READS where the tools keep them on Windows, and the stores of the browsers, in the home folder.
+ * Not the Credential Manager, the keychain of Windows, which the CLIs and git sign in with, as the keychain stays open
+ * on macOS. MXC knows no patterns: a name with * stands for what is there, like the profiles of a browser, each time
+ * the guard starts a command.
+ */
+const WINDOWS_SECRET_READS = [
+  ...SECRET_READS.filter((path) => !path.startsWith('Library/')),
+  // gcloud, Terraform and GnuPG keep them in the roaming folder of the user; curl and git also read _netrc.
+  'AppData/Roaming/gcloud/credentials.db',
+  'AppData/Roaming/gcloud/access_tokens.db',
+  'AppData/Roaming/gcloud/application_default_credentials.json',
+  'AppData/Roaming/gcloud/legacy_credentials',
+  'AppData/Roaming/terraform.d/credentials.tfrc.json',
+  'AppData/Roaming/gnupg/private-keys-v1.d',
+  '_netrc',
+  // The passwords and cookies of the browsers, and Local State with the key of their cookies.
+  ...WINDOWS_CHROMIUM.flatMap((data) => [
+    `${data}/Local State`,
+    ...['Login Data*', 'Web Data*', 'Cookies*', 'Network/Cookies*'].flatMap((file) => [
+      `${data}/${file}`,
+      `${data}/*/${file}`,
+      `${data}/Partitions/*/${file}`,
+    ]),
+  ]),
+  ...['logins.json', 'logins-backup.json', 'key4.db', 'cookies.sqlite*'].map(
+    (file) => `AppData/Roaming/Mozilla/Firefox/Profiles/*/${file}`,
+  ),
+]
+
+/**
+ * Whether git and ssh in the guard of Windows sign with ssh-agent instead of reading the keys: only the OpenSSH of
+ * Windows talks to its agent, and git uses it only when its settings say so, as Git for Windows brings its own ssh. The
+ * engine asks the agent from within the guard when it starts (`windowsSshAgentInGuard`).
+ */
+export const windowsSsh = {
+  /** Whether ssh-add reached the agent from within the guard, the last time the engine asked. */
+  agentInGuard: false,
+  /** Whether git uses the OpenSSH of Windows, by its variables and its global settings. Replaceable in tests. */
+  gitUsesIt(): boolean {
+    const named = (command: string | undefined) => /system32[\\/]openssh[\\/]ssh(\.exe)?/i.test(command ?? '')
+    if (named(process.env.GIT_SSH_COMMAND) || named(process.env.GIT_SSH)) return true
+    try {
+      const setting = execFileSync('git', ['config', '--global', 'core.sshCommand'], {
+        encoding: 'utf8',
+        timeout: 3_000,
+        stdio: ['ignore', 'pipe', 'ignore'],
+        windowsHide: true,
+      })
+      return named(setting)
+    } catch {
+      return false // not set, or no git
+    }
+  },
+}
+
+let gitSigns: { at: number; uses: boolean; from: () => boolean } | null = null
+
+/**
+ * The keys of ssh that nothing in the guard of Windows reads, as git signs with the agent there: else none, as git would
+ * read them. Asked again after a minute, like the keys of the agent.
+ */
+function windowsKeysInAgent(home: string): string[] {
+  if (!windowsSsh.agentInGuard) return []
+  if (!gitSigns || gitSigns.from !== windowsSsh.gitUsesIt || Date.now() - gitSigns.at > 60_000) {
+    gitSigns = { at: Date.now(), uses: windowsSsh.gitUsesIt(), from: windowsSsh.gitUsesIt }
+  }
+  return gitSigns.uses ? keysInAgent(home) : []
+}
+
+/** Whether ssh-add reaches ssh-agent from within the guard of Windows, which the engine asks when it starts. */
+export function windowsSshAgentInGuard(guard: Guard): Promise<boolean> {
+  return new Promise((resolve) => {
+    try {
+      const [file = '', ...args] = guard(['ssh-add', '-l'], [])
+      // 0: it holds keys; 1: none; 2: it cannot be reached.
+      execFile(file, args, { timeout: 30_000, windowsHide: true }, (error) => {
+        windowsSsh.agentInGuard = error === null
+        resolve(windowsSsh.agentInGuard)
+      })
+    } catch {
+      resolve(false)
+    }
+  })
+}
+
 /** The rule of a profile that keeps the files of `keepUnreadable` from being read, by their path and their real path. */
 function unreadable(): string {
   const paths = [...new Set([...UNREADABLE].flatMap((path) => [path, real(path)]))]
@@ -447,9 +549,8 @@ const WINDOWS_CACHES = [
  * the settings and hooks of git and the places that start programs stay closed, also in the writable folders. Unlike on
  * macOS, new files cannot be made anywhere else. The policy goes to the helper in a file of `folder`, which it removes.
  */
-export function windowsGuard(helper: string, folder: string): Guard {
+export function windowsGuard(helper: string, folder: string, home = homedir()): Guard {
   return (command, writable, more = [], logins = []) => {
-    const home = homedir()
     // What is there of them, by their long names, like C:\Users\runneradmin and not C:\Users\RUNNER~1, as programs name
     // them. MXC knows no patterns, so a path with *, like ~\.claude.json* of the default login of Claude Code, opens the
     // files that are there.
@@ -462,9 +563,11 @@ export function windowsGuard(helper: string, folder: string): Guard {
       // Only what lies in an open folder: the rest of every drive can only be read anyway.
       .filter((path) => open.some((parent) => isInside(parent, path)))
     // The key of the engine, the folders of the accounts, of which the open folder of its own account wins, as the more
-    // specific path does in MXC, and the default logins of the CLIs but the agent's own, as the files that are there of
-    // a path with *. A file that is not there yet is named in its folder that is.
-    const unreadable = [...UNREADABLE, ...PRIVATE, ...otherLogins(logins).flatMap(expanded)]
+    // specific path does in MXC, the default logins of the CLIs but the agent's own, and the files with passwords, keys
+    // and tokens, as the files that are there of a path with *. A file that is not there yet is named in its folder
+    // that is.
+    const secrets = [...WINDOWS_SECRET_READS.map((path) => join(home, path)), ...otherLogins(logins)]
+    const unreadable = [...UNREADABLE, ...PRIVATE, ...secrets.flatMap(expanded), ...windowsKeysInAgent(home)]
       .filter((path) => existsSync(dirname(path)))
       .map((path) => (existsSync(path) ? realPath(path) : join(realPath(dirname(path)), basename(path))))
     mkdirSync(folder, { recursive: true, mode: 0o700 })

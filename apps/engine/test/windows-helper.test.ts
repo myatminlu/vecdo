@@ -2,11 +2,18 @@ import { execFileSync, execSync } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
 import { expect, onTestFinished, test } from 'vitest'
 import { echoAdapter } from '../src/adapters/echo.ts'
 import { startEngine } from '../src/engine.ts'
-import { keepLogins, windowsGuard, windowsHasGuard } from '../src/guard.ts'
+import {
+  keepLogins,
+  sshAgent,
+  windowsGuard,
+  windowsHasGuard,
+  windowsSsh,
+  windowsSshAgentInGuard,
+} from '../src/guard.ts'
 import { testCredentials } from '../src/secrets.ts'
 import { windowsHelper } from '../src/windows-helper.ts'
 import { memorySecrets, temporaryFolder } from './helpers.ts'
@@ -150,6 +157,128 @@ test.runIf(guarded)(
     expect(reads([codex])).toEqual(['codex yes', 'claude no', 'settings yes'])
     expect(reads([claude])).toEqual(['codex no', 'claude yes', 'settings yes'])
     expect(reads([])).toEqual(['codex no', 'claude no', 'settings yes'])
+  },
+  120_000,
+)
+
+test.runIf(guarded)(
+  'in the guard of Windows files with passwords, keys and tokens cannot be read, as on macOS, and the rest of their folders can',
+  () => {
+    const home = temporaryFolder()
+    const secret = {
+      aws: '.aws/credentials',
+      gcloud: 'AppData/Roaming/gcloud/credentials.db',
+      netrc: '_netrc',
+      git: '.git-credentials',
+      chrome: 'AppData/Local/Google/Chrome/User Data/Default/Network/Cookies',
+      logins: 'AppData/Local/Google/Chrome/User Data/Profile 1/Login Data',
+      cookieKey: 'AppData/Local/Google/Chrome/User Data/Local State',
+      edge: 'AppData/Local/Microsoft/Edge/User Data/Default/Network/Cookies',
+      opera: 'AppData/Roaming/Opera Software/Opera Stable/Login Data',
+      vecdo: 'AppData/Roaming/Vecdo/Partitions/vecdo-browser/Network/Cookies',
+      firefox: 'AppData/Roaming/Mozilla/Firefox/Profiles/abcd.default-release/logins.json',
+    }
+    const open = {
+      // The Credential Manager stays open, as the CLIs and git sign in with it, like the keychain on macOS.
+      credentials: 'AppData/Roaming/Microsoft/Credentials/ABC123',
+      awsConfig: '.aws/config',
+      bookmarks: 'AppData/Local/Google/Chrome/User Data/Default/Bookmarks',
+      publicKey: '.ssh/id_test.pub',
+    }
+    for (const path of [...Object.values(secret), ...Object.values(open)]) {
+      mkdirSync(dirname(join(home, path)), { recursive: true })
+      writeFileSync(join(home, path), 'x')
+    }
+    const guard = windowsGuard(helper as string, join(home, 'policies'), home)
+    const files = { ...secret, ...open }
+    const script = [
+      "const fs = require('node:fs')",
+      "const tryTo = (what, act) => { try { act(); console.log(what + ' yes') } catch { console.log(what + ' no') } }",
+      ...Object.entries(files).map(
+        ([name, path]) => `tryTo('${name}', () => fs.readFileSync(${JSON.stringify(join(home, path))}))`,
+      ),
+    ].join('; ')
+    // The home of the test lies in the folder of temporary files, which the guard opens: what is closed in it wins.
+    const [file = '', ...args] = guard([process.execPath, '-e', script], [])
+    const said = execFileSync(file, args, { encoding: 'utf8', windowsHide: true }).trim().split(/\r?\n/)
+    expect(said).toEqual([
+      ...Object.keys(secret).map((name) => `${name} no`),
+      ...Object.keys(open).map((n) => `${n} yes`),
+    ])
+  },
+  120_000,
+)
+
+test.runIf(guarded)(
+  'in the guard of Windows the keys of ssh that ssh-agent holds are closed only when git signs with it there',
+  () => {
+    const home = temporaryFolder()
+    mkdirSync(join(home, '.ssh'))
+    for (const name of ['held', 'other']) {
+      writeFileSync(join(home, '.ssh', name), 'private')
+      writeFileSync(join(home, '.ssh', `${name}.pub`), `ssh-ed25519 AAAA${name} me@here`)
+    }
+    const { keys } = sshAgent
+    const { gitUsesIt, agentInGuard } = windowsSsh
+    onTestFinished(() => {
+      sshAgent.keys = keys
+      windowsSsh.gitUsesIt = gitUsesIt
+      windowsSsh.agentInGuard = agentInGuard
+    })
+    sshAgent.keys = () => ['ssh-ed25519 AAAAheld']
+    const guard = windowsGuard(helper as string, join(home, 'policies'), home)
+    const reads = () => {
+      const script = [
+        "const fs = require('node:fs')",
+        "const tryTo = (what, act) => { try { act(); console.log(what + ' yes') } catch { console.log(what + ' no') } }",
+        ...['held', 'held.pub', 'other'].map(
+          (name) => `tryTo('${name}', () => fs.readFileSync(${JSON.stringify(join(home, '.ssh', name))}))`,
+        ),
+      ].join('; ')
+      const [file = '', ...args] = guard([process.execPath, '-e', script], [])
+      return execFileSync(file, args, { encoding: 'utf8', windowsHide: true }).trim().split(/\r?\n/)
+    }
+    windowsSsh.agentInGuard = true
+    windowsSsh.gitUsesIt = () => true
+    expect(reads()).toEqual(['held no', 'held.pub yes', 'other yes'])
+    // Git reads the key itself when the agent cannot be reached from the guard, or with the ssh of Git for Windows.
+    windowsSsh.agentInGuard = false
+    expect(reads()).toEqual(['held yes', 'held.pub yes', 'other yes'])
+    windowsSsh.agentInGuard = true
+    windowsSsh.gitUsesIt = () => false
+    expect(reads()).toEqual(['held yes', 'held.pub yes', 'other yes'])
+  },
+  120_000,
+)
+
+// Only where the job of CI may start the agent of Windows: whether the guard reaches it, which decides the test above.
+test.runIf(guarded && process.env.VECDO_EXPECT_GUARD === '1')(
+  'the guard of Windows tells whether ssh-agent can be reached from within it',
+  async () => {
+    const powershell = (command: string) =>
+      execFileSync('powershell.exe', ['-NoProfile', '-Command', command], { encoding: 'utf8', windowsHide: true })
+    powershell('Set-Service ssh-agent -StartupType Manual; Start-Service ssh-agent')
+    const folder = temporaryFolder()
+    const key = join(folder, 'id_probe')
+    execFileSync('ssh-keygen', ['-q', '-t', 'ed25519', '-N', '', '-f', key], { windowsHide: true })
+    execFileSync('ssh-add', [key], { windowsHide: true, stdio: 'ignore' })
+    onTestFinished(() => {
+      try {
+        execFileSync('ssh-add', ['-d', key], { windowsHide: true, stdio: 'ignore' })
+      } catch {}
+    })
+    const guard = windowsGuard(helper as string, join(folder, 'policies'))
+    const reached = await windowsSshAgentInGuard(guard)
+    const [file = '', ...args] = guard(['ssh-add', '-l'], [])
+    let inside: string
+    try {
+      inside = execFileSync(file, args, { encoding: 'utf8', windowsHide: true })
+    } catch (error) {
+      const { status, stdout, stderr } = error as { status?: number; stdout?: string; stderr?: string }
+      inside = `exit ${status}: ${stdout ?? ''} ${stderr ?? ''}`
+    }
+    console.log(`ssh-agent from within the guard: ${reached}; ssh-add -l said: ${inside.trim()}`)
+    expect(typeof reached).toBe('boolean')
   },
   120_000,
 )
