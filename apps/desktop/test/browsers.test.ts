@@ -372,6 +372,25 @@ test('a page under a menu or a dialog of the window keeps the size of the panel,
   expect(sizes()).toEqual([LAPTOP, 'own size', LAPTOP])
 })
 
+test('a page closed while a menu covers it leaves no cover for the next page of the task', async () => {
+  await browsers.open('shut', 'http://localhost:3000/')
+  browsers.place('shut', PANEL)
+  await browsers.drive('shut')
+  browsers.place('shut', null)
+  browsers.close('shut')
+  // The agent opens it again while nothing shows it: a hidden page that it uses has the size of a laptop, not 0 by 0.
+  await browsers.open('shut', 'http://localhost:3000/')
+  const { sizes } = pageOf('shut')
+  await pause(SETTLE * 3)
+  expect(sizes()).toEqual([LAPTOP])
+  // A real hide of it later settles as usual.
+  browsers.place('shut', PANEL)
+  await browsers.drive('shut')
+  browsers.place(null, null)
+  await pause(SETTLE * 3)
+  expect(sizes()).toEqual([LAPTOP, 'own size', LAPTOP])
+})
+
 test('a page hidden for a moment that loads another page by itself is not resized meanwhile', async () => {
   await browsers.open('nav', 'http://localhost:3000/')
   const { contents, sizes } = pageOf('nav')

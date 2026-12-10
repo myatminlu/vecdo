@@ -1063,8 +1063,9 @@ export function chromeChosenInSettings(
   }
   const file = places.find(isFile)
   if (!file) return false
-  // An agent may write where it lies, like a link or a pipe in its place: what is not a small file of its own, read
-  // without waiting, counts as chosen, and the command stays as it is.
+  // An agent may write where it lies, like a pipe that takes its place after the look above: what is then no small file,
+  // read without waiting, counts as chosen, and the command stays as it is. A link is followed, as chrome-devtools-mcp
+  // follows it, like the links that tools for dotfiles make.
   const text = smallFileOf(file)
   if (text === null) return true
   try {
@@ -1084,14 +1085,15 @@ export function chromeChosenInSettings(
 const SETTINGS_BYTES = 64 * 1024
 
 /**
- * The text of a small file of its own, `null` for anything else: never through a link, never from a pipe or a device,
- * which could hold the engine up for ever, and never more than `SETTINGS_BYTES`.
+ * The text of a small file, `null` for anything else: never from a pipe or a device, which could hold the engine up for
+ * ever, and never more than `SETTINGS_BYTES`. A link is followed on every system, to a file that passes the same checks:
+ * what is read decides only whether `--isolated` is added, and nothing of it is kept or shown.
  */
 export function smallFileOf(path: string): string | null {
   let fd: number
   try {
-    // Windows has neither flag, nor pipes in a folder.
-    fd = openSync(path, constants.O_RDONLY | (constants.O_NONBLOCK ?? 0) | (constants.O_NOFOLLOW ?? 0))
+    // Without waiting for a pipe that nothing writes to. Windows has no such flag, and no pipes in a folder.
+    fd = openSync(path, constants.O_RDONLY | (constants.O_NONBLOCK ?? 0))
   } catch {
     return null
   }

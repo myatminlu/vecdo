@@ -237,30 +237,43 @@ test('the file of settings that chrome-devtools-mcp finds by itself decides too,
   }
 })
 
-test('the file of settings of chrome-devtools-mcp is read only as a small file of its own, never a link or a pipe', () => {
+test('the file of settings of chrome-devtools-mcp is read also through a link, but only as a small file, never a pipe', () => {
   const home = temporaryFolder()
   const folder = join(home, '.config', 'cd4a')
   mkdirSync(folder, { recursive: true })
+  const config = join(folder, 'config.json')
   const unix = () => chromeChosenInSettings({ HOME: home }, 'darwin', home)
-  // A link in its place, which an agent could set to any file: not read, and the command stays as it is.
-  writeFileSync(join(home, 'plain.json'), '{}')
-  symlinkSync(join(home, 'plain.json'), join(folder, 'config.json'))
-  expect(smallFileOf(join(folder, 'config.json'))).toBeNull()
+  // A link in its place, like tools for dotfiles make: read as the file it leads to, as chrome-devtools-mcp reads it, on
+  // every system.
+  writeFileSync(join(home, 'plain.json'), '{"headless": true}')
+  symlinkSync(join(home, 'plain.json'), config)
+  expect(smallFileOf(config)).toBe('{"headless": true}')
+  expect(unix()).toBe(false)
+  writeFileSync(join(home, 'plain.json'), '{"userDataDir": "/Users/me/chrome"}')
   expect(unix()).toBe(true)
   // Too large to be settings.
-  rmSync(join(folder, 'config.json'))
-  writeFileSync(join(folder, 'config.json'), `{"a": "${'x'.repeat(70_000)}"}`)
+  rmSync(config)
+  writeFileSync(config, `{"a": "${'x'.repeat(70_000)}"}`)
+  expect(smallFileOf(config)).toBeNull()
   expect(unix()).toBe(true)
   // A plain small file is read.
-  writeFileSync(join(folder, 'config.json'), '{"headless": true}')
-  expect(smallFileOf(join(folder, 'config.json'))).toBe('{"headless": true}')
+  writeFileSync(config, '{"headless": true}')
+  expect(smallFileOf(config)).toBe('{"headless": true}')
   expect(unix()).toBe(false)
-  // A pipe in its place would hold a plain read up for ever: it is no file, and nothing waits for it.
+  // A pipe, also behind a link, would hold a plain read up for ever: it is no file, and nothing waits for it. There is
+  // then no file of settings, as chrome-devtools-mcp finds none.
   if (process.platform !== 'win32') {
-    rmSync(join(folder, 'config.json'))
-    execFileSync('mkfifo', [join(folder, 'config.json')])
+    const pipe = join(home, 'pipe')
+    execFileSync('mkfifo', [pipe])
+    rmSync(config)
+    symlinkSync(pipe, config)
     const started = Date.now()
-    expect(smallFileOf(join(folder, 'config.json'))).toBeNull()
+    expect(smallFileOf(pipe)).toBeNull()
+    expect(smallFileOf(config)).toBeNull()
+    expect(unix()).toBe(false)
+    rmSync(config)
+    execFileSync('mkfifo', [config])
+    expect(smallFileOf(config)).toBeNull()
     expect(unix()).toBe(false)
     expect(Date.now() - started).toBeLessThan(1_000)
   }
