@@ -19,7 +19,8 @@
     "check:slow": "CPUS=0.25 scripts/check-linux.sh",
     "check:all": "pnpm check && pnpm check:slow",
     "app": "pnpm --filter @vecdo/desktop dev",
-    "dmg": "pnpm --filter @vecdo/desktop dmg"
+    "dmg": "pnpm --filter @vecdo/desktop dmg",
+    "win": "pnpm --filter @vecdo/desktop win"
   },
   "devDependencies": {
     "@biomejs/biome": "2.6.10",
