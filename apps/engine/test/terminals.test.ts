@@ -2,9 +2,10 @@ import { randomUUID } from 'node:crypto'
 import { realpathSync, rmSync } from 'node:fs'
 import { join } from 'node:path'
 import type { EngineClient, TerminalMessage } from '@vecdo/client'
-import { expect, onTestFinished, vi } from 'vitest'
+import { expect, onTestFinished, test, vi } from 'vitest'
 import { echoAdapter } from '../src/adapters/echo.ts'
 import { startEngine } from '../src/engine.ts'
+import { type ProcessRow, runningIn } from '../src/terminals.ts'
 import { connect, notOnWindowsYet, temporaryFolder, temporaryRepository } from './helpers.ts'
 
 /** Waits long enough for a slow computer, like the Macs of GitHub. */
@@ -180,29 +181,65 @@ notOnWindowsYet('a shell that ignores the hangup is killed, when it is closed an
   expect(alive(lastPid)).toBe(false) // gone before the engine has stopped
 })
 
-notOnWindowsYet(
-  'a terminal says what runs in front of its shell, so that closing it with other tabs can say so',
-  async () => {
-    const { first, task } = await setup()
-    const { id } = await open(first.client, (await task()).id)
-    const running = async () => (await first.client.request('terminal.running', { id })).command
-    // What it prints differs from what was typed, and may follow the first prompt when the shell starts late.
-    await first.run(id, "printf 'ready-%s\\n' 7", /(ready-7)/)
-    expect(await running()).toBeNull() // the shell waits for a command
-    await first.client.request('terminal.write', { id, data: 'sleep 30\n' })
-    await until(async () => expect(await running()).toBe('sleep'))
-    // Ctrl+C ends it, and the shell waits again.
-    await first.client.request('terminal.write', { id, data: '\x03' })
-    await until(async () => expect(await running()).toBeNull())
-    // A job in the background does not count, since shells keep helpers there, like those of a prompt.
-    await first.client.request('terminal.write', { id, data: 'sleep 30 &\n' })
-    await first.run(id, "printf 'after-%s\\n' 9", /(after-9)/)
-    expect(await running()).toBeNull()
-    // Nor does a terminal that is not open, or one that is closing.
-    expect((await first.client.request('terminal.running', { id: randomUUID() })).command).toBeNull()
-    await first.client.request('terminal.write', { id, data: 'sleep 30\n' })
-    await until(async () => expect(await running()).toBe('sleep'))
-    await first.client.request('terminal.close', { id })
-    expect(await running()).toBeNull()
-  },
-)
+notOnWindowsYet('a terminal says what runs in front of its shell, so that closing it can say what stops', async () => {
+  const { first, task } = await setup()
+  const { id } = await open(first.client, (await task()).id)
+  const running = async () => (await first.client.request('terminal.running', { id })).command
+  const say = (data: string) => first.client.request('terminal.write', { id, data })
+  // What it prints differs from what was typed, and may follow the first prompt when the shell starts late.
+  await first.run(id, "printf 'ready-%s\\n' 7", /(ready-7)/)
+  expect(await running()).toBeNull() // the shell waits for a command
+  await say('sleep 30\n')
+  await until(async () => expect(await running()).toBe('sleep'))
+  // Ctrl+C ends it, and the shell waits again.
+  await say('\x03')
+  await until(async () => expect(await running()).toBeNull())
+  // The rest of a pipe whose first program has ended still runs in front.
+  await say('true | sleep 30\n')
+  await until(async () => expect(await running()).toBe('sleep'))
+  await say('\x03')
+  await until(async () => expect(await running()).toBeNull())
+  // A job in the background is not told, since shells keep helpers there, like those of a prompt.
+  await say('sleep 30 &\n')
+  await first.run(id, "printf 'after-%s\\n' 9", /(after-9)/)
+  expect(await running()).toBeNull()
+  // Nor is a terminal that is not open.
+  expect((await first.client.request('terminal.running', { id: randomUUID() })).command).toBeNull()
+  // A job stopped with Ctrl+Z ends with the shell, so it is told while the shell waits.
+  await say('sleep 31\n')
+  await until(async () => expect(await running()).toBe('sleep'))
+  await say('\x1a')
+  await first.run(id, "printf 'stopped-%s\\n' 5", /(stopped-5)/)
+  expect(await running()).toBe('sleep')
+  // Nor is one that is closing.
+  await first.client.request('terminal.close', { id })
+  expect(await running()).toBeNull()
+})
+
+test('what runs in a terminal: the last program in front, else a stopped job of its shell, never one in the background', () => {
+  const row = (pid: number, ppid: number, pgid: number, tpgid: number, stat: string, comm: string): ProcessRow => ({
+    ...{ pid, ppid, pgid, tpgid },
+    ...{ stat, comm },
+  })
+  const waits = row(100, 1, 100, 100, 'Ss+', '/bin/zsh')
+  expect(runningIn(100, [waits])).toBeNull()
+  // pnpm dev: node in front, by the name of its program.
+  expect(runningIn(100, [{ ...waits, tpgid: 200 }, row(200, 100, 200, 200, 'S+', '/opt/homebrew/bin/node')])).toBe(
+    'node',
+  )
+  // A pipe whose first program has ended, and one whose programs all run: the last one is told.
+  expect(runningIn(100, [{ ...waits, tpgid: 300 }, row(302, 100, 300, 300, 'S+', 'python3')])).toBe('python3')
+  const pipe = [row(310, 100, 310, 310, 'S+', 'cat'), row(311, 100, 310, 310, 'S+', 'python3')]
+  expect(runningIn(100, [{ ...waits, tpgid: 310 }, ...pipe])).toBe('python3')
+  // A login shell's name starts with a dash.
+  expect(runningIn(100, [{ ...waits, tpgid: 320 }, row(320, 100, 320, 320, 'S+', '-bash')])).toBe('bash')
+  // A job of this shell stopped with Ctrl+Z, also one started by a program of it.
+  expect(runningIn(100, [waits, row(400, 100, 400, 100, 'T', 'vim')])).toBe('vim')
+  expect(runningIn(100, [waits, row(410, 100, 410, 100, 'S', 'make'), row(411, 410, 410, 100, 'T', 'cc')])).toBe('cc')
+  // Not a stopped program of another terminal, nor a job or helper in the background.
+  expect(runningIn(100, [waits, row(500, 50, 500, 50, 'T', 'vim')])).toBeNull()
+  expect(runningIn(100, [waits, row(600, 100, 600, 100, 'S', 'gitstatusd')])).toBeNull()
+  // A group in front that has just ended, and a shell that is gone.
+  expect(runningIn(100, [{ ...waits, tpgid: 700 }])).toBeNull()
+  expect(runningIn(100, [])).toBeNull()
+})
