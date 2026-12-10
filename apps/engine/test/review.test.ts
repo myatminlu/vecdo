@@ -512,14 +512,16 @@ test('a stop as soon as a review of the fixes starts ends the turn before the re
   })
   // Stop at once when the chat shows the review of the fixes, while Vecdo still makes its request. The listener of the
   // chat keeps collecting its events.
+  const stops: Promise<unknown>[] = []
   await client.watch(chat.id, events.at(-1)?.seq ?? 0, (record) => {
     events.push(record)
     const { turnId, event } = record
-    if (event.type === 'review.started' && event.fixes) void client.request('turn.stop', { id: turnId ?? '' })
+    if (event.type === 'review.started' && event.fixes) stops.push(client.request('turn.stop', { id: turnId ?? '' }))
   })
-  const turn = say('Write version 3 into code.txt').catch(() => {})
-  await vi.waitFor(() => expect(events.at(-1)?.event.type).toBe('turn.stopped'), { timeout: 20_000 })
-  await turn
+  await say('Write version 3 into code.txt')
+  // The stop answers once the turn has ended.
+  expect(stops).toHaveLength(1)
+  await Promise.all(stops)
   expect(reviewer.told.filter(isFixesReview)).toHaveLength(0)
   expect(events.at(-1)?.event).toEqual({ type: 'turn.stopped', by: 'user' })
 })
