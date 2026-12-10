@@ -357,7 +357,7 @@ function concernsOfCall({ words, stdin, piped }: Call, at: Place, depth: number,
   // A file with passwords or keys, named by any program that may show or copy it, as the review of #167 asked.
   if (
     !USES_KEYS.has(program) &&
-    secretWords(program === 'git' ? withoutSshCommand(args) : args, at.folder).length > 0
+    secretWords(program === 'git' ? withoutSshCommand(args) : args, at.folder, { program }).length > 0
   ) {
     return [{ ...secret('Read a password or key?'), rule: [program, ...args].join(' ') }]
   }
@@ -1001,7 +1001,7 @@ function readsOnly(command: string): boolean {
   return calls.every((call, index) => {
     const { start } = withoutWrappers(call.words)
     const [path = '', ...rest] = call.words.slice(start)
-    if (secretWords(rest, '/').length > 0) return false
+    if (secretWords(rest, '/', { program: programOf(path), onDisk: false }).length > 0) return false
     const client = clientIn(call)
     if (client) return clientEffect(client, calls, index, '/') === 'read'
     const reader = READERS[programOf(path)]

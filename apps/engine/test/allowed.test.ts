@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto'
-import { writeFileSync } from 'node:fs'
+import { mkdirSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { type AgentEvent, type Change, type Decision, PERMISSION } from '@vecdo/protocol'
@@ -421,6 +421,13 @@ test('a merge that is always allowed does not let a forced push after it pass', 
 // only a notice. Only an answer about it lets it pass.
 
 test('showing a password or a key is asked also with Full access and after a bypass of all permissions', async () => {
+  // A home folder of the test, with the keys of a user.
+  const home = temporaryFolder()
+  mkdirSync(join(home, '.aws'))
+  writeFileSync(join(home, '.aws', 'credentials'), 'secret')
+  vi.stubEnv('HOME', home)
+  vi.stubEnv('USERPROFILE', home)
+  onTestFinished(() => void vi.unstubAllEnvs())
   const { client, task } = await setup()
   const shop = await task()
   // A bypass of all permissions in this task lets a push go, not a token.
