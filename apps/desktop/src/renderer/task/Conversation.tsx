@@ -468,7 +468,7 @@ function Working({
           folder,
         )
       : last?.type === 'skill' && last.uses.some(({ ok }) => ok === null)
-        ? `Using the skill ${last.name}`
+        ? `Activating the skill ${last.name}`
         : null
   const label = turn.waiting ? 'Waiting for you' : doing || (last?.type === 'text' ? 'Writing' : 'Thinking')
   const running = jobs?.jobs.length ?? 0

@@ -340,7 +340,7 @@ const TOOL_WORDS: Record<ToolKind, (count: number) => string> = {
 const ORDER: ToolKind[] = ['read', 'search', 'edit', 'command', 'web', 'other']
 
 /**
- * The line of a skill that the agent used, like "Used the skill code-review ×2", and its description when the user has
+ * The line of a skill that the agent used, like "Activated the skill code-review ×2", and its description when the user has
  * it, by its name or, for a skill of a plugin like "figma:figma-use", by the name after the plugin.
  */
 export function skillLine(
@@ -351,7 +351,7 @@ export function skillLine(
   const skill = skills.find((each) => each.name === name) ?? skills.find((each) => each.name === own)
   const running = uses.some(({ ok }) => ok === null)
   const failed = !running && uses.every(({ ok }) => ok === false)
-  const text = `${running ? 'Using' : failed ? 'Could not use' : 'Used'} the skill ${name}`
+  const text = `${running ? 'Activating' : failed ? 'Could not activate' : 'Activated'} the skill ${name}`
   const times = uses.length > 1 ? `×${uses.length}` : null
   return { text, times, description: skill?.description ?? null, known: skill !== undefined, failed }
 }

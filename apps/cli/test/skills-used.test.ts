@@ -21,9 +21,9 @@ test('a skill that the agent used is one quiet line, once in each answer, and a 
   show({ type: 'tool.started', id: 't2', kind: 'read', title: 'src/app.ts' })
   show({ type: 'tool.finished', id: 's3', ok: false })
   const lines = screen.render(80).map((line) => line.replace(ANSI, '').trimEnd())
-  expect(lines.filter((line) => line.includes('Skill:'))).toEqual([
-    '  ✦ Skill: code-review',
-    '  ✦ Skill: code-review',
-    '  └ failed Skill: code-review',
+  expect(lines.filter((line) => line.includes('Skill activated:'))).toEqual([
+    '  ✦ Skill activated: code-review',
+    '  ✦ Skill activated: code-review',
+    '  └ failed Skill activated: code-review',
   ])
 })

@@ -572,7 +572,7 @@ test('a skill that the agent used is a quiet line of its own, outside the tools,
   ]
   const [review, figma, nowhere, next] = blocks.filter((block) => block.type === 'skill')
   expect(review && skillLine(review, skills)).toEqual({
-    text: 'Used the skill code-review',
+    text: 'Activated the skill code-review',
     times: '×2',
     description: 'Review the current diff for bugs',
     known: true,
@@ -581,15 +581,15 @@ test('a skill that the agent used is a quiet line of its own, outside the tools,
   // A skill of a plugin is found by its name after the plugin. One that never said how it ended was done at the end of
   // the turn.
   expect(figma && skillLine(figma, skills)).toMatchObject({
-    text: 'Used the skill figma:figma-use',
+    text: 'Activated the skill figma:figma-use',
     description: 'Mandatory before every use_figma call',
   })
   // One that did not work says so, and one that the user does not have has nothing to open.
   expect(nowhere && skillLine(nowhere, skills)).toMatchObject({
-    text: 'Could not use the skill nowhere',
+    text: 'Could not activate the skill nowhere',
     known: false,
     failed: true,
   })
   // While it runs.
-  expect(next && skillLine(next, skills).text).toBe('Using the skill code-review')
+  expect(next && skillLine(next, skills).text).toBe('Activating the skill code-review')
 })
