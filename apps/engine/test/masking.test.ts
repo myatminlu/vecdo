@@ -14,6 +14,13 @@ test('keys with a known format are hidden wherever they are', () => {
     `sk_live_${'4eC39HqLyjWDarjtT1zdp7dc'}`,
     `npm_${'a1b2c3d4e5'.repeat(4).slice(0, 36)}`,
     'eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.dozjgNryP4J3jVmNHl0w5N_XgL0n3I9PlFUP0THsR8U',
+    // A JWT cut after its second part still tells who it is of.
+    'eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0',
+    `xoxe-1-${'abcdef1234'.repeat(2)}`,
+    `xapp-1-${'A0B1C2D3E4'.repeat(2)}`,
+    `ya29.${'a0AfH6SMB'.repeat(3)}`,
+    `whsec_${'MfKQ9r8GKYqrTwjUPD8ILPZIo2LaLaSw'}`,
+    `hf_${'aBcD1234'.repeat(5)}`,
   ]
   for (const key of keys) {
     expect(withoutSecrets(`use ${key} for it`), key).toBe('use [hidden key] for it')
@@ -53,6 +60,29 @@ test('a login in a link, in an .env file and after an email address is hidden', 
   expect(withoutSecrets('login: tester@example.com / Secr3t99')).toBe('login: tester@example.com / [hidden password]')
 })
 
+test('a secret given to a command, in a header, a cookie or a link is hidden', () => {
+  const cases: [string, string][] = [
+    ['curl -H "authorization: bearer abcdefghijklmnop1234"', 'curl -H "authorization: bearer [hidden key]"'],
+    ['AUTHORIZATION: basic YWxpY2U6c2VjcmV0', 'AUTHORIZATION: basic [hidden key]'],
+    ['https://x.dev/?auth=Bearer%20abcdefghijklmnop1234', 'https://x.dev/?auth=Bearer%20[hidden key]'],
+    ['Cookie: session=abc123; theme=dark', 'Cookie: [hidden key]'],
+    ['Set-Cookie: id=a3fWa; Path=/; HttpOnly', 'Set-Cookie: [hidden key]'],
+    ['curl --cookie "sid=abc123" https://x.dev', 'curl --cookie [hidden key] https://x.dev'],
+    ['https://x.dev/cb?access_token=abcd1234efgh&state=1', 'https://x.dev/cb?access_token=[hidden key]&state=1'],
+    ['PGPASSWORD=hunter2 psql -h db', 'PGPASSWORD=[hidden password] psql -h db'],
+    ['MYSQL_PWD=abc mysql', 'MYSQL_PWD=[hidden password] mysql'],
+    ['mysql -u root -pS3cret app', 'mysql -u root -p[hidden password] app'],
+    ['curl -u alice:S3cret https://x.dev', 'curl -u alice:[hidden password] https://x.dev'],
+    ['deploy --password=hunter2 --api-key abc', 'deploy --password=[hidden password] --api-key [hidden password]'],
+    // After the \n of a text in JSON, where no word starts.
+    [
+      String.raw`"a\nAWS_SECRET_ACCESS_KEY=wJalrXUtnFEMIK7MDENG\nDB_PASS=x1y"`,
+      String.raw`"a\nAWS_SECRET_ACCESS_KEY=[hidden key]\nDB_PASS=[hidden password]"`,
+    ],
+  ]
+  for (const [text, hidden] of cases) expect(withoutSecrets(text), text).toBe(hidden)
+})
+
 test('words of a sentence and code stay as they are', () => {
   const plain = [
     'Reset the password flow and show an error when the password is wrong.',
@@ -68,6 +98,14 @@ test('words of a sentence and code stay as they are', () => {
     'Use git@github.com:myatminlu/vecdo.git',
     'The commit 3c87aed4b1d2e5f60718293a4b5c6d7e8f901234 fixed it.',
     'a task-specific-name-that-is-very-long-indeed',
+    'git checkout -b feature && git push -u origin main',
+    'docker run -u 1000:1000 node:24',
+    'mysql -u root -p app',
+    'npm test -- --passWithNoTests',
+    'USE_PASSWORD=true',
+    'PWD=/home/me OLDPWD=/tmp',
+    'Use basic authentication for the API.',
+    'Authorization: required for every request',
   ]
   for (const text of plain) expect(hideSecrets(text), text).toEqual({ text, kinds: [] })
 })

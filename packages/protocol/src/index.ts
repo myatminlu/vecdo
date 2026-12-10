@@ -2087,14 +2087,18 @@ export const methods = {
    * has no such signal: there ending a process from outside gives it no time to stop its agents.
    */
   'engine.quit': { params: z.object({}), result: z.object({}) },
+  /** The task that the diagnostics would hold, the newest of all chats, which the user sees before saving them. */
+  'diagnostics.task': { params: z.object({}), result: z.object({ turnId: Id, title: z.string() }).nullable() },
   /**
    * One text that helps whoever helps the user find out why something does not work: the versions of Vecdo and the
-   * system, the data guard, the agents found, the accounts without their names, and the last task with the ends of the
-   * logs. No keys, logins, names of accounts or other chats; the home folder is ~. `client` is the app that asks, like
-   * "Vecdo 0.2.0, Electron 45.6.1". `name` is the name for its file.
+   * system, the data guard, the agents found, the accounts without their names, and a task with the ends of its logs,
+   * every text in them hidden of its secrets and cut short. No keys, passwords, logins, email addresses, names of
+   * accounts or of the user; the home folder is ~. `client` is the app that asks, like "Vecdo 0.2.0, Electron 45.6.1".
+   * `turnId` is the task that `diagnostics.task` showed, `null` for none, and else the newest. `name` is the name for
+   * its file.
    */
   'diagnostics.collect': {
-    params: z.object({ client: z.string().max(200).optional() }),
+    params: z.object({ client: z.string().max(200).optional(), turnId: Id.nullable().optional() }),
     result: z.object({ name: z.string(), text: z.string() }),
   },
   'settings.get': { params: z.object({}), result: Settings },

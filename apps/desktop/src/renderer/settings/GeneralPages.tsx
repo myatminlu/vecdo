@@ -232,6 +232,24 @@ export function GeneralPage({
  */
 function HelpSection({ state }: { state: EngineState }) {
   const [said, setSaid] = useState<string | null>(null)
+  // The task that the file holds, which the user sees first and can leave out: the newest, looked up again whenever the
+  // window comes back, as the user may have worked meanwhile.
+  const [task, setTask] = useState<{ turnId: string; title: string } | null>(null)
+  const [withTask, setWithTask] = useState(true)
+  useEffect(() => {
+    let gone = false
+    const look = () =>
+      void state.client.request('diagnostics.task', {}).then(
+        (found) => !gone && setTask(found),
+        () => {}, // it stays as it was
+      )
+    look()
+    window.addEventListener('focus', look)
+    return () => {
+      gone = true
+      window.removeEventListener('focus', look)
+    }
+  }, [state.client])
   if (!bridge) return null
   const save = async () => {
     setSaid(null)
@@ -239,7 +257,8 @@ function HelpSection({ state }: { state: EngineState }) {
       const status = await bridge?.updates.status()
       const electron = /Electron\/([\d.]+)/.exec(navigator.userAgent)?.[1]
       const client = `Vecdo ${status?.version ?? 'unknown'}${electron ? `, Electron ${electron}` : ''}`
-      const { name, text } = await state.client.request('diagnostics.collect', { client })
+      const turnId = !task ? undefined : withTask ? task.turnId : null
+      const { name, text } = await state.client.request('diagnostics.collect', { client, turnId })
       if (await bridge?.saveFile(name, base64Of(new TextEncoder().encode(text)))) {
         setSaid('Saved. Send this file to whoever helps you.')
       }
@@ -254,11 +273,19 @@ function HelpSection({ state }: { state: EngineState }) {
         <SettingsRow
           name="Save diagnostics"
           wrap
-          detail="One file for whoever helps you: the versions, the data guard, the agents found and your last task with its logs. No keys, logins, names of accounts or other chats."
+          detail="One file for whoever helps you: the versions, the data guard, the agents found, and the task below with its logs, every text in them cut short. No keys, passwords, logins, email addresses or names of accounts."
           control={
             <Button look="secondary" onClick={() => void save()}>
               Save…
             </Button>
+          }
+        />
+        <SettingsRow
+          name="With the task"
+          wrap
+          detail={task ? `“${task.title}”, your newest task.` : 'No task yet.'}
+          control={
+            <Toggle on={withTask && task !== null} label="With the task" disabled={!task} onChange={setWithTask} />
           }
         />
       </SettingsList>

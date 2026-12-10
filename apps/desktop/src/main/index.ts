@@ -398,7 +398,7 @@ ipcMain.handle('vecdo:reveal', (_, path: unknown) => {
   if (shown) shell.showItemInFolder(shown)
 })
 
-/** A copy of a file of a message, where the user chooses. */
+/** A copy of a file of a message, or the diagnostics, where the user chooses. Only the user may read it. */
 ipcMain.handle('vecdo:save-file', async (event, name: unknown, data: unknown) => {
   if (typeof name !== 'string' || typeof data !== 'string') return false
   const defaultPath = join(app.getPath('downloads'), fileNameOf(name))
@@ -407,7 +407,7 @@ ipcMain.handle('vecdo:save-file', async (event, name: unknown, data: unknown) =>
     ? await dialog.showSaveDialog(window, { defaultPath })
     : await dialog.showSaveDialog({ defaultPath })
   if (chosen.canceled || !chosen.filePath) return false
-  writeFileSync(chosen.filePath, Buffer.from(data, 'base64'))
+  writeFileSync(chosen.filePath, Buffer.from(data, 'base64'), { mode: 0o600 })
   return true
 })
 
