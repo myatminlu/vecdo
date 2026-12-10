@@ -102,6 +102,8 @@ interface Options {
 
 /** How often the settings of the CLIs are looked at again for new MCP servers. */
 const IMPORT_EVERY_MS = 15 * 60_000
+/** As many values of secrets as a diagnostics file looks for: far more than the tasks of a user have. */
+const MOST_KEPT_VALUES = 1000
 
 /** The last 4 letters of an API key, which the screens show. Never more of it leaves the keychain. */
 const hintOf = (secret: string) => secret.slice(-4)
@@ -129,6 +131,11 @@ export async function startEngine(
   // pipe in the place of a file of the engine. It is made now, before anything runs in the guard.
   const taskSecrets = new TaskSecrets(join(dataDir, 'secrets'))
   taskSecrets.prepare()
+  // What a diagnostics file must not hold: the secrets of its task first, then those of the other tasks.
+  const keptValues = (chatId: string | null): string[] =>
+    [...new Set([...(chatId ? [chatId] : []), ...taskSecrets.chats()])]
+      .flatMap((chat) => taskSecrets.values(chat))
+      .slice(0, MOST_KEPT_VALUES)
   const logDir = join(dataDir, 'logs')
   mkdirSync(logDir, { recursive: true, mode: 0o700 })
   // Nor the logs of the turns, which have all that a CLI said as it said it: also a value that an agent gave to
@@ -365,7 +372,8 @@ export async function startEngine(
     finder: new FileFinder(store, workspaces),
     // Not before the engine is there, which a client cannot ask before it has started anyway.
     quit: () => (options.quit ? options.quit() : void engine?.close()),
-    diagnostics: (ask: DiagnosticsAsk) => collectDiagnostics({ store, adapters, dataDir, secrets: [token] }, ask),
+    diagnostics: (ask: DiagnosticsAsk) =>
+      collectDiagnostics({ store, adapters, dataDir, secrets: [token], kept: (chatId) => keptValues(chatId) }, ask),
     diagnosticsTask: () => lastTaskOf(store),
   }
   const server = await startServer(parts, token)

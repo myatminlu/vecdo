@@ -140,9 +140,13 @@ test('a value is never read through a link, so that no secret tells what another
   expect(secrets.read(chat, 'stolen')).toBeNull()
   expect(secrets.list(chat)).toEqual([])
   expect(secrets.chats()).toEqual([])
+  // Nor is it among the values that a diagnostics file looks for, which would say where it is found.
+  expect(secrets.values(chat)).toEqual([])
+  expect(secrets.values('../elsewhere')).toEqual([])
   // Nor does keeping a guess of it say that it is "kept already".
   const guess = secrets.keep(chat, { name: 'guess', value: 'the key of the engine', note: '', by: 'agent' })
   expect(guess).toMatchObject({ name: 'guess', added: true })
+  expect(secrets.values(chat)).toEqual(['the key of the engine'])
   // The list as a link to one elsewhere names nothing either.
   const other = randomUUID()
   const theirs = secrets.ensure(other) as string

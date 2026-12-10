@@ -172,6 +172,80 @@ test('the diagnostics keep what a CLI said without the secrets the agent saw, an
   expect(without.text).not.toContain('Log of the task')
 })
 
+test('the secrets of the tasks never show in the file, wherever a CLI or the agent repeated one', async () => {
+  const folder = temporaryFolder()
+  const dataDir = join(folder, 'data')
+  // Values that no rule knows by their shape: a password that the agent made, a short one, one with signs that JSON and
+  // a shell write with a \, and one of another task that the user used here again.
+  const made = 'Xk3pq9zLmnTv'
+  const short = 'ab12'
+  const signs = 'p@ss "w0rd" \\x!'
+  const elsewhere = 'tulip-meadow-lantern'
+  const said = [
+    JSON.stringify({
+      type: 'assistant',
+      message: {
+        content: [
+          { type: 'tool_use', name: 'mcp__vecdo__save_secret', input: { name: 'test-admin', value: made, note: 'x' } },
+          { type: 'tool_use', name: 'Bash', input: { command: `curl -u admin:${short} http://localhost:3000` } },
+          { type: 'tool_use', name: 'Bash', input: { command: `mysql -u root -p${JSON.stringify(signs)} shop` } },
+        ],
+      },
+    }),
+    JSON.stringify({ type: 'user', message: { content: [{ type: 'tool_result', content: `${made}\n` }] } }),
+    // A tool that writes JSON as a text of JSON, and a plain line.
+    JSON.stringify({
+      type: 'user',
+      message: { content: [{ type: 'tool_result', content: JSON.stringify({ out: signs }) }] },
+    }),
+    `logged in with ${elsewhere} and ${made}`,
+  ]
+  const echo = echoAdapter()
+  const talks: AgentAdapter = {
+    ...echo,
+    run(input) {
+      for (const line of said) input.log(line)
+      return {
+        stop: () => {},
+        events: (async function* () {
+          yield { type: 'text.delta' as const, text: `I signed in with ${made} and the other one, ${elsewhere}.` }
+          yield { type: 'turn.finished' as const }
+        })(),
+      }
+    },
+  }
+  const engine = await startEngine(
+    dataDir,
+    { echo, claude: talks, codex: echo, antigravity: echo },
+    { secrets: memorySecrets(), guard: (command) => command },
+  )
+  onTestFinished(() => engine.close())
+  const client = await connect(engine)
+  const accountId = await addAccount(client, 'claude', 'Work')
+  const { chat } = await newChat(client)
+  const other = await newChat(client)
+  await client.request('secret.add', { chatId: chat.id, name: 'test-admin', value: made })
+  await client.request('secret.add', { chatId: chat.id, name: 'pin', value: short })
+  await client.request('secret.add', { chatId: chat.id, name: 'db', value: `${signs}\n` })
+  await client.request('secret.add', { chatId: other.chat.id, name: 'staging', value: elsewhere })
+  const events = await collect(client, chat.id)
+  await client.request('turn.start', { id: randomUUID(), chatId: chat.id, accountId, model: 'echo', text: 'Sign in' })
+  await ended(events)
+  writeFileSync(join(dataDir, 'engine.log'), `started\nsomething said ${made}\n`)
+
+  const { text } = await client.request('diagnostics.collect', {})
+  expect(text).toContain('== Log of the task')
+  expect(text).toContain('mcp__vecdo__save_secret')
+  expect(text).toContain('"name":"test-admin"')
+  expect(text).toContain('http://localhost:3000')
+  for (const value of [made, signs, 'w0rd', elsewhere, `admin:${short}`, `:${short} `])
+    expect(text, value).not.toContain(value)
+  expect(text).toMatch(/something said \[hidden (key|answer)\]/)
+  // A secret that was removed is no longer looked for, and the file is made without any, too.
+  await client.request('secret.remove', { chatId: other.chat.id, name: 'staging' })
+  expect((await client.request('diagnostics.collect', {})).text).toContain(elsewhere)
+})
+
 test('what the user answered to a question about a password is hidden everywhere, also after its task was deleted', async () => {
   const dataDir = join(temporaryFolder(), 'data')
   const echo = echoAdapter()

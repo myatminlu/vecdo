@@ -238,6 +238,14 @@ export class TaskSecrets {
     return this.#value(folder, name)
   }
 
+  /** The values of the secrets of a chat, for what must never hold one, like a diagnostics file. Never fails. */
+  values(chatId: string): string[] {
+    if (!CHAT.test(chatId)) return []
+    const folder = this.#there(chatId)
+    if (folder === null) return []
+    return [...this.#index(folder).keys()].flatMap((name) => this.#value(folder, name) ?? [])
+  }
+
   /**
    * Keeps a value and gives its name. The same value keeps the name it has. `replace`: a secret of this name gets the new
    * value, like a password that the agent made again; otherwise the name gets a number, like password-2. Never a sign-in

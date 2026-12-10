@@ -51,6 +51,11 @@ export interface DiagnosticsParts {
   dataDir: string
   /** Secrets that the text must not hold, like the token of the engine. */
   secrets: string[]
+  /**
+   * The values of the secrets of the tasks as they are when the file is made, those of the task in the file first: the
+   * log of a CLI has them as the agent gave them to `save_secret` or read them from their files.
+   */
+  kept?: (chatId: string | null) => string[]
 }
 
 export interface DiagnosticsAsk {
@@ -69,7 +74,7 @@ export function lastTaskOf(store: Store): { turnId: string; title: string } | nu
 }
 
 export async function collectDiagnostics(
-  { store, adapters, dataDir, secrets }: DiagnosticsParts,
+  { store, adapters, dataDir, secrets: engineOwn, kept }: DiagnosticsParts,
   { client, turnId }: DiagnosticsAsk = {},
 ): Promise<{ name: string; text: string }> {
   const now = new Date()
@@ -79,7 +84,16 @@ export async function collectDiagnostics(
   // In what the agents and the CLIs said, also the names of the accounts, which are free text, and the answers of the
   // user to questions about a secret in every chat, which an agent may use again in a later task: also those of tasks
   // that were deleted since, as the notes of the project keep what was decided in them.
-  const { ids, ...answered } = secretAnswers(store.listDecisions({ status: 'answered', deleted: true }))
+  const { ids, ...asked } = secretAnswers(store.listDecisions({ status: 'answered', deleted: true }))
+  // And the secrets of the tasks, wherever a CLI or an agent repeated one: as a whole like a key of the engine, and like
+  // the answer to a question for a password, which also finds a short one and one written with a \ before its signs.
+  const values = [...new Set((kept?.(turn?.chatId ?? null) ?? []).map((value) => value.trim()))].filter(Boolean)
+  const secrets = [...engineOwn, ...values]
+  const answered = {
+    ...asked,
+    answers: [...asked.answers, ...values],
+    passwords: [...asked.passwords, ...values],
+  }
   const hide = (text: string) => redacted(text, secrets, { ...who, accounts, ...answered })
   const parts = [
     section('Vecdo', [
