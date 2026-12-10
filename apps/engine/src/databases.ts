@@ -1,15 +1,17 @@
-import { readFileSync, statSync } from 'node:fs'
-import { hostname } from 'node:os'
+import { execFileSync } from 'node:child_process'
+import { existsSync, readdirSync, readFileSync, realpathSync, statSync } from 'node:fs'
+import { homedir, hostname, tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { withoutSecrets } from './masking.ts'
 import { isInside } from './platform.ts'
-import { programOf } from './shell.ts'
+import { type Call, programOf } from './shell.ts'
 
 /**
- * Where the data is that a command changes or deletes, as the owner decided on 2026-12-10: a database on this computer,
- * on localhost, behind a unix socket, in a container of Docker or in a file like SQLite, belongs to work that the project
- * can make again, so agents change and delete it without asking, and Vecdo tells the user what went and how to make it
- * again. One elsewhere is asked. `unknown`: Vecdo cannot tell, which is asked like elsewhere before data goes.
+ * Where the data is that a command changes or deletes, as the owner decided on 2026-12-10: data of a database on this
+ * computer is the project's to make again, so agents change and delete it without a question, and Vecdo tells the user
+ * what went. "Here" is a short list of what is provably on this computer, as the review of #167 asked: a server of a
+ * database that listens here itself, a container of the local Docker, or a file of the task. Everything else, also what
+ * Vecdo cannot tell, is `unknown` and asked like elsewhere.
  */
 export type Where = 'here' | 'elsewhere' | 'unknown'
 
@@ -27,256 +29,977 @@ export const DATABASE_CLIENTS = new Set([
   'mongosh',
   'mongo',
   'redis-cli',
+  'valkey-cli',
   'sqlcmd',
+  'dropdb',
+  'pg_restore',
+  'mysqladmin',
 ])
 
-/** Programs that run the next words in a container of this computer, with the word that does it. */
-const CONTAINER_ENGINES = new Set(['docker', 'podman', 'nerdctl', 'docker-compose'])
+/** What Vecdo looks at on this computer, which the tests replace. */
+export const probe = {
+  /**
+   * The names of the programs that listen on a port or a socket of this computer: `[]` for none, `null` when it cannot
+   * tell. A server of a database listens itself; a tunnel to another computer is ssh, kubectl and the like.
+   */
+  listener(target: { port: number } | { socket: string }): string[] | null {
+    if (process.platform === 'win32') return null
+    const args =
+      'port' in target
+        ? ['+c', '0', '-nP', `-iTCP:${target.port}`, '-sTCP:LISTEN', '-Fc']
+        : ['+c', '0', '-nP', '-Fc', '--', target.socket]
+    try {
+      return names(
+        execFileSync('lsof', args, { encoding: 'utf8', timeout: 4_000, stdio: ['ignore', 'pipe', 'ignore'] }),
+      )
+    } catch (error) {
+      const { status, stdout, code } = error as { status?: number | null; stdout?: string; code?: string }
+      if (code === 'ENOENT' || status === undefined || status === null) return null
+      // lsof ends with 1 when it found nothing.
+      return names(stdout ?? '')
+    }
+  },
+  /** Whether something answers on a port of this computer, which lsof may not show, like a program of another user. */
+  answers(port: number): boolean {
+    try {
+      execFileSync('nc', ['-z', '-G', '1', '127.0.0.1', String(port)], { stdio: 'ignore', timeout: 3_000 })
+      return true
+    } catch {
+      return false
+    }
+  },
+}
 
-/** Programs that run the next words on another computer, like a server or a cluster. */
-const OTHER_COMPUTERS = new Set(['ssh', 'kubectl', 'oc', 'fly', 'flyctl', 'heroku', 'railway', 'render', 'gcloud'])
+const names = (out: string) =>
+  out
+    .split('\n')
+    .filter((line) => line.startsWith('c'))
+    .map((line) => line.slice(1))
 
-/**
- * Whether a host is this computer: localhost and its addresses, the names that containers use for it, a unix socket and
- * the name of this computer. In a container also the short name of another container, like db of docker compose.
- */
-export function isHere(host: string, inContainer = false): boolean {
-  const bare = host
-    .trim()
-    .replace(/^tcp:/i, '')
-    .replace(/^\[(.*)\](:\d+)?$/, '$1')
-    .replace(/(?<=[^:]):\d+$/, '') // a port, also after an address of IPv4
-    .replace(/[,\\].*$/, '') // the port and instance of sqlcmd, like localhost,1433 or .\SQLEXPRESS
-    .toLowerCase()
-  if (bare === '' || bare.startsWith('/') || bare === '.' || bare === '(local)' || bare.startsWith('(localdb)')) {
-    return true
+/** Servers of databases, and the programs with which the Docker of this computer publishes a port of a container. */
+const SERVERS =
+  /^(postgres|postmaster|mysqld|mariadbd|mariadb|redis-server|valkey-server|mongod|mongos|clickhouse|cockroach|sqlservr|com\.docker\.backend|com\.docker\.vpnkit|vpnkit-bridge|docker-proxy|orbstack)/i
+
+/** Folders where servers of this computer keep their sockets. Others, like /cloudsql of a proxy of Google, are unknown. */
+const SOCKET_FOLDERS = [
+  '/tmp',
+  '/private/tmp',
+  '/var/run/postgresql',
+  '/run/postgresql',
+  '/var/pgsql_socket',
+  '/var/run/mysqld',
+  '/run/mysqld',
+  '/opt/homebrew/var/mysql',
+  '/usr/local/var/mysql',
+]
+
+/** Whether what listens on a port or a socket of this computer is a server here, or may lead elsewhere. */
+function listenerWhere(target: { port: number } | { socket: string }): Where {
+  if ('socket' in target && !existsSync(target.socket)) return 'here' // nothing to connect to
+  const listening = probe.listener(target)
+  if (listening === null) return 'unknown'
+  if (listening.length === 0) {
+    // Something of another user, which lsof cannot see, may still answer.
+    if ('port' in target) return probe.answers(target.port) ? 'unknown' : 'here'
+    return 'unknown'
   }
-  if (/^(localhost|.+\.localhost|0\.0\.0\.0|::1?|127(\.\d{1,3}){3})$/.test(bare)) return true
-  if (/^(host|gateway)\.(docker|containers)\.internal$|^host\.lima\.internal$/.test(bare)) return true
+  return listening.every((name) => SERVERS.test(name)) ? 'here' : 'unknown'
+}
+
+/** The names of this computer itself, and of its loopback. */
+function isLoopback(host: string): boolean {
+  const bare = host.toLowerCase().replace(/^\[(.*)\]$/, '$1')
+  if (/^(localhost|0\.0\.0\.0|::1?|127(\.\d{1,3}){3})$/.test(bare) || bare.endsWith('.localhost')) return true
   const self = hostname().toLowerCase()
-  if (bare === self || bare === self.replace(/\.local$/, '') || bare === `${self}.local`) return true
-  return inContainer && /^[a-z0-9][a-z0-9_-]*$/.test(bare)
+  return bare === self || bare === self.replace(/\.local$/, '') || bare === `${self}.local`
 }
 
-/**
- * The host in the address of a database, like postgres://me:secret@db.example.com:5432/shop: `''` for none, which is this
- * computer, and `null` when it is no address. A cluster of MongoDB found by DNS is elsewhere by its kind.
- */
-export function hostOfAddress(address: string): string | null {
-  if (/^(file:|sqlite:)/i.test(address) || /\.(db|sqlite3?|duckdb)$/i.test(address)) return ''
-  const url = /^([a-z][\w+.-]*):\/\/(?:[^@/?#]*@)?(\[[^\]]*\]|[^/?#,]*)[^?#]*(\?[^#]*)?/i.exec(address)
-  if (!url) return null
-  const [, scheme = '', host = '', query = ''] = url
-  if (/\+srv$/i.test(scheme)) return 'srv.cluster.elsewhere'
-  // postgresql:///shop?host=/var/run/postgresql: the host stands in the query.
-  const inQuery = /[?&]host=([^&]*)/.exec(query)?.[1]
-  return host || (inQuery ? decodeURIComponent(inQuery) : '')
+/** What a command connects to: a socket, a port of a host, a file, or what cannot be known. */
+type Target =
+  | { kind: 'default' }
+  | { kind: 'socket'; path: string }
+  | { kind: 'tcp'; host: string; port: number | null }
+  | { kind: 'file'; path: string }
+  | { kind: 'memory' }
+  | { kind: 'unknown' }
+  | { kind: 'elsewhere' }
+
+/** The folders whose files are the task's, and where the command runs. */
+export interface Place {
+  folder: string
+  task: readonly string[]
 }
 
-/** The value of an option, like -h db, -hdb, --host db or --host=db. */
-function optionOf(args: readonly string[], short: string[], long: string[]): string | undefined {
-  for (let i = 0; i < args.length; i++) {
-    const arg = args[i] ?? ''
-    for (const name of long) {
-      if (arg === name) return args[i + 1]
-      if (arg.startsWith(`${name}=`)) return arg.slice(name.length + 1)
+/** Where one target is. `inContainer`: the client runs in a container of the local Docker. */
+function targetWhere(target: Target, client: string, inContainer: boolean, place: Place): Where {
+  switch (target.kind) {
+    case 'memory':
+      return 'here'
+    case 'unknown':
+      return 'unknown'
+    case 'elsewhere':
+      return 'elsewhere'
+    case 'file':
+      return isTaskFile(target.path, place) ? 'here' : 'unknown'
+    case 'default':
+      return inContainer ? 'here' : defaultWhere(client)
+    case 'socket': {
+      if (inContainer) return 'here'
+      const folder = dirname(target.path)
+      if (!SOCKET_FOLDERS.some((known) => folder === known || target.path === known)) return 'unknown'
+      return listenerWhere({ socket: target.path })
     }
-    for (const name of short) {
-      if (arg === name) return args[i + 1]
-      if (arg.startsWith(name) && arg.length > name.length && !arg.startsWith('--')) return arg.slice(name.length)
-    }
-  }
-  return undefined
-}
-
-/** Where a host or address that a command names is. A variable, like "$DATABASE_URL", cannot be known. */
-function whereOf(value: string, inContainer: boolean): Where {
-  if (/[$%`]/.test(value)) return 'unknown'
-  const host = hostOfAddress(value) ?? value
-  return isHere(host, inContainer) ? 'here' : 'elsewhere'
-}
-
-/**
- * Where the database is that the client at `index` of a call talks to: by its options and the variables in front of the
- * call, and by what runs it, like docker exec, which runs it in a container here, or ssh, which runs it elsewhere.
- */
-export function clientWhere(words: readonly string[], index: number, env: Record<string, string | undefined>): Where {
-  const before = words.slice(0, index).map(programOf)
-  if (before.some((word) => OTHER_COMPUTERS.has(word))) return 'elsewhere'
-  const engine = before.findIndex((word) => CONTAINER_ENGINES.has(word))
-  const inContainer = engine >= 0 && before.slice(engine + 1).some((word) => word === 'exec' || word === 'run')
-  if (inContainer) {
-    // A container engine of another computer, like docker -H ssh://server or a context of it.
-    const options = words.slice(engine + 1, index)
-    const host = optionOf(options, ['-H'], ['--host']) ?? env.DOCKER_HOST
-    if (optionOf(options, ['-c'], ['--context']) !== undefined) return 'unknown'
-    if (host && !/^(unix|npipe):/.test(host) && whereOf(host.replace(/^\w+:\/\//, ''), false) !== 'here') {
+    case 'tcp': {
+      const host = target.host.toLowerCase()
+      const port = target.port ?? DEFAULT_PORTS[client] ?? null
+      if (/\.orb\.local$/.test(host) || host === 'host.orb.internal') return 'here'
+      if (inContainer) {
+        if (isLoopback(host)) return 'here'
+        // Another container of the same Docker, like db of docker compose.
+        if (/^[a-z0-9][a-z0-9_-]*$/.test(host)) return 'here'
+      }
+      if (host === '' || isLoopback(host) || /^(host|gateway)\.(docker|containers)\.internal$/.test(host)) {
+        return port === null ? 'unknown' : listenerWhere({ port })
+      }
       return 'elsewhere'
     }
   }
-  const client = programOf(words[index] ?? '')
-  const args = words.slice(index + 1)
-  const named = (value: string | undefined) => (value === undefined ? undefined : whereOf(value, inContainer))
-  // Inside a container, the variables of this computer do not count.
-  const fromEnv = (name: string) => (inContainer ? undefined : (env[name] ?? process.env[name]))
-  const positional = args.filter((arg) => !arg.startsWith('-'))
-  const address = positional.find((arg) => /^[a-z][\w+.-]*:\/\//i.test(arg) || /^\$/.test(arg))
+}
+
+const DEFAULT_PORTS: Record<string, number> = {
+  psql: 5432,
+  pgcli: 5432,
+  usql: 5432,
+  dropdb: 5432,
+  pg_restore: 5432,
+  mysql: 3306,
+  mariadb: 3306,
+  mycli: 3306,
+  mysqladmin: 3306,
+  'redis-cli': 6379,
+  'valkey-cli': 6379,
+  mongosh: 27017,
+  mongo: 27017,
+  sqlcmd: 1433,
+}
+
+/** Where a client goes without a host: the socket of PostgreSQL or MySQL, or the port of the others on localhost. */
+function defaultWhere(client: string): Where {
+  if (['psql', 'pgcli', 'usql', 'dropdb', 'pg_restore'].includes(client)) {
+    const port = Number(process.env.PGPORT) || 5432
+    const sockets = ['/tmp', '/var/run/postgresql', '/run/postgresql'].map((folder) => join(folder, `.s.PGSQL.${port}`))
+    const found = sockets.find((socket) => existsSync(socket))
+    return found ? listenerWhere({ socket: found }) : 'here'
+  }
+  if (['mysql', 'mariadb', 'mycli', 'mysqladmin'].includes(client)) {
+    const found = ['/tmp/mysql.sock', '/var/run/mysqld/mysqld.sock', '/run/mysqld/mysqld.sock'].find((socket) =>
+      existsSync(socket),
+    )
+    return found ? listenerWhere({ socket: found }) : 'here'
+  }
+  const port = DEFAULT_PORTS[client]
+  return port === undefined ? 'unknown' : listenerWhere({ port })
+}
+
+/** A file of the task or of a temporary folder: a database there is the task's. */
+export function isTaskFile(path: string, place: Place): boolean {
+  if (/[$`%]/.test(path)) return false
+  const whole = resolve(place.folder, path.replace(/^~(?=\/|$)/, homedir()))
+  let real: string
+  try {
+    let existing = whole
+    while (!existsSync(existing) && dirname(existing) !== existing) existing = dirname(existing)
+    real = realpathSync(existing) + whole.slice(existing.length)
+  } catch {
+    return false
+  }
+  const folders = [...place.task, tmpdir(), '/tmp', '/private/tmp'].flatMap((folder) => {
+    try {
+      return [folder, realpathSync(folder)]
+    } catch {
+      return [folder]
+    }
+  })
+  return folders.some((folder) => isInside(folder, real))
+}
+
+/** The value of the LAST of an option, like psql takes it: -h db, -hdb, --host db or --host=db. */
+export function lastOption(args: readonly string[], short: string[], long: string[]): string | undefined {
+  const all = allOptions(args, short, long)
+  return all.at(-1)
+}
+
+/** All values of an option, like each -c of psql. Not after --. */
+export function allOptions(args: readonly string[], short: string[], long: string[]): string[] {
+  const found: string[] = []
+  for (let i = 0; i < args.length; i++) {
+    const arg = args[i] ?? ''
+    if (arg === '--') break
+    let matched = false
+    for (const name of long) {
+      if (arg === name && args[i + 1] !== undefined) {
+        found.push(args[i + 1] as string)
+        matched = true
+      } else if (arg.startsWith(`${name}=`)) {
+        found.push(arg.slice(name.length + 1))
+      }
+    }
+    for (const name of short) {
+      if (arg === name && args[i + 1] !== undefined) {
+        found.push(args[i + 1] as string)
+        matched = true
+      } else if (arg.startsWith(name) && arg.length > name.length && !arg.startsWith('--')) {
+        found.push(arg.slice(name.length))
+      }
+    }
+    if (matched) i++
+  }
+  return found
+}
+
+/** The pairs of a connection string of libpq, like "host = db port=5432 dbname='shop'". */
+function conninfo(text: string): Record<string, string> | null {
+  if (!/(^|\s)\w+\s*=/.test(text) || /^[a-z][\w+.-]*:\/\//i.test(text)) return null
+  const pairs: Record<string, string> = {}
+  for (const match of text.matchAll(/(\w+)\s*=\s*('(?:[^'\\]|\\.)*'|\S*)/g)) {
+    pairs[(match[1] ?? '').toLowerCase()] = (match[2] ?? '').replace(/^'(.*)'$/s, '$1')
+  }
+  return pairs
+}
+
+/** The hosts and ports of an address of PostgreSQL, also several, and what its query says. */
+function postgresTargets(address: string): Target[] {
+  const url = /^postgres(?:ql)?:\/\/(?:[^@/?#]*@)?([^/?#]*)[^?#]*(?:\?([^#]*))?/i.exec(address)
+  if (!url) return [{ kind: 'unknown' }]
+  const [, hosts = '', query = ''] = url
+  const params = new URLSearchParams(query)
+  if (params.has('hostaddr') || params.has('service')) return [{ kind: 'unknown' }]
+  const list = (params.get('host') ?? decodeURIComponent(hosts)).split(',').filter((part) => part !== '')
+  if (list.length === 0) return [{ kind: 'default' }]
+  const ports = (params.get('port') ?? '').split(',')
+  return list.map((part, n) => hostTarget(part, ports[n] ?? ports[0]))
+}
+
+/** One host, with a port after a colon or apart, as a target: a path is a folder with a socket of PostgreSQL. */
+function hostTarget(part: string, port?: string): Target {
+  const host = part.trim()
+  if (host === '') return { kind: 'default' }
+  if (/[$`]/.test(host)) return { kind: 'unknown' }
+  if (host.startsWith('/')) return { kind: 'socket', path: join(host, `.s.PGSQL.${Number(port) || 5432}`) }
+  const bracket = /^\[([^\]]+)\](?::(\d+))?$/.exec(host)
+  if (bracket) return { kind: 'tcp', host: bracket[1] ?? '', port: Number(bracket[2] ?? port) || null }
+  const [name = '', own] = host.split(':')
+  return { kind: 'tcp', host: name, port: Number(own ?? port) || null }
+}
+
+/** Where psql and the other programs of libpq go: by their options, their connection string and the variables. */
+function postgresWhere(args: readonly string[], env: Record<string, string | undefined>): Target[] {
+  for (const name of ['PGHOSTADDR', 'PGSERVICE', 'PGSERVICEFILE']) {
+    if (env[name] !== undefined || process.env[name] !== undefined) return [{ kind: 'unknown' }]
+  }
+  const host = lastOption(args, ['-h'], ['--host'])
+  const values = [
+    ...allOptions(args, ['-d'], ['--dbname', '--maintenance-db']),
+    ...args.filter((arg) => !arg.startsWith('-') && arg !== host),
+  ]
+  for (const value of values) {
+    if (/^\$|\$\{|\$\(/.test(value)) return [{ kind: 'unknown' }]
+    if (/^postgres(ql)?:\/\//i.test(value)) {
+      return host !== undefined ? hostsOf(host, args, env) : postgresTargets(value)
+    }
+    const pairs = conninfo(value)
+    if (pairs) {
+      if ('service' in pairs || 'hostaddr' in pairs) return [{ kind: 'unknown' }]
+      const given = host ?? pairs.host
+      if (given !== undefined) return hostsOf(given, args, env, pairs.port)
+    }
+  }
+  const chosen = host ?? env.PGHOST ?? process.env.PGHOST
+  if (chosen === undefined) {
+    const port = lastOption(args, ['-p'], ['--port']) ?? env.PGPORT
+    return port === undefined
+      ? [{ kind: 'default' }]
+      : [{ kind: 'socket', path: `/tmp/.s.PGSQL.${Number(port) || 5432}` }]
+  }
+  return hostsOf(chosen, args, env)
+}
+
+/** Several hosts of -h or PGHOST, each of which has to be here. */
+function hostsOf(
+  hosts: string,
+  args: readonly string[],
+  env: Record<string, string | undefined>,
+  port?: string,
+): Target[] {
+  if (/[$`]/.test(hosts)) return [{ kind: 'unknown' }]
+  const given = lastOption(args, ['-p'], ['--port']) ?? port ?? env.PGPORT ?? process.env.PGPORT
+  const ports = (given ?? '').split(',')
+  return hosts.split(',').map((host, n) => hostTarget(host, ports[n] ?? ports[0]))
+}
+
+/** The option files of MySQL that its clients read by themselves. */
+const MYSQL_OPTION_FILES = () => [
+  '/etc/my.cnf',
+  '/etc/mysql/my.cnf',
+  '/usr/local/etc/my.cnf',
+  '/opt/homebrew/etc/my.cnf',
+  join(homedir(), '.my.cnf'),
+]
+
+function mysqlWhere(args: readonly string[], env: Record<string, string | undefined>): Target[] {
+  if (args.some((arg) => /^--(login-path|defaults-file|defaults-extra-file|defaults-group-suffix)\b/.test(arg))) {
+    return [{ kind: 'unknown' }]
+  }
+  const address = args.find((arg) => /^mysqlx?:\/\//i.test(arg))
+  if (address) {
+    const host = /^[^:]+:\/\/(?:[^@/]*@)?([^/:?]*)(?::(\d+))?/.exec(address)
+    return [{ kind: 'tcp', host: host?.[1] ?? '', port: Number(host?.[2]) || 3306 }]
+  }
+  const socket = lastOption(args, ['-S'], ['--socket'])
+  if (socket) return [{ kind: 'socket', path: socket }]
+  const host = lastOption(args, ['-h'], ['--host']) ?? env.MYSQL_HOST
+  const port = Number(lastOption(args, ['-P'], ['--port']) ?? env.MYSQL_TCP_PORT) || 3306
+  if (host !== undefined) {
+    if (/[$`]/.test(host)) return [{ kind: 'unknown' }]
+    // localhost means the socket of MySQL, unless TCP is asked for.
+    if (host === 'localhost' && !args.some((arg) => /^--protocol=tcp$/i.test(arg))) return [{ kind: 'default' }]
+    return [{ kind: 'tcp', host, port }]
+  }
+  // A host in an option file or a login path counts like one given.
+  if (existsSync(join(homedir(), '.mylogin.cnf'))) return [{ kind: 'unknown' }]
+  for (const file of MYSQL_OPTION_FILES()) {
+    const host = /^\s*host\s*=\s*["']?([^"'\s#]+)/m.exec(readSmall(file) ?? '')?.[1]
+    if (host && !isLoopback(host)) return [{ kind: 'unknown' }]
+  }
+  return [{ kind: 'default' }]
+}
+
+/** Where a client goes, by its own options. `env`: the variables that the call sets for itself. */
+function clientTargets(client: string, args: readonly string[], env: Record<string, string | undefined>): Target[] {
   switch (client) {
-    case 'sqlite3':
-    case 'litecli':
-      return 'here'
-    case 'duckdb':
-      return args.some((arg) => /^(md|motherduck):/i.test(arg)) ? 'elsewhere' : 'here'
     case 'psql':
     case 'pgcli':
-    case 'usql': {
-      const dbname = optionOf(args, ['-d'], ['--dbname'])
-      const conninfo = [dbname, ...positional].find((arg) => arg !== undefined && /(^|\s)host=/.test(arg))
-      return (
-        named(optionOf(args, ['-h'], ['--host'])) ??
-        named(conninfo && /(?:^|\s)host=(\S+)/.exec(conninfo)?.[1]) ??
-        named(dbname && /:\/\/|^\$/.test(dbname) ? dbname : undefined) ??
-        named(address) ??
-        named(fromEnv('PGHOST')) ??
-        'here'
-      )
-    }
+    case 'usql':
+    case 'dropdb':
+    case 'pg_restore':
+      return postgresWhere(args, env)
     case 'mysql':
     case 'mariadb':
     case 'mycli':
-      if (optionOf(args, ['-S'], ['--socket']) !== undefined) return 'here'
-      return named(optionOf(args, ['-h'], ['--host'])) ?? named(address) ?? named(fromEnv('MYSQL_HOST')) ?? 'here'
-    case 'mongosh':
-    case 'mongo': {
-      const hostAndDb = positional.find((arg) => /^[\w.-]+(:\d+)?\/\w/.test(arg))
-      return named(optionOf(args, [], ['--host'])) ?? named(address) ?? named(hostAndDb?.replace(/\/.*$/, '')) ?? 'here'
+    case 'mysqladmin':
+      return mysqlWhere(args, env)
+    case 'sqlite3':
+    case 'litecli': {
+      if (/\battach\b/i.test(args.join(' '))) return [{ kind: 'unknown' }]
+      const file = args.find((arg) => !arg.startsWith('-'))
+      return file === undefined || file === ':memory:' ? [{ kind: 'memory' }] : [{ kind: 'file', path: file }]
+    }
+    case 'duckdb': {
+      if (/\battach\b|\b(md|motherduck|s3|gcs|gs|az|https?):|postgres|mysql|sqlite_scan/i.test(args.join(' '))) {
+        return [{ kind: 'unknown' }]
+      }
+      const file = args.find((arg) => !arg.startsWith('-') && !/\s/.test(arg))
+      return file === undefined ? [{ kind: 'memory' }] : [{ kind: 'file', path: file }]
     }
     case 'redis-cli':
-      return named(optionOf(args, ['-h'], [])) ?? named(optionOf(args, ['-u'], [])) ?? 'here'
-    case 'sqlcmd':
-      return named(optionOf(args, ['-S'], [])) ?? named(fromEnv('SQLCMDSERVER')) ?? 'here'
+    case 'valkey-cli': {
+      const address = lastOption(args, ['-u'], [])
+      if (address) {
+        const host = /^rediss?:\/\/(?:[^@/]*@)?([^/:?]*)(?::(\d+))?/.exec(address)
+        return host ? [{ kind: 'tcp', host: host[1] ?? '', port: Number(host[2]) || 6379 }] : [{ kind: 'unknown' }]
+      }
+      const socket = lastOption(args, ['-s'], [])
+      if (socket) return [{ kind: 'socket', path: socket }]
+      const port = Number(lastOption(args, ['-p'], [])) || 6379
+      return [{ kind: 'tcp', host: lastOption(args, ['-h'], []) ?? '127.0.0.1', port }]
+    }
+    case 'mongosh':
+    case 'mongo': {
+      const address = args.find((arg) => /^mongodb(\+srv)?:\/\//i.test(arg))
+      if (address) {
+        if (/^mongodb\+srv:/i.test(address)) return [{ kind: 'elsewhere' }]
+        const hosts = /^mongodb:\/\/(?:[^@/]*@)?([^/?]*)/i.exec(address)?.[1] ?? ''
+        return hosts.split(',').map((part) => hostTarget(part, '27017'))
+      }
+      const host = lastOption(args, [], ['--host'])
+      if (host) return host.split(',').map((part) => hostTarget(part.replace(/^[^/]*\//, ''), '27017'))
+      const positional = args.find((arg) => /^[\w.-]+(:\d+)?\/\w/.test(arg))
+      if (positional) return [hostTarget(positional.replace(/\/.*$/, ''), '27017')]
+      return [{ kind: 'tcp', host: '127.0.0.1', port: 27017 }]
+    }
+    case 'sqlcmd': {
+      const server = lastOption(args, ['-S'], []) ?? env.SQLCMDSERVER ?? process.env.SQLCMDSERVER
+      if (server === undefined) return [{ kind: 'tcp', host: '127.0.0.1', port: 1433 }]
+      const [host = '', port] = server.replace(/^tcp:/i, '').split(/[,\\]/)
+      if (host === '.' || /^\(local(db)?\)/i.test(host)) {
+        return [{ kind: 'tcp', host: '127.0.0.1', port: Number(port) || 1433 }]
+      }
+      return [{ kind: 'tcp', host, port: Number(port) || 1433 }]
+    }
     default:
-      return 'unknown'
+      return [{ kind: 'unknown' }]
   }
 }
 
-/** Where dropdb and createdb of PostgreSQL work, which take the options of psql. */
-export function dropdbWhere(args: readonly string[], env: Record<string, string | undefined>): Where {
-  return clientWhere(['psql', ...args], 0, env)
+/** The options of the programs that wrap another one which take a value, like sudo -u postgres. */
+const WRAPPER_VALUES: Record<string, Set<string>> = {
+  sudo: new Set(['-u', '-g', '-C', '-D', '-h', '-p', '-r', '-t', '-T', '-U']),
+  env: new Set(['-u', '-C', '-S']),
+  nice: new Set(['-n']),
+  timeout: new Set(['-s', '-k', '--signal', '--kill-after']),
+  ionice: new Set(['-c', '-n', '-p']),
+  stdbuf: new Set(['-i', '-o', '-e']),
 }
 
-/** Values that make a tool work on a database of production or staging. */
-const LIVE = /^(prod|production|live|staging|stage)$/i
+/** Programs that run the next words, like sudo or timeout 60. */
+export const WRAPPERS = new Set([
+  'sudo',
+  'env',
+  'command',
+  'exec',
+  'nohup',
+  'nice',
+  'timeout',
+  'caffeinate',
+  'time',
+  'stdbuf',
+  'ionice',
+  'xargs',
+])
 
 /**
- * Where the database is of a tool that changes it by the settings of the project, like prisma, drizzle-kit, rails or
- * artisan: by an address in the command, by the environment it names, and else by the address in the files of the project
- * that it reads, like .env, schema.prisma or config/database.yml. `folder` is where it runs, `root` the folder of the task.
+ * Where the program of a call starts: after the variables in front of it and the programs that wrap it with their own
+ * options only, like sudo -u postgres, and the variables that the call sets for it.
+ */
+export function withoutWrappers(words: readonly string[]): { start: number; env: Record<string, string> } {
+  const env: Record<string, string> = {}
+  let i = 0
+  while (i < words.length) {
+    const word = words[i] ?? ''
+    const assignment = /^(\w+)=(.*)$/s.exec(word)
+    if (assignment) {
+      env[assignment[1] ?? ''] = assignment[2] ?? ''
+      i++
+      continue
+    }
+    const program = programOf(word)
+    if (!WRAPPERS.has(program)) break
+    i++
+    const valued = WRAPPER_VALUES[program] ?? new Set<string>()
+    while (i < words.length) {
+      const next = words[i] ?? ''
+      if (valued.has(next)) i += 2
+      else if (next.startsWith('-') && next !== '-' && next !== '--') i++
+      else if (next === '--') {
+        i++
+        break
+      } else if (program === 'env' && /^\w+=/.test(next)) {
+        const [name = '', ...value] = next.split('=')
+        env[name] = value.join('=')
+        i++
+      } else if (program === 'timeout' && /^\d+(\.\d+)?[smhd]?$/.test(next)) i++
+      else break
+    }
+  }
+  return { start: i, env }
+}
+
+/** The options of docker and podman that take a value, before their subcommand. */
+const DOCKER_GLOBAL_VALUES = new Set([
+  '-H',
+  '--host',
+  '-c',
+  '--context',
+  '--config',
+  '-l',
+  '--log-level',
+  '--tlscacert',
+  '--tlscert',
+  '--tlskey',
+  '--connection',
+  '--url',
+  '--identity',
+  '--root',
+  '--runroot',
+  '--storage-driver',
+  '--cgroup-manager',
+])
+const COMPOSE_VALUES = new Set([
+  '-f',
+  '--file',
+  '-p',
+  '--project-name',
+  '--project-directory',
+  '--env-file',
+  '--profile',
+  '--ansi',
+  '--progress',
+  '--parallel',
+])
+const EXEC_VALUES = new Set([
+  '-e',
+  '--env',
+  '--env-file',
+  '-u',
+  '--user',
+  '-w',
+  '--workdir',
+  '--detach-keys',
+  '--index',
+])
+const RUN_VALUES = new Set([
+  ...EXEC_VALUES,
+  '-v',
+  '--volume',
+  '--mount',
+  '--network',
+  '--net',
+  '--name',
+  '-p',
+  '--publish',
+  '--entrypoint',
+  '-l',
+  '--label',
+  '--platform',
+  '--pull',
+  '-h',
+  '--hostname',
+  '--add-host',
+  '--dns',
+  '-m',
+  '--memory',
+  '--cpus',
+  '--restart',
+  '--log-driver',
+  '--log-opt',
+  '--link',
+  '--volumes-from',
+  '--cap-add',
+  '--cap-drop',
+  '--device',
+  '--ulimit',
+  '--gpus',
+  '--ipc',
+  '--pid',
+  '--security-opt',
+  '--stop-signal',
+  '--tmpfs',
+  '--shm-size',
+  '--cidfile',
+])
+
+/** The global options of docker or podman, and where its subcommand starts. */
+export function dockerGlobals(words: readonly string[], start: number): { options: string[]; next: number } {
+  const options: string[] = []
+  let i = start
+  while (i < words.length && (words[i] ?? '').startsWith('-')) {
+    const word = words[i] ?? ''
+    options.push(word)
+    if (DOCKER_GLOBAL_VALUES.has(word)) {
+      options.push(words[i + 1] ?? '')
+      i += 2
+    } else i++
+  }
+  return { options, next: i }
+}
+
+/** The subcommand of compose and where its own words start, after its options. */
+export function composeStart(
+  words: readonly string[],
+  start: number,
+): { sub: string; next: number; options: string[] } {
+  const options: string[] = []
+  let i = start
+  while (i < words.length && (words[i] ?? '').startsWith('-')) {
+    const word = words[i] ?? ''
+    options.push(word)
+    if (COMPOSE_VALUES.has(word)) {
+      options.push(words[i + 1] ?? '')
+      i += 2
+    } else i++
+  }
+  return { sub: words[i] ?? '', next: i + 1, options }
+}
+
+/**
+ * Where the engine of docker or podman is, like the docker command finds it: its options, then DOCKER_HOST and
+ * DOCKER_CONTEXT, then the current context of its settings. Only a socket of this computer is here.
+ */
+export function engineWhere(
+  program: string,
+  options: readonly string[],
+  env: Record<string, string | undefined>,
+): Where {
+  const variable = (name: string) => env[name] ?? process.env[name]
+  if (program === 'podman') {
+    if (options.some((option) => /^(-r|--remote|--connection|-c|--url)(=|$)/.test(option))) return 'unknown'
+    if (variable('CONTAINER_HOST') || variable('CONTAINER_CONNECTION')) return 'unknown'
+    return podmanDefault()
+  }
+  const host = lastOption(options, ['-H'], ['--host']) ?? variable('DOCKER_HOST')
+  if (host !== undefined) return addressWhere(host)
+  const context = lastOption(options, ['-c'], ['--context']) ?? variable('DOCKER_CONTEXT') ?? currentContext()
+  if (!context || context === 'default') return 'here'
+  const address = contextHost(context)
+  return address === null ? 'unknown' : addressWhere(address)
+}
+
+/** A socket of docker on this computer is here, any other address is not. */
+function addressWhere(address: string): Where {
+  if (/^(unix|npipe):\/\//.test(address)) return 'here'
+  const local = /^tcp:\/\/(localhost|127\.0\.0\.1|\[::1\])(?::(\d+))?\/?$/.exec(address)
+  if (local) return listenerWhere({ port: Number(local[2]) || 2375 })
+  return address === '' ? 'unknown' : 'elsewhere'
+}
+
+function dockerConfig(): string {
+  return process.env.DOCKER_CONFIG || join(homedir(), '.docker')
+}
+
+function currentContext(): string | null {
+  try {
+    const value = JSON.parse(readFileSync(join(dockerConfig(), 'config.json'), 'utf8'))?.currentContext
+    return typeof value === 'string' ? value : null
+  } catch {
+    return null
+  }
+}
+
+/** The address of a context of docker by its name, from its settings. */
+function contextHost(name: string): string | null {
+  const meta = join(dockerConfig(), 'contexts', 'meta')
+  try {
+    for (const folder of readdirSync(meta)) {
+      const found = JSON.parse(readFileSync(join(meta, folder, 'meta.json'), 'utf8'))
+      if (found?.Name === name) {
+        const host = found?.Endpoints?.docker?.Host
+        return typeof host === 'string' ? host : null
+      }
+    }
+  } catch {
+    // No contexts.
+  }
+  return null
+}
+
+/** The default connection of podman: its machine on this computer, or a server elsewhere. */
+function podmanDefault(): Where {
+  for (const file of [
+    join(homedir(), '.config/containers/podman-connections.json'),
+    join(homedir(), '.local/share/containers/podman-connections.json'),
+  ]) {
+    try {
+      const json = JSON.parse(readFileSync(file, 'utf8'))
+      const connections = json?.Connection?.Connections ?? {}
+      const name = json?.Connection?.Default
+      const uri = name ? connections[name]?.URI : undefined
+      if (typeof uri !== 'string') continue
+      return /^unix:\/\//.test(uri) || /^ssh:\/\/[^@]*@(localhost|127\.0\.0\.1)(:\d+)?\//.test(uri) ? 'here' : 'unknown'
+    } catch {
+      // Another file.
+    }
+  }
+  return process.platform === 'linux' ? 'here' : 'unknown'
+}
+
+/** A client of a database in a call, with where it runs. */
+export interface Client {
+  call: Call
+  /** Its program, like psql. */
+  name: string
+  args: string[]
+  /** It runs in a container of a docker or podman whose engine is `engine`, with variables of its own when `env`. */
+  container: { engine: Where; env: boolean } | null
+  /** The variables that the call sets for it. */
+  env: Record<string, string>
+}
+
+/** The client of a database that a call runs: the program itself, or in a container with exec or run of docker. */
+export function clientIn(call: Call): Client | null {
+  const { words } = call
+  const { start, env } = withoutWrappers(words)
+  const program = programOf(words[start] ?? '')
+  if (DATABASE_CLIENTS.has(program)) return { call, name: program, args: words.slice(start + 1), container: null, env }
+  if (!['docker', 'podman', 'nerdctl', 'docker-compose'].includes(program)) return null
+  const globals = dockerGlobals(words, start + 1)
+  let i = globals.next
+  let sub = words[i] ?? ''
+  if (program === 'docker-compose' || sub === 'compose') {
+    const compose = composeStart(words, sub === 'compose' ? i + 1 : i)
+    sub = compose.sub
+    i = compose.next - 1
+  } else if (sub === 'container') {
+    i++
+    sub = words[i] ?? ''
+  }
+  if (sub !== 'exec' && sub !== 'run') return null
+  i++
+  const values = sub === 'run' ? RUN_VALUES : EXEC_VALUES
+  let containerEnv = false
+  let hostNetwork = false
+  while (i < words.length && (words[i] ?? '').startsWith('-')) {
+    const word = words[i] ?? ''
+    const [name = '', inline] = word.split('=', 2)
+    if (/^(-e|--env|--env-file)$/.test(name) || /^-e./.test(word)) containerEnv = true
+    if (/^(--network|--net)$/.test(name) && (inline ?? words[i + 1]) === 'host') hostNetwork = true
+    i += values.has(name) && inline === undefined ? 2 : 1
+  }
+  i++ // the container, the service or the image
+  const inner = programOf(words[i] ?? '')
+  if (!DATABASE_CLIENTS.has(inner)) return null
+  const engine = engineWhere(program === 'docker-compose' ? 'docker' : program, globals.options, env)
+  return {
+    call,
+    name: inner,
+    args: words.slice(i + 1),
+    // With the network of the computer, a container reaches what this computer does.
+    container: hostNetwork ? null : { engine, env: containerEnv },
+    env,
+  }
+}
+
+/** Where a client goes: every place it may connect to has to be here. */
+export function clientWhere(client: Client, place: Place): Where {
+  if (client.container) {
+    if (client.container.engine !== 'here') return client.container.engine
+    if (client.container.env) return 'unknown'
+  }
+  const targets = clientTargets(client.name, client.args, client.container ? {} : client.env)
+  const wheres = targets.map((target) => targetWhere(target, client.name, client.container !== null, place))
+  if (wheres.every((where) => where === 'here')) return 'here'
+  return wheres.includes('unknown') ? 'unknown' : 'elsewhere'
+}
+
+/** Programs that open a tunnel to another computer, after which a port of this computer may lead there. */
+export function opensTunnel(call: Call): boolean {
+  const { words } = call
+  const { start } = withoutWrappers(words)
+  const program = programOf(words[start] ?? '')
+  const rest = words.slice(start + 1)
+  const line = rest.join(' ')
+  switch (program) {
+    case 'ssh':
+      return rest.some((word) => /^-[A-Za-z]*[LRDWwN]/.test(word))
+    case 'autossh':
+    case 'sshuttle':
+    case 'socat':
+    case 'ngrok':
+    case 'cloud-sql-proxy':
+    case 'cloud_sql_proxy':
+    case 'boundary':
+    case 'tsh':
+    case 'teleport':
+    case 'chisel':
+    case 'frpc':
+      return true
+    case 'kubectl':
+    case 'oc':
+      return /(^|\s)(port-forward|proxy)(\s|$)/.test(line)
+    case 'fly':
+    case 'flyctl':
+      return /(^|\s)proxy(\s|$)/.test(line)
+    case 'gcloud':
+      return /start-iap-tunnel|\bsql\s+connect\b|\s-L\s/.test(line)
+    case 'aws':
+      return /\bssm\s+start-session\b/.test(line)
+    case 'az':
+      return /\bbastion\s+tunnel\b/.test(line)
+    case 'cloudflared':
+      return /\baccess\s+tcp\b/.test(line)
+    default:
+      return false
+  }
+}
+
+/** Programs that change the variables of the shell, or run another one with variables from elsewhere. */
+const ENV_PROGRAMS = new Set([
+  'export',
+  'unset',
+  'source',
+  '.',
+  'setx',
+  'typeset',
+  'declare',
+  'dotenv',
+  'dotenvx',
+  'env-cmd',
+  'direnv',
+  'doppler',
+  'infisical',
+  'chamber',
+  'envchain',
+  'aws-vault',
+  'with-env',
+])
+const ENV_FILE = /(^|[\\/])\.env(\.[\w.-]+)?$/
+const COPIES = new Set(['cp', 'mv', 'ln', 'tee', 'install', 'rsync', 'ditto'])
+
+/**
+ * Whether a call changes the variables that later calls of the line see, or the .env files that tools read: export,
+ * source, set -a, an assignment on its own, copying onto .env, vercel env pull and the like.
+ */
+export function changesEnv(call: Call): boolean {
+  const { words } = call
+  if (words.length > 0 && words.every((word) => /^\w+=/.test(word))) return true
+  const { start } = withoutWrappers(words)
+  const program = programOf(words[start] ?? '').toLowerCase()
+  const rest = words.slice(start + 1)
+  if (ENV_PROGRAMS.has(program)) return true
+  if (program === 'set' && rest.some((word) => /^(-a|-o|allexport|\w+=)/.test(word))) return true
+  if (program === 'op' && rest[0] === 'run') return true
+  if (program === 'vercel' && /^env\s+pull/.test(rest.join(' '))) return true
+  if (program === 'netlify' && /^env:/.test(rest[0] ?? '')) return true
+  if ((call.outputs ?? []).some((file) => ENV_FILE.test(file))) return true
+  return COPIES.has(program) && rest.some((word) => ENV_FILE.test(word))
+}
+
+/** The same in the text of a line, which PowerShell writes like $env:PGHOST = "…". */
+export const changesEnvIn = (text: string) => /\$env:\w+\s*=|\[Environment\]::SetEnvironmentVariable/i.test(text)
+
+/** The environments of a project that are this computer. Any other, like production_eu, is unknown. */
+const LOCAL_ENVIRONMENTS = /^(development|dev|local|test|testing)$/i
+
+/**
+ * Where the database is of a tool that changes it by the settings of the project, like prisma or rails, as the review
+ * of #167 asked: here only when the variable that the tool's own settings name comes, from the file that THIS tool
+ * loads, as an address here. Another environment, --database, settings that load their own variables, or a guess like
+ * DATABASE_URL is unknown.
  */
 export function toolWhere(
   tool: string,
   args: readonly string[],
   env: Record<string, string | undefined>,
-  folder: string,
-  root: string,
+  place: Place,
 ): Where {
+  const value = (name: string, files: string[]) => env[name] ?? process.env[name] ?? fromFiles(name, files)
+  const environment = lastOption(args, ['-e'], ['--env', '--environment'])
+  if (environment !== undefined && !LOCAL_ENVIRONMENTS.test(environment)) return 'unknown'
   for (const name of ['NODE_ENV', 'RAILS_ENV', 'RACK_ENV', 'APP_ENV', 'MIX_ENV']) {
-    if (LIVE.test(env[name] ?? '')) return 'elsewhere'
+    const set = env[name] ?? process.env[name]
+    if (set !== undefined && !LOCAL_ENVIRONMENTS.test(set)) return 'unknown'
   }
-  const environment = optionOf(args, ['-e'], ['--env', '--environment'])
-  if (environment && LIVE.test(environment)) return 'elsewhere'
-  const address = optionOf(args, [], ['--url', '--db-url', '--database-url', '--from-url', '--to-url'])
-  if (address) return whereOf(address, false)
-  // db push goes to the linked project unless --local, and db reset to the database here unless --linked.
-  if (tool === 'supabase') {
-    if (args[0] === 'db' && args[1] === 'push') return args.includes('--local') ? 'here' : 'elsewhere'
-    return args.includes('--linked') ? 'elsewhere' : 'here'
+  if (
+    args.some((arg) => /^--(url|db-url|database-url|from-url|to-url|database|connection|schema-url)(=|$)/.test(arg))
+  ) {
+    const address = lastOption(args, [], ['--url', '--db-url', '--database-url'])
+    return address ? addressOfTool(address, place) : 'unknown'
   }
-  if (tool === 'wrangler') return args.includes('--remote') ? 'elsewhere' : 'here'
-  const files = settingsOf(tool, args, folder, root)
-  if (files.local) return 'here'
-  const names = [...files.names, ...ADDRESS_NAMES]
-  for (const name of names) {
-    const value = env[name] ?? dotEnv(name, folder, root) ?? process.env[name]
-    if (value !== undefined && value !== '') return whereOf(value, false)
+  switch (tool) {
+    case 'prisma': {
+      const schemaPath = lastOption(args, [], ['--schema']) ?? 'prisma/schema.prisma'
+      const schemaFile = [resolve(place.folder, schemaPath), resolve(place.folder, 'schema.prisma')].find((file) =>
+        existsSync(file),
+      )
+      if (!schemaFile) return 'unknown'
+      // A config of Prisma 6 may load its own variables.
+      const configs = ['prisma.config.ts', 'prisma.config.js', 'prisma.config.mjs']
+      if (configs.some((file) => existsSync(join(place.folder, file)))) return 'unknown'
+      const source = /datasource\s+\w+\s*\{([^}]*)\}/.exec(readSmall(schemaFile) ?? '')?.[1] ?? ''
+      const literal = /\burl\s*=\s*"([^"]+)"/.exec(source)?.[1]
+      if (literal) return addressOfTool(literal, place)
+      const name = /\burl\s*=\s*env\(\s*"(\w+)"\s*\)/.exec(source)?.[1]
+      if (!name) return 'unknown'
+      // Prisma loads .env of the project and of the folder of the schema, never .env.local.
+      const found = value(name, [join(place.folder, '.env'), join(dirname(schemaFile), '.env')])
+      return found === undefined ? 'unknown' : addressOfTool(found, place)
+    }
+    case 'drizzle-kit': {
+      const config = ['drizzle.config.ts', 'drizzle.config.js', 'drizzle.config.mjs', 'drizzle.config.json']
+        .map((file) => readSmall(join(place.folder, file)))
+        .find(Boolean)
+      if (!config) return 'unknown'
+      // One that loads variables from a file of its own choice, like .env.production, is unknown.
+      if (/config\(\s*\{[^}]*path|\.env\.|loadEnvConfig|process\.loadEnvFile/s.test(config)) return 'unknown'
+      const literal = /\burl\s*:\s*["'`]([^"'`$]+)["'`]/.exec(config)?.[1]
+      if (literal) return addressOfTool(literal, place)
+      const name = /process\.env\.(\w+)|process\.env\[\s*["'](\w+)["']\s*\]/.exec(config)
+      const variable = name?.[1] ?? name?.[2]
+      if (!variable) return 'unknown'
+      // drizzle-kit loads no .env itself; only a config that imports dotenv/config loads .env.
+      const files = /dotenv\/config|require\(\s*["']dotenv["']\s*\)\.config\(\s*\)/.test(config)
+        ? [join(place.folder, '.env')]
+        : []
+      const found = value(variable, files)
+      return found === undefined ? 'unknown' : addressOfTool(found, place)
+    }
+    case 'rails':
+    case 'rake': {
+      const url = env.DATABASE_URL ?? process.env.DATABASE_URL
+      if (url !== undefined) return addressOfTool(url, place)
+      const settings = readSmall(join(place.folder, 'config/database.yml'))
+      if (!settings || /<%/.test(settings)) return 'unknown'
+      const block = /^development:\s*\n((?:[ \t]+.*\n?|\s*\n)*)/m.exec(settings)?.[1] ?? ''
+      if (/adapter:\s*sqlite/.test(block)) {
+        const file = /^\s+database:\s*["']?([^"'\s#]+)/m.exec(block)?.[1]
+        return file && isTaskFile(file, place) ? 'here' : 'unknown'
+      }
+      if (/^\s+url:/m.test(block)) return 'unknown'
+      const client = /postgres/.test(block) ? 'psql' : 'mysql'
+      const host = /^\s+host:\s*["']?([^"'\s#]+)/m.exec(block)?.[1]
+      const port = /^\s+port:\s*["']?(\d+)/m.exec(block)?.[1]
+      return host === undefined ? defaultWhere(client) : targetWhere(hostTarget(host, port), client, false, place)
+    }
+    case 'artisan': {
+      const files = [join(place.folder, '.env')]
+      const connection = value('DB_CONNECTION', files)
+      if (connection === 'sqlite') {
+        const file = value('DB_DATABASE', files)
+        return file && isTaskFile(file, place) ? 'here' : 'unknown'
+      }
+      const url = value('DB_URL', files) ?? value('DATABASE_URL', files)
+      if (url !== undefined) return addressOfTool(url, place)
+      const host = value('DB_HOST', files)
+      if (host === undefined) return 'unknown'
+      const client = connection === 'pgsql' ? 'psql' : 'mysql'
+      return targetWhere(hostTarget(host, value('DB_PORT', files)), client, false, place)
+    }
+    case 'supabase':
+      if (args[0] === 'db' && args[1] === 'push') {
+        return args.includes('--local') ? engineWhere('docker', [], env) : 'elsewhere'
+      }
+      return args.includes('--linked') ? 'elsewhere' : engineWhere('docker', [], env)
+    case 'wrangler':
+      return args.includes('--remote') ? 'elsewhere' : 'here'
+    default:
+      return 'unknown'
   }
-  return files.host === undefined ? 'unknown' : whereOf(files.host, false)
 }
 
-/** The variables that usually hold the address or the host of the database of a project. */
-const ADDRESS_NAMES = [
-  'DATABASE_URL',
-  'DB_URL',
-  'POSTGRES_URL',
-  'POSTGRES_PRISMA_URL',
-  'MYSQL_URL',
-  'MONGODB_URI',
-  'MONGO_URL',
-  'DB_HOST',
-  'PGHOST',
-  'MYSQL_HOST',
-]
-
-/**
- * What the settings of a tool say: the variables it takes the address from, like env("DATABASE_URL") in schema.prisma,
- * whether its database is a file here, like SQLite, and the host written in them, like in config/database.yml of rails.
- */
-function settingsOf(
-  tool: string,
-  args: readonly string[],
-  folder: string,
-  root: string,
-): { names: string[]; local: boolean; host?: string } {
-  const read = (file: string) => readSmall(resolve(folder, file)) ?? readSmall(resolve(root, file))
-  if (tool === 'prisma') {
-    const schema = read(optionOf(args, [], ['--schema']) ?? 'prisma/schema.prisma') ?? read('schema.prisma') ?? ''
-    const source = /datasource\s+\w+\s*\{([^}]*)\}/.exec(schema)?.[1] ?? ''
-    return {
-      names: [...source.matchAll(/env\(\s*"(\w+)"\s*\)/g)].map((match) => match[1] ?? ''),
-      local: /provider\s*=\s*"sqlite"/.test(source),
-    }
+/** Where an address that a tool was given is, like postgresql://localhost:5433/dev or file:./dev.db. */
+function addressOfTool(address: string, place: Place): Where {
+  if (/[$`]/.test(address)) return 'unknown'
+  const file = /^(file:|sqlite:\/*)(.+)$/i.exec(address)?.[2]
+  if (file) return isTaskFile(file.replace(/\?.*$/, ''), place) ? 'here' : 'unknown'
+  if (/^postgres(ql)?:\/\//i.test(address)) {
+    const wheres = postgresTargets(address).map((target) => targetWhere(target, 'psql', false, place))
+    if (wheres.every((where) => where === 'here')) return 'here'
+    return wheres.includes('unknown') ? 'unknown' : 'elsewhere'
   }
-  if (tool === 'drizzle-kit') {
-    const config =
-      ['drizzle.config.ts', 'drizzle.config.js', 'drizzle.config.mjs', 'drizzle.config.json'].map(read).find(Boolean) ??
-      ''
-    return {
-      names: [...config.matchAll(/process\.env\.(\w+)|process\.env\[\s*["'](\w+)["']\s*\]/g)].map(
-        (match) => match[1] ?? match[2] ?? '',
-      ),
-      local: /dialect\s*:\s*["']sqlite["']/.test(config) && !/turso|libsql/.test(config),
-    }
+  if (/^(mysql|mariadb)(\+\w+)?:\/\//i.test(address)) {
+    const host = /^[^:]+:\/\/(?:[^@/]*@)?([^/:?]*)(?::(\d+))?/.exec(address)
+    return targetWhere({ kind: 'tcp', host: host?.[1] ?? '', port: Number(host?.[2]) || 3306 }, 'mysql', false, place)
   }
-  if (tool === 'rails' || tool === 'rake') {
-    const settings = read('config/database.yml') ?? ''
-    // The block of development, until the next one that is not indented.
-    const block = /^development:\s*\n((?:[ \t]+.*\n?|\s*\n)*)/m.exec(settings)?.[1] ?? ''
-    const host = /^\s+host:\s*["']?([^"'\s#]+)/m.exec(block)?.[1]
-    const url = /^\s+url:\s*["']?([^"'\s#]+)/m.exec(block)?.[1]
-    return {
-      names: [],
-      local: /adapter:\s*sqlite/.test(block),
-      ...(url ? { host: url } : host ? { host } : settings ? { host: '' } : {}),
-    }
-  }
-  if (tool === 'artisan') {
-    const connection = dotEnv('DB_CONNECTION', folder, root)
-    return { names: ['DB_HOST'], local: connection === 'sqlite' }
-  }
-  return { names: [], local: false }
+  return 'unknown'
 }
 
-/** The value of a variable in the .env files of a folder and its parents up to the folder of the task. */
-function dotEnv(name: string, folder: string, root: string): string | undefined {
-  for (const place of upTo(folder, root)) {
-    for (const file of ['.env.local', '.env.development.local', '.env.development', '.env']) {
-      const text = readSmall(join(place, file))
-      if (!text) continue
-      const line = new RegExp(`^\\s*(?:export\\s+)?${name}\\s*=\\s*(.*)$`, 'm').exec(text)?.[1]
-      if (line !== undefined) return line.trim().replace(/^(["'])(.*)\1$/, '$2')
-    }
+/** The value of a variable in these files, the first that has it. */
+function fromFiles(name: string, files: string[]): string | undefined {
+  for (const file of files) {
+    const text = readSmall(file)
+    if (!text) continue
+    const line = new RegExp(`^\\s*(?:export\\s+)?${name}\\s*=\\s*(.*)$`, 'm').exec(text)?.[1]
+    if (line !== undefined) return line.trim().replace(/^(["'])(.*)\1$/, '$2')
   }
   return undefined
+}
+
+export function readSmall(path: string): string | null {
+  try {
+    const stat = statSync(path)
+    return stat.isFile() && stat.size < 200_000 ? readFileSync(path, 'utf8') : null
+  } catch {
+    return null
+  }
 }
 
 /** A folder and its parents up to `root`, when it is inside it. */
@@ -290,25 +1013,18 @@ function upTo(folder: string, root: string): string[] {
   return places
 }
 
-function readSmall(path: string): string | null {
-  try {
-    const stat = statSync(path)
-    return stat.isFile() && stat.size < 200_000 ? readFileSync(path, 'utf8') : null
-  } catch {
-    return null
-  }
-}
-
 /**
- * How the project makes its database again, as far as Vecdo can tell: its own scripts for migrations and a seed, like
- * pnpm db:migrate, then pnpm db:seed, or else the ways of prisma, rails, artisan or django. `null` when it finds none.
+ * How the project makes its database again, as far as Vecdo can tell: only its own scripts that migrate or seed, like
+ * pnpm db:migrate, then pnpm db:seed, never one whose name says that it deploys or pushes, or else the ways of prisma,
+ * rails, artisan or django. `null` when it finds none.
  */
 export function remakeOf(folder: string, root: string): string | null {
+  const migrateName = /^(db[:_-])?(migrate|migrations?([:_-](run|up|apply))?)$/i
+  const seedName = /^(db[:_-])?seed$/i
   for (const place of upTo(folder, root)) {
-    const scripts = packageScripts(place)
-    const names = Object.keys(scripts)
-    const migrate = names.find((name) => /(^|[:_-])(migrate|migrations?:run|migrate:deploy|push|setup)$/i.test(name))
-    const seed = names.find((name) => /(^|[:_-])seed$/i.test(name))
+    const names = Object.keys(packageScripts(place))
+    const migrate = names.find((name) => migrateName.test(name))
+    const seed = names.find((name) => seedName.test(name))
     if (migrate || seed) {
       const run = runnerOf(place, root)
       return [migrate, seed]
@@ -320,7 +1036,7 @@ export function remakeOf(folder: string, root: string): string | null {
   for (const place of upTo(folder, root)) {
     if (readSmall(join(place, 'prisma/schema.prisma'))) {
       const seeds = /"seed"\s*:/.test(readSmall(join(place, 'package.json')) ?? '')
-      return `npx prisma migrate deploy${seeds ? ', then npx prisma db seed' : ''}`
+      return `npx prisma migrate dev${seeds ? ', which also seeds' : ''}`
     }
     if (readSmall(join(place, 'config/database.yml'))) return 'bin/rails db:setup'
     if (readSmall(join(place, 'artisan'))) return 'php artisan migrate --seed'
@@ -343,25 +1059,20 @@ function runnerOf(folder: string, root: string): string {
   for (const place of [...upTo(folder, root), root]) {
     if (readSmall(join(place, 'pnpm-lock.yaml')) !== null) return 'pnpm'
     if (readSmall(join(place, 'yarn.lock')) !== null) return 'yarn'
-    if (['bun.lock', 'bun.lockb'].some((file) => exists(join(place, file)))) return 'bun run'
+    if (['bun.lock', 'bun.lockb'].some((file) => existsSync(join(place, file)))) return 'bun run'
   }
   return 'npm run'
-}
-
-function exists(path: string): boolean {
-  try {
-    statSync(path)
-    return true
-  } catch {
-    return false
-  }
 }
 
 /** A command as it is written, without passwords and keys, and at most `max` letters long. */
 export function shown(command: string, max = 240): string {
   const hidden = withoutSecrets(command)
-    // mysql -psecret, where the password follows the option without a space.
-    .replace(/(\b(?:mysql|mariadb|mycli)\b[^|;&\n]*?\s-p)(?!\s)("[^"]*"|'[^']*'|\S+)/g, '$1[hidden password]')
+    // Passwords that the clients take on the command line or from variables, also short ones.
+    .replace(/\b(\w*(?:PASSWORD|PWD|SECRET|TOKEN|AUTH))=("[^"]*"|'[^']*'|\S+)/gi, '$1=[hidden]')
+    .replace(/(\b(?:redis-cli|valkey-cli)\b[^|;&\n]*?\s-a\s+)("[^"]*"|'[^']*'|\S+)/g, '$1[hidden]')
+    .replace(/(\b(?:mysql|mariadb|mycli|mysqladmin)\b[^|;&\n]*?\s-p)(?!\s)("[^"]*"|'[^']*'|\S+)/g, '$1[hidden]')
+    .replace(/(--pass(?:word)?[= ])("[^"]*"|'[^']*'|\S+)/g, '$1[hidden]')
+    .replace(/\b(password\s*=\s*)('[^']*'|[^\s'"]+)/gi, '$1[hidden]')
     .replace(/\s+/g, ' ')
     .trim()
   return hidden.length > max ? `${hidden.slice(0, max - 1)}…` : hidden

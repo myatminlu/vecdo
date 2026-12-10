@@ -1,4 +1,4 @@
-import { execFile } from 'node:child_process'
+import { execFile, execFileSync } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
 import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, statSync, writeFileSync } from 'node:fs'
 import { homedir, tmpdir } from 'node:os'
@@ -136,6 +136,79 @@ function privateFolders(open: string[]): string {
   ].join('\n')
 }
 
+/**
+ * Files in the home folder with passwords, keys and tokens that nothing in the guard may read, as the review of #167
+ * asked: the agents' own tools use what they need through the keychain, like git, gh and their own logins.
+ */
+const SECRET_READS = [
+  '.aws/credentials',
+  '.aws/sso/cache',
+  '.config/gcloud/credentials.db',
+  '.config/gcloud/access_tokens.db',
+  '.config/gcloud/application_default_credentials.json',
+  '.config/gcloud/legacy_credentials',
+  '.azure/accessTokens.json',
+  '.azure/msal_token_cache.json',
+  '.azure/msal_token_cache.bin',
+  '.netrc',
+  '.git-credentials',
+  '.pypirc',
+  '.vault-token',
+  '.cargo/credentials',
+  '.cargo/credentials.toml',
+  '.gem/credentials',
+  '.terraform.d/credentials.tfrc.json',
+  '.password-store',
+  '.gnupg/private-keys-v1.d',
+  'Library/Keychains',
+  'Library/Cookies',
+  'Library/Containers/com.apple.Safari/Data/Library/Cookies',
+]
+
+/** The passwords and cookies of browsers, also of Vecdo's own, by a pattern in the home folder. */
+const SECRET_READ_PATTERNS = [
+  '^Library/Application Support/(Google/Chrome[^/]*|Chromium|BraveSoftware/[^/]+|Microsoft Edge[^/]*|Arc/User Data|Vivaldi|com\\.operasoftware\\.Opera[^/]*|Vecdo)/(.*/)?(Login Data|Cookies|Web Data)(-journal)?$',
+  '^Library/Application Support/Firefox/Profiles/[^/]+/(logins\\.json|key4\\.db|cookies\\.sqlite)(-wal|-shm)?$',
+]
+
+/** Whether ssh-agent holds keys, so that git and ssh work without reading the files of the keys. Asked once. */
+let agentHasKeys: boolean | null = null
+function sshAgentHasKeys(): boolean {
+  if (agentHasKeys === null) {
+    try {
+      execFileSync('ssh-add', ['-l'], { stdio: 'ignore', timeout: 3_000 })
+      agentHasKeys = true
+    } catch {
+      agentHasKeys = false
+    }
+  }
+  return agentHasKeys
+}
+
+/**
+ * The rules of a profile that keep files with secrets from being read. The keys of ssh only when ssh-agent holds them,
+ * since git and ssh would read them otherwise; their public halves stay open.
+ */
+function closedSecrets(home = homedir()): string {
+  const paths = [...new Set(SECRET_READS.flatMap((path) => [join(home, path), real(join(home, path))]))]
+  const patterns = [home, real(home)].flatMap((base) =>
+    SECRET_READ_PATTERNS.map((pattern) => `^${literally(base)}/${pattern.slice(1)}`),
+  )
+  const rules = [
+    `(deny file-read* ${[
+      ...paths.map((path) => `(subpath ${JSON.stringify(path)})`),
+      ...patterns.map((pattern) => `(regex ${JSON.stringify(pattern)})`),
+    ].join(' ')})`,
+  ]
+  if (sshAgentHasKeys()) {
+    const keys = [home, real(home)].map((base) => `^${literally(base)}/\\.ssh/id_[^/]*$`)
+    const halves = [home, real(home)].map((base) => `^${literally(base)}/\\.ssh/id_[^/]*\\.pub$`)
+    rules.push(`(deny file-read* ${keys.map((key) => `(regex ${JSON.stringify(key)})`).join(' ')})`)
+    rules.push(`(allow file-read* ${halves.map((half) => `(regex ${JSON.stringify(half)})`).join(' ')})`)
+  }
+  return rules.join('\n')
+}
+
 /** The rule of a profile that keeps the files of `keepUnreadable` from being read, by their path and their real path. */
 function unreadable(): string {
   const paths = [...new Set([...UNREADABLE].flatMap((path) => [path, real(path)]))]
@@ -229,6 +302,8 @@ export const macGuard: Guard = (command, writable, more = []) => {
     closedEngines(),
     // The key of the engine, with which a task could do what only the user may.
     unreadable(),
+    // Passwords, keys and tokens of tools, browsers and the keychain.
+    closedSecrets(),
     // The logins of the other accounts: last, so that the folder of the agent's own account stays open.
     privateFolders(open.map(real)),
   ].join('\n')

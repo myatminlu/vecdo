@@ -10,6 +10,7 @@ import {
   writeFileSync,
 } from 'node:fs'
 import { type AddressInfo, createServer } from 'node:net'
+import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { expect, onTestFinished, test } from 'vitest'
@@ -306,5 +307,40 @@ test.runIf(process.platform === 'darwin')(
     mkdirSync(dirname(note), { recursive: true })
     writeFileSync(note, 'notes')
     expect(run(['/bin/cat', note]).stdout).toBe('notes')
+  },
+)
+
+test.runIf(process.platform === 'darwin')(
+  'files with passwords, keys and tokens and the cookies of browsers cannot be read in the guard, the rest can',
+  () => {
+    const home = realpathSync(mkdtempSync(join(tmpdir(), 'vh-')))
+    const before = process.env.HOME
+    process.env.HOME = home
+    onTestFinished(() => {
+      process.env.HOME = before
+      rmSync(home, { recursive: true, force: true })
+    })
+    const files = {
+      secret: [
+        '.aws/credentials',
+        '.netrc',
+        '.config/gcloud/application_default_credentials.json',
+        'Library/Keychains/login.keychain-db',
+        'Library/Application Support/Google/Chrome/Default/Login Data',
+        'Library/Application Support/Google/Chrome/Profile 1/Cookies',
+        'Library/Application Support/Firefox/Profiles/abc.default/logins.json',
+      ],
+      open: ['.aws/config', 'notes.md', 'Library/Application Support/Google/Chrome/Default/Preferences'],
+    }
+    for (const path of [...files.secret, ...files.open]) {
+      mkdirSync(dirname(join(home, path)), { recursive: true })
+      writeFileSync(join(home, path), 'x\n')
+    }
+    const reads = (path: string) => {
+      const [file = '', ...args] = macGuard(['/bin/cat', join(home, path)], [])
+      return spawnSync(file, args, { encoding: 'utf8' }).status === 0
+    }
+    for (const path of files.secret) expect(reads(path), path).toBe(false)
+    for (const path of files.open) expect(reads(path), path).toBe(true)
   },
 )

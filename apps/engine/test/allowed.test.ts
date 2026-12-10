@@ -233,7 +233,7 @@ test('a tool that is always allowed is that tool, whatever it is given', async (
 })
 
 test('data of a database on this computer goes without a question, and the chat says what went and how to make it again', async () => {
-  const { task } = await setup()
+  const { client, task } = await setup()
   const shop = await task()
   writeFileSync(join(shop.workspace.path, 'pnpm-lock.yaml'), '')
   writeFileSync(
@@ -250,10 +250,20 @@ test('data of a database on this computer goes without a question, and the chat 
   const remote = await shop.say('run psql -h db.example.com -c "DROP TABLE users"', PERMISSION.no)
   expect(remote.asked).toMatchObject({ category: 'data', title: 'Delete database data?' })
   expect(remote.notices).toEqual([])
-  // With something else that is asked in the same line, it is told once that is allowed.
+  // With something else that is asked in the same line, it is told once that is allowed. A volume only of a database of
+  // the project of compose in the folder.
+  writeFileSync(
+    join(shop.workspace.path, 'compose.yaml'),
+    'name: shop\nservices:\n  db:\n    image: postgres:17\n    volumes:\n      - db:/var/lib/postgresql/data\nvolumes:\n  db:\n',
+  )
   const both = await shop.say('run docker volume rm shop_db && git push origin main', PERMISSION.once)
   expect(both.asked?.title).toBe('Push to the server?')
   expect(both.notices).toEqual([
-    'Deletes Docker volumes on this computer with their data, without asking: docker volume rm shop_db. To make it again: pnpm db:migrate, then pnpm db:seed.',
+    'Deletes the Docker volumes of the databases of shop on this computer with their data, without asking: docker volume rm shop_db. To make it again: pnpm db:migrate, then pnpm db:seed.',
   ])
+  // The same with Full access, where the agent works without the data guard.
+  await client.request('project.access', { id: shop.project.id, access: 'full' })
+  const full = await shop.say('run docker exec shop-db psql -U shop -c "DROP SCHEMA public CASCADE"')
+  expect(full.asked).toBeNull()
+  expect(full.notices).toHaveLength(1)
 })

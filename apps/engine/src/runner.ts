@@ -76,7 +76,7 @@ import {
   writtenMeanwhile,
 } from './instructions.ts'
 import { hideSecrets, withoutSecrets } from './masking.ts'
-import { concernsOf } from './policy.ts'
+import { forReadOnlyTurns } from './policy.ts'
 import type { Secrets } from './secrets.ts'
 import { sharedFolder } from './shared-folders.ts'
 import type { Dialect } from './shell.ts'
@@ -1173,7 +1173,7 @@ export class Runner {
       ...{ unguarded: false, skills: this.#skills.folders(cwd), hub: null, direct: [] },
       useTool: async () => onlyLooks,
       ask: async () => NO_QUESTIONS,
-      permit: async (command) => (concernsOf(command, cwd).length === 0 ? { allowed: true } : onlyLooks),
+      permit: async (command) => (forReadOnlyTurns(command, cwd) ? { allowed: true } : onlyLooks),
       log: () => {},
     })
     if (folder) await this.#removeNew(turn, workspaceId, [folder], before)

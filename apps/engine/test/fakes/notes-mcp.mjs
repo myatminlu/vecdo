@@ -13,7 +13,8 @@ export function notesServer(notes = ['The launch colour is teal.'], calls = [], 
   const server = new Server({ name: 'notes', version: '1.0.0' }, { capabilities: { tools: {} } })
   server.setRequestHandler('tools/list', async () => {
     if (listed++ > 0) await sleep(Number(process.env.NOTES_LIST_MS ?? 0))
-    return { tools: TOOLS }
+    // NOTES_PAGES in its environment adds a tool that opens a page, like new_page of chrome-devtools.
+    return { tools: process.env.NOTES_PAGES ? [...TOOLS, PAGE_TOOL] : TOOLS }
   })
   server.setRequestHandler('tools/call', async ({ params }) => {
     calls.push(params.name)
@@ -24,6 +25,12 @@ export function notesServer(notes = ['The launch colour is teal.'], calls = [], 
     return { content: [{ type: 'text', text }] }
   })
   return server
+}
+
+const PAGE_TOOL = {
+  name: 'new_page',
+  description: 'Opens a page',
+  inputSchema: { type: 'object', properties: { url: { type: 'string' } }, required: ['url'] },
 }
 
 const TOOLS = [

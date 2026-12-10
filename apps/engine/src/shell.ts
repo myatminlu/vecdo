@@ -2,6 +2,11 @@
 export interface Call {
   words: string[]
   stdin: string
+  /** Its input comes from the call before it, through a pipe, like psql in `cat reset.sql | psql`. */
+  piped?: boolean
+  /** The files that it reads with <, and those it writes with > or >>, which are among its words too. */
+  inputs?: string[]
+  outputs?: string[]
 }
 
 /**
@@ -26,15 +31,23 @@ function callsInSh(text: string): Call[] {
   let call: Call = { words: [], stdin: '' }
   let word: string | null = null
   let heredocs: { end: string; tabs: boolean; call: Call }[] = []
+  /** Where the next word goes besides the words: the file of a < or of a >. */
+  let redirect: 'in' | 'out' | null = null
 
   const endWord = () => {
-    if (word !== null) call.words.push(word)
+    if (word !== null) {
+      call.words.push(word)
+      if (redirect === 'in') call.inputs = [...(call.inputs ?? []), word]
+      if (redirect === 'out') call.outputs = [...(call.outputs ?? []), word]
+      redirect = null
+    }
     word = null
   }
-  const endCall = () => {
+  const endCall = (piped = false) => {
     endWord()
+    redirect = null
     if (call.words.length) calls.push(call)
-    call = { words: [], stdin: '' }
+    call = piped ? { words: [], stdin: '', piped: true } : { words: [], stdin: '' }
   }
   const add = (more: string) => {
     word = (word ?? '') + more
@@ -86,10 +99,20 @@ function callsInSh(text: string): Call[] {
     } else if (c === '>' || c === '<') {
       if (word !== null && /^\d+$/.test(word)) word = null
       endWord()
-      i += /^&[\d-]*/.exec(text.slice(i + 1))?.[0].length ?? 0 // like 2>&1
+      const duplicate = /^>?&[\d-]*/.exec(text.slice(i + 1))?.[0] // like 2>&1, which names no file
+      if (duplicate && duplicate.replace(/^>/, '').length > 1) i += duplicate.length
+      else {
+        redirect = c === '<' ? 'in' : 'out'
+        if (next === '>') i++ // >>
+      }
     } else if (c === '&' && next === '>') {
       endWord()
-    } else if (';&|()'.includes(c)) {
+    } else if (c === '|' && next === '|') {
+      endCall()
+      i++
+    } else if (c === '|') {
+      endCall(true)
+    } else if (';&()'.includes(c)) {
       endCall()
     } else if (/\s/.test(c)) {
       endWord()

@@ -58,7 +58,7 @@ import {
 } from './instructions.ts'
 import { withoutSecrets } from './masking.ts'
 import type { Merged, Merging } from './merging.ts'
-import { concernsOf } from './policy.ts'
+import { forReadOnlyTurns } from './policy.ts'
 import { addedIn } from './reports.ts'
 import type { Store } from './store.ts'
 
@@ -392,9 +392,7 @@ export class Decider {
       useTool: async () => ({ allowed: false, message: 'The Decider may only look.' }),
       ask: async () => 'Do not ask. Decide yourself and say in your answer what you assumed.',
       permit: async (command: string) =>
-        concernsOf(command, cwd).length === 0
-          ? { allowed: true }
-          : { allowed: false, message: 'The Decider may only look.' },
+        forReadOnlyTurns(command, cwd) ? { allowed: true } : { allowed: false, message: 'The Decider may only look.' },
       log: () => {},
     }
   }
