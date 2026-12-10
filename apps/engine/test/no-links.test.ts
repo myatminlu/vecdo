@@ -796,47 +796,63 @@ onMac(
   },
 )
 
-onMac('the settings of submodules stay closed at every depth, also of one that an agent makes', async () => {
-  const { base, workspace, gitFolder, writable, env, identity } = taskFolders()
-  const git = (cwd: string, ...args: string[]) =>
-    execFileSync('git', ['-c', 'protocol.file.allow=always', '-C', cwd, ...args], {
-      stdio: 'pipe',
-      env: { ...process.env, ...identity },
-    })
-  // The project has a submodule, which has one of its own, as git keeps them: in the modules of the git folder.
-  for (const name of ['inner', 'lib']) {
-    mkdirSync(join(base, name))
-    writeFileSync(join(base, name, 'README.md'), name)
-    git(join(base, name), 'init', '--quiet', '--initial-branch=main')
-    if (name === 'lib') git(join(base, name), 'submodule', 'add', '--quiet', join(base, 'inner'), 'inner')
-    git(join(base, name), 'add', '-A')
-    git(join(base, name), 'commit', '--quiet', '-m', name)
-  }
-  const shop = dirname(gitFolder)
-  git(shop, 'submodule', 'add', '--quiet', join(base, 'lib'), 'lib')
-  git(shop, 'commit', '--quiet', '-m', 'lib')
-  git(shop, 'submodule', 'update', '--init', '--recursive', '--quiet')
-  const inner = join(gitFolder, 'modules', 'lib', 'modules', 'inner')
-  const settings = readFileSync(join(inner, 'config'), 'utf8')
-  for (const line of [
-    fsmonitorInto('$G/modules/lib/config'),
-    fsmonitorInto('$G/modules/lib/modules/inner/config'),
-    'echo "echo AGENT" > "$G/modules/lib/modules/inner/hooks/pre-commit"',
-    // Out of its place and back, around what is closed by its path.
-    `mv "$G/modules/lib" "$G/lib-away" && ${fsmonitorInto('$G/lib-away/modules/inner/config')} && mv "$G/lib-away" "$G/modules/lib"`,
-    'mv "$G/modules/lib/modules" "$G/modules/lib/away"',
-    'mv "$G/modules" "$G/modules-away"',
-    // One that an agent makes, of which no guard knew.
-    `mkdir -p "$G/modules/lib/modules/new" && ${fsmonitorInto('$G/modules/lib/modules/new/config')}`,
-    'mkdir -p "$G/modules/made/hooks" && echo "echo AGENT" > "$G/modules/made/hooks/post-checkout"',
-  ]) {
-    expect(await inGuard(line, writable, env), line).toBe(false)
-  }
-  expect(readFileSync(join(inner, 'config'), 'utf8')).toBe(settings)
-  // What git writes there otherwise, like what a fetch brings, still can be.
-  const work = 'echo x > "$G/modules/lib/modules/inner/objects/fetched" && git status --porcelain'
-  expect(await inGuard(work, writable, { ...env, ...identity }, workspace)).toBe(true)
-})
+onMac(
+  'the submodules of the project stay closed at every depth, also those fetched later, while an agent fetches its own',
+  async () => {
+    const { base, workspace, gitFolder, writable, env, identity } = taskFolders()
+    const git = (cwd: string, ...args: string[]) =>
+      execFileSync('git', ['-c', 'protocol.file.allow=always', '-C', cwd, ...args], {
+        stdio: 'pipe',
+        env: { ...process.env, ...identity },
+      })
+    // Where git would make the submodules that the user fetches later: not as a link to a folder of the agent, which would
+    // then have their settings, nor as a folder.
+    expect(await inGuard('ln -s "$W" "$G/modules"', writable, env)).toBe(false)
+    expect(await inGuard('mkdir "$G/modules"', writable, env)).toBe(false)
+    // The project has a submodule, which has one of its own, as git keeps them: in the modules of the git folder.
+    for (const name of ['inner', 'lib']) {
+      mkdirSync(join(base, name))
+      writeFileSync(join(base, name, 'README.md'), name)
+      git(join(base, name), 'init', '--quiet', '--initial-branch=main')
+      if (name === 'lib') git(join(base, name), 'submodule', 'add', '--quiet', join(base, 'inner'), 'inner')
+      git(join(base, name), 'add', '-A')
+      git(join(base, name), 'commit', '--quiet', '-m', name)
+    }
+    const shop = dirname(gitFolder)
+    git(shop, 'submodule', 'add', '--quiet', join(base, 'lib'), 'lib')
+    git(shop, 'commit', '--quiet', '-m', 'lib')
+    git(shop, 'submodule', 'update', '--init', '--recursive', '--quiet')
+    const inner = join(gitFolder, 'modules', 'lib', 'modules', 'inner')
+    const settings = readFileSync(join(inner, 'config'), 'utf8')
+    for (const line of [
+      fsmonitorInto('$G/modules/lib/config'),
+      fsmonitorInto('$G/modules/lib/modules/inner/config'),
+      'echo "echo AGENT" > "$G/modules/lib/modules/inner/hooks/pre-commit"',
+      // Out of its place and back, around what is closed by its path.
+      `mv "$G/modules/lib" "$G/lib-away" && ${fsmonitorInto('$G/lib-away/modules/inner/config')} && mv "$G/lib-away" "$G/modules/lib"`,
+      'mv "$G/modules/lib/modules" "$G/modules/lib/away"',
+      'mv "$G/modules" "$G/modules-away"',
+      // One that an agent makes, of which no guard knew.
+      `mkdir -p "$G/modules/lib/modules/new" && ${fsmonitorInto('$G/modules/lib/modules/new/config')}`,
+      'mkdir -p "$G/modules/made/hooks" && echo "echo AGENT" > "$G/modules/made/hooks/post-checkout"',
+      // Where the user would fetch one later, or one in one.
+      'ln -s "$W" "$G/modules/later"',
+      'ln -s "$W" "$G/modules/lib/modules/later"',
+      // Nor what git writes there otherwise, as no task needs it: the user's own checkout uses them.
+      'echo x > "$G/modules/lib/modules/inner/objects/fetched"',
+    ]) {
+      expect(await inGuard(line, writable, env), line).toBe(false)
+    }
+    expect(readFileSync(join(inner, 'config'), 'utf8')).toBe(settings)
+    // An agent still fetches the submodules of its own worktree, which git keeps in the admin folder of the worktree.
+    const own = 'git merge --quiet --ff-only main && git -c protocol.file.allow=always submodule update --quiet lib'
+    expect(await inGuard(`${own} && git status --porcelain`, writable, { ...env, ...identity }, workspace)).toBe(true)
+    expect(existsSync(join(gitFolder, 'worktrees', 't-1', 'modules', 'lib', 'config'))).toBe(true)
+    expect(readFileSync(join(workspace, 'lib', 'README.md'), 'utf8')).toBe('lib')
+    // And from the next turn on, the settings of those stay as they are too.
+    expect(await inGuard(fsmonitorInto('$G/worktrees/t-1/modules/lib/config'), writable, env)).toBe(false)
+  },
+)
 
 withLinks('the git of the engine never goes into a submodule that an agent made in its workspace', async () => {
   const workspace = realpathSync(temporaryRepository())

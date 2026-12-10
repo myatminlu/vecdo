@@ -287,7 +287,7 @@ export const macGuard: Guard = (command, writable, more = []) => {
     // The open folders themselves stay where they are, after the lines that open them.
     pinned(open, gits),
     // Last, so that it wins in the open folders too.
-    `(deny file-write-data file-write-unlink file-write-create file-write-mode ${[...closed.map(real).map(filter), ...submoduleRules(gits)].join(' ')})`,
+    `(deny file-write-data file-write-unlink file-write-create file-write-mode ${closed.map(real).map(filter).join(' ')})`,
     // The folders of the programs that the engine and the user run by their names.
     closedPrograms(),
     // Docker and the like: only the engine starts a container, for the CI of a project, with no folder of this computer.
@@ -399,7 +399,7 @@ function closedPrograms(): string {
 /**
  * What makes git start programs later, also outside the guard, like when the user commits or an editor looks at the
  * repository: the settings and hooks of the git folders of `folder` and of their submodules, and the file of a
- * worktree that says where its git folder is. For both guards; the macOS guard adds the rules of `submoduleRules`.
+ * worktree that says where its git folder is. For both guards.
  */
 function gitSettings(folder: string): string[] {
   return [...worktreeFiles(folder), ...gitFoldersOf(folder).flatMap(settingsOf)]
@@ -453,14 +453,18 @@ function named(file: string, form: RegExp): string | null {
 }
 
 /**
- * The settings and hooks of a git folder, those of its worktrees, and those of its submodules that are there, at every
- * depth (`submodulesOf`).
+ * The settings and hooks of a git folder and those of its worktrees. Its `modules` as a whole, also when it is not there
+ * yet: git keeps the submodules of the user's own checkout there, at every depth, and makes one there when the user
+ * fetches it, also through a link that something in the guard put in its place or in that of one of them (the reviews
+ * of 2026-12-11). No task needs it: git keeps the submodules of a worktree in its admin folder, where an agent may still
+ * fetch them, and those that are there stay closed (`submodulesOf`).
  */
 function settingsOf(git: string): string[] {
   const { gits, unread } = submodulesOf(git)
   return [
     join(git, 'config'),
     join(git, 'hooks'),
+    join(git, 'modules'),
     join(git, 'worktrees/*/commondir'),
     join(git, 'worktrees/*/config.worktree'),
     ...unread,
@@ -473,11 +477,11 @@ const SUBMODULE_DEPTH = 16
 const SUBMODULE_FOLDERS = 4096
 
 /**
- * The git folders of the submodules of a git folder and of its worktrees, at every depth: git keeps them in a `modules`
- * folder, by names that may have `/` in them, and those of a submodule in the `modules` of its own git folder. With
- * every folder on the way, which `pinned` keeps where it is, so that nothing in the guard can move one out, change the
- * settings in it and move it back (the review of 2026-12-11). Only what is there: `submoduleRules` closes the settings
- * of one made later. A folder that cannot be read stays closed as a whole, and the guard is still made.
+ * The git folders of the submodules of the worktrees of a git folder, at every depth: git keeps them in the `modules` of
+ * the admin folder of a worktree, by names that may have `/` in them, and those of a submodule in the `modules` of its
+ * own git folder. With every folder on the way, which `pinned` keeps where it is, so that nothing in the guard can move
+ * one out, change the settings in it and move it back (the review of 2026-12-11). Only what is there: an agent may fetch
+ * more in its own worktree. A folder that cannot be read stays closed as a whole, and the guard is still made.
  */
 function submodulesOf(git: string): { gits: string[]; folders: string[]; unread: string[] } {
   const found = { gits: [] as string[], folders: [] as string[], unread: [] as string[] }
@@ -500,7 +504,7 @@ function submodulesOf(git: string): { gits: string[]; folders: string[]; unread:
     }
     for (const entry of entries) if (entry.isDirectory()) visit(join(folder, entry.name), depth + 1)
   }
-  for (const top of [git, ...worktreeAdmins(git)].map((folder) => join(folder, 'modules'))) {
+  for (const top of worktreeAdmins(git).map((folder) => join(folder, 'modules'))) {
     if (kindOf(top, false) === 'folder') visit(top, 0)
   }
   return found
@@ -515,22 +519,6 @@ function worktreeAdmins(git: string): string[] {
   } catch {
     return [] // none, or one that cannot be read, whose admin folders `pinned` keeps where they are all the same
   }
-}
-
-/**
- * The rules of a macOS profile that close the settings and hooks of the submodules of these git folders at every
- * depth, also of one that something makes later: `config`, `config.worktree`, `commondir` and `hooks` anywhere below
- * their `modules`, where git finds the submodules of the repository (the review of 2026-12-11). Git keeps the refs of a
- * submodule there too, of which one named like them cannot be written in the guard then.
- */
-function submoduleRules(gits: string[]): string[] {
-  return gits.flatMap((git) => {
-    const below = `^${escaped(join(git, 'modules'))}/.+/`
-    return [
-      `(regex ${JSON.stringify(`${below}(config|config\\.worktree|commondir)$`)})`,
-      `(regex ${JSON.stringify(`${below}hooks(/.*)?$`)})`,
-    ]
-  })
 }
 
 /**
