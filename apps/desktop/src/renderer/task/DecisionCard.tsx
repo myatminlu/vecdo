@@ -12,6 +12,7 @@ import { bridge } from '../engine.ts'
 import { Button, CheckBox, Icon } from '../parts/parts.tsx'
 import { shortPath } from '../settings/plan.ts'
 import { formatBytes } from '../settings/storage.ts'
+import { copySelection } from './copying.ts'
 import styles from './DecisionCard.module.css'
 import {
   CONSEQUENCES,
@@ -103,8 +104,12 @@ export function DecisionCard({
   }
 
   return (
-    <section className={styles.card} aria-label={decision.title}>
-      <div className={styles.header}>
+    <section
+      className={styles.card}
+      aria-label={decision.title}
+      onCopy={(event) => copySelection(event.nativeEvent, event.currentTarget)}
+    >
+      <div className={styles.header} data-copy="skip">
         <Icon src={iconShield} size={14} colour="var(--status-waiting)" />
         <span className={styles.who}>{account} asks you</span>
         <span className={styles.task}>{task}</span>
@@ -287,8 +292,12 @@ function TrashCard({
   }
   const move = () => onAnswer(kept.size === 0 ? PERMISSION.once : trashOnly(going.map(({ path }) => path)))
   return (
-    <section className={styles.card} aria-label={decision.title}>
-      <div className={styles.header}>
+    <section
+      className={styles.card}
+      aria-label={decision.title}
+      onCopy={(event) => copySelection(event.nativeEvent, event.currentTarget)}
+    >
+      <div className={styles.header} data-copy="skip">
         <Icon src={iconShield} size={14} colour="var(--status-waiting)" />
         <span className={styles.who}>{account} asks you</span>
         <span className={styles.task}>{task}</span>

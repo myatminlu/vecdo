@@ -37,7 +37,7 @@ export function Rating({ run, options, onRate }: { run: DeciderRun; options: str
   }
   const wanted = (picked ?? own).trim()
   return (
-    <div className={styles.rating}>
+    <div className={styles.rating} data-copy="skip">
       <div className={styles.thumbs}>
         <span className={styles.ask}>Would you choose this?</span>
         <button

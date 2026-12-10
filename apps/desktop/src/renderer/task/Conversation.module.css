@@ -418,6 +418,12 @@
   background: var(--bg-control);
 }
 
+/* Copy on the line that ends a turn, like Copy under a message of the user, close to the · before it. */
+.copyEnd {
+  composes: copy;
+  margin-left: -4px;
+}
+
 .answered {
   display: flex;
   flex-direction: column;

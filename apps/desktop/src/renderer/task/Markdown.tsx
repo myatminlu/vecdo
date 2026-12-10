@@ -176,7 +176,7 @@ function CodeBlock({ text, language, onRun }: { text: string; language: string; 
   return (
     <div className={styles.block}>
       <pre className={styles.code}>{text}</pre>
-      <div className={styles.blockActions}>
+      <div className={styles.blockActions} data-copy="skip">
         <button type="button" className={styles.blockAction} onClick={copy}>
           {copied ? 'Copied' : 'Copy'}
         </button>

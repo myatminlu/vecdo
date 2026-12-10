@@ -10,7 +10,17 @@ import {
   type Worked,
   workedUntil,
 } from '@vecdo/protocol'
-import { createContext, memo, useContext, useEffect, useMemo, useRef, useState } from 'react'
+import {
+  createContext,
+  memo,
+  type ReactNode,
+  type RefObject,
+  useContext,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from 'react'
 import iconChevronRight from '../assets/icon-chevron-right-12.svg'
 import iconClock from '../assets/icon-clock-12.svg'
 import iconCopy from '../assets/icon-copy.svg'
@@ -21,6 +31,7 @@ import iconFolderOpen from '../assets/icon-folder-open.svg'
 import iconProblem from '../assets/icon-problem-12.svg'
 import iconZap from '../assets/icon-zap-12.svg'
 import { folderSummary, sizeOf } from '../composer/attachments.ts'
+import { keptFile } from '../composer/chips.ts'
 import { DeciderAnswer, DeciderMessage } from '../decider/DeciderAnswer.tsx'
 import { MergeCard } from '../decider/MergeCard.tsx'
 import { runOfDecision, runOfMessage } from '../decider/plan.ts'
@@ -28,6 +39,7 @@ import type { Rate } from '../decider/Rating.tsx'
 import { bridge } from '../engine.ts'
 import type { TaskFile } from '../panel/files.ts'
 import type { MenuRow } from '../parts/Menu.tsx'
+import { useOptionKey } from '../parts/optionKey.ts'
 import { PixelV, StillV } from '../parts/PixelV.tsx'
 import { Button, Icon, Tile } from '../parts/parts.tsx'
 import { useRowMenu } from '../parts/useRowMenu.tsx'
@@ -37,6 +49,7 @@ import { stateOf } from '../project/plan.ts'
 import type { Member } from '../shell/lead.ts'
 import { ChipWords, named } from './ChipWords.tsx'
 import styles from './Conversation.module.css'
+import { blocksOfElement, type ChipPlaces, copiedOfBlocks, copySelection, markdownOf } from './copying.ts'
 import type { FamilyLine } from './family.ts'
 import { Linked, Markdown, WebLink } from './Markdown.tsx'
 import { PagePreview } from './PagePreview.tsx'
@@ -153,10 +166,17 @@ export function Conversation({
     () => (locator ? { locator, onOpenFile, onShowFolder } : null),
     [locator, onOpenFile, onShowFolder],
   )
+  const root = useRef<HTMLDivElement>(null)
+  /** What the agent said in each turn, for Copy on the line that ends it. */
+  const said = saidByEnd(blocks)
 
   return (
     <StepPlaces.Provider value={{ places, onOpenFile, onShowFolder, locator }}>
-      <div className={styles.conversation}>
+      <div
+        ref={root}
+        className={styles.conversation}
+        onCopy={(event) => copySelection(event.nativeEvent, event.currentTarget, CHIP_PLACES)}
+      >
         {shown.map((block) => {
           switch (block.type) {
             case 'answers':
@@ -186,12 +206,16 @@ export function Conversation({
               )
             }
             case 'text':
-              return <Markdown key={block.key} text={block.text} onRun={onRun} onReply={onReply} links={links} />
+              return (
+                <div key={block.key} data-said={block.key}>
+                  <Markdown text={block.text} onRun={onRun} onReply={onReply} links={links} />
+                </div>
+              )
             case 'activity': {
               const line = activityLine(block, (id: string) => nameOf(id).name)
               const failed = block.tools.some((tool) => tool.ok === false) || block.checks.some((c) => c.ok === false)
               return (
-                <div key={block.key} className={styles.activityBlock}>
+                <div key={block.key} className={styles.activityBlock} data-copy="skip">
                   <button
                     type="button"
                     className={styles.activity}
@@ -233,12 +257,14 @@ export function Conversation({
                   </span>
                   <span className={styles.artifactText}>
                     <span className={styles.artifactTitle}>{block.title}</span>
-                    <span className={styles.artifactKind}>
+                    <span className={styles.artifactKind} data-copy="skip">
                       {block.kind === 'html' ? 'Page' : 'Document'}
                       {lastOfPage.get(block.name) !== block.key && ' · shown again below'}
                     </span>
                   </span>
-                  <span className={styles.artifactOpen}>Open</span>
+                  <span className={styles.artifactOpen} data-copy="skip">
+                    Open
+                  </span>
                 </button>
               )
             case 'merge': {
@@ -261,12 +287,13 @@ export function Conversation({
               return <SplitCard key={block.key} members={block.members} onOpen={onOpenTask} />
             case 'worked':
               return (
-                <p key={block.key} className={styles.ended}>
+                <p key={block.key} className={styles.ended} data-copy="skip">
                   <Icon src={iconDone} size={12} />
                   <span className={styles.endedHow}>Done</span>
                   <span>· {workedFor(block.ms)}</span>
                   {block.review === 'fixed' && <span>· the review's problems are fixed</span>}
                   {block.review === 'open' && <span className={styles.amber}>· the review found problems</span>}
+                  <CopySaid said={said.get(block.key)} root={root} />
                 </p>
               )
             case 'answer': {
@@ -301,22 +328,29 @@ export function Conversation({
                   </Note>
                 )
               }
+              const copy = <CopySaid said={said.get(block.key)} root={root} />
               if (note.kind === 'failed') {
                 return (
-                  <Ended key={block.key} ms={note.ms} problem>
+                  <Ended key={block.key} ms={note.ms} problem copy={copy}>
                     {`Stopped: ${note.reason === 'limit' ? `${note.message} Choose another account and send again.` : note.message}`}
                   </Ended>
                 )
               }
               if (note.by === 'user') {
                 return (
-                  <Ended key={block.key} ms={note.ms}>
+                  <Ended key={block.key} ms={note.ms} copy={copy}>
                     Stopped by you
                   </Ended>
                 )
               }
               return (
-                <Ended key={block.key} ms={note.ms} problem action={block.key === lastKey ? onContinue : null}>
+                <Ended
+                  key={block.key}
+                  ms={note.ms}
+                  problem
+                  action={block.key === lastKey ? onContinue : null}
+                  copy={copy}
+                >
                   Cut off, because the engine was stopped
                 </Ended>
               )
@@ -378,7 +412,7 @@ function Working({
     const [only] = jobs.jobs
     const many = jobs.jobs.length > 1
     return (
-      <div className={styles.waitsBlock} aria-live="polite">
+      <div className={styles.waitsBlock} aria-live="polite" data-copy="skip">
         <div className={styles.working}>
           <PixelV colour={turn.colour} />
           <span ref={clock} className={styles.clock}>
@@ -434,7 +468,7 @@ function Working({
   const label = turn.waiting ? 'Waiting for you' : doing || (last?.type === 'text' ? 'Writing' : 'Thinking')
   const running = jobs?.jobs.length ?? 0
   return (
-    <div className={styles.working} aria-live="polite">
+    <div className={styles.working} aria-live="polite" data-copy="skip">
       <PixelV colour={turn.colour} waiting={turn.waiting} />
       <span ref={clock} className={styles.clock}>
         {elapsed(clockAt(turn.worked, jobsSince, Date.now()))}
@@ -448,6 +482,79 @@ function Working({
 /** The time on the clock of the working line: how long the turn has worked, or how long the jobs that it waits for ran. */
 const clockAt = (worked: Worked, jobsSince: number | null, now: number) =>
   jobsSince === null ? workedUntil(worked, now) : now - jobsSince
+
+/** The words of chips in a copy: where their files came from, short with ~, as the composer copies them. */
+const CHIP_PLACES: ChipPlaces = {
+  fromOf: (id) => keptFile(id)?.from ?? null,
+  get home() {
+    return bridge?.home ?? null
+  },
+}
+
+/** What the agent said in a turn: the keys and Markdown of its text blocks. */
+type Said = { key: string; text: string }[]
+
+/** What the agent said in each turn, by the key of the line that ends the turn: Done, or how it stopped. */
+function saidByEnd(blocks: Block[]): Map<string, Said> {
+  const ends = new Map<string, Said>()
+  let said: Said = []
+  for (const block of blocks) {
+    if (block.type === 'text') said.push({ key: block.key, text: block.text })
+    else if (block.type === 'user' && !block.added) said = []
+    else if (block.type === 'worked' || (block.type === 'note' && /^(failed|stopped)$/.test(block.note.kind))) {
+      ends.set(block.key, said)
+      said = []
+    }
+  }
+  return ends
+}
+
+/**
+ * Copy on the line that ends a turn: what the agent said in it, as words ready for any app and as clean HTML, like a copy
+ * of a selection. With ⌥ its Markdown, as the agent wrote it, which the button says while ⌥ is held.
+ */
+function CopySaid({ said, root }: { said: Said | undefined; root: RefObject<HTMLDivElement | null> }) {
+  const [copied, setCopied] = useState(false)
+  const option = useOptionKey()
+  if (!said || said.length === 0) return null
+  const copy = (markdown: boolean) => {
+    const done = () => {
+      setCopied(true)
+      setTimeout(() => setCopied(false), 1500)
+    }
+    if (markdown) {
+      void navigator.clipboard.writeText(said.map(({ text }) => markdownOf(text)).join('\n\n')).then(done)
+      return
+    }
+    const blocks = said.flatMap(({ key }) => {
+      const element = root.current?.querySelector(`[data-said="${CSS.escape(key)}"]`)
+      return element ? blocksOfElement(element) : []
+    })
+    const { plain, html } = copiedOfBlocks(blocks, CHIP_PLACES)
+    const item = new ClipboardItem({
+      'text/plain': new Blob([plain], { type: 'text/plain' }),
+      'text/html': new Blob([html], { type: 'text/html' }),
+    })
+    // Where the window may not write HTML, the words alone.
+    void navigator.clipboard
+      .write([item])
+      .catch(() => navigator.clipboard.writeText(plain))
+      .then(done)
+  }
+  return (
+    <>
+      <span>·</span>
+      <button
+        type="button"
+        className={styles.copyEnd}
+        title="What it said, ready to paste into any app. ⌥-click copies the Markdown."
+        onClick={(event) => copy(event.altKey)}
+      >
+        {copied ? 'Copied' : option ? 'Copy as Markdown' : 'Copy'}
+      </button>
+    </>
+  )
+}
 
 /** Message / User, Bubble: what the user said, with when and Copy under it. */
 /** What became of a message that the user wrote while the agent worked. Nothing once it has read it. */
@@ -552,7 +659,7 @@ const UserMessage = memo(function UserMessage({
             )}
           </p>
         </div>
-        <div className={styles.metadata}>
+        <div className={styles.metadata} data-copy="skip">
           {byDecider && <span className={styles.byDecider}>The Decider, in your place</span>}
           {byVecdo && <span className={styles.byDecider}>Vecdo, while you were away</span>}
           {byAutomation && (
@@ -628,7 +735,7 @@ function AnswersCard({ answers }: { answers: AnswerBlock[] }) {
   }
   return (
     <section className={styles.answers} aria-label="Your answers">
-      <div className={styles.answersHead}>
+      <div className={styles.answersHead} data-copy="skip">
         <span>Your answers · {answers.length} questions</span>
         <span className={styles.answersTime}>{timesOf(answers[0]?.at ?? 0, answers.at(-1)?.at ?? 0)}</span>
         <button type="button" className={styles.copy} onClick={copy}>
@@ -704,20 +811,24 @@ function Ended({
   ms,
   problem = false,
   action = null,
+  copy = null,
   children,
 }: {
   ms: number | undefined
   problem?: boolean
   action?: (() => void) | null
+  /** Copy of what the agent said in the turn. */
+  copy?: ReactNode
   children: string
 }) {
   return (
-    <div className={styles.ended}>
+    <div className={styles.ended} data-copy="skip">
       {problem ? <Icon src={iconProblem} size={12} /> : <span className={styles.stopped} />}
       <span className={styles.endedHow}>
         <Linked text={children} />
       </span>
       {ms !== undefined && <span>· {workedFor(ms)}</span>}
+      {copy}
       {action && (
         <Button look="secondary" onClick={action}>
           Continue
@@ -913,6 +1024,7 @@ function FileOfMessage({
     <button
       type="button"
       className={styles.pictureButton}
+      data-copy-text={file.name}
       title={file.name}
       disabled={!onView}
       aria-label={`View ${file.name}`}
@@ -926,6 +1038,7 @@ function FileOfMessage({
     <button
       type="button"
       className={styles.videoCard}
+      data-copy-text={file.name}
       title={file.name}
       disabled={!onView}
       aria-label={`Play ${file.name}`}
@@ -938,7 +1051,14 @@ function FileOfMessage({
       <span className={styles.videoSize}>{sizeOf(file.size)}</span>
     </button>
   ) : (
-    <button type="button" className={styles.file} title={file.name} disabled={!onView} onClick={onView}>
+    <button
+      type="button"
+      className={styles.file}
+      data-copy-text={file.name}
+      title={file.name}
+      disabled={!onView}
+      onClick={onView}
+    >
       <span className={styles.fileBadge}>{BADGES[kind] ?? <Icon src={iconFile} size={14} />}</span>
       <span className={styles.fileName}>{file.name}</span>
       <span className={styles.fileSize}>{sizeOf(file.size)}</span>
@@ -992,7 +1112,7 @@ function FolderCard({ folder }: { folder: SharedFolder }) {
   const home = (bridge?.home ?? '').replace(/\/$/, '')
   const path = home && folder.path.startsWith(`${home}/`) ? `~${folder.path.slice(home.length)}` : folder.path
   return (
-    <section className={styles.folderCard} aria-label={folder.name}>
+    <section className={styles.folderCard} aria-label={folder.name} data-copy-text={path}>
       <div className={styles.folderHead}>
         <span className={styles.folderIcon}>
           <Icon src={iconFolder} size={16} />
