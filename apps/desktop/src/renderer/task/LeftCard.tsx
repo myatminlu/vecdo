@@ -775,12 +775,19 @@ function Quiet({
   }, [])
   return (
     <section className={styles.quiet} aria-label={LEFT_TITLE}>
-      {/* Copied, the line is what became of the things, without Show. */}
+      {/* Copied, the line is what became of the things, without Show, which is none of its words either. */}
       <div className={styles.quietLine} role="status" data-copy-text={`${LEFT_TITLE} · ${words}`}>
         <Icon src={iconDone} size={12} />
         <span className={styles.quietTitle}>{LEFT_TITLE}</span>
         <span className={styles.quietWords}>· {words}</span>
-        <button ref={show} type="button" className={styles.show} aria-expanded={shown} onClick={onShow}>
+        <button
+          ref={show}
+          type="button"
+          className={styles.show}
+          aria-expanded={shown}
+          data-copy="skip"
+          onClick={onShow}
+        >
           {shown ? 'Hide' : 'Show'}
         </button>
       </div>

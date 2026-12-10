@@ -1947,6 +1947,8 @@ const BITBUCKET_MERGE = /^Merged in .+ \(pull request (#\d+)\)$/
 const GITLAB_MERGE = /^Merge branch '.+' into '.+'$/
 /** The last line of GitLab's message, with the number of the merge request: "See merge request me/shop!16". */
 const GITLAB_REQUEST = /^See merge request \S*(!\d+)$/
+/** What a commit without a message is called among what came to main. */
+const NO_MESSAGE = '(no message)'
 
 /**
  * What `behindOf` found for a folder, with the commits its HEAD and its main branch were at. While both are the same
@@ -1982,35 +1984,59 @@ async function behindOf(path: string): Promise<Behind | null> {
   }
   // By the commits themselves and not by their names, so that it is the answer for exactly these two. When git could
   // not say it, like when it could not be started, nothing is kept, and the next read asks again.
-  const behind = await behindBetween(path, into.name, head, main).catch(() => null)
-  if (!behind) return { branch: into.name, commits: 0 }
-  if (at) behindSeen.set(path, { at, behind })
+  const found = await behindBetween(path, into.name, head, main).catch(() => null)
+  if (!found) return { branch: into.name, commits: 0 }
+  if (at && found.whole) behindSeen.set(path, { at, behind: found.behind })
   for (const oldest of behindSeen.keys()) {
     if (behindSeen.size <= BEHIND_SEEN) break
     behindSeen.delete(oldest)
   }
-  return behind
+  return found.behind
 }
 
-/** What the commit `main` of the branch `branch` has that the commit `head` does not, see `behindOf`. */
-async function behindBetween(path: string, branch: string, head: string, main: string): Promise<Behind> {
+/**
+ * What the commit `main` of the branch `branch` has that the commit `head` does not, see `behindOf`. `whole` unless git
+ * could not give the messages that the titles are in: the commits are counted then all the same, each by its subject,
+ * and the next read asks for the titles again.
+ */
+async function behindBetween(
+  path: string,
+  branch: string,
+  head: string,
+  main: string,
+): Promise<{ behind: Behind; whole: boolean }> {
   const missing = `${head}..${main}`
-  // All of them, and those along main, each with the commits it merged. No signature is checked, which
-  // `log.showSignature` of the user would do for every commit.
+  // All of them, and those along main, each with the commits it merged and, after a tab, its subject. No signature is
+  // checked, which `log.showSignature` of the user would do for every commit.
   const [all, along] = await Promise.all([
     git(path, 'rev-list', missing, '--'),
-    git(path, 'log', '--first-parent', '--no-show-signature', '--format=%H %P', missing, '--'),
+    git(path, 'log', '--first-parent', '--no-show-signature', '--format=%H %P%x09%s', missing, '--'),
   ])
   const missed = new Set(all.split('\n').filter(Boolean))
-  if (missed.size === 0) return { branch, commits: 0 }
+  if (missed.size === 0) return { behind: { branch, commits: 0 }, whole: true }
   // A merge brings something when the folder does not have all that it merged: what it has is not among the missing.
   const brought = along
     .split('\n')
-    .map((line) => line.trim().split(' '))
-    .filter(([hash, , ...merged]) => hash && (merged.length === 0 || merged.some((commit) => missed.has(commit))))
-    .map(([hash = '']) => hash)
-  const titles = await titlesOf(path, brought.slice(0, BEHIND_TITLES))
-  return { branch, commits: missed.size, titles, more: brought.length - titles.length }
+    .map((line) => {
+      const [commits = '', ...subject] = line.split('\t')
+      const [hash = '', , ...merged] = commits.trim().split(' ')
+      return { hash, merged, subject: subject.join('\t') }
+    })
+    .filter(({ hash, merged }) => hash && (merged.length === 0 || merged.some((commit) => missed.has(commit))))
+  const listed = brought.slice(0, BEHIND_TITLES)
+  const titles = await titlesOf(
+    path,
+    listed.map(({ hash }) => hash),
+  ).catch(() => null)
+  return {
+    behind: {
+      branch,
+      commits: missed.size,
+      titles: titles ?? listed.map(({ subject }) => subject.trim() || NO_MESSAGE),
+      more: brought.length - listed.length,
+    },
+    whole: titles !== null,
+  }
 }
 
 /**
@@ -2040,7 +2066,7 @@ async function titlesOf(path: string, commits: string[]): Promise<string[]> {
     const pull = PULL_MERGE.exec(subject)?.[1] ?? BITBUCKET_MERGE.exec(subject)?.[1] ?? request
     const title = lines.find((line) => !request || !GITLAB_REQUEST.test(line))
     if (pull && title) return `${title} (${pull})`
-    return subject.trim() || '(no message)'
+    return subject.trim() || NO_MESSAGE
   })
 }
 
