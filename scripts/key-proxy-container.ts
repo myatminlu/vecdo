@@ -5,7 +5,7 @@
 // `node scripts/key-proxy-container.ts api` is the stand-in, which the script starts as root for port 443 and which
 // writes what it heard to /tmp/heard.jsonl. Without an argument it is the check, as the user "node", because Claude Code
 // refuses to run without permissions as root.
-import { randomUUID } from 'node:crypto'
+import { randomBytes, randomUUID } from 'node:crypto'
 import { appendFileSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import https from 'node:https'
 import type { Account, AgentEvent } from '@vecdo/protocol'
@@ -37,8 +37,10 @@ const COMMANDS: Record<string, string> = {
   third: 'echo third',
   fourth: 'echo fourth',
 }
-/** What the stand-in hands out besides commands: a subagent of Claude Code, or two at the same time. */
-const MARKS = [...Object.keys(COMMANDS), 'agent', 'agents']
+/** What the stand-in hands out besides commands: a subagent of Claude Code, or two at the same time, or reading a PDF. */
+const MARKS = [...Object.keys(COMMANDS), 'agent', 'agents', 'pdf']
+/** A scanned PDF that the agent reads (`scannedPdf`). */
+const PDF = '/tmp/work/scan.pdf'
 
 const sse = (events: object[]) =>
   events.map((data) => `event: ${(data as { type: string }).type}\ndata: ${JSON.stringify(data)}\n\n`).join('')
@@ -77,6 +79,7 @@ function answerTo(json: { messages?: { role: string; content: unknown }[]; tools
   })
   if (next === 'agent') return { tools: [agent(1, false)], kind }
   if (next === 'agents') return { tools: [agent(1, true), agent(2, true)], kind }
+  if (next === 'pdf') return { tools: [{ name: 'Read', input: { file_path: PDF } }], kind }
   if (next && COMMANDS[next])
     return { tools: [{ name: 'Bash', input: { command: COMMANDS[next], description: next } }], kind }
   return { tools: [], kind }
@@ -97,7 +100,9 @@ function api(): void {
           key === REAL ? 'real' : key === OWN ? 'own' : key.startsWith('vecdo-turn-') ? 'turn' : key || 'none'
         const json = body && request.url?.startsWith('/v1/messages') ? JSON.parse(body) : {}
         const { tools, kind } = answerTo(json)
-        appendFileSync(HEARD, `${JSON.stringify({ method: request.method, url: request.url, key: named, kind })}\n`)
+        const document = body.includes('"type":"document"')
+        const heard = { method: request.method, url: request.url, key: named, kind, document, bytes: body.length }
+        appendFileSync(HEARD, `${JSON.stringify(heard)}\n`)
         if (key !== REAL && key !== OWN) {
           response.writeHead(401, { 'content-type': 'application/json' })
           response.end('{"type":"error","error":{"type":"authentication_error","message":"invalid x-api-key"}}')
@@ -152,6 +157,43 @@ function api(): void {
   server.listen(443, '0.0.0.0', () => writeFileSync('/tmp/api-ready', ''))
 }
 
+/**
+ * A scanned page as a PDF of about 5 MB: one picture of noise, which nothing packs smaller, like a scanner's. Its letters
+ * in base64 alone would be estimated at 2.3 million tokens (review round 4, F2).
+ */
+function scannedPdf(): Buffer {
+  const [width, height] = [2_500, 2_100]
+  const pixels = randomBytes(width * height)
+  const draw = 'q 612 0 0 792 0 0 cm /Im1 Do Q'
+  const objects = [
+    Buffer.from('<< /Type /Catalog /Pages 2 0 R >>'),
+    Buffer.from('<< /Type /Pages /Kids [3 0 R] /Count 1 >>'),
+    Buffer.from(
+      '<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /XObject << /Im1 4 0 R >> >> /Contents 5 0 R >>',
+    ),
+    Buffer.concat([
+      Buffer.from(`<< /Type /XObject /Subtype /Image /Width ${width} /Height ${height} /ColorSpace /DeviceGray `),
+      Buffer.from(`/BitsPerComponent 8 /Length ${pixels.length} >>\nstream\n`),
+      pixels,
+      Buffer.from('\nendstream'),
+    ]),
+    Buffer.from(`<< /Length ${draw.length} >>\nstream\n${draw}\nendstream`),
+  ]
+  const parts = [Buffer.from('%PDF-1.4\n')]
+  const offsets: number[] = []
+  let at = parts[0]?.length ?? 0
+  objects.forEach((object, index) => {
+    offsets.push(at)
+    const part = Buffer.concat([Buffer.from(`${index + 1} 0 obj\n`), object, Buffer.from('\nendobj\n')])
+    parts.push(part)
+    at += part.length
+  })
+  const entries = offsets.map((offset) => `${String(offset).padStart(10, '0')} 00000 n \n`).join('')
+  const xref = `xref\n0 ${objects.length + 1}\n0000000000 65535 f \n${entries}`
+  parts.push(Buffer.from(`${xref}trailer\n<< /Size ${objects.length + 1} /Root 1 0 R >>\nstartxref\n${at}\n%%EOF\n`))
+  return Buffer.concat(parts)
+}
+
 const failed: string[] = []
 const check = (ok: boolean, what: string) => {
   console.log(`${ok ? 'ok  ' : 'FAIL'} ${what}`)
@@ -173,6 +215,7 @@ async function main(): Promise<void> {
   mkdirSync(HOME, { recursive: true })
   mkdirSync(TURN_KEYS, { recursive: true, mode: 0o700 })
   mkdirSync('/tmp/work', { recursive: true })
+  writeFileSync(PDF, scannedPdf())
   const account: Account = {
     ...{ id: 'key-1', family: 'claude', label: 'Lab key', home: HOME, kind: 'key', budget: 5, spent: 0 },
     ...{ keyHint: '-xyz', createdAt: Date.now(), info: null },
@@ -287,6 +330,8 @@ async function main(): Promise<void> {
     'two subagents in the background at the same time': await turn(['agents']),
     'a conversation that goes on': await turn(['second'], { session: first.session }),
     'a conversation that Claude Code compacts': await turn([], { session: first.session, text: '/compact' }),
+    // Its letters alone would be estimated at 2.3 million tokens, which stopped the key (review round 4, F2).
+    'a scanned PDF of 5 MB that the agent reads': await turn(['pdf']),
   }
   for (const [what, run] of Object.entries(runs)) {
     const [before = 0] = run.said
@@ -300,11 +345,18 @@ async function main(): Promise<void> {
     )
     check(run.counted > 0 && run.counted === end - before, `${what}: Claude Code reports all that went through`)
   }
-  const kinds = readFileSync(HEARD, 'utf8')
+  const all = readFileSync(HEARD, 'utf8')
     .trim()
     .split('\n')
-    .map((line) => JSON.parse(line).kind)
-  check(kinds.includes('sub'), 'the subagent asked the model through the proxy')
+    .map((line) => JSON.parse(line))
+  check(
+    all.some(({ kind }) => kind === 'sub'),
+    'the subagent asked the model through the proxy',
+  )
+  check(
+    all.some(({ document, key, bytes }) => document && key === 'real' && bytes > 6_000_000),
+    'the PDF reached the API in a request with the real key',
+  )
 
   await proxy.close()
   console.log(failed.length === 0 ? 'All good.' : `${failed.length} failed.`)
