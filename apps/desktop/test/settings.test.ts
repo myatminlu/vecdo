@@ -29,6 +29,7 @@ import {
   secondLine,
   serverStatus,
   shortPath,
+  signInProblem,
   signInText,
   skillFits,
   skillGroups,
@@ -228,6 +229,13 @@ test('a server like Figma says how many logins are signed in, as their CLIs say,
   expect(signInText(some[1] as McpLogin, 'figma', now)).toBe('Not signed in · checked just now')
   expect(signInText(some[2] as McpLogin, 'figma', now)).toBe('Not checked yet')
   expect(signInText(some[3] as McpLogin, 'figma', now)).toBe('figma does not let it in')
+  // What the CLI said when the sign-in failed, until the login signs in, or tries again.
+  const refused = "Couldn't complete authentication for \"figma\": this isn't an interactive terminal."
+  const failed = { ...login('b', 'signedOut', now), error: refused }
+  expect(signInProblem(failed, 'Claude Code')).toBe(`Claude Code said: ${refused}`)
+  expect(signInProblem({ ...failed, state: 'signingIn' }, 'Claude Code')).toBeNull()
+  expect(signInProblem({ ...failed, state: 'signedIn' }, 'Claude Code')).toBeNull()
+  expect(signInProblem(login('b', 'signedOut', now), 'Claude Code')).toBeNull()
 })
 
 test('a server of another agent says where it comes from and what it is, with the names of its keys only', () => {
