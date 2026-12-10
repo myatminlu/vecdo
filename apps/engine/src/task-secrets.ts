@@ -28,6 +28,8 @@ import { readFileItself, removeItself } from './as-agent.ts'
 // the whole folder closed for writing (`keepClosed`), so nothing in it can put something in the place of a file of the
 // engine. What got there another way is still never followed: a folder of secrets is a folder itself, a value is read
 // only from a file itself, and it is written as a new file of a name of its own, which is then moved into its place.
+// And the engine removes no folder that it did not make, nor what is where a folder of the secrets belongs, like a link
+// or a file: those stay as they are, whosever they are, and no secret is kept there until they are moved away.
 
 /** A secret without its value: what the chat, Storage and the terminal show. */
 export interface SecretInfo {
@@ -81,26 +83,34 @@ function itself(path: string) {
   }
 }
 
+/** Why no secret is kept where something that Vecdo did not make is in the place of a folder or a file of the secrets. */
+function notVecdos(path: string, is: string, belongs: string): SecretRefused {
+  return new SecretRefused(
+    `${path} is ${is}, where Vecdo keeps ${belongs}. Vecdo does not go through it and does not remove it, so no secret is kept there until it is moved away.`,
+  )
+}
+
 /**
  * Makes a folder of the secrets if it is not there: a folder itself, which only the user opens. A link or a file in its
- * place is not Vecdo's, which makes folders alone here: it goes itself, never what it leads to, and the log says so.
+ * place is not Vecdo's, which makes folders alone here: it is refused, never gone through, and never removed either,
+ * since the engine did not make it and cannot know whose it is.
  */
 function ownFolder(path: string): void {
   let kind = lstatSync(path, { throwIfNoEntry: false })
-  if (kind && !kind.isDirectory()) {
-    console.error(
-      `${path} was ${kind.isSymbolicLink() ? 'a link' : 'no folder'}, where Vecdo keeps the secrets of tasks in a folder of its own, so Vecdo removed it, not what it led to`,
-    )
-    rmSync(path, { force: true })
-    kind = undefined
-  }
   if (!kind) {
     try {
       mkdirSync(path, { mode: 0o700 }) // not with its parents: that would take a link made in between for the folder
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error // else made in between: looked at below
     }
-    if (!lstatSync(path, { throwIfNoEntry: false })?.isDirectory()) throw new Error(`${path} is no folder`)
+    kind = lstatSync(path, { throwIfNoEntry: false })
+  }
+  if (!kind?.isDirectory()) {
+    throw notVecdos(
+      path,
+      kind?.isSymbolicLink() ? 'a link' : 'no folder',
+      'the secrets of tasks in a folder of its own',
+    )
   }
   // Windows has no such modes: there the folder of the user's data is theirs alone.
   if (process.platform === 'win32') return
@@ -133,10 +143,12 @@ function moveOver(from: string, to: string): void {
 /**
  * Writes a file of a folder of secrets, whole or not at all, which only the user reads: as a new file of a name of its
  * own, made only where nothing is, so never through a link or into a pipe, and then moved into its place. That replaces
- * what is there itself, also a link, instead of writing through it.
+ * what is there itself, also a link or a pipe, instead of writing through it. A folder there is not Vecdo's and is not
+ * removed with all that is in it: the file is refused.
  */
 function writeWhole(folder: string, name: string, text: string): void {
   const file = join(folder, name)
+  if (itself(file)?.isDirectory()) throw notVecdos(file, 'a folder', 'a file of the secrets of a task')
   const part = join(folder, `.${name}.${randomBytes(8).toString('hex')}.new`)
   let opened: number | null = null
   try {
@@ -147,8 +159,6 @@ function writeWhole(folder: string, name: string, text: string): void {
     fchmodSync(opened, 0o600)
     closeSync(opened)
     opened = null
-    // A folder in its place is not Vecdo's either, and would keep the file out: it goes, without following a link in it.
-    if (itself(file)?.isDirectory()) rmSync(file, { recursive: true, force: true })
     moveOver(part, file)
   } catch (error) {
     if (opened !== null) closeSync(opened)
@@ -199,7 +209,8 @@ export class TaskSecrets {
       const folder = this.#make(chatId)
       // What the engine was writing when it stopped is half a secret at most.
       for (const name of readdirSync(folder)) {
-        if (PART.test(name)) rmSync(join(folder, name), { recursive: true, force: true })
+        // A file that the engine made, never a folder of such a name with all that is in it.
+        if (PART.test(name) && !itself(join(folder, name))?.isDirectory()) rmSync(join(folder, name), { force: true })
       }
       return folder
     } catch (error) {
@@ -322,8 +333,8 @@ export class TaskSecrets {
     if (folder === null) return false
     const index = this.#index(folder)
     if (!index.has(name)) return false
-    // Itself, also when it is a link: never what it leads to.
-    rmSync(join(folder, name), { recursive: true, force: true })
+    // Itself, also when it is a link: never what it leads to, nor a folder that is in its place with all that is in it.
+    if (!itself(join(folder, name))?.isDirectory()) rmSync(join(folder, name), { force: true })
     index.delete(name)
     this.#write(folder, index)
     return true

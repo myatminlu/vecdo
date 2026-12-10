@@ -6,8 +6,10 @@ import {
   mkdirSync,
   readdirSync,
   readFileSync,
+  rmSync,
   statSync,
   symlinkSync,
+  unlinkSync,
   writeFileSync,
 } from 'node:fs'
 import { join } from 'node:path'
@@ -174,7 +176,7 @@ test('a value is never read through a link, so that no secret tells what another
   expect(secrets.read(other, 'test-admin')).toBeNull()
 })
 
-test('a link in the place of the folder of a task, or of all secrets, is never gone through', () => {
+test('a link in the place of the folder of a task, or of all secrets, is refused: never gone through, never removed', () => {
   const root = join(temporaryFolder(), 'secrets')
   const secrets = new TaskSecrets(root)
   const chat = randomUUID()
@@ -183,20 +185,37 @@ test('a link in the place of the folder of a task, or of all secrets, is never g
   const theirs = temporaryFolder()
   writeFileSync(join(theirs, '.secrets.json'), JSON.stringify({ planted: { note: '', by: 'user', at: 1 } }))
   writeFileSync(join(theirs, 'planted'), 'not of this task')
+  const untouched = () => {
+    expect(readdirSync(theirs).sort()).toEqual(['.secrets.json', 'planted'])
+    expect(readFileSync(join(theirs, 'planted'), 'utf8')).toBe('not of this task')
+  }
   secrets.prepare()
   linkFolder(theirs, join(root, chat))
   // Nothing is read through it.
   expect(secrets.list(chat)).toEqual([])
   expect(secrets.read(chat, 'planted')).toBeNull()
+  expect(secrets.values(chat)).toEqual([])
   expect(secrets.chats()).toEqual([])
   expect(secrets.remove(chat, 'planted')).toBe(false)
-  // And nothing is written through it: the link goes itself, and the folder of the task is a folder of its own.
-  secrets.keep(chat, { name: 'test-admin', value: 'Xy7!pq9Z', note: '', by: 'user' })
+  // And nothing is written through it. The engine did not make the link, so it stays: the words say where it is.
+  const add = () => secrets.keep(chat, { name: 'test-admin', value: 'Xy7!pq9Z', note: '', by: 'user' })
+  expect(add).toThrow(SecretRefused)
+  expect(add).toThrow(`${join(root, chat)} is a link`)
+  expect(add).not.toThrow(/Xy7!pq9Z/)
+  // A turn goes on without secrets, and the log says why.
+  expect(secrets.ensure(chat)).toBeNull()
+  expect(said).toHaveBeenCalledWith(
+    expect.any(String),
+    expect.objectContaining({ message: expect.stringContaining('is a link') }),
+  )
+  expect(lstatSync(join(root, chat)).isSymbolicLink()).toBe(true)
+  untouched()
+  // Once the user moved it away, the folder of the task is made, a folder of its own.
+  unlinkSync(join(root, chat))
+  expect(add().name).toBe('test-admin')
   expect(lstatSync(join(root, chat)).isDirectory()).toBe(true)
-  expect(readdirSync(theirs).sort()).toEqual(['.secrets.json', 'planted'])
-  expect(readFileSync(join(theirs, 'planted'), 'utf8')).toBe('not of this task')
   expect(secrets.list(chat).map(({ name }) => name)).toEqual(['test-admin'])
-  expect(said).toHaveBeenCalledWith(expect.stringContaining('was a link'))
+  untouched()
 
   // The folder of all secrets as a link, like one made before Vecdo made its own.
   const linked = join(temporaryFolder(), 'secrets')
@@ -204,15 +223,19 @@ test('a link in the place of the folder of a task, or of all secrets, is never g
   const others = new TaskSecrets(linked)
   expect(others.chats()).toEqual([])
   others.prepare()
-  expect(lstatSync(linked).isDirectory()).toBe(true)
-  others.keep(chat, { name: 'test-admin', value: 'Xy7!pq9Z', note: '', by: 'user' })
-  expect(readdirSync(theirs).sort()).toEqual(['.secrets.json', 'planted'])
+  expect(lstatSync(linked).isSymbolicLink()).toBe(true)
+  expect(() => others.keep(chat, { name: 'test-admin', value: 'Xy7!pq9Z', note: '', by: 'user' })).toThrow(
+    `${linked} is a link`,
+  )
+  expect(others.ensure(chat)).toBeNull()
+  expect(others.list(chat)).toEqual([])
+  untouched()
   // A task that is deleted takes a link in the place of its folder along, not what the link leads to.
   const gone = randomUUID()
   linkFolder(theirs, join(root, gone))
   secrets.forget(gone)
   expect(lstatSync(join(root, gone), { throwIfNoEntry: false })).toBeUndefined()
-  expect(readFileSync(join(theirs, 'planted'), 'utf8')).toBe('not of this task')
+  untouched()
 })
 
 test.skipIf(process.platform === 'win32')('a pipe in the place of a secret never holds the engine up', () => {
@@ -243,22 +266,69 @@ test.skipIf(process.platform === 'win32')('a pipe in the place of a secret never
   expect(Date.now() - started).toBeLessThan(5_000)
 })
 
-test('a folder in the place of a secret or of the list gives way, and a file in the place of a folder too', () => {
+test('a folder in the place of a file of the secrets, and a file in the place of a folder, are left with all that is in them', () => {
   const { secrets, chat } = setup()
-  const said = quiet()
+  quiet()
   const folder = secrets.ensure(chat) as string
+  // Like a folder of the user that something moved there: the engine never removes one with all that is in it.
   mkdirSync(join(folder, 'test-admin', 'deep'), { recursive: true })
-  mkdirSync(join(folder, '.secrets.json'))
+  writeFileSync(join(folder, 'test-admin', 'deep', 'thesis.txt'), 'years of work')
+  mkdirSync(join(folder, '.secrets.json', 'more'), { recursive: true })
+  mkdirSync(join(folder, '.old.0123456789abcdef.new', 'kept'), { recursive: true })
+  const kept = (list = true) => {
+    expect(readFileSync(join(folder, 'test-admin', 'deep', 'thesis.txt'), 'utf8')).toBe('years of work')
+    expect(lstatSync(join(folder, '.old.0123456789abcdef.new', 'kept')).isDirectory()).toBe(true)
+    if (list) expect(lstatSync(join(folder, '.secrets.json', 'more')).isDirectory()).toBe(true)
+  }
   expect(secrets.list(chat)).toEqual([])
-  secrets.keep(chat, { name: 'test-admin', value: 'Xy7!pq9Z', note: '', by: 'agent' }, { replace: true })
-  expect(secrets.read(chat, 'test-admin')).toBe('Xy7!pq9Z')
-  // A file where the folder of a task should be.
+  // In the place of the secret that is to be replaced.
+  const replace = () =>
+    secrets.keep(chat, { name: 'test-admin', value: 'Xy7!pq9Z', note: '', by: 'agent' }, { replace: true })
+  expect(replace).toThrow(SecretRefused)
+  expect(replace).toThrow(`${join(folder, 'test-admin')} is a folder`)
+  kept()
+  // In the place of the list of names: the value gets a name of its own, but cannot be listed, so it is not left behind.
+  const add = () => secrets.keep(chat, { name: 'test-admin', value: 'Xy7!pq9Z', note: '', by: 'agent' })
+  expect(add).toThrow(`${join(folder, '.secrets.json')} is a folder`)
+  // The next turn clears away what the engine left half written, and only that.
+  writeFileSync(join(folder, '.half.0123456789abcdef.new'), 'half')
+  expect(secrets.ensure(chat)).toBe(folder)
+  expect(readdirSync(folder).sort()).toEqual(['.old.0123456789abcdef.new', '.secrets.json', 'test-admin'])
+  kept()
+  // With the list out of the way, the name that the folder has is still taken.
+  rmSync(join(folder, '.secrets.json'), { recursive: true })
+  expect(add().name).toBe('test-admin-2')
+  expect(secrets.read(chat, 'test-admin-2')).toBe('Xy7!pq9Z')
+  // A secret whose file became a folder is forgotten when it is removed, and the folder stays.
+  writeFileSync(
+    join(folder, '.secrets.json'),
+    JSON.stringify({
+      'test-admin': { note: '', by: 'agent', at: 1 },
+      'test-admin-2': { note: '', by: 'agent', at: 2 },
+    }),
+  )
+  expect(secrets.list(chat).map(({ name }) => name)).toEqual(['test-admin-2'])
+  expect(secrets.remove(chat, 'test-admin')).toBe(true)
+  expect(secrets.remove(chat, 'test-admin-2')).toBe(true)
+  expect(readdirSync(folder).sort()).toEqual(['.old.0123456789abcdef.new', '.secrets.json', 'test-admin'])
+  kept(false)
+
+  // A file where the folder of a task should be, like a note of the user's: it stays what it is.
   const other = randomUUID()
   writeFileSync(join(secrets.root, other), 'no folder')
   expect(secrets.list(other)).toEqual([])
-  secrets.keep(other, { name: 'a', value: 'first-value', note: '', by: 'user' })
-  expect(secrets.read(other, 'a')).toBe('first-value')
-  expect(said).toHaveBeenCalledWith(expect.stringContaining('was no folder'))
+  expect(() => secrets.keep(other, { name: 'a', value: 'first-value', note: '', by: 'user' })).toThrow(
+    `${join(secrets.root, other)} is no folder`,
+  )
+  expect(secrets.ensure(other)).toBeNull()
+  expect(readFileSync(join(secrets.root, other), 'utf8')).toBe('no folder')
+  // And one where the folder of all secrets should be.
+  const data = temporaryFolder()
+  writeFileSync(join(data, 'secrets'), 'my own notes')
+  const others = new TaskSecrets(join(data, 'secrets'))
+  others.prepare()
+  expect(() => others.keep(chat, { name: 'a', value: 'first-value', note: '', by: 'user' })).toThrow('is no folder')
+  expect(readFileSync(join(data, 'secrets'), 'utf8')).toBe('my own notes')
 })
 
 test('a name with a number is a name too, however long the name is', () => {

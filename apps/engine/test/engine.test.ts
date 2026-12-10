@@ -98,7 +98,7 @@ test('events that are added while the history is being sent arrive once and in o
   expect(late.filter(isEnd)).toHaveLength(0) // still running, so events were added during the history
   await ended(late, 1, 60_000)
   // Without gaps, and all the words in their order. Vecdo may hold the end of a line back while it might still become a
-  // password (chat-secrets.ts), so the words can come in one more piece.
+  // password (`ChatMasker` of the protocol), so the words can come in one more piece.
   expect(late.map((e) => e.seq)).toEqual(countUpTo(late.length))
   expect(late.length).toBeGreaterThanOrEqual(total + 2)
   const words = late.flatMap(({ event }) => (event.type === 'text.delta' ? [event.text] : [])).join('')
