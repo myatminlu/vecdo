@@ -10,7 +10,7 @@ import { bridge } from '../engine.ts'
 import type { MenuRow } from '../parts/Menu.tsx'
 import { useRowMenu } from '../parts/useRowMenu.tsx'
 import styles from './Markdown.module.css'
-import { bareUrl, commandIn } from './markdown.ts'
+import { bareUrl, commandIn, wordParts } from './markdown.ts'
 import { pathOfCode, pathOfHref, pathsIn, withoutLine } from './paths.ts'
 import { type ChatLinks, REVEAL_LABEL, useLocated } from './places.tsx'
 import { StatusCard, StatusComing } from './StatusCard.tsx'
@@ -96,6 +96,60 @@ function rowsOf(found: Located, links: ChatLinks): MenuRow[] {
     onPick: () => void navigator.clipboard.writeText(disk),
   }
   return [...inVecdo, ...reveal, copy]
+}
+
+/** Words as they were written, with the files and folders of the task that they name as links. */
+function WithPaths({ text }: { text: string }) {
+  const nodes: ReactNode[] = []
+  let at = 0
+  for (const { at: start, path } of pathsIn(text)) {
+    if (start > at) nodes.push(text.slice(at, start))
+    nodes.push(<PathLink key={start} path={path} look="path" />)
+    at = start + path.length
+  }
+  if (at < text.length) nodes.push(text.slice(at))
+  return <>{nodes}</>
+}
+
+/**
+ * A line that an agent wrote outside the words of its answer, like a point of its status, with what can be opened in
+ * it: addresses and links of Markdown, and the files and folders of the task, also as code. Until 2026-12-10 a point was
+ * drawn as plain words, so that the path of a file or the address of a pull request in it could not be clicked.
+ */
+export function Words({ text }: { text: string }) {
+  return (
+    <>
+      {wordParts(text).map((part, index) => {
+        // The parts of a line never move.
+        const key = index
+        if (part.kind === 'words') return <WithPaths key={key} text={part.text} />
+        if (part.kind === 'address')
+          return (
+            <WebLink key={key} url={part.url}>
+              {part.url}
+            </WebLink>
+          )
+        if (part.kind === 'code') {
+          const path = pathOfCode(part.text)
+          return path ? <PathLink key={key} path={path} look="code" /> : <code key={key}>{part.text}</code>
+        }
+        if (/^https?:\/\//i.test(part.target))
+          return (
+            <WebLink key={key} url={part.target}>
+              {part.label}
+            </WebLink>
+          )
+        const path = pathOfHref(part.target)
+        return path ? (
+          <PathLink key={key} path={path} look="link">
+            {part.label}
+          </PathLink>
+        ) : (
+          `[${part.label}](${part.target})`
+        )
+      })}
+    </>
+  )
 }
 
 /** A part of Markdown with the words of a sentence, see `remarkPaths`. */
@@ -212,6 +266,9 @@ function textOf(node: ReactNode): string {
   return ''
 }
 
+/** A point of a status, with what can be opened in it. */
+const words = (text: string) => <Words text={text} />
+
 /** How the parts of Markdown are drawn in the chat. */
 function componentsFor(onRun?: (command: string) => void, onReply?: (point: string) => void): Components {
   return {
@@ -224,7 +281,7 @@ function componentsFor(onRun?: (command: string) => void, onReply?: (point: stri
       // whole but not a status, it is shown as it was written.
       if (language === STATUS_FENCE) {
         const status = readStatus(text)
-        if (status) return status.length > 0 ? <StatusCard status={status} onReply={onReply} /> : null
+        if (status) return status.length > 0 ? <StatusCard status={status} onReply={onReply} words={words} /> : null
         if (!text.trimEnd().endsWith('}')) return <StatusComing />
       }
       return <CodeBlock text={text} language={language} onRun={onRun} />

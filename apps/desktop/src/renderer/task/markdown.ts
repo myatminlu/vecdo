@@ -42,3 +42,41 @@ export function bareUrl(written: string): string {
     else return url
   }
 }
+
+/** A part of a line of an agent: its words, code as in Markdown, a link of Markdown, or an address of the web. */
+export type WordPart =
+  | { kind: 'words'; text: string }
+  | { kind: 'code'; text: string }
+  | { kind: 'link'; label: string; target: string }
+  | { kind: 'address'; url: string }
+
+/** Code, a link of Markdown, or an address, in a line. */
+const OPENS = /`([^`\n]+)`|\[([^\]\n]+)\]\(([^()\s]+)\)|https?:\/\/[^\s<>"'`]+/g
+
+/**
+ * The parts of a line that an agent wrote outside the words of its answer, like a point of its status: its code, and
+ * what can be opened in it. Nothing else of Markdown is read, so that the line shows as it was written, like a point
+ * that starts with a number.
+ */
+export function wordParts(text: string): WordPart[] {
+  const parts: WordPart[] = []
+  const words = (some: string) => {
+    if (some) parts.push({ kind: 'words', text: some })
+  }
+  let at = 0
+  for (const match of text.matchAll(OPENS)) {
+    const [whole, code, label, target] = match
+    words(text.slice(at, match.index))
+    at = match.index + whole.length
+    if (code !== undefined) parts.push({ kind: 'code', text: code })
+    else if (label !== undefined && target !== undefined) parts.push({ kind: 'link', label, target })
+    else {
+      // What follows an address in its sentence, like a full stop, is words again.
+      const url = bareUrl(whole)
+      parts.push({ kind: 'address', url })
+      at = match.index + url.length
+    }
+  }
+  words(text.slice(at))
+  return parts
+}

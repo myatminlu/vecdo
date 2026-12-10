@@ -127,6 +127,16 @@ test('a path the engine found is a button that opens its menu, one it did not fi
   expect(html).toMatch(/<button[^>]*title="[^"]*\/README\.md"[^>]*>the readme<\/button>/)
   expect(html).toContain('<code>src/gone.ts</code>')
   expect(html).toContain('<code>pnpm check</code>')
+  // The points of the status at the end of an answer name files too, which were plain words until 2026-12-10.
+  const status = {
+    done: ['Brand kit က docs/brand/vecdo-brand-kit.zip အဖြစ် ရှိပါတယ်။', 'See `README.md` and src/gone.ts.'],
+  }
+  const card = drawn(`Done.\n\n\`\`\`vecdo-status\n${JSON.stringify(status)}\n\`\`\``)
+  expect(card).toMatch(
+    /Brand kit က <button[^>]*aria-haspopup="menu"[^>]*>docs\/brand\/vecdo-brand-kit\.zip<\/button> အဖြစ်/,
+  )
+  expect(card).toMatch(/<button[^>]*title="[^"]*\/README\.md"[^>]*>README\.md<\/button>/)
+  expect(card).toContain('and src/gone.ts.')
   // Without the links of a task, like the lines of another task, nothing is a link.
   const plain = renderToStaticMarkup(createElement(Markdown, { text: 'See docs/brand/logo/ and `README.md`.' }))
   expect(plain).not.toContain('<button')

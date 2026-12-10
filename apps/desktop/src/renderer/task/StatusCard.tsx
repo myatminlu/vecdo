@@ -55,10 +55,13 @@ const ICONS: Record<StatusKind, React.ReactNode> = {
 export function StatusCard({
   status,
   onReply,
+  words = (point) => point,
 }: {
   status: StatusSection[]
   /** Starts an answer to a point in the composer. */
   onReply?: (point: string) => void
+  /** Draws the words of a point, with what can be opened in them, like the address of a pull request. */
+  words?: (point: string) => React.ReactNode
 }) {
   return (
     <section className={styles.card} aria-label="Where the task stands">
@@ -74,7 +77,7 @@ export function StatusCard({
               // biome-ignore lint/suspicious/noArrayIndexKey: the points of a status never move
               <li key={index} className={styles.item}>
                 <span className={styles.icon}>{ICONS[kind]}</span>
-                <span className={styles.text}>{item}</span>
+                <span className={styles.text}>{words(item)}</span>
                 {kind === 'decide' && onReply && (
                   <button type="button" className={styles.reply} onClick={() => onReply(item)}>
                     Reply
