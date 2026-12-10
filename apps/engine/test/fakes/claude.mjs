@@ -150,7 +150,24 @@ const end = (result, is_error = false) => {
   current = null
   // The tokens of this round, and the cost of the whole conversation, like the real one.
   const usage = { input_tokens: 2, cache_read_input_tokens: 300, cache_creation_input_tokens: 40, output_tokens: 7 }
-  say({ type: 'result', subtype: 'success', is_error, result, session_id: session, total_cost_usd: bill(), usage })
+  // Like the real one (2.1.340), whose result does not start with its type.
+  say({
+    duration_api_ms: 1,
+    type: 'result',
+    subtype: 'success',
+    is_error,
+    result,
+    session_id: session,
+    total_cost_usd: bill(),
+    usage,
+    // What the model used in this process, as the real one says it at the end of a round.
+    modelUsage: {
+      'claude-opus-5-5': {
+        ...{ inputTokens: modelTokens.input, outputTokens: modelTokens.output },
+        ...{ cacheReadInputTokens: 0, cacheCreationInputTokens: 0 },
+      },
+    },
+  })
 }
 const text = (value) => {
   say({
@@ -260,6 +277,7 @@ for await (const line of createInterface({ input: process.stdin })) {
     lifecycle(message, 'queued')
     say({ type: 'system', subtype: 'init', session_id: session, model: option('--model'), mcp_servers: mcpServers() })
     say({
+      duration_api_ms: 0,
       type: 'result',
       subtype: 'success',
       is_error: false,

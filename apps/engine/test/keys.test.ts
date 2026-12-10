@@ -399,3 +399,29 @@ test('when something other than the CLI uses the key of a turn, the turn stops a
   expect(events.map(({ event }) => event)).toContainEqual({ type: 'notice', text: SOMEONE_ELSE })
   expect((await misuse()).status).toBe(401)
 }, 60_000)
+
+test('a key of a turn that something else used is also found at the end of a round, when the CLI said so only once', async () => {
+  const { dataDir, guard, addKey, task } = await setup()
+  const { id } = await addKey(20)
+  const { say } = await task()
+  const file = join(dataDir, 'accounts', id, 'key-of-turn')
+  const turn = say(id, 'steps after misuse 1')
+  await vi.waitFor(() => expect(readFileSync(file, 'utf8')).toMatch(/^vecdo-turn-/), { timeout: 20_000 })
+  const [words = []] = guard.mock.lastCall ?? []
+  const { env } = JSON.parse(words[words.indexOf('--settings') + 1] ?? '{}')
+  const misuse = await fetch(`${env.ANTHROPIC_BASE_URL}/v1/messages`, {
+    method: 'POST',
+    headers: { 'x-api-key': readFileSync(file, 'utf8'), 'content-type': 'application/json' },
+    body: JSON.stringify({ big: true }),
+  })
+  expect(misuse.status).toBe(200)
+  await misuse.text()
+  writeFileSync(join(dataDir, 'accounts', id, 'misused'), '')
+  // One word of the CLI after a tool, then its result: the result is enough.
+  const { end, events } = await turn
+  expect(end).toEqual({
+    ...{ type: 'turn.failed', reason: 'other' },
+    message: 'Vecdo stopped the key "Key" for this turn: something other than its agent used it',
+  })
+  expect(events.map(({ event }) => event)).toContainEqual({ type: 'notice', text: SOMEONE_ELSE })
+}, 60_000)

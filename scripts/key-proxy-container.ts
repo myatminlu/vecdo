@@ -5,21 +5,26 @@
 // `node scripts/key-proxy-container.ts api` is the stand-in, which the script starts as root for port 443 and which
 // writes what it heard to /tmp/heard.jsonl. Without an argument it is the check, as the user "node", because Claude Code
 // refuses to run without permissions as root.
-import { appendFileSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { randomUUID } from 'node:crypto'
+import { appendFileSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import https from 'node:https'
 import type { Account, AgentEvent } from '@vecdo/protocol'
 import type { TurnInput } from '../apps/engine/src/adapter.ts'
 import { ANTHROPIC_API, ClaudeAdapter } from '../apps/engine/src/adapters/claude.ts'
-import { KeyProxy, tokensOf } from '../apps/engine/src/key-proxy.ts'
+import { KeyProxy, tokensOf, type Usage } from '../apps/engine/src/key-proxy.ts'
 
 const REAL = 'sk-ant-api03-REALREALREALREALREALREALREALREALREALREAL-xyz'
 const OWN = 'sk-ant-api03-PROJECTOWNKEY-of-an-app-of-the-project'
 const HEARD = '/tmp/heard.jsonl'
 const HOME = '/tmp/account'
+/** Where the runner keeps the key of each turn, as `<data folder>/turn-keys` of the engine. */
+const TURN_KEYS = '/tmp/turn-keys'
+/** How long the stand-in takes for an answer of the CLI, like the API, so that what the CLI says comes later. */
+const THINKING_MS = 1_500
 
 // What the agent runs. "first": the files of the account with the key of the turn, an app of the project with its own key,
 // and what it inherits. "misuse": asks the model with the key of the turn itself, as a command that found it could.
-const KEY = `$(cat ${HOME}/turn-keys/*)`
+const KEY = `$(cat ${TURN_KEYS}/*)`
 const BIG = `'{"model":"claude-sonnet-4-5","max_tokens":5,"messages":[],"big":true}'`
 const COMMANDS: Record<string, string> = {
   first: [
@@ -29,23 +34,28 @@ const COMMANDS: Record<string, string> = {
   ].join('; '),
   misuse: `for n in 1 2 3; do curl -s -o /dev/null -X POST -H "x-api-key: ${KEY}" -H content-type:application/json -d ${BIG} $ANTHROPIC_BASE_URL/v1/messages; done; echo asked`,
   second: 'echo second',
+  third: 'echo third',
+  fourth: 'echo fourth',
 }
-/** What the stand-in hands out besides commands: a subagent of Claude Code, and the words of that subagent. */
-const MARKS = [...Object.keys(COMMANDS), 'agent', 'sub']
+/** What the stand-in hands out besides commands: a subagent of Claude Code, or two at the same time. */
+const MARKS = [...Object.keys(COMMANDS), 'agent', 'agents']
 
 const sse = (events: object[]) =>
   events.map((data) => `event: ${(data as { type: string }).type}\ndata: ${JSON.stringify(data)}\n\n`).join('')
 
 /**
- * What the stand-in answers: the commands that the last message with marks names, one for each answer, after the tool
- * results since that message, then "done". `<agent>` starts a subagent, whose own message has `<sub>`.
+ * What the stand-in answers: the commands that the last message of the user with marks names, one for each answer, after
+ * the tool results since that message, then "done". `<agent>` starts a subagent, `<agents>` two, which say hi.
  */
-function answerTo(json: { messages?: { role: string; content: unknown }[]; tools?: unknown[] }) {
+function answerTo(json: { messages?: { role: string; content: unknown }[]; tools?: unknown[]; system?: unknown }) {
+  // A subagent of Claude Code says so itself.
+  if (JSON.stringify(json.system ?? '').includes('cc_is_subagent=true')) return { tools: [], kind: 'sub' }
   const messages = json.messages ?? []
   const text = (message: { content: unknown }) => JSON.stringify(message.content ?? '')
-  const at = messages.findLastIndex((message) => MARKS.some((mark) => text(message).includes(`<${mark}>`)))
+  const at = messages.findLastIndex(
+    (message) => message.role === 'user' && MARKS.some((mark) => text(message).includes(`<${mark}>`)),
+  )
   const marked = at >= 0 ? text(messages[at] as { content: unknown }) : ''
-  if (marked.includes('<sub>')) return { tool: null, kind: 'sub' }
   const names = MARKS.filter((mark) => marked.includes(`<${mark}>`))
   const results = messages
     .slice(at + 1)
@@ -57,18 +67,19 @@ function answerTo(json: { messages?: { role: string; content: unknown }[]; tools
   const next = Array.isArray(json.tools) ? names[results] : undefined
   const last = text(messages.at(-1) ?? { content: '' }).toLowerCase()
   const kind = at < 0 || last.includes('summar') ? 'other' : 'main'
-  if (next === 'agent') {
-    const input = {
-      description: 'Check',
-      prompt: '<sub> Say hi.',
-      subagent_type: 'general-purpose',
-      run_in_background: false,
-    }
-    return { tool: { name: 'Agent', input }, kind }
-  }
+  // In the background unless it says otherwise, as Claude Code 2.1.340 does.
+  const agent = (n: number, background: boolean) => ({
+    name: 'Agent',
+    input: {
+      ...{ description: `Check ${n}`, prompt: `Say hi, ${n}.`, subagent_type: 'general-purpose' },
+      ...(background ? {} : { run_in_background: false }),
+    },
+  })
+  if (next === 'agent') return { tools: [agent(1, false)], kind }
+  if (next === 'agents') return { tools: [agent(1, true), agent(2, true)], kind }
   if (next && COMMANDS[next])
-    return { tool: { name: 'Bash', input: { command: COMMANDS[next], description: next } }, kind }
-  return { tool: null, kind }
+    return { tools: [{ name: 'Bash', input: { command: COMMANDS[next], description: next } }], kind }
+  return { tools: [], kind }
 }
 
 /** The stand-in. Every answer used 1,000 tokens in, 500 from the cache, 200 into it, and 50 out. */
@@ -85,38 +96,55 @@ function api(): void {
         const named =
           key === REAL ? 'real' : key === OWN ? 'own' : key.startsWith('vecdo-turn-') ? 'turn' : key || 'none'
         const json = body && request.url?.startsWith('/v1/messages') ? JSON.parse(body) : {}
-        const { tool, kind } = answerTo(json)
+        const { tools, kind } = answerTo(json)
         appendFileSync(HEARD, `${JSON.stringify({ method: request.method, url: request.url, key: named, kind })}\n`)
         if (key !== REAL && key !== OWN) {
           response.writeHead(401, { 'content-type': 'application/json' })
           response.end('{"type":"error","error":{"type":"authentication_error","message":"invalid x-api-key"}}')
           return
         }
-        const input = json.big === true ? 400_000 : 1000
+        const big = json.big === true
         const usage = {
-          input_tokens: input,
+          input_tokens: big ? 400_000 : 1000,
           output_tokens: 1,
           cache_read_input_tokens: 500,
           cache_creation_input_tokens: 200,
         }
-        const block = tool
-          ? { type: 'tool_use', id: `toolu_${Date.now()}`, name: tool.name, input: {} }
-          : { type: 'text', text: '' }
-        const delta = tool
-          ? { type: 'input_json_delta', partial_json: JSON.stringify(tool.input) }
-          : { type: 'text_delta', text: kind === 'sub' ? 'hi from the subagent' : 'done' }
+        const blocks = tools.length > 0 ? tools : [null]
+        const events = blocks.flatMap((tool, index) => [
+          {
+            type: 'content_block_start',
+            index,
+            content_block: tool
+              ? { type: 'tool_use', id: `toolu_${randomUUID().slice(0, 8)}`, name: tool.name, input: {} }
+              : { type: 'text', text: '' },
+          },
+          {
+            type: 'content_block_delta',
+            index,
+            delta: tool
+              ? { type: 'input_json_delta', partial_json: JSON.stringify(tool.input) }
+              : { type: 'text_delta', text: kind === 'sub' ? 'hi from the subagent' : 'done' },
+          },
+          { type: 'content_block_stop', index },
+        ])
         const message = { id: 'msg_1', type: 'message', role: 'assistant', model: json.model, content: [], usage }
-        const stop = tool ? 'tool_use' : 'end_turn'
+        const stop = tools.length > 0 ? 'tool_use' : 'end_turn'
         response.writeHead(200, { 'content-type': 'text/event-stream' })
-        response.end(
-          sse([
-            { type: 'message_start', message: { ...message, stop_reason: null, stop_sequence: null } },
-            { type: 'content_block_start', index: 0, content_block: block },
-            { type: 'content_block_delta', index: 0, delta },
-            { type: 'content_block_stop', index: 0 },
-            { type: 'message_delta', delta: { stop_reason: stop }, usage: { output_tokens: 50 } },
-            { type: 'message_stop' },
-          ]),
+        response.write(
+          sse([{ type: 'message_start', message: { ...message, stop_reason: null, stop_sequence: null } }]),
+        )
+        // A command that asks itself gets its answers at once; the CLI waits, like for the API.
+        setTimeout(
+          () =>
+            response.end(
+              sse([
+                ...events,
+                { type: 'message_delta', delta: { stop_reason: stop }, usage: { output_tokens: 50 } },
+                { type: 'message_stop' },
+              ]),
+            ),
+          big ? 0 : THINKING_MS,
         )
       })
     },
@@ -143,6 +171,7 @@ function reported(models: unknown): number | null {
 
 async function main(): Promise<void> {
   mkdirSync(HOME, { recursive: true })
+  mkdirSync(TURN_KEYS, { recursive: true, mode: 0o700 })
   mkdirSync('/tmp/work', { recursive: true })
   const account: Account = {
     ...{ id: 'key-1', family: 'claude', label: 'Lab key', home: HOME, kind: 'key', budget: 5, spent: 0 },
@@ -153,11 +182,20 @@ async function main(): Promise<void> {
 
   /** One turn as the runner starts it, with what the stand-in hands out, in a new conversation or in `session`. */
   const turn = async (marks: string[], { session = null as string | null, text = '' } = {}) => {
-    const grant = await proxy.grant({ api: ANTHROPIC_API, account: account.id, key: REAL, left: () => 5 })
+    // What the answers that ended used, as the proxy counted them, and that at the last result of the CLI.
+    let endedTokens = 0
+    let atResult = 0
+    const onUsage = (usage: Usage) => {
+      endedTokens += tokensOf(usage)
+    }
+    const grant = await proxy.grant({ api: ANTHROPIC_API, account: account.id, key: REAL, left: () => 5, onUsage })
+    // The file with the key of the turn, as the runner makes it.
+    const file = `${TURN_KEYS}/${randomUUID()}`
+    writeFileSync(file, grant.token, { mode: 0o600, flag: 'wx' })
     const lines: string[] = []
     const input = {
       ...{ account, model: 'claude-sonnet-4-5', effort: null, instructions: 'A check of Vecdo.', attachments: [] },
-      key: { url: grant.url, token: grant.token, left: 5, heard: grant.heard },
+      key: { url: grant.url, token: grant.token, file, left: 5, heard: grant.heard },
       text: text || `Run the commands with Bash, one by one. ${marks.map((name) => `<${name}>`).join(' ')}`,
       ...{ withoutConversation: '', cwd: '/tmp/work', writable: [], readOnly: false },
       session: session ? { id: session, account } : null,
@@ -166,7 +204,11 @@ async function main(): Promise<void> {
       ask: async () => '',
       permit: async () => ({ allowed: true }),
       // What the CLI says, with what the commands printed in the results of the tools.
-      log: (line: string) => lines.push(line),
+      log: (line: string) => {
+        lines.push(line)
+        // Its result does not start with its type.
+        if (line.includes('"type":"result"') && JSON.parse(line).type === 'result') atResult = endedTokens
+      },
     } as unknown as TurnInput
     const events: AgentEvent[] = []
     for await (const event of adapter.run(input).events) {
@@ -174,14 +216,17 @@ async function main(): Promise<void> {
       if (event.type === 'turn.finished' || event.type === 'turn.failed') break
     }
     grant.revoke()
+    rmSync(file, { force: true })
     // What Claude Code said it used: before the message, and at the end of the run.
     const said = lines.flatMap((line) => {
       if (!line.includes('"model_usage"')) return []
       const total = reported(JSON.parse(line).response?.response?.session?.model_usage)
       return total === null ? [] : [total]
     })
-    const result = lines.map((line) => JSON.parse(line)).find((message) => message.type === 'result')
-    const counted = tokensOf(grant.used())
+    // The last result: with agents in the background, a turn has a round for each time the CLI wakes up.
+    const result = lines.map((line) => JSON.parse(line)).findLast((message) => message.type === 'result')
+    // A round that the CLI starts after the turn ended, like for an agent in the background, says what it used later.
+    const counted = atResult
     const ended = events.at(-1)
     const id = events.find((event) => event.type === 'session.started')
     return {
@@ -216,7 +261,7 @@ async function main(): Promise<void> {
     'the commands of the agent inherit no key, neither ANTHROPIC_API_KEY nor the turn key',
   )
   check(first.grant.stopped() === null, 'the watch stays quiet when only the CLI uses the key')
-  check(readdirSync(`${HOME}/turn-keys`).length === 0, 'the file with the key of the turn is gone with the turn')
+  check(readdirSync(TURN_KEYS).length === 0, 'the file with the key of the turn is gone with the turn')
   const after = await fetch(`${first.grant.url}/v1/messages`, {
     method: 'POST',
     headers: { 'x-api-key': first.grant.token },
@@ -225,7 +270,7 @@ async function main(): Promise<void> {
   check(after.status === 401, 'after the turn its key is refused')
 
   // A turn whose command uses the key of the turn itself: what Claude Code says it used after each tool finds it.
-  const second = await turn(['misuse', 'second'])
+  const second = await turn(['misuse', 'second', 'third', 'fourth'])
   check(
     second.ended?.type === 'turn.failed' && second.grant.stopped() === 'someone else',
     'a command that uses the key of the turn stops the turn',
@@ -239,6 +284,7 @@ async function main(): Promise<void> {
   // stays quiet when Claude Code reports all that it sends.
   const runs = {
     'a subagent': await turn(['agent']),
+    'two subagents in the background at the same time': await turn(['agents']),
     'a conversation that goes on': await turn(['second'], { session: first.session }),
     'a conversation that Claude Code compacts': await turn([], { session: first.session, text: '/compact' }),
   }
@@ -246,7 +292,7 @@ async function main(): Promise<void> {
     const [before = 0] = run.said
     const end = reported(run.result?.modelUsage) ?? 0
     console.log(
-      `${what}: ${run.ended?.type}, the proxy counted ${run.counted}, Claude Code said ${run.said.join(' → ')}, its result ${end}`,
+      `${what}: ${run.ended?.type}, the proxy counted ${run.counted} by its last result, Claude Code said ${run.said.join(' → ')}, its result ${end}`,
     )
     check(
       run.ended?.type === 'turn.finished' && run.grant.stopped() === null,

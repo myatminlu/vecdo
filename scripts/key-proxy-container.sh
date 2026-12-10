@@ -38,6 +38,7 @@ docker run --rm --name "$check" --label "vecdo.key-proxy-check=$run" --network n
     -subj "/CN=api.anthropic.com" -addext "subjectAltName=DNS:api.anthropic.com" 2>/dev/null
   cd /app
   node scripts/key-proxy-container.ts api &
-  while [ ! -e /tmp/api-ready ]; do sleep 0.1; done
+  for _ in $(seq 1 300); do [ -e /tmp/api-ready ] && break; sleep 0.1; done
+  [ -e /tmp/api-ready ] || { echo "The stand-in of the API did not start" >&2; exit 1; }
   su node -s /bin/sh -c "cd /app && HOME=/home/node NODE_EXTRA_CA_CERTS=/tmp/lab-cert.pem node scripts/key-proxy-container.ts"
 '

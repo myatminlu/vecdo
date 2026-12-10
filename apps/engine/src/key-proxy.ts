@@ -457,7 +457,8 @@ export class KeyProxy {
         // The API ended it with an error, or did not answer it at all: it costs nothing.
         return
       }
-      if (how === 'ended' && read?.ended === 'end' && !read.unreadable) {
+      // It reached its end, also when the CLI closed the connection as soon as it read the end, as Claude Code does.
+      if (read?.ended === 'end' && !read.unreadable) {
         add(counting.ended, flight.usage)
         counting.endedAt.push({ at: Date.now(), tokens: tokensOf(counting.ended) })
         counting.onUsage?.({ ...flight.usage })

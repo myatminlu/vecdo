@@ -633,3 +633,34 @@ test('an answer packed in a way that the proxy cannot read counts its estimate, 
   await vi.waitFor(() => expect(grant.counted()).toBeGreaterThanOrEqual(500_000))
   expect(usages).toEqual([]) // not as an answer that ended, which the CLI counts
 })
+
+test('an answer that reached its end counts as one, also when the CLI closes the connection as soon as it read the end', async () => {
+  const { grant, usages } = await setup(
+    (_, response) => {
+      response.writeHead(200, { 'content-type': 'text/event-stream' })
+      // The end of the answer, but not of the response, which the API sends a moment later.
+      response.write(sse(START, DELTA, { type: 'message_stop' }))
+    },
+    {},
+    { watchLagMs: 0 },
+  )
+  const { hostname, port } = new URL(grant.url)
+  const request = http.request({
+    ...{ hostname, port, method: 'POST', path: '/v1/messages' },
+    headers: { 'x-api-key': grant.token },
+  })
+  request.on('error', () => {})
+  request.end('{}')
+  const [response] = (await once(request, 'response')) as [IncomingMessage]
+  let text = ''
+  for await (const chunk of response) {
+    text += chunk
+    if (text.includes('message_stop')) break // and closes, like the CLI
+  }
+  request.destroy()
+  await vi.waitFor(() => expect(usages).toHaveLength(1))
+  expect(usages[0]).toMatchObject({ input: 12, output: 42, cacheRead: 100, cacheWrite: 7 })
+  // So it is held against what the CLI says: here it said so.
+  expect(grant.heard(161)).toBe(false)
+  expect(grant.heard(161, true)).toBe(false)
+})

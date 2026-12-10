@@ -11,7 +11,6 @@ import {
   readSync,
   rmSync,
   statSync,
-  writeFileSync,
 } from 'node:fs'
 import { homedir, tmpdir } from 'node:os'
 import { basename, dirname, join, relative } from 'node:path'
@@ -894,9 +893,11 @@ async function* follow(
  * result at the end of a round (`final`), when the CLI has counted all of its answers.
  */
 function reportedTokens(line: string): { tokens: number; final: boolean } | null {
-  const final = line.startsWith('{"type":"result"')
-  if (!line.includes(final ? '"modelUsage"' : '"model_usage"')) return null
+  // The result does not start with its type: Claude Code (2.1.340) writes other keys first.
+  if (!line.includes('"model_usage"') && !(line.includes('"modelUsage"') && line.includes('"type":"result"')))
+    return null
   const message = JSON.parse(line)
+  const final = message.type === 'result'
   // biome-ignore lint/suspicious/noExplicitAny: the format belongs to the CLI and changes between versions
   const models: any = final ? message.modelUsage : message.response?.response?.session?.model_usage
   if (!models || typeof models !== 'object') return null
