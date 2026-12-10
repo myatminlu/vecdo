@@ -543,9 +543,11 @@ function concernsOfCall({ words, stdin, piped }: Call, at: Place, depth: number,
   // What a container runs names the paths of its own disk: by their names alone, like over ssh, as the re-review of
   // cc88d93 found docker compose exec api sh -c 'cat ~/.npmrc' judged by the home folder of this computer.
   const container = CONTAINER_PROGRAMS.has(program)
+  // The variables that a container gets, like -e AWS_SHARED_CREDENTIALS_FILE=/root/.aws/credentials, read nothing.
+  const checked = container ? withoutEnvOfContainers(args) : program === 'git' ? withoutSshCommand(args) : args
   const secrets =
     !USES_KEYS.has(program) &&
-    secretWords(program === 'git' ? withoutSshCommand(args) : args, at.folder, {
+    secretWords(checked, at.folder, {
       program,
       unsure: at.unsure,
       dialect,
@@ -609,6 +611,11 @@ function concernsOfCall({ words, stdin, piped }: Call, at: Place, depth: number,
     }
   }
   return own
+}
+
+/** The words of docker and the like without the variables for the container, like -e NAME=value or --env=NAME=value. */
+function withoutEnvOfContainers(args: string[]): string[] {
+  return args.filter((arg, at) => !/^(-e|--env)(=|$)/.test(arg) && !/^(-e|--env)$/.test(args[at - 1] ?? ''))
 }
 
 /** Programs that run commands in containers, whose words name the paths of the containers' own disks. */

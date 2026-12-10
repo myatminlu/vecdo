@@ -265,7 +265,6 @@ function setsTheSession(body: string, rules: SqlRules): boolean {
     ) {
       return callsOnlyReading(text)
     }
-    if (/^session\s+authorization\b/i.test(text)) return callsOnlyReading(text)
     const variable =
       /^((session|local)\s+(?!@)|@@((session|local)\.)?(?!(global|persist|persist_only)\.)|@)?(?!(global|persist|persist_only|password|default)\b)[a-z_][\w$]*(\.[a-z_][\w$]*)?\s*(:=|=|\bto\b)(.*)$/is.exec(
         text,
@@ -297,7 +296,8 @@ function outsideParentheses(text: string, sign: string): string[] {
  */
 const SESSION = [
   /^reset\s+(?!master\b|slave\b|replica\b|binary\b|persist\b|query\b)([a-z_][\w.]*|all)\s*$/i,
-  /^(begin|start\s+transaction|end|abort)(\s+(work|transaction))?(\s+read\s+only)?\s*$/i,
+  // With the modes of a transaction, like BEGIN ISOLATION LEVEL REPEATABLE READ or START TRANSACTION READ ONLY.
+  /^(begin|start\s+transaction|end|abort)(\s+(work|transaction))?(\s*,?\s*(isolation\s+level\s+(serializable|repeatable\s+read|read\s+committed|read\s+uncommitted)|read\s+(only|write)|(not\s+)?deferrable|with\s+consistent\s+snapshot))*\s*$/i,
   /^(commit|rollback)(\s+(work|transaction))?(\s+and\s+(no\s+)?chain)?\s*$/i,
   /^(savepoint|release(\s+savepoint)?)\s+[a-z_]\w*\s*$/i,
   /^rollback(\s+(work|transaction))?\s+to\s+(savepoint\s+)?[a-z_]\w*\s*$/i,
