@@ -4,6 +4,7 @@ import { homedir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, expect, test } from 'vitest'
 import { probe } from '../src/databases.ts'
+import { computerPlace, instructions } from '../src/instructions.ts'
 import { type Concern, concernOf, concernsOf, forReadOnlyTurns } from '../src/policy.ts'
 import { isSecretPath, secretInToolInput } from '../src/secret-paths.ts'
 import { temporaryFolder, temporaryRepository } from './helpers.ts'
@@ -375,6 +376,18 @@ test('SF4: passwords and keys are asked, whatever the program, its options, a li
   expect(secretInToolInput('Read', { file_path: '/tmp/notes.md' }, '/')).toBe(false)
   expect(isSecretPath('~/Library/Keychains/login.keychain-db')).toBe(true)
 })
+
+test.runIf(process.platform === 'darwin')(
+  'SF4: agents learn that a CLI with its login in a file cannot sign in in the guard, and what to do then',
+  () => {
+    const rules = { all: '', project: '', style: '' }
+    const sentence = 'when a CLI says in the guard that it has no credentials or is not signed in'
+    expect(instructions(null, rules)).toContain(sentence)
+    expect(instructions(null, rules, [], null, [], 'guarded', computerPlace('/tmp/x', '/tmp/data'))).toContain(sentence)
+    // Without the guard nothing is closed for them.
+    expect(instructions(null, rules, [], null, [], 'full')).not.toContain(sentence)
+  },
+)
 
 test('SF6: the notice comes for statements from files and pipes too, never falsely, and hides passwords', () => {
   const task = temporaryFolder()
