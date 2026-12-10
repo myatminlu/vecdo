@@ -953,9 +953,12 @@ export class Runner {
     // What an agent of This computer writes in its folder is no code of a product: scripts and reports, nothing to review.
     if (this.#store.getProject(this.#store.getWorkspace(workspaceId).projectId).computer) return finished
     const changes: { folder: TaskFolder; from: string; to: string; files: string[]; merged: boolean }[] = []
+    // The trees of the folders as the last review saw them, so that a review of fixes looks at all that came after.
+    let seen = new Map<string | null, string>()
     for (const folder of place.folders) {
       const start = trees.get(folder.repository)
       const to = start && (await this.#workspaces.tree(workspaceId, folder.repository).catch(() => null))
+      if (to) seen.set(folder.repository, to)
       if (!start || !to || to === start) continue
       // What came with a merge of another branch, like main, is not the agent's work.
       const { tree: from, merged } = await this.#ownBase(turn, workspaceId, start, folder.repository)
@@ -1004,7 +1007,6 @@ export class Runner {
           ? 'The agent works on what the review found.'
           : 'The agent works once more on what the review of its fixes found.',
       )
-      const before = await this.#treesOf(workspaceId, place.folders)
       const said = this.#store.readTurn(turn.id).length
       const fixer = this.#worker(turn, input)
       const session = this.#store.findSession(turn.chatId, fixer.family) ?? null
@@ -1021,7 +1023,8 @@ export class Runner {
       const answer = answerSince(this.#store.readTurn(turn.id), said)
       const findings = left
       const request = async () => {
-        const fixed = await this.#fixedChanges(workspaceId, place.folders, before)
+        const fixed = await this.#fixedChanges(workspaceId, place.folders, seen)
+        seen = fixed.seen
         return fixesReviewRequest(findings, fixed.shown, answer, fixed.checking)
       }
       const review = await this.#reviewOnce(turn, running, input, place, {
@@ -1031,8 +1034,8 @@ export class Runner {
       if (running.stoppedBy) return running.stoppedBy
       if (review === null) return finished
       if (review.ok) {
-        // The first review, and all that the agent changed since, which this one has looked at and found fixed.
-        const to = own && (await this.#workspaces.tree(workspaceId, null).catch(() => null))
+        // The first review, and all that changed after it, which the reviews of the fixes have looked at and found fixed.
+        const to = seen.get(null)
         if (green && own && to) green.reviewed = { from: own.from, to }
         return finished
       }
@@ -1107,27 +1110,23 @@ export class Runner {
     return { ok, findings }
   }
 
-  /** The trees of the folders of a task now, before the agent fixes what a review found. */
-  async #treesOf(workspaceId: string, folders: TaskFolder[]): Promise<Map<string | null, string>> {
-    const trees = new Map<string | null, string>()
-    for (const { repository } of folders) {
-      const tree = await this.#workspaces.tree(workspaceId, repository).catch(() => null)
-      if (tree) trees.set(repository, tree)
-    }
-    return trees
-  }
-
-  /** What the agent changed in each folder since `before`, for a review of its fixes. */
+  /**
+   * What changed in each folder since the last review saw it (`before`), for a review of the fixes, and the trees that
+   * this review sees (`seen`). Also what something else changed in the meantime is part of it, so nothing is left out.
+   */
   async #fixedChanges(
     workspaceId: string,
     folders: TaskFolder[],
     before: Map<string | null, string>,
-  ): Promise<{ shown: ReviewedChange[]; checking: string[] }> {
+  ): Promise<{ shown: ReviewedChange[]; checking: string[]; seen: Map<string | null, string> }> {
     const changed: { folder: TaskFolder; from: string; to: string }[] = []
+    const seen = new Map(before)
     for (const folder of folders) {
       const from = before.get(folder.repository)
       const to = from && (await this.#workspaces.tree(workspaceId, folder.repository).catch(() => null))
-      if (from && to && to !== from) changed.push({ folder, from, to })
+      if (!from || !to) continue
+      seen.set(folder.repository, to)
+      if (to !== from) changed.push({ folder, from, to })
     }
     const shown: ReviewedChange[] = []
     const checking: string[] = []
@@ -1139,7 +1138,7 @@ export class Runner {
       const found = await this.#checkingFiles(workspaceId, from, to, files, folder.repository)
       checking.push(...found.map((file) => fileIn(folder, file)))
     }
-    return { shown, checking }
+    return { shown, checking, seen }
   }
 
   /**
