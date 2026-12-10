@@ -794,7 +794,11 @@ test('who signed a merge off, approved it or wrote it is never its title, and a 
     // GitHub's own message where sign-offs are required, and its words were taken out: only who signed it off.
     merge('Merge pull request #31 from me/sign-off', signed)
     // With its title, and who signed it off and wrote it after it.
-    merge('Merge pull request #32 from me/price-page', 'Add the price page', `${signed}\nCo-authored-by: Min <min@example.com>`)
+    merge(
+      'Merge pull request #32 from me/price-page',
+      'Add the price page',
+      `${signed}\nCo-authored-by: Min <min@example.com>`,
+    )
     // Nothing after it at all, and a branch in folders: what is after its last slash.
     merge('Merge pull request #33 from me/myat/no-words')
     merge(
