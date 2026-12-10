@@ -186,7 +186,8 @@ notOnWindowsYet(
     const { first, task } = await setup()
     const { id } = await open(first.client, (await task()).id)
     const running = async () => (await first.client.request('terminal.running', { id })).command
-    await first.run(id, 'echo ready', /^(ready)\r?$/m)
+    // What it prints differs from what was typed, and may follow the first prompt when the shell starts late.
+    await first.run(id, "printf 'ready-%s\\n' 7", /(ready-7)/)
     expect(await running()).toBeNull() // the shell waits for a command
     await first.client.request('terminal.write', { id, data: 'sleep 30\n' })
     await until(async () => expect(await running()).toBe('sleep'))
@@ -195,7 +196,7 @@ notOnWindowsYet(
     await until(async () => expect(await running()).toBeNull())
     // A job in the background does not count, since shells keep helpers there, like those of a prompt.
     await first.client.request('terminal.write', { id, data: 'sleep 30 &\n' })
-    await first.run(id, 'echo after', /^(after)\r?$/m)
+    await first.run(id, "printf 'after-%s\\n' 9", /(after-9)/)
     expect(await running()).toBeNull()
     // Nor does a terminal that is not open, or one that is closing.
     expect((await first.client.request('terminal.running', { id: randomUUID() })).command).toBeNull()
