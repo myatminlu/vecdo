@@ -1,11 +1,21 @@
 import { execFileSync } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
-import { existsSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
+import {
+  existsSync,
+  mkdirSync,
+  readdirSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from 'node:fs'
 import { basename, dirname, join, sep } from 'node:path'
 import { type ChatEvent, FULL_ACCESS, PERMISSION } from '@vecdo/protocol'
 import { expect, onTestFinished, test, vi } from 'vitest'
 import { echoAdapter } from '../src/adapters/echo.ts'
 import { startEngine } from '../src/engine.ts'
+import { type Guard, macGuard } from '../src/guard.ts'
 import {
   addAccount,
   collect,
@@ -21,13 +31,17 @@ import {
 // From the chat, an agent works with the tasks of Vecdo when the user asks it to: it reads them without asking, and
 // starts, tells and stops them after the user has said yes.
 
-/** An engine with the echo agent, which uses a tool of the hub with "tool <name> <arguments>". */
-async function setup() {
+/**
+ * An engine with the echo agent, which uses a tool of the hub with "tool <name> <arguments>". `guard`: the data guard
+ * of the engine, none unless a test is about it.
+ */
+async function setup(guard: Guard = (command: string[]) => command) {
   const echo = echoAdapter({ delayMs: 0 })
+  const data = join(temporaryFolder(), 'data')
   const engine = await startEngine(
-    join(temporaryFolder(), 'data'),
+    data,
     { echo, claude: echo, codex: echo, antigravity: echo },
-    { secrets: memorySecrets(), guard: (command: string[]) => command },
+    { secrets: memorySecrets(), guard },
   )
   onTestFinished(() => engine.close())
   const client = await connect(engine)
@@ -65,7 +79,7 @@ async function setup() {
     await client.request('decision.answer', { id: asked.id, answer })
     return asked
   }
-  return { client, accountId, project, task, answerIn }
+  return { client, accountId, project, task, answerIn, data }
 }
 
 const tool = (name: string, args: object = {}) => `tool ${name} ${JSON.stringify(args)}`
@@ -231,6 +245,36 @@ test('an agent shows a file it made in the chat, like a screenshot of the app it
   })
   expect(await here.say(tool('show_file', { path: 'gone.mp4' }))).toContain('No file')
 })
+
+// Agents read the kept files where they are, so a copy of the key of the engine there would open it to them.
+test.runIf(process.platform === 'darwin')(
+  'show_file keeps nothing that the data guard closes to agents, like the key of the engine, also behind a link',
+  async () => {
+    const { task, data } = await setup(macGuard)
+    const here = await task('Login page')
+    const closed = (name: string) =>
+      `Vecdo does not show ${name}: agents may not read it, like the key of the engine or the login of another account`
+    const key = join(data, 'engine.json')
+    expect(readFileSync(key, 'utf8')).toContain('token')
+    expect(await here.say(tool('show_file', { path: key }))).toContain(closed('engine.json'))
+    // Behind a link in the folder of the task, under another name.
+    symlinkSync(key, join(here.workspace.path, 'notes.json'))
+    expect(await here.say(tool('show_file', { path: 'notes.json' }))).toContain(closed('notes.json'))
+    // The login of another account, in its folder.
+    const login = join(data, 'accounts', 'another', 'auth.json')
+    mkdirSync(dirname(login), { recursive: true })
+    writeFileSync(login, '{"tokens":"of another account"}')
+    expect(await here.say(tool('show_file', { path: login }))).toContain(closed('auth.json'))
+    expect(here.events.filter(isType('file.shown'))).toEqual([])
+    // Nothing of them is left where agents read the kept files.
+    expect(readdirSync(join(data, 'attachments'))).toEqual([])
+    // A file of the task is shown as before, and one that is not there says so.
+    writeFileSync(join(here.workspace.path, 'shot.txt'), 'the result')
+    expect(await here.say(tool('show_file', { path: 'shot.txt' }))).toBe('The user sees shot.txt in the chat now.')
+    expect(await here.say(tool('show_file', { path: 'gone.mp4' }))).toContain('No file')
+    expect(readdirSync(join(data, 'attachments'))).toHaveLength(1)
+  },
+)
 
 test('agents hand context over as artifacts, and a fresh chat goes on where this task is', async () => {
   const { client, project, task, answerIn } = await setup()

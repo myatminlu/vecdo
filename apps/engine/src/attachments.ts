@@ -1,5 +1,16 @@
+import { execFileSync } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
-import { copyFileSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import {
+  accessSync,
+  constants,
+  copyFileSync,
+  mkdirSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from 'node:fs'
 import { basename, extname, join } from 'node:path'
 import {
   ATTACHMENT_BYTES,
@@ -9,6 +20,7 @@ import {
   RequestError,
   type TextChip,
 } from '@vecdo/protocol'
+import type { Guard } from './guard.ts'
 
 /** A file of a message as the engine keeps it: where an agent reads it. */
 export type Kept = Attachment & { path: string }
@@ -22,9 +34,12 @@ export const PICTURES = new Set(['image/png', 'image/jpeg', 'image/gif', 'image/
  */
 export class Attachments {
   readonly #root: string
+  readonly #guard: Guard | null
 
-  constructor(root: string) {
+  /** `guard`: the data guard of this computer, in which a file that an agent names is copied. */
+  constructor(root: string, guard: Guard | null = null) {
     this.#root = root
+    this.#guard = guard
   }
 
   /** Keeps the files of a message, before the message is stored. */
@@ -47,7 +62,8 @@ export class Attachments {
 
   /**
    * Keeps a copy of a file that an agent shows the user, like a screenshot of the app it tested, so that the chat still
-   * has it when the agent's file is gone.
+   * has it when the agent's file is gone. Agents read the kept files where they are, so the copy is made in the data
+   * guard: what nothing in the guard may read, like the key of the engine or the login of another account, is not kept.
    */
   keepFile(path: string): Kept {
     const kind = statSync(path, { throwIfNoEntry: false })
@@ -58,9 +74,40 @@ export class Attachments {
     const mediaType = mediaTypeOf(name)
     const folder = join(this.#root, id)
     mkdirSync(folder, { recursive: true, mode: 0o700 })
-    copyFileSync(path, join(folder, name))
-    writeFileSync(join(folder, TYPE_FILE), mediaType, { mode: 0o600 })
-    return { id, name, mediaType, size: kind.size, path: join(folder, name) }
+    const copy = join(folder, name)
+    try {
+      this.#copy(path, copy, folder)
+      // What was copied counts: the file may have become another one since it was looked at.
+      const { size } = statSync(copy)
+      if (size > SHOWN_BYTES) throw new RequestError('invalid', `${basename(path)} is larger than 50 MB`)
+      writeFileSync(join(folder, TYPE_FILE), mediaType, { mode: 0o600 })
+      return { id, name, mediaType, size, path: copy }
+    } catch (error) {
+      rmSync(folder, { recursive: true, force: true })
+      throw error
+    }
+  }
+
+  /**
+   * Copies a file that an agent named into `folder`, as an agent could read it itself: in the data guard, where the
+   * system refuses what is closed to agents when the file is opened, also behind a link that is changed meanwhile. A
+   * computer without a guard runs agents only as the user, with Full access, and has nothing to keep from them.
+   */
+  #copy(from: string, to: string, folder: string): void {
+    let guarded: string[] | null = null
+    try {
+      guarded = this.#guard?.([process.execPath, '-e', COPY, from, to], [folder]) ?? null
+    } catch {} // this computer has no guard
+    if (!guarded) {
+      copyFileSync(from, to)
+      return
+    }
+    const [program = '', ...args] = guarded
+    try {
+      execFileSync(program, args, { stdio: 'ignore', timeout: COPY_MS })
+    } catch {
+      throw new RequestError('invalid', isReadable(from) ? closedToAgents(basename(from)) : `No file ${from}`)
+    }
   }
 
   /** Where a kept file is, for a message whose agent did not get it before. */
@@ -91,6 +138,25 @@ export class Attachments {
 
 /** At most this big is a file that an agent shows, like a short video of the app. */
 const SHOWN_BYTES = 50 * 1024 * 1024
+
+/** What Node runs in the guard to copy a file: from its first argument to its second. */
+const COPY = "require('node:fs').copyFileSync(process.argv[1], process.argv[2])"
+
+/** How long a copy in the guard may take. */
+const COPY_MS = 60_000
+
+/** Why a file that the engine can read is not kept: the guard refused it to the copy. */
+const closedToAgents = (name: string) =>
+  `Vecdo does not show ${name}: agents may not read it, like the key of the engine or the login of another account`
+
+function isReadable(path: string): boolean {
+  try {
+    accessSync(path, constants.R_OK)
+    return true
+  } catch {
+    return false
+  }
+}
 
 /** The media type of a file by its name, for the chat to show it the right way. */
 export function mediaTypeOf(name: string): string {

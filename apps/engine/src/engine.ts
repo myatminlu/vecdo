@@ -173,7 +173,7 @@ export async function startEngine(
   const hub = new Hub({ store, decisions, servers: mcp })
   await hub.start()
   mcp.connectAll()
-  const attachments = new Attachments(join(dataDir, 'attachments'))
+  const attachments = new Attachments(join(dataDir, 'attachments'), guard)
   const runner = new Runner({
     attachments,
     store,
