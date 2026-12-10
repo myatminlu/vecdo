@@ -1,5 +1,5 @@
 import { createHash, randomBytes, randomUUID } from 'node:crypto'
-import { mkdirSync, readFileSync, statSync } from 'node:fs'
+import { closeSync, constants, fstatSync, mkdirSync, openSync, readSync, statSync } from 'node:fs'
 import { rm } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { isAbsolute, join, resolve } from 'node:path'
@@ -1063,8 +1063,12 @@ export function chromeChosenInSettings(
   }
   const file = places.find(isFile)
   if (!file) return false
+  // An agent may write where it lies, like a link or a pipe in its place: what is not a small file of its own, read
+  // without waiting, counts as chosen, and the command stays as it is.
+  const text = smallFileOf(file)
+  if (text === null) return true
   try {
-    const settings: unknown = JSON.parse(readFileSync(file, 'utf8').replace(/^\uFEFF/, ''))
+    const settings: unknown = JSON.parse(text.replace(/^\uFEFF/, ''))
     if (typeof settings !== 'object' || settings === null) return true
     const chosen = settings as Record<string, unknown>
     // As chrome-devtools-mcp counts it: every value but none and false, also "" and null.
@@ -1073,6 +1077,40 @@ export function chromeChosenInSettings(
   } catch {
     // A file that it cannot read stops it anyway, with its own words; nothing is added to that.
     return true
+  }
+}
+
+/** The most that a file of settings may have: one that is larger is not read. */
+const SETTINGS_BYTES = 64 * 1024
+
+/**
+ * The text of a small file of its own, `null` for anything else: never through a link, never from a pipe or a device,
+ * which could hold the engine up for ever, and never more than `SETTINGS_BYTES`.
+ */
+export function smallFileOf(path: string): string | null {
+  let fd: number
+  try {
+    // Windows has neither flag, nor pipes in a folder.
+    fd = openSync(path, constants.O_RDONLY | (constants.O_NONBLOCK ?? 0) | (constants.O_NOFOLLOW ?? 0))
+  } catch {
+    return null
+  }
+  try {
+    const stat = fstatSync(fd)
+    if (!stat.isFile() || stat.size > SETTINGS_BYTES) return null
+    const size = stat.size
+    const bytes = Buffer.alloc(size)
+    let read = 0
+    while (read < size) {
+      const count = readSync(fd, bytes, read, size - read, read)
+      if (count === 0) break
+      read += count
+    }
+    return bytes.subarray(0, read).toString('utf8')
+  } catch {
+    return null
+  } finally {
+    closeSync(fd)
   }
 }
 

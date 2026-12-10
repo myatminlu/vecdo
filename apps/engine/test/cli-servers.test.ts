@@ -1,4 +1,5 @@
-import { chmodSync, mkdirSync, symlinkSync, writeFileSync } from 'node:fs'
+import { execFileSync } from 'node:child_process'
+import { chmodSync, mkdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import type { Account } from '@vecdo/protocol'
 import { expect, test } from 'vitest'
@@ -7,6 +8,7 @@ import { serversOf } from '../src/adapters/servers.ts'
 import {
   chromeChosenInSettings,
   serverName,
+  smallFileOf,
   takeOver,
   withOwnBrowserProfile,
   withoutBrowserSandbox,
@@ -232,5 +234,34 @@ test('the file of settings that chrome-devtools-mcp finds by itself decides too,
     } finally {
       chmodSync(closed, 0o700)
     }
+  }
+})
+
+test('the file of settings of chrome-devtools-mcp is read only as a small file of its own, never a link or a pipe', () => {
+  const home = temporaryFolder()
+  const folder = join(home, '.config', 'cd4a')
+  mkdirSync(folder, { recursive: true })
+  const unix = () => chromeChosenInSettings({ HOME: home }, 'darwin', home)
+  // A link in its place, which an agent could set to any file: not read, and the command stays as it is.
+  writeFileSync(join(home, 'plain.json'), '{}')
+  symlinkSync(join(home, 'plain.json'), join(folder, 'config.json'))
+  expect(smallFileOf(join(folder, 'config.json'))).toBeNull()
+  expect(unix()).toBe(true)
+  // Too large to be settings.
+  rmSync(join(folder, 'config.json'))
+  writeFileSync(join(folder, 'config.json'), `{"a": "${'x'.repeat(70_000)}"}`)
+  expect(unix()).toBe(true)
+  // A plain small file is read.
+  writeFileSync(join(folder, 'config.json'), '{"headless": true}')
+  expect(smallFileOf(join(folder, 'config.json'))).toBe('{"headless": true}')
+  expect(unix()).toBe(false)
+  // A pipe in its place would hold a plain read up for ever: it is no file, and nothing waits for it.
+  if (process.platform !== 'win32') {
+    rmSync(join(folder, 'config.json'))
+    execFileSync('mkfifo', [join(folder, 'config.json')])
+    const started = Date.now()
+    expect(smallFileOf(join(folder, 'config.json'))).toBeNull()
+    expect(unix()).toBe(false)
+    expect(Date.now() - started).toBeLessThan(1_000)
   }
 })
