@@ -244,23 +244,37 @@ export const macGuard: Guard = (command, writable, more = [], readable = []) => 
  */
 function gitSettings(folder: string): string[] {
   const dotGit = join(folder, '.git')
-  const kind = statSync(dotGit, { throwIfNoEntry: false })
+  let kind: ReturnType<typeof statSync> | undefined
+  let unread: string[] = []
+  try {
+    kind = statSync(dotGit, { throwIfNoEntry: false })
+  } catch {
+    // What cannot even be looked at, like a link that leads to itself, which an agent can make in the git folder of its
+    // project: it stays closed as it is, the guard is made, and the folder itself is still looked at below.
+    unread = [dotGit]
+  }
   if (kind?.isFile()) return [dotGit]
   // A repository, or a git folder itself, like the one with the commits of a worktree.
   const isGit = (path: string) => existsSync(join(path, 'HEAD')) && existsSync(join(path, 'objects'))
   const root = kind?.isDirectory() ? dotGit : isGit(folder) ? folder : null
-  if (!root) return []
+  if (!root) return unread
   const modules = join(root, 'modules')
+  // Those of the submodules that are there. An agent may still get one that is missing. A file of that name, or a folder
+  // that cannot be read, both of which an agent could make, must not keep the guard from being made: then the whole
+  // folder stays closed.
+  let submodules: string[] = []
+  try {
+    if (statSync(modules, { throwIfNoEntry: false })?.isDirectory()) submodules = readdirSync(modules)
+  } catch {
+    unread.push(modules)
+  }
   return [
     join(root, 'config'),
     join(root, 'hooks'),
     join(root, 'worktrees/*/commondir'),
     join(root, 'worktrees/*/config.worktree'),
-    // Those of the submodules that are there. An agent may still get one that is missing.
-    ...(existsSync(modules) ? readdirSync(modules) : []).flatMap((name) => [
-      join(modules, name, 'config'),
-      join(modules, name, 'hooks'),
-    ]),
+    ...unread,
+    ...submodules.flatMap((name) => [join(modules, name, 'config'), join(modules, name, 'hooks')]),
   ]
 }
 
@@ -374,6 +388,12 @@ export function windowsGuardState(helper: string): Promise<{ ok: boolean; said: 
 }
 
 /**
+ * What the guard of a computer without one throws. Only this says that there is none: anything else that goes wrong
+ * while a guard is made, which an agent may have caused, never means that something may run or be copied without it.
+ */
+export class NoGuard extends Error {}
+
+/**
  * The guard for this computer. Outside of it an agent can do all that the user can, so only a project that the user gave
  * Full access runs without it. On Windows `windows` is the guard when that Windows has one.
  */
@@ -381,7 +401,7 @@ export function hostGuard(windows: Guard | null = null): Guard {
   if (process.platform === 'darwin') return macGuard
   if (windows) return windows
   return () => {
-    throw new Error(
+    throw new NoGuard(
       process.platform === 'win32'
         ? 'This Windows has no data guard, which Windows 11 24H2 with the update of October 2026 has. Agents run here only in a project with Full access.'
         : 'Agents and the programs of MCP servers can only run on macOS and Windows 11 for now, because the data guard needs it',

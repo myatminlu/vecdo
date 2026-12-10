@@ -16,12 +16,22 @@ const KEYS = KEY_SHAPES.map(({ find }) => find)
 
 /** A value in quotes, or up to the next space or comma, or the \n of a text in JSON. */
 const VALUE = String.raw`("[^"\n]{4,1024}"|'[^'\n]{4,1024}'|(?:[^\s"',;\\]|\\(?![nrt])){4,1024})`
-/** What comes between a name and its value: "password: x", "password is x", "password က x", `"token": "x"`. */
-const BETWEEN = String.raw`["']?\s*(?:[:=]|=>|->|\bis\b|\bwas\b|\bto\b|ကို|က)?\s*`
+/** What comes between a name and its value: "password: x", "password := x" of Go, "password is x", "password က x". */
+const BETWEEN = String.raw`["']?\s*(?::=|[:=]|=>|->|\bis\b|\bwas\b|\bto\b|ကို|က)?\s*`
 /** A value given to a command: in quotes, or a word that is not the next flag. */
 const ARGUMENT = String.raw`("[^"\n]{1,256}"|'[^'\n]{1,256}'|[^\s"'-][^\s"']{0,255})`
 /** The arguments of a command before one of its flags, within the command. */
 const ARGUMENTS = String.raw`(?:\s+[^\s|;&,]{1,200}){0,12}?`
+const PASSWORD_NAME = '(?:PASSWORD|PASSWD|PASSPHRASE|_PWD|_PASS)'
+/**
+ * The name of a password in an .env file: PASSWORD, DB_PASSWORD or MYSQL_PWD, and with more after it, DB_PASSWORD_PROD.
+ * Not what only starts with it and says something about passwords, like PASSWORD_HASH_ROUNDS.
+ */
+const ENV_PASSWORD = `(?:(?:[A-Z][A-Z0-9_]{0,60})?${PASSWORD_NAME}|[A-Z][A-Z0-9_]{0,60}${PASSWORD_NAME}[A-Z0-9_]{1,40})`
+/** What its line starts with: also export, the ENV of a Dockerfile or the "- " of a list of Compose. */
+const ENV_START = String.raw`[ \t]{0,40}(?:export[ \t]{1,8}|ENV[ \t]{1,8}|-[ \t]{1,8})?`
+/** What is set instead of a password. */
+const NOT_SET = '(?:true|false|yes|no|on|off|null|none)'
 
 interface Named {
   kind: SecretKind
@@ -48,6 +58,13 @@ const NAMED: Named[] = [
     find: /(\bauthorization["']?\s*[:=]\s*["']?(?:bearer|basic|token|digest|bot|negotiate|ntlm)\s+)([A-Za-z0-9._~+/=-]{8,4096})/gi,
     always: true,
   },
+  // After a header named like a token, like X-Token: Bearer …, also a shorter one, when it has a digit or is long: not
+  // the word of "oauth: token received from the server".
+  {
+    kind: 'key',
+    find: /((?<![\w-])[\w-]{0,40}(?:token|auth)\b["']?\s*[:=]\s*["']?(?:bearer|basic|token)\s+)([A-Za-z0-9._~+/=-]{8,4096})/gi,
+    check: (value) => /\d/.test(value) || value.length >= 16,
+  },
   // Without a scheme only a value with a letter and a digit: authorization = req.headers.authorization is code.
   { kind: 'key', find: /(\bauthorization["']?\s*[:=]\s*["']?)([A-Za-z0-9._~+/=-]{12,4096})/gi, strict: true },
   // Cookies, which sign in like a password: "Cookie: session=…; id=…" and "Set-Cookie: id=…". Not "SameSite=Lax", nor
@@ -69,10 +86,10 @@ const NAMED: Named[] = [
     find: /([?&#](?:access_token|refresh_token|id_token|token|client_secret|api_key|apikey|secret|password|passwd|sig|signature|x-amz-security-token|x-amz-signature|x-goog-signature|x-goog-credential)=)([^&#\s"'\\`)]{4,4096})/gi,
     always: true,
   },
-  // The password in a link like postgres://user:password@host.
+  // The password in a link like postgres://user:password@host, also without a user, like redis://:password@host.
   {
     kind: 'password',
-    find: /((?<![a-z0-9+.-])[a-z][a-z0-9+.-]{0,30}:\/\/[^\s:/@]{1,256}:)([^\s@/]{1,256})(?=@)/gi,
+    find: /((?<![a-z0-9+.-])[a-z][a-z0-9+.-]{0,30}:\/\/[^\s:/@]{0,256}:)([^\s@/]{1,256})(?=@)/gi,
     always: true,
   },
   // Given to a command: --password=… whatever it is, --token … only what looks like one, as in "run it with --token and
@@ -125,17 +142,42 @@ const NAMED: Named[] = [
   // Not pwd, the shell command.
   {
     kind: 'password',
-    find: new RegExp(`((?:\\b(?:password|passwd|passcode)\\b|စကားဝှက်|လျှို့ဝှက်နံပါတ်)${BETWEEN})${VALUE}`, 'giu'),
+    find: new RegExp(`((?:\\b(?:password|passwd|passcode)\\b|စကားဝှက်|လျှို့ဝှက်နံပါတ်|ပတ်စ်ဝဒ်)${BETWEEN})${VALUE}`, 'giu'),
     named: true,
   },
   {
     kind: 'key',
     find: new RegExp(
-      `((?<!--)\\b(?:secret|token|api[ _-]?key|access[ _-]?key|client[ _-]?secret|private[ _-]?key|auth[ _-]?token)\\b["']?\\s*(?:[:=]|=>|->|\\bis\\b)\\s*)${VALUE}`,
+      `((?<!--)\\b(?:secret|token|api[ _-]?key|access[ _-]?key|client[ _-]?secret|private[ _-]?key|auth[ _-]?token)\\b["']?\\s*(?::=|[:=]|=>|->|\\bis\\b)\\s*)${VALUE}`,
       'giu',
     ),
     // Not a flag like --secret=db-password, which names a secret; --token=… is hidden above.
     named: true,
+  },
+  // A password of an .env file up to a space, also with a comma or a semicolon in it: DB_PASSWORD=pa,ss;word. Also
+  // after export, the ENV of a Dockerfile or the "- " of a list of Compose, and as "DB_PASSWORD: pa,ss" of its map.
+  {
+    kind: 'password',
+    find: new RegExp(
+      String.raw`(^${ENV_START}${ENV_PASSWORD}(?:=|:[ \t]{1,8}))(?!${NOT_SET}(?:\s|$))("[^"\n]{1,1024}"|'[^'\n]{1,1024}'|\S{3,1024})`,
+      'gm',
+    ),
+    always: true,
+  },
+  // The same after the \n of a text in JSON, up to the end of that text.
+  {
+    kind: 'password',
+    find: new RegExp(
+      String.raw`((?<=\\[nrt])${ENV_START}${ENV_PASSWORD}(?:=|:[ \t]{1,8}))(?!${NOT_SET}(?:[\s"'\\]|$))((?:[^\s"'\\]|\\(?![nrt"'])){3,1024})`,
+      'g',
+    ),
+    always: true,
+  },
+  // And within quotes, up to the closing one: "DB_PASSWORD=pa,ss;word" in the Env of docker inspect.
+  {
+    kind: 'password',
+    find: new RegExp(String.raw`(["']${ENV_PASSWORD}=)(?!${NOT_SET}["'\\])([^"'\n\\]{3,1024})(?=["'\\])`, 'g'),
+    always: true,
   },
   // Like OPENAI_API_KEY=… or DB_PASSWORD: … in a pasted .env file. Not MAX_TOKENS=4096.
   {
@@ -149,17 +191,21 @@ const NAMED: Named[] = [
     find: /((?:\b|(?<=\\[nrt]))[A-Z0-9_]{0,40}(?:PASSWORD|PASSWD|PASSPHRASE|_PWD|_PASS)\b\s*[:=]\s*)(?!(?:true|false|yes|no|on|off|null|none)\b)("[^"\n]{3,1024}"|'[^'\n]{3,1024}'|(?:[^\s"',;\\]|\\(?![nrt])){3,1024})/g,
     always: true,
   },
-  // A login written as "name@example.com, Pa55word".
+  // A login written as "name@example.com, Pa55word", also with an IP as its host: "root@10.0.0.5, Pa55word". Not the
+  // folder of "scp x root@10.0.0.5:/srv/app2".
   {
     kind: 'password',
-    find: /((?<![\w.+-])[\w.+-]+@[\w-]+(?:\.[\w-]+)+(?:\s*[,/|:]\s*|\s+))([^\s,;]{6,})/g,
+    find: /((?<![\w.+-])[\w.+-]+@(?:[\w-]+(?:\.[\w-]+)*\.[A-Za-z]{2,}|\d{1,3}(?:\.\d{1,3}){3})(?:\s*[,/|:]\s*|\s+))(?![/~])([^\s,;]{6,})/g,
     strict: true,
   },
 ]
 
-/** Words that only stand for a value, like <your password>, ${PASSWORD}, YOUR_TOKEN or ****. */
+/**
+ * Words that only stand for a value, like <your password>, ${PASSWORD}, YOUR_TOKEN or ****, and the scheme of a token
+ * before it, like Bearer.
+ */
 const PLACEHOLDER =
-  /^(?:[<{[$%].*|\*+|x+|\.+|null|none|nil|undefined|true|false|required|optional|empty|string|number|hidden|redacted|changeme|your[_-].*)$/i
+  /^(?:[<{[$%].*|\*+|x+|\.+|null|none|nil|undefined|true|false|required|optional|empty|string|number|hidden|redacted|changeme|your[_-].*|bearer|basic)$/i
 
 /**
  * What code has where a secret could be, but which is none: a cmdlet like ConvertTo-SecureString, a variable of the
@@ -168,8 +214,38 @@ const PLACEHOLDER =
 const NOT_A_VALUE =
   /^(?:[A-Z][A-Za-z]+-[A-Z][A-Za-z]+|(?:process\.env|os\.environ|import\.meta\.env|System\.getenv)\b.*|[\w.$]+\(.*|[-.].*)$/
 
-/** Whether a value is code instead of a secret, like ConvertTo-SecureString or process.env.TOKEN (NOT_A_VALUE). */
-export const looksLikeCode = (value: string) => NOT_A_VALUE.test(value)
+/**
+ * A property like response.data.token. It is code only where it is assigned without quotes, as in "token =
+ * response.data.token": a password can be words with dots too, like "password: correct.horse.battery".
+ */
+const PROPERTY = /^[A-Za-z_$][A-Za-z_$]*(?:\.[A-Za-z_$][A-Za-z_$]*)+$/
+/** What stands before a value that is assigned: "name = ". Not ":=", "==" or "=>". */
+const ASSIGNS = /(?:^|[^:=!<>])=\s*$/
+
+/**
+ * Whether the value after `before` is code instead of a secret, like ConvertTo-SecureString, process.env.TOKEN, or the
+ * property of "token = response.data.token".
+ */
+export function looksLikeCode(value: string, before: string): boolean {
+  const bare = bareOf(value)
+  return NOT_A_VALUE.test(bare) || (!/^["']/.test(value) && ASSIGNS.test(before) && PROPERTY.test(bare))
+}
+
+/**
+ * Scripts that are written without spaces between the words, like Burmese: what follows "password" in them is the next
+ * words of the sentence, however long, and their marks are no signs.
+ */
+const UNSPACED =
+  /[\p{Script=Myanmar}\p{Script=Thai}\p{Script=Lao}\p{Script=Khmer}\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}]/u
+
+/** What ends what is said about a word in Burmese: ပါ, လို့, and the marks ။ and ၊, with nothing of ASCII after it. */
+const ENDS_SAYING = /^(?:ပါ|လို့|။|၊)\P{ASCII}*$/u
+
+/** Where in a value such a script begins, like at the ပ of "hunter-two!ပါ", or -1. */
+export const unspacedAt = (value: string) => value.search(UNSPACED)
+
+/** Whether a word only stands for a value, like <your password>, required or ****. */
+export const isPlaceholder = (word: string) => PLACEHOLDER.test(word)
 
 const bareOf = (value: string) => value.replace(/^["']|["']$/g, '').replace(/[.!?)]+$/, '')
 
@@ -180,8 +256,8 @@ function looksSecret(value: string, strict: boolean): boolean {
   if (/^[\w.+-]+@[\w-]+(?:\.[\w-]+)+$/.test(bare) || /^[a-z][a-z0-9+.-]*:\/\//i.test(bare)) return false
   if (/^\d+$/.test(bare)) return !strict && bare.length >= 6
   const mixed = /\d/.test(bare) && /\p{L}/u.test(bare)
-  if (strict) return mixed
-  return mixed || /[^\p{L}\p{N}]/u.test(bare) || bare.length >= 12
+  if (strict || UNSPACED.test(bare)) return mixed
+  return mixed || /[^\p{L}\p{M}\p{N}]/u.test(bare) || bare.length >= 12
 }
 
 /** The end of a private key whose start was cut off, like the last lines of an output: its end and its lines before. */
@@ -193,8 +269,9 @@ function withoutKeyTails(text: string, found: () => void): string {
   let out = ''
   let from = 0
   for (const end of text.matchAll(KEY_END)) {
-    // Back over the lines of base64 right before the end, at most 200, each one as long as a line of a key.
-    let start = end.index
+    // Back over the lines of base64 right before the end, at most 200, each one as long as a line of a key, also with
+    // the number of the line in front, as a file tool or grep -n shows it.
+    let start = withNumber(text, end.index, from)
     for (let lines = 0; lines < 200; lines++) {
       let lineEnd = start
       if (text[lineEnd - 1] === '\n') lineEnd--
@@ -202,7 +279,7 @@ function withoutKeyTails(text: string, found: () => void): string {
       let lineStart = lineEnd
       while (lineStart > from && BASE64.test(text[lineStart - 1] ?? '')) lineStart--
       if (lineEnd - lineStart < 16) break
-      start = lineStart
+      start = withNumber(text, lineStart, from)
     }
     if (start === end.index) continue
     found()
@@ -210,6 +287,30 @@ function withoutKeyTails(text: string, found: () => void): string {
     from = end.index + end[0].length
   }
   return out + text.slice(from)
+}
+
+/** How long the name of a file in front of a line may be, as grep -rn shows it. */
+const FILE_NAME = 260
+
+/**
+ * Where a line starts with the number in front of it, like "    23→" of a file tool, "23:" of grep -n, "23\t" of
+ * cat -n or "keys/id_rsa:23:" of grep -rn, when `at` follows one: else `at`.
+ */
+function withNumber(text: string, at: number, from: number): number {
+  if (!['→', ':', '\t'].includes(text[at - 1] ?? '')) return at
+  let start = at - 1
+  const digitsEnd = start
+  while (start > from && /\d/.test(text[start - 1] ?? '')) start--
+  if (start === digitsEnd) return at
+  if (text[start - 1] === ':') {
+    // The name of the file, without a space, also with the drive of Windows: C:\keys\id_rsa:23:.
+    let name = start - 1
+    while (name > from && start - name <= FILE_NAME && !/[\s:]/.test(text[name - 1] ?? '')) name--
+    if (text[name - 1] === ':' && /[A-Za-z]/.test(text[name - 2] ?? '') && name - 2 >= from) name -= 2
+    return name < start - 1 && (name === from || text[name - 1] === '\n') ? name : at
+  }
+  while (start > from && /[ \t]/.test(text[start - 1] ?? '')) start--
+  return start === from || text[start - 1] === '\n' ? start : at
 }
 
 /** The text with its passwords and keys replaced by "[hidden password]" or "[hidden key]", and what was hidden. */
@@ -235,10 +336,28 @@ export function hideSecrets(text: string): { text: string; kinds: SecretKind[] }
         return match
       const bare = bareOf(value)
       if (PLACEHOLDER.test(bare)) return match
+      // In a sentence, a value without quotes ends where a script without spaces begins: the ပါ of "password က
+      // hunter-two!ပါ" is the next word, which stays. Not after a : or =, where all of it is the value.
+      const inSentence = !check && !always && !(named && /[:=]\s*$/.test(before)) && !/^["']/.test(value)
+      const end = inSentence ? unspacedAt(value) : -1
+      const word = end >= 4 ? value.slice(0, end) : ''
+      // A word right before ပါ, လို့, ။ or ၊ is what was named, whatever it looks like: sunshine of "password က
+      // sunshineပါ" or qwert of "password ကို qwertလို့ ပြောင်းထားတယ်". Not a word that goes on, like the reset of
+      // "password က resetလုပ်ဖို့ လိုတယ်".
+      const ended = word !== '' && !strict && ENDS_SAYING.test(value.slice(end)) && bareOf(word).length >= 4
+      if (
+        word &&
+        !PLACEHOLDER.test(bareOf(word)) &&
+        !looksLikeCode(word, before) &&
+        (ended || looksSecret(word, strict))
+      ) {
+        kinds.add(kind)
+        return `${before}${HIDDEN} ${kind}]${value.slice(end)}`
+      }
       const secret = check
         ? check(value, before)
         : always ||
-          (!NOT_A_VALUE.test(bare) &&
+          (!looksLikeCode(value, before) &&
             ((named && /[:=]\s*$/.test(before) && bare.length >= 4) || looksSecret(value, strict)))
       if (!secret) return match
       kinds.add(kind)

@@ -5,9 +5,16 @@
 // hashes of lockfiles, base64 of images, links without a password and code that only names a variable stay as they are.
 // No pattern may start again inside a long word, which would take time that grows with the square of its length.
 
+/** A slash of a link, also as \/, as PHP writes it in JSON. */
+const S = String.raw`\\{0,2}/`
+
+/** What the link of a webhook of Office goes on with: not the bracket, the quote or the full stop after it. */
+const REST_OF_LINK = String.raw`[^\s"'<>()\x60]{9,1023}[^\s"'<>()\x60.,;:!?]`
+
 /**
  * Keys and tokens with a known format, hidden as a whole wherever they appear, each with a name for what it is. The chat
- * uses them too.
+ * uses them too. Each one has an end, so that none looks further than a secret can be long, and each one that the chat
+ * should hide while it is still coming has its start in `MAY_BEGIN`.
  */
 export const KEY_SHAPES: { find: RegExp; name: string }[] = [
   // Also of PGP, and no longer than a key, so that a start without its end takes no time.
@@ -37,6 +44,36 @@ export const KEY_SHAPES: { find: RegExp; name: string }[] = [
   // The sign-in of Google, which Vecdo never keeps: an access token and a refresh token.
   { find: /\bya29\.[A-Za-z0-9_-]{20,2048}/g, name: 'google-sign-in' },
   { find: /(?<![\w/])1\/\/0[A-Za-z0-9_-]{20,2048}/g, name: 'google-sign-in' },
+  // Links of webhooks, which post with nothing else: of Slack, Discord, Office and Zapier.
+  {
+    find: new RegExp(
+      String.raw`https:${S}${S}hooks\.slack\.com${S}(?:services|workflows|triggers)${S}[\w/\\-]{8,255}`,
+      'g',
+    ),
+    name: 'slack-webhook',
+  },
+  {
+    find: new RegExp(
+      String.raw`https:${S}${S}(?:ptb\.|canary\.)?discord(?:app)?\.com${S}api${S}webhooks${S}\d{1,32}${S}[\w-]{20,255}`,
+      'g',
+    ),
+    name: 'discord-webhook',
+  },
+  // The name of the organisation in front is at most 27 characters long.
+  {
+    find: new RegExp(String.raw`https:${S}${S}[\w.-]{1,32}\.webhook\.office\.com${S}${REST_OF_LINK}`, 'g'),
+    name: 'teams-webhook',
+  },
+  {
+    find: new RegExp(String.raw`https:${S}${S}outlook\.office(?:365)?\.com${S}webhook${S}${REST_OF_LINK}`, 'g'),
+    name: 'teams-webhook',
+  },
+  {
+    find: new RegExp(String.raw`https:${S}${S}hooks\.zapier\.com${S}hooks${S}catch${S}[\w/\\-]{6,255}`, 'g'),
+    name: 'zapier-webhook',
+  },
+  { find: /\bAGE-SECRET-KEY-1[0-9A-Z]{50,255}/g, name: 'age-key' },
+  { find: /\bGOCSPX-[A-Za-z0-9_-]{20,255}/g, name: 'google-client-secret' },
 ]
 
 /** What stands in the chat for a value that Vecdo kept as a secret of the task. */
@@ -427,6 +464,13 @@ const MAY_BEGIN = new RegExp(
     String.raw`(?<![\w/])1\/\/0`,
     '-----BEGIN',
     String.raw`(?<![a-z0-9+.-])[a-z][a-z0-9+.-]{0,30}:\/\/[^\s:/@]{1,128}:`,
+    // The links of webhooks, each start shorter than `HOLD`, so that it is found before any of it is given out.
+    String.raw`https:${S}${S}hooks\.(?:slack|zapier)\.com`,
+    String.raw`https:${S}${S}(?:ptb\.|canary\.)?discord(?:app)?\.com${S}api${S}webhooks`,
+    String.raw`https:${S}${S}[\w.-]{1,32}\.webhook\.office\.com`,
+    String.raw`https:${S}${S}outlook\.office(?:365)?\.com${S}webhook`,
+    String.raw`\bAGE-SECRET-KEY-1`,
+    String.raw`\bGOCSPX-`,
   ].join('|'),
   'giu',
 )

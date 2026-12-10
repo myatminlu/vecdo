@@ -89,6 +89,9 @@ export function TaskView({
   onCommand,
   panel,
   onPanel,
+  whole = false,
+  onWhole = () => {},
+  wholeNews = null,
   pages,
   onPages,
   mac,
@@ -106,6 +109,11 @@ export function TaskView({
   /** The tool panel on the right, with the same tools for every task. */
   panel: PanelState
   onPanel: (panel: PanelState) => void
+  /** The panel lies over the whole window, the chat under it where it was, as the owner chose on 2026-12-10 (1A). */
+  whole?: boolean
+  onWhole?: (whole: boolean) => void
+  /** What the chat has that the user has not seen while the panel is over it, for Back to the chat, and its words. */
+  wholeNews?: { icon: ReactNode; label: string } | null
   /** The pages of this task opened beside the chat, as tabs of the panel. */
   pages: TaskPages
   onPages: (change: (pages: TaskPages) => TaskPages) => void
@@ -130,6 +138,8 @@ export function TaskView({
   const windowWidth = useWindowWidth()
   /** The row of the chat and the panel, and how wide it is, for how wide the panel may be. */
   const row = useRef<HTMLDivElement>(null)
+  /** The chat, under the panel while that lies over the whole window. */
+  const chatView = useRef<HTMLDivElement>(null)
   const room = useWidthOf(row)
   /** How wide the user made the panel by dragging its edge, the same for every task on this computer. */
   const [chosenWidth, setChosenWidth] = useState(keptPanelWidth)
@@ -321,11 +331,14 @@ export function TaskView({
       : Promise.resolve(false)
 
   // ⌘L writes a message, also the answer of a folded card, ⌘. stops the agent, ⌘↓ goes to the latest message.
-  const keys = useRef({ running, stop: () => {}, latest: () => {}, folded, open: () => {} })
+  const keys = useRef({
+    ...{ running, stop: () => {}, latest: () => {}, folded, open: () => {} },
+    ...{ whole, leaveWhole: () => {} },
+  })
   useEffect(() => {
     const mac = (bridge?.platform ?? 'darwin') === 'darwin'
     const press = (event: KeyboardEvent) => {
-      const { running, folded: cardFolded, latest, stop: stopIt, open } = keys.current
+      const { running, folded: cardFolded, latest, stop: stopIt, open, whole: overChat, leaveWhole } = keys.current
       const key = taskKeyOf(shortcutOf(event, mac), {
         running,
         folded: cardFolded,
@@ -333,14 +346,21 @@ export function TaskView({
       })
       if (!key) return
       event.preventDefault()
-      if (key === 'latest') latest()
-      else if (key === 'stop') stopIt()
-      else if (key === 'write') focusComposer(false)
-      else {
-        // A folded card opens first, so that its field can take the cursor once it shows, after what was kept in it.
-        open()
-        requestAnimationFrame(() => focusComposer())
+      if (key === 'stop') return stopIt()
+      /** The chat is under the panel while that lies over the whole window: it comes back first, then this happens. */
+      const inChat = (then: () => void) => {
+        if (!overChat) return then()
+        leaveWhole()
+        requestAnimationFrame(then)
       }
+      if (key === 'latest') inChat(latest)
+      else if (key === 'write') inChat(() => focusComposer(false))
+      else
+        inChat(() => {
+          // A folded card opens first, so that its field can take the cursor once it shows, after what was kept in it.
+          open()
+          requestAnimationFrame(() => focusComposer())
+        })
     }
     window.addEventListener('keydown', press, true)
     return () => window.removeEventListener('keydown', press, true)
@@ -415,8 +435,9 @@ export function TaskView({
     if (!next) throw new Error('Sign in to an account first.')
     // At 0% they do not go, like a message of the composer, so that no turn starts only to stop at the limit. The card
     // keeps them for Try again, with the account chosen in the composer then. Not the Limits menu of the composer: what
-    // it sends with another account is the composer's own words.
-    if (!running && left !== null && left <= 0)
+    // it sends with another account is the composer's own words. While a turn runs, also when it waits for a question,
+    // they go to it, and no turn starts.
+    if (chat.lastTurn?.status !== 'running' && left !== null && left <= 0)
       throw new Error(`Nothing is left on ${next.account.label} now. Choose another account below, then Try again.`)
     await client.request('turn.start', {
       ...{ id, chatId: chat.id, accountId: next.account.id },
@@ -466,9 +487,14 @@ export function TaskView({
     following.current = true
     box.scrollTo({ top: box.scrollHeight, behavior: lessMotion() ? 'auto' : 'smooth' })
   }
-  keys.current = { running, stop, latest: toLatest, folded, open: () => fold(false) }
+  keys.current = {
+    ...{ running, stop, latest: toLatest, folded, open: () => fold(false) },
+    ...{ whole, leaveWhole: () => onWhole(false) },
+  }
 
   const openFile = useSteady((file: TaskFile) => {
+    // A file opened from the panel over the whole window shows beside the chat, so the panel goes back there first.
+    if (whole) onWhole(false)
     setFiles((open) => (open.some((other) => isSameFile(other, file)) ? open : [...open, file]))
     setShownFile(file)
   })
@@ -541,10 +567,30 @@ export function TaskView({
     keepPanelWidth(chosen)
   }
 
+  const wholeNow = whole && panelOpen
+  /**
+   * What the panel does in the chat, like Message and Answer of the tasks of a main chat: over the whole window the panel
+   * goes back beside the chat first, so that it is seen, and the composer can take the keys once it shows.
+   */
+  const inSight = (then: () => void) => {
+    if (!wholeNow) return then()
+    onWhole(false)
+    requestAnimationFrame(then)
+  }
+  // The keys stay in reach: from the chat, which goes under the panel, they go to the button that brings it back.
+  useLayoutEffect(() => {
+    if (wholeNow && chatView.current?.contains(document.activeElement))
+      row.current?.querySelector<HTMLElement>('[data-whole-toggle]')?.focus()
+  }, [wholeNow])
   return (
     <TaskPlaces.Provider value={places}>
-      <div ref={row} className={styles.beside} style={{ '--panel-width': `${width}px` } as CSSProperties}>
-        <div className={styles.view}>
+      <div
+        ref={row}
+        className={styles.beside}
+        data-whole={wholeNow || undefined}
+        style={{ '--panel-width': `${width}px` } as CSSProperties}
+      >
+        <div ref={chatView} className={styles.view} aria-hidden={wholeNow || undefined}>
           {tabBar}
 
           <div className={styles.body}>
@@ -808,7 +854,7 @@ export function TaskView({
             </div>
           </div>
         </div>
-        {panelOpen && (
+        {panelOpen && !wholeNow && (
           <PanelEdge
             row={row}
             width={width}
@@ -818,8 +864,11 @@ export function TaskView({
             onReset={() => chooseWidth(null)}
           />
         )}
-        <Slide open={panelOpen} side="right" width="var(--panel-width)" still={resizing}>
+        <Slide open={panelOpen} side="right" width="var(--panel-width)" still={resizing} whole={wholeNow}>
           <ToolPanel
+            whole={wholeNow}
+            onWhole={onWhole}
+            news={wholeNews}
             state={state}
             workspaceId={task.workspace.id}
             projectId={task.workspace.projectId}
@@ -844,7 +893,7 @@ export function TaskView({
                         onOpen={onOpenTask}
                         onMessage={(member) => {
                           setTarget(member.task.workspace.id)
-                          focusComposer(false)
+                          inSight(() => focusComposer(false))
                         }}
                         onStop={(member) => {
                           const turn = member.task.chat.lastTurn
@@ -856,7 +905,7 @@ export function TaskView({
                         onAnswer={(order) => {
                           setShown(order)
                           fold(false)
-                          toLatest()
+                          inSight(toLatest)
                         }}
                         onPlan={openBeside}
                       />

@@ -25,6 +25,8 @@ beforeAll(async () => {
 const roots: { unmount: () => void }[] = []
 afterEach(() => {
   for (const root of roots.splice(0)) React.act(() => root.unmount())
+  // Frames that a test left, like the focus after Change, run now, on cards that are gone, and not in the next test.
+  dom.frames()
   dom.document.activeElement = dom.document.body
 })
 
@@ -197,6 +199,53 @@ test('a sign-in that ends while the user changes another answer sends nothing; t
   expect(view.sent).toEqual([`${FIGMA} — Signed in to Figma\n${PRICE} — Total ပဲ, ဒါပေမယ့်`])
 })
 
+/** The cards of a chat, drawn like Conversation draws them, from its first `count` events. */
+const drawn = (events: ChatEvent[]) => (count: number) =>
+  both(
+    ...transcript(events.slice(0, count)).flatMap((block) =>
+      block.type === 'left' && !block.superseded
+        ? [
+            card({
+              ...{ key: block.id, id: block.id, left: block.left, text: block.text, open: block.open },
+              ...{ answered: block.answered, source: block.source, again: block.again ?? false },
+              ...{ carry: block.carry as Carried[], replyId: block.replyId ?? null, dropped: block.dropped ?? false },
+              onAnswers: async () => {},
+            } as Props),
+          ]
+        : [],
+    ),
+  )
+
+/** Events of a chat, numbered from 1, with a new turn id at each turn.started, like the engine. */
+function chatEvents(list: TurnEvent[]): ChatEvent[] {
+  const chatId = crypto.randomUUID()
+  let turnId = crypto.randomUUID()
+  return list.map((event, index) => {
+    if (event.type === 'turn.started') turnId = crypto.randomUUID()
+    return { chatId, seq: index + 1, turnId, at: 1000 * (index + 1), event }
+  })
+}
+
+/** A chat where the Decider goes on after each card, three events a round, and the ids of its cards. */
+function deciderRounds(...rounds: CardLeft[]) {
+  const work = crypto.randomUUID()
+  const events = chatEvents(
+    rounds.flatMap((left, n): TurnEvent[] => [
+      {
+        type: 'turn.started',
+        accountId: work,
+        model: 'm',
+        text: `Round ${n + 1}`,
+        ...(n > 0 ? { byDecider: true } : {}),
+      },
+      { type: 'turn.finished' },
+      { type: 'notice', text: leftText(left), left },
+    ]),
+  )
+  const ids = transcript(events).flatMap((block) => (block.type === 'left' ? [block.id] : []))
+  return { ids, cards: (round: number) => drawn(events)(round * 3) }
+}
+
 /** A card of the Decider, and a later one that asks its things again, which it then gives way to. */
 function givingWay(first: CardLeft, second: CardLeft) {
   const [id1, id2] = [`d1:${crypto.randomUUID()}`, `d2:${crypto.randomUUID()}`]
@@ -285,7 +334,6 @@ test('the quiet line of a card that gave way says its answers went when their me
 })
 
 test('in the chat, an answer given in the Decider card comes to the card that asks it again, through an agent card', () => {
-  const chatId = crypto.randomUUID()
   const work = crypto.randomUUID()
   const PA = 'PR #12 ကို dev ထဲ merge လုပ်မလား'
   const PB = 'GitHub Pro ဝယ်မလား'
@@ -307,27 +355,8 @@ test('in the chat, an answer given in the Decider card comes to the card that as
     { type: 'turn.finished' },
     { type: 'notice', text: leftText(d2), left: d2 },
   ]
-  let turnId = crypto.randomUUID()
-  const events: ChatEvent[] = all.map((event, index) => {
-    if (event.type === 'turn.started') turnId = crypto.randomUUID()
-    return { chatId, seq: index + 1, turnId, at: 1000 * (index + 1), event }
-  })
-  // Like Conversation draws the cards.
-  const cards = (count: number) =>
-    both(
-      ...transcript(events.slice(0, count)).flatMap((block) =>
-        block.type === 'left' && !block.superseded
-          ? [
-              card({
-                ...{ key: block.id, id: block.id, left: block.left, text: block.text, open: block.open },
-                ...{ answered: block.answered, source: block.source, again: block.again ?? false },
-                ...{ carry: block.carry as Carried[], replyId: block.replyId ?? null, dropped: block.dropped ?? false },
-                onAnswers: async () => {},
-              } as Props),
-            ]
-          : [],
-      ),
-    )
+  const events = chatEvents(all)
+  const cards = drawn(events)
   const view = mount(cards(4))
   // In the Decider's card: "Merge PR #12" — wait. "Buy GitHub Pro" stays open, so nothing goes.
   type(view.container, 'ခဏစောင့်ပါ')
@@ -369,4 +398,85 @@ test('two later cards in one render: the newest takes the answer of the first, t
   )
   expect(store.keptOf(ids[1] ?? '')).toBeNull()
   expect(store.keptOf(ids[2] ?? '')?.answers).toEqual(['မဝယ်ပါနဲ့', null])
+})
+
+test('words the user deleted in the card that asked again stay deleted in the next one', () => {
+  const c = deciderCard('Buy GitHub Pro?', 'Which colour?')
+  const chat = deciderRounds(c, c, c)
+  const view = mount(chat.cards(1))
+  type(view.container, 'အခုမဝယ်ပါနဲ့')
+  view.render(chat.cards(2))
+  // The second card shows the words begun in the first, and the user deletes them there.
+  expect(field(view.container).value).toBe('အခုမဝယ်ပါနဲ့')
+  type(view.container, '')
+  view.render(chat.cards(3))
+  expect(field(view.container).value).toBe('')
+  expect(store.keptOf(chat.ids[2] ?? '')).toBeNull()
+})
+
+test('words written to change an answer go on in Change of the card that asks again, with the focus', () => {
+  const { id2, chat, view } = givingWay(
+    deciderCard('Buy GitHub Pro?', 'Which colour?'),
+    deciderCard('Buy GitHub Pro?', 'Which colour?'),
+  )
+  type(chat.container, 'ဝယ်ပါ')
+  enter(chat.container)
+  click(dot(chat.container, 0))
+  click(button(chat.container, 'Change'))
+  type(chat.container, 'မဝယ်ပါနဲ့၊ ခဏ').focus()
+  // The Decider leaves the things again while they write.
+  chat.render(view(true))
+  const second = chat.container.children[1] as HTMLElement
+  expect(store.keptOf(id2)).toMatchObject({ answers: ['ဝယ်ပါ', null], drafts: ['မဝယ်ပါနဲ့၊ ခဏ', ''] })
+  expect(dom.document.activeElement).toBe(field(second))
+  expect(field(second).value).toBe('မဝယ်ပါနဲ့၊ ခဏ')
+  // Enter changes the answer there, and the card goes on to the next thing.
+  enter(second)
+  expect(store.keptOf(id2)?.answers).toEqual(['မဝယ်ပါနဲ့၊ ခဏ', null])
+  expect(textOf(second)).toContain('Which colour?')
+})
+
+test('an answer given in one open card comes to the card that asks all, past another open card used for something else', () => {
+  const chat = deciderRounds(
+    deciderCard('Buy GitHub Pro?', 'Which colour?'),
+    deciderCard('Buy GitHub Pro?', 'Size?'),
+    deciderCard('Buy GitHub Pro?', 'Which colour?', 'Size?'),
+  )
+  const view = mount(chat.cards(2))
+  const section = (n: number) => view.container.children[n] as HTMLElement
+  // Both are open: the second does not ask "Which colour?". The user answers "Buy GitHub Pro?" in the first.
+  expect(view.container.children).toHaveLength(2)
+  type(section(0), 'ဝယ်ပါ')
+  enter(section(0))
+  // In the second they go past "Buy GitHub Pro?", answered above, and answer "Size?".
+  click(dot(section(1), 1))
+  type(section(1), 'L')
+  enter(section(1))
+  view.render(chat.cards(3))
+  expect(store.keptOf(chat.ids[2] ?? '')?.answers).toEqual(['ဝယ်ပါ', null, 'L'])
+  expect(textOf(section(2))).toContain('[1. Buy GitHub Pro?Answered: ဝယ်ပါ]')
+})
+
+test('words written to change an answer, while the user writes elsewhere: the card that asks again has them in Change', () => {
+  const c = deciderCard('Buy GitHub Pro?', 'Which colour?')
+  const chat = deciderRounds(c, c)
+  const composer = dom.document.createElement('textarea')
+  dom.document.body.appendChild(composer)
+  const view = mount(chat.cards(1))
+  type(view.container, 'ဝယ်ပါ')
+  enter(view.container)
+  click(dot(view.container, 0))
+  click(button(view.container, 'Change'))
+  type(view.container, 'မဝယ်ပါနဲ့၊ ခဏ')
+  composer.focus()
+  view.render(chat.cards(2))
+  dom.frames()
+  const second = view.container.children[1] as HTMLElement
+  // Nothing takes the keys from the composer, and the answer shows; Change has the words.
+  expect(dom.document.activeElement).toBe(composer)
+  expect(textOf(second)).toContain('Answered: ဝယ်ပါ')
+  click(dot(second, 0))
+  click(button(second, 'Change'))
+  expect(field(second).value).toBe('မဝယ်ပါနဲ့၊ ခဏ')
+  dom.document.body.removeChild(composer)
 })

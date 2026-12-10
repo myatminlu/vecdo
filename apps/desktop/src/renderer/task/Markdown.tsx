@@ -10,7 +10,7 @@ import { bridge } from '../engine.ts'
 import type { MenuRow } from '../parts/Menu.tsx'
 import { useRowMenu } from '../parts/useRowMenu.tsx'
 import styles from './Markdown.module.css'
-import { bareUrl, commandIn } from './markdown.ts'
+import { bareUrl, commandIn, decodedUrl } from './markdown.ts'
 import { pathOfCode, pathOfHref, pathsIn, withoutLine } from './paths.ts'
 import { type ChatLinks, REVEAL_LABEL, useLocated } from './places.tsx'
 import { StatusCard, StatusComing } from './StatusCard.tsx'
@@ -176,7 +176,7 @@ function CodeBlock({ text, language, onRun }: { text: string; language: string; 
   return (
     <div className={styles.block}>
       <pre className={styles.code}>{text}</pre>
-      <div className={styles.blockActions}>
+      <div className={styles.blockActions} data-copy="skip">
         <button type="button" className={styles.blockAction} onClick={copy}>
           {copied ? 'Copied' : 'Copy'}
         </button>
@@ -193,15 +193,6 @@ function CodeBlock({ text, language, onRun }: { text: string; language: string; 
       </div>
     </div>
   )
-}
-
-/** An address as it was written, without the %-codes that Markdown puts in for letters like ။. */
-function decoded(url: string): string {
-  try {
-    return decodeURI(url)
-  } catch {
-    return url
-  }
 }
 
 /** The words of a node, for a code block. */
@@ -247,7 +238,7 @@ function componentsFor(
       }
       // An address written in a sentence ends before its full stop or ။, which GitHub's Markdown keeps.
       const written = textOf(children)
-      const plain = decoded(href)
+      const plain = decodedUrl(href)
       if (written === plain && bareUrl(plain) !== plain) {
         const address = bareUrl(plain)
         return (
@@ -283,12 +274,37 @@ function componentsFor(
       type === 'checkbox' ? (
         <input className={styles.check} type="checkbox" checked={checked ?? false} readOnly />
       ) : null,
-    h1: ({ children }) => <h3 className={styles.h1}>{children}</h3>,
-    h2: ({ children }) => <h3 className={styles.h2}>{children}</h3>,
-    h3: ({ children }) => <h4 className={styles.heading}>{children}</h4>,
-    h4: ({ children }) => <h4 className={styles.heading}>{children}</h4>,
-    h5: ({ children }) => <h4 className={styles.heading}>{children}</h4>,
-    h6: ({ children }) => <h4 className={styles.heading}>{children}</h4>,
+    // Smaller than in a document, in a chat. `data-level` keeps the level of the Markdown for a copy.
+    h1: ({ children }) => (
+      <h3 className={styles.h1} data-level={1}>
+        {children}
+      </h3>
+    ),
+    h2: ({ children }) => (
+      <h3 className={styles.h2} data-level={2}>
+        {children}
+      </h3>
+    ),
+    h3: ({ children }) => (
+      <h4 className={styles.heading} data-level={3}>
+        {children}
+      </h4>
+    ),
+    h4: ({ children }) => (
+      <h4 className={styles.heading} data-level={4}>
+        {children}
+      </h4>
+    ),
+    h5: ({ children }) => (
+      <h4 className={styles.heading} data-level={5}>
+        {children}
+      </h4>
+    ),
+    h6: ({ children }) => (
+      <h4 className={styles.heading} data-level={6}>
+        {children}
+      </h4>
+    ),
   }
 }
 

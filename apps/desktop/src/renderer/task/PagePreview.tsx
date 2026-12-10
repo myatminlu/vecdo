@@ -83,7 +83,7 @@ export function PagePreview({
   }, [seen, read, name])
 
   return (
-    <section ref={box} className={beside ? styles.beside : styles.preview} aria-label={title}>
+    <section ref={box} className={beside ? styles.beside : styles.preview} aria-label={title} data-copy="skip">
       <div className={styles.head}>
         <Icon src={iconFile} size={14} />
         <span className={styles.title}>{title}</span>

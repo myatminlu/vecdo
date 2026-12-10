@@ -1,6 +1,6 @@
 import type { ChatEvent, LeftToYou, TurnEvent } from '@vecdo/protocol'
 import { leftText } from '@vecdo/protocol'
-import { expect, test } from 'vitest'
+import { expect, test, vi } from 'vitest'
 import {
   agentLeft,
   asksAll,
@@ -40,6 +40,13 @@ const card = (...items: LeftToYou['items']): LeftToYou => ({
 const status = (...points: string[]) =>
   `Done.\n\n\`\`\`vecdo-status\n${JSON.stringify({ decide: { title: 'Decide', items: points } })}\n\`\`\``
 const lefts = (blocks: Block[]) => blocks.flatMap((block) => (block.type === 'left' ? [block] : []))
+/** A round of the chat: the user starts it, or the Decider goes on after the first, and it leaves a card at its end. */
+const roundOf = (n: number, left: LeftToYou): TurnEvent[] => [
+  { type: 'turn.started', accountId: work, model: 'm', text: `Round ${n}`, ...(n > 1 ? { byDecider: true } : {}) },
+  { type: 'turn.finished' },
+  { type: 'notice', text: leftText(left), left },
+]
+type Kept = { answers: (string | null)[]; drafts?: string[]; sent: boolean }
 
 test('an answer given in a card of the Decider comes along through an agent card that was used for another thing', () => {
   const PA = 'PR #12 ကို dev ထဲ merge လုပ်မလား'
@@ -259,4 +266,142 @@ test('points and words that differ only in what does not show, like a zero width
   expect(matchThings(newer, older)).toEqual([0])
   // Without points, by their words.
   expect(matchThings([thing('Buy​ GitHub Pro?', null)], [thing('buy github  pro?', null)])).toEqual([0])
+})
+
+test('words the user deleted in a card of the Decider that asked again do not come back from the card before it', () => {
+  const c = card(thing('Buy GitHub Pro?', null), thing('Which colour?', null))
+  const [d1, d2, d3] = lefts(transcript(events(...roundOf(1, c), ...roundOf(2, c), ...roundOf(3, c))))
+  // d2 took on d1 itself.
+  expect(d3?.carry?.map(({ id, source, took }) => [id, source, took])).toEqual([
+    [d1?.id, 'decider', undefined],
+    [d2?.id, 'decider', [d1?.id]],
+  ])
+  const kept: Record<string, Kept> = {
+    // Begun in the first card, which the second had when it was first drawn, and the user deleted there.
+    [d1?.id ?? '']: { answers: [null, null], drafts: ['အခုမဝယ်ပါနဲ့', ''], sent: false },
+    [d2?.id ?? '']: { answers: [null, null], drafts: ['', ''], sent: false },
+  }
+  expect(carriedAnswers(c, d3?.carry ?? [], (id) => kept[id] ?? null)).toBeNull()
+  // An answer that d2 had from d1 comes along, and what the user emptied in d2 stays empty.
+  const answered: Record<string, Kept> = {
+    [d1?.id ?? '']: { answers: ['ဝယ်ပါ', null], drafts: ['', 'အပြာ'], sent: false },
+    [d2?.id ?? '']: { answers: ['ဝယ်ပါ', null], drafts: ['', ''], sent: false },
+  }
+  expect(carriedAnswers(c, d3?.carry ?? [], (id) => answered[id] ?? null)).toEqual({
+    answers: ['ဝယ်ပါ', null],
+    drafts: ['', ''],
+  })
+})
+
+test('an answer given in one open card of the Decider comes along past another open one that asks it too', () => {
+  const X = thing('Buy GitHub Pro?', null)
+  const dA = card(X, thing('Which colour?', null))
+  const dB = card(X, thing('Size?', null))
+  const dC = card(X, thing('Which colour?', null), thing('Size?', null))
+  const [a, b, c] = lefts(transcript(events(...roundOf(1, dA), ...roundOf(2, dB), ...roundOf(3, dC))))
+  // dB does not ask "Which colour?", so dA stays open beside it, and dC takes on both. dB took on no card.
+  expect([a?.open, b?.open, c?.open]).toEqual([false, false, true])
+  expect(c?.carry?.map(({ id, took }) => [id, took])).toEqual([
+    [a?.id, undefined],
+    [b?.id, undefined],
+  ])
+  const taken = (kept: Record<string, Kept>) => carriedAnswers(dC, c?.carry ?? [], (id) => kept[id] ?? null)
+  // "Buy GitHub Pro?" was answered in dA. In dB the user went past it, answered above, and answered "Size?".
+  expect(
+    taken({
+      [a?.id ?? '']: { answers: ['ဝယ်ပါ', null], drafts: ['', ''], sent: false },
+      [b?.id ?? '']: { answers: [null, 'L'], drafts: ['', ''], sent: false },
+    }),
+  ).toEqual({ answers: ['ဝယ်ပါ', null, 'L'], drafts: ['', '', ''] })
+  // Words only begun for it in dA come along the same way.
+  expect(
+    taken({
+      [a?.id ?? '']: { answers: [null, null], drafts: ['အခုမဝယ်ပါနဲ့', ''], sent: false },
+      [b?.id ?? '']: { answers: [null, null], drafts: ['', 'L'], sent: false },
+    }),
+  ).toEqual({ answers: [null, null, null], drafts: ['အခုမဝယ်ပါနဲ့', '', 'L'] })
+})
+
+test('the same past a card of the Decider that took on only an agent card, which never had the thing', () => {
+  const X = thing('Buy GitHub Pro?', null)
+  const dA = card(X, thing('Which colour?', null))
+  const dB = card(X, thing('Size?', null))
+  const dC = card(X, thing('Which colour?', null), thing('Size?', null))
+  const [a, agent, b, c] = lefts(
+    transcript(
+      events(
+        ...roundOf(1, dA),
+        { type: 'turn.started', accountId: work, model: 'm', text: 'Round 2', byDecider: true },
+        { type: 'text.delta', text: status('Size?') },
+        { type: 'turn.finished' },
+        { type: 'notice', text: leftText(dB), left: dB },
+        ...roundOf(3, dC),
+      ),
+    ),
+  )
+  expect([a?.source, agent?.source, b?.source, c?.open]).toEqual(['decider', 'agent', 'decider', true])
+  expect(c?.carry?.map(({ id, took }) => [id, took])).toEqual([
+    [a?.id, undefined],
+    [agent?.id, undefined],
+    [b?.id, [agent?.id]],
+  ])
+  const kept: Record<string, Kept> = {
+    [a?.id ?? '']: { answers: ['ဝယ်ပါ', null], drafts: ['', ''], sent: false },
+    [b?.id ?? '']: { answers: [null, 'L'], drafts: ['', ''], sent: false },
+  }
+  expect(carriedAnswers(dC, c?.carry ?? [], (id) => kept[id] ?? null)?.answers).toEqual(['ဝယ်ပါ', null, 'L'])
+})
+
+test('a card takes on the ones before it as they came in the chat, also past one between: the newest answer wins', () => {
+  const A = thing('Buy GitHub Pro?', null)
+  const B = thing('Which colour?', null)
+  const C = thing('Size?', null)
+  const D = thing('Which runner?', null)
+  const r1 = card(A, B)
+  const r2 = card(A, C)
+  const r3 = card(A, B, D)
+  const r4 = card(A, B, C, D)
+  const shown = lefts(transcript(events(...roundOf(1, r1), ...roundOf(2, r2), ...roundOf(3, r3), ...roundOf(4, r4))))
+  const [c1, c2, c3, c4] = shown
+  // r1 gives way to r3, past r2; r2 and r3 give way to r4.
+  expect(shown.map(({ open }) => open)).toEqual([false, false, false, true])
+  expect(c4?.carry?.map(({ id }) => id)).toEqual([c1?.id, c2?.id, c3?.id])
+  // "Buy GitHub Pro?" was answered in r1, then otherwise in r2, which was open beside it; r3 was never seen.
+  const kept: Record<string, Kept> = {
+    [c1?.id ?? '']: { answers: ['yes', null], sent: false },
+    [c2?.id ?? '']: { answers: ['no', null], sent: false },
+  }
+  expect(carriedAnswers(r4, c4?.carry ?? [], (id) => kept[id] ?? null)?.answers).toEqual(['no', null, null, null])
+})
+
+test('words written to change an answer come along with it, and those to change a skip without it', () => {
+  const c = card(thing('Buy GitHub Pro?', null), thing('Which colour?', null))
+  const carry: Carried[] = [{ id: 'one', left: c, source: 'agent' }]
+  const changing: Record<string, Kept> = { one: { answers: ['ဝယ်ပါ', null], drafts: ['မဝယ်ပါနဲ့၊ ခဏ'], sent: false } }
+  expect(carriedAnswers(c, carry, (id) => changing[id] ?? null)).toEqual({
+    answers: ['ဝယ်ပါ', null],
+    drafts: ['မဝယ်ပါနဲ့၊ ခဏ', ''],
+  })
+  // A skip brings nothing, since a thing of the Decider cannot be skipped, but the words begun to change it do.
+  const skipped: Record<string, Kept> = { one: { answers: [SKIPPED, 'red'], drafts: ['ခဏ', ''], sent: false } }
+  expect(carriedAnswers(c, carry, (id) => skipped[id] ?? null)).toEqual({
+    answers: [null, 'red'],
+    drafts: ['ခဏ', ''],
+  })
+})
+
+test('a chat drawn again, as it is every 16 ms while an agent writes, makes no words plain again', () => {
+  const points = (round: number) =>
+    Array.from({ length: 4 }, (_, n) => thing(`Thing ${n} (${round % 3})`, `Point ${n}`))
+  const list = events(...Array.from({ length: 30 }, (_, r) => roundOf(r + 1, card(...points(r)))).flat())
+  const normalize = vi.spyOn(String.prototype, 'normalize')
+  try {
+    transcript(list)
+    expect(normalize).toHaveBeenCalled()
+    normalize.mockClear()
+    transcript(list)
+    expect(normalize).not.toHaveBeenCalled()
+  } finally {
+    normalize.mockRestore()
+  }
 })

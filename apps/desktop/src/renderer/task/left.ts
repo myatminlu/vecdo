@@ -174,10 +174,15 @@ export function quietWords(
   return parts.join(', ')
 }
 
-/** A card whose things another one took on, like the agent's points that the Decider left to the user after them. */
+/**
+ * A card whose things another one took on, like the agent's points that the Decider left to the user after them.
+ * `source`: who left them, the Decider when it is not said. `took`: the cards that it took on itself, by their ids.
+ */
 export interface Carried {
   id: string
   left: CardLeft
+  source?: CardSource
+  took?: string[]
 }
 
 /**
@@ -191,8 +196,21 @@ const plain = (words: string) =>
     .replace(/\s+/g, ' ')
     .trim()
     .toLowerCase()
-const wordsOf = (item: LeftItem) => plain(item.what)
-const pointOf = (item: LeftItem) => (item.point === null ? null : plain(item.point))
+/**
+ * The words and the point of each thing, made plain once: the things of a chat are the same objects each time it is
+ * drawn, every 16 ms while an agent writes, and they are compared again and again.
+ */
+const plainOf = new WeakMap<LeftItem, { words: string; point: string | null }>()
+function keysOf(item: LeftItem) {
+  let keys = plainOf.get(item)
+  if (!keys) {
+    keys = { words: plain(item.what), point: item.point === null ? null : plain(item.point) }
+    plainOf.set(item, keys)
+  }
+  return keys
+}
+const wordsOf = (item: LeftItem) => keysOf(item).words
+const pointOf = (item: LeftItem) => keysOf(item).point
 
 /**
  * Which thing of `older` each thing of `newer` is, by its place there, `null` for none. First by the point of the
@@ -256,16 +274,35 @@ export function withActions(items: CardItem[], carry: Carried[]): CardItem[] {
   return added ? out : items
 }
 
-/** Whether a later card asks every thing of an earlier one again, which it then takes the place of. */
-export const asksAll = (earlier: CardLeft, later: CardLeft): boolean =>
-  matchThings(earlier.items, later.items).every((at) => at !== null)
+/** Whether a later card asks all of an earlier one, by the two cards, which do not change. */
+const askedAll = new WeakMap<CardLeft, WeakMap<CardLeft, boolean>>()
+
+/**
+ * Whether a later card asks every thing of an earlier one again, which it then takes the place of. Worked out once for
+ * two cards: the chat is drawn again and again while an agent writes.
+ */
+export function asksAll(earlier: CardLeft, later: CardLeft): boolean {
+  let known = askedAll.get(earlier)
+  if (!known) {
+    known = new WeakMap()
+    askedAll.set(earlier, known)
+  }
+  let all = known.get(later)
+  if (all === undefined) {
+    all = matchThings(earlier.items, later.items).every((at) => at !== null)
+    known.set(later, all)
+  }
+  return all
+}
 
 /**
  * The answers, and the words started for them, that a card takes on from the cards before it that asked the same
  * things, so that nothing given there is lost; `null` when none were given. For each thing the newest card that has
- * something for it says what it is: an answer, words only begun, or a skip, which brings nothing, since a thing of the
- * Decider cannot be skipped. A card that left it alone passes it on to the older ones. What went to the agent already
- * does not come along.
+ * something for it says what it is: an answer, words begun, also to change an answer, or a skip, which brings nothing,
+ * since a thing of the Decider cannot be skipped. A card that left it alone passes it on to the older ones, like an
+ * agent's card, or a card of the Decider that was open beside another that asked it. But not to the cards that a card
+ * of the Decider took on itself: it had what they had when it was first drawn, so what is empty there the user
+ * emptied. What went to the agent already does not come along.
  */
 export function carriedAnswers(
   left: CardLeft,
@@ -275,22 +312,37 @@ export function carriedAnswers(
   // The newest last, as the cards come in the chat.
   const sources = carry.flatMap((card) => {
     const kept = keptOf(card.id)
-    return kept ? [{ kept, matched: matchThings(left.items, card.left.items) }] : []
+    return kept
+      ? [
+          {
+            id: card.id,
+            source: card.source,
+            took: card.took ?? [],
+            kept,
+            matched: matchThings(left.items, card.left.items),
+          },
+        ]
+      : []
   })
   let found = false
   const answers: Answers = left.items.map(() => null)
   const drafts = left.items.map(() => '')
   for (const n of left.items.keys()) {
-    for (const { kept, matched } of sources.toReversed()) {
+    // The cards taken on by a newer card of the Decider where the user emptied this thing: theirs does not come.
+    const emptied = new Set<string>()
+    for (const { id, source, took, kept, matched } of sources.toReversed()) {
+      if (emptied.has(id)) continue
       const m = matched[n]
       if (m === null || m === undefined) continue
       if (kept.sent) break
       const answer = kept.answers[m] ?? null
       const draft = kept.drafts?.[m] ?? ''
-      // Nothing given for it here, like a point of the agent's card that was left alone: the older cards may have it.
-      if (answer === null && !draft.trim()) continue
+      if (answer === null && !draft.trim()) {
+        if (source !== 'agent') for (const other of took) emptied.add(other)
+        continue
+      }
       if (answer) answers[n] = answer
-      else if (answer !== SKIPPED && draft.trim()) drafts[n] = draft
+      if (draft.trim()) drafts[n] = draft
       found ||= Boolean(answers[n] || drafts[n])
       break
     }

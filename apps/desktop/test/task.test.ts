@@ -651,7 +651,7 @@ test("the agent's own decisions show as a card under its answer, and give way to
     ['decider', undefined],
   ])
   // The card that the Decider took the points on with gets the agent's card, with the answers given in it.
-  expect(cards(decided)[1]?.carry).toEqual([{ id, left: cards(decided)[0]?.left }])
+  expect(cards(decided)[1]?.carry).toEqual([{ id, left: cards(decided)[0]?.left, source: 'agent' }])
   // When the Decider answered the points and went on, the card closes, and its points stay in the report.
   const went = transcript(
     events(...turn({ type: 'turn.started', accountId: work, model: 'm1', text: 'PR #1 — yes', byDecider: true })),
