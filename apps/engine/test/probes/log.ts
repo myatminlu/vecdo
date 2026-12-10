@@ -60,17 +60,22 @@ export function probeOutput(url: string): (...parts: unknown[]) => void {
 function normalized(text: string): string {
   const escaped = (path: string) => path.replace(/[\\/]+$/, '').replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
   const temporary = [realpathSync(tmpdir()), tmpdir()].map(escaped).join('|')
-  return text
-    .split(home)
-    .join('<home>')
-    .split(join(repository, 'apps'))
-    .join('<repository>/apps')
-    .replace(new RegExp(`(/private)?(${temporary})/(vecdo|fakehome-cc88|fakehome|probe-home|probe-bin)-`, 'g'), '<tmp>/$3-')
-    .replace(/\b(vecdo|fakehome-cc88|fakehome|probe-home|probe-bin)-[A-Za-z0-9]{6}\b/g, '$1-X')
-    .replace(/slowest \d+(\.\d+)? ?ms: .*$/gm, 'slowest N ms')
-    .replace(/\d+(\.\d+)? ?ms\b/g, 'N ms')
-    // Some probes add the time only to a slow line, which a busy computer makes slow at another line each run.
-    .replace(/\s+\(N ms\)$/gm, '')
-    .replace(/\bin \d+(\.\d+)? s\b/g, 'in N s')
-    .replace(/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/g, '<uuid>')
+  return (
+    text
+      .split(home)
+      .join('<home>')
+      .split(join(repository, 'apps'))
+      .join('<repository>/apps')
+      .replace(
+        new RegExp(`(/private)?(${temporary})/(vecdo|fakehome-cc88|fakehome|probe-home|probe-bin)-`, 'g'),
+        '<tmp>/$3-',
+      )
+      .replace(/\b(vecdo|fakehome-cc88|fakehome|probe-home|probe-bin)-[A-Za-z0-9]{6}\b/g, '$1-X')
+      .replace(/slowest \d+(\.\d+)? ?ms: .*$/gm, 'slowest N ms')
+      .replace(/\d+(\.\d+)? ?ms\b/g, 'N ms')
+      // Some probes add the time only to a slow line, which a busy computer makes slow at another line each run.
+      .replace(/\s+\(N ms\)$/gm, '')
+      .replace(/\bin \d+(\.\d+)? s\b/g, 'in N s')
+      .replace(/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/g, '<uuid>')
+  )
 }
