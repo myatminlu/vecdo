@@ -238,15 +238,18 @@ test('the skills and the MCP servers that every agent gets', async () => {
   expect((await vecdo('mcp')).output).toContain('No MCP servers yet.')
   const notes = fileURLToPath(new URL('../../engine/test/fakes/notes-mcp.mjs', import.meta.url))
   const added = await vecdo('mcp', 'add', 'notes', '--', process.execPath, notes, 'stdio')
-  // Like an agent, a program only starts in the data guard, which only exists on macOS for now.
+  // Like an agent, a program only starts in the data guard, which only exists on macOS and Windows 11 for now.
   const macOS = process.platform === 'darwin'
   if (macOS) {
     // Not trusted yet, so every tool asks.
     expect(added.output).toContain('notes  3 tools, all ask you first\n')
     expect(added.output).toContain('Agents get its tools from their next message on.')
     expect((await vecdo('mcp')).output).toMatch(/^notes {2}3 tools, all ask you first\n {2}\S*node .+\n$/)
+  } else if (process.platform === 'win32') {
+    // The Windows of GitHub has no guard: its MXC needs Windows 11.
+    expect(added.output).toContain('This Windows has no data guard')
   } else {
-    expect(added.output).toContain('can only run on macOS for now')
+    expect(added.output).toContain('can only run on macOS and Windows 11 for now')
   }
   const trusted = await vecdo('mcp', 'trust', 'notes')
   expect(trusted.output).toContain('Agents use the tools notes marks as only reading without asking.')

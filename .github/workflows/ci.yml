@@ -29,9 +29,11 @@ jobs:
           node-version-file: .node-version
           cache: pnpm
       - run: pnpm install --frozen-lockfile
-      # The helper of the engine on Windows (apps/engine/native/windows), which the tests there use.
+      # The helper of the engine on Windows, which the tests there use. Built in its folder, whose .cargo/config.toml
+      # keeps the telemetry of MXC off.
       - if: runner.os == 'Windows'
+        working-directory: apps/engine/native/windows
         run: |
-          cargo test --release --locked --manifest-path apps/engine/native/windows/Cargo.toml
-          cargo build --release --locked --manifest-path apps/engine/native/windows/Cargo.toml
+          cargo test --release --locked
+          cargo build --release --locked
       - run: pnpm check

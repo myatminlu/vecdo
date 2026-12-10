@@ -1,0 +1,4 @@
+# The SDK of MXC sends usage events to Microsoft from a release build on Windows, unless this is empty: then its events
+# stay on this computer. Vecdo sends nothing anywhere.
+[env]
+MXC_TELEMETRY_COMPONENT_PATH = ""

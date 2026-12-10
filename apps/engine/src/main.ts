@@ -9,10 +9,13 @@ import { CodexAdapter } from './adapters/codex.ts'
 import { echoAdapter } from './adapters/echo.ts'
 import { dataDir } from './data-dir.ts'
 import { startEngine } from './engine.ts'
-import { hostGuard } from './guard.ts'
+import { hostGuard, windowsGuard, windowsHasGuard } from './guard.ts'
 import { hostService } from './service.ts'
+import { windowsHelper } from './windows-helper.ts'
 
-const guard = hostGuard()
+// On Windows the guard is there when the helper finds that this Windows has it.
+const helper = windowsHelper()
+const guard = hostGuard(helper && (await windowsHasGuard(helper)) ? windowsGuard(helper, join(dataDir, 'guard')) : null)
 const adapters = {
   claude: new ClaudeAdapter({ guard, historyDir: join(dataDir, 'history'), linkDir: join(dataDir, 'links') }),
   codex: new CodexAdapter({ guard }),

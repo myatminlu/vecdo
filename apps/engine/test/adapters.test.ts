@@ -261,7 +261,11 @@ test('agents do not see variables that would change the account, only the key fo
   onTestFinished(() => void vi.unstubAllEnvs())
   const { account, say } = await setup()
   const names = JSON.parse((await say(await account('claude', 'one'), 'environment')).text)
-  expect(names.sort()).toEqual(['CLAUDE_CODE_DISABLE_AUTO_MEMORY', 'CLAUDE_CONFIG_DIR', 'VECDO_HUB_TOKEN'])
+  // On Windows also its PowerShell tool, since Git Bash does not run in the guard there.
+  const windows = process.platform === 'win32' ? ['CLAUDE_CODE_USE_POWERSHELL_TOOL'] : []
+  expect(names.sort()).toEqual(
+    ['CLAUDE_CODE_DISABLE_AUTO_MEMORY', 'CLAUDE_CONFIG_DIR', ...windows, 'VECDO_HUB_TOKEN'].sort(),
+  )
 })
 
 test('the guard opens the workspace, the commits of the project, the notes of the task and the account, nothing else', async () => {

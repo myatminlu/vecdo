@@ -1,6 +1,9 @@
-import { existsSync, readdirSync, realpathSync, statSync } from 'node:fs'
+import { execFile } from 'node:child_process'
+import { randomUUID } from 'node:crypto'
+import { existsSync, mkdirSync, readdirSync, realpathSync, statSync, writeFileSync } from 'node:fs'
 import { homedir, tmpdir } from 'node:os'
-import { dirname, join } from 'node:path'
+import { dirname, join, sep } from 'node:path'
+import { isInside, realPath } from './platform.ts'
 
 /**
  * Wraps a command so that it cannot destroy files outside the `writable` folders, nor change or make anything in the
@@ -132,15 +135,94 @@ function filter(path: string): string {
   return `(regex ${JSON.stringify(`^${pattern}`)})`
 }
 
+/** Places in the home folder of Windows from where a new file would start programs later, like AUTORUN. */
+const WINDOWS_AUTORUN = [
+  '.ssh',
+  '.gitconfig',
+  '.config/git',
+  '.npmrc',
+  'Documents/PowerShell',
+  'Documents/WindowsPowerShell',
+  'AppData/Roaming/Microsoft/Windows/Start Menu/Programs/Startup',
+]
+
+/** Caches that tools of Windows make again, below the home folder but outside AppData. */
+const WINDOWS_CACHES = [
+  '.cargo/registry',
+  '.cargo/git',
+  '.nuget/packages',
+  'go/pkg',
+  '.gradle/caches',
+  '.m2/repository',
+]
+
+/**
+ * Windows 11 24H2 and later, with vecdo-windows.exe and Microsoft Execution Containers (apps/engine/native/windows), as
+ * the owner chose on 2026-12-10: every local drive can be read, only the writable folders and caches can be changed, and
+ * the settings and hooks of git and the places that start programs stay closed, also in the writable folders. Unlike on
+ * macOS, new files cannot be made anywhere else. The policy goes to the helper in a file of `folder`, which it removes.
+ */
+export function windowsGuard(helper: string, folder: string): Guard {
+  return (command, writable, more = []) => {
+    const home = homedir()
+    // What is there of them, by their long names, like C:\Users\runneradmin and not C:\Users\RUNNER~1, as programs name
+    // them. MXC knows no patterns, so a path with *, like ~\.claude.json* of the default login of Claude Code, opens the
+    // files that are there.
+    const open = [...writable, tmpdir(), ...WINDOWS_CACHES.map((cache) => join(home, cache))]
+      .flatMap(expanded)
+      .map(realPath)
+    const closed = [...WINDOWS_AUTORUN.map((path) => join(home, path)), ...writable.flatMap(gitSettings), ...more]
+      .flatMap(expanded)
+      .map(realPath)
+      // Only what lies in an open folder: the rest of every drive can only be read anyway.
+      .filter((path) => open.some((parent) => isInside(parent, path)))
+    mkdirSync(folder, { recursive: true, mode: 0o700 })
+    const file = join(folder, `${randomUUID()}.json`)
+    writeFileSync(file, JSON.stringify({ writable: open, closed }), { mode: 0o600 })
+    return [helper, 'run', '--guard', file, '--', ...command]
+  }
+}
+
+/** A path with `*` in its names as the paths that are there, like the files of all worktrees, one level at a time. */
+function expanded(path: string): string[] {
+  const [root = '', ...names] = path.split(/[\\/]/)
+  let found = [`${root}${sep}`]
+  for (const name of names) {
+    if (!name.includes('*')) {
+      found = found.map((parent) => join(parent, name))
+      continue
+    }
+    const pattern = new RegExp(`^${name.split('*').map(literally).join('.*')}$`)
+    found = found.flatMap((parent) =>
+      (existsSync(parent) ? readdirSync(parent) : [])
+        .filter((entry) => pattern.test(entry))
+        .map((entry) => join(parent, entry)),
+    )
+  }
+  return found.filter((place) => existsSync(place))
+}
+
+const literally = (part: string) => part.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+
+/** Whether this Windows has the guard, which vecdo-windows.exe tries with a program in a container. */
+export function windowsHasGuard(helper: string): Promise<boolean> {
+  return new Promise((resolve) =>
+    execFile(helper, ['guard-check'], { timeout: 60_000, windowsHide: true }, (error) => resolve(error === null)),
+  )
+}
+
 /**
  * The guard for this computer. Outside of it an agent can do all that the user can, so only a project that the user gave
- * Full access runs without it.
+ * Full access runs without it. On Windows `windows` is the guard when that Windows has one.
  */
-export function hostGuard(): Guard {
+export function hostGuard(windows: Guard | null = null): Guard {
   if (process.platform === 'darwin') return macGuard
+  if (windows) return windows
   return () => {
     throw new Error(
-      'Agents and the programs of MCP servers can only run on macOS for now, because the data guard needs it',
+      process.platform === 'win32'
+        ? 'This Windows has no data guard, which Windows 11 24H2 with the update of October 2026 has. Agents run here only in a project with Full access.'
+        : 'Agents and the programs of MCP servers can only run on macOS and Windows 11 for now, because the data guard needs it',
     )
   }
 }
