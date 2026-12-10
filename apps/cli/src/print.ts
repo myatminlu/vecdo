@@ -539,9 +539,24 @@ export const lastLines = (output: string, count: number) =>
 
 export const VERBS = { command: 'Run', read: 'Read', edit: 'Edit', search: 'Search', web: 'Open', other: 'Use' }
 
+/**
+ * A secret that the agent kept, without its value, as the owner decided on 2026-12-10: its name, its note, and how the
+ * user shows or copies it in the terminal, with the name of the task when it is known.
+ */
+export function secretWords(
+  { name, note }: { name: string; note: string },
+  task = '<task>',
+): { line: string; how: string } {
+  return {
+    line: `🔑 ${name} (hidden)${note ? ` · ${note}` : ''}`,
+    how: `vecdo secret reveal ${task} ${name} · vecdo secret copy ${task} ${name}`,
+  }
+}
+
 /** Shows what an agent does, as it happens. */
 export class Transcript {
   readonly #accounts: Map<string, Account>
+  readonly #task: string | undefined
   #midLine = false
   /** What the agent says now, how much of it is shown, and whether its status is shown already. */
   #said = ''
@@ -550,8 +565,10 @@ export class Transcript {
   #cost = 0
   readonly #titles = new Map<string, string>()
 
-  constructor(accounts: Account[]) {
+  /** `task`: its name, for the commands it names, like how a secret is shown. */
+  constructor(accounts: Account[], task?: string) {
     this.#accounts = new Map(accounts.map((account) => [account.id, account]))
+    this.#task = task
   }
 
   show({ event }: ChatEvent): void {
@@ -597,6 +614,11 @@ export class Transcript {
       case 'notice':
         this.#line(forUser(event) ? forUserWords(event, warn) : dim(event.text))
         break
+      case 'secret.saved': {
+        const { line, how } = secretWords(event, this.#task)
+        this.#line(`  ${line}\n  ${dim(how)}`)
+        break
+      }
       case 'jobs':
         if (event.waiting && event.jobs.length > 0) this.#line(dim(waitingFor(event.jobs)))
         break
@@ -708,7 +730,7 @@ export async function follow(
   accounts: Account[],
   taskName: string,
 ): Promise<boolean> {
-  const transcript = new Transcript(accounts)
+  const transcript = new Transcript(accounts, taskName)
   // What is printed for a person is seen, like a chat in the app, and the engine keeps that for every app.
   const reading = process.stdout.isTTY ? new Reading(client) : null
   reading?.open(chatId)
