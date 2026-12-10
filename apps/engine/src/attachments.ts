@@ -84,7 +84,7 @@ export class Attachments {
         throw new RequestError(how === 'missing' ? 'not_found' : 'invalid', NOT_KEPT[how](path, most))
       // What was copied counts, and only a file itself: the file of the agent may have become another one meanwhile.
       const kept = lstatSync(copy, { throwIfNoEntry: false })
-      if (!kept?.isFile()) throw new RequestError('invalid', NOT_KEPT.failed(path))
+      if (!kept?.isFile()) throw new RequestError('invalid', NOT_KEPT.failed(path, most))
       if (kept.size > most) throw new RequestError('invalid', NOT_KEPT.large(path, most))
       return { id, name, mediaType, size: kept.size, path: copy }
     } catch (error) {
