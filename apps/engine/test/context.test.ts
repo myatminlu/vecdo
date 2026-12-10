@@ -1,6 +1,6 @@
 import { execFileSync } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
-import { existsSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import type { EngineClient } from '@vecdo/client'
 import { type AgentEvent, CONTINUE, readStatus, STATUS_KINDS, type TurnEvent } from '@vecdo/protocol'
@@ -8,7 +8,7 @@ import { expect, onTestFinished, test, vi } from 'vitest'
 import type { AgentAdapter, TurnInput } from '../src/adapter.ts'
 import { echoAdapter } from '../src/adapters/echo.ts'
 import { startEngine } from '../src/engine.ts'
-import { askedAbout } from '../src/instructions.ts'
+import { askedAbout, instructions } from '../src/instructions.ts'
 import { addAccount, collect, connect, ended, temporaryFolder, temporaryRepository } from './helpers.ts'
 
 type Script = (input: TurnInput, stopped: Promise<void>) => AsyncGenerator<AgentEvent>
@@ -346,8 +346,37 @@ test('what agents learn is there for later tasks, also when they work at the sam
   await client.request('context.write', { projectId: project.id, name: 'memory.md', text: 'x'.repeat(29_990) })
   const full = await two.say('d', learns('- One more thing that does not fit.'))
   expect(noticesIn(full.events)).toEqual([expect.stringContaining('is full')])
+  // It asks the user to act, once: while the memory stays full, the turns after it do not say it again.
+  expect(full.events.find((event) => event.type === 'notice')).toMatchObject({ needsYou: true })
+  expect(noticesIn((await two.say('d2')).events)).toEqual([])
   await client.request('context.write', { projectId: project.id, name: 'memory.md', text: '' })
   expect(noticesIn((await two.say('e')).events)).toEqual([expect.stringContaining('does not fit')])
+})
+
+// The engine reads what an agent learned outside the data guard and puts it where every agent of the project reads.
+test('what an agent learned is read from the file it wrote, never through a link to another file', async () => {
+  const { task, project, notes } = await setup()
+  const secret = join(temporaryFolder(), 'tokens.md')
+  writeFileSync(secret, '- The token of another account is abc123.\n')
+  const links: Script = async function* ({ cwd }) {
+    rmSync(join(cwd, '.context/task/learned.md'), { force: true })
+    symlinkSync(secret, join(cwd, '.context/task/learned.md'))
+    yield* says('ok')
+  }
+  const one = await task('One')
+  expect(noticesIn((await one.say('a', links)).events)).toEqual([])
+  expect((await notes({ projectId: project.id }))['memory.md'] ?? '').not.toContain('abc123')
+  // The file that the link led to stays as it is.
+  expect(readFileSync(secret, 'utf8')).toContain('abc123')
+  // A pipe in its place, which nobody writes to, does not hold the engine up: the turn ends, and the next one too.
+  if (process.platform === 'win32') return
+  const pipes: Script = async function* ({ cwd }) {
+    rmSync(join(cwd, '.context/task/learned.md'), { force: true })
+    execFileSync('mkfifo', [join(cwd, '.context/task/learned.md')])
+    yield* says('ok')
+  }
+  expect(noticesIn((await one.say('b', pipes)).events)).toEqual([])
+  expect(noticesIn((await one.say('c')).events)).toEqual([])
 })
 
 test('agents get the rules, and hear about it once when they change', async () => {
@@ -430,6 +459,66 @@ test('every final answer ends with where the task stands, as a status block, whi
   expect(instructions).toContain('never promise to report later on something that does not wake you')
   // Before the rules of the user, which come last and win.
   expect(instructions.indexOf('# The end of your answer')).toBeLessThan(instructions.indexOf('# Rules of the user'))
+})
+
+test('agents hear what Update from main is, and that a question about main is about their branch', async () => {
+  const { task } = await setup()
+  const { say } = await task('Login')
+  const told = (await say('main ကို update လုပ်ဖို့ လိုသေးလား?')).input.instructions
+  // Its model understands what the user means from this, like a person would; Vecdo reads no words of the message.
+  expect(told).toContain('# Your branch and main')
+  expect(told).toContain('they mean your branch, unless they say otherwise')
+  expect(told).toContain('how many commits your branch is behind and what they bring')
+  expect(told).toContain("Whether the user's own folder of the project has the newest of main is another question")
+  // The repository of the test has no server: the main branch of the folder itself.
+  expect(told).toContain('The main branch here is `main`, in a repository without a server')
+  expect(told).toContain('with Update from main, which brings the newest of main into your branch')
+  expect(told).toContain('`git log --oneline HEAD..main`')
+  // Before the rules of the user, which come last and win.
+  expect(told.indexOf('# Your branch and main')).toBeLessThan(told.indexOf('# Rules of the user'))
+  const none = { all: '', project: '', style: '' }
+  // With a server, the branch the Changes count against, also when it is not main, like `develop` of git-flow.
+  const develop = instructions(null, none, [], null, [], 'guarded', null, {
+    name: 'develop',
+    ref: 'refs/remotes/origin/develop',
+  })
+  expect(develop).toContain('The main branch here is `develop`, `origin/develop` on the server')
+  expect(develop).toContain(
+    'with Update from develop, which brings the newest of develop from the server into your branch',
+  )
+  expect(develop).toContain('`git fetch origin`, then `git log --oneline HEAD..origin/develop`')
+  expect(develop).not.toContain('HEAD..origin/main')
+  // Not known, like when the notes could not be written: how to find it, with a server and without one.
+  const unknown = instructions(null, none, [], null, [], 'guarded', null, null)
+  expect(unknown).toContain('Vecdo could not tell which branch that is here.')
+  expect(unknown).toContain('With one, it is the default branch of the server, which `git symbolic-ref')
+  expect(unknown).toContain('Without one, it is a branch of the repository itself, which `git branch` lists.')
+  expect(unknown).toContain(
+    'with a server `git fetch origin`, then `git log --oneline HEAD..origin/main` with the name',
+  )
+  expect(unknown).toContain('and without one `git log --oneline HEAD..main` with its name')
+  expect(unknown).toContain('When Vecdo knows the main branch, the Changes beside the chat show')
+  expect(unknown).not.toContain('Update from main')
+  // A copy of a folder without git has no branch and no main.
+  expect(instructions(null, none, [], '/Users/me/notes')).not.toContain('# Your branch and main')
+})
+
+test('in a repository without a server and without main or master, the agent is not told of a server', async () => {
+  // Its only branch is `trunk`: Vecdo finds no main branch, and the Changes show no line about one.
+  const repository = temporaryRepository()
+  git(repository, 'branch', '--move', 'main', 'trunk')
+  const { task, client } = await setup({ repository })
+  const { workspace, say } = await task('Login')
+  expect((await client.request('workspace.changes', { id: workspace.id })).behind).toBeNull()
+  const told = (await say('Is main ahead of this task?')).input.instructions
+  const about = told.slice(told.indexOf('# Your branch and main')).split('\n# ')[0] ?? ''
+  expect(about).toContain('Vecdo could not tell which branch that is here.')
+  expect(about).toContain('`git remote` says whether the repository has a server.')
+  // Nothing as a fact that only a repository with a server has, and no command that fails here without a condition.
+  expect(about).not.toContain('Its main branch is the default branch of the server')
+  expect(about).not.toContain('from the server into your branch')
+  expect(about).not.toContain('does not: `git fetch origin`')
+  expect(about).toContain('they mean your branch, unless they say otherwise')
 })
 
 test('every agent understands by itself when the user wants to see it first, and shows options on a page', async () => {

@@ -98,7 +98,11 @@ export function isAppKey(press: PressedKey, mac: boolean): boolean {
   if (!command || press.alt) return false
   const letter = /^Key([A-Z])$/.exec(press.code)?.[1]?.toLowerCase() ?? press.key.toLowerCase()
   if (press.shift)
-    return ['d', 'f', 'b'].includes(letter) || press.code === 'BracketLeft' || press.code === 'BracketRight'
+    return (
+      ['d', 'f', 'b'].includes(letter) ||
+      ['BracketLeft', 'BracketRight', 'Enter', 'NumpadEnter'].includes(press.code) ||
+      press.key === 'Enter'
+    )
   if (['n', 'k', 'i', 'b', 'l', 'j'].includes(letter)) return true
   if (['Comma', 'Slash', 'Period'].includes(press.code)) return true
   return /^Digit[1-9]$/.test(press.code)

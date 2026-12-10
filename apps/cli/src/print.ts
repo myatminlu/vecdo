@@ -17,7 +17,10 @@ import {
   type FoundChat,
   type FoundProject,
   findStatus,
+  forUser,
   goesOnAt,
+  LEFT_TITLE,
+  type LeftToYou,
   type LimitWindow,
   LOW_LEFT,
   type LocalCi,
@@ -25,6 +28,7 @@ import {
   type McpLogin,
   type McpServer,
   nextDue,
+  OLD_LEFT,
   type Project,
   type ProjectBranch,
   type ProjectChecks,
@@ -47,6 +51,19 @@ import { taskName } from './tasks.ts'
 export const dim = (text: string) => styleText('dim', text)
 export const bold = (text: string) => styleText('bold', text)
 const warn = (text: string) => styleText('yellow', text)
+
+/**
+ * What only the user can decide or do, in full and never folded, like in the app: its first line with "!" in the colour
+ * of what waits, which `paint` gives. A note that asks the user to act has its words under the title.
+ */
+export function forUserWords(
+  notice: { text: string; left?: LeftToYou | undefined },
+  paint: (text: string) => string,
+): string {
+  const [first = '', ...rest] = notice.text.split('\n')
+  if (!notice.left && !notice.text.startsWith(OLD_LEFT)) return `${paint(`! ${LEFT_TITLE}`)}\n${notice.text}`
+  return [paint(`! ${first}`), ...rest].join('\n')
+}
 
 const PERIODS: Record<LimitWindow['period'], string> = {
   session: 'now',
@@ -587,7 +604,7 @@ export class Transcript {
         this.#line(dim(`Answer: ${event.answer}\n`))
         break
       case 'notice':
-        this.#line(dim(event.text))
+        this.#line(forUser(event) ? forUserWords(event, warn) : dim(event.text))
         break
       case 'jobs':
         if (event.waiting && event.jobs.length > 0) this.#line(dim(waitingFor(event.jobs)))

@@ -1,4 +1,5 @@
 import { z } from 'zod'
+import { LeftOption, LeftToYou } from './left.ts'
 import { TIME_OF_DAY } from './schedule.ts'
 
 export const APP = { name: 'Vecdo', id: 'vecdo' } as const
@@ -160,8 +161,16 @@ export const AgentEvent = z.discriminatedUnion('type', [
   // What the CLI used since the last event of this kind: its tokens, and what that would cost at API prices as the CLI
   // estimates it, `null` when it does not say. Kept for the usage, never shown in the chat.
   z.object({ type: z.literal('usage'), tokens: Tokens, usd: z.number().min(0).nullable() }),
-  // Something the user should know, while the work goes on.
-  z.object({ type: z.literal('notice'), text: z.string() }),
+  // Something the user should know, while the work goes on. What only they can decide or do is shown open, in the
+  // colour of what waits for them: `left`, what the Decider leaves to them, with everything they need to decide, or
+  // `needsYou`, a note that asks them to act, like a task that waits for them. `text` says all of it in words.
+  z.object({
+    type: z.literal('notice'),
+    text: z.string(),
+    // A `left` or `needsYou` that a client cannot read leaves the notice as words, which it always is too.
+    left: LeftToYou.optional().catch(undefined),
+    needsYou: z.literal(true).optional().catch(undefined),
+  }),
   // A page that an agent shows the user, like a plan or a report, kept in the notes of the project (`artifact.read`).
   z.object({ type: z.literal('artifact'), name: ArtifactName, title: z.string(), kind: ArtifactKind }),
   // How full the context window of the model is now. `windowTokens` is `null` when the CLI does not say its size.
@@ -954,6 +963,10 @@ export const DeciderItem = z.object({
   /** What the user answered to it, and whether that is the same. `null` when they did not answer it. */
   user: z.string().nullable(),
   agreed: z.boolean().nullable(),
+  /** The choices the user has, with what each means. Older engines do not say them. */
+  options: z.array(LeftOption).optional(),
+  /** The point of the agent's status that it is, which Reply answers. Older engines do not say it. */
+  point: z.string().nullable().optional(),
 })
 export type DeciderItem = z.infer<typeof DeciderItem>
 
@@ -1238,8 +1251,18 @@ export const BranchSyncResult = BranchList.extend({
 })
 export type BranchSyncResult = z.infer<typeof BranchSyncResult>
 
-/** How far the main branch has gone on without a folder of a task: commits of it that the task does not have yet. */
-export const Behind = z.object({ branch: z.string(), commits: z.int().nonnegative() })
+/**
+ * How far the main branch has gone on without a folder of a task: commits of it that the task does not have yet. `titles`:
+ * what came to main meanwhile, the newest first and at most 10, one for each commit along main, a merge of a pull request
+ * by the title of the pull request; `more` of them are not listed. A merge of what the task has already, like its own
+ * pull request, is in neither. Both are missing from engines of before.
+ */
+export const Behind = z.object({
+  branch: z.string(),
+  commits: z.int().nonnegative(),
+  titles: z.array(z.string()).optional(),
+  more: z.int().nonnegative().optional(),
+})
 export type Behind = z.infer<typeof Behind>
 
 /**
@@ -2424,6 +2447,12 @@ export const methods = {
    */
   'terminal.close': { params: z.object({ id: Id }), result: z.object({}) },
   /**
+   * What runs in a terminal now, before the user closes it with other tabs: the name of the program in front of its
+   * shell, like `node` for `pnpm dev` or `vim`. `null` while the shell waits for a command, for a terminal that is not
+   * open, and on Windows, whose terminals do not say. Older engines do not know it.
+   */
+  'terminal.running': { params: z.object({ id: Id }), result: z.object({ command: z.string().nullable() }) },
+  /**
    * Puts what a task of a folder without git has changed into the folder: only the files it changed. A file that was
    * changed in the folder too is a conflict, and nothing is written while one is open: `keep` says for each which version
    * stays. The folder is kept in Vecdo's history before, and putting the same in again changes nothing.
@@ -2782,5 +2811,6 @@ export class RequestError extends Error {
   }
 }
 
+export * from './left.ts'
 export * from './schedule.ts'
 export * from './status.ts'

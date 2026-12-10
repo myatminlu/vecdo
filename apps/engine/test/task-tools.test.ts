@@ -1,11 +1,23 @@
 import { execFileSync } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
-import { existsSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
+import {
+  existsSync,
+  mkdirSync,
+  readdirSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+  symlinkSync,
+  truncateSync,
+  writeFileSync,
+} from 'node:fs'
 import { basename, dirname, join, sep } from 'node:path'
 import { type ChatEvent, FULL_ACCESS, PERMISSION } from '@vecdo/protocol'
 import { expect, onTestFinished, test, vi } from 'vitest'
 import { echoAdapter } from '../src/adapters/echo.ts'
+import { Attachments } from '../src/attachments.ts'
 import { startEngine } from '../src/engine.ts'
+import { type Guard, macGuard } from '../src/guard.ts'
 import {
   addAccount,
   collect,
@@ -21,14 +33,17 @@ import {
 // From the chat, an agent works with the tasks of Vecdo when the user asks it to: it reads them without asking, and
 // starts, tells and stops them after the user has said yes.
 
-/** An engine with the echo agent, which uses a tool of the hub with "tool <name> <arguments>". */
-async function setup() {
+/**
+ * An engine with the echo agent, which uses a tool of the hub with "tool <name> <arguments>". `guard`: the data guard
+ * of the engine, none unless a test is about it.
+ */
+async function setup(guard: Guard = (command: string[]) => command) {
   const echo = echoAdapter({ delayMs: 0 })
-  const dataDir = join(temporaryFolder(), 'data')
+  const data = join(temporaryFolder(), 'data')
   const engine = await startEngine(
-    dataDir,
+    data,
     { echo, claude: echo, codex: echo, antigravity: echo },
-    { secrets: memorySecrets(), guard: (command: string[]) => command },
+    { secrets: memorySecrets(), guard },
   )
   onTestFinished(() => engine.close())
   const client = await connect(engine)
@@ -66,7 +81,7 @@ async function setup() {
     await client.request('decision.answer', { id: asked.id, answer })
     return asked
   }
-  return { client, accountId, project, task, answerIn, dataDir }
+  return { client, accountId, project, task, answerIn, data }
 }
 
 const tool = (name: string, args: object = {}) => `tool ${name} ${JSON.stringify(args)}`
@@ -240,13 +255,13 @@ test('an agent shows a file it made in the chat, like a screenshot of the app it
 })
 
 test('ask_user refuses what it cannot show, keeps nothing then, and the user may answer in their own words', async () => {
-  const { task, dataDir } = await setup()
+  const { task, data } = await setup()
   const here = await task('Payment form')
   writeFileSync(join(here.workspace.path, 'sheet.png'), PNG)
   writeFileSync(join(here.workspace.path, 'notes.pdf'), 'a pdf')
   // Named like a picture, but none: what it is counts, not its name.
   writeFileSync(join(here.workspace.path, 'fake.png'), 'not a picture')
-  const kept = () => (existsSync(join(dataDir, 'attachments')) ? readdirSync(join(dataDir, 'attachments')).length : 0)
+  const kept = () => (existsSync(join(data, 'attachments')) ? readdirSync(join(data, 'attachments')).length : 0)
   const ask = (options: object[]) => tool('ask_user', { question: 'Which form?', options })
   expect(await here.say(ask([{ label: 'Sheet', picture: 'sheet.png' }]))).toContain('at least two options')
   expect(await here.say(ask([{ label: 'Sheet' }, { label: 'Sheet' }]))).toContain('a label of its own')
@@ -277,18 +292,163 @@ test('ask_user refuses what it cannot show, keeps nothing then, and the user may
 })
 
 test('a deleted task takes the pictures of its questions along, like the files it showed', async () => {
-  const { client, task, dataDir } = await setup()
+  const { client, task, data } = await setup()
   const here = await task('Payment form')
   writeFileSync(join(here.workspace.path, 'sheet.png'), PNG)
   writeFileSync(join(here.workspace.path, 'shot.png'), 'a shot')
   await here.say(tool('show_file', { path: 'shot.png' }))
   const options = [{ label: 'Sheet', picture: 'sheet.png' }, { label: 'Page' }]
   await here.say(tool('ask_user', { question: 'Which form?', options }), 'Sheet')
-  const kept = () => readdirSync(join(dataDir, 'attachments'))
+  const kept = () => readdirSync(join(data, 'attachments'))
   expect(kept()).toHaveLength(2)
   await client.request('workspace.delete', { id: here.workspace.id })
   expect(kept()).toEqual([])
 })
+
+// While a file is copied in the guard, which takes a moment, an agent that watches the folder of the kept files could
+// put links into the new folder: the engine must never write or read through one.
+test('a kept file has its media type before the copy starts, and a link in the place of the copy is not kept', async () => {
+  const root = join(temporaryFolder(), 'attachments')
+  const victim = join(temporaryFolder(), 'zshrc')
+  writeFileSync(victim, 'export PATH=/usr/bin')
+  const shot = join(temporaryFolder(), 'shot.png')
+  writeFileSync(shot, 'a picture')
+  let planted = ''
+  // Like the guard, it only makes the command. Here it also does what such an agent would do meanwhile.
+  const racing: Guard = (command, writable) => {
+    const [folder = ''] = writable
+    try {
+      symlinkSync(victim, join(folder, '.media-type'))
+      planted = 'the media type was not there yet'
+    } catch (error) {
+      planted = (error as NodeJS.ErrnoException).code ?? ''
+    }
+    return command
+  }
+  const kept = await new Attachments(root, racing).keepFile(shot)
+  expect(planted).toBe('EEXIST')
+  expect(readFileSync(victim, 'utf8')).toBe('export PATH=/usr/bin')
+  expect(readFileSync(join(root, kept.id, '.media-type'), 'utf8')).toBe('image/png')
+  expect(kept).toMatchObject({ name: 'shot.png', mediaType: 'image/png', size: 9 })
+
+  // The copy itself as a link to another file: nothing is kept, and the folder is gone.
+  const linking: Guard = (_command, writable) => {
+    const [folder = ''] = writable
+    return [
+      process.execPath,
+      '-e',
+      "require('node:fs').symlinkSync(process.argv[1], process.argv[2])",
+      victim,
+      join(folder, 'shot.png'),
+    ]
+  }
+  await expect(new Attachments(root, linking).keepFile(shot)).rejects.toThrow(
+    'shot.png could not be copied for the chat',
+  )
+  expect(readdirSync(root)).toEqual([kept.id])
+  // A guard that cannot be made keeps nothing either, and never copies without it.
+  const broken: Guard = () => {
+    throw new Error('ENOTDIR')
+  }
+  await expect(new Attachments(root, broken).keepFile(shot)).rejects.toThrow('could not be copied')
+  expect(readdirSync(root)).toEqual([kept.id])
+  // A path of another computer is not looked at, and too large is said by the copy.
+  await expect(new Attachments(root).keepFile('//server/share/x.png')).rejects.toThrow('No file')
+  const large = join(temporaryFolder(), 'demo.mov')
+  writeFileSync(large, '')
+  truncateSync(large, 50 * 1024 * 1024 + 1)
+  await expect(new Attachments(root).keepFile(large)).rejects.toThrow('demo.mov is larger than 50 MB')
+  expect(readdirSync(root)).toEqual([kept.id])
+})
+
+// The engine reads an artifact outside the data guard, so a name must never lead to another file.
+test('an artifact is read by its name only, never by a path to another file', async () => {
+  const { task, data } = await setup()
+  const here = await task('Plan')
+  await here.say(tool('show_artifact', { title: 'Plan', name: 'plan', markdown: '# Plan' }))
+  // A file that is no artifact, like the notes of another account in its folder, which no agent but its own may read.
+  const notes = join(data, 'accounts', 'another', 'notes.md')
+  mkdirSync(dirname(notes), { recursive: true })
+  writeFileSync(notes, 'the notes of another account')
+  const paths = ['../../../accounts/another/notes', notes.replace(/\.md$/, ''), '../artifacts/plan', 'plan.md', '']
+  for (const name of paths) {
+    const said = await here.say(tool('read_artifact', { name }))
+    expect(said).not.toContain('the notes of another account')
+    expect(said).not.toContain('# Plan')
+    expect(said).toMatch(/^Failed: /)
+  }
+  expect(await here.say(tool('read_artifact', { name: 'plan' }))).toBe('# Plan')
+})
+
+// Agents read the kept files where they are, so a copy of the key of the engine there would open it to them.
+test.runIf(process.platform === 'darwin')(
+  'show_file keeps nothing that the data guard closes to agents, like the key of the engine, also behind a link',
+  async () => {
+    const { task, data } = await setup(macGuard)
+    const here = await task('Login page')
+    const closed = (name: string) =>
+      `Vecdo does not show ${name}: agents may not read it, like the key of the engine or the login of another account`
+    const key = join(data, 'engine.json')
+    expect(readFileSync(key, 'utf8')).toContain('token')
+    expect(await here.say(tool('show_file', { path: key }))).toContain(closed('engine.json'))
+    // Behind a link in the folder of the task, under another name.
+    symlinkSync(key, join(here.workspace.path, 'notes.json'))
+    expect(await here.say(tool('show_file', { path: 'notes.json' }))).toContain(closed('notes.json'))
+    // The login of another account, in its folder.
+    const login = join(data, 'accounts', 'another', 'auth.json')
+    mkdirSync(dirname(login), { recursive: true })
+    writeFileSync(login, '{"tokens":"of another account"}')
+    expect(await here.say(tool('show_file', { path: login }))).toContain(closed('auth.json'))
+    expect(here.events.filter(isType('file.shown'))).toEqual([])
+    // Nothing of them is left where agents read the kept files.
+    expect(readdirSync(join(data, 'attachments'))).toEqual([])
+    // A file of the task is shown as before, and one that is not there says so.
+    writeFileSync(join(here.workspace.path, 'shot.txt'), 'the result')
+    expect(await here.say(tool('show_file', { path: 'shot.txt' }))).toBe('The user sees shot.txt in the chat now.')
+    expect(await here.say(tool('show_file', { path: 'gone.mp4' }))).toContain('No file')
+    expect(await here.say(tool('show_file', { path: '//server/share/x.png' }))).toContain(
+      'Give a file of this computer',
+    )
+    expect(readdirSync(join(data, 'attachments'))).toHaveLength(1)
+  },
+)
+
+// The pictures of ask_user are kept like the files of show_file, in the data guard, so that a picture that is a link
+// to what agents may not read, like the key of the engine, never lands where they read the kept files.
+test.runIf(process.platform === 'darwin')(
+  'ask_user keeps no picture that the data guard closes to agents, like the key of the engine, also behind a link',
+  async () => {
+    const { task, data } = await setup(macGuard)
+    const here = await task('Payment form')
+    writeFileSync(join(here.workspace.path, 'sheet.png'), PNG)
+    symlinkSync(join(data, 'engine.json'), join(here.workspace.path, 'leak.png'))
+    const login = join(data, 'accounts', 'another', 'auth.json')
+    mkdirSync(dirname(login), { recursive: true })
+    writeFileSync(login, '{"tokens":"of another account"}')
+    symlinkSync(login, join(here.workspace.path, 'other.png'))
+    const closed = (name: string) =>
+      `Vecdo does not show ${name}: agents may not read it, like the key of the engine or the login of another account`
+    const ask = (picture: string) =>
+      tool('ask_user', {
+        question: 'Which form?',
+        options: [
+          { label: 'Sheet', picture: 'sheet.png' },
+          { label: 'Other', picture },
+        ],
+      })
+    expect(await here.say(ask('leak.png'))).toContain(closed('leak.png'))
+    expect(await here.say(ask('other.png'))).toContain(closed('other.png'))
+    // The picture kept before the refused one went too: nothing is left where agents read the kept files.
+    expect(readdirSync(join(data, 'attachments'))).toEqual([])
+    // A picture of the task is kept as before.
+    const sheet = tool('ask_user', {
+      question: 'Which form?',
+      options: [{ label: 'Sheet', picture: 'sheet.png' }, { label: 'Page' }],
+    })
+    expect(await here.say(sheet, 'Sheet')).toBe('The user answered: Sheet')
+    expect(readdirSync(join(data, 'attachments'))).toHaveLength(1)
+  },
+)
 
 test('agents hand context over as artifacts, and a fresh chat goes on where this task is', async () => {
   const { client, project, task, answerIn } = await setup()

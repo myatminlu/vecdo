@@ -1,10 +1,11 @@
 import { spawn } from 'node:child_process'
 import { createHash, randomUUID } from 'node:crypto'
-import { closeSync, existsSync, openSync, readSync } from 'node:fs'
+import { closeSync, constants, existsSync, fstatSync, openSync, readSync } from 'node:fs'
 import { basename, dirname, isAbsolute, join, resolve } from 'node:path'
 import type { CallToolResult, Tool } from '@modelcontextprotocol/server'
 import {
   type Account,
+  type Attachment,
   type Chat,
   Effort,
   FAMILY_NAMES,
@@ -15,6 +16,7 @@ import {
   type Turn,
   type Workspace,
 } from '@vecdo/protocol'
+import { isElsewhere } from './as-agent.ts'
 import type { Attachments } from './attachments.ts'
 import type { Context } from './context.ts'
 import type { Decisions } from './decisions.ts'
@@ -642,7 +644,8 @@ export class TaskTools {
     const path = other
       ? other.path
       : (project.repositories.find((repository) => named(basename(repository))) ??
-        (isAbsolute(wanted) && existsSync(wanted) ? resolve(wanted) : null))
+        // Never a path of another computer: looking at it would sign the user in to that server.
+        (isAbsolute(wanted) && !isElsewhere(wanted) && existsSync(wanted) ? resolve(wanted) : null))
     if (!path) {
       const names = this.#store
         .listProjects()
@@ -720,6 +723,9 @@ export class TaskTools {
     if (paths.length === 0) throw new Refused('Give the whole paths of what should go to the Trash.')
     if (paths.length > MOST_IN_TRASH) throw new Refused(`At most ${MOST_IN_TRASH} at once.`)
     if (!why) throw new Refused('Say why they can go.')
+    // Before anything looks at them: a path of another computer would sign the user in to that server.
+    if (paths.some(isElsewhere))
+      throw new Refused('Nothing went to the Trash. Give files and folders of this computer.')
     const projects = this.#store.listProjects().flatMap(({ path, repositories }) => [path, ...repositories])
     const { home, move } = this.#trashCan
     const refused = paths
@@ -814,11 +820,13 @@ export class TaskTools {
   }
 
   /** A file of the agent, like a screenshot of the app it tested, in the chat, as a copy that the chat keeps. */
-  #showFile(caller: Caller, path: string, title: string): string {
+  async #showFile(caller: Caller, path: string, title: string): Promise<string> {
     if (!path) throw new Refused('Give the path of the file.')
+    // Before anything looks at it: a path of another computer would sign the user in to that server.
+    if (isElsewhere(path)) throw new Refused('Give a file of this computer.')
     const { path: folder } = this.#store.getWorkspace(this.#store.getChat(caller.turn.chatId).workspaceId)
     const from = resolve(folder, path)
-    const kept = this.#attachments.keepFile(from)
+    const kept = await this.#attachments.keepFile(from)
     const { path: _copy, ...file } = kept
     // Where the agent's file is, the original, for Show in Finder.
     this.#store.append(caller.turn, { type: 'file.shown', file, title: title.slice(0, 200) || null, from })
@@ -852,14 +860,19 @@ export class TaskTools {
       throw new Refused('Give each option a label of its own.')
     }
     const { path: folder } = this.#store.getWorkspace(this.#store.getChat(caller.turn.chatId).workspaceId)
-    // Copies that the chat keeps, like what show_file shows. A file that is no picture or cannot be kept refuses the
-    // whole question, and the copies made before it go.
+    // Copies that the chat keeps, made in the data guard like those of show_file, so that a picture that leads to what
+    // agents may not read is not kept. A file that is not there, too large, closed to agents, no picture or that could
+    // not be copied refuses the whole question, and the copies made before it go.
     const kept: string[] = []
-    const options = choices.map(({ label, description, picture }) => {
-      if (!picture) return { label, description }
+    const options: { label: string; description: string | null; picture?: Attachment & { from: string } }[] = []
+    for (const { label, description, picture } of choices) {
+      if (!picture) {
+        options.push({ label, description })
+        continue
+      }
       try {
         const from = resolve(folder, picture)
-        const { path: copy, ...file } = this.#attachments.keepFile(from)
+        const { path: copy, ...file } = await this.#attachments.keepFile(from)
         kept.push(file.id)
         // By what the copy is, not by its name.
         if (!isShownPicture(copy, file.mediaType)) {
@@ -867,12 +880,12 @@ export class TaskTools {
             `${file.name} of "${label}" is no picture that Vecdo shows: PNG, JPEG, GIF, WebP or SVG. Show other files with show_file.`,
           )
         }
-        return { label, description, picture: { ...file, from } }
+        options.push({ label, description, picture: { ...file, from } })
       } catch (error) {
         this.#attachments.forget(kept)
         throw error
       }
-    })
+    }
     const id = randomUUID()
     const answer = await this.#decisions.ask(
       caller.turn,
@@ -1032,12 +1045,17 @@ const SHOWN_PICTURES = new Set(['image/png', 'image/jpeg', 'image/gif', 'image/w
 export function isShownPicture(path: string, mediaType: string): boolean {
   if (!SHOWN_PICTURES.has(mediaType)) return false
   const head = Buffer.alloc(256)
-  const fd = openSync(path, 'r')
   let length = 0
+  let fd: number | null = null
   try {
+    // Only the copy itself, like readFileItself of as-agent.ts: never through a link, never waiting on a pipe.
+    fd = openSync(path, constants.O_RDONLY | (constants.O_NONBLOCK ?? 0) | (constants.O_NOFOLLOW ?? 0))
+    if (!fstatSync(fd).isFile()) return false
     length = readSync(fd, head, 0, head.length, 0)
+  } catch {
+    return false
   } finally {
-    closeSync(fd)
+    if (fd !== null) closeSync(fd)
   }
   const bytes = head.subarray(0, length)
   const starts = (at: number, text: string) => bytes.subarray(at, at + text.length).toString('latin1') === text

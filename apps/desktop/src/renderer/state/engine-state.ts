@@ -308,6 +308,20 @@ export class EngineState {
     this.client.request('terminal.close', { id }).catch(() => {})
   }
 
+  /**
+   * What runs in the terminal of a task now, like `node` for `pnpm dev`, before the user closes it with other tabs.
+   * `null` while its shell waits, without a terminal, and when the engine cannot say, like an older one.
+   */
+  async terminalRunning(workspaceId: string): Promise<string | null> {
+    const id = this.#terminals.get(workspaceId)
+    if (!id) return null
+    try {
+      return (await this.client.request('terminal.running', { id })).command
+    } catch {
+      return null
+    }
+  }
+
   /** Calls `listener` with what the terminal shows and the end of its shell, once it has been opened. */
   subscribeTerminal = (id: string, listener: (message: TerminalMessage) => void): (() => void) => {
     const listeners = this.#terminalListeners.get(id) ?? new Set()
