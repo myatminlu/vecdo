@@ -1,4 +1,4 @@
-import { type Attachment, DELIVER_TITLE, type Delivered } from '@vecdo/protocol'
+import { type Attachment, DELIVER_TITLE, type Delivered, deliveredLine } from '@vecdo/protocol'
 import { sizeOf } from '../composer/attachments.ts'
 import { lastName } from '../panel/files.ts'
 
@@ -27,6 +27,13 @@ const handedOvers = new WeakMap<object, HandedOver>()
 
 /** What the group is called: as the agent called it, else as Vecdo does. */
 export const titleOf = ({ title }: Pick<HandedOver, 'title'>) => title ?? DELIVER_TITLE
+
+/**
+ * What was handed over as Markdown, for Copy with ⌥: its title, and each thing as a point with its whole path or its
+ * address, like a copy of its rows gives them.
+ */
+export const markdownOfHandedOver = (handedOver: HandedOver): string =>
+  [`**${titleOf(handedOver)}**`, ...handedOver.items.map((item) => `- ${deliveredLine(item)}`)].join('\n')
 
 /** An address as a person reads it: without https:// and the slash at its end. */
 export const shortAddress = (url: string) => url.replace(/^https?:\/\//i, '').replace(/\/$/, '')

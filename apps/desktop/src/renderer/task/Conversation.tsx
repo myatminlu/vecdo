@@ -63,7 +63,7 @@ import {
   statusIn,
 } from './copying.ts'
 import { DeliveredList } from './Delivered.tsx'
-import type { HandedOver } from './delivered.ts'
+import { type HandedOver, markdownOfHandedOver } from './delivered.ts'
 import type { FamilyLine } from './family.ts'
 import { LeftCard } from './LeftCard.tsx'
 import { type Kept, keptOf, useKept } from './left-answers.ts'
@@ -272,16 +272,18 @@ export function Conversation({
                 </div>
               )
             case 'delivered':
-              // After an answer without a status, what it handed over is a card of its own.
+              // After an answer without a status, what it handed over is a card of its own, and still part of what the
+              // agent said, for Copy at the end of the turn.
               return (
-                <DeliveredList
-                  key={block.key}
-                  handedOver={block.handedOver}
-                  read={readAttachment}
-                  locator={locator}
-                  onArtifact={onArtifact}
-                  onShowFolder={onShowFolder}
-                />
+                <div key={block.key} data-said={block.key}>
+                  <DeliveredList
+                    handedOver={block.handedOver}
+                    read={readAttachment}
+                    locator={locator}
+                    onArtifact={onArtifact}
+                    onShowFolder={onShowFolder}
+                  />
+                </div>
               )
             case 'activity': {
               const line = activityLine(block, (id: string) => nameOf(id).name)
@@ -623,9 +625,9 @@ const CHIP_PLACES: ChipPlaces = {
 
 /**
  * What the agent said in a turn: the keys and Markdown of its text blocks, with the card of an answer whose status
- * leaves things to the user.
+ * leaves things to the user, and what an answer handed over, also when that is a card of its own, without words.
  */
-type Said = { key: string; text: string; card: TextCard | null }[]
+type Said = { key: string; text: string; card: TextCard | null; handedOver: HandedOver | null }[]
 
 /** The card of an answer that leaves things to the user, see `Report`. */
 type TextCard = NonNullable<Extract<Block, { type: 'text' }>['card']>
@@ -635,8 +637,11 @@ function saidByEnd(blocks: Block[]): Map<string, Said> {
   const ends = new Map<string, Said>()
   let said: Said = []
   for (const block of blocks) {
-    if (block.type === 'text') said.push({ key: block.key, text: block.text, card: block.card ?? null })
-    else if (block.type === 'user' && !block.added) said = []
+    if (block.type === 'text') {
+      said.push({ key: block.key, text: block.text, card: block.card ?? null, handedOver: block.handedOver ?? null })
+    } else if (block.type === 'delivered') {
+      said.push({ key: block.key, text: '', card: null, handedOver: block.handedOver })
+    } else if (block.type === 'user' && !block.added) said = []
     else if (block.type === 'worked' || (block.type === 'note' && /^(failed|stopped)$/.test(block.note.kind))) {
       ends.set(block.key, said)
       said = []
@@ -664,7 +669,12 @@ function CopySaid({ said, root }: { said: Said | undefined; root: RefObject<HTML
       setTimeout(() => setCopied(false), 1500)
     }
     if (markdown) {
-      void navigator.clipboard.writeText(said.map(({ text }) => markdownOf(text)).join('\n\n')).then(done)
+      // What an answer handed over comes after it, as the last group of its status or the card after it shows it.
+      const written = said.flatMap(({ text, handedOver }) => [
+        ...(text ? [markdownOf(text)] : []),
+        ...(handedOver ? [markdownOfHandedOver(handedOver)] : []),
+      ])
+      void navigator.clipboard.writeText(written.join('\n\n')).then(done)
       return
     }
     const blocks = said.flatMap(({ key, text, card }) => {

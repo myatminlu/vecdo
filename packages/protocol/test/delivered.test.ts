@@ -1,5 +1,14 @@
 import { expect, test } from 'vitest'
-import { Delivered, lastStatusJson, MOST_DELIVERED, namedIn, readNamed, readStatus, TurnEvent } from '../src/index.ts'
+import {
+  Delivered,
+  deliveredLine,
+  lastStatusJson,
+  MOST_DELIVERED,
+  namedIn,
+  readNamed,
+  readStatus,
+  TurnEvent,
+} from '../src/index.ts'
 
 // What an agent hands over at the end of an answer: it names the files, addresses and pages itself in its status.
 
@@ -98,5 +107,47 @@ test('the event keeps what the engine found, and at least one thing', () => {
   expect(TurnEvent.safeParse({ type: 'delivered', title: null, items: [] }).success).toBe(false)
   expect(Delivered.safeParse({ kind: 'page', name: 'Not A Name', title: 'x', artifactKind: 'html' }).success).toBe(
     false,
+  )
+})
+
+test('a thing that was handed over is one line of plain words: what it is, and its whole path or its address', () => {
+  const file = {
+    id: '6f1c2a5e-3b7d-4c8a-9e0f-1a2b3c4d5e6f',
+    name: 'report.pdf',
+    mediaType: 'application/pdf',
+    size: 12,
+  }
+  const lines = (items: Delivered[]) => items.map((item) => deliveredLine(item))
+  expect(
+    lines([
+      { kind: 'file', file, from: '/work/shop/report.pdf', title: 'အစီရင်ခံစာ' },
+      { kind: 'file', file, from: '/work/shop/report.pdf', title: null },
+      // One that the engine made itself, like a picture of the browser, has no path: its name.
+      { kind: 'file', file: { ...file, name: 'page.png' }, from: null, title: null },
+      { kind: 'large', name: 'demo.mov', size: 80_000_000, from: '/work/shop/demo.mov', title: 'The demo' },
+      { kind: 'folder', from: 'C:\\work\\shop\\out', title: null },
+      { kind: 'link', url: 'https://github.com/acme/shop/pull/31', title: 'Pull request #31' },
+      { kind: 'link', url: 'https://example.com/a?b=1', title: null },
+      { kind: 'page', name: 'plan', title: 'The plan', artifactKind: 'html' },
+      { kind: 'missing', named: 'docs/gone.pdf', title: 'The guide' },
+    ]),
+  ).toEqual([
+    'အစီရင်ခံစာ: /work/shop/report.pdf',
+    '/work/shop/report.pdf',
+    'page.png',
+    'The demo: /work/shop/demo.mov',
+    'C:\\work\\shop\\out',
+    'Pull request #31: https://github.com/acme/shop/pull/31',
+    'https://example.com/a?b=1',
+    'The plan (a page, in the app)',
+    'The guide: docs/gone.pdf (not found)',
+  ])
+  // A terminal paints what is no path and no address.
+  const quiet = (text: string) => `<${text}>`
+  expect(deliveredLine({ kind: 'page', name: 'plan', title: 'The plan', artifactKind: 'html' }, quiet)).toBe(
+    'The plan <(a page, in the app)>',
+  )
+  expect(deliveredLine({ kind: 'missing', named: 'docs/gone.pdf', title: null }, quiet)).toBe(
+    '<docs/gone.pdf (not found)>',
   )
 })

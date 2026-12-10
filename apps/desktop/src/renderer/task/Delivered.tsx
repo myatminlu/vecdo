@@ -1,4 +1,4 @@
-import type { ArtifactKind, Attachment, Delivered } from '@vecdo/protocol'
+import { type ArtifactKind, type Attachment, type Delivered, deliveredLine } from '@vecdo/protocol'
 import { useEffect, useReducer, useRef, useState } from 'react'
 import iconFile from '../assets/icon-file-14.svg'
 import iconFolder from '../assets/icon-folder-14.svg'
@@ -157,6 +157,9 @@ export function DeliveredList({
               </span>
             </>
           )
+          // A copy gives a thing in one line, with its whole path or its address, ready for any app, and not the short
+          // words of its row.
+          const copied = deliveredLine(item)
           return (
             <li key={keyOf(item)} className={item.kind === 'missing' ? styles.missing : styles.row}>
               {open ? (
@@ -164,6 +167,7 @@ export function DeliveredList({
                   type="button"
                   className={styles.main}
                   title={item.kind === 'link' ? item.url : (from ?? undefined)}
+                  data-copy-text={copied}
                   onClick={open.act}
                 >
                   {words}
@@ -172,7 +176,7 @@ export function DeliveredList({
                   </span>
                 </button>
               ) : (
-                <span className={styles.still} title={from ?? undefined}>
+                <span className={styles.still} title={from ?? undefined} data-copy-text={copied}>
                   {words}
                 </span>
               )}

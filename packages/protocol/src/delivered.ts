@@ -1,3 +1,4 @@
+import type { Delivered } from './index.ts'
 import { DELIVER, findStatus } from './status.ts'
 
 // What an agent hands over at the end of an answer, as the owner asked on 2026-12-10: the files it made for the user,
@@ -88,6 +89,28 @@ export function lastStatusJson(text: string): string | null {
     const block = rest.slice(found.start, found.end)
     last = block.slice(block.indexOf('\n') + 1, block.lastIndexOf('```'))
     rest = rest.slice(found.end)
+  }
+}
+
+/**
+ * One thing that was handed over, in a line of plain words: what it is, and its whole path or its address, as the
+ * terminal prints it and as a copy from the chat gives it, ready for any app. `quiet` paints what is no path and no
+ * address.
+ */
+export function deliveredLine(item: Delivered, quiet: (text: string) => string = (text) => text): string {
+  const named = (what: string | null, where: string) => (what ? `${what}: ${where}` : where)
+  switch (item.kind) {
+    case 'file':
+      return named(item.title, item.from ?? item.file.name)
+    case 'large':
+    case 'folder':
+      return named(item.title, item.from)
+    case 'link':
+      return named(item.title, item.url)
+    case 'page':
+      return `${item.title} ${quiet('(a page, in the app)')}`
+    case 'missing':
+      return quiet(`${named(item.title, item.named)} (not found)`)
   }
 }
 
