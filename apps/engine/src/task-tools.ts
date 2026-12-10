@@ -18,11 +18,12 @@ import {
 import type { Attachments } from './attachments.ts'
 import type { Context } from './context.ts'
 import type { Decisions } from './decisions.ts'
-import { handedArtifacts, repositoryComing, repositoryOpened, TASK_TOOLS } from './instructions.ts'
+import { handedArtifacts, repositoryComing, repositoryOpened, savedSecret, TASK_TOOLS } from './instructions.ts'
 import { inPowerShell, inShell, isWindows, killTree } from './platform.ts'
 import { conversation } from './reports.ts'
 import type { Runner } from './runner.ts'
 import type { Store } from './store.ts'
+import { SecretRefused, secretName, type TaskSecrets } from './task-secrets.ts'
 import {
   bytesInWords,
   hostTrash,
@@ -204,6 +205,19 @@ const DEFINED: (Omit<Tool, 'description'> & { name: keyof typeof TASK_TOOLS })[]
     annotations: CHANGES,
   },
   {
+    name: 'save_secret',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        name: words('A short name of small letters, digits and dashes, like test-admin'),
+        value: words('The password, key or token itself'),
+        note: words('What it is for, like "the admin of the local test server", without the value'),
+      },
+      required: ['name', 'value'],
+    },
+    annotations: CHANGES,
+  },
+  {
     name: 'move_to_trash',
     inputSchema: {
       type: 'object',
@@ -333,6 +347,7 @@ export class TaskTools {
   readonly #attachments: Attachments
   /** Vecdo's own data, which never goes to the Trash. */
   readonly #dataDir: string
+  readonly #taskSecrets: TaskSecrets
   readonly #trashCan: Trash
 
   constructor(parts: {
@@ -343,6 +358,7 @@ export class TaskTools {
     context: Context
     attachments: Attachments
     dataDir: string
+    taskSecrets: TaskSecrets
     trash?: Trash | undefined
   }) {
     this.#store = parts.store
@@ -352,6 +368,7 @@ export class TaskTools {
     this.#context = parts.context
     this.#attachments = parts.attachments
     this.#dataDir = parts.dataDir
+    this.#taskSecrets = parts.taskSecrets
     this.#trashCan = parts.trash ?? hostTrash()
   }
 
@@ -402,10 +419,27 @@ export class TaskTools {
         return this.#outsideGuard(caller, text('command'), text('why'))
       case 'move_to_trash':
         return this.#trash(caller, args.paths, text('why'))
+      case 'save_secret':
+        return this.#saveSecret(caller, text('name'), typeof args.value === 'string' ? args.value : '', text('note'))
       case 'switch_branch':
         return this.#switchBranch(caller, text('branch'), text('task'), text('project'))
     }
     throw new Refused(`There is no tool ${name}`)
+  }
+
+  /** A password or a key of the task, kept outside the chat and the database, as the owner decided on 2026-12-10. */
+  #saveSecret(caller: Caller, name: string, value: string, note: string): string {
+    if (!secretName(name)) throw new Refused('Give the secret a name, like test-admin')
+    const { chatId } = caller.turn
+    try {
+      const kept = this.#taskSecrets.keep(chatId, { name, value, note, by: 'agent' }, { replace: true })
+      if (kept.added)
+        this.#store.append(caller.turn, { type: 'secret.saved', name: kept.name, note: kept.note, by: 'agent' })
+      return savedSecret(kept.name, this.#taskSecrets.pathOf(chatId, kept.name), kept.added)
+    } catch (error) {
+      if (error instanceof SecretRefused) throw new Refused(error.message)
+      throw error
+    }
   }
 
   #listProjects(): string {

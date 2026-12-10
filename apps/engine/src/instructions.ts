@@ -28,6 +28,19 @@ export const NOTHING_NEW =
 export const onlyReports = (what: string) =>
   `This run of an automation only reads and reports, as the user set it up, so it cannot ${what}. Nothing of it has run. Say in your answer what you would do, and the user decides.`
 
+/**
+ * What the agent of a task is told about passwords and keys, as the owner decided on 2026-12-10: to keep new ones with
+ * save_secret, and where the secrets of its task are, which only it can read.
+ */
+export const aboutSecrets = (folder: string, secrets: { name: string; note: string }[]) => {
+  const named = secrets.map(({ name, note }) => (note ? `${name} (${note})` : name)).join(', ')
+  return `\n\nPasswords, keys and tokens: when you make or get one that the user needs, like the login of a test server or a password that you generated, keep it with save_secret of ${HUB} and name it, instead of writing the value in your answer, a commit or a file of the project. Vecdo hides what looks like one in your answers anyway. The secrets of this task are files in ${folder}, which only you can read: read one when you need it, like when the user names it as 🔑 and its name, and never write its value.${named ? ` There are: ${named}.` : ''}`
+}
+
+/** What `save_secret` says to the agent: where the value is, and that it never writes it. */
+export const savedSecret = (name: string, path: string, added: boolean) =>
+  `${added ? 'Kept' : 'This value is kept already'} as the secret 🔑 ${name} of this task. The user sees its name in the chat and can show or copy it. Read it from ${path} when you need it, and never write the value in an answer, a commit or a file of the project: name it.`
+
 /** The descriptions of the hub's tools for the tasks of Vecdo. Those that change something ask the user first. */
 export const TASK_TOOLS = {
   list_projects: 'Lists the projects of Vecdo on this computer, with their folders and how many tasks they have.',
@@ -46,6 +59,8 @@ export const TASK_TOOLS = {
     'Runs a shell command outside the data guard of Vecdo, as the user, in the folder of this task, and gives its output and exit code. Only for what the guard blocks, like changing a file outside the task, a sandbox inside the sandbox, ps, a simulator, brew, the keychain, or Docker and other container engines: never to get around a refusal of the user. Say why it is needed. The user decides: once, or Full access for the whole project. It runs at most 10 minutes; for a server that stays running, start it in the background and say so.',
   move_to_trash:
     'Moves files and folders of this computer to the Trash, from where the user can put them back: give their whole paths and why they can go. Vecdo measures each and asks the user with the list and the sizes, every time. Use it instead of rm or trash for what is outside your own folder, after the user chose what goes. It refuses the system, the folders of the user as a whole, like Documents, logins and keys, and the data and projects of Vecdo.',
+  save_secret:
+    'Keeps a password, a key or a token for this task, like the login of a test server that you made, a password that you generated or a key of a local service: the user sees it in the chat as 🔑 with its name, without the value, and can show or copy it. Use it instead of writing such a value in your answer, a commit or a file of the project, and name it instead. Give a short name, like test-admin, the value, and a note on what it is for, without the value. The same name again replaces the value. You read it from the file that this gives back. Never for the sign-ins of Claude, ChatGPT or Google.',
   show_file:
     'Shows the user a file that you made in the chat, where they can look at it, play it or open it: a screenshot of the app you tested, a short video of it, a PDF, audio or a document. Give its path, absolute or in the folder of this task, and what it is. Vecdo keeps a copy with the chat, at most 50 MB.',
   list_artifacts:

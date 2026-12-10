@@ -16,11 +16,14 @@ export const SIGN_IN_MARK = '[hidden sign-in]'
 /** What stands for a kept value inside a link, where a space would break the link. */
 export const IN_LINK_MARK = '•••'
 
+/** What stands for a value that could not be kept, like on a full disk: hidden all the same. */
+export const NOT_KEPT_MARK = '[hidden]'
+
 /**
  * Keeps a value as a secret of the task before it is hidden, and gives its name: the same name again for the same value.
- * `name` is what it seems to be, like "db-password", and `note` the words before it.
+ * `name` is what it seems to be, like "db-password", and `note` the words before it. `null`: it could not be kept.
  */
-export type Keep = (value: string, name: string, note: string) => string
+export type Keep = (value: string, name: string, note: string) => string | null
 
 /** Whether a value is a sign-in of Claude, ChatGPT or Google, which the app never reads or keeps. */
 export function isSignIn(value: string): boolean {
@@ -298,7 +301,7 @@ export function hideInChat(text: string, place: Place, keep: Keep, from = 0): st
     let mark = SIGN_IN_MARK
     if (!isSignIn(value)) {
       const name = keep(value, secret.name, noteOf(text, secret, found))
-      mark = secret.inLink ? IN_LINK_MARK : secretMark(name)
+      mark = secret.inLink ? IN_LINK_MARK : name === null ? NOT_KEPT_MARK : secretMark(name)
     }
     hidden += text.slice(at, secret.start) + mark
     at = secret.end
@@ -329,7 +332,7 @@ const MAY_BEGIN = new RegExp(
     String.raw`\bya29\.`,
     String.raw`(?<![\w/])1\/\/0`,
     '-----BEGIN',
-    String.raw`[a-z][a-z0-9+.-]*:\/\/[^\s:/@]+:`,
+    String.raw`(?<![a-z0-9+.-])[a-z][a-z0-9+.-]*:\/\/[^\s:/@]+:`,
   ].join('|'),
   'giu',
 )
@@ -368,13 +371,14 @@ export class ChatMasker {
       this.#sent = 0
       shown += this.#whole(line, sent)
     }
-    if (this.#key !== null || this.#line.slice(this.#sent).includes('-----BEGIN')) return shown
+    if (this.#key !== null || this.#line.includes('-----BEGIN', this.#sent)) return shown
     // Up to where a secret may begin, and never the last word, which is still growing.
-    const rest = this.#line.slice(this.#sent)
-    let until = this.#sent + rest.search(/\S*$/)
-    for (const match of this.#line.matchAll(MAY_BEGIN)) {
+    let until = Math.max(this.#sent, wordStart(this.#line, this.#line.length))
+    const begins = new RegExp(MAY_BEGIN)
+    begins.lastIndex = this.#sent
+    for (let match = begins.exec(this.#line); match; match = begins.exec(this.#line)) {
       if (match.index + match[0].length <= this.#sent) continue
-      until = Math.min(until, this.#wordStart(match.index))
+      until = Math.min(until, Math.max(this.#sent, wordStart(this.#line, match.index)))
       break
     }
     if (until > this.#sent) {
@@ -434,12 +438,14 @@ export class ChatMasker {
     const start = Math.max(0, key.indexOf('-----BEGIN'))
     const value = key.slice(start).trimEnd()
     const name = this.#keep(value, 'private-key', '')
-    return `${key.slice(0, start)}${secretMark(name)}${key.slice(start + value.length)}`
+    const mark = name === null ? NOT_KEPT_MARK : secretMark(name)
+    return `${key.slice(0, start)}${mark}${key.slice(start + value.length)}`
   }
 
-  /** Where the word that holds `at` begins, but not before what was given out. */
-  #wordStart(at: number): number {
-    const before = this.#line.slice(0, at)
-    return Math.max(this.#sent, before.search(/\S*$/))
-  }
+}
+
+/** Where the word that ends at `at` begins: after the space before it. Looks back over that word alone. */
+function wordStart(words: string, at: number): number {
+  for (let i = at - 1; i >= 0; i--) if (/\s/.test(words[i] ?? '')) return i + 1
+  return 0
 }

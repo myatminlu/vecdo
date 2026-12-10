@@ -103,8 +103,11 @@ export function hideSecrets(text: string): { text: string; kinds: SecretKind[] }
   }
   for (const { kind, find, always = false, named = false, strict = false } of NAMED) {
     hidden = hidden.replace(find, (match, before: string, value: string, at: number, all: string) => {
-      // Not the word "password" of a secret hidden before, nor that secret again.
-      if (all.slice(0, at).endsWith(`${HIDDEN} `) || value.startsWith(HIDDEN)) return match
+      // Not the word "password" of a secret hidden before, nor that secret again, nor the name of one that the chat
+      // hid as "🔑 password (hidden)" (chat-secrets.ts).
+      if (all.slice(0, at).endsWith(`${HIDDEN} `) || value.startsWith(HIDDEN) || value.startsWith('(hidden)')) {
+        return match
+      }
       const isNamed = named && /[:=]\s*$/.test(before) && bareOf(value).length >= 4 && !PLACEHOLDER.test(bareOf(value))
       if (!(always || isNamed || looksSecret(value, strict))) return match
       kinds.add(kind)

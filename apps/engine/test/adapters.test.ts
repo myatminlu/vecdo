@@ -37,7 +37,7 @@ const fake = (name: string) => [process.execPath, fileURLToPath(new URL(`fakes/$
 
 /** The engine's own tools in the hub, before those of the servers of the user. */
 const OWN_TOOLS = [
-  'search_history sign_in add_skill list_projects list_tasks read_task list_accounts new_task new_tasks show_artifact show_file list_artifacts read_artifact message_task add_project move_to_trash run_outside_guard change_repository switch_branch stop_task',
+  'search_history sign_in add_skill list_projects list_tasks read_task list_accounts new_task new_tasks show_artifact show_file list_artifacts read_artifact message_task add_project save_secret move_to_trash run_outside_guard change_repository switch_branch stop_task',
   'browser_open browser_look browser_click browser_type browser_press browser_scroll browser_history browser_screenshot browser_logs browser_run browser_wait',
 ].join(' ')
 

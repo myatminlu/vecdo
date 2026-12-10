@@ -173,7 +173,7 @@ test('the notes tell what was asked, done and decided', async () => {
   expect(tasks).toMatch(/`vecdo\/price`, finished, .*: Show the price\n {2}Result: ok\n\n?- `vecdo\/tax`/)
 })
 
-test('a password in a message reaches its agent, but the notes have it hidden', async () => {
+test('a password in a message reaches its agent, but the notes have it hidden, and what the agent writes is kept', async () => {
   const { task, project, notes } = await setup()
   const { workspace, say } = await task('Cart')
   const { input, events } = await say('Log in as tester@example.com, Pa55word! and check the cart', () =>
@@ -188,7 +188,11 @@ test('a password in a message reaches its agent, but the notes have it hidden', 
   }
   for (const [name, text] of Object.entries(written)) expect(text, name).not.toContain('Pa55word!')
   expect(written['brief.md']).toContain('tester@example.com, [hidden password] and check the cart')
-  expect(written['conversation.md']).toContain('I logged in with password: [hidden password] and the cart works.')
+  // The agent's own words were kept as a secret of the task and hidden before they were stored.
+  expect(written['conversation.md']).toContain('I logged in with password: 🔑 password (hidden) and the cart works.')
+  const agentWrote = events.flatMap((event) => (event.type === 'text.delta' ? [event.text] : [])).join('')
+  expect(agentWrote).toBe('I logged in with password: 🔑 password (hidden) and the cart works.')
+  expect(events).toContainEqual(expect.objectContaining({ type: 'secret.saved', name: 'password', by: 'agent' }))
   expect(noticesIn((await say('Now the checkout')).events)).toEqual([])
 })
 

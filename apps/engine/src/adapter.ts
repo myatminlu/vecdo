@@ -48,6 +48,11 @@ export interface TurnInput {
   /** It may only look, like a reviewer: the guard keeps `cwd` closed. Its CLI's own folders stay open. */
   readOnly: boolean
   /**
+   * Folders that the guard keeps from everything else, which it may read but not change: the secrets of its own task.
+   * Never for one that may only look, like a reviewer or the Decider.
+   */
+  readable?: string[]
+  /**
    * The project has Full access, as the user chose: the agent runs without the data guard. Never for one that may only
    * look, like a reviewer or the Decider.
    */
@@ -185,7 +190,12 @@ export interface AgentAdapter {
   login(account: Account): Promise<void>
 }
 
-/** The data guard for a turn: none for an agent of a project with Full access, but always for one that only looks. */
-export function guardFor(guard: Guard, input: Pick<TurnInput, 'unguarded' | 'readOnly'>): Guard {
-  return input.unguarded && !input.readOnly ? (command) => command : guard
+/**
+ * The data guard for a turn: none for an agent of a project with Full access, but always for one that only looks. The
+ * agent of a task also reads its secrets, and one that only looks never does.
+ */
+export function guardFor(guard: Guard, input: Pick<TurnInput, 'unguarded' | 'readOnly' | 'readable'>): Guard {
+  if (input.unguarded && !input.readOnly) return (command) => command
+  const readable = input.readOnly ? [] : (input.readable ?? [])
+  return (command, writable, closed, more = []) => guard(command, writable, closed, [...readable, ...more])
 }

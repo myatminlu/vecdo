@@ -36,6 +36,7 @@ import { SkillInstaller } from './skill-install.ts'
 import { Skills } from './skills.ts'
 import { StorageOfData } from './storage.ts'
 import { Store } from './store.ts'
+import { TaskSecrets } from './task-secrets.ts'
 import { TaskTools } from './task-tools.ts'
 import { Terminals } from './terminals.ts'
 import type { Trash } from './trash.ts'
@@ -122,7 +123,9 @@ export async function startEngine(
   // the accounts in their folders, like the auth.json of Codex: an agent reads only the folder of its own account.
   const file = join(dataDir, 'engine.json')
   keepUnreadable(file, `${file}.new`)
-  keepPrivate(join(dataDir, 'accounts'))
+  // Nor the secrets of the tasks: the agent of a task reads only those of its own task (`readable` of its turn).
+  const taskSecrets = new TaskSecrets(join(dataDir, 'secrets'))
+  keepPrivate(join(dataDir, 'accounts'), taskSecrets.root)
   const logDir = join(dataDir, 'logs')
   mkdirSync(logDir, { recursive: true, mode: 0o700 })
   const store = new Store(join(dataDir, 'data.db'))
@@ -181,6 +184,7 @@ export async function startEngine(
     decisions,
     adapters,
     secrets,
+    taskSecrets,
     skills,
     hub,
     guard,
@@ -189,7 +193,10 @@ export async function startEngine(
     ...options,
   })
   hub.useTasks(
-    new TaskTools({ store, workspaces, runner, decisions, context, attachments, dataDir, trash: options.trash }),
+    new TaskTools({
+      ...{ store, workspaces, runner, decisions, context, attachments, dataDir, taskSecrets },
+      trash: options.trash,
+    }),
   )
   hub.useRunner(runner)
   hub.useSkills(installer)
@@ -317,6 +324,7 @@ export async function startEngine(
     if (!deleted) return
     attachments.forget(store.attachmentsOf(workspace.id))
     context.forgetTask(workspace.id)
+    for (const chat of store.listChats(workspace.id)) taskSecrets.forget(chat.id)
     for (const turn of store.listTurns(workspace.id)) rmSync(join(logDir, `${turn.id}.jsonl`), { force: true })
   })
   const storage = new StorageOfData(dataDir, store, workspaces, { unusedMs: options.unusedMs })
@@ -339,6 +347,7 @@ export async function startEngine(
       storage,
       automations,
       browser,
+      taskSecrets,
     },
     ...{ addAccount, changeAccount, removeAccount, separateAccount },
     service: options.service ?? noService,

@@ -24,6 +24,7 @@ import {
 } from '@vecdo/protocol'
 import type { AgentAdapter, AgentRun, Permission, Question, TurnInput } from './adapter.ts'
 import { type Attachments, type Kept, textChips } from './attachments.ts'
+import { ChatMasker, hideInChat, type Keep, type Place as WordsPlace } from './chat-secrets.ts'
 import {
   type CheckResult,
   detectChecks,
@@ -40,6 +41,7 @@ import type { Decisions } from './decisions.ts'
 import type { Guard } from './guard.ts'
 import { type Hub, toolDetail } from './hub.ts'
 import {
+  aboutSecrets,
   andList,
   askedAbout,
   attachedFiles,
@@ -82,6 +84,7 @@ import { sharedFolder } from './shared-folders.ts'
 import type { Dialect } from './shell.ts'
 import type { Skills } from './skills.ts'
 import type { Store } from './store.ts'
+import type { TaskSecrets } from './task-secrets.ts'
 import { gitCommonDir, type TaskFolder, type Trees, type Workspaces } from './workspaces.ts'
 
 export type Adapters = Record<Family, AgentAdapter>
@@ -100,6 +103,8 @@ type Running = {
   toldChecking: string
 }
 
+/** A command of an agent, which is read like a line of a shell: `TOKEN=…` names its value. */
+const IN_SHELL: WordsPlace = { fence: { mark: '```', language: 'sh' } }
 /** The agent that writes the title of a chat. */
 type Titling = { chatId: string; run: AgentRun | null; done: Promise<void> }
 
@@ -195,6 +200,7 @@ export class Runner {
   readonly #decisions: Decisions
   readonly #adapters: Adapters
   readonly #secrets: Secrets
+  readonly #taskSecrets: TaskSecrets
   readonly #skills: Skills
   readonly #hub: Hub
   readonly #guard: Guard
@@ -225,6 +231,8 @@ export class Runner {
     decisions: Decisions
     adapters: Adapters
     secrets: Secrets
+    /** The passwords and keys of the tasks, which the agent of a task gives it or writes in the chat. */
+    taskSecrets: TaskSecrets
     skills: Skills
     hub: Hub
     /** For the checks, because an agent may have changed what they run. */
@@ -243,6 +251,7 @@ export class Runner {
     this.#decisions = parts.decisions
     this.#adapters = parts.adapters
     this.#secrets = parts.secrets
+    this.#taskSecrets = parts.taskSecrets
     this.#skills = parts.skills
     this.#hub = parts.hub
     this.#guard = parts.guard
@@ -846,11 +855,17 @@ export class Runner {
         `${name} does not have the conversation itself. It goes on from the notes, the files and the branch.`,
       )
     }
+    const secrets = input.readOnly ? null : this.#taskSecrets.ensure(turn.chatId)
     const ready = {
       ...input,
-      instructions: context.instructions + (await this.#hub.aboutSignIns(input.account)),
+      instructions:
+        context.instructions +
+        (await this.#hub.aboutSignIns(input.account)) +
+        (secrets ? aboutSecrets(secrets, this.#taskSecrets.list(turn.chatId)) : ''),
       withoutConversation: context.notes && earlier.length > 0 ? withoutConversation(context.notes) : '',
       writable: [...input.writable, ...context.writable],
+      // The secrets of the task, which only its own agent reads, never one that only looks.
+      readable: secrets ? [secrets] : [],
     }
     return { input: ready, trees }
   }
@@ -1497,6 +1512,22 @@ export class Runner {
       : { ...input, session }
   }
 
+  /**
+   * Keeps a password or a key that the agent wrote as a secret of the task, and says so in the chat, before the words
+   * are stored with its name in its place. `null` when it could not be kept: then it is only hidden.
+   */
+  #keepSecret(turn: Turn, value: string, name: string, note: string): string | null {
+    try {
+      const kept = this.#taskSecrets.keep(turn.chatId, { name, value, note, by: 'agent' })
+      if (kept.added) this.#store.append(turn, { type: 'secret.saved', name: kept.name, note: kept.note, by: 'agent' })
+      return kept.name
+    } catch (error) {
+      // Never the value, only why.
+      console.error('A secret of the chat could not be kept:', error instanceof Error ? error.message : String(error))
+      return null
+    }
+  }
+
   /** One account works on the turn until it ends in one way or another. */
   async #attempt(turn: Turn, running: Running, input: TurnInput) {
     let end: TurnEvent = { type: 'turn.failed', reason: 'crashed', message: 'The agent ended without a result' }
@@ -1515,6 +1546,13 @@ export class Runner {
       hung = true
       running.run?.stop()
     }, this.#silenceMs)
+    // What the agent writes, with its passwords and keys kept and hidden before they are stored (see the loop below).
+    const keep: Keep = (value, name, note) => this.#keepSecret(turn, value, name, note)
+    const masker = new ChatMasker(keep)
+    const shownAll = () => {
+      const text = masker.flush()
+      if (text) this.#store.append(turn, { type: 'text.delta', text })
+    }
     /** Commands take as long as they take, and so do answers of the user. */
     const wait = async <T>(work: Promise<T>): Promise<T> => {
       const id = randomUUID()
@@ -1541,6 +1579,7 @@ export class Runner {
         // A CLI that has only just started can take messages now.
         this.#give(running)
         if (event.type === 'turn.finished' || event.type === 'turn.failed') {
+          shownAll()
           end = event
           break
         }
@@ -1563,7 +1602,18 @@ export class Runner {
         }
         if (!['session.started', 'notice', 'cost', 'context.updated', 'message.read'].includes(event.type))
           worked = true
-        this.#store.append(turn, event)
+        // A password or a key in what the agent writes is kept and hidden before it is stored, as the owner decided
+        // on 2026-12-10 (5a). Words that wait for the end of their line go before anything else, so the order holds.
+        if (event.type === 'text.delta') {
+          const text = masker.push(event.text)
+          if (text) this.#store.append(turn, { type: 'text.delta', text })
+          continue
+        }
+        shownAll()
+        this.#store.append(
+          turn,
+          event.type === 'tool.started' ? { ...event, title: hideInChat(event.title, IN_SHELL, keep) } : event,
+        )
         // Other tasks spend from the same budget, and this task only what the user has allowed.
         if (event.type === 'cost' && (this.#overBudget(id) || this.#taskLeft(turn.chatId, id) === 0))
           running.run?.stop()
@@ -1571,6 +1621,7 @@ export class Runner {
     } catch (error) {
       end = { type: 'turn.failed', reason: 'crashed', message: error instanceof Error ? error.message : String(error) }
     }
+    shownAll()
     clearTimeout(timer)
     running.run = null
     running.worker = null
