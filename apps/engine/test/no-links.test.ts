@@ -706,7 +706,7 @@ onMac('in the guard nothing is made where Homebrew keeps the settings of its git
   }
 })
 
-withLinks(
+onMac(
   'the git of the engine never runs a filter from the settings of the system, which an agent could make for Homebrew',
   async () => {
     expect(gitEnv({ A: '1' })).toEqual({ A: '1', GIT_CONFIG_NOSYSTEM: '1', GIT_ATTR_NOSYSTEM: '1' })

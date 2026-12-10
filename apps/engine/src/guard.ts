@@ -36,14 +36,15 @@ export const UNGUARDED_GIT = [
 
 /**
  * The environment of the git of the engine in a folder that an agent writes in, like `git status` at the end of every
- * turn: without the settings and attributes of the system. A git like Homebrew's keeps them in a folder of the user,
- * where an agent could have made them with a filter that this git would run (C6, the review of 2026-12-11); the guard
- * closes Homebrew's folder too. Fetches and clones keep them, for the credential helper that the system's git has there,
- * like osxkeychain. Not on Windows, where Git for Windows keeps there in Program Files what it needs to work, like its
- * line ends and its credential manager.
+ * turn: on macOS without the settings and attributes of the system. A git like Homebrew's keeps them in a folder of the
+ * user, where an agent could have made them with a filter that this git would run (C6, the review of 2026-12-11); the
+ * guard closes Homebrew's folder too. Fetches and clones keep them, for the credential helper that the system's git has
+ * there, like osxkeychain. Only on macOS: elsewhere agents run in the guard of Windows or with Full access, and there the
+ * system keeps what git needs to work, like the line ends and the credential manager of Git for Windows, or the filter
+ * of git-lfs that its packages for Linux put there.
  */
 export function gitEnv(env: NodeJS.ProcessEnv = process.env): NodeJS.ProcessEnv {
-  return process.platform === 'win32' ? env : { ...env, GIT_CONFIG_NOSYSTEM: '1', GIT_ATTR_NOSYSTEM: '1' }
+  return process.platform === 'darwin' ? { ...env, GIT_CONFIG_NOSYSTEM: '1', GIT_ATTR_NOSYSTEM: '1' } : env
 }
 
 // The programs that the engine runs itself, outside the guard, by their whole paths: see there.
