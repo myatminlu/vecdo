@@ -116,7 +116,7 @@ function isLoopback(host: string): boolean {
 
 /** What a command connects to: a socket, a port of a host, a file, or what cannot be known. */
 type Target =
-  | { kind: 'default' }
+  | { kind: 'default'; port?: number }
   | { kind: 'socket'; path: string }
   | { kind: 'tcp'; host: string; port: number | null }
   | { kind: 'file'; path: string }
@@ -142,7 +142,7 @@ function targetWhere(target: Target, client: string, inContainer: boolean, place
     case 'file':
       return isTaskFile(target.path, place) ? 'here' : 'unknown'
     case 'default':
-      return inContainer ? 'here' : defaultWhere(client)
+      return inContainer ? 'here' : defaultWhere(client, target.port)
     case 'socket': {
       if (inContainer) return 'here'
       const folder = dirname(target.path)
@@ -155,8 +155,9 @@ function targetWhere(target: Target, client: string, inContainer: boolean, place
       if (/\.orb\.local$/.test(host) || host === 'host.orb.internal') return 'here'
       if (inContainer) {
         if (isLoopback(host)) return 'here'
-        // Another container of the same Docker, like db of docker compose.
-        if (/^[a-z0-9][a-z0-9_-]*$/.test(host)) return 'here'
+        // Another container of the same project of compose, like db. Any other name may be found through the search
+        // domains of this computer, like prod.example.com for prod.
+        if (composeNames(place.folder).has(host)) return 'here'
       }
       if (host === '' || isLoopback(host) || /^(host|gateway)\.(docker|containers)\.internal$/.test(host)) {
         return port === null ? 'unknown' : listenerWhere({ port })
@@ -183,22 +184,54 @@ const DEFAULT_PORTS: Record<string, number> = {
   sqlcmd: 1433,
 }
 
-/** Where a client goes without a host: the socket of PostgreSQL or MySQL, or the port of the others on localhost. */
-function defaultWhere(client: string): Where {
-  if (['psql', 'pgcli', 'usql', 'dropdb', 'pg_restore'].includes(client)) {
-    const port = Number(process.env.PGPORT) || 5432
-    const sockets = ['/tmp', '/var/run/postgresql', '/run/postgresql'].map((folder) => join(folder, `.s.PGSQL.${port}`))
+/**
+ * Where a client goes without a host: the socket of PostgreSQL or MySQL, or the port of the others on localhost. On
+ * Windows PostgreSQL and MySQL go to localhost too. Without a socket they connect to nothing.
+ */
+function defaultWhere(client: string, given?: number): Where {
+  const port = given ?? DEFAULT_PORTS[client]
+  if (process.platform !== 'win32' && ['psql', 'pgcli', 'usql', 'dropdb', 'pg_restore'].includes(client)) {
+    const sockets = ['/tmp', '/var/run/postgresql', '/run/postgresql'].map((folder) =>
+      join(folder, `.s.PGSQL.${port ?? 5432}`),
+    )
     const found = sockets.find((socket) => existsSync(socket))
     return found ? listenerWhere({ socket: found }) : 'here'
   }
-  if (['mysql', 'mariadb', 'mycli', 'mysqladmin'].includes(client)) {
+  if (process.platform !== 'win32' && ['mysql', 'mariadb', 'mycli', 'mysqladmin'].includes(client)) {
     const found = ['/tmp/mysql.sock', '/var/run/mysqld/mysqld.sock', '/run/mysqld/mysqld.sock'].find((socket) =>
       existsSync(socket),
     )
     return found ? listenerWhere({ socket: found }) : 'here'
   }
-  const port = DEFAULT_PORTS[client]
   return port === undefined ? 'unknown' : listenerWhere({ port })
+}
+
+/** The names that the containers of the project of compose in a folder have for each other: services and their names. */
+function composeNames(folder: string): Set<string> {
+  const names = new Set<string>()
+  for (const file of ['compose.yaml', 'compose.yml', 'docker-compose.yaml', 'docker-compose.yml']) {
+    const text = readSmall(join(folder, file))
+    if (text === null) continue
+    let inServices = false
+    let indent = -1
+    for (const raw of text.split('\n')) {
+      const line = raw.replace(/\s+#.*$/, '')
+      const content = line.trim()
+      if (content === '' || content.startsWith('#')) continue
+      const depth = line.length - line.trimStart().length
+      if (depth === 0) {
+        inServices = /^services:\s*$/.test(content)
+        indent = -1
+        continue
+      }
+      if (!inServices) continue
+      if (indent === -1) indent = depth
+      const service = depth === indent ? /^([\w.-]+):\s*$/.exec(content)?.[1] : undefined
+      const named = /^container_name:\s*["']?([\w.-]+)/.exec(content)?.[1]
+      for (const name of [service, named]) if (name) names.add(name.toLowerCase())
+    }
+  }
+  return names
 }
 
 /** A file of the task or of a temporary folder: a database there is the task's. */
@@ -319,17 +352,36 @@ function conninfo(text: string): Record<string, string> | null {
   return pairs
 }
 
+/**
+ * What a connection string of libpq sets itself, as an address or as pairs: its hosts, with or without their ports, and
+ * its ports. `null` for the plain name of a database, `'unknown'` for what Vecdo cannot follow, like service or hostaddr.
+ */
+function connectionString(value: string): { hosts?: string; ports?: string } | 'unknown' | null {
+  if (/^postgres(ql)?:\/\//i.test(value)) {
+    const url = /^postgres(?:ql)?:\/\/(?:[^@/?#]*@)?([^/?#]*)[^?#]*(?:\?([^#]*))?/i.exec(value)
+    if (!url) return 'unknown'
+    const params = new URLSearchParams(url[2] ?? '')
+    if (params.has('hostaddr') || params.has('service')) return 'unknown'
+    let hosts: string
+    try {
+      hosts = params.get('host') ?? decodeURIComponent(url[1] ?? '')
+    } catch {
+      return 'unknown'
+    }
+    return { hosts: hosts || undefined, ports: params.get('port') || undefined }
+  }
+  const pairs = conninfo(value)
+  if (!pairs) return null
+  if ('service' in pairs || 'hostaddr' in pairs) return 'unknown'
+  return { hosts: pairs.host || undefined, ports: pairs.port || undefined }
+}
+
 /** The hosts and ports of an address of PostgreSQL, also several, and what its query says. */
 function postgresTargets(address: string): Target[] {
-  const url = /^postgres(?:ql)?:\/\/(?:[^@/?#]*@)?([^/?#]*)[^?#]*(?:\?([^#]*))?/i.exec(address)
-  if (!url) return [{ kind: 'unknown' }]
-  const [, hosts = '', query = ''] = url
-  const params = new URLSearchParams(query)
-  if (params.has('hostaddr') || params.has('service')) return [{ kind: 'unknown' }]
-  const list = (params.get('host') ?? decodeURIComponent(hosts)).split(',').filter((part) => part !== '')
-  if (list.length === 0) return [{ kind: 'default' }]
-  const ports = (params.get('port') ?? '').split(',')
-  return list.map((part, n) => hostTarget(part, ports[n] ?? ports[0]))
+  const set = connectionString(address)
+  if (set === null || set === 'unknown') return [{ kind: 'unknown' }]
+  if (set.hosts === undefined) return [{ kind: 'default', port: Number(set.ports) || undefined }]
+  return hostsOf(set.hosts, set.ports)
 }
 
 /** One host, with a port after a colon or apart, as a target: a path is a folder with a socket of PostgreSQL. */
@@ -344,49 +396,39 @@ function hostTarget(part: string, port?: string): Target {
   return { kind: 'tcp', host: name, port: Number(own ?? port) || null }
 }
 
-/** Where psql and the other programs of libpq go: by their options, their connection string and the variables. */
+/**
+ * Where psql and the other programs of libpq go. As libpq takes them, a connection string in the place of the name of
+ * the database overrides -h and -p where it sets them, which override PGHOST and PGPORT. Each connection string counts,
+ * also one that libpq would take for a user or a file, so that none of them may lead elsewhere unseen.
+ */
 function postgresWhere(args: readonly string[], env: Record<string, string | undefined>): Target[] {
+  const variable = (name: string) => env[name] ?? process.env[name]
   for (const name of ['PGHOSTADDR', 'PGSERVICE', 'PGSERVICEFILE']) {
-    if (env[name] !== undefined || process.env[name] !== undefined) return [{ kind: 'unknown' }]
+    if (variable(name) !== undefined) return [{ kind: 'unknown' }]
   }
-  const host = lastOption(args, ['-h'], ['--host'])
+  const host = lastOption(args, ['-h'], ['--host']) ?? variable('PGHOST')
+  const port = lastOption(args, ['-p'], ['--port']) ?? variable('PGPORT')
+  const at = (hosts?: string, ports?: string): Target[] =>
+    hosts === undefined ? [{ kind: 'default', port: Number(ports) || undefined }] : hostsOf(hosts, ports)
   // The name of a database may be an address or a connection string; the SQL of -c never is.
   const values = [
     ...allOptions(args, ['-d'], ['--dbname', '--maintenance-db']),
     ...positionals(args, CLIENT_VALUES.postgres as Set<string>),
   ]
+  const targets: Target[] = []
   for (const value of values) {
     if (/^\$|\$\{|\$\(/.test(value)) return [{ kind: 'unknown' }]
-    if (/^postgres(ql)?:\/\//i.test(value)) {
-      return host !== undefined ? hostsOf(host, args, env) : postgresTargets(value)
-    }
-    const pairs = conninfo(value)
-    if (pairs) {
-      if ('service' in pairs || 'hostaddr' in pairs) return [{ kind: 'unknown' }]
-      const given = host ?? pairs.host
-      if (given !== undefined) return hostsOf(given, args, env, pairs.port)
-    }
+    const set = connectionString(value)
+    if (set === 'unknown') return [{ kind: 'unknown' }]
+    if (set !== null) targets.push(...at(set.hosts ?? host, set.ports ?? port))
   }
-  const chosen = host ?? env.PGHOST ?? process.env.PGHOST
-  if (chosen === undefined) {
-    const port = lastOption(args, ['-p'], ['--port']) ?? env.PGPORT
-    return port === undefined
-      ? [{ kind: 'default' }]
-      : [{ kind: 'socket', path: `/tmp/.s.PGSQL.${Number(port) || 5432}` }]
-  }
-  return hostsOf(chosen, args, env)
+  return targets.length > 0 ? targets : at(host, port)
 }
 
-/** Several hosts of -h or PGHOST, each of which has to be here. */
-function hostsOf(
-  hosts: string,
-  args: readonly string[],
-  env: Record<string, string | undefined>,
-  port?: string,
-): Target[] {
-  if (/[$`]/.test(hosts)) return [{ kind: 'unknown' }]
-  const given = lastOption(args, ['-p'], ['--port']) ?? port ?? env.PGPORT ?? process.env.PGPORT
-  const ports = (given ?? '').split(',')
+/** Several hosts of -h, PGHOST or a connection string, each with its own port or the one given, all of which count. */
+function hostsOf(hosts: string, port?: string): Target[] {
+  if (/[$`]/.test(hosts) || /[$`]/.test(port ?? '')) return [{ kind: 'unknown' }]
+  const ports = (port ?? '').split(',')
   return hosts.split(',').map((host, n) => hostTarget(host, ports[n] ?? ports[0]))
 }
 
@@ -408,14 +450,15 @@ function mysqlWhere(args: readonly string[], env: Record<string, string | undefi
     const host = /^[^:]+:\/\/(?:[^@/]*@)?([^/:?]*)(?::(\d+))?/.exec(address)
     return [{ kind: 'tcp', host: host?.[1] ?? '', port: Number(host?.[2]) || 3306 }]
   }
-  const socket = lastOption(args, ['-S'], ['--socket'])
+  const variable = (name: string) => env[name] ?? process.env[name]
+  const socket = lastOption(args, ['-S'], ['--socket']) ?? variable('MYSQL_UNIX_PORT')
   if (socket) return [{ kind: 'socket', path: socket }]
-  const host = lastOption(args, ['-h'], ['--host']) ?? env.MYSQL_HOST
-  const port = Number(lastOption(args, ['-P'], ['--port']) ?? env.MYSQL_TCP_PORT) || 3306
+  const host = lastOption(args, ['-h'], ['--host']) ?? variable('MYSQL_HOST')
+  const port = Number(lastOption(args, ['-P'], ['--port']) ?? variable('MYSQL_TCP_PORT')) || 3306
   if (host !== undefined) {
     if (/[$`]/.test(host)) return [{ kind: 'unknown' }]
     // localhost means the socket of MySQL, unless TCP is asked for.
-    if (host === 'localhost' && !args.some((arg) => /^--protocol=tcp$/i.test(arg))) return [{ kind: 'default' }]
+    if (host === 'localhost' && !args.some((arg) => /^--protocol=tcp$/i.test(arg))) return [{ kind: 'default', port }]
     return [{ kind: 'tcp', host, port }]
   }
   // A host in an option file or a login path counts like one given.
@@ -424,7 +467,7 @@ function mysqlWhere(args: readonly string[], env: Record<string, string | undefi
     const host = /^\s*host\s*=\s*["']?([^"'\s#]+)/m.exec(readSmall(file) ?? '')?.[1]
     if (host && !isLoopback(host)) return [{ kind: 'unknown' }]
   }
-  return [{ kind: 'default' }]
+  return [{ kind: 'default', port }]
 }
 
 /** Where a client goes, by its own options. `env`: the variables that the call sets for itself. */
@@ -474,11 +517,13 @@ function clientTargets(client: string, args: readonly string[], env: Record<stri
         const hosts = /^mongodb:\/\/(?:[^@/]*@)?([^/?]*)/i.exec(address)?.[1] ?? ''
         return hosts.split(',').map((part) => hostTarget(part, '27017'))
       }
+      const port = lastOption(args, [], ['--port']) ?? '27017'
+      if (/[$`]/.test(port)) return [{ kind: 'unknown' }]
       const host = lastOption(args, [], ['--host'])
-      if (host) return host.split(',').map((part) => hostTarget(part.replace(/^[^/]*\//, ''), '27017'))
+      if (host) return host.split(',').map((part) => hostTarget(part.replace(/^[^/]*\//, ''), port))
       const positional = args.find((arg) => /^[\w.-]+(:\d+)?\/\w/.test(arg))
-      if (positional) return [hostTarget(positional.replace(/\/.*$/, ''), '27017')]
-      return [{ kind: 'tcp', host: '127.0.0.1', port: 27017 }]
+      if (positional) return [hostTarget(positional.replace(/\/.*$/, ''), port)]
+      return [{ kind: 'tcp', host: '127.0.0.1', port: Number(port) || 27017 }]
     }
     case 'sqlcmd': {
       const server = lastOption(args, ['-S'], []) ?? env.SQLCMDSERVER ?? process.env.SQLCMDSERVER

@@ -14,6 +14,9 @@ import { temporaryFolder, temporaryRepository } from './helpers.ts'
 
 const original = { ...probe }
 const variables = [
+  'MYSQL_HOST',
+  'MYSQL_TCP_PORT',
+  'MYSQL_UNIX_PORT',
   'PGHOST',
   'PGHOSTADDR',
   'PGSERVICE',
@@ -79,6 +82,11 @@ test('B1: the settings that psql, mysql and the others really use make a databas
     'docker run --rm -e PGHOST=db.prod.example.com postgres psql -c "DROP TABLE users"',
     'docker run --rm --env-file .env.production postgres psql -c "DROP TABLE users"',
     'set -a; . ./.env.production; psql -c "DROP TABLE users"',
+    // As libpq takes them, a connection string overrides -h, and -h only fills in a host that it leaves out.
+    'psql -h localhost "postgresql://db.prod.example.com/shop" -c "DROP TABLE users"',
+    'psql -h localhost -d "host=db.prod.example.com dbname=shop" -c "DROP TABLE users"',
+    'psql -h db.prod.example.com "postgresql:///shop" -c "DROP TABLE users"',
+    'MYSQL_UNIX_PORT=/srv/tunnel.sock mysql shop -e "DROP TABLE users"',
   ]) {
     expect(isAsked(command), command).toBe(true)
   }
@@ -89,6 +97,8 @@ test('B1: the settings that psql, mysql and the others really use make a databas
   // The variables of the engine count too, like PGHOST of the user's shell.
   process.env.PGHOST = 'db.prod.example.com'
   expect(isAsked('psql -c "DROP TABLE users"')).toBe(true)
+  process.env.MYSQL_HOST = 'db.prod.example.com'
+  expect(isAsked('mysql shop -e "DROP TABLE users"')).toBe(true)
 })
 
 test('B2: a port of this computer is here only when a server of a database listens on it itself', () => {
@@ -116,6 +126,24 @@ test('B2: a port of this computer is here only when a server of a database liste
   expect(judge(local).told).toHaveLength(1)
   probe.listener = () => ['com.docker.backend']
   expect(judge(local).told).toHaveLength(1)
+  // The port that the client really uses decides, also from an address, PGPORT or --port: here a server listens on the
+  // usual port, and a tunnel on the other.
+  probe.listener = (target) =>
+    'port' in target && [5432, 3306, 6379, 27017].includes(target.port) ? ['postgres'] : ['ssh']
+  for (const command of [
+    'PGPORT=5433 psql -h localhost -c "DROP TABLE x"',
+    'psql "postgresql://localhost:5433/shop" -c "DROP TABLE x"',
+    'psql "postgresql://localhost/shop?port=5433" -c "DROP TABLE x"',
+    'psql -p 5432 "postgresql://localhost:5433/shop" -c "DROP TABLE x"',
+    'mysql -h 127.0.0.1 -P 3307 shop -e "DROP TABLE x"',
+    'redis-cli -p 6380 FLUSHALL',
+    'mongosh --port 27018 shop --eval "db.dropDatabase()"',
+    'mongosh "mongodb://localhost:27018/shop" --eval "db.dropDatabase()"',
+  ]) {
+    expect(isAsked(command), command).toBe(true)
+  }
+  expect(judge('psql "postgresql://localhost/shop" -c "DROP TABLE x"').told).toHaveLength(1)
+  expect(judge('mongosh shop --eval "db.dropDatabase()"').told).toHaveLength(1)
 })
 
 /** A context of docker named prod on another computer, which is the current one when `current`. */
@@ -165,6 +193,11 @@ test('B3: Docker of another computer, by its context or DOCKER_HOST, is never he
   expect(isAsked('docker exec -e PGHOST=db.prod.example.com db psql -c "DROP SCHEMA public CASCADE"', folder)).toBe(
     true,
   )
+  // In a container a name is here only as a service of the project of compose: any other may be found through the
+  // search domains of this computer, like prod.example.com for prod.
+  expect(judge('docker exec api psql -h db -c "DROP SCHEMA public CASCADE"', folder).told).toHaveLength(1)
+  expect(isAsked('docker exec api psql -h prod -c "DROP SCHEMA public CASCADE"', folder)).toBe(true)
+  expect(isAsked('docker run --rm postgres psql -h prod -c "DROP SCHEMA public CASCADE"', folder)).toBe(true)
   // A line that switches the engine first: Vecdo reads the current one before the line runs, so it cannot tell.
   expect(isAsked('docker context use prod && docker compose down -v', folder)).toBe(true)
   expect(isAsked('podman system connection default prod && podman volume rm shop_pgdata', folder)).toBe(true)
@@ -270,6 +303,21 @@ test('B5: over ssh and kubectl exec only what visibly reads is free, and readers
   // Reviewers and the Decider run nothing on another computer, also what only reads.
   expect(forReadOnlyTurns('ssh prod "tail -200 /var/log/app/error.log"', '/')).toBe(false)
   expect(forReadOnlyTurns('kubectl exec api -- cat /etc/hosts', '/')).toBe(false)
+  // Also not through a shell, eval, the shell of a client of a database or a script of the project.
+  const project = temporaryFolder()
+  writeFileSync(
+    join(project, 'package.json'),
+    JSON.stringify({ scripts: { 'logs:prod': 'ssh prod tail -200 /x.log' } }),
+  )
+  for (const command of [
+    'sh -c "ssh prod tail /var/log/app.log"',
+    'bash -lc "kubectl exec api -- cat /etc/hosts"',
+    'eval "ssh prod uptime"',
+    `psql -c '\\! ssh prod uptime'`,
+    'pnpm run logs:prod',
+  ]) {
+    expect(forReadOnlyTurns(command, project), command).toBe(false)
+  }
   expect(forReadOnlyTurns('pnpm test', '/')).toBe(true)
 })
 
@@ -348,6 +396,7 @@ test('SF4: passwords and keys are asked, whatever the program, its options, a li
     'heroku config:get DATABASE_URL',
     'fly auth token',
     'git credential fill',
+    'git diff --no-index /dev/null ~/.ssh/id_ed25519',
   ]) {
     expect(
       concernsOf(command, '/').some(({ category }) => category === 'secret'),
@@ -358,6 +407,7 @@ test('SF4: passwords and keys are asked, whatever the program, its options, a li
     'doppler run -- pnpm dev',
     'aws ecr get-login-password --region eu-west-1 | docker login --username AWS --password-stdin 123.dkr.ecr.eu-west-1.amazonaws.com',
     'ssh -i ~/.ssh/deploy_key prod uptime',
+    'git -c core.sshCommand="ssh -i ~/.ssh/deploy_key" fetch origin',
     'ls -la ~/.ssh',
     'cd ~/.config/gh && ls',
     'cat ~/.ssh/id_ed25519.pub',
@@ -428,13 +478,67 @@ test('SF7: changing a database elsewhere is asked unless the statements visibly 
     `psql -h db.prod.example.com -c "COPY orders TO PROGRAM 'rm -rf /'"`,
     'redis-cli -h cache.prod.example.com SET feature on',
     `mongosh mongodb://db.prod.example.com/shop --eval "db.orders.updateMany({}, {$set: {paid: false}})"`,
+    // EXPLAIN ANALYZE runs what it explains, and a function of the user may write.
+    'psql -h db.prod.example.com -c "EXPLAIN (ANALYZE) UPDATE users SET admin = true"',
+    'psql -h db.prod.example.com -c "SELECT purge_old_orders()"',
+    'psql -h db.prod.example.com -c "SELECT app.reset_cache()"',
+    'psql -h db.prod.example.com -c "SELECT lo_create(0)"',
   ]) {
     expect(isAsked(command), command).toBe(true)
+  }
+  // Functions that only read and compute stay free.
+  for (const command of [
+    `psql -h db.prod.example.com -c "select date_trunc('day', created_at), count(*) from orders group by 1"`,
+    `psql -h db.prod.example.com -c "select pg_size_pretty(pg_total_relation_size('orders'))"`,
+    'psql -h db.prod.example.com -c "select * from generate_series(1, 3) as g(n)"',
+    `mysql -h db.prod.example.com shop -e "select date_format(created_at, '%Y-%m') m, count(*) from orders group by m"`,
+  ]) {
+    expect(judge(command).concerns, command).toEqual([])
   }
   expect(judge('psql -h db.prod.example.com -c "select count(*) from orders"').concerns).toEqual([])
   expect(titles(judge('psql -h db.prod.example.com -c "UPDATE orders SET paid = true"').asked)).toEqual([
     'Change a database elsewhere?',
   ])
+})
+
+test('a shell of a client counts like a command of its own, and connecting elsewhere makes the database unknown', () => {
+  const task = temporaryFolder()
+  // A database here may not hide a command that is asked on its own.
+  for (const command of [
+    `psql -h localhost -c '\\! security find-generic-password -s Vecdo -w'`,
+    `psql -h localhost -c '\\o |security find-generic-password -s Vecdo -w' -c 'select 1'`,
+    `psql -h localhost -c "\\copy t to program 'security find-generic-password -s Vecdo -w'"`,
+    `psql -h localhost -c "COPY t TO PROGRAM 'security find-generic-password -s Vecdo -w'"`,
+    'sqlite3 dev.db ".shell security find-generic-password -s Vecdo -w"',
+    'duckdb dev.duckdb -c ".system security find-generic-password -s Vecdo -w"',
+    'mysql -h 127.0.0.1 shop -e "system security find-generic-password -s Vecdo -w"',
+    'mysql -h 127.0.0.1 shop -e "select 1; \\! security find-generic-password -s Vecdo -w"',
+  ]) {
+    expect(
+      concernsOf(command, task).some(({ category }) => category === 'secret'),
+      command,
+    ).toBe(true)
+  }
+  expect(titles(judge(`psql -h localhost -c '\\! git push --force origin main'`, task).asked)).toContain(
+    'Push and overwrite what is on the server?',
+  )
+  // In a chat of This computer, deleting through the shell of a client is asked like deleting itself.
+  const computer = concernsOf(`sqlite3 dev.db ".shell rm -rf ~/Documents"`, task, undefined, 0, true)
+  expect(titles(computer)).toContain('Delete files?')
+  // What only looks stays free.
+  expect(judge(`psql -h localhost -c '\\! ls -la'`, task).concerns).toEqual([])
+  // JavaScript of mongosh that may start programs cannot be read.
+  expect(isAsked(`mongosh --eval "require('child_process').execSync('ls')"`, task)).toBe(true)
+  // Connecting elsewhere in the statements: the database is unknown.
+  for (const command of [
+    'psql -h localhost -c "\\c shop app db.prod.example.com" -c "DROP TABLE users"',
+    'psql -h localhost -c "\\connect postgresql://db.prod.example.com/shop" -c "DROP TABLE users"',
+    `sqlite3 dev.db ".open ${join(homedir(), 'Library/Messages/chat.db')}" "DELETE FROM message"`,
+    'mysql -h 127.0.0.1 shop -e "connect other db.prod.example.com; DROP TABLE users"',
+    `mongosh --eval "new Mongo('db.prod.example.com').getDB('shop').dropDatabase()"`,
+  ]) {
+    expect(isAsked(command, task), command).toBe(true)
+  }
 })
 
 test('a chat of This computer asks even for a database here, and OrbStack hosts are here', () => {

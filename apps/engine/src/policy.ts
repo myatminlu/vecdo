@@ -22,7 +22,7 @@ import {
 import { isInside as isWithin, realPath } from './platform.ts'
 import { secretWords } from './secret-paths.ts'
 import { type Call, callsIn, type Dialect, powerShellScript, programOf } from './shell.ts'
-import { clientEffect } from './sql.ts'
+import { clientEffect, clientEscapes } from './sql.ts'
 
 /** Why the user is asked before a command runs. */
 export interface Concern {
@@ -68,16 +68,46 @@ export function concernOf(
  * other computer, as the review of #167 asked, so also not ssh or kubectl exec that only read.
  */
 export function forReadOnlyTurns(command: string, cwd: string): boolean {
-  return concernsOf(command, cwd).length === 0 && !reachesOtherComputers(command)
+  return concernsOf(command, cwd).length === 0 && !reachesOtherComputers(command, cwd)
 }
 
-/** Programs that run something on another computer or in a cluster. */
-function reachesOtherComputers(command: string): boolean {
-  return callsIn(command).some(({ words }) => {
+/**
+ * Programs that run something on another computer or in a cluster, also in what a shell, eval or the shell of a client
+ * of a database runs, like sh -c "ssh prod …" or \! ssh prod of psql.
+ */
+function reachesOtherComputers(command: string, cwd: string, depth = 0, dialect: Dialect = 'sh'): boolean {
+  if (depth > MAX_DEPTH) return true
+  const calls = callsIn(command, dialect)
+  return calls.some((call, index) => {
+    const { words } = call
     const { start } = withoutWrappers(words)
-    const program = programOf(words[start] ?? '')
+    const program = programOf(words[start] ?? '').toLowerCase()
     const rest = words.slice(start + 1)
     const verb = rest.find((word) => !word.startsWith('-')) ?? ''
+    const inner = (text: string | null | undefined, language: Dialect = 'sh') =>
+      Boolean(text) && reachesOtherComputers(text ?? '', cwd, depth + 1, language)
+    if (SHELLS.has(program)) {
+      const option = rest.findIndex((arg) => /^-\w*c\w*$/.test(arg))
+      if (inner(option >= 0 ? rest[option + 1] : call.stdin)) return true
+    }
+    if (program === 'eval' && inner(rest.join(' '))) return true
+    if ((program === 'powershell' || program === 'pwsh') && inner(powerShellScript(rest) ?? call.stdin, 'powershell')) {
+      return true
+    }
+    if (program === 'cmd') {
+      const option = rest.findIndex((arg) => /^\/[ck]$/i.test(arg))
+      if (inner(option >= 0 ? rest.slice(option + 1).join(' ') : call.stdin, 'cmd')) return true
+    }
+    const client = clientIn(call)
+    if (client) {
+      const { commands, server } = clientEscapes(client, calls, index, cwd)
+      if ([...commands, ...server].some((text) => inner(text))) return true
+    }
+    if (['npm', 'pnpm', 'yarn', 'bun'].includes(program)) {
+      const at: Place = { workspace: [cwd], folder: cwd, computer: false, dialect: 'sh' }
+      const { place, script } = packageRun(program, rest, at)
+      if (script && reachesOtherComputers(script, place.folder, depth + 1)) return true
+    }
     if (['ssh', 'scp', 'sftp', 'mosh', 'telnet', 'rsh', 'autossh'].includes(program)) return true
     if (program === 'rsync') return rest.some((word) => /^rsync:\/\/|^([\w.-]+@)?[\w.-]{2,}:/.test(word))
     if (program === 'kubectl' || program === 'oc') {
@@ -122,7 +152,7 @@ export function concernsOf(
     const target = rest.find((word) => !(dialect === 'sh' ? /^-/ : /^[-/]/).test(word))
     if (CHANGES_FOLDER.has(dialect === 'sh' ? program : program.toLowerCase()) && target) at = inFolder(at, target)
   }
-  found.push(...databaseConcerns(command, placed))
+  found.push(...databaseConcerns(command, placed, depth))
   return found
 }
 
@@ -132,16 +162,23 @@ export function concernsOf(
  * provably on this computer is told; deleting or changing one elsewhere, or where Vecdo cannot tell, is asked, unless
  * the statements visibly only read.
  */
-function databaseConcerns(command: string, placed: { call: Call; at: Place }[]): Concern[] {
+function databaseConcerns(command: string, placed: { call: Call; at: Place }[], depth: number): Concern[] {
   const calls = placed.map(({ call }) => call)
+  const concerns: Concern[] = []
   const judged = placed.flatMap(({ call, at }, index) => {
     const client = clientIn(call)
     if (!client) return []
     const place = { folder: at.folder, task: at.workspace }
-    const where: Where = at.doubtful ? 'unknown' : clientWhere(client, place)
+    // What its statements do besides SQL: a shell of the client, like \! of psql or .shell of sqlite3, counts like a
+    // command of its own, also COPY … TO PROGRAM of a server here; connecting elsewhere, like \c, makes it unknown.
+    const escapes = clientEscapes(client, calls, index, at.folder)
+    const where: Where = at.doubtful || escapes.switches ? 'unknown' : clientWhere(client, place)
+    for (const inner of [...escapes.commands, ...(where === 'here' ? escapes.server : [])]) {
+      concerns.push(...concernsOf(inner, at.workspace, at.folder, depth + 1, at.computer, 'sh', at.doubtful))
+    }
+    if (escapes.unreadable) concerns.push(data('Run a command through the database client?'))
     return [{ client, at, where, effect: clientEffect(client, calls, index, at.folder) }]
   })
-  const concerns: Concern[] = []
   const away = ({ where, at }: { where: Where; at: Place }) => where !== 'here' || at.computer
   const deleting = judged.filter(({ effect }) => effect === 'delete')
   const changing = judged.filter(({ effect }) => effect === 'change')
@@ -315,7 +352,10 @@ function concernsOfCall({ words, stdin, piped }: Call, at: Place, depth: number,
 
   const here = { ...at, env: withoutWrappers(words).env, piped: piped ?? false, stdin: stdin !== '' }
   // A file with passwords or keys, named by any program that may show or copy it, as the review of #167 asked.
-  if (!USES_KEYS.has(program) && secretWords(args, at.folder).length > 0) {
+  if (
+    !USES_KEYS.has(program) &&
+    secretWords(program === 'git' ? withoutSshCommand(args) : args, at.folder).length > 0
+  ) {
     return [{ ...secret('Read a password or key?'), rule: [program, ...args].join(' ') }]
   }
   const concern = RULES[program]?.(args, here) ?? (at.computer ? (COMPUTER_RULES[program]?.(args, here) ?? null) : null)
@@ -325,6 +365,18 @@ function concernsOfCall({ words, stdin, piped }: Call, at: Place, depth: number,
 /** `npm run something`, where what counts is the command behind it. */
 function concernsOfPackage(program: string, args: string[], at: Place, depth: number): Concern[] {
   if (args.includes('--dry-run') || args.includes('--help')) return []
+  const { place, words, name, script } = packageRun(program, args, at)
+  if (script) return concernsOf(script, place.workspace, place.folder, depth + 1, place.computer)
+  const concern = registry(words, place) ?? byName([name], place)
+  return concern ? [{ ...concern, rule: concern.rule ?? [program, ...args].join(' ') }] : []
+}
+
+/** What `npm run something` and the like run: the folder, the words, the name and the script of package.json. */
+function packageRun(
+  program: string,
+  args: string[],
+  at: Place,
+): { place: Place; words: string[]; name: string; script: string | null } {
   const folders = ['-C', '--dir', '--prefix', '--cwd']
   const packages = ['-F', '--filter', '--workspace', ...(program === 'npm' ? ['-w'] : [])]
   let place = at
@@ -343,10 +395,8 @@ function concernsOfPackage(program: string, args: string[], at: Place, depth: nu
   } catch {
     // Not valid right now, the agent may be editing it.
   }
-  const script = Object.hasOwn(scripts, name) && scripts[name]
-  if (script) return concernsOf(script, place.workspace, place.folder, depth + 1, place.computer)
-  const concern = registry(words, place) ?? byName([name], place)
-  return concern ? [{ ...concern, rule: concern.rule ?? [program, ...args].join(' ') }] : []
+  const script = Object.hasOwn(scripts, name) ? (scripts[name] ?? null) : null
+  return { place, words, name, script: typeof script === 'string' && script !== '' ? script : null }
 }
 
 function read(file: string | undefined, cwd: string): string | null {
@@ -1011,6 +1061,12 @@ const keys = (title: string, ...cases: RegExp[]): Rule => {
   return (args) => (cases.some((pattern) => pattern.test(verbsOf(args))) ? secret(title) : null)
 }
 
+/**
+ * The words of git without the ssh command of its settings, like -c core.sshCommand="ssh -i ~/.ssh/deploy", which uses a
+ * key without showing it. Any other file with keys, like in git diff --no-index, counts.
+ */
+const withoutSshCommand = (args: string[]) => args.filter((arg) => !/^(core\.sshcommand=)?ssh\s/i.test(arg))
+
 /** Programs that name a file with keys without showing it, like ssh -i, chmod or ls. */
 const USES_KEYS = new Set([
   'cd',
@@ -1024,7 +1080,6 @@ const USES_KEYS = new Set([
   'ssh',
   'ssh-add',
   'ssh-keygen',
-  'git',
   'file',
   'du',
   'wc',
