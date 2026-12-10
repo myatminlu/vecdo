@@ -4,17 +4,7 @@ import http, { type IncomingHttpHeaders, type IncomingMessage, type ServerRespon
 import https from 'node:https'
 import type { AddressInfo } from 'node:net'
 import type { Transform } from 'node:stream'
-import { promisify } from 'node:util'
-import {
-  brotliDecompress,
-  createBrotliDecompress,
-  createGunzip,
-  createInflate,
-  createZstdDecompress,
-  gunzip,
-  inflate,
-  zstdDecompress,
-} from 'node:zlib'
+import { createBrotliDecompress, createGunzip, createInflate, createZstdDecompress } from 'node:zlib'
 
 /**
  * The API that a CLI sends its requests to with an API key, as its adapter knows it (`AgentAdapter.keyApi`). Vecdo's
@@ -40,10 +30,17 @@ export interface KeyApi {
    */
   count(data: unknown, used: Usage): 'end' | 'error' | undefined
   /**
-   * Whether a part of a request to the model is a picture given as data, which the API counts by its size in pixels, not
-   * by its letters: it is estimated at a fixed amount (`estimateTokens`).
+   * A part of a request to the model that the API does not count by its letters, like a picture or a PDF given as data,
+   * in `block`, an object in the list or the object named `parent`: which of its entries, and what that is estimated
+   * at, in tokens (`estimateTokens`). `null`: all of it counts by its letters.
    */
-  isPicture(part: Record<string, unknown>): boolean
+  countsAs(block: Record<string, unknown>, parent: string | null): { entry: string; tokens: number } | null
+  /**
+   * The most that a request to the model may cost besides its input, from its body and its headers: what its answer may
+   * use at most, its `max_tokens`, or `null` when the API may do more for it, like a search on the web; and how much
+   * its context holds, which its input is never more than.
+   */
+  bounds(request: unknown, headers: IncomingHttpHeaders): Bounds
   /** An error that the CLI understands, in the format of the API. */
   error(problem: Problem, message: string): { status: number; body: unknown }
 }
@@ -58,6 +55,14 @@ export interface Usage {
   output: number
   cacheRead: number
   cacheWrite: number
+}
+
+/** The most that a request to the model may cost besides its input (`KeyApi.bounds`), in tokens. */
+export interface Bounds {
+  /** What its answer may use at most, `null` when the API may do more for it, like a search on the web. */
+  output: number | null
+  /** How much its context holds, which its input is never more than. */
+  context: number
 }
 
 /** A key for one turn, or one check of an account: what a CLI gets instead of the real key. */
@@ -122,21 +127,6 @@ const AT_ONCE = 16
 const MAX_BODY = 64 * 1024 * 1024
 
 /**
- * What a picture in a request, given as data, is estimated at, in tokens: one of the most that the API takes is about
- * this much, and its bytes would count far too much. Any other file, like a PDF or a text, counts by its letters.
- */
-const PICTURE_TOKENS = 1_600
-
-/**
- * What an answer that did not reach its end counts at least, in tokens: one that was cut off or cannot be read, also
- * after its start said what went in. Its input could have been far more than the estimate of its body, like a PDF named
- * by its address, and the API may still count what it did before the connection was closed: about ten of them are as
- * much as the CLI could use without saying it (`UNSAID_TOKENS`). The CLI rarely gives up on an answer, like when the
- * user stops a turn.
- */
-const CUT_TOKENS = 200_000
-
-/**
  * Whether something other than the CLI uses the key of a turn, like a command of the agent that found it. Answers that
  * ended a while before the CLI said what it used must be in what it said: when more ended than it said, twice in a row,
  * or once at the end of a round, by more than its small requests explain, someone else used the key (`heard`). And when
@@ -194,6 +184,8 @@ export class KeyWatch {
 interface Flight {
   /** What its input is estimated at, until its answer says what it used. */
   estimate: number
+  /** The most it may cost besides its input. */
+  bounds: Bounds
   /** What its answer said it used so far. */
   usage: Usage
 }
@@ -374,31 +366,33 @@ export class KeyProxy {
     if (!this.#admits(token, granted, response)) return
     // Its body first, so that what it costs counts from the start, also when its answer never comes.
     granted.asking += 1
-    bodyOf(request).then(
-      async (body) => {
-        const unpacked = await unpackedBody(body, request.headers)
-        const estimate = typeof unpacked === 'string' ? 0 : estimateTokens(unpacked, api.isPicture)
-        if (this.#grants.get(token) !== granted) {
+    bodyOf(request)
+      .then(
+        (body) => {
+          const asked = askedOf(body, request.headers, api)
+          if (this.#grants.get(token) !== granted) {
+            granted.asking -= 1
+            answer(response, api.error('key', 'Vecdo does not know this key of a turn, or its turn has ended'))
+          } else if (asked === 'packed') {
+            granted.asking -= 1
+            const message = `Vecdo reads a request to the model before it sends it on, and takes it only as it is, not packed as ${request.headers['content-encoding']}`
+            answer(response, api.error('refused', message))
+          } else if (granted.watch.unsaid(asked.estimate)) {
+            granted.asking -= 1
+            this.#someoneElse(token, granted, response)
+          } else this.#pass(request, response, api, granted, { ...asked, usage: empty() }, body)
+        },
+        (error: Error & { tooBig?: boolean }) => {
           granted.asking -= 1
-          answer(response, api.error('key', 'Vecdo does not know this key of a turn, or its turn has ended'))
-        } else if (unpacked === 'too big') {
-          granted.asking -= 1
-          answer(response, api.error('too big', 'Vecdo takes requests to the model up to 64 MB'))
-        } else if (unpacked === 'unreadable') {
-          granted.asking -= 1
-          const message = `Vecdo reads a request to the model before it sends it on, and cannot read one packed as ${request.headers['content-encoding']}`
-          answer(response, api.error('refused', message))
-        } else if (granted.watch.unsaid(estimate)) {
-          granted.asking -= 1
-          this.#someoneElse(token, granted, response)
-        } else this.#pass(request, response, api, granted, { estimate, usage: empty() }, body)
-      },
-      (error: Error & { tooBig?: boolean }) => {
-        granted.asking -= 1
-        if (error.tooBig) answer(response, api.error('too big', 'Vecdo takes requests to the model up to 64 MB'))
-        else response.destroy()
-      },
-    )
+          if (error.tooBig) answer(response, api.error('too big', 'Vecdo takes requests to the model up to 64 MB'))
+          else response.destroy()
+        },
+      )
+      // Never an error that stops the engine, whatever a request holds.
+      .catch((error) => {
+        console.error('A request to the model could not be sent on', error)
+        response.destroy()
+      })
   }
 
   /** Whether a request to the model with the key of a turn may go, or why not, which it answers itself. */
@@ -497,9 +491,9 @@ export class KeyProxy {
         return
       }
       // Cut off by the CLI or on the way, or with an answer that cannot be read: what it said it used, and as much more as
-      // its estimate, or at least CUT_TOKENS, would be.
+      // it could have cost (`mostOf`).
       if (said) add(counting.cut, flight.usage)
-      counting.guessed += Math.max(0, Math.max(CUT_TOKENS, flight.estimate) - tokensOf(flight.usage))
+      counting.guessed += Math.max(0, mostOf(flight) - tokensOf(flight.usage))
     }
     outgoing.on('response', (incoming) => {
       status = incoming.statusCode ?? 502
@@ -582,56 +576,68 @@ function bodyOf(request: IncomingMessage): Promise<Buffer> {
 }
 
 /**
- * The body of a request as the API reads it, unpacked when it came packed, like with gzip, at most `MAX_BODY`: so that
- * its estimate is that of what it holds. Its codings are undone from the last. Only for the estimate: the API gets it as
- * it came.
+ * What the proxy knows of a request to the model before it sends it on: what its input is estimated at
+ * (`estimateTokens`), and the most that it may cost besides (`KeyApi.bounds`). Text that is not JSON counts by its
+ * bytes. `packed`: it came packed, like with gzip, which the proxy does not take (review round 4, F4): Node unpacks only
+ * the first of several streams one after another, also of gzip after a few zeros, so the estimate could be far less
+ * than what the API counts. The CLI never packs one. This never throws, so that no request can stop the engine or keep
+ * its place among those at once (F5).
  */
-async function unpackedBody(body: Buffer, headers: IncomingHttpHeaders): Promise<Buffer | 'too big' | 'unreadable'> {
-  const codings = listed(String(headers['content-encoding'] ?? '')).filter((coding) => coding !== 'identity')
-  let data = body
-  for (const coding of codings.reverse()) {
-    const unpack = UNPACK.get(coding)
-    if (!unpack) return 'unreadable'
-    try {
-      data = await unpack(data, { maxOutputLength: MAX_BODY })
-    } catch (error) {
-      return (error as NodeJS.ErrnoException).code === 'ERR_BUFFER_TOO_LARGE' ? 'too big' : 'unreadable'
-    }
-  }
-  return data
-}
-
-/** How each content coding that the proxy knows is undone, at once. A Map, so that no name of an object counts. */
-const UNPACK = new Map<string, (data: Buffer, options: { maxOutputLength: number }) => Promise<Buffer>>([
-  ['gzip', promisify(gunzip)],
-  ['x-gzip', promisify(gunzip)],
-  ['br', promisify(brotliDecompress)],
-  ['deflate', promisify(inflate)],
-  ['zstd', promisify(zstdDecompress)],
-])
-
-/**
- * What the input of a request to the model is estimated at, in tokens, before its answer says: a token for about every
- * three letters of its text, and a fixed amount for each picture given as data (`isPicture`). Text that is not JSON
- * counts by its bytes.
- */
-export function estimateTokens(body: Buffer, isPicture: (part: Record<string, unknown>) => boolean): number {
-  let json: unknown
+function askedOf(body: Buffer, headers: IncomingHttpHeaders, api: KeyApi): Pick<Flight, 'estimate' | 'bounds'> | 'packed' {
+  if (listed(String(headers['content-encoding'] ?? '')).some((coding) => coding !== 'identity')) return 'packed'
+  let json: unknown = null
   try {
     json = JSON.parse(body.toString('utf8'))
   } catch {
-    return Math.ceil(body.length / 3)
+    // Counts by its bytes, which the API refuses without cost.
   }
+  try {
+    const estimate = json !== null && typeof json === 'object' ? estimateTokens(json, api) : Math.ceil(body.length / 3)
+    return { estimate, bounds: api.bounds(json, headers) }
+  } catch {
+    return { estimate: Math.ceil(body.length / 3), bounds: { output: null, context: MOST_CONTEXT } }
+  }
+}
+
+/** How much the context of a request to the model holds when its API cannot say: as much as any model holds. */
+const MOST_CONTEXT = 1_000_000
+
+/**
+ * The most that a request to the model whose answer did not reach its end could have cost, in tokens, also when it was
+ * cut off on the way (review round 4, F3). Once the start of its answer said what went in: that, and as much as it may
+ * answer, unless the API does more for it. Before that: as much as its context holds, or its estimate, as its input
+ * could have been far more than its body, like a PDF named by its address, and the API may count what it did before
+ * the connection was closed. The CLI rarely gives up on an answer, like when the user stops a turn.
+ */
+function mostOf({ estimate, bounds, usage }: Flight): number {
+  const input = usage.input + usage.cacheRead + usage.cacheWrite
+  if (input > 0 && bounds.output !== null) return input + bounds.output
+  return Math.max(bounds.context, estimate)
+}
+
+/**
+ * What the input of a request to the model is estimated at, in tokens, before its answer says: a token for about every
+ * three letters of its text and of its names, and what `api.countsAs` says for a part that the API does not count by
+ * its letters, like a picture or a PDF given as data. Walked without calling itself, so that no depth of nesting stops
+ * the engine (review round 4, F5).
+ */
+export function estimateTokens(json: unknown, api: Pick<KeyApi, 'countsAs'>): number {
   let tokens = 0
-  const walk = (value: unknown): void => {
+  const next: [unknown, string | null][] = [[json, null]]
+  for (let item = next.pop(); item; item = next.pop()) {
+    const [value, parent] = item
     if (typeof value === 'string') tokens += Math.ceil(value.length / 3)
-    else if (Array.isArray(value)) for (const item of value) walk(item)
+    else if (Array.isArray(value)) for (const one of value) next.push([one, parent])
     else if (value && typeof value === 'object') {
-      if (isPicture(value as Record<string, unknown>)) tokens += PICTURE_TOKENS
-      else for (const item of Object.values(value)) walk(item)
-    }
+      const part = api.countsAs(value as Record<string, unknown>, parent)
+      tokens += part?.tokens ?? 0
+      for (const [name, one] of Object.entries(value)) {
+        if (name === part?.entry) continue
+        tokens += Math.ceil(name.length / 3)
+        next.push([one, name])
+      }
+    } else if (value !== undefined) tokens += Math.ceil(String(value).length / 3)
   }
-  walk(json)
   return tokens
 }
 

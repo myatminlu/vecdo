@@ -513,6 +513,25 @@ const keyFiles = (key: KeyAddress | null): string[] => (key?.file ? [key.file] :
  * the key of a turn are refused: Claude Code makes none with a base URL that is not Anthropic's, as Claude Code 2.1.340
  * showed in a container, and the files or batches of the account would show data or spend money unseen.
  */
+/**
+ * What a picture in a request, given as data, is estimated at, in tokens: the API counts it by its size in pixels, and
+ * one of the most that it takes is about this much. Its letters would count far too much.
+ */
+const PICTURE_TOKENS = 1_600
+
+/**
+ * What a document given as data, like a PDF, is estimated at, in tokens, at most: the API counts it by its pages, about
+ * two or three thousand each, which its letters in base64 overcount far: a scanned PDF of 5 MB would count more than two
+ * million (review round 4, F2). Its answer soon says what it used.
+ */
+const PDF_TOKENS = 100_000
+
+/** How much the context of a request holds: as much as Claude's models take, unless it asks for more. */
+const CONTEXT_TOKENS = 200_000
+
+/** How much the context holds of a request that asks for the large one, with the beta `context-1m`. */
+const LARGE_CONTEXT_TOKENS = 1_000_000
+
 export const ANTHROPIC_API: KeyApi = {
   host: 'api.anthropic.com',
   keyHeaders: ['x-api-key', 'authorization'],
@@ -542,9 +561,30 @@ export const ANTHROPIC_API: KeyApi = {
     }
     return event?.type === 'message_stop' || event?.type === 'message' ? 'end' : undefined
   },
-  // The source of a picture in base64. One of a document, like a PDF, counts by its letters, as the API reads its pages.
-  isPicture: ({ type, media_type: media, data }) =>
-    type === 'base64' && typeof media === 'string' && media.startsWith('image/') && typeof data === 'string',
+  // A picture or a document in base64, in the content of a message or of the result of a tool (review round 4, F2, F4).
+  countsAs(block, parent) {
+    const source = block.source
+    if (parent !== 'content' || !source || typeof source !== 'object') return null
+    const { type, media_type: media, data } = source as Record<string, unknown>
+    if (type !== 'base64' || typeof data !== 'string') return null
+    if (block.type === 'image' && typeof media === 'string' && media.startsWith('image/')) {
+      return { entry: 'source', tokens: PICTURE_TOKENS }
+    }
+    if (block.type === 'document') return { entry: 'source', tokens: Math.min(Math.ceil(data.length / 3), PDF_TOKENS) }
+    return null
+  },
+  bounds(request, headers) {
+    const { max_tokens: most, tools } = (request && typeof request === 'object' ? request : {}) as Record<string, unknown>
+    // A tool of the API itself, like a search on the web, which may ask the model again, has a type with its version.
+    const ofTheApi =
+      Array.isArray(tools) &&
+      tools.some((tool) => typeof tool?.type === 'string' && tool.type !== 'custom')
+    const betas = [headers['anthropic-beta'] ?? []].flat().join(',')
+    return {
+      output: !ofTheApi && Number.isSafeInteger(most) && (most as number) > 0 ? (most as number) : null,
+      context: /\bcontext-1m\b/.test(betas) ? LARGE_CONTEXT_TOKENS : CONTEXT_TOKENS,
+    }
+  },
   error(problem, message) {
     const [status, type] = (
       {
