@@ -6,3 +6,6 @@ node_modules/
 # The built desktop app, and the .app and .dmg of `pnpm dmg`
 apps/desktop/out/
 apps/desktop/dist/
+
+# What cargo builds of the helper for Windows (apps/engine/native/windows)
+target/

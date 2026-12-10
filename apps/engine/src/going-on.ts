@@ -2,6 +2,7 @@ import { type ChildProcess, spawn } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
 import { type Account, type ChatEvent, CONTINUE, type Params, percentLeft, type Turn } from '@vecdo/protocol'
 import type { Store } from './store.ts'
+import { windowsHelper } from './windows-helper.ts'
 
 // While the user is away, work goes on: a task that a limit stopped goes on with the same login when the limit resets,
 // one that a shutdown cut off goes on when the engine runs again, and the computer stays awake meanwhile. Each only while
@@ -213,7 +214,7 @@ export function systemAwake(wanted: () => boolean): Awake {
             '/dev/null',
           ]
         : process.platform === 'win32'
-          ? ['powershell.exe', '-NoProfile', '-NonInteractive', '-EncodedCommand', awakeOnWindows(process.pid)]
+          ? awakeOnWindows()
           : null
   const update = () => {
     const awake = holders.size > 0 && wanted()
@@ -249,10 +250,17 @@ export function systemAwake(wanted: () => boolean): Awake {
 }
 
 /**
- * PowerShell that keeps Windows awake while the process `pid` runs: ES_SYSTEM_REQUIRED with ES_CONTINUOUS, again every
- * half minute, until it ends, or until the engine ends this PowerShell. Encoded, so that no quotes are in the way.
+ * What keeps Windows awake until the engine ends it or ends itself: the helper, or else PowerShell, which says
+ * ES_SYSTEM_REQUIRED with ES_CONTINUOUS again every half minute while the engine runs.
  */
-function awakeOnWindows(pid: number): string {
+function awakeOnWindows(): string[] {
+  const helper = windowsHelper()
+  if (helper) return [helper, 'awake']
+  return ['powershell.exe', '-NoProfile', '-NonInteractive', '-EncodedCommand', awakePowerShell(process.pid)]
+}
+
+/** The PowerShell for `awakeOnWindows`, encoded, so that no quotes are in the way. */
+function awakePowerShell(pid: number): string {
   const script = [
     '$power = Add-Type -Name Power -Namespace Vecdo -PassThru -MemberDefinition \'[DllImport("kernel32.dll")] public static extern uint SetThreadExecutionState(uint flags);\'',
     `$engine = Get-Process -Id ${pid} -ErrorAction SilentlyContinue`,

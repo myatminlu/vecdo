@@ -68,3 +68,15 @@ test('an engine of another version is started again when it works on nothing, an
   expect(readInfo()?.pid).not.toBe(secondPid)
   expect(readInfo()?.code).toBe(codeOf())
 }, 120_000)
+
+test('two clients that start the engine at the same moment both get the one that won', async () => {
+  await stopEngine()
+  // Like the app and `vecdo`, or a window whose effects run twice while Vecdo is developed.
+  const [first, second] = await Promise.all([openEngine(), openEngine()])
+  const pid = readInfo()?.pid
+  expect(await first.request('engine.status', {})).toEqual({ running: 0 })
+  expect(await second.request('engine.status', {})).toEqual({ running: 0 })
+  expect(readInfo()?.pid).toBe(pid)
+  first.close()
+  second.close()
+})

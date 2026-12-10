@@ -78,6 +78,7 @@ test('a second engine on the same folder refuses to start, and the first keeps w
   expect(await client.request('account.list', {})).toEqual([])
 }, 30_000)
 
+// SIGTERM ends a process at once on Windows; the test below stops it there.
 notOnWindowsYet(
   'a normal stop ends running turns and removes the address file',
   async () => {
@@ -98,3 +99,20 @@ notOnWindowsYet(
   },
   30_000,
 )
+
+test('a client can stop the engine the same way, also on Windows, which has no SIGTERM', async () => {
+  const dataDir = temporaryFolder()
+  const { child } = launch(dataDir)
+  const client = await connect(dataDir, child)
+  const accountId = await addAccount(client, 'echo')
+  const chatId = (await newChat(client)).chat.id
+  const events: ChatEvent[] = []
+  await client.watch(chatId, 0, (event) => events.push(event))
+  const params = { id: randomUUID(), chatId, accountId, model: 'any', text: 'word '.repeat(1_000) }
+  await client.request('turn.start', params)
+  expect(await client.request('engine.quit', {})).toEqual({})
+  const [code] = await once(child, 'exit')
+  expect(code).toBe(0)
+  expect(events.at(-1)?.event).toEqual({ type: 'turn.stopped', by: 'engine' })
+  expect(existsSync(join(dataDir, 'engine.json'))).toBe(false)
+}, 30_000)
