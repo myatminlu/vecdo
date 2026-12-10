@@ -1,3 +1,4 @@
+import type { MouseEvent } from 'react'
 import iconClose from '../assets/icon-close-12.svg'
 import { Dot, Icon } from './parts.tsx'
 import styles from './ViewTab.module.css'
@@ -13,9 +14,12 @@ export function ViewTab({
   title,
   shortcut,
   arriving = false,
+  scrolls = false,
+  lit = false,
   dot,
   onSelect,
   onClose,
+  onMenu,
 }: {
   icon: string
   name: string
@@ -25,6 +29,10 @@ export function ViewTab({
   shortcut?: string
   /** It was just opened, like a page beside the chat, and slides in from the side. */
   arriving?: boolean
+  /** In a row that scrolls sideways, like the tabs of the panel: it keeps its name, up to 220 wide, instead of shrinking. */
+  scrolls?: boolean
+  /** Its menu is open. */
+  lit?: boolean
   /**
    * A quiet dot after its name, for something new in it, like what an agent did in the browser. Its words are for screen
    * readers.
@@ -32,9 +40,12 @@ export function ViewTab({
   dot?: string
   onSelect: () => void
   onClose?: () => void
+  /** Its menu, by a right click or the key of menus, like the tabs of a browser. */
+  onMenu?: (event: MouseEvent<HTMLElement>) => void
 }) {
+  const classes = [selected ? styles.selected : styles.tab, arriving && styles.arriving, scrolls && styles.kept]
   return (
-    <span className={`${selected ? styles.selected : styles.tab} ${arriving ? styles.arriving : ''}`}>
+    <span className={[...classes, lit && styles.lit].filter(Boolean).join(' ')} data-tab>
       <button
         type="button"
         role="tab"
@@ -44,6 +55,13 @@ export function ViewTab({
         title={title ?? (onClose ? 'A middle click closes it' : undefined)}
         onClick={onSelect}
         onAuxClick={(event) => event.button === 1 && onClose?.()}
+        onContextMenu={
+          onMenu &&
+          ((event) => {
+            event.preventDefault()
+            onMenu(event)
+          })
+        }
       >
         <Icon src={icon} size={14} />
         <span className={styles.name}>{name}</span>

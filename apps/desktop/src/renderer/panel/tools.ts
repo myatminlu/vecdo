@@ -56,6 +56,25 @@ export function shownToolOf(panel: PanelState, hasTasks: boolean): Tool {
 export const withBrowsed = (tools: Tool[], browsed: boolean): Tool[] =>
   browsed && !tools.includes('browser') ? [...tools, 'browser'] : tools
 
+/** Where the keys are when Esc is pressed while the panel is over the whole window. */
+export interface EscapeAt {
+  /** The terminal has the keys, whose programs use Esc, like vim. */
+  terminal: boolean
+  /** A field has them, like the address of the browser, where Esc puts back what was there. */
+  field: boolean
+  /** A menu or a dialog is open, which Esc closes first. */
+  over: boolean
+  /** Something took the key already. */
+  taken: boolean
+}
+
+/**
+ * Whether Esc takes the panel from the whole window back beside the chat, as the owner chose on 2026-12-10 (1A). Not
+ * while Esc means something where the keys are; ⇧⌘↩ and Back to the chat always do it.
+ */
+export const escapeLeavesWhole = ({ terminal, field, over, taken }: EscapeAt): boolean =>
+  !terminal && !field && !over && !taken
+
 /** How wide the panel is while it shows the browser: wide enough for a page, and the chat keeps its room. */
 export const browserWidth = (window: number) => Math.round(Math.min(760, Math.max(440, window * 0.42)))
 
