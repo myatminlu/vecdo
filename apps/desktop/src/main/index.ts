@@ -2,7 +2,7 @@
 import './test-home.ts'
 import { execFile, execFileSync } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
-import { existsSync, mkdirSync, mkdtempSync, writeFileSync } from 'node:fs'
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { delimiter, isAbsolute, join, normalize } from 'node:path'
 import { OtherVersion, openEngine, readInfo } from '@vecdo/engine/launch'
@@ -398,8 +398,8 @@ ipcMain.handle('vecdo:reveal', (_, path: unknown) => {
   if (shown) shell.showItemInFolder(shown)
 })
 
-/** A copy of a file of a message, or the diagnostics, where the user chooses. Only the user may read it. */
-ipcMain.handle('vecdo:save-file', async (event, name: unknown, data: unknown) => {
+/** A copy of a file of a message, or the diagnostics, where the user chooses. `onlyMe`: only the user may read it. */
+ipcMain.handle('vecdo:save-file', async (event, name: unknown, data: unknown, onlyMe: unknown) => {
   if (typeof name !== 'string' || typeof data !== 'string') return false
   const defaultPath = join(app.getPath('downloads'), fileNameOf(name))
   const window = BrowserWindow.fromWebContents(event.sender)
@@ -407,7 +407,9 @@ ipcMain.handle('vecdo:save-file', async (event, name: unknown, data: unknown) =>
     ? await dialog.showSaveDialog(window, { defaultPath })
     : await dialog.showSaveDialog({ defaultPath })
   if (chosen.canceled || !chosen.filePath) return false
-  writeFileSync(chosen.filePath, Buffer.from(data, 'base64'), { mode: 0o600 })
+  writeFileSync(chosen.filePath, Buffer.from(data, 'base64'), onlyMe === true ? { mode: 0o600 } : {})
+  // Also a file that was there before, whose mode writing keeps.
+  if (onlyMe === true) chmodSync(chosen.filePath, 0o600)
   return true
 })
 

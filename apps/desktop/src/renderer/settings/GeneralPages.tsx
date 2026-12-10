@@ -257,9 +257,10 @@ function HelpSection({ state }: { state: EngineState }) {
       const status = await bridge?.updates.status()
       const electron = /Electron\/([\d.]+)/.exec(navigator.userAgent)?.[1]
       const client = `Vecdo ${status?.version ?? 'unknown'}${electron ? `, Electron ${electron}` : ''}`
-      const turnId = !task ? undefined : withTask ? task.turnId : null
+      // Only the task that the user saw, never one that started since.
+      const turnId = task && withTask ? task.turnId : null
       const { name, text } = await state.client.request('diagnostics.collect', { client, turnId })
-      if (await bridge?.saveFile(name, base64Of(new TextEncoder().encode(text)))) {
+      if (await bridge?.saveFile(name, base64Of(new TextEncoder().encode(text)), { onlyMe: true })) {
         setSaid('Saved. Send this file to whoever helps you.')
       }
     } catch (error) {

@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto'
 import { mkdirSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
-import { expect, onTestFinished, test } from 'vitest'
+import { expect, onTestFinished, test, vi } from 'vitest'
 import type { AgentAdapter } from '../src/adapter.ts'
 import { echoAdapter } from '../src/adapters/echo.ts'
 import { cleanedLine, isSecretName, redacted } from '../src/diagnostics.ts'
@@ -159,13 +159,40 @@ test('the diagnostics keep what a CLI said without the secrets the agent saw, an
 
   // Without the task, when the user leaves it out.
   const without = await client.request('diagnostics.collect', { turnId: null })
-  expect(without.text).toContain('left out by the user')
+  expect(without.text).toContain('not included')
   expect(without.text).not.toContain('turn.failed')
   expect(without.text).not.toContain('Log of the task')
 })
 
+test('what the user answered to a question about a password is hidden everywhere, also where the agent repeats it', async () => {
+  const dataDir = join(temporaryFolder(), 'data')
+  const echo = echoAdapter()
+  const adapters = { echo, claude: echo, codex: echo, antigravity: echo }
+  const engine = await startEngine(dataDir, adapters, { secrets: memorySecrets(), guard: (command) => command })
+  onTestFinished(() => engine.close())
+  const client = await connect(engine)
+  const accountId = await addAccount(client, 'echo')
+  const { chat } = await newChat(client)
+  const events = await collect(client, chat.id)
+  await client.request('turn.start', {
+    ...{ id: randomUUID(), chatId: chat.id, accountId, model: 'echo' },
+    text: 'ask What is the password of the staging admin? | Ask me later',
+  })
+  await vi.waitFor(async () => expect(await client.request('decision.list', { status: 'waiting' })).toHaveLength(1))
+  const [decision] = await client.request('decision.list', { status: 'waiting' })
+  await client.request('decision.answer', { id: decision?.id ?? '', answer: 'Sunshine2026' })
+  await ended(events)
+  // The echo agent says the answer again.
+  expect(JSON.stringify(events)).toContain('Sunshine2026')
+
+  const { text } = await client.request('diagnostics.collect', {})
+  expect(text).toContain('"type":"decision.answered"')
+  expect(text).toContain('[hidden answer]')
+  expect(text).not.toContain('Sunshine2026')
+})
+
 test('the home folder is ~ however a path writes it, and the folders and names of users go', () => {
-  const who = { home: String.raw`C:\Users\Friend Name`, user: 'Friend' }
+  const who = { home: String.raw`C:\Users\Friend Name`, user: 'Friend', computer: 'FRIEND-LAPTOP.local' }
   const lines: [string, string][] = [
     [String.raw`cwd C:\Users\Friend Name\vecdo\worktrees\a`, String.raw`cwd ~\vecdo\worktrees\a`],
     [String.raw`{"cwd":"C:\\Users\\Friend Name\\vecdo-test"}`, String.raw`{"cwd":"~\\vecdo-test"}`],
@@ -176,8 +203,20 @@ test('the home folder is ~ however a path writes it, and the folders and names o
     [String.raw`C:\Users\Friend Names\x and C:\Users\Public\y`, String.raw`C:\Users\[user]\x and C:\Users\Public\y`],
     ['/home/someone/x, /Users/Shared/y', '/home/[user]/x, /Users/Shared/y'],
     ['signed in as Friend, a Friendship', 'signed in as [user], a Friendship'],
+    // A space escaped like in Git Bash, a share, JSON within JSON, and the folders of WSL and of Linux on /var/home.
+    [String.raw`cd /c/Users/Friend\ Name/proj`, 'cd ~/proj'],
+    [String.raw`\\localhost\c$\Users\Friend Name\proj`, String.raw`\\localhost\~\proj`],
+    [String.raw`{\"cwd\":\"C:\\\\Users\\\\Friend Name\\\\proj\"}`, String.raw`{\"cwd\":\"~\\\\proj\"}`],
+    [
+      String.raw`\\wsl.localhost\Ubuntu\home\friend\proj and /var/home/friend/x`,
+      String.raw`\\wsl.localhost\Ubuntu\home\[user]\proj and /var/home/[user]/x`,
+    ],
   ]
   for (const [line, shown] of lines) expect(redacted(line, [], who), line).toBe(shown)
+  // The name of this computer, like in the prompt of Git Bash or in whoami.
+  expect(redacted('friend@FRIEND-LAPTOP MINGW64 ~/proj; friend-laptop\\friend', [], who)).toBe(
+    '[user]@[computer] MINGW64 ~/proj; [computer]\\[user]',
+  )
   // A home that is only the root takes nothing out.
   expect(redacted(String.raw`C:\data and /data`, [], { home: 'C:\\', user: '' })).toBe(String.raw`C:\data and /data`)
   expect(redacted('/data', [], { home: '/', user: '' })).toBe('/data')
@@ -204,6 +243,18 @@ test('the names and emails of the accounts become their numbers, and email addre
   expect(redacted('ask tester@gmail.com; git@github.com:o/r.git; electron@39.2.0; @vecdo/engine@1.0.0', [], who)).toBe(
     'ask [email]; git@github.com:o/r.git; electron@39.2.0; @vecdo/engine@1.0.0',
   )
+  // A label in other case, an email in a link, the name of the user in git as git blame and git config show it, and
+  // the login that gh auth status shows.
+  const people = { ...who, people: ['Mya Mya'] }
+  expect(redacted('using aung aung now; ?login_hint=a.b%40outlook.com', [], people)).toBe(
+    'using account 1 now; ?login_hint=[email]',
+  )
+  expect(redacted('^3c87aed (Mya Mya 2026-12-10 1) hi\nuser.name=Mya Mya', [], people)).toBe(
+    '^3c87aed ([person] 2026-12-10 1) hi\nuser.name=[person]',
+  )
+  expect(redacted('✓ Logged in to github.com account aungaung99 (keyring)', [], who)).toBe(
+    '✓ Logged in to github.com account [user] (keyring)',
+  )
 })
 
 test('every kind of secret a log holds is hidden', () => {
@@ -216,7 +267,7 @@ test('every kind of secret a log holds is hidden', () => {
     ['AUTHORIZATION: basic YWxpY2U6c2VjcmV0', 'AUTHORIZATION: basic [hidden key]'],
     ['GET /?h=Bearer%20abcdefghijklmnop1234', 'GET /?h=Bearer%20[hidden key]'],
     ['Cookie: session=abc123; theme=dark', 'Cookie: [hidden key]'],
-    ['Set-Cookie: id=a3fWa; Path=/; HttpOnly', 'Set-Cookie: [hidden key]'],
+    ['Set-Cookie: id=a3fWa; Path=/; HttpOnly', 'Set-Cookie: [hidden key]; HttpOnly'],
     ['GET /cb?state=x&access_token=abcd1234efgh', 'GET /cb?state=x&access_token=[hidden key]'],
     ['GET /maps?key=abcdefgh&sig=12345678', 'GET /maps?key=[hidden key]&sig=[hidden key]'],
     ['PGPASSWORD=hunter2 psql -h db', 'PGPASSWORD=[hidden password] psql -h db'],
@@ -239,6 +290,31 @@ test('every kind of secret a log holds is hidden', () => {
     ],
     // A JWT cut after its second part, whose part tells an email and a name.
     ['eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0', '[hidden key]'],
+    // The value after the name of a secret, outside of JSON too, like in ~/.aws/credentials, .npmrc or YAML.
+    ['aws_secret_access_key = wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY', 'aws_secret_access_key = [hidden key]'],
+    [
+      '//registry.npmjs.org/:_authToken=12345678-90ab-cdef-1234-567890abcdef',
+      '//registry.npmjs.org/:_authToken=[hidden key]',
+    ],
+    ['development:\n  secret_key_base: 3b7cd727ee24e844', 'development:\n  secret_key_base: [hidden key]'],
+    ["{'access_token': 'opaque-AbCdEf0123456789xyz'}", "{'access_token': [hidden key]}"],
+    ['2→db_password=Sunshine2026', '2→db_password=[hidden key]'],
+    [
+      '{"otp": 482913, "pin": 1234, "max_tokens": 4096}',
+      '{"otp": [hidden key], "pin": [hidden key], "max_tokens": 4096}',
+    ],
+    // What a user wrote, which masking.ts leaves, as it may be a sentence.
+    [
+      'the password for it is Sunshine! and the user is test',
+      'the password for it is [hidden password] and the user is test',
+    ],
+    ['my password is sunshine', 'my password is [hidden password]'],
+    ['စကားဝှက်က sunshine ပါ', 'စကားဝှက်က [hidden password] ပါ'],
+    // Code stays.
+    [
+      '$password = Read-Host -AsSecureString; token_type=bearer',
+      '$password = Read-Host -AsSecureString; token_type=bearer',
+    ],
   ]
   for (const [line, shown] of cases) expect(redacted(line, [], who), line).toBe(shown)
 })
@@ -258,6 +334,10 @@ test('of a line of JSON its kind stays and every text is hidden of its secrets, 
     },
     headers: { Authorization: 'Bearer abc', 'x-api-key': 'abc', token_type: 'Bearer' },
     private_key: PEM,
+    // Under the name of a secret every text is one, but counts and what only says something about it stay.
+    tokens: { input: 1200, output: 340 },
+    cookies: { session: 'abc', theme: 'dark' },
+    auth: { type: 'oauth', code: 123456, refresh: 'xyz' },
   })
   const shown = JSON.parse(cleanedLine(line, hide))
   expect(shown.type).toBe('user')
@@ -266,6 +346,9 @@ test('of a line of JSON its kind stays and every text is hidden of its secrets, 
   expect(shown.usage).toEqual({ input_tokens: 12, output_tokens: 34 })
   expect(shown.headers).toEqual({ Authorization: '[hidden key]', 'x-api-key': '[hidden key]', token_type: 'Bearer' })
   expect(shown.private_key).toBe('[hidden key]')
+  expect(shown.tokens).toEqual({ input: 1200, output: 340 })
+  expect(shown.cookies).toEqual({ session: '[hidden key]', theme: '[hidden key]' })
+  expect(shown.auth).toEqual({ type: 'oauth', code: '[hidden key]', refresh: '[hidden key]' })
   const [env, long] = shown.message.content
   expect(env.content).toBe(
     [

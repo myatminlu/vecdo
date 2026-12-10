@@ -1,7 +1,7 @@
 // Passwords and keys that users paste into messages, like a login for testing. The agent of the task still gets the
 // message as it is, since the user wrote it for that agent. The notes that other agents and reviewers read, and what
-// they find in the history, have them hidden. The notes are long, so no pattern may start again inside a long word:
-// that would take time that grows with the square of its length.
+// they find in the history, have them hidden. The notes are long, so no pattern may start again inside a long word,
+// nor look further than a secret can be long: that would take time that grows with the square of its length.
 
 /** What a hidden secret was, in the words that replace it. */
 export type SecretKind = 'password' | 'key'
@@ -11,7 +11,10 @@ const HIDDEN = '[hidden'
 
 /** Hidden as a whole wherever they appear: keys and tokens with a known format. */
 const KEYS: RegExp[] = [
-  /-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z ]*PRIVATE KEY-----/g,
+  // Also of PGP, and no longer than a key, so that a start without its end takes no time.
+  /-----BEGIN [A-Z ]*PRIVATE KEY(?: BLOCK)?-----[\s\S]{0,20000}?-----END [A-Z ]*PRIVATE KEY(?: BLOCK)?-----/g,
+  // The private lines of a key of PuTTY.
+  /Private-Lines:\s*\d+\r?\n(?:[A-Za-z0-9+/=]{16,}\r?\n?){1,100}/g,
   /\bsk-(?:ant-|proj-)?[A-Za-z0-9_-]{20,}/g,
   /\bgh[pousr]_[A-Za-z0-9]{30,}\b/g,
   /\bgithub_pat_[A-Za-z0-9_]{40,}\b/g,
@@ -21,55 +24,124 @@ const KEYS: RegExp[] = [
   /\b(?:AKIA|ASIA)[0-9A-Z]{16}\b/g,
   /\bAIza[0-9A-Za-z_-]{35}(?![0-9A-Za-z_-])/g,
   /\bya29\.[0-9A-Za-z_-]{20,}/g,
+  // A refresh token of Google, like 1//0g….
+  /(?<![\w/])1\/\/0[A-Za-z0-9_-]{20,}/g,
   /\b(?:sk|rk)_(?:live|test)_[0-9A-Za-z]{16,}\b/g,
   /\bwhsec_[A-Za-z0-9+/=]{20,}/g,
   /\bnpm_[A-Za-z0-9]{36}\b/g,
   /\bhf_[A-Za-z0-9]{30,}\b/g,
+  // The token of a Telegram bot.
+  /(?<!\d)\d{8,10}:AA[A-Za-z0-9_-]{30,}/g,
   // A JWT, also one that was cut after its second part.
   /\beyJ[A-Za-z0-9_-]{10,}\.eyJ[A-Za-z0-9_-]{10,}(?:\.[A-Za-z0-9_-]*)?/g,
 ]
 
 /** A value in quotes, or up to the next space or comma, or the \n of a text in JSON. */
-const VALUE = String.raw`("[^"\n]{4,}"|'[^'\n]{4,}'|(?:[^\s"',;\\]|\\(?![nrt])){4,})`
+const VALUE = String.raw`("[^"\n]{4,1024}"|'[^'\n]{4,1024}'|(?:[^\s"',;\\]|\\(?![nrt])){4,1024})`
 /** What comes between a name and its value: "password: x", "password is x", "password က x", `"token": "x"`. */
 const BETWEEN = String.raw`["']?\s*(?:[:=]|=>|->|\bis\b|\bwas\b|\bto\b|ကို|က)?\s*`
+/** A value given to a command: in quotes, or a word that is not the next flag. */
+const ARGUMENT = String.raw`("[^"\n]{1,256}"|'[^'\n]{1,256}'|[^\s"'-][^\s"']{0,255})`
+/** The arguments of a command before one of its flags, within the command. */
+const ARGUMENTS = String.raw`(?:\s+[^\s|;&,]{1,200}){0,12}?`
 
-/**
- * Hidden after what names them. The first group stays, the second is the secret. `always`: whatever the value is, since
- * the place says it is secret. `named`: whatever the value is after a colon or an equals sign, like "password: sunshine".
- * `strict`: only a value with a letter and a digit, where a plain word is likely.
- */
-const NAMED: { kind: SecretKind; find: RegExp; always?: boolean; named?: boolean; strict?: boolean }[] = [
-  { kind: 'key', find: /(\b(?:Bearer|Basic)(?:\s+|%20))([A-Za-z0-9._~+/=-]{16,})/g, always: true },
-  // In any case, like "bearer …" in a log: only a value with a letter and a digit, as "basic" is also a word.
-  { kind: 'key', find: /(\b(?:bearer|basic)(?:\s+|%20))([A-Za-z0-9._~+/=-]{16,})/gi, strict: true },
-  // The header in any case, like "authorization: bearer …", "AUTHORIZATION: basic …" or "Authorization: token …".
+interface Named {
+  kind: SecretKind
+  /** The first group stays, the second is the secret. */
+  find: RegExp
+  /** Whatever the value is, since the place says it is secret. */
+  always?: boolean
+  /** Whatever the value is after a colon or an equals sign, like "password: sunshine". */
+  named?: boolean
+  /** Only a value with a letter and a digit, where a plain word is likely. */
+  strict?: boolean
+  /** Decides by itself whether the value is secret, where the place alone does not say it. */
+  check?: (value: string, before: string) => boolean
+}
+
+/** Hidden after what names them. Never a value that only stands for one, like ${TOKEN} or <your password>. */
+const NAMED: Named[] = [
+  { kind: 'key', find: /(\b(?:Bearer|Basic)(?:\s+|%20))([A-Za-z0-9._~+/=-]{16,4096})/g, always: true },
+  // "bearer …" in any case, like in a log: only a value with a letter and a digit. Not "basic", which is a word.
+  { kind: 'key', find: /(\bbearer(?:\s+|%20))([A-Za-z0-9._~+/=-]{16,4096})/gi, strict: true },
+  // The header in any case after its scheme, like "authorization: bearer …" or "Authorization: token …".
   {
     kind: 'key',
-    find: /(\bauthorization["']?\s*[:=]\s*["']?(?:[A-Za-z]+\s+)?)([A-Za-z0-9._~+/=-]{12,})/gi,
+    find: /(\bauthorization["']?\s*[:=]\s*["']?(?:bearer|basic|token|digest|bot|negotiate|ntlm)\s+)([A-Za-z0-9._~+/=-]{8,4096})/gi,
     always: true,
   },
-  // Cookies, which sign in like a password: "Cookie: session=…", "Set-Cookie: id=…; Path=/" and curl --cookie.
-  { kind: 'key', find: /(\b(?:set-)?cookie["']?\s*:\s*["']?)([^\s"'=;\\]+=[^\n"'\\]*)/gi, always: true },
-  { kind: 'key', find: /((?<![\w-])--cookie(?:=|\s+))("[^"\n]*"|'[^'\n]*'|[^\s"']+)/g, always: true },
-  // A secret in a link, like ?access_token=… or &client_secret=….
+  // Without a scheme only a value with a letter and a digit: authorization = req.headers.authorization is code.
+  { kind: 'key', find: /(\bauthorization["']?\s*[:=]\s*["']?)([A-Za-z0-9._~+/=-]{12,4096})/gi, strict: true },
+  // Cookies, which sign in like a password: "Cookie: session=…; id=…" and "Set-Cookie: id=…". Not "SameSite=Lax", nor
+  // "name=value" of a sentence about cookies.
   {
     kind: 'key',
-    find: /([?&](?:access_token|refresh_token|id_token|token|client_secret|api_key|apikey|secret|password|passwd)=)([^&#\s"'\\]{4,})/gi,
+    find: /(\b(?:set-)?cookie["']?\s*:\s*["']?)((?!(?:SameSite|Path|Domain|Expires|Max-Age|Secure|HttpOnly|Partitioned|Priority)\b)[^\s"'=;:\\]{1,128}=[^\s"'\\;]{1,4096}(?:;\s?[^\s"'=;:\\]{1,128}=[^\s"'\\;]{0,4096}){0,50})/gi,
+    check: (value) => value.split(';').some((pair) => looksSecret(pair.slice(pair.indexOf('=') + 1), false)),
+  },
+  // curl --cookie with cookies, not with the file that holds them.
+  {
+    kind: 'key',
+    find: /((?<![\w-])--cookie(?:=|\s+))("[^"\n]{0,4096}=[^"\n]{0,4096}"|'[^'\n]{0,4096}=[^'\n]{0,4096}'|[^\s"'=]{1,128}=[^\s"']{0,4096})/g,
+    always: true,
+  },
+  // A secret in a link, like ?access_token=…, #access_token=…, &sig=… or one of a presigned link of AWS or Google.
+  {
+    kind: 'key',
+    find: /([?&#](?:access_token|refresh_token|id_token|token|client_secret|api_key|apikey|secret|password|passwd|sig|signature|x-amz-security-token|x-amz-signature|x-goog-signature|x-goog-credential)=)([^&#\s"'\\`)]{4,4096})/gi,
     always: true,
   },
   // The password in a link like postgres://user:password@host.
-  { kind: 'password', find: /((?<![a-z0-9+.-])[a-z][a-z0-9+.-]*:\/\/[^\s:/@]+:)([^\s@/]+)(?=@)/gi, always: true },
-  // Given to a command: --password=…, --token …, curl -u name:password, mysql -pPassword. Not -u 1000:1000 of a user id.
   {
     kind: 'password',
-    find: /((?<![\w-])--(?:password|passwd|pass|token|api-key|apikey|secret|client-secret|auth-token|access-token)(?:=|\s+))("[^"\n]*"|'[^'\n]*'|[^\s"']+)/gi,
+    find: /((?<![a-z0-9+.-])[a-z][a-z0-9+.-]{0,30}:\/\/[^\s:/@]{1,256}:)([^\s@/]{1,256})(?=@)/gi,
     always: true,
   },
-  { kind: 'password', find: /((?<![\w-])(?:-u|--user)(?:=|\s+)["']?[^\s:"'@/]+:)(?!\d+\b)([^\s"'@]+)/g, always: true },
+  // Given to a command: --password=… whatever it is, --token … only what looks like one, as in "run it with --token and
+  // the CLI asks". Not --secret, which names a secret, like docker build --secret id=….
   {
     kind: 'password',
-    find: /(\b(?:mysql|mysqldump|mysqladmin|mariadb|mariadb-dump)\b[^\n|;&]*?\s-p)([^\s"'-][^\s"']*)/g,
+    find: /((?<![\w-])--(?:password|passwd|pass|token|api-key|apikey|client-secret|auth-token|access-token)=)("[^"\n]{1,1024}"|'[^'\n]{1,1024}'|[^\s"']{1,1024})/gi,
+    always: true,
+  },
+  {
+    kind: 'password',
+    find: new RegExp(
+      String.raw`((?<![\w-])--(?:password|passwd|pass|token|api-key|apikey|client-secret|auth-token|access-token)\s+)${ARGUMENT}`,
+      'gi',
+    ),
+  },
+  // curl -u name:password. Not -u 1000:1000 or -u node:node of a user and its group.
+  {
+    kind: 'password',
+    find: /((?<![\w-])(?:-u|--user)(?:=|\s+)["']?[^\s:"'@/]{1,64}:)([^\s"'@]{1,256})/g,
+    check: (value, before) => value !== /([^\s:"'@/]+):$/.exec(before)?.[1] && looksSecret(value, true),
+  },
+  // mysql -pPassword, within the command: not "mysql, then cp -pr …".
+  {
+    kind: 'password',
+    find: new RegExp(
+      String.raw`(\b(?:mysql|mysqldump|mysqladmin|mariadb|mariadb-dump)${ARGUMENTS}\s+-p)([^\s"'-][^\s"']{0,255})`,
+      'g',
+    ),
+    always: true,
+  },
+  // Other commands with a password among their arguments: sshpass -p, docker or az login -p, redis-cli -a, sqlcmd -P,
+  // openssl -passin pass:…, and ConvertTo-SecureString "…" of PowerShell.
+  { kind: 'password', find: new RegExp(String.raw`(\bsshpass\s+-p\s*)${ARGUMENT}`, 'g'), always: true },
+  { kind: 'password', find: new RegExp(String.raw`(\blogin\b${ARGUMENTS}\s+-p\s+)${ARGUMENT}`, 'g') },
+  { kind: 'password', find: new RegExp(String.raw`(\bredis-cli\b${ARGUMENTS}\s+-a\s+)${ARGUMENT}`, 'g'), always: true },
+  { kind: 'password', find: new RegExp(String.raw`(\bsqlcmd\b${ARGUMENTS}\s+-P\s*)${ARGUMENT}`, 'g'), always: true },
+  { kind: 'password', find: /(-pass(?:in|out)\s+pass:)([^\s"']{1,256})/g, always: true },
+  {
+    kind: 'password',
+    find: /(\bConvertTo-SecureString\s+(?:-String\s+)?)("[^"\n]{1,256}"|'[^'\n]{1,256}')/gi,
+    always: true,
+  },
+  // The password of a connection string, like ;PWD=…; of ODBC. Not PWD=/home/me, the folder of a shell.
+  {
+    kind: 'password',
+    find: /((?:^|[;\s"'{])PWD\s*=\s*)(?![/~]|[A-Za-z]:[\\/])([^;"'\s}]{1,256})/gim,
     always: true,
   },
   // Not pwd, the shell command.
@@ -81,21 +153,22 @@ const NAMED: { kind: SecretKind; find: RegExp; always?: boolean; named?: boolean
   {
     kind: 'key',
     find: new RegExp(
-      `(\\b(?:secret|token|api[ _-]?key|access[ _-]?key|client[ _-]?secret|private[ _-]?key|auth[ _-]?token)\\b["']?\\s*(?:[:=]|=>|->|\\bis\\b)\\s*)${VALUE}`,
+      `((?<!--)\\b(?:secret|token|api[ _-]?key|access[ _-]?key|client[ _-]?secret|private[ _-]?key|auth[ _-]?token)\\b["']?\\s*(?:[:=]|=>|->|\\bis\\b)\\s*)${VALUE}`,
       'giu',
     ),
+    // Not a flag like --secret=db-password, which names a secret; --token=… is hidden above.
     named: true,
   },
   // Like OPENAI_API_KEY=… or DB_PASSWORD: … in a pasted .env file. Not MAX_TOKENS=4096.
   {
     kind: 'key',
-    find: /((?:\b|(?<=\\[nrt]))[A-Z0-9_]*(?:SECRET|TOKEN|PASSWORD|PASSWD|API_KEY|APIKEY|ACCESS_KEY|PRIVATE_KEY|CREDENTIALS?)[A-Z0-9_]*\s*[:=]\s*)("[^"\n]{8,}"|'[^'\n]{8,}'|(?:[^\s"',;\\]|\\(?![nrt])){8,})/g,
+    find: /((?:\b|(?<=\\[nrt]))[A-Z0-9_]{0,40}(?:SECRET|TOKEN|PASSWORD|PASSWD|API_KEY|APIKEY|ACCESS_KEY|PRIVATE_KEY|CREDENTIALS?)[A-Z0-9_]{0,40}\s*[:=]\s*)("[^"\n]{8,1024}"|'[^'\n]{8,1024}'|(?:[^\s"',;\\]|\\(?![nrt])){8,1024})/g,
   },
   // In the environment of a command, also a short one: PGPASSWORD=… psql, MYSQL_PWD=…, SMTP_PASS=…, but not a switch
   // like USE_PASSWORD=true. Also after the \n of a text in JSON.
   {
     kind: 'password',
-    find: /((?:\b|(?<=\\[nrt]))[A-Z0-9_]*(?:PASSWORD|PASSWD|PASSPHRASE|_PWD|_PASS)\b\s*[:=]\s*)(?!(?:true|false|yes|no|on|off|null|none)\b)("[^"\n]{3,}"|'[^'\n]{3,}'|(?:[^\s"',;\\]|\\(?![nrt])){3,})/g,
+    find: /((?:\b|(?<=\\[nrt]))[A-Z0-9_]{0,40}(?:PASSWORD|PASSWD|PASSPHRASE|_PWD|_PASS)\b\s*[:=]\s*)(?!(?:true|false|yes|no|on|off|null|none)\b)("[^"\n]{3,1024}"|'[^'\n]{3,1024}'|(?:[^\s"',;\\]|\\(?![nrt])){3,1024})/g,
     always: true,
   },
   // A login written as "name@example.com, Pa55word".
@@ -106,9 +179,19 @@ const NAMED: { kind: SecretKind; find: RegExp; always?: boolean; named?: boolean
   },
 ]
 
-/** Words that only stand for a value, like <your password>, ${PASSWORD} or ****. */
+/** Words that only stand for a value, like <your password>, ${PASSWORD}, YOUR_TOKEN or ****. */
 const PLACEHOLDER =
-  /^(?:[<{[$%].*|\*+|x+|\.+|null|none|nil|undefined|true|false|required|optional|empty|string|number|hidden|redacted|changeme)$/i
+  /^(?:[<{[$%].*|\*+|x+|\.+|null|none|nil|undefined|true|false|required|optional|empty|string|number|hidden|redacted|changeme|your[_-].*)$/i
+
+/**
+ * What code has where a secret could be, but which is none: a cmdlet like ConvertTo-SecureString, a variable of the
+ * environment like process.env.TOKEN, a call, the next flag like -stdin of --password-stdin, a file like password.txt.
+ */
+const NOT_A_VALUE =
+  /^(?:[A-Z][A-Za-z]+-[A-Z][A-Za-z]+|(?:process\.env|os\.environ|import\.meta\.env|System\.getenv)\b.*|[\w.$]+\(.*|[-.].*)$/
+
+/** Whether a value is code instead of a secret, like ConvertTo-SecureString or process.env.TOKEN (NOT_A_VALUE). */
+export const looksLikeCode = (value: string) => NOT_A_VALUE.test(value)
 
 const bareOf = (value: string) => value.replace(/^["']|["']$/g, '').replace(/[.!?)]+$/, '')
 
@@ -123,6 +206,34 @@ function looksSecret(value: string, strict: boolean): boolean {
   return mixed || /[^\p{L}\p{N}]/u.test(bare) || bare.length >= 12
 }
 
+/** The end of a private key whose start was cut off, like the last lines of an output: its end and its lines before. */
+const KEY_END = /-----END [A-Z ]*PRIVATE KEY(?: BLOCK)?-----/g
+/** A character of base64. */
+const BASE64 = /[A-Za-z0-9+/=]/
+
+function withoutKeyTails(text: string, found: () => void): string {
+  let out = ''
+  let from = 0
+  for (const end of text.matchAll(KEY_END)) {
+    // Back over the lines of base64 right before the end, at most 200, each one as long as a line of a key.
+    let start = end.index
+    for (let lines = 0; lines < 200; lines++) {
+      let lineEnd = start
+      if (text[lineEnd - 1] === '\n') lineEnd--
+      if (text[lineEnd - 1] === '\r') lineEnd--
+      let lineStart = lineEnd
+      while (lineStart > from && BASE64.test(text[lineStart - 1] ?? '')) lineStart--
+      if (lineEnd - lineStart < 16) break
+      start = lineStart
+    }
+    if (start === end.index) continue
+    found()
+    out += `${text.slice(from, start)}${HIDDEN} key]`
+    from = end.index + end[0].length
+  }
+  return out + text.slice(from)
+}
+
 /** The text with its passwords and keys replaced by "[hidden password]" or "[hidden key]", and what was hidden. */
 export function hideSecrets(text: string): { text: string; kinds: SecretKind[] } {
   const kinds = new Set<SecretKind>()
@@ -133,12 +244,19 @@ export function hideSecrets(text: string): { text: string; kinds: SecretKind[] }
       return `${HIDDEN} key]`
     })
   }
-  for (const { kind, find, always = false, named = false, strict = false } of NAMED) {
+  hidden = withoutKeyTails(hidden, () => kinds.add('key'))
+  for (const { kind, find, always = false, named = false, strict = false, check } of NAMED) {
     hidden = hidden.replace(find, (match, before: string, value: string, at: number, all: string) => {
       // Not the word "password" of a secret hidden before, nor that secret again.
-      if (all.slice(0, at).endsWith(`${HIDDEN} `) || value.startsWith(HIDDEN)) return match
-      const isNamed = named && /[:=]\s*$/.test(before) && bareOf(value).length >= 4 && !PLACEHOLDER.test(bareOf(value))
-      if (!(always || isNamed || looksSecret(value, strict))) return match
+      if (all.startsWith(`${HIDDEN} `, at - HIDDEN.length - 1) || value.startsWith(HIDDEN)) return match
+      const bare = bareOf(value)
+      if (PLACEHOLDER.test(bare)) return match
+      const secret = check
+        ? check(value, before)
+        : always ||
+          (!NOT_A_VALUE.test(bare) &&
+            ((named && /[:=]\s*$/.test(before) && bare.length >= 4) || looksSecret(value, strict)))
+      if (!secret) return match
       kinds.add(kind)
       return `${before}${HIDDEN} ${kind}]`
     })

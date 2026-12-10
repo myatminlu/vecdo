@@ -21,12 +21,22 @@ test('keys with a known format are hidden wherever they are', () => {
     `ya29.${'a0AfH6SMB'.repeat(3)}`,
     `whsec_${'MfKQ9r8GKYqrTwjUPD8ILPZIo2LaLaSw'}`,
     `hf_${'aBcD1234'.repeat(5)}`,
+    '1234567890:AAHabcdefghijklmnopqrstuvwxyz012345',
+    '1//0gAbCdEfGhIjKlMnOpQrStUvWxYz0123456789',
   ]
   for (const key of keys) {
     expect(withoutSecrets(`use ${key} for it`), key).toBe('use [hidden key] for it')
   }
   const pem = '-----BEGIN OPENSSH PRIVATE KEY-----\nb3BlbnNzaC1rZXk\nAAAA\n-----END OPENSSH PRIVATE KEY-----'
   expect(withoutSecrets(`key:\n${pem}\nthanks`)).toBe('key:\n[hidden key]\nthanks')
+  const pgp = '-----BEGIN PGP PRIVATE KEY BLOCK-----\n\nlQOYBGX1abcdEFGHijkl\n-----END PGP PRIVATE KEY BLOCK-----'
+  expect(withoutSecrets(`a ${pgp} b`)).toBe('a [hidden key] b')
+  // The end of a key whose start was cut off, like the last lines of an output.
+  const tail = `${'MIIEowIBAAKCAQEAu1SU1LfVLPHCozMxH2Mo4lgOEePzNm0t'.repeat(1)}\n7onLRnrq0/IzW7yWR7QkrmBL7jTKEn5u+qKhbwKfBstIs+bM\n-----END RSA PRIVATE KEY-----`
+  expect(withoutSecrets(`output: ${tail}\ndone`)).toBe('output: [hidden key]\ndone')
+  const putty =
+    'Public-Lines: 1\nAAAAC3NzaC1lZDI1NTE5AAAAIOpqr\nPrivate-Lines: 1\nAAAAIGxQ9mNz4V8bS2pR7tY1uW3eX5cZ0aB6dF8gH2jK4lM\nPrivate-MAC: 9c2f'
+  expect(withoutSecrets(putty)).toBe('Public-Lines: 1\nAAAAC3NzaC1lZDI1NTE5AAAAIOpqr\n[hidden key]Private-MAC: 9c2f')
 })
 
 test('a password after what names it is hidden, in English and Burmese', () => {
@@ -66,14 +76,36 @@ test('a secret given to a command, in a header, a cookie or a link is hidden', (
     ['AUTHORIZATION: basic YWxpY2U6c2VjcmV0', 'AUTHORIZATION: basic [hidden key]'],
     ['https://x.dev/?auth=Bearer%20abcdefghijklmnop1234', 'https://x.dev/?auth=Bearer%20[hidden key]'],
     ['Cookie: session=abc123; theme=dark', 'Cookie: [hidden key]'],
-    ['Set-Cookie: id=a3fWa; Path=/; HttpOnly', 'Set-Cookie: [hidden key]'],
+    ['Set-Cookie: id=a3fWa; Path=/; HttpOnly', 'Set-Cookie: [hidden key]; HttpOnly'],
     ['curl --cookie "sid=abc123" https://x.dev', 'curl --cookie [hidden key] https://x.dev'],
     ['https://x.dev/cb?access_token=abcd1234efgh&state=1', 'https://x.dev/cb?access_token=[hidden key]&state=1'],
     ['PGPASSWORD=hunter2 psql -h db', 'PGPASSWORD=[hidden password] psql -h db'],
     ['MYSQL_PWD=abc mysql', 'MYSQL_PWD=[hidden password] mysql'],
     ['mysql -u root -pS3cret app', 'mysql -u root -p[hidden password] app'],
     ['curl -u alice:S3cret https://x.dev', 'curl -u alice:[hidden password] https://x.dev'],
-    ['deploy --password=hunter2 --api-key abc', 'deploy --password=[hidden password] --api-key [hidden password]'],
+    ['deploy --password=hunter2 --api-key abc123', 'deploy --password=[hidden password] --api-key [hidden password]'],
+    ['sshpass -p S3cretSsh99 ssh pi@raspberrypi.local', 'sshpass -p [hidden password] ssh pi@raspberrypi.local'],
+    ['docker login -u aung -p S3cretPass99 ghcr.io', 'docker login -u aung -p [hidden password] ghcr.io'],
+    ['redis-cli -h cache -a S3cretRedis99 ping', 'redis-cli -h cache -a [hidden password] ping'],
+    ['sqlcmd -S . -U sa -P "Str0ng!Passw0rd" -Q "select 1"', 'sqlcmd -S . -U sa -P [hidden password] -Q "select 1"'],
+    ['Server=db;UID=sa;PWD=Str0ngPassw0rd;', 'Server=db;UID=sa;PWD=[hidden password];'],
+    ['openssl pkcs12 -export -passout pass:S3cretP12', 'openssl pkcs12 -export -passout pass:[hidden password]'],
+    [
+      '$password = ConvertTo-SecureString "P@ssw0rd99" -AsPlainText -Force',
+      '$password = ConvertTo-SecureString [hidden password] -AsPlainText -Force',
+    ],
+    [
+      'https://app.example.com/cb#access_token=opaqueAbCdEf0123456789',
+      'https://app.example.com/cb#access_token=[hidden key]',
+    ],
+    [
+      'https://b.blob.core.windows.net/c?sv=2024&sig=AbCdEf012345%3D',
+      'https://b.blob.core.windows.net/c?sv=2024&sig=[hidden key]',
+    ],
+    [
+      'mongodb+srv://aung:S3cretMongo@cluster0.mongodb.net/test',
+      'mongodb+srv://aung:[hidden password]@cluster0.mongodb.net/test',
+    ],
     // After the \n of a text in JSON, where no word starts.
     [
       String.raw`"a\nAWS_SECRET_ACCESS_KEY=wJalrXUtnFEMIK7MDENG\nDB_PASS=x1y"`,
@@ -106,6 +138,33 @@ test('words of a sentence and code stay as they are', () => {
     'PWD=/home/me OLDPWD=/tmp',
     'Use basic authentication for the API.',
     'Authorization: required for every request',
+    // What the review of the rules for links, cookies and commands found that must stay.
+    'docker run --rm -u node:node -v "$PWD":/app node:24 npm test',
+    'docker exec -it -u root:root web bash',
+    'curl --cookie cookies.txt --cookie-jar cookies.txt https://example.com',
+    'const authorization = req.headers.authorization',
+    'let authorization = request.headers.get("authorization")',
+    'Set up a basic python-3.12.1-slim image for the API',
+    'The response sets Set-Cookie: SameSite=Lax by default, which is fine',
+    'Cookie: name=value pairs are separated by semicolons',
+    // biome-ignore lint/suspicious/noTemplateCurlyInString: a placeholder of code or CI, which stays
+    'fetch(`/api/items?token=${token}`)',
+    'See https://example.com/docs?token=YOUR_TOKEN for the format',
+    // biome-ignore lint/suspicious/noTemplateCurlyInString: a placeholder of code or CI, which stays
+    'PGPASSWORD: ${{ secrets.DB_PASSWORD }}',
+    // biome-ignore lint/suspicious/noTemplateCurlyInString: a placeholder of code or CI, which stays
+    'POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}',
+    'MYSQL_ROOT_PASSWORD=<your password>',
+    'DB_PASSWORD=changeme',
+    'docker build --secret id=npmrc,src=$HOME/.npmrc .',
+    'gcloud secrets versions access latest --secret=db-password',
+    'npx vercel deploy --prod --token $VERCEL_TOKEN',
+    'Use --password-stdin rather than --password because it is safer',
+    'Run it with --token and the CLI asks for the rest',
+    'Install mysql, then cp -pr backups/ /srv/backups',
+    'kubectl create secret generic db --from-file=password.txt',
+    'WIFI_PASSPHRASE: string',
+    '$password = Read-Host -AsSecureString',
   ]
   for (const text of plain) expect(hideSecrets(text), text).toEqual({ text, kinds: [] })
 })
