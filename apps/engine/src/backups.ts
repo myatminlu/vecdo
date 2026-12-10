@@ -1,12 +1,12 @@
 import { execFile } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { constants, existsSync, renameSync, rmSync } from 'node:fs'
-import { copyFile, mkdir } from 'node:fs/promises'
+import { existsSync, renameSync, rmSync } from 'node:fs'
+import { mkdir } from 'node:fs/promises'
 import { join, resolve } from 'node:path'
 import { promisify } from 'node:util'
 import { RequestError } from '@vecdo/protocol'
-import { UNGUARDED_GIT } from './guard.ts'
-import { readOwn, writeOwn } from './own-files.ts'
+import { unguardedGit } from './guard.ts'
+import { copyOwn, readOwn, writeOwn } from './own-files.ts'
 
 const exec = promisify(execFile)
 
@@ -19,7 +19,7 @@ export const US = {
 }
 
 async function git(cwd: string, args: string[], env: Record<string, string> = {}): Promise<string> {
-  const { stdout } = await exec('git', [...UNGUARDED_GIT, '-C', cwd, ...args], { env: { ...process.env, ...env } })
+  const { stdout } = await exec('git', [...unguardedGit(cwd), ...args], { env: { ...process.env, ...env } })
   return stdout.trim()
 }
 
@@ -29,7 +29,7 @@ const LISTS = 256 * 1024 * 1024
 /** Git with `input` on its standard input and room for long lists, which it answers as it is. */
 function gitWith(cwd: string, args: string[], input: string, env: Record<string, string> = {}): Promise<string> {
   return new Promise((resolve, reject) => {
-    const command = [...UNGUARDED_GIT, '-C', cwd, ...args]
+    const command = [...unguardedGit(cwd), ...args]
     const options = { env: { ...process.env, ...env }, maxBuffer: LISTS }
     const child = execFile('git', command, options, (error, stdout) => (error ? reject(error) : resolve(stdout)))
     // Git may end before it reads, like when it needs nothing: what it answers says how it went.
@@ -88,6 +88,9 @@ export async function currentTree(path: string, index: string, keep = false): Pr
   }
 }
 
+/** The biggest index of a worktree that is copied: one of a huge repository has some hundred megabytes. */
+const INDEX_LIMIT = 1024 * 1024 * 1024
+
 async function treeOf(path: string, index: string, keep: boolean): Promise<string> {
   const current = resolve(path, await git(path, ['rev-parse', '--git-path', 'index']))
   const tracked = keep ? await gitWith(path, ['ls-files', '--stage', '-z'], '') : ''
@@ -100,8 +103,9 @@ async function treeOf(path: string, index: string, keep: boolean): Promise<strin
     (await stillThere(path, index, tracked))
   if (!same) {
     rmSync(index, { force: true })
-    // Only the changed files have to be read again. Only as a new file, never through a link put in its place.
-    if (existsSync(current)) await copyFile(current, index, constants.COPYFILE_EXCL)
+    // Only the changed files have to be read again. Only from the file itself and as a new file, never through a link
+    // put in the place of either, and never waiting for a pipe: the agent may write the folder of its worktree.
+    copyOwn(current, index, { limit: INDEX_LIMIT })
   }
   const own = { ...US, GIT_INDEX_FILE: index }
   try {

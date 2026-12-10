@@ -124,13 +124,12 @@ export async function startEngine(
   // the accounts in their folders, like the auth.json of Codex: an agent reads only the folder of its own account.
   const file = join(dataDir, 'engine.json')
   keepUnreadable(file, `${file}.new`)
-  // Where files with secrets are made before they are moved into place.
-  const secretParts = join(dataDir, 'private')
-  keepPrivate(join(dataDir, 'accounts'), secretParts)
+  keepPrivate(join(dataDir, 'accounts'))
   // Nothing in the guard writes in the data folder but its own folders there, nor moves it (guard.ts).
   keepData(dataDir)
   const logDir = join(dataDir, 'logs')
-  mkdirSync(logDir, { recursive: true, mode: 0o700 })
+  mkdirSync(dataDir, { recursive: true, mode: 0o700 })
+  if (!makeOwnFolder(logDir, dataDir, { heal: true })) throw new Error(`${logDir} could not be made`)
   const store = new Store(join(dataDir, 'data.db'))
   // The programs the user has chosen for the agents, now and whenever they change.
   const useClis = ({ cliPaths }: Settings) => {
@@ -389,12 +388,12 @@ export async function startEngine(
     })
   }
 
-  // Apps on this computer read this file to find the engine. Replaced in one step, so nobody reads half of it.
-  // First as a new file with a name of its own, in a folder that nothing in the guard reads, then moved into place: never
-  // through a link that something put there, which would write the key of the engine into a file of its choice, and
-  // also when two engines start at the same moment.
-  if (!makeOwnFolder(secretParts, dataDir, { heal: true })) throw new Error(`${secretParts} could not be made`)
-  const part = join(secretParts, `engine-${randomUUID()}.json`)
+  // Apps on this computer read this file to find the engine. Replaced in one step, so nobody reads half of it: first as
+  // engine.json.new, which no guard lets read, also not the guard of an older Vecdo, then moved into place. Never through
+  // a link that something put there, which would write the key of the engine into a file of its choice. Only the engine
+  // that holds the database gets here, so no other engine writes it at the same moment.
+  const part = `${file}.new`
+  rmSync(part, { force: true }) // a link itself, never what it leads to
   createOwn(part, JSON.stringify(info))
   renameSync(part, file)
 

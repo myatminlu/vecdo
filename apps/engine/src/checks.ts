@@ -1,10 +1,11 @@
 import { execFile, spawn } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
-import { existsSync, readFileSync } from 'node:fs'
+import { existsSync } from 'node:fs'
 import { basename, join } from 'node:path'
 import type { Check } from '@vecdo/protocol'
 import { cleanEnv } from './agent-process.ts'
-import { type Guard, UNGUARDED_GIT } from './guard.ts'
+import { type Guard, unguardedGit } from './guard.ts'
+import { readOwn } from './own-files.ts'
 import { inShell, isWindows, killTree } from './platform.ts'
 import { shellStart } from './windows-helper.ts'
 
@@ -200,7 +201,7 @@ export function runCheck(
 
 function packageScripts(root: string): Record<string, string> | null {
   try {
-    const json = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8'))
+    const json = JSON.parse(readOwn(join(root, 'package.json'))) // never through a link, never waiting for a pipe
     return json && typeof json === 'object' ? (json.scripts ?? {}) : null
   } catch {
     return null // no package.json, or one that cannot be read
@@ -218,9 +219,10 @@ function runScript(root: string): string {
   return { pnpm: 'pnpm run', yarn: 'yarn run', bun: 'bun run', npm: 'npm run' }[packageManager(root)]
 }
 
+/** Never through a link that the agent put in the workspace, and never waiting for a pipe. */
 function read(file: string): string {
   try {
-    return readFileSync(file, 'utf8')
+    return readOwn(file)
   } catch {
     return ''
   }
@@ -251,7 +253,7 @@ export function runInContainer({
   const name = `vecdo-ci-${randomUUID()}`
   const env = cleanEnv({ NO_COLOR: '1' })
   // The copy: only what the commit has, without .git and without what git ignores.
-  const archive = spawn('git', [...UNGUARDED_GIT, '-C', repository, 'archive', '--format=tar', sha], {
+  const archive = spawn('git', [...unguardedGit(repository), 'archive', '--format=tar', sha], {
     env,
     stdio: ['ignore', 'pipe', 'pipe'],
   })

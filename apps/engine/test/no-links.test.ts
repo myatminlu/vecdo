@@ -1,9 +1,10 @@
 // The engine runs outside the data guard. Links that something in the guard put where the engine reads or writes, like
 // an agent in the notes of its task, must never lead the engine to another file of the computer; and the guard keeps
 // the data folder closed to new links. The cases are those of the reviews of 2026-12-10.
-import { execFile, spawnSync } from 'node:child_process'
+import { execFile, execFileSync, spawnSync } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
 import {
+  copyFileSync,
   existsSync,
   lstatSync,
   mkdirSync,
@@ -18,10 +19,11 @@ import {
 import { dirname, join } from 'node:path'
 import { expect, onTestFinished, test } from 'vitest'
 import type { AgentAdapter, TurnInput } from '../src/adapter.ts'
+import { guardFor } from '../src/adapter.ts'
 import { echoAdapter } from '../src/adapters/echo.ts'
 import { startEngine } from '../src/engine.ts'
-import { keepData, keepUnreadable, macGuard } from '../src/guard.ts'
-import { isOwnFolder, makeOwnFolder, readOwn, writeOwn } from '../src/own-files.ts'
+import { keepData, keepUnreadable, macGuard, unguardedGit } from '../src/guard.ts'
+import { copyOwn, isOwnFolder, makeOwnFolder, readOwn, writeOwn } from '../src/own-files.ts'
 import {
   addAccount,
   collect,
@@ -123,11 +125,19 @@ withLinks('the engine writes its address and key never through a link in the pla
   await (await start()).close()
   const target = victim()
   symlinkSync(target, join(data, 'engine.json.new'))
+  symlinkSync(target, join(data, 'engine.json'))
+  // Its logs neither, in a folder of the user.
+  rmSync(join(data, 'logs'), { recursive: true, force: true })
+  symlinkSync(dirname(target), join(data, 'logs'))
   const second = await start()
   onTestFinished(() => second.close())
   expect(readFileSync(target, 'utf8')).toBe('ORIGINAL CONTENT OF A FILE OF THE USER\n')
+  expect(readdirSync(dirname(target))).toEqual(['zshrc'])
   expect(lstatSync(join(data, 'engine.json')).isFile()).toBe(true)
+  expect(lstatSync(join(data, 'engine.json')).mode & 0o777).toBe(0o600)
   expect(readFileSync(join(data, 'engine.json'), 'utf8')).toContain(second.token)
+  expect(existsSync(join(data, 'engine.json.new'))).toBe(false)
+  expect(lstatSync(join(data, 'logs')).isDirectory()).toBe(true)
 })
 
 withLinks(
@@ -176,7 +186,14 @@ withLinks('what an agent learned and the index of the artifacts are written neve
 withLinks('a pipe in the place of what an agent learned never keeps the engine waiting', async () => {
   const { task } = await setup()
   const here = await task('Login')
-  if (spawnSync('mkfifo', [join(here.taskNotes, 'learned.md')]).status !== 0) return
+  const pipe = join(here.taskNotes, 'learned.md')
+  if (spawnSync('mkfifo', [pipe]).status !== 0) return
+  // A read that waited would keep the only thread of this test waiting too, where no timer fires: so first in a
+  // process of its own, which is stopped after a while.
+  const helpers = new URL('../src/own-files.ts', import.meta.url).href
+  const script = `import(${JSON.stringify(helpers)}).then(({ readOwn }) => console.log(readOwn(process.argv[1]) || 'none'))`
+  const alone = spawnSync(process.execPath, ['-e', script, pipe], { timeout: 10_000, encoding: 'utf8' })
+  expect([alone.signal, alone.stdout.trim()]).toEqual([null, 'none'])
   const done = here.say('done')
   const late = new Promise((resolve) => setTimeout(() => resolve('late'), 10_000))
   expect(await Promise.race([done.then(() => 'in time'), late])).toBe('in time')
@@ -230,11 +247,10 @@ withLinks('the helpers read and write only files themselves, in folders with no 
 })
 
 /** Runs a shell line as an agent does: in the real macOS data guard, with these folders open. */
-const inGuard = (line: string, writable: string[], env: Record<string, string>): Promise<boolean> => {
+const inGuard = (line: string, writable: string[], env: Record<string, string>, cwd?: string): Promise<boolean> => {
   const [program = '', ...args] = macGuard(['/bin/sh', '-c', line], writable, [])
-  return new Promise((resolve) =>
-    execFile(program, args, { env: { ...process.env, ...env }, timeout: 20_000 }, (error) => resolve(error === null)),
-  )
+  const options = { env: { ...process.env, ...env }, timeout: 20_000, cwd }
+  return new Promise((resolve) => execFile(program, args, options, (error) => resolve(error === null)))
 }
 
 onMac(
@@ -247,6 +263,7 @@ onMac(
     const workspace = join(data, 'workspaces', 'shop', 't-1')
     for (const folder of [notes, workspace]) mkdirSync(folder, { recursive: true })
     writeFileSync(join(data, 'engine.json'), '{"token":"ENGINE-KEY"}')
+    writeFileSync(join(data, 'data.db'), 'DATABASE')
     keepUnreadable(join(data, 'engine.json'))
     keepData(data)
     const env = { D: data, B: base, N: notes, W: workspace }
@@ -258,13 +275,203 @@ onMac(
     expect(await inGuard('mv "$B" "$B-moved"', writable, env)).toBe(false)
     expect(await inGuard('mv "$D" "$D-moved"', writable, env)).toBe(false)
     expect(await inGuard('cat "$D/engine.json"', writable, env)).toBe(false)
+    // Nor what the open temporary folder allows elsewhere: changing a file in place, moving it into its own folders,
+    // where it could read it, or deleting it.
+    expect(await inGuard('echo x > "$D/engine.json"', writable, env)).toBe(false)
+    expect(await inGuard('echo x >> "$D/data.db"', writable, env)).toBe(false)
+    expect(await inGuard('mv "$D/engine.json" "$W/taken.json"', writable, env)).toBe(false)
+    expect(await inGuard('mv "$D/data.db" "$N/taken.db"', writable, env)).toBe(false)
+    expect(await inGuard('rm "$D/data.db"', writable, env)).toBe(false)
+    expect(await inGuard('chmod 666 "$D/data.db"', writable, env)).toBe(false)
     // Its own folders, and other temporary files, stay open.
-    expect(await inGuard('echo hi > "$N/learned.md"', writable, env)).toBe(true)
+    expect(await inGuard('echo hi > "$N/learned.md" && echo more >> "$N/learned.md"', writable, env)).toBe(true)
     expect(
       await inGuard('echo hi > "$W/made.txt" && mkdir "$W/sub" && ln -s made.txt "$W/sub/link"', writable, env),
     ).toBe(true)
+    expect(
+      await inGuard(
+        'echo again > "$W/made.txt" && mv "$W/made.txt" "$W/sub/moved.txt" && rm "$W/sub/link"',
+        writable,
+        env,
+      ),
+    ).toBe(true)
     expect(await inGuard(`echo hi > "${join(base, 'next-to-the-data.txt')}"`, writable, env)).toBe(true)
     expect(existsSync(join(data, 'context', 'rules.md'))).toBe(false)
-    expect(existsSync(join(data, 'engine.json'))).toBe(true)
+    expect(readFileSync(join(data, 'engine.json'), 'utf8')).toBe('{"token":"ENGINE-KEY"}')
+    expect(readFileSync(join(data, 'data.db'), 'utf8')).toBe('DATABASE')
+    expect(readFileSync(join(workspace, 'sub', 'moved.txt'), 'utf8')).toBe('again\n')
   },
 )
+
+/** A git project with a worktree for task t-1 in a data folder, as the engine makes them, all where links are known. */
+function taskFolders() {
+  const base = realpathSync(temporaryFolder())
+  const data = join(base, 'vecdo')
+  const repository = join(base, 'code', 'shop')
+  const workspace = join(data, 'workspaces', 'shop', 't-1')
+  const notes = join(data, 'context', 'shop-1', 'tasks', 't-1')
+  const history = join(data, 'history', 'claude', 'x-t-1')
+  for (const folder of [repository, notes, history, dirname(workspace)]) mkdirSync(folder, { recursive: true })
+  const git = (cwd: string, ...args: string[]) => execFileSync('git', ['-C', cwd, ...args], { stdio: 'pipe' })
+  writeFileSync(join(repository, 'README.md'), '# Shop\n')
+  git(repository, 'init', '--quiet', '--initial-branch=main')
+  git(repository, 'add', '-A')
+  git(repository, '-c', 'user.name=Test', '-c', 'user.email=test@example.com', 'commit', '--quiet', '-m', 'First')
+  git(repository, 'worktree', 'add', '--quiet', '-b', 't-1', workspace)
+  writeFileSync(join(data, 'engine.json'), '{"token":"ENGINE-KEY"}')
+  keepUnreadable(join(data, 'engine.json'))
+  keepData(data)
+  const gitFolder = join(repository, '.git')
+  const env = { D: data, W: workspace, G: gitFolder, T: notes, H: history }
+  const identity = {
+    GIT_AUTHOR_NAME: 'T',
+    GIT_AUTHOR_EMAIL: 't@t',
+    GIT_COMMITTER_NAME: 'T',
+    GIT_COMMITTER_EMAIL: 't@t',
+  }
+  return {
+    base,
+    data,
+    workspace,
+    notes,
+    history,
+    gitFolder,
+    writable: [workspace, gitFolder, notes, history],
+    env,
+    identity,
+  }
+}
+
+onMac('in the guard the folders it opens stay where they are, and what is in them stays open', async () => {
+  const { base, workspace, writable: folders, env: named, identity } = taskFolders()
+  // And one that is not there yet, like the cache of a tool that runs the first time: it can still make it.
+  const writable = [...folders, join(base, 'cache')]
+  const env = { ...named, M: join(base, 'cache') }
+  // Moving one away, to put a link in its place, which the next guard and the git of the engine would follow, as the
+  // reviews of 2026-12-10 showed: the history, the admin folder of the worktree and the worktrees, the workspace, the
+  // notes and the git folder of the project.
+  for (const line of [
+    'mv "$H" "$T/h-old"',
+    'mv "$G/worktrees/t-1" "$T/a-old"',
+    'mv "$G/worktrees" "$T/w-old"',
+    'mv "$W" "$T/w-old"',
+    'mv "$T" "$W/n-old"',
+    'mv "$G" "$T/g-old"',
+    'rm -rf "$H" && ln -s "$D" "$H"',
+  ]) {
+    expect(await inGuard(line, writable, env), line).toBe(false)
+  }
+  const work = [
+    'echo x > a.txt && mkdir -p s/t && ln -s ../a.txt s/l && rm -rf s && mv a.txt b.txt',
+    'git add -A && git commit -qm c && git checkout -qb f && echo z > d.txt && git stash -q -u && git stash pop -q',
+    'echo "- fact" > "$T/learned.md" && mkdir -p "$T/sub" && rm -rf "$T/sub" && echo s > "$H/s.jsonl"',
+    'mkdir -p "$M/sub" && echo x > "$M/sub/f" && echo y > "$M/sub/f"',
+  ]
+  for (const line of work) expect(await inGuard(line, writable, { ...env, ...identity }, workspace), line).toBe(true)
+})
+
+onMac('a folder that something put a link in the place of before is never opened by the next guard', async () => {
+  const { base, data, history, gitFolder, writable, env } = taskFolders()
+  // A folder of the user that is a link to another place, like the settings of a CLI kept with the user's other
+  // settings, still opens.
+  mkdirSync(join(base, 'dotfiles', 'claude'), { recursive: true })
+  symlinkSync(join(base, 'dotfiles', 'claude'), join(base, 'dot-claude'))
+  const settings = { ...env, C: join(base, 'dot-claude') }
+  expect(await inGuard('echo x > "$C/settings.json"', [...writable, join(base, 'dot-claude')], settings)).toBe(true)
+  // As a process of an older guard could have done: the history in the data folder, and the git folder of the
+  // project elsewhere, are links to the data folder now.
+  renameSync(history, `${history}-old`)
+  symlinkSync(data, history)
+  expect(await inGuard('echo x > "$H/planted"', writable, env)).toBe(false)
+  expect(await inGuard('mv "$D/engine.json" "$H/stolen.json"', writable, env)).toBe(false)
+  renameSync(gitFolder, `${gitFolder}-old`)
+  symlinkSync(data, gitFolder)
+  expect(await inGuard('echo x > "$G/planted"', writable, env)).toBe(false)
+  expect(await inGuard('mv "$D/engine.json" "$G/stolen.json"', writable, env)).toBe(false)
+  expect(readdirSync(data).sort()).toEqual(['context', 'engine.json', 'history', 'workspaces'])
+})
+
+onMac('the engine closes its data folder in the guard as soon as it starts, also in a temporary folder', async () => {
+  // A data folder that no other test named: only the engine itself can have closed it.
+  const data = join(realpathSync(temporaryFolder()), 'started')
+  const echo = echoAdapter({ delayMs: 0 })
+  const adapters = { echo, claude: echo, codex: echo, antigravity: echo }
+  const engine = await startEngine(data, adapters, { secrets: memorySecrets(), guard: macGuard })
+  onTestFinished(() => engine.close())
+  const env = { D: data }
+  expect(await inGuard('ln -s "$D/engine.json" "$D/planted"', [], env)).toBe(false)
+  expect(await inGuard('echo x > "$D/engine.json"', [], env)).toBe(false)
+  expect(await inGuard('mv "$D/data.db" "$D/../stolen.db"', [], env)).toBe(false)
+  expect(await inGuard('cat "$D/engine.json"', [], env)).toBe(false)
+})
+
+withLinks(
+  'deleting a task whose folder was swapped for a link removes the link, never the folder it leads to',
+  async () => {
+    const { client, task } = await setup()
+    const { workspace } = await task('swap')
+    // What an agent could do before the guard kept its folder in place: its .git file in a folder of the user, and its
+    // workspace swapped for a link to that folder, so that git took that folder for the worktree and emptied it.
+    const users = realpathSync(temporaryFolder())
+    writeFileSync(join(users, 'thesis.md'), 'THE WORK OF A YEAR\n')
+    copyFileSync(join(workspace.path, '.git'), join(users, '.git'))
+    renameSync(workspace.path, `${workspace.path}-moved`)
+    symlinkSync(users, workspace.path)
+    await client.request('workspace.delete', { id: workspace.id })
+    expect(readFileSync(join(users, 'thesis.md'), 'utf8')).toBe('THE WORK OF A YEAR\n')
+    expect(lstatSync(workspace.path, { throwIfNoEntry: false })).toBeUndefined()
+  },
+)
+
+withLinks('the engine runs git outside the guard never through a link in its data folder', () => {
+  const base = realpathSync(temporaryFolder())
+  const data = join(base, 'vecdo')
+  mkdirSync(join(data, 'workspaces', 'own'), { recursive: true })
+  keepData(data)
+  const elsewhere = temporaryRepository()
+  symlinkSync(elsewhere, join(data, 'workspaces', 'swapped'))
+  expect(() => unguardedGit(join(data, 'workspaces', 'swapped'))).toThrow(/not where it should be/)
+  // A worktree whose admin folder is a link, to a git folder with settings of the agent.
+  symlinkSync(join(elsewhere, '.git'), join(base, 'admin'))
+  writeFileSync(join(data, 'workspaces', 'own', '.git'), `gitdir: ${join(base, 'admin')}\n`)
+  expect(() => unguardedGit(join(data, 'workspaces', 'own'))).toThrow(/not where it should be/)
+  expect(unguardedGit(elsewhere)).toEqual([
+    '-c',
+    'core.hooksPath=/dev/null',
+    '-c',
+    'core.fsmonitor=false',
+    '-C',
+    elsewhere,
+  ])
+})
+
+withLinks('a copy is made only from a file itself and only as a new file, never through a link or from a pipe', () => {
+  const folder = temporaryFolder()
+  const key = victim('ENGINE-KEY\n')
+  symlinkSync(key, join(folder, 'session.jsonl'))
+  expect(copyOwn(join(folder, 'session.jsonl'), join(folder, 'copy.jsonl'))).toBe(false)
+  expect(existsSync(join(folder, 'copy.jsonl'))).toBe(false)
+  expect(spawnSync('mkfifo', [join(folder, 'index')]).status).toBe(0)
+  expect(copyOwn(join(folder, 'index'), join(folder, 'copy.index'))).toBe(false)
+  // Into a link in the place of the copy: the link is replaced, what it leads to stays as it was.
+  writeFileSync(join(folder, 'real.jsonl'), 'A CONVERSATION\n')
+  const target = victim()
+  symlinkSync(target, join(folder, 'linked.jsonl'))
+  expect(copyOwn(join(folder, 'real.jsonl'), join(folder, 'linked.jsonl'))).toBe(true)
+  expect(readFileSync(target, 'utf8')).toBe('ORIGINAL CONTENT OF A FILE OF THE USER\n')
+  expect(readFileSync(join(folder, 'linked.jsonl'), 'utf8')).toBe('A CONVERSATION\n')
+})
+
+onMac('the tools of an agent that only looks keep their caches in the temporary folder', () => {
+  const seen: string[][] = []
+  const guard = (command: string[]) => {
+    seen.push(command)
+    return command
+  }
+  guardFor(guard, { readOnly: true, unguarded: false })(['claude', '-p'], [])
+  guardFor(guard, { readOnly: false, unguarded: false })(['claude', '-p'], [])
+  expect(seen[0]?.slice(0, 2)).toEqual(['/usr/bin/env', expect.stringMatching(/^PYTHONPYCACHEPREFIX=/)])
+  expect(seen[0]).toContain('PYTEST_ADDOPTS=-p no:cacheprovider')
+  expect(seen[0]?.slice(-2)).toEqual(['claude', '-p'])
+  expect(seen[1]).toEqual(['claude', '-p'])
+})

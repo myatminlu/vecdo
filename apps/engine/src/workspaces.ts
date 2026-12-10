@@ -1,6 +1,6 @@
 import { execFile, spawn } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { existsSync, lstatSync, readFileSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
+import { existsSync, lstatSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
 import { mkdir } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { basename, dirname, isAbsolute, join, posix, relative, resolve, sep } from 'node:path'
@@ -27,9 +27,9 @@ import {
 } from '@vecdo/protocol'
 import { mediaTypeOf } from './attachments.ts'
 import { type Backups, currentTree, forgetTree, type Kept, keepPlain, US } from './backups.ts'
-import { UNGUARDED_GIT } from './guard.ts'
+import { UNGUARDED_GIT, unguardedGit } from './guard.ts'
 import { isInside, kindOf, ownFolders, realOrNull, wholePath, withRealPaths } from './locate.ts'
-import { createOwn, isOwnFolder, makeOwnFolder, readOwn, wayIsClear, writeOwn } from './own-files.ts'
+import { createOwn, isOwnFolder, makeOwnFolder, readItself, readOwn, wayIsClear, writeOwn } from './own-files.ts'
 import { realPath } from './platform.ts'
 import type { Store } from './store.ts'
 
@@ -138,7 +138,7 @@ interface Part extends TaskFolder {
 async function git(cwd: string, ...args: string[]): Promise<string> {
   try {
     // A merge of another branch lists and changes many files: the 1 MB that Node allows at first is far too little.
-    return (await exec('git', [...UNGUARDED_GIT, '-C', cwd, ...args], { maxBuffer: GIT_OUTPUT })).stdout.trim()
+    return (await exec('git', [...unguardedGit(cwd), ...args], { maxBuffer: GIT_OUTPUT })).stdout.trim()
   } catch (error) {
     throw new RequestError('invalid', (error as { stderr?: string }).stderr?.trim() || String(error))
   }
@@ -765,7 +765,7 @@ export class Workspaces {
    */
   async mergeBase(workspaceId: string, base: string): Promise<{ commit: string; tree: string }> {
     const { path } = this.#part(workspaceId)
-    const fetch = [...UNGUARDED_GIT, '-C', path, 'fetch', '--quiet', '--no-tags', 'origin', base]
+    const fetch = [...unguardedGit(path), 'fetch', '--quiet', '--no-tags', 'origin', base]
     await exec('git', fetch, { env: { ...process.env, ...SERVER_ENV }, timeout: START_FETCH_MS }).catch(() => {})
     const remote = `refs/remotes/origin/${base}`
     const known = await git(path, 'rev-parse', '--verify', '--quiet', `${remote}^{commit}`).catch(() => '')
@@ -794,13 +794,9 @@ export class Workspaces {
   async paths(workspaceId: string): Promise<string[]> {
     const part = this.#part(workspaceId)
     const tree = await this.#treeOf(part)
-    const { stdout } = await exec(
-      'git',
-      [...UNGUARDED_GIT, '-C', part.path, 'ls-tree', '-r', '-z', '--name-only', tree],
-      {
-        maxBuffer: 256 * 1024 * 1024,
-      },
-    )
+    const { stdout } = await exec('git', [...unguardedGit(part.path), 'ls-tree', '-r', '-z', '--name-only', tree], {
+      maxBuffer: 256 * 1024 * 1024,
+    })
     return stdout.split('\0').filter(Boolean)
   }
 
@@ -1060,14 +1056,17 @@ export class Workspaces {
     }
   }
 
-  /** Removes a folder of a task, which is always one of Vecdo's own, and what git knows of it. */
+  /**
+   * Removes a folder of a task, which is always one of Vecdo's own, and what git knows of it. Never with git, which
+   * follows a link that something in the guard put in the place of the folder and empties the folder that it leads to,
+   * which may be one of the user's (the reviews of 2026-12-10): the folder itself is removed, a link as a link, and git
+   * forgets the worktree that is gone.
+   */
   async #removeFolder(part: Part): Promise<void> {
     forgetTree(this.#indexOf(part))
     const source = this.#sourceOf(part)
-    await git(source, 'worktree', 'remove', '--force', '--force', part.path).catch(() => {})
-    if (`${resolve(part.path)}${sep}`.startsWith(`${resolve(this.#root)}${sep}`)) {
-      rmSync(part.path, { recursive: true, force: true })
-    }
+    const inRoot = [this.#root, realPath(this.#root)].some((root) => isInside(root, part.path) && root !== part.path)
+    if (inRoot) rmSync(part.path, { recursive: true, force: true })
     await git(source, 'worktree', 'prune').catch(() => {})
   }
 
@@ -1315,7 +1314,7 @@ export class Workspaces {
     const merges = forward ? [[forward], ...merged] : merged
     if (merges.length === 0) return unchanged
     const ours = (args: string[]) =>
-      exec('git', [...UNGUARDED_GIT, '-C', path, ...args], { env: { ...process.env, ...US } }).then(({ stdout }) =>
+      exec('git', [...unguardedGit(path), ...args], { env: { ...process.env, ...US } }).then(({ stdout }) =>
         stdout.trim(),
       )
     try {
@@ -1403,7 +1402,7 @@ export class Workspaces {
       const into = await mainOf(part.path)
       if (!into) throw new RequestError('invalid', `${part.name} has no main branch to update from.`)
       if (into.ref.startsWith('refs/remotes/')) {
-        const fetch = [...UNGUARDED_GIT, '-C', part.path, 'fetch', '--quiet', '--no-tags', 'origin', into.name]
+        const fetch = [...unguardedGit(part.path), 'fetch', '--quiet', '--no-tags', 'origin', into.name]
         await exec('git', fetch, { env: { ...process.env, ...SERVER_ENV }, timeout: START_FETCH_MS }).catch(() => {})
       }
       const commits = Number(await git(part.path, 'rev-list', '--count', `HEAD..${into.ref}`))
@@ -1411,7 +1410,7 @@ export class Workspaces {
       if (commits === 0) return { state: 'nothing', branch, commits, files: [] }
       // Git works the merge out first without touching the folder: lines that both changed are for the agent.
       const tried = await exec('git', [
-        ...[...UNGUARDED_GIT, '-C', part.path, 'merge-tree', '--write-tree', '--name-only', '--no-messages'],
+        ...[...unguardedGit(part.path), 'merge-tree', '--write-tree', '--name-only', '--no-messages'],
         ...['HEAD', into.ref],
       ]).then(
         () => [],
@@ -1980,7 +1979,7 @@ function outputStart(
   problem = `git ${args[0]} failed`,
 ): Promise<{ bytes: Buffer; isCut: boolean }> {
   return new Promise((done, failed) => {
-    const child = spawn('git', [...UNGUARDED_GIT, '-C', cwd, ...args], {
+    const child = spawn('git', [...unguardedGit(cwd), ...args], {
       stdio: ['ignore', 'pipe', 'pipe'],
     })
     const said: Buffer[] = []
@@ -2049,10 +2048,12 @@ const cleanable = (branch: Pick<Local, 'merged' | 'current' | 'checkedOutIn' | '
 
 /** Whether commit `older` is in the history of `newer`. */
 async function isAncestor(cwd: string, older: string, newer: string): Promise<boolean> {
-  return exec('git', [...UNGUARDED_GIT, '-C', cwd, 'merge-base', '--is-ancestor', older, newer]).then(
-    () => true,
-    () => false,
-  )
+  return Promise.resolve()
+    .then(() => exec('git', [...unguardedGit(cwd), 'merge-base', '--is-ancestor', older, newer]))
+    .then(
+      () => true,
+      () => false,
+    )
 }
 
 /**
@@ -2060,11 +2061,13 @@ async function isAncestor(cwd: string, older: string, newer: string): Promise<bo
  * into one: merging it in would change nothing. Lines that both changed in another way are not "everything".
  */
 async function contentIn(cwd: string, commit: string, into: string): Promise<boolean> {
-  const args = [...UNGUARDED_GIT, '-C', cwd, 'merge-tree', '--write-tree', '--no-messages', into, commit]
-  const merged = await exec('git', args).then(
-    ({ stdout }) => stdout.split('\n')[0]?.trim() ?? '',
-    () => '', // lines that both changed, or histories without a common commit
-  )
+  const args = ['merge-tree', '--write-tree', '--no-messages', into, commit]
+  const merged = await Promise.resolve()
+    .then(() => exec('git', [...unguardedGit(cwd), ...args]))
+    .then(
+      ({ stdout }) => stdout.split('\n')[0]?.trim() ?? '',
+      () => '', // lines that both changed, or histories without a common commit
+    )
   return merged !== '' && merged === (await git(cwd, 'rev-parse', `${into}^{tree}`).catch(() => null))
 }
 
@@ -2133,7 +2136,7 @@ export function fetchProblem(error: unknown): Pick<BranchSync, 'problem' | 'said
 
 /** The content of a file in a git folder, as it is, also when it is not text. */
 async function blob(gitDir: string, sha: string): Promise<Buffer> {
-  const { stdout } = await exec('git', [...UNGUARDED_GIT, '-C', gitDir, 'cat-file', 'blob', sha], {
+  const { stdout } = await exec('git', [...unguardedGit(gitDir), 'cat-file', 'blob', sha], {
     encoding: 'buffer',
     maxBuffer: 1024 * 1024 * 1024,
   })
@@ -2175,13 +2178,17 @@ function gitFolderOf(folder: string): string {
 /** The repository folder that holds the commits of a worktree. Agents need to write there to commit. */
 export function gitCommonDir(worktree: string): string {
   try {
-    const gitDir = resolve(
-      worktree,
-      readFileSync(join(worktree, '.git'), 'utf8')
-        .replace(/^gitdir: /, '')
-        .trim(),
-    )
-    return realPath(resolve(gitDir, readFileSync(join(gitDir, 'commondir'), 'utf8').trim()))
+    // Only from files themselves, and from an admin folder that is no link: something in the guard may have put a link
+    // in their place in an earlier turn, which would lead to another folder, like the data folder of the engine, that
+    // the guard would then open (the reviews of 2026-12-10). The guard checks the worktree itself (`asFound`).
+    const read = (file: string) => {
+      const text = readItself(file, { limit: 64 * 1024 })
+      if (!text) throw new Error(`${file} is no file`)
+      return text.toString('utf8').trim()
+    }
+    const gitDir = resolve(worktree, read(join(worktree, '.git')).replace(/^gitdir: /, ''))
+    if (!lstatSync(gitDir).isDirectory()) throw new Error(`${gitDir} is no folder`)
+    return realPath(resolve(gitDir, read(join(gitDir, 'commondir'))))
   } catch (error) {
     throw new RequestError('not_found', `The project of ${worktree} was moved or deleted (${(error as Error).message})`)
   }
