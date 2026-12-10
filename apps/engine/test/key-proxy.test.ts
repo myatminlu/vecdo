@@ -2,7 +2,7 @@ import { once } from 'node:events'
 import http, { type IncomingHttpHeaders, type IncomingMessage, type ServerResponse } from 'node:http'
 import type { AddressInfo } from 'node:net'
 import { connect } from 'node:net'
-import { gzipSync } from 'node:zlib'
+import { brotliCompressSync, deflateSync, gzipSync } from 'node:zlib'
 import { expect, onTestFinished, test, vi } from 'vitest'
 import { ANTHROPIC_API } from '../src/adapters/claude.ts'
 import { estimateTokens, type GrantOptions, KeyProxy, KeyWatch, SOMEONE_ELSE, type Usage } from '../src/key-proxy.ts'
@@ -71,6 +71,26 @@ const START = {
   },
 }
 const DELTA = { type: 'message_delta', delta: { stop_reason: 'end_turn' }, usage: { output_tokens: 42 } }
+
+/** Sends a request to the model with the key of the turn, and gives up on its answer as soon as some of it came. */
+function cutAfterStart({ url, token }: { url: string; token: string }) {
+  const { hostname, port } = new URL(url)
+  return async (body: object) => {
+    const request = http.request({
+      hostname,
+      port,
+      method: 'POST',
+      path: '/v1/messages',
+      headers: { 'x-api-key': token },
+    })
+    request.on('error', () => {})
+    request.end(JSON.stringify(body))
+    const [response] = (await once(request, 'response')) as [IncomingMessage]
+    response.on('error', () => {})
+    await once(response, 'data')
+    request.destroy()
+  }
+}
 
 /** A request as the CLI sends it, without what fetch adds or takes away. */
 function send(
@@ -699,46 +719,135 @@ test('an answer that does not reach its end counts at least 200,000 tokens, also
   expect(grant.stopped()).toBe('someone else')
 })
 
-test('only a picture in base64 is estimated at what the API counts for it, a document or a text by its letters', () => {
-  const data = 'A'.repeat(300_000) // like base64
-  const estimate = (source: object) =>
-    estimateTokens(
-      Buffer.from(JSON.stringify({ messages: [{ role: 'user', content: [{ type: 'document', source }] }] })),
-      ANTHROPIC_API.isPicture,
-    )
-  expect(estimate({ type: 'base64', media_type: 'image/png', data })).toBeLessThan(2_000)
-  expect(estimate({ type: 'base64', media_type: 'application/pdf', data })).toBeGreaterThanOrEqual(100_000)
-  expect(estimate({ type: 'text', media_type: 'text/plain', data })).toBeGreaterThanOrEqual(100_000)
-  expect(estimateTokens(Buffer.from(JSON.stringify({ data })), ANTHROPIC_API.isPicture)).toBeGreaterThanOrEqual(100_000)
+test('an answer cut off after its start counts what went in and its max_tokens, so that drops never stop the key', async () => {
+  const { grant, api } = await setup((_, response) => {
+    response.writeHead(200, { 'content-type': 'text/event-stream' })
+    response.write(sse(START)) // and nothing more
+  })
+  const cut = cutAfterStart(grant)
+  // Like the network dropping six streams at once, twice (review round 4, F3): each counts what went in, 119 as its
+  // start said, and as much as it may answer, never its whole context.
+  for (let n = 0; n < 12; n++) await cut({ model: 'm', max_tokens: 4_096, messages: [{ role: 'user', content: 'hi' }] })
+  await vi.waitFor(() => expect(api.closed).toHaveLength(12))
+  await vi.waitFor(() => expect(grant.counted()).toBe(12 * (119 + 4_096)))
+  expect(grant.stopped()).toBeNull()
 })
 
-test('a request to the model that comes packed is estimated by what it holds, and goes on as it came', async () => {
-  const held: ServerResponse[] = []
-  const { grant, api } = await setup((_, response) => void held.push(response)) // and never answers
-  const { hostname, port } = new URL(grant.url)
-  const packed = gzipSync(bodyOf(900_000))
-  expect(packed.length).toBeLessThan(10_000)
-  const request = http.request({
-    ...{ hostname, port, method: 'POST', path: '/v1/messages' },
-    headers: { 'x-api-key': grant.token, 'content-encoding': 'gzip' },
+test('an answer cut off counts its whole context when the API may do more for it, or nothing says how much it answers', async () => {
+  const { grant, api } = await setup((_, response) => {
+    response.writeHead(200, { 'content-type': 'text/event-stream' })
+    response.write(sse(START)) // and nothing more
   })
-  request.on('error', () => {})
-  request.end(packed)
-  await vi.waitFor(() => expect(held).toHaveLength(1))
-  expect(grant.counted()).toBeGreaterThanOrEqual(900_000)
-  expect(api.heard[0]?.body.equals(packed)).toBe(true)
-  expect(api.heard[0]?.headers['content-encoding']).toBe('gzip')
-  // Packed in a way that it does not know, broken, or more than it takes once unpacked: refused, and never sent on.
-  const tries = [
-    { coding: 'compress', body: Buffer.from('x'), status: 403 },
-    { coding: 'toString', body: Buffer.from('x'), status: 403 },
-    { coding: 'gzip', body: Buffer.from('not gzip'), status: 403 },
-    { coding: 'gzip', body: gzipSync(Buffer.alloc(65 * 1024 * 1024)), status: 413 },
-  ]
-  for (const { coding, body, status } of tries) {
-    const refused = await send(grant.url, { headers: { 'x-api-key': grant.token, 'content-encoding': coding }, body })
-    expect(refused.status, coding).toBe(status)
+  const cut = cutAfterStart(grant)
+  const messages = [{ role: 'user', content: 'hi' }]
+  // A search on the web, which the API runs itself and may ask the model again for.
+  await cut({ model: 'm', max_tokens: 4_096, tools: [{ type: 'web_search_20250305', name: 'web_search' }], messages })
+  await vi.waitFor(() => expect(grant.counted()).toBe(200_000))
+  // The tools of the CLI itself still count by max_tokens.
+  const own = { name: 'Read', description: 'Reads a file', input_schema: { type: 'object' } }
+  await cut({ model: 'm', max_tokens: 4_096, tools: [own, { ...own, type: 'custom' }], messages })
+  await vi.waitFor(() => expect(grant.counted()).toBe(200_000 + 119 + 4_096))
+  // No max_tokens, or one that is no number of tokens.
+  await cut({ model: 'm', messages })
+  await cut({ model: 'm', max_tokens: '4096', messages })
+  await vi.waitFor(() => expect(grant.counted()).toBe(3 * 200_000 + 119 + 4_096))
+  expect(api.closed).toHaveLength(4)
+  expect(grant.stopped()).toBeNull()
+})
+
+test('an answer cut off before its start counts its whole context, the large one when the request asks for it', async () => {
+  const { grant, api } = await setup(() => {}) // and never answers
+  const { hostname, port } = new URL(grant.url)
+  const ask = (headers: Record<string, string>) => {
+    const request = http.request({
+      ...{ hostname, port, method: 'POST', path: '/v1/messages' },
+      headers: { 'x-api-key': grant.token, ...headers },
+    })
+    request.on('error', () => {})
+    request.end(JSON.stringify({ model: 'm', max_tokens: 4_096, messages: [{ role: 'user', content: 'hi' }] }))
+    return request
   }
+  // Nothing said yet what went in, which could be as much as its context holds.
+  const first = ask({})
+  await vi.waitFor(() => expect(api.heard).toHaveLength(1))
+  first.destroy()
+  await vi.waitFor(() => expect(grant.counted()).toBe(200_000))
+  const large = ask({ 'anthropic-beta': 'interleaved-thinking-2025-05-14,context-1m-2025-08-07' })
+  await vi.waitFor(() => expect(api.heard).toHaveLength(2))
+  large.destroy()
+  await vi.waitFor(() => expect(grant.counted()).toBe(1_200_000))
+  expect(grant.stopped()).toBeNull()
+})
+
+test('a picture and a PDF in base64 are estimated at what the API counts for them, the rest by its letters', () => {
+  const data = 'A'.repeat(300_000) // like base64
+  const estimate = (json: unknown) => estimateTokens(json, ANTHROPIC_API)
+  const asked = (block: object) => ({ messages: [{ role: 'user', content: [block] }] })
+  const picture = { type: 'base64', media_type: 'image/png', data }
+  expect(estimate(asked({ type: 'image', source: picture }))).toBeLessThan(2_000)
+  // Also in the result of a tool.
+  const result = { type: 'tool_result', tool_use_id: 't', content: [{ type: 'image', source: picture }] }
+  expect(estimate(asked(result))).toBeLessThan(2_000)
+  // A PDF counts by its letters, but never more than its pages could: a scanned one of 5 MB (review round 4, F2).
+  const pdf = (letters: number) => ({ type: 'base64', media_type: 'application/pdf', data: 'A'.repeat(letters) })
+  expect(estimate(asked({ type: 'document', source: pdf(30_000) }))).toBeGreaterThanOrEqual(10_000)
+  const scanned = estimate(asked({ type: 'document', source: pdf(Math.ceil((5 * 1024 * 1024 * 4) / 3)) }))
+  expect(scanned).toBeGreaterThanOrEqual(100_000)
+  expect(scanned).toBeLessThan(101_000)
+  // What only looks like a picture, elsewhere than in the content, counts by its letters (F4), and so does a text.
+  expect(estimate({ messages: [], metadata: { type: 'image', source: picture } })).toBeGreaterThanOrEqual(100_000)
+  expect(estimate(asked({ type: 'image', source: { ...picture, media_type: 'text/plain' } }))).toBeGreaterThan(99_999)
+  expect(
+    estimate(asked({ type: 'document', source: { type: 'text', media_type: 'text/plain', data } })),
+  ).toBeGreaterThan(99_999)
+  expect(estimate({ data })).toBeGreaterThanOrEqual(100_000)
+  // The names count too (F4).
+  expect(estimate({ ['k'.repeat(300_000)]: 1 })).toBeGreaterThanOrEqual(100_000)
+  // And no depth of nesting stops it (F5).
+  const deep = JSON.parse(`${'['.repeat(1_000_000)}"x"${']'.repeat(1_000_000)}`)
+  expect(estimate(deep)).toBe(1)
+})
+
+test('a request to the model that comes packed is refused, and never sent on', async () => {
+  const { grant, api } = await setup((_, response) => response.end('{}'))
+  // What it holds is not always what the API unpacks: Node stops after the first of several streams (review round 4, F4).
+  const twice = Buffer.concat([gzipSync(bodyOf(10)), Buffer.alloc(8), gzipSync(bodyOf(900_000))])
+  const tries = [
+    { coding: 'gzip', body: gzipSync(bodyOf(900_000)) },
+    { coding: 'gzip', body: twice },
+    { coding: 'br', body: brotliCompressSync(bodyOf(10)) },
+    { coding: 'identity, deflate', body: deflateSync(bodyOf(10)) },
+    { coding: 'zstd', body: Buffer.from('x') },
+    { coding: 'compress', body: Buffer.from('x') },
+    { coding: 'toString', body: Buffer.from('x') },
+  ]
+  for (const { coding, body } of tries) {
+    const refused = await send(grant.url, { headers: { 'x-api-key': grant.token, 'content-encoding': coding }, body })
+    expect(refused.status, coding).toBe(403)
+    expect(String(refused.body), coding).toContain('only as it is')
+  }
+  expect(api.heard).toHaveLength(0)
+  // As it is, it goes on.
+  const plain = await send(grant.url, {
+    headers: { 'x-api-key': grant.token, 'content-encoding': 'identity' },
+    body: bodyOf(10),
+  })
+  expect(plain.status).toBe(200)
   expect(api.heard).toHaveLength(1)
-  request.destroy()
+  expect(grant.stopped()).toBeNull()
+})
+
+test('a request nested ever so deep is estimated and goes on, and never stops the proxy', async () => {
+  // Each answer says what it used, as the API's do: one without it would count as cut off, as much as its context.
+  const { grant, api } = await setup((_, response) =>
+    response.end(JSON.stringify({ type: 'message', usage: { input_tokens: 1, output_tokens: 1 } })),
+  )
+  const deep = `{"model":"m","messages":${'['.repeat(2_000_000)}${']'.repeat(2_000_000)}}`
+  const sent = await send(grant.url, { headers: { 'x-api-key': grant.token }, body: deep })
+  expect(sent.status).toBe(200)
+  expect(api.heard).toHaveLength(1)
+  // And its place among those at once is free again.
+  for (let n = 0; n < 20; n++) {
+    expect((await send(grant.url, { headers: { 'x-api-key': grant.token }, body: bodyOf(10) })).status).toBe(200)
+  }
 })
