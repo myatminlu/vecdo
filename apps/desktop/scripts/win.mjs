@@ -19,6 +19,7 @@ import {
   readdirSync,
   readFileSync,
   realpathSync,
+  renameSync,
   rmdirSync,
   rmSync,
   statSync,
@@ -81,8 +82,9 @@ if (process.versions.node.split('.')[0] !== wanted.split('.')[0]) {
 }
 
 /**
- * Puts the Node.js of nodejs.org of this version for `arch` in nodeHome\node: node.exe and its license. The archive is
- * checked against the checksums of nodejs.org, and kept for the next time.
+ * Puts the Node.js of nodejs.org of this version for `arch` in nodeHome\node: bin\node.exe, where the app looks for it
+ * as on macOS (insideApp in src/main/index.ts), and its license. The archive is checked against the checksums of
+ * nodejs.org, and kept for the next time.
  */
 async function bundleNode() {
   const name = `node-${process.version}-win-${arch}`
@@ -104,14 +106,16 @@ async function bundleNode() {
     writeFileSync(archive, body)
   }
   const folder = join(nodeHome, 'node')
-  mkdirSync(folder, { recursive: true })
+  mkdirSync(join(folder, 'bin'), { recursive: true })
   // The tar of Windows reads zip files too.
   run('tar', ['-xf', archive, '-C', folder, '--strip-components', '1', `${name}/node.exe`, `${name}/LICENSE`])
+  renameSync(join(folder, 'node.exe'), join(folder, 'bin', 'node.exe'))
 }
 
 /**
  * vecdo-windows.exe, which keeps agents in a job and in the data guard and secrets in the Credential Manager, built for
- * `arch` in its folder, whose .cargo/config.toml keeps the telemetry of MXC off.
+ * `arch` in its folder, whose .cargo/config.toml keeps the telemetry of MXC off. It goes next to node.exe, where the
+ * engine looks for it (windowsHelper).
  */
 function bundleHelper() {
   const folder = join(root, 'apps/engine/native/windows')
@@ -119,7 +123,7 @@ function bundleHelper() {
   run('cargo', ['build', '--release', '--locked', '--target', target], folder)
   copyFileSync(
     join(folder, 'target', target, 'release', 'vecdo-windows.exe'),
-    join(nodeHome, 'node', 'vecdo-windows.exe'),
+    join(nodeHome, 'node', 'bin', 'vecdo-windows.exe'),
   )
 }
 
@@ -279,7 +283,9 @@ try {
     appId,
     productName: appName,
     // The version and Electron of what packager made, not those of apps/desktop/package.json.
-    extraMetadata: { version },
+    // The name gives the folders: %LOCALAPPDATA%\Programs\vecdo, and vecdo-updater for the updates, as in
+    // app-update.yml. That of apps/desktop/package.json would make them @vecdodesktop.
+    extraMetadata: { name: 'vecdo', version },
     electronVersion: electron.version,
     directories: { output: dist },
     win: { icon },
