@@ -44,11 +44,21 @@ const run = (command, args, cwd) =>
  * pnpm, which runs this script (`pnpm win`): its own program, with the Node.js of this script, because Windows starts
  * the pnpm.cmd of PATH only through cmd.
  */
-const pnpm = (args, cwd) => {
+const pnpmProgram = () => {
   const own = process.env.npm_execpath
   if (!own || !/\.[cm]?js$/.test(own)) throw new Error('Run this with pnpm: pnpm win')
-  run(process.execPath, [own, ...args], cwd)
+  return own
 }
+const pnpm = (args, cwd) => run(process.execPath, [pnpmProgram(), ...args], cwd)
+/**
+ * The store of pnpm that the install of the repository filled. pnpm takes a store on the drive of the folder it works
+ * in, and the stage may be on another drive, like on the runners of GitHub (the repository on D:, temporary files on C:).
+ */
+const storeOfRepository = () =>
+  execFileSync(process.execPath, [pnpmProgram(), 'store', 'path'], { cwd: root, encoding: 'utf8' })
+    .trim()
+    // pnpm adds the folder of its version, like v11, to --store-dir itself.
+    .replace(/[\\/]v\d+$/, '')
 const copy = (part) => cpSync(join(root, part), join(stage, part), { recursive: true })
 /** The packages of this repository that the app runs, compiled to JavaScript in the stage. */
 const OURS = ['apps/engine', 'apps/cli', 'packages/protocol', 'packages/client']
@@ -182,6 +192,7 @@ try {
       '--prod',
       '--frozen-lockfile',
       '--offline',
+      `--store-dir=${storeOfRepository()}`,
       '--filter',
       '@vecdo/desktop...',
       '--config.node-linker=hoisted',
