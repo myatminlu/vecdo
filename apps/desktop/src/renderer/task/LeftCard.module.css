@@ -302,15 +302,16 @@
 .reason {
   composes: meta soft from "../type.module.css";
   display: flex;
-  align-items: baseline;
+  align-items: flex-start;
   gap: 6px;
   margin: 0;
   overflow-wrap: anywhere;
 }
 
+/* The icon in the middle of the first line, also of Burmese, whose baseline sits lower than that of English. */
 .reason > :first-child {
   flex: none;
-  transform: translateY(2px);
+  margin-top: calc((1lh - 12px) / 2);
 }
 
 /* What Vecdo does for a point right there: opens its link, or signs in to a server. Grey, like the other buttons. */
@@ -444,13 +445,19 @@
 /* A thing that has its answer, which can still change until the answers go. */
 .answered {
   display: flex;
-  align-items: center;
+  align-items: baseline;
   gap: 8px;
   margin: 0;
   padding: 7px 12px;
   border-radius: 10px;
   background: var(--bg-control);
   color: var(--status-done);
+}
+
+/* The icon in the middle of the first line of the answer, whose line is the chat's less 2 pixels; the icon is 12. */
+.answered > :first-child {
+  align-self: flex-start;
+  margin-top: calc((var(--chat-line) - 14px) / 2);
 }
 
 .answeredText {
