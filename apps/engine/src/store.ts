@@ -1919,7 +1919,7 @@ function lastWords(events: TurnEvent[]): string | null {
   const words: string[] = []
   for (const event of events.toReversed()) {
     if (event.type === 'text.delta') words.push(event.text)
-    else if (event.type === 'tool.started' && words.some((word) => word.trim())) break
+    else if ((event.type === 'tool.started' || event.type === 'skill.used') && words.some((word) => word.trim())) break
   }
   return words.reverse().join('').trim() || null
 }

@@ -92,6 +92,7 @@ export function TaskView({
   onPages,
   mac,
   onOpenTask,
+  onOpenSkill,
 }: {
   state: EngineState
   data: EngineData
@@ -113,6 +114,8 @@ export function TaskView({
   mac: boolean
   /** Shows another task, like one of the tasks of this main chat, or the main chat of this task. */
   onOpenTask: (workspaceId: string) => void
+  /** Opens a skill that the agent used in Settings › MCP and skills. */
+  onOpenSkill: (name: string) => void
 }) {
   const { client } = state
   const { chat } = task
@@ -574,6 +577,8 @@ export function TaskView({
                   beside={panelOpen ? (pageBeside?.name ?? null) : null}
                   onOpenTask={onOpenTask}
                   onQuestion={(order) => setShown(order)}
+                  skills={data.skills ?? []}
+                  onOpenSkill={onOpenSkill}
                 />
                 {readProblem && <p className={styles.problem}>{readProblem}</p>}
               </div>

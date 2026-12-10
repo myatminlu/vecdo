@@ -905,12 +905,12 @@ test('claude and codex: tools of MCP servers and skills are named so that people
     assistant({ type: 'tool_use', id: 'm3', name: 'mcp__other__do_it', input: {} }),
     assistant({ type: 'tool_use', id: 's1', name: 'Skill', input: { skill: 'live-check' } }),
   ].flatMap((message) => parse(JSON.stringify(message)))
-  expect(claude.map((event) => (event.type === 'tool.started' ? event.title : event.type))).toEqual([
-    'notes: read_notes',
-    'vecdo: search_history',
-    'other: do_it',
-    'live-check',
-  ])
+  // A skill shows on a line of its own, not as a tool.
+  expect(
+    claude.map((event) =>
+      event.type === 'tool.started' ? event.title : event.type === 'skill.used' ? `skill ${event.name}` : event.type,
+    ),
+  ).toEqual(['notes: read_notes', 'vecdo: search_history', 'other: do_it', 'skill live-check'])
   const item = (server: string, tool: string) => ({ type: 'mcpToolCall', id: tool, server, tool, status: 'inProgress' })
   const codex = [
     { method: 'item/started', params: { item: item('vecdo', 'notes__read_notes') } },

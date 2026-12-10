@@ -631,6 +631,7 @@ export function Shell({ client }: { client: EngineClient }) {
             <SkillsPage
               state={state}
               data={data}
+              openSkill={route.skill ?? null}
               onAskAgent={(text) => {
                 saveDraft('new', text)
                 go({ kind: 'new', projectId: null })
@@ -690,6 +691,7 @@ export function Shell({ client }: { client: EngineClient }) {
               onPages={(change) => setPages((all) => changePages(all, task.workspace.id, change))}
               mac={mac}
               onOpenTask={openTab}
+              onOpenSkill={(skill) => go({ kind: 'settings', page: 'skills', skill })}
             />
           )}
           {route.kind === 'task' && !task && data.loaded && <p className={styles.gone}>This task is gone.</p>}
