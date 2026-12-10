@@ -6,7 +6,7 @@
 // writes what it heard to /tmp/heard.jsonl. Without an argument it is the check, as the user "node", because Claude Code
 // refuses to run without permissions as root.
 import { randomBytes, randomUUID } from 'node:crypto'
-import { appendFileSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import https from 'node:https'
 import type { Account, AgentEvent } from '@vecdo/protocol'
 import type { TurnInput } from '../apps/engine/src/adapter.ts'
@@ -41,6 +41,16 @@ const COMMANDS: Record<string, string> = {
 const MARKS = [...Object.keys(COMMANDS), 'agent', 'agents', 'pdf']
 /** A scanned PDF that the agent reads (`scannedPdf`). */
 const PDF = '/tmp/work/scan.pdf'
+/**
+ * While this file is there, every answer of the stand-in says that it read a large context again from the cache, as many
+ * as its text says: like Claude Code and its agents in a long conversation (review round 5, N1).
+ */
+const LARGE = '/tmp/large'
+/**
+ * While this file is there, the stand-in breaks as many streams as its text says, after their start, like a network that
+ * drops, and Claude Code asks again (review round 5, F3).
+ */
+const DROPS = '/tmp/drops'
 
 const sse = (events: object[]) =>
   events.map((data) => `event: ${(data as { type: string }).type}\ndata: ${JSON.stringify(data)}\n\n`).join('')
@@ -101,19 +111,29 @@ function api(): void {
         const json = body && request.url?.startsWith('/v1/messages') ? JSON.parse(body) : {}
         const { tools, kind } = answerTo(json)
         const document = body.includes('"type":"document"')
-        const heard = { method: request.method, url: request.url, key: named, kind, document, bytes: body.length }
+        const fields = Object.keys(json)
+        const betas = String(request.headers['anthropic-beta'] ?? '')
+        const streams = json.stream === true
+        const dropping = streams && key === REAL && existsSync(DROPS) && Number(readFileSync(DROPS, 'utf8')) > 0
+        const big = json.big === true
+        const large = existsSync(LARGE) ? Number(readFileSync(LARGE, 'utf8')) : 0
+        const usage = {
+          input_tokens: big ? 400_000 : 1000,
+          output_tokens: 1,
+          cache_read_input_tokens: large || 500,
+          cache_creation_input_tokens: 200,
+        }
+        // What a stream that breaks says it used at its start, which Claude Code counts.
+        const started = Object.values(usage).reduce((sum, tokens) => sum + tokens, 0)
+        const heard = {
+          ...{ method: request.method, url: request.url, key: named, kind, document, bytes: body.length },
+          ...{ fields, betas, streams, dropped: dropping, started: dropping ? started : 0 },
+        }
         appendFileSync(HEARD, `${JSON.stringify(heard)}\n`)
         if (key !== REAL && key !== OWN) {
           response.writeHead(401, { 'content-type': 'application/json' })
           response.end('{"type":"error","error":{"type":"authentication_error","message":"invalid x-api-key"}}')
           return
-        }
-        const big = json.big === true
-        const usage = {
-          input_tokens: big ? 400_000 : 1000,
-          output_tokens: 1,
-          cache_read_input_tokens: 500,
-          cache_creation_input_tokens: 200,
         }
         const blocks = tools.length > 0 ? tools : [null]
         const events = blocks.flatMap((tool, index) => [
@@ -135,10 +155,34 @@ function api(): void {
         ])
         const message = { id: 'msg_1', type: 'message', role: 'assistant', model: json.model, content: [], usage }
         const stop = tools.length > 0 ? 'tool_use' : 'end_turn'
+        if (!streams && request.url?.split('?')[0] === '/v1/messages') {
+          // Claude Code asks without a stream when a stream broke: the whole answer at once, in JSON.
+          const content = blocks.map((tool) =>
+            tool
+              ? { type: 'tool_use', id: `toolu_${randomUUID().slice(0, 8)}`, name: tool.name, input: tool.input }
+              : { type: 'text', text: kind === 'sub' ? 'hi from the subagent' : 'done' },
+          )
+          response.writeHead(200, { 'content-type': 'application/json' })
+          response.end(
+            JSON.stringify({
+              ...message,
+              content,
+              stop_reason: stop,
+              stop_sequence: null,
+              usage: { ...usage, output_tokens: 50 },
+            }),
+          )
+          return
+        }
         response.writeHead(200, { 'content-type': 'text/event-stream' })
         response.write(
           sse([{ type: 'message_start', message: { ...message, stop_reason: null, stop_sequence: null } }]),
         )
+        if (dropping) {
+          writeFileSync(DROPS, String(Number(readFileSync(DROPS, 'utf8')) - 1))
+          setTimeout(() => response.socket?.destroy(), 100)
+          return
+        }
         // A command that asks itself gets its answers at once; the CLI waits, like for the API.
         setTimeout(
           () =>
@@ -201,6 +245,27 @@ const check = (ok: boolean, what: string) => {
 }
 
 /** All tokens in the usage of the models that Claude Code reports, like `model_usage` of "get_usage". */
+/** What the stand-in heard so far, a line for each request. */
+function heardSoFar(): Heard[] {
+  if (!existsSync(HEARD)) return []
+  const text = readFileSync(HEARD, 'utf8').trim()
+  return text === '' ? [] : text.split('\n').map((line) => JSON.parse(line) as Heard)
+}
+
+interface Heard {
+  method: string
+  url: string
+  key: string
+  kind: string
+  document: boolean
+  bytes: number
+  fields: string[]
+  betas: string
+  streams: boolean
+  dropped: boolean
+  started: number
+}
+
 function reported(models: unknown): number | null {
   if (!models || typeof models !== 'object') return null
   let total = 0
@@ -232,13 +297,14 @@ async function main(): Promise<void> {
       endedTokens += tokensOf(usage)
     }
     const grant = await proxy.grant({ api: ANTHROPIC_API, account: account.id, key: REAL, left: () => 5, onUsage })
+    const heardBefore = heardSoFar().length
     // The file with the key of the turn, as the runner makes it.
     const file = `${TURN_KEYS}/${randomUUID()}`
     writeFileSync(file, grant.token, { mode: 0o600, flag: 'wx' })
     const lines: string[] = []
     const input = {
       ...{ account, model: 'claude-sonnet-4-5', effort: null, instructions: 'A check of Vecdo.', attachments: [] },
-      key: { url: grant.url, token: grant.token, file, left: 5, heard: grant.heard },
+      key: { url: grant.url, token: grant.token, file, left: 5, heard: grant.heard, asks: grant.asks },
       text: text || `Run the commands with Bash, one by one. ${marks.map((name) => `<${name}>`).join(' ')}`,
       ...{ withoutConversation: '', cwd: '/tmp/work', writable: [], readOnly: false },
       session: session ? { id: session, account } : null,
@@ -270,10 +336,13 @@ async function main(): Promise<void> {
     const result = lines.map((line) => JSON.parse(line)).findLast((message) => message.type === 'result')
     // A round that the CLI starts after the turn ended, like for an agent in the background, says what it used later.
     const counted = atResult
+    // What the stand-in heard in this turn, and what the streams that it broke had used at their start.
+    const heard = heardSoFar().slice(heardBefore)
+    const broke = heard.reduce((sum, { started }) => sum + (started ?? 0), 0)
     const ended = events.at(-1)
     const id = events.find((event) => event.type === 'session.started')
     return {
-      ...{ events, grant, lines, counted, ended, said, result },
+      ...{ events, grant, lines, counted, broke, heard, ended, said, result },
       session: id?.type === 'session.started' ? id.nativeSessionId : null,
     }
   }
@@ -282,10 +351,7 @@ async function main(): Promise<void> {
   const first = await turn(['first'])
   const ran = first.lines.filter((line) => line.includes('tool_result')).join('\n')
   console.log(`The command said: ${ran.match(/files: \d+|own key: \d+|inherited: \d+/g)?.join(', ')}`)
-  const heard = readFileSync(HEARD, 'utf8')
-    .trim()
-    .split('\n')
-    .map((line) => JSON.parse(line))
+  const heard = heardSoFar()
   console.log(`The API heard: ${JSON.stringify(heard)}`)
   const real = heard.filter(({ url, key }) => url.startsWith('/v1/messages') && key === 'real')
   check(first.ended?.type === 'turn.finished', 'a turn as usual ends as usual, with a command in between')
@@ -332,6 +398,28 @@ async function main(): Promise<void> {
     'a conversation that Claude Code compacts': await turn([], { session: first.session, text: '/compact' }),
     // Its letters alone would be estimated at 2.3 million tokens, which stopped the key (review round 4, F2).
     'a scanned PDF of 5 MB that the agent reads': await turn(['pdf']),
+    // Each answer read 700,000 tokens again from the cache, the main agent's and those of its two agents at the same time,
+    // which together stopped the key (review round 5, N1).
+    'two subagents at the same time in a context of 700,000 tokens': await (async () => {
+      writeFileSync(LARGE, '700000')
+      try {
+        return await turn(['agents', 'second'])
+      } finally {
+        rmSync(LARGE, { force: true })
+      }
+    })(),
+    // Six streams with a context of 150,000 tokens break after their start, and Claude Code asks again, which stopped the
+    // key twice that often (review round 5, F3).
+    'streams that break on the way, in a context of 150,000 tokens': await (async () => {
+      writeFileSync(LARGE, '150000')
+      writeFileSync(DROPS, '6')
+      try {
+        return await turn(['second', 'third'])
+      } finally {
+        rmSync(LARGE, { force: true })
+        rmSync(DROPS, { force: true })
+      }
+    })(),
   }
   for (const [what, run] of Object.entries(runs)) {
     const [before = 0] = run.said
@@ -343,12 +431,18 @@ async function main(): Promise<void> {
       run.ended?.type === 'turn.finished' && run.grant.stopped() === null,
       `${what}: the turn ends as usual, the watch stays quiet`,
     )
-    check(run.counted > 0 && run.counted === end - before, `${what}: Claude Code reports all that went through`)
+    if (run.broke > 0) {
+      const asked = run.heard.filter(({ key, url }) => key === 'real' && url.startsWith('/v1/messages'))
+      const again = asked.map(({ streams, dropped }) => (dropped ? 'broke' : streams ? 'stream' : 'whole')).join(', ')
+      console.log(`${what}: the streams that broke had used ${run.broke} at their start; Claude Code asked: ${again}`)
+    }
+    // Claude Code also counts what a stream that broke on the way had used at its start, as the API says then.
+    check(
+      run.counted > 0 && run.counted + run.broke === end - before,
+      `${what}: Claude Code reports all that went through`,
+    )
   }
-  const all = readFileSync(HEARD, 'utf8')
-    .trim()
-    .split('\n')
-    .map((line) => JSON.parse(line))
+  const all = heardSoFar()
   check(
     all.some(({ kind }) => kind === 'sub'),
     'the subagent asked the model through the proxy',
@@ -356,6 +450,16 @@ async function main(): Promise<void> {
   check(
     all.some(({ document, key, bytes }) => document && key === 'real' && bytes > 6_000_000),
     'the PDF reached the API in a request with the real key',
+  )
+  check(all.filter(({ dropped }) => dropped).length === 6, 'six streams broke on the way')
+  // What the proxy refuses for a key of a turn, which Claude Code never sends (review round 5, finding 3).
+  const fields = new Set(all.flatMap(({ fields }) => fields))
+  const betas = new Set(all.flatMap(({ betas }) => String(betas).split(',').filter(Boolean)))
+  console.log(`Claude Code sent the fields ${[...fields].join(', ')} and the betas ${[...betas].join(', ')}`)
+  check(
+    ![...fields].some((field) => ['mcp_servers', 'container'].includes(field)) &&
+      ![...betas].some((beta) => /^(?:mcp-client|skills|code-execution|files-api)-/.test(beta.trim())),
+    'Claude Code sends nothing that the proxy refuses',
   )
 
   await proxy.close()
