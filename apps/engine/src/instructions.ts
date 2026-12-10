@@ -119,21 +119,28 @@ export interface MainBranch {
  * list of Vecdo decides it.
  */
 function aboutBranchAndMain(main: MainBranch | null): string {
-  const name = main?.name ?? 'main'
-  const server = !main || main.ref.startsWith('refs/remotes/')
-  const which = !main
-    ? 'Its main branch is the default branch of the server, which `git symbolic-ref refs/remotes/origin/HEAD` names, like `origin/main`.'
+  const name = main?.name ?? null
+  const server = main?.ref.startsWith('refs/remotes/') ?? false
+  // Not known: no default branch of a server and no main or master, like a repository without a server whose only
+  // branch is `trunk`, or the notes could not be written. Nothing is said then that only fits a repository with a server.
+  const which = !name
+    ? 'Vecdo could not tell which branch that is here. `git remote` says whether the repository has a server. With one, it is the default branch of the server, which `git symbolic-ref refs/remotes/origin/HEAD` names, like `origin/main`, or `git remote show origin` when that is not set. Without one, it is a branch of the repository itself, which `git branch` lists. When that does not tell, ask the user which branch it is.'
     : server
       ? `The main branch here is \`${name}\`, \`origin/${name}\` on the server: the one the Changes compare your branch with.`
       : `The main branch here is \`${name}\`, in a repository without a server: the one the Changes compare your branch with.`
-  const look = server
-    ? `\`git fetch origin\`, then \`git log --oneline HEAD..origin/${name}\`${main ? '' : ' with the name of that branch'}`
-    : `\`git log --oneline HEAD..${name}\``
+  const changes = name
+    ? `The Changes beside the chat show the user how many commits of ${name} your branch does not have yet, with Update from ${name}, which brings the newest of ${name}${server ? ' from the server' : ''} into your branch with a merge.`
+    : 'When Vecdo knows the main branch, the Changes beside the chat show the user how many of its commits your branch does not have yet, with a button that brings its newest into your branch with a merge.'
+  const look = !name
+    ? 'with a server `git fetch origin`, then `git log --oneline HEAD..origin/main` with the name of that branch, and without one `git log --oneline HEAD..main` with its name'
+    : server
+      ? `\`git fetch origin\`, then \`git log --oneline HEAD..origin/${name}\``
+      : `\`git log --oneline HEAD..${name}\``
   return `# Your branch and main
 
-Your branch started from the main branch of the repository, or from another branch the user chose, and the main branch goes on while you work. ${which} The Changes beside the chat show the user how many commits of ${name} your branch does not have yet, with Update from ${name}, which brings the newest of ${name}${server ? ' from the server' : ''} into your branch with a merge.
+Your branch started from the main branch of the repository, or from another branch the user chose, and the main branch goes on while you work. ${which} ${changes}
 
-So when the user asks about main or about updating, like whether main has changed or whether the task needs an update, they mean your branch, unless they say otherwise. Look in your folder at what ${name} has that your branch does not: ${look}, and answer with how many commits your branch is behind and what they bring, like the pull requests that came in. The same goes for your folders of other repositories, each with its own main branch. Whether the user's own folder of the project has the newest of main is another question, about that folder and not your branch: answer it when they ask about it.`
+So when the user asks about main or about updating, like whether main has changed or whether the task needs an update, they mean your branch, unless they say otherwise. Look in your folder at what ${name ?? 'the main branch'} has that your branch does not: ${look}, and answer with how many commits your branch is behind and what they bring, like the pull requests that came in. The same goes for your folders of other repositories, each with its own main branch. Whether the user's own folder of the project has the newest of main is another question, about that folder and not your branch: answer it when they ask about it.`
 }
 
 /**

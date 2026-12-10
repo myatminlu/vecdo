@@ -459,12 +459,37 @@ test('agents hear what Update from main is, and that a question about main is ab
   )
   expect(develop).toContain('`git fetch origin`, then `git log --oneline HEAD..origin/develop`')
   expect(develop).not.toContain('HEAD..origin/main')
-  // Not known, like when the notes could not be written: how to find it.
+  // Not known, like when the notes could not be written: how to find it, with a server and without one.
   const unknown = instructions(null, none, [], null, [], 'guarded', null, null)
-  expect(unknown).toContain('`git symbolic-ref refs/remotes/origin/HEAD` names')
-  expect(unknown).toContain('`git log --oneline HEAD..origin/main` with the name of that branch')
+  expect(unknown).toContain('Vecdo could not tell which branch that is here.')
+  expect(unknown).toContain('With one, it is the default branch of the server, which `git symbolic-ref')
+  expect(unknown).toContain('Without one, it is a branch of the repository itself, which `git branch` lists.')
+  expect(unknown).toContain(
+    'with a server `git fetch origin`, then `git log --oneline HEAD..origin/main` with the name',
+  )
+  expect(unknown).toContain('and without one `git log --oneline HEAD..main` with its name')
+  expect(unknown).toContain('When Vecdo knows the main branch, the Changes beside the chat show')
+  expect(unknown).not.toContain('Update from main')
   // A copy of a folder without git has no branch and no main.
   expect(instructions(null, none, [], '/Users/me/notes')).not.toContain('# Your branch and main')
+})
+
+test('in a repository without a server and without main or master, the agent is not told of a server', async () => {
+  // Its only branch is `trunk`: Vecdo finds no main branch, and the Changes show no line about one.
+  const repository = temporaryRepository()
+  git(repository, 'branch', '--move', 'main', 'trunk')
+  const { task, client } = await setup({ repository })
+  const { workspace, say } = await task('Login')
+  expect((await client.request('workspace.changes', { id: workspace.id })).behind).toBeNull()
+  const told = (await say('Is main ahead of this task?')).input.instructions
+  const about = told.slice(told.indexOf('# Your branch and main')).split('\n# ')[0] ?? ''
+  expect(about).toContain('Vecdo could not tell which branch that is here.')
+  expect(about).toContain('`git remote` says whether the repository has a server.')
+  // Nothing as a fact that only a repository with a server has, and no command that fails here without a condition.
+  expect(about).not.toContain('Its main branch is the default branch of the server')
+  expect(about).not.toContain('from the server into your branch')
+  expect(about).not.toContain('does not: `git fetch origin`')
+  expect(about).toContain('they mean your branch, unless they say otherwise')
 })
 
 test('every agent understands by itself when the user wants to see it first, and shows options on a page', async () => {
