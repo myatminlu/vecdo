@@ -6,6 +6,8 @@ import {
   clientWhere,
   DATABASE_CLIENTS,
   dropdbWhere,
+  hostOfAddress,
+  isHere,
   remakeOf,
   shown,
   toolWhere,
@@ -78,9 +80,14 @@ function concernsAt(command: string, place: Place, depth: number): Concern[] {
   const found: Concern[] = []
   let at = place
   const clients: { call: Call; at: Place }[] = []
+  let read: string | null = null
   for (const call of calls) {
     found.push(...concernsOfCall(call, at, depth, dialect))
     if (call.words.some(isClient)) clients.push({ call, at })
+    // What a part sets for the next ones, like export DATABASE_URL=… or source .env.production.
+    const later = dialect === 'sh' ? setForLater(call.words, at, read) : null
+    if (later) at = { ...at, env: { ...at.env, ...later } }
+    if (call.words[0] === 'cat' && call.words.length === 2) read = call.words[1] ?? null
     const [program = '', ...rest] = call.words
     // Options of cd: -P of sh, /d of cmd, -Path of PowerShell.
     const target = rest.find((word) => !(dialect === 'sh' ? /^-/ : /^[-/]/).test(word))
@@ -103,7 +110,12 @@ function databaseConcerns(command: string, clients: { call: Call; at: Place }[])
     // What runs it with variables of its own, like dotenv -e .env.production, or of a service elsewhere, like railway.
     const around = runnersIn(call.words.slice(0, index), at.folder)
     const env = { ...at.env, ...around.env, ...assignments(call.words) }
-    const where: Where = at.remote || around.remote ? 'elsewhere' : clientWhere(call.words, index, env)
+    const where: Where =
+      at.remote || around.reach === 'remote'
+        ? 'elsewhere'
+        : at.unknown || around.reach === 'unknown'
+          ? 'unknown'
+          : clientWhere(call.words, index, env)
     return { call, at, where }
   })
   const away = placed.filter(({ where }) => where !== 'here')
@@ -157,6 +169,8 @@ interface Place {
   env?: Record<string, string>
   /** It runs with the variables of a service elsewhere, like railway run: every database it reaches is elsewhere. */
   remote?: boolean
+  /** Variables that Vecdo cannot read decide where its databases are, like of doppler run: unknown, not here. */
+  unknown?: boolean
   /** It runs in a container of this computer, like docker compose run, where other containers count as here. */
   container?: boolean
 }
@@ -196,7 +210,15 @@ const RUNNERS = new Set([
   'uv run',
   'poetry run',
 ])
+/** Options of the runners whose value is the next word, like -w api of npm exec or --with of uv run. */
+const RUNNER_VALUES = new Set([
+  ...['-w', '--workspace', '-F', '--filter', '-C', '--dir', '--package', '-p', '--resume-from', '--with'],
+  ...['--python', '--project', '--directory', '--env-file', '-c', '--call', '--extra', '--group'],
+])
 const SHELLS = new Set(['sh', 'bash', 'zsh', 'dash', 'fish'])
+
+/** Programs that are another one by another name. */
+const ALIASES: Record<string, string> = { 'sequelize-cli': 'sequelize', 'podman-compose': 'docker-compose' }
 
 /** Whether a word runs a client of a database, also psql of Heroku, which talks to its database there. */
 const isClient = (word: string) => DATABASE_CLIENTS.has(programOf(word)) || word === 'pg:psql'
@@ -215,95 +237,179 @@ function afterOptions(args: readonly string[], values: ReadonlySet<string> = new
   return args.slice(i)
 }
 
-/** Programs that run a command with the variables of a service elsewhere, like its database of production. */
-const REMOTE_RUNNERS: Record<string, ReadonlySet<string>> = {
-  railway: new Set(['-s', '--service', '-e', '--environment', '-p', '--project']),
-  doppler: new Set(['-p', '--project', '-c', '--config', '--token', '--scope', '--mount', '--mount-format']),
-  infisical: new Set(['--env', '--path', '--projectId', '--token', '--tags', '--domain']),
+/**
+ * Programs that run a command with the variables of a service, with their options whose value is the next word. Railway
+ * gives those of its deployed service, so its databases are elsewhere; Doppler and Infisical those of the config or
+ * environment they are given, elsewhere for one of production, and else unknown to Vecdo.
+ */
+const SERVICE_RUNNERS: Record<string, { values: ReadonlySet<string>; config: string[] | null }> = {
+  railway: { values: new Set(['-s', '--service', '-e', '--environment', '-p', '--project']), config: null },
+  doppler: {
+    values: new Set([
+      ...['-p', '--project', '-c', '--config', '--token', '--scope', '--mount', '--mount-format', '--mount-template'],
+      ...['--fallback', '--fallback-passphrase', '--name-transformer', '--command'],
+    ]),
+    config: ['-c', '--config'],
+  },
+  infisical: {
+    values: new Set(['--env', '--path', '--projectId', '--token', '--tags', '--domain', '--command']),
+    config: ['--env'],
+  },
 }
-/** Names of environments of production, like in env-cmd -e production. */
-const LIVE = /^(prod|production|live|staging|stage)$/i
+/** Names of environments and configs of production, like prd of Doppler or production of env-cmd. */
+const LIVE = /^(prod|prd|production|live|staging|stage|stg)(_\w+)?$/i
+/** Programs that run a command with the variables of files, like dotenv -e .env.production --. */
+const FILE_RUNNERS = new Set(['dotenv', 'dotenv-cli', 'dotenvx', 'env-cmd'])
+
+/** A program in front of a command that runs it with variables of its own. */
+interface Runner {
+  /** The command that it runs. */
+  rest: string[]
+  env: Record<string, string>
+  /** Its variables win over those set in front of it, like with dotenv -o and env-cmd. */
+  override: boolean
+  /** `remote`: its databases are elsewhere, like with railway run. `unknown`: variables Vecdo cannot read decide. */
+  reach: 'remote' | 'unknown' | null
+}
 
 /**
  * A program in front of a command that runs it with variables of its own: of files, like dotenv -e .env.production --,
- * or of a service elsewhere, like railway run, whose databases are all elsewhere. `null` for any other program.
+ * or of a service, like railway run. `null` for any other program.
  */
-function environmentRunner(
-  words: readonly string[],
-  folder: string,
-): { rest: string[]; env: Record<string, string>; remote: boolean } | null {
+function environmentRunner(words: readonly string[], folder: string): Runner | null {
   const [first = '', second = ''] = words
   const program = programOf(first)
-  const after = (rest: string[]) => (rest[0] === '--' ? rest.slice(1) : rest)
-  const remote = REMOTE_RUNNERS[program]
-  if (remote && second === 'run') {
+  const service = SERVICE_RUNNERS[program]
+  if (service && second === 'run') {
     const options = words.slice(2)
+    const end = options.indexOf('--')
+    const front = end >= 0 ? options.slice(0, end) : options
+    const optionValue = (names: string[]) => {
+      for (let i = 0; i < front.length; i++) {
+        const [name = '', inline] = (front[i] ?? '').split(/=(.*)/s)
+        if (names.includes(name)) return inline ?? front[i + 1]
+      }
+      return undefined
+    }
+    const config = service.config ? optionValue(service.config) : undefined
+    const reach = !service.config || (config !== undefined && LIVE.test(config)) ? 'remote' : 'unknown'
     // A command given as one text, like doppler run --command "npm run reset".
-    const index = options.findIndex((word) => word === '--command' || word.startsWith('--command='))
-    const given = index < 0 ? null : options[index]?.split('=').slice(1).join('=') || options[index + 1]
-    if (given) return { rest: ['sh', '-c', given], env: {}, remote: true }
-    return { rest: after(afterOptions(options, remote)), env: {}, remote: true }
+    const given = optionValue(['--command'])
+    if (given) return { rest: ['sh', '-c', given], env: {}, override: false, reach }
+    const rest = end >= 0 ? options.slice(end + 1) : afterOptions(options, service.values)
+    return { rest: rest[0] === '--' ? rest.slice(1) : rest, env: {}, override: false, reach }
   }
-  if (program !== 'dotenv' && program !== 'dotenvx' && program !== 'env-cmd') return null
-  // dotenv [-e file]… [-v NAME=value]… [-c [environment]] [--] command, dotenvx run [-f file]… [--] command, and env-cmd
-  // [-f file] [-e environments] command. Without a file, .env.
+  if (!FILE_RUNNERS.has(program) || (program === 'dotenvx' && second !== 'run')) return null
+  // dotenv [-e file]… [-v NAME=value]… [-c [environment]] [-o] [--] command; dotenvx run [-f file]… [-e NAME=value]…
+  // [-o] [--] command; env-cmd [-f file] [-e environments] [--no-override] command. Without a file, .env.
   const files: string[] = []
   const env: Record<string, string> = {}
+  const set = (assignment: string) => {
+    const [name = '', value = ''] = assignment.split(/=(.*)/s)
+    if (name) env[name] = value
+  }
   let live = false
-  let i = program === 'dotenvx' ? (second === 'run' ? 2 : words.length) : 1
+  let override = program === 'env-cmd'
+  let i = program === 'dotenvx' ? 2 : 1
   for (; i < words.length; i++) {
     const word = words[i] ?? ''
     if (word === '--' || !word.startsWith('-')) break
     const [option = '', inline] = word.split(/=(.*)/s)
     const value = () => inline ?? words[++i] ?? ''
-    if (['-e', '--env-file'].includes(option) && program !== 'env-cmd') files.push(value())
-    else if (['-f', '--file'].includes(option)) files.push(value())
-    else if (option === '-e' || option === '--environments')
-      live ||= value()
-        .split(',')
-        .some((name) => LIVE.test(name))
-    else if (['-v', '--env'].includes(option)) {
-      const [name = '', set = ''] = value().split(/=(.*)/s)
-      env[name] = set
-    } else if (option === '-c') {
+    if (program === 'dotenvx') {
+      if (['-f', '--env-file'].includes(option)) files.push(value())
+      else if (['-e', '--env'].includes(option)) set(value())
+      else if (['-o', '--overload'].includes(option)) override = true
+      else if (['--env-keys-file', '--convention', '--ops-off'].includes(option) && inline === undefined) value()
+    } else if (program === 'env-cmd') {
+      if (['-f', '--file'].includes(option)) files.push(value())
+      else if (['-e', '--environments'].includes(option)) {
+        live ||= value()
+          .split(',')
+          .some((name) => LIVE.test(name))
+      } else if (['-r', '--rc-file'].includes(option)) value()
+      else if (option === '--no-override') override = false
+    } else if (option === '-e') files.push(value())
+    else if (option === '-v') set(value())
+    else if (['-o', '--override'].includes(option)) override = true
+    else if (option === '-p') value()
+    else if (option === '-c') {
       // Cascading: .env.<environment>.local, .env.<environment>, .env.local and .env.
       const next = inline ?? (words[i + 1] && !words[i + 1]?.startsWith('-') ? words[++i] : undefined)
       if (next) files.push(`.env.${next}.local`, `.env.${next}`)
-      files.push('.env.local')
+      files.push('.env.local', '.env')
       live ||= next !== undefined && LIVE.test(next)
-    } else if (['-p', '--print', '-r', '--rc-file'].includes(option)) value()
+    }
   }
-  if (i >= words.length && program === 'dotenvx') return null
+  let unknown = false
   for (const file of files.length > 0 ? files : ['.env']) {
-    for (const [name, value] of Object.entries(variablesIn(file, folder))) env[name] ??= value
+    const found = variablesIn(file, folder)
+    // A file that Vecdo cannot read, like "$ENV_FILE", decides where its databases are without Vecdo knowing.
+    if (found === null) unknown ||= files.length > 0 && !/\.local$/.test(file)
+    for (const [name, value] of Object.entries(found ?? {})) env[name] ??= value
   }
-  return { rest: after(words.slice(i)), env: live ? { ...env, NODE_ENV: 'production' } : env, remote: false }
+  const rest = words.slice(i)
+  return {
+    rest: rest[0] === '--' ? rest.slice(1) : rest,
+    env: live ? { ...env, NODE_ENV: 'production' } : env,
+    override,
+    reach: unknown ? 'unknown' : null,
+  }
 }
 
-/** The variables of a file like .env: NAME=value, also with export in front and in quotes. */
-function variablesIn(file: string, folder: string): Record<string, string> {
+/**
+ * The variables of a file like .env: NAME=value, also with export in front, in quotes and with comments. `null` when it
+ * cannot be read, like one named by a variable.
+ */
+function variablesIn(file: string, folder: string): Record<string, string> | null {
+  if (/[$%`]/.test(file)) return null
+  const text = read(file.replace(/^~(?=[\\/]|$)/, homedir()), folder)
+  if (text === null) return null
   const env: Record<string, string> = {}
-  for (const line of (read(file, folder) ?? '').split(/\r?\n/)) {
+  for (const line of text.split(/\r?\n/)) {
     const found = /^\s*(?:export\s+)?([\w.-]+)\s*=\s*(.*?)\s*$/.exec(line)
     if (!found) continue
     const [, name = '', value = ''] = found
-    const quoted = /^(['"])(.*)\1$/.exec(value)
+    const quoted = /^(['"])(.*?)\1\s*(#.*)?$/.exec(value)
     env[name] = quoted ? (quoted[2] ?? '') : value.replace(/\s+#.*$/, '')
   }
   return env
 }
 
-/** What runs a database client in the words in front of it, with the variables it gets and whether it is elsewhere. */
-function runnersIn(words: readonly string[], folder: string): { env: Record<string, string>; remote: boolean } {
+/** What runs a database client in the words in front of it: the variables it gets, and where they put its databases. */
+function runnersIn(words: readonly string[], folder: string): { env: Record<string, string>; reach: Runner['reach'] } {
   const env: Record<string, string> = {}
-  let remote = false
+  let reach: Runner['reach'] = null
   for (let i = 0; i < words.length; i++) {
     const runner = environmentRunner(words.slice(i), folder)
     if (!runner) continue
-    for (const [name, value] of Object.entries(runner.env)) env[name] ??= value
-    remote ||= runner.remote
+    for (const [name, value] of Object.entries(runner.env)) {
+      if (runner.override) env[name] = value
+      else env[name] ??= value
+    }
+    reach = reach === 'remote' || runner.reach === 'remote' ? 'remote' : (reach ?? runner.reach)
   }
-  return { env, remote }
+  return { env, reach }
+}
+
+/**
+ * The variables that a part of a line sets for the parts after it: export NAME=value, NAME=value alone, source of a file
+ * and export $(cat file | xargs). `file`: the last file that cat read in the line, which the shell reader shows before.
+ */
+function setForLater(words: readonly string[], at: Place, file: string | null): Record<string, string> | null {
+  const [first = '', ...rest] = words
+  const assignment = /^(\w+)=(.*)$/s
+  if (words.length > 0 && words.every((word) => assignment.test(word))) {
+    return Object.fromEntries(words.map((word) => (assignment.exec(word) ?? []).slice(1, 3)))
+  }
+  if (first === 'export' || first === 'declare' || first === 'typeset') {
+    const found = rest.filter((word) => assignment.test(word))
+    const env = Object.fromEntries(found.map((word) => (assignment.exec(word) ?? []).slice(1, 3)))
+    if (rest.includes('$()') && file) Object.assign(env, variablesIn(file, at.folder) ?? {})
+    return env
+  }
+  if ((first === 'source' || first === '.') && rest[0]) return variablesIn(rest[0], at.folder) ?? {}
+  return null
 }
 
 /** The global options of programs whose value is the next word, which can stand before their subcommand. */
@@ -313,7 +419,8 @@ const GLOBAL_VALUES = {
     ...['-n', '--namespace', '--context', '--cluster', '--kubeconfig', '-s', '--server', '--user', '--token', '--as'],
     ...['--as-group', '--as-uid', '--request-timeout', '--certificate-authority', '--client-certificate'],
     ...['--client-key', '--tls-server-name', '--cache-dir', '-v', '--v', '--vmodule', '--profile', '--username'],
-    ...['--password', '--log-file', '--log-dir', '--profile-output'],
+    ...['--password', '--log-file', '--log-dir', '--profile-output', '--log-flush-frequency', '--stderrthreshold'],
+    '--kuberc',
   ]),
   helm: new Set([
     ...['-n', '--namespace', '--kube-context', '--kubeconfig', '--kube-apiserver', '--kube-as-user'],
@@ -336,8 +443,17 @@ const RUN_VALUES = new Set([
   ...['--dns', '--expose', '--link', '--volumes-from', '--detach-keys', '--index', '--cidfile', '--stop-signal'],
   ...['--stop-timeout', '--runtime', '--userns', '--uts', '--group-add', '--ip', '--ip6', '--network-alias', '-a'],
   ...['--attach', '--sysctl', '--domainname', '--mac-address', '--cgroup-parent', '--memory-swap', '--cpu-shares'],
+  ...['--pids-limit', '--health-cmd', '--health-interval', '--health-retries', '--health-timeout', '--cpuset-cpus'],
+  ...['--health-start-period', '--memory-reservation', '--blkio-weight', '--oom-score-adj', '--storage-opt'],
 ])
 const CONTAINER_PROGRAMS = new Set(['docker', 'podman', 'nerdctl', 'docker-compose'])
+/** podman takes the global options of docker and its own, like --connection of a machine elsewhere. */
+const PODMAN_VALUES = new Set([
+  ...GLOBAL_VALUES.docker,
+  ...['--connection', '--url', '--identity', '--root', '--runroot', '--storage-driver'],
+])
+/** The global options of a container engine whose value is the next word. */
+const engineValues = (program: string) => (program === 'podman' ? PODMAN_VALUES : GLOBAL_VALUES.docker)
 
 /**
  * What a program runs somewhere else, with the place where it runs: in a container, like docker compose run api npx
@@ -349,24 +465,71 @@ function innerCommand(program: string, args: readonly string[], at: Place): { wo
     return words.length > 0 ? { words: words[0] === '--' ? words.slice(1) : words, at: { ...at, remote: true } } : null
   }
   if (!CONTAINER_PROGRAMS.has(program)) return null
-  let rest = afterOptions(args, GLOBAL_VALUES.docker)
-  if (program === 'docker-compose') rest = ['compose', ...rest]
-  if (rest[0] === 'compose') rest = afterOptions(rest.slice(1), COMPOSE_VALUES)
-  else if (rest[0] === 'container') rest = rest.slice(1)
+  const afterGlobal = afterOptions(args, engineValues(program))
+  const global = args.slice(0, args.length - afterGlobal.length)
+  let rest = program === 'docker-compose' ? ['compose', ...afterGlobal] : afterGlobal
+  const compose = rest[0] === 'compose'
+  let composeOptions: readonly string[] = []
+  if (compose) {
+    const afterCompose = afterOptions(rest.slice(1), COMPOSE_VALUES)
+    composeOptions = rest.slice(1, rest.length - afterCompose.length)
+    rest = afterCompose
+  } else if (rest[0] === 'container') rest = rest.slice(1)
   if (rest[0] !== 'run' && rest[0] !== 'exec') return null
-  // The container, its image or the service of compose, then what runs in it.
-  const words = afterOptions(rest.slice(1), RUN_VALUES).slice(1)
+  // The options of run or exec, then the container, its image or the service of compose, then what runs in it.
+  const target = afterOptions(rest.slice(1), RUN_VALUES)
+  const options = rest.slice(1, rest.length - target.length)
+  const words = target.slice(1)
   if (words.length === 0) return null
-  return { words, at: engineElsewhere(args, at) ? { ...at, remote: true } : { ...at, container: true } }
+  if (engineElsewhere(program, args, at)) return { words, at: { ...at, remote: true } }
+  // Its variables are those given to the container, like -e DATABASE_URL=… or --env-file .env.production, also of
+  // compose, and not those of this shell.
+  const env: Record<string, string> = {}
+  let unknown = false
+  const given = [...global, ...composeOptions, ...options]
+  for (let i = 0; i < given.length; i++) {
+    const [option = '', inline] = (given[i] ?? '').split(/=(.*)/s)
+    if (!['-e', '--env', '--env-file'].includes(option)) continue
+    const value = inline ?? given[++i] ?? ''
+    if (option === '--env-file') {
+      const found = variablesIn(value, at.folder)
+      if (found === null) unknown = true
+      Object.assign(env, found ?? {})
+    } else if (value.includes('=')) {
+      const [name = '', set = ''] = value.split(/=(.*)/s)
+      env[name] = set
+    }
+  }
+  // A database elsewhere in the files of compose decides without Vecdo knowing which service uses it.
+  if (compose) unknown ||= composeNamesElsewhere(at.folder)
+  return { words, at: { ...at, container: true, env, ...(unknown ? { unknown: true } : {}) } }
+}
+
+/** Whether a file of compose in a folder names the address of a database that is not on this computer. */
+function composeNamesElsewhere(folder: string): boolean {
+  for (const name of ['compose.yaml', 'compose.yml', 'docker-compose.yml', 'docker-compose.yaml']) {
+    const text = read(name, folder)
+    if (!text) continue
+    for (const [address] of text.matchAll(/\b(postgres(ql)?|mysql|mariadb|mongodb(\+srv)?|rediss?):\/\/[^\s'"]+/gi)) {
+      const host = hostOfAddress(address)
+      if (host && !/[$%]/.test(host) && !isHere(host, true)) return true
+    }
+  }
+  return false
 }
 
 /**
  * Whether a container engine is the one of another computer, by its own options in front of its subcommand, like docker
  * -H ssh://server or a context of it, or by DOCKER_HOST. Not by the options of what runs in it, like sh -c.
  */
-function engineElsewhere(args: readonly string[], at: Place): boolean {
-  const own = args.slice(0, args.length - afterOptions(args, GLOBAL_VALUES.docker).length).join(' ')
-  return /(^|\s)(-H|--host|-c|--context)(\s|=|$)/.test(own) || /^(tcp|ssh):/.test(at.env?.DOCKER_HOST ?? '')
+function engineElsewhere(program: string, args: readonly string[], at: Place): boolean {
+  const own = args.slice(0, args.length - afterOptions(args, engineValues(program)).length)
+  const options = program === 'podman' ? /^(-c|--connection|-r|--remote|--url|--host)(=|$)/ : /^(--host|--context)(=|$)/
+  // Also with the value written on, like -Hssh://server or -cprod.
+  if (own.some((word) => options.test(word) || /^-[Hc]/.test(word))) return true
+  const env = { ...process.env, ...at.env }
+  const context = env.DOCKER_CONTEXT ?? env.CONTAINER_CONNECTION
+  return /^(tcp|ssh):/.test(env.DOCKER_HOST ?? env.CONTAINER_HOST ?? '') || (!!context && context !== 'default')
 }
 const DESTROYS_DATA =
   /\b(drop\s+(table|database|schema|view|column|type|role|user)\b|truncate\s+["\w]|delete\s+from\b|flushall|flushdb|dropDatabase|deleteMany)|\.drop\(/i
@@ -375,6 +538,7 @@ const CHANGES_DATA =
   /\b(insert\s+into|update\s+[\w."`[\]]+\s+set|alter\s+(table|database|schema|index|view|type|role|user|sequence)|create\s+(or\s+replace\s+)?(table|database|schema|index|view|function|trigger|type|role|user|extension|sequence)|grant|revoke|merge\s+into|copy\s+[\w."]+\s+from|insertOne|insertMany|updateOne|updateMany|replaceOne|bulkWrite|createCollection|renameCollection)\b/i
 
 function concernsOfCall({ words, stdin }: Call, at: Place, depth: number, dialect: Dialect): Concern[] {
+  if (depth > MAX_DEPTH) return []
   let rest = words
   // The variables that the program gets: of files, like of dotenv -e .env.production, and set in front of it, which win.
   const files: Record<string, string> = {}
@@ -383,7 +547,8 @@ function concernsOfCall({ words, stdin }: Call, at: Place, depth: number, dialec
     const assignment = /^(\w+)=(.*)$/s.exec(word)
     if (assignment) set[assignment[1] ?? ''] = assignment[2] ?? ''
   }
-  let remote = at.remote === true
+  /** What the runners in front ask about themselves, like doppler run, which can show the secrets of Doppler. */
+  const runners: Concern[] = []
   // What stands in front of the program that really runs.
   for (;;) {
     const [first = '', second = ''] = rest
@@ -398,20 +563,50 @@ function concernsOfCall({ words, stdin }: Call, at: Place, depth: number, dialec
         rest = rest.slice(1)
       }
     } else if (RUNNERS.has(`${first} ${second}`)) {
-      rest = rest.slice(2)
-      while (rest[0]?.startsWith('-')) rest = rest.slice(1)
+      // Its options, like -w api of npm exec or --env-file of uv run, and a command given as one text with -c.
+      const options = rest.slice(2)
+      rest = afterOptions(options, RUNNER_VALUES)
+      const front = options.slice(0, options.length - rest.length)
+      for (let i = 0; i < front.length; i++) {
+        const [option = '', inline] = (front[i] ?? '').split(/=(.*)/s)
+        const value = inline ?? front[i + 1] ?? ''
+        if (option === '--env-file') {
+          for (const [name, found] of Object.entries(variablesIn(value, at.folder) ?? {})) files[name] ??= found
+        }
+        if ((option === '-c' || option === '--call') && value) rest = ['sh', '-c', value]
+      }
+      if (rest[0] === '--') rest = rest.slice(1)
     } else if (runner) {
-      // Like dotenv, which does not change a variable that is set already.
-      for (const [name, value] of Object.entries(runner.env)) if (!(name in set)) files[name] ??= value
-      remote ||= runner.remote
+      // Like dotenv, which does not change a variable that is set already, unless it is told to.
+      for (const [name, value] of Object.entries(runner.env)) {
+        if (runner.override) set[name] = value
+        else if (!(name in set)) files[name] ??= value
+      }
+      if (runner.reach === 'remote') at = { ...at, remote: true }
+      else if (runner.reach === 'unknown') at = { ...at, unknown: true }
+      const asked = RULES[programOf(first)]?.(rest.slice(1, rest.length - runner.rest.length), { ...at, env: set })
+      if (asked)
+        runners.push({ ...asked, rule: asked.rule ?? rest.slice(0, rest.length - runner.rest.length).join(' ') })
       rest = runner.rest
     } else break
   }
-  const own = { ...files, ...set }
-  if (remote && !at.remote) at = { ...at, remote: true }
+  return [...runners, ...concernsOfProgram(rest, { ...files, ...set }, at, stdin, depth, dialect)]
+}
+
+/** What the program of a call does, after what stands in front of it. `own`: the variables that it gets. */
+function concernsOfProgram(
+  rest: string[],
+  own: Record<string, string>,
+  at: Place,
+  stdin: string,
+  depth: number,
+  dialect: Dialect,
+): Concern[] {
   const [path = '', ...args] = rest
-  // PowerShell and cmd do not tell capitals from small letters in the names of programs.
-  const program = dialect === 'sh' ? programOf(path) : programOf(path).toLowerCase()
+  // PowerShell and cmd do not tell capitals from small letters in the names of programs. A version of a package, like
+  // prisma@5 of npx, is the same program.
+  const named = (dialect === 'sh' ? programOf(path) : programOf(path).toLowerCase()).replace(/(?<=.)@[^/@]*$/, '')
+  const program = ALIASES[named] ?? named
 
   if (program === 'powershell' || program === 'pwsh') {
     const inner = powerShellScript(args) ?? (stdin || null)
@@ -444,11 +639,12 @@ function concernsOfCall({ words, stdin }: Call, at: Place, depth: number, dialec
             args.find((arg) => !arg.startsWith('-')),
             at.folder,
           )
-    return inner ? concernsAt(inner, { ...at, dialect: 'sh', env: own }, depth + 1) : []
+    return inner ? concernsAt(inner, { ...at, dialect: 'sh', env: { ...at.env, ...own } }, depth + 1) : []
   }
-  if (program === 'eval') return concernsAt(args.join(' '), { ...at, dialect: 'sh', env: own }, depth + 1)
+  if (program === 'eval')
+    return concernsAt(args.join(' '), { ...at, dialect: 'sh', env: { ...at.env, ...own } }, depth + 1)
   if (/^\.{0,2}\//.test(path) && /\.(ba|z)?sh$/.test(path)) {
-    return concernsAt(read(path, at.folder) ?? '', { ...at, dialect: 'sh', env: own }, depth + 1)
+    return concernsAt(read(path, at.folder) ?? '', { ...at, dialect: 'sh', env: { ...at.env, ...own } }, depth + 1)
   }
   if (['npm', 'pnpm', 'yarn', 'bun'].includes(program)) {
     return concernsOfPackage(program, args, { ...at, env: { ...at.env, ...own } }, depth)
@@ -468,16 +664,37 @@ function concernsOfPackage(program: string, args: string[], at: Place, depth: nu
   if (args.includes('--dry-run') || args.includes('--help')) return []
   const folders = ['-C', '--dir', '--prefix', '--cwd']
   const packages = ['-F', '--filter', '--workspace', ...(program === 'npm' ? ['-w'] : [])]
+  const values = ['--reporter', '--loglevel', '--registry', '--store-dir', '--color']
   let place = at
   let words: string[] = []
+  /** Where each of `words` is in `args`. */
+  let places: number[] = []
   for (let i = 0; i < args.length; i++) {
     const [option = '', value] = args[i]?.split('=', 2) ?? []
-    if (!option.startsWith('-')) words.push(option)
+    if (!option.startsWith('-')) {
+      words.push(option)
+      places.push(i)
+    }
     if (folders.includes(option)) place = inFolder(place, value ?? args[i + 1] ?? '')
-    if (value === undefined && [...folders, ...packages].includes(option)) i++
+    if (value === undefined && [...folders, ...packages, ...values].includes(option)) i++
   }
-  if (words[0] === 'workspace') words = words.slice(2) // of yarn
-  const name = words[words[0] === 'run' || words[0] === 'run-script' ? 1 : 0] ?? ''
+  if (words[0] === 'workspace') {
+    // of yarn
+    words = words.slice(2)
+    places = places.slice(2)
+  }
+  // What a package manager runs from the packages of the project: pnpm exec, pnpm dlx, yarn exec, bun x and npm exec.
+  if (['exec', 'dlx', 'x'].includes(words[0] ?? '') && places[1] !== undefined) {
+    return concernsOfCall(
+      { words: args.slice(places[1]).filter((arg) => arg !== '--'), stdin: '' },
+      place,
+      depth + 1,
+      'sh',
+    )
+  }
+  const at0 = words[0] === 'run' || words[0] === 'run-script' ? 1 : 0
+  const name = words[at0] ?? ''
+  const from = places[at0] ?? -1
   let scripts: Record<string, string> = {}
   try {
     scripts = JSON.parse(read('package.json', place.folder) ?? '{}').scripts ?? {}
@@ -485,17 +702,22 @@ function concernsOfPackage(program: string, args: string[], at: Place, depth: nu
     // Not valid right now, the agent may be editing it.
   }
   const script = Object.hasOwn(scripts, name) && scripts[name]
-  if (script) return concernsAt(script, { ...place, dialect: 'sh' }, depth + 1)
-  // A tool of the project that pnpm, yarn or bun run by its name, like pnpm prisma migrate reset: what it does counts.
+  // The words after the name of a script go to its command, like pnpm prisma migrate reset to "prisma": "dotenv -- prisma".
+  const extra = from < 0 ? [] : args.slice(from + 1).filter((arg, i) => i > 0 || arg !== '--')
+  if (script) return concernsAt([script, ...extra.map(quoted)].join(' '), { ...place, dialect: 'sh' }, depth + 1)
+  // A tool of the project that pnpm, yarn or bun run by its name, like pnpm prisma migrate reset: what it does counts,
+  // also of one that runs another, like pnpm dotenv -e .env.production -- prisma.
   const runsBins = program !== 'npm' && !(program === 'pnpm' && words[0] === 'run')
-  const from = args.indexOf(name)
-  if (runsBins && from >= 0 && Object.hasOwn(RULES, name)) {
-    const own = Object.entries(place.env ?? {}).map(([variable, value]) => `${variable}=${value}`)
-    return concernsOfCall({ words: [...own, ...args.slice(from)], stdin: '' }, place, depth + 1, 'sh')
+  const isTool = Object.hasOwn(RULES, name) || WRAPPERS.has(name) || environmentRunner([name, ...extra], place.folder)
+  if (runsBins && from >= 0 && isTool) {
+    return concernsOfCall({ words: args.slice(from), stdin: '' }, place, depth + 1, 'sh')
   }
   const concern = registry(words, place) ?? byName([name], place)
   return concern ? [{ ...concern, rule: concern.rule ?? [program, ...args].join(' ') }] : []
 }
+
+/** A word for a shell, in quotes when it has to be. */
+const quoted = (word: string) => (/^[\w@%+=:,./-]+$/.test(word) ? word : `'${word.replaceAll("'", "'\\''")}'`)
 
 function read(file: string | undefined, cwd: string): string | null {
   try {
@@ -737,7 +959,7 @@ const containers: Rule = (args, at) => {
   const named = /^volume (rm|remove)\b/.test(line) || /^compose\b.* down\b.*( -v| --volumes)\b/.test(line)
   if (!prunes && !named) return null
   const asked = data('Delete Docker data?')
-  const elsewhere = engineElsewhere(args, at)
+  const elsewhere = engineElsewhere('docker', args, at)
   if (prunes || elsewhere || at.computer) return asked
   return {
     ...asked,
@@ -759,7 +981,9 @@ const databaseTool =
     if (!drops && !changes?.test(line) && !asks?.test(line)) return null
     const where: Where = at.remote
       ? 'elsewhere'
-      : toolWhere(tool, args, at.env ?? {}, at.folder, at.workspace[0] ?? at.folder, at.container === true)
+      : at.unknown
+        ? 'unknown'
+        : toolWhere(tool, args, at.env ?? {}, at.folder, at.workspace[0] ?? at.folder, at.container === true)
     if (drops) {
       if (where !== 'here' || at.computer) return sql
       return { ...sql, told: toldDeleting('Deletes data of a database on this computer', `${tool} ${line}`, at) }
@@ -861,7 +1085,8 @@ const copy: Rule = (args) => {
 }
 const sql = data('Delete database data?')
 /** What deletes data in rails and rake: also truncating every table, purging and planting the seed again. */
-const RAILS_DELETES = /^db:(drop|reset|migrate:reset|schema:load|truncate_all|purge|seed:replant)\b/
+const RAILS_DELETES =
+  /^db:(drop|reset|setup|migrate:(reset|down|redo)|rollback|schema:load|truncate_all|purge|seed:replant)\b|^db:migrate\b.*\bVERSION=0\b/
 const site = deploy('Deploy?')
 
 /** Commands that show a password, a key or a token, which agents never read, as the owner decided on 2026-12-10. */
@@ -926,6 +1151,8 @@ const RULES: Record<string, Rule> = {
   eas: when([/^(submit|update)\b/, publish('Send the app to users?')]),
   fastlane: () => publish('Run fastlane? It can send the app to users.'),
   docker: containers,
+  // docker-compose and podman-compose, the older programs of compose.
+  'docker-compose': (args, at) => containers(['compose', ...args], at),
   podman: containers,
   vercel: unless(
     site,
@@ -965,7 +1192,10 @@ const RULES: Record<string, Rule> = {
   tofu: (args, at) =>
     when([/^(apply|destroy|import|state (rm|push))\b/, deploy('Change the servers?')])(afterOptions(args), at),
   pulumi: (args, at) =>
-    when([/^(up|update|destroy)\b/, deploy('Change the servers?')])(afterOptions(args, GLOBAL_VALUES.pulumi), at),
+    when([/^(up|update|destroy|down|dn)\b/, deploy('Change the servers?')])(
+      afterOptions(args, GLOBAL_VALUES.pulumi),
+      at,
+    ),
   'ansible-playbook': () => deploy('Change the servers?'),
   kubectl: (args, at) => {
     // Its subcommand after its global options, like kubectl -n production delete deployment api.
@@ -980,7 +1210,7 @@ const RULES: Record<string, Rule> = {
   },
   helm: (args, at) =>
     when(
-      [/^(install|upgrade|uninstall|rollback)\b/, deploy('Change the cluster?')],
+      [/^(install|upgrade|uninstall|un|delete|del|rollback)\b/, deploy('Change the cluster?')],
       [/^push\b/, publish('Publish a chart?')],
     )(afterOptions(args, GLOBAL_VALUES.helm), at),
   ssh: otherComputer,
@@ -996,7 +1226,7 @@ const RULES: Record<string, Rule> = {
   scp: copy,
   rsync: copy,
   dropdb: (args, at) => {
-    if (at.remote || dropdbWhere(args, at.env ?? {}) !== 'here' || at.computer) return sql
+    if (at.remote || at.unknown || dropdbWhere(args, at.env ?? {}) !== 'here' || at.computer) return sql
     return { ...sql, told: toldDeleting('Deletes a database on this computer', `dropdb ${args.join(' ')}`, at) }
   },
   prisma: databaseTool(
@@ -1006,11 +1236,11 @@ const RULES: Record<string, Rule> = {
     /^migrate deploy\b/,
   ),
   'drizzle-kit': databaseTool('drizzle-kit', /^(drop|push\b.* --force)\b/, /^(push|migrate)\b/),
-  sequelize: databaseTool('sequelize', /^db:(drop|migrate:undo:all)\b/, /^db:(migrate|seed)/),
+  sequelize: databaseTool('sequelize', /^db:(drop|migrate:undo|seed:undo)\b/, /^db:(migrate|seed)/),
   knex: databaseTool('knex', /^migrate:rollback\b/, /^(migrate:(latest|up)|seed:run)\b/),
   rails: databaseTool('rails', RAILS_DELETES, /^db:(migrate|seed)\b/),
   rake: databaseTool('rake', RAILS_DELETES, /^db:(migrate|seed)\b/),
-  artisan: databaseTool('artisan', /^(migrate:(fresh|reset|refresh)|db:wipe)\b/, /^(migrate|db:seed)\b/),
+  artisan: databaseTool('artisan', /^(migrate:(fresh|reset|refresh|rollback)|db:wipe)\b/, /^(migrate|db:seed)\b/),
   aws: (args, at) =>
     keys(
       'Show a password or key of AWS?',
@@ -1104,11 +1334,16 @@ const COMPUTER_RULES: Record<string, Rule> = {
       .filter(Boolean)
     return deletes && deletesOutside(roots.length > 0 ? roots : ['.'], at) ? data('Delete files?') : null
   },
-  docker: when([
-    /^((container|image|builder|buildx|network|volume|system) )?(prune|rm|rmi)\b/,
-    data('Delete Docker data?'),
-  ]),
-  podman: when([/^((container|image|builder|network|volume|system) )?(prune|rm|rmi)\b/, data('Delete Podman data?')]),
+  docker: (args, at) =>
+    when([/^((container|image|builder|buildx|network|volume|system) )?(prune|rm|rmi)\b/, data('Delete Docker data?')])(
+      afterOptions(args, GLOBAL_VALUES.docker),
+      at,
+    ),
+  podman: (args, at) =>
+    when([/^((container|image|builder|network|volume|system) )?(prune|rm|rmi)\b/, data('Delete Podman data?')])(
+      afterOptions(args, GLOBAL_VALUES.docker),
+      at,
+    ),
   xcrun: when([/^simctl (delete|erase)\b/, data('Delete simulators?')]),
   brew: when([/^(cleanup|uninstall|remove|rm|rmtree|autoremove|untap)\b/, data('Remove what Homebrew installed?')]),
   osascript: (args) => (/\bempty\s+(the\s+)?trash\b/i.test(args.join(' ')) ? data('Empty the Trash?') : null),
