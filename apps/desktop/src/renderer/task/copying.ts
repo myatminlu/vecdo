@@ -1,4 +1,4 @@
-import { findStatus } from '@vecdo/protocol'
+import { findStatus, type StatusSection } from '@vecdo/protocol'
 import { type Chip, CLIP_TYPE, chipOf, clipOf, type Part, plainOf } from '../composer/chips.ts'
 
 // What a copy from the chat puts on the clipboard, as the owner asked on 2026-12-10: words that are ready to paste into
@@ -866,6 +866,30 @@ function blockHtml(block: Block, places: ChipPlaces): string {
 /** Clean HTML of blocks: only the elements of their structure, without classes, colours or fonts. */
 export function htmlOf(blocks: Block[], places: ChipPlaces = NONE): string {
   return `${CHARSET}${blocks.map((block) => blockHtml(block, places)).join('')}`
+}
+
+// ---- Status ----
+
+/** Where the task stands, which an answer ends with, by kind: nothing while it is half written or is no status. */
+export function statusIn(text: string): StatusSection[] {
+  const found = findStatus(text)
+  return found && found.end !== null && found.status ? found.status : []
+}
+
+/** Points of a status as a copy of its card gives them: the title of each kind, and its points. */
+export function statusBlocks(status: StatusSection[]): Block[] {
+  return status.flatMap(({ title, items }): Block[] => [
+    { kind: 'paragraph', words: [{ kind: 'text', text: title }] },
+    {
+      kind: 'list',
+      ordered: false,
+      items: items.map((item) => ({
+        number: null,
+        checked: null,
+        blocks: [{ kind: 'paragraph', words: [{ kind: 'text', text: item }] }],
+      })),
+    },
+  ])
 }
 
 // ---- Markdown ----

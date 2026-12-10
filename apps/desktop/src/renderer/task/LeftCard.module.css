@@ -1,0 +1,627 @@
+/*
+ * What only the user can decide or do, open at once in the chat, never folded: the card of the app with a border in the
+ * colour of what waits for them, like a question of an agent, and "!" with the title in that colour, never Ember, as the
+ * owner chose on 2026-12-10 (1c). One thing at a time, answered in the card; once the user dealt with it, one quiet
+ * line. Its words are as large as the chat, so that Burmese reads as well as the messages, and every text meets AA.
+ */
+.card {
+  --tone: var(--text-soft);
+  container-type: inline-size;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin: 10px 0 2px;
+  padding: 12px 14px;
+  border: 1px solid var(--line-card);
+  border-radius: 12px;
+  background: var(--bg-raised);
+}
+
+.open {
+  composes: card;
+  --tone: var(--status-decide);
+  border-color: var(--line-waiting);
+}
+
+/* What the agent left to the user in its status, mostly optional: the card of the app as it is, calm, never asking. */
+.optional {
+  composes: card;
+  --tone: var(--text-soft);
+}
+
+.open:focus-visible,
+.optional:focus-visible {
+  outline: 2px solid var(--line-focus);
+  outline-offset: 2px;
+}
+
+.head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 8px;
+  min-height: 22px;
+}
+
+.mark {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 16px;
+  height: 16px;
+  color: var(--tone);
+}
+
+.mark svg {
+  width: 16px;
+  height: 16px;
+}
+
+.title {
+  composes: uiStrong from "../type.module.css";
+  color: var(--tone);
+}
+
+.from {
+  composes: meta quiet from "../type.module.css";
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  white-space: nowrap;
+}
+
+/* ‹ and › with a dot for each thing between them, like the pager of the questions of agents. */
+.pager {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  margin-left: auto;
+}
+
+.pagerButton {
+  display: grid;
+  place-items: center;
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  border: none;
+  border-radius: 6px;
+  background: transparent;
+  cursor: pointer;
+}
+
+.pagerButton:hover {
+  background: var(--bg-control);
+}
+
+.pagerButton:focus-visible {
+  outline: 2px solid var(--line-focus);
+  outline-offset: 1px;
+}
+
+/*
+ * A dot for each thing, as the owner asked instead of numbers: a ring while it has no answer, filled once it has one,
+ * and longer in the colour of what waits for the one shown, so that its shape tells it too, not only its colour.
+ */
+.dots {
+  display: flex;
+  align-items: center;
+  min-inline-size: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+
+.dot {
+  position: relative;
+  display: grid;
+  place-items: center;
+  min-width: 13px;
+  height: 22px;
+  padding: 0 3px;
+  border: none;
+  border-radius: 6px;
+  background: transparent;
+  cursor: pointer;
+}
+
+.dot:hover {
+  background: var(--bg-control);
+}
+
+.dot:focus-visible {
+  outline: 2px solid var(--line-focus);
+  outline-offset: 0;
+}
+
+.dotMark {
+  width: 7px;
+  height: 7px;
+  border-radius: 4px;
+  box-shadow: inset 0 0 0 1.5px var(--text-quiet);
+}
+
+.dot[data-answered] .dotMark {
+  background: var(--text-soft);
+  box-shadow: none;
+}
+
+/* Skipped: a short dash, neither a ring nor filled. */
+.dot[data-skipped] .dotMark {
+  height: 2px;
+  border-radius: 1px;
+  background: var(--text-quiet);
+  box-shadow: none;
+}
+
+.dot[data-at] .dotMark {
+  width: 16px;
+  box-shadow: inset 0 0 0 1.5px var(--tone);
+}
+
+.dot[data-at][data-answered] .dotMark {
+  background: var(--tone);
+  box-shadow: none;
+}
+
+.dot[data-at][data-skipped] .dotMark {
+  background: var(--tone);
+}
+
+/* Its title, and whether it has an answer, under the dot that is pointed at or has the focus. */
+.tip {
+  position: absolute;
+  top: calc(100% + 6px);
+  right: -4px;
+  z-index: 5;
+  display: none;
+  flex-direction: column;
+  gap: 1px;
+  width: max-content;
+  max-width: 300px;
+  padding: 6px 10px;
+  border: 1px solid var(--line-card);
+  border-radius: 8px;
+  background: var(--bg-panel);
+  box-shadow: 0 8px 24px rgb(0 0 0 / calc(0.3 * var(--shadow)));
+  text-align: left;
+  pointer-events: none;
+}
+
+.dot:hover .tip,
+.dot:focus-visible .tip {
+  display: flex;
+}
+
+.tipWhat {
+  font: 500 12px / 18px var(--font-ui);
+  color: var(--text-main);
+  overflow-wrap: anywhere;
+}
+
+.tipState {
+  composes: meta soft from "../type.module.css";
+}
+
+/* How many more things there are beyond the dots, past 12. */
+.more {
+  composes: meta quiet from "../type.module.css";
+  padding: 0 3px;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+
+/* The thing, and why it is the user's in one quiet line under it. */
+.what {
+  margin: 0;
+  font: 600 var(--chat-size) / var(--chat-line) var(--font-ui);
+  color: var(--text-main);
+  overflow-wrap: anywhere;
+}
+
+.why {
+  composes: meta quiet from "../type.module.css";
+  margin: -4px 0 0;
+  overflow-wrap: anywhere;
+}
+
+/* The options as buttons, each with what it means; the Decider's own answer marked, nothing chosen. */
+.options {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.option {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  width: 100%;
+  padding: 6px 12px 7px;
+  border: none;
+  border-radius: 10px;
+  background: var(--bg-control);
+  color: var(--text-main);
+  text-align: left;
+  cursor: pointer;
+}
+
+.option:focus-visible {
+  outline: 2px solid var(--line-focus);
+  outline-offset: 2px;
+}
+
+.option:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
+.option:hover:enabled {
+  background: var(--line-card);
+}
+
+.optionTop {
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+}
+
+.optionLabel {
+  flex: 1;
+  min-width: 0;
+  font: 500 calc(var(--chat-size) - 1px) / calc(var(--chat-line) - 2px) var(--font-ui);
+  overflow-wrap: anywhere;
+}
+
+/* The Decider's own answer: grey words, which meet AA on the button in both themes, with a dot in the colour of what waits. */
+.recommended {
+  composes: meta soft from "../type.module.css";
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-weight: 500;
+  white-space: nowrap;
+}
+
+.recommended::before {
+  content: "";
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--tone);
+}
+
+.means {
+  composes: meta soft from "../type.module.css";
+  overflow-wrap: anywhere;
+}
+
+/* Why the Decider recommends its answer, in one quiet line under the options. */
+.reason {
+  composes: meta soft from "../type.module.css";
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+/* The icon in the middle of the first line, also of Burmese, whose baseline sits lower than that of English. */
+.reason > :first-child {
+  flex: none;
+  margin-top: calc((1lh - 12px) / 2);
+}
+
+/* What Vecdo does for a point right there: opens its link, or signs in to a server. Grey, like the other buttons. */
+.actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+.action {
+  composes: meta main from "../type.module.css";
+  padding: 3px 10px;
+  border: none;
+  border-radius: 8px;
+  background: var(--bg-control);
+  font-weight: 500;
+  cursor: pointer;
+}
+
+.action:focus-visible {
+  outline: 2px solid var(--line-focus);
+  outline-offset: 2px;
+}
+
+.action:disabled {
+  opacity: 0.6;
+  cursor: default;
+}
+
+.action:hover:enabled {
+  background: var(--line-card);
+}
+
+.actionProblem {
+  composes: meta from "../type.module.css";
+  color: var(--status-danger);
+}
+
+/* The user's own words, and Skip beside them for a point of the agent. */
+.ownRow {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.ownRow > form {
+  flex: 1;
+  min-width: 0;
+}
+
+.skip {
+  composes: meta soft from "../type.module.css";
+  flex: none;
+  padding: 4px 10px;
+  border: none;
+  border-radius: 8px;
+  background: transparent;
+  font-weight: 500;
+  cursor: pointer;
+}
+
+.skip:focus-visible {
+  outline: 2px solid var(--line-focus);
+  outline-offset: 2px;
+}
+
+.skip:hover:enabled {
+  background: var(--bg-control);
+  color: var(--text-main);
+}
+
+/* The user's own words, like in a question of an agent. */
+.own {
+  display: flex;
+  align-items: flex-end;
+  gap: 8px;
+  padding: 5px 5px 5px 12px;
+  border: 1px solid var(--line-card);
+  border-radius: 10px;
+  background: var(--bg-window);
+}
+
+.own:focus-within {
+  border-color: var(--line-focus);
+}
+
+.ownField {
+  flex: 1;
+  min-width: 0;
+  max-height: 120px;
+  padding: 3px 0;
+  border: none;
+  background: transparent;
+  font: 400 var(--chat-size) / var(--chat-line) var(--font-ui);
+  color: var(--text-main);
+  resize: none;
+  field-sizing: content;
+  outline: none;
+}
+
+.ownField::placeholder {
+  color: var(--text-quiet);
+}
+
+.ownIdle,
+.ownSend {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 26px;
+  height: 26px;
+  padding: 0;
+  border: none;
+  border-radius: 13px;
+  background: var(--bg-control);
+  opacity: 0.6;
+}
+
+.ownSend {
+  background: var(--action-fill);
+  opacity: 1;
+}
+
+.ownIdle:focus-visible,
+.ownSend:focus-visible {
+  outline: 2px solid var(--line-focus);
+  outline-offset: 2px;
+}
+
+/* A thing that has its answer, which can still change until the answers go. */
+.answered {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  margin: 0;
+  padding: 7px 12px;
+  border-radius: 10px;
+  background: var(--bg-control);
+  color: var(--status-done);
+}
+
+/* The icon in the middle of the first line of the answer, whose line is the chat's less 2 pixels; the icon is 12. */
+.answered > :first-child {
+  align-self: flex-start;
+  margin-top: calc((var(--chat-line) - 14px) / 2);
+}
+
+.answeredText {
+  flex: 1;
+  min-width: 0;
+  font: 400 calc(var(--chat-size) - 1px) / calc(var(--chat-line) - 2px) var(--font-ui);
+  color: var(--text-soft);
+  overflow-wrap: anywhere;
+}
+
+.answer {
+  color: var(--text-main);
+  font-weight: 500;
+}
+
+.change {
+  composes: meta soft from "../type.module.css";
+  flex: none;
+  padding: 0 4px;
+  border: none;
+  background: transparent;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+  cursor: pointer;
+}
+
+.change:hover {
+  color: var(--text-main);
+}
+
+/* Every thing has its answer but they have not gone, like after a problem: they go with a button. */
+.ready {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.readyWords {
+  composes: meta soft from "../type.module.css";
+}
+
+/* The options of a question that takes more than one, read here and picked in its own card. */
+.readOptions {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.readOption {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 2px 10px;
+  padding: 5px 12px;
+  border-radius: 10px;
+  background: var(--bg-control);
+}
+
+.elsewhere {
+  composes: meta soft from "../type.module.css";
+  margin: 0;
+}
+
+/* What happens next, quietly, under everything. */
+.foot {
+  composes: meta quiet from "../type.module.css";
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+.problem {
+  composes: meta from "../type.module.css";
+  margin: 0;
+  color: var(--status-danger);
+}
+
+/* A note that asks the user to act: its words alone. */
+.words {
+  margin: 0;
+  font: 400 var(--chat-size) / var(--chat-line) var(--font-ui);
+  color: var(--text-main);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+/* Once the user dealt with it: one quiet line, which shows the things with their answers again. */
+.quiet {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin: 8px 0 2px;
+  padding: 7px 12px;
+  border: 1px solid var(--line-card);
+  border-radius: 10px;
+  background: var(--bg-raised);
+  color: var(--text-quiet);
+}
+
+.quietLine {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+}
+
+.quietTitle {
+  composes: ui soft from "../type.module.css";
+  flex: none;
+  font-weight: 500;
+}
+
+.quietWords {
+  composes: ui quiet cut from "../type.module.css";
+  flex: 1;
+}
+
+.show {
+  composes: meta soft from "../type.module.css";
+  flex: none;
+  padding: 1px 8px;
+  border: none;
+  border-radius: 6px;
+  background: transparent;
+  cursor: pointer;
+}
+
+.show:hover {
+  background: var(--bg-control);
+  color: var(--text-main);
+}
+
+.list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin: 0;
+  padding: 0 0 2px 19px;
+  list-style: decimal;
+  color: var(--text-quiet);
+}
+
+.listItem {
+  composes: meta from "../type.module.css";
+}
+
+.listWhat {
+  display: block;
+  font: 500 calc(var(--chat-size) - 1px) / calc(var(--chat-line) - 2px) var(--font-ui);
+  color: var(--text-main);
+  overflow-wrap: anywhere;
+}
+
+.listAnswer {
+  display: block;
+  color: var(--text-soft);
+  overflow-wrap: anywhere;
+}
+
+/* In a narrow chat, like beside a wide panel, the dots keep their row: who left it gives way first. */
+@container (max-width: 460px) {
+  .from {
+    display: none;
+  }
+}
