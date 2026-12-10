@@ -50,8 +50,15 @@ export type WordPart =
   | { kind: 'link'; label: string; target: string }
   | { kind: 'address'; url: string }
 
-/** Code, a link of Markdown, or an address, in a line. */
-const OPENS = /`([^`\n]+)`|\[([^\]\n]+)\]\(([^()\s]+)\)|https?:\/\/[^\s<>"'`]+/g
+/**
+ * Code, a link of Markdown, or an address, in a line. A link of Markdown goes to an address or a path, and does not
+ * follow a letter, so that code like handlers[i](event) stays as it was written.
+ */
+const OPENS =
+  /`([^`\n]+)`|(?<![\p{L}\p{N}_])\[([^\]\n]+)\]\((https?:\/\/[^()\s]+|[^()\s]*[/.][^()\s]*)\)|https?:\/\/[^\s<>"'`]+/gu
+
+/** What may follow an address in words that are no Markdown, and is not part of it, besides what `bareUrl` takes off. */
+const AFTER_ADDRESS = /[*_…。、，]+$/
 
 /**
  * The parts of a line that an agent wrote outside the words of its answer, like a point of its status: its code, and
@@ -69,10 +76,13 @@ export function wordParts(text: string): WordPart[] {
     words(text.slice(at, match.index))
     at = match.index + whole.length
     if (code !== undefined) parts.push({ kind: 'code', text: code })
-    else if (label !== undefined && target !== undefined) parts.push({ kind: 'link', label, target })
+    // A label that is code, like [`README.md`](README.md), shows without its backticks.
+    else if (label !== undefined && target !== undefined)
+      parts.push({ kind: 'link', label: label.replace(/^`(.*)`$/, '$1'), target })
     else {
-      // What follows an address in its sentence, like a full stop, is words again.
-      const url = bareUrl(whole)
+      // What follows an address in its sentence, like a full stop or the stars around it, is words again.
+      let url = bareUrl(whole)
+      while (AFTER_ADDRESS.test(url)) url = bareUrl(url.replace(AFTER_ADDRESS, ''))
       parts.push({ kind: 'address', url })
       at = match.index + url.length
     }

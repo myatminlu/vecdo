@@ -11,7 +11,7 @@ import { Icon } from '../parts/parts.tsx'
 import { type Origin, type ViewedFile, Viewer } from '../parts/Viewer.tsx'
 import { kindOfFile } from '../parts/viewer.ts'
 import styles from './Delivered.module.css'
-import { factsOf, type HandedOver, keptFiles, keyOf, nameOf, titleOf } from './delivered.ts'
+import { factsOf, type HandedOver, keptFiles, keyOf, nameOf, pathsOf, titleOf } from './delivered.ts'
 import type { Locator } from './paths.ts'
 import { REVEAL_LABEL, useWhereOf } from './places.tsx'
 import type { PlaceInTask } from './steps.ts'
@@ -65,14 +65,22 @@ export function DeliveredList({
   const reveal = (path: string) => located(path, ({ disk }) => void bridge?.reveal(disk))
   const canReveal = Boolean(bridge?.reveal && locator)
 
-  // The viewer shows the original of the file it has open, so the engine is asked about it then.
-  const viewed =
-    viewing === null ? null : (items.find((item) => item.kind === 'file' && item.file === files[viewing]) ?? null)
-  const viewedFrom = viewed?.kind === 'file' ? viewed.from : null
+  // What was not where Vecdo could show it may be there again, once the task may have changed its files.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: a new locator is what says so
+  useEffect(() => setGone(new Set()), [locator])
+
+  // The viewer goes from file to file with the arrows, and shows the original of each: the engine is asked about all
+  // of them once it opens.
+  const open = viewing !== null
+  const paths = pathsOf(items).join('\n')
   useEffect(() => {
-    if (!locator || !viewedFrom || locator.known(viewedFrom) !== undefined) return
-    return locator.want(viewedFrom, heard)
-  }, [locator, viewedFrom])
+    if (!locator || !open) return
+    const unknown = paths.split('\n').filter((path) => path && locator.known(path) === undefined)
+    const stops = unknown.map((path) => locator.want(path, heard))
+    return () => {
+      for (const stop of stops) stop()
+    }
+  }, [locator, open, paths])
   const originOf = (file: ViewedFile): Origin | null => {
     const from = items.find((item) => item.kind === 'file' && item.file.id === file.id)
     const path = from?.kind === 'file' ? from.from : null

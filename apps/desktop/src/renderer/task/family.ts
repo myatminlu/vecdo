@@ -26,12 +26,6 @@ export type FamilyEvent =
   /** A turn that did not end well. */
   | { kind: 'ended'; how: 'failed' | 'stopped'; text: string }
 
-/** What an agent said at the end of its work, with what it handed over with it. */
-interface Answer {
-  text: string
-  handedOver: HandedOver | null
-}
-
 /** A line of a task in its main chat: when, which task by its number and title, and what. */
 export type FamilyLine = { at: number; member: number; title: string } & FamilyEvent
 
@@ -46,28 +40,28 @@ export function familyLines(member: Member, events: ChatEvent[], order: Readonly
   let started = 0
   /** What the agent wrote since it last did something else. */
   let words = ''
-  /** What it handed over with what it wrote. */
-  let handedOver: HandedOver | null = null
   /**
    * The last answer of the turn: what the agent said before Vecdo checked or reviewed its work, or before the turn
-   * ended, with what it handed over with it. A later answer of the same turn, like after a check that failed, takes its
-   * place, with its own.
+   * ended. A later answer of the same turn, like after a check that failed, takes its place.
    */
-  let answer: Answer | null = null
-  /** The answer ends here: what follows is not part of it. Gives the last answer of the turn so far. */
-  const answered = (): Answer | null => {
-    if (words.trim() || handedOver) answer = { text: words.trim(), handedOver }
+  let said = ''
+  /**
+   * What the turn handed over last. A main chat has one line for a turn, so what an earlier answer of it handed over,
+   * like the pull request before the agent waited for its checks, stays until a later answer hands over its own.
+   */
+  let handedOver: HandedOver | null = null
+  /** An answer ends here: what follows is not part of it. */
+  const answered = () => {
+    if (words.trim()) said = words.trim()
     words = ''
-    handedOver = null
-    return answer
   }
   for (const { at, event } of events) {
     switch (event.type) {
       case 'turn.started':
         if (started++ > 0) lines.push({ ...base, at, kind: 'to', text: event.text })
         words = ''
+        said = ''
         handedOver = null
-        answer = null
         break
       case 'message.added':
         lines.push({ ...base, at, kind: 'to', text: event.text })
@@ -75,32 +69,26 @@ export function familyLines(member: Member, events: ChatEvent[], order: Readonly
       case 'text.delta':
         words += event.text
         break
+      // What the agent hands over comes with an answer, and so do the checks and the review of Vecdo after one.
       case 'delivered':
+        answered()
         handedOver = handedOverOf(event.title, event.items)
         break
-      // What the agent wrote before it did something is no answer, unless it handed something over with it, like an
-      // answer that ended while its jobs still ran.
-      case 'tool.started':
-      case 'skill.used':
-        if (handedOver) answered()
-        words = ''
-        break
-      // The checks and the review of Vecdo come after an answer.
       case 'check.started':
       case 'review.started':
         answered()
         break
-      case 'turn.finished': {
-        const said = answered()
-        if (said?.text) lines.push({ ...base, at, kind: 'said', text: said.text })
-        if (said?.handedOver)
-          lines.push({
-            ...{ ...base, at, kind: 'delivered' },
-            ...{ handedOver: said.handedOver, workspaceId: member.task.workspace.id },
-          })
-        answer = null
+      // What the agent wrote before it did something is no answer.
+      case 'tool.started':
+      case 'skill.used':
+        words = ''
         break
-      }
+      case 'turn.finished':
+        answered()
+        if (said) lines.push({ ...base, at, kind: 'said', text: said })
+        if (handedOver)
+          lines.push({ ...base, at, kind: 'delivered', handedOver, workspaceId: member.task.workspace.id })
+        break
       case 'turn.failed':
         lines.push({ ...base, at, kind: 'ended', how: 'failed', text: event.message })
         break

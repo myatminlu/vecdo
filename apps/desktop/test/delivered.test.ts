@@ -6,8 +6,8 @@ import type { Member } from '../src/renderer/shell/lead.ts'
 import { DeliveredList } from '../src/renderer/task/Delivered.tsx'
 import {
   factsOf,
+  handedOverOf,
   keptFiles,
-  lastHandedOver,
   nameOf,
   pathsOf,
   shortAddress,
@@ -77,43 +77,87 @@ test('the files that the chat keeps open in the viewer, and the engine is asked 
   ])
 })
 
-test('what was handed over is a block of the chat after the words of its answer', () => {
-  const blocks = transcript([
+test('what was handed over goes with its answer: into the card of its status, or as a card of its own without one', () => {
+  const answer = `It is ready.\n\n${status({ done: ['The guide'] })}`
+  const events = [
     started(1, 'Write the guide'),
-    at(2, { type: 'text.delta', text: 'It is ready.' }),
+    at(2, { type: 'text.delta', text: answer }),
     at(3, { type: 'delivered', title: null, items }),
     at(4, { type: 'check.started', name: 'test', command: 'pnpm test' }),
     at(5, { type: 'turn.finished' }),
-  ])
-  expect(blocks.map(({ type }) => type)).toEqual(['user', 'text', 'delivered', 'activity', 'worked'])
-  expect(blocks[2]).toMatchObject({ type: 'delivered', title: null, items })
-})
-
-test('only what the last turn of a chat handed over counts as its newest', () => {
-  const first = at(2, { type: 'delivered', title: 'Files', items: items.slice(0, 1) })
-  const second = at(4, { type: 'delivered', title: null, items: items.slice(1, 2) })
-  expect(lastHandedOver([started(1, 'Go'), first])).toEqual({ title: 'Files', items: items.slice(0, 1) })
-  // After a fix, the answer that came last.
-  expect(lastHandedOver([started(1, 'Go'), first, second])).toEqual({ title: null, items: items.slice(1, 2) })
-  expect(lastHandedOver([started(1, 'Go'), first, started(3, 'Go on')])).toBeNull()
-  expect(lastHandedOver([])).toBeNull()
-})
-
-test('a main chat shows what a task handed over under what it said, once its turn has ended', () => {
-  const workspace = { id: 'w3', name: 'Guide' } as Workspace
-  const member = { number: 3, task: { workspace, chat: { title: 'Guide for the support team' } as Chat } } as Member
-  const events = [
-    started(100, 'Write the guide'),
-    at(110, { type: 'text.delta', text: 'The guide is ready.' }),
-    at(120, { type: 'delivered', title: 'Files', items: items.slice(0, 2) }),
-    at(130, { type: 'check.started', name: 'test', command: 'pnpm test' }),
-    at(140, { type: 'turn.finished' }),
-    started(150, 'Add a cover'),
-    at(160, { type: 'text.delta', text: 'Added.' }),
-    at(170, { type: 'delivered', title: null, items: items.slice(0, 1) }),
-    at(180, { type: 'turn.failed', reason: 'checks', message: 'These checks fail: test' }),
   ]
-  const lines = familyLines(member, events, new Map())
+  const blocks = transcript(events)
+  expect(blocks.map(({ type }) => type)).toEqual(['user', 'text', 'activity', 'worked'])
+  expect(blocks[1]).toMatchObject({ type: 'text', handedOver: { title: null, items } })
+  // The same one each time the chat is read again, so that its list is not drawn again for every word that comes.
+  const again = transcript([...events, started(6, 'Go on'), at(7, { type: 'text.delta', text: 'More.' })])
+  expect(again[1]?.type === 'text' && again[1].handedOver).toBe(blocks[1]?.type === 'text' && blocks[1].handedOver)
+
+  // An answer without a status, and a list without words before it: a card of its own.
+  const plain = transcript([
+    started(1, 'Show it'),
+    at(2, { type: 'text.delta', text: 'Here it is.' }),
+    at(3, { type: 'delivered', title: null, items }),
+    at(4, { type: 'turn.finished' }),
+    started(5, 'Again'),
+    at(6, { type: 'tool.started', id: 'a', kind: 'other', title: 'show_file' }),
+    at(7, { type: 'delivered', title: null, items: items.slice(0, 1) }),
+    at(8, { type: 'turn.finished' }),
+  ])
+  expect(plain.map(({ type }) => type)).toEqual([
+    'user',
+    'text',
+    'delivered',
+    'worked',
+    'user',
+    'activity',
+    'delivered',
+    'worked',
+  ])
+  expect(plain[2]).toMatchObject({ type: 'delivered', handedOver: { items } })
+
+  // A note of Vecdo between the answer and its list does not part them, and each answer of a turn keeps its own.
+  const two = transcript([
+    started(1, 'Write the guide'),
+    at(2, { type: 'text.delta', text: answer }),
+    at(3, { type: 'notice', text: 'The login was renewed.' }),
+    at(4, { type: 'delivered', title: 'First', items: items.slice(0, 1) }),
+    at(5, { type: 'check.started', name: 'test', command: 'pnpm test' }),
+    at(6, { type: 'check.finished', name: 'test', ok: false, seconds: 1, output: 'x' }),
+    at(7, { type: 'text.delta', text: `Fixed.\n\n${status({ done: ['The check'] })}` }),
+    at(8, { type: 'delivered', title: 'Second', items: items.slice(1, 2) }),
+    at(9, { type: 'turn.finished' }),
+  ])
+  const lists = two.flatMap((block) => (block.type === 'text' ? [block.handedOver?.title ?? null] : []))
+  expect(lists).toEqual(['First', 'Second'])
+  expect(two.some((block) => block.type === 'delivered')).toBe(false)
+})
+
+const member = (() => {
+  const workspace = { id: 'w3', name: 'Guide' } as Workspace
+  return { number: 3, task: { workspace, chat: { title: 'Guide for the support team' } as Chat } } as Member
+})()
+const linesOf = (events: ChatEvent[]) =>
+  familyLines(member, events, new Map()).map((line) =>
+    line.kind === 'said' ? line.text : line.kind === 'delivered' ? `list ${line.handedOver.title}` : line.kind,
+  )
+
+test('a main chat shows the last answer of a turn, also after the checks, with what the turn handed over', () => {
+  const lines = familyLines(
+    member,
+    [
+      started(100, 'Write the guide'),
+      at(110, { type: 'text.delta', text: 'The guide is ready.' }),
+      at(120, { type: 'delivered', title: 'Files', items: items.slice(0, 2) }),
+      at(130, { type: 'check.started', name: 'test', command: 'pnpm test' }),
+      at(140, { type: 'turn.finished' }),
+      started(150, 'Add a cover'),
+      at(160, { type: 'text.delta', text: 'Added.' }),
+      at(170, { type: 'delivered', title: null, items: items.slice(0, 1) }),
+      at(180, { type: 'turn.failed', reason: 'checks', message: 'These checks fail: test' }),
+    ],
+    new Map(),
+  )
   // The checks of Vecdo run after the answer: it is still what the task said. A turn that did not end well shows that,
   // and what it said and handed over stays in the task.
   expect(lines.map(({ kind, at: time }) => [kind, time])).toEqual([
@@ -127,6 +171,56 @@ test('a main chat shows what a task handed over under what it said, once its tur
     workspaceId: 'w3',
     handedOver: { title: 'Files', items: items.slice(0, 2) },
   })
+})
+
+test('of several answers in a turn, a main chat shows the last, never two run together', () => {
+  // A check fails, and the agent answers again in words alone: its second answer, and the list of the turn.
+  expect(
+    linesOf([
+      started(1, 'Write the guide'),
+      at(2, { type: 'text.delta', text: `Ready.\n\n${status({ done: ['The guide'] })}` }),
+      at(3, { type: 'delivered', title: 'First', items: items.slice(0, 1) }),
+      at(4, { type: 'check.started', name: 'test', command: 'pnpm test' }),
+      at(5, { type: 'check.finished', name: 'test', ok: false, seconds: 1, output: 'x' }),
+      at(6, { type: 'text.delta', text: 'That check passes now.' }),
+      at(7, { type: 'check.started', name: 'test', command: 'pnpm test' }),
+      at(8, { type: 'turn.finished' }),
+    ]),
+  ).toEqual(['That check passes now.', 'list First'])
+  // The second answer hands over its own.
+  expect(
+    linesOf([
+      started(1, 'Write the guide'),
+      at(2, { type: 'text.delta', text: 'Ready.' }),
+      at(3, { type: 'delivered', title: 'First', items: items.slice(0, 1) }),
+      at(4, { type: 'review.started', accountId: crypto.randomUUID(), model: 'echo' }),
+      at(5, { type: 'tool.started', id: 'fix', kind: 'edit', title: 'guide.md' }),
+      at(6, { type: 'text.delta', text: 'Fixed what the review found.' }),
+      at(7, { type: 'delivered', title: 'Second', items: items.slice(1, 2) }),
+      at(8, { type: 'turn.finished' }),
+    ]),
+  ).toEqual(['Fixed what the review found.', 'list Second'])
+  // An answer that ended while its jobs ran, and what the agent said after them: the pull request stays in the list.
+  expect(
+    linesOf([
+      started(1, 'Open the pull request and watch it'),
+      at(2, { type: 'text.delta', text: 'It is open. I watch its checks.' }),
+      at(3, { type: 'jobs', jobs: [{ id: 'ci', title: 'Watching', since: 0 }], waiting: true }),
+      at(4, { type: 'delivered', title: 'Pull request', items: items.slice(1, 2) }),
+      at(5, { type: 'jobs', jobs: [], waiting: false }),
+      at(6, { type: 'text.delta', text: 'The checks are green.' }),
+      at(7, { type: 'turn.finished' }),
+    ]),
+  ).toEqual(['The checks are green.', 'list Pull request'])
+  // What the agent wrote before it did something is no answer, and a turn that only worked says nothing.
+  expect(
+    linesOf([
+      started(1, 'Fix it'),
+      at(2, { type: 'text.delta', text: 'Let me look.' }),
+      at(3, { type: 'tool.started', id: 'a', kind: 'read', title: 'x' }),
+      at(4, { type: 'turn.finished' }),
+    ]),
+  ).toEqual([])
 })
 
 const read = async () => ({ mediaType: 'application/pdf', data: '' })
@@ -167,4 +261,16 @@ test('the list is the last group of the card of the status it came with', () => 
   )
   // What the agent wrote under deliver is never drawn as points.
   expect(html).not.toContain('deliver')
+  // An answer has one status. When an agent wrote two, only the card of the last one ends with the list.
+  const twice = `${status({ done: ['First'] })}\n\nAnd then:\n\n${status({ done: ['Second'] })}`
+  const both = renderToStaticMarkup(createElement(Markdown, { text: twice, handedOver }))
+  expect(both.match(/aria-label="Where the task stands"/g)).toHaveLength(2)
+  expect(both.match(/aria-label="Files and links"/g)).toHaveLength(1)
+  expect(both.indexOf('Second')).toBeLessThan(both.indexOf('aria-label="Files and links"'))
+})
+
+test('the same list is one thing for the chat, and a folder of Windows has its own name', () => {
+  expect(handedOverOf('Files', items)).toBe(handedOverOf('Files', items))
+  expect(handedOverOf('Files', items.slice(0, 1))).not.toBe(handedOverOf('Files', items.slice(0, 1)))
+  expect(nameOf({ kind: 'folder', from: 'C:\\Users\\me\\shop\\docs\\shots', title: null })).toBe('shots')
 })

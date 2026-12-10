@@ -113,6 +113,29 @@ test('a point of a status shows as it was written, with its code and what can be
   expect(wordParts('')).toEqual([])
 })
 
+test('code that looks like a link stays as it was written, and what surrounds an address is not part of it', () => {
+  // Not a link of Markdown: it follows a letter, or goes nowhere.
+  expect(wordParts('Call handlers[i](event) again')).toEqual([{ kind: 'words', text: 'Call handlers[i](event) again' }])
+  expect(wordParts('See [1](note) below')).toEqual([{ kind: 'words', text: 'See [1](note) below' }])
+  expect(wordParts('[`README.md`](README.md) and [the plan](docs/plan.md)')).toEqual([
+    { kind: 'link', label: 'README.md', target: 'README.md' },
+    { kind: 'words', text: ' and ' },
+    { kind: 'link', label: 'the plan', target: 'docs/plan.md' },
+  ])
+  // Stars around an address, which no Markdown is read for here, and the marks that end a sentence in other scripts.
+  expect(wordParts('**https://github.com/a/b/pull/3**')).toEqual([
+    { kind: 'words', text: '**' },
+    { kind: 'address', url: 'https://github.com/a/b/pull/3' },
+    { kind: 'words', text: '**' },
+  ])
+  for (const end of ['…', '。', '、', '_', '.)']) {
+    expect(wordParts(`https://example.com/run/7${end}`)[0]).toEqual({
+      kind: 'address',
+      url: 'https://example.com/run/7',
+    })
+  }
+})
+
 test('the points of a status are drawn with links: an address, a link of Markdown, and code', () => {
   const status = {
     done: ['The PDF is at `docs/guide.pdf`, made with `pnpm guide:pdf`.'],
