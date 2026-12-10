@@ -471,6 +471,49 @@ test('an address written with its %-codes, or with letters Markdown %-codes, is 
   expect(copiedOf(range)?.plain).toBe(`ဒီ link ကိုကြည့်ပါ ${ENCODED}`)
 })
 
+test('an address with a %-code that is no letter is copied once too, as written', () => {
+  for (const written of [
+    // Cut off in the middle of a letter, with Burmese letters after it.
+    'https://example.com/%E1%80/မြန်မာ',
+    // No code at all, and a cut one with small letters at the end.
+    'https://example.com/%zz/မြန်မာ?q=%e1%80',
+    // A cut one right before a whole letter.
+    'https://example.com/%E1%80%E1%80%99/မြန်မာ',
+    'https://example.com/caf%C3/100%/a%2fb/မြန်မာ',
+  ])
+    expect(all(drawn(`See ${written} now.`)).plain).toBe(`See ${written} now.`)
+  // The ။ that ends the sentence is not of the address, like after any other address.
+  const said = drawn('ဒီမှာ ဖတ်ပါ https://example.com/%E1%80/မြန်မာ။')
+  expect(said.querySelector('a')?.textContent).toBe('https://example.com/%E1%80/မြန်မာ')
+  expect(all(said).plain).toBe('ဒီမှာ ဖတ်ပါ https://example.com/%E1%80/မြန်မာ။')
+  // Two addresses that differ are both there, as before.
+  expect(all(drawn('[https://good.example/%E1%80/a](https://evil.example/%E1%80/a)')).plain).toBe(
+    'https://good.example/%E1%80/a (https://evil.example/%E1%80/a)',
+  )
+})
+
+test('an address before the ။ of its sentence leads where it leads as written, also with a % that is no code', () => {
+  // Markdown codes a % by itself as %25. Read back for the link without the ။, it was another address: /100%/.
+  for (const [written, leads] of [
+    ['https://example.com/100%/x', 'https://example.com/100%25/x'],
+    ['https://example.com/100%/%E1%80', 'https://example.com/100%25/%E1%80'],
+    ['https://example.com/a', 'https://example.com/a'],
+    ['https://my.wikipedia.org/wiki/မြန်မာ', ENCODED],
+  ] as const) {
+    for (const end of ['။', '၊', '.', '?!']) {
+      const said = drawn(`ဒီမှာ ဖတ်ပါ ${written}${end}`)
+      const link = said.querySelector('a') as HTMLAnchorElement
+      expect(link.getAttribute('href')).toBe(leads)
+      // As it was written, on the screen and in a copy, once.
+      expect(link.textContent).toBe(written)
+      expect(all(said).plain).toBe(`ဒီမှာ ဖတ်ပါ ${written}${end}`)
+      expect(all(said).html).toContain(`<a href="${leads}">${written}</a>${end}`)
+    }
+    // Where the chat ends the address itself, before ။ and ၊, its tip is still the address as it was written.
+    for (const end of ['။', '၊']) expect(drawn(`${written}${end}`).querySelector('a')?.title).toBe(written)
+  }
+})
+
 test('the address after the words of a link keeps the codes of letters that do not show or turn the words around', () => {
   expect(all(drawn('[invoice](https://files.example/%E2%80%AEfdp.exe)')).plain).toBe(
     'invoice (https://files.example/%E2%80%AEfdp.exe)',
@@ -619,8 +662,11 @@ test('a drag over the options of a question gives points', () => {
   expect(copied?.html).toBe('<meta charset="utf-8"><ul><li>Blue like the links</li><li>Ember</li><li>Grey</li></ul>')
 })
 
-test('a drag from the chat into the card of a question under it copies both, and nothing of the composer', async () => {
-  // As TaskView draws them: the chat in its scroller; in the dock under it Latest, the card and the composer.
+/**
+ * The chat with a question under it, as TaskView draws them: the chat in its scroller; in the dock under it Latest, the
+ * card and the composer. `copy` is ⌘C with a selection, as Chromium fires it: at where the selection starts.
+ */
+async function chatWithQuestion(folded: boolean) {
   const holder = document.createElement('div')
   document.body.append(holder)
   const root = createRoot(holder)
@@ -661,7 +707,8 @@ test('a drag from the chat into the card of a question under it copies both, and
             count: 1,
             onMove: () => {},
             onAnswer: async () => true,
-            folded: false,
+            onStop: () => {},
+            folded,
             onFold: () => {},
           }),
           createElement('div', { contentEditable: true, suppressContentEditableWarning: true }, 'a draft of mine'),
@@ -677,13 +724,46 @@ test('a drag from the chat into the card of a question under it copies both, and
     Object.defineProperty(event, 'clipboardData', {
       value: { setData: (type: string, value: string) => data.set(type, value) },
     })
-    // Chromium fires copy at where the selection starts.
     const start = range.startContainer
     await act(() => {
       ;(start.nodeType === 3 ? start.parentElement : (start as Element))?.dispatchEvent(event)
     })
     return { handled: event.defaultPrevented, plain: data.get('text/plain') }
   }
+  /** From `from` up to the letter `end` of `to`. */
+  const drag = (from: string, to: string, end: number) => {
+    const range = document.createRange()
+    range.setStart(find(holder, from).node, find(holder, from).at)
+    range.setEnd(find(holder, to).node, find(holder, to).at + end)
+    return range
+  }
+  return { holder, copy, drag, close: () => act(async () => root.unmount()) }
+}
+
+test('a drag from the chat that ends on the name on the folded line of a question copies none of the question', async () => {
+  const { copy, drag, close } = await chatWithQuestion(true)
+  const answer = 'I need one answer before I go on.'
+  const both = `${answer}\n\nWhich colour should the button be?`
+  // A little too far: onto "Claude" at the start of the line. Only the name is selected there, not the question.
+  expect(await copy(drag('I need', 'Claude A', 6))).toEqual({ handled: true, plain: answer })
+  expect(await copy(drag('I need', ' asks you', ' asks you'.length))).toEqual({ handled: true, plain: answer })
+  // Into the question: the line is its question, all of it, as it may be cut off on the screen.
+  expect(await copy(drag('I need', 'Which colour', 5))).toEqual({ handled: true, plain: both })
+  // Over the question, onto what comes after it on the line.
+  expect(await copy(drag('I need', 'Stop the task', 4))).toEqual({ handled: true, plain: both })
+  expect(await copy(drag('I need', 'Show', 4))).toEqual({ handled: true, plain: both })
+  // From the name over the question: the question was selected.
+  expect((await copy(drag('Claude A', 'Which colour', 5))).plain).toBe('Which colour should the button be?')
+  // From what comes after the question on: none of it was.
+  expect(await copy(drag('Stop the task', 'a draft', 7))).toEqual({ handled: false, plain: undefined })
+  // Only the name, or only a button: the browser copies the letters that are selected.
+  expect(await copy(drag('Claude A', 'Claude A', 6))).toEqual({ handled: false, plain: undefined })
+  expect(await copy(drag('Stop the task', 'Stop the task', 4))).toEqual({ handled: false, plain: undefined })
+  await close()
+})
+
+test('a drag from the chat into the card of a question under it copies both, and nothing of the composer', async () => {
+  const { holder, copy, close } = await chatWithQuestion(false)
   const start = find(holder, 'I need')
   const title = find(holder, 'Which colour')
   const toQuestion = document.createRange()
@@ -702,7 +782,7 @@ test('a drag from the chat into the card of a question under it copies both, and
     handled: true,
     plain: 'I need one answer before I go on.\n\nWhich colour should the button be?\n\n- Blue\n- Ember',
   })
-  await act(async () => root.unmount())
+  await close()
 })
 
 // From the merge of #179 into #166: the card of what is left to the user in a copy of the chat, and Copy at the end of
@@ -810,6 +890,71 @@ test('the card of what is left to the user copies its thing, why and options as 
   expect(words).toMatch(/^Left to you · /)
   expect(copiedOf(line)?.plain).toBe(words)
   await quiet.done()
+})
+
+// The same at the end of a line as at its start (PR #197): a button after the words of a line is none of its words.
+
+test('a drag that only reaches the button at the end of a line with its own words copies none of the line', async () => {
+  // The folder of a message, with its files: the user selects their words under the card, a little too far up.
+  const messages = chatElement([
+    {
+      type: 'user',
+      key: 'u1',
+      text: 'Look at it',
+      about: null,
+      at: Date.now() - 7_200_000,
+      folders: [
+        {
+          path: '/Users/me/shop',
+          name: 'shop',
+          files: 3,
+          bytes: 100,
+          more: false,
+          entries: [{ name: 'README.md', folder: false, size: 100 }],
+        },
+      ],
+    },
+  ] as Block[])
+  const between = (root: Element, from: string, start: number, to: string, end: number) => {
+    const range = document.createRange()
+    range.setStart(find(root, from).node, find(root, from).at + start)
+    range.setEnd(find(root, to).node, find(root, to).at + end)
+    return range
+  }
+  expect(copiedOf(between(messages, 'Files', 0, 'Look at it', 4))?.plain).toBe('Look')
+  expect(copiedOf(between(messages, 'Files', 2, 'Look at it', 10))?.plain).toBe('Look at it')
+  // From its name or its path on, the card was selected: it is its path.
+  expect(copiedOf(between(messages, 'shop', 2, 'Look at it', 4))?.plain).toBe('/Users/me/shop\n\nLook')
+  // Inside the card, the letters as they are, and none of the button.
+  const inside = copiedOf(between(messages, 'shop', 0, 'Files', 3))?.plain
+  expect(inside).toMatch(/^shop\n\n\/Users\/me\/shop · 3 files/)
+  expect(inside).not.toContain('Fil')
+
+  // The quiet line of what was left to the user, with Show at its end.
+  const things: CardLeft = { items: [THING], next: 'The task waits for your answers.', decisionId: null }
+  const { chat, done } = await chatDrawn([
+    { type: 'text', key: 'x1', text: 'The pull request is ready.' },
+    {
+      type: 'left',
+      key: 'l1',
+      id: 'c9',
+      turnId: 't1',
+      left: things,
+      text: '',
+      open: false,
+      answered: null,
+      source: 'decider',
+    },
+    { type: 'text', key: 'x2', text: 'Thanks, going on.' },
+  ])
+  const words = chat.querySelector('[role="status"]')?.getAttribute('data-copy-text')
+  expect(words).toMatch(/^Left to you · /)
+  expect(copiedOf(between(chat, 'Show', 0, 'Thanks', 6))?.plain).toBe('Thanks')
+  expect(copiedOf(between(chat, 'Show', 2, 'Thanks', 17))?.plain).toBe('Thanks, going on.')
+  // Over its words, onto Show: the line.
+  expect(copiedOf(between(chat, 'The pull', 0, 'Show', 2))?.plain).toBe(`The pull request is ready.\n\n${words}`)
+  expect(copiedOf(between(chat, 'Left to you', 5, 'Thanks', 6))?.plain).toBe(`${words}\n\nThanks`)
+  await done()
 })
 
 test('Copy at the end of a turn has what the user decides, also when the card under the answer shows it', async () => {

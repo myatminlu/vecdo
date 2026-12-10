@@ -1,5 +1,5 @@
 import type { Decision, Turn, TurnEvent, Workspace } from '@vecdo/protocol'
-import { CONTINUE } from '@vecdo/protocol'
+import { CONTINUE, problemsIn } from '@vecdo/protocol'
 import { aboutLines } from './instructions.ts'
 import { withoutSecrets } from './masking.ts'
 
@@ -110,12 +110,24 @@ function saidIn(events: TurnEvent[]): string[] {
       add('other', `**User, while it worked:** ${cut(said({ ...event, about: event.about ?? null }), LONG)}`)
     }
     if (event.type === 'check.finished') add('other', `**Check ${event.name}:** ${event.ok ? 'passed' : 'failed'}`)
-    if (event.type === 'review.finished') {
-      add('other', `**Review in a clean session:** ${event.ok ? 'no problems' : `problems:\n${event.findings}`}`)
-    }
+    if (event.type === 'review.finished') add('other', `**Review in a clean session:** ${reviewed(event)}`)
     if (event.type === 'turn.failed') add('other', `Failed: ${event.message}`)
   }
   return parts.map(({ text }) => text.trim()).filter(Boolean)
+}
+
+/**
+ * What a review found. What it was not shown, because there were too many problems to pass on to the fix and its review,
+ * is left too, also when it found the rest fixed.
+ */
+function reviewed({ ok, findings, unseen = '' }: Extract<TurnEvent, { type: 'review.finished' }>): string {
+  const more = unseen ? problemsIn(unseen) : 0
+  const one = more === 1
+  const notShown = `${more} ${one ? 'problem was' : 'problems were'} not shown to it, and ${one ? 'is' : 'are'} left`
+  if (more === 0) return ok ? 'no problems' : `problems:\n${findings}`
+  return ok
+    ? `the problems it was shown are fixed. ${notShown}:\n${unseen}`
+    : `problems:\n${findings}\n\n${notShown} too:\n${unseen}`
 }
 
 /** The last commands with what became of them. A turn can have hundreds. */

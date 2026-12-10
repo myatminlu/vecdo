@@ -25,6 +25,8 @@ export interface Placement {
   left: number
   /** The room it has. More rows than fit scroll. */
   maxHeight: number
+  /** It is beside what opened it, see `besidePlacementOf`, and not above or below it. */
+  beside?: true
 }
 
 /** Where a popup of `size` goes next to `button` in a window of `view`, lined up with the left or right edge of it. */
@@ -42,6 +44,33 @@ export function placementOf(
   return up
     ? { above: true, bottom: view.height - button.top + GAP, left, maxHeight: Math.max(0, above) }
     : { above: false, top: button.bottom + GAP, left, maxHeight: Math.max(0, below) }
+}
+
+/**
+ * How far above its line a card beside it starts: the pointer that goes from the line onto the card may drift up a
+ * little on its way, and still comes onto it.
+ */
+export const RISE = 6
+
+/**
+ * Where a card goes that must not cover what is under its line, like what came to main, whose line has the changed files
+ * under it: left of the line, with its top `RISE` above the line's, and moved up further only as far as the window asks.
+ * `edge`: the left edge of what the line is in, like its panel, when the card stays clear of all of that. `from`: the
+ * left edge of what the card may lie over, like the chat beside the panel, so that it is never over what is before
+ * that, like the sidebar. `null` when it has no room there, like in a panel as wide as the window, or beside a chat
+ * that is narrower than the card: then it opens like every popup, by `placementOf`.
+ */
+export function besidePlacementOf(
+  line: Box,
+  size: { width: number; height: number },
+  view: { width: number; height: number },
+  edge = line.left,
+  from = 0,
+): Placement | null {
+  const left = edge - GAP - size.width
+  if (left < Math.max(MARGIN, from)) return null
+  const top = Math.max(MARGIN, Math.min(line.top - RISE, view.height - MARGIN - size.height))
+  return { above: false, beside: true, top, left, maxHeight: Math.max(0, view.height - 2 * MARGIN) }
 }
 
 /** How far the rows of a menu are from its edge: its padding and its border. */
