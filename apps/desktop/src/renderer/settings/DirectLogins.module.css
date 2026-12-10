@@ -7,11 +7,22 @@
 
 .login {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
-  gap: 12px;
+  gap: 0 12px;
   min-height: 44px;
   padding: 6px 0;
   border-top: 1px solid var(--line-card);
+}
+
+/* What the CLI said when the sign-in of this login failed, below its row. */
+.loginProblem {
+  composes: meta from "../type.module.css";
+  flex-basis: 100%;
+  margin: 2px 0 4px 32px;
+  color: var(--status-danger);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
 }
 
 .who {
