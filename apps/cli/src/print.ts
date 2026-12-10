@@ -566,6 +566,7 @@ export class Transcript {
         if (!event.ok) this.#line(dim(`  ${warn('failed')} ${this.#titles.get(event.id) ?? ''}`))
         break
       case 'skill.used':
+        this.#titles.set(event.id, `Skill: ${event.name}`)
         if (this.#skills.has(event.name)) break
         this.#skills.add(event.name)
         this.#line(dim(`  ✦ Skill: ${event.name}`))

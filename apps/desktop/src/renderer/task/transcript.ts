@@ -75,10 +75,10 @@ export type Block =
   /** Message / Activity: what the agent did between two things it said, with the checks and the review. */
   | { type: 'activity'; key: string; tools: ToolStep[]; checks: CheckStep[]; review: ReviewStep | null }
   /**
-   * A skill that the agent used, on a line of its own where it first used it in an answer, with how often it used it in
-   * that answer.
+   * A skill that the agent used, on a line of its own where it first used it in an answer, with each use in that answer
+   * and whether it worked, `null` while it runs.
    */
-  | { type: 'skill'; key: string; name: string; count: number }
+  | { type: 'skill'; key: string; name: string; uses: { id: string; ok: boolean | null }[] }
   /** A question or a permission that is answered, with the answer of the user or of the Decider. */
   | { type: 'answer'; key: string; decisionId: string; question: string; answer: string; at: number }
   /**
@@ -158,6 +158,8 @@ export function transcript(events: ChatEvent[]): Block[] {
   const ended = () => {
     for (const added of waiting) added.state = 'unread'
     waiting = []
+    // A use of a skill that never said whether it worked, like when the turn was stopped, counts as done.
+    for (const line of skills.values()) for (const use of line.uses) use.ok ??= true
   }
 
   for (const { seq, at, event } of events) {
@@ -212,13 +214,16 @@ export function transcript(events: ChatEvent[]): Block[] {
         )
         const tool = step?.type === 'activity' ? step.tools.find((t) => t.id === event.id) : undefined
         if (tool) tool.ok = event.ok
+        // The same command can have read a skill.
+        for (const line of skills.values()) for (const use of line.uses) if (use.id === event.id) use.ok = event.ok
         break
       }
       case 'skill.used': {
+        const use = { id: event.id, ok: null }
         const used = skills.get(event.name)
-        if (used) used.count++
+        if (used) used.uses.push(use)
         else {
-          const line: Extract<Block, { type: 'skill' }> = { type: 'skill', key, name: event.name, count: 1 }
+          const line: Extract<Block, { type: 'skill' }> = { type: 'skill', key, name: event.name, uses: [use] }
           skills.set(event.name, line)
           blocks.push(line)
         }
@@ -339,16 +344,16 @@ const ORDER: ToolKind[] = ['read', 'search', 'edit', 'command', 'web', 'other']
  * it, by its name or, for a skill of a plugin like "figma:figma-use", by the name after the plugin.
  */
 export function skillLine(
-  { name, count }: Extract<Block, { type: 'skill' }>,
+  { name, uses }: Extract<Block, { type: 'skill' }>,
   skills: { name: string; description: string }[],
-): { text: string; times: string | null; description: string | null } {
+): { text: string; times: string | null; description: string | null; known: boolean; failed: boolean } {
   const own = name.includes(':') ? name.slice(name.lastIndexOf(':') + 1) : name
   const skill = skills.find((each) => each.name === name) ?? skills.find((each) => each.name === own)
-  return {
-    text: `Used the skill ${name}`,
-    times: count > 1 ? `×${count}` : null,
-    description: skill?.description ?? null,
-  }
+  const running = uses.some(({ ok }) => ok === null)
+  const failed = !running && uses.every(({ ok }) => ok === false)
+  const text = `${running ? 'Using' : failed ? 'Could not use' : 'Used'} the skill ${name}`
+  const times = uses.length > 1 ? `×${uses.length}` : null
+  return { text, times, description: skill?.description ?? null, known: skill !== undefined, failed }
 }
 
 /** "a", "a and b", "a, b and c". */

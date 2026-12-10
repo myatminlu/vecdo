@@ -933,7 +933,7 @@ interface ClaudeQuestion {
 /** Translates the output of `claude --output-format stream-json`. */
 export function claudeParser(cwd: string): (line: string) => AgentEvent[] {
   const blocks = new TextBlocks()
-  /** Tools that are not shown among the tools, so their results are not either: questions and skills. */
+  /** Questions, which the user sees themselves, so their results show nowhere either. */
   const hidden = new Set<string>()
   let session: string | undefined
   let failure: AgentEvent | undefined
@@ -1003,12 +1003,9 @@ export function claudeParser(cwd: string): (line: string) => AgentEvent[] {
                 hidden.add(c.id)
                 return []
               }
-              // A skill shows on a line of its own, not among the tools.
+              // A skill shows on a line of its own, not among the tools. Its result says whether it worked.
               const skill = c.name === SKILL_TOOL ? skillOf(c.input) : null
-              if (skill) {
-                hidden.add(c.id)
-                return [{ type: 'skill.used', name: skill }]
-              }
+              if (skill) return [{ type: 'skill.used', id: c.id, name: skill }]
               return [{ type: 'tool.started', id: c.id, ...describeTool(c.name, c.input, cwd) }]
             }),
         ]

@@ -344,6 +344,8 @@ export class AntigravityParser {
   readonly #skillFolders: string[]
   readonly #blocks = new TextBlocks()
   readonly #running = new Set<string>()
+  /** The skills of this run so far. A skill that is read again is the same use of it. */
+  readonly #skillsUsed = new Set<string>()
   /** The CLI reports problems like something the agent says, and then ends as if all was well. */
   #warning = ''
 
@@ -367,10 +369,16 @@ export class AntigravityParser {
         if (update.name === QUESTION_TOOL) return [] // the user sees the question itself
         const { toolCallId: id, kind, title, locations } = update
         this.#blocks.start()
-        // Antigravity has no tool for skills: it reads the SKILL.md of one, which the chat shows on a line of its own.
+        // Antigravity has no tool for skills: it reads the SKILL.md of one, which the chat shows on a line of its own, ended
+        // by the end of that read.
         const skill =
           kind === 'read' && locations?.[0]?.path ? skillOfFile(locations[0].path, this.#skillFolders, this.#cwd) : null
-        if (skill) return [...this.#notTheEnd(), { type: 'skill.used', name: skill }]
+        if (skill) {
+          if (this.#skillsUsed.has(skill)) return this.#notTheEnd()
+          this.#skillsUsed.add(skill)
+          this.#running.add(id)
+          return [...this.#notTheEnd(), { type: 'skill.used', id, name: skill }, ...this.#finish(update)]
+        }
         this.#running.add(id)
         const path = kind !== 'execute' && locations?.[0]?.path
         const name = path ? relative(this.#cwd, path) : withoutWay(String(title), this.#cwd)

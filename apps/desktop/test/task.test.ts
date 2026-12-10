@@ -533,24 +533,31 @@ test('a skill that the agent used is a quiet line of its own, outside the tools,
       { type: 'turn.started', accountId: work, model: 'opus', text: 'Review the branch' },
       { type: 'tool.started', id: 't1', kind: 'command', title: 'git diff main' },
       { type: 'tool.finished', id: 't1', ok: true },
-      { type: 'skill.used', name: 'code-review' },
+      { type: 'skill.used', id: 's1', name: 'code-review' },
+      { type: 'tool.finished', id: 's1', ok: true },
       { type: 'tool.started', id: 't2', kind: 'read', title: 'src/app.ts' },
       { type: 'tool.finished', id: 't2', ok: true },
-      { type: 'skill.used', name: 'code-review' },
-      { type: 'skill.used', name: 'figma:figma-use' },
+      { type: 'skill.used', id: 's2', name: 'code-review' },
+      { type: 'tool.finished', id: 's2', ok: true },
+      { type: 'skill.used', id: 's3', name: 'figma:figma-use' },
+      { type: 'skill.used', id: 's4', name: 'nowhere' },
+      { type: 'tool.finished', id: 's4', ok: false },
       { type: 'text.delta', text: 'Two problems.' },
       { type: 'turn.finished' },
       // The next answer has a line of its own again.
       { type: 'turn.started', accountId: work, model: 'opus', text: 'Fix them' },
-      { type: 'skill.used', name: 'code-review' },
+      { type: 'skill.used', id: 's5', name: 'code-review' },
     ),
   )
-  expect(blocks.map((block) => (block.type === 'skill' ? `skill ${block.name} ${block.count}` : block.type))).toEqual([
+  expect(
+    blocks.map((block) => (block.type === 'skill' ? `skill ${block.name} ${block.uses.length}` : block.type)),
+  ).toEqual([
     'user',
     'activity',
     'skill code-review 2',
     'activity',
     'skill figma:figma-use 1',
+    'skill nowhere 1',
     'text',
     'worked',
     'user',
@@ -563,13 +570,26 @@ test('a skill that the agent used is a quiet line of its own, outside the tools,
     { name: 'code-review', description: 'Review the current diff for bugs' },
     { name: 'figma-use', description: 'Mandatory before every use_figma call' },
   ]
-  const [review, figma] = blocks.filter((block) => block.type === 'skill')
+  const [review, figma, nowhere, next] = blocks.filter((block) => block.type === 'skill')
   expect(review && skillLine(review, skills)).toEqual({
     text: 'Used the skill code-review',
     times: '×2',
     description: 'Review the current diff for bugs',
+    known: true,
+    failed: false,
   })
-  // A skill of a plugin is found by its name after the plugin; one the user does not have shows without a description.
-  expect(figma && skillLine(figma, skills).description).toBe('Mandatory before every use_figma call')
-  expect(figma && skillLine(figma, []).description).toBeNull()
+  // A skill of a plugin is found by its name after the plugin. One that never said how it ended was done at the end of
+  // the turn.
+  expect(figma && skillLine(figma, skills)).toMatchObject({
+    text: 'Used the skill figma:figma-use',
+    description: 'Mandatory before every use_figma call',
+  })
+  // One that did not work says so, and one that the user does not have has nothing to open.
+  expect(nowhere && skillLine(nowhere, skills)).toMatchObject({
+    text: 'Could not use the skill nowhere',
+    known: false,
+    failed: true,
+  })
+  // While it runs.
+  expect(next && skillLine(next, skills).text).toBe('Using the skill code-review')
 })

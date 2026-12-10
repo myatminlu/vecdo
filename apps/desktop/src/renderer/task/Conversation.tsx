@@ -217,18 +217,31 @@ export function Conversation({
               )
             }
             case 'skill': {
-              const { text, times, description } = skillLine(block, skills)
+              const { text, times, description, known, failed } = skillLine(block, skills)
+              const parts = (
+                <>
+                  {failed && <span className={styles.markFailed} />}
+                  <Icon src={iconSparkle} size={12} />
+                  <span className={styles.skillText}>{text}</span>
+                  {times && <span className={styles.skillTimes}>{times}</span>}
+                </>
+              )
+              // A skill that Vecdo does not list, like one that Claude Code brings itself, has nothing to open.
+              if (!known || !onOpenSkill)
+                return (
+                  <div key={block.key} className={styles.skillQuiet}>
+                    {parts}
+                  </div>
+                )
               return (
                 <button
                   key={block.key}
                   type="button"
                   className={styles.skill}
-                  title={description ?? 'Open it in Settings › MCP and skills'}
-                  onClick={() => onOpenSkill?.(block.name)}
+                  title={description ?? undefined}
+                  onClick={() => onOpenSkill(block.name)}
                 >
-                  <Icon src={iconSparkle} size={12} />
-                  <span className={styles.skillText}>{text}</span>
-                  {times && <span className={styles.skillTimes}>{times}</span>}
+                  {parts}
                 </button>
               )
             }
@@ -454,7 +467,9 @@ function Working({
           doingLine(last, (id) => nameOf(id).name),
           folder,
         )
-      : null
+      : last?.type === 'skill' && last.uses.some(({ ok }) => ok === null)
+        ? `Using the skill ${last.name}`
+        : null
   const label = turn.waiting ? 'Waiting for you' : doing || (last?.type === 'text' ? 'Writing' : 'Thinking')
   const running = jobs?.jobs.length ?? 0
   return (

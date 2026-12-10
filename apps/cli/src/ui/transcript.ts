@@ -114,9 +114,11 @@ export class Transcript extends Container {
         break
       }
       case 'skill.used':
-        // A line of its own, quiet like the tools, once for each skill in an answer.
+        // A line of its own, quiet like the tools, once for each skill in an answer. A failure says its name.
+        this.#tools.set(event.id, `Skill: ${event.name}`)
         if (this.#skills.has(event.name)) break
         this.#skills.add(event.name)
+        this.#lastTool = event.id
         this.#tool(quiet(`  ✦ Skill: ${event.name}`))
         break
       case 'tool.finished':

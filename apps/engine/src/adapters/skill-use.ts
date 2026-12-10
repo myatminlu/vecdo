@@ -13,6 +13,8 @@ export function skillOfFile(path: string, roots: string[], cwd: string): string 
   const file = resolve(cwd, path)
   if (basename(file) !== 'SKILL.md') return null
   const folder = dirname(file)
+  // A pattern of the shell, like ".agents/skills/*/SKILL.md", reads many files and names no skill.
+  if (/[*?[\]{}]/.test(basename(folder))) return null
   return roots.some((root) => samePath(resolve(root), dirname(folder))) ? basename(folder) : null
 }
 

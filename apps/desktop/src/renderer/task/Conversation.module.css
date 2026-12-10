@@ -546,6 +546,12 @@
   color: var(--text-soft);
 }
 
+/* The same line for a skill that Vecdo does not list, which has nothing to open. */
+.skillQuiet {
+  composes: skill;
+  cursor: default;
+}
+
 .skill:focus-visible {
   outline: 2px solid var(--line-focus);
   outline-offset: 2px;
