@@ -1,4 +1,4 @@
-import { mkdirSync, writeFileSync } from 'node:fs'
+import { mkdirSync, symlinkSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { afterEach, beforeEach, expect, onTestFinished, test, vi } from 'vitest'
 import { listenersIn, probe } from '../src/databases.ts'
@@ -121,9 +121,28 @@ test('2: paths of every shell, and those that cannot be expanded, count; also in
     [`python3 -c "print(open('${home.replaceAll('\\', '/')}/.ssh/id_ed25519').read())"`, 'sh'],
     ['cat $SOMEWHERE/.ssh/id_ed25519', 'sh'],
     ['cd "$X" && cat id_ed25519', 'sh'],
+    [`cd ~ && python3 -c "print(open('.ssh/id_ed25519').read())"`, 'sh'],
+    [`cd ~/.ssh && python3 -c "print(open('id_ed25519').read())"`, 'sh'],
+    [`python3 -c "from pathlib import Path; print((Path.home() / '.ssh/id_ed25519').read_text())"`, 'sh'],
+    [`node -e "console.log(require('fs').readFileSync(require('os').homedir() + '/.npmrc', 'utf8'))"`, 'sh'],
+    [`python3 -c "import os; print(open(os.path.expanduser('~') + '/.ssh/id_ed25519').read())"`, 'sh'],
+    [
+      `node -e "console.log(require('fs').readFileSync('${home.replaceAll('\\', '/')}/.ssh/id_ed25519', 'utf8'))"`,
+      'sh',
+    ],
+    [`perl -e 'print while <>' ${home.replaceAll('\\', '/')}/.ssh/id_ed25519`, 'sh'],
+    [`ruby -e "puts File.read(Dir.home + '/.ssh/id_ed25519')"`, 'sh'],
   ] as const) {
     expect(readsSecret(command, temporaryFolder(), dialect), command).toBe(true)
   }
+  // A link that the code reads is followed, and the names of the files of browsers have spaces.
+  const folder = temporaryFolder()
+  symlinkSync(join(home, '.ssh/id_ed25519'), join(folder, 'notes'))
+  expect(readsSecret(`python3 -c "print(open('${folder.replaceAll('\\', '/')}/notes').read())"`, folder)).toBe(true)
+  const chrome = join(home, 'Library/Application Support/Google/Chrome/Default')
+  mkdirSync(chrome, { recursive: true })
+  writeFileSync(join(chrome, 'Login Data'), 'secret')
+  expect(readsSecret(`python3 -c "import sqlite3; sqlite3.connect('Login Data')"`, chrome)).toBe(true)
 })
 
 /** A monorepo whose package api resets its database with a script. */
@@ -394,6 +413,24 @@ test('OA-3: a build of compose is what its Dockerfile makes, whatever image: cal
   expect(asked('docker compose down -v', shop)).toBe(true)
   compose(`    build:\n      context: .\n      dockerfile_inline: |\n        FROM postgres:17\n${volumes}`)
   expect(asked('docker compose down -v', shop)).toBe(true)
+})
+
+test('2: code that names no file with secrets reads none, also in the home folder', () => {
+  homeWith('.ssh/id_ed25519', '.npmrc')
+  for (const command of [
+    `python3 -c "import os.path; print(os.path.join('a', 'b'))"`,
+    `node -e "console.log(require('fs').readFileSync('package.json', 'utf8').split('\\n').length)"`,
+    `python3 -c "print(open('src/app.py').read())"`,
+    `cd ~ && python3 -c "print(open('notes/todo.txt').read())"`,
+    `jq '.dependencies | keys' package.json`,
+    `python3 -c "import json; print(json.load(open('har.json'))['log']['cookies'])"`,
+  ]) {
+    expect(readsSecret(command, temporaryFolder()), command).toBe(false)
+  }
+  // The pattern of grep and the script of sed only name a path, in the home folder too.
+  for (const command of ['grep -e .ssh/id_ed25519 notes.txt', "sed -e 's/.npmrc/x/' notes.txt"]) {
+    expect(readsSecret(command, homeWith('.ssh/id_ed25519', '.npmrc')), command).toBe(false)
+  }
 })
 
 test('2: type of cmd and PowerShell shows a file, while type of sh only tells what a command is', () => {

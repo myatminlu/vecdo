@@ -153,8 +153,23 @@ function secretPath(value: string, folder: string, unsure: boolean): boolean {
   return secret
 }
 
-/** The paths in a word that is more than one path, like the code of python3 -c "open('/Users/me/.ssh/id_ed25519')". */
-const PATHS_IN = /(?:~[\w.-]*|\$HOME|\$\{HOME\}|\$env:\w+|%\w+%(?:%\w+%)?|[A-Za-z]:)?[\\/][^\s'"()<>|;,`]+/g
+/**
+ * The paths in a word that is more than one path, like the code of python3 -c "open('/Users/me/.ssh/id_ed25519')": whole
+ * ones, relative ones with a folder, like .ssh/id_ed25519, names that start with a dot, like .npmrc, and names in quotes,
+ * like 'id_ed25519' after cd ~/.ssh or 'Login Data' in the folder of a browser.
+ */
+const PATHS_IN =
+  /(?:~[\w.-]*|\$HOME|\$\{HOME\}|\$env:\w+|%\w+%(?:%\w+%)?|[A-Za-z]:)?[\\/][^\s'"()<>|;,`]+|(?<![\w.\\/-])\.?[\w-][\w.-]*(?:[\\/][\w.-]+)+|(?<![\w.\\/-])\.[\w-][\w.-]*|(?<=['"`])[\w .-]+(?=['"`])/g
+
+/** Whether a path names a file with secrets by its words alone, without the disk, like .ssh/id_ed25519 or .npmrc. */
+function namesSecret(path: string): boolean {
+  const normal = path.replaceAll('\\', '/').toLowerCase()
+  return (
+    SECRET_PATTERNS.some((pattern) => pattern.test(normal)) ||
+    HOME_SECRETS.includes(normal) ||
+    SECRET_NAMES.test(basename(normal))
+  )
+}
 
 /** Programs whose first word that is not an option is a pattern or a script, unless -e or -f gives it. */
 const PATTERN_FIRST = new Set(['grep', 'egrep', 'fgrep', 'rg', 'ag', 'ack', 'sed', 'gsed', 'awk', 'gawk'])
@@ -185,7 +200,8 @@ export function secretWords(
     if (first >= 0) skip.add(first)
   }
   words.forEach((word, at) => {
-    if (/^(-e|--regexp|--expression)$/.test(word)) skip.add(at + 1)
+    // Only for these: -e of node, perl, ruby or docker is code or a variable, which counts.
+    if (PATTERN_FIRST.has(name) && /^(-e|--regexp|--expression)$/.test(word)) skip.add(at + 1)
     if ((name === 'git' || name === 'gh') && /^(-m|--message|-b|--body|-t|--title|--notes)$/.test(word))
       skip.add(at + 1)
   })
@@ -196,8 +212,18 @@ export function secretWords(
     if (!onDisk) return /[\\/~.]/.test(value) && isSecretPath(value, folder)
     if (/^(-m|--message|--body|--title)=/.test(word) && (name === 'git' || name === 'gh')) return false
     if (secretPath(value, folder, unsure)) return true
-    // A word that is more than one path, with spaces, quotes or parentheses: each path in it counts too.
-    return /[\s'"()]/.test(value) && (value.match(PATHS_IN) ?? []).some((path) => secretPath(path, folder, unsure))
+    // A word that is more than one path, with spaces, quotes or parentheses, like code: each path in it counts too, also
+    // in the home folder, which code joins it to as often, like Path.home() / '.ssh/id_ed25519' or homedir() + '/.npmrc'.
+    if (!/[\s'"()]/.test(value)) return false
+    const home = homedir()
+    return [...new Set(value.match(PATHS_IN))].some((path) => {
+      // A whole path counts as a word does. A relative one or a name, which code has many of that are no paths, like
+      // .read or 'utf8', counts only when it names a secret, so that long code stays fast.
+      const whole = /^(~|\$|%|[A-Za-z]:|[\\/])/.test(path)
+      if ((whole || namesSecret(path)) && secretPath(path, folder, unsure)) return true
+      const inHome = path.replace(/^[\\/]+/, '')
+      return namesSecret(inHome) && secretPath(inHome, home, false)
+    })
   })
 }
 
