@@ -58,3 +58,16 @@ export const footOf = (left: LeftToYou) =>
   left.items.length > 1
     ? `${left.next} Your answers go together, once all ${left.items.length} are answered.`
     : left.next
+
+/** The most dots in a row; past them, a window of them around the one shown, with how many more there are. */
+export const MOST_DOTS = 12
+
+/**
+ * Which things have a dot: all of them up to `MOST_DOTS`, else as many around the one shown, from `start` to before
+ * `end`, so that the row stays as short with 30 things as with 12.
+ */
+export function dotsOf(count: number, at: number, most = MOST_DOTS): { start: number; end: number } {
+  if (count <= most) return { start: 0, end: count }
+  const start = Math.min(Math.max(at - Math.floor(most / 2) + 1, 0), count - most)
+  return { start, end: start + most }
+}

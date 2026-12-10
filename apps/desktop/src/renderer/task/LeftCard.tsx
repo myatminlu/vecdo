@@ -1,5 +1,5 @@
 import { LEFT_TITLE, type LeftItem, type LeftToYou, OLD_LEFT } from '@vecdo/protocol'
-import { type KeyboardEvent, memo, type ReactNode, useState } from 'react'
+import { type KeyboardEvent, memo, type ReactNode, useRef, useState } from 'react'
 import iconArrowUp from '../assets/icon-arrow-up.svg'
 import iconDecider from '../assets/icon-decider.svg'
 import iconDone from '../assets/icon-done-12.svg'
@@ -8,7 +8,7 @@ import iconPrevious from '../assets/icon-previous.svg'
 import { composing } from '../composer/MessageEditor.tsx'
 import { Icon } from '../parts/parts.tsx'
 import styles from './LeftCard.module.css'
-import { type Answers, answeredCount, answersMessage, choicesOf, footOf, nextOpen, quietWords } from './left.ts'
+import { type Answers, answeredCount, answersMessage, choicesOf, dotsOf, footOf, nextOpen, quietWords } from './left.ts'
 import { keep, useKept } from './left-answers.ts'
 import { Linked } from './Markdown.tsx'
 import { DecideMark } from './StatusCard.tsx'
@@ -118,6 +118,7 @@ function Things({
   const [shown, setShown] = useState(false)
   const [problem, setProblem] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
+  const card = useRef<HTMLElement>(null)
   const item = items[at] ?? items[0]
   if (!item) return null
 
@@ -166,31 +167,37 @@ function Things({
     if (next === null) void send(all)
     else setAt(next)
   }
-  const move = (step: number) => {
+  const go = (to: number) => {
     setChanging(null)
-    setAt((at + step + count) % count)
+    setAt(to)
   }
-  // ← and → go through the things while the card has the focus, but not while words are written in it.
+  const move = (step: number) => go((at + step + count) % count)
+  // ← and → go through the things while the card has the focus, but not while words are written in it. On a dot, the
+  // focus goes with them to the dot of the thing shown.
   const keys = (event: KeyboardEvent<HTMLElement>) => {
     if (count < 2 || event.target instanceof HTMLTextAreaElement) return
     if (event.key === 'ArrowLeft' || event.key === 'ArrowRight') {
       event.preventDefault()
+      const onDot = event.target instanceof HTMLElement && event.target.dataset.dot !== undefined
       move(event.key === 'ArrowLeft' ? -1 : 1)
+      if (onDot) {
+        requestAnimationFrame(() =>
+          card.current?.querySelector<HTMLElement>('[aria-current="step"]')?.focus({ focusVisible: true }),
+        )
+      }
     }
   }
   const answer = answers[at]
   return (
     // biome-ignore lint/a11y/noNoninteractiveTabindex: the arrows go through its things when it has the focus
-    <section className={styles.open} aria-label={LEFT_TITLE} tabIndex={0} onKeyDown={keys}>
+    <section ref={card} className={styles.open} aria-label={LEFT_TITLE} tabIndex={0} onKeyDown={keys}>
       <Head from>
         {count > 1 && (
           <span className={styles.pager}>
             <button type="button" className={styles.pagerButton} aria-label="Previous" onClick={() => move(-1)}>
               <Icon src={iconPrevious} size={14} />
             </button>
-            <span className={styles.position}>
-              {at + 1} of {count}
-            </span>
+            <Dots items={items} answers={answers} at={at} onGo={go} />
             <button type="button" className={styles.pagerButton} aria-label="Next" onClick={() => move(1)}>
               <Icon src={iconNext} size={14} />
             </button>
@@ -228,6 +235,57 @@ function Things({
         </p>
       )}
     </section>
+  )
+}
+
+/**
+ * A dot for each thing, which goes to it: a ring while it has no answer, filled once it has one, longer for the one shown.
+ * Its title shows when it is pointed at or has the focus. Past 12 things, the dots around the one shown, and how many
+ * more there are on each side.
+ */
+function Dots({
+  items,
+  answers,
+  at,
+  onGo,
+}: {
+  items: LeftItem[]
+  answers: Answers
+  at: number
+  onGo: (to: number) => void
+}) {
+  const { start, end } = dotsOf(items.length, at)
+  return (
+    <fieldset className={styles.dots} aria-label={`${at + 1} of ${items.length}`}>
+      {start > 0 && <span className={styles.more}>+{start}</span>}
+      {items.slice(start, end).map((item, offset) => {
+        const n = start + offset
+        const answer = answers[n]
+        const state = answer ? `Answered: ${answer}` : n === at ? 'Shown now' : 'No answer yet'
+        return (
+          <button
+            key={n}
+            type="button"
+            className={styles.dot}
+            data-dot
+            data-at={n === at ? '' : undefined}
+            data-answered={answer ? '' : undefined}
+            aria-label={`${n + 1}. ${item.what}. ${state}`}
+            aria-current={n === at ? 'step' : undefined}
+            onClick={() => onGo(n)}
+          >
+            <span className={styles.dotMark} />
+            <span className={styles.tip} aria-hidden>
+              <span className={styles.tipWhat}>
+                {n + 1}. {item.what}
+              </span>
+              <span className={styles.tipState}>{state}</span>
+            </span>
+          </button>
+        )
+      })}
+      {end < items.length && <span className={styles.more}>+{items.length - end}</span>}
+    </fieldset>
   )
 }
 

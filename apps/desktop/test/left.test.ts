@@ -1,6 +1,15 @@
 import type { LeftToYou } from '@vecdo/protocol'
 import { expect, test } from 'vitest'
-import { answeredCount, answersMessage, choicesOf, footOf, nextOpen, quietWords } from '../src/renderer/task/left.ts'
+import {
+  answeredCount,
+  answersMessage,
+  choicesOf,
+  dotsOf,
+  footOf,
+  MOST_DOTS,
+  nextOpen,
+  quietWords,
+} from '../src/renderer/task/left.ts'
 
 // What the card of what is left to the user does: one thing at a time, answered in it, and the answers go together.
 
@@ -65,4 +74,18 @@ test('once dealt with, one quiet line says what became of it', () => {
   expect(quietWords(1, 0, 'Vitest')).toBe('Answered: Vitest')
   expect(footOf(left)).toBe(`${left.next} Your answers go together, once all 3 are answered.`)
   expect(footOf({ ...left, items: left.items.slice(0, 1) })).toBe(left.next)
+})
+
+test('a dot for each thing up to 12, past that the 12 around the one shown', () => {
+  expect(dotsOf(7, 3)).toEqual({ start: 0, end: 7 })
+  expect(dotsOf(12, 11)).toEqual({ start: 0, end: 12 })
+  // 30 things: the row stays 12 dots long, around the one shown, and never past the ends.
+  expect(dotsOf(30, 0)).toEqual({ start: 0, end: 12 })
+  expect(dotsOf(30, 14)).toEqual({ start: 9, end: 21 })
+  expect(dotsOf(30, 29)).toEqual({ start: 18, end: 30 })
+  for (let at = 0; at < 30; at++) {
+    const { start, end } = dotsOf(30, at)
+    expect(end - start).toBe(MOST_DOTS)
+    expect(at >= start && at < end).toBe(true)
+  }
 })

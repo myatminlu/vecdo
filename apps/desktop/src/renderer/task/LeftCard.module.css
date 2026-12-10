@@ -1,8 +1,8 @@
 /*
- * What only the user can decide or do, open at once in the chat, never folded: a light card in the colour of what waits
- * for them, like "!" in the status of an answer, never Ember. One thing at a time, answered in the card like a question
- * of an agent; once the user dealt with it, one quiet line. Its words are as large as the chat, so that Burmese reads as
- * well as the messages.
+ * What only the user can decide or do, open at once in the chat, never folded: the card of the app with a border in the
+ * colour of what waits for them, like a question of an agent, and "!" with the title in that colour, never Ember, as the
+ * owner chose on 2026-12-10 (1c). One thing at a time, answered in the card; once the user dealt with it, one quiet
+ * line. Its words are as large as the chat, so that Burmese reads as well as the messages, and every text meets AA.
  */
 .card {
   --tone: var(--text-soft);
@@ -20,7 +20,6 @@
   composes: card;
   --tone: var(--status-decide);
   border-color: var(--line-waiting);
-  background: color-mix(in srgb, var(--status-decide) 6%, var(--bg-raised));
 }
 
 .open:focus-visible {
@@ -62,7 +61,7 @@
   white-space: nowrap;
 }
 
-/* "1 of 3" with ‹ and ›, like the pager of the questions of agents. */
+/* ‹ and › with a dot for each thing between them, like the pager of the questions of agents. */
 .pager {
   flex: none;
   display: flex;
@@ -92,8 +91,102 @@
   outline-offset: 1px;
 }
 
-.position {
+/*
+ * A dot for each thing, as the owner asked instead of numbers: a ring while it has no answer, filled once it has one,
+ * and longer in the colour of what waits for the one shown, so that its shape tells it too, not only its colour.
+ */
+.dots {
+  display: flex;
+  align-items: center;
+  min-inline-size: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+
+.dot {
+  position: relative;
+  display: grid;
+  place-items: center;
+  min-width: 13px;
+  height: 22px;
+  padding: 0 3px;
+  border: none;
+  border-radius: 6px;
+  background: transparent;
+  cursor: pointer;
+}
+
+.dot:hover {
+  background: var(--bg-control);
+}
+
+.dot:focus-visible {
+  outline: 2px solid var(--line-focus);
+  outline-offset: 0;
+}
+
+.dotMark {
+  width: 7px;
+  height: 7px;
+  border-radius: 4px;
+  box-shadow: inset 0 0 0 1.5px var(--text-quiet);
+}
+
+.dot[data-answered] .dotMark {
+  background: var(--text-soft);
+  box-shadow: none;
+}
+
+.dot[data-at] .dotMark {
+  width: 16px;
+  box-shadow: inset 0 0 0 1.5px var(--tone);
+}
+
+.dot[data-at][data-answered] .dotMark {
+  background: var(--tone);
+  box-shadow: none;
+}
+
+/* Its title, and whether it has an answer, under the dot that is pointed at or has the focus. */
+.tip {
+  position: absolute;
+  top: calc(100% + 6px);
+  right: -4px;
+  z-index: 5;
+  display: none;
+  flex-direction: column;
+  gap: 1px;
+  width: max-content;
+  max-width: 300px;
+  padding: 6px 10px;
+  border: 1px solid var(--line-card);
+  border-radius: 8px;
+  background: var(--bg-panel);
+  box-shadow: 0 8px 24px rgb(0 0 0 / calc(0.3 * var(--shadow)));
+  text-align: left;
+  pointer-events: none;
+}
+
+.dot:hover .tip,
+.dot:focus-visible .tip {
+  display: flex;
+}
+
+.tipWhat {
+  font: 500 12px / 18px var(--font-ui);
+  color: var(--text-main);
+  overflow-wrap: anywhere;
+}
+
+.tipState {
   composes: meta soft from "../type.module.css";
+}
+
+/* How many more things there are beyond the dots, past 12. */
+.more {
+  composes: meta quiet from "../type.module.css";
+  padding: 0 3px;
   white-space: nowrap;
   font-variant-numeric: tabular-nums;
 }
@@ -160,12 +253,23 @@
   overflow-wrap: anywhere;
 }
 
+/* The Decider's own answer: grey words, which meet AA on the button in both themes, with a dot in the colour of what waits. */
 .recommended {
-  composes: meta from "../type.module.css";
+  composes: meta soft from "../type.module.css";
   flex: none;
-  color: var(--tone);
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
   font-weight: 500;
   white-space: nowrap;
+}
+
+.recommended::before {
+  content: "";
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--tone);
 }
 
 .means {
