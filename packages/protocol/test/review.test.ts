@@ -43,3 +43,25 @@ test('the problems of a review are counted by the lines of their list, and there
   expect(problemsIn('1. The tests fail\n2) The build fails\nas the log says')).toBe(2)
   expect(problemsIn('The tests fail.')).toBe(1)
 })
+
+test('a change whose review gave no answer is not reviewed, after problems found or left and before problems fixed', () => {
+  const fixes = (ok: boolean) => review(ok, { fixes: true })
+  // Like at a limit, or when the user allowed no more money: started, and no answer.
+  const unanswered = review(true)[0] as TurnEvent
+  const fixesUnanswered = fixes(true)[0] as TurnEvent
+  expect(outcome([start, unanswered])).toEqual({ review: 'skipped' })
+  // What the user wrote meanwhile, reviewed alone.
+  expect(outcome([start, unanswered, ...review(true)])).toEqual({ review: 'skipped' })
+  expect(outcome([start, ...review(false), ...fixes(true), unanswered])).toEqual({ review: 'skipped' })
+  // Problems that nobody looked at again, or that are left, say more.
+  expect(outcome([start, ...review(false), fixesUnanswered])).toEqual({ review: 'found' })
+  expect(outcome([start, ...review(false), unanswered])).toEqual({ review: 'found' })
+  expect(outcome([start, ...review(false), ...fixes(false), ...fixes(false), unanswered])).toEqual({
+    review: 'open',
+    left: FOUND,
+  })
+  // The review of a merge without an answer is none of the turn's.
+  expect(outcome([start, review(true, { merge: true })[0] as TurnEvent])).toBeNull()
+  expect(outcome([start, ...review(true)])).toBeNull()
+  expect(outcome([start])).toBeNull()
+})

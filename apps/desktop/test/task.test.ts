@@ -213,6 +213,131 @@ test('reviews of fixes say whether the problems are fixed, and the end of the tu
   })
 })
 
+test('a review that gave no answer, like at a limit or when it was stopped, did not finish once the turn has ended', () => {
+  const start: TurnEvent = { type: 'turn.started', accountId: work, model: 'opus', text: 'Go' }
+  const started = (fixes = false): TurnEvent => ({
+    ...{ type: 'review.started', accountId: reviewer, model: 'opus' },
+    ...(fixes ? { fixes: true } : {}),
+  })
+  const problems: TurnEvent = { type: 'review.finished', ok: false, findings: '- check_keys.py exits with 0' }
+  const skipped = (fixes = false): TurnEvent => ({
+    type: 'notice',
+    text: `The review${fixes ? ' of the fixes' : ''} was skipped: You have hit your limit`,
+  })
+  const last = (list: TurnEvent[]) =>
+    transcript(events(...list)).findLast((block) => block.type === 'activity') as Extract<Block, { type: 'activity' }>
+  const line = (list: TurnEvent[]) => activityLine(last(list), () => 'Saya')
+  // The review of the fixes, at the limit of its reviewer: the turn has ended, and it runs no more.
+  const fixes = [start, started(), problems, started(true), skipped(true), { type: 'turn.finished' } as TurnEvent]
+  expect(last(fixes).review).toMatchObject({ ok: null, fixes: true, unfinished: true })
+  expect(line(fixes)).toBe('Saya did not finish checking the fixes')
+  expect(doingLine(last(fixes), () => 'Saya')).toBe('Saya did not finish checking the fixes')
+  expect(transcript(events(...fixes)).at(-1)).toMatchObject({ type: 'worked', review: 'found' })
+  // The review of the work, where the user allowed no more money: nobody has reviewed the change.
+  const unreviewed = [start, started(), skipped(), { type: 'turn.finished' } as TurnEvent]
+  expect(line(unreviewed)).toBe('Saya did not finish the review')
+  expect(transcript(events(...unreviewed)).at(-1)).toMatchObject({ type: 'worked', review: 'skipped' })
+  // Stopped, or cut off by a failure.
+  expect(line([start, started(), problems, started(true), { type: 'turn.stopped', by: 'user' }])).toBe(
+    'Saya did not finish checking the fixes',
+  )
+  expect(line([start, started(), { type: 'turn.failed', reason: 'other', message: 'Vecdo could not finish' }])).toBe(
+    'Saya did not finish the review',
+  )
+  // While the turn runs, it still runs.
+  const running = [start, started(), problems, started(true)]
+  expect(last(running).review).not.toHaveProperty('unfinished')
+  expect(line(running)).toBe('Saya checks the fixes')
+  // A review that answered is done, also when the turn ends after it.
+  const done = [start, started(), { type: 'review.finished', ok: true, findings: '' }, { type: 'turn.finished' }]
+  expect(last(done as TurnEvent[]).review).not.toHaveProperty('unfinished')
+  // A question about money between: the review answers where it started, and nothing is left running.
+  const money: TurnEvent[] = [
+    ...[start, started(), problems],
+    { type: 'notice', text: 'The agent works on what the review found.' },
+    started(true),
+    {
+      type: 'decision.asked',
+      decisionId: 'd1',
+      title: 'This task has spent the $1 allowed with "Key". Spend up to $5 more?',
+    },
+    { type: 'decision.answered', decisionId: 'd1', answer: '1' },
+    { type: 'review.finished', ok: true, findings: '' },
+    { type: 'turn.finished' },
+  ]
+  const blocks = transcript(events(...money))
+  expect(blocks.map(({ type }) => type)).toEqual(['user', 'activity', 'note', 'activity', 'answer', 'worked'])
+  const reviews = blocks.flatMap((block) => (block.type === 'activity' && block.review ? [block.review] : []))
+  expect(reviews).toEqual([
+    { accountId: reviewer, ok: false, findings: '- check_keys.py exits with 0' },
+    { accountId: reviewer, ok: true, findings: '', fixes: true },
+  ])
+  expect(blocks.at(-1)).toMatchObject({ review: 'fixed' })
+  // A review of what the user wrote meanwhile starts after one that gave no answer, which answers no more.
+  const meanwhile = transcript(events(start, started(), skipped(), started(), problems, { type: 'turn.finished' }))
+  expect(meanwhile.flatMap((block) => (block.type === 'activity' && block.review ? [block.review] : []))).toEqual([
+    { accountId: reviewer, ok: null, findings: '', unfinished: true },
+    { accountId: reviewer, ok: false, findings: '- check_keys.py exits with 0' },
+  ])
+})
+
+test('the review of a merge that runs after the turn did not finish when the merge goes on without its answer', () => {
+  const runId = crypto.randomUUID()
+  const merge = (state: 'running' | 'failed' | 'ok', how: 'checking' | 'left' = 'checking') => ({
+    ...{ number: 12, title: 'Login API', url: 'https://github.com/me/shop/pull/12', head: 'login-api', base: 'main' },
+    ...{ sha: 'a1b2c3d', state: how, why: null, method: null, at: null },
+    steps: [{ kind: 'review' as const, state, text: state === 'failed' ? 'could not run' : 'Saya reviews' }],
+  })
+  const before: TurnEvent[] = [
+    { type: 'turn.started', accountId: work, model: 'opus', text: 'Build the login API' },
+    { type: 'turn.finished' },
+    { type: 'merge', runId, merge: merge('running') },
+    { type: 'review.started', accountId: reviewer, model: 'opus', merge: true },
+  ]
+  const review = (list: TurnEvent[]) =>
+    (transcript(events(...list)).findLast((block) => block.type === 'activity') as Extract<Block, { type: 'activity' }>)
+      .review
+  expect(review(before)).toMatchObject({ ok: null })
+  expect(review(before)).not.toHaveProperty('unfinished')
+  expect(review([...before, { type: 'merge', runId, merge: merge('failed') }])).toMatchObject({ unfinished: true })
+  // Stopped: the merge ends, and its review step is left as it was.
+  expect(review([...before, { type: 'merge', runId, merge: merge('running', 'left') }])).toMatchObject({
+    unfinished: true,
+  })
+  // Its answer came: it finished.
+  const answered: TurnEvent[] = [
+    ...before,
+    { type: 'review.finished', ok: true, findings: '', merge: true },
+    { type: 'merge', runId, merge: merge('ok') },
+  ]
+  expect(review(answered)).toEqual({ accountId: reviewer, ok: true, findings: '' })
+  // A new turn of the chat begins, and ends: the merge goes on beside it, and so does its review, which answers where it
+  // started, also while the turn reviews its own work.
+  const activities = (list: TurnEvent[]) =>
+    transcript(events(...list)).filter(
+      (block): block is Extract<Block, { type: 'activity' }> => block.type === 'activity',
+    )
+  const beside: TurnEvent[] = [
+    ...before,
+    { type: 'turn.started', accountId: work, model: 'opus', text: 'Go on' },
+    { type: 'review.started', accountId: work, model: 'opus' },
+  ]
+  expect(activities([...beside, { type: 'turn.finished' }]).map(({ review }) => review)).toEqual([
+    { accountId: reviewer, ok: null, findings: '' },
+    { accountId: work, ok: null, findings: '', unfinished: true },
+  ])
+  const both: TurnEvent[] = [
+    ...beside,
+    { type: 'review.finished', ok: false, findings: '- login.ts:1 lets everyone in' },
+    { type: 'review.finished', ok: true, findings: '', merge: true },
+    { type: 'turn.finished' },
+  ]
+  expect(activities(both).map(({ review }) => review)).toEqual([
+    { accountId: reviewer, ok: true, findings: '' },
+    { accountId: work, ok: false, findings: '- login.ts:1 lets everyone in' },
+  ])
+})
+
 test('how long a turn worked leaves out the time it waited for the user, and the time the engine was not running', () => {
   const decisionId = crypto.randomUUID()
   const minutes = (list: [number, TurnEvent][]): ChatEvent[] =>

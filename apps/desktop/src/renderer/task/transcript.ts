@@ -42,6 +42,8 @@ export interface ReviewStep {
   findings: string
   /** A review of only what the agent changed for the problems that the review before found. */
   fixes?: boolean
+  /** It ended without an answer, like at a limit or when it was stopped, so `ok` stays `null`. */
+  unfinished?: boolean
 }
 
 /** A message that the user wrote while the agent worked. `unread`: the turn ended before the agent took it in. */
@@ -88,7 +90,8 @@ export type Block =
   | { type: 'answer'; key: string; decisionId: string; question: string; answer: string; at: number }
   /**
    * How long a turn worked, without the time it waited for the user, after it finished, and what became of the problems
-   * that its reviews found (`ReviewOutcome`): fixed, `open` with what is `left` to the user, or only `found`.
+   * that its reviews found (`ReviewOutcome`): fixed, `open` with what is `left` to the user, only `found`, or `skipped`
+   * when nobody reviewed the change.
    */
   | ({ type: 'worked'; key: string; ms: number } & Partial<ReviewOutcome>)
   /** A page that the agent showed, which opens beside the chat. */
@@ -159,11 +162,23 @@ export function transcript(events: ChatEvent[]): Block[] {
   let waiting: Added[] = []
   /** The skills that the answer of the turn has used, by their names. */
   let skills = new Map<string, Extract<Block, { type: 'skill' }>>()
+  /**
+   * The review of the turn that runs, and the one of a pull request before a merge of the Decider, which may run beside
+   * it. Each answers where it started, also when a question came between, like about money.
+   */
+  const reviewing: Record<'turn' | 'merge', ReviewStep | null> = { turn: null, merge: null }
+  /** A review that has not answered when it can no longer, like when its turn or its merge has ended, did not finish. */
+  const unanswered = (which: 'turn' | 'merge') => {
+    const step = reviewing[which]
+    if (step) step.unfinished = true
+    reviewing[which] = null
+  }
   const ended = () => {
     for (const added of waiting) added.state = 'unread'
     waiting = []
     // A use of a skill that never said whether it worked, like when the turn was stopped, counts as done.
     for (const line of skills.values()) for (const use of line.uses) use.ok ??= true
+    unanswered('turn')
   }
 
   for (const { seq, at, event } of events) {
@@ -173,6 +188,7 @@ export function transcript(events: ChatEvent[]): Block[] {
     switch (event.type) {
       case 'turn.started':
         skills = new Map()
+        unanswered('turn')
         blocks.push({
           ...{ type: 'user', key, text: event.text, about: event.about ?? null, at },
           ...(event.byDecider ? { byDecider: true } : {}),
@@ -241,18 +257,24 @@ export function transcript(events: ChatEvent[]): Block[] {
         else block.checks.push({ name: event.name, command: '', ok: event.ok, output: event.output })
         break
       }
-      case 'review.started':
-        activity(key).review = {
+      case 'review.started': {
+        const which = event.merge ? 'merge' : 'turn'
+        // One that starts after it, like for what the user wrote meanwhile, means that it answers no more.
+        unanswered(which)
+        const step: ReviewStep = {
           ...{ accountId: event.accountId, ok: null, findings: '' },
           ...(event.fixes ? { fixes: true } : {}),
         }
+        activity(key).review = step
+        reviewing[which] = step
         break
+      }
       case 'review.finished': {
-        const block = activity(key)
-        block.review = {
-          ...{ accountId: block.review?.accountId ?? '', ok: event.ok, findings: event.findings },
-          ...(block.review?.fixes ? { fixes: true } : {}),
-        }
+        const which = event.merge ? 'merge' : 'turn'
+        const step = reviewing[which]
+        if (step) Object.assign(step, { ok: event.ok, findings: event.findings })
+        else activity(key).review = { accountId: '', ok: event.ok, findings: event.findings }
+        reviewing[which] = null
         break
       }
       case 'decision.asked':
@@ -274,6 +296,10 @@ export function transcript(events: ChatEvent[]): Block[] {
         blocks.push({ type: 'artifact', key, name: event.name, title: event.title, kind: event.kind })
         break
       case 'merge': {
+        // The review of a merge that could not run, that gave no answer or that was stopped did not finish.
+        const review = event.merge.steps.find((step) => step.kind === 'review')
+        if (event.merge.state !== 'checking' || (review && !['waiting', 'running'].includes(review.state)))
+          unanswered('merge')
         // One card for each merge, where it began, which shows how it is now.
         const card = blocks.find((block) => block.type === 'merge' && block.runId === event.runId)
         if (card?.type === 'merge') card.merge = event.merge
@@ -402,7 +428,9 @@ export function activityLine(
     const who = name(review.accountId)
     sentences.push(
       review.ok === null
-        ? `${who} checks the fixes`
+        ? review.unfinished
+          ? `${who} did not finish checking the fixes`
+          : `${who} checks the fixes`
         : review.ok
           ? `${who} checked the fixes, all fixed`
           : `${who} checked the fixes and found ${plural(problemsIn(review.findings), 'problem')} left`,
@@ -411,7 +439,9 @@ export function activityLine(
     const who = name(review.accountId)
     sentences.push(
       review.ok === null
-        ? `${who} reviews the changes`
+        ? review.unfinished
+          ? `${who} did not finish the review`
+          : `${who} reviews the changes`
         : `${who} reviewed the changes${review.ok ? '' : ` and found ${plural(problemsIn(review.findings), 'problem')}`}`,
     )
   }
@@ -438,7 +468,7 @@ export function doingLine(block: Extract<Block, { type: 'activity' }>, name: (ac
   }
   const check = block.checks.findLast((step) => step.ok === null)
   if (check) return `Checking ${check.name}`
-  if (block.review?.ok === null)
+  if (block.review?.ok === null && !block.review.unfinished)
     return `${name(block.review.accountId)} ${block.review.fixes ? 'checks the fixes' : 'reviews the changes'}`
   return activityLine(block, name)
 }

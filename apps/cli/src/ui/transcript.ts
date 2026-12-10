@@ -259,7 +259,8 @@ export class Transcript extends Container {
 
   #end(event: Extract<TurnEvent, { type: 'turn.finished' | 'turn.failed' | 'turn.stopped' }>): void {
     const took = duration(this.#work.worked?.ms ?? 0) + (this.#cost ? ` · ${dollars(this.#cost)}` : '')
-    // What became of the problems that a review found, as the owner decided (A): fixed, or left to the user.
+    // What became of the problems that a review found, as the owner decided (A): fixed, or left to the user. Or that
+    // nobody has reviewed the change, because its review gave no answer.
     const outcome = this.#reviews.outcome
     if (event.type === 'turn.finished' && outcome?.review === 'fixed') {
       this.say(`Done in ${took} · ${green('review problems fixed')}`)
@@ -270,6 +271,8 @@ export class Transcript extends Container {
       this.say(`Done in ${took} · ${amber('problems left')}`)
     } else if (event.type === 'turn.finished' && outcome?.review === 'found') {
       this.say(`Done in ${took} · ${amber('the review found problems')}`)
+    } else if (event.type === 'turn.finished' && outcome?.review === 'skipped') {
+      this.say(`Done in ${took} · ${amber('not reviewed')}`)
     } else if (event.type === 'turn.finished') this.say(`Done in ${took}`)
     else if (event.type === 'turn.failed') {
       this.say(`Failed: ${event.message}`, red)

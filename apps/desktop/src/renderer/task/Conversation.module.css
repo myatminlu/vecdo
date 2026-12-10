@@ -643,6 +643,12 @@
   background: var(--status-danger);
 }
 
+/* A review that gave no answer, like at a limit: amber, as nobody knows whether the change is fine. */
+.markSkipped {
+  composes: mark;
+  background: var(--status-waiting);
+}
+
 /*
  * In a step or a check, whose whole command can show on several lines: in the middle of the first line, which has the
  * line of the meta and code type like the dot.
@@ -778,6 +784,11 @@
 .statusFailed {
   composes: status;
   color: var(--status-danger);
+}
+
+.statusSkipped {
+  composes: status;
+  color: var(--status-waiting);
 }
 
 .check {

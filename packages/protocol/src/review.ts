@@ -10,8 +10,14 @@ export function problemsIn(findings: string): number {
  * - `fixed`: a review of the fixes found them fixed.
  * - `open`: a review of the last fix still found problems, which are `left` to the user.
  * - `found`: nobody looked at the fixes again, because a review of them was skipped or stopped, or the chat is older.
+ * - `skipped`: a review of the change started and gave no answer, like at a limit or when the user allowed no more money,
+ *   so nobody has looked at the change.
  */
-export type ReviewOutcome = { review: 'fixed' } | { review: 'open'; left: string } | { review: 'found' }
+export type ReviewOutcome =
+  | { review: 'fixed' }
+  | { review: 'open'; left: string }
+  | { review: 'found' }
+  | { review: 'skipped' }
 
 /** One review of a turn: of its change, or of only the fixes of what the review before found. `ok` is `null` until it ends. */
 type Reviewed = { fixes: boolean; ok: boolean | null; findings: string }
@@ -39,19 +45,24 @@ export class TurnReviews {
     }
   }
 
-  /** What became of the problems of the turn's reviews. `null` when they found none. */
+  /**
+   * What became of the problems of the turn's reviews, once it has ended: problems left first, then problems that nobody
+   * looked at again, then a change that nobody reviewed. `null` when no review ran or none found a problem.
+   */
   get outcome(): ReviewOutcome | null {
     const ends = this.#rounds.map(endOf)
     const left = ends.flatMap((end) => (end?.review === 'open' ? [end.left] : []))
     if (left.length > 0) return { review: 'open', left: left.join('\n') }
-    if (ends.some((end) => end?.review === 'found')) return { review: 'found' }
-    return ends.some((end) => end?.review === 'fixed') ? { review: 'fixed' } : null
+    for (const review of ['found', 'skipped', 'fixed'] as const)
+      if (ends.some((end) => end?.review === review)) return { review }
+    return null
   }
 }
 
 /** What became of what the first review of a round found. */
 function endOf([first, ...fixes]: Reviewed[]): ReviewOutcome | null {
-  if (first?.ok !== false) return null
+  if (!first || first.ok === true) return null
+  if (first.ok === null) return { review: 'skipped' }
   const last = fixes.at(-1)
   if (!last || last.ok === null) return { review: 'found' }
   return last.ok ? { review: 'fixed' } : { review: 'open', left: last.findings }

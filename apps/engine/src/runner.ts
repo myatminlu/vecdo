@@ -1176,13 +1176,15 @@ export class Runner {
     )
     await this.#removeNew(turn, workspaceId, place.folders, before)
     if (running.stoppedBy) return null
-    if (result.failed !== null) {
-      this.#notice(turn, `The review${fixes ? ' of the fixes' : ''} was skipped: ${result.failed}`)
+    // An answer that says neither that it is fine nor what is wrong counts as no review.
+    const read = result.failed === null ? readReview(result.text) : null
+    if (!read) {
+      const why = result.failed ?? 'the reviewer said neither "VERDICT: OK" nor what is wrong'
+      this.#notice(turn, `The review${fixes ? ' of the fixes' : ''} was skipped: ${why}`)
       return null
     }
-    const { ok, findings } = readReview(result.text)
-    this.#store.append(turn, { type: 'review.finished', ok, findings })
-    return { ok, findings }
+    this.#store.append(turn, { type: 'review.finished', ...read })
+    return read
   }
 
   /**
@@ -1405,7 +1407,12 @@ export class Runner {
       step({ kind: 'review', state: 'failed', text: 'could not run' })
       return { ok: false, fix: false, why: `The review could not run: ${result.failed}` }
     }
-    const { ok, findings } = readReview(result.text)
+    const read = readReview(result.text)
+    if (!read) {
+      step({ kind: 'review', state: 'failed', text: 'gave no verdict' })
+      return { ok: false, fix: false, why: 'The reviewer said neither that the change is fine nor what is wrong.' }
+    }
+    const { ok, findings } = read
     this.#store.append(turn, { type: 'review.finished', ok, findings, merge: true })
     if (!ok) {
       const count = problemsIn(findings)
@@ -1528,26 +1535,59 @@ export class Runner {
     input: TurnInput,
     ms = REVIEW_MS,
   ): Promise<{ text: string; failed: string | null }> {
-    // A stop that came while the request was made, before the reviewer runs.
-    if (running.stoppedBy) return { text: '', failed: 'Stopped' }
-    const { id, kind, budget, spent } = input.account
-    const over = this.#overBudget(id)
-    if (over) return { text: '', failed: over.message }
-    const key = kind === 'key' ? { command: this.#secrets.command(id), left: (budget ?? 0) - spent } : null
+    const { id, label } = input.account
+    for (;;) {
+      // A stop that came while the request was made, before the reviewer runs.
+      if (running.stoppedBy) return { text: '', failed: 'Stopped' }
+      const over = this.#overBudget(id)
+      if (over) return { text: '', failed: over.message }
+      const { capped, ...result } = await this.#reviewRun(turn, running, input, ms)
+      if (!capped) return result
+      // A key spends only what the user has allowed for the task, also in a review, and asks at the cap, like the work.
+      // Once the user has allowed more, it reviews again from the start.
+      const more = await this.#allowSpending(turn, id)
+      if (running.stoppedBy) return { text: '', failed: 'Stopped' }
+      if (!more) {
+        running.declined = true
+        return { text: '', failed: `the task does not spend more with "${label}", as you chose` }
+      }
+    }
+  }
+
+  /** One run of a reviewer. `capped`: a key stopped at what the user has allowed for the task, before it answered. */
+  async #reviewRun(
+    turn: Turn,
+    running: Running,
+    input: TurnInput,
+    ms: number,
+  ): Promise<{ text: string; failed: string | null; capped: boolean }> {
+    const { id, kind, budget, spent } = this.#store.getAccount(input.account.id)
+    const taskLeft = kind === 'key' ? this.#taskLeft(turn.chatId, id) : Number.POSITIVE_INFINITY
+    if (taskLeft === 0) return { text: '', failed: 'The task has spent what the user allowed', capped: true }
+    const monthLeft = (budget ?? 0) - spent
+    const key = kind === 'key' ? { command: this.#secrets.command(id), left: Math.min(monthLeft, taskLeft) } : null
     let text = ''
     let failed: string | null = 'The reviewer ended without a result'
+    let limit = false
     const timer = setTimeout(() => running.run?.stop(), ms)
     try {
       running.run = this.#adapters[input.account.family].run({ ...input, key })
       for await (const event of running.run.events) {
         if (event.type === 'text.delta') text += event.text
-        // A key only reviews its own work, so the cost belongs to the account of the turn.
-        if (event.type === 'cost') this.#store.append(turn, event)
+        if (event.type === 'cost') {
+          // A key only reviews its own work, so the cost belongs to the account of the turn.
+          this.#store.append(turn, event)
+          // Other tasks spend from the same budget, and this task only what the user has allowed.
+          if (this.#overBudget(id) || this.#taskLeft(turn.chatId, id) === 0) running.run?.stop()
+        }
         if (event.type === 'usage') {
           this.#store.recordUsage({ turnId: turn.id, accountId: id, model: input.model, kind: 'review', ...event })
         }
         if (event.type === 'turn.finished') failed = null
-        if (event.type === 'turn.failed') failed = event.message
+        if (event.type === 'turn.failed') {
+          failed = event.message
+          limit = event.reason === 'limit'
+        }
         if (event.type === 'turn.finished' || event.type === 'turn.failed') break
       }
     } catch (error) {
@@ -1555,7 +1595,15 @@ export class Runner {
     }
     clearTimeout(timer)
     running.run = null
-    return { text, failed }
+    if (failed === null) return { text, failed, capped: false }
+    const over = this.#overBudget(id)
+    // At the cap of the task the CLI stops itself, because it was its budget, or the engine has stopped it.
+    const capped =
+      kind === 'key' &&
+      !over &&
+      !running.stoppedBy &&
+      ((limit && taskLeft < monthLeft) || this.#taskLeft(turn.chatId, id) === 0)
+    return { text, failed: over?.message ?? failed, capped }
   }
 
   /** What the user asked for in the task, for a reviewer. */

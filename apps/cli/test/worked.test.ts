@@ -64,6 +64,8 @@ test('the end of a turn says that the problems of the review are fixed, or how m
   // Nobody looked at the fixes again, like when the review of them was skipped at a limit.
   const skipped = reviewed(true, true)[0] as TurnEvent
   expect(end([...reviewed(false, false), skipped])).toMatch(/Done in 0s · the review found problems$/)
+  // Nobody reviewed the change, like when the user allowed no more money for its review.
+  expect(end([reviewed(false, true)[0] as TurnEvent])).toMatch(/Done in 0s · not reviewed$/)
   // Numbered problems count as many as in the app.
   const numbered = '1. src/form.ts:42 lets an empty address through\n2. src/form.test.ts:10 does not test it'
   expect(
