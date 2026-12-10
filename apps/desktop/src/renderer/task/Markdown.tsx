@@ -1,4 +1,4 @@
-import { type Located, readStatus, STATUS_FENCE } from '@vecdo/protocol'
+import { type Located, readStatus, STATUS_FENCE, type StatusSection } from '@vecdo/protocol'
 import { createContext, isValidElement, memo, type ReactNode, useContext, useMemo, useState } from 'react'
 import ReactMarkdown, { type Components, defaultUrlTransform } from 'react-markdown'
 import remarkGfm from 'remark-gfm'
@@ -9,6 +9,8 @@ import iconFolderOpen from '../assets/icon-folder-open.svg'
 import { bridge } from '../engine.ts'
 import type { MenuRow } from '../parts/Menu.tsx'
 import { useRowMenu } from '../parts/useRowMenu.tsx'
+import { DeliveredList } from './Delivered.tsx'
+import type { HandedOver } from './delivered.ts'
 import styles from './Markdown.module.css'
 import { bareUrl, commandIn, wordParts } from './markdown.ts'
 import { pathOfCode, pathOfHref, pathsIn, withoutLine } from './paths.ts'
@@ -269,6 +271,33 @@ function textOf(node: ReactNode): string {
 /** A point of a status, with what can be opened in it. */
 const words = (text: string) => <Words text={text} />
 
+/** What the agent handed over with the answer that is drawn, which the card of its status ends with. */
+const HandedOverWith = createContext<HandedOver | null>(null)
+
+/**
+ * The card of a status, with what the agent handed over with the answer as its last group. A status without points
+ * shows no card, unless something was handed over.
+ */
+function Status({ status, onReply }: { status: StatusSection[]; onReply?: ((point: string) => void) | undefined }) {
+  const handedOver = useContext(HandedOverWith)
+  const links = useContext(Links)
+  if (status.length === 0 && !handedOver) return null
+  return (
+    <StatusCard status={status} onReply={onReply} words={words}>
+      {handedOver && (
+        <DeliveredList
+          handedOver={handedOver}
+          inCard
+          read={links?.read}
+          locator={links?.locator}
+          onArtifact={links?.onArtifact}
+          onShowFolder={links?.onShowFolder}
+        />
+      )}
+    </StatusCard>
+  )
+}
+
 /** How the parts of Markdown are drawn in the chat. */
 function componentsFor(onRun?: (command: string) => void, onReply?: (point: string) => void): Components {
   return {
@@ -281,7 +310,7 @@ function componentsFor(onRun?: (command: string) => void, onReply?: (point: stri
       // whole but not a status, it is shown as it was written.
       if (language === STATUS_FENCE) {
         const status = readStatus(text)
-        if (status) return status.length > 0 ? <StatusCard status={status} onReply={onReply} words={words} /> : null
+        if (status) return <Status status={status} onReply={onReply} />
         if (!text.trimEnd().endsWith('}')) return <StatusComing />
       }
       return <CodeBlock text={text} language={language} onRun={onRun} />
@@ -356,12 +385,15 @@ export const Markdown = memo(function Markdown({
   onRun,
   onReply,
   links = null,
+  handedOver = null,
 }: {
   text: string
   onRun?: ((command: string) => void) | undefined
   onReply?: ((point: string) => void) | undefined
   /** The links of the chat of a task: its files and folders that the text names open a menu. */
   links?: ChatLinks | null
+  /** What the agent handed over with this answer, which the card of its status ends with. */
+  handedOver?: HandedOver | null
 }) {
   const paths = links !== null
   // When the task may have changed its files, the paths of the text look again, without the text being read again.
@@ -380,7 +412,9 @@ export const Markdown = memo(function Markdown({
   )
   return (
     <div className={styles.text}>
-      <Links.Provider value={links}>{read}</Links.Provider>
+      <Links.Provider value={links}>
+        <HandedOverWith.Provider value={handedOver}>{read}</HandedOverWith.Provider>
+      </Links.Provider>
     </div>
   )
 })

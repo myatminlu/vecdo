@@ -4,6 +4,7 @@ import {
   type Attachment,
   type ChatEvent,
   type DeciderMerge,
+  type Delivered,
   goesOnAt,
   type Job,
   type News,
@@ -99,6 +100,11 @@ export type Block =
    * original, `null` in chats from before Vecdo kept it.
    */
   | { type: 'file'; key: string; file: Attachment; title: string | null; from: string | null }
+  /**
+   * What the agent handed over with an answer: the files it made, the addresses to open and the pages it showed, as the
+   * engine found them. `title`: of the agent, `null` when Vecdo listed them itself.
+   */
+  | { type: 'delivered'; key: string; title: string | null; items: Delivered[] }
   /** In a main chat: a line of one of its tasks, in the order it happened. */
   | { type: 'member'; key: string; line: FamilyLine }
   /** In a main chat: the tasks it split off at one time, with how each one is now. */
@@ -275,6 +281,9 @@ export function transcript(events: ChatEvent[]): Block[] {
       }
       case 'file.shown':
         blocks.push({ type: 'file', key, file: event.file, title: event.title, from: event.from ?? null })
+        break
+      case 'delivered':
+        blocks.push({ type: 'delivered', key, title: event.title, items: event.items })
         break
       case 'turn.waits':
         note(key, { kind: 'notice', text: goesOnAt(event.until) })

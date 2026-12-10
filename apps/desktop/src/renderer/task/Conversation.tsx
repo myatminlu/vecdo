@@ -3,6 +3,7 @@ import {
   type ArtifactKind,
   type Attachment,
   type DeciderRun,
+  findStatus,
   type Job,
   type News,
   type SharedFolder,
@@ -10,7 +11,7 @@ import {
   type Worked,
   workedUntil,
 } from '@vecdo/protocol'
-import { createContext, memo, useContext, useEffect, useMemo, useRef, useState } from 'react'
+import { createContext, memo, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react'
 import iconChevronRight from '../assets/icon-chevron-right-12.svg'
 import iconClock from '../assets/icon-clock-12.svg'
 import iconCopy from '../assets/icon-copy.svg'
@@ -38,6 +39,8 @@ import { stateOf } from '../project/plan.ts'
 import type { Member } from '../shell/lead.ts'
 import { ChipWords, named } from './ChipWords.tsx'
 import styles from './Conversation.module.css'
+import { DeliveredList } from './Delivered.tsx'
+import type { HandedOver } from './delivered.ts'
 import type { FamilyLine } from './family.ts'
 import { Linked, Markdown, WebLink } from './Markdown.tsx'
 import { PagePreview } from './PagePreview.tsx'
@@ -156,16 +159,20 @@ export function Conversation({
     blocks.flatMap((block) => (block.type === 'artifact' ? [[block.name, block.key] as const] : [])),
   )
 
+  // What opens a page keeps its identity, whatever the chat was given this time.
+  const artifactNow = useRef(onArtifact)
+  artifactNow.current = onArtifact
+  const openArtifact = useCallback<NonNullable<typeof onArtifact>>((page) => artifactNow.current?.(page), [])
   // The same while nothing of it changes, so that the answers are not read again.
   const links = useMemo<ChatLinks | null>(
-    () => (locator ? { locator, onOpenFile, onShowFolder } : null),
-    [locator, onOpenFile, onShowFolder],
+    () => (locator ? { locator, onOpenFile, onShowFolder, read: readAttachment, onArtifact: openArtifact } : null),
+    [locator, onOpenFile, onShowFolder, readAttachment, openArtifact],
   )
 
   return (
     <StepPlaces.Provider value={{ places, onOpenFile, onShowFolder, locator }}>
       <div className={styles.conversation}>
-        {shown.map((block) => {
+        {shown.map((block, index) => {
           switch (block.type) {
             case 'answers':
               return <AnswersCard key={block.key} answers={block.answers} />
@@ -193,8 +200,36 @@ export function Conversation({
                 </div>
               )
             }
-            case 'text':
-              return <Markdown key={block.key} text={block.text} onRun={onRun} onReply={onReply} links={links} />
+            case 'text': {
+              // What the agent handed over with this answer is the last group of the card of its status.
+              const next = shown[index + 1]
+              const handedOver = next?.type === 'delivered' && hasStatus(block.text) ? handedOverOf(next) : null
+              return (
+                <Markdown
+                  key={block.key}
+                  text={block.text}
+                  onRun={onRun}
+                  onReply={onReply}
+                  links={links}
+                  handedOver={handedOver}
+                />
+              )
+            }
+            case 'delivered': {
+              // After an answer without a status, it is a card of its own.
+              const before = shown[index - 1]
+              if (before?.type === 'text' && hasStatus(before.text)) return null
+              return (
+                <DeliveredList
+                  key={block.key}
+                  handedOver={handedOverOf(block)}
+                  read={readAttachment}
+                  locator={locator}
+                  onArtifact={onArtifact}
+                  onShowFolder={onShowFolder}
+                />
+              )
+            }
             case 'activity': {
               const line = activityLine(block, (id: string) => nameOf(id).name)
               const failed = block.tools.some((tool) => tool.ok === false) || block.checks.some((c) => c.ok === false)
@@ -296,7 +331,15 @@ export function Conversation({
                 />
               )
             case 'member':
-              return <MemberLine key={block.key} line={block.line} onArtifact={onArtifact} onQuestion={onQuestion} />
+              return (
+                <MemberLine
+                  key={block.key}
+                  line={block.line}
+                  onArtifact={onArtifact}
+                  onQuestion={onQuestion}
+                  read={readAttachment}
+                />
+              )
             case 'split':
               return <SplitCard key={block.key} members={block.members} onOpen={onOpenTask} />
             case 'worked':
@@ -374,6 +417,19 @@ export function Conversation({
     </StepPlaces.Provider>
   )
 }
+
+/** Whether an answer ends with a status that is whole, whose card shows what was handed over with it. */
+const hasStatus = (text: string) => findStatus(text)?.status != null
+
+/** What was handed over with an answer, the same one each time the chat is drawn, so that its list is not drawn again. */
+const handedOverOf = (block: Extract<Block, { type: 'delivered' }>): HandedOver => {
+  const known = handedOvers.get(block.items)
+  if (known) return known
+  const made = { title: block.title, items: block.items }
+  handedOvers.set(block.items, made)
+  return made
+}
+const handedOvers = new WeakMap<object, HandedOver>()
 
 /** The folders of the task and what a click on a file or a folder of a step does, for the steps deep in the chat. */
 const StepPlaces = createContext<{
@@ -1120,10 +1176,13 @@ function MemberLine({
   line,
   onArtifact,
   onQuestion,
+  read,
 }: {
   line: FamilyLine
   onArtifact?: (artifact: { name: string; title: string; kind: ArtifactKind }) => void
   onQuestion?: (order: number) => void
+  /** Reads a file that a chat keeps, like one that a task handed over. */
+  read?: ((id: string) => Promise<{ mediaType: string; data: string }>) | undefined
 }) {
   const who = (
     <span className={styles.memberWho}>
@@ -1191,6 +1250,16 @@ function MemberLine({
               </span>
               <span className={styles.artifactOpen}>Open</span>
             </button>
+          </div>
+        </div>
+      )
+    case 'delivered':
+      // What the task handed over with its answer, so that it opens from here, without opening the task.
+      return (
+        <div className={styles.memberLine}>
+          <TaskNumber member={line.member} tone="quiet" />
+          <div className={styles.memberBody}>
+            <DeliveredList handedOver={line.handedOver} read={read} onArtifact={onArtifact} />
           </div>
         </div>
       )

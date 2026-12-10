@@ -56,12 +56,15 @@ export function StatusCard({
   status,
   onReply,
   words = (point) => point,
+  children,
 }: {
   status: StatusSection[]
   /** Starts an answer to a point in the composer. */
   onReply?: (point: string) => void
   /** Draws the words of a point, with what can be opened in them, like the address of a pull request. */
   words?: (point: string) => React.ReactNode
+  /** The last group of the card, which has no points: what the agent handed over with the answer. */
+  children?: React.ReactNode
 }) {
   return (
     <section className={styles.card} aria-label="Where the task stands">
@@ -88,6 +91,7 @@ export function StatusCard({
           </ul>
         </div>
       ))}
+      {children && <div className={styles.after}>{children}</div>}
     </section>
   )
 }

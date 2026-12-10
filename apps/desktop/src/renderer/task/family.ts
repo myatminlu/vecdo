@@ -1,5 +1,6 @@
 import type { ArtifactKind, ChatEvent } from '@vecdo/protocol'
 import type { Member } from '../shell/lead.ts'
+import type { HandedOver } from './delivered.ts'
 import type { Block } from './transcript.ts'
 
 // What the tasks of a main chat did, said and were asked, as lines of the main chat in the order they happened, so that
@@ -17,6 +18,11 @@ export type FamilyEvent =
   | { kind: 'answered'; question: string; answer: string }
   /** A page it showed, like a plan or a design. */
   | { kind: 'artifact'; name: string; artifact: string; artifactKind: ArtifactKind }
+  /**
+   * What it handed over with the answer of a turn that ended, like the files it made and its pull request, as the owner
+   * chose on 2026-12-10, with its workspace, where the originals of the files are.
+   */
+  | { kind: 'delivered'; handedOver: HandedOver; workspaceId: string }
   /** A turn that did not end well. */
   | { kind: 'ended'; how: 'failed' | 'stopped'; text: string }
 
@@ -34,11 +40,17 @@ export function familyLines(member: Member, events: ChatEvent[], order: Readonly
   let started = 0
   /** What the agent wrote since it last did something else: what it said at the end of a turn. */
   let words = ''
+  /** What the agent handed over with its last answer, which shows under what it said once the turn has ended. */
+  let handedOver: HandedOver | null = null
   for (const { at, event } of events) {
     switch (event.type) {
       case 'turn.started':
         if (started++ > 0) lines.push({ ...base, at, kind: 'to', text: event.text })
         words = ''
+        handedOver = null
+        break
+      case 'delivered':
+        handedOver = { title: event.title, items: event.items }
         break
       case 'message.added':
         lines.push({ ...base, at, kind: 'to', text: event.text })
@@ -46,15 +58,18 @@ export function familyLines(member: Member, events: ChatEvent[], order: Readonly
       case 'text.delta':
         words += event.text
         break
+      // The checks and the review of Vecdo come after the answer, and are not something the agent does: its answer
+      // stays what it said.
       case 'tool.started':
       case 'skill.used':
-      case 'check.started':
-      case 'review.started':
         words = ''
         break
       case 'turn.finished':
         if (words.trim()) lines.push({ ...base, at, kind: 'said', text: words.trim() })
+        if (handedOver)
+          lines.push({ ...base, at, kind: 'delivered', handedOver, workspaceId: member.task.workspace.id })
         words = ''
+        handedOver = null
         break
       case 'turn.failed':
         lines.push({ ...base, at, kind: 'ended', how: 'failed', text: event.message })
