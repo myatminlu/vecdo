@@ -7,9 +7,12 @@ import {
   goesOnAt,
   type Job,
   type News,
+  problemsIn,
+  type ReviewOutcome,
   type SharedFolder,
   type TextChip,
   type ToolKind,
+  TurnReviews,
   WorkClock,
 } from '@vecdo/protocol'
 import type { Member } from '../shell/lead.ts'
@@ -84,11 +87,10 @@ export type Block =
   /** A question or a permission that is answered, with the answer of the user or of the Decider. */
   | { type: 'answer'; key: string; decisionId: string; question: string; answer: string; at: number }
   /**
-   * How long a turn worked, without the time it waited for the user, after it finished. `review`: what became of what a
-   * review of the turn found, `fixed` when a later review found nothing more, `open` when the last review still found
-   * problems, which are `left` to the user.
+   * How long a turn worked, without the time it waited for the user, after it finished, and what became of the problems
+   * that its reviews found (`ReviewOutcome`): fixed, `open` with what is `left` to the user, or only `found`.
    */
-  | { type: 'worked'; key: string; ms: number; review?: 'fixed' | 'open'; left?: string }
+  | ({ type: 'worked'; key: string; ms: number } & Partial<ReviewOutcome>)
   /** A page that the agent showed, which opens beside the chat. */
   | { type: 'artifact'; key: string; name: string; title: string; kind: ArtifactKind }
   /**
@@ -147,10 +149,8 @@ export function transcript(events: ChatEvent[]): Block[] {
     blocks.push({ type: 'note', key, note: value })
   /** How long the turn has really worked, without the time it waited for the user. */
   const work = new WorkClock()
-  /** Whether each review of the running turn found nothing. */
-  let reviews: boolean[] = []
-  /** What the last review of the running turn found. */
-  let found = ''
+  /** The reviews of the running turn, and what became of what they found. */
+  const reviews = new TurnReviews()
   const worked = () => {
     const ms = work.worked?.ms
     return ms === undefined ? {} : { ms }
@@ -169,10 +169,9 @@ export function transcript(events: ChatEvent[]): Block[] {
   for (const { seq, at, event } of events) {
     const key = String(seq)
     work.add({ at, event })
+    reviews.add(event)
     switch (event.type) {
       case 'turn.started':
-        reviews = []
-        found = ''
         skills = new Map()
         blocks.push({
           ...{ type: 'user', key, text: event.text, about: event.about ?? null, at },
@@ -197,11 +196,8 @@ export function transcript(events: ChatEvent[]): Block[] {
       }
       case 'turn.finished': {
         ended()
-        const review =
-          reviews.length === 0 ? null : reviews.at(-1) ? (reviews.includes(false) ? 'fixed' : null) : 'open'
         const ms = work.worked?.ms
-        const left = review === 'open' ? { left: found } : {}
-        if (ms !== undefined) blocks.push({ type: 'worked', key, ms, ...(review ? { review } : {}), ...left })
+        if (ms !== undefined) blocks.push({ type: 'worked', key, ms, ...reviews.outcome })
         break
       }
       case 'text.delta': {
@@ -252,8 +248,6 @@ export function transcript(events: ChatEvent[]): Block[] {
         }
         break
       case 'review.finished': {
-        reviews.push(event.ok)
-        found = event.findings
         const block = activity(key)
         block.review = {
           ...{ accountId: block.review?.accountId ?? '', ok: event.ok, findings: event.findings },
@@ -323,11 +317,6 @@ export function jobsOf(events: ChatEvent[]): { jobs: Job[]; waiting: boolean } |
     else if (['turn.started', 'turn.finished', 'turn.failed', 'turn.stopped'].includes(event.type)) jobs = null
   }
   return jobs
-}
-
-/** The number of problems that a review found: its points, at least one. */
-export function problemsIn(findings: string): number {
-  return Math.max(1, findings.split('\n').filter((line) => /^\s*([-*•]|\d+[.)])\s/.test(line)).length)
 }
 
 function findLast<T>(items: T[], test: (item: T) => boolean): T | undefined {
@@ -449,7 +438,8 @@ export function doingLine(block: Extract<Block, { type: 'activity' }>, name: (ac
   }
   const check = block.checks.findLast((step) => step.ok === null)
   if (check) return `Checking ${check.name}`
-  if (block.review?.ok === null) return `${name(block.review.accountId)} reviews the changes`
+  if (block.review?.ok === null)
+    return `${name(block.review.accountId)} ${block.review.fixes ? 'checks the fixes' : 'reviews the changes'}`
   return activityLine(block, name)
 }
 

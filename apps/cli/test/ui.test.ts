@@ -762,7 +762,7 @@ test('a review in a clean session is shown, and /review turns it off', async () 
     run({ text, cwd, readOnly }) {
       if (!readOnly) writeFileSync(join(cwd, 'code.ts'), text.startsWith('A reviewer') ? 'fixed' : 'first')
       // The review of the fixes finds them fixed.
-      const verdict = text.startsWith('A reviewer found')
+      const verdict = text.includes('A reviewer found these problems')
         ? 'VERDICT: OK'
         : 'VERDICT: CHANGES\n- code.ts:1 is not finished'
       const say = readOnly ? verdict : 'Written.'

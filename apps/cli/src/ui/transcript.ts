@@ -5,8 +5,10 @@ import {
   type Effort,
   findStatus,
   goesOnAt,
+  problemsIn,
   shownSoFar,
   type TurnEvent,
+  TurnReviews,
   WorkClock,
   waitingFor,
   workedUntil,
@@ -36,9 +38,8 @@ export class Transcript extends Container {
   /** How long the turn has really worked, without the time it waited for the user. */
   readonly #work = new WorkClock()
   #cost = 0
-  /** Whether each review of the turn found nothing, what the last one found, and whether it is of fixes. */
-  #reviews: boolean[] = []
-  #found = ''
+  /** The reviews of the turn, and whether the one of now looks at only the fixes of what the one before found. */
+  readonly #reviews = new TurnReviews()
   #fixes = false
 
   constructor(accountName: (id: string) => string) {
@@ -84,6 +85,7 @@ export class Transcript extends Container {
 
   show({ event, at }: Pick<ChatEvent, 'event' | 'at'>): void {
     this.#work.add({ at, event })
+    this.#reviews.add(event)
     if (event.type !== 'text.delta' && this.#text) {
       this.#showText(true)
       this.#text = null
@@ -91,8 +93,6 @@ export class Transcript extends Container {
     switch (event.type) {
       case 'turn.started': {
         this.#cost = 0
-        this.#reviews = []
-        this.#found = ''
         this.#skills.clear()
         // Above the message, like in the composer of the app.
         if (event.about) this.#add(new Text(quiet(describeAbout(event.about)), 3, 0))
@@ -174,8 +174,6 @@ export class Transcript extends Container {
         break
       }
       case 'review.finished': {
-        this.#reviews.push(event.ok)
-        this.#found = event.findings
         const name = this.#lastTool === 'review' ? '' : ' review'
         if (event.ok) this.#tool(`  ${green(this.#fixes ? '└ fixed' : '└ no problems')}${quiet(name)}`)
         else {
@@ -261,14 +259,17 @@ export class Transcript extends Container {
 
   #end(event: Extract<TurnEvent, { type: 'turn.finished' | 'turn.failed' | 'turn.stopped' }>): void {
     const took = duration(this.#work.worked?.ms ?? 0) + (this.#cost ? ` · ${dollars(this.#cost)}` : '')
-    // What became of the problems that a review found: fixed, or left to the user, as the owner decided (A).
-    const last = this.#reviews.at(-1)
-    const left = this.#found.split('\n').filter((line) => line.startsWith('- ')).length || 1
-    if (event.type === 'turn.finished' && last === true && this.#reviews.includes(false)) {
+    // What became of the problems that a review found, as the owner decided (A): fixed, or left to the user.
+    const outcome = this.#reviews.outcome
+    if (event.type === 'turn.finished' && outcome?.review === 'fixed') {
       this.say(`Done in ${took} · ${green('review problems fixed')}`)
-    } else if (event.type === 'turn.finished' && last === false) {
-      this.say(`Done in ${took} · ${amber(`${left} left`)}`)
-      this.#tool(quiet(lastLines(this.#found, 20)))
+    } else if (event.type === 'turn.finished' && outcome?.review === 'open' && outcome.left.trim()) {
+      this.say(`Done in ${took} · ${amber(`${problemsIn(outcome.left)} left`)}`)
+      this.#tool(quiet(lastLines(outcome.left, 20)))
+    } else if (event.type === 'turn.finished' && outcome?.review === 'open') {
+      this.say(`Done in ${took} · ${amber('problems left')}`)
+    } else if (event.type === 'turn.finished' && outcome?.review === 'found') {
+      this.say(`Done in ${took} · ${amber('the review found problems')}`)
     } else if (event.type === 'turn.finished') this.say(`Done in ${took}`)
     else if (event.type === 'turn.failed') {
       this.say(`Failed: ${event.message}`, red)

@@ -1,5 +1,5 @@
 import type { ChatEvent, Decision, TurnEvent } from '@vecdo/protocol'
-import { goesOnAt, PERMISSION } from '@vecdo/protocol'
+import { goesOnAt, PERMISSION, problemsIn } from '@vecdo/protocol'
 import { expect, test } from 'vitest'
 import { draftsOf, sizeOf, uploadsOf } from '../src/renderer/composer/attachments.ts'
 import { ownCommand } from '../src/renderer/composer/commands.ts'
@@ -23,7 +23,6 @@ import {
   elapsed,
   jobsOf,
   list,
-  problemsIn,
   sentAt,
   skillLine,
   timesOf,
@@ -146,8 +145,9 @@ test('the end of a turn says how it ended, with what became of the review, and h
     { type: 'review.finished', ok, findings: ok ? '' : '- check_keys.py exits with 0\n- the README says otherwise' },
   ]
   const end = (list: TurnEvent[]) => transcript(events(...list)).at(-1)
-  expect(end([start, ...review(false), ...review(true), { type: 'turn.finished' }])).toMatchObject({ review: 'fixed' })
-  expect(end([start, ...review(false), { type: 'turn.finished' }])).toMatchObject({ review: 'open' })
+  // Without a review of the fixes nobody knows whether they are fixed: a later review sees only what came after.
+  expect(end([start, ...review(false), ...review(true), { type: 'turn.finished' }])).toMatchObject({ review: 'found' })
+  expect(end([start, ...review(false), { type: 'turn.finished' }])).toMatchObject({ review: 'found' })
   expect(end([start, ...review(true), { type: 'turn.finished' }])).not.toHaveProperty('review')
   expect(end([start, { type: 'turn.stopped', by: 'user' }])).toMatchObject({ note: { kind: 'stopped', ms: 1_000 } })
   const blocks = transcript(events(start, ...review(false)))
@@ -189,6 +189,28 @@ test('reviews of fixes say whether the problems are fixed, and the end of the tu
   expect(lineOf([start, ...review(false), ...review(false, true, still)])).toBe(
     'Saya checked the fixes and found 1 problem left',
   )
+  // While it runs.
+  const running = transcript(events(start, ...review(false), review(true, true)[0] as TurnEvent)).findLast(
+    (block) => block.type === 'activity',
+  )
+  expect(doingLine(running as Extract<Block, { type: 'activity' }>, () => 'Saya')).toBe('Saya checks the fixes')
+  // A first review that found nothing says nothing more.
+  expect(end([start, ...review(true)])).toEqual({ type: 'worked', key: '4', ms: 3_000 })
+  // Nobody looked at the fixes again: a review of them that was skipped, or an older chat without one.
+  const skipped = review(true, true)[0] as TurnEvent
+  expect(end([start, ...review(false), skipped])).toMatchObject({ review: 'found' })
+  expect(end([start, ...review(false)])).toMatchObject({ review: 'found' })
+  expect(end([start, ...review(false), ...review(false, true), skipped])).toMatchObject({ review: 'found' })
+  // What the user wrote meanwhile is reviewed alone: a review of it that finds nothing fixes nothing left before.
+  const left = [start, ...review(false), ...review(false, true), ...review(false, true, still)]
+  expect(end([...left, ...review(true)])).toMatchObject({ review: 'open', left: still })
+  expect(end([start, ...review(false), ...review(true, true), ...review(true)])).toMatchObject({ review: 'fixed' })
+  expect(end([start, ...review(false), ...review(true, true), ...review(false)])).toMatchObject({ review: 'found' })
+  // A new turn starts again.
+  expect(end([...left, { type: 'turn.finished' }, start, ...review(true)])).toEqual({
+    ...{ type: 'worked', key: expect.any(String) },
+    ms: expect.any(Number),
+  })
 })
 
 test('how long a turn worked leaves out the time it waited for the user, and the time the engine was not running', () => {

@@ -89,7 +89,8 @@ async function setup({
           yield { type: 'text.delta', text: answers.reviews.shift() ?? answers.review }
         else {
           const turn = turns++
-          answers.work?.(input.cwd, turn)
+          // A run that may only look, like the one that says what a review left, changes nothing.
+          if (!input.readOnly) answers.work?.(input.cwd, turn)
           if (turn === 0 && answers.ask) {
             const answer = await input.ask(answers.ask)
             yield { type: 'text.delta', text: `Going on with: ${answer}` }

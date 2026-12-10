@@ -5,6 +5,7 @@ import {
   type DeciderRun,
   type Job,
   type News,
+  problemsIn,
   type SharedFolder,
   type TextChip,
   type Worked,
@@ -53,7 +54,6 @@ import {
   doingLine,
   elapsed,
   JUST_NOW_MS,
-  problemsIn,
   sentAt,
   skillLine,
   type ToolStep,
@@ -734,11 +734,11 @@ function Note({ account = null, children }: { account?: Account | null; children
 /**
  * The line at the end of a finished turn: how long it worked, and what became of the problems that a review found, as
  * the owner decided on 2026-12-10 (A): fixed, which a review of the fixes found, or how many are left to the user, which
- * a click shows.
+ * a click shows. When nobody looked at the fixes again, only that the review found problems.
  */
 function EndOfTurn({ block }: { block: Extract<Block, { type: 'worked' }> }) {
   const [open, setOpen] = useState(false)
-  const left = block.review === 'open' ? problemsIn(block.left ?? '') : 0
+  const left = block.review === 'open' ? (block.left ?? '') : ''
   return (
     <div className={styles.workedBlock}>
       <div className={styles.ended}>
@@ -749,21 +749,25 @@ function EndOfTurn({ block }: { block: Extract<Block, { type: 'worked' }> }) {
           <span className={styles.endedText}>
             <span className={styles.endedHow}>Done</span> · {workedFor(block.ms)}
             {block.review === 'fixed' && <span className={styles.fixed}> · review problems fixed</span>}
-            {block.review === 'open' && (
-              <>
-                {' · '}
-                <button type="button" className={styles.left} aria-expanded={open} onClick={() => setOpen(!open)}>
-                  {left} left
-                  <span className={open ? styles.chevronOpen : styles.chevron}>
-                    <Icon src={iconChevronRight} size={12} />
-                  </span>
-                </button>
-              </>
-            )}
+            {block.review === 'found' && <span className={styles.amber}> · the review found problems</span>}
+            {block.review === 'open' &&
+              (left.trim() ? (
+                <>
+                  {' · '}
+                  <button type="button" className={styles.left} aria-expanded={open} onClick={() => setOpen(!open)}>
+                    {problemsIn(left)} left
+                    <span className={open ? styles.chevronOpen : styles.chevron}>
+                      <Icon src={iconChevronRight} size={12} />
+                    </span>
+                  </button>
+                </>
+              ) : (
+                <span className={styles.amber}> · problems left</span>
+              ))}
           </span>
         </span>
       </div>
-      {open && block.left && <pre className={styles.leftList}>{block.left}</pre>}
+      {open && left.trim() && <pre className={styles.leftList}>{left}</pre>}
     </div>
   )
 }

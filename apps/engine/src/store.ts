@@ -1915,11 +1915,15 @@ function windowOf(tx: Pick<ReturnType<typeof drizzle>, 'select'>, model: string)
   return row?.size == null ? null : Number(row.size)
 }
 
+/** Steps after which the agent answers anew: what it did, and what Vecdo checked and reviewed after its answer. */
+const ANSWERS_ANEW = new Set<TurnEvent['type']>(['tool.started', 'skill.used', 'check.finished', 'review.finished'])
+
+/** The last answer of the agent in a turn, like the report after a review of its fixes, without the answers before. */
 function lastWords(events: TurnEvent[]): string | null {
   const words: string[] = []
   for (const event of events.toReversed()) {
     if (event.type === 'text.delta') words.push(event.text)
-    else if ((event.type === 'tool.started' || event.type === 'skill.used') && words.some((word) => word.trim())) break
+    else if (ANSWERS_ANEW.has(event.type) && words.some((word) => word.trim())) break
   }
   return words.reverse().join('').trim() || null
 }
