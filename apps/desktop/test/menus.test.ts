@@ -1,5 +1,12 @@
 import { expect, test } from 'vitest'
-import { GAP, MARGIN, MENU_INSET, placementOf, sidePlacementOf } from '../src/renderer/parts/placing.ts'
+import {
+  besidePlacementOf,
+  GAP,
+  MARGIN,
+  MENU_INSET,
+  placementOf,
+  sidePlacementOf,
+} from '../src/renderer/parts/placing.ts'
 
 const view = { width: 1200, height: 800 }
 
@@ -41,4 +48,30 @@ test('a menu beside another opens right of it with its first row level with the 
   // It never leaves the window.
   const deep = { top: 740, bottom: 772, left: 109, right: 339 }
   expect(sidePlacementOf(menu, deep, { width: 200, height: 300 }, view).top).toBe(800 - MARGIN - 300)
+})
+
+test('a card beside its line opens left of it, level with it, and under it only without room there', () => {
+  // The line of the Changes in a panel at the right of the window, with the files under it.
+  const line = { top: 120, bottom: 160, left: 880, right: 1184 }
+  const size = { width: 320, height: 300 }
+  const beside = besidePlacementOf(line, size, view)
+  expect(beside).toEqual({
+    above: false,
+    beside: true,
+    top: 120,
+    left: 880 - GAP - 320,
+    maxHeight: 800 - 2 * MARGIN,
+  })
+  // All of it is left of the line: nothing under the line is covered, however tall it is.
+  expect((beside?.left ?? 0) + size.width).toBeLessThanOrEqual(line.left - GAP)
+  // Low in the window it moves up as far as it must, never out of the window.
+  const low = { top: 700, bottom: 740, left: 880, right: 1184 }
+  expect(besidePlacementOf(low, size, view)?.top).toBe(800 - MARGIN - 300)
+  expect(besidePlacementOf(low, { width: 320, height: 2000 }, view)).toMatchObject({ top: MARGIN, maxHeight: 768 })
+  // It fits exactly: its left edge at the margin of the window.
+  const tight = { top: 120, bottom: 160, left: MARGIN + 320 + GAP, right: 1184 }
+  expect(besidePlacementOf(tight, size, view)?.left).toBe(MARGIN)
+  // No room left of the line, like in a panel as wide as the window: no place beside it.
+  expect(besidePlacementOf({ ...tight, left: tight.left - 1 }, size, view)).toBeNull()
+  expect(besidePlacementOf({ top: 120, bottom: 160, left: 16, right: 1184 }, size, view)).toBeNull()
 })

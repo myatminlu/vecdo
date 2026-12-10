@@ -25,6 +25,8 @@ export interface Placement {
   left: number
   /** The room it has. More rows than fit scroll. */
   maxHeight: number
+  /** It is beside what opened it, see `besidePlacementOf`, and not above or below it. */
+  beside?: true
 }
 
 /** Where a popup of `size` goes next to `button` in a window of `view`, lined up with the left or right edge of it. */
@@ -42,6 +44,22 @@ export function placementOf(
   return up
     ? { above: true, bottom: view.height - button.top + GAP, left, maxHeight: Math.max(0, above) }
     : { above: false, top: button.bottom + GAP, left, maxHeight: Math.max(0, below) }
+}
+
+/**
+ * Where a card goes that must not cover what is under its line, like what came to main, whose line has the changed files
+ * under it: left of the line, with its top level with the line's, and moved up only as far as the window asks. `null`
+ * when it has no room there, like in a panel as wide as the window: then it opens like every popup, by `placementOf`.
+ */
+export function besidePlacementOf(
+  line: Box,
+  size: { width: number; height: number },
+  view: { width: number; height: number },
+): Placement | null {
+  const left = line.left - GAP - size.width
+  if (left < MARGIN) return null
+  const top = Math.max(MARGIN, Math.min(line.top, view.height - MARGIN - size.height))
+  return { above: false, beside: true, top, left, maxHeight: Math.max(0, view.height - 2 * MARGIN) }
 }
 
 /** How far the rows of a menu are from its edge: its padding and its border. */
