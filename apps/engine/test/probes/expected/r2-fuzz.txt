@@ -1,0 +1,2 @@
+20000 commands in N s; slowest N ms
+distinct throws: 0

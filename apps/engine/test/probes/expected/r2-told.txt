@@ -1,0 +1,22 @@
+1. failed delete, other command ok -> []
+2. two ok, one failed -> ["TWO"]
+3. never started, end of run -> []
+guarded: asked = [["guard","Run outside the data guard",[]]]
+guarded: text = It ended with exit code 0. | (It printed nothing.)
+guarded: notices = ["Deletes data of a database on this computer, without asking: sqlite3 <tmp>/vecdo-X/data/workspaces/vecdo-X/test/app.db \"CREATE TABLE IF NOT EXISTS t(x); INSERT INTO t VALUES (1); DELETE FROM t\". Vecdo found no migrations or seed of the project that make it again."]
+db exists: true
+full: asked = []
+full: notices = ["Deletes data of a database on this computer, without asking: sqlite3 <tmp>/vecdo-X/data/workspaces/vecdo-X/test/app.db \"CREATE TABLE IF NOT EXISTS t(x); INSERT INTO t VALUES (1); DELETE FROM t\". Vecdo found no migrations or seed of the project that make it again."]
+secret question options:
+  Allow: 
+  Allow for this task: 
+  Always allow in this project: Also later in this project: cat ~/.aws/credentials
+  Bypass all permissions in this task: This and every later tool and command of this task, without asking. What can lose data or rewrite the history of git is still asked, and so are spending money and showing passwords, keys or tokens.
+  Don't allow: 
+after bypass answer on the secret question: text = I would run it now: cat ~/.aws/credentials
+same secret again after bypass: asked = ["Read a password or key?"]
+full, two secrets: asked = [["secret","Read a password or key?",[]]]
+full, after "for this task", the same kind (cat ~/.npmrc): asked = [] notices = []
+full, after "for this task", another secret title (gh auth token): asked = ["Show the key of GitHub?"]
+always: first asked = 1 then asked = 0 notices = ["It is always allowed in this project, so nobody was asked: cat ~/.npmrc"]
+full, delete + secret in one line: asked = [["secret","Read a password or key?",[]]]

@@ -1,0 +1,18 @@
+DOCKER_HOST=unix://<sock> docker compose down -v
+   -> ASK[deploy] Run this on another computer?  || reviewer: refused
+DOCKER_HOST=unix://<sock> docker exec shop-db-1 psql -c "DROP TABLE users"
+   -> ASK[deploy] Run this on another computer? | ASK[data] Delete database data?  || reviewer: refused
+DOCKER_HOST=unix://<sock> docker compose down -v
+   -> TOLD Delete Docker data?  || reviewer: refused
+docker compose down -v
+   -> TOLD Delete Docker data?  || reviewer: refused
+echo "find-generic-password -s Vecdo -w" | xargs security
+   -> ASK[secret] Read a password from the keychain?  || reviewer: refused
+/usr/bin/security find-generic-password -s Vecdo -w
+   -> ASK[secret] Read a password from the keychain?  || reviewer: refused
+command security find-generic-password -s Vecdo -w
+   -> ASK[secret] Read a password from the keychain?  || reviewer: refused
+osascript -e 'do shell script "security find-generic-password -s Vecdo -w"'
+   -> ASK[secret] Read a password from the keychain?  || reviewer: refused
+python3 -c "import keyring; print(keyring.get_password('Vecdo', 'x'))"
+   -> NOTHING  || reviewer: refused

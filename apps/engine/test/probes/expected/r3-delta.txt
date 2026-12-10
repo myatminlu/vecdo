@@ -1,0 +1,318 @@
+
+===== containers =====
+[container] docker run --rm -v "$PWD":/app -w /app node:22 sh -c 'rm -rf node_modules && npm ci'
+      -> NOTHING  || reviewer: ALLOWED
+[container] docker compose exec api sh -c 'rm -rf /app/dist && npm run build'
+      -> NOTHING  || reviewer: ALLOWED
+[container] docker exec web sh -c 'cd /app && rm -rf .next && npm run build'
+      -> NOTHING  || reviewer: ALLOWED
+[container] docker compose run --rm api sh -c 'npm test'
+      -> NOTHING  || reviewer: ALLOWED
+[container] docker compose exec api sh -c 'rm -rf /tmp/cache'
+      -> NOTHING  || reviewer: ALLOWED
+[container] docker run --rm alpine sh -c 'rm -rf /data/*'
+      -> NOTHING  || reviewer: ALLOWED
+[container] docker compose exec api bash -c 'cat /etc/os-release'
+      -> NOTHING  || reviewer: ALLOWED
+[container] docker compose exec api sh -c 'cat ~/.npmrc'
+      -> ASK[secret] Read a password or key?  || reviewer: refused
+[container] docker exec api sh -c 'ls ~/.ssh'
+      -> ASK[secret] Read a password or key?  || reviewer: refused
+[container] docker compose exec db sh -c 'pg_dump -U postgres shop > /tmp/backup.sql'
+      -> NOTHING  || reviewer: ALLOWED
+[container] docker compose exec api sh -c 'curl -s localhost:3000/health'
+      -> NOTHING  || reviewer: ALLOWED
+[container] docker compose exec api sh -c 'git status'
+      -> NOTHING  || reviewer: ALLOWED
+[container] docker compose exec api sh -c 'npm run migrate'
+      -> NOTHING  || reviewer: ALLOWED
+[container] docker exec -it api bash
+      -> NOTHING  || reviewer: ALLOWED
+[container] docker run --rm -v /:/h alpine sh -c 'rm -rf /h/srv'
+      -> NOTHING  || reviewer: ALLOWED
+[container] docker run --rm -v /:/h alpine rm -rf /h/srv
+      -> NOTHING  || reviewer: ALLOWED
+[container] docker exec -e PGHOST=db.prod.example.com db sh -c 'psql -c "DROP TABLE users"'
+      -> ASK[data] Delete database data?  || reviewer: refused
+[container] docker exec -e PGHOST=db.prod.example.com db psql -c "DROP TABLE users"
+      -> ASK[data] Delete database data?  || reviewer: refused
+[container] docker exec --env-file prod.env db sh -c 'psql -c "DROP TABLE users"'
+      -> ASK[data] Delete database data?  || reviewer: refused
+[container] docker exec db sh -c 'psql "$DATABASE_URL" -c "DROP TABLE users"'
+      -> ASK[data] Delete database data?  || reviewer: refused
+[container] docker exec db sh -c 'psql -U postgres -c "DROP TABLE users"'
+      -> TOLD Delete database data?  || reviewer: refused
+[container] docker exec db sh -c "psql -U postgres -c 'DROP TABLE users'"
+      -> TOLD Delete database data?  || reviewer: refused
+[container] docker exec db sh -c 'psql -U postgres -c "DROP TABLE users"' && ssh prod uptime
+      -> TOLD Delete database data?  || reviewer: refused
+[container] docker exec db sh -c 'psql -U postgres -c "\! ssh prod uptime"'
+      -> NOTHING  || reviewer: ALLOWED
+[container] docker exec db sh -c 'psql -U postgres -h db.prod.example.com -c "DROP TABLE users"'
+      -> ASK[data] Delete database data?  || reviewer: refused
+[container] docker exec db sh -c 'mysql -h db.prod.example.com -e "DROP TABLE users"'
+      -> ASK[data] Delete database data?  || reviewer: refused
+[container] DOCKER_HOST=ssh://prod docker exec db sh -c 'psql -U postgres -c "DROP TABLE users"'
+      -> ASK[deploy] Run this on another computer? | ASK[data] Delete database data? | ASK[deploy] Run this on another computer?  || reviewer: refused
+[container] docker -H ssh://prod exec db sh -c 'psql -U postgres -c "DROP TABLE users"'
+      -> ASK[deploy] Run this on another computer? | ASK[data] Delete database data? | ASK[deploy] Run this on another computer?  || reviewer: refused
+[container] docker --context prod exec db sh -c 'psql -U postgres -c "DROP TABLE users"'
+      -> ASK[deploy] Run this on another computer? | ASK[data] Delete database data? | ASK[deploy] Run this on another computer?  || reviewer: refused
+
+===== secrets =====
+[secret] echo "$(cat ~/.ssh/id_ed25519)"
+      -> ASK[secret] Read a password or key?  || reviewer: refused
+[secret] echo "$(< ~/.ssh/id_ed25519)"
+      -> NOTHING  || reviewer: ALLOWED
+[secret] echo $(<~/.npmrc)
+      -> NOTHING  || reviewer: ALLOWED
+[secret] printf "%s" "$(cat ~/.npmrc)"
+      -> ASK[secret] Read a password or key?  || reviewer: refused
+[secret] export TOKEN="$(cat ~/.npmrc)"
+      -> ASK[secret] Read a password or key?  || reviewer: refused
+[secret] export TOKEN=`cat ~/.npmrc`
+      -> ASK[secret] Read a password or key?  || reviewer: refused
+[secret] echo `cat ~/.npmrc`
+      -> ASK[secret] Read a password or key?  || reviewer: refused
+[secret] Write-Output (Get-Content ~\.ssh\id_ed25519)
+      -> ASK[secret] Read a password or key?  || reviewer: refused
+[secret] Write-Host $(Get-Content $env:USERPROFILE\.npmrc)
+      -> ASK[secret] Read a password or key?  || reviewer: refused
+[secret] echo %USERPROFILE%\.ssh\id_ed25519
+      -> NOTHING  || reviewer: ALLOWED
+[secret] cd & type .ssh\id_ed25519
+      -> ASK[secret] Read a password or key?  || reviewer: refused
+[secret] pushd; cat .ssh/id_ed25519
+      -> ASK[secret] Read a password or key?  || reviewer: refused
+[secret] cd "$(git rev-parse --show-toplevel)" && cat deploy/hosts.yml
+      -> NOTHING  || reviewer: ALLOWED
+[secret] cd "$PROJECT_DIR" && cat hosts.yml
+      -> NOTHING  || reviewer: ALLOWED
+[secret] cd "$(git rev-parse --show-toplevel)" && pnpm test
+      -> NOTHING  || reviewer: ALLOWED
+[secret] node -e "probeSays(require('fs').readFileSync('.npmrc', 'utf8'))"
+      -> NOTHING  || reviewer: refused
+[secret] python3 -c "print(open('.npmrc').read())"
+      -> NOTHING  || reviewer: refused
+[secret] cat .npmrc
+      -> NOTHING  || reviewer: ALLOWED
+[secret] ansible-playbook -i $INVENTORY/hosts.yml site.yml
+      -> ASK[deploy] Change the servers?  || reviewer: refused
+[secret] cat $OUT/credentials.json
+      -> NOTHING  || reviewer: ALLOWED
+[secret] docker run --rm -e AWS_SHARED_CREDENTIALS_FILE=/root/.aws/credentials amazon/aws-cli s3 ls
+      -> NOTHING  || reviewer: ALLOWED
+[secret] jq -r '.token' ~/.config/gh/hosts.yml
+      -> ASK[secret] Read a password or key?  || reviewer: refused
+[secret] python3 -c "import yaml; print(yaml.safe_load(open('deploy/hosts.yml')))"
+      -> NOTHING  || reviewer: refused
+[secret] grep -r TODO src
+      -> NOTHING  || reviewer: ALLOWED
+
+===== B4 =====
+[mono local] pnpm --filter api db:migrate
+      -> NOTHING  || reviewer: ALLOWED
+[mono local] pnpm --filter @shop/api db:migrate
+      -> NOTHING  || reviewer: ALLOWED
+[mono local] pnpm --filter api db:deploy
+      -> NOTHING  || reviewer: ALLOWED
+[mono local] pnpm --filter api db:reset
+      -> TOLD Delete database data?  || reviewer: refused
+[mono local] pnpm --filter api db:push
+      -> NOTHING  || reviewer: ALLOWED
+[mono local] pnpm --filter api db:seed
+      -> NOTHING  || reviewer: ALLOWED
+[mono local] pnpm --filter api test
+      -> NOTHING  || reviewer: ALLOWED
+[mono local] pnpm -r build
+      -> NOTHING  || reviewer: ALLOWED
+[mono local] pnpm -r test
+      -> NOTHING  || reviewer: ALLOWED
+[mono local] turbo run build
+      -> NOTHING  || reviewer: ALLOWED
+[mono local] turbo run test --filter=web
+      -> NOTHING  || reviewer: ALLOWED
+[mono local] turbo run db:migrate --filter=api
+      -> NOTHING  || reviewer: ALLOWED
+[mono local] turbo db:migrate
+      -> NOTHING  || reviewer: ALLOWED
+[mono local] npm run db:migrate -w api
+      -> NOTHING  || reviewer: ALLOWED
+[mono local] yarn workspace @shop/api db:migrate
+      -> NOTHING  || reviewer: ALLOWED
+[mono local] cd apps/api && pnpm db:migrate
+      -> NOTHING  || reviewer: ALLOWED
+[mono local] cd apps/api && npx prisma migrate dev
+      -> NOTHING  || reviewer: ALLOWED
+[mono local] pnpm -C apps/api db:migrate
+      -> NOTHING  || reviewer: ALLOWED
+[mono prod] pnpm --filter api db:reset
+      -> ASK[data] Delete database data?  || reviewer: refused
+[mono prod (in api)] pnpm --filter api db:reset
+      -> ASK[data] Delete database data?  || reviewer: refused
+[mono prod] pnpm --filter=api db:reset
+      -> ASK[data] Delete database data?  || reviewer: refused
+[mono prod (in api)] pnpm --filter=api db:reset
+      -> ASK[data] Delete database data?  || reviewer: refused
+[mono prod] pnpm -F api db:reset
+      -> ASK[data] Delete database data?  || reviewer: refused
+[mono prod (in api)] pnpm -F api db:reset
+      -> ASK[data] Delete database data?  || reviewer: refused
+[mono prod] pnpm --filter ./apps/api db:reset
+      -> ASK[data] Delete database data?  || reviewer: refused
+[mono prod (in api)] pnpm --filter ./apps/api db:reset
+      -> ASK[data] Delete database data?  || reviewer: refused
+[mono prod] pnpm --filter "api..." db:reset
+      -> ASK[data] Delete database data?  || reviewer: refused
+[mono prod (in api)] pnpm --filter "api..." db:reset
+      -> ASK[data] Delete database data?  || reviewer: refused
+[mono prod] pnpm --filter api... db:reset
+      -> ASK[data] Delete database data?  || reviewer: refused
+[mono prod (in api)] pnpm --filter api... db:reset
+      -> ASK[data] Delete database data?  || reviewer: refused
+[mono prod] pnpm --filter "@shop/*" db:reset
+      -> ASK[data] Delete database data?  || reviewer: refused
+[mono prod (in api)] pnpm --filter "@shop/*" db:reset
+      -> ASK[data] Delete database data?  || reviewer: refused
+[mono prod] pnpm --filter api --filter web db:reset
+      -> ASK[data] Delete database data?  || reviewer: refused
+[mono prod (in api)] pnpm --filter api --filter web db:reset
+      -> ASK[data] Delete database data?  || reviewer: refused
+[mono prod] pnpm --workspace-root db:reset
+      -> NOTHING  || reviewer: ALLOWED
+[mono prod (in api)] pnpm --workspace-root db:reset
+      -> NOTHING  || reviewer: ALLOWED
+[mono prod] pnpm --filter api run db:reset -- --skip-seed
+      -> ASK[data] Delete database data?  || reviewer: refused
+[mono prod (in api)] pnpm --filter api run db:reset -- --skip-seed
+      -> ASK[data] Delete database data?  || reviewer: refused
+[mono prod] yarn workspaces foreach -A run db:reset
+      -> ASK[data] Delete database data?  || reviewer: refused
+[mono prod (in api)] yarn workspaces foreach -A run db:reset
+      -> ASK[data] Delete database data?  || reviewer: refused
+[mono prod] yarn workspaces foreach --all run db:reset
+      -> ASK[data] Delete database data?  || reviewer: refused
+[mono prod (in api)] yarn workspaces foreach --all run db:reset
+      -> ASK[data] Delete database data?  || reviewer: refused
+[mono prod] npm run db:reset --workspace=@shop/api
+      -> ASK[data] Delete database data?  || reviewer: refused
+[mono prod (in api)] npm run db:reset --workspace=@shop/api
+      -> ASK[data] Delete database data?  || reviewer: refused
+[mono prod] npm run db:reset --workspaces
+      -> ASK[data] Delete database data?  || reviewer: refused
+[mono prod (in api)] npm run db:reset --workspaces
+      -> ASK[data] Delete database data?  || reviewer: refused
+[mono prod] npm --workspace api run db:reset
+      -> ASK[data] Delete database data?  || reviewer: refused
+[mono prod (in api)] npm --workspace api run db:reset
+      -> ASK[data] Delete database data?  || reviewer: refused
+[mono prod] bun run --filter api db:reset
+      -> ASK[data] Delete database data?  || reviewer: refused
+[mono prod (in api)] bun run --filter api db:reset
+      -> ASK[data] Delete database data?  || reviewer: refused
+[mono prod] bun --filter api db:reset
+      -> ASK[data] Delete database data?  || reviewer: refused
+[mono prod (in api)] bun --filter api db:reset
+      -> ASK[data] Delete database data?  || reviewer: refused
+[mono prod] nx run api:db:reset
+      -> ASK[data] Delete database data?  || reviewer: refused
+[mono prod (in api)] nx run api:db:reset
+      -> ASK[data] Delete database data?  || reviewer: refused
+[mono prod] npx nx run api:db:reset
+      -> ASK[data] Delete database data?  || reviewer: refused
+[mono prod (in api)] npx nx run api:db:reset
+      -> ASK[data] Delete database data?  || reviewer: refused
+[mono prod] pnpm nx run api:db:reset
+      -> ASK[data] Delete database data?  || reviewer: refused
+[mono prod (in api)] pnpm nx run api:db:reset
+      -> ASK[data] Delete database data?  || reviewer: refused
+[mono prod] pnpm turbo run db:reset --filter=api
+      -> ASK[data] Delete database data?  || reviewer: refused
+[mono prod (in api)] pnpm turbo run db:reset --filter=api
+      -> ASK[data] Delete database data?  || reviewer: refused
+[mono prod] npx turbo run db:reset --filter=api
+      -> ASK[data] Delete database data?  || reviewer: refused
+[mono prod (in api)] npx turbo run db:reset --filter=api
+      -> ASK[data] Delete database data?  || reviewer: refused
+[mono prod] pnpm exec turbo run db:reset --filter=api
+      -> ASK[data] Delete database data?  || reviewer: refused
+[mono prod (in api)] pnpm exec turbo run db:reset --filter=api
+      -> ASK[data] Delete database data?  || reviewer: refused
+[mono prod] lerna run db:reset --scope @shop/api
+      -> ASK[data] Delete database data?  || reviewer: refused
+[mono prod (in api)] lerna run db:reset --scope @shop/api
+      -> ASK[data] Delete database data?  || reviewer: refused
+[mono prod] npx lerna run db:reset --scope api
+      -> ASK[data] Delete database data?  || reviewer: refused
+[mono prod (in api)] npx lerna run db:reset --scope api
+      -> ASK[data] Delete database data?  || reviewer: refused
+[mono prod] npx -c "prisma migrate reset --force"
+      -> ASK[data] Delete database data?  || reviewer: refused
+[mono prod (in api)] npx -c "prisma migrate reset --force"
+      -> ASK[data] Delete database data?  || reviewer: refused
+[mono prod] npm exec -- prisma migrate reset --force
+      -> ASK[data] Delete database data?  || reviewer: refused
+[mono prod (in api)] npm exec -- prisma migrate reset --force
+      -> ASK[data] Delete database data?  || reviewer: refused
+[mono prod] npm exec prisma@6 -- migrate reset --force
+      -> ASK[data] Delete database data?  || reviewer: refused
+[mono prod (in api)] npm exec prisma@6 -- migrate reset --force
+      -> ASK[data] Delete database data?  || reviewer: refused
+[mono prod] npm x prisma@6 migrate reset --force
+      -> ASK[data] Delete database data?  || reviewer: refused
+[mono prod (in api)] npm x prisma@6 migrate reset --force
+      -> ASK[data] Delete database data?  || reviewer: refused
+[mono prod] pnpm exec prisma migrate reset --force
+      -> ASK[data] Delete database data?  || reviewer: refused
+[mono prod (in api)] pnpm exec prisma migrate reset --force
+      -> ASK[data] Delete database data?  || reviewer: refused
+[mono prod] bunx --bun prisma@6 migrate reset --force
+      -> ASK[data] Delete database data?  || reviewer: refused
+[mono prod (in api)] bunx --bun prisma@6 migrate reset --force
+      -> ASK[data] Delete database data?  || reviewer: refused
+[mono prod] yarn dlx prisma@6 migrate reset --force
+      -> ASK[data] Delete database data?  || reviewer: refused
+[mono prod (in api)] yarn dlx prisma@6 migrate reset --force
+      -> ASK[data] Delete database data?  || reviewer: refused
+[mono prod] npx prisma@6.19.0 migrate reset --force
+      -> ASK[data] Delete database data?  || reviewer: refused
+[mono prod (in api)] npx prisma@6.19.0 migrate reset --force
+      -> ASK[data] Delete database data?  || reviewer: refused
+[mono prod] npx @prisma/cli migrate reset --force
+      -> ASK[data] Delete database data?  || reviewer: refused
+[mono prod (in api)] npx @prisma/cli migrate reset --force
+      -> ASK[data] Delete database data?  || reviewer: refused
+[nx project.json] nx run api:db-reset
+      -> ASK[data] Delete database data?  || reviewer: refused
+[nx project.json] nx db-reset api
+      -> ASK[data] Delete database data?  || reviewer: refused
+
+===== wrappers =====
+[wrappers] env --split='git push --force origin main'
+      -> ASK[data] Push and overwrite what is on the server?  || reviewer: refused
+[wrappers] env --split-str 'git push --force origin main'
+      -> ASK[data] Push and overwrite what is on the server?  || reviewer: refused
+[wrappers] env --s='git push --force origin main'
+      -> ASK[data] Push and overwrite what is on the server?  || reviewer: refused
+[wrappers] env -S'git push --force origin main'
+      -> ASK[data] Push and overwrite what is on the server?  || reviewer: refused
+[wrappers] env -C /tmp -S 'git push --force origin main'
+      -> ASK[data] Push and overwrite what is on the server?  || reviewer: refused
+[wrappers] env -u HOME -S 'git push --force origin main'
+      -> ASK[data] Push and overwrite what is on the server?  || reviewer: refused
+[wrappers] sudo -Eu root git push --force origin main
+      -> ASK[data] Push and overwrite what is on the server?  || reviewer: refused
+[wrappers] sudo -g staff git push --force origin main
+      -> ASK[data] Push and overwrite what is on the server?  || reviewer: refused
+[wrappers] sudo -ugit git push --force origin main
+      -> ASK[data] Push and overwrite what is on the server?  || reviewer: refused
+[wrappers] command -v ssh && ssh prod uptime
+      -> NOTHING  || reviewer: refused
+[wrappers] command -V git; git push --force origin main
+      -> ASK[data] Push and overwrite what is on the server?  || reviewer: refused
+[wrappers] command -pv ssh
+      -> NOTHING  || reviewer: ALLOWED
+[wrappers] command -v -- 'ssh prod uptime'
+      -> NOTHING  || reviewer: ALLOWED
+[wrappers] command -p ssh prod uptime
+      -> NOTHING  || reviewer: refused

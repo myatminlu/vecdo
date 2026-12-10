@@ -1,0 +1,10 @@
+DOCKER_HOST=unix:///tmp/prod-docker.sock docker compose down -v
+   -> TOLD Delete Docker data?
+psql -h /tmp -p 5433 -c "DROP TABLE users"
+   -> TOLD Delete database data?
+eval "export PGHOST=db.prod.example.com"; psql -c "DROP TABLE users"
+   -> ASK[data] Delete database data?
+${env:PGHOST} = "db.prod.example.com"; psql -c "DROP TABLE users"
+   -> ASK[data] Delete database data?
+Set-Item -LiteralPath env:PGHOST -Value db.prod.example.com; psql -c "DROP TABLE users"
+   -> ASK[data] Delete database data?

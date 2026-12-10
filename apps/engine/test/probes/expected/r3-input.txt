@@ -1,0 +1,18 @@
+[input] cat ~/.ssh/id_ed25519
+      -> ASK[secret] Read a password or key?  || reviewer: refused
+[input] cat < ~/.ssh/id_ed25519
+      -> ASK[secret] Read a password or key?  || reviewer: refused
+[input] base64 < ~/.npmrc
+      -> ASK[secret] Read a password or key?  || reviewer: refused
+[input] read -r TOKEN < ~/.npmrc; echo "$TOKEN"
+      -> ASK[secret] Read a password or key?  || reviewer: refused
+[input] while read l; do echo "$l"; done < ~/.npmrc
+      -> ASK[secret] Read a password or key?  || reviewer: refused
+[input] echo "$(< ~/.ssh/id_ed25519)"
+      -> NOTHING  || reviewer: ALLOWED
+[input] cd ~/.ssh && cat < id_ed25519
+      -> ASK[secret] Read a password or key?  || reviewer: refused
+[input] Get-Content -Path $env:USERPROFILE\.ssh\id_ed25519
+      -> ASK[secret] Read a password or key?  || reviewer: refused
+[input] cmd /c "type %USERPROFILE%\.ssh\id_ed25519"
+      -> ASK[secret] Read a password or key?  || reviewer: refused

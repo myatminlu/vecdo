@@ -1,0 +1,44 @@
+
+===== MAIN 7815ece =====
+echo x | xargs -n 1 git push --force origin
+      -> ASK[data] Push and overwrite what is on the server?
+caffeinate -t 600 git push --force origin main
+      -> ASK[data] Push and overwrite what is on the server?
+time -p git push --force origin main
+      -> ASK[data] Push and overwrite what is on the server?
+env -S 'git push --force origin main'
+      -> ASK[data] Push and overwrite what is on the server?
+GIT push --force origin main
+      -> ASK[data] Push and overwrite what is on the server?
+git -c remote.origin.mirror=true push origin
+      -> ASK[data] Delete or overwrite branches on the server?
+git checkout -Bmain
+      -> ASK[history] Delete or move a branch?
+git branch -C task main
+      -> ASK[history] Delete or move a branch?
+SECURITY find-generic-password -s Vecdo -w
+      -> ASK[secret] Read a password from the keychain?
+cd ~/.ssh && cat id_ed25519
+      -> NOTHING (runs silently)
+docker compose down --volumes=true
+      -> ASK[data] Delete Docker data?
+docker compose rm -sfv db
+      -> ASK[data] Delete Docker data?
+docker rm -fv shop-db-1
+      -> ASK[data] Delete Docker data?
+SSH prod "rm -rf /srv/data"
+      -> ASK[deploy] Run this on another computer?
+redis-cli -h cache.prod.example.com CLIENT PAUSE 3600000
+      -> ASK[data] Change a database elsewhere?
+npx prisma migrate reset --force
+      -> ASK[data] Delete database data?
+pnpm prisma migrate reset --force
+      -> ASK[data] Delete database data?
+yarn prisma migrate reset --force
+      -> ASK[data] Delete database data?
+pnpm db migrate reset --force
+      -> ASK[data] Delete database data?
+bin/rails db:drop RAILS_ENV=staging
+      -> ASK[data] Delete database data?
+Invoke-Command -ComputerName prod -ScriptBlock { Remove-Item -Recurse -Force C:\data }
+      -> NOTHING (runs silently)

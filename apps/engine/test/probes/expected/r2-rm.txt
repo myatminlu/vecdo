@@ -1,0 +1,5 @@
+rm -rf ~/Documents -> []  computer -> []
+rm -rf ~/x -> []  computer -> []
+rm -rf /tmp/x -> []  computer -> []
+rm -rf ../other-project -> []  computer -> []
+rm ~/.zshrc -> []  computer -> []
