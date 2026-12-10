@@ -8,19 +8,23 @@ export const SLIDE_MS = 220
  * A panel at a side of the window that slides in and out, like the sidebar and the tool panel, instead of appearing at
  * once. The rest of the window makes room as it comes. It stays until it has gone, so that its content does not vanish
  * first. `width` is the room it takes when it is in, in pixels or as a length of CSS, like a variable that changes while
- * its edge is dragged; `still` while that happens, so that it follows the pointer without gliding.
+ * its edge is dragged; `still` while that happens, so that it follows the pointer without gliding. `whole`: what is in it
+ * lies over the whole row it is in, like the tool panel over the chat, which stays where it is under it, and the panel
+ * keeps its room in the row, so that nothing there moves.
  */
 export function Slide({
   open,
   side,
   width,
   still = false,
+  whole = false,
   children,
 }: {
   open: boolean
   side: 'left' | 'right'
   width: number | string
   still?: boolean
+  whole?: boolean
   children: ReactNode
 }) {
   const [there, setThere] = useState(open)
@@ -49,10 +53,11 @@ export function Slide({
       data-side={side}
       data-shown={shown || undefined}
       data-still={still || undefined}
+      data-whole={whole || undefined}
       style={{ width: shown ? width : 0 }}
       aria-hidden={!open || undefined}
     >
-      <div className={styles.inside} style={{ width }}>
+      <div className={styles.inside} style={whole ? undefined : { width }}>
         {children}
       </div>
     </div>
