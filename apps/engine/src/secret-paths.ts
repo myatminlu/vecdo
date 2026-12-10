@@ -92,14 +92,23 @@ function expandHome(path: string): string {
     .replace(/^~(?=[\\/]|$)/, home)
     .replace(/^~([\w.-]+)(?=[\\/]|$)/, (_, name: string) => join(dirname(home), name))
     .replace(
-      /^(\$HOME|\$\{HOME\}|\$env:(USERPROFILE|HOME)|\$\{env:(USERPROFILE|HOME)\}|%USERPROFILE%|%HOMEDRIVE%%HOMEPATH%)(?=[\\/]|$)/i,
+      /^(\$HOME|\$\{HOME\}|\$USERPROFILE|\$\{USERPROFILE\}|\$env:(USERPROFILE|HOME)|\$\{env:(USERPROFILE|HOME)\}|%USERPROFILE%|%HOMEDRIVE%%HOMEPATH%)(?=[\\/]|$)/i,
       home,
     )
 }
 
-/** Names of files with secrets, for a word whose folder Vecdo cannot tell, like after cd "$X". */
+/**
+ * Names of files with secrets wherever they are, for a word whose folder Vecdo cannot tell, like after cd "$X", as the
+ * re-review of cc88d93 asked: keys of ssh, .netrc, .pgpass and the like, and the files of tools by names that no project
+ * takes. Not names that projects have of their own, like hosts.yml of Ansible, credentials.json, auth.json, cookies or
+ * .npmrc, which count only in their folders.
+ */
+const ANYWHERE_NAMES =
+  /^(id_(rsa|dsa|ecdsa|ed25519)(_sk)?|\.netrc|\.git-credentials|\.pgpass|\.pypirc|\.vault-token|access_tokens\.db|application_default_credentials\.json|oauth_creds\.json|login\.keychain(-db)?|cookies\.binarycookies|key4\.db)$/i
+
+/** Names of files that hold secrets in some folder, which code is checked for, like 'Login Data' in that of a browser. */
 const SECRET_NAMES =
-  /^(id_(rsa|dsa|ecdsa|ed25519)(_sk)?|\.netrc|\.git-credentials|\.pgpass|\.npmrc|\.my\.cnf|\.mylogin\.cnf|\.vault-token|credentials(\.json|\.toml|\.db)?|access_tokens\.db|application_default_credentials\.json|hosts\.yml|auth\.json|\.credentials\.json|oauth_creds\.json|login\.keychain(-db)?|cookies(\.sqlite|\.binarycookies)?|login data|key4\.db|logins\.json|engine\.json)$/i
+  /^(id_(rsa|dsa|ecdsa|ed25519)(_sk)?|\.netrc|\.git-credentials|\.pgpass|\.pypirc|\.npmrc|\.yarnrc\.yml|\.my\.cnf|\.mylogin\.cnf|\.vault-token|credentials(\.json|\.toml|\.db)?|access_tokens\.db|application_default_credentials\.json|hosts\.yml|auth\.json|config\.(json|yml|yaml|toml)|config|token|\.credentials\.json|oauth_creds\.json|login\.keychain(-db)?|cookies(\.sqlite|\.binarycookies)?|login data( for account)?|web data|key4\.db|logins\.json|engine\.json|data\.db)$/i
 
 /** Programs that never read the files that their words name. */
 const NEVER_READS = new Set([
@@ -135,11 +144,14 @@ function secretPath(value: string, folder: string, unsure: boolean): boolean {
   const expanded = expandHome(value)
   let secret: boolean
   if (/[$%`]/.test(expanded)) {
-    // Not expanded: by what it names, without the disk.
+    // Not expanded: by what it names, without the disk. A name alone, like $OUT/credentials.json, only when it is a
+    // secret wherever it is; one with its folders, like $X/.ssh/id_ed25519, by them, as the re-review of cc88d93 asked.
     const tail = expanded.replace(/^.*?(?=[\\/]\.?\w)/, '')
-    secret = SECRET_NAMES.test(basename(expanded)) || isSecretPath(tail === expanded ? `/${tail}` : tail, '/')
+    secret = ANYWHERE_NAMES.test(basename(expanded)) || (/[\\/].*[\\/]/.test(tail) && isSecretPath(tail, '/'))
   } else if (unsure && !isAbsolute(expanded)) {
-    secret = SECRET_NAMES.test(basename(expanded)) || isSecretPath(expanded, folder)
+    // After cd to a folder that Vecdo cannot tell, the same.
+    const relative = `/${expanded.replace(/^(\.?[\\/])+/, '')}`
+    secret = ANYWHERE_NAMES.test(basename(expanded)) || (/[\\/].*[\\/]/.test(relative) && isSecretPath(relative, '/'))
   } else {
     // PowerShell takes \\ between folders also on macOS and Linux.
     const whole = wholePath(value, folder)
@@ -160,6 +172,10 @@ function secretPath(value: string, folder: string, unsure: boolean): boolean {
  */
 const PATHS_IN =
   /(?:~[\w.-]*|\$HOME|\$\{HOME\}|\$env:\w+|%\w+%(?:%\w+%)?|[A-Za-z]:)?[\\/][^\s'"()<>|;,`]+|(?<![\w.\\/-])\.?[\w-][\w.-]*(?:[\\/][\w.-]+)+|(?<![\w.\\/-])\.[\w-][\w.-]*|(?<=['"`])[\w .-]+(?=['"`])/g
+
+/** Ways of code to name the home folder, of sh, Python, Node, Ruby, Go, Rust, Java, .NET and PowerShell. */
+const NAMES_HOME =
+  /~|\bHOME(PATH)?\b|homedir|home_dir|expanduser|Path\.home|Dir\.home|user\.home|USERPROFILE|UserHomeDir|GetFolderPath|getpwuid/i
 
 /** Whether a path names a file with secrets by its words alone, without the disk, like .ssh/id_ed25519 or .npmrc. */
 function namesSecret(path: string): boolean {
@@ -216,13 +232,16 @@ export function secretWords(
     // in the home folder, which code joins it to as often, like Path.home() / '.ssh/id_ed25519' or homedir() + '/.npmrc'.
     if (!/[\s'"()]/.test(value)) return false
     const home = homedir()
+    // Code that names the home folder may join a name to it, like Path.home() / '.npmrc'; other code reads the project's
+    // own .npmrc, as the re-review of cc88d93 asked.
+    const namesHome = NAMES_HOME.test(value)
     return [...new Set(value.match(PATHS_IN))].some((path) => {
       // A whole path counts as a word does. A relative one or a name, which code has many of that are no paths, like
       // .read or 'utf8', counts only when it names a secret, so that long code stays fast.
       const whole = /^(~|\$|%|[A-Za-z]:|[\\/])/.test(path)
       if ((whole || namesSecret(path)) && secretPath(path, folder, unsure)) return true
       const inHome = path.replace(/^[\\/]+/, '')
-      return namesSecret(inHome) && secretPath(inHome, home, false)
+      return namesHome && namesSecret(inHome) && secretPath(inHome, home, false)
     })
   })
 }
