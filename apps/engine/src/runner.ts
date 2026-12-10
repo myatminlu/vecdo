@@ -1650,7 +1650,15 @@ export class Runner {
 export class Told {
   readonly #say: (text: string) => void
   readonly #open: { id: string; title: string }[] = []
-  readonly #waiting: { command: string; tool: string | null; started: boolean; texts: string[] }[] = []
+  readonly #waiting: {
+    command: string
+    tool: string | null
+    started: boolean
+    texts: string[]
+    /** Without an id and a title of its words: the tools that may be its command, and whether one of them ran well. */
+    maybe: Set<string>
+    ran: boolean
+  }[] = []
 
   constructor(say: (text: string) => void) {
     this.#say = say
@@ -1662,12 +1670,15 @@ export class Told {
    */
   after(command: string, texts: string[], tool?: string): void {
     if (tool !== undefined) {
-      this.#waiting.push({ command, tool, started: this.#open.some(({ id }) => id === tool), texts })
+      const started = this.#open.some(({ id }) => id === tool)
+      this.#waiting.push({ command, tool, started, texts, maybe: new Set(), ran: false })
       return
     }
     const taken = new Set(this.#waiting.map(({ tool }) => tool))
     const open = this.#open.find(({ id, title }) => !taken.has(id) && sameCommand(title, command))
-    this.#waiting.push({ command, tool: open?.id ?? null, started: open !== undefined, texts })
+    // Tools that are open and of no other notice may be its command, with a title that says what it does.
+    const maybe = new Set(this.#open.filter(({ id }) => !taken.has(id) && id !== open?.id).map(({ id }) => id))
+    this.#waiting.push({ command, tool: open?.id ?? null, started: open !== undefined, texts, maybe, ran: false })
   }
 
   started(id: string, title: string): void {
@@ -1676,9 +1687,12 @@ export class Told {
     const waiting =
       this.#waiting.find(({ tool }) => tool === id) ??
       this.#waiting.find(({ tool, command }) => tool === null && sameCommand(title, command))
-    if (!waiting) return
-    waiting.tool = id
-    waiting.started = true
+    if (waiting) {
+      waiting.tool = id
+      waiting.started = true
+      return
+    }
+    for (const unpaired of this.#waiting) if (unpaired.tool === null) unpaired.maybe.add(id)
   }
 
   finished(id: string, ok: boolean): void {
@@ -1688,16 +1702,19 @@ export class Told {
       this.#waiting.splice(this.#waiting.indexOf(waiting), 1)
       if (ok) for (const text of waiting.texts) this.#say(text)
     }
+    if (ok)
+      for (const unpaired of this.#waiting) if (unpaired.tool === null && unpaired.maybe.has(id)) unpaired.ran = true
   }
 
   /**
-   * At the end of a run: what started and never said its end may have run, so it is told, and so is a notice that
-   * Vecdo could not pair with a tool, as it cannot know that its command did not run. Only a command whose id the CLI
-   * gave and which never started, like after a Stop, did not run.
+   * At the end of a run: what started and never said its end may have run, so it is told. A notice that Vecdo could not
+   * pair with a tool is told when a tool that may be its command ran well, like one whose title says what it does, so
+   * that none is lost, as the re-review of cc88d93 asked; never when nothing ran, like after a Stop, as the re-review of
+   * bdd047f asked.
    */
   rest(): void {
-    for (const { texts, tool, started } of this.#waiting.splice(0)) {
-      if (started || tool === null) for (const text of texts) this.#say(text)
+    for (const { texts, tool, started, ran } of this.#waiting.splice(0)) {
+      if (started || (tool === null && ran)) for (const text of texts) this.#say(text)
     }
   }
 }
