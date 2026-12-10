@@ -240,6 +240,9 @@ export const macGuard: Guard = (command, writable, more = [], readable = []) => 
     '(deny file-write-data file-write-unlink (subpath "/"))',
     // The operations have to be named again. "file-write*" would not win against the line above.
     `(allow file-write-data file-write-unlink ${open.map(real).map(filter).join(' ')})`,
+    // The data folder of the engine, but its own folders there: after the open folders, so that it wins also when the
+    // data folder is in one, like /tmp.
+    closedData(writable),
     // Last, so that it wins in the open folders too.
     `(deny file-write-data file-write-unlink file-write-create file-write-mode ${closed.map(real).map(filter).join(' ')})`,
     // Docker and the like: only the engine starts a container, for the CI of a project, with no folder of this computer.
@@ -333,7 +336,14 @@ export function windowsGuard(helper: string, folder: string): Guard {
     const open = [...writable, tmpdir(), ...WINDOWS_CACHES.map((cache) => join(home, cache))]
       .flatMap(expanded)
       .map(realPath)
-    const closed = [...WINDOWS_AUTORUN.map((path) => join(home, path)), ...writable.flatMap(gitSettings), ...more]
+    // The data folders of the engine too, which matters only where they are in an open folder, like TEMP: its own folders
+    // there are more specific, and stay open.
+    const closed = [
+      ...WINDOWS_AUTORUN.map((path) => join(home, path)),
+      ...writable.flatMap(gitSettings),
+      ...DATA,
+      ...more,
+    ]
       .flatMap(expanded)
       .map(realPath)
       // Only what lies in an open folder: the rest of every drive can only be read anyway.
@@ -401,4 +411,36 @@ export function hostGuard(windows: Guard | null = null): Guard {
         : 'Agents and the programs of MCP servers can only run on macOS and Windows 11 for now, because the data guard needs it',
     )
   }
+}
+
+// The data folder of the engine. A section of its own, apart from the rules above, which other changes touch too.
+
+/**
+ * The data folders of the engine, like ~/vecdo, in which nothing in the guard may write but its own folders there, like
+ * the workspace and the notes of its task: no new file, folder or link either, which the engine could follow later, as
+ * the reviews of 2026-12-10 showed with links to engine.json. Nor may it move a data folder, or a folder above one,
+ * which would take engine.json along to where it can read it: also when the data folder is in an open folder, like /tmp.
+ * The engine names them when it starts (`keepData`).
+ */
+const DATA = new Set<string>()
+
+/** Keeps everything in the guard from writing in these folders but its own folders there, from now on. */
+export function keepData(...folders: string[]): void {
+  for (const folder of folders) DATA.add(folder)
+}
+
+/** The rules of a macOS profile for the data folders: closed for writing, but the folders of `writable` in them. */
+function closedData(writable: string[]): string {
+  if (DATA.size === 0) return ''
+  const data = [...new Set([...DATA].flatMap((folder) => [folder, real(folder)]))]
+  const inside = writable.filter((path) =>
+    data.some((folder) => isInside(folder, path) || isInside(folder, real(path))),
+  )
+  const above = new Set<string>()
+  for (const folder of data) for (let up = dirname(folder); up !== dirname(up); up = dirname(up)) above.add(up)
+  return [
+    `(deny file-write* ${data.map((folder) => `(subpath ${JSON.stringify(folder)})`).join(' ')})`,
+    ...(inside.length > 0 ? [`(allow file-write* ${inside.map(real).map(filter).join(' ')})`] : []),
+    `(deny file-write-unlink ${[...data, ...above].map((folder) => `(literal ${JSON.stringify(folder)})`).join(' ')})`,
+  ].join('\n')
 }

@@ -1,17 +1,6 @@
 import { execFile, spawn } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import {
-  appendFileSync,
-  chmodSync,
-  existsSync,
-  lstatSync,
-  readFileSync,
-  renameSync,
-  rmSync,
-  statSync,
-  symlinkSync,
-  writeFileSync,
-} from 'node:fs'
+import { existsSync, lstatSync, readFileSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
 import { mkdir } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { basename, dirname, isAbsolute, join, posix, relative, resolve, sep } from 'node:path'
@@ -40,6 +29,7 @@ import { mediaTypeOf } from './attachments.ts'
 import { type Backups, currentTree, forgetTree, type Kept, keepPlain, US } from './backups.ts'
 import { UNGUARDED_GIT } from './guard.ts'
 import { isInside, kindOf, ownFolders, realOrNull, wholePath, withRealPaths } from './locate.ts'
+import { createOwn, isOwnFolder, makeOwnFolder, readOwn, wayIsClear, writeOwn } from './own-files.ts'
 import { realPath } from './platform.ts'
 import type { Store } from './store.ts'
 
@@ -1258,25 +1248,41 @@ export class Workspaces {
     return { history, now, changes }
   }
 
-  /** Writes files of Vecdo's history into the folder. `null` removes one. */
+  /**
+   * Writes files of Vecdo's history into the folder. `null` removes one. Only into folders of the folder itself: a link
+   * on the way, also one that an agent made there, which the guard allows, would lead the files of the task elsewhere,
+   * like into ~/Library/LaunchAgents. So when one is there, nothing is written, and the user is told.
+   */
   async #write(project: Project, history: string, files: Written[]): Promise<Omit<Applied, 'conflicts'>> {
+    const inside = files.filter(({ path }) => resolve(project.path, path).startsWith(`${project.path}${sep}`))
+    const blocked = inside.filter(({ path }) => !wayIsClear(dirname(resolve(project.path, path)), project.path))
+    if (blocked.length > 0) {
+      const named = blocked.map(({ path }) => path)
+      throw new RequestError(
+        'invalid',
+        `${named.slice(0, 3).join(', ')}${named.length > 3 ? ` and ${named.length - 3} more` : ''} would go through a link in ${project.path} that leads elsewhere, so Vecdo put nothing into the folder. Remove the link, or put these files in yourself.`,
+      )
+    }
     const written: string[] = []
     const removed: string[] = []
-    for (const { path, sha, mode } of files) {
+    for (const { path, sha, mode } of inside) {
       const file = resolve(project.path, path)
-      if (!file.startsWith(`${project.path}${sep}`)) continue
-      rmSync(file, { force: true })
       if (sha === null) {
+        // The file itself, never what a link in its place leads to, and only in a folder of the folder.
+        if (isOwnFolder(dirname(file), project.path)) rmSync(file, { force: true })
         removed.push(path)
         continue
       }
-      await mkdir(dirname(file), { recursive: true })
       const content = await blob(history, sha)
-      if (mode === LINK) symlinkSync(content.toString(), file)
-      else {
-        writeFileSync(file, content)
-        chmodSync(file, mode === '100755' ? 0o755 : 0o644)
+      if (!makeOwnFolder(dirname(file), project.path, { mode: 0o755 })) {
+        throw new RequestError(
+          'invalid',
+          `A folder of ${path} became a link, so Vecdo stopped putting files into the folder`,
+        )
       }
+      rmSync(file, { force: true })
+      if (mode === LINK) symlinkSync(content.toString(), file)
+      else createOwn(file, content, mode === '100755' ? 0o755 : 0o644) // only as a new file, never through a link
       written.push(path)
     }
     return { written, removed }
@@ -1856,11 +1862,13 @@ async function initGit(project: Project): Promise<void> {
   }
   if (top === null) await git(project.path, 'init', '--quiet')
   // Packages and caches stay out, like in Vecdo's history of the folder, without a file in the folder.
+  // Only in the git folder itself, never through a link, like one that an agent made in the place of `info`.
   const exclude = resolve(project.path, await git(project.path, 'rev-parse', '--git-path', 'info/exclude'))
-  const said = existsSync(exclude) ? readFileSync(exclude, 'utf8') : ''
-  if (!said.includes(LEFT_OUT_NOTE)) {
-    await mkdir(dirname(exclude), { recursive: true })
-    appendFileSync(exclude, `${said && !said.endsWith('\n') ? '\n' : ''}${LEFT_OUT_NOTE}\n${LEFT_OUT.join('\n')}\n`)
+  const gitFolder = dirname(dirname(exclude))
+  const said = readOwn(exclude, gitFolder)
+  if (!said.includes(LEFT_OUT_NOTE) && makeOwnFolder(dirname(exclude), gitFolder, { mode: 0o755 })) {
+    const text = `${said}${said && !said.endsWith('\n') ? '\n' : ''}${LEFT_OUT_NOTE}\n${LEFT_OUT.join('\n')}\n`
+    writeOwn(exclude, text, { root: gitFolder, mode: 0o644 })
   }
   if (await git(project.path, 'rev-parse', '--verify', '--quiet', 'HEAD').catch(() => null)) return
   await git(project.path, 'add', '--all')
