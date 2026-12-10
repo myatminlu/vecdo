@@ -29,6 +29,11 @@ test('the review of a pull request before a merge of the Decider is none of the 
   // One that could not run ends without its answer, and the next review of the turn is still the turn's.
   const unfinished = merge(false)[0] as TurnEvent
   expect(outcome([start, unfinished, ...review(false), ...fixes(true)])).toEqual({ review: 'fixed' })
+  // One of a merge decided after the turn before, which runs while the turn's own review runs: each keeps its answer.
+  const [own, ownEnd] = review(false) as [TurnEvent, TurnEvent]
+  const [other, otherEnd] = merge(true) as [TurnEvent, TurnEvent]
+  expect(outcome([start, own, other, ownEnd, otherEnd])).toEqual({ review: 'found' })
+  expect(outcome([start, own, other, ownEnd, otherEnd, ...fixes(true)])).toEqual({ review: 'fixed' })
   // Whatever it found, also after the turn.
   expect(outcome([start, ...review(true), ...merge(false)])).toBeNull()
 })

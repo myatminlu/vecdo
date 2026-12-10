@@ -25,8 +25,18 @@ test('the verdict and the problems are read from the answer of a reviewer', () =
   expect(readReview('Nothing to say.')).toEqual({ ok: true, findings: '' })
 })
 
-/** An agent that does what `plan` says for each message, and keeps what it was given. */
-type Plan = { files?: Record<string, string>; say: string; fail?: boolean; run?: (cwd: string) => void; cost?: number }
+/**
+ * An agent that does what `plan` says for each message, and keeps what it was given. `cost`: what an API key was charged
+ * for it. `meanwhile`: what happens before it answers, like a message of the user.
+ */
+type Plan = {
+  files?: Record<string, string>
+  say: string
+  fail?: boolean
+  run?: (cwd: string) => void
+  cost?: number
+  meanwhile?: (() => Promise<unknown>) | null
+}
 
 function agent(plan: (input: TurnInput) => Plan) {
   const told: TurnInput[] = []
@@ -38,15 +48,15 @@ function agent(plan: (input: TurnInput) => Plan) {
       return {
         stop() {},
         events: (async function* (): AsyncGenerator<AgentEvent> {
-          const { files = {}, say, fail, run, cost } = plan(input)
+          const { files = {}, say, fail, run, cost, meanwhile } = plan(input)
           run?.(input.cwd)
           for (const [name, text] of Object.entries(files)) {
             mkdirSync(dirname(join(input.cwd, name)), { recursive: true })
             writeFileSync(join(input.cwd, name), text)
           }
           yield { type: 'session.started', nativeSessionId: input.session?.id ?? randomUUID() }
+          await meanwhile?.()
           yield { type: 'text.delta', text: say }
-          // What an API key was charged for it.
           if (cost) yield { type: 'cost', usd: cost }
           yield fail
             ? { type: 'turn.failed', reason: 'limit', message: 'You have hit your limit' }
@@ -673,13 +683,22 @@ test('the work is done also when a key is at the cap of the task as the agent sh
     if (isFix(input)) return { files: { 'code.txt': `version ${++fixes + 1}` }, say: 'Fixed.', cost: 0.25 }
     return { files: { 'code.txt': 'version 1' }, say: 'Done.', cost: 0.5 }
   })
-  const reviewer = agent((input) => ({ say: isFixesReview(input) ? STILL : CHANGES }))
+  // The user writes while the last review of the fixes runs.
+  let write: (() => Promise<unknown>) | null = null
+  let fixesReviews = 0
+  const reviewer = agent((input): Plan => {
+    if (!isFixesReview(input)) return { say: CHANGES }
+    return { say: STILL, meanwhile: ++fixesReviews === 2 ? write : null }
+  })
   const { client, events, chat, reviewerId } = await setup(worker, reviewer)
   await client.request('settings.set', { reviewer: { accountId: reviewerId, model: 'r1' } })
   const key = await client.request('account.add', {
     ...{ id: randomUUID(), family: 'claude', label: 'Key' },
     key: { secret: 'sk-ant-api03-good', budget: 20 },
   })
+  const meanwhile = 'Also rename the button'
+  write = () =>
+    client.request('turn.start', { id: randomUUID(), chatId: chat.id, accountId: key.id, model: 'w1', text: meanwhile })
   // A dollar for the task, and nothing more when it asks again.
   const answers = ['1', "Don't spend"]
   const asked: string[] = []
@@ -690,12 +709,15 @@ test('the work is done also when a key is at the cap of the task as the agent sh
   })
   await client.request('turn.start', { id: randomUUID(), chatId: chat.id, accountId: key.id, model: 'w1', text: 'Go' })
   await ended(events, 1)
+  // Asked once at the cap: what the user wrote meanwhile goes with their next message, not with a question again.
   expect(asked).toEqual([
     'Use the key "Key" for this task, up to $5?',
     expect.stringMatching(/^This task has spent the \$1 allowed with "Key"\. Spend up to \$5 more\?$/),
   ])
   expect(worker.told.filter(isFix)).toHaveLength(2)
   expect(worker.told.some(isLeft)).toBe(false)
+  expect(worker.told.some(({ text }) => text.includes(meanwhile))).toBe(false)
+  expect(events.some(({ event }) => event.type === 'message.added' && event.text === meanwhile)).toBe(true)
   // What is left is in the chat already, from the last review of the fixes.
   expect(kinds(events).slice(-3)).toEqual(['problems', 'notice', 'turn.finished'])
   expect(notices(events).at(-1)).toBe('The task does not spend more with "Key", as you chose.')

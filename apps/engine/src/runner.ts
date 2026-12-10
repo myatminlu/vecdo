@@ -100,6 +100,11 @@ type Running = {
   check: AbortController | null
   /** The changed tests and settings of checks that the user was told about, so that they are told once. */
   toldChecking: string
+  /**
+   * The user allowed no more spending with a key in this turn. What they wrote meanwhile then goes with their next
+   * message, instead of a question about money again at once.
+   */
+  declined: boolean
 }
 
 /** The agent that writes the title of a chat. */
@@ -439,7 +444,7 @@ export class Runner {
     }
     const running: Running = {
       ...{ run: null, worker: null, messages: [], stoppedBy: null },
-      ...{ done: Promise.resolve(), check: null, toldChecking: '' },
+      ...{ done: Promise.resolve(), check: null, toldChecking: '', declined: false },
     }
     this.#running.set(turn.id, running)
     const attachments = files.map(({ name, mediaType, path, size }) => ({ name, mediaType, path, size }))
@@ -768,7 +773,7 @@ export class Runner {
       if (finished() && gated) end = await this.#gate(turn, running, ready, place)
       if (finished()) end = await this.#reviewed(turn, running, ready, place)
       // What the user wrote while the checks or the review ran, or what the agent could not take in while it worked.
-      if (!finished() || running.stoppedBy || running.messages.every(({ read }) => read)) break
+      if (!finished() || running.stoppedBy || running.declined || running.messages.every(({ read }) => read)) break
       // Only what the agent changes from now on is checked and reviewed again.
       const now = await this.#workspaces.trees(workspaceId).catch(() => null)
       if (running.stoppedBy) {
@@ -1504,7 +1509,7 @@ export class Runner {
   #runningFor(signal: AbortSignal): Running {
     const running: Running = {
       ...{ run: null, worker: null, messages: [], stoppedBy: null },
-      ...{ done: Promise.resolve(), check: null, toldChecking: '' },
+      ...{ done: Promise.resolve(), check: null, toldChecking: '', declined: false },
     }
     const stop = () => {
       running.stoppedBy = 'engine'
@@ -1665,6 +1670,7 @@ export class Runner {
         if (running.stoppedBy) return running.stoppedBy
         if (!more) {
           this.#notice(turn, `The task does not spend more with "${account.label}", as you chose.`)
+          running.declined = true
           return 'user'
         }
         input = this.#again(turn, input, worked, 'the user has allowed more money for this task')

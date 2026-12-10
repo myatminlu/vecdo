@@ -252,7 +252,7 @@ for (const [name, reviews, again, mergesOther] of [
   ['a fix merged another branch', [CHANGED, 'VERDICT: OK'], true, true],
 ] as const) {
   test(`a merge reviews the whole pull request again only when ${name}`, async () => {
-    const { answers, changePlan, say, thought, events } = await setup({ committed: false })
+    const { answers, changePlan, say, thought, events, told } = await setup({ committed: false })
     answers.reviews.push(...reviews)
     answers.say = () => MERGE_ASK
     // The worker writes the login, then fixes it, and commits each time, which the pull request has.
@@ -282,6 +282,10 @@ for (const [name, reviews, again, mergesOther] of [
     expect(started.filter((event) => event.merge)).toHaveLength(again ? 1 : 0)
     if (mergesOther) {
       // The review of the fixes saw only the fix, and the merge all of it, also what came with the branch.
+      const [, fixes, whole] = told.filter(({ instructions }) => instructions === REVIEW_INSTRUCTIONS)
+      expect(fixes?.text).toContain('login.ts')
+      expect(fixes?.text).not.toContain('theirs.ts')
+      expect(whole?.text).toContain('theirs.ts')
       const finished = events.flatMap(({ event }) => (event.type === 'review.finished' ? [event] : []))
       expect(finished.at(-1)).toMatchObject({ ok: true, merge: true })
     }
