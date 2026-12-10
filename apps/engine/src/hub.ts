@@ -23,7 +23,7 @@ import {
 import { isInside, realOrNull } from './locate.ts'
 import { withoutSecrets } from './masking.ts'
 import { asks, isFigma, type McpServers, onlyReading, toolName } from './mcp-servers.ts'
-import type { SkillInstaller } from './skill-install.ts'
+import { SKILL_BYTES, type SkillInstaller } from './skill-install.ts'
 import { frontMatter } from './skills.ts'
 import type { Store } from './store.ts'
 import type { TaskTools } from './task-tools.ts'
@@ -422,7 +422,7 @@ export class Hub {
       return failure(error instanceof Error ? error.message : String(error))
     }
     try {
-      const written = readFileItself(join(staged, 'SKILL.md'))
+      const written = readFileItself(join(staged, 'SKILL.md'), { most: SKILL_BYTES })
       if (written === null) return failure(`There is no SKILL.md in ${path}`)
       const { name, description } = frontMatter(written)
       if (!name || !description)
@@ -433,12 +433,16 @@ export class Hub {
         `${description}\n\nFrom ${path}, into ~/.agents/skills, where every agent of every account reads it.`,
       )
       if (!permission.allowed) return failure(permission.message)
+      // After the answer, which may take long: the copy is still the folder that was made, with no link in it.
+      installer.checkStaged(id)
       await installer.look(id, { folder: staged })
       const [added] = await installer.add(id, [name], undefined, true)
       if (added) installer.noteWritten(added, 'an agent in Vecdo')
       return text(
         `The skill ${name} is added for every project. Every agent of every account has it from its next message.`,
       )
+    } catch (error) {
+      return failure(error instanceof Error ? error.message : String(error))
     } finally {
       installer.unstage(id)
     }

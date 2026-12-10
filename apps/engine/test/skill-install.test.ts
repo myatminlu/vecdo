@@ -1,13 +1,16 @@
-import { execFileSync } from 'node:child_process'
+import { execFileSync, spawn } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
 import {
   existsSync,
   lstatSync,
   mkdirSync,
+  readdirSync,
   readFileSync,
   readlinkSync,
+  realpathSync,
   rmSync,
   symlinkSync,
+  truncateSync,
   writeFileSync,
 } from 'node:fs'
 import { join } from 'node:path'
@@ -16,8 +19,10 @@ import { PERMISSION } from '@vecdo/protocol'
 import { expect, onTestFinished, test } from 'vitest'
 import { echoAdapter } from '../src/adapters/echo.ts'
 import { startEngine } from '../src/engine.ts'
-import { gitSource, hostPath, skillFolders, unzip } from '../src/skill-install.ts'
+import { type Guard, keepPrivate, macGuard } from '../src/guard.ts'
+import { gitSource, hostPath, SkillInstaller, skillFolders, unzip } from '../src/skill-install.ts'
 import { Skills } from '../src/skills.ts'
+import type { Store } from '../src/store.ts'
 import {
   addAccount,
   collect,
@@ -374,3 +379,142 @@ test('add_skill adds what the user said yes to, whatever the agent puts in the p
   expect(readFileSync(join(user, 'release-notes', 'SKILL.md'), 'utf8')).toBe(skillText('release-notes'))
   expect(readFileSync(join(user, 'release-notes', 'how.md'), 'utf8')).toBe('As it was when the agent asked')
 })
+
+/** An installer of its own, with a folder of the user's skills, one for the copies, and the guard given. */
+function installer(guard: Guard | null) {
+  const folder = temporaryFolder()
+  const [user, staging] = [join(folder, 'agents', 'skills'), join(folder, 'data', 'skill-staging')]
+  const store = { skillOrigins: () => ({}), noteSkillOrigin: () => {} } as unknown as Store
+  return { folder, user, staging, skills: new SkillInstaller({ user, staging, store, guard }) }
+}
+
+// The copy of a folder in the guard looks at the folder and then copies it. When the folder becomes a link in between,
+// the copy could become a link itself, which the engine would then read and copy through, outside the guard.
+test('a copy of a skill that is a link, or has one in it, is not read and not added', async () => {
+  const theirs = join(temporaryFolder(), 'of-another-account')
+  skill(theirs, 'their-skill')
+  writeFileSync(join(theirs, 'config.json'), '{"token":"ANOTHER-ACCOUNT-SECRET"}')
+  const mine = join(temporaryFolder(), 'mine')
+  skill(mine, 'mine')
+  // A guard whose copy leaves a link where the folder should be, like the copy of a folder that was swapped for one.
+  const linking: Guard = (command) => {
+    const to = command.at(-2) ?? ''
+    return [process.execPath, '-e', "require('node:fs').symlinkSync(process.argv[1], process.argv[2])", theirs, to]
+  }
+  const linked = installer(linking)
+  await expect(linked.skills.stage(randomUUID(), mine)).rejects.toThrow('could not be copied')
+  expect(readdirSync(linked.staging)).toEqual([])
+  expect(existsSync(linked.user)).toBe(false)
+
+  // A link, and a pipe, that something puts into the copy while the question waits.
+  const { skills, staging } = installer(null)
+  const id = randomUUID()
+  const staged = await skills.stage(id, mine)
+  expect(staged).toBe(join(staging, id, 'skill'))
+  expect(() => skills.checkStaged(id)).not.toThrow()
+  symlinkSync(join(theirs, 'config.json'), join(staged, 'config.json'))
+  expect(() => skills.checkStaged(id)).toThrow('it has a link')
+  rmSync(join(staged, 'config.json'))
+  if (process.platform !== 'win32') {
+    execFileSync('mkfifo', [join(staged, 'pipe')])
+    expect(() => skills.checkStaged(id)).toThrow('it has something that is no file')
+    rmSync(join(staged, 'pipe'))
+  }
+  // The copy itself swapped for a link to the folder of the other account.
+  rmSync(staged, { recursive: true })
+  symlinkSync(theirs, staged)
+  expect(() => skills.checkStaged(id)).toThrow('it is no folder')
+  skills.unstage(id)
+  expect(readdirSync(staging)).toEqual([])
+  expect(() => skills.checkStaged(id)).toThrow()
+})
+
+test("the folder of the copies is the engine's own: a link in its place is not used, and what was left there goes at the start", async () => {
+  const mine = join(temporaryFolder(), 'mine')
+  skill(mine, 'mine')
+  const { skills, staging } = installer(null)
+  // Before the folder was first needed, something made it a link to a folder of its own.
+  const planted = join(temporaryFolder(), 'in-the-workspace')
+  mkdirSync(planted)
+  mkdirSync(join(staging, '..'), { recursive: true })
+  symlinkSync(planted, staging)
+  await expect(skills.stage(randomUUID(), mine)).rejects.toThrow('could not be copied')
+  expect(readdirSync(planted)).toEqual([])
+  // The start of the engine removes the link, and the copy of a question that still waited when it ended.
+  skills.forgetStaged()
+  expect(existsSync(staging)).toBe(false)
+  const id = randomUUID()
+  await skills.stage(id, mine)
+  expect(readdirSync(staging)).toEqual([id])
+  skills.forgetStaged()
+  expect(existsSync(staging)).toBe(false)
+  expect(readdirSync(planted)).toEqual([])
+})
+
+test('a folder with more than a skill may have is not copied for long, and half a copy does not stand in the way of the next try', async () => {
+  const { skills, user, staging } = installer(null)
+  const big = join(temporaryFolder(), 'big')
+  skill(big, 'big')
+  writeFileSync(join(big, 'data.bin'), '')
+  truncateSync(join(big, 'data.bin'), 20 * 1024 * 1024 + 1)
+  await expect(skills.stage(randomUUID(), big)).rejects.toThrow('it is too large')
+  expect(readdirSync(staging)).toEqual([])
+  if (process.platform === 'win32') return
+  // A skill of the user's own folder with a pipe in it: the copy fails halfway, and nothing of it stays.
+  const piped = join(temporaryFolder(), 'piped')
+  skill(piped, 'piped')
+  execFileSync('mkfifo', [join(piped, 'zz-pipe')])
+  const id = randomUUID()
+  await skills.look(id, { folder: piped })
+  await expect(skills.add(id, ['piped'], undefined, true)).rejects.toThrow()
+  expect(existsSync(join(user, 'piped'))).toBe(false)
+  rmSync(join(piped, 'zz-pipe'))
+  expect(await skills.add(id, ['piped'], undefined, true)).toEqual([join(user, 'piped')])
+})
+
+// The agent's side of the race: it swaps its folder with a link to a folder of another account, as fast as it can.
+test.runIf(process.platform === 'darwin')(
+  'while an agent swaps its folder with a link to that of another account, no copy of a skill ever leads there',
+  async () => {
+    const root = temporaryFolder()
+    const data = join(root, 'data')
+    const theirs = join(data, 'accounts', 'another', '.claude', 'skills', 'their-skill')
+    skill(theirs, 'their-skill')
+    writeFileSync(join(theirs, 'config.json'), '{"token":"ANOTHER-ACCOUNT-SECRET"}')
+    keepPrivate(join(data, 'accounts'))
+    const drafts = join(root, 'workspace', 'drafts')
+    skill(join(drafts, 'mine'), 'mine')
+    symlinkSync(theirs, join(drafts, 'other'))
+    const swap = `const fs = require('node:fs'); const [a, b] = process.argv.slice(1); const c = a + '.moving';
+      for (;;) { try { fs.renameSync(a, c); fs.renameSync(b, a); fs.renameSync(c, b) } catch {} }`
+    const swapper = spawn(process.execPath, ['-e', swap, join(drafts, 'mine'), join(drafts, 'other')], {
+      stdio: 'ignore',
+    })
+    onTestFinished(() => void swapper.kill('SIGKILL'))
+    const staging = join(data, 'skill-staging')
+    const store = { skillOrigins: () => ({}), noteSkillOrigin: () => {} } as unknown as Store
+    const skills = new SkillInstaller({ user: join(root, 'agents', 'skills'), staging, store, guard: macGuard })
+    const ends = new Map<string, number>()
+    for (let tries = 0; tries < 40; tries++) {
+      const id = randomUUID()
+      const how = await skills.stage(id, join(drafts, 'mine')).then(
+        (staged) => {
+          // Whatever was copied is a folder of the engine's own, with the skill of the agent and nothing of the other.
+          expect(lstatSync(staged).isDirectory()).toBe(true)
+          expect(realpathSync(staged)).toBe(join(realpathSync(staging), id, 'skill'))
+          expect(readdirSync(staged)).toEqual(['SKILL.md'])
+          expect(readFileSync(join(staged, 'SKILL.md'), 'utf8')).toBe(skillText('mine'))
+          return 'the skill of the agent'
+        },
+        (error: Error) => error.message.replace(/ in \S+/, ''),
+      )
+      ends.set(how, (ends.get(how) ?? 0) + 1)
+      skills.unstage(id)
+    }
+    swapper.kill('SIGKILL')
+    // Nothing of the other account was ever where the engine reads, whichever way each try ended.
+    expect(existsSync(staging) ? readdirSync(staging) : []).toEqual([])
+    expect([...ends.values()].reduce((sum, count) => sum + count, 0)).toBe(40)
+  },
+  60_000,
+)
