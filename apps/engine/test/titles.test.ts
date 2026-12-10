@@ -3,6 +3,7 @@ import { join } from 'node:path'
 import type { AgentEvent, Change } from '@vecdo/protocol'
 import { expect, onTestFinished, test, vi } from 'vitest'
 import type { AgentAdapter, TurnInput } from '../src/adapter.ts'
+import { ANTHROPIC_API } from '../src/adapters/claude.ts'
 import { echoAdapter } from '../src/adapters/echo.ts'
 import { startEngine } from '../src/engine.ts'
 import { readTitle, TITLE_INSTRUCTIONS } from '../src/instructions.ts'
@@ -22,6 +23,7 @@ async function setup() {
   const agent: AgentAdapter = {
     ...echoAdapter({ delayMs: 0 }),
     keyPattern: /^sk-/,
+    keyApi: ANTHROPIC_API,
     run: (input) => ({
       stop() {},
       events: (async function* (): AsyncGenerator<AgentEvent> {

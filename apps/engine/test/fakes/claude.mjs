@@ -44,7 +44,11 @@ if (args[0] === 'auth' && args[1] === 'login') {
 // conversation, also in the next process.
 const settings = JSON.parse(args.includes('--settings') ? args[args.indexOf('--settings') + 1] : '{}')
 const key = settings.apiKeyHelper && execSync(settings.apiKeyHelper).toString().trim()
-if (key) writeFileSync(join(home, 'key-of-turn'), key) // for the tests, which try it after the turn
+// For the tests, which try it during and after the turn. Not that of a check of the account, which has no model.
+if (key && args.includes('--model')) writeFileSync(join(home, 'key-of-turn'), key)
+
+/** What the model used in this process, as the real one counts it and says in "get_usage". */
+const modelTokens = { input: 0, output: 0 }
 
 /** Asks the model through the base URL with the key, like the real one with an API key. The status of the answer. */
 async function askModel() {
@@ -52,7 +56,19 @@ async function askModel() {
   const body = { model: option('--model'), max_tokens: 1, stream: true, messages: [{ role: 'user', content: 'hi' }] }
   const headers = { 'x-api-key': key, 'anthropic-version': '2023-06-01', 'content-type': 'application/json' }
   const response = await fetch(`${base}/v1/messages?beta=true`, { method: 'POST', headers, body: JSON.stringify(body) })
-  await response.text()
+  const used = { input: 0, output: 0 }
+  for (const line of (await response.text()).split('\n')) {
+    if (!line.startsWith('data:')) continue
+    const data = JSON.parse(line.slice(5))
+    const usage =
+      data.type === 'message_start' ? data.message?.usage : data.type === 'message_delta' ? data.usage : null
+    used.input = usage?.input_tokens ?? used.input
+    used.output = usage?.output_tokens ?? used.output
+  }
+  if (response.status === 200) {
+    modelTokens.input += used.input
+    modelTokens.output += used.output
+  }
   return response.status
 }
 const bill = () => (existsSync(`${transcript}.cost`) ? Number(readFileSync(`${transcript}.cost`, 'utf8')) : 0)
@@ -92,7 +108,13 @@ const answers = {
     if (!existsSync(join(home, 'stays-expired'))) rmSync(join(home, 'token-expired'), { force: true })
     const percent = limited ? 100 : Number(/-(\d+)$/.exec(home)?.[1] ?? 0)
     const limit = { kind: 'weekly_all', group: 'weekly', percent, resets_at: '2099-01-01T00:00:00+00:00', scope: null }
-    return { session: { total_cost_usd: bill() }, rate_limits: signedIn && !key ? { limits: [limit] } : null }
+    const { input: inputTokens, output: outputTokens } = modelTokens
+    const used = { inputTokens, outputTokens, cacheReadInputTokens: 0, cacheCreationInputTokens: 0 }
+    const model_usage = key ? { model_usage: { 'claude-opus-5-5': used } } : {}
+    return {
+      session: { total_cost_usd: bill(), ...model_usage },
+      rate_limits: signedIn && !key ? { limits: [limit] } : null,
+    }
   },
 }
 

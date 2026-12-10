@@ -5,6 +5,7 @@ import { dirname, join, sep } from 'node:path'
 import { type AgentEvent, type ChatEvent, DECIDER_DEFAULTS } from '@vecdo/protocol'
 import { expect, onTestFinished, test, vi } from 'vitest'
 import type { AgentAdapter, TurnInput } from '../src/adapter.ts'
+import { ANTHROPIC_API } from '../src/adapters/claude.ts'
 import { echoAdapter } from '../src/adapters/echo.ts'
 import { startEngine } from '../src/engine.ts'
 import { REVIEW_INSTRUCTIONS, readReview } from '../src/instructions.ts'
@@ -33,6 +34,7 @@ function agent(plan: (input: TurnInput) => Plan) {
   const adapter: AgentAdapter = {
     ...echoAdapter(),
     keyPattern: /^sk-ant-[\w-]+$/,
+    keyApi: ANTHROPIC_API,
     run(input) {
       told.push(input)
       return {

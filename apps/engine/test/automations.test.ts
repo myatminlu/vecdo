@@ -8,6 +8,7 @@ import type { Params } from '@vecdo/protocol'
 import Database from 'better-sqlite3'
 import { expect, onTestFinished, test, vi } from 'vitest'
 import type { AgentAdapter, TurnInput } from '../src/adapter.ts'
+import { ANTHROPIC_API } from '../src/adapters/claude.ts'
 import { echoAdapter } from '../src/adapters/echo.ts'
 import { startEngine } from '../src/engine.ts'
 import { addAccount, collect, connect, ended, memorySecrets, temporaryFolder, temporaryRepository } from './helpers.ts'
@@ -34,6 +35,7 @@ async function setup(dataDir = join(temporaryFolder(), 'data'), clock = { now: a
   const adapter: AgentAdapter = {
     ...echo,
     keyPattern: /^sk-[\w-]+$/,
+    keyApi: ANTHROPIC_API,
     run(input) {
       told.push(input.text)
       inputs.push(input)

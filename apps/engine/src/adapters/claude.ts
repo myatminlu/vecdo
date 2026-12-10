@@ -34,16 +34,16 @@ import {
   contextUpdated,
   type DirectServer,
   guardFor,
+  type KeyAddress,
   type SkillSource,
   type TurnInput,
-  type TurnKey,
 } from '../adapter.ts'
 import { AgentProcess, cleanEnv, detectCli, findCli, runLogin } from '../agent-process.ts'
 import { PICTURES } from '../attachments.ts'
 import type { Guard } from '../guard.ts'
 import { HUB_NAME, toolTitle } from '../hub.ts'
 import { BACKGROUND } from '../instructions.ts'
-import type { KeyApi } from '../key-proxy.ts'
+import { type KeyApi, KeyWatch } from '../key-proxy.ts'
 import { inPowerShell, linkFolder, linkTargetOf, realPath, samePath } from '../platform.ts'
 import type { Json } from '../rpc-process.ts'
 import { withoutWay } from '../shell.ts'
@@ -218,7 +218,7 @@ export class ClaudeAdapter implements AgentAdapter {
     }
   }
 
-  async check(account: Account, key: Omit<TurnKey, 'left'> | null): Promise<AccountInfo> {
+  async check(account: Account, key: KeyAddress | null): Promise<AccountInfo> {
     const command = [
       ...this.#command(),
       '-p',
@@ -484,7 +484,7 @@ const oneLine = (text: string) => text.replace(/\s+/g, ' ').trim()
  * environment, never use it by chance, like an app of the project that calls the API with a key of its own. Other
  * settings of the repository still count, so only trusted repositories belong in Vecdo, as in Claude Code itself.
  */
-const safe = (key: Omit<TurnKey, 'left'> | null) => ({
+const safe = (key: KeyAddress | null) => ({
   env: { ANTHROPIC_BASE_URL: key?.url ?? 'https://api.anthropic.com' },
   // On Windows the same in every shell that the CLI may run it with, and other users do not see the commands there.
   ...(key ? { apiKeyHelper: ON_WINDOWS ? `echo ${key.token}` : `printenv ${KEY_VARIABLE}` } : {}),
@@ -493,7 +493,7 @@ const safe = (key: Omit<TurnKey, 'left'> | null) => ({
 /** Where the CLI finds the key of the turn, which only Vecdo's proxy takes. */
 const KEY_VARIABLE = 'VECDO_TURN_KEY'
 
-const keyEnv = (key: Pick<TurnKey, 'token'> | null) => (key && !ON_WINDOWS ? { [KEY_VARIABLE]: key.token } : {})
+const keyEnv = (key: KeyAddress | null) => (key && !ON_WINDOWS ? { [KEY_VARIABLE]: key.token } : {})
 
 /**
  * The API of Anthropic as Claude Code uses it with an API key, which Vecdo's proxy talks to for it. Other requests with
@@ -800,6 +800,8 @@ async function* follow(
   if (isLost) yield { type: 'notice', text: CONVERSATION_LOST }
   const parse = claudeParser(input.cwd)
   const costs = input.key && new CostMeter()
+  // Whether something other than the CLI uses the key of the turn, from what the CLI says it used after each tool.
+  const watch = input.key && new KeyWatch(input.key.used)
   const usage = new UsageMeter(fresh)
   // A reviewer or the Decider only looks: what it left running ends with it.
   const background = new Background(!input.readOnly)
@@ -827,6 +829,15 @@ async function* follow(
     yield* usage.read(line)
     if (costs) {
       yield* costs.read(line)
+      const used = watch && line.includes('"model_usage"') ? conversationTokens(line) : null
+      if (used !== null && watch?.heard(used)) {
+        input.key?.revoke()
+        process.kill()
+        yield { type: 'notice', text: SOMEONE_ELSE }
+        const message = `Vecdo stopped the key "${input.account.label}" for this turn: something other than Claude Code used it`
+        yield { type: 'turn.failed', reason: 'other', message }
+        return
+      }
       // After every answer of the model that used a tool.
       if (line.startsWith('{"type":"user"')) process.send(COST_SO_FAR)
       if (isRefusedKey(line)) {
@@ -862,6 +873,25 @@ async function* follow(
     }
   }
   throw new Error(process.stderr.trim() || 'Claude ended without a result')
+}
+
+/** What the chat says when something other than the CLI used the key of a turn. */
+const SOMEONE_ELSE =
+  'More went through the key of this turn than Claude Code used, so something else in the task used it, like a command of the agent. Vecdo stopped it at once. The key itself never left Vecdo, and a new turn gets a new key of its own.'
+
+/** The tokens that the whole conversation has used, all models together, from the answer to "get_usage". */
+function conversationTokens(line: string): number | null {
+  // biome-ignore lint/suspicious/noExplicitAny: the format belongs to the CLI and changes between versions
+  const models: any = JSON.parse(line).response?.response?.session?.model_usage
+  if (!models || typeof models !== 'object') return null
+  let total = 0
+  for (const used of Object.values(models) as Record<string, unknown>[]) {
+    for (const name of ['inputTokens', 'outputTokens', 'cacheReadInputTokens', 'cacheCreationInputTokens']) {
+      const value = used?.[name]
+      if (Number.isSafeInteger(value) && (value as number) >= 0) total += value as number
+    }
+  }
+  return total
 }
 
 /** Turns the running total of the CLI into what was added each time. */

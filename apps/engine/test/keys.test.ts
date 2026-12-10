@@ -30,7 +30,8 @@ async function fakeApi() {
         response.end('{"type":"error","error":{"type":"authentication_error","message":"invalid x-api-key"}}')
         return
       }
-      const usage = { input_tokens: 10, output_tokens: 1 }
+      // A request of the test itself can say that it used a lot, like a command of the agent that uses the key.
+      const usage = { input_tokens: body.includes('"big"') ? 200_000 : 10, output_tokens: 1 }
       response.writeHead(200, { 'content-type': 'text/event-stream' })
       response.end(
         `event: message_start\ndata: ${JSON.stringify({ type: 'message_start', message: { model: 'claude-opus-5-5', usage } })}\n\n` +
@@ -352,3 +353,39 @@ test('more than is left this month is not allowed, and a turn stopped while it a
   expect(events.at(-1)?.event).toEqual({ type: 'turn.stopped', by: 'user' })
   expect(guard).not.toHaveBeenCalled()
 })
+
+test('when something other than the CLI uses the key of a turn, the turn stops and its key is refused', async () => {
+  const { dataDir, guard, addKey, task } = await setup()
+  const { id } = await addKey(20)
+  const { say } = await task()
+  // A turn as usual first: what went through the proxy is what the CLI says it used.
+  expect((await say(id, 'steps 3')).end).toEqual({ type: 'turn.finished' })
+
+  const file = join(dataDir, 'accounts', id, 'key-of-turn')
+  const before = readFileSync(file, 'utf8')
+  const turn = say(id, 'steps 12')
+  await vi.waitFor(() => expect(readFileSync(file, 'utf8')).not.toBe(before), { timeout: 20_000 })
+  // What a command of the agent could do with the key of the turn that it found: ask the model through the proxy.
+  const turnKey = readFileSync(file, 'utf8')
+  const [words = []] = guard.mock.lastCall ?? []
+  const { env } = JSON.parse(words[words.indexOf('--settings') + 1] ?? '{}')
+  const misuse = () =>
+    fetch(`${env.ANTHROPIC_BASE_URL}/v1/messages`, {
+      method: 'POST',
+      headers: { 'x-api-key': turnKey, 'content-type': 'application/json' },
+      body: JSON.stringify({ big: true }),
+    })
+  expect((await misuse()).status).toBe(200)
+  expect((await misuse()).status).toBe(200)
+  const { end, events, text } = await turn
+  expect(end).toEqual({
+    ...{ type: 'turn.failed', reason: 'other' },
+    message: 'Vecdo stopped the key "Key" for this turn: something other than Claude Code used it',
+  })
+  expect(text).not.toContain('step 12')
+  expect(events.map(({ event }) => event)).toContainEqual({
+    type: 'notice',
+    text: expect.stringContaining('Vecdo stopped it at once'),
+  })
+  expect((await misuse()).status).toBe(401)
+}, 60_000)

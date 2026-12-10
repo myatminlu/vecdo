@@ -233,7 +233,8 @@ export async function startEngine(
     }
   })
   const saveKey = async ({ id, family }: Pick<Account, 'id' | 'family'>, secret: string) => {
-    const pattern = adapters[family].keyPattern
+    // Only through Vecdo's proxy, so an agent without an API for it cannot take one.
+    const pattern = adapters[family].keyApi && adapters[family].keyPattern
     if (!pattern) throw new RequestError('invalid', `${FAMILY_NAMES[family]} cannot use an API key here yet`)
     if (!pattern.test(secret)) throw new RequestError('invalid', `This is not an API key for ${FAMILY_NAMES[family]}`)
     await secrets.save(id, secret)

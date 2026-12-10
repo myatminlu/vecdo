@@ -4,6 +4,7 @@ import { join } from 'node:path'
 import { type AgentEvent, type ChatEvent, DECIDER_DEFAULTS, type DeciderRun, type Decision } from '@vecdo/protocol'
 import { expect, onTestFinished, test, vi } from 'vitest'
 import type { AgentAdapter, TurnInput } from '../src/adapter.ts'
+import { ANTHROPIC_API } from '../src/adapters/claude.ts'
 import { echoAdapter } from '../src/adapters/echo.ts'
 import { asOption, found, sameAnswer, workSoFar } from '../src/decider.ts'
 import { startEngine } from '../src/engine.ts'
@@ -63,6 +64,7 @@ async function setup() {
   const adapter: AgentAdapter = {
     ...echoAdapter(),
     keyPattern: /^sk-ant-[\w-]+$/,
+    keyApi: ANTHROPIC_API,
     run(input) {
       told.push(input)
       let stop = () => {}

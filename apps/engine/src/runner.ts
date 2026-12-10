@@ -22,7 +22,7 @@ import {
   type Turn,
   type TurnEvent,
 } from '@vecdo/protocol'
-import type { AgentAdapter, AgentRun, Permission, Question, TurnInput } from './adapter.ts'
+import type { AgentAdapter, AgentRun, Permission, Question, TurnInput, TurnKey } from './adapter.ts'
 import { type Attachments, type Kept, textChips } from './attachments.ts'
 import {
   type CheckResult,
@@ -75,7 +75,7 @@ import {
   withoutConversation,
   writtenMeanwhile,
 } from './instructions.ts'
-import type { Grant, KeyProxy } from './key-proxy.ts'
+import { type Grant, type KeyProxy, tokensOf } from './key-proxy.ts'
 import { hideSecrets, withoutSecrets } from './masking.ts'
 import type { Secrets } from './secrets.ts'
 import { sharedFolder } from './shared-folders.ts'
@@ -188,6 +188,15 @@ const NOTHING_USD = 0.005
 const CHECK_EVERY_MS = 5 * 60_000
 /** A check that is younger is fresh enough after a turn. */
 const CHECKED_LATELY_MS = 60_000
+
+/** The key of a turn for its CLI, from the proxy's grant, with what may still be spent in US dollars. */
+const turnKey = (grant: Grant, left: number): TurnKey => ({
+  url: grant.url,
+  token: grant.token,
+  left,
+  used: () => tokensOf(grant.used().usage),
+  revoke: () => grant.revoke(),
+})
 
 /** Runs turns and writes what the agents report to the store. */
 export class Runner {
@@ -1325,7 +1334,7 @@ export class Runner {
     } catch (error) {
       return { text: '', failed: (error as Error).message }
     }
-    const key = grant ? { url: grant.url, token: grant.token, left: (budget ?? 0) - spent } : null
+    const key = grant ? turnKey(grant, (budget ?? 0) - spent) : null
     let text = ''
     let failed: string | null = 'The reviewer ended without a result'
     const timer = setTimeout(() => running.run?.stop(), REVIEW_MS)
@@ -1534,7 +1543,7 @@ export class Runner {
         capped: false,
       }
     }
-    const key = grant ? { url: grant.url, token: grant.token, left: Math.min(monthLeft, taskLeft) } : null
+    const key = grant ? turnKey(grant, Math.min(monthLeft, taskLeft)) : null
     const busy = new Set<string>()
     const timer = setTimeout(() => {
       if (busy.size > 0) return void timer.refresh()

@@ -28,14 +28,22 @@ export interface SkillSource {
   from: string
 }
 
-/** The key of a turn of an account with an API key (key-proxy.ts). */
-export interface TurnKey {
+/** Where a CLI sends its requests with an API key, and what it sends instead of the key (key-proxy.ts). */
+export interface KeyAddress {
   /** The base URL of the API for the CLI: the proxy on this computer. */
   url: string
   /** What the CLI sends instead of the key. Only the proxy takes it, and only while the turn runs. */
   token: string
+}
+
+/** The key of a turn of an account with an API key. */
+export interface TurnKey extends KeyAddress {
   /** What may still be spent in US dollars. */
   left: number
+  /** The tokens of all answers of the model that went through the proxy with this key so far. */
+  used(): number
+  /** Ends the key at once, when something other than the CLI uses it. */
+  revoke(): void
 }
 
 export interface TurnInput {
@@ -196,7 +204,7 @@ export interface AgentAdapter {
   readonly hasOneLogin?: boolean
   run(input: TurnInput): AgentRun
   /** Asks the CLI about the login. Must not use anything of the plan. `key`: like that of a turn, for an API key. */
-  check(account: Account, key: Omit<TurnKey, 'left'> | null): Promise<AccountInfo>
+  check(account: Account, key: KeyAddress | null): Promise<AccountInfo>
   /** Runs the sign-in of the CLI, which opens the browser. Ends when the user is done. */
   login(account: Account): Promise<void>
 }

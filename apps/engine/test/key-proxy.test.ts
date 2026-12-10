@@ -4,7 +4,7 @@ import type { AddressInfo } from 'node:net'
 import { gzipSync } from 'node:zlib'
 import { expect, onTestFinished, test, vi } from 'vitest'
 import { ANTHROPIC_API } from '../src/adapters/claude.ts'
-import { type GrantOptions, KeyProxy, type Usage } from '../src/key-proxy.ts'
+import { type GrantOptions, KeyProxy, KeyWatch, type Usage } from '../src/key-proxy.ts'
 
 const REAL = 'sk-ant-api03-the-real-key_000'
 
@@ -330,4 +330,26 @@ test('an API that cannot be reached answers in its own format, so that the CLI t
   expect(said).toMatchObject({ type: 'error', error: { type: 'api_error' } })
   expect(said.error.message).toContain('api.anthropic.com')
   expect(JSON.stringify(said)).not.toContain(REAL)
+})
+
+test('something else that uses the key of a turn is found when it stays more than the CLI used, never by a race', () => {
+  let counted = 0
+  const watch = new KeyWatch(() => counted)
+  // The conversation had used 5,000 tokens before this run.
+  expect(watch.heard(5_000)).toBe(false)
+  counted = 300_000
+  expect(watch.heard(305_000)).toBe(false) // the same as the CLI
+  // An answer of 900,000 tokens that the proxy counted a moment before the CLI did: the next word of the CLI has it.
+  counted = 1_200_000
+  expect(watch.heard(305_000)).toBe(false)
+  expect(watch.heard(1_205_000)).toBe(false)
+  // Small requests of the CLI that it does not count itself stay within a tenth.
+  counted = 1_300_000
+  expect(watch.heard(1_205_000)).toBe(false)
+  expect(watch.heard(1_206_000)).toBe(false)
+  // Someone else asks the model with the key: twice in a row more than the CLI used.
+  counted = 1_700_000
+  expect(watch.heard(1_210_000)).toBe(false)
+  counted = 1_900_000
+  expect(watch.heard(1_220_000)).toBe(true)
 })

@@ -71,6 +71,43 @@ interface Granted extends GrantOptions {
 
 const empty = (): Usage => ({ model: null, input: 0, output: 0, cacheRead: 0, cacheWrite: 0 })
 
+/** All tokens of a usage: what went in, also from the cache, and what came out. */
+export const tokensOf = ({ input, output, cacheRead, cacheWrite }: Usage): number =>
+  input + output + cacheRead + cacheWrite
+
+/**
+ * The tokens that the CLI may not have counted yet when it says what it used: its answers that were still on the way, or
+ * small requests of its own. A tenth of what it used counts as well.
+ */
+const SLACK_TOKENS = 100_000
+
+/**
+ * Whether something other than the CLI uses the key of a turn, like a command of the agent that found it: more tokens
+ * went through the proxy than the CLI says it used, twice in a row, by more than answers on the way could explain. As
+ * the owner chose on 2026-12-10, the money counts as the CLI says, and this only finds who else uses the key.
+ */
+export class KeyWatch {
+  readonly #counted: () => number
+  /** What the CLI had used before the run, from its first word about it. */
+  #before: number | null = null
+  #over = 0
+
+  /** `counted`: the tokens that went through the proxy with the key of the turn so far. */
+  constructor(counted: () => number) {
+    this.#counted = counted
+  }
+
+  /** What the CLI says the whole conversation has used, in tokens. `true`: something else uses the key. */
+  heard(conversation: number): boolean {
+    const counted = this.#counted()
+    this.#before ??= conversation - counted
+    const run = conversation - this.#before
+    const over = counted - run > Math.max(SLACK_TOKENS, run / 10)
+    this.#over = over ? this.#over + 1 : 0
+    return this.#over >= 2
+  }
+}
+
 /** How the key of a turn starts, so that the proxy knows it from a key of the user's own, which it does not touch. */
 const TOKEN_START = 'vecdo-turn-'
 

@@ -4,7 +4,7 @@ import { join } from 'node:path'
 import type { Change } from '@vecdo/protocol'
 import { expect, onTestFinished, test, vi } from 'vitest'
 import type { AgentAdapter } from '../src/adapter.ts'
-import { ClaudeAdapter } from '../src/adapters/claude.ts'
+import { ANTHROPIC_API, ClaudeAdapter } from '../src/adapters/claude.ts'
 import { echoAdapter } from '../src/adapters/echo.ts'
 import { startEngine } from '../src/engine.ts'
 import { addAccount, collect, connect, ended, memorySecrets, newChat, temporaryFolder } from './helpers.ts'
@@ -16,7 +16,7 @@ async function setup({ delayMs = 0, claude }: { delayMs?: number; claude?: Agent
   const secrets = memorySecrets()
   const adapters = {
     ...{ echo, codex: echo, antigravity: echo },
-    claude: claude ?? { ...echo, keyPattern: /^sk-ant-[\w-]+$/ },
+    claude: claude ?? { ...echo, keyPattern: /^sk-ant-[\w-]+$/, keyApi: ANTHROPIC_API },
   }
   const engine = await startEngine(join(folder, 'data'), adapters, { secrets })
   onTestFinished(() => engine.close())

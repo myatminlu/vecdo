@@ -3,6 +3,7 @@ import { join } from 'node:path'
 import { type AccountInfo, type AgentEvent, type ChatEvent, CONTINUE } from '@vecdo/protocol'
 import { expect, onTestFinished, test, vi } from 'vitest'
 import type { AgentAdapter } from '../src/adapter.ts'
+import { ANTHROPIC_API } from '../src/adapters/claude.ts'
 import { echoAdapter } from '../src/adapters/echo.ts'
 import { startEngine } from '../src/engine.ts'
 import { type Awake, resetOf } from '../src/going-on.ts'
@@ -30,6 +31,7 @@ async function setup({ folder = temporaryFolder(), plan = newPlan() } = {}) {
   const adapter: AgentAdapter = {
     ...echoAdapter(),
     keyPattern: /^sk-ant-[\w-]+$/,
+    keyApi: ANTHROPIC_API,
     async check(): Promise<AccountInfo> {
       const limits = [
         { period: 'session' as const, model: null, usedPercent: plan.used, resetsAt: plan.resetsAt, minutes: 300 },

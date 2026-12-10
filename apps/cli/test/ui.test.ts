@@ -8,7 +8,7 @@ import { EngineClient } from '@vecdo/client'
 import type { Family } from '@vecdo/protocol'
 import { expect, onTestFinished, test, vi } from 'vitest'
 import type { AgentAdapter } from '../../engine/src/adapter.ts'
-import { ClaudeAdapter } from '../../engine/src/adapters/claude.ts'
+import { ANTHROPIC_API, ClaudeAdapter } from '../../engine/src/adapters/claude.ts'
 import { echoAdapter } from '../../engine/src/adapters/echo.ts'
 import { startEngine } from '../../engine/src/engine.ts'
 import { notOnWindowsYet } from '../../engine/test/helpers.ts'
@@ -61,7 +61,7 @@ async function setup({
   const secrets = {
     save: async () => {},
     remove: async () => {},
-    command: () => 'echo key',
+    read: async () => 'sk-1',
     saveText: async () => {},
     readText: async () => null,
   }
@@ -465,6 +465,7 @@ test('an API key is shown with its budget and is never used without being chosen
   const claude: AgentAdapter = {
     ...echo,
     keyPattern: /^sk-/,
+    keyApi: ANTHROPIC_API,
     run: (input) => ({
       stop: () => {},
       events: (async function* () {
