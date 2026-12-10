@@ -248,17 +248,23 @@ function gitSettings(folder: string): string[] {
   const root = kind?.isDirectory() ? dotGit : isGit(folder) ? folder : null
   if (!root) return []
   const modules = join(root, 'modules')
+  // Those of the submodules that are there. An agent may still get one that is missing. A file of that name, or a folder
+  // that cannot be read, both of which an agent could make, must not keep the guard from being made: then the whole
+  // folder stays closed.
+  let submodules: string[] = []
+  let unread: string[] = []
+  try {
+    if (statSync(modules, { throwIfNoEntry: false })?.isDirectory()) submodules = readdirSync(modules)
+  } catch {
+    unread = [modules]
+  }
   return [
     join(root, 'config'),
     join(root, 'hooks'),
     join(root, 'worktrees/*/commondir'),
     join(root, 'worktrees/*/config.worktree'),
-    // Those of the submodules that are there. An agent may still get one that is missing. Only of a folder: a file of
-    // that name, which an agent could make, must not keep the guard from being made.
-    ...(statSync(modules, { throwIfNoEntry: false })?.isDirectory() ? readdirSync(modules) : []).flatMap((name) => [
-      join(modules, name, 'config'),
-      join(modules, name, 'hooks'),
-    ]),
+    ...unread,
+    ...submodules.flatMap((name) => [join(modules, name, 'config'), join(modules, name, 'hooks')]),
   ]
 }
 

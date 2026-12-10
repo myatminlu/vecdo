@@ -70,8 +70,8 @@ export class Attachments {
       const how = await copyAsAgent(this.#guard, 'file', path, copy, folder, SHOWN_BYTES)
       if (how !== 'copied') throw new RequestError(how === 'missing' ? 'not_found' : 'invalid', NOT_KEPT[how](path))
       // What was copied counts, and only a file itself: the file of the agent may have become another one meanwhile.
-      const kept = lstatSync(copy)
-      if (!kept.isFile()) throw new RequestError('invalid', NOT_KEPT.failed(path))
+      const kept = lstatSync(copy, { throwIfNoEntry: false })
+      if (!kept?.isFile()) throw new RequestError('invalid', NOT_KEPT.failed(path))
       if (kept.size > SHOWN_BYTES) throw new RequestError('invalid', NOT_KEPT.large(path))
       return { id, name, mediaType, size: kept.size, path: copy }
     } catch (error) {

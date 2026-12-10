@@ -18,7 +18,7 @@ import { homedir } from 'node:os'
 import { basename, dirname, extname, isAbsolute, join, posix, relative, resolve, sep } from 'node:path'
 import { inflateRawSync } from 'node:zlib'
 import { type FoundSkill, RequestError, type SkillOrigin, type SkillSource } from '@vecdo/protocol'
-import { copyAsAgent, copyFolder, readFileItself } from './as-agent.ts'
+import { copyAsAgent, copyFolder, notPlainFolder, readFileItself } from './as-agent.ts'
 import type { Guard } from './guard.ts'
 import { frontMatter } from './skills.ts'
 import type { Store } from './store.ts'
@@ -33,6 +33,8 @@ const MAX_FILES = 2_000
 /** How deep skills are looked for in a repository or folder, and how much of a SKILL.md is shown before it is added. */
 const MAX_DEPTH = 5
 const PREVIEW = 4_000
+/** As much of a SKILL.md as is read for its name, its description and its preview. */
+export const SKILL_BYTES = 64 * 1024
 const CLONE_TIMEOUT_MS = 120_000
 /** The version of the list of `npx skills` that Vecdo writes, and how its lock is taken, like `npx skills` does. */
 const LOCK_VERSION = 3
@@ -117,25 +119,66 @@ export class SkillInstaller {
    */
   async stage(id: string, folder: string): Promise<string> {
     const root = join(this.#staging, basename(id))
-    mkdirSync(root, { recursive: true, mode: 0o700 })
     const copy = join(root, 'skill')
+    const refused = (why: string, code: 'not_found' | 'invalid' = 'invalid') => {
+      this.unstage(id)
+      return new RequestError(code, why)
+    }
+    try {
+      // Folders of the engine's own, made now: one that something put there before, like a link, is not used.
+      mkdirSync(this.#staging, { recursive: true, mode: 0o700 })
+      if (!lstatSync(this.#staging).isDirectory()) throw new Error('The folder of the copies is a link')
+      mkdirSync(root, { mode: 0o700 })
+    } catch {
+      throw refused(`The skill in ${folder} could not be copied`)
+    }
     const how = await copyAsAgent(this.#guard, 'folder', folder, copy, root)
-    if (how === 'copied') return copy
-    this.unstage(id)
-    throw new RequestError(
-      how === 'missing' ? 'not_found' : 'invalid',
-      how === 'missing'
-        ? `There is no folder ${folder}`
-        : how === 'closed'
-          ? `The skill in ${folder} could not be copied: agents may not read all of it`
-          : `The skill in ${folder} could not be copied`,
-    )
+    if (how === 'missing') throw refused(`There is no folder ${folder}`, 'not_found')
+    if (how === 'closed') throw refused(`The skill in ${folder} could not be copied: agents may not read all of it`)
+    if (how !== 'copied') throw refused(`The skill in ${folder} could not be copied`)
+    const why = this.#notStaged(id)
+    if (why) throw refused(`The skill in ${folder} could not be copied: ${why}`)
+    return copy
+  }
+
+  /**
+   * Looks again at the copy that `stage` made, before it is read or added outside the guard, also after the answer of
+   * the user, which may take long: it has to be a folder itself where the engine made it, with nothing in it but
+   * folders and files. When the folder of the agent became a link while it was copied, the copy would be a link, and a
+   * link in the copy would lead to what the agent may not read.
+   */
+  checkStaged(id: string): void {
+    const why = this.#notStaged(id)
+    if (why) throw new RequestError('invalid', `The copy of the skill is not as it was made: ${why}`)
+  }
+
+  #notStaged(id: string): string | null {
+    const copy = join(this.#staging, basename(id), 'skill')
+    const why = notPlainFolder(copy, { files: MAX_FILES, bytes: MAX_UNPACKED })
+    if (why) return why
+    // Where the engine made it, by where it really is: no folder on the way to it is a link.
+    try {
+      const real = join(realpathSync(this.#staging), basename(id), 'skill')
+      return lstatSync(this.#staging).isDirectory() && realpathSync(copy) === real
+        ? null
+        : 'it is not where it was made'
+    } catch {
+      return 'it is not there'
+    }
   }
 
   /** Removes the copy that `stage` made, and what was looked at of it. */
   unstage(id: string): void {
     this.#looked.delete(id)
     rmSync(join(this.#staging, basename(id)), { recursive: true, force: true, maxRetries: 3 })
+  }
+
+  /**
+   * Removes what was copied, cloned or unpacked to be looked at before the engine last ended, like the copy of a skill
+   * whose question still waited: nothing of it is used again. A link in the place of the folder goes too.
+   */
+  forgetStaged(): void {
+    rmSync(this.#staging, { recursive: true, force: true, maxRetries: 3 })
   }
 
   /** Looks for skills in a repository, a folder or a file. The same `id` gives what was found before. */
@@ -157,7 +200,7 @@ export class SkillInstaller {
     const into = this.folderFor(projectId)
     const skills = [...looked.folders].map(([name, folder]) => {
       const path = join(looked.root, folder)
-      const text = readFileItself(join(path, 'SKILL.md'), { links: true }) ?? ''
+      const text = readFileItself(join(path, 'SKILL.md'), { links: true, most: SKILL_BYTES }) ?? ''
       return {
         ...{ name, description: frontMatter(text).description, folder, files: countFiles(path) },
         ...{
@@ -194,7 +237,12 @@ export class SkillInstaller {
         throw new RequestError('invalid', `There is a skill "${name}" already in ${shortHome(into)}`)
       }
       if (looked.kind === 'folder' && !copy) symlinkSync(source, target, 'dir')
-      else await copyFolder(source, target)
+      else
+        await copyFolder(source, target).catch((error: unknown) => {
+          // Half a skill would also stand in the way of the next try.
+          rmSync(target, { recursive: true, force: true })
+          throw error
+        })
       this.#store.noteSkillOrigin(target, { kind: looked.kind, from: looked.from, addedAt: Date.now() })
       if (looked.git && !projectId)
         await this.#note(installName(name), looked.git, folder, await treeHash(looked.root, folder))

@@ -160,6 +160,8 @@ export async function startEngine(
   }
   // Adding skills, as the owner chose on 2026-12-10: into the folder for every project, with the list of npx skills.
   const installer = new SkillInstaller({ user: userSkills, staging: join(dataDir, 'skill-staging'), store, guard })
+  // What was copied to be looked at before the engine last ended is not used again.
+  installer.forgetStaged()
   const skills = new Skills(userSkills, {
     ...{ linkDir: join(dataDir, 'skills'), off: () => store.getSettings().skillsOff },
     others: skillSources,

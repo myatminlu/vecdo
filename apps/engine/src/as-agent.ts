@@ -1,7 +1,7 @@
 import { execFile } from 'node:child_process'
-import { closeSync, constants, fstatSync, lstatSync, openSync, readFileSync } from 'node:fs'
+import { closeSync, constants, fstatSync, lstatSync, openSync, readdirSync, readSync } from 'node:fs'
 import { copyFile, cp, lstat, readFile, stat } from 'node:fs/promises'
-import { basename } from 'node:path'
+import { basename, join } from 'node:path'
 import { type Guard, NoGuard } from './guard.ts'
 
 // The engine runs outside the data guard, as the user. So when an agent names a path and the engine reads or copies it
@@ -27,25 +27,41 @@ export type Copied =
 /** With what the scripts below end, for each way but the first. */
 const ENDS = { 3: 'missing', 4: 'large', 5: 'closed' } as const
 
-/** How the scripts end when the system refuses or does not find something. */
+/**
+ * How the scripts end when something is not there, or when the guard refuses it: that is EPERM, while a file that the
+ * user cannot read either is EACCES, which is no secret of Vecdo and ends like any other failure.
+ */
 const ENDS_BY_ERROR =
-  "const ends = (error) => process.exit(error.code === 'ENOENT' || error.code === 'ENOTDIR' ? 3 : error.code === 'EPERM' || error.code === 'EACCES' ? 5 : 1);"
+  "const ends = (error) => process.exit(error.code === 'ENOENT' || error.code === 'ENOTDIR' ? 3 : error.code === 'EPERM' ? 5 : 1);"
 
 /**
  * What Node runs in the guard to copy a file, from its first argument to its second, when it is a file of at most as
- * many bytes as its third says. It looks at the file itself, so that the engine does not touch what an agent named.
+ * many bytes as its third says. It looks at the file itself, so that the engine does not touch what an agent named: it
+ * opens it once, and looks at and copies what it opened, never more than it may be, into a file that is not there yet.
  */
-const COPY_FILE = `const fs = require('node:fs'); const [from, to, most] = process.argv.slice(1); ${ENDS_BY_ERROR}
-let kind; try { kind = fs.statSync(from) } catch (error) { ends(error) }
+const COPY_FILE = `const fs = require('node:fs'); const [from, to] = process.argv.slice(1); const most = Number(process.argv[3]); ${ENDS_BY_ERROR}
+let file; try { file = fs.openSync(from, fs.constants.O_RDONLY | (fs.constants.O_NONBLOCK || 0)) } catch (error) { ends(error) }
+const kind = fs.fstatSync(file);
 if (!kind.isFile()) process.exit(3);
-if (kind.size > Number(most)) process.exit(4);
-try { fs.copyFileSync(from, to) } catch (error) { ends(error) }`
+if (kind.size > most) process.exit(4);
+try {
+  const copy = fs.openSync(to, 'wx', 0o600); const part = Buffer.allocUnsafe(1 << 20);
+  for (let all = 0, some = fs.readSync(file, part); some > 0; some = fs.readSync(file, part)) { all += some; if (all > most) process.exit(4); fs.writeSync(copy, part, 0, some) }
+} catch (error) { ends(error) }`
 
-/** The same for a folder, without its links and without `.git`, like `copyFolder` below. */
+/**
+ * The same for a folder, without its links and without `.git`, like `copyFolder` below. The copy is made as a folder
+ * first: when the folder of the agent becomes a link while it is copied, the copy would else become a link itself, which
+ * the engine would then follow outside the guard.
+ */
 const COPY_FOLDER = `const fs = require('node:fs'), path = require('node:path'); const [from, to] = process.argv.slice(1); ${ENDS_BY_ERROR}
 let kind; try { kind = fs.lstatSync(from) } catch (error) { ends(error) }
 if (!kind.isDirectory()) process.exit(3);
-try { fs.cpSync(from, to, { recursive: true, dereference: false, filter: (file) => path.basename(file) !== '.git' && !fs.lstatSync(file).isSymbolicLink() }) } catch (error) { ends(error) }`
+try {
+  fs.mkdirSync(to);
+  fs.cpSync(from, to, { recursive: true, dereference: false, filter: (file) => path.basename(file) !== '.git' && !fs.lstatSync(file).isSymbolicLink() });
+} catch (error) { ends(error) }
+if (!fs.lstatSync(to).isDirectory()) process.exit(1);`
 
 /** Ends well when its two files have the same bytes, with 6 when they do not, and like the copies when one is closed. */
 const SAME = `const fs = require('node:fs'); const [one, other] = process.argv.slice(1); ${ENDS_BY_ERROR}
@@ -107,7 +123,12 @@ function copiedIn([program = '', ...args]: string[], from: string): Promise<Copi
     execFile(program, args, { timeout: COPY_MS, windowsHide: true }, (error, _stdout, stderr) => {
       if (!error) return done('copied')
       const how = typeof error.code === 'number' ? ENDS[error.code as keyof typeof ENDS] : undefined
-      if (!how) console.error(`The copy of ${from} in the data guard failed`, stderr.trim() || error.message)
+      // What the guard or Node said, never the whole command with its long profile.
+      if (!how)
+        console.error(
+          `The copy of ${from} in the data guard failed`,
+          stderr.trim() || `(${error.code ?? error.signal ?? 'no word why'})`,
+        )
       done(how ?? 'failed')
     })
   })
@@ -153,11 +174,11 @@ export async function sameAsAgent(guard: Guard | null, one: string, other: strin
 
 /**
  * The text of a file that an agent wrote, or may have put something else in the place of, for the engine to read
- * outside the guard: only of a file itself. `null` for what a link leads to, like the login of another account, for a
- * pipe, which would hold the engine up for good, and for what is not there. With `links`, what a link leads to counts,
- * like in a folder of the user's own, where files are often links.
+ * outside the guard: only of a file itself, and at most `most` bytes of it. `null` for what a link leads to, like the
+ * login of another account, for a pipe, which would hold the engine up for good, and for what is not there. With
+ * `links`, what a link leads to counts, like in a folder of the user's own, where files are often links.
  */
-export function readFileItself(file: string, { links = false } = {}): string | null {
+export function readFileItself(file: string, { links = false, most = 1024 * 1024 } = {}): string | null {
   let opened: number | null = null
   try {
     const before = links ? null : lstatSync(file, { bigint: true })
@@ -169,10 +190,42 @@ export function readFileItself(file: string, { links = false } = {}): string | n
     if (!now.isFile()) return null
     // Windows cannot refuse to follow a link: what was opened has to be what was looked at before.
     if (before && (now.ino !== before.ino || now.dev !== before.dev)) return null
-    return readFileSync(opened, 'utf8')
+    const text = Buffer.allocUnsafe(Math.min(Number(now.size), most))
+    return text.subarray(0, readSync(opened, text, 0, text.length, 0)).toString('utf8')
   } catch {
     return null
   } finally {
     if (opened !== null) closeSync(opened)
+  }
+}
+
+/**
+ * Why a folder is not one that the engine reads and copies outside the guard, `null` when it is: a folder itself, with
+ * nothing in it but folders and files, not more of them than `most` says. A link in it, or in its place, would lead the
+ * engine to what an agent may not read, and a pipe would hold it up.
+ */
+export function notPlainFolder(folder: string, most: { files: number; bytes: number }): string | null {
+  let files = 0
+  let bytes = 0
+  const look = (path: string): string | null => {
+    const kind = lstatSync(path, { throwIfNoEntry: false })
+    if (!kind) return 'it is not there'
+    if (kind.isSymbolicLink()) return 'it has a link'
+    if (kind.isFile()) {
+      files++
+      bytes += kind.size
+      return files > most.files ? `it has more than ${most.files} files` : bytes > most.bytes ? 'it is too large' : null
+    }
+    if (!kind.isDirectory()) return 'it has something that is no file'
+    for (const name of readdirSync(path)) {
+      const why = look(join(path, name))
+      if (why) return why
+    }
+    return null
+  }
+  try {
+    return lstatSync(folder, { throwIfNoEntry: false })?.isDirectory() ? look(folder) : 'it is no folder'
+  } catch {
+    return 'it cannot be read'
   }
 }

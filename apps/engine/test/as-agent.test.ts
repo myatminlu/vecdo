@@ -1,8 +1,18 @@
 import { execFileSync } from 'node:child_process'
-import { existsSync, mkdirSync, readdirSync, readFileSync, symlinkSync, truncateSync, writeFileSync } from 'node:fs'
+import {
+  chmodSync,
+  existsSync,
+  mkdirSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  symlinkSync,
+  truncateSync,
+  writeFileSync,
+} from 'node:fs'
 import { join } from 'node:path'
 import { expect, test } from 'vitest'
-import { copyAsAgent, isElsewhere, readFileItself, sameAsAgent } from '../src/as-agent.ts'
+import { copyAsAgent, isElsewhere, notPlainFolder, readFileItself, sameAsAgent } from '../src/as-agent.ts'
 import { type Guard, hostGuard, keepPrivate, keepUnreadable, macGuard, NoGuard } from '../src/guard.ts'
 import { temporaryFolder } from './helpers.ts'
 
@@ -136,6 +146,62 @@ test('only a computer without a guard copies without one: a guard that fails for
   expect(await copyAsAgent(same, 'folder', join(work, 'skill'), join(into, 'g'), into)).toBe('copied')
 })
 
+test('a copy is only ever a new file or a new folder: what is already in its place is not written into', async () => {
+  const { work, into } = places()
+  const same: Guard = (command) => command
+  const victim = join(work, 'victim.txt')
+  writeFileSync(victim, 'of the user')
+  // A link in the place of the copy of a file, and a file there.
+  symlinkSync(victim, join(into, 'report.txt'))
+  expect(await copyAsAgent(same, 'file', join(work, 'report.txt'), join(into, 'report.txt'), into)).toBe('failed')
+  expect(readFileSync(victim, 'utf8')).toBe('of the user')
+  writeFileSync(join(into, 'there.txt'), 'already there')
+  expect(await copyAsAgent(same, 'file', join(work, 'report.txt'), join(into, 'there.txt'), into)).toBe('failed')
+  expect(readFileSync(join(into, 'there.txt'), 'utf8')).toBe('already there')
+  // The same for a folder: also a link to a folder there is not filled.
+  const elsewhere = join(work, 'elsewhere')
+  mkdirSync(elsewhere)
+  symlinkSync(elsewhere, join(into, 'skill'))
+  expect(await copyAsAgent(same, 'folder', join(work, 'skill'), join(into, 'skill'), into)).toBe('failed')
+  expect(readdirSync(elsewhere)).toEqual([])
+  // A file that the user cannot read either is no secret of Vecdo: it fails like anything else. Not for root, who can.
+  if (process.platform !== 'win32' && process.getuid?.() !== 0) {
+    chmodSync(join(work, 'report.txt'), 0o000)
+    expect(await copyAsAgent(same, 'file', join(work, 'report.txt'), join(into, 'unread.txt'), into)).toBe('failed')
+  }
+})
+
+onMac('a folder of submodules that cannot be read does not keep the guard from being made, and stays closed', () => {
+  const { work } = places()
+  mkdirSync(join(work, '.git', 'modules', 'lib'), { recursive: true })
+  chmodSync(join(work, '.git', 'modules'), 0o000)
+  try {
+    const profile = macGuard(['/usr/bin/true'], [work]).join(' ')
+    expect(profile).toContain(`${join(work, '.git', 'modules').replace(/^\/var\//, '/private/var/')}`)
+  } finally {
+    chmodSync(join(work, '.git', 'modules'), 0o700)
+  }
+})
+
+test('a folder is plain when it is a folder itself with only folders and files in it, and not more than it may hold', () => {
+  const { work } = places()
+  const folder = join(work, 'skill')
+  const most = { files: 10, bytes: 1_000 }
+  expect(notPlainFolder(folder, most)).toBeNull()
+  expect(notPlainFolder(folder, { files: 1, bytes: 1_000 })).toBe('it has more than 1 files')
+  expect(notPlainFolder(folder, { files: 10, bytes: 5 })).toBe('it is too large')
+  expect(notPlainFolder(join(work, 'report.txt'), most)).toBe('it is no folder')
+  expect(notPlainFolder(join(work, 'gone'), most)).toBe('it is no folder')
+  if (process.platform === 'win32') return
+  symlinkSync(folder, join(work, 'link'))
+  expect(notPlainFolder(join(work, 'link'), most)).toBe('it is no folder')
+  symlinkSync(join(work, 'report.txt'), join(folder, 'more', 'report.txt'))
+  expect(notPlainFolder(folder, most)).toBe('it has a link')
+  rmSync(join(folder, 'more', 'report.txt'))
+  execFileSync('mkfifo', [join(folder, 'more', 'pipe')])
+  expect(notPlainFolder(folder, most)).toBe('it has something that is no file')
+})
+
 onMac(
   'two files are compared in the data guard, so that the engine does not even compare what is closed to agents',
   async () => {
@@ -183,6 +249,9 @@ test('what an agent wrote is read as a file itself: never through a link, and ne
   expect(readFileItself(report)).toBe('made by the agent')
   expect(readFileItself(join(work, 'gone.txt'))).toBeNull()
   expect(readFileItself(join(work, 'skill'))).toBeNull()
+  // Only as much as is asked for, like the top of a long file.
+  expect(readFileItself(report, { most: 4 })).toBe('made')
+  expect(readFileItself(report, { most: 0 })).toBe('')
   if (process.platform === 'win32') return
   symlinkSync(report, join(work, 'link.txt'))
   expect(readFileItself(join(work, 'link.txt'))).toBeNull()
