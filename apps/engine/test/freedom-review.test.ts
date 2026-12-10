@@ -33,6 +33,9 @@ beforeEach(() => {
   // Nothing listens anywhere, unless a test says otherwise, and Docker is the one of this computer.
   probe.listener = () => []
   probe.answers = () => false
+  // Docker says that its containers here are of a database, unless a test says otherwise.
+  probe.containerImage = () => 'postgres:17'
+  probe.publishedImages = () => ['postgres:17']
   for (const name of [...variables, 'DOCKER_CONFIG']) saved[name] = process.env[name]
   for (const name of variables) delete process.env[name]
   process.env.DOCKER_CONFIG = temporaryFolder()

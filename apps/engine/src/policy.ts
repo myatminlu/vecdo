@@ -104,6 +104,13 @@ function shellAlias(folder: string, name: string): boolean {
   })
 }
 
+/** Programs that end without leaving something behind that listens on a port. */
+const ENDS = new Set(
+  `cd pushd popd echo printf cat sleep true false test [ pwd ls which command type set unset export source . grep egrep
+  rg head tail sort uniq wc sed awk tr cut date env mkdir touch cp mv rm ln chmod git psql mysql mariadb sqlite3 duckdb
+  redis-cli valkey-cli mongosh mongo pg_dump pg_restore dropdb createdb mysqladmin sqlcmd jq`.split(/\s+/),
+)
+
 /** Programs that run what a file of the project says, which a turn that may only look cannot follow. */
 const RUNS_FILE = new Set(['make', 'gmake', 'just', 'task', 'mage'])
 
@@ -239,10 +246,16 @@ export function concernsOf(
 function databaseConcerns(command: string, placed: { call: Call; at: Place }[], depth: number): Concern[] {
   const calls = placed.map(({ call }) => call)
   const concerns: Concern[] = []
+  // Something that the line starts in the background, like node fwd.js &, may listen by the time a client runs.
+  const background = /(^|[^&|>])&(?![&>])/.test(command.replace(/'[^']*'|"(?:[^"\\]|\\.)*"/g, "''"))
   const judged = placed.flatMap(({ call, at }, index) => {
     const client = clientIn(call)
     if (!client) return []
-    const place = { folder: at.folder, task: at.workspace }
+    // Or a program before it that Vecdo does not know to end without leaving something that listens.
+    const before =
+      background ||
+      placed.slice(0, index).some(({ call: earlier }) => !ENDS.has(nameOfProgram(runs(earlier.words).path, 'sh')))
+    const place = { folder: at.folder, task: at.workspace, before }
     // What its statements do besides SQL: a shell of the client, like \! of psql or .shell of sqlite3, counts like a
     // command of its own, also COPY … TO PROGRAM of a server here; connecting elsewhere, like \c, makes it unknown.
     const escapes = clientEscapes(client, calls, index, at.folder)
@@ -476,8 +489,31 @@ function concernsOfCall({ words, stdin, piped }: Call, at: Place, depth: number,
     return [{ ...secret('Read files with passwords or keys?'), rule: [program, ...args].join(' ') }]
   }
   const concern = RULES[program]?.(args, here) ?? (at.computer ? (COMPUTER_RULES[program]?.(args, here) ?? null) : null)
-  return concern ? [{ ...concern, rule: concern.rule ?? [program, ...args].join(' ') }] : []
+  const own = concern ? [{ ...concern, rule: concern.rule ?? [program, ...args].join(' ') }] : []
+  // A tool of a database that runs in a container, like docker exec api npx prisma migrate reset: its settings there
+  // are not those of the folder, so where its database is cannot be told, as the re-review of the freedom fixes asked.
+  if (['docker', 'podman', 'docker-compose', 'nerdctl'].includes(program)) {
+    const sub = args.findIndex((arg) => arg === 'exec' || arg === 'run')
+    const start = sub < 0 ? -1 : args.findIndex((arg, at) => at > sub && IN_CONTAINER.test(programOf(arg)))
+    if (start >= 0) {
+      const inside = concernsOf(
+        wordsShown(args.slice(start)),
+        at.workspace,
+        at.folder,
+        depth + 1,
+        at.computer,
+        'sh',
+        true,
+      )
+      return [...inside, ...own]
+    }
+  }
+  return own
 }
+
+/** Tools of databases and what starts them, as they run in a container. Not the clients, which are judged apart. */
+const IN_CONTAINER =
+  /^(npx|bunx|pnpm|yarn|bun|bundle|php|prisma|drizzle-kit|sequelize|sequelize-cli|rails|rake|knex|supabase|typeorm|alembic|flask|django-admin)$/
 
 /**
  * Programs that read every file in a folder, with the option that makes them do so: `true` when they always do. tar only

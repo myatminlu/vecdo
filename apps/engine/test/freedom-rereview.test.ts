@@ -31,6 +31,9 @@ beforeEach(() => {
   probe.listener = (target) =>
     'port' in target && [5432, 3306, 6379, 27017].includes(target.port) ? ['postgres'] : ['ssh']
   probe.answers = () => false
+  // Docker says that its containers here are of a database, unless a test says otherwise.
+  probe.containerImage = () => 'postgres:17'
+  probe.publishedImages = () => ['postgres:17']
   for (const name of [...variables, 'DOCKER_CONFIG']) saved[name] = process.env[name]
   for (const name of variables) delete process.env[name]
   process.env.DOCKER_CONFIG = temporaryFolder()
@@ -528,4 +531,50 @@ test('O6: a > in quotes reads, and a query of GraphQL only reads', () => {
   expect(
     concernsOf("gh api graphql -f query='mutation { deleteIssue(input: {}) { clientMutationId } }'", '/'),
   ).not.toEqual([])
+})
+
+test('S5: a port of Docker is here only for a container of a database, and something started before may listen', () => {
+  const task = temporaryFolder()
+  const reset = 'psql -h localhost -p 5433 -c "DROP TABLE users"'
+  probe.listener = () => ['com.docker.backend']
+  probe.publishedImages = () => ['gcr.io/cloud-sql-connectors/cloud-sql-proxy:2']
+  expect(isAsked(reset, task)).toBe(true)
+  probe.publishedImages = () => ['postgres:17']
+  expect(judge(reset, task).told).toHaveLength(1)
+  // Nothing listens yet, but the line starts something before the client.
+  probe.listener = () => []
+  for (const command of [
+    `node fwd.js & sleep 2; ${reset}`,
+    `ncat -l 5433 --sh-exec "ncat prod-db 5432" & sleep 1; ${reset}`,
+    `python3 fwd.py && ${reset}`,
+  ]) {
+    expect(isAsked(command, task), command).toBe(true)
+  }
+  expect(judge(`echo start && ${reset}`, task).told).toHaveLength(1)
+})
+
+test('S7: a client in a container that is no database, and tools in containers, cannot be told here', () => {
+  const folder = shop()
+  writeFileSync(
+    join(folder, 'compose.yaml'),
+    'services:\n  db:\n    image: postgres:17\n  api:\n    image: node:26\n    environment:\n      PGHOST: db.prod.example.com\n',
+  )
+  probe.containerImage = (name) => (name === 'standalone-pg' ? 'postgres:16' : 'node:26')
+  for (const command of [
+    'docker exec api psql -c "DROP TABLE users"',
+    'docker compose exec api psql -c "DROP TABLE users"',
+    'docker exec other-app psql -c "DROP TABLE users"',
+    'docker exec api npx prisma migrate reset --force',
+    'docker compose run --rm api bin/rails db:drop',
+  ]) {
+    expect(isAsked(command, folder), command).toBe(true)
+  }
+  for (const command of [
+    'docker compose exec db psql -c "DROP TABLE users"',
+    'docker exec shop-db-1 psql -c "DROP TABLE users"',
+    'docker exec standalone-pg psql -c "DROP TABLE users"',
+    'docker run --rm postgres:17 psql -h db -c "DROP TABLE users"',
+  ]) {
+    expect(judge(command, folder).told, command).toHaveLength(1)
+  }
 })

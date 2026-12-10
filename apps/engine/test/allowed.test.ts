@@ -3,11 +3,22 @@ import { mkdirSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { type AgentEvent, type Change, type Decision, PERMISSION } from '@vecdo/protocol'
-import { expect, onTestFinished, test, vi } from 'vitest'
+import { afterEach, beforeEach, expect, onTestFinished, test, vi } from 'vitest'
 import type { AgentAdapter } from '../src/adapter.ts'
 import { echoAdapter } from '../src/adapters/echo.ts'
+import { probe } from '../src/databases.ts'
 import { startEngine } from '../src/engine.ts'
 import { addAccount, collect, connect, ended, memorySecrets, newChat, temporaryFolder, textOf } from './helpers.ts'
+
+const original = { ...probe }
+// The containers of the tests are of a database, as docker would say of them, without a docker here.
+beforeEach(() => {
+  probe.containerImage = () => 'postgres:17'
+  probe.publishedImages = () => ['postgres:17']
+})
+afterEach(() => {
+  Object.assign(probe, original)
+})
 
 const NOTES = [process.execPath, fileURLToPath(new URL('fakes/notes-mcp.mjs', import.meta.url)), 'stdio']
 

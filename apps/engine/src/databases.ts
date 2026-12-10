@@ -69,7 +69,35 @@ export const probe = {
       return false
     }
   },
+  /** The images of the containers of the local Docker that publish a port, `null` when docker cannot tell. */
+  publishedImages(port: number): string[] | null {
+    return dockerSays(['ps', '--filter', `publish=${port}`, '--format', '{{.Image}}'])
+  },
+  /** The image of a container of the local Docker by its name, `null` when there is none or docker cannot tell. */
+  containerImage(name: string): string | null {
+    return dockerSays(['inspect', '--format', '{{.Config.Image}}', name])?.[0] ?? null
+  },
 }
+
+/** The lines that the docker of this computer prints, `null` when it cannot run. */
+function dockerSays(args: string[]): string[] | null {
+  try {
+    const out = execFileSync('docker', args, { encoding: 'utf8', timeout: 4_000, stdio: ['ignore', 'pipe', 'ignore'] })
+    return out
+      .split('\n')
+      .map((line) => line.trim())
+      .filter(Boolean)
+  } catch {
+    return null
+  }
+}
+
+/** The images of databases, whose data the project makes again with its migrations and seed. */
+export const DATABASE_IMAGES =
+  /(^|\/)(postgres|postgis|pgvector|timescaledb|mysql|mariadb|mongo|redis|valkey|clickhouse|cockroach|supabase\/postgres|mssql|azure-sql-edge)(:|@|$)/i
+
+/** The programs of the engines of containers, which publish the ports of their containers on this computer. */
+const ENGINES = /^(com\.docker\.backend|com\.docker\.vpnkit|vpnkit-bridge|docker-proxy|orbstack|OrbStack)/i
 
 const names = (out: string) =>
   out
@@ -98,20 +126,30 @@ const SOCKET_FOLDERS = [
 /** What listened, for a few seconds, so that a line of several clients asks lsof once. */
 const listened = new Map<string, { at: number; names: string[] | null; from: typeof probe.listener }>()
 
-function listenerWhere(target: { port: number } | { socket: string }): Where {
+function listenerWhere(target: { port: number } | { socket: string }, before = false): Where {
   if ('socket' in target && !existsSync(target.socket)) return 'here' // nothing to connect to
   const key = JSON.stringify(target)
-  const before = listened.get(key)
-  const fresh = before && before.from === probe.listener && Date.now() - before.at < 5_000
-  const listening = fresh ? before.names : probe.listener(target)
+  const kept = listened.get(key)
+  const fresh = kept && kept.from === probe.listener && Date.now() - kept.at < 5_000
+  const listening = fresh ? kept.names : probe.listener(target)
   if (!fresh) listened.set(key, { at: Date.now(), names: listening, from: probe.listener })
   if (listening === null) return 'unknown'
   if (listening.length === 0) {
+    if (before) return 'unknown'
     // Something of another user, which lsof cannot see, may still answer.
     if ('port' in target) return probe.answers(target.port) ? 'unknown' : 'here'
     return 'unknown'
   }
-  return listening.every((name) => SERVERS.test(name)) ? 'here' : 'unknown'
+  if (!listening.every((name) => SERVERS.test(name))) return 'unknown'
+  // A port that Docker publishes is here only for a container of a database, not for a proxy to the cloud in one, like
+  // cloud-sql-proxy or pgbouncer, as the re-review of the freedom fixes found.
+  if ('port' in target && listening.some((name) => ENGINES.test(name))) {
+    const images = probe.publishedImages(target.port)
+    return images !== null && images.length > 0 && images.every((image) => DATABASE_IMAGES.test(image))
+      ? 'here'
+      : 'unknown'
+  }
+  return 'here'
 }
 
 /** The names of this computer itself, and of its loopback. */
@@ -141,6 +179,72 @@ type Target =
 export interface Place {
   folder: string
   task: readonly string[]
+  /**
+   * The line starts something before the client, like node fwd.js &, which may listen on the port by the time the
+   * client runs: then that nothing listens now says nothing, as the re-review of the freedom fixes found.
+   */
+  before?: boolean
+  /** The container that the client runs in, see `Client`. */
+  container?: { of?: string; how?: 'compose' | 'exec' | 'run' }
+}
+
+/**
+ * Whether a container is one of a database: a service of compose in the folder with an image of a database, a
+ * container of such a service or with such an image, or one that runs such an image.
+ */
+function isDatabaseContainer(
+  { of = '', how }: { of?: string; how?: 'compose' | 'exec' | 'run' },
+  folder: string,
+): boolean {
+  if (of === '') return false
+  if (how === 'run') return DATABASE_IMAGES.test(of)
+  const services = composeImages(folder)
+  if (how === 'compose') return DATABASE_IMAGES.test(services.get(of) ?? '')
+  // A container by its name: of a service, like shop-db-1, or else what docker says of it.
+  for (const [service, image] of services) {
+    if (
+      of === service ||
+      new RegExp(`^[\\w.-]+[-_]${service.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}[-_]\\d+$`).test(of)
+    ) {
+      return DATABASE_IMAGES.test(image)
+    }
+  }
+  const image = probe.containerImage(of)
+  return image !== null && DATABASE_IMAGES.test(image)
+}
+
+/** The services of the project of compose in a folder with their images, also by their container_name. */
+function composeImages(folder: string): Map<string, string> {
+  const images = new Map<string, string>()
+  for (const file of ['compose.yaml', 'compose.yml', 'docker-compose.yaml', 'docker-compose.yml']) {
+    const text = readSmall(join(folder, file))
+    if (text === null) continue
+    let inServices = false
+    let indent = -1
+    let service = ''
+    for (const raw of text.split('\n')) {
+      const line = raw.replace(/\s+#.*$/, '')
+      const content = line.trim()
+      if (content === '' || content.startsWith('#')) continue
+      const depth = line.length - line.trimStart().length
+      if (depth === 0) {
+        inServices = /^services:\s*$/.test(content)
+        indent = -1
+        continue
+      }
+      if (!inServices) continue
+      if (indent === -1) indent = depth
+      if (depth === indent) {
+        service = /^([\w.-]+):\s*$/.exec(content)?.[1] ?? ''
+        continue
+      }
+      const image = /^image:\s*["']?([^"'\s]+)/.exec(content)?.[1]
+      if (image && service) images.set(service, image)
+      const named = /^container_name:\s*["']?([\w.-]+)/.exec(content)?.[1]
+      if (named && service) images.set(named, images.get(service) ?? '')
+    }
+  }
+  return images
 }
 
 /** Where one target is. `inContainer`: the client runs in a container of the local Docker. */
@@ -155,12 +259,15 @@ function targetWhere(target: Target, client: string, inContainer: boolean, place
     case 'file':
       return isTaskFile(target.path, place) ? 'here' : 'unknown'
     case 'default':
-      return inContainer ? 'here' : defaultWhere(client, target.port)
+      if (!inContainer) return defaultWhere(client, target.port, place.before)
+      // In a container of a database, its own server; in another one, like an api with PGHOST of production in its
+      // settings, where it goes cannot be told, as the re-review of the freedom fixes found.
+      return place.container && !isDatabaseContainer(place.container, place.folder) ? 'unknown' : 'here'
     case 'socket': {
       if (inContainer) return 'here'
       const folder = dirname(target.path)
       if (!SOCKET_FOLDERS.some((known) => folder === known || target.path === known)) return 'unknown'
-      return listenerWhere({ socket: target.path })
+      return listenerWhere({ socket: target.path }, place.before)
     }
     case 'tcp': {
       const host = target.host.toLowerCase()
@@ -173,7 +280,7 @@ function targetWhere(target: Target, client: string, inContainer: boolean, place
         if (composeNames(place.folder).has(host)) return 'here'
       }
       if (host === '' || isLoopback(host) || /^(host|gateway)\.(docker|containers)\.internal$/.test(host)) {
-        return port === null ? 'unknown' : listenerWhere({ port })
+        return port === null ? 'unknown' : listenerWhere({ port }, place.before)
       }
       return 'elsewhere'
     }
@@ -201,22 +308,22 @@ const DEFAULT_PORTS: Record<string, number> = {
  * Where a client goes without a host: the socket of PostgreSQL or MySQL, or the port of the others on localhost. On
  * Windows PostgreSQL and MySQL go to localhost too. Without a socket they connect to nothing.
  */
-function defaultWhere(client: string, given?: number): Where {
+function defaultWhere(client: string, given?: number, before = false): Where {
   const port = given ?? DEFAULT_PORTS[client]
   if (process.platform !== 'win32' && ['psql', 'pgcli', 'usql', 'dropdb', 'pg_restore'].includes(client)) {
     const sockets = ['/tmp', '/var/run/postgresql', '/run/postgresql'].map((folder) =>
       join(folder, `.s.PGSQL.${port ?? 5432}`),
     )
     const found = sockets.find((socket) => existsSync(socket))
-    return found ? listenerWhere({ socket: found }) : 'here'
+    return found ? listenerWhere({ socket: found }, before) : before ? 'unknown' : 'here'
   }
   if (process.platform !== 'win32' && ['mysql', 'mariadb', 'mycli', 'mysqladmin'].includes(client)) {
     const found = ['/tmp/mysql.sock', '/var/run/mysqld/mysqld.sock', '/run/mysqld/mysqld.sock'].find((socket) =>
       existsSync(socket),
     )
-    return found ? listenerWhere({ socket: found }) : 'here'
+    return found ? listenerWhere({ socket: found }, before) : before ? 'unknown' : 'here'
   }
-  return port === undefined ? 'unknown' : listenerWhere({ port })
+  return port === undefined ? 'unknown' : listenerWhere({ port }, before)
 }
 
 /** The names that the containers of the project of compose in a folder have for each other: services and their names. */
@@ -1020,8 +1127,11 @@ export interface Client {
   /** Its program, like psql. */
   name: string
   args: string[]
-  /** It runs in a container of a docker or podman whose engine is `engine`, with variables of its own when `env`. */
-  container: { engine: Where; env: boolean } | null
+  /**
+   * It runs in a container of a docker or podman whose engine is `engine`, with variables of its own when `env`. `of`:
+   * the service of compose, the container or the image it runs in, and `how` it is reached.
+   */
+  container: { engine: Where; env: boolean; of?: string; how?: 'compose' | 'exec' | 'run' } | null
   /** The variables that the call sets for it. */
   env: Record<string, string>
   /** Its options are not all its own, like a misspelt or unknown one: where it goes cannot be told. */
@@ -1048,7 +1158,8 @@ export function clientIn(call: Call): Client | null {
   const globals = dockerGlobals(words, start + 1)
   let i = globals.next
   let sub = words[i] ?? ''
-  if (program === 'docker-compose' || sub === 'compose') {
+  const isCompose = program === 'docker-compose' || sub === 'compose'
+  if (isCompose) {
     const compose = composeStart(words, sub === 'compose' ? i + 1 : i)
     sub = compose.sub
     i = compose.next - 1
@@ -1076,6 +1187,7 @@ export function clientIn(call: Call): Client | null {
     if (/^(--network|--net)$/.test(name) && (inline ?? words[i + 1]) === 'host') hostNetwork = true
     i += values.has(name) && inline === undefined ? 2 : 1
   }
+  const of = words[i] ?? ''
   i++ // the container, the service or the image
   const inner = programOf(words[i] ?? '')
   if (!DATABASE_CLIENTS.has(inner)) return null
@@ -1085,7 +1197,7 @@ export function clientIn(call: Call): Client | null {
     name: inner,
     args: words.slice(i + 1),
     // With the network of the computer, a container reaches what this computer does.
-    container: hostNetwork ? null : { engine, env: containerEnv },
+    container: hostNetwork ? null : { engine, env: containerEnv, of, how: isCompose ? 'compose' : sub },
     env,
   })
 }
@@ -1098,7 +1210,8 @@ export function clientWhere(client: Client, place: Place): Where {
   }
   if (client.unread) return 'unknown'
   const targets = clientTargets(client.name, client.args, client.container ? {} : client.env)
-  const wheres = targets.map((target) => targetWhere(target, client.name, client.container !== null, place))
+  const inside = client.container ? { ...place, container: client.container } : place
+  const wheres = targets.map((target) => targetWhere(target, client.name, client.container !== null, inside))
   if (wheres.every((where) => where === 'here')) return 'here'
   return wheres.includes('unknown') ? 'unknown' : 'elsewhere'
 }
