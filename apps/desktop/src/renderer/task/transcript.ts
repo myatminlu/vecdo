@@ -76,10 +76,10 @@ export type Block =
     }
   /** What the agent said. It grows while the agent writes. */
   /**
-   * What the agent said. It grows while the agent writes. `decideApart`: its status leaves what the user decides to the
-   * card of what is left to them, which shows it under the answer.
+   * What the agent said. It grows while the agent writes. `card`: the card under the answer that shows what its status
+   * leaves to the user, with whether that card is `open` or the Decider took them on, when the points go there.
    */
-  | { type: 'text'; key: string; text: string; decideApart?: boolean }
+  | { type: 'text'; key: string; text: string; card?: { id: string; apart: boolean } }
   /** Message / Activity: what the agent did between two things it said, with the checks and the review. */
   | { type: 'activity'; key: string; tools: ToolStep[]; checks: CheckStep[]; review: ReviewStep | null }
   /** A question or a permission that is answered, with the answer of the user or of the Decider. */
@@ -217,11 +217,12 @@ export function transcript(events: ChatEvent[]): Block[] {
         const ms = work.worked?.ms
         if (ms !== undefined) blocks.push({ type: 'worked', key, ms, ...(review ? { review } : {}) })
         // What the agent left to the user in its status: a card of its own under the answer, mostly optional.
-        const decide = said ? findStatus(said.text)?.status?.find(({ kind }) => kind === 'decide') : undefined
-        if (said && decide) {
-          said.decideApart = true
+        const id = `${chatId}:${seq}:agent`
+        const left = said ? agentCardOf(id, said.text) : null
+        if (said && left) {
+          said.card = { id, apart: true }
           blocks.push({
-            ...{ type: 'left', key: `${key}:agent`, id: `${chatId}:${seq}:agent`, left: agentLeft(decide), text: '' },
+            ...{ type: 'left', key: `${key}:agent`, id, left, text: '' },
             ...{ open: true, answered: null, source: 'agent' },
           })
         }
@@ -345,8 +346,30 @@ export function transcript(events: ChatEvent[]): Block[] {
     )
     if (decider) block.superseded = true
     if (reply?.type === 'user' && reply.byDecider) block.byDecider = true
+    // Its points stay out of the report while its card shows them, or the Decider's card took them on.
+    const report = blocks.slice(0, n).findLast((other) => other.type === 'text' && other.card?.id === block.id)
+    if (report?.type === 'text' && report.card) report.card = { id: block.id, apart: block.open || decider }
   }
   return blocks
+}
+
+/** The agent's points of each finished answer, once: the same object while the chat is drawn again and again. */
+const agentCards = new Map<string, { text: string; card: CardLeft | null }>()
+
+/**
+ * What the status at the end of a finished answer leaves to the user, as the things of its card, `null` for none. A
+ * finished answer does not change, so its card is made once, and the memo of the card holds while an agent writes; with
+ * other words under the same id, it is made again.
+ */
+function agentCardOf(id: string, text: string): CardLeft | null {
+  const known = agentCards.get(id)
+  if (known?.text === text) return known.card
+  const decide = findStatus(text)?.status?.find(({ kind }) => kind === 'decide')
+  const card = decide ? agentLeft(decide) : null
+  // The newest few hundred are enough for the chats that are open.
+  if (!known && agentCards.size >= 500) agentCards.delete(agentCards.keys().next().value ?? '')
+  agentCards.set(id, { text, card })
+  return card
 }
 
 /**

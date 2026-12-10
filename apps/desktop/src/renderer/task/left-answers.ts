@@ -54,3 +54,20 @@ const subscribe = (listener: () => void) => {
 
 /** What a card keeps, `null` before its first answer; drawn again when it changes. */
 export const useKept = (id: string): Kept | null => useSyncExternalStore(subscribe, () => kept[id] ?? null)
+
+/** What a card keeps now, also before it is drawn again, like for two clicks in the same moment. */
+export const keptOf = (id: string): Kept | null => kept[id] ?? null
+
+/** The cards whose answers are on their way now: one message at a time for each. */
+const sending = new Set<string>()
+
+/** Whether a card may send its answers now, which it then does until `sent` says it is done. */
+export function startSending(id: string): boolean {
+  if (sending.has(id)) return false
+  sending.add(id)
+  return true
+}
+
+export function sent(id: string): void {
+  sending.delete(id)
+}

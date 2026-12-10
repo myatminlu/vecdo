@@ -39,6 +39,7 @@ import { ChipWords, named } from './ChipWords.tsx'
 import styles from './Conversation.module.css'
 import type { FamilyLine } from './family.ts'
 import { LeftCard } from './LeftCard.tsx'
+import { useKept } from './left-answers.ts'
 import { Linked, Markdown, WebLink } from './Markdown.tsx'
 import { PagePreview } from './PagePreview.tsx'
 import type { Locator } from './paths.ts'
@@ -196,16 +197,19 @@ export function Conversation({
               )
             }
             case 'text':
-              return (
-                <Markdown
-                  key={block.key}
-                  text={block.text}
-                  onRun={onRun}
-                  onReply={onReply}
-                  links={links}
-                  decideApart={block.decideApart}
-                />
-              )
+              if (block.card)
+                return (
+                  <Report
+                    key={block.key}
+                    text={block.text}
+                    card={block.card.id}
+                    apart={block.card.apart}
+                    onRun={onRun}
+                    onReply={onReply}
+                    links={links}
+                  />
+                )
+              return <Markdown key={block.key} text={block.text} onRun={onRun} onReply={onReply} links={links} />
             case 'activity': {
               const line = activityLine(block, (id: string) => nameOf(id).name)
               const failed = block.tools.some((tool) => tool.ok === false) || block.checks.some((c) => c.ok === false)
@@ -694,6 +698,31 @@ function AnswersCard({ answers }: { answers: AnswerBlock[] }) {
  * of several lines, like what was remembered or what the Decider left to the user, shows its first line, and the rest
  * when it is opened.
  */
+/**
+ * An answer whose status leaves things to the user: its points show in the card under it while that card is open, the
+ * Decider took them on, or they were answered in it; else, like in older chats, they stay in the report, with Reply.
+ */
+function Report({
+  text,
+  card,
+  apart,
+  onRun,
+  onReply,
+  links,
+}: {
+  text: string
+  card: string
+  apart: boolean
+  onRun?: ((command: string) => void) | undefined
+  onReply?: ((point: string) => void) | undefined
+  links: ChatLinks | null
+}) {
+  const kept = useKept(card)
+  return (
+    <Markdown text={text} onRun={onRun} onReply={onReply} links={links} decideApart={apart || kept?.sent === true} />
+  )
+}
+
 function Note({ account = null, children }: { account?: Account | null; children: string }) {
   const [open, setOpen] = useState(false)
   const [first = '', ...rest] = children.split('\n')

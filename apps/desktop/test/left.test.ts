@@ -148,3 +148,17 @@ test('a skipped point counts as dealt with, is not sent, and the quiet line says
     `${AGENT_NEXT} Your answers go together, once all 2 are answered or skipped.`,
   )
 })
+
+test('13 things still make one short row: 12 dots around the one shown, and how many more', () => {
+  expect(dotsOf(1, 0)).toEqual({ start: 0, end: 1 })
+  expect(dotsOf(13, 0)).toEqual({ start: 0, end: 12 })
+  expect(dotsOf(13, 12)).toEqual({ start: 1, end: 13 })
+  expect(dotsOf(13, 6)).toEqual({ start: 1, end: 13 })
+})
+
+test('when every point is skipped, nothing is sent', () => {
+  const left = agentLeft({ kind: 'decide', title: 'x', items: ['a', 'b'] })
+  expect(answersMessage(left, [SKIPPED, SKIPPED])).toBe('')
+  expect(nextOpen([SKIPPED, SKIPPED], 2, 0)).toBeNull()
+  expect(answeredCount([SKIPPED, SKIPPED], 2)).toBe(0)
+})

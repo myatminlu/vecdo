@@ -58,3 +58,23 @@ test('the screen of vecdo shows all of what is left to the user, in lines added 
   expect(lines).toContain('  Next: The task waits for your reply in the chat, and the agent goes on with it.')
   expect(lines).toContain('  ! Left to you')
 })
+
+test('the screen of vecdo only adds lines at the end while what is left arrives', () => {
+  const screen = new Screen(() => 'Parrot')
+  const status = { decide: { title: 'Your decision', items: [{ text: 'Which runner?', options: ['Vitest', 'Jest'] }] } }
+  const flow: TurnEvent[] = [
+    { type: 'turn.started', accountId: 'a', model: 'm', text: 'Build it' },
+    { type: 'text.delta', text: `Done.\n\n\`\`\`vecdo-status\n${JSON.stringify(status)}\n\`\`\`` },
+    { type: 'turn.finished' },
+    ...notices,
+  ]
+  let before: string[] = []
+  for (const event of flow) {
+    screen.show({ event, at: 0 })
+    const now = screen.render(100).map((line) => line.replace(ANSI, '').trimEnd())
+    // What was there stays as it was; only lines after it are new.
+    expect(now.slice(0, before.length)).toEqual(before)
+    before = now
+  }
+  expect(before.join('\n')).toContain('Vitest · Jest')
+})

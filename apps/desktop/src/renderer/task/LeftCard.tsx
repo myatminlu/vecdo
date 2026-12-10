@@ -1,5 +1,5 @@
 import { LEFT_TITLE, OLD_LEFT } from '@vecdo/protocol'
-import { type KeyboardEvent, memo, type ReactNode, useRef, useState } from 'react'
+import { type KeyboardEvent, memo, type ReactNode, useEffect, useRef, useState } from 'react'
 import iconArrowUp from '../assets/icon-arrow-up.svg'
 import iconDecider from '../assets/icon-decider.svg'
 import iconDone from '../assets/icon-done-12.svg'
@@ -26,7 +26,7 @@ import {
   SKIPPED,
   skippedCount,
 } from './left.ts'
-import { keep, useKept } from './left-answers.ts'
+import { keep, keptOf, sent, startSending, useKept } from './left-answers.ts'
 import { Linked } from './Markdown.tsx'
 import { DecideMark } from './StatusCard.tsx'
 
@@ -161,28 +161,13 @@ function Things({
   const [problem, setProblem] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
   const card = useRef<HTMLElement>(null)
-  const item = items[at] ?? items[0]
-  if (!item) return null
 
-  if (!open || kept?.sent) {
-    const skipped = skippedCount(answers, count)
-    return (
-      <Quiet
-        left={left}
-        answers={answers}
-        words={quietWords(count, answeredCount(answers, count), decisionId ? answered : null, { skipped, byDecider })}
-        shown={shown}
-        onShow={() => setShown(!shown)}
-      />
-    )
-  }
-
-  const canAnswer = decisionId ? onAnswerQuestion !== undefined : onAnswers !== undefined
+  /** Sends the answers, once: one message at a time for the card, always with the same id, which the engine keeps once. */
   const send = async (all: Answers) => {
     // Everything skipped: nothing to send.
     if (!onAnswers || answeredCount(all, count) === 0) return keep(id, { answers: all, sent: true })
-    // The same id when it is sent again after a problem, so that the agent gets it once.
-    const message = kept?.message ?? crypto.randomUUID()
+    if (!startSending(id)) return
+    const message = keptOf(id)?.message ?? crypto.randomUUID()
     keep(id, { answers: all, message })
     setBusy(true)
     try {
@@ -192,9 +177,37 @@ function Things({
     } catch (error) {
       setProblem(messageOf(error))
     } finally {
+      sent(id)
       setBusy(false)
     }
   }
+  // Every thing has its answer, but they did not go, like when the app was closed while they went: they go now.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: once, when the card shows
+  useEffect(() => {
+    const now = keptOf(id)
+    if (open && !decisionId && now && !now.sent && nextOpen(now.answers, count, -1) === null) void send(now.answers)
+  }, [])
+
+  const item = items[at] ?? items[0]
+  if (!item) return null
+  // The agent's points that were not answered here stay in its report, like in older chats: no card for them.
+  if (optional && !open && !kept?.sent) return null
+  if (!open || kept?.sent) {
+    // Only what went to the agent counts as answered; what was only chosen here did not go.
+    const given: Answers = decisionId ? answers : kept?.sent ? answers : []
+    const skipped = skippedCount(given, count)
+    return (
+      <Quiet
+        left={left}
+        answers={given}
+        words={quietWords(count, answeredCount(given, count), decisionId ? answered : null, { skipped, byDecider })}
+        shown={shown}
+        onShow={() => setShown(!shown)}
+      />
+    )
+  }
+
+  const canAnswer = decisionId ? onAnswerQuestion !== undefined : onAnswers !== undefined
   const choose = (answer: string) => {
     setProblem(null)
     if (decisionId) {
@@ -204,7 +217,9 @@ function Things({
         .finally(() => setBusy(false))
       return
     }
-    const all = Array.from({ length: count }, (_, n) => (n === at ? answer : (answers[n] ?? null)))
+    // From the store, which a second click in the same moment already sees.
+    const before = keptOf(id)?.answers ?? []
+    const all = Array.from({ length: count }, (_, n) => (n === at ? answer : (before[n] ?? null)))
     keep(id, { answers: all })
     setChanging(null)
     const next = nextOpen(all, count, at)
@@ -224,11 +239,13 @@ function Things({
       event.preventDefault()
       const onDot = event.target instanceof HTMLElement && event.target.dataset.dot !== undefined
       move(event.key === 'ArrowLeft' ? -1 : 1)
-      if (onDot) {
-        requestAnimationFrame(() =>
-          card.current?.querySelector<HTMLElement>('[aria-current="step"]')?.focus({ focusVisible: true }),
-        )
-      }
+      requestAnimationFrame(() => {
+        const element = card.current
+        if (!element) return
+        if (onDot) element.querySelector<HTMLElement>('[aria-current="step"]')?.focus({ focusVisible: true })
+        // A button of the thing before is gone with it: the focus stays in the card.
+        else if (!element.contains(document.activeElement)) element.focus({ preventScroll: true })
+      })
     }
   }
   const answer = isOpen(answers, at) ? null : (answers[at] ?? null)

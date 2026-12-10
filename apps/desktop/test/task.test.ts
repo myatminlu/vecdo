@@ -609,7 +609,10 @@ test("the agent's own decisions show as a card under its answer, and give way to
   const cards = (blocks: Block[]) => blocks.flatMap((block) => (block.type === 'left' ? [block] : []))
   const alone = transcript(events(...turn()))
   // The answer keeps its report without the points, which the card shows, open and optional.
-  expect(alone.find((block) => block.type === 'text')).toMatchObject({ decideApart: true })
+  const id = cards(alone)[0]?.id
+  expect(alone.find((block) => block.type === 'text')).toMatchObject({ card: { id, apart: true } })
+  // Drawn again and again while an agent writes, the card is the same object, so that its memo holds.
+  expect(cards(transcript(events(...turn())))[0]?.left).toBe(cards(alone)[0]?.left)
   expect(
     cards(alone).map(({ source, open, superseded, left }) => [source, open, superseded, left?.items[0]?.url]),
   ).toEqual([['agent', true, undefined, 'https://github.com/someone/shop/pull/1']])
@@ -644,4 +647,19 @@ test("the agent's own decisions show as a card under its answer, and give way to
     events(...turn({ type: 'turn.started', accountId: work, model: 'm1', text: 'PR #1 — yes', byDecider: true })),
   )
   expect(cards(went).map(({ open, byDecider }) => [open, byDecider])).toEqual([[false, true]])
+  // Once the user wrote in the chat instead, the points go back to the report, as in older chats; the Decider's card
+  // that took them on keeps them.
+  const replied = transcript(
+    events(...turn({ type: 'turn.started', accountId: work, model: 'm1', text: 'Merge it later' })),
+  )
+  expect(replied.find((block) => block.type === 'text')).toMatchObject({ card: { apart: false } })
+  const taken = transcript(
+    events(
+      ...turn(
+        { type: 'notice', text: leftText(left), left },
+        { type: 'turn.started', accountId: work, model: 'm1', text: 'Merge it later' },
+      ),
+    ),
+  )
+  expect(taken.find((block) => block.type === 'text')).toMatchObject({ card: { apart: true } })
 })
