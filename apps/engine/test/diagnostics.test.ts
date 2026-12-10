@@ -178,8 +178,10 @@ test('what the user answered to a question about a password is hidden everywhere
     ...{ id: randomUUID(), chatId: chat.id, accountId, model: 'echo' },
     text: 'ask What is the password of the staging admin? | Ask me later',
   })
-  await vi.waitFor(async () => expect(await client.request('decision.list', { status: 'waiting' })).toHaveLength(1))
-  const [decision] = await client.request('decision.list', { status: 'waiting' })
+  // The turn starts and the echo agent asks: slow on the runners of Windows, like the end of a turn.
+  const waiting = () => client.request('decision.list', { status: 'waiting' })
+  await vi.waitFor(async () => expect(await waiting()).toHaveLength(1), { timeout: 20_000 })
+  const [decision] = await waiting()
   await client.request('decision.answer', { id: decision?.id ?? '', answer: 'Sunshine2026' })
   await ended(events)
   // The echo agent says the answer again.
