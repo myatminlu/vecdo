@@ -240,8 +240,9 @@ test('scripts are opened and read', () => {
   expect(concernOf('./go.sh', cwd)).toMatchObject({ category: 'deploy' })
   expect(concernOf('npm run build', cwd)).toBeNull()
   expect(concernOf('npm run missing', cwd)).toBeNull()
+  // A loop goes deeper than Vecdo reads: asked, never let through, as the re-review of cc88d93 asked.
   writeFileSync(join(cwd, 'package.json'), JSON.stringify({ scripts: { loop: 'npm run loop' } }))
-  expect(concernOf('npm run loop', cwd)).toBeNull()
+  expect(concernOf('npm run loop', cwd)).toMatchObject({ category: 'data' })
 })
 
 test('a command is judged in the folder it runs in', () => {

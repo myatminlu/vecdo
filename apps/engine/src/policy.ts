@@ -46,7 +46,7 @@ export interface Concern {
 }
 
 /** Scripts call scripts. Deeper than this is not followed. */
-const MAX_DEPTH = 4
+const MAX_DEPTH = 6
 
 /**
  * Looks for things that cannot be undone or leave this computer: pushing, publishing, deploying, deleting data or git
@@ -87,7 +87,18 @@ function nameOfProgram(path: string, dialect: Dialect): string {
 }
 
 /** Programs of languages that run code given in their words. */
-const INTERPRETERS = /^(python\d*(\.\d+)?|node|nodejs|deno|bun|ruby|perl|php|lua|tclsh|osascript|pwsh|powershell)$/
+const INTERPRETERS = /^(python\d*(\.\d+)?|node|nodejs|deno|bun|ruby|perl|php|lua|tclsh|osascript)$/
+
+/**
+ * Whether an option of a program of a language gives it code to run: -c, -e and their long names, -p of node and bun,
+ * which prints what code gives, and -r of php. Not -r of node and ruby, which loads a module like a file of the project.
+ * PowerShell is read itself, by `powerShellScript`, as the re-review of cc88d93 found pwsh -c refused and -Command not.
+ */
+function givesCode(program: string, arg: string): boolean {
+  if (/^-(c|e|x|-eval|-exec|-command)$|^--?(command|exec|eval)=/i.test(arg)) return true
+  if (program === 'php' && arg === '-r') return true
+  return /^(node|nodejs|bun)$/.test(program) && /^(-p|--print)(=|$)/.test(arg)
+}
 
 /** Settings of git that run a program of their own, like core.sshCommand, an alias with !, a pager or a helper. */
 const GIT_RUNS =
@@ -156,10 +167,7 @@ function reachesOtherComputers(command: string, cwd: string, depth = 0, dialect:
       return call.piped === true || inner(call.stdin)
     }
     // Programs of languages that run what they are given, like python3 -c or node -e: what that does cannot be read.
-    if (
-      INTERPRETERS.test(program) &&
-      rest.some((arg) => /^-(c|e|r|x|-eval|-exec|-command)$|^--?(command|exec|eval)=/i.test(arg))
-    ) {
+    if (INTERPRETERS.test(program) && rest.some((arg) => givesCode(program, arg))) {
       return true
     }
     // A program whose name is in a variable or made by a command, like $S or $(echo ssh).
@@ -199,12 +207,7 @@ function reachesOtherComputers(command: string, cwd: string, depth = 0, dialect:
       const { commands, server } = clientEscapes(client, calls, index, cwd)
       if ([...commands, ...server].some((text) => inner(text))) return true
     }
-    if (['npm', 'pnpm', 'yarn', 'bun'].includes(program)) {
-      const at: Place = { workspace: [cwd], folder: cwd, computer: false, dialect: 'sh' }
-      const { place, script, name, extra } = packageRun(program, rest, at)
-      if (script) return inner(extra.length > 0 ? `${script} ${wordsShown(extra)}` : script, 'sh', place.folder)
-      if (program !== 'npm' && name !== '' && !PACKAGE_COMMANDS.has(name)) return inner(wordsShown([name, ...extra]))
-    }
+    if (['npm', 'pnpm', 'yarn', 'bun'].includes(program)) return packageReaches(program, rest, cwd, depth)
     if (['ssh', 'scp', 'sftp', 'mosh', 'telnet', 'rsh', 'autossh'].includes(program)) return true
     if (program === 'rsync') return rest.some((word) => /^rsync:\/\/|^([\w.-]+@)?[\w.-]{2,}:/.test(word))
     if (program === 'kubectl' || program === 'oc') {
@@ -235,7 +238,9 @@ export function concernsOf(
   dialect: Dialect = 'sh',
   doubt = false,
 ): Concern[] {
-  if (depth > MAX_DEPTH) return []
+  // Deeper than Vecdo reads is asked, never let through, as the re-review of cc88d93 found.
+  if (depth > MAX_DEPTH)
+    return [{ ...data('Run this? Its scripts call more scripts than Vecdo reads.'), rule: command }]
   const calls = callsIn(command, dialect)
   const found: Concern[] = []
   const folders = typeof workspace === 'string' ? [workspace] : workspace
@@ -369,11 +374,12 @@ const WRAPPERS = new Set([
   'time',
   'stdbuf',
   'ionice',
-  'npx',
-  'bunx',
 ])
+/** Programs that are a runner of a package manager by another name. */
+const PACKAGE_RUNNERS: Record<string, string[]> = { npx: ['npm', 'exec'], bunx: ['bun', 'x'], pnpx: ['pnpm', 'dlx'] }
 const RUNNERS = new Set([
   'npm exec',
+  'npm x',
   'pnpm exec',
   'pnpm dlx',
   'yarn exec',
@@ -434,12 +440,21 @@ function runs(words: readonly string[]): {
         return { path: '', args: [], env, inner: after.length > 0 ? `${split} ${wordsShown(after)}` : split }
       }
       rest = start > 0 ? rest.slice(start) : rest.slice(1)
-      while (/^(-.*|\w+=.*|\d+[smh]?)$/.test(rest[0] ?? '') && ['npx', 'bunx'].includes(programOf(first))) {
-        // -p prisma and --package prisma name what to install, not what runs.
-        rest = rest.slice(/^(-p|--package)$/.test(rest[0] ?? '') ? 2 : 1)
-        fetched = true
-      }
-      if (['npx', 'bunx'].includes(programOf(first))) fetched = true
+    } else if (PACKAGE_RUNNERS[programOf(first)]) {
+      // npx is npm exec, bunx bun x and pnpx pnpm dlx: one way for all of them.
+      rest = [...(PACKAGE_RUNNERS[programOf(first)] ?? []), ...rest.slice(1)]
+    } else if (RUNNERS.has(`${first} ${second}`) && ['npm', 'pnpm', 'yarn', 'bun'].includes(programOf(first))) {
+      const own = rest.slice(2)
+      const dashes = own.indexOf('--')
+      // In packages of a workspace, like npm exec -w api -- prisma …: concernsOfPackage runs it in the folder of each.
+      const inPackages = (dashes >= 0 ? own.slice(0, dashes) : own).some((arg) =>
+        /^(-w|--workspace|--workspaces|-ws|-r|--recursive|-F|--filter|-C|--dir|--prefix)(=|$)/.test(arg),
+      )
+      if (inPackages) break
+      // The program with its words after the runner's own options, a -- and the version of its package, or the line
+      // of -c, as the re-review of cc88d93 asked, with the variables set for it.
+      const set = Object.entries(env).map(([name, value]) => `${name}=${value}`)
+      return { path: '', args: [], env, inner: execLine(own, set) }
     } else if (RUNNERS.has(`${first} ${second}`)) {
       rest = rest.slice(2)
       while (rest[0]?.startsWith('-')) rest = rest.slice(/^(-p|--package)$/.test(rest[0] ?? '') ? 2 : 1)
@@ -507,36 +522,48 @@ function concernsOfCall({ words, stdin, piped }: Call, at: Place, depth: number,
     return concernsOf(read(path, at.folder) ?? '', at.workspace, at.folder, depth + 1, at.computer)
   }
   if (['npm', 'pnpm', 'yarn', 'bun'].includes(program)) return concernsOfPackage(program, args, at, depth)
-  // turbo, nx and lerna run the scripts of the packages of a workspace, as the re-review of the freedom fixes found.
+  // turbo, nx and lerna run the scripts and targets of the projects of a workspace, as the re-reviews of the freedom
+  // fixes found, from any folder of it; lerna exec a program in each.
   const tasks = tasksOf(program, args)
   const ofTasks =
-    tasks?.names.flatMap((name) =>
-      workspaceScripts(at.folder, name, tasks.filters).flatMap(({ folder, script }) =>
-        concernsOf(script, at.workspace, folder, depth + 1, at.computer, 'sh', true),
-      ),
-    ) ?? []
+    tasks === null
+      ? []
+      : tasks.exec !== undefined
+        ? tasksIn(at.folder, [], tasks.filters, true).flatMap(({ folder, doubt }) =>
+            concernsOf(tasks.exec ?? '', at.workspace, folder, depth + 1, at.computer, 'sh', doubt || at.doubtful),
+          )
+        : tasksIn(at.folder, tasks.names, tasks.filters).flatMap(({ folder, line, doubt }) =>
+            concernsOf(line, at.workspace, folder, depth + 1, at.computer, 'sh', doubt || at.doubtful),
+          )
 
   const here = { ...at, env: withoutWrappers(words).env, piped: piped ?? false, stdin: stdin !== '' }
-  // A file with passwords or keys, named by any program that may show or copy it, as the review of #167 asked.
-  if (
+  // A file with passwords or keys, named by any program that may show or copy it, as the review of #167 asked; or all of
+  // a folder that holds such files, like grep -r … ~ or tar of the home folder. Besides what the program does itself,
+  // as the re-review of cc88d93 asked, so that a yes to the one is never a yes to the other.
+  // What a container runs names the paths of its own disk: by their names alone, like over ssh, as the re-review of
+  // cc88d93 found docker compose exec api sh -c 'cat ~/.npmrc' judged by the home folder of this computer.
+  const container = CONTAINER_PROGRAMS.has(program)
+  const secrets =
     !USES_KEYS.has(program) &&
     secretWords(program === 'git' ? withoutSshCommand(args) : args, at.folder, {
       program,
       unsure: at.unsure,
       dialect,
+      onDisk: !container,
     }).length > 0
-  ) {
-    return [{ ...secret('Read a password or key?'), rule: [program, ...args].join(' ') }]
-  }
-  // All of a folder that holds such files, like grep -r … ~ or tar of the home folder, reads them too.
-  if (readsAllOf(program, args, at.folder)) {
-    return [{ ...secret('Read files with passwords or keys?'), rule: [program, ...args].join(' ') }]
-  }
+      ? [{ ...secret('Read a password or key?'), rule: [program, ...args].join(' ') }]
+      : readsAllOf(program, args, at.folder)
+        ? [{ ...secret('Read files with passwords or keys?'), rule: [program, ...args].join(' ') }]
+        : []
   const concern = RULES[program]?.(args, here) ?? (at.computer ? (COMPUTER_RULES[program]?.(args, here) ?? null) : null)
-  const own = [...ofTasks, ...(concern ? [{ ...concern, rule: concern.rule ?? [program, ...args].join(' ') }] : [])]
+  const own = [
+    ...secrets,
+    ...ofTasks,
+    ...(concern ? [{ ...concern, rule: concern.rule ?? [program, ...args].join(' ') }] : []),
+  ]
   // A tool of a database that runs in a container, like docker exec api npx prisma migrate reset: its settings there
   // are not those of the folder, so where its database is cannot be told, as the re-review of the freedom fixes asked.
-  if (['docker', 'podman', 'docker-compose', 'nerdctl'].includes(program)) {
+  if (container && program !== 'kubectl' && program !== 'oc') {
     const sub = args.findIndex((arg) => arg === 'exec' || arg === 'run')
     const start = sub < 0 ? -1 : args.findIndex((arg, at) => at > sub && IN_CONTAINER.test(programOf(arg)))
     if (start >= 0) {
@@ -553,11 +580,21 @@ function concernsOfCall({ words, stdin, piped }: Call, at: Place, depth: number,
         call.stdin === '' &&
         call.piped !== true &&
         (call.inputs ?? []).length === 0
+      // Files with secrets in the container count by their names, never by the files of this computer.
+      const ofThisDisk = (concern: Concern) => concern.category !== 'secret' || !PATH_SECRETS.has(concern.title)
+      const reads = [args.slice(start), ...calls.map((call) => call.words)].some(
+        ([name = '', ...rest]) => secretWords(rest, '/', { program: programOf(name), onDisk: false }).length > 0,
+      )
+      const theirs =
+        reads && secrets.length === 0
+          ? [{ ...secret('Read a password or key?'), rule: [program, ...args].join(' ') }]
+          : []
       if (calls.length > 0 && calls.every(plain)) {
         const set = Object.entries(here.env).map(([name, value]) => `${name}=${value}`)
         const prefix = [...set, program, ...args.slice(0, start)]
         const line = calls.map((call) => wordsShown([...prefix, ...call.words])).join(' ; ')
-        return [...concernsOf(line, at.workspace, at.folder, depth + 1, at.computer, 'sh', at.doubtful), ...own]
+        const each = concernsOf(line, at.workspace, at.folder, depth + 1, at.computer, 'sh', at.doubtful)
+        return [...theirs, ...each.filter(ofThisDisk), ...own]
       }
       const inside = concernsOf(
         wordsShown(args.slice(start)),
@@ -568,11 +605,17 @@ function concernsOfCall({ words, stdin, piped }: Call, at: Place, depth: number,
         'sh',
         true,
       )
-      return [...inside, ...own]
+      return [...theirs, ...inside.filter(ofThisDisk), ...own]
     }
   }
   return own
 }
+
+/** Programs that run commands in containers, whose words name the paths of the containers' own disks. */
+const CONTAINER_PROGRAMS = new Set(['docker', 'podman', 'docker-compose', 'nerdctl', 'kubectl', 'oc'])
+
+/** The questions about files with secrets that their paths make. */
+const PATH_SECRETS = new Set(['Read a password or key?', 'Read files with passwords or keys?'])
 
 /** Tools of databases and what starts them, as they run in a container. Not the clients, which are judged apart. */
 const IN_CONTAINER =
@@ -626,46 +669,414 @@ function readsAllOf(program: string, args: readonly string[], folder: string): b
   return args.some((arg, at) => at !== pattern && !arg.startsWith('-') && holdsSecrets(arg, folder))
 }
 
-/** `npm run something`, where what counts is the command behind it. */
+/**
+ * `npm run something`, where what counts is the command behind it, and the like of every package manager: in each
+ * package that it works in, the script, the program of exec, or the command of the package manager itself.
+ */
 function concernsOfPackage(program: string, args: string[], at: Place, depth: number): Concern[] {
   if (args.includes('--dry-run') || args.includes('--help')) return []
-  const { place, words, name, script, extra, filtered, filters } = packageRun(program, args, at)
-  // A package of the workspace, like --filter api, works in a folder that is not known here: where its database is,
-  // cannot be told.
-  const doubt = filtered || place.doubtful === true
-  // Its own script, as the re-review of the freedom fixes asked: pnpm --filter api db:reset runs that of apps/api.
-  if (filtered) {
-    const scripts = workspaceScripts(place.folder, name, filters)
-    if (scripts.length > 0) {
-      return scripts.flatMap(({ folder, script: own }) =>
-        concernsOf(
-          extra.length > 0 ? `${own} ${wordsShown(extra)}` : own,
-          place.workspace,
-          folder,
-          depth + 1,
-          place.computer,
-          'sh',
-          true,
-        ),
-      )
-    }
+  if (depth > MAX_DEPTH) return [tooDeep(program, args)]
+  // The packages of a workspace that it works in, like --filter api, -r or yarn workspaces foreach: the same command
+  // in the folder of each, as the re-review of cc88d93 asked, without doubt where Vecdo found the package by its name
+  // or folder. A filter that chooses none that Vecdo finds works in any of them, in doubt.
+  const selection = selectionOf(program, args, at.folder)
+  if (selection) {
+    const { plain, folders, found } = selection
+    const each = found ? folders : folders.length > 0 ? folders : [at.folder]
+    // The same concern of each package once, like the publish of pnpm -r publish.
+    const all = each.flatMap((folder) =>
+      concernsOfPackage(program, plain, { ...at, folder, doubtful: at.doubtful === true || !found }, depth + 1),
+    )
+    return all.filter((concern, at) => all.findIndex((other) => sameConcern(other, concern)) === at)
+  }
+  const { place, words, name, script, extra, ran } = packageRun(program, args, at)
+  const judge = (line: string) =>
+    concernsOf(line, place.workspace, place.folder, depth + 1, place.computer, 'sh', place.doubtful === true)
+  // exec, x and dlx run a program, like pnpm exec prisma migrate reset --force or npx -c '…'.
+  if (EXEC_COMMANDS.has(name)) {
+    const line = execLine(extra)
+    return line === null ? [] : judge(line)
+  }
+  const own = registry(words, place) ?? byName([name], place)
+  const owns = own ? [{ ...own, rule: own.rule ?? [program, ...args].join(' ') }] : []
+  const withExtra = (line: string) => (extra.length > 0 ? `${line} ${wordsShown(extra)}` : line)
+  // A command of the package manager itself, like publish, whatever scripts its packages have, as the re-review of
+  // cc88d93 asked; and the script of its name, which it runs as a hook, like publish after publishing.
+  if (!ran && PACKAGE_COMMANDS.has(name) && !SCRIPT_COMMANDS.has(name)) {
+    return [...owns, ...(script ? judge(script) : [])]
   }
   // A script with what comes after its name, as the review of #167 asked, like pnpm db migrate reset --force.
-  if (script) {
-    const line = extra.length > 0 ? `${script} ${wordsShown(extra)}` : script
-    return concernsOf(line, place.workspace, place.folder, depth + 1, place.computer, 'sh', doubt)
-  }
+  if (script) return judge(withExtra(script))
   // Without a script of that name, pnpm, yarn and bun run the program of the project, like pnpm prisma migrate reset.
-  const binary =
-    program !== 'npm' && name !== '' && !PACKAGE_COMMANDS.has(name)
-      ? concernsOf(wordsShown([name, ...extra]), place.workspace, place.folder, depth + 1, place.computer, 'sh', doubt)
-      : []
-  const concern = registry(words, place) ?? byName([name], place)
-  return [...binary, ...(concern ? [{ ...concern, rule: concern.rule ?? [program, ...args].join(' ') }] : [])]
+  const binary = program !== 'npm' && !ran && name !== '' ? judge(wordsShown([name, ...extra])) : []
+  return [...binary, ...owns]
+}
+
+/**
+ * Whether what a command of a package manager runs reaches another computer, in each package that it works in: its
+ * script, what exec runs, or the program of the project, like npm exec -w api -- ssh prod.
+ */
+function packageReaches(program: string, args: string[], cwd: string, depth: number): boolean {
+  if (depth > MAX_DEPTH) return true
+  const selection = selectionOf(program, args, cwd)
+  if (selection) {
+    const { plain, folders } = selection
+    return (folders.length > 0 ? folders : [cwd]).some((folder) => packageReaches(program, plain, folder, depth + 1))
+  }
+  const at: Place = { workspace: [cwd], folder: cwd, computer: false, dialect: 'sh' }
+  const { place, script, name, extra, ran } = packageRun(program, args, at)
+  const inner = (line: string | null) =>
+    line !== null && line !== '' && reachesOtherComputers(line, place.folder, depth + 1)
+  if (EXEC_COMMANDS.has(name)) return inner(execLine(extra))
+  if (script) return inner(extra.length > 0 ? `${script} ${wordsShown(extra)}` : script)
+  return program !== 'npm' && !ran && name !== '' && !PACKAGE_COMMANDS.has(name) && inner(wordsShown([name, ...extra]))
+}
+
+/** Whether two concerns ask or tell the same. */
+function sameConcern(one: Concern, other: Concern): boolean {
+  return (
+    one.category === other.category &&
+    one.title === other.title &&
+    one.rule === other.rule &&
+    one.own === other.own &&
+    one.told === other.told
+  )
+}
+
+/** A command of a package manager whose scripts call scripts deeper than Vecdo reads: asked, never let through. */
+function tooDeep(program: string, args: string[]): Concern {
+  return { ...data('Run this? Its scripts call more scripts than Vecdo reads.'), rule: [program, ...args].join(' ') }
+}
+
+/** What exec, x and dlx of npm, pnpm, yarn and bun run, as `npx` and `bunx` do. */
+const EXEC_COMMANDS = new Set(['exec', 'x', 'dlx'])
+/** Commands of npm and pnpm that run the script of their name. */
+const SCRIPT_COMMANDS = new Set(['test', 't', 'tst', 'start', 'stop', 'restart'])
+
+/**
+ * The line that exec, x or dlx runs, after their own options: the program and its words, like prisma migrate reset of
+ * npm exec prisma@6 -- migrate reset, or the line of the shell of -c; with `set`, the variables set for it, before it.
+ * `null` when there is none.
+ */
+function execLine(words: string[], set: string[] = []): string | null {
+  const dashes = words.indexOf('--')
+  const own = dashes >= 0 ? words.slice(0, dashes) : words
+  const call = own.findIndex((word) => word === '-c' || word === '--call' || word.startsWith('--call='))
+  if (call >= 0) {
+    const line = own[call]?.startsWith('--call=') ? own[call].slice('--call='.length) : own[call + 1]
+    if (!line) return null
+    return set.length > 0 ? wordsShown([...set, 'sh', '-c', line]) : line
+  }
+  let start = -1
+  for (let i = 0; i < own.length; i++) {
+    const word = own[i] ?? ''
+    if (!word.startsWith('-')) {
+      start = i
+      break
+    }
+    // -p prisma and --package prisma name what to install, not what runs.
+    if (/^(-p|--package|-w|--workspace|-C|--dir|--prefix|-F|--filter)$/.test(word)) i++
+  }
+  // A -- right after the package is the runner's, like npm exec prisma@6 -- migrate; after more words it is the
+  // program's own, like npx dotenv -e .env -- prisma …; before the program it ends the runner's options.
+  const line =
+    start < 0
+      ? words.slice(dashes + 1)
+      : start === own.length - 1 && dashes >= 0
+        ? [own[start] ?? '', ...words.slice(dashes + 1)]
+        : words.slice(start)
+  if (dashes < 0 && start < 0) return null
+  if (line.length === 0) return null
+  // A package with its version runs its program, like prisma@6; one of a scope may be named by it, like @prisma/cli.
+  const [first = '', ...rest] = line
+  const bare = first.replace(/(?<=[^/@])@[^/]*$/, '')
+  const scoped = /^@([^/]+)\/(.+)$/.exec(bare)
+  const programs = scoped ? [scoped[2] ?? '', scoped[1] ?? ''] : [bare]
+  return programs.map((program) => wordsShown([...set, program, ...rest])).join(' ; ')
+}
+
+/**
+ * The packages of a workspace that a command of a package manager works in, and the command for each: `null` when it
+ * works in its own folder. `found`: whether Vecdo found each package by its name or folder.
+ */
+function selectionOf(
+  program: string,
+  args: string[],
+  folder: string,
+): { plain: string[]; folders: string[]; found: boolean } | null {
+  const filters: string[] = []
+  let every = false
+  let root = false
+  let base = folder
+  const plain: string[] = []
+  const named = (option: string) =>
+    program === 'npm' ? /^(-w|--workspace)$/.test(option) : /^(-F|--filter)$/.test(option)
+  const everyOne = program === 'pnpm' ? /^(-r|--recursive)$/ : /^(--workspaces|-ws)$/
+  let command = -1
+  // run and exec take the options of the package manager before what they run, like bun run --filter api db:reset.
+  let open = false
+  for (let i = 0; i < args.length; i++) {
+    const arg = args[i] ?? ''
+    // npm takes its workspaces after the name of the script too; the others only before it.
+    if (command >= 0 && program !== 'npm' && !open) {
+      plain.push(arg)
+      continue
+    }
+    if (arg === '--') {
+      plain.push(...args.slice(i))
+      break
+    }
+    const [option = '', value] = arg.split('=', 2)
+    if (named(option)) {
+      filters.push(value ?? args[++i] ?? '')
+      continue
+    }
+    if (everyOne.test(option)) {
+      every = true
+      continue
+    }
+    if (program === 'pnpm' && /^(-w|--workspace-root)$/.test(option)) {
+      root = true
+      continue
+    }
+    // -C apps/web of pnpm and the like: the workspace of that folder, which the chosen packages already are.
+    if (FOLDER_OPTIONS.includes(option)) {
+      base = resolve(base, value ?? args[++i] ?? '')
+      continue
+    }
+    plain.push(arg)
+    if (arg.startsWith('-')) {
+      if (value === undefined && PACKAGE_VALUES.includes(option)) plain.push(args[++i] ?? '')
+    } else if (command < 0) {
+      command = plain.length - 1
+      open = ['run', 'run-script', 'exec', 'x', 'dlx'].includes(arg)
+    } else open = false
+  }
+  // yarn workspace api db:reset, yarn workspaces foreach -A run db:reset and yarn workspaces run db:reset of yarn 1.
+  if (program === 'yarn') {
+    const [first, second] = plain.filter((arg) => !arg.startsWith('-'))
+    if (first === 'workspace' && second) {
+      const at = plain.indexOf(second)
+      filters.push(second)
+      plain.splice(0, at + 1)
+    } else if (first === 'workspaces' && (second === 'foreach' || second === 'run')) {
+      const rest = plain.slice(plain.indexOf(second) + 1)
+      let i = 0
+      for (; i < rest.length && rest[i]?.startsWith('-'); i++) {
+        const [option = '', value] = (rest[i] ?? '').split('=', 2)
+        if (/^(--include|--from)$/.test(option)) filters.push(value ?? rest[++i] ?? '')
+        else if (/^(--exclude|-j|--jobs|--since)$/.test(option) && value === undefined) i++
+      }
+      if (filters.length === 0) every = true
+      plain.splice(0, plain.length, ...rest.slice(i))
+    }
+  }
+  if (filters.length === 0 && !every && !root) return null
+  const top = workspaceRoot(base)
+  if (root && filters.length === 0 && !every) return { plain, folders: [top], found: true }
+  const packages = projectsOf(top)
+  const chosen =
+    every && filters.length === 0
+      ? packages
+      : packages.filter((one) => filters.some((filter) => matches(one, filter, top)))
+  if (chosen.length > 0) return { plain, folders: chosen.map((one) => one.folder), found: true }
+  // None found: any of them, so that none goes unseen.
+  return { plain, folders: packages.map((one) => one.folder), found: false }
+}
+
+/** Whether a filter of a package manager, turbo, nx or lerna chooses a package: by its name, without its scope, or folder. */
+function matches({ name, folder }: { name: string; folder: string }, filter: string, root: string): boolean {
+  const bare = filter
+    .replace(/^\{(.*)\}$/, '$1')
+    .replace(/\.\.\.$|^\.\.\.|\^\.\.\.$/g, '')
+    .replace(/^!/, '')
+  if (bare === '' || filter.startsWith('!')) return false
+  if (name === bare || name.replace(/^@[^/]+\//, '') === bare || resolve(root, bare) === folder) return true
+  if (!bare.includes('*')) return false
+  const pattern = bare
+    .split('*')
+    .map((part) => part.replace(/[.+?^${}()|[\]\\]/g, '\\$&'))
+    .join('.*')
+  return new RegExp(`^${pattern}$`).test(name)
+}
+
+/**
+ * The folder of the workspace that a folder belongs to, like the root of a monorepo for apps/api: the nearest one with
+ * pnpm-workspace.yaml, workspaces in package.json, nx.json, turbo.json or lerna.json.
+ */
+function workspaceRoot(folder: string): string {
+  let at = folder
+  for (let up = 0; up < 8; up++) {
+    if (
+      ['pnpm-workspace.yaml', 'nx.json', 'turbo.json', 'lerna.json'].some((file) => readSmall(join(at, file)) !== null)
+    )
+      return at
+    try {
+      if (JSON.parse(read('package.json', at) ?? '{}')?.workspaces) return at
+    } catch {
+      // Not valid right now.
+    }
+    const parent = dirname(at)
+    if (parent === at) break
+    at = parent
+  }
+  return folder
+}
+
+/** The projects of each workspace lately, for a few seconds, as the re-review of cc88d93 found the walk slow. */
+const projectsKept = new Map<string, { at: number; projects: { name: string; folder: string }[] }>()
+
+/**
+ * The packages of a workspace of npm, pnpm, yarn or bun in a folder, by their names and folders: from the list of
+ * pnpm-workspace.yaml or the workspaces of package.json, with * and ** of one or more levels; and the projects of nx,
+ * with a project.json.
+ */
+function projectsOf(root: string): { name: string; folder: string }[] {
+  const kept = projectsKept.get(root)
+  if (kept && Date.now() - kept.at < 5_000) return kept.projects
+  const globs: string[] = []
+  const pnpm = readSmall(join(root, 'pnpm-workspace.yaml')) ?? ''
+  for (const [, glob] of pnpm.matchAll(/^\s*-\s*["']?([^"'#\n]+?)["']?\s*$/gm)) if (glob) globs.push(glob)
+  try {
+    const manifest = JSON.parse(read('package.json', root) ?? '{}')
+    const listed = Array.isArray(manifest.workspaces) ? manifest.workspaces : manifest.workspaces?.packages
+    if (Array.isArray(listed)) globs.push(...listed.filter((glob: unknown): glob is string => typeof glob === 'string'))
+  } catch {
+    // Not valid right now.
+  }
+  const lerna = (() => {
+    try {
+      return JSON.parse(readSmall(join(root, 'lerna.json')) ?? '{}')?.packages
+    } catch {
+      return null
+    }
+  })()
+  if (Array.isArray(lerna)) globs.push(...lerna.filter((glob: unknown): glob is string => typeof glob === 'string'))
+  const nx = readSmall(join(root, 'nx.json')) !== null
+  // The projects of nx are wherever a project.json is, up to a few levels.
+  if (nx) globs.push('*', '*/*', '*/*/*')
+  const folders = new Set<string>()
+  const subfolders = (folder: string) => {
+    try {
+      return readdirSync(folder, { withFileTypes: true })
+        .filter(
+          (entry) =>
+            entry.isDirectory() &&
+            !['node_modules', 'dist', 'build'].includes(entry.name) &&
+            !entry.name.startsWith('.'),
+        )
+        .map((entry) => entry.name)
+    } catch {
+      return []
+    }
+  }
+  const walk = (folder: string, parts: string[], depth: number) => {
+    if (depth > 4 || folders.size > 2_000) return
+    const [part, ...more] = parts
+    if (part === undefined) {
+      folders.add(folder)
+      return
+    }
+    if (part === '*' || part === '**') {
+      for (const name of subfolders(folder)) {
+        walk(join(folder, name), more, depth + 1)
+        if (part === '**') walk(join(folder, name), parts, depth + 1)
+      }
+      if (part === '**') walk(folder, more, depth + 1)
+      return
+    }
+    walk(join(folder, part), more, depth + 1)
+  }
+  for (const glob of globs.filter((glob) => !glob.startsWith('!'))) walk(root, glob.replace(/^\.\//, '').split('/'), 0)
+  if (nx) folders.add(root)
+  const projects = [...folders].flatMap((folder) => {
+    let name: unknown
+    try {
+      name = JSON.parse(read('package.json', folder) ?? 'null')?.name
+    } catch {
+      // Not valid right now.
+    }
+    const project = readSmall(join(folder, 'project.json'))
+    if (project !== null) {
+      try {
+        name = JSON.parse(project)?.name ?? name ?? basename(folder)
+      } catch {
+        name ??= basename(folder)
+      }
+    }
+    return typeof name === 'string' ? [{ name, folder }] : []
+  })
+  if (projectsKept.size > 50) projectsKept.clear()
+  projectsKept.set(root, { at: Date.now(), projects })
+  return projects
+}
+
+/**
+ * The command lines of a task of a project, like db:reset of turbo, nx or lerna: its script in package.json, and a
+ * target of nx in project.json that runs commands or a script.
+ */
+function taskLines(folder: string, name: string): string[] {
+  const lines: string[] = []
+  const script = scriptOf(folder, name)
+  if (script) lines.push(script)
+  try {
+    const target = JSON.parse(readSmall(join(folder, 'project.json')) ?? '{}')?.targets?.[name]
+    const executor = String(target?.executor ?? '')
+    const options = target?.options ?? {}
+    if (/(^|:)run-commands$/.test(executor) || (executor === '' && (options.command || options.commands))) {
+      const commands = [options.command, ...(Array.isArray(options.commands) ? options.commands : [])]
+      for (const command of commands) {
+        const line = typeof command === 'string' ? command : command?.command
+        if (typeof line === 'string' && line !== '') lines.push(line)
+      }
+    } else if (/(^|:)run-script$/.test(executor) && typeof options.script === 'string') {
+      const own = scriptOf(folder, options.script)
+      if (own) lines.push(own)
+    }
+  } catch {
+    // Not valid right now.
+  }
+  return lines
+}
+
+/** The script of a name in the package.json of a folder. */
+function scriptOf(folder: string, name: string): string | null {
+  try {
+    const script = JSON.parse(read('package.json', folder) ?? '{}')?.scripts?.[name]
+    return typeof script === 'string' && script !== '' ? script : null
+  } catch {
+    return null
+  }
+}
+
+/**
+ * The task lines of `names` of the projects that filters choose, like turbo run db:reset --filter=api: each with its
+ * folder, and in doubt when no filter found its project, as then those of every project count, so that none goes
+ * unseen.
+ */
+function tasksIn(
+  folder: string,
+  names: string[],
+  filters: string[],
+  every = false,
+): { folder: string; line: string; doubt: boolean }[] {
+  const root = workspaceRoot(folder)
+  const projects = projectsOf(root)
+  const linesOf = (chosen: { folder: string }[], doubt: boolean) =>
+    chosen.flatMap(({ folder: own }) =>
+      every
+        ? [{ folder: own, line: '', doubt }]
+        : names.flatMap((name) => taskLines(own, name).map((line) => ({ folder: own, line, doubt }))),
+    )
+  const chosen =
+    filters.length > 0 ? projects.filter((one) => filters.some((filter) => matches(one, filter, root))) : projects
+  const found = linesOf(chosen, false)
+  if (found.length > 0 || filters.length === 0) return found
+  return linesOf(projects, true)
 }
 
 /** The scripts and the packages that turbo, nx or lerna run, like turbo run db:reset --filter=api. `null` for others. */
-function tasksOf(program: string, args: string[]): { names: string[]; filters: string[] } | null {
+function tasksOf(program: string, args: string[]): { names: string[]; filters: string[]; exec?: string } | null {
   if (!['turbo', 'nx', 'lerna'].includes(program)) return null
   const values = (...names: string[]) =>
     args.flatMap((arg, at) => {
@@ -677,6 +1088,10 @@ function tasksOf(program: string, args: string[]): { names: string[]; filters: s
   // take a value differs between versions, and a name too many finds no script, while one too few misses it.
   const plain = args.filter((arg) => !arg.startsWith('-') && arg !== 'run')
   if (program === 'turbo') return { names: plain, filters: values('--filter', '-F') }
+  if (program === 'lerna' && plain[0] === 'exec') {
+    const line = execLine(args.slice(args.indexOf('exec') + 1).filter((arg) => !/^--(scope|ignore)(=|$)/.test(arg)))
+    return line === null ? null : { names: [], filters: values('--scope'), exec: line }
+  }
   if (program === 'lerna') return args.includes('run') ? { names: plain, filters: values('--scope') } : null
   if (plain.includes('run-many') || plain.includes('affected')) {
     return { names: values('-t', '--target', '--targets'), filters: values('-p', '--projects') }
@@ -708,100 +1123,8 @@ const PACKAGE_VALUES = [
   '--changed-files-ignore-pattern',
 ]
 
-/**
- * The packages of a workspace of npm, pnpm, yarn or bun in a folder, by their names and folders: from the list of
- * pnpm-workspace.yaml or the workspaces of package.json, with * and ** of one or more levels.
- */
-function workspacePackages(root: string): { name: string; folder: string }[] {
-  const globs: string[] = []
-  const pnpm = readSmall(join(root, 'pnpm-workspace.yaml')) ?? ''
-  for (const [, glob] of pnpm.matchAll(/^\s*-\s*["']?([^"'#\n]+?)["']?\s*$/gm)) if (glob) globs.push(glob)
-  try {
-    const manifest = JSON.parse(read('package.json', root) ?? '{}')
-    const listed = Array.isArray(manifest.workspaces) ? manifest.workspaces : manifest.workspaces?.packages
-    if (Array.isArray(listed)) globs.push(...listed.filter((glob: unknown): glob is string => typeof glob === 'string'))
-  } catch {
-    // Not valid right now.
-  }
-  const folders = new Set<string>()
-  const walk = (folder: string, parts: string[], depth: number) => {
-    if (depth > 4) return
-    const [part, ...more] = parts
-    if (part === undefined) {
-      folders.add(folder)
-      return
-    }
-    if (part === '*' || part === '**') {
-      let names: string[] = []
-      try {
-        names = readdirSync(folder, { withFileTypes: true })
-          .filter((entry) => entry.isDirectory() && entry.name !== 'node_modules' && !entry.name.startsWith('.'))
-          .map((entry) => entry.name)
-      } catch {
-        return
-      }
-      for (const name of names) {
-        walk(join(folder, name), more, depth + 1)
-        if (part === '**') walk(join(folder, name), parts, depth + 1)
-      }
-      if (part === '**') walk(folder, more, depth + 1)
-      return
-    }
-    walk(join(folder, part), more, depth + 1)
-  }
-  for (const glob of globs.filter((glob) => !glob.startsWith('!'))) walk(root, glob.replace(/^\.\//, '').split('/'), 0)
-  return [...folders].flatMap((folder) => {
-    try {
-      const name = JSON.parse(read('package.json', folder) ?? 'null')?.name
-      return typeof name === 'string' ? [{ name, folder }] : []
-    } catch {
-      return []
-    }
-  })
-}
-
-/**
- * The scripts of `name` of the packages that filters choose, like --filter api or a folder ./apps/api: by the name of
- * the package, its name without its scope, or its folder. Without a package that has it, those of every package that
- * has a script of that name, so that none goes unseen.
- */
-function workspaceScripts(root: string, name: string, filters: string[]): { folder: string; script: string }[] {
-  const packages = workspacePackages(root)
-  const scriptOf = (folder: string) => {
-    try {
-      const script = JSON.parse(read('package.json', folder) ?? '{}')?.scripts?.[name]
-      return typeof script === 'string' && script !== '' ? script : null
-    } catch {
-      return null
-    }
-  }
-  const chosen = packages.filter(({ name: packageName, folder }) =>
-    filters.some((filter) => {
-      const bare = filter.replace(/^\{(.*)\}$/, '$1').replace(/\.\.\.$|^\.\.\./g, '')
-      return (
-        packageName === bare ||
-        packageName.replace(/^@[^/]+\//, '') === bare ||
-        resolve(root, bare) === folder ||
-        (bare.includes('*') &&
-          new RegExp(
-            `^${bare
-              .split('*')
-              .map((part) => part.replace(/[.+?^${}()|[\]\\]/g, '\\$&'))
-              .join('.*')}$`,
-          ).test(packageName))
-      )
-    }),
-  )
-  const found = chosen.flatMap(({ folder }) => {
-    const script = scriptOf(folder)
-    return script ? [{ folder, script }] : []
-  })
-  if (found.length > 0) return found
-  return packages.flatMap(({ folder }) => {
-    const script = scriptOf(folder)
-    return script ? [{ folder, script }] : []
-  })
-}
+/** The options of npm, pnpm, yarn and bun that make them work in another folder. */
+const FOLDER_OPTIONS = ['-C', '--dir', '--prefix', '--cwd']
 
 /** The commands of npm, pnpm, yarn and bun themselves, which are no program of the project. */
 const PACKAGE_COMMANDS = new Set(
@@ -809,7 +1132,7 @@ const PACKAGE_COMMANDS = new Set(
   exec dlx x create init test t start stop restart build audit config get set store cache info view version patch
   patch-commit rebuild prune dedupe deploy env workspace workspaces import fetch licenses doctor setup server root bin
   help login logout whoami owner team access token star stars search unpublish deprecate dist-tag ci clean-install
-  install-test it explain query sbom completion pm`.split(/\s+/),
+  install-test it explain query sbom completion pm npm`.split(/\s+/),
 )
 
 /** What `npm run something` and the like run: the folder, the words, the name and the script of package.json. */
@@ -825,8 +1148,9 @@ function packageRun(
   extra: string[]
   filtered: boolean
   filters: string[]
+  ran: boolean
 } {
-  const folders = ['-C', '--dir', '--prefix', '--cwd']
+  const folders = FOLDER_OPTIONS
   const packages = ['-F', '--filter', '--workspace', ...(program === 'npm' ? ['-w'] : [])]
   let place = at
   let filtered = false
@@ -889,6 +1213,7 @@ function packageRun(
     extra,
     filtered,
     filters,
+    ran: words[0] === 'run' || words[0] === 'run-script',
   }
 }
 
@@ -1209,7 +1534,13 @@ function pushTargets(args: string[], current: string | null): string[] | null {
   return targets.every((target): target is string => target !== null && !target.startsWith('refs/')) ? targets : null
 }
 
-const registry = when([/^(npm )?(publish|unpublish|deprecate)\b/, publish('Publish a package?')])
+const registry = when(
+  [/^(npm )?(publish|unpublish|deprecate)\b/, publish('Publish a package?')],
+  [
+    /^(npm )?((dist-)?tag (add|rm|remove|set)|owner (add|rm)|access|token (create|revoke)|team (add|rm|create|destroy))\b/,
+    publish('Change a package or its owners on the registry?'),
+  ],
+)
 /** For tasks that are defined where this does not look. */
 const byName = when([
   /(^|[\s:#])((deploy|publish|release)(:\S*)?|deploy[-_]\S*)(\s|$)/,

@@ -962,20 +962,35 @@ function clientTargets(client: string, args: readonly string[], env: Record<stri
 /** The options of the programs that wrap another one which take a value, like sudo -u postgres. */
 const WRAPPER_VALUES: Record<string, Set<string>> = {
   sudo: new Set([
-    ...['-u', '-g', '-C', '-D', '-h', '-p', '-r', '-t', '-T', '-U', '-R', '--user', '--group', '--close-from'],
-    ...['--chdir', '--host', '--prompt', '--role', '--type', '--other-user', '--command-timeout', '--chroot'],
+    ...['-u', '-g', '-C', '-D', '-h', '-p', '-r', '-t', '-T', '-U', '-R', '-a', '-c', '--user', '--group'],
+    ...['--close-from', '--chdir', '--host', '--prompt', '--role', '--type', '--other-user', '--command-timeout'],
+    ...['--chroot', '--auth-type', '--login-class'],
   ]),
-  env: new Set(['-u', '-C', '--unset', '--chdir']),
+  // -P, -L and -U are of the env of macOS and BSD, -a and --argv0 of the newer GNU env.
+  env: new Set(['-u', '-C', '-P', '-L', '-U', '-a', '--unset', '--chdir', '--argv0']),
+  exec: new Set(['-a']),
   nice: new Set(['-n', '--adjustment']),
   timeout: new Set(['-s', '-k', '--signal', '--kill-after']),
-  ionice: new Set(['-c', '-n', '-p']),
-  stdbuf: new Set(['-i', '-o', '-e']),
+  ionice: new Set(['-c', '-n', '-p', '-P', '-u', '--class', '--classdata', '--pid', '--pgid', '--uid']),
+  stdbuf: new Set(['-i', '-o', '-e', '--input', '--output', '--error']),
   xargs: new Set([
     ...['-n', '-I', '-L', '-P', '-s', '-d', '-E', '-a', '--max-args', '--max-lines', '--max-procs', '--max-chars'],
-    ...['--delimiter', '--eof', '--arg-file'],
+    ...['--delimiter', '--eof', '--arg-file', '--process-slot-var'],
   ]),
   caffeinate: new Set(['-t', '-w']),
   time: new Set(['-f', '-o', '--format', '--output']),
+}
+
+/**
+ * The long option that takes a value which a word names, whole or by its start, as GNU programs take an option by the
+ * start of its name, like env --s for --split-string. A start that names more options than one makes the program
+ * fail and run nothing, so taking it as one that takes a value is never less careful.
+ */
+function longValued(word: string, valued: Iterable<string>): string | undefined {
+  const name = /^--[^=]+/.exec(word)?.[0]
+  if (name === undefined) return undefined
+  const long = [...valued].filter((option) => option.startsWith('--'))
+  return long.find((option) => option === name) ?? long.find((option) => option.startsWith(name))
 }
 
 /** Programs that run the next words, like sudo or timeout 60. */
@@ -1030,12 +1045,11 @@ export function withoutWrappers(words: readonly string[]): {
         cluster === null
           ? -1
           : [...cluster].findIndex((letter) => valued.has(`-${letter}`) || (program === 'env' && letter === 'S'))
-      if (program === 'env' && (next === '-S' || next === '--split-string')) {
-        split = words[i + 1] ?? ''
-        i += 2
-      } else if (program === 'env' && next.startsWith('--split-string=')) {
-        split = next.slice('--split-string='.length)
-        i++
+      const long = longValued(next, program === 'env' ? [...valued, '--split-string'] : valued)
+      if (long !== undefined) {
+        const equals = next.indexOf('=')
+        if (long === '--split-string') split = equals >= 0 ? next.slice(equals + 1) : (words[i + 1] ?? '')
+        i += equals >= 0 ? 1 : 2
       } else if (cluster !== null && at >= 0) {
         const rest = cluster.slice(at + 1)
         if (program === 'env' && cluster[at] === 'S') split = rest !== '' ? rest : (words[i + 1] ?? '')
