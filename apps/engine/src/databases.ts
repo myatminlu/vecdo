@@ -108,7 +108,12 @@ function listenerWhere(target: { port: number } | { socket: string }): Where {
 
 /** The names of this computer itself, and of its loopback. */
 function isLoopback(host: string): boolean {
-  const bare = host.toLowerCase().replace(/^\[(.*)\]$/, '$1')
+  // An address of IPv4 written as one of IPv6, like ::ffff:10.0.0.5, is that address of IPv4.
+  const bare = host
+    .toLowerCase()
+    .replace(/^\[(.*)\]$/, '$1')
+    .replace(/^(0{0,4}:){0,5}:?ffff:(?=\d+\.\d+\.\d+\.\d+$)/, '')
+  if (/^(0{0,4}:){7}0{0,3}1$/.test(bare)) return true
   if (/^(localhost|0\.0\.0\.0|::1?|127(\.\d{1,3}){3})$/.test(bare) || bare.endsWith('.localhost')) return true
   const self = hostname().toLowerCase()
   return bare === self || bare === self.replace(/\.local$/, '') || bare === `${self}.local`
@@ -291,8 +296,160 @@ export function allOptions(args: readonly string[], short: string[], long: strin
 }
 
 /** The options of each client that take a value, so that the value, like the SQL of -c, is never taken for more. */
+/** The options of a client: its short letters as getopt writes them, `x:` with a value and `x::` with one stuck to it, and
+ * its long names, `true` with a value, `false` without, and 'optional' with one after =. */
+interface OptionTable {
+  short: string
+  long: Record<string, boolean | 'optional'>
+}
+
+const PSQL: OptionTable = {
+  short: 'aAbc:d:eEf:F:h:HlL:no:p:P:qR:sStT:U:v:VwWxXz?01',
+  long: {
+    ...{
+      'echo-all': false,
+      'no-align': false,
+      command: true,
+      dbname: true,
+      'echo-errors': false,
+      'echo-queries': false,
+    },
+    ...{ 'echo-hidden': false, file: true, 'field-separator': true, 'field-separator-zero': false, host: true },
+    ...{ html: false, list: false, 'log-file': true, 'no-readline': false, output: true, port: true, pset: true },
+    ...{ quiet: false, 'record-separator': true, 'record-separator-zero': false, 'single-step': false },
+    ...{ 'single-line': false, 'tuples-only': false, 'table-attr': true, username: true, set: true, variable: true },
+    ...{ version: false, 'no-password': false, password: false, expanded: false, 'no-psqlrc': false },
+    ...{ 'single-transaction': false, help: 'optional', csv: false },
+  },
+}
+
+const DROPDB: OptionTable = {
+  short: 'eh:ifp:U:wWV?',
+  long: {
+    ...{ echo: false, host: true, 'if-exists': false, interactive: false, force: false, port: true, username: true },
+    ...{ 'no-password': false, password: false, 'maintenance-db': true, help: false, version: false },
+  },
+}
+
+const PG_RESTORE: OptionTable = {
+  short: 'acCd:ef:F:h:I:j:lL:n:N:Op:P:RsS:t:T:U:vwWx1V?',
+  long: {
+    ...{
+      clean: false,
+      create: false,
+      'data-only': false,
+      dbname: true,
+      'exit-on-error': false,
+      file: true,
+      format: true,
+    },
+    ...{ host: true, index: true, jobs: true, list: false, 'use-list': true, schema: true, 'exclude-schema': true },
+    ...{ 'no-owner': false, port: true, function: true, 'schema-only': false, superuser: true, table: true },
+    ...{ trigger: true, username: true, verbose: false, version: false, 'no-password': false, password: false },
+    ...{ 'no-privileges': false, 'no-acl': false, 'single-transaction': false, 'disable-triggers': false },
+    ...{ 'enable-row-security': false, 'if-exists': false, 'no-comments': false, 'no-data-for-failed-tables': false },
+    ...{ 'no-publications': false, 'no-security-labels': false, 'no-subscriptions': false, section: true },
+    ...{ 'no-table-access-method': false, 'no-tablespaces': false, 'strict-names': false, role: true, help: false },
+    ...{ 'use-set-session-authorization': false, filter: true, 'transaction-size': true },
+  },
+}
+
+const MYSQL: OptionTable = {
+  short: 'ABCD:e:EfFh:HinNo:p::P:qrsS:tTu:vVwWX?',
+  long: {
+    ...{ host: true, port: true, user: true, password: 'optional', database: true, execute: true, socket: true },
+    ...{ protocol: true, 'login-path': true, 'defaults-file': true, 'defaults-extra-file': true, 'no-defaults': false },
+    ...{
+      'defaults-group-suffix': true,
+      batch: false,
+      silent: false,
+      'skip-column-names': false,
+      'column-names': false,
+    },
+    ...{ raw: false, table: false, vertical: false, force: false, verbose: false, xml: false, html: false },
+    ...{ unbuffered: false, compress: false, 'ssl-mode': true, 'ssl-ca': true, 'ssl-cert': true, 'ssl-key': true },
+    ...{ 'init-command': true, 'connect-timeout': true, 'default-character-set': true, 'max-allowed-packet': true },
+    ...{ 'local-infile': 'optional', comments: false, 'skip-comments': false, 'binary-mode': false, pager: 'optional' },
+    ...{ 'no-pager': false, tee: true, 'no-tee': false, 'auto-rehash': false, 'skip-auto-rehash': false, quick: false },
+    ...{ 'safe-updates': false, 'show-warnings': false, 'line-numbers': false, 'skip-line-numbers': false },
+    ...{ 'one-database': false, reconnect: false, 'skip-reconnect': false, delimiter: true, prompt: true },
+    ...{ 'binary-as-hex': false, 'get-server-public-key': false, 'default-auth': true, 'plugin-dir': true },
+    ...{ help: false, version: false, 'print-defaults': false, 'dns-srv-name': true, 'ssl-verify-server-cert': false },
+  },
+}
+
+/** The clients whose options are read like getopt reads them. Others keep the reading below. */
+const TABLES: Record<string, OptionTable> = {
+  psql: PSQL,
+  dropdb: DROPDB,
+  pg_restore: PG_RESTORE,
+  mysql: MYSQL,
+  mariadb: MYSQL,
+}
+
+/**
+ * The arguments of a client written out the way its getopt reads them, as the re-review of the freedom fixes asked:
+ * clusters like -qAtXh db as -q -A -t -X -h db, a value stuck to its letter like -p5433 apart, a long option by the
+ * unique start of its name, like --hos=db, by its whole name, and options after the name of the database too. `null`
+ * when an option is not one of the client's own or not unique: then Vecdo cannot tell where the client goes.
+ */
+export function asGetoptReads(args: readonly string[], table: OptionTable): string[] | null {
+  const out: string[] = []
+  const names = Object.keys(table.long)
+  for (let i = 0; i < args.length; i++) {
+    const arg = args[i] ?? ''
+    if (arg === '--') {
+      out.push(...args.slice(i))
+      break
+    }
+    if (arg.startsWith('--')) {
+      const equals = arg.indexOf('=')
+      const given = equals === -1 ? arg.slice(2) : arg.slice(2, equals)
+      const starting = names.filter((name) => name.startsWith(given))
+      const name = names.includes(given) ? given : starting.length === 1 ? starting[0] : undefined
+      if (name === undefined || given === '') return null
+      const takes = table.long[name]
+      if (takes === true) out.push(`--${name}`, equals === -1 ? (args[++i] ?? '') : arg.slice(equals + 1))
+      else if (equals === -1) out.push(`--${name}`)
+      else if (takes === 'optional') out.push(`--${name}=${arg.slice(equals + 1)}`)
+      else return null
+      continue
+    }
+    if (arg.startsWith('-') && arg.length > 1) {
+      for (let j = 1; j < arg.length; j++) {
+        const letter = arg[j] ?? ''
+        const at = table.short.indexOf(letter)
+        if (letter === ':' || at === -1) return null
+        const kind = table.short.slice(at + 1, at + 3)
+        const rest = arg.slice(j + 1)
+        if (kind === '::') {
+          out.push(rest === '' ? `-${letter}` : `-${letter}${rest}`)
+          break
+        }
+        if (kind.startsWith(':')) {
+          out.push(`-${letter}`, rest !== '' ? rest : (args[++i] ?? ''))
+          break
+        }
+        out.push(`-${letter}`)
+      }
+      continue
+    }
+    out.push(arg)
+  }
+  return out
+}
+
+/** The options of a table that take a value, as they stand after `asGetoptReads`. */
+function valuedOf(...tables: OptionTable[]): string[] {
+  return tables.flatMap((table) => [
+    ...[...table.short.matchAll(/(\w|\?)(?=:(?!:))/g)].map(([letter]) => `-${letter}`),
+    ...Object.entries(table.long).flatMap(([name, takes]) => (takes === true ? [`--${name}`] : [])),
+  ])
+}
+
 const CLIENT_VALUES: Record<string, Set<string>> = {
   postgres: new Set([
+    ...valuedOf(PSQL, DROPDB, PG_RESTORE),
     ...['-c', '--command', '-f', '--file', '-o', '--output', '-L', '--log-file', '-v', '--set', '--variable'],
     ...[
       '-P',
@@ -362,13 +519,15 @@ function connectionString(value: string): { hosts?: string; ports?: string } | '
     if (!url) return 'unknown'
     const params = new URLSearchParams(url[2] ?? '')
     if (params.has('hostaddr') || params.has('service')) return 'unknown'
+    // libpq keeps the last of a parameter that is given more than once.
+    const last = (name: string) => params.getAll(name).at(-1)
     let hosts: string
     try {
-      hosts = params.get('host') ?? decodeURIComponent(url[1] ?? '')
+      hosts = last('host') ?? decodeURIComponent(url[1] ?? '')
     } catch {
       return 'unknown'
     }
-    return { hosts: hosts || undefined, ports: params.get('port') || undefined }
+    return { hosts: hosts || undefined, ports: last('port') || undefined }
   }
   const pairs = conninfo(value)
   if (!pairs) return null
@@ -392,6 +551,8 @@ function hostTarget(part: string, port?: string): Target {
   if (host.startsWith('/')) return { kind: 'socket', path: join(host, `.s.PGSQL.${Number(port) || 5432}`) }
   const bracket = /^\[([^\]]+)\](?::(\d+))?$/.exec(host)
   if (bracket) return { kind: 'tcp', host: bracket[1] ?? '', port: Number(bracket[2] ?? port) || null }
+  // Two colons or more: an address of IPv6 without brackets, which has no port of its own.
+  if ((host.match(/:/g) ?? []).length >= 2) return { kind: 'tcp', host, port: Number(port) || null }
   const [name = '', own] = host.split(':')
   return { kind: 'tcp', host: name, port: Number(own ?? port) || null }
 }
@@ -458,7 +619,8 @@ function mysqlWhere(args: readonly string[], env: Record<string, string | undefi
   if (host !== undefined) {
     if (/[$`]/.test(host)) return [{ kind: 'unknown' }]
     // localhost means the socket of MySQL, unless TCP is asked for.
-    if (host === 'localhost' && !args.some((arg) => /^--protocol=tcp$/i.test(arg))) return [{ kind: 'default', port }]
+    const protocol = lastOption(args, [], ['--protocol'])?.toLowerCase()
+    if (host === 'localhost' && protocol !== 'tcp') return [{ kind: 'default', port }]
     return [{ kind: 'tcp', host, port }]
   }
   // A host in an option file or a login path counts like one given.
@@ -814,6 +976,16 @@ export interface Client {
   container: { engine: Where; env: boolean } | null
   /** The variables that the call sets for it. */
   env: Record<string, string>
+  /** Its options are not all its own, like a misspelt or unknown one: where it goes cannot be told. */
+  unread?: boolean
+}
+
+/** A client with its arguments as its getopt reads them, `unread` when they cannot be read so. */
+function withArgs(client: Omit<Client, 'unread'>): Client {
+  const table = TABLES[client.name]
+  if (!table) return client
+  const args = asGetoptReads(client.args, table)
+  return args ? { ...client, args } : { ...client, unread: true }
 }
 
 /** The client of a database that a call runs: the program itself, or in a container with exec or run of docker. */
@@ -821,7 +993,9 @@ export function clientIn(call: Call): Client | null {
   const { words } = call
   const { start, env } = withoutWrappers(words)
   const program = programOf(words[start] ?? '')
-  if (DATABASE_CLIENTS.has(program)) return { call, name: program, args: words.slice(start + 1), container: null, env }
+  if (DATABASE_CLIENTS.has(program)) {
+    return withArgs({ call, name: program, args: words.slice(start + 1), container: null, env })
+  }
   if (!['docker', 'podman', 'nerdctl', 'docker-compose'].includes(program)) return null
   const globals = dockerGlobals(words, start + 1)
   let i = globals.next
@@ -858,14 +1032,14 @@ export function clientIn(call: Call): Client | null {
   const inner = programOf(words[i] ?? '')
   if (!DATABASE_CLIENTS.has(inner)) return null
   const engine = engineWhere(program === 'docker-compose' ? 'docker' : program, globals.options, env)
-  return {
+  return withArgs({
     call,
     name: inner,
     args: words.slice(i + 1),
     // With the network of the computer, a container reaches what this computer does.
     container: hostNetwork ? null : { engine, env: containerEnv },
     env,
-  }
+  })
 }
 
 /** Where a client goes: every place it may connect to has to be here. */
@@ -874,6 +1048,7 @@ export function clientWhere(client: Client, place: Place): Where {
     if (client.container.engine !== 'here') return client.container.engine
     if (client.container.env) return 'unknown'
   }
+  if (client.unread) return 'unknown'
   const targets = clientTargets(client.name, client.args, client.container ? {} : client.env)
   const wheres = targets.map((target) => targetWhere(target, client.name, client.container !== null, place))
   if (wheres.every((where) => where === 'here')) return 'here'
