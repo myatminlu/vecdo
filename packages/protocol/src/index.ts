@@ -327,12 +327,35 @@ export const TurnEvent = z.discriminatedUnion('type', [
   z.object({ type: z.literal('decision.asked'), decisionId: Id, title: z.string() }),
   z.object({ type: z.literal('decision.answered'), decisionId: Id, answer: z.string() }),
   // An agent in a clean session reviews what the turn has changed.
-  z.object({ type: z.literal('review.started'), accountId: Id, model: z.string() }),
+  z.object({
+    type: z.literal('review.started'),
+    accountId: Id,
+    model: z.string(),
+    /**
+     * A review of only what the agent changed for the problems that the review before found: whether they are fixed,
+     * and whether the fix brought a new one. Older engines do not say it.
+     */
+    fixes: z.boolean().optional(),
+    /**
+     * A review of all that a pull request brings into the main branch, before the engine merges it for the Decider, and
+     * not one of the turn's own: what became of the problems of the turn does not change with it. Older engines do not
+     * say it.
+     */
+    merge: z.boolean().optional(),
+  }),
   z.object({
     type: z.literal('review.finished'),
     ok: z.boolean(),
     /** The problems it found, one per line. */
     findings: z.string(),
+    /** It ends a review of a pull request before a merge, see `review.started`. */
+    merge: z.boolean().optional(),
+    /**
+     * Of a review of the fixes: problems that the review before found and that neither the agent nor this review was
+     * shown, because there were too many of them to pass on. Nobody has looked at them again, so they are left to the
+     * user, whatever this review found.
+     */
+    unseen: z.string().optional(),
   }),
   // The agent kept a secret of the task with save_secret, or wrote one in the chat, where Vecdo kept and hid it. Only
   // its name and a note: the value never is in the chat (`secret.reveal`).
@@ -2848,6 +2871,7 @@ export class RequestError extends Error {
 }
 
 export * from './left.ts'
+export * from './review.ts'
 export * from './schedule.ts'
 export * from './secrets.ts'
 export * from './status.ts'

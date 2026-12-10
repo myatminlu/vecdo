@@ -10,9 +10,12 @@ import {
   type Job,
   type News,
   OLD_LEFT,
+  problemsIn,
+  type ReviewOutcome,
   type SharedFolder,
   type TextChip,
   type ToolKind,
+  TurnReviews,
   WorkClock,
 } from '@vecdo/protocol'
 import type { Member } from '../shell/lead.ts'
@@ -41,6 +44,12 @@ export interface ReviewStep {
   accountId: string
   ok: boolean | null
   findings: string
+  /** A review of only what the agent changed for the problems that the review before found. */
+  fixes?: boolean
+  /** It ended without an answer, like at a limit or when it was stopped, so `ok` stays `null`. */
+  unfinished?: boolean
+  /** Of a review of the fixes: what it was not shown of what the review before found, which is left to the user. */
+  unseen?: string
 }
 
 /** A message that the user wrote while the agent worked. `unread`: the turn ended before the agent took it in. */
@@ -91,11 +100,11 @@ export type Block =
   /** A question or a permission that is answered, with the answer of the user or of the Decider. */
   | { type: 'answer'; key: string; decisionId: string; question: string; answer: string; at: number }
   /**
-   * How long a turn worked, without the time it waited for the user, after it finished. `review`: what became of what a
-   * review of the turn found, `fixed` when a later review found nothing more, `open` when the last review still found
-   * problems.
+   * How long a turn worked, without the time it waited for the user, after it finished, and what became of the problems
+   * that its reviews found (`ReviewOutcome`): fixed, `open` with what is `left` to the user, only `found`, or `skipped`
+   * when nobody reviewed the change.
    */
-  | { type: 'worked'; key: string; ms: number; review?: 'fixed' | 'open' }
+  | ({ type: 'worked'; key: string; ms: number } & Partial<ReviewOutcome>)
   /** A page that the agent showed, which opens beside the chat. */
   | { type: 'artifact'; key: string; name: string; title: string; kind: ArtifactKind }
   /** A password, a key or a token that the agent kept for the task: its name and note, never its value. */
@@ -183,8 +192,8 @@ export function transcript(events: ChatEvent[]): Block[] {
     blocks.push({ type: 'note', key, note: value })
   /** How long the turn has really worked, without the time it waited for the user. */
   const work = new WorkClock()
-  /** Whether each review of the running turn found nothing. */
-  let reviews: boolean[] = []
+  /** The reviews of the running turn, and what became of what they found. */
+  const reviews = new TurnReviews()
   const worked = () => {
     const ms = work.worked?.ms
     return ms === undefined ? {} : { ms }
@@ -195,11 +204,23 @@ export function transcript(events: ChatEvent[]): Block[] {
   let said: Extract<Block, { type: 'text' }> | null = null
   /** The skills that the answer of the turn has used, by their names. */
   let skills = new Map<string, Extract<Block, { type: 'skill' }>>()
+  /**
+   * The review of the turn that runs, and the one of a pull request before a merge of the Decider, which may run beside
+   * it. Each answers where it started, also when a question came between, like about money.
+   */
+  const reviewing: Record<'turn' | 'merge', ReviewStep | null> = { turn: null, merge: null }
+  /** A review that has not answered when it can no longer, like when its turn or its merge has ended, did not finish. */
+  const unanswered = (which: 'turn' | 'merge') => {
+    const step = reviewing[which]
+    if (step) step.unfinished = true
+    reviewing[which] = null
+  }
   const ended = () => {
     for (const added of waiting) added.state = 'unread'
     waiting = []
     // A use of a skill that never said whether it worked, like when the turn was stopped, counts as done.
     for (const line of skills.values()) for (const use of line.uses) use.ok ??= true
+    unanswered('turn')
   }
 
   /** Where each turn ended, by its id: a question of it that was not answered by then is no longer asked. */
@@ -209,11 +230,12 @@ export function transcript(events: ChatEvent[]): Block[] {
       endedAt.set(turnId, seq)
     const key = String(seq)
     work.add({ at, event })
+    reviews.add(event)
     switch (event.type) {
       case 'turn.started':
-        reviews = []
         said = null
         skills = new Map()
+        unanswered('turn')
         blocks.push({
           ...{ type: 'user', key, id: turnId, text: event.text, about: event.about ?? null, at },
           ...(event.byDecider ? { byDecider: true } : {}),
@@ -240,10 +262,8 @@ export function transcript(events: ChatEvent[]): Block[] {
       }
       case 'turn.finished': {
         ended()
-        const review =
-          reviews.length === 0 ? null : reviews.at(-1) ? (reviews.includes(false) ? 'fixed' : null) : 'open'
         const ms = work.worked?.ms
-        if (ms !== undefined) blocks.push({ type: 'worked', key, ms, ...(review ? { review } : {}) })
+        if (ms !== undefined) blocks.push({ type: 'worked', key, ms, ...reviews.outcome })
         // What the agent left to the user in its status: a card of its own under the answer, mostly optional.
         const id = `${chatId}:${seq}:agent`
         const left = said ? agentCardOf(id, said.text) : null
@@ -302,13 +322,25 @@ export function transcript(events: ChatEvent[]): Block[] {
         else block.checks.push({ name: event.name, command: '', ok: event.ok, output: event.output })
         break
       }
-      case 'review.started':
-        activity(key).review = { accountId: event.accountId, ok: null, findings: '' }
+      case 'review.started': {
+        const which = event.merge ? 'merge' : 'turn'
+        // One that starts after it, like for what the user wrote meanwhile, means that it answers no more.
+        unanswered(which)
+        const step: ReviewStep = {
+          ...{ accountId: event.accountId, ok: null, findings: '' },
+          ...(event.fixes ? { fixes: true } : {}),
+        }
+        activity(key).review = step
+        reviewing[which] = step
         break
+      }
       case 'review.finished': {
-        reviews.push(event.ok)
-        const block = activity(key)
-        block.review = { accountId: block.review?.accountId ?? '', ok: event.ok, findings: event.findings }
+        const which = event.merge ? 'merge' : 'turn'
+        const step = reviewing[which]
+        const answer = { ok: event.ok, findings: event.findings, ...(event.unseen ? { unseen: event.unseen } : {}) }
+        if (step) Object.assign(step, answer)
+        else activity(key).review = { accountId: '', ...answer }
+        reviewing[which] = null
         break
       }
       case 'decision.asked':
@@ -339,6 +371,10 @@ export function transcript(events: ChatEvent[]): Block[] {
         blocks.push({ type: 'secret', key, name: event.name, note: event.note, by: event.by })
         break
       case 'merge': {
+        // The review of a merge that could not run, that gave no answer or that was stopped did not finish.
+        const review = event.merge.steps.find((step) => step.kind === 'review')
+        if (event.merge.state !== 'checking' || (review && !['waiting', 'running'].includes(review.state)))
+          unanswered('merge')
         // One card for each merge, where it began, which shows how it is now.
         const card = blocks.find((block) => block.type === 'merge' && block.runId === event.runId)
         if (card?.type === 'merge') card.merge = event.merge
@@ -511,11 +547,6 @@ export function jobsOf(events: ChatEvent[]): { jobs: Job[]; waiting: boolean } |
   return jobs
 }
 
-/** The number of problems that a review found: its points, at least one. */
-export function problemsIn(findings: string): number {
-  return Math.max(1, findings.split('\n').filter((line) => /^\s*([-*•]|\d+[.)])\s/.test(line)).length)
-}
-
 function findLast<T>(items: T[], test: (item: T) => boolean): T | undefined {
   for (let index = items.length - 1; index >= 0; index--) {
     const item = items[index]
@@ -595,11 +626,26 @@ export function activityLine(
           : `${names} ${checks.length === 1 ? 'passes' : 'pass'}`,
     )
   }
-  if (review) {
+  if (review?.fixes) {
+    const who = name(review.accountId)
+    // What it was not shown nobody looked at again.
+    const unseen = review.unseen ? `, and ${plural(problemsIn(review.unseen), 'problem')} could not be shown to it` : ''
+    sentences.push(
+      review.ok === null
+        ? review.unfinished
+          ? `${who} did not finish checking the fixes`
+          : `${who} checks the fixes`
+        : review.ok
+          ? `${who} checked the fixes, all fixed${unseen}`
+          : `${who} checked the fixes and found ${plural(problemsIn(review.findings), 'problem')} left${unseen}`,
+    )
+  } else if (review) {
     const who = name(review.accountId)
     sentences.push(
       review.ok === null
-        ? `${who} reviews the changes`
+        ? review.unfinished
+          ? `${who} did not finish the review`
+          : `${who} reviews the changes`
         : `${who} reviewed the changes${review.ok ? '' : ` and found ${plural(problemsIn(review.findings), 'problem')}`}`,
     )
   }
@@ -626,7 +672,8 @@ export function doingLine(block: Extract<Block, { type: 'activity' }>, name: (ac
   }
   const check = block.checks.findLast((step) => step.ok === null)
   if (check) return `Checking ${check.name}`
-  if (block.review?.ok === null) return `${name(block.review.accountId)} reviews the changes`
+  if (block.review?.ok === null && !block.review.unfinished)
+    return `${name(block.review.accountId)} ${block.review.fixes ? 'checks the fixes' : 'reviews the changes'}`
   return activityLine(block, name)
 }
 

@@ -5,6 +5,7 @@ import {
   type DeciderRun,
   type Job,
   type News,
+  problemsIn,
   type SharedFolder,
   type TextChip,
   type Worked,
@@ -390,19 +391,7 @@ export function Conversation({
               )
             case 'worked':
               return (
-                <div key={block.key} className={styles.ended} data-copy="skip">
-                  <span className={styles.endedLead}>
-                    <span className={styles.endedIcon}>
-                      <Icon src={iconDone} size={12} />
-                    </span>
-                    <span className={styles.endedText}>
-                      <span className={styles.endedHow}>Done</span> · {workedFor(block.ms)}
-                      {block.review === 'fixed' && " · the review's problems are fixed"}
-                      {block.review === 'open' && <span className={styles.amber}> · the review found problems</span>}
-                      <CopySaid said={said.get(block.key)} root={root} />
-                    </span>
-                  </span>
-                </div>
+                <EndOfTurn key={block.key} block={block} copy={<CopySaid said={said.get(block.key)} root={root} />} />
               )
             case 'answer': {
               const run = decider ? runOfDecision(decider.runs, block.decisionId) : null
@@ -981,6 +970,50 @@ function Note({ account = null, children }: { account?: Account | null; children
 }
 
 /**
+ * The line at the end of a finished turn: how long it worked, and what became of the problems that a review found, as
+ * the owner decided on 2026-12-10 (A): fixed, which a review of the fixes found, or how many are left to the user, which
+ * a click shows. When nobody looked at the fixes again, only that the review found problems, and when a review gave no
+ * answer, that nobody reviewed the change.
+ */
+function EndOfTurn({ block, copy }: { block: Extract<Block, { type: 'worked' }>; copy?: ReactNode }) {
+  const [open, setOpen] = useState(false)
+  const left = block.review === 'open' ? (block.left ?? '') : ''
+  return (
+    <div className={styles.workedBlock} data-copy="skip">
+      <div className={styles.ended}>
+        <span className={styles.endedLead}>
+          <span className={styles.endedIcon}>
+            <Icon src={iconDone} size={12} />
+          </span>
+          <span className={styles.endedText}>
+            <span className={styles.endedHow}>Done</span> · {workedFor(block.ms)}
+            {block.review === 'fixed' && <span className={styles.fixed}> · review problems fixed</span>}
+            {block.review === 'found' && <span className={styles.amber}> · the review found problems</span>}
+            {block.review === 'skipped' && <span className={styles.amber}> · not reviewed</span>}
+            {block.review === 'open' &&
+              (left.trim() ? (
+                <>
+                  {' · '}
+                  <button type="button" className={styles.left} aria-expanded={open} onClick={() => setOpen(!open)}>
+                    {problemsIn(left)} left
+                    <span className={open ? styles.chevronOpen : styles.chevron}>
+                      <Icon src={iconChevronRight} size={12} />
+                    </span>
+                  </button>
+                </>
+              ) : (
+                <span className={styles.amber}> · problems left</span>
+              ))}
+            {copy}
+          </span>
+        </span>
+      </div>
+      {open && left.trim() && <pre className={styles.leftList}>{left}</pre>}
+    </div>
+  )
+}
+
+/**
  * How a turn ended when it did not finish by itself: stopped by the user, cut off, or stopped by a problem, with how long
  * it worked, and Continue when it can go on.
  */
@@ -1162,11 +1195,34 @@ function Steps({
       {block.review && (
         <div className={styles.check}>
           <div className={styles.checkRow}>
-            <span className={markOf(block.review.ok)} />
+            <span className={block.review.unfinished ? styles.markSkipped : markOf(block.review.ok)} />
             <span className={styles.stepVerb}>Review</span>
-            <span className={styles.stepText}>{`${nameOf(block.review.accountId).name}, in a clean session`}</span>
-            <span className={block.review.ok === false ? styles.statusFailed : styles.status}>
-              {block.review.ok === null ? 'running' : block.review.ok ? 'no problems' : 'problems'}
+            <span className={styles.stepText}>
+              {block.review.fixes
+                ? `${nameOf(block.review.accountId).name} checks the fixes`
+                : `${nameOf(block.review.accountId).name}, in a clean session`}
+            </span>
+            <span
+              className={
+                block.review.unfinished || block.review.unseen
+                  ? styles.statusSkipped
+                  : block.review.ok === false
+                    ? styles.statusFailed
+                    : styles.status
+              }
+            >
+              {block.review.unfinished
+                ? 'did not finish'
+                : block.review.ok === null
+                  ? 'running'
+                  : block.review.ok
+                    ? block.review.fixes
+                      ? 'fixed'
+                      : 'no problems'
+                    : block.review.fixes
+                      ? 'problems left'
+                      : 'problems'}
+              {block.review.unseen && `, ${problemsIn(block.review.unseen)} not shown`}
             </span>
           </div>
           {block.review.ok === false && block.review.findings && (
