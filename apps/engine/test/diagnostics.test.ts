@@ -96,9 +96,16 @@ test('the diagnostics keep what a CLI said without the secrets the agent saw, an
   const folder = temporaryFolder()
   const dataDir = join(folder, 'data')
   const echo = echoAdapter()
+  // A CLI that cannot be found says why at length, with a key where the line is cut.
+  const codex = {
+    ...echo,
+    detect: async () => {
+      throw new Error(`${'x '.repeat(240)}sk-ant-api03-AbCdEfGhIjKlMnOpQrStUvWxYz012345`)
+    },
+  }
   const engine = await startEngine(
     dataDir,
-    { echo, claude: talkativeAdapter(), codex: echo, antigravity: echo },
+    { echo, claude: talkativeAdapter(), codex, antigravity: echo },
     { secrets: memorySecrets(), guard: (command) => command },
   )
   onTestFinished(() => engine.close())
@@ -174,22 +181,31 @@ test('what the user answered to a question about a password is hidden everywhere
   const accountId = await addAccount(client, 'echo')
   const { chat } = await newChat(client)
   const events = await collect(client, chat.id)
-  await client.request('turn.start', {
-    ...{ id: randomUUID(), chatId: chat.id, accountId, model: 'echo' },
-    text: 'ask What is the password of the staging admin? | Ask me later',
-  })
   // The turn starts and the echo agent asks: slow on the runners of Windows, like the end of a turn.
   const waiting = () => client.request('decision.list', { status: 'waiting' })
-  await vi.waitFor(async () => expect(await waiting()).toHaveLength(1), { timeout: 20_000 })
-  const [decision] = await waiting()
-  await client.request('decision.answer', { id: decision?.id ?? '', answer: 'Sunshine2026' })
-  await ended(events)
-  // The echo agent says the answer again.
+  const askAndAnswer = async (question: string, answer: string, turns: number) => {
+    await client.request('turn.start', {
+      ...{ id: randomUUID(), chatId: chat.id, accountId, model: 'echo' },
+      text: `ask ${question}`,
+    })
+    await vi.waitFor(async () => expect(await waiting()).toHaveLength(1), { timeout: 20_000 })
+    const [decision] = await waiting()
+    await client.request('decision.answer', { id: decision?.id ?? '', answer })
+    await ended(events, turns)
+  }
+  await askAndAnswer('What is the password of the staging admin? | Ask me later', 'admin / Sunshine2026', 1)
+  // An option of a question about a password is no secret, like Allow of a permission.
+  await askAndAnswer('Which password manager do you use? | Bitwarden | 1Password', 'Bitwarden', 2)
+  // A later task of the same chat, the one that the file holds: the agent uses the password again.
+  await client.request('turn.start', {
+    ...{ id: randomUUID(), chatId: chat.id, accountId, model: 'echo' },
+    text: 'Log in again as admin with Sunshine2026 from Bitwarden',
+  })
+  await ended(events, 3)
   expect(JSON.stringify(events)).toContain('Sunshine2026')
 
   const { text } = await client.request('diagnostics.collect', {})
-  expect(text).toContain('"type":"decision.answered"')
-  expect(text).toContain('[hidden answer]')
+  expect(text).toContain('message: Log in again as admin with [hidden answer] from Bitwarden')
   expect(text).not.toContain('Sunshine2026')
 })
 
@@ -200,7 +216,8 @@ test('the home folder is ~ however a path writes it, and the folders and names o
     [String.raw`{"cwd":"C:\\Users\\Friend Name\\vecdo-test"}`, String.raw`{"cwd":"~\\vecdo-test"}`],
     ['from c:/users/friend name/Desktop', 'from ~/Desktop'],
     ['/c/Users/Friend Name/.claude.json', '~/.claude.json'],
-    ['file:///C%3A%5CUsers%5CFriend%20Name%5Cx', 'file:///~%5Cx'],
+    // A link is read with its signs, which the file then shows.
+    ['file:///C%3A%5CUsers%5CFriend%20Name%5Cx', String.raw`file:///~\x`],
     [String.raw`TEMP C:\Users\FRIEND~1\AppData\Local\Temp`, String.raw`TEMP ~\AppData\Local\Temp`],
     [String.raw`C:\Users\Friend Names\x and C:\Users\Public\y`, String.raw`C:\Users\[user]\x and C:\Users\Public\y`],
     ['/home/someone/x, /Users/Shared/y', '/home/[user]/x, /Users/Shared/y'],
@@ -213,12 +230,22 @@ test('the home folder is ~ however a path writes it, and the folders and names o
       String.raw`\\wsl.localhost\Ubuntu\home\friend\proj and /var/home/friend/x`,
       String.raw`\\wsl.localhost\Ubuntu\home\[user]\proj and /var/home/[user]/x`,
     ],
+    // The folders that Claude Code names after a project, every sign as -.
+    [
+      String.raw`~\.claude\projects\C--Users-Friend-Name-vecdo-worktrees-a1`,
+      String.raw`~\.claude\projects\~-vecdo-worktrees-a1`,
+    ],
   ]
   for (const [line, shown] of lines) expect(redacted(line, [], who), line).toBe(shown)
   // The name of this computer, like in the prompt of Git Bash or in whoami.
   expect(redacted('friend@FRIEND-LAPTOP MINGW64 ~/proj; friend-laptop\\friend', [], who)).toBe(
     '[user]@[computer] MINGW64 ~/proj; [computer]\\[user]',
   )
+  expect(
+    redacted('/Users/friend/.claude/projects/-Users-friend-vecdo-a1 and -Users-friend2-x', [], {
+      home: '/Users/friend',
+    }),
+  ).toBe('~/.claude/projects/~-vecdo-a1 and -Users-friend2-x')
   // A home that is only the root takes nothing out.
   expect(redacted(String.raw`C:\data and /data`, [], { home: 'C:\\', user: '' })).toBe(String.raw`C:\data and /data`)
   expect(redacted('/data', [], { home: '/', user: '' })).toBe('/data')
@@ -267,7 +294,7 @@ test('every kind of secret a log holds is hidden', () => {
     ['postgres://u:p@db/app', 'postgres://u:[hidden password]@db/app'],
     ['authorization: bearer abcdefghijklmnop1234', 'authorization: bearer [hidden key]'],
     ['AUTHORIZATION: basic YWxpY2U6c2VjcmV0', 'AUTHORIZATION: basic [hidden key]'],
-    ['GET /?h=Bearer%20abcdefghijklmnop1234', 'GET /?h=Bearer%20[hidden key]'],
+    ['GET /?h=Bearer%20abcdefghijklmnop1234', 'GET /?h=Bearer [hidden key]'],
     ['Cookie: session=abc123; theme=dark', 'Cookie: [hidden key]'],
     ['Set-Cookie: id=a3fWa; Path=/; HttpOnly', 'Set-Cookie: [hidden key]; HttpOnly'],
     ['GET /cb?state=x&access_token=abcd1234efgh', 'GET /cb?state=x&access_token=[hidden key]'],
@@ -330,7 +357,7 @@ test('of a line of JSON its kind stays and every text is hidden of its secrets, 
     usage: { input_tokens: 12, output_tokens: 34 },
     message: {
       content: [
-        { type: 'tool_result', content: ENV_FILE, is_error: false },
+        { type: 'tool_result', content: ENV_FILE, is_error: true },
         { type: 'tool_result', content: `cd C:\\Users\\Friend\\vecdo-test && ${'word '.repeat(200)}` },
       ],
     },
@@ -361,8 +388,16 @@ test('of a line of JSON its kind stays and every text is hidden of its secrets, 
     ].join('\n'),
   )
   expect(long.content.startsWith(String.raw`cd ~\vecdo-test && word`)).toBe(true)
-  expect(long.content.length).toBeLessThanOrEqual(301)
   expect(long.content.endsWith('…')).toBe(true)
+  // In a line that failed, like this one with is_error, longer; in one that did not, only the start.
+  expect(long.content.length).toBeLessThanOrEqual(301)
+  const quiet = JSON.parse(cleanedLine(JSON.stringify({ type: 'user', content: 'word '.repeat(200) }), hide))
+  expect(quiet.content.length).toBeLessThanOrEqual(121)
+  const failedLine = JSON.parse(
+    cleanedLine(JSON.stringify({ type: 'user', is_error: true, content: 'word '.repeat(200) }), hide),
+  )
+  expect(failedLine.content.length).toBeGreaterThan(200)
+  expect(failedLine.content.length).toBeLessThanOrEqual(301)
   // A line that is no JSON, like a stack trace, is hidden and cut too.
   expect(cleanedLine(`at C:\\Users\\Friend\\x.js ${'y'.repeat(600)}`, hide)).toBe(String.raw`at ~\x.js …`)
 })
@@ -377,4 +412,196 @@ test('a field is secret by its name, not by what only says something about a sec
   for (const name of ['apiKeySource', 'token_type', 'keyHint', 'author', 'passed', 'monkey', 'type', 'turnId']) {
     expect(isSecretName(name), name).toBe(false)
   }
+})
+
+// The probes of the re-check of #177 by the main session: each line goes through the steps of a line of a log, the
+// line itself and then the whole file. Not in it, as the re-check left them: base64 of a key, and the names of
+// repositories in their links.
+const FRIEND = { home: '/Users/friend', user: 'friend', computer: 'Friends-MacBook-Pro.local', people: ['Friend Name'] }
+const FRIEND_ON_WINDOWS = { ...FRIEND, home: String.raw`C:\Users\Friend`, user: 'Friend', computer: 'FRIEND-PC' }
+const FRIENDS_ACCOUNTS = [
+  { label: 'Work Max', email: 'friend.work@example.com', info: null },
+  {
+    label: 'Claude',
+    email: null,
+    info: { signedIn: true, email: 'friend.personal@gmail.com', plan: null, models: [], limits: [] },
+  },
+]
+const inTheFile = (line: string, who = FRIEND, answers: string[] = []) => {
+  const hide = (text: string) => redacted(text, [], { ...who, accounts: FRIENDS_ACCOUNTS, answers })
+  return redacted(cleanedLine(line, hide), [], who)
+}
+const toolResult = (content: string, failed = false) =>
+  JSON.stringify({ type: 'user', message: { content: [{ type: 'tool_result', content, is_error: failed }] } })
+const bashCommand = (command: string) =>
+  JSON.stringify({ type: 'assistant', message: { content: [{ type: 'tool_use', name: 'Bash', input: { command } }] } })
+// Webhooks made of pieces, as the push protection of GitHub would take a whole one in a file for a real one.
+const SLACK_HOOK = ['https://hooks.slack.com/services', 'T024BE7LD', 'B01234ABCDE', 'Zq8xVb3nM4kL9pR2tY6wE1uI'].join(
+  '/',
+)
+const DISCORD_HOOK = ['https://discord.com/api/webhooks', '123456789012345678', 'AbCdEf0123'.repeat(6)].join('/')
+const OFFICE_HOOK = [
+  'https://contoso.webhook.office.com/webhookb2',
+  'abc-123@def',
+  'IncomingWebhook',
+  '0a1b2c',
+  'd3e4f5',
+].join('/')
+const KEY_LINES = [
+  'MIIEowIBAAKCAQEAu1SU1LfVLPHCozMxH2Mo4lgOEePzNm0tRgeLezV6ffAt0gun',
+  'VTLw7onLRnrq0/IzW7yWR7QkrmBL7jTKEn5u+qKhbwKfBstIs+bMY2Zkp18gnTxK',
+  'LxoS2tFczGkPLPgizskuemMghRniWaoLcyehkd3qqGElvW/VDL5AaWTg0nLVkjRo',
+]
+
+test('what the re-check found goes: links without a user, webhooks, pairs, cookie jars, :=, key ends, the user', () => {
+  const gone: [line: string, secret: string, who?: typeof FRIEND, answers?: string[]][] = [
+    ['REDIS_URL=redis://:S3cretRedisPass@cache.example.com:6379/0', 'S3cretRedisPass'],
+    [JSON.stringify({ env: { REDIS_URL: 'redis://:S3cretRedisPass@cache:6379' } }), 'S3cretRedisPass'],
+    [toolResult('REDIS_URL=redis://:S3cretRedisPass@localhost:6379'), 'S3cretRedisPass'],
+    [toolResult('redis://:pw@h'), ':pw@'],
+    [toolResult('rediss://default:S3cretRedisPass@cache:6379'), 'S3cretRedisPass'],
+    [toolResult(`SLACK_WEBHOOK_URL=${SLACK_HOOK}`), 'Zq8xVb3nM4'],
+    [toolResult(`curl -X POST ${DISCORD_HOOK} -d x`), 'AbCdEf0123'],
+    [toolResult(`POST ${OFFICE_HOOK}`), 'IncomingWebhook'],
+    [
+      toolResult(
+        '[{"name":"DB_PASSWORD","value":"Hunter2Hunter2"},{"name":"OPENAI_API_KEY","value":"opaque0123456789abcdef"}]',
+      ),
+      'Hunter2Hunter2',
+    ],
+    [
+      JSON.stringify({ type: 'item.completed', env: [{ name: 'DB_PASSWORD', value: 'Hunter2Hunter2' }] }),
+      'Hunter2Hunter2',
+    ],
+    [toolResult('env:\n- name: DB_PASSWORD\n  value: Hunter2Hunter2\n'), 'Hunter2Hunter2'],
+    [toolResult('{"headers":[{"name":"Cookie","value":"session=q8Zx3vB7nM2kL9pR4tY6wE1u"}]}'), 'q8Zx3vB7nM2k'],
+    [
+      toolResult(
+        '# Netscape HTTP Cookie File\n.example.com\tTRUE\t/\tTRUE\t1893456000\tsession\tq8Zx3vB7nM2kL9pR4tY6wE1u',
+        true,
+      ),
+      'q8Zx3vB7nM2k',
+    ],
+    [JSON.stringify({ cookies: [{ name: 'session', value: 'q8Zx3vB7nM2kL9pR4tY6wE1u' }] }), 'q8Zx3vB7nM2k'],
+    [toolResult('\tpassword := "Hunter2Hunter2"\n'), 'Hunter2Hunter2'],
+    [toolResult('\tapiKey := "opaque0123456789abcdef"\n'), 'opaque0123456789abcdef'],
+    [toolResult('DB_PASSWORD=pa,ss;word99\n'), 'ss;word99'],
+    [toolResult('password: >-\n  Hunter2Hunter2\n'), 'Hunter2Hunter2'],
+    [toolResult('api_key:\n  opaque0123456789abcdef\n'), 'opaque0123456789abcdef'],
+    [JSON.stringify({ type: 'tool_use', input: { verification_code: 482913 } }), '482913'],
+    // The ends of keys, with the numbers of the lines of a file tool or of grep -n in front, and a long PGP block.
+    [
+      toolResult(
+        [...KEY_LINES.map((line, n) => `    ${n + 20}→${line}`), '    23→-----END RSA PRIVATE KEY-----'].join('\n'),
+        true,
+      ),
+      'MIIEowIBAAKCAQEAu1SU1',
+    ],
+    [
+      toolResult(
+        [...KEY_LINES.map((line, n) => `${n + 20}:${line}`), '23:-----END RSA PRIVATE KEY-----'].join('\n'),
+        true,
+      ),
+      'MIIEowIBAAKCAQEAu1SU1',
+    ],
+    [
+      toolResult(
+        [
+          '-----BEGIN PGP PRIVATE KEY BLOCK-----',
+          '',
+          ...Array.from({ length: 140 }, () => KEY_LINES[0]),
+          '-----END PGP PRIVATE KEY BLOCK-----',
+        ].join('\n'),
+        true,
+      ),
+      'MIIEowIBAAKCAQEAu1SU1',
+    ],
+    [toolResult('AGE-SECRET-KEY-1QYQSZQGPQYQSZQGPQYQSZQGPQYQSZQGPQYQSZQGPQYQSZQGPQYQS3HX8TL'), 'QYQSZQGPQYQSZQGP'],
+    [toolResult('secret GOCSPX-AbCdEfGhIjKlMnOpQrStUvWxYz12'), 'GOCSPX-AbCdEf'],
+    [toolResult('{"note":"\\u0073k-ant-api03-AbCdEfGhIjKlMnOpQrStUvWxYz012345"}', true), 'k-ant-api03-AbCdEf'],
+    [toolResult('GET /cb?state=%7B%22api_key%22%3A%22opaque0123456789abcdef%22%7D'), 'opaque0123456789abcdef'],
+    [bashCommand('curl -H "X-Token: Bearer abc123def456" https://x.dev'), 'abc123def456'],
+    [toolResult('ပတ်စ်ဝဒ်က Sunshine2026 ပါ'), 'Sunshine2026'],
+    // An answer about a secret by its words, as a later command uses only the password of "admin / Sunshine2026".
+    [bashCommand('node scripts/login.js admin Sunshine2026'), 'Sunshine2026', FRIEND, ['admin / Sunshine2026']],
+    // Who the user is: the folders of Claude Code, also in an error of Vecdo, and home folders in links.
+    [toolResult('Wrote /Users/friend/.claude/projects/-Users-friend-vecdo-worktrees-abc/123.jsonl'), '-friend-'],
+    [
+      toolResult(String.raw`C:\Users\Friend\.claude\projects\C--Users-Friend-vecdo-worktrees-abc`),
+      '-Friend-',
+      FRIEND_ON_WINDOWS,
+    ],
+    [
+      JSON.stringify({
+        type: 'turn.failed',
+        reason: 'other',
+        message:
+          'Work Max already has conversations for this folder in /Users/friend/.claude/projects/-Users-friend-vecdo-worktrees-a1. Move them away to continue.',
+      }),
+      '-friend-',
+    ],
+    [toolResult('GET /open?path=%252FUsers%252Ffriend%252Fproj'), 'friend'],
+    [toolResult('ls ~friend/proj; HOME=/Users/friend; /USERS/FRIEND/proj'), 'friend'],
+    [toolResult('file:///Users/friend/My%20Secret%20Plans/x.md'), '/Users/friend'],
+    [toolResult('From: "Aung Dev" <aung.dev@gmail.com>'), 'Aung Dev'],
+  ]
+  for (const [line, secret, who, answers] of gone) expect(inTheFile(line, who, answers), line).not.toContain(secret)
+})
+
+test('what helps to find a problem stays: hashes, ids, code, keys of a keyboard, paths of packages and git remotes', () => {
+  const kept: [line: string, text: string][] = [
+    [
+      toolResult('commit 3c87aed4b1d2e5f60718293a4b5c6d7e8f901234 fixed it'),
+      '3c87aed4b1d2e5f60718293a4b5c6d7e8f901234',
+    ],
+    [
+      toolResult('image node@sha256:9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08 pulled'),
+      '9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08',
+    ],
+    [
+      toolResult('"integrity": "sha512-AbCdEfGhIjKlMnOpQrStUvWxYz0123456789AbCdEfGhIjKlMnOpQrStUvWxYz0123456789abc=="'),
+      'sha512-AbCd',
+    ],
+    [toolResult('const token = response.data.token'), 'response.data.token'],
+    [toolResult('const password = form.get("password")'), 'form.get'],
+    [
+      JSON.stringify({
+        type: 'assistant',
+        message: {
+          content: [
+            {
+              type: 'tool_use',
+              name: 'Edit',
+              input: {
+                old_string: 'if (token.expired) refresh()',
+                new_string: 'if (token.isExpired()) await refresh()',
+              },
+            },
+          ],
+        },
+      }),
+      'token.isExpired()',
+    ],
+    ["Error: ENOENT: no such file or directory, open '/Users/friend/proj/.env'", "open '~/proj/.env'"],
+    [
+      JSON.stringify({
+        type: 'result',
+        request_id: 'req_011CUaZ8xL1mN2',
+        uuid: '0b8c9d1e-2f3a-4b5c-8d9e-0f1a2b3c4d5e',
+      }),
+      '0b8c9d1e-2f3a-4b5c-8d9e-0f1a2b3c4d5e',
+    ],
+    [JSON.stringify({ type: 'tool_use', input: { key: 'Enter' } }), 'Enter'],
+    [
+      JSON.stringify({ type: 'system', subtype: 'init', session_id: '0b8c9d1e-2f3a-4b5c-8d9e-0f1a2b3c4d5e' }),
+      '0b8c9d1e-2f3a-4b5c-8d9e-0f1a2b3c4d5e',
+    ],
+    [
+      '    at run (/Users/friend/proj/node_modules/.pnpm/react-dom@18.2.0_react@18.2.0/node_modules/react-dom/cjs/x.js:123:45)',
+      'react-dom@18.2.0_react@18.2.0/node_modules/react-dom',
+    ],
+    [toolResult('origin\tgit@github.com:o/r.git (fetch)'), 'git@github.com:o/r.git'],
+    [toolResult('Bearer token expired at 2026-12-10, signing in again'), 'Bearer token expired'],
+  ]
+  for (const [line, text] of kept) expect(inTheFile(line), line).toContain(text)
 })

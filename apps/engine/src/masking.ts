@@ -34,12 +34,18 @@ const KEYS: RegExp[] = [
   /(?<!\d)\d{8,10}:AA[A-Za-z0-9_-]{30,}/g,
   // A JWT, also one that was cut after its second part.
   /\beyJ[A-Za-z0-9_-]{10,}\.eyJ[A-Za-z0-9_-]{10,}(?:\.[A-Za-z0-9_-]*)?/g,
+  // Links of webhooks, which post with nothing else: of Slack, Discord and Office.
+  /https:\/\/hooks\.slack\.com\/(?:services|workflows|triggers)\/[\w/-]{8,}/g,
+  /https:\/\/(?:ptb\.|canary\.)?discord(?:app)?\.com\/api\/webhooks\/\d+\/[\w-]{20,}/g,
+  /https:\/\/[\w.-]+\.webhook\.office\.com\/[^\s"'<>]{10,}/g,
+  /\bAGE-SECRET-KEY-1[0-9A-Z]{50,}/g,
+  /\bGOCSPX-[A-Za-z0-9_-]{20,}/g,
 ]
 
 /** A value in quotes, or up to the next space or comma, or the \n of a text in JSON. */
 const VALUE = String.raw`("[^"\n]{4,1024}"|'[^'\n]{4,1024}'|(?:[^\s"',;\\]|\\(?![nrt])){4,1024})`
-/** What comes between a name and its value: "password: x", "password is x", "password က x", `"token": "x"`. */
-const BETWEEN = String.raw`["']?\s*(?:[:=]|=>|->|\bis\b|\bwas\b|\bto\b|ကို|က)?\s*`
+/** What comes between a name and its value: "password: x", "password := x" of Go, "password is x", "password က x". */
+const BETWEEN = String.raw`["']?\s*(?::=|[:=]|=>|->|\bis\b|\bwas\b|\bto\b|ကို|က)?\s*`
 /** A value given to a command: in quotes, or a word that is not the next flag. */
 const ARGUMENT = String.raw`("[^"\n]{1,256}"|'[^'\n]{1,256}'|[^\s"'-][^\s"']{0,255})`
 /** The arguments of a command before one of its flags, within the command. */
@@ -70,6 +76,12 @@ const NAMED: Named[] = [
     find: /(\bauthorization["']?\s*[:=]\s*["']?(?:bearer|basic|token|digest|bot|negotiate|ntlm)\s+)([A-Za-z0-9._~+/=-]{8,4096})/gi,
     always: true,
   },
+  // After a header named like a token, like X-Token: Bearer …, also a shorter one.
+  {
+    kind: 'key',
+    find: /(\b[\w-]{0,40}(?:token|auth)\b["']?\s*[:=]\s*["']?(?:bearer|basic|token)\s+)([A-Za-z0-9._~+/=-]{8,4096})/gi,
+    always: true,
+  },
   // Without a scheme only a value with a letter and a digit: authorization = req.headers.authorization is code.
   { kind: 'key', find: /(\bauthorization["']?\s*[:=]\s*["']?)([A-Za-z0-9._~+/=-]{12,4096})/gi, strict: true },
   // Cookies, which sign in like a password: "Cookie: session=…; id=…" and "Set-Cookie: id=…". Not "SameSite=Lax", nor
@@ -91,10 +103,10 @@ const NAMED: Named[] = [
     find: /([?&#](?:access_token|refresh_token|id_token|token|client_secret|api_key|apikey|secret|password|passwd|sig|signature|x-amz-security-token|x-amz-signature|x-goog-signature|x-goog-credential)=)([^&#\s"'\\`)]{4,4096})/gi,
     always: true,
   },
-  // The password in a link like postgres://user:password@host.
+  // The password in a link like postgres://user:password@host, also without a user, like redis://:password@host.
   {
     kind: 'password',
-    find: /((?<![a-z0-9+.-])[a-z][a-z0-9+.-]{0,30}:\/\/[^\s:/@]{1,256}:)([^\s@/]{1,256})(?=@)/gi,
+    find: /((?<![a-z0-9+.-])[a-z][a-z0-9+.-]{0,30}:\/\/[^\s:/@]{0,256}:)([^\s@/]{1,256})(?=@)/gi,
     always: true,
   },
   // Given to a command: --password=… whatever it is, --token … only what looks like one, as in "run it with --token and
@@ -147,17 +159,23 @@ const NAMED: Named[] = [
   // Not pwd, the shell command.
   {
     kind: 'password',
-    find: new RegExp(`((?:\\b(?:password|passwd|passcode)\\b|စကားဝှက်|လျှို့ဝှက်နံပါတ်)${BETWEEN})${VALUE}`, 'giu'),
+    find: new RegExp(`((?:\\b(?:password|passwd|passcode)\\b|စကားဝှက်|လျှို့ဝှက်နံပါတ်|ပတ်စ်ဝဒ်)${BETWEEN})${VALUE}`, 'giu'),
     named: true,
   },
   {
     kind: 'key',
     find: new RegExp(
-      `((?<!--)\\b(?:secret|token|api[ _-]?key|access[ _-]?key|client[ _-]?secret|private[ _-]?key|auth[ _-]?token)\\b["']?\\s*(?:[:=]|=>|->|\\bis\\b)\\s*)${VALUE}`,
+      `((?<!--)\\b(?:secret|token|api[ _-]?key|access[ _-]?key|client[ _-]?secret|private[ _-]?key|auth[ _-]?token)\\b["']?\\s*(?::=|[:=]|=>|->|\\bis\\b)\\s*)${VALUE}`,
       'giu',
     ),
     // Not a flag like --secret=db-password, which names a secret; --token=… is hidden above.
     named: true,
+  },
+  // A password of an .env file up to a space, also with a comma or a semicolon in it: DB_PASSWORD=pa,ss;word.
+  {
+    kind: 'password',
+    find: /^([A-Z][A-Z0-9_]{0,60}(?:PASSWORD|PASSWD|PASSPHRASE|_PWD|_PASS)[A-Z0-9_]{0,40}=)(?!(?:true|false|yes|no|on|off|null|none)(?:\s|$))("[^"\n]{1,1024}"|'[^'\n]{1,1024}'|\S{3,1024})/gm,
+    always: true,
   },
   // Like OPENAI_API_KEY=… or DB_PASSWORD: … in a pasted .env file. Not MAX_TOKENS=4096.
   {
@@ -174,21 +192,25 @@ const NAMED: Named[] = [
   // A login written as "name@example.com, Pa55word".
   {
     kind: 'password',
-    find: /((?<![\w.+-])[\w.+-]+@[\w-]+(?:\.[\w-]+)+(?:\s*[,/|:]\s*|\s+))([^\s,;]{6,})/g,
+    find: /((?<![\w.+-])[\w.+-]+@[\w-]+(?:\.[\w-]+)*\.[A-Za-z]{2,}(?:\s*[,/|:]\s*|\s+))([^\s,;]{6,})/g,
     strict: true,
   },
 ]
 
-/** Words that only stand for a value, like <your password>, ${PASSWORD}, YOUR_TOKEN or ****. */
+/**
+ * Words that only stand for a value, like <your password>, ${PASSWORD}, YOUR_TOKEN or ****, and the scheme of a token
+ * before it, like Bearer.
+ */
 const PLACEHOLDER =
-  /^(?:[<{[$%].*|\*+|x+|\.+|null|none|nil|undefined|true|false|required|optional|empty|string|number|hidden|redacted|changeme|your[_-].*)$/i
+  /^(?:[<{[$%].*|\*+|x+|\.+|null|none|nil|undefined|true|false|required|optional|empty|string|number|hidden|redacted|changeme|your[_-].*|bearer|basic)$/i
 
 /**
  * What code has where a secret could be, but which is none: a cmdlet like ConvertTo-SecureString, a variable of the
- * environment like process.env.TOKEN, a call, the next flag like -stdin of --password-stdin, a file like password.txt.
+ * environment like process.env.TOKEN, a call, a property like response.data.token, the next flag like -stdin of
+ * --password-stdin, a file like password.txt.
  */
 const NOT_A_VALUE =
-  /^(?:[A-Z][A-Za-z]+-[A-Z][A-Za-z]+|(?:process\.env|os\.environ|import\.meta\.env|System\.getenv)\b.*|[\w.$]+\(.*|[-.].*)$/
+  /^(?:[A-Z][A-Za-z]+-[A-Z][A-Za-z]+|(?:process\.env|os\.environ|import\.meta\.env|System\.getenv)\b.*|[\w.$]+\(.*|[-.].*|[A-Za-z_$][A-Za-z_$]*(?:\.[A-Za-z_$][A-Za-z_$]*)+)$/
 
 /** Whether a value is code instead of a secret, like ConvertTo-SecureString or process.env.TOKEN (NOT_A_VALUE). */
 export const looksLikeCode = (value: string) => NOT_A_VALUE.test(value)
@@ -215,8 +237,9 @@ function withoutKeyTails(text: string, found: () => void): string {
   let out = ''
   let from = 0
   for (const end of text.matchAll(KEY_END)) {
-    // Back over the lines of base64 right before the end, at most 200, each one as long as a line of a key.
-    let start = end.index
+    // Back over the lines of base64 right before the end, at most 200, each one as long as a line of a key, also with
+    // the number of the line in front, as a file tool or grep -n shows it.
+    let start = withNumber(text, end.index, from)
     for (let lines = 0; lines < 200; lines++) {
       let lineEnd = start
       if (text[lineEnd - 1] === '\n') lineEnd--
@@ -224,7 +247,7 @@ function withoutKeyTails(text: string, found: () => void): string {
       let lineStart = lineEnd
       while (lineStart > from && BASE64.test(text[lineStart - 1] ?? '')) lineStart--
       if (lineEnd - lineStart < 16) break
-      start = lineStart
+      start = withNumber(text, lineStart, from)
     }
     if (start === end.index) continue
     found()
@@ -232,6 +255,20 @@ function withoutKeyTails(text: string, found: () => void): string {
     from = end.index + end[0].length
   }
   return out + text.slice(from)
+}
+
+/**
+ * Where a line starts with the number in front of it, like "    23→" of a file tool, "23:" of grep -n or "23\t" of
+ * cat -n, when `at` follows one: else `at`.
+ */
+function withNumber(text: string, at: number, from: number): number {
+  if (!['→', ':', '\t'].includes(text[at - 1] ?? '')) return at
+  let start = at - 1
+  const digitsEnd = start
+  while (start > from && /\d/.test(text[start - 1] ?? '')) start--
+  if (start === digitsEnd) return at
+  while (start > from && /[ \t]/.test(text[start - 1] ?? '')) start--
+  return start === from || text[start - 1] === '\n' ? start : at
 }
 
 /** The text with its passwords and keys replaced by "[hidden password]" or "[hidden key]", and what was hidden. */

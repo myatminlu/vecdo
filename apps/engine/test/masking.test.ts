@@ -62,7 +62,7 @@ test('a login in a link, in an .env file and after an email address is hidden', 
     'DATABASE_URL=postgres://admin:[hidden password]@db.example.com/app',
   )
   expect(withoutSecrets('OPENAI_API_KEY=abcdefghijklmnop\nDB_PASSWORD=supersecretvalue\nMAX_TOKENS=4096')).toBe(
-    'OPENAI_API_KEY=[hidden key]\nDB_PASSWORD=[hidden key]\nMAX_TOKENS=4096',
+    'OPENAI_API_KEY=[hidden key]\nDB_PASSWORD=[hidden password]\nMAX_TOKENS=4096',
   )
   expect(withoutSecrets('use this account test all tester@example.com, Pa55word!')).toBe(
     'use this account test all tester@example.com, [hidden password]',
