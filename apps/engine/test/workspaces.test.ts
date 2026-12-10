@@ -1,6 +1,7 @@
 import { execFileSync } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
 import {
+  chmodSync,
   cpSync,
   existsSync,
   mkdirSync,
@@ -11,7 +12,7 @@ import {
   symlinkSync,
   writeFileSync,
 } from 'node:fs'
-import { join } from 'node:path'
+import { delimiter, join } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import type { Change } from '@vecdo/protocol'
 import Database from 'better-sqlite3'
@@ -803,6 +804,55 @@ test('what came to main is read again only when the task or main has moved', asy
   expect(merged.behind?.titles?.at(-1)).toBe('Pull 4 (#4)')
   expect((await read()).walks).toEqual([])
 })
+
+// The pretend git is a shell script, which Windows does not start as `git`.
+test.skipIf(process.platform === 'win32')(
+  'when git cannot give the messages of what came to main, it is still counted, by its subjects, and read again',
+  async () => {
+    const { repository, create, client } = await setup()
+    const origin = join(temporaryFolder(), 'origin.git')
+    execFileSync('git', ['clone', '--quiet', '--bare', repository, origin])
+    git(repository, 'remote', 'add', 'origin', origin)
+    git(repository, 'fetch', '--quiet', 'origin')
+    git(repository, 'remote', 'set-head', 'origin', 'main')
+    const other = join(temporaryFolder(), 'other')
+    execFileSync('git', ['clone', '--quiet', origin, other])
+    const task = await create('Checkout')
+    expect((await client.request('workspace.changes', { id: task.id })).behind).toEqual({ branch: 'main', commits: 0 })
+    onMain(other, [{ pull: 1, title: 'Pull 1' }, { message: 'A fix' }, { message: '' }])
+    git(other, 'push', '--quiet', 'origin', 'main')
+    git(repository, 'fetch', '--quiet', 'origin')
+    // A git that fails only where it is asked for whole messages, and is the real one for everything else.
+    const bin = temporaryFolder()
+    const real = execFileSync('sh', ['-c', 'command -v git']).toString().trim()
+    const pretend = join(bin, 'git')
+    writeFileSync(
+      pretend,
+      `#!/bin/sh\ncase "$*" in *"--format=%H%n%s%n%b"*) echo "made to fail" >&2; exit 1;; esac\nexec "${real}" "$@"\n`,
+    )
+    chmodSync(pretend, 0o755)
+    vi.stubEnv('PATH', `${bin}${delimiter}${process.env.PATH}`)
+    // `look` takes the pretend git away again when it is done.
+    const failed = await look(client, task.id)
+    expect(failed.behind).toEqual({
+      branch: 'main',
+      commits: 4,
+      titles: ['(no message)', 'A fix', 'Merge pull request #1 from me/pull-1'],
+      more: 0,
+    })
+    expect(failed.walks).toHaveLength(2)
+    // What git could not say whole is not kept: the next look asks again, and has the title of the pull request.
+    const whole = await look(client, task.id)
+    expect(whole.behind).toEqual({
+      branch: 'main',
+      commits: 4,
+      titles: ['(no message)', 'A fix', 'Pull 1 (#1)'],
+      more: 0,
+    })
+    expect(whole.walks).toHaveLength(3)
+    expect((await look(client, task.id)).walks).toEqual([])
+  },
+)
 
 test('in a shallow repository, what came to main is read every time, because more of its history can come', async () => {
   const { client } = await setup()
