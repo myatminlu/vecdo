@@ -151,6 +151,10 @@ export const AgentEvent = z.discriminatedUnion('type', [
   z.object({ type: z.literal('text.delta'), text: z.string() }),
   z.object({ type: z.literal('tool.started'), id: z.string(), kind: ToolKind, title: z.string() }),
   z.object({ type: z.literal('tool.finished'), id: z.string(), ok: z.boolean() }),
+  // The agent uses one of its skills, by its name, like "code-review": with Claude Code's own tool for skills, or by
+  // reading the SKILL.md of a skill it was given. The chat shows it on a line of its own. It ends with `tool.finished`
+  // of the same `id`, which says whether it worked.
+  z.object({ type: z.literal('skill.used'), id: z.string(), name: z.string() }),
   // What an API key was charged since the last event of this kind, in US dollars. The CLI estimates it.
   z.object({ type: z.literal('cost'), usd: z.number().positive() }),
   // What the CLI used since the last event of this kind: its tokens, and what that would cost at API prices as the CLI
@@ -398,6 +402,12 @@ export const Decision = z.object({
    * `trashOnly` some. Older engines do not say it.
    */
   trash: z.array(TrashItem).nullable().default(null),
+  /**
+   * A permission for a command line that does several things: the others, which its answer allows too, the most severe
+   * first. The question is about the most severe of all (`category`, `title`), so that one line is asked once and
+   * nothing hides behind what was allowed before it. Older engines do not say it.
+   */
+  also: z.array(z.object({ category: DecisionCategory, title: z.string() })).default([]),
 })
 export type Decision = z.infer<typeof Decision>
 

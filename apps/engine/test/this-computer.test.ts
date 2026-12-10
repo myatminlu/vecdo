@@ -188,6 +188,23 @@ test('deleting outside its own folder is asked, also with Full access, and insid
   expect(docker.text).toContain('I would run it now')
 })
 
+test('what goes without a question first in a line does not let deleting after it pass', async () => {
+  const { client, computer, chat } = await setup()
+  await client.request('project.access', { id: computer.id, access: 'full' })
+  const disk = await chat('Free up disk space')
+  const line = 'npm publish && rm -rf ~/Library/Caches/vecdo-test'
+  const refused = await disk.say(`run ${line} — A cache`, PERMISSION.no)
+  expect(refused.asked).toMatchObject({ category: 'data', title: 'Delete files?', about: 'A cache', also: [] })
+  expect(refused.text).toContain('The user did not allow this.')
+  // Without Full access the publish is asked too, in the same question.
+  await client.request('project.access', { id: computer.id, access: 'guarded' })
+  const both = await disk.say(`run ${line}`, PERMISSION.no)
+  expect(both.asked).toMatchObject({
+    ...{ category: 'data', title: 'Delete files?' },
+    also: [{ category: 'publish', title: 'Publish a package?' }],
+  })
+})
+
 test('with Full access, a command outside the data guard is still asked when it deletes data', async () => {
   const { client, computer, chat, data } = await setup()
   await client.request('project.access', { id: computer.id, access: 'full' })

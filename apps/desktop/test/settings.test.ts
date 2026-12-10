@@ -18,6 +18,7 @@ import {
   detailsOf,
   directStatus,
   effortLabel,
+  findSkill,
   foundDetail,
   hasSignIn,
   headerOf,
@@ -296,4 +297,12 @@ test('a skill says where it came from, in its group, and the search finds it by 
   expect(skillFits(fromGitHub, 'SDK')).toBe(true)
   expect(skillFits(fromGitHub, 'figma')).toBe(false)
   expect(skillFits(fromGitHub, '  ')).toBe(true)
+})
+
+test('a skill that an agent used is found in the list by its name, also one of a plugin by its name after the plugin', () => {
+  const skill = (name: string, path: string): Skill => ({ name, description: `About ${name}`, scope: 'user', path })
+  const list = [{ skill: skill('code-review', '/s/code-review') }, { skill: skill('figma-use', '/p/figma-use') }]
+  expect(findSkill(list, 'code-review')?.path).toBe('/s/code-review')
+  expect(findSkill(list, 'figma:figma-use')?.path).toBe('/p/figma-use')
+  expect(findSkill(list, 'nowhere')).toBeNull()
 })

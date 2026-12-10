@@ -518,6 +518,55 @@
   color: var(--text-soft);
 }
 
+/* A skill that the agent used: a line of its own, as quiet as the activity, with its description on hover. */
+.skill {
+  align-self: flex-start;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  max-width: 100%;
+  padding: 2px 0;
+  border: none;
+  background: transparent;
+  text-align: left;
+}
+
+.skillText {
+  composes: ui quiet cut from "../type.module.css";
+}
+
+.skillName {
+  font-weight: 500;
+  color: var(--text-soft);
+}
+
+.skillTimes {
+  composes: meta quiet from "../type.module.css";
+  flex: none;
+  font-variant-numeric: tabular-nums;
+}
+
+.skill:hover .skillText,
+.skill:hover .skillTimes {
+  color: var(--text-soft);
+}
+
+.skill:hover .skillName {
+  color: var(--text-main);
+}
+
+/* The same line for a skill that Vecdo does not list, which has nothing to open. */
+.skillQuiet {
+  composes: skill;
+  cursor: default;
+}
+
+.skill:focus-visible {
+  outline: 2px solid var(--line-focus);
+  outline-offset: 2px;
+  border-radius: 4px;
+}
+
 .chevron {
   flex: none;
   display: flex;
