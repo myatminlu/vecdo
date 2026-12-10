@@ -448,7 +448,7 @@ test('claude: Figma, which lets only certain apps sign in, is given to Claude it
   expect(figma).toMatchObject({ status: 'direct', error: null, tools: [] })
   const servers = (await say(id, 'servers')).text
   expect(servers).toContain('figma https://mcp.figma.com/mcp')
-  expect(servers).toContain('asks: Bash,mcp__figma')
+  expect(servers).toContain('asks: Bash,PowerShell,mcp__figma')
   const asked = answering(client, PERMISSION.once, PERMISSION.no)
   // A tool that only reads runs, one that may change something asks, like a tool of a server that is not trusted.
   expect((await say(id, 'mcptool mcp__figma__get_screenshot node-1')).text).toBe('it used it')

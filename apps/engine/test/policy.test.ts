@@ -2,8 +2,8 @@ import { execFileSync } from 'node:child_process'
 import { mkdirSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { expect, test } from 'vitest'
-import { concernOf } from '../src/policy.ts'
-import { callsIn, withoutShell, withoutWay } from '../src/shell.ts'
+import { concernOf, concernsOf } from '../src/policy.ts'
+import { callsIn, dialectOf, withoutShell, withoutWay } from '../src/shell.ts'
 import { temporaryFolder, temporaryRepository } from './helpers.ts'
 
 test.each([
@@ -108,6 +108,73 @@ test.each([
   'for f in *.ts; do echo $f; done',
 ])('does not ask: %s', (command) => {
   expect(concernOf(command, '/')).toBeNull()
+})
+
+// What agents write on Windows: PowerShell from Codex, Antigravity and the PowerShell tool of Claude Code, cmd in scripts.
+test.each([
+  ['push', 'git push origin main'],
+  ['push', 'git status; git push'],
+  ['push', 'cd C:\\Users\\me\\vecdo\\shop; git push'],
+  ['push', 'Set-Location -Path C:\\src\\app && git push'],
+  ['push', '& "C:\\Program Files\\Git\\cmd\\git.exe" push'],
+  ['push', 'Git.exe push'],
+  ['push', 'if (Test-Path .git) { git push }'],
+  ['push', 'Get-ChildItem | ForEach-Object { git push }'],
+  ['push', '$out = $(git push 2>&1)'],
+  ['push', 'Write-Output "$(git push)"'],
+  ['push', 'git commit -m "x" `\n; git push'],
+  ['push', 'gh pr merge 3 --merge'],
+  ['push', 'Invoke-Expression "git push"'],
+  ['push', "iex 'git push'"],
+  ['push', 'powershell -NoProfile -Command "git push"'],
+  ['push', 'cmd /c "git add -A && git push"'],
+  ['publish', 'npm.cmd publish'],
+  ['publish', 'pnpm publish --access public'],
+  ['deploy', 'vercel --prod'],
+  ['deploy', 'npx vercel deploy'],
+  ['data', 'git push --force'],
+  ['data', 'psql $env:DATABASE_URL -c "DROP TABLE users"'],
+  ['history', 'git branch -D old'],
+])('asks for PowerShell (%s): %s', (category, command) => {
+  expect(concernsOf(command, '/', undefined, 0, false, 'powershell')[0]).toMatchObject({ category })
+})
+
+test.each([
+  'Get-ChildItem C:\\Users\\me',
+  'Remove-Item -Recurse -Force node_modules',
+  'git commit -m "Explain git push"',
+  "git commit -m 'git push and npm publish'",
+  'Write-Host `"git push`"',
+  '# git push',
+  '<# git push #> git status',
+  'npm install; npm test',
+  'Select-String -Path *.md -Pattern "git push"',
+  'git push --dry-run',
+])('does not ask for PowerShell: %s', (command) => {
+  expect(concernsOf(command, '/', undefined, 0, false, 'powershell')).toEqual([])
+})
+
+test('Codex and Claude on Windows wrap commands in PowerShell or cmd, which the user does not need to see', () => {
+  const wrapped = '"C:\\Program Files\\PowerShell\\7\\pwsh.exe" -NoProfile -Command "git status; git push"'
+  expect(withoutShell(wrapped)).toBe('git status; git push')
+  expect(dialectOf(wrapped)).toBe('powershell')
+  expect(concernOf(wrapped, '/')).toMatchObject({ category: 'push' })
+  const encoded = Buffer.from('git push', 'utf16le').toString('base64')
+  expect(withoutShell(`powershell.exe -NonInteractive -EncodedCommand ${encoded}`)).toBe('git push')
+  expect(concernOf(`powershell.exe -EncodedCommand ${encoded}`, '/')).toMatchObject({ category: 'push' })
+  expect(withoutShell('cmd.exe /d /s /c "npm publish"')).toBe('npm publish')
+  expect(dialectOf('cmd.exe /d /s /c "npm publish"')).toBe('cmd')
+  expect(concernOf('cmd.exe /d /s /c "npm publish"', '/')).toMatchObject({ category: 'publish' })
+  // cmd reads ^ and quotes in its own way.
+  expect(callsIn('echo "a & b" ^& git status & git push', 'cmd').map(({ words }) => words)).toEqual([
+    ['echo', 'a & b', '&', 'git', 'status'],
+    ['git', 'push'],
+  ])
+  // Backslashes of Windows paths are kept in PowerShell, where the backtick escapes.
+  expect(callsIn('cd C:\\work\\shop; git `"push`"', 'powershell').map(({ words }) => words)).toEqual([
+    ['cd', 'C:\\work\\shop'],
+    ['git', '"push"'],
+  ])
 })
 
 test('its own branch is the one its worktree is on, unless others work on it too', () => {
@@ -313,6 +380,20 @@ test('in a chat of This computer, deleting outside its own folder is asked, and 
   ]) {
     expect(asks(command), command).toBeNull()
   }
+  // The same in the PowerShell and cmd of Windows.
+  const asksIn = (dialect: 'powershell' | 'cmd', command: string) =>
+    concernsOf(command, own, undefined, 0, true, dialect)[0] ?? null
+  for (const command of ['Remove-Item -Recurse -Force ~/Downloads/old', 'ri ~\\Videos\\x.mp4', 'del ~/old.txt']) {
+    expect(asksIn('powershell', command), command).toMatchObject({ category: 'data' })
+  }
+  expect(asksIn('cmd', 'rd /s /q ~/Old')).toMatchObject({ category: 'data' })
+  expect(asksIn('cmd', 'rmdir /s /q ~/Old')).toMatchObject({ category: 'data' })
+  expect(asksIn('powershell', 'Remove-Item -Recurse -Force scripts')).toBeNull()
+  // In PowerShell and cmd /private/tmp is C:\private\tmp, not a temporary folder as in sh. Not /tmp itself, which is
+  // the temporary folder of Linux.
+  expect(asksIn('powershell', 'Remove-Item -Recurse /private/tmp/old')).toMatchObject({ category: 'data' })
+  expect(asks('rm -rf /private/tmp/old')).toBeNull()
+  expect(asksIn('cmd', 'del /f /q notes.txt')).toBeNull()
   // In the chats of a project, Vecdo's data guard keeps the rest of the computer closed already.
   expect(concernOf('rm -rf ~/Library/Developer/Xcode/DerivedData', own)).toBeNull()
   expect(concernOf('docker builder prune --all --force', own)).toBeNull()
