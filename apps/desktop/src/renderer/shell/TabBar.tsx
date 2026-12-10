@@ -1,5 +1,5 @@
 import type { Family } from '@vecdo/protocol'
-import { type DragEvent, useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { type DragEvent, useEffect, useRef, useState } from 'react'
 import iconChevron from '../assets/icon-chevron-down-14.svg'
 import iconClose from '../assets/icon-close-12.svg'
 import iconPlus from '../assets/icon-plus.svg'
@@ -43,8 +43,11 @@ const NAMED = 5
 /** What closing a tab above the chat does, at the end of its menu. */
 const CLOSING_NOTE = 'Tasks keep working. Closing only hides the tab; the sidebar still has it.'
 
-/** What a tab has that the user has not seen: Pixel V in the colour of its agent while it works, else a dot. */
-function Mark({ mark }: { mark: NonNullable<TabMark> }) {
+/**
+ * What a tab has that the user has not seen: Pixel V in the colour of its agent while it works, else a dot. Also on Back
+ * to the chat, while the panel lies over the whole window.
+ */
+export function TabMarkIcon({ mark }: { mark: NonNullable<TabMark> }) {
   return (
     <span className={styles.mark} role="img" aria-label={MARK_NAMES[mark.kind]}>
       {mark.kind === 'working' ? (
@@ -122,26 +125,33 @@ export function TabBar({
   const markOf = (id: string) => tabs.find((tab) => tab.id === id)?.mark ?? null
   const seen = (id: string) => markOf(id) === null
 
-  /** After tabs closed from a menu, the list or the question, the keys go to the tab shown, to go on from there. */
-  const refocus = useRef(false)
-  // biome-ignore lint/correctness/useExhaustiveDependencies: the tab shown and the tabs that stay are what change it
-  useLayoutEffect(() => {
-    if (!refocus.current) return
-    refocus.current = false
-    strip.current?.querySelector<HTMLElement>('[aria-selected="true"]')?.focus()
-  }, [selected, tabs.length])
-  /** A menu or the question that closed without closing tabs leaves the keys on the tab shown, not nowhere. */
-  const keepKeys = () =>
+  // A menu goes with its tab, like one of another project.
+  useEffect(() => {
+    if (menu !== null && !keys.includes(menu)) setMenu(null)
+  })
+
+  /**
+   * After tabs closed from a menu, the list or the question, the keys go to the tab shown, to go on from there: once the
+   * tabs that stay are drawn, since an answer of the question changes them after a moment.
+   */
+  const [focusAsked, setFocusAsked] = useState(0)
+  const focusShown = () => setFocusAsked((count) => count + 1)
+  useEffect(() => {
+    if (focusAsked > 0) strip.current?.querySelector<HTMLElement>('[aria-selected="true"]')?.focus()
+  }, [focusAsked])
+  /** A menu or the question that closed without closing tabs gives the keys back to what opened it, else the tab shown. */
+  const keepKeys = (opener: HTMLElement | null) =>
     requestAnimationFrame(() => {
       const now = document.activeElement
-      if (now === null || now === document.body)
-        strip.current?.querySelector<HTMLElement>('[aria-selected="true"]')?.focus()
+      if (now !== null && now !== document.body) return
+      const back = opener?.isConnected ? opener : strip.current?.querySelector<HTMLElement>('[aria-selected="true"]')
+      back?.focus()
     })
 
   const finish = (ids: string[], at: string | null) => {
     if (ids.length === 0) return
-    refocus.current = true
     onCloseTabs(ids, at)
+    focusShown()
   }
   /** Closes what a row of a menu or the list says, asking once when some that close together have news. */
   const closeSome = (what: CloseWhat, at: string | null) => {
@@ -150,8 +160,8 @@ export function TabBar({
     if (first === undefined) return
     // Like its ×.
     if (what === 'close') {
-      refocus.current = true
-      return onClose(first)
+      onClose(first)
+      return focusShown()
     }
     const closing = tabs.filter(({ id }) => ids.includes(id))
     const question =
@@ -210,7 +220,7 @@ export function TabBar({
               {account && <Tile name={account.label} family={account.family} />}
               <span className={styles.tabTitle}>{title}</span>
               <span className={styles.slot}>
-                {mark && <Mark mark={mark} />}
+                {mark && <TabMarkIcon mark={mark} />}
                 <button
                   type="button"
                   className={styles.close}
@@ -266,7 +276,7 @@ export function TabBar({
           onPick={(what) => closeSome(what, menu)}
           onClose={() => {
             setMenu(null)
-            keepKeys()
+            keepKeys(menuAnchor.current)
           }}
         />
       )}
@@ -277,19 +287,19 @@ export function TabBar({
             key: id,
             name: title,
             lead: account ? <Tile name={account.label} family={account.family} /> : <span className={styles.noTile} />,
-            end: mark ? <Mark mark={mark} /> : undefined,
+            end: mark ? <TabMarkIcon mark={mark} /> : undefined,
           }))}
           shown={selected}
           seen={tabsToClose(keys, 'seen', null, selected, seen).length}
           asks={allAsk}
           onShow={(id) => {
-            refocus.current = true
             onOpen(id)
+            focusShown()
           }}
           onPick={(what) => closeSome(what, null)}
           onClose={() => {
             setListing(false)
-            keepKeys()
+            keepKeys(listAnchor.current)
           }}
         />
       )}
@@ -313,14 +323,14 @@ export function TabBar({
           onConfirm={async () => finish(asking.ids, asking.at)}
           onClose={() => {
             setAsking(null)
-            keepKeys()
+            keepKeys(null)
           }}
         >
           <p>{asking.question.words}</p>
           <ul className={styles.news}>
             {asking.named.slice(0, NAMED).map(({ id, title, mark }) => (
               <li key={id} className={styles.newsRow}>
-                <span className={styles.newsMark}>{mark && <Mark mark={mark} />}</span>
+                <span className={styles.newsMark}>{mark && <TabMarkIcon mark={mark} />}</span>
                 <span className={styles.newsTitle}>{title}</span>
                 <span className={styles.newsWhat}>{mark ? NEWS_WORDS[mark.kind] : ''}</span>
               </li>

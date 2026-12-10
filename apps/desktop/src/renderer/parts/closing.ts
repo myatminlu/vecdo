@@ -86,23 +86,12 @@ const listed = (parts: string[]) =>
 /**
  * Asks once before tabs above the chat close together, when some of them have news: an answer the user has not read, a
  * question, or an agent that still works. Their tasks go on either way, since closing only hides a tab; the question
- * keeps the user from losing sight of them. `null` when none has news, and they close at once.
+ * keeps the user from losing sight of them. `null` when none has news, and they close at once, and for one tab alone,
+ * which closes like with its ×.
  */
 export function chatCloseQuestion(closing: readonly { key: string; news: NewsKind | null }[]): CloseQuestion | null {
   const keep = closing.filter(({ news }) => news !== null)
-  if (keep.length === 0) return null
-  const one = closing.length === 1
-  if (one) {
-    const [only] = keep
-    const said = NEWS[only?.news ?? 'working'][0]
-    return {
-      title: 'Close this tab?',
-      words: `It ${said}. It keeps its work: closing only hides the tab, and the sidebar still has it.`,
-      keep: keep.map(({ key }) => key),
-      keepLabel: null,
-      closeLabel: 'Close it',
-    }
-  }
+  if (keep.length === 0 || closing.length < 2) return null
   const parts = (['answer', 'question', 'working'] as const).flatMap((kind) => {
     const count = keep.filter(({ news }) => news === kind).length
     return count === 0 ? [] : [`${count} ${NEWS[kind][count === 1 ? 0 : 1]}`]
@@ -118,21 +107,27 @@ export function chatCloseQuestion(closing: readonly { key: string; news: NewsKin
 }
 
 /**
- * Asks once before tabs of the panel close together with the Terminal while something runs in it, like `pnpm dev`:
- * closing the Terminal ends its shell and what runs in it. `command` is what runs, `null` while the shell waits, and
- * then nothing is asked. `pages`: pages of the chat close too, which open again from the chat.
+ * Asks once before the Terminal closes, alone or with other tabs of the panel, while a program runs in it, like
+ * `pnpm dev`, as decided on 2026-12-10: closing the Terminal ends its shell and what runs in it. `command` is what runs,
+ * `null` while the shell waits, and then nothing is asked. `pages`: pages of the chat close too, which open again from
+ * the chat. `browser`: the Browser's page closes too.
  */
 export function panelCloseQuestion(
   closing: readonly string[],
   terminal: string,
   command: string | null,
-  pages: boolean,
+  also: { pages: boolean; browser: boolean },
 ): CloseQuestion | null {
   if (command === null || !closing.includes(terminal)) return null
   const one = closing.length === 1
+  const words = [
+    `${command} still runs in the Terminal, and closing the Terminal stops it.`,
+    ...(also.browser ? ["The Browser's page closes too."] : []),
+    ...(also.pages ? ['Pages open again from the chat.'] : []),
+  ]
   return {
     title: one ? 'Close the Terminal?' : `Close ${closing.length} tabs?`,
-    words: `${command} still runs in the Terminal, and closing the Terminal stops it.${pages ? ' Pages open again from the chat.' : ''}`,
+    words: words.join(' '),
     keep: [terminal],
     keepLabel: one ? null : 'Keep the Terminal open',
     closeLabel: one ? 'Close it' : `Close all ${closing.length}`,

@@ -1,5 +1,5 @@
 import type { Behind, FileChange, UpdateFromMain } from '@vecdo/protocol'
-import { type ReactNode, useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { type ReactNode, useEffect, useRef, useState } from 'react'
 import iconTasks from '../assets/icon-agents.svg'
 import iconBrowser from '../assets/icon-browser-14.svg'
 import iconChevron from '../assets/icon-chevron-down-14.svg'
@@ -37,7 +37,7 @@ import { clashText, updateWords } from './update.ts'
 const CHANGES_EVERY_MS = 60_000
 
 /** What closing a tab of the panel does, at the end of its menu. */
-const CLOSING_NOTE = 'Pages open again from the chat. Closing the Terminal ends its shell.'
+const CLOSING_NOTE = 'Pages open again from the chat. Closing the Terminal ends its shell, and the Browser its page.'
 
 const messageOf = (error: unknown) => (error instanceof Error ? error.message : String(error))
 
@@ -82,6 +82,7 @@ export function ToolPanel({
   revealed = null,
   whole = false,
   onWhole = () => {},
+  news = null,
 }: {
   state: EngineState
   workspaceId: string
@@ -115,6 +116,8 @@ export function ToolPanel({
   /** It lies over the whole window, the chat under it. */
   whole?: boolean
   onWhole?: (whole: boolean) => void
+  /** What the chat under it has that the user has not seen, like a new answer, on Back to the chat. */
+  news?: ReactNode
 }) {
   /** The changes of each folder, by its repository, `''` for the task's own. */
   const [changes, setChanges] = useState<ReadonlyMap<string, Changes>>(new Map())
@@ -228,15 +231,21 @@ export function ToolPanel({
   const shownTab = page ? pageKey(page.name) : toolKey(shownTool)
   const strip = useRef<HTMLDivElement>(null)
   const overflows = useTabStrip(strip, shownTab, order.length)
-  /** The tab whose menu is open, the list of all tabs, and tabs that close once the user answers the question. */
+  /** The tab whose menu is open, the list of all tabs, and the question before tabs close, with its two answers. */
   const [menu, setMenu] = useState<string | null>(null)
   const menuAnchor = useRef<HTMLElement | null>(null)
   const [listing, setListing] = useState(false)
   const listAnchor = useRef<HTMLButtonElement>(null)
-  const [asking, setAsking] = useState<{ keys: string[]; at: string | null; question: CloseQuestion } | null>(null)
+  const [asking, setAsking] = useState<{ question: CloseQuestion; yes: () => void; keep: (() => void) | null } | null>(
+    null,
+  )
   useEffect(() => {
     if (!overflows) setListing(false)
   }, [overflows])
+  // A menu goes with its tab.
+  useEffect(() => {
+    if (menu !== null && !order.includes(menu)) setMenu(null)
+  })
   // They are about the tabs of one task.
   // biome-ignore lint/correctness/useExhaustiveDependencies: another task is what closes them
   useEffect(() => {
@@ -245,57 +254,90 @@ export function ToolPanel({
     setAsking(null)
   }, [workspaceId])
 
-  /** After tabs closed from a menu, the list or the question, the keys go to the tab shown, to go on from there. */
-  const refocus = useRef(false)
-  // biome-ignore lint/correctness/useExhaustiveDependencies: the tab shown and the tabs that stay are what change it
-  useLayoutEffect(() => {
-    if (!refocus.current) return
-    refocus.current = false
-    strip.current?.querySelector<HTMLElement>('[aria-selected="true"]')?.focus()
-  }, [shownTab, order.length])
-  /** A menu or the question that closed without closing tabs leaves the keys on the tab shown, not nowhere. */
-  const keepKeys = () =>
+  /**
+   * After tabs closed from a menu, the list or the question, the keys go to the tab shown, to go on from there: once the
+   * tabs that stay are drawn, since an answer of the question changes them after a moment.
+   */
+  const [focusAsked, setFocusAsked] = useState(0)
+  const focusShown = () => setFocusAsked((count) => count + 1)
+  useEffect(() => {
+    if (focusAsked > 0) strip.current?.querySelector<HTMLElement>('[aria-selected="true"]')?.focus()
+  }, [focusAsked])
+  /** A menu or the question that closed without closing tabs gives the keys back to what opened it, else the tab shown. */
+  const keepKeys = (opener: HTMLElement | null) =>
     requestAnimationFrame(() => {
       const now = document.activeElement
-      if (now === null || now === document.body)
-        strip.current?.querySelector<HTMLElement>('[aria-selected="true"]')?.focus()
+      if (now !== null && now !== document.body) return
+      const back = opener?.isConnected ? opener : strip.current?.querySelector<HTMLElement>('[aria-selected="true"]')
+      back?.focus()
     })
 
+  /** The task of the panel now, so that an answer of the engine that comes after another task was shown is dropped. */
+  const taskNow = useRef(workspaceId)
+  taskNow.current = workspaceId
+  /** What runs in the Terminal of this task, like `node` for `pnpm dev`; `undefined` when another task came meanwhile. */
+  const runningNow = async (): Promise<string | null | undefined> => {
+    const asked = workspaceId
+    const command = await state.terminalRunning(asked)
+    return taskNow.current === asked ? command : undefined
+  }
+  /**
+   * The Terminal's tab closes like the others, but asks first while a program runs in it, which closing stops, as
+   * decided on 2026-12-10: from its ×, a middle click and its menu's Close alike.
+   */
+  const closeTerminal = async () => {
+    const command = await runningNow()
+    if (command === undefined) return
+    const terminal = toolKey('terminal')
+    const question = panelCloseQuestion([terminal], terminal, command, { pages: false, browser: false })
+    const yes = () => {
+      close('terminal')
+      focusShown()
+    }
+    if (question) setAsking({ question, yes, keep: null })
+    else yes()
+  }
+
   /** The panel as it is now, also after the engine was asked what runs in the Terminal. */
-  const now = useRef({ panel, pages, tools, shownTool })
-  now.current = { panel, pages, tools, shownTool }
-  /** Closes tabs together; the panel stays open, with New tab when no tool is left. */
+  const now = useRef({ panel, pages, tools, shownTool, busy })
+  now.current = { panel, pages, tools, shownTool, busy }
+  /**
+   * Closes tabs together; the panel stays open, with New tab when no tool is left. The shell of the Terminal ends. The
+   * Browser's page goes too, unless the agent of the task works and may be using it, and then it stays behind, unseen;
+   * its address stays either way, so that the page comes back with the tab.
+   */
   const finish = (keys: string[], at: string | null) => {
     if (keys.length === 0) return
-    refocus.current = true
-    for (const key of keys) if (key.startsWith('tool:')) endOf(key.slice('tool:'.length) as Tool)
-    const { panel: before, pages: open, tools: shown, shownTool: tool } = now.current
+    const { panel: before, pages: open, tools: shown, shownTool: tool, busy: working } = now.current
+    if (keys.includes(toolKey('terminal'))) state.closeTerminal(workspaceId)
+    if (keys.includes(toolKey('browser')) && !working) bridge?.browser.close(workspaceId)
     const after = closePanelTabs(before, open, shown, tool, keys, at)
     onPanel(after.panel)
     onPages(() => after.pages)
+    focusShown()
   }
-  /** Closes what a row of a menu or the list says; asks once when the Terminal goes with others while something runs. */
+  /** Closes what a row of a menu or the list says; asks once while a program runs in a Terminal that closes. */
   const closeSome = async (what: CloseWhat, at: string | null) => {
     const keys = tabsToClose(order, what, at, shownTab)
     const [first] = keys
     if (first === undefined) return
-    // Like its ×.
     if (what === 'close') {
-      refocus.current = true
+      // Like its ×.
+      if (first === toolKey('terminal')) return closeTerminal()
       if (first.startsWith('tool:')) close(first.slice('tool:'.length) as Tool)
       else onPages((open) => closePage(open, first.slice('page:'.length)))
-      return
+      return focusShown()
     }
     const terminal = toolKey('terminal')
-    const command = keys.includes(terminal) ? await state.terminalRunning(workspaceId) : null
-    const question = panelCloseQuestion(
-      keys,
-      terminal,
-      command,
-      keys.some((key) => key.startsWith('page:')),
-    )
+    const command = keys.includes(terminal) ? await runningNow() : null
+    if (command === undefined) return
+    const question = panelCloseQuestion(keys, terminal, command, {
+      pages: keys.some((key) => key.startsWith('page:')),
+      browser: keys.includes(toolKey('browser')) && !now.current.busy,
+    })
     if (!question) return finish(keys, at)
-    setAsking({ keys, at, question })
+    const kept = keys.filter((key) => !question.keep.includes(key))
+    setAsking({ question, yes: () => finish(keys, at), keep: question.keepLabel ? () => finish(kept, at) : null })
   }
   const openMenu = (key: string, anchor: HTMLElement) => {
     menuAnchor.current = anchor
@@ -318,7 +360,7 @@ export function ToolPanel({
               scrolls
               lit={menu === toolKey(tool)}
               onSelect={() => show(tool)}
-              onClose={() => close(tool)}
+              onClose={() => (tool === 'terminal' ? void closeTerminal() : close(tool))}
               onMenu={(event) => openMenu(toolKey(tool), event.currentTarget)}
             />
           ))}
@@ -365,7 +407,6 @@ export function ToolPanel({
           data-whole-toggle
           data-shortcut="⇧⌘↩"
           aria-label={whole ? 'Back to the chat' : 'Over the whole window'}
-          aria-pressed={whole}
           title={whole ? `Back to the chat (Esc, ${wholeKeys})` : `Over the whole window (${wholeKeys})`}
           onClick={() => onWhole(!whole)}
         >
@@ -373,6 +414,7 @@ export function ToolPanel({
           {whole && (
             <>
               <span>Back to the chat</span>
+              {news}
               <kbd className={styles.key}>Esc</kbd>
             </>
           )}
@@ -387,7 +429,7 @@ export function ToolPanel({
           onPick={(what) => void closeSome(what, menu)}
           onClose={() => {
             setMenu(null)
-            keepKeys()
+            keepKeys(menuAnchor.current)
           }}
         />
       )}
@@ -408,16 +450,16 @@ export function ToolPanel({
           ]}
           shown={shownTab}
           seen={null}
-          asks={false}
+          asks={order.includes(toolKey('terminal'))}
           onShow={(key) => {
-            refocus.current = true
             if (key.startsWith('page:')) onPages((open) => showPage(open, key.slice('page:'.length)))
             else show(key.slice('tool:'.length) as Tool)
+            focusShown()
           }}
           onPick={(what) => void closeSome(what, null)}
           onClose={() => {
             setListing(false)
-            keepKeys()
+            keepKeys(listAnchor.current)
           }}
         />
       )}
@@ -427,21 +469,14 @@ export function ToolPanel({
           action={asking.question.closeLabel}
           look="primary"
           other={
-            asking.question.keepLabel
-              ? {
-                  label: asking.question.keepLabel,
-                  onClick: () =>
-                    finish(
-                      asking.keys.filter((key) => !asking.question.keep.includes(key)),
-                      asking.at,
-                    ),
-                }
+            asking.keep && asking.question.keepLabel
+              ? { label: asking.question.keepLabel, onClick: asking.keep }
               : undefined
           }
-          onConfirm={async () => finish(asking.keys, asking.at)}
+          onConfirm={async () => asking.yes()}
           onClose={() => {
             setAsking(null)
-            keepKeys()
+            keepKeys(null)
           }}
         >
           {asking.question.words}

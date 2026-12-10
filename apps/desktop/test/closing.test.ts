@@ -112,16 +112,10 @@ test('closing many asks once, only when some have news: none, unread, asking, wo
     keepLabel: 'Keep those 4 open',
     closeLabel: 'Close all 7',
   })
-  // One tab, like Close tabs to the left of the second tab.
-  expect(chatCloseQuestion([tab('a', 'working')])).toEqual({
-    title: 'Close this tab?',
-    words: 'It is still working. It keeps its work: closing only hides the tab, and the sidebar still has it.',
-    keep: ['a'],
-    keepLabel: null,
-    closeLabel: 'Close it',
-  })
-  expect(chatCloseQuestion([tab('a', 'answer')])?.words).toMatch(/^It has an answer you haven't read\. /)
-  expect(chatCloseQuestion([tab('a', 'question')])?.words).toMatch(/^It asks you something\. /)
+  // One tab alone closes like with its ×, also from Close tabs to the left of the second tab: nothing is asked.
+  expect(chatCloseQuestion([tab('a', 'working')])).toBeNull()
+  expect(chatCloseQuestion([tab('a', 'answer')])).toBeNull()
+  expect(chatCloseQuestion([tab('a', 'question')])).toBeNull()
 })
 
 test('the list of all tabs copes with 30 of them: every tab, those seen, and the question names each one with news', () => {
@@ -192,23 +186,30 @@ test('the panel asks once, only when the Terminal closes with other tabs while s
   const closing = [toolKey('changes'), toolKey('terminal'), pageKey('job')]
   const terminal = toolKey('terminal')
   // The shell waits for a command: nothing to lose.
-  expect(panelCloseQuestion(closing, terminal, null, true)).toBeNull()
+  expect(panelCloseQuestion(closing, terminal, null, { pages: true, browser: false })).toBeNull()
   // The Terminal stays.
-  expect(panelCloseQuestion([toolKey('changes'), pageKey('job')], terminal, 'node', true)).toBeNull()
-  expect(panelCloseQuestion(closing, terminal, 'node', true)).toEqual({
+  expect(
+    panelCloseQuestion([toolKey('changes'), pageKey('job')], terminal, 'node', { pages: true, browser: false }),
+  ).toBeNull()
+  expect(panelCloseQuestion(closing, terminal, 'node', { pages: true, browser: false })).toEqual({
     title: 'Close 3 tabs?',
     words: 'node still runs in the Terminal, and closing the Terminal stops it. Pages open again from the chat.',
     keep: [terminal],
     keepLabel: 'Keep the Terminal open',
     closeLabel: 'Close all 3',
   })
-  expect(panelCloseQuestion([terminal], terminal, 'vim', false)).toEqual({
+  // Alone, from its × or its menu's Close, as decided on 2026-12-10: work that runs is never lost without a word.
+  expect(panelCloseQuestion([terminal], terminal, 'vim', { pages: false, browser: false })).toEqual({
     title: 'Close the Terminal?',
     words: 'vim still runs in the Terminal, and closing the Terminal stops it.',
     keep: [terminal],
     keepLabel: null,
     closeLabel: 'Close it',
   })
+  // The Browser's page goes too, when no agent of the task works, which may be using it.
+  expect(
+    panelCloseQuestion([toolKey('browser'), terminal], terminal, 'node', { pages: false, browser: true })?.words,
+  ).toBe("node still runs in the Terminal, and closing the Terminal stops it. The Browser's page closes too.")
 })
 
 test('Esc takes the panel back from the whole window, unless the terminal, a field, a menu or a dialog has it', () => {
