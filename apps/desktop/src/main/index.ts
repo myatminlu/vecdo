@@ -26,7 +26,7 @@ import { appName, extensionOf, fileNameOf, OPENER_SCRIPT, opensSafely, shownPath
 import type { Note } from '../shared/notes.ts'
 import { PAGE_POLICY, PAGE_SCHEME, PAGES_KEPT, SHOWN_TYPES } from '../shared/page.ts'
 import { lidAwakeScript, sleepDisabledIn } from '../shared/power.ts'
-import { SECRET_ON_CLIPBOARD_MS } from '../shared/secrets.ts'
+import { secretsOnClipboard } from '../shared/secrets.ts'
 import type { RestartWhen } from '../shared/updates.ts'
 import { runForAgent } from './agent-browser.ts'
 import { Browsers, clearBrowsingData, keepBrowsingData, setUpBrowserSession, withPages } from './browser.ts'
@@ -417,14 +417,12 @@ ipcMain.handle('vecdo:reveal', (_, path: unknown) => {
 
 /**
  * A secret of a task on the clipboard, as the owner decided on 2026-12-10 (3a): after 60 seconds it is cleared, but only
- * when the clipboard still holds exactly that secret. The value is in this process for that minute alone.
+ * when the clipboard still holds exactly that secret, and when the app ends before that, then. The value is in this
+ * process for that minute alone.
  */
-ipcMain.handle('vecdo:copy-secret', (_, value: unknown) => {
-  if (typeof value !== 'string' || value === '') return
-  clipboard.writeText(value)
-  setTimeout(async () => {
-    if ((await clipboard.readText()) === value) clipboard.clear()
-  }, SECRET_ON_CLIPBOARD_MS)
+const secretClipboard = secretsOnClipboard(clipboard)
+ipcMain.handle('vecdo:copy-secret', async (_, value: unknown) => {
+  if (typeof value === 'string') await secretClipboard.copy(value)
 })
 
 /** The words on the clipboard, for ⌥⌘V, which keeps them as a secret of the task. */
@@ -540,6 +538,8 @@ ipcMain.on('vecdo:badge', (event, count: number) => {
 let quitting = false
 app.on('before-quit', () => {
   quitting = true
+  // While the windows close: nothing is left to clear it later.
+  void secretClipboard.end()
   void keepBrowsingData()
 })
 // A restart into a new version closes the windows before the app hears before-quit.

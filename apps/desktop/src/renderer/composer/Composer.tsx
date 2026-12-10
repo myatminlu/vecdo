@@ -83,6 +83,8 @@ const shownOf = (chip: Chip): ChipShown => ({
 })
 
 /** At most this many files and folders go with one message, as the engine takes them. */
+/** ⌥⌘V is a key of a Mac. Elsewhere Ctrl+Alt is AltGr, which writes letters: there the menu alone adds a secret. */
+const SECRET_KEYS = (bridge?.platform ?? 'darwin') === 'darwin'
 const MOST_FILES = 10
 const MOST_FOLDERS = 10
 
@@ -510,7 +512,7 @@ export function Composer({
   // While the agent works, a message goes to it, and it takes it in at its next step.
   const keys = (event: KeyboardEvent<HTMLDivElement>) => {
     // ⌥⌘V: what was copied becomes a secret of the task, as the owner chose on 2026-12-10 (2a).
-    if (secrets && event.altKey && event.metaKey && event.code === 'KeyV') {
+    if (secrets && SECRET_KEYS && event.altKey && event.metaKey && event.code === 'KeyV') {
       event.preventDefault()
       const range = editor.current?.selection() ?? null
       void (bridge?.clipboardText() ?? navigator.clipboard.readText()).then(
@@ -775,7 +777,7 @@ export function Composer({
                           key: 'secret',
                           icon: iconKey,
                           name: 'Add a secret…',
-                          detail: '⌥⌘V',
+                          ...(SECRET_KEYS ? { detail: '⌥⌘V' } : {}),
                           onPick: () => {
                             setAdding(false)
                             const range = editor.current?.selection() ?? null
