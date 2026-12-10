@@ -49,7 +49,7 @@ export const TASK_TOOLS = {
   show_file:
     'Shows the user a file that you made in the chat, where they can look at it, play it or open it: a screenshot of the app you tested, a short video of it, a PDF, audio or a document. Give its path, absolute or in the folder of this task, and what it is. Vecdo keeps a copy with the chat, at most 50 MB.',
   ask_user:
-    'Asks the user a question whose choices you show as pictures, like screenshots or mock-ups of screens or designs that you made as files: give each option its picture, which the user sees on its choice, also in the main chat of this task. Use it instead of your question tool when the options are pictures. Give 2 to 4 options, at most 10, and put "(Recommended)" after the label of the one you recommend. The user may also answer in their own words. It waits for the answer and gives it.',
+    'Asks the user a question whose choices you show as pictures, like screenshots or mock-ups of screens or designs that you made as files: give each option its picture, a PNG, JPEG, GIF, WebP or SVG of at most 10 MB, which the user sees on its choice, also in the main chat of this task. Use it instead of your question tool when the options are pictures. Give 2 to 4 options, at most 10, and put "(Recommended)" after the label of the one you recommend. The user may also answer in their own words. It waits for the answer and gives it.',
   list_artifacts:
     'Lists the artifacts of a project, the pages that its agents showed, newest first: their names, titles, which task showed them and when. Look here for context that other agents left, like a plan or a handoff. Without a project, the one of this task.',
   read_artifact:

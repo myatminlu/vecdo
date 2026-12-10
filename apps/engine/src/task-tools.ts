@@ -5,6 +5,7 @@ import { basename, dirname, isAbsolute, join, resolve } from 'node:path'
 import type { CallToolResult, Tool } from '@modelcontextprotocol/server'
 import {
   type Account,
+  ATTACHMENT_BYTES,
   type Attachment,
   type Chat,
   Effort,
@@ -19,7 +20,7 @@ import {
 import { isElsewhere } from './as-agent.ts'
 import type { Attachments } from './attachments.ts'
 import type { Context } from './context.ts'
-import type { Decisions } from './decisions.ts'
+import { type Decisions, TurnEnded } from './decisions.ts'
 import { handedArtifacts, repositoryComing, repositoryOpened, TASK_TOOLS } from './instructions.ts'
 import { inPowerShell, inShell, isWindows, killTree } from './platform.ts'
 import { conversation } from './reports.ts'
@@ -179,7 +180,7 @@ const DEFINED: (Omit<Tool, 'description'> & { name: keyof typeof TASK_TOOLS })[]
               label: words('The choice in a few words, like "1 Sheet (Recommended)"'),
               description: words('What it means, in a sentence, when the label does not say it'),
               picture: words(
-                'A picture of it that you made, like a screenshot of the design: its whole path or its path in the folder of this task',
+                'A picture of it that you made, like a screenshot of the design, at most 10 MB: its whole path or its path in the folder of this task',
               ),
             },
             required: ['label'],
@@ -862,7 +863,8 @@ export class TaskTools {
     const { path: folder } = this.#store.getWorkspace(this.#store.getChat(caller.turn.chatId).workspaceId)
     // Copies that the chat keeps, made in the data guard like those of show_file, so that a picture that leads to what
     // agents may not read is not kept. A file that is not there, too large, closed to agents, no picture or that could
-    // not be copied refuses the whole question, and the copies made before it go.
+    // not be copied refuses the whole question, and the copies made before it go. At most 10 MB each, like a file of a
+    // message: a question card reads all of its pictures at once, and so much at once could cut the window off.
     const kept: string[] = []
     const options: { label: string; description: string | null; picture?: Attachment & { from: string } }[] = []
     for (const { label, description, picture } of choices) {
@@ -872,7 +874,7 @@ export class TaskTools {
       }
       try {
         const from = resolve(folder, picture)
-        const { path: copy, ...file } = await this.#attachments.keepFile(from)
+        const { path: copy, ...file } = await this.#attachments.keepFile(from, ATTACHMENT_BYTES)
         kept.push(file.id)
         // By what the copy is, not by its name.
         if (!isShownPicture(copy, file.mediaType)) {
@@ -887,11 +889,18 @@ export class TaskTools {
       }
     }
     const id = randomUUID()
-    const answer = await this.#decisions.ask(
-      caller.turn,
-      { title: question.slice(0, 500), detail: null, options, multiple },
-      id,
-    )
+    let answer: string
+    try {
+      answer = await this.#decisions.ask(
+        caller.turn,
+        { title: question.slice(0, 500), detail: null, options, multiple },
+        id,
+      )
+    } catch (error) {
+      // The turn ended while the pictures were copied: nothing was asked, and no question keeps the copies.
+      if (error instanceof TurnEnded) this.#attachments.forget(kept)
+      throw error
+    }
     // Who answered, so that the agent does not tell the user that they chose what Vecdo or the Decider chose.
     const { byVecdo, byDecider } = this.#store.getDecision(id)
     if (byVecdo) return `Nobody answered in time, so Vecdo went on with the option you recommended: ${answer}`

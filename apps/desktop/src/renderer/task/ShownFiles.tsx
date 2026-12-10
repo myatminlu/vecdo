@@ -172,6 +172,30 @@ let cachedLetters = 0
 /** How much the pictures that are kept take, in letters of base64: for tests. */
 export const keptLetters = () => cachedLetters
 
+/**
+ * At most this many pictures are read at once. A question card shows all of its pictures together, and so many large
+ * ones read at the same time could make the engine cut the window off, which would then read them all again.
+ */
+const AT_ONCE = 2
+let reading = 0
+const waiting: (() => void)[] = []
+
+/** Reads when fewer than `AT_ONCE` other reads are going on, in the order they were asked for. */
+function inTurn<T>(read: () => Promise<T>): Promise<T> {
+  const place = new Promise<void>((go) => {
+    if (reading < AT_ONCE) {
+      reading++
+      go()
+    } else waiting.push(go)
+  })
+  return place.then(read).finally(() => {
+    // The place goes to the next read, or is free again.
+    const next = waiting.shift()
+    if (next) next()
+    else reading--
+  })
+}
+
 /** Reads a picture once, or gives the one that was read already. `most`: how much may be kept, for tests. */
 export function pictureOf(id: string, read: Read, most = MOST_LETTERS): Promise<string> {
   const known = pictures.get(id)
@@ -182,7 +206,7 @@ export function pictureOf(id: string, read: Read, most = MOST_LETTERS): Promise<
     return known.promise
   }
   const entry: { promise: Promise<string>; ready: string | null; letters: number } = {
-    promise: read(id).then(({ mediaType, data }) => {
+    promise: inTurn(() => read(id)).then(({ mediaType, data }) => {
       entry.ready = `data:${mediaType};base64,${data}`
       // Only while it is still kept: a picture that went in the meantime counts no more.
       if (pictures.get(id) === entry) {

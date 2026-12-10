@@ -259,3 +259,50 @@ test('pictures are kept up to a size, not a number, and the one used least recen
   await pictureOf(b, read, 150) // gone, so read again
   expect(reads).toEqual([a, b, c, b])
 })
+
+test('pictures are read two at a time, in the order they were asked for, also when one cannot be read', async () => {
+  // Like a question card with five large pictures: all of them at once could make the engine cut the window off.
+  const asked: string[] = []
+  const ends = new Map<string, (ok: boolean) => void>()
+  let reading = 0
+  let most = 0
+  const read = (id: string) => {
+    asked.push(id)
+    most = Math.max(most, ++reading)
+    return new Promise<{ mediaType: string; data: string }>((done, fail) =>
+      ends.set(id, (ok) => {
+        reading--
+        if (ok) done({ mediaType: 'image/png', data: 'x' })
+        else fail(new Error('The connection to the engine was closed'))
+      }),
+    )
+  }
+  const settle = () => new Promise((done) => setTimeout(done, 0))
+  const ids = ['a', 'b', 'c', 'd', 'e'].map((name) => `${name}-${crypto.randomUUID()}`)
+  const all = Promise.allSettled(ids.map((id) => pictureOf(id, read)))
+  await settle()
+  expect(asked).toEqual(ids.slice(0, 2))
+  ends.get(ids[0] as string)?.(false) // a read that fails gives its place to the next one too
+  await settle()
+  expect(asked).toEqual(ids.slice(0, 3))
+  ends.get(ids[1] as string)?.(true)
+  ends.get(ids[2] as string)?.(true)
+  await settle()
+  expect(asked).toEqual(ids)
+  ends.get(ids[3] as string)?.(true)
+  ends.get(ids[4] as string)?.(true)
+  expect((await all).map(({ status }) => status)).toEqual([
+    'rejected',
+    'fulfilled',
+    'fulfilled',
+    'fulfilled',
+    'fulfilled',
+  ])
+  expect(most).toBe(2)
+  // The places are free again.
+  const later = `f-${crypto.randomUUID()}`
+  const picture = pictureOf(later, read)
+  await settle()
+  ends.get(later)?.(true)
+  expect(await picture).toBe('data:image/png;base64,x')
+})

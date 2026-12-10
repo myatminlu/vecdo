@@ -1,5 +1,16 @@
 import { randomUUID } from 'node:crypto'
-import { lstatSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import {
+  closeSync,
+  constants,
+  fstatSync,
+  lstatSync,
+  mkdirSync,
+  openSync,
+  readdirSync,
+  readSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs'
 import { basename, extname, join } from 'node:path'
 import {
   ATTACHMENT_BYTES,
@@ -9,7 +20,7 @@ import {
   RequestError,
   type TextChip,
 } from '@vecdo/protocol'
-import { type Copied, copyAsAgent } from './as-agent.ts'
+import { type Copied, copyAsAgent, readFileItself } from './as-agent.ts'
 import type { Guard } from './guard.ts'
 
 /** A file of a message as the engine keeps it: where an agent reads it. */
@@ -54,9 +65,10 @@ export class Attachments {
    * Keeps a copy of a file that an agent shows the user, like a screenshot of the app it tested, so that the chat still
    * has it when the agent's file is gone. Agents read the kept files where they are, so the engine does not even look
    * at the file itself: it is looked at and copied in the data guard (see as-agent.ts), and what nothing in the guard
-   * may read, like the key of the engine or the login of another account, is not kept. `path` is a whole path.
+   * may read, like the key of the engine or the login of another account, is not kept. `path` is a whole path. `most`:
+   * at most this many bytes, less than 50 MB for what a window reads many of at once, like the pictures of a question.
    */
-  async keepFile(path: string): Promise<Kept> {
+  async keepFile(path: string, most: number = SHOWN_BYTES): Promise<Kept> {
     const id = randomUUID()
     const name = safeName(basename(path))
     const mediaType = mediaTypeOf(name)
@@ -67,12 +79,13 @@ export class Attachments {
       // In the same step as its folder, and only as a new file: while the file is copied, nothing can put a link in
       // its place, through which the engine would write into another file.
       writeFileSync(join(folder, TYPE_FILE), mediaType, { flag: 'wx', mode: 0o600 })
-      const how = await copyAsAgent(this.#guard, 'file', path, copy, folder, { bytes: SHOWN_BYTES })
-      if (how !== 'copied') throw new RequestError(how === 'missing' ? 'not_found' : 'invalid', NOT_KEPT[how](path))
+      const how = await copyAsAgent(this.#guard, 'file', path, copy, folder, { bytes: most })
+      if (how !== 'copied')
+        throw new RequestError(how === 'missing' ? 'not_found' : 'invalid', NOT_KEPT[how](path, most))
       // What was copied counts, and only a file itself: the file of the agent may have become another one meanwhile.
       const kept = lstatSync(copy, { throwIfNoEntry: false })
       if (!kept?.isFile()) throw new RequestError('invalid', NOT_KEPT.failed(path))
-      if (kept.size > SHOWN_BYTES) throw new RequestError('invalid', NOT_KEPT.large(path))
+      if (kept.size > most) throw new RequestError('invalid', NOT_KEPT.large(path, most))
       return { id, name, mediaType, size: kept.size, path: copy }
     } catch (error) {
       rmSync(folder, { recursive: true, force: true })
@@ -90,19 +103,52 @@ export class Attachments {
     for (const id of ids) rmSync(join(this.#root, basename(id)), { recursive: true, force: true })
   }
 
+  /**
+   * A kept file for a window. Agents read the kept files where they are, and the engine reads them outside the guard:
+   * only the one file that was kept, whose name never starts with a dot, and only itself. A link in its place would lead
+   * the engine to what agents may not read, like the login of another account, and a pipe would hold it up.
+   */
   read(id: string): { name: string; mediaType: string; data: string } {
     const folder = join(this.#root, basename(id))
     let files: string[] = []
     try {
-      files = readdirSync(folder).filter((name) => name !== TYPE_FILE)
+      // Without the media type, and what the system adds, like the .DS_Store of Finder.
+      files = readdirSync(folder).filter((name) => !name.startsWith('.'))
     } catch {}
-    const [file] = files
-    if (!file) throw new RequestError('not_found', `No attachment ${id}`)
-    let mediaType = 'application/octet-stream'
-    try {
-      mediaType = readFileSync(join(folder, TYPE_FILE), 'utf8')
-    } catch {}
-    return { name: file, mediaType, data: readFileSync(join(folder, file)).toString('base64') }
+    const [name] = files
+    const bytes = name && files.length === 1 ? bytesItself(join(folder, name), SHOWN_BYTES) : null
+    if (!name || !bytes) throw new RequestError('not_found', `No attachment ${id}`)
+    const mediaType = readFileItself(join(folder, TYPE_FILE), { most: 200 }) || 'application/octet-stream'
+    return { name, mediaType, data: bytes.toString('base64') }
+  }
+}
+
+/**
+ * The bytes of a file itself, at most `most` of them, `null` otherwise: for a link in its place, a pipe, a larger file
+ * and what is not there.
+ */
+function bytesItself(path: string, most: number): Buffer | null {
+  let opened: number | null = null
+  try {
+    const before = lstatSync(path, { bigint: true })
+    if (!before.isFile() || before.size > BigInt(most)) return null
+    // Without waiting for a pipe to be written to, and without following a link where the system can refuse that.
+    opened = openSync(path, constants.O_RDONLY | (constants.O_NONBLOCK ?? 0) | (constants.O_NOFOLLOW ?? 0))
+    const now = fstatSync(opened, { bigint: true })
+    // Windows cannot refuse to follow a link: what was opened has to be what was looked at.
+    if (!now.isFile() || now.ino !== before.ino || now.dev !== before.dev || now.size > BigInt(most)) return null
+    const bytes = Buffer.allocUnsafe(Number(now.size))
+    let read = 0
+    while (read < bytes.length) {
+      const more = readSync(opened, bytes, read, bytes.length - read, read)
+      if (more === 0) break
+      read += more
+    }
+    return bytes.subarray(0, read)
+  } catch {
+    return null
+  } finally {
+    if (opened !== null) closeSync(opened)
   }
 }
 
@@ -110,9 +156,9 @@ export class Attachments {
 const SHOWN_BYTES = 50 * 1024 * 1024
 
 /** Why a file is not kept, for the agent that named it. */
-const NOT_KEPT: Record<Exclude<Copied, 'copied'>, (path: string) => string> = {
+const NOT_KEPT: Record<Exclude<Copied, 'copied'>, (path: string, most: number) => string> = {
   missing: (path) => `No file ${path}`,
-  large: (path) => `${basename(path)} is larger than 50 MB`,
+  large: (path, most) => `${basename(path)} is larger than ${Math.round(most / 1024 / 1024)} MB`,
   closed: (path) =>
     `Vecdo does not show ${basename(path)}: agents may not read it, like the key of the engine or the login of another account`,
   failed: (path) => `${basename(path)} could not be copied for the chat`,
