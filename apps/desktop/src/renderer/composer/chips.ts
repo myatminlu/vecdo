@@ -158,6 +158,34 @@ export const wordOf = (chip: Chip): string =>
       ? chip.path
       : `the secret "${chip.name}" (in ${chip.path}: read the file when you need it, and never write its value)`
 
+/** The words of `wordOf` for a secret, with its name and where its file is. */
+const SECRET_WORDS =
+  /^the secret "([a-z0-9-]{1,40})" \(in (.+): read the file when you need it, and never write its value\)$/s
+
+/**
+ * Where the file of a secret is, from the words that `wordOf` wrote for it in a message: the chat makes the chip again
+ * from them, whole, so that it is copied and pasted like the one in the composer. `null` for other words.
+ */
+export function pathOfSecret(words: string, name: string): string | null {
+  const [, named, path] = SECRET_WORDS.exec(words) ?? []
+  return named === name && path ? path : null
+}
+
+/**
+ * The words of a sent message as the chat shows them, for Copy under it: a secret as its name, like `plainOf` says it,
+ * instead of the words about its file that its agent got.
+ */
+export function shownOf(text: string, chips: TextChip[]): string {
+  let shown = ''
+  let at = 0
+  for (const chip of chips) {
+    if (!chip.secret || chip.at < at || chip.at + chip.length > text.length) continue
+    shown += `${text.slice(at, chip.at)}🔑 ${chip.secret}`
+    at = chip.at + chip.length
+  }
+  return shown + text.slice(at)
+}
+
 /** A secret of another task, like one pasted into its composer: its agent could not read it, so only its name goes. */
 export const forChat = (parts: Part[], chatId: string | null): Part[] =>
   joined(

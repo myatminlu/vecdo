@@ -5,7 +5,7 @@ import iconFolderOpen from '../assets/icon-folder-open.svg'
 import iconHide from '../assets/icon-hide.svg'
 import iconShow from '../assets/icon-show.svg'
 import chipStyles from '../composer/Chip.module.css'
-import type { Chip } from '../composer/chips.ts'
+import { type Chip, pathOfSecret, plainOf, chipOf as wholeChip } from '../composer/chips.ts'
 import { shortName } from '../composer/editor.ts'
 import { bridge } from '../engine.ts'
 import { Menu } from '../parts/Menu.tsx'
@@ -20,12 +20,16 @@ import { type SecretActions, useSecret } from './Secret.tsx'
 /** The chip of a part of the words: of a file of the message, of one of its folders, or of a secret of its task. */
 function chipOf(
   chip: TextChip,
+  text: string,
   attachments: Attachment[],
   folders: SharedFolder[],
   secrets: SecretActions | null,
 ): Chip | null {
-  // Its file is the engine's, which says where it is when asked.
-  if (chip.secret) return { k: 'secret', chatId: secrets?.chatId ?? '', name: chip.secret, path: '' }
+  // Where its file is, as the words say that the agent got in its place: the chip is whole again, like in the composer.
+  if (chip.secret) {
+    const path = pathOfSecret(text.slice(chip.at, chip.at + chip.length), chip.secret) ?? ''
+    return { k: 'secret', chatId: secrets?.chatId ?? '', name: chip.secret, path }
+  }
   if (chip.attachment) {
     const file = attachments.find(({ id }) => id === chip.attachment)
     return file ? { k: 'file', id: file.id, name: file.name } : null
@@ -72,7 +76,7 @@ export function ChipWords({
   const nodes: ReactNode[] = []
   let at = 0
   for (const chip of chips) {
-    const found = chipOf(chip, attachments, folders, secrets)
+    const found = chipOf(chip, text, attachments, folders, secrets)
     if (!found || chip.at < at) continue
     if (chip.at > at) nodes.push(<Linked key={`w${at}`} text={text.slice(at, chip.at)} />)
     nodes.push(
@@ -215,11 +219,16 @@ function ChipOfWords({
       : chip.k === 'secret'
         ? `${chip.name}\nA secret of this task: only its agent reads it, never the chat.`
         : `${chip.path}${detail ? `\n${detail.files} files · read where it is` : ''}`
+  // A copy takes the chip along for Vecdo's composers. One that is not whole, like a secret in a chat that does not know
+  // its task, is copied as its words alone, so that it is never left out of what was selected.
+  const copied = wholeChip(chip)
+    ? { 'data-chip': JSON.stringify(chip) }
+    : { 'data-copy-text': plainOf([chip], () => null, null) }
   return (
     // biome-ignore lint/a11y/useSemanticElements: a chip that sits in the words like one of them, which a button cannot
     <span
       className={`${chipStyles.chip} ${chipStyles.onBubble} ${chip.k === 'file' ? chipStyles.chipFile : chip.k === 'secret' ? chipStyles.chipSecret : chipStyles.chipFolder}`}
-      data-chip={JSON.stringify(chip)}
+      {...copied}
       role="button"
       tabIndex={0}
       title={title}

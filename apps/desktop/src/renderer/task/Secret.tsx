@@ -1,3 +1,4 @@
+import { secretMark } from '@vecdo/protocol'
 import { useEffect, useRef, useState } from 'react'
 import { SECRET_ON_CLIPBOARD_MS, SECRET_SHOWN_MS } from '../../shared/secrets.ts'
 import iconCopy from '../assets/icon-copy.svg'
@@ -113,7 +114,14 @@ export function SecretCard({
   const secret = useSecret(name, actions)
   const who = by === 'agent' ? 'kept by the agent' : 'from you'
   return (
-    <section className={styles.card} aria-label={`Secret ${name}`}>
+    // A copy of the chat with the card in it takes its name and what it is for, like the masked words of an agent say
+    // it: never its buttons, and never its value, also while it shows. Only a selection of the shown value alone copies
+    // the value, like the user asked; Copy of the card is the one that leaves the clipboard again.
+    <section
+      className={styles.card}
+      aria-label={`Secret ${name}`}
+      data-copy-text={`${secretMark(name)}${note ? ` · ${note}` : ''}`}
+    >
       <div className={styles.top}>
         <span className={styles.key}>
           <Icon src={iconKey} size={14} />
@@ -126,10 +134,12 @@ export function SecretCard({
         ) : (
           <>
             <span className={styles.value}>{secret.value}</span>
-            <span className={styles.timer}>· hides in {secret.left} s</span>
+            <span className={styles.timer} data-copy="skip">
+              · hides in {secret.left} s
+            </span>
           </>
         )}
-        <span className={styles.buttons}>
+        <span className={styles.buttons} data-copy="skip">
           <button
             type="button"
             className={styles.button}
@@ -160,12 +170,12 @@ export function SecretCard({
       </div>
       <p className={styles.note}>{note ? `${note} · ${who}` : who}</p>
       {secret.copied && (
-        <p className={styles.copied} role="status">
+        <p className={styles.copied} role="status" data-copy="skip">
           Copied · it leaves the clipboard in {SECRET_ON_CLIPBOARD_MS / 1000} s
         </p>
       )}
       {secret.problem && (
-        <p className={styles.problem} role="alert">
+        <p className={styles.problem} role="alert" data-copy="skip">
           {secret.problem}
         </p>
       )}

@@ -12,9 +12,11 @@ import {
   PLACE,
   partsOf,
   partsOfClip,
+  pathOfSecret,
   plainOf,
   replaced,
   shifted,
+  shownOf,
   sliceOf,
   textOf,
   tokenOf,
@@ -147,4 +149,39 @@ test('a secret is a chip of its name: the agent reads where its file is, and the
   expect(forChat(['Use ', secret], chatId)).toEqual(['Use ', secret])
   expect(forChat(['Use ', secret, ' now'], '55555555-5555-4555-8555-555555555555')).toEqual(['Use stripe-test-key now'])
   expect(partsOfClip('{"version":1,"parts":[{"k":"secret","name":"x"}]}')).toEqual([])
+})
+
+test('the chat makes the chip of a secret again from the words of its message, and Copy says it by its name', () => {
+  const chatId = '44444444-4444-4444-8444-444444444444'
+  const paths = [
+    `/home/me/vecdo/secrets/${chatId}/stripe-test-key`,
+    // A folder with a colon, brackets and the words of the end in its name, and one of Windows.
+    `/home/me/my: (in x: read the file when you need it, and never write its value)/secrets/${chatId}/stripe-test-key`,
+    `C:\\Users\\me\\vecdo\\secrets\\${chatId}\\stripe-test-key`,
+  ]
+  for (const path of paths) {
+    const secret: Chip = { k: 'secret', chatId, name: 'stripe-test-key', path }
+    const sent = outgoing(textOf(['Use ', secret, ' and ', { ...secret, name: 'db' }, ' for checkout']))
+    const [first, second] = sent.chips
+    const words = (chip: typeof first) => sent.words.slice(chip?.at, (chip?.at ?? 0) + (chip?.length ?? 0))
+    expect(pathOfSecret(words(first), 'stripe-test-key')).toBe(path)
+    expect(pathOfSecret(words(second), 'db')).toBe(path)
+    // Never the path of another secret, nor of words that only look like it.
+    expect(pathOfSecret(words(first), 'db')).toBeNull()
+    expect(pathOfSecret(` ${words(first)}`, 'stripe-test-key')).toBeNull()
+    expect(pathOfSecret(words(first).slice(0, -1), 'stripe-test-key')).toBeNull()
+    // Copy under the message: what the chat shows, never where the file is.
+    expect(shownOf(sent.words, sent.chips)).toBe('Use 🔑 stripe-test-key and 🔑 db for checkout')
+    expect(shownOf(sent.words, sent.chips)).not.toContain('secrets')
+  }
+  expect(pathOfSecret('', 'x')).toBeNull()
+  expect(
+    pathOfSecret('the secret "x" (in : read the file when you need it, and never write its value)', 'x'),
+  ).toBeNull()
+  // Files and folders stay as their words say; a chip that does not fit the words changes nothing.
+  expect(shownOf('Read report.pdf in /Users/me/shop', [{ at: 5, length: 10, attachment: 'f1' }])).toBe(
+    'Read report.pdf in /Users/me/shop',
+  )
+  expect(shownOf('short', [{ at: 2, length: 99, secret: 'x' }])).toBe('short')
+  expect(shownOf('no chips', [])).toBe('no chips')
 })

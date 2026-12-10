@@ -32,7 +32,7 @@ import iconProblem from '../assets/icon-problem-12.svg'
 import iconSkill from '../assets/icon-skill.svg'
 import iconZap from '../assets/icon-zap-12.svg'
 import { folderSummary, sizeOf } from '../composer/attachments.ts'
-import { keptFile } from '../composer/chips.ts'
+import { keptFile, shownOf } from '../composer/chips.ts'
 import { DeciderAnswer, DeciderMessage } from '../decider/DeciderAnswer.tsx'
 import { MergeCard } from '../decider/MergeCard.tsx'
 import { runOfDecision, runOfMessage } from '../decider/plan.ts'
@@ -735,7 +735,7 @@ const UserMessage = memo(function UserMessage({
   const [viewing, setViewing] = useState<number | null>(null)
   useLaterThanJustNow(at)
   const copy = () => {
-    void navigator.clipboard.writeText(text).then(() => {
+    void navigator.clipboard.writeText(shownOf(text, chips)).then(() => {
       setCopied(true)
       setTimeout(() => setCopied(false), 1500)
     })

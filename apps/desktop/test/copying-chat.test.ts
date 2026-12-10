@@ -3,6 +3,7 @@ import { act, createElement } from 'react'
 import { createRoot } from 'react-dom/client'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { afterEach, beforeAll, expect, test, vi } from 'vitest'
+import { type Chip, CLIP_TYPE, outgoing, partsOfClip, textOf } from '../src/renderer/composer/chips.ts'
 import { useOptionKey } from '../src/renderer/parts/optionKey.ts'
 import { keysOf } from '../src/renderer/shell/shortcuts.ts'
 import conversation from '../src/renderer/task/Conversation.module.css'
@@ -15,6 +16,8 @@ import type { CardLeft } from '../src/renderer/task/left.ts'
 import { keep } from '../src/renderer/task/left-answers.ts'
 import markdown from '../src/renderer/task/Markdown.module.css'
 import { Markdown } from '../src/renderer/task/Markdown.tsx'
+import secretCard from '../src/renderer/task/Secret.module.css'
+import type { SecretActions } from '../src/renderer/task/Secret.tsx'
 import type { Block } from '../src/renderer/task/transcript.ts'
 import { loadCss } from './css.ts'
 
@@ -27,6 +30,7 @@ beforeAll(() => {
   loadCss('task/Conversation.module.css', conversation as unknown as Record<string, string>)
   loadCss('task/DecisionCard.module.css', cards as unknown as Record<string, string>)
   loadCss('task/LeftCard.module.css', left as unknown as Record<string, string>)
+  loadCss('task/Secret.module.css', secretCard as unknown as Record<string, string>)
 })
 
 afterEach(() => {
@@ -780,7 +784,10 @@ const THING = {
 }
 
 /** The chat with these blocks, drawn by react-dom, which the card needs for what it keeps. */
-async function chatDrawn(blocks: Block[]): Promise<{ chat: Element; done: () => Promise<void> }> {
+async function chatDrawn(
+  blocks: Block[],
+  more: { secrets?: SecretActions } = {},
+): Promise<{ chat: Element; done: () => Promise<void> }> {
   // The card does more after it is drawn, like keeping the focus, which act() then waits for.
   const flags = globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }
   flags.IS_REACT_ACT_ENVIRONMENT = true
@@ -796,6 +803,7 @@ async function chatDrawn(blocks: Block[]): Promise<{ chat: Element; done: () => 
         folder: null,
         onContinue: null,
         onAnswers: async () => {},
+        ...more,
       }),
     ),
   )
@@ -916,4 +924,131 @@ test('Copy at the end of a turn has what the user decides, also when the card un
   // Shown in the answer, like in older chats, it is copied once.
   expect(await copyOf([{ type: 'text', key: 'x1', text }, worked])).toBe(both)
   vi.unstubAllGlobals()
+})
+
+// Where #179 meets the secrets of a task: a 🔑 in the words of a message and the card of a kept secret, in a copy of
+// the chat. Its name goes along, the chip too for Vecdo's composers, and never a value.
+
+const CHAT = '44444444-4444-4444-8444-444444444444'
+/** No secret of anyone: only what the test shows as one. */
+const VALUE = 'not-a-real-value-0123456789'
+
+test('a 🔑 in the words of a message is copied as its name, and as its chip for the composers of Vecdo', async () => {
+  const chip: Chip = {
+    k: 'secret',
+    chatId: CHAT,
+    name: 'stripe-test-key',
+    path: `/home/me/vecdo/secrets/${CHAT}/stripe-test-key`,
+  }
+  const sent = outgoing(textOf(['Use ', chip, ' for checkout']))
+  const message: Block = { type: 'user', key: 'u1', text: sent.words, about: null, at: Date.now(), chips: sent.chips }
+  const secrets: SecretActions = { chatId: CHAT, reveal: async () => VALUE, where: async () => chip.path }
+  const { chat, done } = await chatDrawn([message, { type: 'text', key: 'x1', text: 'Done.' }], { secrets })
+  const copied = copiedOf(selected(chat, 'Use', 'checkout'))
+  expect(copied?.plain).toBe('Use 🔑 stripe-test-key for checkout')
+  expect(copied?.html).toBe('<meta charset="utf-8">Use 🔑 stripe-test-key for checkout')
+  // The composers of Vecdo get the chip back, whole, as the composer that wrote it would have copied it.
+  expect(partsOfClip(copied?.clip ?? '')).toEqual(['Use ', chip, ' for checkout'])
+  // Other apps never get where its file is, and nobody gets a value.
+  for (const part of [copied?.plain, copied?.html]) {
+    expect(part).not.toContain('secrets/')
+    expect(part).not.toContain('read the file')
+  }
+  expect(JSON.stringify(copied)).not.toContain(VALUE)
+  // The same from a copy event of the chat, like ⌘C.
+  const range = selected(chat, 'Use', 'checkout')
+  document.getSelection()?.addRange(range)
+  const data = new Map<string, string>()
+  const event = new Event('copy', { bubbles: true, cancelable: true }) as ClipboardEvent
+  Object.defineProperty(event, 'clipboardData', {
+    value: { setData: (type: string, text: string) => data.set(type, text) },
+  })
+  Object.defineProperty(event, 'target', { value: range.startContainer })
+  expect(copySelection(event, chat)).toBe(true)
+  expect(data.get('text/plain')).toBe('Use 🔑 stripe-test-key for checkout')
+  expect(partsOfClip(data.get(CLIP_TYPE) ?? '')).toEqual(['Use ', chip, ' for checkout'])
+  // Copy under the message: what the chat shows.
+  let written = ''
+  Object.defineProperty(navigator, 'clipboard', {
+    configurable: true,
+    value: {
+      writeText: async (text: string) => {
+        written = text
+      },
+    },
+  })
+  const copy = [...chat.querySelectorAll('button')].find((button) => button.textContent === 'Copy') as HTMLElement
+  await act(async () => copy.click())
+  expect(written).toBe('Use 🔑 stripe-test-key for checkout')
+  await done()
+
+  // A chat that does not know the task of the secret, like one that is only read: its name still goes, as words.
+  const read = await chatDrawn([message])
+  expect(read.chat.querySelector('[data-chip]')).toBeNull()
+  const words = copiedOf(selected(read.chat, 'Use', 'checkout'))
+  expect(words?.plain).toBe('Use 🔑 stripe-test-key for checkout')
+  expect(words?.clip).toBeNull()
+  await read.done()
+
+  // Words that say nothing of where the file is, like of a message that was written elsewhere: the same.
+  const bare: Block = {
+    ...message,
+    text: 'Use stripe-test-key now',
+    chips: [{ at: 4, length: 15, secret: 'stripe-test-key' }],
+  }
+  const other = await chatDrawn([bare], { secrets })
+  const name = copiedOf(selected(other.chat, 'Use', 'now'))
+  expect(name?.plain).toBe('Use 🔑 stripe-test-key now')
+  expect(name?.clip).toBeNull()
+  await other.done()
+})
+
+test('the card of a kept secret is copied as its name and what it is for: never its buttons, nor its value while it shows', async () => {
+  const secrets: SecretActions = { chatId: CHAT, reveal: async () => VALUE, where: async () => null }
+  const { chat, done } = await chatDrawn(
+    [
+      { type: 'text', key: 'x1', text: 'I kept the key.' },
+      { type: 'secret', key: 's1', name: 'stripe-test-key', note: 'the test key of Stripe', by: 'agent' },
+      { type: 'secret', key: 's2', name: 'db-password', note: '', by: 'user' },
+      { type: 'text', key: 'x2', text: 'Next step.' },
+    ],
+    { secrets },
+  )
+  const whole = () => {
+    const range = document.createRange()
+    range.selectNodeContents(chat)
+    return copiedOf(range)
+  }
+  const hidden = [
+    'I kept the key.',
+    '🔑 stripe-test-key (hidden) · the test key of Stripe',
+    '🔑 db-password (hidden)',
+    'Next step.',
+  ].join('\n\n')
+  expect(whole()?.plain).toBe(hidden)
+  expect(whole()?.clip).toBeNull()
+  // While its value shows, the copy of the chat is the same.
+  const show = [...chat.querySelectorAll('button')].find((button) => button.textContent === 'Show') as HTMLElement
+  await act(async () => show.click())
+  expect(chat.textContent).toContain(VALUE)
+  expect(whole()?.plain).toBe(hidden)
+  expect(JSON.stringify(whole())).not.toContain(VALUE)
+  for (const chrome of ['Show', 'Hide', 'hides in', 'kept by the agent', 'from you'])
+    expect(whole()?.plain).not.toContain(chrome)
+  // A drag from the answer above into the card, and one that only reaches its edge.
+  expect(copiedOf(selected(chat, 'I kept', 'stripe-test-key'))?.plain).toBe(
+    'I kept the key.\n\n🔑 stripe-test-key (hidden) · the test key of Stripe',
+  )
+  const card = chat.querySelector('[aria-label="Secret stripe-test-key"]') as Element
+  expect(copiedOf(toStartOf(chat, 'I kept', card))?.plain).toBe('I kept the key.')
+  // Only the shown value alone, selected by the user, is its value; a drag over its row has no timer and no buttons.
+  const value = find(card, VALUE)
+  const alone = document.createRange()
+  alone.selectNodeContents(value.node)
+  expect(copiedOf(alone)?.plain).toBe(VALUE)
+  const row = document.createRange()
+  row.selectNodeContents(value.node.parentElement?.parentElement as Element)
+  const inRow = copiedOf(row)?.plain ?? ''
+  expect(inRow.split(/\s+/)).toEqual(['stripe-test-key', VALUE])
+  await done()
 })
