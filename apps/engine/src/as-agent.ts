@@ -1,0 +1,64 @@
+import { execFileSync } from 'node:child_process'
+import { copyFileSync, cpSync, lstatSync } from 'node:fs'
+import { basename } from 'node:path'
+import type { Guard } from './guard.ts'
+
+// The engine runs outside the data guard, as the user. So when an agent names a path and the engine reads or copies it
+// with its own rights, into a place that agents read, the agent gets what the guard keeps from it, like the key of the
+// engine in engine.json or the login of another account: the engine would be its deputy. What an agent names is
+// therefore copied here, in the guard, where the system refuses what is closed to agents at the moment a file is opened:
+// also behind a link, and also when a link is changed between a look at the path and the copy, which no check of the
+// path in the engine can rule out.
+
+/** What Node runs in the guard to copy a file: from its first argument to its second. */
+const COPY_FILE = "require('node:fs').copyFileSync(process.argv[1], process.argv[2])"
+
+/** The same for a folder, like `copyFolder` below. */
+const COPY_FOLDER =
+  "const fs = require('node:fs'), path = require('node:path'); fs.cpSync(process.argv[1], process.argv[2], { recursive: true, dereference: false, filter: (file) => path.basename(file) !== '.git' && !fs.lstatSync(file).isSymbolicLink() })"
+
+/** How long a copy in the guard may take. */
+const COPY_MS = 60_000
+
+/** Copies a folder without links and without `.git`, so that nothing of it points elsewhere. */
+export function copyFolder(source: string, target: string): void {
+  cpSync(source, target, {
+    recursive: true,
+    dereference: false,
+    filter: (path) => basename(path) !== '.git' && !lstatSync(path).isSymbolicLink(),
+  })
+}
+
+/**
+ * Copies a file or a folder that an agent named to `to`, as the agent could read it itself: in the data guard, with only
+ * `into` open for writing, the folder that `to` is in. `false` when it could not be copied there, like a file that is
+ * closed to agents; what was copied of a folder until then is left to the caller. `from` and `to` are whole paths.
+ *
+ * A computer without a guard runs agents only as the user, with Full access, and has nothing to keep from them: there
+ * the engine copies itself.
+ */
+export function copyAsAgent(
+  guard: Guard | null,
+  kind: 'file' | 'folder',
+  from: string,
+  to: string,
+  into: string,
+): boolean {
+  const script = kind === 'file' ? COPY_FILE : COPY_FOLDER
+  let guarded: string[] | null = null
+  try {
+    guarded = guard?.([process.execPath, '-e', script, from, to], [into]) ?? null
+  } catch {} // this computer has no guard
+  try {
+    if (!guarded) {
+      if (kind === 'file') copyFileSync(from, to)
+      else copyFolder(from, to)
+      return true
+    }
+    const [program = '', ...args] = guarded
+    execFileSync(program, args, { stdio: 'ignore', timeout: COPY_MS })
+    return true
+  } catch {
+    return false
+  }
+}

@@ -1,6 +1,5 @@
 import { execFile } from 'node:child_process'
 import {
-  cpSync,
   existsSync,
   lstatSync,
   mkdirSync,
@@ -19,6 +18,8 @@ import { homedir } from 'node:os'
 import { basename, dirname, extname, isAbsolute, join, posix, relative, resolve, sep } from 'node:path'
 import { inflateRawSync } from 'node:zlib'
 import { type FoundSkill, RequestError, type SkillOrigin, type SkillSource } from '@vecdo/protocol'
+import { copyAsAgent, copyFolder } from './as-agent.ts'
+import type { Guard } from './guard.ts'
 import { frontMatter } from './skills.ts'
 import type { Store } from './store.ts'
 
@@ -72,6 +73,7 @@ interface LockEntry {
 }
 
 export class SkillInstaller {
+  readonly #guard: Guard | null
   readonly #user: string | null
   readonly #lock: string | null
   readonly #staging: string
@@ -82,7 +84,19 @@ export class SkillInstaller {
    * `user`: the folder of skills for every project, usually `~/.agents/skills`, whose parent has the list of
    * `npx skills`. `staging`: where repositories are cloned and files unpacked before they are added.
    */
-  constructor({ user, staging, store }: { user: string | null; staging: string; store: Store }) {
+  constructor({
+    user,
+    staging,
+    store,
+    guard = null,
+  }: {
+    user: string | null
+    staging: string
+    store: Store
+    /** The data guard of this computer, in which a folder that an agent named is copied. */
+    guard?: Guard | null
+  }) {
+    this.#guard = guard
     this.#user = user
     this.#lock = user ? join(dirname(user), '.skill-lock.json') : null
     this.#staging = staging
@@ -129,9 +143,10 @@ export class SkillInstaller {
 
   /**
    * Adds skills that `look` found. A folder of the user is linked unless `copy`; the others are copied. Those of a
-   * repository are noted in the list of `npx skills` when they are for every project. Gives their folders.
+   * repository are noted in the list of `npx skills` when they are for every project. Gives their folders. `byAgent`: the
+   * folder was named by an agent, so it is copied as the agent could read it itself, in the data guard (as-agent.ts).
    */
-  async add(id: string, names: string[], projectId?: string, copy = false): Promise<string[]> {
+  async add(id: string, names: string[], projectId?: string, copy = false, byAgent = false): Promise<string[]> {
     const looked = this.#looked.get(id)
     if (!looked) throw new RequestError('not_found', 'Look for the skills again: Vecdo was started again meanwhile')
     const into = this.folderFor(projectId)
@@ -151,7 +166,12 @@ export class SkillInstaller {
         }
         throw new RequestError('invalid', `There is a skill "${name}" already in ${shortHome(into)}`)
       }
-      if (looked.kind === 'folder' && !copy) symlinkSync(source, target, 'dir')
+      if (byAgent) {
+        if (!copyAsAgent(this.#guard, 'folder', source, target, into)) {
+          rmSync(target, { recursive: true, force: true })
+          throw new RequestError('invalid', `The skill "${name}" could not be copied: agents may not read all of it`)
+        }
+      } else if (looked.kind === 'folder' && !copy) symlinkSync(source, target, 'dir')
       else copyFolder(source, target)
       this.#store.noteSkillOrigin(target, { kind: looked.kind, from: looked.from, addedAt: Date.now() })
       if (looked.git && !projectId)
@@ -533,15 +553,6 @@ export function unzip(data: Buffer, into: string): void {
 
 /** The name of the folder of a skill, from its own name, safe as the name of a folder. */
 const installName = (name: string) => name.replace(/[^\w.-]+/g, '-').replace(/^\.+/, '') || 'skill'
-
-/** Copies a folder without links and without `.git`, so that nothing of it points elsewhere. */
-function copyFolder(source: string, target: string): void {
-  cpSync(source, target, {
-    recursive: true,
-    dereference: false,
-    filter: (path) => basename(path) !== '.git' && !lstatSync(path).isSymbolicLink(),
-  })
-}
 
 function countFiles(folder: string): number {
   return filesOf(folder).length

@@ -1,6 +1,6 @@
 import { execFileSync } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
-import { existsSync, lstatSync, mkdirSync, readFileSync, readlinkSync, writeFileSync } from 'node:fs'
+import { existsSync, lstatSync, mkdirSync, readFileSync, readlinkSync, symlinkSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { crc32, deflateRawSync } from 'node:zlib'
 import { PERMISSION } from '@vecdo/protocol'
@@ -312,4 +312,24 @@ test('an agent adds a skill it wrote with add_skill, after the user said yes', a
   await client.request('turn.start', { id: randomUUID(), chatId: chat.id, accountId, model: 'echo', text: outside })
   await ended(events, 2)
   expect(textOf(events)).toContain('Give the folder of the skill in your workspace')
+  // Nor through a link in its workspace that leads out of it, like to a skill in the folder of another account: the
+  // engine copies outside the data guard, so it would copy what the agent itself may not read.
+  const elsewhere = join(temporaryFolder(), 'of-another-account')
+  skill(join(elsewhere, 'private-notes'), 'private-notes')
+  symlinkSync(elsewhere, join(workspace.path, 'link'))
+  const say = async (text: string, turns: number) => {
+    const from = events.length
+    await client.request('turn.start', { id: randomUUID(), chatId: chat.id, accountId, model: 'echo', text })
+    await ended(events, turns)
+    return textOf(events.slice(from))
+  }
+  expect(await say('tool add_skill {"folder": "link/private-notes"}', 3)).toContain(
+    'Give the folder of the skill in your workspace',
+  )
+  // And a SKILL.md that is a link to a file elsewhere is not one that the agent wrote.
+  mkdirSync(join(workspace.path, 'drafts', 'linked'), { recursive: true })
+  symlinkSync(join(elsewhere, 'private-notes', 'SKILL.md'), join(workspace.path, 'drafts', 'linked', 'SKILL.md'))
+  expect(await say('tool add_skill {"folder": "drafts/linked"}', 4)).toContain('There is no SKILL.md')
+  expect(existsSync(join(user, 'private-notes'))).toBe(false)
+  expect(await client.request('decision.list', {})).toHaveLength(1)
 })
