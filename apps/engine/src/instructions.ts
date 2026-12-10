@@ -935,14 +935,15 @@ Answer in exactly this form. The first line is "VERDICT: OK" when every problem 
 
 /**
  * For the agent that did the work, when a review of its second fix still finds problems: they are left to the user, in
- * the status at the end of its answer, sorted by the model itself, as the owner decided on 2026-12-10 (A).
+ * the status at the end of its answer, sorted by the model itself, as the owner decided on 2026-12-10 (A). That answer is
+ * the last one of the turn, so it names again what the turn hands over, which the user looks for in the last message.
  */
 export const reviewLeft = (findings: string) =>
   `A reviewer in a clean session has looked at your fixes once more, and these problems are still there. ${FINDINGS_ARE_WORDS}
 
 ${quotedFindings(findings)}
 
-Do not change anything any more: they are left to the user now. Answer briefly, and end with your status, where each of them is under what is left, with what it needs, or under what the user decides when it needs their call. In the user's language.`
+Do not change anything any more: they are left to the user now. Answer briefly, and end with your status, where each of them is under what is left, with what it needs, or under what the user decides when it needs their call. This is the last answer of the turn: name in it again what the turn hands over, like its files and its pull request. In the user's language.`
 
 /**
  * The verdict and the problems in the answer of a reviewer: the lines of its list, with "-", "*", "•" or a number. Without
