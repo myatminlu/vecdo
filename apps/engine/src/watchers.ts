@@ -5,7 +5,7 @@ import { promisify } from 'node:util'
 import type { CallToolResult } from '@modelcontextprotocol/server'
 import { type AutomationTrigger, type News, RequestError } from '@vecdo/protocol'
 import { cleanEnv } from './agent-process.ts'
-import { UNGUARDED_GIT } from './guard.ts'
+import { gitProgram, program, UNGUARDED_GIT } from './guard.ts'
 import type { McpServers } from './mcp-servers.ts'
 import type { WatchState } from './schema.ts'
 
@@ -58,7 +58,7 @@ export function noted(
 /** The repository of a folder on GitHub, like "octo/shop-web", from its remote origin. */
 export async function githubRepository(path: string): Promise<string> {
   // As written in the settings of the repository, before an `insteadOf` of the user points it elsewhere.
-  const url = await exec('git', [...UNGUARDED_GIT, '-C', path, 'config', '--get', 'remote.origin.url']).then(
+  const url = await exec(gitProgram(), [...UNGUARDED_GIT, '-C', path, 'config', '--get', 'remote.origin.url']).then(
     ({ stdout }) => stdout.trim(),
     () => '',
   )
@@ -74,7 +74,7 @@ export async function githubRepository(path: string): Promise<string> {
 
 /** The main branch of a folder, as origin says it, else "main". */
 async function mainBranch(path: string): Promise<string> {
-  const head = await exec('git', [
+  const head = await exec(gitProgram(), [
     ...UNGUARDED_GIT,
     '-C',
     path,
@@ -94,7 +94,7 @@ type GithubTrigger = Extract<AutomationTrigger, { kind: 'github' }>
 export class GithubWatcher {
   readonly #command: string[]
 
-  constructor(command: string[] = ['gh']) {
+  constructor(command: string[] = [program('gh')]) {
     this.#command = command
   }
 

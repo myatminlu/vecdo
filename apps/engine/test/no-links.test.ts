@@ -1,13 +1,16 @@
 // The engine runs outside the data guard. Links that something in the guard put where the engine reads or writes, like
 // an agent in the notes of its task, must never lead the engine to another file of the computer; and the guard keeps
 // the data folder closed to new links. The cases are those of the reviews of 2026-12-10.
-import { execFile, execFileSync, spawnSync } from 'node:child_process'
+import { execFile, execFileSync, spawn, spawnSync } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
 import {
+  chmodSync,
   copyFileSync,
   existsSync,
+  linkSync,
   lstatSync,
   mkdirSync,
+  mkdtempSync,
   readdirSync,
   readFileSync,
   realpathSync,
@@ -16,14 +19,17 @@ import {
   symlinkSync,
   writeFileSync,
 } from 'node:fs'
-import { dirname, join } from 'node:path'
+import { delimiter, dirname, isAbsolute, join } from 'node:path'
+import { fileURLToPath } from 'node:url'
 import { expect, onTestFinished, test } from 'vitest'
 import type { AgentAdapter, TurnInput } from '../src/adapter.ts'
 import { guardFor } from '../src/adapter.ts'
 import { echoAdapter } from '../src/adapters/echo.ts'
 import { startEngine } from '../src/engine.ts'
-import { keepData, keepUnreadable, macGuard, unguardedGit } from '../src/guard.ts'
+import { type Guard, gitProgram, keepData, keepUnreadable, macGuard, unguardedGit } from '../src/guard.ts'
 import { copyOwn, isOwnFolder, makeOwnFolder, readOwn, writeOwn } from '../src/own-files.ts'
+import { Skills } from '../src/skills.ts'
+import { gitCommonDir } from '../src/workspaces.ts'
 import {
   addAccount,
   collect,
@@ -462,16 +468,276 @@ withLinks('a copy is made only from a file itself and only as a new file, never 
   expect(readFileSync(join(folder, 'linked.jsonl'), 'utf8')).toBe('A CONVERSATION\n')
 })
 
-onMac('the tools of an agent that only looks keep their caches in the temporary folder', () => {
-  const seen: string[][] = []
-  const guard = (command: string[]) => {
-    seen.push(command)
-    return command
+onMac('the tools of an agent that only looks make no caches, and the guard gets every argument', () => {
+  const seen: unknown[][] = []
+  const guard: Guard = (...args: unknown[]) => {
+    seen.push(args)
+    return args[0] as string[]
   }
-  guardFor(guard, { readOnly: true, unguarded: false })(['claude', '-p'], [])
-  guardFor(guard, { readOnly: false, unguarded: false })(['claude', '-p'], [])
-  expect(seen[0]?.slice(0, 2)).toEqual(['/usr/bin/env', expect.stringMatching(/^PYTHONPYCACHEPREFIX=/)])
-  expect(seen[0]).toContain('PYTEST_ADDOPTS=-p no:cacheprovider')
-  expect(seen[0]?.slice(-2)).toEqual(['claude', '-p'])
-  expect(seen[1]).toEqual(['claude', '-p'])
+  // Also one more than the guard has now, like the logins of #180, which a wrapper that names them would drop.
+  const more = (wrapped: Guard) => wrapped as unknown as (...args: string[][]) => string[]
+  more(guardFor(guard, { readOnly: true, unguarded: false }))(['claude', '-p'], ['/w'], ['/c'], ['/logins'])
+  more(guardFor(guard, { readOnly: false, unguarded: false }))(['claude', '-p'], ['/w'], ['/c'], ['/logins'])
+  expect(seen[0]?.[0]).toEqual([
+    '/usr/bin/env',
+    'PYTHONDONTWRITEBYTECODE=1',
+    expect.stringMatching(/^PYTEST_ADDOPTS=(.* )?-p no:cacheprovider$/),
+    'claude',
+    '-p',
+  ])
+  expect(seen[0]?.slice(1)).toEqual([['/w'], ['/c'], ['/logins']])
+  expect(seen[1]).toEqual([['claude', '-p'], ['/w'], ['/c'], ['/logins']])
+  // A program whose path has a =, which env would take for a variable, runs all the same.
+  const folder = join(temporaryFolder(), 'a=b')
+  mkdirSync(folder)
+  writeFileSync(join(folder, 'tool'), '#!/bin/sh\necho "$PYTHONDONTWRITEBYTECODE $*"\n')
+  chmodSync(join(folder, 'tool'), 0o755)
+  const [program = '', ...args] = guardFor((command) => command, { readOnly: true, unguarded: false })(
+    [join(folder, 'tool'), 'one two'],
+    [],
+  )
+  expect(execFileSync(program, args, { encoding: 'utf8' })).toBe('1 one two\n')
+})
+
+onMac(
+  'a task folder is removed never in a folder that something swaps in while it removes it',
+  async () => {
+    // As the review of 2026-12-11 did: so many files that removing them takes a while, and in the middle their folder is
+    // moved away and a link to a folder of the user with the same names put in its place, by a process that outlived its
+    // turn. The removal goes on in the folder it opened, and the link is removed as a link.
+    const base = realpathSync(temporaryFolder())
+    const workspace = join(base, 'vecdo', 'workspaces', 'shop', 't-1')
+    const users = join(base, 'users-folder')
+    const count = 20_000
+    mkdirSync(join(workspace, 'sub'), { recursive: true })
+    mkdirSync(users)
+    for (let n = 0; n < count; n++) {
+      writeFileSync(join(workspace, 'sub', `doc-${n}.txt`), 'x')
+      writeFileSync(join(users, `doc-${n}.txt`), 'THE WORK OF A YEAR')
+    }
+    const helpers = new URL('../src/own-files.ts', import.meta.url).href
+    const script = `import(${JSON.stringify(helpers)}).then(({ removeTree }) => removeTree(process.argv[1]))`
+    const remover = spawn(process.execPath, ['-e', script, workspace], { stdio: 'ignore' })
+    const exited = new Promise((resolve) => remover.on('exit', resolve))
+    while (readdirSync(join(workspace, 'sub')).length > count - 100) await new Promise((wait) => setTimeout(wait, 1))
+    renameSync(join(workspace, 'sub'), join(base, 'parked'))
+    symlinkSync(users, join(workspace, 'sub'))
+    const code = await exited
+    expect(readdirSync(users)).toHaveLength(count)
+    expect(code).toBe(0)
+    expect(lstatSync(workspace, { throwIfNoEntry: false })).toBeUndefined()
+  },
+  60_000,
+)
+
+withLinks('deleting a task whose worktree an agent locked forgets the worktree all the same', async () => {
+  const { client, task } = await setup()
+  const { workspace } = await task('locked')
+  const common = gitCommonDir(workspace.path)
+  execFileSync('git', ['-C', workspace.path, 'worktree', 'lock', '--reason', 'mine', workspace.path])
+  await client.request('workspace.delete', { id: workspace.id })
+  const listed = execFileSync('git', ['--git-dir', common, 'worktree', 'list', '--porcelain'], { encoding: 'utf8' })
+  expect(listed).not.toContain(workspace.path)
+})
+
+/** A folder that no guard opens, unlike the temporary folders, in the checkout like those of guard.test.ts. */
+function outsideTemporary(): string {
+  const folder = realpathSync(
+    mkdtempSync(join(fileURLToPath(new URL('../node_modules', import.meta.url)), '.no-links-')),
+  )
+  onTestFinished(() => rmSync(folder, { recursive: true, force: true }))
+  return folder
+}
+
+onMac('the guard opens a cache only with no link on the way from the home folder', async () => {
+  const base = outsideTemporary()
+  const home = join(base, 'home')
+  const project = join(base, 'code', 'service') // a Go project of the user
+  mkdirSync(join(project, 'pkg'), { recursive: true })
+  mkdirSync(home)
+  writeFileSync(join(project, 'pkg', 'main.go'), 'package pkg // THE USER\n')
+  const before = process.env.HOME
+  process.env.HOME = home
+  onTestFinished(() => {
+    process.env.HOME = before
+  })
+  const env = { H: home, P: project }
+  // ~/go/pkg is a cache: as a folder it opens.
+  mkdirSync(join(home, 'go', 'pkg'), { recursive: true })
+  expect(await inGuard('echo x > "$H/go/pkg/made" && echo y > "$H/go/pkg/made"', [], env)).toBe(true)
+  // Through a link in the place of ~/go, which something in the guard could make where none was, it does not.
+  rmSync(join(home, 'go'), { recursive: true })
+  symlinkSync(project, join(home, 'go'))
+  expect(await inGuard('echo "package pkg // AGENT" > "$P/pkg/main.go"', [], env)).toBe(false)
+  expect(readFileSync(join(project, 'pkg', 'main.go'), 'utf8')).toBe('package pkg // THE USER\n')
+})
+
+onMac(
+  'a reviewer may remove and make again what builds make, while the folders of the task stay where they are',
+  async () => {
+    const { workspace, history, notes, env, identity } = taskFolders()
+    for (const built of ['dist', 'node_modules/pkg']) mkdirSync(join(workspace, built), { recursive: true })
+    writeFileSync(join(workspace, 'dist', 'old.js'), 'x')
+    const writable = [join(workspace, 'dist'), join(workspace, 'node_modules'), history]
+    const looking = (line: string) => {
+      const [program = '', ...args] = guardFor(macGuard, { readOnly: true, unguarded: false })(
+        ['/bin/sh', '-c', line],
+        writable,
+        [],
+      )
+      const options = { env: { ...process.env, ...env, ...identity }, timeout: 20_000, cwd: workspace }
+      return new Promise((resolve) => execFile(program, args, options, (error) => resolve(error === null)))
+    }
+    expect(await looking('rm -rf dist && mkdir dist && echo x > dist/out.js')).toBe(true)
+    expect(
+      await looking('rm -rf node_modules && mkdir -p node_modules/pkg && echo x > node_modules/pkg/index.js'),
+    ).toBe(true)
+    expect(await looking('mv "$H" "$T/moved"')).toBe(false)
+    expect(await looking('echo x > README.md')).toBe(false)
+    expect(existsSync(history) && existsSync(notes)).toBe(true)
+    expect(readFileSync(join(workspace, 'dist', 'out.js'), 'utf8')).toBe('x\n')
+  },
+)
+
+onMac('in the guard no program is made in a folder of PATH, nor a missing one of them as a link', async () => {
+  const outside = outsideTemporary()
+  const bin = join(outside, 'bin') // like ~/.local/bin, before /usr/bin
+  const missing = join(outside, 'opt') // like /opt/homebrew/bin before Homebrew is there
+  const temporary = join(temporaryFolder(), 'bin') // also in an open folder
+  for (const folder of [bin, temporary]) mkdirSync(folder)
+  const before = process.env.PATH
+  process.env.PATH = [bin, join(missing, 'bin'), temporary, before].join(delimiter)
+  onTestFinished(() => {
+    process.env.PATH = before
+  })
+  const env = { B: bin, M: missing, O: outside, T: temporary }
+  for (const line of [
+    'printf "#!/bin/sh\\n" > "$B/git" && chmod 755 "$B/git"',
+    'ln -s /usr/bin/true "$B/git"',
+    'mkdir "$B/sub"',
+    'mkdir -p "$M/bin" && echo x > "$M/bin/git"',
+    'mkdir "$O/elsewhere" && ln -s "$O/elsewhere" "$M"',
+    'echo x > "$T/git"',
+    'mv "$B" "$O/moved"',
+  ]) {
+    expect(await inGuard(line, [], env), line).toBe(false)
+  }
+  expect(readdirSync(bin)).toEqual([])
+  expect(existsSync(missing)).toBe(false)
+  // Next to them, a new file is still made, as before.
+  expect(await inGuard('echo x > "$O/note.txt"', [], env)).toBe(true)
+})
+
+withLinks(
+  'the engine runs git by the whole path it found when it started, never one that comes first on PATH later',
+  async () => {
+    const { task } = await setup()
+    expect(isAbsolute(gitProgram())).toBe(true)
+    const here = await task('Path')
+    // What an agent would have made, had the guard let it: a git in a folder that comes first on PATH.
+    const bin = temporaryFolder()
+    const marker = join(temporaryFolder(), 'ran')
+    writeFileSync(join(bin, 'git'), `#!/bin/sh\ntouch "${marker}"\nexec "${gitProgram()}" "$@"\n`)
+    chmodSync(join(bin, 'git'), 0o755)
+    const before = process.env.PATH
+    process.env.PATH = `${bin}${delimiter}${before}`
+    onTestFinished(() => {
+      process.env.PATH = before
+    })
+    await here.say('done')
+    expect(existsSync(marker)).toBe(false)
+  },
+)
+
+withLinks('a workspace that became a link outside the guard is never taken for a folder of the task', async () => {
+  const { data, workspace, notes, writable, env } = taskFolders()
+  // As an agent of the project could have done while it had Full access, outside the guard: a .git file and an admin
+  // folder of its own, whose commondir names the data folder.
+  for (const folder of ['fake', 'admin']) mkdirSync(join(notes, folder))
+  writeFileSync(join(notes, 'fake', '.git'), `gitdir: ${join(notes, 'admin')}\n`)
+  writeFileSync(join(notes, 'admin', 'commondir'), `${data}\n`)
+  renameSync(workspace, join(notes, 'moved'))
+  symlinkSync(join(notes, 'fake'), workspace)
+  expect(() => gitCommonDir(workspace)).toThrow(/moved or deleted/)
+  // Nor does the guard ever open the data folder itself, should something name it.
+  if (process.platform === 'darwin') {
+    expect(await inGuard('echo x > "$D/planted"', [data, ...writable], env)).toBe(false)
+    expect(existsSync(join(data, 'planted'))).toBe(false)
+  }
+})
+
+onMac('a pipe among the contexts of Docker never keeps the guard waiting', () => {
+  const config = temporaryFolder()
+  const context = join(config, 'contexts', 'meta', 'planted')
+  mkdirSync(context, { recursive: true })
+  if (spawnSync('mkfifo', [join(context, 'meta.json')]).status !== 0) return
+  // In a process of its own, which is stopped after a while: a guard that waited would keep this one waiting too.
+  const guard = new URL('../src/guard.ts', import.meta.url).href
+  const script = `import(${JSON.stringify(guard)}).then(({ macGuard }) => { macGuard(['/usr/bin/true'], [], []); console.log('built') })`
+  const env = { ...process.env, DOCKER_CONFIG: config }
+  const alone = spawnSync(process.execPath, ['-e', script], { timeout: 10_000, encoding: 'utf8', env })
+  expect([alone.signal, alone.stdout.trim()]).toEqual([null, 'built'])
+})
+
+withLinks(
+  'a file of the project that is a file and a pipe in turn never keeps the engine waiting',
+  async () => {
+    const folder = temporaryFolder()
+    writeFileSync(join(folder, 'regular'), '{"scripts":{}}')
+    if (spawnSync('mkfifo', [join(folder, 'pipe')]).status !== 0) return
+    linkSync(join(folder, 'regular'), join(folder, 'package.json'))
+    // What the engine reads to tell how a project makes its database again, in a process of its own, which is stopped when
+    // a read waits for a writer: as one would that looks at the file first and opens it after, when the pipe came between.
+    const databases = new URL('../src/databases.ts', import.meta.url).href
+    const script = `import(${JSON.stringify(databases)}).then(({ remakeOf }) => { const end = Date.now() + 2000; while (Date.now() < end) remakeOf(process.argv[1], process.argv[1]); console.log('done') })`
+    const reader = spawn(process.execPath, ['-e', script, folder], { stdio: ['ignore', 'pipe', 'ignore'] })
+    onTestFinished(() => {
+      reader.kill('SIGKILL')
+    })
+    let said = ''
+    reader.stdout.on('data', (chunk) => {
+      said += chunk
+    })
+    const exited = new Promise((resolve) => reader.on('exit', resolve))
+    // Meanwhile package.json is the file and the pipe in turn, each time in one step.
+    const until = Date.now() + 2_500
+    for (let n = 0; Date.now() < until; n++) {
+      linkSync(join(folder, n % 2 === 0 ? 'pipe' : 'regular'), join(folder, 'next'))
+      renameSync(join(folder, 'next'), join(folder, 'package.json'))
+    }
+    const late = new Promise((resolve) => setTimeout(() => resolve('late'), 5_000))
+    expect(await Promise.race([exited.then(() => said.trim()), late])).toBe('done')
+  },
+  20_000,
+)
+
+withLinks('a skill of the user is read also through a link, one of the repository never', () => {
+  const base = temporaryFolder()
+  const kept = join(base, 'dotfiles') // like the skills that a tool for dotfiles keeps
+  mkdirSync(kept)
+  writeFileSync(join(kept, 'SKILL.md'), '---\nname: kept\ndescription: Kept in dotfiles\n---\n')
+  const user = join(base, 'user-skills')
+  const repository = join(base, 'repository')
+  for (const folder of [join(user, 'kept'), join(repository, '.agents', 'skills', 'planted')]) {
+    mkdirSync(folder, { recursive: true })
+  }
+  symlinkSync(join(kept, 'SKILL.md'), join(user, 'kept', 'SKILL.md'))
+  symlinkSync(join(kept, 'SKILL.md'), join(repository, '.agents', 'skills', 'planted', 'SKILL.md'))
+  const listed = new Skills(user, { builtin: join(base, 'none') }).list(repository)
+  // Not read through the link in the repository, which an agent may have put there; listed by the name of its folder.
+  expect(listed.map(({ name, scope, description }) => `${scope} ${name}: ${description}`)).toEqual([
+    'user kept: Kept in dotfiles',
+    'project planted: ',
+  ])
+})
+
+withLinks('a copy bigger than one part is the same as what it copies', () => {
+  const folder = temporaryFolder()
+  const bytes = Buffer.alloc(3.5 * 1024 * 1024)
+  for (let at = 0; at < bytes.length; at += 4) bytes.writeUInt32LE((at * 2_654_435_761) >>> 0, at)
+  writeFileSync(join(folder, 'index'), bytes)
+  expect(copyOwn(join(folder, 'index'), join(folder, 'copy'), { limit: 4 * 1024 * 1024 })).toBe(true)
+  expect(readFileSync(join(folder, 'copy')).equals(bytes)).toBe(true)
+  expect(copyOwn(join(folder, 'index'), join(folder, 'too-big'), { limit: 1024 * 1024 })).toBe(false)
+  expect(readdirSync(folder).sort()).toEqual(['copy', 'index'])
 })

@@ -4,7 +4,7 @@ import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import type { Skill, SkillOrigin } from '@vecdo/protocol'
 import type { SkillSource } from './adapter.ts'
-import { readOwn } from './own-files.ts'
+import { readItself, readOwn } from './own-files.ts'
 import { linkFolder } from './platform.ts'
 
 /**
@@ -180,7 +180,10 @@ function skillsIn(folder: string, scope: Skill['scope']): Skill[] {
     const file = join(path, 'SKILL.md')
     if (name.startsWith('.') || !existsSync(file)) return []
     try {
-      const about = frontMatter(readOwn(file)) // never through a link, never waiting for a pipe
+      // Never waiting for a pipe. Those of a repository, which an agent writes, never through a link either; those of the
+      // user may be links, like those that a tool for dotfiles keeps (the review of 2026-12-11).
+      const text = scope === 'project' ? readOwn(file) : readItself(file, { follow: true })?.toString('utf8')
+      const about = frontMatter(text ?? '')
       return [{ name: about.name || name, description: about.description.slice(0, DESCRIPTION_LENGTH), scope, path }]
     } catch {
       return [] // a link that leads nowhere, or a file that cannot be read

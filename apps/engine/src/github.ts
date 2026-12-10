@@ -2,6 +2,7 @@ import { execFile } from 'node:child_process'
 import { promisify } from 'node:util'
 import { type GithubRepo, RequestError } from '@vecdo/protocol'
 import { cleanEnv } from './agent-process.ts'
+import { program } from './guard.ts'
 
 const exec = promisify(execFile)
 
@@ -90,7 +91,7 @@ export class GitHub {
   #kept: { at: number; repos: GithubRepo[] } | null = null
   #login: string | null = null
 
-  constructor(command: string[] = ['gh']) {
+  constructor(command: string[] = [program('gh')]) {
     this.#command = command
   }
 

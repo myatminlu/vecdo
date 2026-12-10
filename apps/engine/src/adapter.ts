@@ -1,5 +1,3 @@
-import { tmpdir } from 'node:os'
-import { join } from 'node:path'
 import type { Account, AccountInfo, AgentEvent, Decision, Effort } from '@vecdo/protocol'
 import type { Guard } from './guard.ts'
 import type { Dialect } from './shell.ts'
@@ -190,17 +188,29 @@ export interface AgentAdapter {
 /**
  * The data guard for a turn: none for an agent of a project with Full access, but always for one that only looks. One
  * that only looks, like a reviewer, cannot make new files in the workspace, which the guard keeps closed, so on macOS
- * the caches that its tools make by themselves, like those of Python and pytest, go to the temporary folder instead.
+ * the tools that would make caches there, like Python and pytest, are told not to.
  */
 export function guardFor(guard: Guard, input: Pick<TurnInput, 'unguarded' | 'readOnly'>): Guard {
   if (input.readOnly && process.platform === 'darwin') {
-    return (command, writable, closed) => guard(['/usr/bin/env', ...lookingEnv(), ...command], writable, closed)
+    // Every other argument as it is, also those that the guard gets later.
+    return (command, ...rest) => guard(['/usr/bin/env', ...lookingEnv(), ...asProgram(command), ...command], ...rest)
   }
   return input.unguarded && !input.readOnly ? (command) => command : guard
 }
 
-/** Where the tools of an agent that only looks keep their caches: not in the workspace. */
+/**
+ * How the tools of an agent that only looks make no caches: Python writes no bytecode and pytest keeps no cache. Not in
+ * a folder of the temporary folder either, which every task can write: another task could put its bytecode there for the
+ * files of this one, and the review would run it (the review of 2026-12-11). Python still reads the bytecode of the
+ * task's own folder, which only the task itself made.
+ */
 function lookingEnv(): string[] {
   const pytest = `${process.env.PYTEST_ADDOPTS ?? ''} -p no:cacheprovider`.trim()
-  return [`PYTHONPYCACHEPREFIX=${join(tmpdir(), 'vecdo-pycache')}`, `PYTEST_ADDOPTS=${pytest}`]
+  return ['PYTHONDONTWRITEBYTECODE=1', `PYTEST_ADDOPTS=${pytest}`]
 }
+
+/**
+ * What env needs before `command` so that it runs it: env takes every word with `=` before the program for a variable,
+ * so a program whose path has one runs through the shell, which takes it as it is.
+ */
+const asProgram = ([program = '']: string[]) => (program.includes('=') ? ['/bin/sh', '-c', 'exec "$0" "$@"'] : [])

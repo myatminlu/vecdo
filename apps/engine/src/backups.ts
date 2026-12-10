@@ -5,7 +5,7 @@ import { mkdir } from 'node:fs/promises'
 import { join, resolve } from 'node:path'
 import { promisify } from 'node:util'
 import { RequestError } from '@vecdo/protocol'
-import { unguardedGit } from './guard.ts'
+import { gitProgram, unguardedGit } from './guard.ts'
 import { copyOwn, readOwn, writeOwn } from './own-files.ts'
 
 const exec = promisify(execFile)
@@ -19,7 +19,7 @@ export const US = {
 }
 
 async function git(cwd: string, args: string[], env: Record<string, string> = {}): Promise<string> {
-  const { stdout } = await exec('git', [...unguardedGit(cwd), ...args], { env: { ...process.env, ...env } })
+  const { stdout } = await exec(gitProgram(), [...unguardedGit(cwd), ...args], { env: { ...process.env, ...env } })
   return stdout.trim()
 }
 
@@ -31,7 +31,7 @@ function gitWith(cwd: string, args: string[], input: string, env: Record<string,
   return new Promise((resolve, reject) => {
     const command = [...unguardedGit(cwd), ...args]
     const options = { env: { ...process.env, ...env }, maxBuffer: LISTS }
-    const child = execFile('git', command, options, (error, stdout) => (error ? reject(error) : resolve(stdout)))
+    const child = execFile(gitProgram(), command, options, (error, stdout) => (error ? reject(error) : resolve(stdout)))
     // Git may end before it reads, like when it needs nothing: what it answers says how it went.
     child.stdin?.on('error', () => {})
     child.stdin?.end(input)
@@ -88,8 +88,11 @@ export async function currentTree(path: string, index: string, keep = false): Pr
   }
 }
 
-/** The biggest index of a worktree that is copied: one of a huge repository has some hundred megabytes. */
-const INDEX_LIMIT = 1024 * 1024 * 1024
+/**
+ * The biggest index of a worktree that is copied, a part at a time: one of a huge repository has some ten megabytes. A
+ * bigger one is made again by git from the files, rather than copied at every turn, like a sparse file of an agent.
+ */
+const INDEX_LIMIT = 256 * 1024 * 1024
 
 async function treeOf(path: string, index: string, keep: boolean): Promise<string> {
   const current = resolve(path, await git(path, ['rev-parse', '--git-path', 'index']))

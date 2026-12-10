@@ -1,6 +1,6 @@
 import { execFile } from 'node:child_process'
 import { randomBytes, randomUUID } from 'node:crypto'
-import { existsSync, mkdirSync, renameSync, rmSync } from 'node:fs'
+import { existsSync, mkdirSync, rmSync } from 'node:fs'
 import { join } from 'node:path'
 import {
   type Account,
@@ -24,12 +24,12 @@ import { collectDiagnostics, type DiagnosticsAsk, lastTaskOf } from './diagnosti
 import { FileFinder } from './find-files.ts'
 import { GitHub } from './github.ts'
 import { type Awake, GoingOn, systemAwake } from './going-on.ts'
-import { type Guard, hostGuard, keepData, keepPrivate, keepUnreadable } from './guard.ts'
+import { findPrograms, type Guard, hostGuard, keepData, keepPrivate, keepUnreadable } from './guard.ts'
 import { Hub } from './hub.ts'
 import { Importer } from './importer.ts'
 import { McpServers } from './mcp-servers.ts'
 import { Merging } from './merging.ts'
-import { createOwn, makeOwnFolder } from './own-files.ts'
+import { createOwn, makeOwnFolder, renameOver } from './own-files.ts'
 import { type Adapters, Runner } from './runner.ts'
 import { hostSecrets, type Secrets } from './secrets.ts'
 import { startServer } from './server.ts'
@@ -127,6 +127,8 @@ export async function startEngine(
   keepPrivate(join(dataDir, 'accounts'))
   // Nothing in the guard writes in the data folder but its own folders there, nor moves it (guard.ts).
   keepData(dataDir)
+  // The git that the engine runs itself, by its whole path, found before any agent runs.
+  findPrograms()
   const logDir = join(dataDir, 'logs')
   mkdirSync(dataDir, { recursive: true, mode: 0o700 })
   if (!makeOwnFolder(logDir, dataDir, { heal: true })) throw new Error(`${logDir} could not be made`)
@@ -395,7 +397,7 @@ export async function startEngine(
   const part = `${file}.new`
   rmSync(part, { force: true }) // a link itself, never what it leads to
   createOwn(part, JSON.stringify(info))
-  renameSync(part, file)
+  renameOver(part, file) // tried again on Windows while something has it open for a moment
 
   engine = {
     ...info,

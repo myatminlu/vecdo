@@ -2,6 +2,7 @@ import { spawn } from 'node:child_process'
 import { existsSync } from 'node:fs'
 import { delimiter, dirname, join } from 'node:path'
 import { type Params, RequestError, type Result } from '@vecdo/protocol'
+import { findPrograms } from './guard.ts'
 import { findOnPath, isWindows, killTree } from './platform.ts'
 import type { Adapters } from './runner.ts'
 
@@ -30,7 +31,10 @@ function gitPlaces(): string[] {
 export function findGit(): Result<'git.find'> {
   if (!isWindows) return { path: findOnPath('git') }
   const found = findOnPath('git.exe') ?? gitPlaces().find((place) => existsSync(place)) ?? null
-  if (found && !findOnPath('git.exe')) process.env.PATH = `${dirname(found)}${delimiter}${process.env.PATH ?? ''}`
+  if (found && !findOnPath('git.exe')) {
+    process.env.PATH = `${dirname(found)}${delimiter}${process.env.PATH ?? ''}`
+    findPrograms() // the git that the engine runs itself
+  }
   return { path: found }
 }
 

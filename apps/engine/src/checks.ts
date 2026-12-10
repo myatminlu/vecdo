@@ -4,7 +4,7 @@ import { existsSync } from 'node:fs'
 import { basename, join } from 'node:path'
 import type { Check } from '@vecdo/protocol'
 import { cleanEnv } from './agent-process.ts'
-import { type Guard, unguardedGit } from './guard.ts'
+import { type Guard, gitProgram, program, unguardedGit } from './guard.ts'
 import { readOwn } from './own-files.ts'
 import { inShell, isWindows, killTree } from './platform.ts'
 import { shellStart } from './windows-helper.ts'
@@ -253,12 +253,12 @@ export function runInContainer({
   const name = `vecdo-ci-${randomUUID()}`
   const env = cleanEnv({ NO_COLOR: '1' })
   // The copy: only what the commit has, without .git and without what git ignores.
-  const archive = spawn('git', [...unguardedGit(repository), 'archive', '--format=tar', sha], {
+  const archive = spawn(gitProgram(), [...unguardedGit(repository), 'archive', '--format=tar', sha], {
     env,
     stdio: ['ignore', 'pipe', 'pipe'],
   })
   const docker = spawn(
-    'docker',
+    program('docker'),
     [
       ...['run', '--rm', '--interactive', '--init', '--name', name, '--security-opt', 'no-new-privileges'],
       ...['--env', 'CI=1', '--env', 'NO_COLOR=1', image],
@@ -279,7 +279,7 @@ export function runInContainer({
   const stop = () => {
     archive.kill('SIGKILL')
     docker.kill('SIGTERM')
-    execFile('docker', ['rm', '--force', name], { env, timeout: STOP_CONTAINER_MS }, () => {})
+    execFile(program('docker'), ['rm', '--force', name], { env, timeout: STOP_CONTAINER_MS }, () => {})
   }
   let why = ''
   const timer = setTimeout(() => {
@@ -318,8 +318,11 @@ export function runInContainer({
 /** Whether Docker runs on this computer, which a CI in a container needs. */
 export function dockerRuns(): Promise<boolean> {
   return new Promise((resolve) => {
-    execFile('docker', ['info', '--format', '{{.ServerVersion}}'], { timeout: 20_000, env: cleanEnv({}) }, (error) =>
-      resolve(error === null),
+    execFile(
+      program('docker'),
+      ['info', '--format', '{{.ServerVersion}}'],
+      { timeout: 20_000, env: cleanEnv({}) },
+      (error) => resolve(error === null),
     )
   })
 }

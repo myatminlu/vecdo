@@ -19,6 +19,7 @@ import { homedir } from 'node:os'
 import { basename, dirname, extname, isAbsolute, join, posix, relative, resolve, sep } from 'node:path'
 import { inflateRawSync } from 'node:zlib'
 import { type FoundSkill, RequestError, type SkillOrigin, type SkillSource } from '@vecdo/protocol'
+import { gitProgram } from './guard.ts'
 import { frontMatter } from './skills.ts'
 import type { Store } from './store.ts'
 
@@ -285,10 +286,10 @@ export class SkillInstaller {
       ...['-c', 'core.hooksPath=/dev/null', '-c', 'core.fsmonitor=false', '-c', 'core.autocrlf=false'],
       ...['clone', '--depth', '1', '--quiet', ...(git.ref ? ['--branch', git.ref] : []), '--', git.url, root],
     ]
-    await run('git', args, this.#staging).catch((error: Error) => {
+    await run(gitProgram(), args, this.#staging).catch((error: Error) => {
       throw new RequestError('not_found', `${git.from} could not be cloned: ${error.message.split('\n')[0]}`)
     })
-    const commit = (await run('git', ['rev-parse', 'HEAD'], root)).trim()
+    const commit = (await run(gitProgram(), ['rev-parse', 'HEAD'], root)).trim()
     const found = skillFolders(join(root, git.sub ?? ''))
     const folders = new Map([...found].map(([name, folder]) => [name, posix.join(git.sub ?? '', folder)]))
     if (folders.size === 0) throw new RequestError('not_found', `There is no SKILL.md in ${git.from}`)
@@ -474,7 +475,7 @@ const entryGit = (entry: LockEntry): NonNullable<Looked['git']> => ({
 /** The hash of git for the folder of a skill, which `npx skills` compares to see whether it changed. */
 async function treeHash(root: string, folder: string): Promise<string | null> {
   const spec = folder && folder !== '.' ? `HEAD:${folder}` : 'HEAD^{tree}'
-  return (await run('git', ['rev-parse', spec], root).catch(() => '')).trim() || null
+  return (await run(gitProgram(), ['rev-parse', spec], root).catch(() => '')).trim() || null
 }
 
 /**

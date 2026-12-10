@@ -123,15 +123,17 @@ function ownPath(file: string, root: string): string | null {
 /** How much `readItself` and `readOwn` read at most, unless they are told: notes and settings are never as big. */
 const READ_LIMIT = 16 * 1024 * 1024
 
+/** What `readItself` takes: see there. */
+type ReadOptions = { limit?: number; flags?: number; follow?: boolean }
+
 /**
- * The bytes of `file`: only of a regular file itself, never of what a link in its place leads to, and without waiting
- * for a writer, as a pipe in its place would make it. `null` when it is no such file, or bigger than `limit`. `follow`:
- * also of the file that a link in its place leads to, like settings of the user that are kept elsewhere.
+ * `file` opened for reading as `readItself` reads it, with its size when it was opened: `null` when it is no such file,
+ * or bigger than `limit`. The caller closes it.
  */
-export function readItself(
+function openItself(
   file: string,
-  { limit = READ_LIMIT, flags = 0, follow = false }: { limit?: number; flags?: number; follow?: boolean } = {},
-): Buffer | null {
+  { limit = READ_LIMIT, flags = 0, follow = false }: ReadOptions,
+): { fd: number; size: number } | null {
   let fd: number | null = null
   try {
     // Windows has no O_NOFOLLOW: there the look at the link comes first, and the file opened has to be the one looked
@@ -141,21 +143,40 @@ export function readItself(
     const how = constants.O_RDONLY | (constants.O_NONBLOCK ?? 0) | flags
     fd = openSync(file, follow ? how : noLink(how))
     const opened = fstatSync(fd, { bigint: true })
-    if (!opened.isFile() || opened.ino !== looked.ino || opened.dev !== looked.dev) return null
-    if (opened.size > BigInt(limit)) return null
+    const same = opened.isFile() && opened.ino === looked.ino && opened.dev === looked.dev
+    if (!same || opened.size > BigInt(limit)) return null
+    const open = { fd, size: Number(opened.size) }
+    fd = null // the caller's now
+    return open
+  } catch {
+    return null // not there, or not a file
+  } finally {
+    if (fd !== null) closeSync(fd)
+  }
+}
+
+/**
+ * The bytes of `file`: only of a regular file itself, never of what a link in its place leads to, and without waiting
+ * for a writer, as a pipe in its place would make it. `null` when it is no such file, or bigger than `limit`. `follow`:
+ * also of the file that a link in its place leads to, like settings of the user that are kept elsewhere.
+ */
+export function readItself(file: string, options: ReadOptions = {}): Buffer | null {
+  const open = openItself(file, options)
+  if (!open) return null
+  try {
     // As much as it had when it was opened, also when something keeps writing to it.
-    const bytes = Buffer.alloc(Number(opened.size))
+    const bytes = Buffer.alloc(open.size)
     let at = 0
     while (at < bytes.length) {
-      const read = readSync(fd, bytes, at, bytes.length - at, null)
+      const read = readSync(open.fd, bytes, at, bytes.length - at, null)
       if (read === 0) break
       at += read
     }
     return bytes.subarray(0, at)
   } catch {
-    return null // not there, or not a file
+    return null
   } finally {
-    if (fd !== null) closeSync(fd)
+    closeSync(open.fd)
   }
 }
 
@@ -165,6 +186,13 @@ export function readItself(
  */
 export function readOwn(file: string, root?: string, limit = READ_LIMIT): string {
   return readOwnBytes(file, root, limit)?.toString('utf8') ?? ''
+}
+
+/** `file` opened as `readOwn` reads it. `null` when it is no such file. */
+function openOwn(file: string, root?: string, limit = READ_LIMIT): { fd: number; size: number } | null {
+  const path = root === undefined ? file : ownPath(file, root)
+  if (path === null) return null
+  return openItself(path, { limit, flags: root === undefined ? 0 : NO_LINK_ON_THE_WAY })
 }
 
 /** The bytes of `file`, read as `readOwn` reads it. `null` when it is no such file. */
@@ -185,23 +213,46 @@ export function writeOwn(
   text: string | Buffer,
   { root, mode = 0o600 }: { root?: string; mode?: number } = {},
 ): void {
+  const bytes = typeof text === 'string' ? Buffer.from(text) : text
+  writeOwnWith(file, { root, mode }, (fd) => writeAll(fd, bytes))
+}
+
+/**
+ * `writeOwn` with what `write` writes into the new file, which it has open. When `write` says `false`, the new file is
+ * removed and nothing moves into the place of `file`.
+ */
+function writeOwnWith(
+  file: string,
+  { root, mode = 0o600 }: { root?: string | undefined; mode?: number },
+  write: (fd: number) => boolean,
+): boolean {
   const path = root === undefined ? file : ownPath(file, root)
   if (path === null) throw new Error(`${dirname(file)} is not where it should be, so Vecdo does not write there`)
   const part = `${path}.${randomBytes(6).toString('hex')}.new`
   try {
-    createOwn(part, text, mode, root === undefined ? 0 : NO_LINK_ON_THE_WAY)
+    if (!createOwnWith(part, mode, root === undefined ? 0 : NO_LINK_ON_THE_WAY, write)) {
+      rmSync(part, { force: true })
+      return false
+    }
     renameOver(part, path)
+    return true
   } catch (error) {
     rmSync(part, { force: true })
     throw error
   }
 }
 
+/** Writes all of `bytes` into the open file `fd`. */
+function writeAll(fd: number, bytes: Buffer): true {
+  for (let at = 0; at < bytes.length; ) at += writeSync(fd, bytes, at)
+  return true
+}
+
 /**
  * Moves `from` into the place of `to`. Windows refuses it for a moment while something else has `to` or the new file
  * open, like a virus scanner that looks at every new file, so there it tries again for about a second.
  */
-function renameOver(from: string, to: string): void {
+export function renameOver(from: string, to: string): void {
   for (let tries = 1; ; tries++) {
     try {
       renameSync(from, to)
@@ -219,27 +270,76 @@ function renameOver(from: string, to: string): void {
  * `mode` is set on the file itself, not through its name. `flags` are more for the open, like NO_LINK_ON_THE_WAY.
  */
 export function createOwn(file: string, text: string | Buffer, mode = 0o600, flags = 0): void {
+  const bytes = typeof text === 'string' ? Buffer.from(text) : text
+  createOwnWith(file, mode, flags, (fd) => writeAll(fd, bytes))
+}
+
+/** `createOwn` with what `write` writes into the new file. `false` when `write` says so; the file is there all the same. */
+function createOwnWith(file: string, mode: number, flags: number, write: (fd: number) => boolean): boolean {
   const fd = openSync(file, noLink(constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | flags), mode)
   try {
-    const bytes = typeof text === 'string' ? Buffer.from(text) : text
-    for (let at = 0; at < bytes.length; ) at += writeSync(fd, bytes, at)
+    if (!write(fd)) return false
     fchmodSync(fd, mode)
+    return true
   } finally {
     closeSync(fd)
   }
 }
 
+/** How much of a file `copyOwn` has in memory at once. */
+const COPY_PART = 1024 * 1024
+
 /**
  * Copies `from`, read as `readOwn` reads it with `fromRoot`, to `to` as `writeOwn` writes it with `toRoot`: never from
- * or into what a link leads to, and never waiting for a pipe. `false` when `from` is no such file.
+ * or into what a link leads to, and never waiting for a pipe. A part at a time, so that a big file, like a sparse one
+ * that an agent made just below `limit`, never has to fit in memory. `false` when `from` is no such file, or cannot be
+ * read to its end.
  */
 export function copyOwn(
   from: string,
   to: string,
   { limit, fromRoot, toRoot }: { limit?: number; fromRoot?: string; toRoot?: string } = {},
 ): boolean {
-  const bytes = readOwnBytes(from, fromRoot, limit)
-  if (!bytes) return false
-  writeOwn(to, bytes, { root: toRoot })
-  return true
+  const open = openOwn(from, fromRoot, limit)
+  if (!open) return false
+  try {
+    return writeOwnWith(to, { root: toRoot }, (fd) => {
+      const part = Buffer.alloc(Math.min(open.size, COPY_PART))
+      for (let done = 0; done < open.size; ) {
+        let read: number
+        try {
+          read = readSync(open.fd, part, 0, Math.min(part.length, open.size - done), null)
+        } catch {
+          return false
+        }
+        if (read === 0) break // shorter now than when it was opened
+        writeAll(fd, part.subarray(0, read))
+        done += read
+      }
+      return true
+    })
+  } finally {
+    closeSync(open.fd)
+  }
+}
+
+/**
+ * Removes `folder` with all that is in it, and a link in its place as a link, never what it leads to. With the rmSync of
+ * Node, which removes in the folders as it opened them: it never goes on in a folder that something swaps in for one in
+ * it while it removes, as the rm of fs/promises would, which goes by the paths (the review of 2026-12-11: 20,000 files,
+ * 3,000 races). A file can be held for a moment, like on Windows by the watch of a folder that is closing or by a virus
+ * scanner, and a process that outlived its turn can still make one in it meanwhile, so it tries again for about five
+ * seconds, waiting without stopping the engine.
+ */
+export async function removeTree(folder: string): Promise<void> {
+  for (let tries = 1; ; tries++) {
+    try {
+      rmSync(folder, { recursive: true, force: true })
+      return
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException).code ?? ''
+      if (!['EPERM', 'EACCES', 'EBUSY', 'ENOTEMPTY'].includes(code) || tries === 10) throw error
+      await new Promise((resolve) => setTimeout(resolve, 100 * tries))
+    }
+  }
 }

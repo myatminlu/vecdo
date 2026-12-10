@@ -3,7 +3,7 @@ import { readdir } from 'node:fs/promises'
 import { posix } from 'node:path'
 import { promisify } from 'node:util'
 import type { FoundPath } from '@vecdo/protocol'
-import { unguardedGit } from './guard.ts'
+import { gitProgram, unguardedGit } from './guard.ts'
 import type { Store } from './store.ts'
 import type { Workspaces } from './workspaces.ts'
 
@@ -123,7 +123,7 @@ export class FileFinder {
     const { path, git } = this.#store.getProject(projectId)
     if (!git) return walk(path)
     const { stdout } = await exec(
-      'git',
+      gitProgram(),
       [...unguardedGit(path), 'ls-files', '-z', '--cached', '--others', '--exclude-standard'],
       { maxBuffer: 256 * 1024 * 1024 },
     )
