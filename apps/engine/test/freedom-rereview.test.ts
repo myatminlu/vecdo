@@ -1,6 +1,6 @@
 import { mkdirSync, writeFileSync } from 'node:fs'
-import { join } from 'node:path'
-import { afterEach, beforeEach, expect, test } from 'vitest'
+import { dirname, join } from 'node:path'
+import { afterEach, beforeEach, expect, onTestFinished, test, vi } from 'vitest'
 import { probe } from '../src/databases.ts'
 import { concernsOf } from '../src/policy.ts'
 import { temporaryFolder } from './helpers.ts'
@@ -41,6 +41,22 @@ afterEach(() => {
     else process.env[name] = value
   }
 })
+
+/** A home folder of the test with these files, like the keys and tokens of a user. */
+function homeWith(...paths: string[]): string {
+  const home = temporaryFolder()
+  vi.stubEnv('HOME', home)
+  vi.stubEnv('USERPROFILE', home)
+  onTestFinished(() => void vi.unstubAllEnvs())
+  for (const path of paths) {
+    mkdirSync(dirname(join(home, path)), { recursive: true })
+    writeFileSync(join(home, path), 'secret')
+  }
+  return home
+}
+
+const readsSecret = (command: string, folder = temporaryFolder()) =>
+  concernsOf(command, folder).some(({ category }) => category === 'secret')
 
 /** What a command line asks and tells, in a folder of a task. */
 function judge(command: string, folder = temporaryFolder()) {
@@ -85,4 +101,82 @@ test('B1: the options of psql and mysql are read like their getopt reads them, a
   ]) {
     expect(judge(command).told, command).toHaveLength(1)
   }
+})
+
+test('SF4: a file with secrets is asked also by a relative name after cd, and ~/.npmrc and ~/.my.cnf count', () => {
+  homeWith('.ssh/id_ed25519', '.aws/credentials', '.npmrc', '.my.cnf')
+  for (const command of [
+    'cd ~/.ssh && cat id_ed25519',
+    'cd ~/.aws && cat credentials',
+    'cat ~/.npmrc',
+    'cat ~/.my.cnf',
+  ]) {
+    expect(readsSecret(command), command).toBe(true)
+  }
+  // The .npmrc of a project is no secret of the user.
+  const project = temporaryFolder()
+  writeFileSync(join(project, '.npmrc'), 'engine-strict=true')
+  expect(readsSecret('cat .npmrc', project)).toBe(false)
+})
+
+test('O5: a word that only names a file with secrets shows nothing: a pattern, a script of sed or a message', () => {
+  homeWith('.ssh/id_rsa', '.ssh/id_ed25519', '.aws/credentials', '.codex/auth.json')
+  for (const command of [
+    'rg -n ".aws/credentials" src/',
+    'grep -rn "~/.codex/auth.json" apps/',
+    "sed -i 's|~/.ssh/id_rsa|~/.ssh/id_ed25519|' README.md",
+    'git commit -m "Keep ~/.codex/auth.json closed"',
+    'gh pr create --title "Close ~/.aws/credentials" --body "~/.ssh/id_rsa too"',
+    // A file that is not there shows nothing either.
+    'cat ~/.ssh/id_missing',
+  ]) {
+    expect(readsSecret(command), command).toBe(false)
+  }
+  // The files themselves still count, also after a pattern.
+  expect(readsSecret('grep -n token ~/.aws/credentials')).toBe(true)
+  expect(readsSecret('rg -e token ~/.codex/auth.json')).toBe(true)
+})
+
+/** A project of prisma whose .env holds the database of production. */
+function prodPrisma(scripts: Record<string, string> = {}): string {
+  const folder = temporaryFolder()
+  mkdirSync(join(folder, 'prisma'))
+  writeFileSync(
+    join(folder, 'prisma/schema.prisma'),
+    'datasource db {\n  provider = "postgresql"\n  url = env("DATABASE_URL")\n}\n',
+  )
+  writeFileSync(join(folder, '.env'), 'DATABASE_URL="postgresql://app@db.prod.example.com/shop"\n')
+  writeFileSync(join(folder, 'package.json'), JSON.stringify({ scripts }))
+  return folder
+}
+
+test('B4: a tool started by a package manager, a script with more words or rake with RAILS_ENV= is judged too', () => {
+  const project = prodPrisma({ db: 'prisma', 'prisma:reset': 'prisma migrate reset' })
+  for (const command of [
+    'pnpm prisma migrate reset --force',
+    'yarn prisma migrate reset --force',
+    'bun prisma migrate reset --force',
+    'pnpm --filter api prisma migrate reset --force',
+    'pnpm db migrate reset --force',
+    'npm run prisma:reset -- --force',
+    'pnpm run db migrate reset --force',
+  ]) {
+    expect(isAsked(command, project), command).toBe(true)
+  }
+  // With a database here the same is told.
+  const local = prodPrisma({ db: 'prisma' })
+  writeFileSync(join(local, '.env'), 'DATABASE_URL="postgresql://app@localhost:5432/shop"\n')
+  expect(judge('pnpm prisma migrate reset --force', local).told).toHaveLength(1)
+  expect(judge('pnpm db migrate reset --force', local).told).toHaveLength(1)
+  // Rails: RAILS_ENV= after the task chooses the database of database.yml.
+  const rails = temporaryFolder()
+  mkdirSync(join(rails, 'config'))
+  writeFileSync(
+    join(rails, 'config/database.yml'),
+    'development:\n  adapter: postgresql\n  host: localhost\nstaging:\n  adapter: postgresql\n  host: db.staging.example.com\n',
+  )
+  for (const command of ['bin/rails db:drop RAILS_ENV=staging', 'rake db:reset RAILS_ENV=staging']) {
+    expect(isAsked(command, rails), command).toBe(true)
+  }
+  expect(judge('bin/rails db:drop', rails).told).toHaveLength(1)
 })

@@ -368,30 +368,70 @@ function concernsOfCall({ words, stdin, piped }: Call, at: Place, depth: number,
 /** `npm run something`, where what counts is the command behind it. */
 function concernsOfPackage(program: string, args: string[], at: Place, depth: number): Concern[] {
   if (args.includes('--dry-run') || args.includes('--help')) return []
-  const { place, words, name, script } = packageRun(program, args, at)
-  if (script) return concernsOf(script, place.workspace, place.folder, depth + 1, place.computer)
+  const { place, words, name, script, extra, filtered } = packageRun(program, args, at)
+  // A package of the workspace, like --filter api, works in a folder that is not known here: where its database is,
+  // cannot be told.
+  const doubt = filtered || place.doubtful === true
+  // A script with what comes after its name, as the review of #167 asked, like pnpm db migrate reset --force.
+  if (script) {
+    const line = extra.length > 0 ? `${script} ${wordsShown(extra)}` : script
+    return concernsOf(line, place.workspace, place.folder, depth + 1, place.computer, 'sh', doubt)
+  }
+  // Without a script of that name, pnpm, yarn and bun run the program of the project, like pnpm prisma migrate reset.
+  const binary =
+    program !== 'npm' && name !== '' && !PACKAGE_COMMANDS.has(name)
+      ? concernsOf(wordsShown([name, ...extra]), place.workspace, place.folder, depth + 1, place.computer, 'sh', doubt)
+      : []
   const concern = registry(words, place) ?? byName([name], place)
-  return concern ? [{ ...concern, rule: concern.rule ?? [program, ...args].join(' ') }] : []
+  return [...binary, ...(concern ? [{ ...concern, rule: concern.rule ?? [program, ...args].join(' ') }] : [])]
 }
+
+/** The commands of npm, pnpm, yarn and bun themselves, which are no program of the project. */
+const PACKAGE_COMMANDS = new Set(
+  `install i add remove rm uninstall un update up upgrade outdated list ls why link unlink pack publish run run-script
+  exec dlx x create init test t start stop restart build audit config get set store cache info view version patch
+  patch-commit rebuild prune dedupe deploy env workspace workspaces import fetch licenses doctor setup server root bin
+  help login logout whoami owner team access token star stars search unpublish deprecate dist-tag ci clean-install
+  install-test it explain query sbom completion pm`.split(/\s+/),
+)
 
 /** What `npm run something` and the like run: the folder, the words, the name and the script of package.json. */
 function packageRun(
   program: string,
   args: string[],
   at: Place,
-): { place: Place; words: string[]; name: string; script: string | null } {
+): { place: Place; words: string[]; name: string; script: string | null; extra: string[]; filtered: boolean } {
   const folders = ['-C', '--dir', '--prefix', '--cwd']
   const packages = ['-F', '--filter', '--workspace', ...(program === 'npm' ? ['-w'] : [])]
   let place = at
-  let words: string[] = []
+  let filtered = false
+  const words: string[] = []
+  // The options of the program itself up to the name of what it runs, after run, or workspace and a name of yarn. All
+  // after that name is for what it runs, like --force of pnpm prisma migrate reset --force.
+  let named = -1
   for (let i = 0; i < args.length; i++) {
-    const [option = '', value] = args[i]?.split('=', 2) ?? []
-    if (!option.startsWith('-')) words.push(option)
+    const arg = args[i] ?? ''
+    if (!arg.startsWith('-')) {
+      words.push(arg)
+      const before = words.length === 1 && (arg === 'run' || arg === 'run-script')
+      const workspace = words[0] === 'workspace' && words.length <= 2
+      if (workspace && words.length === 2) filtered = true
+      if (!before && !workspace) {
+        named = i
+        break
+      }
+      continue
+    }
+    const [option = '', value] = arg.split('=', 2)
     if (folders.includes(option)) place = inFolder(place, value ?? args[i + 1] ?? '')
+    if (packages.includes(option)) filtered = true
     if (value === undefined && [...folders, ...packages].includes(option)) i++
   }
-  if (words[0] === 'workspace') words = words.slice(2) // of yarn
-  const name = words[words[0] === 'run' || words[0] === 'run-script' ? 1 : 0] ?? ''
+  const name = named >= 0 ? (args[named] ?? '') : ''
+  const after = named >= 0 ? args.slice(named + 1) : []
+  const extra = after[0] === '--' ? after.slice(1) : after
+  // Words of the whole line too, for what is judged by them, like publish.
+  words.push(...extra.filter((arg) => !arg.startsWith('-')))
   let scripts: Record<string, string> = {}
   try {
     scripts = JSON.parse(read('package.json', place.folder) ?? '{}').scripts ?? {}
@@ -399,7 +439,8 @@ function packageRun(
     // Not valid right now, the agent may be editing it.
   }
   const script = Object.hasOwn(scripts, name) ? (scripts[name] ?? null) : null
-  return { place, words, name, script: typeof script === 'string' && script !== '' ? script : null }
+  const found = typeof script === 'string' && script !== '' ? script : null
+  return { place, words: words[0] === 'workspace' ? words.slice(2) : words, name, script: found, extra, filtered }
 }
 
 function read(file: string | undefined, cwd: string): string | null {
@@ -860,9 +901,16 @@ const databaseTool =
     const line = args.join(' ')
     const drops = deletes.test(line)
     if (!drops && !changes?.test(line) && !asks?.test(line)) return null
+    // Rake and rails take NAME=value after the task as variables too, like RAILS_ENV=staging.
+    const assigned = Object.fromEntries(
+      args.flatMap((arg) => {
+        const set = /^([A-Z][A-Z0-9_]*)=(.*)$/s.exec(arg)
+        return set ? [[set[1] ?? '', set[2] ?? '']] : []
+      }),
+    )
     const where: Where = at.doubtful
       ? 'unknown'
-      : toolWhere(tool, args, at.env ?? {}, { folder: at.folder, task: at.workspace })
+      : toolWhere(tool, args, { ...(at.env ?? {}), ...assigned }, { folder: at.folder, task: at.workspace })
     if (drops) {
       if (where !== 'here' || at.computer) return sql
       return { ...sql, told: toldDeleting('Deletes data of a database on this computer', `${tool} ${line}`, at) }
