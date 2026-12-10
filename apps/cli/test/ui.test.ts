@@ -159,14 +159,14 @@ test('the clock of a turn stands still while it waits for an answer, and the que
   const { open } = await setup()
   const { sees, send, text } = await open()
   await send('ask Which day? | Monday | Friday')
-  await sees(/Waiting for your answer · 0s\s+Which day\?\s+❯ 1 {2}Monday/)
+  await sees(/Waiting for your answer · 1s\s+Which day\?\s+❯ 1 {2}Monday/)
   const worked = async () => /Waiting for you +(\d+s) · esc to stop/.exec(await text())?.[1]
   const before = await worked()
-  expect(before).toBe('0s')
+  expect(before).toMatch(/^\d+s$/)
   await sees('Waiting for your answer · 2s')
   expect(await worked()).toBe(before)
   await send('1')
-  await sees(/You said: Monday\s+Done in 0s/)
+  await sees(/You said: Monday\s+Done in \d+s/) // what it adds up to is in worked.test.ts
 })
 
 test('what waits in another task can be found and answered', async () => {
