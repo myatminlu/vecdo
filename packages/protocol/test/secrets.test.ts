@@ -393,3 +393,90 @@ test('keys of every known format are held while they stream in, and hidden whole
     expect(shown, key).toMatch(/The token is 🔑 [a-z-]+ \(hidden\) for now\nnext/)
   }
 })
+
+// Made of pieces, as the push protection of GitHub would take a whole one in a file for a real one.
+const HOOKS: [name: string, pieces: string[]][] = [
+  ['slack-webhook', ['https://hooks.slack.com/services', 'T024BE7LD', 'B01234ABCDE', 'Zq8xVb3nM4kL9pR2tY6wE1uI']],
+  ['discord-webhook', ['https://discord.com/api/webhooks', '123456789012345678', 'AbCdEf0123'.repeat(6)]],
+  // The longest start that a link of Discord has.
+  ['discord-webhook', ['https://canary.discordapp.com/api/webhooks', '123456789012345678', 'AbCdEf0123'.repeat(6)]],
+  [
+    'teams-webhook',
+    ['https://contoso.webhook.office.com/webhookb2', 'abc-123@def', 'IncomingWebhook', '0a1b2c', 'd3e4f5'],
+  ],
+  // The longest name that an organisation has in front of it.
+  [
+    'teams-webhook',
+    [`https://${'o'.repeat(27)}.webhook.office.com/webhookb2`, 'abc-123@def', 'IncomingWebhook', '0a1b2c', 'd3e4f5'],
+  ],
+  ['teams-webhook', ['https://outlook.office365.com/webhook', '0a1b2c3d-1111@abc', 'IncomingWebhook', 'a1b2', 'f6a7']],
+  ['zapier-webhook', ['https://hooks.zapier.com/hooks/catch', '1234567', 'abcdefg']],
+]
+const AGE = `AGE-SECRET-KEY-1${'QYQSZQGP'.repeat(7)}3HX8TL`
+const GOOGLE_CLIENT = `GOCSPX-${'AbCdEfGhIjKlMnOpQrStUvWxYz12'}`
+
+test('the link of a webhook, a key of age and a client secret of Google are kept and hidden, like in the notes', () => {
+  for (const [name, pieces] of HOOKS) {
+    const hook = pieces.join('/')
+    const { kept, keep } = store()
+    // A full stop or a bracket after the link is not part of it.
+    expect(hideInChat(`Post to ${hook}. (or ${hook}) Done`, prose, keep), hook).toBe(
+      `Post to 🔑 ${name} (hidden). (or 🔑 ${name} (hidden)) Done`,
+    )
+    expect(kept).toEqual([{ value: hook, name, note: 'Post to' }])
+    // As the target of a link of Markdown, which a space would break, and with the slashes of JSON as PHP writes them.
+    expect(hideInChat(`[the hook](${hook}) is set`, prose, keep), hook).toBe('[the hook](•••) is set')
+    const escaped = pieces.join(String.raw`\/`).replace('https://', String.raw`https:\/\/`)
+    expect(
+      hideInChat(`{"hook":"${escaped}"}`, { fence: { mark: '\x60\x60\x60', language: 'json' } }, store().keep),
+    ).toBe(`{"hook":"🔑 ${name} (hidden)"}`)
+  }
+  const { kept, keep } = store()
+  expect(hideInChat(`age: ${AGE}\nGoogle: ${GOOGLE_CLIENT}, saved`, prose, keep)).toBe(
+    'age: 🔑 age-key (hidden)\nGoogle: 🔑 google-client-secret (hidden), saved',
+  )
+  expect(kept.map(({ value, name }) => [name, value])).toEqual([
+    ['age-key', AGE],
+    ['google-client-secret', GOOGLE_CLIENT],
+  ])
+  // After a name that says less than its format, it gets the name of the format; a name that says more stays.
+  expect(hideInChat(`secret: ${GOOGLE_CLIENT}`, prose, store().keep)).toBe('secret: 🔑 google-client-secret (hidden)')
+  expect(hideInChat(`client_secret: ${GOOGLE_CLIENT}`, prose, store().keep)).toBe(
+    'client_secret: 🔑 client-secret (hidden)',
+  )
+  // A link to the documentation of one, or to something else of the same site, is none.
+  const plain = [
+    'See https://api.slack.com/messaging/webhooks and https://zapier.com/apps/webhook/integrations',
+    'Join https://discord.com/invite/abcdef or read https://discord.com/developers/docs/resources/webhook',
+    'Mail is at https://outlook.office.com/mail/inbox and the docs at https://learn.microsoft.com/webhook.office.com',
+    'The format is AGE-SECRET-KEY-1 and then the key, and GOCSPX- for a client secret',
+  ].join('\n')
+  expect(hideInChat(plain, prose, store().keep)).toBe(plain)
+  expect(secretsIn(plain)).toEqual([])
+})
+
+test('they are held while they stream in, whatever the size of the pieces, and no piece shows a part of one', () => {
+  const secrets: [name: string, value: string][] = [
+    ...HOOKS.map(([name, pieces]): [string, string] => [name, pieces.join('/')]),
+    // With the slashes of JSON, the longest that the start of a link gets.
+    ...HOOKS.map(([name, pieces]): [string, string] => [
+      name,
+      pieces.join(String.raw`\/`).replace('https://', String.raw`https:\/\/`),
+    ]),
+    ['age-key', AGE],
+    ['google-client-secret', GOOGLE_CLIENT],
+  ]
+  for (const [name, value] of secrets) {
+    const text = `It is ${value} for now\nnext line`
+    for (const size of [1, 2, 3, 5, 7, 16, 63, 64, 65, 200]) {
+      const { shown, pieces, kept } = streamed(text, size)
+      expect(shown, `${value} in pieces of ${size}`).toBe(`It is 🔑 ${name} (hidden) for now\nnext line`)
+      expect(kept, `${value} in pieces of ${size}`).toEqual([{ value, name, note: 'It is' }])
+      // Not even its start, which says whose it is, nor its end.
+      for (const piece of pieces) {
+        expect(piece.includes(value.slice(0, 12)), `${value} in pieces of ${size}`).toBe(false)
+        expect(piece.includes(value.slice(-8)), `${value} in pieces of ${size}`).toBe(false)
+      }
+    }
+  }
+})
