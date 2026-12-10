@@ -385,10 +385,12 @@ for await (const line of createInterface({ input: process.stdin })) {
     writeFileSync(join(process.cwd(), request.slice(6)), 'written\n')
     text('wrote')
     end('ok')
-  } else if (request.startsWith('uses ')) {
+  } else if (request.startsWith('uses ') || existsSync(join(home, 'uses.json'))) {
     // "uses <file>": uses the tools that the file lists as JSON, like [{"name": "Read", "input": {"file_path": "a.ts"}}],
-    // one after the other, and then says what the file's "said" is.
-    const { tools, said = 'done' } = JSON.parse(readFileSync(request.slice(5), 'utf8'))
+    // one after the other, and then says what the file's "said" is. With uses.json in the folder of the login, any
+    // message does that, so that pictures of the app show words of a person.
+    const file = request.startsWith('uses ') ? request.slice(5) : join(home, 'uses.json')
+    const { tools, said = 'done' } = JSON.parse(readFileSync(file, 'utf8'))
     tools.forEach(({ name, input, failed = false }, n) => {
       const id = `use-${n}`
       say({
@@ -423,6 +425,23 @@ for await (const line of createInterface({ input: process.stdin })) {
       ]),
     )
     text(hub ? await callHub(hub.url, headers, 'show_file', { path, title }) : 'no hub')
+    end('ok')
+  } else if (request.startsWith('hubtools ')) {
+    // "hubtools [[name, arguments], …]": calls tools of the hub one after another, like an agent that checks its work in
+    // the browser of the task, and says what each answered.
+    const calls = JSON.parse(request.slice(9))
+    const config = JSON.parse(option('--mcp-config') ?? '{"mcpServers":{}}')
+    const hub = config.mcpServers.vecdo
+    const headers = Object.fromEntries(
+      Object.entries(hub?.headers ?? {}).map(([key, value]) => [
+        key,
+        value.replace(/\$\{(\w+)\}/g, (_, v) => process.env[v] ?? ''),
+      ]),
+    )
+    const said = []
+    for (const [name, input] of calls)
+      said.push(`${name}: ${hub ? await callHub(hub.url, headers, name, input) : 'no hub'}`)
+    text(said.join('\n\n'))
     end('ok')
   } else if (request.startsWith('show ')) {
     // "show <file>": shows the HTML page in the file with show_artifact of the hub, like an agent that draws a screen.

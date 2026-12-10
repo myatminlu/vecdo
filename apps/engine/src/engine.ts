@@ -20,7 +20,7 @@ import { codeOf } from './code.ts'
 import { Context } from './context.ts'
 import { Decider } from './decider.ts'
 import { Decisions } from './decisions.ts'
-import { collectDiagnostics } from './diagnostics.ts'
+import { collectDiagnostics, type DiagnosticsAsk, lastTaskOf } from './diagnostics.ts'
 import { FileFinder } from './find-files.ts'
 import { GitHub } from './github.ts'
 import { type Awake, GoingOn, systemAwake } from './going-on.ts'
@@ -163,7 +163,10 @@ export async function startEngine(
     })
   }
   // Adding skills, as the owner chose on 2026-12-10: into the folder for every project, with the list of npx skills.
-  const installer = new SkillInstaller({ user: userSkills, staging: join(dataDir, 'skill-staging'), store })
+  const installer = new SkillInstaller({ user: userSkills, staging: join(dataDir, 'skill-staging'), store, guard })
+  // What was copied to be looked at before the engine last ended is not used again. It never keeps the engine from
+  // starting, whatever was left there.
+  await installer.forgetStaged()
   const skills = new Skills(userSkills, {
     ...{ linkDir: join(dataDir, 'skills'), off: () => store.getSettings().skillsOff },
     others: skillSources,
@@ -177,7 +180,7 @@ export async function startEngine(
   const hub = new Hub({ store, decisions, servers: mcp })
   await hub.start()
   mcp.connectAll()
-  const attachments = new Attachments(join(dataDir, 'attachments'))
+  const attachments = new Attachments(join(dataDir, 'attachments'), guard)
   const runner = new Runner({
     attachments,
     store,
@@ -351,7 +354,8 @@ export async function startEngine(
     finder: new FileFinder(store, workspaces),
     // Not before the engine is there, which a client cannot ask before it has started anyway.
     quit: () => (options.quit ? options.quit() : void engine?.close()),
-    diagnostics: (client?: string) => collectDiagnostics({ store, adapters, dataDir, secrets: [token] }, client),
+    diagnostics: (ask: DiagnosticsAsk) => collectDiagnostics({ store, adapters, dataDir, secrets: [token] }, ask),
+    diagnosticsTask: () => lastTaskOf(store),
   }
   const server = await startServer(parts, token)
   const info: EngineInfo = { url: server.url, token, pid: process.pid, code: codeOf() }

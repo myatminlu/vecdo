@@ -1895,19 +1895,144 @@ function notCommitted(status: string): string[] {
   return paths.filter(Boolean)
 }
 
-/** How many commits the main branch has that a folder of a task does not, `null` without a main branch. */
+/** How many of what came to main a folder of a task lists at most, see `Behind`. */
+const BEHIND_TITLES = 10
+/** GitHub's own message of a merge of a pull request, whose next line is the title of the pull request. */
+const PULL_MERGE = /^Merge pull request (#\d+) from /
+/** Bitbucket's: "Merged in fix-redirect (pull request #16)", with the title on its next line as well. */
+const BITBUCKET_MERGE = /^Merged in .+ \(pull request (#\d+)\)$/
+/** GitLab's: "Merge branch 'fix-redirect' into 'main'", then the title of the merge request. */
+const GITLAB_MERGE = /^Merge branch '.+' into '.+'$/
+/** The last line of GitLab's message, with the number of the merge request: "See merge request me/shop!16". */
+const GITLAB_REQUEST = /^See merge request \S*(!\d+)$/
+/** What a commit without a message is called among what came to main. */
+const NO_MESSAGE = '(no message)'
+
+/**
+ * What `behindOf` found for a folder, with the commits its HEAD and its main branch were at. While both are the same
+ * commits, main has the same that the folder does not: the Changes are read after every tool of an agent and every
+ * minute, and nothing of main is read again for it.
+ */
+const behindSeen = new Map<string, { at: string; behind: Behind }>()
+/** How many folders `behindSeen` keeps: the ones that were read last. */
+const BEHIND_SEEN = 200
+
+/**
+ * How many commits the main branch has that a folder of a task does not, `null` without a main branch, with what came to
+ * main meanwhile: along main, so that a merged pull request is one, by its own title, and not again with its commits.
+ * A merge of what the folder already has, like the task's own pull request after it was merged, brings nothing into it:
+ * it is not among the titles and not counted with the rest, though git counts it.
+ */
 async function behindOf(path: string): Promise<Behind | null> {
   const into = await mainOf(path)
   if (!into) return null
-  const commits = Number(await git(path, 'rev-list', '--count', `HEAD..${into.ref}`).catch(() => '0'))
-  return { branch: into.name, commits }
+  // One process says whether anything has moved: the commits that HEAD and main are at. A shallow repository can get
+  // more of its history while both stay, so it is read every time.
+  const said = await git(path, 'rev-parse', '--is-shallow-repository', 'HEAD^{commit}', `${into.ref}^{commit}`).catch(
+    () => '',
+  )
+  const [shallow, head, main] = said.split('\n').map((line) => line.trim())
+  if (!head || !main) return { branch: into.name, commits: 0 }
+  const at = shallow === 'false' ? `${into.ref} ${head} ${main}` : null
+  const seen = behindSeen.get(path)
+  behindSeen.delete(path)
+  if (at && seen?.at === at) {
+    behindSeen.set(path, seen)
+    return seen.behind
+  }
+  // By the commits themselves and not by their names, so that it is the answer for exactly these two. When git could
+  // not say it, like when it could not be started, nothing is kept, and the next read asks again.
+  const found = await behindBetween(path, into.name, head, main).catch(() => null)
+  if (!found) return { branch: into.name, commits: 0 }
+  if (at && found.whole) behindSeen.set(path, { at, behind: found.behind })
+  for (const oldest of behindSeen.keys()) {
+    if (behindSeen.size <= BEHIND_SEEN) break
+    behindSeen.delete(oldest)
+  }
+  return found.behind
+}
+
+/**
+ * What the commit `main` of the branch `branch` has that the commit `head` does not, see `behindOf`. `whole` unless git
+ * could not give the messages that the titles are in: the commits are counted then all the same, each by its subject,
+ * and the next read asks for the titles again.
+ */
+async function behindBetween(
+  path: string,
+  branch: string,
+  head: string,
+  main: string,
+): Promise<{ behind: Behind; whole: boolean }> {
+  const missing = `${head}..${main}`
+  // All of them, and those along main, each with the commits it merged and, after a tab, its subject. No signature is
+  // checked, which `log.showSignature` of the user would do for every commit.
+  const [all, along] = await Promise.all([
+    git(path, 'rev-list', missing, '--'),
+    git(path, 'log', '--first-parent', '--no-show-signature', '--format=%H %P%x09%s', missing, '--'),
+  ])
+  const missed = new Set(all.split('\n').filter(Boolean))
+  if (missed.size === 0) return { behind: { branch, commits: 0 }, whole: true }
+  // A merge brings something when the folder does not have all that it merged: what it has is not among the missing.
+  const brought = along
+    .split('\n')
+    .map((line) => {
+      const [commits = '', ...subject] = line.split('\t')
+      const [hash = '', , ...merged] = commits.trim().split(' ')
+      return { hash, merged, subject: subject.join('\t') }
+    })
+    .filter(({ hash, merged }) => hash && (merged.length === 0 || merged.some((commit) => missed.has(commit))))
+  const listed = brought.slice(0, BEHIND_TITLES)
+  const titles = await titlesOf(
+    path,
+    listed.map(({ hash }) => hash),
+  ).catch(() => null)
+  return {
+    behind: {
+      branch,
+      commits: missed.size,
+      titles: titles ?? listed.map(({ subject }) => subject.trim() || NO_MESSAGE),
+      more: brought.length - listed.length,
+    },
+    whole: titles !== null,
+  }
+}
+
+/**
+ * What commits along main brought: each its subject. A merge of a pull request with GitHub's own message, "Merge pull
+ * request #16 from me/fix-redirect", has the title of the pull request on its next line, which comes with its number
+ * instead; the same goes for Bitbucket's own message and for GitLab's, whose merge request is "!16". Any other merge
+ * says what it brought in its subject, like the title of the pull request where a repository chose that, and its next
+ * lines may be a description.
+ */
+async function titlesOf(path: string, commits: string[]): Promise<string[]> {
+  if (commits.length === 0) return []
+  // One commit a record, apart by NUL, which no message can hold: its hash, its subject and the rest of its message.
+  const format = '--format=%H%n%s%n%b'
+  const shown = await git(path, 'show', '-s', '--no-show-signature', '-z', format, ...commits, '--')
+  const messages = new Map<string, { subject: string; body: string[] }>()
+  for (const record of shown.split('\0')) {
+    const [hash = '', subject = '', ...body] = record.replace(/^\n/, '').split('\n')
+    if (hash.trim()) messages.set(hash.trim(), { subject, body })
+  }
+  return commits.map((hash) => {
+    const { subject = '', body = [] } = messages.get(hash) ?? {}
+    const lines = body.map((line) => line.trim()).filter(Boolean)
+    // Only GitLab's own message names its merge request: a merge by hand has the same subject.
+    const request = GITLAB_MERGE.test(subject)
+      ? lines.flatMap((line) => GITLAB_REQUEST.exec(line)?.[1] ?? []).at(-1)
+      : undefined
+    const pull = PULL_MERGE.exec(subject)?.[1] ?? BITBUCKET_MERGE.exec(subject)?.[1] ?? request
+    const title = lines.find((line) => !request || !GITLAB_REQUEST.test(line))
+    if (pull && title) return `${title} (${pull})`
+    return subject.trim() || NO_MESSAGE
+  })
 }
 
 /**
  * The main branch of a repository, which tasks go into: the default branch of origin when it has one, else main or
  * master, on origin first. `null` when there is none of these.
  */
-async function mainOf(path: string): Promise<{ name: string; ref: string } | null> {
+export async function mainOf(path: string): Promise<{ name: string; ref: string } | null> {
   const head = await git(path, 'symbolic-ref', '--quiet', 'refs/remotes/origin/HEAD').catch(() => '')
   if (head.startsWith('refs/remotes/origin/')) return { name: head.slice('refs/remotes/origin/'.length), ref: head }
   for (const name of ['main', 'master']) {

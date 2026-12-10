@@ -153,7 +153,7 @@ export class GoingOn {
       turns.length - 1 - turns.findLastIndex((other) => other.status !== 'interrupted' || !this.#byVecdo(other))
     if (cutOff >= RESTARTS) {
       const text = `The task was cut off ${cutOff} times in a row after it went on by itself, so it waits for you now.`
-      if (this.#store.readTurn(turn.id).at(-1)?.type !== 'notice') this.#store.append(turn, { type: 'notice', text })
+      this.#waitsForYou(turn, text)
       return
     }
     this.#goOn(turn)
@@ -175,8 +175,14 @@ export class GoingOn {
     } catch (error) {
       console.error(`Vecdo could not go on in ${chatId}`, error)
       const text = `Vecdo could not go on by itself: ${error instanceof Error ? error.message : String(error)}`
-      if (this.#store.readTurn(turn.id).at(-1)?.type !== 'notice') this.#store.append(turn, { type: 'notice', text })
+      this.#waitsForYou(turn, text)
     }
+  }
+
+  /** Says once that the task waits for the user, who has to go on with it: the chat shows it open, never folded. */
+  #waitsForYou(turn: Turn, text: string): void {
+    if (this.#store.readTurn(turn.id).at(-1)?.type === 'notice') return
+    this.#store.append(turn, { type: 'notice', text, needsYou: true })
   }
 }
 

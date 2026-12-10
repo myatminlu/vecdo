@@ -32,13 +32,24 @@ export function familyLines(member: Member, events: ChatEvent[], order: Readonly
   const lines: FamilyLine[] = []
   const questions = new Map<string, string>()
   let started = 0
-  /** What the agent wrote since it last did something else: what it said at the end of a turn. */
+  /** What the agent wrote since it last did something else. */
   let words = ''
+  /**
+   * The last answer of the turn: what the agent said before Vecdo checked or reviewed its work, or before the turn
+   * ended. A later answer of the same turn, like after a check that failed, takes its place.
+   */
+  let said = ''
+  /** An answer ends here: what follows is not part of it. */
+  const answered = () => {
+    if (words.trim()) said = words.trim()
+    words = ''
+  }
   for (const { at, event } of events) {
     switch (event.type) {
       case 'turn.started':
         if (started++ > 0) lines.push({ ...base, at, kind: 'to', text: event.text })
         words = ''
+        said = ''
         break
       case 'message.added':
         lines.push({ ...base, at, kind: 'to', text: event.text })
@@ -46,14 +57,20 @@ export function familyLines(member: Member, events: ChatEvent[], order: Readonly
       case 'text.delta':
         words += event.text
         break
-      case 'tool.started':
+      // The checks and the review of Vecdo come after an answer: until 2026-12-10 they wiped it, so that a task of a
+      // project with checks never showed in its main chat what it had said.
       case 'check.started':
       case 'review.started':
+        answered()
+        break
+      // What the agent wrote before it did something is no answer.
+      case 'tool.started':
+      case 'skill.used':
         words = ''
         break
       case 'turn.finished':
-        if (words.trim()) lines.push({ ...base, at, kind: 'said', text: words.trim() })
-        words = ''
+        answered()
+        if (said) lines.push({ ...base, at, kind: 'said', text: said })
         break
       case 'turn.failed':
         lines.push({ ...base, at, kind: 'ended', how: 'failed', text: event.message })

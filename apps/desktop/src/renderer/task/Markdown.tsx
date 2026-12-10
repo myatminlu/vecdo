@@ -10,7 +10,7 @@ import { bridge } from '../engine.ts'
 import type { MenuRow } from '../parts/Menu.tsx'
 import { useRowMenu } from '../parts/useRowMenu.tsx'
 import styles from './Markdown.module.css'
-import { bareUrl, commandIn } from './markdown.ts'
+import { bareUrl, commandIn, decodedUrl } from './markdown.ts'
 import { pathOfCode, pathOfHref, pathsIn, withoutLine } from './paths.ts'
 import { type ChatLinks, REVEAL_LABEL, useLocated } from './places.tsx'
 import { StatusCard, StatusComing } from './StatusCard.tsx'
@@ -19,13 +19,16 @@ import { StatusCard, StatusComing } from './StatusCard.tsx'
 // asked on 2026-12-08. It is drawn with React elements only, never as HTML, so nothing an agent writes can run in the
 // window, and pictures from the web are not loaded.
 
-/** A link to a page of the web, which opens in the browser: the window never leaves the app. */
-export function WebLink({ url, children }: { url: string; children: ReactNode }) {
+/**
+ * A link to a page of the web, which opens in the browser: the window never leaves the app. `title`: the address as it
+ * was written, when `url` is that with codes for its letters.
+ */
+export function WebLink({ url, title = url, children }: { url: string; title?: string; children: ReactNode }) {
   return (
     <a
       className={styles.link}
       href={url}
-      title={url}
+      title={title}
       onClick={(event) => {
         event.preventDefault()
         if (bridge) void bridge.open(url)
@@ -176,7 +179,7 @@ function CodeBlock({ text, language, onRun }: { text: string; language: string; 
   return (
     <div className={styles.block}>
       <pre className={styles.code}>{text}</pre>
-      <div className={styles.blockActions}>
+      <div className={styles.blockActions} data-copy="skip">
         <button type="button" className={styles.blockAction} onClick={copy}>
           {copied ? 'Copied' : 'Copy'}
         </button>
@@ -195,15 +198,6 @@ function CodeBlock({ text, language, onRun }: { text: string; language: string; 
   )
 }
 
-/** An address as it was written, without the %-codes that Markdown puts in for letters like ။. */
-function decoded(url: string): string {
-  try {
-    return decodeURI(url)
-  } catch {
-    return url
-  }
-}
-
 /** The words of a node, for a code block. */
 function textOf(node: ReactNode): string {
   if (typeof node === 'string' || typeof node === 'number') return String(node)
@@ -213,7 +207,11 @@ function textOf(node: ReactNode): string {
 }
 
 /** How the parts of Markdown are drawn in the chat. */
-function componentsFor(onRun?: (command: string) => void, onReply?: (point: string) => void): Components {
+function componentsFor(
+  onRun?: (command: string) => void,
+  onReply?: (point: string) => void,
+  decideApart = false,
+): Components {
   return {
     // A block of code comes as <pre><code class="language-…">: drawn with Copy and Run.
     pre: ({ children }) => {
@@ -223,7 +221,8 @@ function componentsFor(onRun?: (command: string) => void, onReply?: (point: stri
       // Where the task stands, which the agent ends its answer with: a checklist. Half written, it is not shown yet;
       // whole but not a status, it is shown as it was written.
       if (language === STATUS_FENCE) {
-        const status = readStatus(text)
+        // What the user decides shows apart, in the card of what is left to them, when the chat has one for it.
+        const status = readStatus(text)?.filter(({ kind }) => !decideApart || kind !== 'decide')
         if (status) return status.length > 0 ? <StatusCard status={status} onReply={onReply} /> : null
         if (!text.trimEnd().endsWith('}')) return <StatusComing />
       }
@@ -242,13 +241,20 @@ function componentsFor(onRun?: (command: string) => void, onReply?: (point: stri
       }
       // An address written in a sentence ends before its full stop or ။, which GitHub's Markdown keeps.
       const written = textOf(children)
-      const plain = decoded(href)
+      const plain = decodedUrl(href)
       if (written === plain && bareUrl(plain) !== plain) {
         const address = bareUrl(plain)
+        const after = plain.slice(address.length)
+        // It leads where the address leads as it was written: `href` without what follows the address, as Markdown
+        // coded that. Read back from its letters, a % that is no code, which Markdown wrote as %25, was another address.
+        const coded = encodeURI(after)
+        const url = href.endsWith(coded) ? href.slice(0, -coded.length) : address
         return (
           <>
-            <WebLink url={address}>{address}</WebLink>
-            {plain.slice(address.length)}
+            <WebLink url={url} title={address}>
+              {address}
+            </WebLink>
+            {after}
           </>
         )
       }
@@ -278,12 +284,37 @@ function componentsFor(onRun?: (command: string) => void, onReply?: (point: stri
       type === 'checkbox' ? (
         <input className={styles.check} type="checkbox" checked={checked ?? false} readOnly />
       ) : null,
-    h1: ({ children }) => <h3 className={styles.h1}>{children}</h3>,
-    h2: ({ children }) => <h3 className={styles.h2}>{children}</h3>,
-    h3: ({ children }) => <h4 className={styles.heading}>{children}</h4>,
-    h4: ({ children }) => <h4 className={styles.heading}>{children}</h4>,
-    h5: ({ children }) => <h4 className={styles.heading}>{children}</h4>,
-    h6: ({ children }) => <h4 className={styles.heading}>{children}</h4>,
+    // Smaller than in a document, in a chat. `data-level` keeps the level of the Markdown for a copy.
+    h1: ({ children }) => (
+      <h3 className={styles.h1} data-level={1}>
+        {children}
+      </h3>
+    ),
+    h2: ({ children }) => (
+      <h3 className={styles.h2} data-level={2}>
+        {children}
+      </h3>
+    ),
+    h3: ({ children }) => (
+      <h4 className={styles.heading} data-level={3}>
+        {children}
+      </h4>
+    ),
+    h4: ({ children }) => (
+      <h4 className={styles.heading} data-level={4}>
+        {children}
+      </h4>
+    ),
+    h5: ({ children }) => (
+      <h4 className={styles.heading} data-level={5}>
+        {children}
+      </h4>
+    ),
+    h6: ({ children }) => (
+      <h4 className={styles.heading} data-level={6}>
+        {children}
+      </h4>
+    ),
   }
 }
 
@@ -299,12 +330,15 @@ export const Markdown = memo(function Markdown({
   onRun,
   onReply,
   links = null,
+  decideApart = false,
 }: {
   text: string
   onRun?: ((command: string) => void) | undefined
   onReply?: ((point: string) => void) | undefined
   /** The links of the chat of a task: its files and folders that the text names open a menu. */
   links?: ChatLinks | null
+  /** What the user decides in its status shows in the card of what is left to them instead. */
+  decideApart?: boolean | undefined
 }) {
   const paths = links !== null
   // When the task may have changed its files, the paths of the text look again, without the text being read again.
@@ -312,14 +346,14 @@ export const Markdown = memo(function Markdown({
     () => (
       <ReactMarkdown
         remarkPlugins={paths ? [remarkGfm, remarkPaths] : [remarkGfm]}
-        components={componentsFor(onRun, onReply)}
+        components={componentsFor(onRun, onReply, decideApart)}
         urlTransform={urlOf}
         skipHtml
       >
         {text}
       </ReactMarkdown>
     ),
-    [text, onRun, onReply, paths],
+    [text, onRun, onReply, paths, decideApart],
   )
   return (
     <div className={styles.text}>

@@ -232,15 +232,50 @@ export function GeneralPage({
  */
 function HelpSection({ state }: { state: EngineState }) {
   const [said, setSaid] = useState<string | null>(null)
+  // The task that the file holds, which the user sees first and can leave out: the newest, looked up again whenever the
+  // window comes back, as the user may have worked meanwhile.
+  const [task, setTask] = useState<{ turnId: string; title: string } | null>(null)
+  const [withTask, setWithTask] = useState(true)
+  // What the file holds, shown before it is saved, and saved exactly so.
+  const [shown, setShown] = useState<{ name: string; text: string } | null>(null)
+  const [busy, setBusy] = useState(false)
+  useEffect(() => {
+    if (!bridge) return
+    let gone = false
+    const look = () =>
+      void state.client.request('diagnostics.task', {}).then(
+        (found) => !gone && setTask(found),
+        () => {}, // it stays as it was
+      )
+    look()
+    window.addEventListener('focus', look)
+    return () => {
+      gone = true
+      window.removeEventListener('focus', look)
+    }
+  }, [state.client])
   if (!bridge) return null
-  const save = async () => {
+  const collect = async () => {
     setSaid(null)
+    setBusy(true)
     try {
       const status = await bridge?.updates.status()
       const electron = /Electron\/([\d.]+)/.exec(navigator.userAgent)?.[1]
       const client = `Vecdo ${status?.version ?? 'unknown'}${electron ? `, Electron ${electron}` : ''}`
-      const { name, text } = await state.client.request('diagnostics.collect', { client })
-      if (await bridge?.saveFile(name, base64Of(new TextEncoder().encode(text)))) {
+      // Only the task that the user saw, never one that started since.
+      const turnId = task && withTask ? task.turnId : null
+      setShown(await state.client.request('diagnostics.collect', { client, turnId }))
+    } catch (error) {
+      setSaid(messageOf(error))
+    } finally {
+      setBusy(false)
+    }
+  }
+  const save = async () => {
+    if (!shown) return
+    try {
+      if (await bridge?.saveFile(shown.name, base64Of(new TextEncoder().encode(shown.text)), { onlyMe: true })) {
+        setShown(null)
         setSaid('Saved. Send this file to whoever helps you.')
       }
     } catch (error) {
@@ -254,14 +289,45 @@ function HelpSection({ state }: { state: EngineState }) {
         <SettingsRow
           name="Save diagnostics"
           wrap
-          detail="One file for whoever helps you: the versions, the data guard, the agents found and your last task with its logs. No keys, logins, names of accounts or other chats."
+          detail="One file for whoever helps you: the versions, the data guard, the agents found, and the task below with its logs, shortened. Vecdo hides the secrets it finds. Look through it before you send it."
           control={
-            <Button look="secondary" onClick={() => void save()}>
-              Save…
+            <Button look="secondary" disabled={busy} onClick={() => void collect()}>
+              {busy ? 'Collecting…' : 'Show…'}
             </Button>
           }
         />
+        <SettingsRow
+          name="With the task"
+          wrap
+          detail={task ? `“${task.title}”, your newest task.` : 'No task yet.'}
+          control={
+            <Toggle
+              on={withTask && task !== null}
+              label="With the task"
+              disabled={!task || busy}
+              onChange={(on) => {
+                setWithTask(on)
+                setShown(null) // what was shown is no longer what would be saved
+              }}
+            />
+          }
+        />
       </SettingsList>
+      {shown && (
+        <>
+          <section className={page.preview} aria-label="What the file holds">
+            <pre className={page.previewText}>{shown.text}</pre>
+          </section>
+          <div className={page.previewActions}>
+            <Button look="ghost" onClick={() => setShown(null)}>
+              Cancel
+            </Button>
+            <Button look="secondary" onClick={() => void save()}>
+              Save…
+            </Button>
+          </div>
+        </>
+      )}
       {said && <p className={page.problem}>{said}</p>}
     </>
   )

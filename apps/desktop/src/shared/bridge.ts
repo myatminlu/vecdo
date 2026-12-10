@@ -89,8 +89,11 @@ export interface Bridge {
    * never opens it. One that is gone, like a file the task deleted, shows the nearest folder that is there.
    */
   reveal(path: string): Promise<void>
-  /** Saves a copy of a file of a message, given as base64, where the user chooses. `false` when they cancel. */
-  saveFile(name: string, data: string): Promise<boolean>
+  /**
+   * Saves a copy of a file of a message, given as base64, where the user chooses. `false` when they cancel. `onlyMe`:
+   * only the user may read it, like the diagnostics.
+   */
+  saveFile(name: string, data: string, options?: { onlyMe?: boolean }): Promise<boolean>
   /**
    * The address of a page that an agent showed, for a frame of its own, with the policy of a page, so that its scripts
    * run and it still reaches nothing outside of it.

@@ -112,6 +112,15 @@ test.each([
   expect((await say(one, 'hub')).text).toBe(tools)
 })
 
+test('claude: an agent that checks a page while no app shows the browser hears what to use instead', async () => {
+  const { account, say } = await setup()
+  const one = await account('claude', 'one')
+  const calls = JSON.stringify([['browser_open', { url: 'localhost:3000' }]])
+  expect((await say(one, `hubtools ${calls}`)).text).toBe(
+    'browser_open: The browser of Vecdo is in its desktop app, which is not open now. Use the tools of chrome-devtools or a script of Playwright or Puppeteer instead, with --no-sandbox for Chrome, and show_file for the screenshots.',
+  )
+})
+
 test('codex: the skills in the folder of the account are off, because the other accounts do not have them', async () => {
   const { account, folder, say } = await setup()
   const one = await account('codex', 'one')
@@ -939,12 +948,12 @@ test('claude and codex: tools of MCP servers and skills are named so that people
     assistant({ type: 'tool_use', id: 'm3', name: 'mcp__other__do_it', input: {} }),
     assistant({ type: 'tool_use', id: 's1', name: 'Skill', input: { skill: 'live-check' } }),
   ].flatMap((message) => parse(JSON.stringify(message)))
-  expect(claude.map((event) => (event.type === 'tool.started' ? event.title : event.type))).toEqual([
-    'notes: read_notes',
-    'vecdo: search_history',
-    'other: do_it',
-    'live-check',
-  ])
+  // A skill shows on a line of its own, not as a tool.
+  expect(
+    claude.map((event) =>
+      event.type === 'tool.started' ? event.title : event.type === 'skill.used' ? `skill ${event.name}` : event.type,
+    ),
+  ).toEqual(['notes: read_notes', 'vecdo: search_history', 'other: do_it', 'skill live-check'])
   const item = (server: string, tool: string) => ({ type: 'mcpToolCall', id: tool, server, tool, status: 'inProgress' })
   const codex = [
     { method: 'item/started', params: { item: item('vecdo', 'notes__read_notes') } },

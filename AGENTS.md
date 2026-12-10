@@ -1,6 +1,6 @@
 # Vecdo
 
-Read `README.md` for the layout. Run `pnpm check` before you say something is done.
+Read `README.md` for the layout. Run `pnpm check` before you say something is done. A check container (`pnpm check:slow`, `scripts/check-linux.sh`) is stopped only by the worktree that started it, which its label `vecdo.check.worktree` names: never stop one of another worktree.
 
 ## Rules
 - Clients never touch a CLI, the database or agent files. They only talk to the engine through `packages/protocol`.

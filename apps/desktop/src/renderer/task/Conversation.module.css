@@ -418,6 +418,24 @@
   background: var(--bg-control);
 }
 
+/*
+ * Copy at the end of the words of the line that ends a turn, "Done · 8m 19s · Copy", so that it wraps with them. As tall
+ * as the line, so that the line stays as high as without it.
+ */
+.copyEnd {
+  composes: meta quiet from "../type.module.css";
+  margin-left: -5px;
+  padding: 0 5px;
+  border: none;
+  border-radius: 6px;
+  background: transparent;
+  vertical-align: baseline;
+}
+
+.copyEnd:hover {
+  background: var(--bg-control);
+}
+
 .answered {
   display: flex;
   flex-direction: column;
@@ -518,6 +536,55 @@
   color: var(--text-soft);
 }
 
+/* A skill that the agent used: a line of its own, as quiet as the activity, with its description on hover. */
+.skill {
+  align-self: flex-start;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  max-width: 100%;
+  padding: 2px 0;
+  border: none;
+  background: transparent;
+  text-align: left;
+}
+
+.skillText {
+  composes: ui quiet cut from "../type.module.css";
+}
+
+.skillName {
+  font-weight: 500;
+  color: var(--text-soft);
+}
+
+.skillTimes {
+  composes: meta quiet from "../type.module.css";
+  flex: none;
+  font-variant-numeric: tabular-nums;
+}
+
+.skill:hover .skillText,
+.skill:hover .skillTimes {
+  color: var(--text-soft);
+}
+
+.skill:hover .skillName {
+  color: var(--text-main);
+}
+
+/* The same line for a skill that Vecdo does not list, which has nothing to open. */
+.skillQuiet {
+  composes: skill;
+  cursor: default;
+}
+
+.skill:focus-visible {
+  outline: 2px solid var(--line-focus);
+  outline-offset: 2px;
+  border-radius: 4px;
+}
+
 .chevron {
   flex: none;
   display: flex;
@@ -568,10 +635,9 @@
   background: var(--bg-control);
 }
 
-/* A dot: blue while it runs, green when it worked, red when it failed. */
-.markRunning,
-.markDone,
-.markFailed {
+/* A dot: blue while it runs, green when it worked, red when it failed. In the middle of a line of one line. */
+.mark {
+  composes: meta from "../type.module.css";
   flex: none;
   align-self: center;
   width: 6px;
@@ -580,16 +646,35 @@
 }
 
 .markRunning {
+  composes: mark;
   background: var(--status-running);
   animation: pulse 1.2s ease-in-out infinite;
 }
 
 .markDone {
+  composes: mark;
   background: color-mix(in srgb, var(--status-done) 75%, transparent);
 }
 
 .markFailed {
+  composes: mark;
   background: var(--status-danger);
+}
+
+/* A review that gave no answer, like at a limit: amber, as nobody knows whether the change is fine. */
+.markSkipped {
+  composes: mark;
+  background: var(--status-waiting);
+}
+
+/*
+ * In a step or a check, whose whole command can show on several lines: in the middle of the first line, which has the
+ * line of the meta and code type like the dot.
+ */
+.step > .mark,
+.checkRow > .mark {
+  align-self: flex-start;
+  margin-top: calc((1lh - 6px) / 2);
 }
 
 @keyframes pulse {
@@ -719,6 +804,11 @@
   color: var(--status-danger);
 }
 
+.statusSkipped {
+  composes: status;
+  color: var(--status-waiting);
+}
+
 .check {
   display: flex;
   flex-direction: column;
@@ -783,20 +873,41 @@
   font-variant-numeric: tabular-nums;
 }
 
-/* How a turn ended: done, stopped by the user, cut off or stopped by a problem, with how long it worked. */
+/*
+ * How a turn ended: done, stopped by the user, cut off or stopped by a problem, with how long it worked. Its icon stays
+ * on the first line of the words, which wrap as one paragraph, and Continue stands beside them.
+ */
 .ended {
   composes: meta quiet from "../type.module.css";
   display: flex;
-  flex-wrap: wrap;
   align-items: center;
   gap: 6px;
   margin-top: -4px;
 }
 
+.endedLead {
+  flex: 0 1 auto;
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+  min-width: 0;
+}
+
+.endedIcon {
+  flex: none;
+  display: grid;
+  place-items: center;
+  height: 1lh;
+}
+
+.endedText {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
 .endedHow {
   color: var(--text-soft);
   font-weight: 500;
-  overflow-wrap: anywhere;
 }
 
 /* Stopped by the user: the square of a stopped task, like in the sidebar. */
@@ -865,10 +976,14 @@
   animation: none;
 }
 
-/* Message / Note */
+/*
+ * Message / Note: the mark, and the rule after the words, in the middle of the first line, also when the words wrap. The
+ * line of the UI type gives `1lh`.
+ */
 .note {
+  composes: ui from "../type.module.css";
   display: flex;
-  align-items: center;
+  align-items: flex-start;
   gap: 8px;
   width: 100%;
   padding: 0;
@@ -899,7 +1014,12 @@
   display: grid;
   place-items: center;
   width: 14px;
-  height: 18px;
+  height: 1lh;
+}
+
+.note > .chevron {
+  height: 1lh;
+  align-items: center;
 }
 
 .sentence {
@@ -917,6 +1037,42 @@
   color: var(--status-waiting);
 }
 
+/* The end of a turn, with what a review left open under it once asked for. */
+.workedBlock {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+/* What a review found, and a review of the fixes found fixed. */
+.fixed {
+  color: var(--status-done);
+}
+
+/* How many problems of a review are left to the user, which opens them. */
+.left {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 0;
+  border: none;
+  background: transparent;
+  color: var(--status-waiting);
+  font: inherit;
+  cursor: pointer;
+}
+
+.left:hover,
+.left:focus-visible {
+  text-decoration: underline;
+}
+
+.leftList {
+  composes: output;
+  margin: 0 0 4px 18px;
+  white-space: pre-wrap;
+}
+
 .danger {
   color: var(--status-danger);
 }
@@ -924,6 +1080,7 @@
 .line {
   flex: 1 0 40px;
   height: 1px;
+  margin-top: calc(0.5lh - 0.5px);
   background: var(--line-card);
 }
 
@@ -1094,6 +1251,22 @@
   gap: 10px;
 }
 
+/*
+ * The number of the task, 20 high: in the middle of the first line of what it says or of its title, which have the line
+ * of the meta type like the number, and in the middle of a card of one line, a question or an answer.
+ */
+.memberLine > .number {
+  margin-top: calc((1lh - 20px) / 2);
+}
+
+.memberLine:has(> .memberAsks, > .memberAnswered) {
+  align-items: center;
+}
+
+.memberLine:has(> .memberAsks, > .memberAnswered) > .number {
+  margin-top: 0;
+}
+
 .memberBody {
   flex: 1;
   min-width: 0;
@@ -1193,5 +1366,4 @@
 
 .memberEnded {
   composes: meta quiet from "../type.module.css";
-  padding-top: 1px;
 }

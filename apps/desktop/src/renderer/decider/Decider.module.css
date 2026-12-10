@@ -226,13 +226,15 @@
   opacity: 0.7;
 }
 
+/* In the middle of the first line of its step, which is that of its name, also when what the step says wraps. */
 .stepIcon {
+  composes: uiMedium from "../type.module.css";
   flex: none;
   display: grid;
   place-items: center;
   width: 14px;
-  height: 14px;
-  align-self: center;
+  height: 1lh;
+  align-self: flex-start;
 }
 
 .stepName {
