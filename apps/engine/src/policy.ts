@@ -20,7 +20,7 @@ import {
   wordsShown,
 } from './databases.ts'
 import { isInside as isWithin, realPath } from './platform.ts'
-import { secretWords } from './secret-paths.ts'
+import { holdsSecrets, secretWords } from './secret-paths.ts'
 import { type Call, callsIn, type Dialect, powerShellScript, programOf } from './shell.ts'
 import { clientEffect, clientEscapes } from './sql.ts'
 
@@ -471,8 +471,50 @@ function concernsOfCall({ words, stdin, piped }: Call, at: Place, depth: number,
   ) {
     return [{ ...secret('Read a password or key?'), rule: [program, ...args].join(' ') }]
   }
+  // All of a folder that holds such files, like grep -r … ~ or tar of the home folder, reads them too.
+  if (readsAllOf(program, args, at.folder)) {
+    return [{ ...secret('Read files with passwords or keys?'), rule: [program, ...args].join(' ') }]
+  }
   const concern = RULES[program]?.(args, here) ?? (at.computer ? (COMPUTER_RULES[program]?.(args, here) ?? null) : null)
   return concern ? [{ ...concern, rule: concern.rule ?? [program, ...args].join(' ') }] : []
+}
+
+/**
+ * Programs that read every file in a folder, with the option that makes them do so: `true` when they always do. tar only
+ * when it makes an archive, find only when it runs something on what it finds.
+ */
+const READS_ALL: Record<string, RegExp | true> = {
+  grep: /^(-[a-zA-Z]*[rR][a-zA-Z0-9]*|--recursive|--dereference-recursive)$/,
+  egrep: /^(-[a-zA-Z]*[rR][a-zA-Z0-9]*|--recursive)$/,
+  fgrep: /^(-[a-zA-Z]*[rR][a-zA-Z0-9]*|--recursive)$/,
+  rg: true,
+  ag: true,
+  ack: true,
+  tar: /^(-?[a-zA-Z]*c[a-zA-Z]*|--create)$/,
+  zip: /^(-[a-zA-Z]*r[a-zA-Z]*|--recurse-paths)$/,
+  '7z': /^a$/,
+  cp: /^(-[a-zA-Z]*[rRa][a-zA-Z]*|--recursive|--archive)$/,
+  rsync: /^(-[a-zA-Z]*[ra][a-zA-Z]*|--recursive|--archive)$/,
+  scp: /^-[a-zA-Z]*r[a-zA-Z]*$/,
+  find: /^-(exec|execdir|ok|okdir)$/,
+}
+
+/** Whether a call reads all of a folder that holds files with secrets, like the home folder or ~/.config. */
+function readsAllOf(program: string, args: readonly string[], folder: string): boolean {
+  const reads = READS_ALL[program]
+  if (!reads) return false
+  // The first word of tar may be its options without a dash, like czf.
+  if (
+    reads !== true &&
+    !args.some((arg, at) => reads.test(arg) || (program === 'tar' && at === 0 && reads.test(arg)))
+  ) {
+    return false
+  }
+  // Not the pattern of grep, rg, ag or ack, unless -e or -f gives it.
+  const searches = ['grep', 'egrep', 'fgrep', 'rg', 'ag', 'ack'].includes(program)
+  const given = args.some((arg) => /^(-e|--regexp|-f|--file)(=|$)/.test(arg) || /^-e./.test(arg))
+  const pattern = searches && !given ? args.findIndex((arg) => !arg.startsWith('-')) : -1
+  return args.some((arg, at) => at !== pattern && !arg.startsWith('-') && holdsSecrets(arg, folder))
 }
 
 /** `npm run something`, where what counts is the command behind it. */
@@ -719,6 +761,14 @@ const gh: Rule = (args, at) => {
     const writes = args.some((arg) => /^(-f|-F|--field|--raw-field|--input)/.test(arg))
     const method = /(?:-X|--method)[ =]?(\w+)/.exec(args.join(' '))?.[1]?.toUpperCase()
     if (method === 'DELETE') return data('Delete something on GitHub?')
+    // A query of GraphQL only reads; a mutation changes.
+    const graphql = args.includes('graphql')
+    if (graphql && method === undefined) {
+      const query = args
+        .map((arg, at) => (/^(-f|-F|--field|--raw-field)$/.test(args[at - 1] ?? '') ? arg : ''))
+        .join(' ')
+      return /\bmutation\b/i.test(query) || !/\bquery\s*=/.test(query) ? push('Change something on GitHub?') : null
+    }
     return (method ?? (writes ? 'POST' : 'GET')) === 'GET' ? null : push('Change something on GitHub?')
   }
   // Its own pull request can be closed again, like its branch can be deleted.
@@ -1203,7 +1253,9 @@ function kubectlWords(args: readonly string[]): string[] {
  * client of a database gets only statements that read, inline. A file or a pipe that Vecdo cannot read is not reading.
  */
 function readsOnly(command: string): boolean {
-  const writes = command.replace(/\d*>&\d+/g, '').replace(/\d*>\s*\/dev\/null/g, '')
+  // A > in quotes, like in SQL that compares, writes no file, as the re-review of the freedom fixes found.
+  const unquoted = command.replace(/'[^']*'|"(?:[^"\\]|\\.)*"/g, "''")
+  const writes = unquoted.replace(/\d*>&\d+/g, '').replace(/\d*>\s*\/dev\/null/g, '')
   if (/>/.test(writes)) return false
   const calls = callsIn(command)
   return calls.every((call, index) => {
@@ -1379,7 +1431,8 @@ const RULES: Record<string, Rule> = {
     const end = args.indexOf('--')
     const takesInput = args.slice(0, end).some((arg) => /^(--stdin|-[a-z]*i[a-z]*)$/.test(arg))
     if (words[0] === 'exec' && end > 0 && !(takesInput && (at.piped || at.stdin))) {
-      if (readsOnly(args.slice(end + 1).join(' '))) return null
+      // kubectl exec gives the words as they are, with no shell between: quoted again, so that a > in them stays a word.
+      if (readsOnly(wordsShown(args.slice(end + 1)))) return null
     }
     return /^(apply|delete|create|replace|patch|scale|rollout (restart|undo)|drain|edit|set|exec|cp|debug|attach|run|annotate|label|taint|cordon|uncordon)\b/.test(
       line,

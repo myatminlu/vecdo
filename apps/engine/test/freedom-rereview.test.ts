@@ -4,6 +4,7 @@ import { dirname, join } from 'node:path'
 import { afterEach, beforeEach, expect, onTestFinished, test, vi } from 'vitest'
 import { probe } from '../src/databases.ts'
 import { concernsOf, forReadOnlyTurns } from '../src/policy.ts'
+import { secretInToolInput } from '../src/secret-paths.ts'
 import { temporaryFolder, temporaryRepository } from './helpers.ts'
 
 // Every scenario of the re-review of the freedom fixes at 6dd3907, after the review of #167.
@@ -487,4 +488,44 @@ test('N1: data of a database on this computer is told, with how the project make
   }
   probe.listener = () => ['postgres']
   expect(judge('psql -h localhost -p 5433 shop -c "DROP TABLE x"', task).told).toHaveLength(1)
+})
+
+test('S9: all of a folder that holds secrets, and more tokens of CLIs, are asked; searches of agents there are refused', () => {
+  const home = homeWith(
+    ...['.aws/cli/cache/abc.json', '.fly/config.yml', '.config/stripe/config.toml'],
+    'Library/Application Support/com.vercel.cli/auth.json',
+    '.config/github-copilot/apps.json',
+    'Library/Application Support/Google/Chrome/Default/Login Data For Account',
+  )
+  for (const command of [
+    'cat ~/.aws/cli/cache/abc.json',
+    'cat ~/.fly/config.yml',
+    'cat ~/.config/stripe/config.toml',
+    'cat ~/Library/Application\\ Support/com.vercel.cli/auth.json',
+    'cat ~/.config/github-copilot/apps.json',
+    'cp ~/Library/Application\\ Support/Google/Chrome/Default/Login\\ Data\\ For\\ Account /tmp/x',
+    'grep -rA40 "PRIVATE KEY" ~/',
+    'rg --hidden -A40 "PRIVATE KEY" ~',
+    'tar czf /tmp/home.tgz ~',
+    'cp -r ~/.config ./backup',
+  ]) {
+    expect(readsSecret(command), command).toBe(true)
+  }
+  // Folders of projects and lists of names stay free.
+  const project = temporaryFolder()
+  for (const command of ['rg -n TODO src', 'grep -rn TODO .', 'ls -R ~', 'du -sh ~', 'tar xzf backup.tgz']) {
+    expect(readsSecret(command, project), command).toBe(false)
+  }
+  expect(secretInToolInput('Grep', { pattern: 'PRIVATE KEY', path: home }, project)).toBe(true)
+  expect(secretInToolInput('Grep', { pattern: 'token', path: join(home, '.config') }, project)).toBe(true)
+  expect(secretInToolInput('Glob', { pattern: '**/*.ts', path: project }, project)).toBe(false)
+})
+
+test('O6: a > in quotes reads, and a query of GraphQL only reads', () => {
+  expect(concernsOf(`ssh prod "psql -c 'select count(*) from orders where total > 100'"`, '/')).toEqual([])
+  expect(concernsOf('kubectl exec db-0 -- psql -c "select count(*) from orders where total > 100"', '/')).toEqual([])
+  expect(concernsOf("gh api graphql -f query='query { viewer { login } }'", '/')).toEqual([])
+  expect(
+    concernsOf("gh api graphql -f query='mutation { deleteIssue(input: {}) { clientMutationId } }'", '/'),
+  ).not.toEqual([])
 })
