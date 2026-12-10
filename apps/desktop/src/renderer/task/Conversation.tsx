@@ -1,4 +1,15 @@
-import type { Account, ArtifactKind, Attachment, DeciderRun, Job, News, SharedFolder, TextChip } from '@vecdo/protocol'
+import {
+  type Account,
+  type ArtifactKind,
+  type Attachment,
+  type DeciderRun,
+  type Job,
+  type News,
+  type SharedFolder,
+  type TextChip,
+  type Worked,
+  workedUntil,
+} from '@vecdo/protocol'
 import { createContext, memo, useContext, useEffect, useMemo, useRef, useState } from 'react'
 import iconChevronRight from '../assets/icon-chevron-right-12.svg'
 import iconClock from '../assets/icon-clock-12.svg'
@@ -80,10 +91,10 @@ export function Conversation({
   blocks: Block[]
   nameOf: NameOf
   /**
-   * The turn that runs now, since when, whether it waits for the user, and the colour of the agent that runs it. `null`
-   * when none runs.
+   * The turn that runs now, how long it has really worked, whether it waits for the user, and the colour of the agent
+   * that runs it. `null` when none runs.
    */
-  turn: { since: number; waiting: boolean; colour: string } | null
+  turn: { worked: Worked; waiting: boolean; colour: string } | null
   /** What the agent of the running turn runs in the background, and whether the turn waits for it. */
   jobs?: { jobs: Job[]; waiting: boolean } | null
   /** Stops the turn that runs, with what it runs in the background. */
@@ -329,7 +340,8 @@ const StepPlaces = createContext<{
 
 /**
  * The line at the end while a turn runs: Pixel V in the colour of the agent, the clock of how long the turn has worked,
- * and what the agent does now. The clock counts on every frame without drawing the chat again.
+ * and what the agent does now. The clock counts on every frame without drawing the chat again, and stands still while
+ * the turn waits for the user, whose card says how long it has waited.
  */
 function Working({
   blocks,
@@ -340,7 +352,7 @@ function Working({
   nameOf,
 }: {
   blocks: Block[]
-  turn: { since: number; waiting: boolean; colour: string }
+  turn: { worked: Worked; waiting: boolean; colour: string }
   jobs: { jobs: Job[]; waiting: boolean } | null
   onStop: (() => void) | undefined
   folder: string | null
@@ -348,16 +360,20 @@ function Working({
 }) {
   const clock = useRef<HTMLSpanElement>(null)
   const [listed, setListed] = useState(false)
-  // While the turn waits for jobs in the background, the clock counts since the first of them started.
+  // While the turn waits for jobs in the background, the clock is theirs: since the first of them started. The turn
+  // counts that time as work.
   const waitsForJobs = jobs?.waiting === true && jobs.jobs.length > 0 && !turn.waiting
-  const since = waitsForJobs ? Math.min(...(jobs?.jobs ?? []).map((job) => job.since)) : turn.since
+  const jobsSince = waitsForJobs ? Math.min(...(jobs?.jobs ?? []).map((job) => job.since)) : null
+  const { ms, since } = turn.worked
   useEffect(() => {
     const tick = () => {
-      if (clock.current) clock.current.textContent = elapsed(Date.now() - since)
+      if (clock.current) clock.current.textContent = elapsed(clockAt({ ms, since }, jobsSince, Date.now()))
     }
+    tick()
+    if (jobsSince === null && since === null) return // it waits for the user
     const timer = setInterval(tick, 100)
     return () => clearInterval(timer)
-  }, [since])
+  }, [jobsSince, ms, since])
   if (waitsForJobs && jobs) {
     const [only] = jobs.jobs
     const many = jobs.jobs.length > 1
@@ -366,7 +382,7 @@ function Working({
         <div className={styles.working}>
           <PixelV colour={turn.colour} />
           <span ref={clock} className={styles.clock}>
-            {elapsed(Date.now() - since)}
+            {elapsed(clockAt(turn.worked, jobsSince, Date.now()))}
           </span>
           <button
             type="button"
@@ -421,13 +437,17 @@ function Working({
     <div className={styles.working} aria-live="polite">
       <PixelV colour={turn.colour} waiting={turn.waiting} />
       <span ref={clock} className={styles.clock}>
-        {elapsed(Date.now() - turn.since)}
+        {elapsed(clockAt(turn.worked, jobsSince, Date.now()))}
       </span>
       <span className={turn.waiting ? styles.workingWaiting : styles.workingText}>{label}</span>
       {running > 0 && <span className={styles.inBackground}>· {running} in the background</span>}
     </div>
   )
 }
+
+/** The time on the clock of the working line: how long the turn has worked, or how long the jobs that it waits for ran. */
+const clockAt = (worked: Worked, jobsSince: number | null, now: number) =>
+  jobsSince === null ? workedUntil(worked, now) : now - jobsSince
 
 /** Message / User, Bubble: what the user said, with when and Copy under it. */
 /** What became of a message that the user wrote while the agent worked. Nothing once it has read it. */
