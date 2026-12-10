@@ -251,6 +251,18 @@ test('a review that gave no answer, like at a limit or when it was stopped, did 
   // A review that answered is done, also when the turn ends after it.
   const done = [start, started(), { type: 'review.finished', ok: true, findings: '' }, { type: 'turn.finished' }]
   expect(last(done as TurnEvent[]).review).not.toHaveProperty('unfinished')
+  // Problems that were too many to show to it are left, which its line says.
+  const notShown: TurnEvent[] = [
+    ...[start, started(), problems, started(true)],
+    { type: 'review.finished', ok: true, findings: '', unseen: '- a.ts:1 is wrong\n- b.ts:2 is wrong' },
+    { type: 'turn.finished' },
+  ]
+  expect(last(notShown).review).toMatchObject({ ok: true, unseen: '- a.ts:1 is wrong\n- b.ts:2 is wrong' })
+  expect(line(notShown)).toBe('Saya checked the fixes, all fixed, and 2 problems could not be shown to it')
+  expect(transcript(events(...notShown)).at(-1)).toMatchObject({
+    review: 'open',
+    left: '- a.ts:1 is wrong\n- b.ts:2 is wrong',
+  })
   // A question about money between: the review answers where it started, and nothing is left running.
   const money: TurnEvent[] = [
     ...[start, started(), problems],

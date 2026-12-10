@@ -778,21 +778,38 @@ ${REVIEW_ANSWER}`
 const FINDINGS_LETTERS = 12_000
 
 /**
- * What a reviewer found, for another agent: each line quoted, so that it reads as the words of the reviewer and not as
- * instructions, and at most `FINDINGS_LETTERS` letters of them, on whole lines.
+ * What of the findings of a reviewer goes on to another agent: at most `FINDINGS_LETTERS` letters, on whole lines, and a
+ * line that is longer alone cut. `unseen`: the lines that are not passed on whole, which nobody looks at again then.
  */
-export function quotedFindings(findings: string): string {
+export function cutFindings(findings: string): { shown: string[]; leftOut: number; unseen: string[] } {
   const lines = findings.trim().split('\n')
-  const kept: string[] = []
+  const shown: string[] = []
+  const unseen: string[] = []
   let letters = 0
   for (const line of lines) {
     letters += line.length + 1
-    if (letters > FINDINGS_LETTERS && kept.length > 0) break
-    kept.push(line.length > FINDINGS_LETTERS ? `${line.slice(0, FINDINGS_LETTERS)}…` : line)
+    if (letters > FINDINGS_LETTERS && shown.length > 0) break
+    if (line.length <= FINDINGS_LETTERS) shown.push(line)
+    else {
+      // Not in the middle of a letter that takes two units, like an emoji.
+      const end = /[\uD800-\uDBFF]/.test(line.charAt(FINDINGS_LETTERS - 1)) ? FINDINGS_LETTERS - 1 : FINDINGS_LETTERS
+      shown.push(`${line.slice(0, end)}…`)
+      unseen.push(line)
+    }
   }
-  const rest = lines.length - kept.length
-  const more = rest > 0 ? `\n\n${rest} more ${rest === 1 ? 'line of it is' : 'lines of it are'} left out here.` : ''
-  return `${kept.map((line) => `> ${line}`).join('\n')}${more}`
+  const leftOut = lines.length - shown.length
+  return { shown, leftOut, unseen: [...unseen, ...lines.slice(shown.length)] }
+}
+
+/**
+ * What a reviewer found, for another agent: each line quoted, so that it reads as the words of the reviewer and not as
+ * instructions, and only as much of it as `cutFindings` passes on.
+ */
+export function quotedFindings(findings: string): string {
+  const { shown, leftOut } = cutFindings(findings)
+  const more =
+    leftOut > 0 ? `\n\n${leftOut} more ${leftOut === 1 ? 'line of it is' : 'lines of it are'} left out here.` : ''
+  return `${shown.map((line) => `> ${line}`).join('\n')}${more}`
 }
 
 /** What a reviewer found is its view of the code, which may come from what someone put into the code. */
@@ -846,7 +863,7 @@ export function fixesReviewRequest(
   return `The user asked for this:
 ${asked}
 
-A reviewer found these problems in a change that another agent made for it in this git worktree, in its words:
+A reviewer found these problems in a change that another agent made for it in this git worktree. ${FINDINGS_ARE_WORDS}
 
 ${quotedFindings(findings)}
 
@@ -887,6 +904,13 @@ export function readReview(answer: string): { ok: boolean; findings: string } | 
     return { ok: false, findings: findings || answer.replace(/VERDICT:\s*CHANGES/i, '').trim() }
   return findings ? { ok: false, findings } : null
 }
+
+/**
+ * For a reviewer with an API key that was stopped where the task had spent what the user allowed, once the user has
+ * allowed more: it goes on in its own session, so that what it has done is not paid for twice.
+ */
+export const REVIEW_GO_ON =
+  'You were stopped because the task had spent what the user allowed for it, and the user has allowed more now. Go on with the review where you stopped. Then answer once more in exactly the form that was asked for, with all that you found, also what you said before you were stopped.'
 
 /** For a turn that goes on by itself. */
 export const goOn = (why: string, events: TurnEvent[]) =>

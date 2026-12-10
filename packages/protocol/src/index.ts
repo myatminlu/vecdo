@@ -320,6 +320,12 @@ export const TurnEvent = z.discriminatedUnion('type', [
     findings: z.string(),
     /** It ends a review of a pull request before a merge, see `review.started`. */
     merge: z.boolean().optional(),
+    /**
+     * Of a review of the fixes: problems that the review before found and that neither the agent nor this review was
+     * shown, because there were too many of them to pass on. Nobody has looked at them again, so they are left to the
+     * user, whatever this review found.
+     */
+    unseen: z.string().optional(),
   }),
   // A merge that the Decider decided, as the engine verifies and does it: the whole of it again each time it changes,
   // so that a client shows the newest of a run as one card, and a terminal adds a line.

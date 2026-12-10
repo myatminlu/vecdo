@@ -246,10 +246,18 @@ test('when everything is green, the engine merges exactly the verified commit wi
 // As the owner decided on 2026-12-10 (A): what the reviews of a turn covered counts for a merge only when a review of the
 // fixes found all that the first review found fixed, and no fix merged another branch, whose commits no review of the
 // fixes looks at. Else the merge reviews the whole pull request again.
+/** More problems than go on to the fix and its review, 15,000 letters. */
+const MANY = [
+  'VERDICT: CHANGES',
+  ...Array.from({ length: 150 }, (_, i) => `- login.ts:${i + 1} ${'lets anyone in '.repeat(6)}`),
+].join('\n')
+
 for (const [name, reviews, again, mergesOther] of [
   ['the problems of the review were fixed', [CHANGED, 'VERDICT: OK'], false, false],
   ['problems were left after the fixes', [CHANGED, CHANGED, CHANGED], true, false],
   ['a fix merged another branch', [CHANGED, 'VERDICT: OK'], true, true],
+  // The review of the fixes found what it was shown fixed, and nobody looked at the rest again.
+  ['problems were too many to show them all to the fix', [MANY, 'VERDICT: OK'], true, false],
 ] as const) {
   test(`a merge reviews the whole pull request again only when ${name}`, async () => {
     const { answers, changePlan, say, thought, events, told } = await setup({ committed: false })

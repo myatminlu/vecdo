@@ -65,3 +65,13 @@ test('a change whose review gave no answer is not reviewed, after problems found
   expect(outcome([start, ...review(true)])).toBeNull()
   expect(outcome([start])).toBeNull()
 })
+
+test('problems that the review of the fixes was not shown are left to the user, whatever it found', () => {
+  const unseen = '- login.ts:9 logs the password'
+  const fixes = (ok: boolean): TurnEvent[] => [
+    { type: 'review.started', accountId: crypto.randomUUID(), model: 'opus', fixes: true },
+    { type: 'review.finished', ok, findings: ok ? '' : FOUND, unseen },
+  ]
+  expect(outcome([start, ...review(false), ...fixes(true)])).toEqual({ review: 'open', left: unseen })
+  expect(outcome([start, ...review(false), ...fixes(false)])).toEqual({ review: 'open', left: `${FOUND}\n${unseen}` })
+})

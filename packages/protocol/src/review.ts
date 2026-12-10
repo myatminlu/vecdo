@@ -8,7 +8,8 @@ export function problemsIn(findings: string): number {
 /**
  * What became of the problems that the reviews of a turn found, as the owner decided on 2026-12-10 (A):
  * - `fixed`: a review of the fixes found them fixed.
- * - `open`: a review of the last fix still found problems, which are `left` to the user.
+ * - `open`: a review of the last fix still found problems, or problems were too many to pass on to the fix and its
+ *   review, and they are `left` to the user.
  * - `found`: nobody looked at the fixes again, because a review of them was skipped or stopped, or the chat is older.
  * - `skipped`: a review of the change started and gave no answer, like at a limit or when the user allowed no more money,
  *   so nobody has looked at the change.
@@ -19,8 +20,11 @@ export type ReviewOutcome =
   | { review: 'found' }
   | { review: 'skipped' }
 
-/** One review of a turn: of its change, or of only the fixes of what the review before found. `ok` is `null` until it ends. */
-type Reviewed = { fixes: boolean; ok: boolean | null; findings: string }
+/**
+ * One review of a turn: of its change, or of only the fixes of what the review before found. `ok` is `null` until it
+ * ends. `unseen`: what the review of the fixes was not shown.
+ */
+type Reviewed = { fixes: boolean; ok: boolean | null; findings: string; unseen: string }
 
 /**
  * The reviews of the turn that runs, from its events, and what became of what they found. Each review of the change
@@ -35,13 +39,13 @@ export class TurnReviews {
   add(event: TurnEvent): void {
     if (event.type === 'turn.started') this.#rounds = []
     else if (event.type === 'review.started' && event.merge !== true) {
-      const review = { fixes: event.fixes === true, ok: null, findings: '' }
+      const review = { fixes: event.fixes === true, ok: null, findings: '', unseen: '' }
       const round = this.#rounds.at(-1)
       if (review.fixes && round) round.push(review)
       else this.#rounds.push([review])
     } else if (event.type === 'review.finished' && event.merge !== true) {
       const review = this.#rounds.at(-1)?.at(-1)
-      if (review) Object.assign(review, { ok: event.ok, findings: event.findings })
+      if (review) Object.assign(review, { ok: event.ok, findings: event.findings, unseen: event.unseen ?? '' })
     }
   }
 
@@ -65,5 +69,7 @@ function endOf([first, ...fixes]: Reviewed[]): ReviewOutcome | null {
   if (first.ok === null) return { review: 'skipped' }
   const last = fixes.at(-1)
   if (!last || last.ok === null) return { review: 'found' }
-  return last.ok ? { review: 'fixed' } : { review: 'open', left: last.findings }
+  // What nobody looked at again is not fixed.
+  const left = [last.ok ? '' : last.findings, last.unseen].filter((part) => part.trim()).join('\n')
+  return last.ok && !left ? { review: 'fixed' } : { review: 'open', left }
 }

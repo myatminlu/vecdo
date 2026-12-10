@@ -961,7 +961,7 @@ function Steps({
             </span>
             <span
               className={
-                block.review.unfinished
+                block.review.unfinished || block.review.unseen
                   ? styles.statusSkipped
                   : block.review.ok === false
                     ? styles.statusFailed
@@ -979,6 +979,7 @@ function Steps({
                     : block.review.fixes
                       ? 'problems left'
                       : 'problems'}
+              {block.review.unseen && `, ${problemsIn(block.review.unseen)} not shown`}
             </span>
           </div>
           {block.review.ok === false && block.review.findings && (

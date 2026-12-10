@@ -8,8 +8,10 @@ import type { AgentAdapter, TurnInput } from '../src/adapter.ts'
 import { echoAdapter } from '../src/adapters/echo.ts'
 import { startEngine } from '../src/engine.ts'
 import {
+  cutFindings,
   fixesReviewRequest,
   quotedFindings,
+  REVIEW_GO_ON,
   REVIEW_INSTRUCTIONS,
   readReview,
   reviewFound,
@@ -65,11 +67,23 @@ test('what a reviewer found goes on to another agent quoted, as its words, and a
   expect(fixesReviewRequest('Fix it', many, [], 'Fixed.').length).toBeLessThan(20_000)
   // A single line that is too long alone is cut.
   expect(quotedFindings(`- ${'x'.repeat(20_000)}`)).toBe(`> - ${'x'.repeat(11_998)}…`)
+  // What is not passed on whole, which nobody looks at again: a line that is too long alone, and the lines after the cut.
+  const long = `- ${'x'.repeat(20_000)}`
+  expect(cutFindings(`${long}\n- b.ts:1 is wrong`)).toEqual({
+    shown: [`- ${'x'.repeat(11_998)}…`],
+    leftOut: 1,
+    unseen: [long, '- b.ts:1 is wrong'],
+  })
+  expect(cutFindings(many).unseen).toHaveLength(Number(/(\d+) more lines/.exec(quoted)?.[1]))
+  expect(cutFindings('- a.ts:1 is wrong')).toEqual({ shown: ['- a.ts:1 is wrong'], leftOut: 0, unseen: [] })
+  // Never in the middle of a letter of two units, like an emoji.
+  expect(cutFindings(`- ${'x'.repeat(11_997)}😀 and more`).shown).toEqual([`- ${'x'.repeat(11_997)}…`])
 })
 
 /**
  * An agent that does what `plan` says for each message, and keeps what it was given. `cost`: what an API key was charged
- * for it. `meanwhile`: what happens before it answers, like a message of the user.
+ * for it. `meanwhile`: what happens before it answers, like a message of the user. `session`: the id of the conversation
+ * it starts, when it continues none.
  */
 type Plan = {
   files?: Record<string, string>
@@ -78,6 +92,7 @@ type Plan = {
   run?: (cwd: string) => void
   cost?: number
   meanwhile?: (() => Promise<unknown>) | null
+  session?: string
 }
 
 function agent(plan: (input: TurnInput) => Plan) {
@@ -90,13 +105,13 @@ function agent(plan: (input: TurnInput) => Plan) {
       return {
         stop() {},
         events: (async function* (): AsyncGenerator<AgentEvent> {
-          const { files = {}, say, fail, run, cost, meanwhile } = plan(input)
+          const { files = {}, say, fail, run, cost, meanwhile, session } = plan(input)
           run?.(input.cwd)
           for (const [name, text] of Object.entries(files)) {
             mkdirSync(dirname(join(input.cwd, name)), { recursive: true })
             writeFileSync(join(input.cwd, name), text)
           }
-          yield { type: 'session.started', nativeSessionId: input.session?.id ?? randomUUID() }
+          yield { type: 'session.started', nativeSessionId: input.session?.id ?? session ?? randomUUID() }
           await meanwhile?.()
           yield { type: 'text.delta', text: say }
           if (cost) yield { type: 'cost', usd: cost }
@@ -802,6 +817,34 @@ const outcome = (events: ChatEvent[]) => {
   return reviews.outcome
 }
 
+test('problems that were too many to pass on to the fix are left to the user, also when the rest is fixed', async () => {
+  // Like in the probe M4 of the main session: 150 problems, 15,000 letters.
+  const many = [
+    'VERDICT: CHANGES',
+    ...Array.from({ length: 150 }, (_, i) => `- code.txt:${i + 1} ${'is not version 3 '.repeat(5)}`),
+  ].join('\n')
+  const { events, say, worker, reviewer } = await fixingSetup({ first: many, fixes: [{ say: 'VERDICT: OK' }] })
+  await say('Write version 3 into code.txt')
+  const { unseen } = cutFindings(readReview(many)?.findings ?? '')
+  expect(unseen.length).toBeGreaterThan(10)
+  // Neither the fix nor the review of the fixes was shown them.
+  for (const text of [worker.told.find(isFix)?.text ?? '', reviewer.told.find(isFixesReview)?.text ?? '']) {
+    expect(text).toContain(`${unseen.length} more lines of it are left out here.`)
+    expect(text).not.toContain(unseen.at(-1))
+  }
+  // So the round is not fixed: they are left to the user, in the report of the agent and at the end of the turn.
+  expect(kinds(events)).toEqual([
+    ...['review.started', 'problems', 'notice'],
+    ...['review.started', 'no problems', 'turn.finished'],
+  ])
+  const finished = events.flatMap(({ event }) => (event.type === 'review.finished' ? [event] : []))
+  expect(finished.at(-1)).toEqual({ type: 'review.finished', ok: true, findings: '', unseen: unseen.join('\n') })
+  const report = worker.told.at(-1)
+  expect(report && isLeft(report)).toBe(true)
+  expect(report?.text).toContain(`> ${unseen[0]}`)
+  expect(outcome(events)).toEqual({ review: 'open', left: unseen.join('\n') })
+})
+
 test('a key at the cap of the task asks before a review of the fixes, and without more money it is skipped', async () => {
   // The work, the review and the fix spend exactly the dollar that the user allowed for the task.
   const plan = (input: TurnInput): Plan => {
@@ -854,23 +897,55 @@ test('a key at the cap of the task asks before the review of the work, and witho
   expect(outcome(events)).toEqual({ review: 'skipped' })
 })
 
-test('a reviewer with a key that stops at the cap of the task asks, and reviews again from the start with more', async () => {
-  let reviews = 0
-  const { asked, worker, events, go } = await keySetup(
+test('a reviewer with a key stopped at the cap of the task goes on in its own session once the user allows more', async () => {
+  // Like in the probe R3d of the main session: the review costs $6 in all, and the user allows $5 each time.
+  const { asked, worker, events, go, spent, key } = await keySetup(
     (input): Plan => {
       if (!input.readOnly) return { files: { 'code.txt': 'version 1' }, say: 'Done.', cost: 0.5 }
-      // The CLI stops itself at the budget that it was given, the rest of the task's dollar.
-      return ++reviews === 1 ? { say: 'VERDICT: O', cost: 0.5, fail: true } : { say: 'VERDICT: OK', cost: 0.25 }
+      // The CLI stops itself at the budget that it was given, the rest of the task's dollars.
+      if (!input.session) return { say: 'VERDICT: CHAN', cost: 4.5, fail: true, session: 'review-1' }
+      return { say: 'VERDICT: OK', cost: 1.5 }
     },
-    ['1', '1'],
+    ['5', '5'],
   )
   await go('Write version 1 into code.txt')
-  expect(asked).toEqual([FIRST_ASKED, expect.stringMatching(AT_THE_CAP)])
+  // Asked once at the cap, and what the cut run did is not paid for again.
+  expect(asked).toEqual([
+    FIRST_ASKED,
+    expect.stringMatching(/^This task has spent the \$5 allowed with "Key"\. Spend up to \$5 more\?$/),
+  ])
   const reviewers = worker.told.filter(({ readOnly }) => readOnly)
   // Each run of the reviewer gets only what the task may spend, not what is left of the month.
-  expect(reviewers.map(({ key }) => key?.left)).toEqual([0.5, 1])
+  expect(reviewers.map(({ key }) => key?.left)).toEqual([4.5, 5])
+  // The same clean session of the reviewer, never the agent's, which is told why it goes on.
+  expect(reviewers[1]?.session).toEqual({ id: 'review-1', account: expect.objectContaining({ id: key.id }) })
+  expect(reviewers[1]?.text).toBe(REVIEW_GO_ON)
+  expect(reviewers[1]).toMatchObject({ readOnly: true, instructions: REVIEW_INSTRUCTIONS, hub: null })
+  expect(spent()).toBe(6.5)
   expect(kinds(events)).toEqual(['review.started', 'no problems', 'turn.finished'])
   expect(outcome(events)).toBeNull()
+})
+
+test('a rate limit or a billing error of a key is no cap of the task, and nobody is asked for more money', async () => {
+  // Like in the probe R10 of the main session: the CLI says "limit" without having spent what it was given.
+  const review = await keySetup(
+    (input) =>
+      input.readOnly ? { say: '', fail: true } : { files: { 'code.txt': 'version 1' }, say: 'Done.', cost: 0.5 },
+    ['5', '5'],
+  )
+  await review.go('Write version 1 into code.txt')
+  expect(review.asked).toEqual([FIRST_ASKED])
+  expect(notices(review.events).at(-1)).toBe('The review was skipped: You have hit your limit')
+  expect(outcome(review.events)).toEqual({ review: 'skipped' })
+  // The same for the work: the turn ends at the limit, which goes the way of limits.
+  const work = await keySetup(() => ({ say: '', fail: true, cost: 0.25 }), ['5', '5'])
+  await work.go('Write version 1 into code.txt')
+  expect(work.asked).toEqual([FIRST_ASKED])
+  expect(work.events.some(({ event }) => event.type === 'turn.failed' && event.reason === 'limit')).toBe(true)
+  // When it stopped at what it was given, it is the cap.
+  const capped = await keySetup((input) => ({ say: '', fail: true, cost: input.key?.left ?? 0 }), ['5', "Don't spend"])
+  await capped.go('Write version 1 into code.txt')
+  expect(capped.asked).toEqual([FIRST_ASKED, expect.stringMatching(/^This task has spent the \$5 allowed/)])
 })
 
 test('a reviewer that says neither that the change is fine nor what is wrong has not reviewed it', async () => {

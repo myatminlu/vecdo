@@ -52,6 +52,7 @@ import {
   checksStillFail,
   computerPlace,
   continuedHere,
+  cutFindings,
   cutOff,
   fixesReviewRequest,
   goOn,
@@ -60,6 +61,7 @@ import {
   mergeReviewRequest,
   notRead,
   onlyReports,
+  REVIEW_GO_ON,
   REVIEW_INSTRUCTIONS,
   type ReviewedChange,
   readReview,
@@ -1019,6 +1021,8 @@ export class Runner {
     // As the owner decided on 2026-12-10 (A): the agent fixes what the review found, at most twice, and each time a
     // reviewer looks at only what the fix changed, with what it was to fix. What is still there is left to the user.
     let left = first.findings
+    // What there was too much of to pass on to the fix and its review: nobody looks at it again, so it is left to the user.
+    let unseen: string[] = []
     const gated = place.folders.some(({ checks }) => checks.length > 0)
     // Whether a fix merged another branch into the task's own folder, which no review of the fixes looks at.
     let merged = false
@@ -1030,6 +1034,7 @@ export class Runner {
           : 'The agent works once more on what the review of its fixes found.',
       )
       const said = this.#store.readTurn(turn.id).length
+      unseen = [...unseen, ...cutFindings(left).unseen]
       const fixer = this.#worker(turn, input)
       const session = this.#store.findSession(turn.chatId, fixer.family) ?? null
       const fix = { account: fixer, session, text: reviewFound(left, round > 1), attachments: [] }
@@ -1053,10 +1058,12 @@ export class Runner {
       }
       const review = await this.#reviewOnce(turn, running, input, place, {
         ...{ account: reviewerNow(), model, fixes: true, request },
-        ms: FIXES_REVIEW_MS,
+        ...{ ms: FIXES_REVIEW_MS, unseen: unseen.join('\n') },
       })
       if (running.stoppedBy) return running.stoppedBy
       if (review === null) return finished
+      // Fixed is only what a review of the fixes has seen.
+      if (review.ok && unseen.length > 0) return this.#leftToUser(turn, running, input, place, unseen.join('\n'), seen)
       if (review.ok) {
         // The first review, and all that changed after it, which the reviews of the fixes have looked at and found fixed,
         // as long as nothing has changed since. What a fix merged in, like the commit of someone else, nobody looked at:
@@ -1069,7 +1076,7 @@ export class Runner {
       }
       left = review.findings
     }
-    return this.#leftToUser(turn, running, input, place, left, seen)
+    return this.#leftToUser(turn, running, input, place, [left, ...unseen].join('\n'), seen)
   }
 
   /**
@@ -1144,7 +1151,16 @@ export class Runner {
       fixes,
       request,
       ms = REVIEW_MS,
-    }: { account: Account; model: string; fixes: boolean; request: () => Promise<string>; ms?: number },
+      unseen = '',
+    }: {
+      account: Account
+      model: string
+      fixes: boolean
+      request: () => Promise<string>
+      ms?: number
+      /** Of a review of the fixes: what it is not shown of what the review before found, see `review.finished`. */
+      unseen?: string
+    },
   ): Promise<{ ok: boolean; findings: string } | null> {
     const { workspaceId } = place
     this.#store.append(turn, { type: 'review.started', accountId: account.id, model, ...(fixes ? { fixes } : {}) })
@@ -1183,7 +1199,7 @@ export class Runner {
       this.#notice(turn, `The review${fixes ? ' of the fixes' : ''} was skipped: ${why}`)
       return null
     }
-    this.#store.append(turn, { type: 'review.finished', ...read })
+    this.#store.append(turn, { type: 'review.finished', ...read, ...(unseen ? { unseen } : {}) })
     return read
   }
 
@@ -1536,58 +1552,62 @@ export class Runner {
     ms = REVIEW_MS,
   ): Promise<{ text: string; failed: string | null }> {
     const { id, label } = input.account
+    let run = input
     for (;;) {
       // A stop that came while the request was made, before the reviewer runs.
       if (running.stoppedBy) return { text: '', failed: 'Stopped' }
       const over = this.#overBudget(id)
       if (over) return { text: '', failed: over.message }
-      const { capped, ...result } = await this.#reviewRun(turn, running, input, ms)
+      const { capped, session, ...result } = await this.#reviewRun(turn, running, run, ms)
       if (!capped) return result
       // A key spends only what the user has allowed for the task, also in a review, and asks at the cap, like the work.
-      // Once the user has allowed more, it reviews again from the start.
       const more = await this.#allowSpending(turn, id)
       if (running.stoppedBy) return { text: '', failed: 'Stopped' }
       if (!more) {
         running.declined = true
         return { text: '', failed: `the task does not spend more with "${label}", as you chose` }
       }
+      // It goes on where it was stopped, in its own clean session, so that what it has done is not paid for twice.
+      if (session) run = { ...input, session: { id: session, account: input.account }, text: REVIEW_GO_ON }
     }
   }
 
-  /** One run of a reviewer. `capped`: a key stopped at what the user has allowed for the task, before it answered. */
+  /**
+   * One run of a reviewer. `capped`: a key stopped at what the user has allowed for the task, before it answered.
+   * `session`: its own conversation, which it can go on with.
+   */
   async #reviewRun(
     turn: Turn,
     running: Running,
     input: TurnInput,
     ms: number,
-  ): Promise<{ text: string; failed: string | null; capped: boolean }> {
+  ): Promise<{ text: string; failed: string | null; capped: boolean; session: string | null }> {
     const { id, kind, budget, spent } = this.#store.getAccount(input.account.id)
     const taskLeft = kind === 'key' ? this.#taskLeft(turn.chatId, id) : Number.POSITIVE_INFINITY
-    if (taskLeft === 0) return { text: '', failed: 'The task has spent what the user allowed', capped: true }
+    const session = input.session?.id ?? null
+    if (taskLeft === 0) return { text: '', failed: 'The task has spent what the user allowed', capped: true, session }
     const monthLeft = (budget ?? 0) - spent
     const key = kind === 'key' ? { command: this.#secrets.command(id), left: Math.min(monthLeft, taskLeft) } : null
     let text = ''
     let failed: string | null = 'The reviewer ended without a result'
-    let limit = false
+    let started = session
     const timer = setTimeout(() => running.run?.stop(), ms)
     try {
       running.run = this.#adapters[input.account.family].run({ ...input, key })
       for await (const event of running.run.events) {
+        if (event.type === 'session.started') started = event.nativeSessionId
         if (event.type === 'text.delta') text += event.text
         if (event.type === 'cost') {
           // A key only reviews its own work, so the cost belongs to the account of the turn.
           this.#store.append(turn, event)
           // Other tasks spend from the same budget, and this task only what the user has allowed.
-          if (this.#overBudget(id) || this.#taskLeft(turn.chatId, id) === 0) running.run?.stop()
+          if (this.#overBudget(id) || (kind === 'key' && this.#taskLeft(turn.chatId, id) === 0)) running.run?.stop()
         }
         if (event.type === 'usage') {
           this.#store.recordUsage({ turnId: turn.id, accountId: id, model: input.model, kind: 'review', ...event })
         }
         if (event.type === 'turn.finished') failed = null
-        if (event.type === 'turn.failed') {
-          failed = event.message
-          limit = event.reason === 'limit'
-        }
+        if (event.type === 'turn.failed') failed = event.message
         if (event.type === 'turn.finished' || event.type === 'turn.failed') break
       }
     } catch (error) {
@@ -1595,15 +1615,11 @@ export class Runner {
     }
     clearTimeout(timer)
     running.run = null
-    if (failed === null) return { text, failed, capped: false }
+    if (failed === null) return { text, failed, capped: false, session: started }
     const over = this.#overBudget(id)
-    // At the cap of the task the CLI stops itself, because it was its budget, or the engine has stopped it.
-    const capped =
-      kind === 'key' &&
-      !over &&
-      !running.stoppedBy &&
-      ((limit && taskLeft < monthLeft) || this.#taskLeft(turn.chatId, id) === 0)
-    return { text, failed: over?.message ?? failed, capped }
+    // At the cap of the task by what Vecdo counts itself, see `#attempt`.
+    const capped = kind === 'key' && !over && !running.stoppedBy && this.#taskLeft(turn.chatId, id) === 0
+    return { text, failed: over?.message ?? failed, capped, session: started }
   }
 
   /** What the user asked for in the task, for a reviewer. */
@@ -1846,7 +1862,10 @@ export class Runner {
           worked = true
         this.#store.append(turn, event)
         // Other tasks spend from the same budget, and this task only what the user has allowed.
-        if (event.type === 'cost' && (this.#overBudget(id) || this.#taskLeft(turn.chatId, id) === 0))
+        if (
+          event.type === 'cost' &&
+          (this.#overBudget(id) || (kind === 'key' && this.#taskLeft(turn.chatId, id) === 0))
+        )
           running.run?.stop()
       }
     } catch (error) {
@@ -1858,13 +1877,11 @@ export class Runner {
     // The next run gets what this one did not take in.
     for (const message of running.messages) message.given &&= message.read
     if (end.type === 'turn.failed') end = this.#overBudget(id) ?? end
-    // At the cap of the task the CLI stops itself, because it was its budget, or the engine has stopped it.
-    const cliCap = taskLeft < monthLeft && end.type === 'turn.failed' && end.reason === 'limit'
+    // At the cap of the task the CLI stops itself, because it was its budget, or the engine has stopped it, and only
+    // what Vecdo counts itself says so. A CLI also reports a rate limit or a billing error as a limit: that goes the way
+    // of limits, and nobody is asked for more money, which would not help.
     const capped =
-      kind === 'key' &&
-      end.type !== 'turn.finished' &&
-      !this.#overBudget(id) &&
-      (cliCap || this.#taskLeft(turn.chatId, id) === 0)
+      kind === 'key' && end.type !== 'turn.finished' && !this.#overBudget(id) && this.#taskLeft(turn.chatId, id) === 0
     return { end, worked, hung, capped }
   }
 

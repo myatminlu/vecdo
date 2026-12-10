@@ -44,6 +44,8 @@ export interface ReviewStep {
   fixes?: boolean
   /** It ended without an answer, like at a limit or when it was stopped, so `ok` stays `null`. */
   unfinished?: boolean
+  /** Of a review of the fixes: what it was not shown of what the review before found, which is left to the user. */
+  unseen?: string
 }
 
 /** A message that the user wrote while the agent worked. `unread`: the turn ended before the agent took it in. */
@@ -272,8 +274,9 @@ export function transcript(events: ChatEvent[]): Block[] {
       case 'review.finished': {
         const which = event.merge ? 'merge' : 'turn'
         const step = reviewing[which]
-        if (step) Object.assign(step, { ok: event.ok, findings: event.findings })
-        else activity(key).review = { accountId: '', ok: event.ok, findings: event.findings }
+        const answer = { ok: event.ok, findings: event.findings, ...(event.unseen ? { unseen: event.unseen } : {}) }
+        if (step) Object.assign(step, answer)
+        else activity(key).review = { accountId: '', ...answer }
         reviewing[which] = null
         break
       }
@@ -426,14 +429,16 @@ export function activityLine(
   }
   if (review?.fixes) {
     const who = name(review.accountId)
+    // What it was not shown nobody looked at again.
+    const unseen = review.unseen ? `, and ${plural(problemsIn(review.unseen), 'problem')} could not be shown to it` : ''
     sentences.push(
       review.ok === null
         ? review.unfinished
           ? `${who} did not finish checking the fixes`
           : `${who} checks the fixes`
         : review.ok
-          ? `${who} checked the fixes, all fixed`
-          : `${who} checked the fixes and found ${plural(problemsIn(review.findings), 'problem')} left`,
+          ? `${who} checked the fixes, all fixed${unseen}`
+          : `${who} checked the fixes and found ${plural(problemsIn(review.findings), 'problem')} left${unseen}`,
     )
   } else if (review) {
     const who = name(review.accountId)

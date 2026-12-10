@@ -175,9 +175,11 @@ export class Transcript extends Container {
       }
       case 'review.finished': {
         const name = this.#lastTool === 'review' ? '' : ' review'
-        if (event.ok) this.#tool(`  ${green(this.#fixes ? '└ fixed' : '└ no problems')}${quiet(name)}`)
+        // What the review of the fixes was not shown, which nobody looked at again.
+        const unseen = event.unseen ? amber(`, ${problemsIn(event.unseen)} not shown`) : ''
+        if (event.ok) this.#tool(`  ${green(this.#fixes ? '└ fixed' : '└ no problems')}${unseen}${quiet(name)}`)
         else {
-          this.#tool(`  ${amber(this.#fixes ? '└ problems left' : '└ problems')}${quiet(name)}`)
+          this.#tool(`  ${amber(this.#fixes ? '└ problems left' : '└ problems')}${unseen}${quiet(name)}`)
           this.#tool(quiet(lastLines(event.findings, 20)))
         }
         break
