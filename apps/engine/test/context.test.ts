@@ -452,13 +452,21 @@ test('every agent understands by itself when the user wants to see it first, and
   expect(input.instructions).toContain('do not type them: ask the user to do it themselves')
   // It is the browser for every check, also where a skill or a habit says another, as the owner decided on 2026-12-10:
   // the screenshots go into the chat, and a password never does.
-  expect(input.instructions).toContain('The browser of this task is the browser for every check')
+  expect(input.instructions).toContain('The browser of this task is the browser for every check that you do yourself')
   expect(input.instructions).toContain(
-    'also when a skill, the project or your habit says chrome-devtools, Playwright or Puppeteer, do what it says with the browser tools of vecdo instead',
+    'also when a skill or your habit says chrome-devtools, Playwright or Puppeteer for it, do what it says with the browser tools of vecdo instead',
   )
-  expect(input.instructions).toContain('Only when those tools say that the app of Vecdo is not open')
+  // The tests of the project are not a check by hand: they run as the project says.
+  expect(input.instructions).toContain(
+    'The automated tests of the project, like a suite of Playwright, run as the project says',
+  )
+  expect(input.instructions).toContain(
+    'Only when those tools say that the app of Vecdo is not open, or when one of them still fails',
+  )
   expect(input.instructions).toContain('never as a gallery or a page that they have to open in another browser')
-  expect(input.instructions).toContain('Never write a password, a code or a key in your answers')
+  expect(input.instructions).toContain(
+    'In your answers and in what you show the user, never write a password, a code or a key',
+  )
 })
 
 test('after the engine was shut down, the agent hears what may be half done', async () => {

@@ -23,7 +23,7 @@ import { NewTabTool } from './NewTabTool.tsx'
 import { closePage, showPage, type TaskPages } from './pages.ts'
 import { TerminalTool } from './TerminalTool.tsx'
 import styles from './ToolPanel.module.css'
-import { closeTool, type PanelState, shortcutLabel, showTool, type Tool, withBrowsed } from './tools.ts'
+import { closeTool, type PanelState, shortcutLabel, shownToolOf, showTool, type Tool, withBrowsed } from './tools.ts'
 import { clashText, updateWords } from './update.ts'
 
 /** How often the changes of a task are read again while the panel shows them. */
@@ -183,11 +183,11 @@ export function ToolPanel({
   /** Whether an agent used the browser of this task while the user did not see it: its tab has a quiet dot. */
   const browsed = useBrowsed(state, workspaceId)
   // Tasks only in a main chat; in another task the panel shows the tool before it instead.
+  const shownTool = shownToolOf(panel, tasks !== undefined)
   const tools = withBrowsed(
     panel.tools.filter((tool) => tool !== 'tasks' || tasks),
     browsed,
   )
-  const shownTool = panel.shown === 'tasks' && !tasks ? (tools[0] ?? 'new') : panel.shown
   /** A page shown instead of the tool. */
   const page = pages.list.find(({ name }) => name === pages.shown) ?? null
 

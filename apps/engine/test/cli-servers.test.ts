@@ -4,7 +4,13 @@ import type { Account } from '@vecdo/protocol'
 import { expect, test } from 'vitest'
 import { ClaudeAdapter } from '../src/adapters/claude.ts'
 import { serversOf } from '../src/adapters/servers.ts'
-import { serverName, takeOver, withOwnBrowserProfile, withoutBrowserSandbox } from '../src/mcp-servers.ts'
+import {
+  chromeChosenInSettings,
+  serverName,
+  takeOver,
+  withOwnBrowserProfile,
+  withoutBrowserSandbox,
+} from '../src/mcp-servers.ts'
 import { temporaryFolder } from './helpers.ts'
 
 const json = (path: string, value: unknown) => {
@@ -136,13 +142,24 @@ test('chrome-devtools-mcp of the hub gets a profile of its own, so that it never
     const command = ['npx', '-y', 'chrome-devtools-mcp@latest', ...chosen]
     expect(withOwnBrowserProfile(command)).toEqual(command)
   }
-  // Flags of npx before it are not its own, and other servers are left alone.
+  // Flags of npx before it are not its own, and other servers are left alone, also wrappers with a similar name.
   expect(withOwnBrowserProfile(['npx', '-u', 'chrome-devtools-mcp'])).toEqual([
     'npx',
     '-u',
     'chrome-devtools-mcp',
     '--isolated',
   ])
+  for (const wrapper of [
+    ['npx', 'my-chrome-devtools-mcp-proxy'],
+    ['npx', '@acme/chrome-devtools-mcp-plus'],
+  ]) {
+    expect(withOwnBrowserProfile(wrapper)).toEqual(wrapper)
+    expect(withoutBrowserSandbox(wrapper)).toEqual(wrapper)
+  }
+  const installed = ['node', '/x/node_modules/chrome-devtools-mcp/out/Default/gen/src/bin/chrome-devtools-mcp.js']
+  expect(withOwnBrowserProfile(installed)).toEqual([...installed, '--isolated'])
+  // Its file of settings chose already.
+  expect(withOwnBrowserProfile(['npx', 'chrome-devtools-mcp'], true)).toEqual(['npx', 'chrome-devtools-mcp'])
   expect(withOwnBrowserProfile(['npx', '@playwright/mcp', '--user-data-dir', 'x'])).toEqual([
     ...['npx', '@playwright/mcp', '--user-data-dir', 'x'],
   ])
@@ -151,4 +168,42 @@ test('chrome-devtools-mcp of the hub gets a profile of its own, so that it never
     ...['npx', 'chrome-devtools-mcp', '--chromeArg=--no-sandbox'],
     '--isolated',
   ])
+})
+
+test('the file of settings that chrome-devtools-mcp finds by itself decides too, where it would find it', () => {
+  const home = temporaryFolder()
+  const config = (folder: string, settings: string) => {
+    mkdirSync(folder, { recursive: true })
+    writeFileSync(join(folder, 'config.json'), settings)
+  }
+  const unix = (env: Record<string, string>) => chromeChosenInSettings({ HOME: home, ...env }, 'darwin', home)
+  // None: --isolated goes in.
+  expect(unix({})).toBe(false)
+  // ~/.config/cd4a/config.json with a profile or a Chrome that runs: it stays as the user set it.
+  config(join(home, '.config', 'cd4a'), '{"userDataDir": "/Users/me/chrome"}')
+  expect(unix({})).toBe(true)
+  config(join(home, '.config', 'cd4a'), '\uFEFF{"autoConnect": true}')
+  expect(unix({})).toBe(true)
+  config(join(home, '.config', 'cd4a'), '{"isolated": false}')
+  expect(unix({})).toBe(true)
+  config(join(home, '.config', 'cd4a'), '{"headless": true, "autoConnect": false}')
+  expect(unix({})).toBe(false)
+  config(join(home, '.config', 'cd4a'), '{"broken": ')
+  expect(unix({})).toBe(true)
+  // $XDG_CONFIG_HOME comes first when it is a whole path, and only then the folder in home.
+  const xdg = join(home, 'xdg')
+  config(join(xdg, 'cd4a'), '{"categoryEmulation": true}')
+  expect(unix({ XDG_CONFIG_HOME: xdg })).toBe(false)
+  expect(unix({ XDG_CONFIG_HOME: 'relative' })).toBe(true)
+  // $PLUGIN_DATA/cd4a.config.json before both.
+  const plugin = join(home, 'plugin')
+  mkdirSync(plugin, { recursive: true })
+  writeFileSync(join(plugin, 'cd4a.config.json'), '{"browserUrl": "http://127.0.0.1:9222"}')
+  expect(unix({ XDG_CONFIG_HOME: xdg, PLUGIN_DATA: plugin })).toBe(true)
+  // Windows: %LOCALAPPDATA%/Google/cd4a/config.json.
+  const local = join(home, 'local')
+  config(join(local, 'Google', 'cd4a'), '{"wsEndpoint": "ws://127.0.0.1:9222/devtools/browser/1"}')
+  expect(chromeChosenInSettings({ LOCALAPPDATA: local }, 'win32', join(home, 'nobody'))).toBe(true)
+  // Without discovery it reads no file.
+  expect(unix({ PLUGIN_DATA: plugin, CHROME_DEVTOOLS_MCP_NO_CONFIG_DISCOVERY: '1' })).toBe(false)
 })

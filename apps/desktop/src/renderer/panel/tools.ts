@@ -43,9 +43,15 @@ export function toggleTool(panel: PanelState, tool: Tool): PanelState {
   return panel.open && panel.shown === tool ? { ...panel, open: false } : showTool(panel, tool)
 }
 
+/** The tool that the panel shows: Tasks only in a main chat, elsewhere the first other tool in its place. */
+export function shownToolOf(panel: PanelState, hasTasks: boolean): Tool {
+  if (panel.shown !== 'tasks' || hasTasks) return panel.shown
+  return panel.tools.find((tool) => tool !== 'tasks') ?? 'new'
+}
+
 /**
  * The tabs of the panel of a task. When an agent used the browser of the task while the user did not see it, the tab
- * Browser is there with its dot, also when it was not open; the tab shown stays the same.
+ * Browser is there with its dot, also when it was not open; it never becomes the tab shown by itself.
  */
 export const withBrowsed = (tools: Tool[], browsed: boolean): Tool[] =>
   browsed && !tools.includes('browser') ? [...tools, 'browser'] : tools

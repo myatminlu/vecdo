@@ -30,9 +30,15 @@ export class Browsed {
     if (tab !== null) this.#set(tab, false)
   }
 
-  /** The browser of a task was closed, or the task is gone: its dot goes with it. */
+  /** The browser of a task was closed: its dot goes with it. */
   forget(tab: string): void {
     this.#set(tab, false)
+  }
+
+  /** Only the tasks that are still there keep their dots, like after one was archived, whose page closed. */
+  keep(tabs: string[]): void {
+    const kept = new Set(tabs)
+    for (const tab of this.#tabs) if (!kept.has(tab)) this.#set(tab, false)
   }
 
   #set(tab: string, dot: boolean): void {

@@ -12,6 +12,8 @@ import { AGENT_WORLD, fieldScript, lookScript, pointScript, scrollScript, showsS
 const LOAD_MS = 30_000
 /** The widest screenshot an agent gets. */
 const PICTURE_WIDTH = 1_280
+/** How long a screenshot may take in all, within the 30 seconds that the engine waits for it. */
+const PICTURE_MS = 20_000
 
 const wait = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms))
 
@@ -61,7 +63,7 @@ const inWorld = (contents: WebContents, code: string) =>
 
 /** A picture of the page of a task, PNG, at most as wide as a screen, also while it is hidden. */
 async function picture(browsers: Browsers, tab: string): Promise<{ mediaType: string; data: string } | null> {
-  let image = await browsers.picture(tab)
+  let image = await browsers.picture(tab, Date.now() + PICTURE_MS)
   if (!image) return null
   if (image.getSize().width > PICTURE_WIDTH) image = image.resize({ width: PICTURE_WIDTH })
   return { mediaType: 'image/png', data: image.toPNG().toString('base64') }
@@ -85,9 +87,7 @@ export async function runForAgent(browsers: Browsers, tab: string, command: Brow
   if (command.action === 'open') {
     if (!opensInBrowser(command.url)) return failure('Only pages of the web open: an address with http or https.')
     const contents = browsers.page(tab)
-    // Its size comes as soon as the page has a renderer, before it is laid out at none.
-    void browsers.drive(tab)
-    browsers.go(tab, command.url)
+    await browsers.open(tab, command.url)
     await wait(100)
     await loaded(contents)
     const problem = browsers.problem(tab)
@@ -105,7 +105,12 @@ export async function runForAgent(browsers: Browsers, tab: string, command: Brow
       return reply('', contents)
     case 'screenshot': {
       const shot = await picture(browsers, tab)
-      if (!shot) return failure('The browser could not take a picture of the page. Try again in a moment.')
+      // A page that stopped gives no picture however often it is asked.
+      if (!shot) {
+        return failure(
+          browsers.problem(tab) ?? 'The browser could not take a picture of the page. Try again in a moment.',
+        )
+      }
       return { ok: true, url: contents.getURL(), title: contents.getTitle(), text: '', picture: shot }
     }
     case 'click': {

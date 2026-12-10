@@ -181,18 +181,26 @@ export function hiddenSize(page: { driven: boolean; visible: boolean; sized: boo
 /**
  * Takes a picture with `take` again while it fails, is empty or takes longer than `wait`, like the first picture after a
  * page has changed, which Chromium refuses now and then ("UnknownVizError"). After `nudgeAfter` failed tries, `nudge`
- * runs once, to make the page draw again. `null` when no try gave a picture.
+ * runs once, to make the page draw again. No try starts after `until`. `null` when no try gave a picture.
  */
 export async function pictureWithTries<T extends { isEmpty(): boolean }>(
   take: () => Promise<T>,
-  options: { tries: number; pause: number; wait: number; nudgeAfter?: number; nudge?: () => Promise<void> },
+  options: {
+    tries: number
+    pause: number
+    wait: number
+    nudgeAfter?: number
+    nudge?: () => Promise<void>
+    until?: number
+  },
 ): Promise<T | null> {
-  for (let attempt = 1; attempt <= options.tries; attempt++) {
+  const left = () => (options.until === undefined ? options.wait : options.until - Date.now())
+  for (let attempt = 1; attempt <= options.tries && left() > 0; attempt++) {
     try {
-      const picture = await withinTime(take(), options.wait)
+      const picture = await withinTime(take(), Math.min(options.wait, left()))
       if (!picture.isEmpty()) return picture
     } catch {}
-    if (attempt === options.nudgeAfter) await options.nudge?.().catch(() => {})
+    if (attempt === options.nudgeAfter && left() > 0) await options.nudge?.().catch(() => {})
     if (attempt < options.tries) await new Promise((resolve) => setTimeout(resolve, options.pause))
   }
   return null

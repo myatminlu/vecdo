@@ -25,11 +25,15 @@ const PAGE = (colour, name) => `<!doctype html><html><head><title>${name}</title
   button { position: absolute; left: 10px; top: 120px }
 </style></head><body><div id="box"></div>
 <button onclick="this.textContent = 'Counted ' + (++window.count)">Count</button>
-<script>window.count = 0</script></body></html>`
+<script>window.count = 0; window.first = innerWidth + 'x' + innerHeight</script></body></html>`
+
+/** Like a big first script of a dev server: the page is busy for some seconds while it loads. */
+const BUSY = '<script>{ const until = Date.now() + 3000; while (Date.now() < until) {} }</script>'
 
 const server = createServer((request, response) => {
   response.setHeader('content-type', 'text/html')
-  response.end(request.url === '/green' ? PAGE('rgb(0,200,0)', 'Green') : PAGE('rgb(230,0,0)', 'Red'))
+  const page = request.url === '/green' ? PAGE('rgb(0,200,0)', 'Green') : PAGE('rgb(230,0,0)', 'Red')
+  response.end(request.url === '/busy' ? page.replace('<body>', `<body>${BUSY}`) : page)
 })
 
 const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
@@ -82,6 +86,9 @@ async function run() {
   const opened = await agent('shop', { action: 'open', url: `${base}/red` })
   check('the agent opens a page that the panel never showed', opened.ok && opened.title === 'Red', opened.error)
   check('it has the size of a laptop screen, not 0 by 0', (await width('shop')) === '1280x800', await width('shop'))
+  const first = await agent('shop', { action: 'run', script: 'window.first' })
+  check('already its first script saw that size', first.ok && first.text === '"1280x800"', first.ok ? first.text : '')
+  check('Back does not lead to an empty page', !browsers.existing('shop').navigationHistory.canGoBack())
   const button = /button "Count" \[(e\d+)\]/.exec(opened.ok ? opened.text : '')?.[1]
   const clicked = button ? await agent('shop', { action: 'click', ref: button }) : { ok: false, error: 'no button' }
   check('it clicks a button in it', clicked.ok && clicked.text.includes('Counted 1'), clicked.ok ? '' : clicked.error)
@@ -118,6 +125,30 @@ async function run() {
     (await width('blog')) === '500x400',
     await width('blog'),
   )
+  browsers.place(null, null)
+
+  // A page that is busy while it loads, and the user opens the panel meanwhile: it must take the size of the panel,
+  // also when the size of a laptop reached it late.
+  const busy = agent('busy', { action: 'open', url: `${base}/busy` })
+  await wait(600)
+  browsers.place('busy', PANEL)
+  await busy
+  await wait(600)
+  check(
+    'a busy page that the panel shows while it loads has the size of the panel',
+    (await width('busy')) === '500x400',
+    await width('busy'),
+  )
+
+  // The window closed, like with its close button, while the panel shows the page.
+  if (!hidden) {
+    browsers.place('blog', PANEL)
+    await agent('blog', { action: 'open', url: `${base}/green` })
+    window.hide()
+    await wait(400)
+    shot = colours(await agent('blog', { action: 'screenshot' }))
+    check('a picture while the window is closed', shot?.green > 0, JSON.stringify(shot))
+  }
   browsers.place(null, null)
   browsers.closeAll()
   window.destroy()

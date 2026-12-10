@@ -1,7 +1,7 @@
 import type { BrowserCommand } from '@vecdo/protocol'
 import { expect, test, vi } from 'vitest'
 import { Browsed } from '../src/renderer/panel/browsed.ts'
-import { withBrowsed } from '../src/renderer/panel/tools.ts'
+import { PANEL_START, shownToolOf, withBrowsed } from '../src/renderer/panel/tools.ts'
 import { hiddenSize, pictureWithTries, UNSHOWN_SIZE, withinTime } from '../src/shared/browser.ts'
 
 // The browser of a task while the panel does not show it, as in the task of the owner on 2026-12-10: the agent opened the
@@ -69,6 +69,17 @@ test('when no try gives a picture, there is none, and a nudge that fails changes
   expect(nudge).toHaveBeenCalledTimes(1)
 })
 
+test('no try starts after the time of a picture, also not the nudge', async () => {
+  const nudge = vi.fn(async () => {})
+  const take = vi.fn(() => new Promise<ReturnType<typeof image>>(() => {}))
+  const started = Date.now()
+  expect(
+    await pictureWithTries(take, { tries: 50, pause: 1, wait: 40, nudgeAfter: 3, nudge, until: started + 100 }),
+  ).toBe(null)
+  expect(Date.now() - started).toBeLessThan(400)
+  expect(take.mock.calls.length).toBeLessThan(50)
+})
+
 test('a command that never answers ends with an error after its time', async () => {
   await expect(withinTime(new Promise(() => {}), 5)).rejects.toThrow('No answer within 5 ms')
   expect(await withinTime(Promise.resolve('done'), 1_000)).toBe('done')
@@ -116,4 +127,21 @@ test('the panel of a task with a dot has the tab Browser, also when it was not o
   expect(withBrowsed(['browser', 'changes'], true)).toEqual(['browser', 'changes'])
   const tools = ['changes' as const]
   expect(withBrowsed(tools, false)).toBe(tools)
+  // Tasks only in a main chat: in another task the first other tool shows, never the tab that only has a dot.
+  const onlyTasks = { open: true, tools: ['tasks' as const], shown: 'tasks' as const }
+  expect(shownToolOf(onlyTasks, false)).toBe('new')
+  expect(shownToolOf(onlyTasks, true)).toBe('tasks')
+  expect(shownToolOf({ ...onlyTasks, tools: ['tasks', 'terminal'] }, false)).toBe('terminal')
+  expect(shownToolOf(PANEL_START, false)).toBe('changes')
+})
+
+test('the dots of tasks that are gone go with them', () => {
+  const browsed = new Browsed()
+  browsed.used('kept', open)
+  browsed.used('archived', open)
+  browsed.keep(['kept', 'other'])
+  expect([...browsed.tabs()]).toEqual(['kept'])
+  const same = browsed.tabs()
+  browsed.keep(['kept'])
+  expect(browsed.tabs()).toBe(same)
 })

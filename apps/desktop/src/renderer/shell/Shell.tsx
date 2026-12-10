@@ -22,7 +22,7 @@ import { bridge } from '../engine.ts'
 import { NewConversation } from '../new-conversation/NewConversation.tsx'
 import { useNotifications } from '../notify/useNotifications.ts'
 import { changePages, NO_PAGES, showPage, type TaskPages } from '../panel/pages.ts'
-import { PANEL_START, type PanelState, shortcutTool, showTool, toggleTool } from '../panel/tools.ts'
+import { PANEL_START, type PanelState, shortcutTool, shownToolOf, showTool, toggleTool } from '../panel/tools.ts'
 import { Menu } from '../parts/Menu.tsx'
 import { accountColour, projectIcon } from '../parts/parts.tsx'
 import { Slide } from '../parts/Slide.tsx'
@@ -47,6 +47,7 @@ import { NewTab } from '../task/NewTab.tsx'
 import { TaskView } from '../task/TaskView.tsx'
 import { BranchMenu } from './BranchMenu.tsx'
 import { CloneDialog } from './CloneDialog.tsx'
+import { membersOf } from './lead.ts'
 import { useManage } from './manage.tsx'
 import {
   type DraftTab,
@@ -169,24 +170,33 @@ export function Shell({ client }: { client: EngineClient }) {
     [],
   )
 
-  // The browser that the user sees in the panel now. What an agent does in a browser that the user does not see leaves a
-  // quiet dot on the tab Browser of its panel, and the panel, the tab shown and the focus stay as the user left them, as
-  // the owner decided on 2026-12-10: the agent works in the page while it is hidden.
+  /** The task on the screen, whose browser the user may see in its panel. */
   const shownTask = route.kind === 'task' ? route.workspaceId : null
-  const watchedBrowser =
-    shownTask !== null && panel.open && panel.shown === 'browser' && !pages.get(shownTask)?.shown ? shownTask : null
-  useEffect(() => state.browsed.watch(watchedBrowser), [state, watchedBrowser])
 
-  // The page of the browser of a task ends when the task is gone or archived.
+  // The page of the browser of a task ends when the task is gone or archived, and so does its dot.
   const browsing = data.workspaces
     .filter((workspace) => workspace.archivedAt === null)
     .map((workspace) => workspace.id)
     .join(' ')
   useEffect(() => {
-    if (data.loaded) bridge?.browser.keep(browsing === '' ? [] : browsing.split(' '))
-  }, [data.loaded, browsing])
+    if (!data.loaded) return
+    const kept = browsing === '' ? [] : browsing.split(' ')
+    bridge?.browser.keep(kept)
+    state.browsed.keep(kept)
+  }, [state, data.loaded, browsing])
 
   const tasks = tasksOf(data.workspaces, data.chats)
+  // The browser that the user sees in the panel now. What an agent does in a browser that the user does not see leaves a
+  // quiet dot on the tab Browser of its panel, and the panel, the tab shown and the focus stay as the user left them, as
+  // the owner decided on 2026-12-10: the agent works in the page while it is hidden.
+  const watchedBrowser =
+    shownTask !== null &&
+    panel.open &&
+    !pages.get(shownTask)?.shown &&
+    shownToolOf(panel, membersOf(shownTask, tasks, data.chats).length > 0) === 'browser'
+      ? shownTask
+      : null
+  useEffect(() => state.browsed.watch(watchedBrowser), [state, watchedBrowser])
   const task = route.kind === 'task' ? tasks.find(({ workspace }) => workspace.id === route.workspaceId) : undefined
   const draft = route.kind === 'draft' ? drafts.find(({ id }) => id === route.id) : undefined
   const projectId = task?.workspace.projectId ?? draft?.projectId
