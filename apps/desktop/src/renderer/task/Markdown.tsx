@@ -10,7 +10,7 @@ import { bridge } from '../engine.ts'
 import type { MenuRow } from '../parts/Menu.tsx'
 import { useRowMenu } from '../parts/useRowMenu.tsx'
 import styles from './Markdown.module.css'
-import { bareUrl, commandIn } from './markdown.ts'
+import { bareUrl, commandIn, decodedUrl } from './markdown.ts'
 import { pathOfCode, pathOfHref, pathsIn, withoutLine } from './paths.ts'
 import { type ChatLinks, REVEAL_LABEL, useLocated } from './places.tsx'
 import { StatusCard, StatusComing } from './StatusCard.tsx'
@@ -195,15 +195,6 @@ function CodeBlock({ text, language, onRun }: { text: string; language: string; 
   )
 }
 
-/** An address as it was written, without the %-codes that Markdown puts in for letters like ။. */
-function decoded(url: string): string {
-  try {
-    return decodeURI(url)
-  } catch {
-    return url
-  }
-}
-
 /** The words of a node, for a code block. */
 function textOf(node: ReactNode): string {
   if (typeof node === 'string' || typeof node === 'number') return String(node)
@@ -242,7 +233,7 @@ function componentsFor(onRun?: (command: string) => void, onReply?: (point: stri
       }
       // An address written in a sentence ends before its full stop or ။, which GitHub's Markdown keeps.
       const written = textOf(children)
-      const plain = decoded(href)
+      const plain = decodedUrl(href)
       if (written === plain && bareUrl(plain) !== plain) {
         const address = bareUrl(plain)
         return (
