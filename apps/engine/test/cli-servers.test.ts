@@ -197,6 +197,11 @@ test('the file of settings that chrome-devtools-mcp finds by itself decides too,
   expect(unix({})).toBe(true)
   config(join(home, '.config', 'cd4a'), '{"headless": true, "autoConnect": false}')
   expect(unix({})).toBe(false)
+  // As chrome-devtools-mcp counts it, "" and null are given too, and would meet --isolated.
+  config(join(home, '.config', 'cd4a'), '{"userDataDir": ""}')
+  expect(unix({})).toBe(true)
+  config(join(home, '.config', 'cd4a'), '{"userDataDir": null}')
+  expect(unix({})).toBe(true)
   config(join(home, '.config', 'cd4a'), '{"broken": ')
   expect(unix({})).toBe(true)
   // $XDG_CONFIG_HOME comes first when it is a whole path, and only then the folder in home.
@@ -222,6 +227,8 @@ test('the file of settings that chrome-devtools-mcp finds by itself decides too,
     chmodSync(closed, 0o000)
     try {
       expect(unix({ XDG_CONFIG_HOME: closed })).toBe(false)
+      // A $PLUGIN_DATA that cannot be looked into is passed over, and the file in home still counts.
+      expect(unix({ PLUGIN_DATA: closed })).toBe(true)
     } finally {
       chmodSync(closed, 0o700)
     }

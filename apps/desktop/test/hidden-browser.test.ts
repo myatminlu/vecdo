@@ -1,7 +1,8 @@
 import type { BrowserCommand } from '@vecdo/protocol'
 import { expect, test, vi } from 'vitest'
 import { Browsed } from '../src/renderer/panel/browsed.ts'
-import { PANEL_START, shownToolOf, withBrowsed } from '../src/renderer/panel/tools.ts'
+import { browserOnClose, toolKey } from '../src/renderer/panel/tabs.ts'
+import { PANEL_START, shownToolOf, watchedBrowserOf, withBrowsed } from '../src/renderer/panel/tools.ts'
 import { hiddenSize, pictureWithTries, UNSHOWN_SIZE, withinTime } from '../src/shared/browser.ts'
 
 // The browser of a task while the panel does not show it, as in the task of the owner on 2026-12-10: the agent opened the
@@ -9,14 +10,13 @@ import { hiddenSize, pictureWithTries, UNSHOWN_SIZE, withinTime } from '../src/s
 // size at all, 0 by 0, so its pictures are empty; the DevTools protocol's own screenshot waits for ever for a page that
 // is not on the screen. scripts/browser-test.mjs checks the same in Electron itself.
 
-test('a hidden page that an agent uses gets the size of a laptop screen until the panel gives it one', () => {
+test('a page that an agent uses has the size of a laptop while hidden, and that of the panel while the user looks', () => {
   expect(UNSHOWN_SIZE).toEqual({ width: 1280, height: 800 })
-  expect(hiddenSize({ driven: true, visible: false, sized: false })).toEqual(UNSHOWN_SIZE)
-  // Shown in the panel, it has the size of the panel; once shown, it keeps that size while hidden.
-  expect(hiddenSize({ driven: true, visible: true, sized: false })).toBeNull()
-  expect(hiddenSize({ driven: true, visible: false, sized: true })).toBeNull()
+  expect(hiddenSize({ driven: true, visible: false })).toEqual(UNSHOWN_SIZE)
+  // Shown in the panel, it has the size of the panel; hidden again, that of a laptop, also after the user looked.
+  expect(hiddenSize({ driven: true, visible: true })).toBeNull()
   // A page only of the user is left as it is.
-  expect(hiddenSize({ driven: false, visible: false, sized: false })).toBeNull()
+  expect(hiddenSize({ driven: false, visible: false })).toBeNull()
 })
 
 /** A picture as Electron gives it: empty or not. */
@@ -158,4 +158,26 @@ test('the dots of tasks that are gone go with them', () => {
   const same = browsed.tabs()
   browsed.keep(['kept'])
   expect(browsed.tabs()).toBe(same)
+})
+
+test('the browser that the user looks at in the panel, whose agent leaves no dot', () => {
+  const browser = { open: true, tools: ['changes' as const, 'browser' as const], shown: 'browser' as const }
+  const plain = { pageShown: false, hasTasks: false }
+  expect(watchedBrowserOf('shop', browser, plain)).toBe('shop')
+  // Not with the panel closed, another tool, a page of the chat in its place, or no task on the screen.
+  expect(watchedBrowserOf('shop', { ...browser, open: false }, plain)).toBeNull()
+  expect(watchedBrowserOf('shop', { ...browser, shown: 'changes' }, plain)).toBeNull()
+  expect(watchedBrowserOf('shop', browser, { ...plain, pageShown: true })).toBeNull()
+  expect(watchedBrowserOf(null, browser, plain)).toBeNull()
+  // Tasks shown outside a main chat: the first other tool takes its place, which may be the browser.
+  const tasksFirst = { open: true, tools: ['tasks' as const, 'browser' as const], shown: 'tasks' as const }
+  expect(watchedBrowserOf('shop', tasksFirst, plain)).toBe('shop')
+  expect(watchedBrowserOf('lead', tasksFirst, { ...plain, hasTasks: true })).toBeNull()
+})
+
+test('closing tabs together takes the dot of the browser away, also when its page stays for the agent', () => {
+  const browser = toolKey('browser')
+  expect(browserOnClose([browser, toolKey('changes')], false)).toEqual({ page: true, dot: true })
+  expect(browserOnClose([browser], true)).toEqual({ page: false, dot: true })
+  expect(browserOnClose([toolKey('terminal'), 'page:plan'], false)).toEqual({ page: false, dot: false })
 })

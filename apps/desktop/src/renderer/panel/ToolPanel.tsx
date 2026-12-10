@@ -29,7 +29,7 @@ import { NewTabTool } from './NewTabTool.tsx'
 import { closePage, showPage, type TaskPages } from './pages.ts'
 import { TerminalTool } from './TerminalTool.tsx'
 import styles from './ToolPanel.module.css'
-import { closePanelTabs, pageKey, panelKeys, toolKey } from './tabs.ts'
+import { browserOnClose, closePanelTabs, pageKey, panelKeys, toolKey } from './tabs.ts'
 import { closeTool, type PanelState, shortcutLabel, shownToolOf, showTool, type Tool, withBrowsed } from './tools.ts'
 import { clashText, updateWords } from './update.ts'
 
@@ -322,9 +322,9 @@ export function ToolPanel({
     if (keys.length === 0) return
     const { panel: before, pages: open, tools: shown, shownTool: tool, busy: working } = now.current
     if (keys.includes(toolKey('terminal'))) state.closeTerminal(workspaceId)
-    if (keys.includes(toolKey('browser')) && !working) bridge?.browser.close(workspaceId)
-    // Its dot goes with the tab either way, also while the page stays behind for the agent, or the tab would stay.
-    if (keys.includes(toolKey('browser'))) state.browsed.forget(workspaceId)
+    const browser = browserOnClose(keys, working)
+    if (browser.page) bridge?.browser.close(workspaceId)
+    if (browser.dot) state.browsed.forget(workspaceId)
     const after = closePanelTabs(before, open, shown, tool, keys, at)
     onPanel(after.panel)
     onPages(() => after.pages)

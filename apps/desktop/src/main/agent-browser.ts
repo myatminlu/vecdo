@@ -12,7 +12,10 @@ import { AGENT_WORLD, fieldScript, lookScript, pointScript, scrollScript, showsS
 const LOAD_MS = 30_000
 /** The widest screenshot an agent gets. */
 const PICTURE_WIDTH = 1_280
-/** How long a screenshot may take in all, within the 30 seconds that the engine waits for it. */
+/**
+ * How long the picture of a screenshot may take, within the 30 seconds that the engine waits for it; the size of the page
+ * before it, at most two commands of the DevTools protocol of 3 seconds, comes on top.
+ */
 const PICTURE_MS = 20_000
 
 const wait = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms))

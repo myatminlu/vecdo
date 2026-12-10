@@ -34,6 +34,11 @@ const LOG_LINES = 100
 
 /** How long a command of the DevTools protocol may take, like one to a page whose renderer does not answer. */
 const DEVTOOLS_MS = 3_000
+/**
+ * How long a page that the panel hid keeps the size of the panel, before it gets that of a laptop again, unless an agent
+ * acts in it first: a menu over the page, or a panel that comes back at once, does not resize it.
+ */
+const HIDDEN_SETTLE_MS = 1_500
 
 /**
  * The DevTools protocol of a page, attached once: agents act in the page through it, and Vecdo gives a hidden page its
@@ -133,10 +138,10 @@ export class Browsers {
   readonly #problems = new Map<string, string>()
   /** What the console of each page said, and its requests that failed, since it was opened. */
   readonly #logs = new Map<string, string[]>()
-  /** The pages that an agent has used: while hidden, they always have a size. */
+  /** The pages that an agent has used: while hidden, they have the size of a laptop. */
   readonly #driven = new Set<string>()
-  /** The pages with a size of their own, which the panel gave them when it showed them, and they keep while hidden. */
-  readonly #sized = new Set<string>()
+  /** The pages that the panel hid a moment ago, until they get the size of a laptop again. */
+  readonly #settling = new Map<string, ReturnType<typeof setTimeout>>()
   /**
    * The pages that are drawn at a size that Vecdo asked for through the DevTools protocol, not at their own. What was
    * asked counts, also before Chromium answers: a page that is busy takes it late, but in the order it was asked.
@@ -150,13 +155,18 @@ export class Browsers {
   readonly #blankFirst = new Set<string>()
   /** How long a command of the DevTools protocol may take. */
   readonly #devtoolsMs: number
+  readonly #settleMs: number
   readonly #failed = (contentsId: number, line: string) => {
     for (const [tab, view] of this.#pages) if (view.webContents.id === contentsId) this.#log(tab, `[request] ${line}`)
   }
 
-  constructor(window: BrowserWindow, { devtoolsMs = DEVTOOLS_MS }: { devtoolsMs?: number } = {}) {
+  constructor(
+    window: BrowserWindow,
+    { devtoolsMs = DEVTOOLS_MS, settleMs = HIDDEN_SETTLE_MS }: { devtoolsMs?: number; settleMs?: number } = {},
+  ) {
     this.#window = window
     this.#devtoolsMs = devtoolsMs
+    this.#settleMs = settleMs
     failedListeners.add(this.#failed)
   }
 
@@ -202,29 +212,42 @@ export class Browsers {
     if (action === 'stop') contents.stop()
   }
 
-  /** Shows the page of a task at `bounds`, and hides the others. `null` hides them all. */
+  /**
+   * Shows the page of a task at `bounds`, and hides the others. `null` hides them all. A page that an agent uses takes the
+   * size of the panel while shown, also of each frame of a panel that slides in, and that of a laptop again a moment after
+   * it was hidden, or at once when the agent acts in it.
+   */
   place(tab: string | null, bounds: Bounds | null): void {
     for (const [name, view] of this.#pages) {
       const shown = name === tab && bounds !== null
       const was = view.getVisible()
-      if (shown) {
-        const pixels = this.#pixels(bounds)
-        view.setBounds(pixels)
-        // The page takes this size, and keeps it while hidden. A panel that is sliding in may give it no room yet,
-        // which leaves it the size it had.
-        if (pixels.width > 0 && pixels.height > 0) this.#sized.add(name)
-      }
+      if (shown) view.setBounds(this.#pixels(bounds))
       view.setVisible(shown)
-      if (shown !== was) void this.#fit(name)
+      if (shown === was) continue
+      clearTimeout(this.#settling.get(name))
+      this.#settling.delete(name)
+      if (shown) void this.#fit(name)
+      else if (this.#driven.has(name)) {
+        this.#settling.set(
+          name,
+          setTimeout(() => {
+            this.#settling.delete(name)
+            void this.#fit(name)
+          }, this.#settleMs),
+        )
+      }
     }
   }
 
   /**
-   * An agent uses the page of a task. Until the panel shows the page, it has the size of a laptop's screen, so that the
-   * agent reads, clicks and sees a page with room, also when the user never looked at it.
+   * An agent uses the page of a task. While the panel does not show the page, it has the size of a laptop's screen, so
+   * that the agent reads, clicks and sees a page with room, also when the user never looked at it.
    */
   drive(tab: string): Promise<void> {
+    if (!this.#pages.has(tab)) return Promise.resolve()
     this.#driven.add(tab)
+    clearTimeout(this.#settling.get(tab))
+    this.#settling.delete(tab)
     return this.#fit(tab)
   }
 
@@ -235,16 +258,17 @@ export class Browsers {
    */
   async open(tab: string, url: string): Promise<void> {
     if (!opensInBrowser(url)) return
-    this.#driven.add(tab)
     const view = this.#page(tab)
+    this.#driven.add(tab)
     const contents = view.webContents
-    const unsized = hiddenSize({ driven: true, visible: view.getVisible(), sized: this.#sized.has(tab) }) !== null
-    if (contents.getURL() === '' && unsized) {
+    if (contents.getURL() === '' && !view.getVisible()) {
       this.#blankFirst.add(tab)
       await withinTime(contents.loadURL('about:blank'), this.#devtoolsMs).catch(() => {})
     }
-    // Also a page that has one already but never had a size, like the last address of the user that did not load.
-    await this.#fit(tab)
+    // Also a page that has one already, like the last address of the user, or one that the panel showed a moment ago.
+    await this.drive(tab)
+    // Closed meanwhile, like its tab: the agent's address does not bring it back.
+    if (this.#pages.get(tab) !== view) return
     this.go(tab, url)
   }
 
@@ -268,15 +292,17 @@ export class Browsers {
 
   /** Runs what changes the size of a page after what changed it before, so that the last word counts. */
   #serially(tab: string, work: () => Promise<void>): Promise<void> {
+    if (!this.#pages.has(tab)) return Promise.resolve()
     const next = (this.#fitting.get(tab) ?? Promise.resolve()).then(work).catch(() => {})
     this.#fitting.set(tab, next)
     return next
   }
 
   /**
-   * A page that an agent uses gets a size while hidden when it has none of its own, and loses it when the panel shows it,
-   * which gives it the size of the panel. Done with the DevTools protocol: in Electron 45 a hidden page takes no size from
-   * its bounds (tried: still 0 wide), and one that takes a size this way draws while it is hidden.
+   * A page that an agent uses gets the size of a laptop while hidden, and loses it when the panel shows it, which gives it
+   * the size of the panel. Done with the DevTools protocol: in Electron 45 a hidden page takes no size from its bounds
+   * (tried: still 0 wide), and one that takes a size this way draws while it is hidden. A page that the panel hid a moment
+   * ago waits for the settling, unless an agent acts in it.
    */
   async #fitNow(tab: string): Promise<void> {
     const view = this.#pages.get(tab)
@@ -285,29 +311,35 @@ export class Browsers {
     // Before its first page has come, there is no renderer to take a size, and the command would wait for ever. The
     // first page calls this again.
     if (contents.getURL() === '') return
-    const size = hiddenSize({ driven: this.#driven.has(tab), visible: view.getVisible(), sized: this.#sized.has(tab) })
+    if (this.#settling.has(tab)) return
+    const size = hiddenSize({ driven: this.#driven.has(tab), visible: view.getVisible() })
     if ((size !== null) === this.#emulated.has(tab) && !this.#unsure.has(tab)) return
     const tools = await devtools(contents, this.#devtoolsMs)
-    if (!tools) return
+    // Closed meanwhile: what is kept for the task belongs to its next page, which is not this one.
+    if (!tools || this.#pages.get(tab) !== view) return
     if (size) this.#emulated.add(tab)
     else this.#emulated.delete(tab)
     const command = size
       ? tools.sendCommand('Emulation.setDeviceMetricsOverride', metrics(size))
       : tools.sendCommand('Emulation.clearDeviceMetricsOverride')
-    await this.#answered(tab, command)
+    await this.#answered(tab, view, command)
   }
 
   /**
    * Waits for the answer to a size, for a while. Without one, the size may still come, late, or never: the next fit asks
    * again, which changes nothing when it came.
    */
-  async #answered(tab: string, command: Promise<unknown>): Promise<void> {
+  async #answered(tab: string, view: WebContentsView, command: Promise<unknown>): Promise<void> {
+    let answered = true
     try {
       await withinTime(command, this.#devtoolsMs)
-      this.#unsure.delete(tab)
     } catch {
-      this.#unsure.add(tab)
+      answered = false
     }
+    // A page closed meanwhile keeps nothing.
+    if (this.#pages.get(tab) !== view) return
+    if (answered) this.#unsure.delete(tab)
+    else this.#unsure.add(tab)
   }
 
   /**
@@ -319,10 +351,16 @@ export class Browsers {
       const view = this.#pages.get(tab)
       if (!view || view.webContents.isDestroyed() || view.webContents.getURL() === '') return
       const tools = await devtools(view.webContents, this.#devtoolsMs)
-      if (!tools) return
-      const { width, height } = this.#sized.has(tab) ? view.getBounds() : UNSHOWN_SIZE
+      if (!tools || this.#pages.get(tab) !== view) return
+      // Shown, at the size of the panel; hidden, at that of a laptop, which the next fit keeps.
+      const own = view.getBounds()
+      const { width, height } = view.getVisible() && own.width > 0 && own.height > 0 ? own : UNSHOWN_SIZE
       this.#emulated.add(tab)
-      await this.#answered(tab, tools.sendCommand('Emulation.setDeviceMetricsOverride', metrics({ width, height })))
+      await this.#answered(
+        tab,
+        view,
+        tools.sendCommand('Emulation.setDeviceMetricsOverride', metrics({ width, height })),
+      )
     })
   }
 
@@ -361,8 +399,10 @@ export class Browsers {
     this.#pages.delete(tab)
     this.#problems.delete(tab)
     this.#logs.delete(tab)
-    for (const pages of [this.#driven, this.#sized, this.#emulated, this.#unsure, this.#blankFirst]) pages.delete(tab)
+    for (const pages of [this.#driven, this.#emulated, this.#unsure, this.#blankFirst]) pages.delete(tab)
     this.#fitting.delete(tab)
+    clearTimeout(this.#settling.get(tab))
+    this.#settling.delete(tab)
     if (!this.#window.isDestroyed()) this.#window.contentView.removeChildView(view)
     view.webContents.close()
   }
@@ -466,6 +506,8 @@ export class Browsers {
         ...{ shift: input.shift, alt: input.alt },
       }
       if (input.type !== 'keyDown') return
+      // A key of the app that is held acts once, like ⇧⌘B, which would open and close the panel while it repeats.
+      if (input.isAutoRepeat && isAppKey(press, mac)) return event.preventDefault()
       const action = pageKey(press, mac)
       if (action) {
         event.preventDefault()

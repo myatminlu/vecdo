@@ -50,6 +50,18 @@ export function shownToolOf(panel: PanelState, hasTasks: boolean): Tool {
 }
 
 /**
+ * The task whose browser the user sees in the panel now, `null` for none: the panel is open on Browser, and no page of
+ * the chat is in its place. What an agent does in another browser, or in this one while it is hidden, leaves a dot.
+ */
+export function watchedBrowserOf(
+  task: string | null,
+  panel: PanelState,
+  { pageShown, hasTasks }: { pageShown: boolean; hasTasks: boolean },
+): string | null {
+  return task !== null && panel.open && !pageShown && shownToolOf(panel, hasTasks) === 'browser' ? task : null
+}
+
+/**
  * The tabs of the panel of a task. When an agent used the browser of the task while the user did not see it, the tab
  * Browser is there with its dot, also when it was not open; it never becomes the tab shown by itself.
  */

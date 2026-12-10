@@ -27,9 +27,9 @@ import {
   PANEL_START,
   type PanelState,
   shortcutTool,
-  shownToolOf,
   showTool,
   toggleTool,
+  watchedBrowserOf,
 } from '../panel/tools.ts'
 import { Menu } from '../parts/Menu.tsx'
 import { accountColour, projectIcon } from '../parts/parts.tsx'
@@ -155,6 +155,8 @@ export function Shell({ client }: { client: EngineClient }) {
       if (!tool) return
       event.preventDefault()
       event.stopPropagation()
+      // A held key opens or closes the panel once, not on and off while it repeats.
+      if (event.repeat) return
       const { task: inFront, pages: all } = keysSee.current
       if (inFront && all.get(inFront)?.shown) {
         setPages((now) => changePages(now, inFront, (own) => showPage(own, null)))
@@ -201,13 +203,10 @@ export function Shell({ client }: { client: EngineClient }) {
   // The browser that the user sees in the panel now. What an agent does in a browser that the user does not see leaves a
   // quiet dot on the tab Browser of its panel, and the panel, the tab shown and the focus stay as the user left them, as
   // the owner decided on 2026-12-10: the agent works in the page while it is hidden.
-  const watchedBrowser =
-    shownTask !== null &&
-    panel.open &&
-    !pages.get(shownTask)?.shown &&
-    shownToolOf(panel, membersOf(shownTask, tasks, data.chats).length > 0) === 'browser'
-      ? shownTask
-      : null
+  const watchedBrowser = watchedBrowserOf(shownTask, panel, {
+    pageShown: shownTask !== null && Boolean(pages.get(shownTask)?.shown),
+    hasTasks: shownTask !== null && membersOf(shownTask, tasks, data.chats).length > 0,
+  })
   useEffect(() => state.browsed.watch(watchedBrowser), [state, watchedBrowser])
   const task = route.kind === 'task' ? tasks.find(({ workspace }) => workspace.id === route.workspaceId) : undefined
   /** Only for a task on the screen with its panel open; an archived task has none. */

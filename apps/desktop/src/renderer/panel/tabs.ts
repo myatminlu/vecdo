@@ -49,3 +49,12 @@ export function closePanelTabs(
   const arriving = list.some(({ name }) => name === pages.arriving) ? pages.arriving : null
   return { panel: { ...panel, tools: rest, shown: tool }, pages: { list, shown: page, arriving } }
 }
+
+/**
+ * What closing tabs together does to the browser of the task: its page goes, unless the agent of the task works and may
+ * be using it, and its dot goes either way, or the tab would come back at once with it.
+ */
+export function browserOnClose(keys: string[], working: boolean): { page: boolean; dot: boolean } {
+  const closes = keys.includes(toolKey('browser'))
+  return { page: closes && !working, dot: closes }
+}

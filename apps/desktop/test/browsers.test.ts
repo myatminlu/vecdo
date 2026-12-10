@@ -117,11 +117,14 @@ const window = {
 }
 const LAPTOP = { width: 1280, height: 800, deviceScaleFactor: 0, mobile: false }
 const PANEL = { x: 10, y: 10, width: 500, height: 400 }
+/** How long a hidden page keeps the size of the panel in these tests. */
+const SETTLE = 40
+const pause = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms))
 
 let browsers: InstanceType<typeof Browsers>
 beforeEach(() => {
   fake.View.made = []
-  browsers = new Browsers(window as never, { devtoolsMs: 30 })
+  browsers = new Browsers(window as never, { devtoolsMs: 30, settleMs: SETTLE })
 })
 
 /** The page of a task and what its DevTools protocol was sent, without the focus that every page gets first. */
@@ -152,12 +155,12 @@ test('the first page that an agent opens hidden gets the size of a laptop before
   expect(sizes()).toEqual([LAPTOP])
   expect(contents.entries).toEqual(['http://localhost:3000/cart'])
   expect(contents.navigationHistory.canGoBack()).toBe(false)
-  // Once the panel shows it, it takes the size of the panel, and keeps it while hidden.
+  // Once the panel shows it, it takes the size of the panel; hidden again, that of a laptop, at once when the agent acts.
   browsers.place('shop', PANEL)
   await browsers.drive('shop')
   browsers.place(null, null)
   await browsers.drive('shop')
-  expect(sizes()).toEqual([LAPTOP, 'own size'])
+  expect(sizes()).toEqual([LAPTOP, 'own size', LAPTOP])
 })
 
 test('a size that Chromium answers late still counts: the panel takes it away when it shows the page', async () => {
@@ -173,12 +176,15 @@ test('a size that Chromium answers late still counts: the panel takes it away wh
   browsers.place('busy', PANEL)
   await browsers.drive('busy')
   expect(sizes().at(-1)).toBe('own size')
-  // Answered now: nothing more goes out.
+  // Answered now: nothing more goes out while shown, and hidden again it gets the size of a laptop once.
+  contents.debugger.answer = async () => ({})
   const count = sizes().length
   await browsers.drive('busy')
+  expect(sizes().length).toBe(count)
   browsers.place(null, null)
   await browsers.drive('busy')
-  expect(sizes().length).toBe(count)
+  await browsers.drive('busy')
+  expect(sizes().slice(count)).toEqual([LAPTOP])
 })
 
 test('a size without an answer is asked again by the next fit, until it is answered', async () => {
@@ -200,33 +206,61 @@ test('a size without an answer is asked again by the next fit, until it is answe
   expect(sizes()).toHaveLength(failed + 1)
 })
 
-test('a panel that slides in and closes at once leaves a page the size it had', async () => {
+test('a panel that closes while it slides in leaves the page the size of a laptop, not that of a frame', async () => {
   await browsers.open('quick', 'http://localhost:3000/')
-  const { sizes } = pageOf('quick')
-  browsers.place('quick', PANEL)
+  const { view, sizes } = pageOf('quick')
+  // A frame of the panel 37 wide, then ⇧⌘B again at once: the size of the laptop never went.
+  browsers.place('quick', { ...PANEL, width: 37 })
   browsers.place(null, null)
+  expect(view.bounds.width).toBe(37)
+  await pause(SETTLE * 4)
+  expect(sizes()).toEqual([LAPTOP])
+  // Shown long enough at 37 to take that width: hidden, by itself it gets the size of a laptop again.
+  browsers.place('quick', { ...PANEL, width: 37 })
   await browsers.drive('quick')
+  expect(sizes().at(-1)).toBe('own size')
+  browsers.place(null, null)
+  await pause(SETTLE * 4)
+  expect(sizes()).toEqual([LAPTOP, 'own size', LAPTOP])
+})
+
+test('a page hidden only a moment, like under a menu, is not resized', async () => {
+  await browsers.open('menu', 'http://localhost:3000/')
+  const { sizes } = pageOf('menu')
+  browsers.place('menu', PANEL)
+  await browsers.drive('menu')
   expect(sizes()).toEqual([LAPTOP, 'own size'])
-  // The panel opens again from no width, and closes before it has any.
-  browsers.place('quick', { ...PANEL, width: 0 })
   browsers.place(null, null)
-  await browsers.drive('quick')
+  await pause(SETTLE / 4)
+  browsers.place('menu', PANEL)
+  await pause(SETTLE * 4)
+  await browsers.drive('menu')
   expect(sizes()).toEqual([LAPTOP, 'own size'])
 })
 
-test('a hidden page whose picture does not come draws again at its own size, which goes after the picture', async () => {
+const failing = async (): Promise<{ isEmpty(): boolean }> => {
+  throw new Error('Current display surface not available for capture')
+}
+
+test('a hidden page whose picture does not come draws again at the size of a laptop, which it keeps', async () => {
   await browsers.open('shot', 'http://localhost:3000/')
   const { contents, sizes } = pageOf('shot')
-  browsers.place('shot', PANEL)
-  browsers.place(null, null)
-  await browsers.drive('shot')
-  const failing = async () => {
-    throw new Error('Current display surface not available for capture')
-  }
   contents.pictures = [failing, failing, failing]
   const picture = await browsers.picture('shot', Date.now() + 5_000)
   expect(picture?.isEmpty()).toBe(false)
-  await browsers.drive('shot')
+  await pause(SETTLE)
+  expect(sizes()).toEqual([LAPTOP, LAPTOP])
+})
+
+test('a page in the panel whose picture does not come, like with the window closed, gets its own size back after it', async () => {
+  await browsers.open('window', 'http://localhost:3000/')
+  const { contents, sizes } = pageOf('window')
+  browsers.place('window', PANEL)
+  await pause(SETTLE)
+  contents.pictures = [failing, failing, failing]
+  expect((await browsers.picture('window', Date.now() + 5_000))?.isEmpty()).toBe(false)
+  // No action of the agent after it: the picture itself puts the size of the panel back.
+  await pause(SETTLE)
   expect(sizes()).toEqual([LAPTOP, 'own size', { ...LAPTOP, width: 500, height: 400 }, 'own size'])
 })
 
@@ -251,6 +285,32 @@ test('a page that stopped keeps the size it was asked for: the panel takes it aw
   expect(sizes().at(-1)).toBe('own size')
 })
 
+test('a hidden page that stopped is asked for its size again when it loads again', async () => {
+  await browsers.open('again', 'http://localhost:3000/')
+  const { contents, sizes } = pageOf('again')
+  contents.emit('render-process-gone', {}, { reason: 'crashed', exitCode: 1 })
+  // Reload, still hidden: the renderer that comes next is told its size, in case it did not keep it.
+  await contents.loadURL('http://localhost:3000/')
+  await browsers.drive('again')
+  expect(sizes()).toEqual([LAPTOP, LAPTOP])
+})
+
+test('a page whose DevTools never answer the focus do not hold its sizes up, and are tried again', async () => {
+  browsers.page('stuck')
+  const { contents } = pageOf('stuck')
+  contents.debugger.answer = (method) =>
+    method === 'Emulation.setFocusEmulationEnabled' ? new Promise(() => {}) : Promise.resolve({})
+  const started = Date.now()
+  await browsers.open('stuck', 'http://localhost:3000/')
+  await browsers.drive('stuck')
+  expect(Date.now() - started).toBeLessThan(2_000)
+  expect(contents.debugger.attached).toBe(false)
+  // Once it answers, the size goes out.
+  contents.debugger.answer = async () => ({})
+  await browsers.drive('stuck')
+  expect(contents.debugger.sent.filter(({ method }) => method === 'Emulation.setDeviceMetricsOverride')).toHaveLength(1)
+}, 5_000)
+
 test('a page that has one already but never had a size gets the size of a laptop before the address of the agent', async () => {
   // The last address of the user, which did not load, so the panel never showed it.
   browsers.go('restored', 'http://localhost:3000/')
@@ -269,4 +329,25 @@ test('a page that has one already but never had a size gets the size of a laptop
   await browsers.open('restored', 'http://localhost:3000/orders')
   expect(timeline).toEqual(['size', 'load http://localhost:3000/orders'])
   expect(sizes()).toEqual([LAPTOP])
+})
+
+test('a page closed while the agent opens it does not come back, and a later page of the user alone is left alone', async () => {
+  // The user closes the tab Browser while the empty first page loads.
+  browsers.page('gone')
+  const { contents } = pageOf('gone')
+  const load = contents.loadURL.bind(contents)
+  contents.loadURL = async (url: string) => {
+    await load(url)
+    if (url === 'about:blank') browsers.close('gone')
+  }
+  await browsers.open('gone', 'http://localhost:3000/')
+  expect(browsers.existing('gone')).toBeNull()
+  // An action of the agent after it changes nothing, and the next page, only the user's, gets no DevTools.
+  await browsers.drive('gone')
+  expect(browsers.existing('gone')).toBeNull()
+  browsers.go('gone', 'http://localhost:3000/')
+  browsers.place('gone', PANEL)
+  browsers.place(null, null)
+  await pause(SETTLE * 4)
+  expect(pageOf('gone').contents.debugger.attached).toBe(false)
 })

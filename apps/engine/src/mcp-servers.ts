@@ -1042,7 +1042,7 @@ const CHOSEN_IN_SETTINGS = ['userDataDir', 'browserUrl', 'u', 'wsEndpoint', 'w',
 export function chromeChosenInSettings(
   env: Record<string, string | undefined>,
   platform: NodeJS.Platform = process.platform,
-  home: string = env.HOME || homedir(),
+  home: string = platform === 'win32' ? homedir() : env.HOME || homedir(),
 ): boolean {
   if (env.CHROME_DEVTOOLS_MCP_NO_CONFIG_DISCOVERY) return false
   const global =
@@ -1052,19 +1052,23 @@ export function chromeChosenInSettings(
         ? join(env.XDG_CONFIG_HOME, 'cd4a', 'config.json')
         : join(home, '.config', 'cd4a', 'config.json')
   const places = [...(env.PLUGIN_DATA ? [join(env.PLUGIN_DATA, 'cd4a.config.json')] : []), global]
-  let file: string | undefined
-  try {
-    file = places.find((place) => statSync(place, { throwIfNoEntry: false })?.isFile())
-  } catch {
-    // A folder that cannot be looked into, like a ~/.config of sudo: chrome-devtools-mcp finds no file there either.
-    return false
+  // Each place on its own, like chrome-devtools-mcp: one that cannot be looked into, like a ~/.config of sudo, is no file
+  // there, and the next place still counts.
+  const isFile = (place: string) => {
+    try {
+      return statSync(place, { throwIfNoEntry: false })?.isFile() === true
+    } catch {
+      return false
+    }
   }
+  const file = places.find(isFile)
   if (!file) return false
   try {
     const settings: unknown = JSON.parse(readFileSync(file, 'utf8').replace(/^\uFEFF/, ''))
     if (typeof settings !== 'object' || settings === null) return true
     const chosen = settings as Record<string, unknown>
-    const given = (value: unknown) => value !== undefined && value !== null && value !== false && value !== ''
+    // As chrome-devtools-mcp counts it: every value but none and false, also "" and null.
+    const given = (value: unknown) => value !== undefined && value !== false
     return 'isolated' in chosen || CHOSEN_IN_SETTINGS.some((key) => given(chosen[key]))
   } catch {
     // A file that it cannot read stops it anyway, with its own words; nothing is added to that.

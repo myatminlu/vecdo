@@ -466,7 +466,10 @@ test('every agent understands by itself when the user wants to see it first, and
   expect(input.instructions).toContain('never as a gallery or a page that they have to open in another browser')
   // What it made opens in Vecdo, not with open in another app, also in a chat that did so before.
   expect(input.instructions).toContain('# Show it in Vecdo')
-  expect(input.instructions).toContain('Do not run open, xdg-open, start or explorer to show the user something')
+  expect(input.instructions).toContain(
+    'Do not run open, xdg-open, start, explorer, Invoke-Item or Start-Process to show the user something',
+  )
+  expect(input.instructions).toContain('a server of yours that does not run are no such failure')
   expect(input.instructions).toContain('This counts also when earlier answers in this chat did it another way')
   expect(input.instructions).toContain(
     'In your answers and in what you show the user, never write a password, a code or a key',

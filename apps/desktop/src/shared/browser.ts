@@ -170,16 +170,16 @@ export function overlaps(a: Bounds, b: Bounds): boolean {
 }
 
 /**
- * The size of a page that an agent uses while the panel has never shown it, like the screen of a laptop. Such a page has
- * no size of its own in Electron: it is 0 wide and 0 high, so an agent would read and click a page without room, and
- * every picture of it would be empty. Once the panel shows the page, it takes the size of the panel, and keeps it while
- * it is hidden.
+ * The size of a page that an agent uses while the panel does not show it, like the screen of a laptop. A page that the
+ * panel never showed has no size of its own in Electron, 0 by 0, so an agent would read and click a page without room
+ * and every picture of it would be empty; one that it showed keeps the size of the panel, which most apps draw like a
+ * phone or a tablet. While the user looks at it in the panel, it has the size of the panel, as decided on 2026-12-10.
  */
 export const UNSHOWN_SIZE = { width: 1280, height: 800 } as const
 
-/** What a page needs while it is hidden: the size that Vecdo gives it, or `null` for its own. */
-export function hiddenSize(page: { driven: boolean; visible: boolean; sized: boolean }): typeof UNSHOWN_SIZE | null {
-  return page.driven && !page.visible && !page.sized ? UNSHOWN_SIZE : null
+/** What a page needs now: the size that Vecdo gives it, or `null` for its own, the size of the panel that shows it. */
+export function hiddenSize(page: { driven: boolean; visible: boolean }): typeof UNSHOWN_SIZE | null {
+  return page.driven && !page.visible ? UNSHOWN_SIZE : null
 }
 
 /**

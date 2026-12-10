@@ -16,6 +16,8 @@ import { join } from 'node:path'
 import { app, BrowserWindow, nativeImage, screen } from 'electron'
 
 const hidden = process.argv.includes('--hidden')
+// No keychain of this computer: Chromium would ask it for the key of its cookies, and macOS could show a dialog.
+app.commandLine.appendSwitch('use-mock-keychain')
 const data = mkdtempSync(join(tmpdir(), 'vecdo-browser-test-'))
 app.setPath('userData', data)
 
@@ -24,8 +26,9 @@ const PAGE = (colour, name) => `<!doctype html><html><head><title>${name}</title
   #box { position: absolute; left: 10px; top: 10px; width: 120px; height: 80px; background: ${colour} }
   button { position: absolute; left: 10px; top: 120px }
 </style></head><body><div id="box"></div>
-<button onclick="this.textContent = 'Counted ' + (++window.count)">Count</button>
-<script>window.count = 0; window.first = innerWidth + 'x' + innerHeight</script></body></html>`
+<button onclick="this.textContent = 'Counted ' + (++window.count); document.getElementById('box').style.background = 'rgb(0,0,230)'">Count</button>
+<script>window.count = 0; window.first = innerWidth + 'x' + innerHeight; window.resizes = 0
+addEventListener('resize', () => window.resizes++)</script></body></html>`
 
 /** Like a big first script of a dev server: the page is busy for some seconds while it loads. */
 const BUSY = '<script>{ const until = Date.now() + 3000; while (Date.now() < until) {} }</script>'
@@ -50,12 +53,14 @@ function colours(reply) {
   const bitmap = picture.toBitmap()
   let red = 0
   let green = 0
+  let blue = 0
   for (let at = 0; at < bitmap.length; at += 4) {
-    const [blue, g, r] = [bitmap[at], bitmap[at + 1], bitmap[at + 2]]
-    if (r > 180 && g < 60 && blue < 60) red++
-    if (g > 150 && r < 60 && blue < 60) green++
+    const [b, g, r] = [bitmap[at], bitmap[at + 1], bitmap[at + 2]]
+    if (r > 180 && g < 60 && b < 60) red++
+    if (g > 150 && r < 60 && b < 60) green++
+    if (b > 180 && r < 60 && g < 60) blue++
   }
-  return { ...picture.getSize(), red, green }
+  return { ...picture.getSize(), red, green, blue }
 }
 
 async function run() {
@@ -92,20 +97,36 @@ async function run() {
   const button = /button "Count" \[(e\d+)\]/.exec(opened.ok ? opened.text : '')?.[1]
   const clicked = button ? await agent('shop', { action: 'click', ref: button }) : { ok: false, error: 'no button' }
   check('it clicks a button in it', clicked.ok && clicked.text.includes('Counted 1'), clicked.ok ? '' : clicked.error)
+  // The click turned the box blue: the picture shows what it did, not the page before it.
   let shot = colours(await agent('shop', { action: 'screenshot' }))
-  check('its picture is the page', shot?.red > 0 && shot.width === 1280, JSON.stringify(shot))
+  check(
+    'its picture shows what the click did',
+    shot?.blue > 0 && shot.red === 0 && shot.width === 1280,
+    JSON.stringify(shot),
+  )
 
-  // The user opens the Browser tab: the page takes the size of the panel, and keeps it when the panel hides it.
+  // The user opens the Browser tab: the page takes the size of the panel while they look at it.
   browsers.place('shop', PANEL)
   await wait(400)
   check('shown in the panel, it has the size of the panel', (await width('shop')) === '500x400', await width('shop'))
   shot = colours(await agent('shop', { action: 'screenshot' }))
-  check('its picture while shown', shot?.red > 0, JSON.stringify(shot))
+  check('its picture while shown', shot?.blue > 0, JSON.stringify(shot))
+  // A menu over the page hides it for a moment: no resize, the page stays as the user sees it.
+  const resizes = async () => (await agent('shop', { action: 'run', script: 'window.resizes' })).text
+  const before = await resizes()
   browsers.place(null, null)
   await wait(300)
-  check('hidden again, it keeps that size', (await width('shop')) === '500x400', await width('shop'))
+  browsers.place('shop', PANEL)
+  await wait(300)
+  check('hidden only a moment, it is not resized', (await resizes()) === before, `${before} → ${await resizes()}`)
+  // Hidden for good, it has the size of a laptop again, also at once when the agent acts in it.
+  browsers.place(null, null)
+  await wait(2_000)
+  // Read in the page itself, not as the agent, whose action would give the size at once.
+  const own = await browsers.existing('shop').executeJavaScript("innerWidth + 'x' + innerHeight")
+  check('hidden again, it has the size of a laptop again by itself', own === '1280x800', own)
   shot = colours(await agent('shop', { action: 'screenshot' }))
-  check('its picture while hidden', shot?.red > 0, JSON.stringify(shot))
+  check('its picture while hidden', shot?.blue > 0 && shot.width === 1280, JSON.stringify(shot))
   await agent('shop', { action: 'open', url: `${base}/green` })
   shot = colours(await agent('shop', { action: 'screenshot' }))
   check(
