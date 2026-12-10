@@ -56,7 +56,8 @@ export function copyAsAgent(
       return true
     }
     const [program = '', ...args] = guarded
-    execFileSync(program, args, { stdio: 'ignore', timeout: COPY_MS })
+    // On Windows without a window of its own, which the helper of the guard would open for a moment.
+    execFileSync(program, args, { stdio: 'ignore', timeout: COPY_MS, windowsHide: true })
     return true
   } catch {
     return false

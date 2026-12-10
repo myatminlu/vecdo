@@ -8,6 +8,8 @@ on:
     paths:
       - apps/engine/native/windows/**
       - apps/engine/src/guard.ts
+      - apps/engine/src/as-agent.ts
+      - apps/engine/src/attachments.ts
       - apps/engine/src/windows-helper.ts
       - apps/engine/test/windows-helper.test.ts
       - .github/workflows/windows-guard.yml
