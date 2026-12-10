@@ -1,6 +1,6 @@
 import { execFile } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
-import { existsSync, mkdirSync, readdirSync, realpathSync, statSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, statSync, writeFileSync } from 'node:fs'
 import { homedir, tmpdir } from 'node:os'
 import { dirname, join, sep } from 'node:path'
 import { isInside, realPath } from './platform.ts'
@@ -66,9 +66,98 @@ const AUTORUN = [
 const SYSTEM_AUTORUN = ['/private/var/at']
 
 /**
+ * Where container engines listen, in the home folder: Docker Desktop with its contexts and raw sockets, OrbStack, colima
+ * and the Lima under it and under Rancher Desktop, Rancher Desktop, and the machines of Podman. A container that one of
+ * them starts can mount any folder of the computer and change or delete its files, so nothing in the guard may talk to
+ * them: every socket in these folders is closed.
+ */
+const CONTAINER_SOCKETS = [
+  '.docker',
+  'Library/Containers/com.docker.docker',
+  '.orbstack',
+  '.colima',
+  '.config/colima',
+  '.lima',
+  '.rd',
+  'Library/Application Support/rancher-desktop',
+  '.local/share/containers',
+  '.config/containers',
+]
+
+/** The same outside the home folder, like the usual link to the socket of Docker, and those of Linux. */
+const SYSTEM_CONTAINER_SOCKETS = [
+  '/var/run/docker.sock',
+  '/var/run/docker',
+  '/var/run/podman',
+  '/var/run/containerd',
+  '/run/docker.sock',
+  '/run/podman',
+  '/run/containerd',
+]
+
+/** The API of Docker over TCP on this computer, without and with TLS. */
+const CONTAINER_PORTS = [2375, 2376]
+
+/**
+ * Where the container engines of this computer listen: the usual places, the sockets of Podman machines in the temporary
+ * folder, and what DOCKER_HOST, CONTAINER_HOST and the contexts of Docker name, with a socket or a port on this computer.
+ */
+export function containerEngines(
+  home = homedir(),
+  env: Record<string, string | undefined> = process.env,
+): { sockets: string[]; ports: number[] } {
+  const config = env.DOCKER_CONFIG || join(home, '.docker')
+  const sockets = [
+    ...CONTAINER_SOCKETS.map((path) => join(home, path)),
+    config,
+    ...SYSTEM_CONTAINER_SOCKETS,
+    join(tmpdir(), 'podman'),
+  ]
+  const ports = [...CONTAINER_PORTS]
+  for (const host of [env.DOCKER_HOST, env.CONTAINER_HOST, ...contextHosts(config)]) {
+    if (host?.startsWith('unix://')) sockets.push(host.slice('unix://'.length))
+    const tcp = host && /^tcp:\/\/(?:localhost|127\.0\.0\.1|\[::1\]|0\.0\.0\.0):(\d+)/.exec(host)
+    if (tcp?.[1]) ports.push(Number(tcp[1]))
+  }
+  return { sockets: [...new Set(sockets)], ports: [...new Set(ports)] }
+}
+
+/** The addresses of the contexts of Docker, like unix:///Users/me/.orbstack/run/docker.sock. */
+function contextHosts(config: string): string[] {
+  const meta = join(config, 'contexts', 'meta')
+  try {
+    return readdirSync(meta).flatMap((context) => {
+      try {
+        const host = JSON.parse(readFileSync(join(meta, context, 'meta.json'), 'utf8'))?.Endpoints?.docker?.Host
+        return typeof host === 'string' ? [host] : []
+      } catch {
+        return []
+      }
+    })
+  } catch {
+    return [] // no contexts
+  }
+}
+
+/**
+ * The rule of a profile that closes the container engines of `containerEngines`: their sockets, by the path as it is
+ * named and as the system finds it, also through a link, and their ports on this computer.
+ */
+function closedEngines(): string {
+  const { sockets, ports } = containerEngines()
+  const paths = [...new Set(sockets.flatMap((path) => [path, real(path)]))]
+  const remote = [
+    ...paths.map((path) => `(remote unix-socket (subpath ${JSON.stringify(path)}))`),
+    ...ports.map((port) => `(remote tcp "localhost:${port}")`),
+  ]
+  return `(deny network-outbound ${remote.join(' ')})`
+}
+
+/**
  * macOS: new files may be created anywhere, but existing files outside the list cannot be changed, replaced or
- * deleted. The settings and hooks of git and the places that start programs stay closed, also in the open folders. The
- * system enforces it for every process the command starts.
+ * deleted. The settings and hooks of git and the places that start programs stay closed, also in the open folders, and
+ * so do the container engines, through which a container could change every file. The system enforces it for every
+ * process the command starts.
  */
 export const macGuard: Guard = (command, writable, more = []) => {
   const home = homedir()
@@ -87,6 +176,8 @@ export const macGuard: Guard = (command, writable, more = []) => {
     `(allow file-write-data file-write-unlink ${open.map(real).map(filter).join(' ')})`,
     // Last, so that it wins in the open folders too.
     `(deny file-write-data file-write-unlink file-write-create file-write-mode ${closed.map(real).map(filter).join(' ')})`,
+    // Docker and the like: only the engine starts a container, for the CI of a project, with no folder of this computer.
+    closedEngines(),
   ].join('\n')
   return ['/usr/bin/sandbox-exec', '-p', profile, ...command]
 }
