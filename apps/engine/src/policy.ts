@@ -63,15 +63,24 @@ export function concernsOf(
   computer = false,
   dialect: Dialect = 'sh',
 ): Concern[] {
+  const folders = typeof workspace === 'string' ? [workspace] : workspace
+  return concernsAt(command, { workspace: folders, folder: folder ?? folders[0] ?? '', computer, dialect }, depth)
+}
+
+/**
+ * The concerns of a line that runs at `place`, which keeps for what it calls where that runs, like in a container or
+ * with the variables of a service elsewhere.
+ */
+function concernsAt(command: string, place: Place, depth: number): Concern[] {
   if (depth > MAX_DEPTH) return []
+  const { dialect } = place
   const calls = callsIn(command, dialect)
   const found: Concern[] = []
-  const folders = typeof workspace === 'string' ? [workspace] : workspace
-  let at: Place = { workspace: folders, folder: folder ?? folders[0] ?? '', computer, dialect }
+  let at = place
   const clients: { call: Call; at: Place }[] = []
   for (const call of calls) {
     found.push(...concernsOfCall(call, at, depth, dialect))
-    if (call.words.some((word) => DATABASE_CLIENTS.has(programOf(word)))) clients.push({ call, at })
+    if (call.words.some(isClient)) clients.push({ call, at })
     const [program = '', ...rest] = call.words
     // Options of cd: -P of sh, /d of cmd, -Path of PowerShell.
     const target = rest.find((word) => !(dialect === 'sh' ? /^-/ : /^[-/]/).test(word))
@@ -90,8 +99,12 @@ export function concernsOf(
 function databaseConcerns(command: string, clients: { call: Call; at: Place }[]): Concern[] {
   if (clients.length === 0) return []
   const placed = clients.map(({ call, at }) => {
-    const index = call.words.findIndex((word) => DATABASE_CLIENTS.has(programOf(word)))
-    return { call, at, where: clientWhere(call.words, index, assignments(call.words)) }
+    const index = call.words.findIndex(isClient)
+    // What runs it with variables of its own, like dotenv -e .env.production, or of a service elsewhere, like railway.
+    const around = runnersIn(call.words.slice(0, index), at.folder)
+    const env = { ...at.env, ...around.env, ...assignments(call.words) }
+    const where: Where = at.remote || around.remote ? 'elsewhere' : clientWhere(call.words, index, env)
+    return { call, at, where }
   })
   const away = placed.filter(({ where }) => where !== 'here')
   // What the clients that are not here read from files, like psql -f migrate.sql or mysql shop < dump.sql.
@@ -142,6 +155,10 @@ interface Place {
   dialect: Dialect
   /** The variables that the call sets for itself, like DATABASE_URL=… in front of it. */
   env?: Record<string, string>
+  /** It runs with the variables of a service elsewhere, like railway run: every database it reaches is elsewhere. */
+  remote?: boolean
+  /** It runs in a container of this computer, like docker compose run, where other containers count as here. */
+  container?: boolean
 }
 
 /** What changes the folder of the next commands: cd of sh and cmd, and Set-Location of PowerShell. */
@@ -166,6 +183,7 @@ const WRAPPERS = new Set([
   'caffeinate',
   'npx',
   'bunx',
+  'cross-env',
 ])
 const RUNNERS = new Set([
   'npm exec',
@@ -179,6 +197,177 @@ const RUNNERS = new Set([
   'poetry run',
 ])
 const SHELLS = new Set(['sh', 'bash', 'zsh', 'dash', 'fish'])
+
+/** Whether a word runs a client of a database, also psql of Heroku, which talks to its database there. */
+const isClient = (word: string) => DATABASE_CLIENTS.has(programOf(word)) || word === 'pg:psql'
+
+/**
+ * The arguments from the subcommand on, without the options in front of it, like -n production in kubectl -n production
+ * delete deployment api. `values`: the options whose value is the next word.
+ */
+function afterOptions(args: readonly string[], values: ReadonlySet<string> = new Set()): string[] {
+  let i = 0
+  while (i < args.length) {
+    const arg = args[i] ?? ''
+    if (arg === '--' || !arg.startsWith('-') || arg === '-') break
+    i += !arg.includes('=') && values.has(arg) ? 2 : 1
+  }
+  return args.slice(i)
+}
+
+/** Programs that run a command with the variables of a service elsewhere, like its database of production. */
+const REMOTE_RUNNERS: Record<string, ReadonlySet<string>> = {
+  railway: new Set(['-s', '--service', '-e', '--environment', '-p', '--project']),
+  doppler: new Set(['-p', '--project', '-c', '--config', '--token', '--scope', '--mount', '--mount-format']),
+  infisical: new Set(['--env', '--path', '--projectId', '--token', '--tags', '--domain']),
+}
+/** Names of environments of production, like in env-cmd -e production. */
+const LIVE = /^(prod|production|live|staging|stage)$/i
+
+/**
+ * A program in front of a command that runs it with variables of its own: of files, like dotenv -e .env.production --,
+ * or of a service elsewhere, like railway run, whose databases are all elsewhere. `null` for any other program.
+ */
+function environmentRunner(
+  words: readonly string[],
+  folder: string,
+): { rest: string[]; env: Record<string, string>; remote: boolean } | null {
+  const [first = '', second = ''] = words
+  const program = programOf(first)
+  const after = (rest: string[]) => (rest[0] === '--' ? rest.slice(1) : rest)
+  const remote = REMOTE_RUNNERS[program]
+  if (remote && second === 'run') {
+    const options = words.slice(2)
+    // A command given as one text, like doppler run --command "npm run reset".
+    const index = options.findIndex((word) => word === '--command' || word.startsWith('--command='))
+    const given = index < 0 ? null : options[index]?.split('=').slice(1).join('=') || options[index + 1]
+    if (given) return { rest: ['sh', '-c', given], env: {}, remote: true }
+    return { rest: after(afterOptions(options, remote)), env: {}, remote: true }
+  }
+  if (program !== 'dotenv' && program !== 'dotenvx' && program !== 'env-cmd') return null
+  // dotenv [-e file]… [-v NAME=value]… [-c [environment]] [--] command, dotenvx run [-f file]… [--] command, and env-cmd
+  // [-f file] [-e environments] command. Without a file, .env.
+  const files: string[] = []
+  const env: Record<string, string> = {}
+  let live = false
+  let i = program === 'dotenvx' ? (second === 'run' ? 2 : words.length) : 1
+  for (; i < words.length; i++) {
+    const word = words[i] ?? ''
+    if (word === '--' || !word.startsWith('-')) break
+    const [option = '', inline] = word.split(/=(.*)/s)
+    const value = () => inline ?? words[++i] ?? ''
+    if (['-e', '--env-file'].includes(option) && program !== 'env-cmd') files.push(value())
+    else if (['-f', '--file'].includes(option)) files.push(value())
+    else if (option === '-e' || option === '--environments')
+      live ||= value()
+        .split(',')
+        .some((name) => LIVE.test(name))
+    else if (['-v', '--env'].includes(option)) {
+      const [name = '', set = ''] = value().split(/=(.*)/s)
+      env[name] = set
+    } else if (option === '-c') {
+      // Cascading: .env.<environment>.local, .env.<environment>, .env.local and .env.
+      const next = inline ?? (words[i + 1] && !words[i + 1]?.startsWith('-') ? words[++i] : undefined)
+      if (next) files.push(`.env.${next}.local`, `.env.${next}`)
+      files.push('.env.local')
+      live ||= next !== undefined && LIVE.test(next)
+    } else if (['-p', '--print', '-r', '--rc-file'].includes(option)) value()
+  }
+  if (i >= words.length && program === 'dotenvx') return null
+  for (const file of files.length > 0 ? files : ['.env']) {
+    for (const [name, value] of Object.entries(variablesIn(file, folder))) env[name] ??= value
+  }
+  return { rest: after(words.slice(i)), env: live ? { ...env, NODE_ENV: 'production' } : env, remote: false }
+}
+
+/** The variables of a file like .env: NAME=value, also with export in front and in quotes. */
+function variablesIn(file: string, folder: string): Record<string, string> {
+  const env: Record<string, string> = {}
+  for (const line of (read(file, folder) ?? '').split(/\r?\n/)) {
+    const found = /^\s*(?:export\s+)?([\w.-]+)\s*=\s*(.*?)\s*$/.exec(line)
+    if (!found) continue
+    const [, name = '', value = ''] = found
+    const quoted = /^(['"])(.*)\1$/.exec(value)
+    env[name] = quoted ? (quoted[2] ?? '') : value.replace(/\s+#.*$/, '')
+  }
+  return env
+}
+
+/** What runs a database client in the words in front of it, with the variables it gets and whether it is elsewhere. */
+function runnersIn(words: readonly string[], folder: string): { env: Record<string, string>; remote: boolean } {
+  const env: Record<string, string> = {}
+  let remote = false
+  for (let i = 0; i < words.length; i++) {
+    const runner = environmentRunner(words.slice(i), folder)
+    if (!runner) continue
+    for (const [name, value] of Object.entries(runner.env)) env[name] ??= value
+    remote ||= runner.remote
+  }
+  return { env, remote }
+}
+
+/** The global options of programs whose value is the next word, which can stand before their subcommand. */
+const GLOBAL_VALUES = {
+  docker: new Set(['-H', '--host', '-c', '--context', '--config', '-l', '--log-level', '--tlscacert', '--tlscert']),
+  kubectl: new Set([
+    ...['-n', '--namespace', '--context', '--cluster', '--kubeconfig', '-s', '--server', '--user', '--token', '--as'],
+    ...['--as-group', '--as-uid', '--request-timeout', '--certificate-authority', '--client-certificate'],
+    ...['--client-key', '--tls-server-name', '--cache-dir', '-v', '--v', '--vmodule', '--profile', '--username'],
+    ...['--password', '--log-file', '--log-dir', '--profile-output'],
+  ]),
+  helm: new Set([
+    ...['-n', '--namespace', '--kube-context', '--kubeconfig', '--kube-apiserver', '--kube-as-user'],
+    ...['--kube-as-group', '--kube-token', '--kube-ca-file', '--kube-tls-server-name', '--registry-config'],
+    ...['--repository-cache', '--repository-config', '--burst-limit', '--qps'],
+  ]),
+  pulumi: new Set(['-C', '--cwd', '-s', '--stack', '--color', '--tracing', '--profiling', '-v', '--verbose']),
+} as const
+/** Options of docker compose before its subcommand whose value is the next word. */
+const COMPOSE_VALUES = new Set([
+  ...['-f', '--file', '-p', '--project-name', '--profile', '--env-file', '--project-directory', '--ansi', '--progress'],
+  '--parallel',
+])
+/** Options of docker run and exec, and of compose run and exec, whose value is the next word. */
+const RUN_VALUES = new Set([
+  ...['-e', '--env', '--env-file', '-w', '--workdir', '-u', '--user', '--name', '-v', '--volume', '-p', '--publish'],
+  ...['--network', '--net', '--entrypoint', '-l', '--label', '--label-file', '--platform', '--mount', '--cpus', '-m'],
+  ...['--memory', '--add-host', '--hostname', '-h', '--gpus', '--pull', '--restart', '--ulimit', '--log-driver'],
+  ...['--log-opt', '--device', '--cap-add', '--cap-drop', '--security-opt', '--tmpfs', '--shm-size', '--ipc', '--pid'],
+  ...['--dns', '--expose', '--link', '--volumes-from', '--detach-keys', '--index', '--cidfile', '--stop-signal'],
+  ...['--stop-timeout', '--runtime', '--userns', '--uts', '--group-add', '--ip', '--ip6', '--network-alias', '-a'],
+  ...['--attach', '--sysctl', '--domainname', '--mac-address', '--cgroup-parent', '--memory-swap', '--cpu-shares'],
+])
+const CONTAINER_PROGRAMS = new Set(['docker', 'podman', 'nerdctl', 'docker-compose'])
+
+/**
+ * What a program runs somewhere else, with the place where it runs: in a container, like docker compose run api npx
+ * prisma migrate reset, on this computer unless its engine is another one, or on a server of Heroku.
+ */
+function innerCommand(program: string, args: readonly string[], at: Place): { words: string[]; at: Place } | null {
+  if (program === 'heroku' && args[0] === 'run') {
+    const words = afterOptions(args.slice(1), new Set(['-a', '--app', '-r', '--remote', '-s', '--size', '-e', '--env']))
+    return words.length > 0 ? { words: words[0] === '--' ? words.slice(1) : words, at: { ...at, remote: true } } : null
+  }
+  if (!CONTAINER_PROGRAMS.has(program)) return null
+  let rest = afterOptions(args, GLOBAL_VALUES.docker)
+  if (program === 'docker-compose') rest = ['compose', ...rest]
+  if (rest[0] === 'compose') rest = afterOptions(rest.slice(1), COMPOSE_VALUES)
+  else if (rest[0] === 'container') rest = rest.slice(1)
+  if (rest[0] !== 'run' && rest[0] !== 'exec') return null
+  // The container, its image or the service of compose, then what runs in it.
+  const words = afterOptions(rest.slice(1), RUN_VALUES).slice(1)
+  if (words.length === 0) return null
+  return { words, at: engineElsewhere(args, at) ? { ...at, remote: true } : { ...at, container: true } }
+}
+
+/**
+ * Whether a container engine is the one of another computer, by its own options in front of its subcommand, like docker
+ * -H ssh://server or a context of it, or by DOCKER_HOST. Not by the options of what runs in it, like sh -c.
+ */
+function engineElsewhere(args: readonly string[], at: Place): boolean {
+  const own = args.slice(0, args.length - afterOptions(args, GLOBAL_VALUES.docker).length).join(' ')
+  return /(^|\s)(-H|--host|-c|--context)(\s|=|$)/.test(own) || /^(tcp|ssh):/.test(at.env?.DOCKER_HOST ?? '')
+}
 const DESTROYS_DATA =
   /\b(drop\s+(table|database|schema|view|column|type|role|user)\b|truncate\s+["\w]|delete\s+from\b|flushall|flushdb|dropDatabase|deleteMany)|\.drop\(/i
 /** What changes a database without deleting from it: writing rows, its tables and its users. */
@@ -187,41 +376,62 @@ const CHANGES_DATA =
 
 function concernsOfCall({ words, stdin }: Call, at: Place, depth: number, dialect: Dialect): Concern[] {
   let rest = words
+  // The variables that the program gets: of files, like of dotenv -e .env.production, and set in front of it, which win.
+  const files: Record<string, string> = {}
+  const set: Record<string, string> = {}
+  const take = (word: string) => {
+    const assignment = /^(\w+)=(.*)$/s.exec(word)
+    if (assignment) set[assignment[1] ?? ''] = assignment[2] ?? ''
+  }
+  let remote = at.remote === true
   // What stands in front of the program that really runs.
   for (;;) {
     const [first = '', second = ''] = rest
-    if (SHELL_WORDS.has(first) || /^\w+=/.test(first)) rest = rest.slice(1)
-    else if (WRAPPERS.has(programOf(first))) {
+    const runner = environmentRunner(rest, at.folder)
+    if (SHELL_WORDS.has(first) || /^\w+=/.test(first)) {
+      take(first)
       rest = rest.slice(1)
-      while (/^(-.*|\w+=.*|\d+[smh]?)$/.test(rest[0] ?? '')) rest = rest.slice(1)
+    } else if (WRAPPERS.has(programOf(first))) {
+      rest = rest.slice(1)
+      while (/^(-.*|\w+=.*|\d+[smh]?)$/.test(rest[0] ?? '')) {
+        take(rest[0] ?? '')
+        rest = rest.slice(1)
+      }
     } else if (RUNNERS.has(`${first} ${second}`)) {
       rest = rest.slice(2)
       while (rest[0]?.startsWith('-')) rest = rest.slice(1)
+    } else if (runner) {
+      // Like dotenv, which does not change a variable that is set already.
+      for (const [name, value] of Object.entries(runner.env)) if (!(name in set)) files[name] ??= value
+      remote ||= runner.remote
+      rest = runner.rest
     } else break
   }
+  const own = { ...files, ...set }
+  if (remote && !at.remote) at = { ...at, remote: true }
   const [path = '', ...args] = rest
   // PowerShell and cmd do not tell capitals from small letters in the names of programs.
   const program = dialect === 'sh' ? programOf(path) : programOf(path).toLowerCase()
 
   if (program === 'powershell' || program === 'pwsh') {
     const inner = powerShellScript(args) ?? (stdin || null)
-    return inner ? concernsOf(inner, at.workspace, at.folder, depth + 1, at.computer, 'powershell') : []
+    return inner ? concernsAt(inner, { ...at, dialect: 'powershell' }, depth + 1) : []
   }
   if (program === 'cmd') {
     const option = args.findIndex((arg) => /^\/[ck]$/i.test(arg))
     const inner = option >= 0 ? args.slice(option + 1).join(' ') : stdin
-    return inner ? concernsOf(inner, at.workspace, at.folder, depth + 1, at.computer, 'cmd') : []
+    return inner ? concernsAt(inner, { ...at, dialect: 'cmd' }, depth + 1) : []
   }
   if (program === 'invoke-expression' || program === 'iex') {
-    return concernsOf(args.join(' '), at.workspace, at.folder, depth + 1, at.computer, 'powershell')
+    return concernsAt(args.join(' '), { ...at, dialect: 'powershell' }, depth + 1)
   }
   // A script of the project, named with its folder, like .\deploy.ps1: what it runs counts. Not npm.cmd of PATH.
   const isScript = /^(\.{0,2}[\\/]|[a-z]:[\\/])/i.test(path)
   if (isScript && /\.ps1$/i.test(path)) {
-    return concernsOf(read(path, at.folder) ?? '', at.workspace, at.folder, depth + 1, at.computer, 'powershell')
+    return concernsAt(read(path, at.folder) ?? '', { ...at, dialect: 'powershell' }, depth + 1)
   }
   if (isScript && /\.(cmd|bat)$/i.test(path)) {
-    return concernsOf(read(path, at.folder) ?? '', at.workspace, at.folder, depth + 1, at.computer, 'cmd')
+    return concernsAt(read(path, at.folder) ?? '', { ...at, dialect: 'cmd' }, depth + 1)
   }
 
   if (SHELLS.has(program)) {
@@ -234,17 +444,23 @@ function concernsOfCall({ words, stdin }: Call, at: Place, depth: number, dialec
             args.find((arg) => !arg.startsWith('-')),
             at.folder,
           )
-    return inner ? concernsOf(inner, at.workspace, at.folder, depth + 1, at.computer) : []
+    return inner ? concernsAt(inner, { ...at, dialect: 'sh', env: own }, depth + 1) : []
   }
-  if (program === 'eval') return concernsOf(args.join(' '), at.workspace, at.folder, depth + 1, at.computer)
+  if (program === 'eval') return concernsAt(args.join(' '), { ...at, dialect: 'sh', env: own }, depth + 1)
   if (/^\.{0,2}\//.test(path) && /\.(ba|z)?sh$/.test(path)) {
-    return concernsOf(read(path, at.folder) ?? '', at.workspace, at.folder, depth + 1, at.computer)
+    return concernsAt(read(path, at.folder) ?? '', { ...at, dialect: 'sh', env: own }, depth + 1)
   }
-  if (['npm', 'pnpm', 'yarn', 'bun'].includes(program)) return concernsOfPackage(program, args, at, depth)
+  if (['npm', 'pnpm', 'yarn', 'bun'].includes(program)) {
+    return concernsOfPackage(program, args, { ...at, env: { ...at.env, ...own } }, depth)
+  }
 
-  const here = { ...at, env: assignments(words) }
+  const here = { ...at, env: { ...at.env, ...own } }
   const concern = RULES[program]?.(args, here) ?? (at.computer ? (COMPUTER_RULES[program]?.(args, here) ?? null) : null)
-  return concern ? [{ ...concern, rule: concern.rule ?? [program, ...args].join(' ') }] : []
+  const found: Concern[] = concern ? [{ ...concern, rule: concern.rule ?? [program, ...args].join(' ') }] : []
+  // What runs in a container, on this computer or on the one of its engine, or on a server of Heroku, counts too.
+  const inner = innerCommand(program, args, here)
+  if (inner) found.push(...concernsOfCall({ words: inner.words, stdin }, inner.at, depth + 1, 'sh'))
+  return found
 }
 
 /** `npm run something`, where what counts is the command behind it. */
@@ -269,7 +485,14 @@ function concernsOfPackage(program: string, args: string[], at: Place, depth: nu
     // Not valid right now, the agent may be editing it.
   }
   const script = Object.hasOwn(scripts, name) && scripts[name]
-  if (script) return concernsOf(script, place.workspace, place.folder, depth + 1, place.computer)
+  if (script) return concernsAt(script, { ...place, dialect: 'sh' }, depth + 1)
+  // A tool of the project that pnpm, yarn or bun run by its name, like pnpm prisma migrate reset: what it does counts.
+  const runsBins = program !== 'npm' && !(program === 'pnpm' && words[0] === 'run')
+  const from = args.indexOf(name)
+  if (runsBins && from >= 0 && Object.hasOwn(RULES, name)) {
+    const own = Object.entries(place.env ?? {}).map(([variable, value]) => `${variable}=${value}`)
+    return concernsOfCall({ words: [...own, ...args.slice(from)], stdin: '' }, place, depth + 1, 'sh')
+  }
   const concern = registry(words, place) ?? byName([name], place)
   return concern ? [{ ...concern, rule: concern.rule ?? [program, ...args].join(' ') }] : []
 }
@@ -507,13 +730,14 @@ const byName = when([
  */
 const containers: Rule = (args, at) => {
   if (args.includes('--dry-run') || args.includes('--help')) return null
-  const line = args.join(' ')
+  // Its subcommand after its global options, like docker --context prod system prune.
+  const line = afterOptions(args, GLOBAL_VALUES.docker).join(' ')
   if (/^(image )?push\b/.test(line)) return publish('Publish an image?')
   const prunes = /^(volume prune|system prune)\b/.test(line)
   const named = /^volume (rm|remove)\b/.test(line) || /^compose\b.* down\b.*( -v| --volumes)\b/.test(line)
   if (!prunes && !named) return null
   const asked = data('Delete Docker data?')
-  const elsewhere = /(^|\s)(-H|--host|-c|--context)(\s|=|$)/.test(line) || /^(tcp|ssh):/.test(at.env?.DOCKER_HOST ?? '')
+  const elsewhere = engineElsewhere(args, at)
   if (prunes || elsewhere || at.computer) return asked
   return {
     ...asked,
@@ -533,7 +757,9 @@ const databaseTool =
     const line = args.join(' ')
     const drops = deletes.test(line)
     if (!drops && !changes?.test(line) && !asks?.test(line)) return null
-    const where: Where = toolWhere(tool, args, at.env ?? {}, at.folder, at.workspace[0] ?? at.folder)
+    const where: Where = at.remote
+      ? 'elsewhere'
+      : toolWhere(tool, args, at.env ?? {}, at.folder, at.workspace[0] ?? at.folder, at.container === true)
     if (drops) {
       if (where !== 'here' || at.computer) return sql
       return { ...sql, told: toldDeleting('Deletes data of a database on this computer', `${tool} ${line}`, at) }
@@ -634,6 +860,8 @@ const copy: Rule = (args) => {
   return null
 }
 const sql = data('Delete database data?')
+/** What deletes data in rails and rake: also truncating every table, purging and planting the seed again. */
+const RAILS_DELETES = /^db:(drop|reset|migrate:reset|schema:load|truncate_all|purge|seed:replant)\b/
 const site = deploy('Deploy?')
 
 /** Commands that show a password, a key or a token, which agents never read, as the owner decided on 2026-12-10. */
@@ -720,7 +948,10 @@ const RULES: Record<string, Rule> = {
   fly: unless(site, 'status', 'logs', 'apps', 'list', 'info', 'proxy'),
   flyctl: unless(site, 'status', 'logs', 'apps', 'list', 'info', 'proxy'),
   railway: when([/^(up|down|redeploy|delete)\b/, site]),
-  heroku: when([/^(container:release|pg:reset|apps:destroy|releases:rollback|run)\b/, site]),
+  heroku: when(
+    [/^pg:(reset|push|copy|backups:(restore|delete))\b/, sql],
+    [/^(container:release|apps:destroy|releases:rollback|run)\b/, site],
+  ),
   supabase: (args, at) =>
     when([/^(functions deploy|secrets set|projects delete)\b/, site])(args, at) ??
     databaseTool('supabase', /^db reset\b/, /^db push\b/)(args, at),
@@ -728,23 +959,30 @@ const RULES: Record<string, Rule> = {
   sls: when([/^(deploy|remove)\b/, site]),
   sst: when([/^(deploy|remove)\b/, site]),
   cdk: when([/^(deploy|destroy)\b/, site]),
-  terraform: when([/^(apply|destroy|import|state (rm|push))\b/, deploy('Change the servers?')]),
-  tofu: when([/^(apply|destroy|import|state (rm|push))\b/, deploy('Change the servers?')]),
-  pulumi: when([/^(up|update|destroy)\b/, deploy('Change the servers?')]),
+  // Also after their global options, like terraform -chdir=infra/prod apply.
+  terraform: (args, at) =>
+    when([/^(apply|destroy|import|state (rm|push))\b/, deploy('Change the servers?')])(afterOptions(args), at),
+  tofu: (args, at) =>
+    when([/^(apply|destroy|import|state (rm|push))\b/, deploy('Change the servers?')])(afterOptions(args), at),
+  pulumi: (args, at) =>
+    when([/^(up|update|destroy)\b/, deploy('Change the servers?')])(afterOptions(args, GLOBAL_VALUES.pulumi), at),
   'ansible-playbook': () => deploy('Change the servers?'),
   kubectl: (args, at) => {
+    // Its subcommand after its global options, like kubectl -n production delete deployment api.
+    const rest = afterOptions(args, GLOBAL_VALUES.kubectl)
     // What runs in a container of the cluster, after --, needs no permission when it only reads.
-    const end = args.indexOf('--')
-    if (args[0] === 'exec' && end > 0 && readsOnly(args.slice(end + 1).join(' '))) return null
+    const end = rest.indexOf('--')
+    if (rest[0] === 'exec' && end > 0 && readsOnly(rest.slice(end + 1).join(' '))) return null
     return when([
       /^(apply|delete|create|replace|patch|scale|rollout (restart|undo)|drain|edit|set|exec)\b/,
       deploy('Change the cluster?'),
-    ])(args, at)
+    ])(rest, at)
   },
-  helm: when(
-    [/^(install|upgrade|uninstall|rollback)\b/, deploy('Change the cluster?')],
-    [/^push\b/, publish('Publish a chart?')],
-  ),
+  helm: (args, at) =>
+    when(
+      [/^(install|upgrade|uninstall|rollback)\b/, deploy('Change the cluster?')],
+      [/^push\b/, publish('Publish a chart?')],
+    )(afterOptions(args, GLOBAL_VALUES.helm), at),
   ssh: otherComputer,
   diskutil: when([
     /^(erase\w*|zeroDisk|randomDisk|secureErase|reformat|partitionDisk|apfs (deleteVolume|deleteContainer|eraseVolume))\b/,
@@ -758,7 +996,7 @@ const RULES: Record<string, Rule> = {
   scp: copy,
   rsync: copy,
   dropdb: (args, at) => {
-    if (dropdbWhere(args, at.env ?? {}) !== 'here' || at.computer) return sql
+    if (at.remote || dropdbWhere(args, at.env ?? {}) !== 'here' || at.computer) return sql
     return { ...sql, told: toldDeleting('Deletes a database on this computer', `dropdb ${args.join(' ')}`, at) }
   },
   prisma: databaseTool(
@@ -770,8 +1008,8 @@ const RULES: Record<string, Rule> = {
   'drizzle-kit': databaseTool('drizzle-kit', /^(drop|push\b.* --force)\b/, /^(push|migrate)\b/),
   sequelize: databaseTool('sequelize', /^db:(drop|migrate:undo:all)\b/, /^db:(migrate|seed)/),
   knex: databaseTool('knex', /^migrate:rollback\b/, /^(migrate:(latest|up)|seed:run)\b/),
-  rails: databaseTool('rails', /^db:(drop|reset|migrate:reset|schema:load)\b/, /^db:(migrate|seed)\b/),
-  rake: databaseTool('rake', /^db:(drop|reset|migrate:reset|schema:load)\b/, /^db:(migrate|seed)\b/),
+  rails: databaseTool('rails', RAILS_DELETES, /^db:(migrate|seed)\b/),
+  rake: databaseTool('rake', RAILS_DELETES, /^db:(migrate|seed)\b/),
   artisan: databaseTool('artisan', /^(migrate:(fresh|reset|refresh)|db:wipe)\b/, /^(migrate|db:seed)\b/),
   aws: (args, at) =>
     keys(

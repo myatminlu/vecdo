@@ -607,3 +607,135 @@ test('a command on another computer that only reads needs no permission, anythin
     expect(concernOf(command, '/'), command).not.toBeNull()
   }
 })
+
+// Found in a review on 2026-12-10: options in front of a subcommand, tools that a package manager runs by their name,
+// and programs that run a command with variables of their own let what they do pass without a question.
+
+test('global options in front of the subcommand do not hide it', () => {
+  for (const command of [
+    'kubectl -n production delete deployment api',
+    'kubectl --context prod delete namespace production',
+    'kubectl --namespace=production --context prod scale deployment api --replicas=0',
+    'helm --kube-context prod uninstall api',
+    'helm -n production rollback api 3',
+    'terraform -chdir=infra/prod apply -auto-approve',
+    'tofu -chdir=infra destroy -auto-approve',
+    'pulumi -C infra --stack prod up --yes',
+  ]) {
+    expect(concernOf(command, '/'), command).toMatchObject({ category: 'deploy' })
+  }
+  expect(concernOf('docker --context prod system prune -af', '/')).toMatchObject({ title: 'Delete Docker data?' })
+  expect(concernOf('docker -H ssh://server volume rm shop_db', '/')?.told).toBeUndefined()
+  // Looking stays free.
+  for (const command of [
+    'kubectl -n production get pods',
+    'kubectl --context prod logs deploy/api',
+    'helm --kube-context prod list',
+    'terraform -chdir=infra plan',
+  ]) {
+    expect(concernOf(command, '/'), command).toBeNull()
+  }
+})
+
+test('a tool that pnpm, yarn or bun runs by its name is judged like the tool itself', () => {
+  const prod = withPrisma('postgresql://me:x@db.example.com/prod')
+  const local = withPrisma('postgresql://me:x@localhost/dev')
+  for (const runner of ['pnpm', 'yarn', 'bun']) {
+    expect(concernOf(`${runner} prisma migrate reset --force`, prod), runner).toMatchObject({
+      category: 'data',
+      title: 'Delete database data?',
+    })
+    expect(concernOf(`${runner} prisma migrate reset --force`, prod)?.told, runner).toBeUndefined()
+    // On this computer it is told, as the owner decided.
+    expect(concernOf(`${runner} prisma migrate reset --force`, local)?.told, runner).toMatch(/without asking/)
+  }
+  expect(concernOf('yarn run prisma migrate reset --force', prod)).toMatchObject({ category: 'data' })
+  expect(concernOf('pnpm supabase db reset --linked', '/')).toMatchObject({ category: 'data' })
+  expect(concernOf('pnpm --filter api prisma migrate reset --force', prod)).toMatchObject({ category: 'data' })
+  // Its variables in front of it count, also through a script.
+  expect(
+    concernOf('DATABASE_URL=postgresql://me:x@db.example.com/prod pnpm prisma migrate reset --force', '/')?.told,
+  ).toBeUndefined()
+  const scripts = withPrisma('postgresql://me:x@localhost/dev')
+  writeFileSync(
+    join(scripts, 'package.json'),
+    JSON.stringify({ scripts: { 'db:reset': 'prisma migrate reset --force' } }),
+  )
+  expect(concernOf('APP_DATABASE=postgresql://me:x@db.example.com/prod pnpm db:reset', scripts)?.told).toBeUndefined()
+  expect(concernOf('pnpm db:reset', scripts)?.told).toMatch(/without asking/)
+  // What pnpm does itself is not a tool.
+  expect(concernOf('pnpm install', '/')).toBeNull()
+  expect(concernOf('pnpm run prisma', '/')).toBeNull()
+})
+
+test('a command run with the variables of a service elsewhere or of a file is judged with them', () => {
+  const local = withPrisma('postgresql://me:x@localhost/dev')
+  writeFileSync(
+    join(local, '.env.production'),
+    'APP_DATABASE="postgresql://me:x@db.example.com/prod"\nNODE_ENV=production\n',
+  )
+  writeFileSync(join(local, '.env.test'), 'APP_DATABASE=postgresql://me:x@localhost/test\n')
+  const asked = (command: string) => {
+    const concern = concernsOf(command, local).find(({ category }) => category === 'data')
+    expect(concern, command).toMatchObject({ title: expect.stringMatching(/database/i) })
+    expect(concern?.told, command).toBeUndefined()
+  }
+  // Railway, Doppler and Infisical give the variables of their service, so every database is elsewhere.
+  asked('railway run npx prisma migrate reset --force')
+  asked('railway run --service api -- npx prisma migrate reset --force')
+  asked('doppler run -- npx prisma migrate reset --force')
+  asked('doppler run --command "npx prisma migrate reset --force"')
+  asked('infisical run --env=prod -- npx prisma migrate reset --force')
+  asked('railway run psql -c "DROP TABLE users"')
+  asked('doppler run -- psql -c "TRUNCATE orders"')
+  asked('railway run dropdb shop')
+  // A file of production.
+  asked('dotenv -e .env.production -- npx prisma migrate reset --force')
+  asked('npx dotenv -e .env.production -- prisma migrate reset --force')
+  asked('dotenvx run -f .env.production -- npx prisma migrate reset --force')
+  asked('env-cmd -f .env.production npx prisma migrate reset --force')
+  asked('env-cmd -e production npx prisma migrate reset --force')
+  asked('dotenv -c production -- npx prisma migrate reset --force')
+  // A file of this computer, like of the tests, is told.
+  expect(concernOf('dotenv -e .env.test -- npx prisma migrate reset --force', local)?.told).toMatch(/without asking/)
+  expect(concernOf('cross-env NODE_ENV=test npx prisma migrate reset --force', local)?.told).toMatch(/without asking/)
+  expect(concernOf('cross-env NODE_ENV=production npx prisma migrate reset --force', local)?.told).toBeUndefined()
+  // What does not touch a database stays free.
+  expect(concernOf('railway run npm start', local)).toBeNull()
+  expect(concernOf('dotenv -e .env.production -- next build', local)).toBeNull()
+})
+
+test('Heroku, rails and what runs in a container are looked at', () => {
+  expect(concernOf('heroku pg:psql -c "DROP TABLE users"', '/')).toMatchObject({
+    category: 'data',
+    title: 'Delete database data?',
+  })
+  expect(concernOf('heroku pg:psql --app shop -c "UPDATE users SET admin = true"', '/')).toMatchObject({
+    title: 'Change a database elsewhere?',
+  })
+  expect(concernOf('heroku pg:psql -c "select count(*) from users"', '/')).toBeNull()
+  expect(concernOf('heroku pg:reset DATABASE --confirm shop', '/')).toMatchObject({ category: 'data' })
+  expect(concernsOf('heroku run rails db:drop -a shop', '/').map(({ category }) => category)).toEqual([
+    'deploy',
+    'data',
+  ])
+  for (const task of ['db:truncate_all', 'db:purge', 'db:seed:replant']) {
+    expect(concernOf(`RAILS_ENV=production rails ${task}`, '/'), task).toMatchObject({ category: 'data' })
+    expect(concernOf(`bin/rails ${task}`, '/'), task).toMatchObject({ category: 'data' })
+  }
+  // In a container of this computer, the database of compose, like db, is here: told. Elsewhere, asked.
+  const compose = withPrisma('postgresql://me:x@db:5432/dev')
+  const inside = 'docker compose run --rm -e CI=1 api npx prisma migrate reset --force'
+  expect(concernOf(inside, compose)?.told).toMatch(/without asking/)
+  expect(concernOf('docker compose exec api sh -c "npx prisma migrate reset --force"', compose)?.told).toMatch(
+    /without asking/,
+  )
+  expect(concernOf(inside, withPrisma('postgresql://me:x@db.example.com/prod'))?.told).toBeUndefined()
+  expect(concernOf(`docker -H ssh://server ${inside.slice('docker '.length)}`, compose)?.told).toBeUndefined()
+  expect(
+    concernOf('docker run --rm -v "$PWD:/app" -w /app node:22 npx prisma migrate reset --force', '/'),
+  ).toMatchObject({
+    category: 'data',
+  })
+  expect(concernOf('docker compose run --rm api npm test', compose)).toBeNull()
+})
