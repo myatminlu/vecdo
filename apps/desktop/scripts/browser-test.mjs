@@ -155,8 +155,14 @@ async function run() {
   browsers.place(null, null)
 
   // The last address of the user did not load, so the panel never showed that page; then the agent opens its app.
-  browsers.go('restored', 'http://127.0.0.1:1/')
+  // A port where nothing answers, like a dev server that is not running yet: Chromium shows its error page there.
+  const closed = createServer()
+  await new Promise((resolve) => closed.listen(0, '127.0.0.1', resolve))
+  const nobody = closed.address().port
+  await new Promise((resolve) => closed.close(resolve))
+  browsers.go('restored', `http://127.0.0.1:${nobody}/`)
   await wait(800)
+  check('the page of the user has an address, without a size', browsers.existing('restored').getURL() !== '')
   await agent('restored', { action: 'open', url: `${base}/red` })
   const restored = await agent('restored', { action: 'run', script: 'window.first' })
   check(
