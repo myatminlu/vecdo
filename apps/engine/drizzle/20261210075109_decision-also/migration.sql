@@ -1,0 +1,1 @@
+ALTER TABLE `decision` ADD `also` text DEFAULT '[]' NOT NULL;

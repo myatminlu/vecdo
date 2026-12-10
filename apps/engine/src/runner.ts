@@ -43,7 +43,7 @@ import {
 } from './checks.ts'
 import type { Context } from './context.ts'
 import type { Decider } from './decider.ts'
-import type { Decisions } from './decisions.ts'
+import { type Decisions, onlyLooking } from './decisions.ts'
 import type { DockerFilter } from './docker-filter.ts'
 import { type Guard, openDocker } from './guard.ts'
 import { type Hub, toolDetail } from './hub.ts'
@@ -84,7 +84,6 @@ import {
   writtenMeanwhile,
 } from './instructions.ts'
 import { hideSecrets, withoutSecrets } from './masking.ts'
-import { concernsOf } from './policy.ts'
 import type { Secrets } from './secrets.ts'
 import { sharedFolder } from './shared-folders.ts'
 import type { Dialect } from './shell.ts'
@@ -183,6 +182,8 @@ const REVIEW_PATCH = 60_000
 const REVIEW_MS = 20 * 60_000
 /** How long a command of the CI of a project on this computer may run, like one in a slow container. */
 const LOCAL_CI_MS = 60 * 60_000
+/** What a reviewer hears when it would change something: it may only look. */
+const REVIEWER_LOOKS = { allowed: false, message: 'A reviewer may only look.' } as const
 const NO_QUESTIONS = 'Do not ask. Decide yourself and say in your answer what you assumed.'
 /** How long the agent of a chat may take for its title. */
 const TITLE_MS = 2 * 60_000
@@ -706,11 +707,13 @@ export class Runner {
       const text = await this.#answer(title, used, {
         ...input,
         ...{ account, model: now.model, effort: low ? 'low' : null, key: null, session: null },
-        ...{ writable: [], readOnly: true, hub: null, log: () => {} },
+        // Like a reviewer: none of the task's servers, tools or permissions. It reads what the agent answered.
+        ...{ writable: [], readOnly: true, hub: null, direct: [], log: () => {} },
         ...{ instructions: TITLE_INSTRUCTIONS, withoutConversation: '' },
-        text: titleRequest(this.#asked(now), answer),
+        text: titleRequest(this.#asked(now), answer, this.#context.style()),
         attachments: [],
         ask: async () => NO_QUESTIONS,
+        useTool: async () => ({ allowed: false, message: 'Only answer with the title.' }),
         permit: async () => ({ allowed: false, message: 'Only answer with the title.' }),
       })
       const words = text === null ? null : readTitle(text)
@@ -1006,7 +1009,12 @@ export class Runner {
       ...{ instructions: REVIEW_INSTRUCTIONS, withoutConversation: '' },
       text: reviewRequest(this.#asked(turn), shown, checking),
       attachments: [],
+      // A clean session: none of the task's tools, servers or permissions, so that nothing it runs is allowed by what the
+      // user allowed the task, and nobody is asked for it.
+      ...{ hub: null, direct: [] },
       ask: async () => NO_QUESTIONS,
+      useTool: async () => REVIEWER_LOOKS,
+      permit: onlyLooking(input.cwd, REVIEWER_LOOKS.message),
     })
     await this.#removeNew(turn, workspaceId, place.folders, before)
     if (running.stoppedBy) return running.stoppedBy
@@ -1192,7 +1200,6 @@ export class Runner {
     const checking = await this.#checkingFiles(workspaceId, from, tree, files, null)
     const before = new Map([[null, new Set(await this.#workspaces.untracked(workspaceId).catch(() => []))]])
     const shown = { repository: null, name: folder?.name ?? '', path: cwd, ...change, from, to: tree }
-    const onlyLooks = { allowed: false, message: 'A reviewer may only look.' } as const
     const result = await this.#review(turn, running, {
       ...{ account, model, effort: null, key: null, session: null, attachments: [] },
       ...{ instructions: REVIEW_INSTRUCTIONS, withoutConversation: '' },
@@ -1200,9 +1207,9 @@ export class Runner {
       // It may run the tests and builds, which write what git ignores. The code stays closed, also with Full access.
       ...{ cwd, writable: await this.#workspaces.scratch(workspaceId).catch(() => []), readOnly: true },
       ...{ unguarded: false, skills: this.#skills.folders(cwd), hub: null, direct: [] },
-      useTool: async () => onlyLooks,
+      useTool: async () => REVIEWER_LOOKS,
       ask: async () => NO_QUESTIONS,
-      permit: async (command) => (concernsOf(command, cwd).length === 0 ? { allowed: true } : onlyLooks),
+      permit: onlyLooking(cwd, REVIEWER_LOOKS.message),
       log: () => {},
     })
     if (folder) await this.#removeNew(turn, workspaceId, [folder], before)
@@ -1546,6 +1553,9 @@ export class Runner {
       hung = true
       running.run?.stop()
     }, this.#silenceMs)
+    // What the chat says once a command has run well, like data of a database here that it deletes without a question:
+    // never before, as the review of #167 asked, so that a command that fails, or that the guard blocks, claims nothing.
+    const told = new Told((text) => this.#store.append(turn, { type: 'notice', text }))
     /** Commands take as long as they take, and so do answers of the user. */
     const wait = async <T>(work: Promise<T>): Promise<T> => {
       const id = randomUUID()
@@ -1564,7 +1574,12 @@ export class Runner {
           input.log(line)
         },
         ask: (question) => wait(input.ask(question)),
-        permit: (command, folder, about, shell) => wait<Permission>(input.permit(command, folder, about, shell)),
+        permit: async (command, folder, about, shell) => {
+          const permission = await wait<Permission>(input.permit(command, folder, about, shell))
+          if (!permission.allowed || !permission.told) return permission
+          told.after(command, permission.told)
+          return { allowed: true }
+        },
       })
       running.worker = running.run
       for await (const event of running.run.events) {
@@ -1587,6 +1602,7 @@ export class Runner {
         }
         if (event.type === 'tool.started' && (event.kind === 'command' || event.kind === 'other')) busy.add(event.id)
         if (event.type === 'tool.finished') busy.delete(event.id)
+        if (event.type === 'tool.started' && event.kind === 'command') told.started(event.id, event.title)
         // An agent that waits for its jobs in the background is quiet until one ends, which may take hours.
         if (event.type === 'jobs') {
           if (event.waiting && event.jobs.length > 0) busy.add(JOBS)
@@ -1595,6 +1611,7 @@ export class Runner {
         if (!['session.started', 'notice', 'cost', 'context.updated', 'message.read'].includes(event.type))
           worked = true
         this.#store.append(turn, event)
+        if (event.type === 'tool.finished') told.finished(event.id, event.ok)
         // Other tasks spend from the same budget, and this task only what the user has allowed.
         if (event.type === 'cost' && (this.#overBudget(id) || this.#taskLeft(turn.chatId, id) === 0))
           running.run?.stop()
@@ -1603,6 +1620,8 @@ export class Runner {
       end = { type: 'turn.failed', reason: 'crashed', message: error instanceof Error ? error.message : String(error) }
     }
     clearTimeout(timer)
+    // What the CLI never said the end of may have run: told rather than kept from the user.
+    told.rest()
     running.run = null
     running.worker = null
     // The next run gets what this one did not take in.
@@ -1662,5 +1681,50 @@ export class Runner {
     const from = this.#store.getAccount(account.id)
     const own = from.info ? from : ((await this.#join(account.id).catch(() => null)) ?? from)
     return nextAccount(this.#store.listAccounts(), own, model, tried)
+  }
+}
+
+/**
+ * The notices of commands that go without a question, like deleting data of a database on this computer, said once the
+ * command has run well. A command is found by its words among those that have started, else it is the next to start.
+ */
+export class Told {
+  readonly #say: (text: string) => void
+  readonly #open: { id: string; title: string }[] = []
+  readonly #waiting: { command: string; tool: string | null; texts: string[] }[] = []
+
+  constructor(say: (text: string) => void) {
+    this.#say = say
+  }
+
+  /** What to say once `command` has run well. */
+  after(command: string, texts: string[]): void {
+    const matches = ({ title }: { title: string }) =>
+      title === command || (title.length > 0 && command.includes(title)) || title.includes(command)
+    const taken = new Set(this.#waiting.map(({ tool }) => tool))
+    const free = this.#open.filter(({ id }) => !taken.has(id))
+    const tool = free.find(matches) ?? free.at(-1)
+    this.#waiting.push({ command, tool: tool?.id ?? null, texts })
+  }
+
+  started(id: string, title: string): void {
+    this.#open.push({ id, title })
+    // Allowed before the CLI said that it starts it.
+    const waiting = this.#waiting.find(({ tool }) => tool === null)
+    if (waiting) waiting.tool = id
+  }
+
+  finished(id: string, ok: boolean): void {
+    const at = this.#open.findIndex((tool) => tool.id === id)
+    if (at >= 0) this.#open.splice(at, 1)
+    for (const waiting of this.#waiting.filter(({ tool }) => tool === id)) {
+      this.#waiting.splice(this.#waiting.indexOf(waiting), 1)
+      if (ok) for (const text of waiting.texts) this.#say(text)
+    }
+  }
+
+  /** At the end of a run: what may have run, of which the CLI never said the end. */
+  rest(): void {
+    for (const { texts } of this.#waiting.splice(0)) for (const text of texts) this.#say(text)
   }
 }

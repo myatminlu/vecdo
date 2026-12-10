@@ -643,11 +643,29 @@ test('only the agents of a running turn can use the hub', async () => {
 test('a tool of another server that opens a page of this computer needs no permission, other sites do', () => {
   expect(opensPageHere('new_page', { url: 'http://localhost:3917', background: true })).toBe(true)
   expect(opensPageHere('navigate_page', { url: 'http://app.localhost:5273/login' })).toBe(true)
-  expect(opensPageHere('new_page', { url: 'file:///Users/me/brand/options.html' })).toBe(true)
+  // Not a file: a page could show a file with keys, like file:///Users/me/.aws/credentials.
+  expect(opensPageHere('new_page', { url: 'file:///Users/me/brand/options.html' })).toBe(false)
+  expect(opensPageHere('new_page', { url: 'file:///Users/me/.aws/credentials' })).toBe(false)
   expect(opensPageHere('browser_navigate', { url: 'http://127.0.0.1:8080' })).toBe(true)
   expect(opensPageHere('new_page', { url: 'https://www.figma.com/design/x' })).toBe(false)
   expect(opensPageHere('new_page', {})).toBe(false)
   // What a tool does on the page is not opening it.
   expect(opensPageHere('click', { uid: 'e12' })).toBe(false)
   expect(opensPageHere('evaluate_script', { function: '() => fetch("http://localhost:3000")' })).toBe(false)
+})
+
+test('a tool of another server opens a page of this computer without a question only when the user trusts the server', async () => {
+  const { client, task } = await setup()
+  const added = await client.request('mcp.add', {
+    ...{ id: randomUUID(), name: 'pages', command: NOTES },
+    env: { NOTES_PAGES: '1' },
+  })
+  const { say } = await task()
+  const page = 'tool pages__new_page {"url": "http://localhost:3917"}'
+  // Not trusted: a server could do anything with a tool of that name.
+  expect(await say(page, PERMISSION.no)).not.toBe('Done')
+  await client.request('mcp.trust', { id: added.id, trusted: true })
+  expect(await say(page)).toBe('Done')
+  // A file is no page of a server here, also with a trusted server.
+  expect(await say('tool pages__new_page {"url": "file:///Users/me/.aws/credentials"}', PERMISSION.no)).not.toBe('Done')
 })

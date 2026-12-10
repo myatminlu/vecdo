@@ -131,6 +131,10 @@ export function DecisionCard({
       {about && <span className={styles.kind}>{decision.title}</span>}
       <p className={styles.title}>{about ?? decision.title}</p>
       {consequence && <p className={styles.consequence}>{consequence}</p>}
+      {decision.also.length > 0 && (
+        // One answer for the whole line: the question is about the most severe of what it does.
+        <p className={styles.consequence}>Also in this command: {alsoInWords(decision)}</p>
+      )}
       {decider && <DeciderAdvice run={decider} />}
 
       {look === 'question' || look === 'spend' || look === 'signIn'
@@ -374,6 +378,9 @@ function Waited({ since }: { since: number }) {
     </span>
   )
 }
+
+/** The other things of the command that the answer allows too, like "Publish a package? · Push to the server?". */
+export const alsoInWords = (decision: Pick<Decision, 'also'>) => decision.also.map(({ title }) => title).join(' · ')
 
 /** The answer of the user in their own words, in the card, so that they see that they can write one. */
 function OwnAnswer({ hint, onAnswer }: { hint: string; onAnswer: (answer: string) => void }) {

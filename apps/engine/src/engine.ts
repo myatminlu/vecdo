@@ -20,11 +20,12 @@ import { codeOf } from './code.ts'
 import { Context } from './context.ts'
 import { Decider } from './decider.ts'
 import { Decisions } from './decisions.ts'
+import { collectDiagnostics } from './diagnostics.ts'
 import { DockerFilter } from './docker-filter.ts'
 import { FileFinder } from './find-files.ts'
 import { GitHub } from './github.ts'
 import { type Awake, GoingOn, systemAwake } from './going-on.ts'
-import { type Guard, hostGuard, keepDockerSockets, keepPrivate, keepUnreadable } from './guard.ts'
+import { type Guard, hostGuard, keepDockerSockets, keepLogins, keepPrivate, keepUnreadable } from './guard.ts'
 import { Hub } from './hub.ts'
 import { Importer } from './importer.ts'
 import { McpServers } from './mcp-servers.ts'
@@ -129,9 +130,13 @@ export async function startEngine(
   // the accounts in their folders, like the auth.json of Codex: an agent reads only the folder of its own account.
   const file = join(dataDir, 'engine.json')
   keepUnreadable(file, `${file}.new`)
+  // Nor Vecdo's own database, with the chats and decisions of every project.
+  keepUnreadable(...['data.db', 'data.db-wal', 'data.db-shm'].map((name) => join(dataDir, name)))
   keepPrivate(join(dataDir, 'accounts'))
   // The sockets of the filter of Docker: in the guard each task reaches only its own.
   if (docker) keepDockerSockets(join(dataDir, 'docker'))
+  // Nor the default logins of the CLIs outside the data, like ~/.codex/auth.json: only the agents of that login.
+  keepLogins(...Object.values(adapters).flatMap((adapter) => adapter.loginFiles?.() ?? []))
   const logDir = join(dataDir, 'logs')
   mkdirSync(logDir, { recursive: true, mode: 0o700 })
   const store = new Store(join(dataDir, 'data.db'))
@@ -356,6 +361,7 @@ export async function startEngine(
     finder: new FileFinder(store, workspaces),
     // Not before the engine is there, which a client cannot ask before it has started anyway.
     quit: () => (options.quit ? options.quit() : void engine?.close()),
+    diagnostics: (client?: string) => collectDiagnostics({ store, adapters, dataDir, secrets: [token] }, client),
   }
   const server = await startServer(parts, token)
   const info: EngineInfo = { url: server.url, token, pid: process.pid, code: codeOf() }

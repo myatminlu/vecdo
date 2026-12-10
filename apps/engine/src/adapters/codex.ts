@@ -84,6 +84,10 @@ export class CodexAdapter implements AgentAdapter {
     this.#options = options
   }
 
+  loginFiles(): string[] {
+    return defaultLogins()
+  }
+
   run(input: TurnInput): AgentRun {
     let server: AppServer | undefined
     let thread: Thread | undefined
@@ -99,6 +103,8 @@ export class CodexAdapter implements AgentAdapter {
         this.#command(settings),
         writable,
         codexSettings(input.account),
+        // Another account has its login in its own folder of Vecdo.
+        input.account.home ? [] : defaultLogins(),
       )
       const hub: Record<string, string> = input.hub ? { [TOKEN_VARIABLE]: input.hub.token } : {}
       server = new AppServer(command, input.cwd, input.account, { ...hub, ...dockerEnv(input) })
@@ -800,6 +806,9 @@ function env(account: Account): Record<string, string | undefined> {
 function codexHome(account: Account): string {
   return account.home ?? join(homedir(), '.codex')
 }
+
+/** The files of the first login of Codex, in its own folder: its tokens, and those of MCP servers when not in a keyring. */
+const defaultLogins = () => ['auth.json', '.credentials.json'].map((name) => join(homedir(), '.codex', name))
 
 /**
  * What would make Codex start programs or follow instructions later, outside the guard: its settings with their

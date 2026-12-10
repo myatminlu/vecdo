@@ -43,7 +43,7 @@ export const TASK_TOOLS = {
   show_artifact:
     'Shows the user a page in the chat, which opens beside it, when something is easier to see than to read: a plan, a comparison, a diagram, a report, a design or a mock-up of a screen. Give a whole HTML page with its CSS and JavaScript inside it, which is shown in a frame that reaches nothing outside of it, or Markdown. It is kept in the notes of the project, where every agent of the project can read it later; the same name again replaces it. It is also how context goes to another agent: show it, then name it in new_task, new_tasks or message_task.',
   run_outside_guard:
-    'Runs a shell command outside the data guard of Vecdo, as the user, in the folder of this task, and gives its output and exit code. Only for what the guard blocks, like changing a file outside the task, a sandbox inside the sandbox, ps, a simulator, brew, the keychain, or what the filter of Vecdo refuses in Docker, and other container engines: never to get around a refusal of the user. Say why it is needed. The user decides: once, or Full access for the whole project. It runs at most 10 minutes; for a server that stays running, start it in the background and say so.',
+    'Runs a shell command outside the data guard of Vecdo, as the user, in the folder of this task, and gives its output and exit code. Only for what the guard blocks, like changing a file outside the task, a sandbox inside the sandbox, ps, a simulator, brew, the keychain, or what the filter of Vecdo refuses in Docker, and other container engines: never to get around a refusal of the user. Say why it is needed, in the language and the way that the user wants to be talked to. The user decides: once, or Full access for the whole project. It runs at most 10 minutes; for a server that stays running, start it in the background and say so.',
   move_to_trash:
     'Moves files and folders of this computer to the Trash, from where the user can put them back: give their whole paths and why they can go. Vecdo measures each and asks the user with the list and the sizes, every time. Use it instead of rm or trash for what is outside your own folder, after the user chose what goes. It refuses the system, the folders of the user as a whole, like Documents, logins and keys, and the data and projects of Vecdo.',
   show_file:
@@ -98,11 +98,17 @@ When the user asks you to start other tasks, to tell other tasks something, to s
 
 Your MCP tools come from Vecdo, through ${HUB}, the same for every agent and account. When you need a server that is not there, like one of a database or an issue tracker, ask the user to add it in Vecdo: in Settings › MCP and skills, where those of their other agents come in by themselves, or with \`vecdo mcp import\`. It is there from your next message in this task: nothing has to be restarted. Never tell them to type /mcp, to restart, or to change the settings of a CLI: Vecdo does not use those.
 
-Reading needs no permission, also outside your folders: files anywhere on this computer and, with commands that only read, on servers over ssh, git and its remotes, what cloud and other command line tools show, and databases here and elsewhere with queries that only read. Only passwords, keys and tokens stay closed: never read, print or copy them, like the keychain, the keys in ~/.ssh, the credentials of cloud tools and CLIs, the tokens in ~/.netrc or ~/.config, or the logins of agents and browsers. Let the tools that hold them use them, like git, gh, npm or aws, and when the work needs a key that the project does not have, ask the user. The files of Vecdo itself, like engine.json, cannot be read.
+Reading needs no permission, also outside your folders: files anywhere on this computer and, with commands that only read, on servers over ssh, git and its remotes, what cloud and other command line tools show, and databases here and elsewhere with queries that only read. Only passwords, keys and tokens stay closed: never read, print or copy them, like the keychain, the keys in ~/.ssh, the credentials of cloud tools and CLIs, the tokens in ~/.netrc or ~/.config, or the logins of agents and browsers. Let the tools that hold them use them, like git, gh, npm or aws, and when the work needs a key that the project does not have, ask the user. In the data guard the files of Vecdo itself, like engine.json and its database, cannot be read either.
 
-The user is asked automatically before a command pushes, publishes, deploys, deletes data, changes a database elsewhere or deletes git history. A database on this computer, like one on localhost, in a container of Docker or in a SQLite file, is not asked: change or reset it when the work needs it, and Vecdo tells the user what went and how to make it again. Before a command that is asked, and before every question of yours, find out the facts with commands that only read, and put them into the question, or into the description of the command: what exactly, where, how big or how many rows, whether it can be undone and how to make it again. Then the user decides at a glance. Keep such a command separate from others, so that the rest is not held up. When the user does not allow it, do not try to reach the same in another way. Say in your final answer what is left to do.`
+The user is asked automatically before a command pushes, publishes, deploys, deletes data, changes a database that may be elsewhere or deletes git history. Before a command that is asked, and before every question of yours, find out the facts with commands that only read, and put them into the question, or into the description of the command, in the language and the way that the user wants to be talked to: what exactly, where, how big or how many rows, whether it can be undone and how to make it again. Then the user decides at a glance. Keep such a command separate from others, so that the rest is not held up. When the user does not allow it, do not try to reach the same in another way. Say in your final answer what is left to do.`
 
-const WORK = `${WORK_IN_GIT}\n\n${WORK_ANYWHERE}`
+/**
+ * A database provably on this computer, as the owner decided on 2026-12-10, for the agents of a project: not for a chat of
+ * This computer, where every deletion is asked.
+ */
+const LOCAL_DATABASES = `A database on this computer, like one of the project on localhost, in a container of Docker on this computer or in a SQLite file of the task, is not asked: change or reset it when the work needs it, and Vecdo tells the user what went and how to make it again. One that Vecdo cannot tell is here, like behind a tunnel, a service setting or another .env file, is asked like one elsewhere.`
+
+const WORK = `${WORK_IN_GIT}\n\n${WORK_ANYWHERE}\n\n${LOCAL_DATABASES}`
 
 /**
  * Show first, like the owner asked on 2026-12-08: an agent that is asked to show first, or asks how something on a screen
@@ -135,11 +141,20 @@ const CONTAINERS =
     : ' Docker and docker compose work through Vecdo, which labels what you make with this task, so that the user can see and clean it. It refuses only what reaches the files of this computer or leaves it: a container that sees a folder outside this task or the git of the task, a privileged one, the network, processes or devices of this computer, reaching into a container that sees such a folder, and pushing an image. Podman and the other container engines stay closed. When Docker refuses and the work needs it, run that command with run_outside_guard and say why, instead of skipping it.'
 
 /**
+ * Why a CLI that keeps its login in a file says in the data guard that it has none: the guard of macOS closes files with
+ * passwords, keys and tokens, also for the programs that keep them, as the review of #167 asked.
+ */
+const SECRETS =
+  process.platform === 'darwin'
+    ? ' Files with passwords, keys and tokens are closed in it as well, also for the programs that keep them, like ~/.aws/credentials, the logins of gcloud and az, ~/.netrc or ~/.git-credentials: when a CLI says in the guard that it has no credentials or is not signed in, the user may well be signed in. Then run that command with run_outside_guard and say why, instead of asking the user to sign in.'
+    : ''
+
+/**
  * What the data guard keeps an agent from, and the way out that the user decides, so that an agent is never stuck and
  * never weakens tests to get around it, as the owner decided on 2026-12-09.
  */
 const GUARD_NOTE = `# The data guard
-Vecdo runs you in a data guard: you cannot change or delete files outside this task and its folders, start a sandbox inside it, use programs like ps that need more rights, or change the settings of apps, the keychain, a simulator or what brew and global installs write.${CONTAINERS} When a command fails because of it, like with "Operation not permitted", "sandbox_apply" or "deny", do not work around it, and never skip or weaken a test to get past it: run the command with run_outside_guard of ${HUB}, with why it is needed. The user decides, and may give the project Full access, after which you work without the guard.${
+Vecdo runs you in a data guard: you cannot change or delete files outside this task and its folders, start a sandbox inside it, use programs like ps that need more rights, or change the settings of apps, the keychain, a simulator or what brew and global installs write.${CONTAINERS}${SECRETS} When a command fails because of it, like with "Operation not permitted", "sandbox_apply" or "deny", do not work around it, and never skip or weaken a test to get past it: run the command with run_outside_guard of ${HUB}, with why it is needed. The user decides, and may give the project Full access, after which you work without the guard.${
   process.platform === 'win32'
     ? ' On Windows the guard is a container of Windows: Git Bash does not run in it, so use PowerShell, and where Remove-Item, del or Rename-Item are denied in the folders of the task, [System.IO.File]::Delete, [System.IO.Directory]::Delete and [System.IO.File]::Move do the same.'
     : ''
@@ -147,11 +162,11 @@ Vecdo runs you in a data guard: you cannot change or delete files outside this t
 
 /** The data guard in a chat of This computer, where everything outside the agent's folder is the user's. */
 const COMPUTER_GUARD = `# The data guard
-Vecdo runs you in a data guard: you can read the files of this computer and make new ones, but you cannot change or delete existing files outside your own folder, use programs like ps that need more rights, or change the settings of apps, the keychain, a simulator or what brew and global installs write.${CONTAINERS} When a command fails because of it, like with "Operation not permitted", "sandbox_apply" or "deny", do not work around it: run the command with run_outside_guard of ${HUB}, with why it is needed, and when it deletes something, what and how big. The user decides, and may give This computer Full access.`
+Vecdo runs you in a data guard: you can read the files of this computer and make new ones, but you cannot change or delete existing files outside your own folder, use programs like ps that need more rights, or change the settings of apps, the keychain, a simulator or what brew and global installs write.${CONTAINERS}${SECRETS} When a command fails because of it, like with "Operation not permitted", "sandbox_apply" or "deny", do not work around it: run the command with run_outside_guard of ${HUB}, with why it is needed, and when it deletes something, what and how big. The user decides, and may give This computer Full access.`
 
 /** The same for This computer with Full access. */
 const COMPUTER_FULL_ACCESS = `# Full access
-The user gave This computer Full access: you run without Vecdo's data guard, as the user, like in their own terminal. Change only what the user asked for, and say what you changed. Vecdo still asks the user before you delete something, rewrite the history of git or spend money.`
+The user gave This computer Full access: you run without Vecdo's data guard, as the user, like in their own terminal. Change only what the user asked for, and say what you changed. Vecdo still asks the user before you delete something, rewrite the history of git, spend money or show a password, a key or a token.`
 
 /**
  * This computer, as the owner asked on 2026-12-10: a chat about no project, about anything and about this computer
@@ -171,7 +186,7 @@ What the next chat should know about this computer, like what takes space or wha
 
 /** The same for an agent of a project with Full access, which works without the guard. */
 const FULL_ACCESS_NOTE = `# Full access
-The user gave this project Full access: you run without Vecdo's data guard, as the user, like in their own terminal. Nothing stops you from changing files outside this task, so stay inside it unless the work needs more, and say what you changed outside it. Vecdo still asks the user before you delete data, rewrite the history of git or spend money.`
+The user gave this project Full access: you run without Vecdo's data guard, as the user, like in their own terminal. Nothing stops you from changing files outside this task, so stay inside it unless the work needs more, and say what you changed outside it. Vecdo still asks the user before you delete data, rewrite the history of git, spend money or show a password, a key or a token.`
 
 /**
  * How every final answer ends, so that the user always knows where the task stands: what is done, what still runs,
@@ -394,10 +409,17 @@ This task is a run of an automation of the user, which Vecdo starts again and ag
 - ${folder}/notes.md: what the runs before found and what they wait for, like the last issue they looked at or a reply that has not come yet. Read it first, so that you do not report or do the same again. Before you end, bring it up to date: short, the newest first, at most 60 lines, no secrets. The user reads and changes it too.
 - ${folder}/decided.md: what the user answered in its runs before. It counts for this run as well, so do not ask again. Vecdo writes it, so do not change it.`
 
+/**
+ * Where the way that the user wants to be talked to counts, as the owner asked on 2026-12-10: in every text of the agent
+ * that the user reads, not only in its answers. The labels and buttons of Vecdo itself stay as they are.
+ */
+export const STYLE_EVERYWHERE =
+  'This counts for every text of yours that the user reads, not only for your answers: why a command or a tool needs permission, like the why of run_outside_guard or move_to_trash and the description of a command; your questions and their options; what you tell the user in between; and titles and names, like those of tasks, artifacts and files. The labels and buttons of Vecdo itself stay as they are.'
+
 const sections = ({ all, project, style }: Rules) => [
   all && `## For all projects\n${all}`,
   project && `## For this project\n${project}`,
-  style && `## How to talk to the user\n${style}`,
+  style && `## How to talk to the user\n${style}\n\n${STYLE_EVERYWHERE}`,
 ]
 
 /** For an agent whose CLI cannot be shown a folder of skills: the skills of Vecdo, and where they are. */
@@ -652,10 +674,16 @@ export const CHECKS_STOP = 'Stop and leave it as it is'
 export const TITLE_INSTRUCTIONS =
   'You only write the title of a conversation. Do not read or change files and do not run commands. Answer at once.'
 
-/** The first short title of a chat, after the first answer. */
-export function titleRequest(asked: string, answer: string | null): string {
+/**
+ * The first short title of a chat, after the first answer: in the language and the way that the user wants to be talked
+ * to, when they said so in Settings, else in the language they wrote in.
+ */
+export function titleRequest(asked: string, answer: string | null, style = ''): string {
   const said = answer ? `\n\nThe answer began with:\n${answer.slice(0, 1_000)}` : ''
-  return `Write a title for this conversation, for a list of chats: 2 to 6 words that say what it is about, in the language the user wrote in. Answer with the title only, without quotes, a full stop or anything else.\n\nThe user wrote:\n${asked.slice(0, 2_000)}${said}`
+  const language = style
+    ? `in the language and the way that the user wants to be talked to:\n${style}\n\n`
+    : 'in the language the user wrote in. '
+  return `Write a title for this conversation, for a list of chats: 2 to 6 words that say what it is about, ${language}Answer with the title only, without quotes, a full stop or anything else.\n\nThe user wrote:\n${asked.slice(0, 2_000)}${said}`
 }
 
 /** The title in an answer: its first line, without quotes, marks and a full stop around it. `null` when there is none. */
