@@ -535,6 +535,11 @@
   composes: ui quiet cut from "../type.module.css";
 }
 
+.skillName {
+  font-weight: 500;
+  color: var(--text-soft);
+}
+
 .skillTimes {
   composes: meta quiet from "../type.module.css";
   flex: none;
@@ -544,6 +549,10 @@
 .skill:hover .skillText,
 .skill:hover .skillTimes {
   color: var(--text-soft);
+}
+
+.skill:hover .skillName {
+  color: var(--text-main);
 }
 
 /* The same line for a skill that Vecdo does not list, which has nothing to open. */

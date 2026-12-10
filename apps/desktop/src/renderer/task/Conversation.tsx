@@ -19,7 +19,7 @@ import iconFile from '../assets/icon-file-14.svg'
 import iconFolder from '../assets/icon-folder-14.svg'
 import iconFolderOpen from '../assets/icon-folder-open.svg'
 import iconProblem from '../assets/icon-problem-12.svg'
-import iconSparkle from '../assets/icon-sparkle-12.svg'
+import iconSkill from '../assets/icon-skill.svg'
 import iconZap from '../assets/icon-zap-12.svg'
 import { folderSummary, sizeOf } from '../composer/attachments.ts'
 import { DeciderAnswer, DeciderMessage } from '../decider/DeciderAnswer.tsx'
@@ -217,12 +217,15 @@ export function Conversation({
               )
             }
             case 'skill': {
-              const { text, times, description, known, failed } = skillLine(block, skills)
+              const { before, times, description, known, failed } = skillLine(block, skills)
+              // As the owner chose on 2026-12-10 (7C): their icon in the colour of the words, and the name a little stronger.
               const parts = (
                 <>
                   {failed && <span className={styles.markFailed} />}
-                  <Icon src={iconSparkle} size={12} />
-                  <span className={styles.skillText}>{text}</span>
+                  <Icon src={iconSkill} size={16} colour="var(--text-main)" />
+                  <span className={styles.skillText}>
+                    {before} <span className={styles.skillName}>{block.name}</span>
+                  </span>
                   {times && <span className={styles.skillTimes}>{times}</span>}
                 </>
               )

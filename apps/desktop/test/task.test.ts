@@ -573,6 +573,7 @@ test('a skill that the agent used is a quiet line of its own, outside the tools,
   const [review, figma, nowhere, next] = blocks.filter((block) => block.type === 'skill')
   expect(review && skillLine(review, skills)).toEqual({
     text: 'Activated the skill code-review',
+    before: 'Activated the skill',
     times: '×2',
     description: 'Review the current diff for bugs',
     known: true,

@@ -346,14 +346,22 @@ const ORDER: ToolKind[] = ['read', 'search', 'edit', 'command', 'web', 'other']
 export function skillLine(
   { name, uses }: Extract<Block, { type: 'skill' }>,
   skills: { name: string; description: string }[],
-): { text: string; times: string | null; description: string | null; known: boolean; failed: boolean } {
+): {
+  text: string
+  before: string
+  times: string | null
+  description: string | null
+  known: boolean
+  failed: boolean
+} {
   const own = name.includes(':') ? name.slice(name.lastIndexOf(':') + 1) : name
   const skill = skills.find((each) => each.name === name) ?? skills.find((each) => each.name === own)
   const running = uses.some(({ ok }) => ok === null)
   const failed = !running && uses.every(({ ok }) => ok === false)
-  const text = `${running ? 'Activating' : failed ? 'Could not activate' : 'Activated'} the skill ${name}`
+  const before = `${running ? 'Activating' : failed ? 'Could not activate' : 'Activated'} the skill`
   const times = uses.length > 1 ? `×${uses.length}` : null
-  return { text, times, description: skill?.description ?? null, known: skill !== undefined, failed }
+  const known = skill !== undefined
+  return { text: `${before} ${name}`, before, times, description: skill?.description ?? null, known, failed }
 }
 
 /** "a", "a and b", "a, b and c". */
