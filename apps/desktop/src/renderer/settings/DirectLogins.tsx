@@ -5,7 +5,7 @@ import iconReload from '../assets/icon-reload.svg'
 import { Button, Dot, Icon, Tile } from '../parts/parts.tsx'
 import type { EngineState } from '../state/engine-state.ts'
 import styles from './DirectLogins.module.css'
-import { missingLogins, signInText } from './plan.ts'
+import { missingLogins, signInProblem, signInText } from './plan.ts'
 
 const messageOf = (error: unknown) => (error instanceof Error ? error.message : String(error))
 
@@ -128,6 +128,7 @@ function LoginRow({
         : login.state === 'signingIn'
           ? 'var(--status-running)'
           : null
+  const problem = signInProblem(login, AGENT_NAMES[account.family])
   return (
     <div className={styles.login}>
       <span className={styles.who}>
@@ -150,6 +151,7 @@ function LoginRow({
           </Button>
         ) : null}
       </span>
+      {problem && <p className={styles.loginProblem}>{problem}</p>}
     </div>
   )
 }
@@ -238,9 +240,8 @@ function SignInDialog({
                         ? 'Signed in'
                         : after
                           ? 'Next'
-                          : done || login.checkedAt !== null
-                            ? 'Not signed in'
-                            : 'Waiting'}
+                          : (signInProblem(login, AGENT_NAMES[account.family]) ??
+                            (done || login.checkedAt !== null ? 'Not signed in' : 'Waiting'))}
                   </span>
                 </span>
                 {current && (

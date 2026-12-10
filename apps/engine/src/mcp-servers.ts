@@ -138,6 +138,8 @@ export interface FigmaApp {
 interface SignIn {
   state: Exclude<McpLogin['state'], 'unsupported'>
   checkedAt: number | null
+  /** Why its last sign-in did not work, in the words of its CLI. */
+  error?: string | null
 }
 
 /** The sign-ins of the logins to one server that run now, one after the other, and what stops them. */
@@ -454,12 +456,20 @@ export class McpServers {
         if (run.stopped) break
         const direct = { name: server.name, url: server.url ?? '' }
         const adapter = this.#options.adapters[account.family]
-        run.current = new AbortController()
+        const current = new AbortController()
+        run.current = current
         this.#noteSignIn(server, account.id, { state: 'signingIn', checkedAt: null })
-        await adapter.mcpLogin?.(account, direct, run.current.signal).catch(() => {}) // asked below whether it worked
+        // What the CLI said when it failed is kept, unless the user skipped it. Whether it worked is asked below.
+        let error: string | null = null
+        await adapter
+          .mcpLogin?.(account, direct, current.signal, (url) => this.#options.openBrowser(url))
+          .catch((failed: unknown) => {
+            if (!current.signal.aborted) error = short(failed)
+          })
         run.current = null
         const said = await adapter.mcpSignedIn?.(account, [direct]).catch(() => null)
-        this.#noteSignIn(server, account.id, signInFrom(said?.[server.name] ?? null))
+        const signIn = signInFrom(said?.[server.name] ?? null)
+        this.#noteSignIn(server, account.id, { ...signIn, error: signIn.state === 'signedIn' ? null : error })
       }
     } finally {
       this.#signing.delete(server.id)
@@ -485,13 +495,14 @@ export class McpServers {
 
   /**
    * The sign-in of one login to a server that its CLI connects to itself, like from a task that needs it now. Whether the
-   * login is signed in afterwards, as its CLI says.
+   * login is signed in afterwards, as its CLI says, and else what its CLI said when the sign-in failed.
    */
-  async signInLogin(name: string, accountId: string): Promise<boolean> {
+  async signInLogin(name: string, accountId: string): Promise<{ signedIn: boolean; error: string | null }> {
     const server = this.#options.store.listMcpServers().find((s) => s.name === name && isDirect(s.url))
-    if (!server) return false
+    if (!server) return { signedIn: false, error: null }
     await this.#signInDirect(server, accountId)
-    return this.#signInOf(server.id, accountId).state === 'signedIn'
+    const { state, error = null } = this.#signInOf(server.id, accountId)
+    return { signedIn: state === 'signedIn', error }
   }
 
   /** Stops waiting for the sign-in that is open now, and with `all` also for the logins after it. */
@@ -564,8 +575,12 @@ export class McpServers {
 
   #noteSignIn(server: StoredMcpServer, accountId: string, signIn: SignIn): void {
     const before = this.#signInOf(server.id, accountId)
-    this.#signIns.set(`${server.id} ${accountId}`, signIn)
-    if (before.state !== signIn.state || before.checkedAt !== signIn.checkedAt) this.#changed(server.id)
+    // What the CLI said when the last sign-in failed stays until it is signed in, or signs in again.
+    const error =
+      signIn.state === 'signedIn' || signIn.state === 'signingIn' ? null : (signIn.error ?? before.error ?? null)
+    this.#signIns.set(`${server.id} ${accountId}`, { ...signIn, error })
+    if (before.state !== signIn.state || before.checkedAt !== signIn.checkedAt || (before.error ?? null) !== error)
+      this.#changed(server.id)
   }
 
   /** Each login and its sign-in, for a server that the CLIs connect to themselves. */

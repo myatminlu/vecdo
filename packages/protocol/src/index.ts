@@ -2000,6 +2000,8 @@ export const McpLogin = z.object({
    */
   state: z.enum(['signedIn', 'signedOut', 'unknown', 'signingIn', 'unsupported']),
   checkedAt: z.int().nullable(),
+  /** Why its last sign-in did not work, in the words of its CLI. */
+  error: z.string().nullable().optional(),
 })
 export type McpLogin = z.infer<typeof McpLogin>
 
