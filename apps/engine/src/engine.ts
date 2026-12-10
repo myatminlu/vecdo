@@ -317,6 +317,7 @@ export async function startEngine(
   const storage = new StorageOfData(dataDir, store, workspaces, { unusedMs: options.unusedMs })
   let engine: Engine | null = null
   const parts = {
+    adapters,
     ...{
       store,
       context,

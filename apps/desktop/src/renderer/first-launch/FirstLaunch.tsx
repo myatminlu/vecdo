@@ -1,5 +1,5 @@
 import type { EngineClient } from '@vecdo/client'
-import { AGENT_NAMES, ago } from '@vecdo/protocol'
+import { AGENT_NAMES, ago, type Family } from '@vecdo/protocol'
 import { useEffect, useState } from 'react'
 import { Mark } from '../appearance/Brand.tsx'
 import iconChevronDown from '../assets/icon-chevron-down.svg'
@@ -25,6 +25,9 @@ import {
   withPicked,
 } from './plan.ts'
 
+/** Windows has no git of its own, and Vecdo installs the CLIs there itself. */
+const WINDOWS = bridge?.platform === 'win32'
+
 const messageOf = (error: unknown) => (error instanceof Error ? error.message : String(error))
 
 /**
@@ -36,15 +39,18 @@ export function FirstLaunch({ client, onDone }: { client: EngineClient; onDone: 
   const [projects, setProjects] = useState<ProjectChoice[] | null>(null)
   const [askBefore, setAskBefore] = useState<AskBefore>({ push: true, publish: true, branch: false })
   const [showAll, setShowAll] = useState(false)
-  /** The agent that signs in, or "start". */
+  /** The agent that signs in or is installed, "git", or "start". */
   const [busy, setBusy] = useState<string | null>(null)
   const [problem, setProblem] = useState<string | null>(null)
+  /** Whether git is missing, which only happens on Windows, which has none of its own. */
+  const [noGit, setNoGit] = useState(false)
 
   useEffect(() => {
     let gone = false
     const fail = (error: unknown) => !gone && setProblem(messageOf(error))
     client.request('agent.list', {}).then((found) => !gone && setAgents(agentChoices(found)), fail)
     client.request('settings.get', {}).then((settings) => !gone && setAskBefore(settings.askBefore), fail)
+    if (WINDOWS) client.request('git.find', {}).then(({ path }) => !gone && setNoGit(path === null), fail)
     // Looking through the chats of the CLIs takes a moment, so the rest is shown first.
     client.request('import.scan', {}).then((found) => !gone && setProjects(projectChoices(found)), fail)
     return () => {
@@ -66,6 +72,31 @@ export function FirstLaunch({ client, onDone }: { client: EngineClient; onDone: 
       setBusy(null)
     }
   }
+
+  /**
+   * Installs a CLI, or git, with the installer of its maker, as the owner chose on 2026-12-10, and looks for the CLIs
+   * again. Windows may ask for the password of an administrator for git.
+   */
+  const installIt = async (what: 'git' | 'claude' | 'codex' | 'antigravity') => {
+    setBusy(what)
+    setProblem(null)
+    try {
+      const { ok, output } = await client.request('agent.install', { what })
+      if (!ok) setProblem(`It did not install. ${output.split('\n').filter(Boolean).at(-1) ?? ''}`.trim())
+      if (what === 'git') setNoGit((await client.request('git.find', {})).path === null)
+      else {
+        const found = agentChoices(await client.request('agent.list', {})).find(({ family }) => family === what)
+        if (found) change(found)
+      }
+    } catch (error) {
+      setProblem(messageOf(error))
+    } finally {
+      setBusy(null)
+    }
+  }
+
+  /** Its Install on Windows, where Vecdo installs it; elsewhere, and for the echo agent of tests, none. */
+  const installerOf = (family: Family) => (WINDOWS && family !== 'echo' ? () => void installIt(family) : null)
 
   const addFolder = async () => {
     if (!bridge) return setProblem('Folders are picked in the app.')
@@ -106,6 +137,25 @@ export function FirstLaunch({ client, onDone }: { client: EngineClient; onDone: 
       <p className={styles.title}>Set up Vecdo</p>
       <p className={styles.intro}>Vecdo runs the coding agents you already have. Your sign-ins stay with each agent.</p>
 
+      {noGit && (
+        <>
+          <Heading title="Git" note="Needed for the branches of tasks" />
+          <div className={styles.list}>
+            <div className={styles.agent}>
+              <div className={styles.agentContent}>
+                <div className={styles.agentText}>
+                  <p className={styles.agentName}>Git for Windows</p>
+                  <p className={styles.agentDetail}>Not installed</p>
+                </div>
+                <Button look="secondary" onClick={() => void installIt('git')} disabled={busy !== null}>
+                  {busy === 'git' ? 'Installing…' : 'Install'}
+                </Button>
+              </div>
+            </div>
+          </div>
+        </>
+      )}
+
       <Heading title="Accounts" note={agents ? readyNote(agents) : ''} />
       <div className={styles.list}>
         {agents === null && <p className={styles.projectsNote}>Looking for the agents on this computer…</p>}
@@ -117,6 +167,7 @@ export function FirstLaunch({ client, onDone }: { client: EngineClient; onDone: 
             signingIn={busy === agent.family}
             onChange={change}
             onSignIn={() => void signInTo(agent)}
+            onInstall={installerOf(agent.family)}
           />
         ))}
         <button
@@ -221,12 +272,15 @@ function Agent({
   signingIn,
   onChange,
   onSignIn,
+  onInstall,
 }: {
   agent: AgentChoice
   first: boolean
   signingIn: boolean
   onChange: (agent: AgentChoice) => void
   onSignIn: () => void
+  /** Installs it with the installer of its maker, on Windows; elsewhere its page says how. */
+  onInstall: (() => void) | null
 }) {
   const name = AGENT_NAMES[agent.family]
   const install = INSTALL_PAGES[agent.family]
@@ -265,7 +319,12 @@ function Agent({
             {signingIn ? 'Signing in…' : 'Sign in'}
           </Button>
         )}
-        {agent.state === 'install' && install && (
+        {agent.state === 'install' && onInstall && (
+          <Button look="secondary" onClick={onInstall} disabled={signingIn}>
+            {signingIn ? 'Installing…' : 'Install'}
+          </Button>
+        )}
+        {agent.state === 'install' && !onInstall && install && (
           <Button look="secondary" onClick={() => void bridge?.open(install)}>
             How to install
           </Button>

@@ -17,6 +17,7 @@ import {
 import { cleanEnv, detectCli, findCli } from '../agent-process.ts'
 import type { Guard } from '../guard.ts'
 import { HUB_NAME } from '../hub.ts'
+import { inPowerShell } from '../platform.ts'
 import { type Json, RpcError, RpcProcess } from '../rpc-process.ts'
 import { withoutWay } from '../shell.ts'
 import { readJson, serversOf } from './servers.ts'
@@ -133,6 +134,11 @@ export class AntigravityAdapter implements AgentAdapter {
 
   #home(): string {
     return this.#options.home ?? join(homedir(), '.gemini')
+  }
+
+  /** The installer of Google, which puts agy.exe in %LOCALAPPDATA%\\agy\\bin, on Windows. Elsewhere its page says how. */
+  installer() {
+    return process.platform === 'win32' ? inPowerShell('irm https://antigravity.google/cli/install.ps1 | iex') : null
   }
 
   detect() {
