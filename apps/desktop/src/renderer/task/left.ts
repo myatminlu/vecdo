@@ -21,11 +21,15 @@ export interface CardItem extends LeftItem {
   signIn?: string | null
 }
 
-/** The things of a card and what happens next. `decisionId`: the question that waits for them. */
+/**
+ * The things of a card and what happens next. `decisionId`: the question that waits for them, `multiple` when it takes
+ * more than one of its options.
+ */
 export interface CardLeft {
   items: CardItem[]
   next: string
   decisionId: string | null
+  multiple?: boolean | undefined
 }
 
 /** Who left the things to the user: the Decider, or the agent in its status, whose points are optional. */
@@ -129,9 +133,14 @@ export function quietWords(
   count: number,
   answered: number,
   question: string | null,
-  { skipped = 0, byDecider = false }: { skipped?: number; byDecider?: boolean } = {},
+  {
+    skipped = 0,
+    byDecider = false,
+    dropped = false,
+  }: { skipped?: number; byDecider?: boolean; dropped?: boolean } = {},
 ): string {
   if (question !== null) return `Answered: ${question}`
+  if (dropped) return 'No longer asked: its turn ended'
   if (byDecider && answered + skipped === 0) return 'The Decider answered'
   if (answered + skipped === 0)
     return count === 1 ? 'You replied in the chat' : `${count} things · you replied in the chat`
@@ -160,4 +169,27 @@ export function dotsOf(count: number, at: number, most = MOST_DOTS): { start: nu
   if (count <= most) return { start: 0, end: count }
   const start = Math.min(Math.max(at - Math.floor(most / 2) + 1, 0), count - most)
   return { start, end: start + most }
+}
+
+/**
+ * Where the answers of a card are: still being given, all given and ready to go, which they do at once unless sending
+ * failed or the app closed meanwhile, and then a button sends them, or gone to the agent.
+ */
+export type CardState = 'answering' | 'ready' | 'sent'
+
+export function cardState(answers: Answers, count: number, sent: boolean): CardState {
+  if (sent) return 'sent'
+  return nextOpen(answers, count, -1) === null ? 'ready' : 'answering'
+}
+
+/**
+ * The id of the message that takes some answers: the one they were sent with before when the words are the same, so that
+ * the engine keeps them once, else a new one, since other words are another message.
+ */
+export function messageIdOf(
+  kept: { message: string | null; words?: string | null } | null,
+  words: string,
+  fresh: () => string,
+): string {
+  return kept?.message && kept.words === words ? kept.message : fresh()
 }

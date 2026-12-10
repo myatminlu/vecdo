@@ -5,11 +5,13 @@ import {
   agentLeft,
   answeredCount,
   answersMessage,
+  cardState,
   choicesOf,
   dotsOf,
   footOf,
   linkLabel,
   MOST_DOTS,
+  messageIdOf,
   nextOpen,
   quietWords,
   SKIPPED,
@@ -161,4 +163,20 @@ test('when every point is skipped, nothing is sent', () => {
   expect(answersMessage(left, [SKIPPED, SKIPPED])).toBe('')
   expect(nextOpen([SKIPPED, SKIPPED], 2, 0)).toBeNull()
   expect(answeredCount([SKIPPED, SKIPPED], 2)).toBe(0)
+})
+
+test('a card whose answers are all given but did not go is ready, and goes with a button', () => {
+  expect(cardState([null, 'b'], 2, false)).toBe('answering')
+  expect(cardState(['a', SKIPPED], 2, false)).toBe('ready')
+  expect(cardState(['a', 'b'], 2, true)).toBe('sent')
+  expect(quietWords(1, 0, null, { dropped: true })).toBe('No longer asked: its turn ended')
+})
+
+test('the same words go with the same id, so that the engine keeps them once; other words are another message', () => {
+  const fresh = () => 'new-id'
+  expect(messageIdOf(null, 'A — yes', fresh)).toBe('new-id')
+  expect(messageIdOf({ message: 'first-id', words: 'A — yes' }, 'A — yes', fresh)).toBe('first-id')
+  // Changed after a send that failed: if the first one did arrive, the change must not hide behind its id.
+  expect(messageIdOf({ message: 'first-id', words: 'A — yes' }, 'A — no', fresh)).toBe('new-id')
+  expect(messageIdOf({ message: 'first-id' }, 'A — yes', fresh)).toBe('new-id')
 })

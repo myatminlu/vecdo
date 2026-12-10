@@ -8,8 +8,12 @@ export interface Kept {
   answers: Answers
   /** The id of the message that takes them to the agent: the same when it is sent again, so it goes once. */
   message: string | null
+  /** The words that `message` was made for: other words get another id. */
+  words?: string | null
   /** The message has gone. */
   sent: boolean
+  /** What the user started to write for each thing, by its place, kept like a draft. */
+  drafts?: string[]
   at: number
 }
 

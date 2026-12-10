@@ -112,11 +112,13 @@ export type Block =
    * whose `text` says it. `open` while nothing came from the user after it, and its question waits. `id`: the same in
    * every app, for the answers given in it. `answered`: what the user answered to its question, `null` before or without
    * one. `superseded`: the agent's points, which the Decider took on after them. `byDecider`: the Decider answered them.
+   * `dropped`: its question is no longer asked, since its turn ended without an answer. `turnId`: the turn it came in.
    */
   | {
       type: 'left'
       key: string
       id: string
+      turnId: string
       left: CardLeft | null
       text: string
       open: boolean
@@ -124,6 +126,7 @@ export type Block =
       source: CardSource
       superseded?: boolean
       byDecider?: boolean
+      dropped?: boolean
     }
   /** Message / Note: a quiet line from Vecdo. */
   | {
@@ -182,7 +185,11 @@ export function transcript(events: ChatEvent[]): Block[] {
     waiting = []
   }
 
-  for (const { chatId, seq, at, event } of events) {
+  /** Where each turn ended, by its id: a question of it that was not answered by then is no longer asked. */
+  const endedAt = new Map<string, number>()
+  for (const { chatId, seq, at, turnId, event } of events) {
+    if (event.type === 'turn.finished' || event.type === 'turn.failed' || event.type === 'turn.stopped')
+      endedAt.set(turnId, seq)
     const key = String(seq)
     work.add({ at, event })
     switch (event.type) {
@@ -222,7 +229,7 @@ export function transcript(events: ChatEvent[]): Block[] {
         if (said && left) {
           said.card = { id, apart: true }
           blocks.push({
-            ...{ type: 'left', key: `${key}:agent`, id, left, text: '' },
+            ...{ type: 'left', key: `${key}:agent`, id, turnId, left, text: '' },
             ...{ open: true, answered: null, source: 'agent' },
           })
         }
@@ -286,7 +293,7 @@ export function transcript(events: ChatEvent[]): Block[] {
         if (forUser(event)) {
           const id = `${chatId}:${seq}`
           blocks.push({
-            ...{ type: 'left', key, id, left: event.left ?? null, text: event.text },
+            ...{ type: 'left', key, id, turnId, left: event.left ?? null, text: event.text },
             ...{ open: true, answered: null, source: 'decider' },
           })
         } else note(key, { kind: 'notice', text: event.text })
@@ -323,18 +330,27 @@ export function transcript(events: ChatEvent[]): Block[] {
         break
     }
   }
-  // What was left to the user is theirs no more once they wrote after it, or answered its question. The agent's points
-  // give way to what the Decider leaves to the user after them, which it took from them.
+  // What was left to the user is theirs no more once they wrote after it, or answered its question, or its question is
+  // no longer asked. Only the user's own words count: the Decider, Vecdo or an automation going on in their place leave
+  // what is left to them open, like the things the Decider left while it went on with the rest. The agent's points are
+  // optional: any turn after them, also one of the Decider, closes them, and what the Decider leaves to the user after
+  // them takes their place, since it took them on.
   for (const [n, block] of blocks.entries()) {
     if (block.type !== 'left') continue
     const after = blocks.slice(n + 1)
-    const reply = after.find((other) => other.type === 'user')
+    const own = after.find(
+      (other) => other.type === 'user' && !other.byDecider && !other.byVecdo && !other.byAutomation,
+    )
+    const reply = block.source === 'agent' ? after.find((other) => other.type === 'user') : own
     const decisionId = block.left?.decisionId
     const answer = decisionId
       ? blocks.find((other) => other.type === 'answer' && other.decisionId === decisionId)
       : null
     block.answered = answer?.type === 'answer' ? answer.answer : null
-    block.open = reply === undefined && block.answered === null
+    const ended = endedAt.get(block.turnId)
+    if (decisionId && block.answered === null && ended !== undefined && ended > Number.parseInt(block.key, 10))
+      block.dropped = true
+    block.open = reply === undefined && block.answered === null && !block.dropped
     if (block.source !== 'agent') continue
     const until = reply === undefined ? after : after.slice(0, after.indexOf(reply))
     const decider = until.some(

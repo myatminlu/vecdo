@@ -965,7 +965,12 @@ export const LEFT_QUESTION_NEXT = 'The agent waits for your answer.'
  * reasons, the options with what each means, and what happens next, all at once.
  */
 export function deciderAdvises(
-  question: { id: string; title: string; options: { label: string; description: string | null }[] },
+  question: {
+    id: string
+    title: string
+    options: { label: string; description: string | null }[]
+    multiple: boolean
+  },
   answer: { text: string; options: string[] },
   reason: string,
   sure: number,
@@ -983,6 +988,7 @@ export function deciderAdvises(
     ],
     next: LEFT_QUESTION_NEXT,
     decisionId: question.id,
+    ...(question.multiple ? { multiple: true } : {}),
   }
 }
 

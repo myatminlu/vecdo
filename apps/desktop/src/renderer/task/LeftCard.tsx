@@ -16,11 +16,13 @@ import {
   type CardItem,
   type CardLeft,
   type CardSource,
+  cardState,
   choicesOf,
   dotsOf,
   footOf,
   isOpen,
   linkLabel,
+  messageIdOf,
   nextOpen,
   quietWords,
   SKIPPED,
@@ -52,6 +54,7 @@ export const LeftCard = memo(function LeftCard({
   answered,
   source = 'decider',
   byDecider = false,
+  dropped = false,
   onAnswers,
   onAnswerQuestion,
   onSignIn,
@@ -67,6 +70,8 @@ export const LeftCard = memo(function LeftCard({
   source?: CardSource
   /** The Decider answered the agent's points in the place of the user. */
   byDecider?: boolean
+  /** Its question is no longer asked, since its turn ended without an answer. */
+  dropped?: boolean
   /** Sends the answers of the card to the agent, as one message with this id. */
   onAnswers?: ((words: string, id: string) => Promise<void>) | undefined
   /** Answers the question that waits for it. */
@@ -83,6 +88,7 @@ export const LeftCard = memo(function LeftCard({
       answered={answered}
       source={source}
       byDecider={byDecider}
+      dropped={dropped}
       onAnswers={onAnswers}
       onAnswerQuestion={onAnswerQuestion}
       onSignIn={onSignIn}
@@ -126,8 +132,8 @@ function Head({ source, children }: { source: CardSource | null; children?: Reac
 /**
  * The things, one at a time. Each answer is kept, and the card goes on to the next thing without one; once every thing
  * has an answer, or was skipped, the answers go to the agent together, in one message, and the card is one quiet line
- * that shows them again. A question that waits is answered at once. The agent's points are optional: each can be
- * skipped, and what is skipped is not sent.
+ * that shows them again. A question that waits is answered at once; one that takes more than one option is answered in
+ * its own card. The agent's points are optional: each can be skipped, and what is skipped is not sent.
  */
 function Things({
   id,
@@ -136,6 +142,7 @@ function Things({
   answered,
   source,
   byDecider,
+  dropped,
   onAnswers,
   onAnswerQuestion,
   onSignIn,
@@ -146,6 +153,7 @@ function Things({
   answered: string | null
   source: CardSource
   byDecider: boolean
+  dropped: boolean
   onAnswers?: ((words: string, id: string) => Promise<void>) | undefined
   onAnswerQuestion?: ((decisionId: string, answer: string) => Promise<void>) | undefined
   onSignIn?: ((server: string) => Promise<void>) | undefined
@@ -161,17 +169,20 @@ function Things({
   const [problem, setProblem] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
   const card = useRef<HTMLElement>(null)
+  /** The card had the focus when it went quiet, which then goes to its Show. */
+  const hadFocus = useRef(false)
 
-  /** Sends the answers, once: one message at a time for the card, always with the same id, which the engine keeps once. */
+  /** Sends the answers, once: one message at a time for the card, with the same id for the same words. */
   const send = async (all: Answers) => {
     // Everything skipped: nothing to send.
     if (!onAnswers || answeredCount(all, count) === 0) return keep(id, { answers: all, sent: true })
     if (!startSending(id)) return
-    const message = keptOf(id)?.message ?? crypto.randomUUID()
-    keep(id, { answers: all, message })
+    const words = answersMessage(left, all)
+    const message = messageIdOf(keptOf(id), words, () => crypto.randomUUID())
+    keep(id, { answers: all, message, words })
     setBusy(true)
     try {
-      await onAnswers(answersMessage(left, all), message)
+      await onAnswers(words, message)
       keep(id, { sent: true })
       setProblem(null)
     } catch (error) {
@@ -185,7 +196,7 @@ function Things({
   // biome-ignore lint/correctness/useExhaustiveDependencies: once, when the card shows
   useEffect(() => {
     const now = keptOf(id)
-    if (open && !decisionId && now && !now.sent && nextOpen(now.answers, count, -1) === null) void send(now.answers)
+    if (open && !decisionId && now && cardState(now.answers, count, now.sent) === 'ready') void send(now.answers)
   }, [])
 
   const item = items[at] ?? items[0]
@@ -196,20 +207,30 @@ function Things({
     // Only what went to the agent counts as answered; what was only chosen here did not go.
     const given: Answers = decisionId ? answers : kept?.sent ? answers : []
     const skipped = skippedCount(given, count)
+    const answer = decisionId ? answered : null
     return (
       <Quiet
         left={left}
         answers={given}
-        words={quietWords(count, answeredCount(given, count), decisionId ? answered : null, { skipped, byDecider })}
+        words={quietWords(count, answeredCount(given, count), answer, { skipped, byDecider, dropped })}
         shown={shown}
+        focus={hadFocus.current}
         onShow={() => setShown(!shown)}
       />
     )
   }
 
+  const state = cardState(answers, count, false)
   const canAnswer = decisionId ? onAnswerQuestion !== undefined : onAnswers !== undefined
+  /** Keeps the focus in the card when what had it is gone with the thing before, like a button of its options. */
+  const keepFocus = () =>
+    requestAnimationFrame(() => {
+      const element = card.current
+      if (element && !element.contains(document.activeElement)) element.focus({ preventScroll: true })
+    })
   const choose = (answer: string) => {
     setProblem(null)
+    hadFocus.current = card.current?.contains(document.activeElement) ?? false
     if (decisionId) {
       setBusy(true)
       void onAnswerQuestion?.(decisionId, answer)
@@ -218,13 +239,23 @@ function Things({
       return
     }
     // From the store, which a second click in the same moment already sees.
-    const before = keptOf(id)?.answers ?? []
-    const all = Array.from({ length: count }, (_, n) => (n === at ? answer : (before[n] ?? null)))
-    keep(id, { answers: all })
+    const before = keptOf(id)
+    const all = Array.from({ length: count }, (_, n) => (n === at ? answer : (before?.answers[n] ?? null)))
+    const drafts = [...(before?.drafts ?? [])]
+    drafts[at] = ''
+    keep(id, { answers: all, drafts })
     setChanging(null)
     const next = nextOpen(all, count, at)
     if (next === null) void send(all)
-    else setAt(next)
+    else {
+      setAt(next)
+      if (hadFocus.current) keepFocus()
+    }
+  }
+  const draft = (words: string) => {
+    const drafts = [...(keptOf(id)?.drafts ?? [])]
+    drafts[at] = words
+    keep(id, { drafts })
   }
   const go = (to: number) => {
     setChanging(null)
@@ -239,16 +270,16 @@ function Things({
       event.preventDefault()
       const onDot = event.target instanceof HTMLElement && event.target.dataset.dot !== undefined
       move(event.key === 'ArrowLeft' ? -1 : 1)
-      requestAnimationFrame(() => {
-        const element = card.current
-        if (!element) return
-        if (onDot) element.querySelector<HTMLElement>('[aria-current="step"]')?.focus({ focusVisible: true })
-        // A button of the thing before is gone with it: the focus stays in the card.
-        else if (!element.contains(document.activeElement)) element.focus({ preventScroll: true })
-      })
+      if (onDot)
+        requestAnimationFrame(() =>
+          card.current?.querySelector<HTMLElement>('[aria-current="step"]')?.focus({ focusVisible: true }),
+        )
+      else keepFocus()
     }
   }
   const answer = isOpen(answers, at) ? null : (answers[at] ?? null)
+  // A question that takes more than one option: its own card lets the user pick them, here they are only read.
+  const elsewhere = decisionId !== null && left.multiple === true
   return (
     <section
       ref={card}
@@ -277,8 +308,10 @@ function Things({
           <Linked text={`Why it is yours: ${item.why}`} />
         </p>
       )}
-      {answer !== null && changing !== at ? (
-        <p className={styles.answered}>
+      {elsewhere ? (
+        <Elsewhere item={item} />
+      ) : answer !== null && changing !== at ? (
+        <p className={styles.answered} role="status">
           <Icon src={iconDone} size={12} />
           <span className={styles.answeredText}>
             {answer === SKIPPED ? 'Skipped' : 'Answered: '}
@@ -298,23 +331,57 @@ function Things({
             key={at}
             item={item}
             disabled={!canAnswer || busy}
+            draft={kept?.drafts?.[at] ?? ''}
+            onDraft={draft}
             onChoose={choose}
             onSkip={optional ? () => choose(SKIPPED) : null}
           />
         </>
       )}
-      <p className={styles.foot}>{footOf(left)}</p>
       {problem && (
-        <p className={styles.problem}>
+        <p className={styles.problem} role="alert">
           {problem}
-          {!decisionId && nextOpen(answers, count, -1) === null && (
-            <button type="button" className={styles.change} onClick={() => void send(answers)}>
-              Try again
-            </button>
-          )}
         </p>
       )}
+      {!decisionId && state === 'ready' && !busy && (
+        // Every thing has its answer, but they have not gone, like after a problem: they go with this.
+        <div className={styles.ready}>
+          <span className={styles.readyWords}>All answered.</span>
+          <button type="button" className={styles.action} onClick={() => void send(answers)}>
+            {problem ? 'Try again' : 'Send the answers'}
+          </button>
+        </div>
+      )}
+      <p className={styles.foot}>{footOf(left)}</p>
     </section>
+  )
+}
+
+/** The options of a question that takes more than one, which its own card below lets the user pick. */
+function Elsewhere({ item }: { item: CardItem }) {
+  return (
+    <>
+      <ul className={styles.readOptions}>
+        {item.options.map((option) => (
+          <li key={option.label} className={styles.readOption}>
+            <span className={styles.optionLabel}>{option.label}</span>
+            {option.leaning && (
+              <span className={styles.recommended}>Recommended{item.sure === null ? '' : ` · ${item.sure}% sure`}</span>
+            )}
+            {option.means && <span className={styles.means}>{option.means}</span>}
+          </li>
+        ))}
+      </ul>
+      {item.leaning !== null && item.reason && (
+        <p className={styles.reason}>
+          <Icon src={iconDecider} size={12} />
+          <span>
+            <Linked text={item.reason} />
+          </span>
+        </p>
+      )}
+      <p className={styles.elsewhere}>More than one can be chosen: pick them in the question below.</p>
+    </>
   )
 }
 
@@ -429,15 +496,20 @@ function Dots({
 function Choices({
   item,
   disabled,
+  draft,
+  onDraft,
   onChoose,
   onSkip,
 }: {
   item: CardItem
   disabled: boolean
+  /** What the user started to write for it, kept like a draft while they go to another thing or task. */
+  draft: string
+  onDraft: (words: string) => void
   onChoose: (answer: string) => void
   onSkip: (() => void) | null
 }) {
-  const [words, setWords] = useState('')
+  const [words, setWords] = useState(draft)
   const own = () => {
     const answer = words.trim()
     if (!answer || disabled) return
@@ -492,7 +564,10 @@ function Choices({
             placeholder={choices.length > 0 ? 'Or tell it what to do instead…' : 'Your answer…'}
             aria-label={choices.length > 0 ? 'Or tell it what to do instead' : 'Your answer'}
             value={words}
-            onChange={(event) => setWords(event.target.value)}
+            onChange={(event) => {
+              setWords(event.target.value)
+              onDraft(event.target.value)
+            }}
             onKeyDown={(event) => {
               if (event.key !== 'Enter' || event.shiftKey || composing(event)) return
               event.preventDefault()
@@ -527,21 +602,29 @@ function Quiet({
   answers,
   words,
   shown,
+  focus,
   onShow,
 }: {
   left: CardLeft
   answers: Answers
   words: string
   shown: boolean
+  /** The card had the focus when it went quiet: its Show takes it, so that it is not lost. */
+  focus: boolean
   onShow: () => void
 }) {
+  const show = useRef<HTMLButtonElement>(null)
+  // biome-ignore lint/correctness/useExhaustiveDependencies: once, when the card goes quiet
+  useEffect(() => {
+    if (focus) show.current?.focus({ preventScroll: true })
+  }, [])
   return (
     <section className={styles.quiet} aria-label={LEFT_TITLE}>
-      <div className={styles.quietLine}>
+      <div className={styles.quietLine} role="status">
         <Icon src={iconDone} size={12} />
         <span className={styles.quietTitle}>{LEFT_TITLE}</span>
         <span className={styles.quietWords}>· {words}</span>
-        <button type="button" className={styles.show} aria-expanded={shown} onClick={onShow}>
+        <button ref={show} type="button" className={styles.show} aria-expanded={shown} onClick={onShow}>
           {shown ? 'Hide' : 'Show'}
         </button>
       </div>

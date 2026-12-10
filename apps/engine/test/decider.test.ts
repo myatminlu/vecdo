@@ -19,6 +19,7 @@ import {
   DECIDER_CHALLENGE_INSTRUCTIONS,
   DECIDER_INSTRUCTIONS,
   DECIDER_SKEPTIC_INSTRUCTIONS,
+  deciderAdvises,
   LEFT_QUESTION_NEXT,
   readDecider,
 } from '../src/instructions.ts'
@@ -674,4 +675,34 @@ test('the Decider hears what the agent did before it asked', () => {
   expect(said).toBe(
     `It ran:\n${Array.from({ length: 10 }, (_, n) => `- step ${n + 2}`).join('\n')}\n\nIt said:\nThe tests need a runner.`,
   )
+})
+
+test('a question that takes more than one option says so, with each option of the answer marked', () => {
+  const question = {
+    id: randomUUID(),
+    title: 'Which checks?',
+    options: [
+      { label: 'Lint', description: 'Biome' },
+      { label: 'Types', description: null },
+      { label: 'Tests', description: 'Vitest' },
+    ],
+    multiple: true,
+  }
+  const left = deciderAdvises(
+    question,
+    { text: 'Lint, Tests', options: ['Lint', 'Tests'] },
+    'Both run in CI.',
+    75,
+    'yours.',
+  )
+  expect(left).toMatchObject({ decisionId: question.id, multiple: true })
+  expect(left.items[0]?.options).toEqual([
+    { label: 'Lint', means: 'Biome', leaning: true },
+    { label: 'Types', means: '' },
+    { label: 'Tests', means: 'Vitest', leaning: true },
+  ])
+  // One that takes one option says nothing of it, like before.
+  expect(
+    deciderAdvises({ ...question, multiple: false }, { text: 'Lint', options: ['Lint'] }, '', 75, 'x'),
+  ).not.toHaveProperty('multiple')
 })

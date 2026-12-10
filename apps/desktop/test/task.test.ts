@@ -663,3 +663,61 @@ test("the agent's own decisions show as a card under its answer, and give way to
   )
   expect(taken.find((block) => block.type === 'text')).toMatchObject({ card: { apart: true } })
 })
+
+test("only the user's own words close what is left to them: the Decider, Vecdo or an automation going on do not", () => {
+  const left: LeftToYou = {
+    items: [
+      { what: 'Admin first?', why: 'yours.', leaning: 'yes', reason: '', sure: 70, options: [], point: null },
+      { what: 'Buy Pro?', why: 'money is yours.', leaning: 'no', reason: '', sure: 90, options: [], point: null },
+    ],
+    next: 'The agent goes on now with what the Decider answered, and takes your answers in when they come.',
+    decisionId: null,
+  }
+  const after = (...more: TurnEvent[]) =>
+    transcript(
+      events(
+        { type: 'turn.started', accountId: work, model: 'm1', text: 'Build it' },
+        { type: 'text.delta', text: 'Done. 1. Merge? 2. Admin first? 3. Buy Pro?' },
+        { type: 'turn.finished' },
+        { type: 'notice', text: leftText(left), left },
+        ...more,
+      ),
+    ).flatMap((block) => (block.type === 'left' ? [block.open] : []))
+  // The mixed case: the Decider decided one, left two, and went on with its own message.
+  expect(after({ type: 'turn.started', accountId: work, model: 'm1', text: 'Merge — yes', byDecider: true })).toEqual([
+    true,
+  ])
+  expect(after({ type: 'turn.started', accountId: work, model: 'm1', text: 'Go on', byVecdo: true })).toEqual([true])
+  expect(
+    after({
+      ...{ type: 'turn.started', accountId: work, model: 'm1', text: 'Every morning' },
+      automationId: crypto.randomUUID(),
+    }),
+  ).toEqual([true])
+  expect(after({ type: 'turn.started', accountId: work, model: 'm1', text: 'Admin first — no' })).toEqual([false])
+})
+
+test('a question left to the user is no longer asked once its turn ended without an answer', () => {
+  const question = crypto.randomUUID()
+  const asked: LeftToYou = {
+    items: [
+      { what: 'Which runner?', why: 'yours.', leaning: 'Vitest', reason: '', sure: 80, options: [], point: null },
+    ],
+    next: 'The agent waits for your answer.',
+    decisionId: question,
+  }
+  const ending = (end: TurnEvent) =>
+    transcript(
+      events(
+        { type: 'turn.started', accountId: work, model: 'm1', text: 'Set up tests' },
+        { type: 'decision.asked', decisionId: question, title: 'Which runner?' },
+        { type: 'notice', text: leftText(asked), left: asked },
+        end,
+      ),
+    ).flatMap((block) => (block.type === 'left' ? [[block.open, block.dropped ?? false]] : []))
+  expect(ending({ type: 'turn.stopped', by: 'user' })).toEqual([[false, true]])
+  expect(ending({ type: 'turn.failed', reason: 'other', message: 'It crashed' })).toEqual([[false, true]])
+  expect(ending({ type: 'turn.finished' })).toEqual([[false, true]])
+  // Answered before its turn ended, it is answered, not dropped.
+  expect(ending({ type: 'decision.answered', decisionId: question, answer: 'Vitest' })).toEqual([[false, false]])
+})

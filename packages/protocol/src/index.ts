@@ -163,8 +163,9 @@ export const AgentEvent = z.discriminatedUnion('type', [
   z.object({
     type: z.literal('notice'),
     text: z.string(),
-    left: LeftToYou.optional(),
-    needsYou: z.literal(true).optional(),
+    // A `left` or `needsYou` that a client cannot read leaves the notice as words, which it always is too.
+    left: LeftToYou.optional().catch(undefined),
+    needsYou: z.literal(true).optional().catch(undefined),
   }),
   // A page that an agent shows the user, like a plan or a report, kept in the notes of the project (`artifact.read`).
   z.object({ type: z.literal('artifact'), name: ArtifactName, title: z.string(), kind: ArtifactKind }),

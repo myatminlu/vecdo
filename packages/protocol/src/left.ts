@@ -33,6 +33,8 @@ export const LeftToYou = z.object({
   next: z.string(),
   /** The question that waits for this, which is answered in its card. `null` at the end of a turn. */
   decisionId: z.uuid().nullable(),
+  /** The question takes more than one of its options, which its own card lets the user pick. */
+  multiple: z.boolean().optional(),
 })
 export type LeftToYou = z.infer<typeof LeftToYou>
 

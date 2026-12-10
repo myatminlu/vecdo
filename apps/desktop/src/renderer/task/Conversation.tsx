@@ -287,7 +287,7 @@ export function Conversation({
               if (block.superseded) return null
               return (
                 <LeftCard
-                  key={block.key}
+                  key={block.id}
                   id={block.id}
                   left={block.left}
                   text={block.text}
@@ -295,6 +295,7 @@ export function Conversation({
                   answered={block.answered}
                   source={block.source}
                   byDecider={block.byDecider ?? false}
+                  dropped={block.dropped ?? false}
                   onAnswers={onAnswers}
                   onAnswerQuestion={onAnswerQuestion}
                   onSignIn={onSignIn}

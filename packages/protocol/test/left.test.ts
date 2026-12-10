@@ -63,3 +63,10 @@ test('what is for the user: what the Decider leaves, a note that asks to act, an
   expect(forUser({ text: 'Remembered 11 things for this project:\n- …' })).toBe(false)
   expect(forUser({ text: 'The Decider leaves the rest to you until tomorrow.' })).toBe(false)
 })
+
+test('a notice whose left a client cannot read stays a notice of words', () => {
+  const broken = { type: 'notice', text: 'Left to you: …', left: { items: 'not a list' }, needsYou: 'yes' }
+  expect(AgentEvent.parse(broken)).toEqual({ type: 'notice', text: 'Left to you: …' })
+  const left: LeftToYou = { items: [merge], next: 'Reply.', decisionId: null, multiple: true }
+  expect(AgentEvent.parse({ type: 'notice', text: leftText(left), left })).toMatchObject({ left: { multiple: true } })
+})
