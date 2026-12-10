@@ -82,6 +82,9 @@ test('B1: the settings that psql, mysql and the others really use make a databas
     expect(isAsked(command), command).toBe(true)
   }
   expect(isAsked('$env:PGHOST = "db.prod.example.com"; psql -c "TRUNCATE orders"', undefined, 'powershell')).toBe(true)
+  expect(isAsked('Set-Item env:PGHOST db.prod.example.com; psql -c "TRUNCATE orders"', undefined, 'powershell')).toBe(
+    true,
+  )
   // The variables of the engine count too, like PGHOST of the user's shell.
   process.env.PGHOST = 'db.prod.example.com'
   expect(isAsked('psql -c "DROP TABLE users"')).toBe(true)
@@ -161,6 +164,10 @@ test('B3: Docker of another computer, by its context or DOCKER_HOST, is never he
   expect(isAsked('docker exec -e PGHOST=db.prod.example.com db psql -c "DROP SCHEMA public CASCADE"', folder)).toBe(
     true,
   )
+  // A line that switches the engine first: Vecdo reads the current one before the line runs, so it cannot tell.
+  expect(isAsked('docker context use prod && docker compose down -v', folder)).toBe(true)
+  expect(isAsked('podman system connection default prod && podman volume rm shop_pgdata', folder)).toBe(true)
+  expect(judge('docker context ls && docker compose down -v', folder).told).toHaveLength(1)
   dockerContext(true)
   for (const command of [
     'docker compose down -v',
@@ -331,6 +338,8 @@ test('SF4: passwords and keys are asked, whatever the program, its options, a li
     'cat ~/.SSH/id_ed25519',
     `cat ${key}`,
     'cat ~/Library/Application\\ Support/Firefox/Profiles/abc.default/logins.json',
+    'cp ~/Library/Cookies/Cookies.binarycookies /tmp/c',
+    'strings ~/Library/Containers/com.apple.Safari/Data/Library/Cookies/Cookies.binarycookies',
     'aws --profile prod secretsmanager get-secret-value --secret-id db',
     'gcloud --project shop secrets versions access latest --secret=db',
     'aws sts get-session-token',

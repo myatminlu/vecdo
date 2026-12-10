@@ -914,12 +914,29 @@ export function changesEnv(call: Call): boolean {
   if (program === 'op' && rest[0] === 'run') return true
   if (program === 'vercel' && /^env\s+pull/.test(rest.join(' '))) return true
   if (program === 'netlify' && /^env:/.test(rest[0] ?? '')) return true
+  if (switchesEngine(program, rest)) return true
   if ((call.outputs ?? []).some((file) => ENV_FILE.test(file))) return true
   return COPIES.has(program) && rest.some((word) => ENV_FILE.test(word))
 }
 
-/** The same in the text of a line, which PowerShell writes like $env:PGHOST = "…". */
-export const changesEnvIn = (text: string) => /\$env:\w+\s*=|\[Environment\]::SetEnvironmentVariable/i.test(text)
+/**
+ * Whether a call switches the engine that later calls of docker or podman talk to, like `docker context use prod`
+ * before `docker compose down -v`: Vecdo reads the current context before the line runs, so it cannot tell.
+ */
+function switchesEngine(program: string, rest: readonly string[]): boolean {
+  if (program !== 'docker' && program !== 'podman') return false
+  const words = rest.slice(dockerGlobals(rest, 0).next)
+  if (program === 'docker') return words[0] === 'context' && /^(use|update|import)$/.test(words[1] ?? '')
+  return (
+    words[0] === 'system' &&
+    words[1] === 'connection' &&
+    (/^(default|rename)$/.test(words[2] ?? '') || words.includes('--default') || words.includes('-d'))
+  )
+}
+
+/** The same in the text of a line, which PowerShell writes like $env:PGHOST = "…" or Set-Item env:PGHOST. */
+export const changesEnvIn = (text: string) =>
+  /\$env:\w+\s*=|\[Environment\]::SetEnvironmentVariable|\b(set-item|new-item|si|ni)\s+(-path\s+)?['"]?env:/i.test(text)
 
 /** The environments of a project that are this computer. Any other, like production_eu, is unknown. */
 const LOCAL_ENVIRONMENTS = /^(development|dev|local|test|testing)$/i
