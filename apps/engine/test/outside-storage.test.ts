@@ -3,7 +3,7 @@ import { createServer } from 'node:http'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
 import type { Workspace } from '@vecdo/protocol'
-import { expect, onTestFinished, test } from 'vitest'
+import { test as anyTest, expect, onTestFinished } from 'vitest'
 import { echoAdapter } from '../src/adapters/echo.ts'
 import { TASK_LABEL } from '../src/docker-filter.ts'
 import { startEngine } from '../src/engine.ts'
@@ -12,6 +12,9 @@ import { sizeOf } from '../src/storage.ts'
 import { connect, temporaryFolder } from './helpers.ts'
 
 // What agents leave outside Vecdo's folder: in Docker, by the labels of the filter, and in the caches of tools.
+
+// A Docker of the tests is a unix socket in /tmp, and the caches are found by HOME, which Windows has neither of.
+const test = anyTest.skipIf(process.platform === 'win32')
 
 const OPEN = 'aaaaaaaa-0000-4000-8000-000000000001'
 const ARCHIVED = 'bbbbbbbb-0000-4000-8000-000000000002'
