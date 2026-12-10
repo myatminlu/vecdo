@@ -1,11 +1,12 @@
 import { execFile } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { existsSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
+import { constants, existsSync, renameSync, rmSync } from 'node:fs'
 import { copyFile, mkdir } from 'node:fs/promises'
 import { join, resolve } from 'node:path'
 import { promisify } from 'node:util'
 import { RequestError } from '@vecdo/protocol'
 import { UNGUARDED_GIT } from './guard.ts'
+import { readOwn, writeOwn } from './own-files.ts'
 
 const exec = promisify(execFile)
 
@@ -95,11 +96,12 @@ async function treeOf(path: string, index: string, keep: boolean): Promise<strin
     keep &&
     existsSync(index) &&
     existsSync(seed) &&
-    readFileSync(seed, 'utf8') === digest(tracked) &&
+    readOwn(seed) === digest(tracked) &&
     (await stillThere(path, index, tracked))
   if (!same) {
     rmSync(index, { force: true })
-    if (existsSync(current)) await copyFile(current, index) // only the changed files have to be read again
+    // Only the changed files have to be read again. Only as a new file, never through a link put in its place.
+    if (existsSync(current)) await copyFile(current, index, constants.COPYFILE_EXCL)
   }
   const own = { ...US, GIT_INDEX_FILE: index }
   try {
@@ -108,7 +110,7 @@ async function treeOf(path: string, index: string, keep: boolean): Promise<strin
     const tree = await git(path, ['write-tree'], own)
     // Git builds the tree of a kept index from what it remembers of the last one, which may be cleaned up meanwhile.
     if (same) await gitWith(path, ['ls-tree', '-r', '-t', '--name-only', tree], '')
-    if (keep) writeFileSync(seed, digest(tracked))
+    if (keep) writeOwn(seed, digest(tracked))
     return tree
   } finally {
     if (!keep) rmSync(index, { force: true })

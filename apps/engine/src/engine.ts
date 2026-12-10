@@ -1,6 +1,6 @@
 import { execFile } from 'node:child_process'
 import { randomBytes, randomUUID } from 'node:crypto'
-import { existsSync, mkdirSync, renameSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, renameSync, rmSync } from 'node:fs'
 import { join } from 'node:path'
 import {
   type Account,
@@ -24,11 +24,12 @@ import { collectDiagnostics, type DiagnosticsAsk, lastTaskOf } from './diagnosti
 import { FileFinder } from './find-files.ts'
 import { GitHub } from './github.ts'
 import { type Awake, GoingOn, systemAwake } from './going-on.ts'
-import { type Guard, hostGuard, keepPrivate, keepUnreadable } from './guard.ts'
+import { type Guard, hostGuard, keepData, keepPrivate, keepUnreadable } from './guard.ts'
 import { Hub } from './hub.ts'
 import { Importer } from './importer.ts'
 import { McpServers } from './mcp-servers.ts'
 import { Merging } from './merging.ts'
+import { createOwn, makeOwnFolder } from './own-files.ts'
 import { type Adapters, Runner } from './runner.ts'
 import { hostSecrets, type Secrets } from './secrets.ts'
 import { startServer } from './server.ts'
@@ -123,7 +124,11 @@ export async function startEngine(
   // the accounts in their folders, like the auth.json of Codex: an agent reads only the folder of its own account.
   const file = join(dataDir, 'engine.json')
   keepUnreadable(file, `${file}.new`)
-  keepPrivate(join(dataDir, 'accounts'))
+  // Where files with secrets are made before they are moved into place.
+  const secretParts = join(dataDir, 'private')
+  keepPrivate(join(dataDir, 'accounts'), secretParts)
+  // Nothing in the guard writes in the data folder but its own folders there, nor moves it (guard.ts).
+  keepData(dataDir)
   const logDir = join(dataDir, 'logs')
   mkdirSync(logDir, { recursive: true, mode: 0o700 })
   const store = new Store(join(dataDir, 'data.db'))
@@ -385,8 +390,13 @@ export async function startEngine(
   }
 
   // Apps on this computer read this file to find the engine. Replaced in one step, so nobody reads half of it.
-  writeFileSync(`${file}.new`, JSON.stringify(info), { mode: 0o600 })
-  renameSync(`${file}.new`, file)
+  // First as a new file with a name of its own, in a folder that nothing in the guard reads, then moved into place: never
+  // through a link that something put there, which would write the key of the engine into a file of its choice, and
+  // also when two engines start at the same moment.
+  if (!makeOwnFolder(secretParts, dataDir, { heal: true })) throw new Error(`${secretParts} could not be made`)
+  const part = join(secretParts, `engine-${randomUUID()}.json`)
+  createOwn(part, JSON.stringify(info))
+  renameSync(part, file)
 
   engine = {
     ...info,
