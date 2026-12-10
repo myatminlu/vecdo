@@ -261,13 +261,18 @@ export function Conversation({
               return <SplitCard key={block.key} members={block.members} onOpen={onOpenTask} />
             case 'worked':
               return (
-                <p key={block.key} className={styles.ended}>
-                  <Icon src={iconDone} size={12} />
-                  <span className={styles.endedHow}>Done</span>
-                  <span>· {workedFor(block.ms)}</span>
-                  {block.review === 'fixed' && <span>· the review's problems are fixed</span>}
-                  {block.review === 'open' && <span className={styles.amber}>· the review found problems</span>}
-                </p>
+                <div key={block.key} className={styles.ended}>
+                  <span className={styles.endedLead}>
+                    <span className={styles.endedIcon}>
+                      <Icon src={iconDone} size={12} />
+                    </span>
+                    <span className={styles.endedText}>
+                      <span className={styles.endedHow}>Done</span> · {workedFor(block.ms)}
+                      {block.review === 'fixed' && " · the review's problems are fixed"}
+                      {block.review === 'open' && <span className={styles.amber}> · the review found problems</span>}
+                    </span>
+                  </span>
+                </div>
               )
             case 'answer': {
               const run = decider ? runOfDecision(decider.runs, block.decisionId) : null
@@ -713,11 +718,17 @@ function Ended({
 }) {
   return (
     <div className={styles.ended}>
-      {problem ? <Icon src={iconProblem} size={12} /> : <span className={styles.stopped} />}
-      <span className={styles.endedHow}>
-        <Linked text={children} />
+      <span className={styles.endedLead}>
+        <span className={styles.endedIcon}>
+          {problem ? <Icon src={iconProblem} size={12} /> : <span className={styles.stopped} />}
+        </span>
+        <span className={styles.endedText}>
+          <span className={styles.endedHow}>
+            <Linked text={children} />
+          </span>
+          {ms !== undefined && ` · ${workedFor(ms)}`}
+        </span>
       </span>
-      {ms !== undefined && <span>· {workedFor(ms)}</span>}
       {action && (
         <Button look="secondary" onClick={action}>
           Continue
