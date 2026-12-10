@@ -15,6 +15,128 @@
   animation: none;
 }
 
+/* What it asks, under its head: hidden while it is folded, but still in the page, so that nothing in it is lost. */
+.body {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.body[hidden] {
+  display: none;
+}
+
+/*
+ * Folded while the user reads, as the owner chose on 2026-12-10: one line with the question, which keeps the colour of
+ * what waits, so that it is not forgotten. It rises into place, and opened again the whole card does.
+ */
+.cardFolded {
+  composes: card;
+  padding: 0;
+  border-radius: 12px;
+  animation: none;
+}
+
+.line {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 42px;
+  padding: 6px 6px 6px 14px;
+  animation: vecdo-rise var(--motion-fast) var(--ease-out);
+}
+
+:root[data-motion="less"] .line {
+  animation: none;
+}
+
+/* The question, in one line, as large as what is read in the chat. */
+.question {
+  composes: reading main cut from "../type.module.css";
+  flex: 1;
+  font-size: var(--chat-size);
+  line-height: var(--chat-line);
+}
+
+/* What stays in the card while it is folded, like "1 picked · draft kept". */
+.kept {
+  composes: meta soft from "../type.module.css";
+  flex: none;
+  padding: 1px 7px;
+  border-radius: 6px;
+  background: var(--bg-control);
+  white-space: nowrap;
+}
+
+/* Stop the task, which stands in the bar in place of the composer while the card is open. */
+.stop {
+  composes: meta soft from "../type.module.css";
+  flex: none;
+  padding: 2px 8px;
+  border: none;
+  border-radius: 6px;
+  background: var(--bg-control);
+  white-space: nowrap;
+}
+
+.stop:hover {
+  color: var(--text-main);
+}
+
+.stop:focus-visible {
+  outline: 2px solid var(--line-focus);
+  outline-offset: 2px;
+}
+
+.show {
+  composes: uiMedium soft from "../type.module.css";
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  height: 28px;
+  padding: 0 6px 0 8px;
+  border: none;
+  border-radius: 7px;
+  background: transparent;
+  white-space: nowrap;
+}
+
+.show:focus-visible {
+  outline: 2px solid var(--line-focus);
+  outline-offset: 2px;
+}
+
+.line:hover .show {
+  background: color-mix(in srgb, var(--bg-control) 60%, transparent);
+  color: var(--text-main);
+}
+
+/* The arrow that folds it, at the end of its head. */
+.fold {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 24px;
+  height: 24px;
+  margin: -2px -6px -2px 0;
+  padding: 0;
+  border: none;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--text-quiet);
+}
+
+.fold:hover {
+  background: color-mix(in srgb, var(--bg-control) 60%, transparent);
+  color: var(--text-main);
+}
+
+.fold:focus-visible {
+  outline: 2px solid var(--line-focus);
+  outline-offset: 2px;
+}
+
 .header {
   display: flex;
   align-items: center;

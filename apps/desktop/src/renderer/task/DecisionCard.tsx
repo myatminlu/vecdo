@@ -1,8 +1,9 @@
 import { type DeciderRun, type Decision, FULL_ACCESS, PERMISSION, type TrashItem, trashOnly } from '@vecdo/protocol'
-import { useEffect, useRef, useState } from 'react'
+import { type ReactNode, useEffect, useId, useLayoutEffect, useRef, useState } from 'react'
 import iconArrowUp from '../assets/icon-arrow-up.svg'
 import iconChevronDown from '../assets/icon-chevron-down.svg'
 import iconChevronRight from '../assets/icon-chevron-right-12.svg'
+import iconChevronUp from '../assets/icon-chevron-up-14.svg'
 import iconNext from '../assets/icon-next.svg'
 import iconPrevious from '../assets/icon-previous.svg'
 import iconShield from '../assets/icon-shield.svg'
@@ -24,7 +25,15 @@ import {
   scopeNote,
   startingScope,
 } from './decisions.ts'
+import { escapeFolds, keptNote } from './fold.ts'
 import { elapsed } from './transcript.ts'
+
+/** The other decisions that wait, which the card goes through one at a time. */
+interface Pager {
+  position: number
+  count: number
+  onMove: (step: 1 | -1) => void
+}
 
 /**
  * Decision of the design, as the owner chose on 2026-12-08: one request from one agent, in place of the composer. It
@@ -41,6 +50,9 @@ export function DecisionCard({
   onAnswer,
   folder = null,
   decider = null,
+  folded = false,
+  onFold = () => {},
+  onStop = null,
 }: {
   decision: Decision
   /** What the Decider thinks of it, when it is turned on: that it thinks, or its advice. */
@@ -55,6 +67,11 @@ export function DecisionCard({
   count: number
   onMove: (step: 1 | -1) => void
   onAnswer: (answer: string) => void
+  /** Folded while the user reads, to a line with the question. What was picked or typed in it stays. */
+  folded?: boolean
+  onFold?: (folded: boolean) => void
+  /** Stops the turn that still runs while the decision waits, from the folded line, which is all there is then. */
+  onStop?: (() => void) | null
 }) {
   const look = lookOf(decision)
   const permission = look === 'scoped' || look === 'once'
@@ -62,6 +79,7 @@ export function DecisionCard({
   const [scope, setScope] = useState<string>(() => startingScope(decision))
   const [picked, setPicked] = useState<string[]>([])
   const [whole, setWhole] = useState(false)
+  const [words, setWords] = useState('')
   const command = decision.detail === null ? null : commandOf(decision.detail, folder)
   // What the agent says the command does comes first; the command opens under it. A sign-in says what it is for.
   const about = permission || look === 'signIn' ? decision.about : null
@@ -89,6 +107,7 @@ export function DecisionCard({
     setPicked(picked.includes(label) ? picked.filter((other) => other !== label) : [...picked, label])
   }
 
+  const pager = count > 1 ? { position, count, onMove } : null
   if (decision.trash) {
     return (
       <TrashCard
@@ -96,38 +115,27 @@ export function DecisionCard({
         items={decision.trash}
         account={account}
         task={task}
-        pager={count > 1 ? { position, count, onMove } : null}
+        pager={pager}
         onAnswer={onAnswer}
+        folded={folded}
+        onFold={onFold}
+        onStop={onStop}
       />
     )
   }
 
   return (
-    <section className={styles.card} aria-label={decision.title}>
-      <div className={styles.header}>
-        <Icon src={iconShield} size={14} colour="var(--status-waiting)" />
-        <span className={styles.who}>{account} asks you</span>
-        <span className={styles.task}>{task}</span>
-        <Waited since={decision.createdAt} />
-        {count > 1 && (
-          <span className={styles.pager}>
-            <button
-              type="button"
-              className={styles.pagerButton}
-              aria-label="Previous decision"
-              onClick={() => onMove(-1)}
-            >
-              <Icon src={iconPrevious} size={14} />
-            </button>
-            <span className={styles.position}>
-              {position} of {count}
-            </span>
-            <button type="button" className={styles.pagerButton} aria-label="Next decision" onClick={() => onMove(1)}>
-              <Icon src={iconNext} size={14} />
-            </button>
-          </span>
-        )}
-      </div>
+    <Card
+      decision={decision}
+      title={about ?? decision.title}
+      account={account}
+      task={task}
+      pager={pager}
+      folded={folded}
+      onFold={onFold}
+      onStop={onStop}
+      kept={keptNote(picked.length, words)}
+    >
       {about && <span className={styles.kind}>{decision.title}</span>}
       <p className={styles.title}>{about ?? decision.title}</p>
       {consequence && <p className={styles.consequence}>{consequence}</p>}
@@ -255,7 +263,165 @@ export function DecisionCard({
         </div>
       )}
 
-      <OwnAnswer hint={ownAnswerHint(decision)} onAnswer={onAnswer} />
+      <OwnAnswer hint={ownAnswerHint(decision)} words={words} onWords={setWords} onAnswer={onAnswer} />
+    </Card>
+  )
+}
+
+/**
+ * The frame of every decision: who asks, and what under it. Folded while the user reads, as the owner chose on
+ * 2026-12-10, it is one line in place of the head, and what it asks stays in the page, hidden, so that nothing picked or
+ * typed in it is lost. Escape in it folds it; a click on the line, Show, ⌘L or a new decision opens it.
+ */
+function Card({
+  decision,
+  title,
+  account,
+  task,
+  pager,
+  folded,
+  onFold,
+  onStop,
+  kept,
+  children,
+}: {
+  decision: Decision
+  /** What the folded line says: the question, or what the agent wants to do. */
+  title: string
+  account: string
+  task: string
+  pager: Pager | null
+  folded: boolean
+  onFold: (folded: boolean) => void
+  onStop: (() => void) | null
+  /** What the user picked or wrote in it, which the folded line says stays, like "1 picked · draft kept". */
+  kept: string | null
+  children: ReactNode
+}) {
+  const body = useId()
+  const inside = useRef<HTMLDivElement>(null)
+  const foldButton = useRef<HTMLButtonElement>(null)
+  const showButton = useRef<HTMLButtonElement>(null)
+  // Where the focus goes after the user folded or opened it, so that the keys stay in it. A new decision that opens the
+  // card moves nothing, like the focus of someone who writes elsewhere.
+  const focusAfter = useRef<'show' | 'inside' | null>(null)
+  // biome-ignore lint/correctness/useExhaustiveDependencies: folding or opening is what moves the focus
+  useLayoutEffect(() => {
+    const to = focusAfter.current
+    focusAfter.current = null
+    if (to === 'show') showButton.current?.focus()
+    if (to !== 'inside') return
+    // Back to the end of what was typed, else to the button that folds it again.
+    const field = inside.current?.querySelector('textarea')
+    if (field?.value.trim()) {
+      field.focus()
+      field.setSelectionRange(field.value.length, field.value.length)
+    } else foldButton.current?.focus()
+  }, [folded])
+  const fold = (next: boolean) => {
+    focusAfter.current = next ? 'show' : 'inside'
+    onFold(next)
+  }
+
+  return (
+    <section
+      className={folded ? styles.cardFolded : styles.card}
+      aria-label={decision.title}
+      onKeyDown={(event) => {
+        const { key, altKey, ctrlKey, metaKey, shiftKey, defaultPrevented } = event
+        const press = { key, altKey, ctrlKey, metaKey, shiftKey, defaultPrevented, composing: composing(event) }
+        if (folded || !escapeFolds(press)) return
+        event.preventDefault()
+        fold(true)
+      }}
+    >
+      {folded ? (
+        // biome-ignore lint/a11y/noStaticElementInteractions lint/a11y/useKeyWithClickEvents: a click anywhere on the line opens it, for the keys there is Show
+        <div className={styles.line} onClick={() => fold(false)}>
+          <Icon src={iconShield} size={14} colour="var(--status-waiting)" />
+          <span className={styles.who}>{account} asks you</span>
+          <span className={styles.question}>{title}</span>
+          {kept && <span className={styles.kept}>{kept}</span>}
+          {pager && (
+            <span className={styles.position}>
+              {pager.position} of {pager.count}
+            </span>
+          )}
+          <Waited since={decision.createdAt} short />
+          {onStop && (
+            <button
+              type="button"
+              className={styles.stop}
+              onClick={(event) => {
+                event.stopPropagation()
+                onStop()
+              }}
+            >
+              Stop the task
+            </button>
+          )}
+          <button
+            ref={showButton}
+            type="button"
+            className={styles.show}
+            aria-expanded={false}
+            aria-controls={body}
+            data-shortcut="⌘L"
+            onClick={(event) => {
+              event.stopPropagation()
+              fold(false)
+            }}
+          >
+            Show
+            <Icon src={iconChevronUp} size={14} colour="currentColor" />
+          </button>
+        </div>
+      ) : (
+        <div className={styles.header}>
+          <Icon src={iconShield} size={14} colour="var(--status-waiting)" />
+          <span className={styles.who}>{account} asks you</span>
+          <span className={styles.task}>{task}</span>
+          <Waited since={decision.createdAt} />
+          {pager && (
+            <span className={styles.pager}>
+              <button
+                type="button"
+                className={styles.pagerButton}
+                aria-label="Previous decision"
+                onClick={() => pager.onMove(-1)}
+              >
+                <Icon src={iconPrevious} size={14} />
+              </button>
+              <span className={styles.position}>
+                {pager.position} of {pager.count}
+              </span>
+              <button
+                type="button"
+                className={styles.pagerButton}
+                aria-label="Next decision"
+                onClick={() => pager.onMove(1)}
+              >
+                <Icon src={iconNext} size={14} />
+              </button>
+            </span>
+          )}
+          <button
+            ref={foldButton}
+            type="button"
+            className={styles.fold}
+            aria-label="Fold while you read"
+            title="Fold while you read · Esc"
+            aria-expanded
+            aria-controls={body}
+            onClick={() => fold(true)}
+          >
+            <Icon src={iconChevronDown} size={16} colour="currentColor" />
+          </button>
+        </div>
+      )}
+      <div ref={inside} id={body} className={styles.body} hidden={folded}>
+        {children}
+      </div>
     </section>
   )
 }
@@ -271,15 +437,22 @@ function TrashCard({
   task,
   pager,
   onAnswer,
+  folded,
+  onFold,
+  onStop,
 }: {
   decision: Decision
   items: TrashItem[]
   account: string
   task: string
-  pager: { position: number; count: number; onMove: (step: 1 | -1) => void } | null
+  pager: Pager | null
   onAnswer: (answer: string) => void
+  folded: boolean
+  onFold: (folded: boolean) => void
+  onStop: (() => void) | null
 }) {
   const [kept, setKept] = useState<ReadonlySet<string>>(new Set())
+  const [words, setWords] = useState('')
   const going = items.filter(({ path }) => !kept.has(path))
   const known = going.every(({ bytes }) => bytes !== null)
   const total = going.reduce((sum, { bytes }) => sum + (bytes ?? 0), 0)
@@ -291,36 +464,17 @@ function TrashCard({
   }
   const move = () => onAnswer(kept.size === 0 ? PERMISSION.once : trashOnly(going.map(({ path }) => path)))
   return (
-    <section className={styles.card} aria-label={decision.title}>
-      <div className={styles.header}>
-        <Icon src={iconShield} size={14} colour="var(--status-waiting)" />
-        <span className={styles.who}>{account} asks you</span>
-        <span className={styles.task}>{task}</span>
-        <Waited since={decision.createdAt} />
-        {pager && (
-          <span className={styles.pager}>
-            <button
-              type="button"
-              className={styles.pagerButton}
-              aria-label="Previous decision"
-              onClick={() => pager.onMove(-1)}
-            >
-              <Icon src={iconPrevious} size={14} />
-            </button>
-            <span className={styles.position}>
-              {pager.position} of {pager.count}
-            </span>
-            <button
-              type="button"
-              className={styles.pagerButton}
-              aria-label="Next decision"
-              onClick={() => pager.onMove(1)}
-            >
-              <Icon src={iconNext} size={14} />
-            </button>
-          </span>
-        )}
-      </div>
+    <Card
+      decision={decision}
+      title={decision.about ?? decision.title}
+      account={account}
+      task={task}
+      pager={pager}
+      folded={folded}
+      onFold={onFold}
+      onStop={onStop}
+      kept={keptNote(0, words)}
+    >
       <span className={styles.kind}>Move to the Trash</span>
       <p className={styles.title}>{decision.about ?? decision.title}</p>
       <p className={styles.consequence}>
@@ -355,8 +509,8 @@ function TrashCard({
             : `Move ${going.length === items.length && items.length > 1 ? 'all ' : ''}${known ? formatBytes(total) : going.length} to the Trash`}
         </Button>
       </div>
-      <OwnAnswer hint="Or answer in your own words" onAnswer={onAnswer} />
-    </section>
+      <OwnAnswer hint="Or answer in your own words" words={words} onWords={setWords} onAnswer={onAnswer} />
+    </Card>
   )
 }
 
@@ -364,7 +518,7 @@ function TrashCard({
  * How long the decision has waited for the user, as the owner decided on 2026-12-10: only here, never on the clock of
  * the working line, which stands still meanwhile. It counts on every frame without drawing the card again.
  */
-function Waited({ since }: { since: number }) {
+function Waited({ since, short = false }: { since: number; short?: boolean }) {
   const clock = useRef<HTMLSpanElement>(null)
   useEffect(() => {
     const timer = setInterval(() => {
@@ -372,7 +526,11 @@ function Waited({ since }: { since: number }) {
     }, 100)
     return () => clearInterval(timer)
   }, [since])
-  return (
+  return short ? (
+    <span className={styles.waited} title="Waiting for your answer" ref={clock}>
+      {elapsed(Date.now() - since)}
+    </span>
+  ) : (
     <span className={styles.waited}>
       Waiting for your answer · <span ref={clock}>{elapsed(Date.now() - since)}</span>
     </span>
@@ -382,9 +540,21 @@ function Waited({ since }: { since: number }) {
 /** The other things of the command that the answer allows too, like "Publish a package? · Push to the server?". */
 export const alsoInWords = (decision: Pick<Decision, 'also'>) => decision.also.map(({ title }) => title).join(' · ')
 
-/** The answer of the user in their own words, in the card, so that they see that they can write one. */
-function OwnAnswer({ hint, onAnswer }: { hint: string; onAnswer: (answer: string) => void }) {
-  const [words, setWords] = useState('')
+/**
+ * The answer of the user in their own words, in the card, so that they see that they can write one. The card keeps the
+ * words, so that its folded line can say that they stay.
+ */
+function OwnAnswer({
+  hint,
+  words,
+  onWords: setWords,
+  onAnswer,
+}: {
+  hint: string
+  words: string
+  onWords: (words: string) => void
+  onAnswer: (answer: string) => void
+}) {
   const send = () => {
     if (!words.trim()) return
     onAnswer(words.trim())
