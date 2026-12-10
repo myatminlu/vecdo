@@ -321,7 +321,9 @@ notOnWindows(
         }
       }
     })
-    expect(() => rmSync(left, { recursive: true, force: true })).toThrow()
+    // Root, like in a container, removes it anyway.
+    const root = process.getuid?.() === 0
+    if (!root) expect(() => rmSync(left, { recursive: true, force: true })).toThrow()
     expect(await removeItself(left)).toBe(true)
     expect(existsSync(left)).toBe(false)
     // The folder behind the link is as it was.
@@ -332,8 +334,8 @@ notOnWindows(
     expect(await removeItself(join(into, 'only-a-link'))).toBe(true)
     expect(readdirSync(victim)).toEqual(['kept.txt'])
     expect(await removeItself(join(into, 'never-there'))).toBe(true)
-    // What cannot be removed at all, like in a folder that may not be changed, is said, never thrown. Not for root.
-    if (process.getuid?.() === 0) return
+    // What cannot be removed at all, like in a folder that may not be changed, is said, never thrown.
+    if (root) return
     const stuck = join(victim, 'kept.txt')
     expect(await removeItself(stuck)).toBe(false)
     expect(readFileSync(stuck, 'utf8')).toBe('of the user')
