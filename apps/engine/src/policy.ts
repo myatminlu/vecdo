@@ -75,41 +75,109 @@ export function forReadOnlyTurns(command: string, cwd: string, folder?: string, 
 }
 
 /**
- * Programs that run something on another computer or in a cluster, also in what a shell, eval or the shell of a client
- * of a database runs, like sh -c "ssh prod …" or \! ssh prod of psql.
+ * The name of a program as the system finds it: PowerShell and cmd, and the file systems of macOS and Windows, do not
+ * tell capitals from small letters, so SECURITY is security there, as the re-review of the freedom fixes found.
+ */
+function nameOfProgram(path: string, dialect: Dialect): string {
+  const name = programOf(path)
+  return dialect !== 'sh' || process.platform === 'darwin' || process.platform === 'win32' ? name.toLowerCase() : name
+}
+
+/** Settings of git that run a program of their own, like core.sshCommand, an alias with !, a pager or a helper. */
+const GIT_RUNS =
+  /sshcommand$|^alias\.|^core\.(pager|editor|askpass|fsmonitor|hookspath)$|\.helper$|^(diff|merge|filter)\..*\.(command|driver|textconv|clean|smudge|process)$|^gpg\.|^url\.|^remote\..*\.(uploadpack|receivepack|proxy)$|^core\.gitproxy$|^http\.proxy$|^pager\./i
+/** Variables that make git, a client of a database or another program run a program of their choice. */
+const RUNS_PROGRAM =
+  /^(GIT_SSH|GIT_SSH_COMMAND|GIT_PAGER|GIT_EXTERNAL_DIFF|GIT_ASKPASS|GIT_EDITOR|GIT_SEQUENCE_EDITOR|GIT_PROXY_COMMAND|GIT_CONFIG_PARAMETERS|GIT_CONFIG_COUNT|GIT_CONFIG_KEY_\d+|GIT_CONFIG_VALUE_\d+|PAGER|PSQL_PAGER|MYSQL_PAGER|MANPAGER|LESSOPEN|EDITOR|VISUAL|DOCKER_CONFIG|DOCKER_HOST|DOCKER_CONTEXT|CONTAINER_HOST|KUBECONFIG)$/
+
+/** Whether git runs an alias of its settings that is a shell command, like alias.x = !ssh prod. */
+function shellAlias(folder: string, name: string): boolean {
+  const configs = [
+    gitFolders(folder)?.common && join(gitFolders(folder)?.common ?? '', 'config'),
+    join(homedir(), '.gitconfig'),
+    join(homedir(), '.config', 'git', 'config'),
+  ].filter((file): file is string => typeof file === 'string')
+  const line = new RegExp(`^\\s*${name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\s*=\\s*!`, 'im')
+  return configs.some((file) => {
+    const text = readSmall(file) ?? ''
+    return [...text.matchAll(/^\s*\[alias\]([^[]*)/gim)].some(([, section = '']) => line.test(section))
+  })
+}
+
+/** Programs that run what a file of the project says, which a turn that may only look cannot follow. */
+const RUNS_FILE = new Set(['make', 'gmake', 'just', 'task', 'mage'])
+
+/**
+ * Whether a command reaches another computer or a cluster, also in what a shell, eval, env -S, a script of the project,
+ * a script of package.json or the shell of a client of a database runs, like sh -c "ssh prod …" or \\! ssh prod of
+ * psql. What a turn that may only look cannot follow, like make or a program that git runs by its settings, counts as
+ * reaching one, as the re-review of the freedom fixes asked.
  */
 function reachesOtherComputers(command: string, cwd: string, depth = 0, dialect: Dialect = 'sh'): boolean {
   if (depth > MAX_DEPTH) return true
   const calls = callsIn(command, dialect)
   return calls.some((call, index) => {
-    const { words } = call
-    const { start } = withoutWrappers(words)
-    const program = programOf(words[start] ?? '').toLowerCase()
-    const rest = words.slice(start + 1)
+    const ran = runs(call.words)
+    const inner = (text: string | null | undefined, language: Dialect = 'sh', folder = cwd) =>
+      typeof text === 'string' && text !== '' && reachesOtherComputers(text, folder, depth + 1, language)
+    if (ran.inner !== null) return inner(ran.inner)
+    const { path, args: rest, env } = ran
+    if (Object.keys(env).some((name) => RUNS_PROGRAM.test(name))) return true
+    const program = nameOfProgram(path, dialect)
     const verb = rest.find((word) => !word.startsWith('-')) ?? ''
-    const inner = (text: string | null | undefined, language: Dialect = 'sh') =>
-      Boolean(text) && reachesOtherComputers(text ?? '', cwd, depth + 1, language)
-    if (SHELLS.has(program)) {
-      const option = rest.findIndex((arg) => /^-\w*c\w*$/.test(arg))
-      if (inner(option >= 0 ? rest[option + 1] : call.stdin)) return true
-    }
-    if (program === 'eval' && inner(rest.join(' '))) return true
-    if ((program === 'powershell' || program === 'pwsh') && inner(powerShellScript(rest) ?? call.stdin, 'powershell')) {
+    // A script of the project: what it runs counts, and one that cannot be read could run anything. Not the programs
+    // that the packages of the project installed.
+    if (/^(\.{0,2}[\\/]|[a-z]:[\\/])/i.test(path) && !/node_modules[\\/]\.bin[\\/]/.test(path)) {
+      if (/\.(ba|z|k)?sh$/i.test(path)) return inner(read(path, cwd) ?? 'unread')
+      if (/\.ps1$/i.test(path)) return inner(read(path, cwd) ?? 'unread', 'powershell')
       return true
     }
+    if (path === 'unread') return true
+    if (RUNS_FILE.has(program)) return true
+    if (SHELLS.has(program)) {
+      const option = rest.findIndex((arg) => /^-\w*c\w*$/.test(arg))
+      if (option >= 0) return inner(rest[option + 1])
+      const file = rest.find((arg) => !arg.startsWith('-'))
+      return file ? inner(read(file, cwd) ?? 'unread') : inner(call.stdin)
+    }
+    if (program === 'eval') return inner(rest.join(' '))
+    if (program === 'powershell' || program === 'pwsh') return inner(powerShellScript(rest) ?? call.stdin, 'powershell')
     if (program === 'cmd') {
       const option = rest.findIndex((arg) => /^\/[ck]$/i.test(arg))
-      if (inner(option >= 0 ? rest.slice(option + 1).join(' ') : call.stdin, 'cmd')) return true
+      return inner(option >= 0 ? rest.slice(option + 1).join(' ') : call.stdin, 'cmd')
+    }
+    // PowerShell's own way to run commands on other computers.
+    if (/^(invoke-command|icm)$/.test(program)) {
+      return rest.some((arg) =>
+        /^-(computername|cn|session|hostname|vmname|vmid|containerid|connectionuri|uri)$/i.test(arg),
+      )
+    }
+    if (/^(enter-pssession|etsn|new-pssession|nsn|invoke-wsmanaction|enter-pshostprocess)$/.test(program)) return true
+    if (program === 'git') {
+      // -c and --config-env before the command of git, and a shell alias of its settings.
+      const keys = rest.flatMap((arg, at) =>
+        rest[at - 1] === '-c' || rest[at - 1] === '--config-env' ? [arg.split('=')[0] ?? ''] : [],
+      )
+      if (keys.some((key) => GIT_RUNS.test(key))) return true
+      const named = rest.find(
+        (arg, at) =>
+          !arg.startsWith('-') &&
+          !['-c', '-C', '--config-env', '--git-dir', '--work-tree', '--namespace'].includes(rest[at - 1] ?? ''),
+      )
+      if (named && shellAlias(cwd, named)) return true
     }
     const client = clientIn(call)
     if (client) {
+      // A pager of the client is a program of its own choice.
+      if (client.args.some((arg) => /^--pager(=|$)/.test(arg) || /^pager[\s=]/i.test(arg))) return true
       const { commands, server } = clientEscapes(client, calls, index, cwd)
       if ([...commands, ...server].some((text) => inner(text))) return true
     }
     if (['npm', 'pnpm', 'yarn', 'bun'].includes(program)) {
       const at: Place = { workspace: [cwd], folder: cwd, computer: false, dialect: 'sh' }
-      const { place, script } = packageRun(program, rest, at)
-      if (script && reachesOtherComputers(script, place.folder, depth + 1)) return true
+      const { place, script, name, extra } = packageRun(program, rest, at)
+      if (script) return inner(extra.length > 0 ? `${script} ${wordsShown(extra)}` : script, 'sh', place.folder)
+      if (program !== 'npm' && name !== '' && !PACKAGE_COMMANDS.has(name)) return inner(wordsShown([name, ...extra]))
     }
     if (['ssh', 'scp', 'sftp', 'mosh', 'telnet', 'rsh', 'autossh'].includes(program)) return true
     if (program === 'rsync') return rest.some((word) => /^rsync:\/\/|^([\w.-]+@)?[\w.-]{2,}:/.test(word))
@@ -117,7 +185,10 @@ function reachesOtherComputers(command: string, cwd: string, depth = 0, dialect:
       return /^(exec|cp|port-forward|attach|debug|run|proxy)$/.test(kubectlWords(rest)[0] ?? '')
     }
     if (program === 'docker' || program === 'podman') {
-      return engineWhere(program, dockerGlobals(rest, 0).options, withoutWrappers(words).env) !== 'here'
+      // Another folder of settings may hold another current context, like one over ssh.
+      const { options } = dockerGlobals(rest, 0)
+      if (options.some((option) => /^--config(=|$)/.test(option))) return true
+      return engineWhere(program, options, env) !== 'here'
     }
     if (program === 'fly' || program === 'flyctl') return /^(ssh|proxy|console)$/.test(verb)
     if (program === 'heroku') return /^(run|ps:exec|pg:psql)$/.test(verb)
@@ -239,7 +310,7 @@ function inFolder(at: Place, target: string): Place {
   return /^-|\$|%/.test(path) ? at : { ...at, folder: resolve(at.folder, path) }
 }
 
-const SHELL_WORDS = new Set(['if', 'then', 'else', 'elif', 'do', 'while', 'until', '!', '{', 'time', 'function'])
+const SHELL_WORDS = new Set(['if', 'then', 'else', 'elif', 'do', 'while', 'until', '!', '{', 'function']) // time is a wrapper, with -p
 const WRAPPERS = new Set([
   'sudo',
   'env',
@@ -250,6 +321,9 @@ const WRAPPERS = new Set([
   'timeout',
   'xargs',
   'caffeinate',
+  'time',
+  'stdbuf',
+  'ionice',
   'npx',
   'bunx',
 ])
@@ -284,15 +358,35 @@ function runnerCommand(program: string, args: string[]): string[] | null {
   return null
 }
 
-function concernsOfCall({ words, stdin, piped }: Call, at: Place, depth: number, dialect: Dialect): Concern[] {
-  let rest = words
-  // What stands in front of the program that really runs.
+/**
+ * The program that a call really runs, with its words: after shell words like if, ! or {, variables set for it,
+ * wrappers with their own options, like sudo -iu postgres, xargs -I {} or caffeinate -t 600, and runners like npm exec.
+ * `inner`: a command line that a wrapper runs itself, like env -S '…'. The same for every check, as the re-review of
+ * the freedom fixes asked, so that none of them is easier to get around than another.
+ */
+function runs(words: readonly string[]): {
+  path: string
+  args: string[]
+  env: Record<string, string>
+  inner: string | null
+} {
+  let rest = [...words]
+  const env: Record<string, string> = {}
   for (;;) {
     const [first = '', second = ''] = rest
-    if (SHELL_WORDS.has(first) || /^\w+=/.test(first)) rest = rest.slice(1)
-    else if (WRAPPERS.has(programOf(first))) {
+    const assignment = /^(\w+)=(.*)$/s.exec(first)
+    if (SHELL_WORDS.has(first)) rest = rest.slice(1)
+    else if (assignment) {
+      env[assignment[1] ?? ''] = assignment[2] ?? ''
+      rest = rest.slice(1)
+    } else if (WRAPPERS.has(programOf(first))) {
       // The options of the wrapper only, like sudo -u postgres, never those of the program after it.
-      const { start } = withoutWrappers(rest)
+      const { start, env: set, split } = withoutWrappers(rest)
+      Object.assign(env, set)
+      if (split !== undefined) {
+        const after = rest.slice(start)
+        return { path: '', args: [], env, inner: after.length > 0 ? `${split} ${wordsShown(after)}` : split }
+      }
       rest = start > 0 ? rest.slice(start) : rest.slice(1)
       while (/^(-.*|\w+=.*|\d+[smh]?)$/.test(rest[0] ?? '') && ['npx', 'bunx'].includes(programOf(first))) {
         rest = rest.slice(1)
@@ -303,8 +397,16 @@ function concernsOfCall({ words, stdin, piped }: Call, at: Place, depth: number,
     } else break
   }
   const [path = '', ...args] = rest
-  // PowerShell and cmd do not tell capitals from small letters in the names of programs.
-  const program = dialect === 'sh' ? programOf(path) : programOf(path).toLowerCase()
+  return { path, args, env, inner: null }
+}
+
+function concernsOfCall({ words, stdin, piped }: Call, at: Place, depth: number, dialect: Dialect): Concern[] {
+  const ran = runs(words)
+  // What a wrapper runs itself, like env -S 'git push --force'.
+  if (ran.inner !== null)
+    return concernsOf(ran.inner, at.workspace, at.folder, depth + 1, at.computer, 'sh', at.doubtful)
+  const { path, args } = ran
+  const program = nameOfProgram(path, dialect)
 
   if (program === 'powershell' || program === 'pwsh') {
     const inner = powerShellScript(args) ?? (stdin || null)
@@ -645,7 +747,12 @@ function gitFolders(folder: string): { gitDir: string; common: string } | null {
   let place = folder
   for (;;) {
     const dotGit = join(place, '.git')
-    const kind = statSync(dotGit, { throwIfNoEntry: false })
+    let kind: ReturnType<typeof statSync> | undefined
+    try {
+      kind = statSync(dotGit, { throwIfNoEntry: false })
+    } catch {
+      return null // a folder that this user may not look into, like /var/root
+    }
     if (kind?.isDirectory()) return { gitDir: dotGit, common: dotGit }
     if (kind?.isFile()) {
       const pointer = /^gitdir: (.+)$/m.exec(read('.git', place) ?? '')?.[1]?.trim()

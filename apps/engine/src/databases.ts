@@ -703,12 +703,21 @@ function clientTargets(client: string, args: readonly string[], env: Record<stri
 
 /** The options of the programs that wrap another one which take a value, like sudo -u postgres. */
 const WRAPPER_VALUES: Record<string, Set<string>> = {
-  sudo: new Set(['-u', '-g', '-C', '-D', '-h', '-p', '-r', '-t', '-T', '-U']),
-  env: new Set(['-u', '-C', '-S']),
-  nice: new Set(['-n']),
+  sudo: new Set([
+    ...['-u', '-g', '-C', '-D', '-h', '-p', '-r', '-t', '-T', '-U', '-R', '--user', '--group', '--close-from'],
+    ...['--chdir', '--host', '--prompt', '--role', '--type', '--other-user', '--command-timeout', '--chroot'],
+  ]),
+  env: new Set(['-u', '-C', '--unset', '--chdir']),
+  nice: new Set(['-n', '--adjustment']),
   timeout: new Set(['-s', '-k', '--signal', '--kill-after']),
   ionice: new Set(['-c', '-n', '-p']),
   stdbuf: new Set(['-i', '-o', '-e']),
+  xargs: new Set([
+    ...['-n', '-I', '-L', '-P', '-s', '-d', '-E', '-a', '--max-args', '--max-lines', '--max-procs', '--max-chars'],
+    ...['--delimiter', '--eof', '--arg-file'],
+  ]),
+  caffeinate: new Set(['-t', '-w']),
+  time: new Set(['-f', '-o', '--format', '--output']),
 }
 
 /** Programs that run the next words, like sudo or timeout 60. */
@@ -731,8 +740,14 @@ export const WRAPPERS = new Set([
  * Where the program of a call starts: after the variables in front of it and the programs that wrap it with their own
  * options only, like sudo -u postgres, and the variables that the call sets for it.
  */
-export function withoutWrappers(words: readonly string[]): { start: number; env: Record<string, string> } {
+export function withoutWrappers(words: readonly string[]): {
+  start: number
+  env: Record<string, string>
+  /** A command line that env -S runs itself, before the words from `start`. */
+  split?: string
+} {
   const env: Record<string, string> = {}
+  let split: string | undefined
   let i = 0
   while (i < words.length) {
     const word = words[i] ?? ''
@@ -748,7 +763,15 @@ export function withoutWrappers(words: readonly string[]): { start: number; env:
     const valued = WRAPPER_VALUES[program] ?? new Set<string>()
     while (i < words.length) {
       const next = words[i] ?? ''
-      if (valued.has(next)) i += 2
+      // A cluster like -iu postgres of sudo, whose last letter takes the next word.
+      const last = /^-[a-zA-Z]{2,}$/.test(next) ? `-${next.at(-1)}` : null
+      if (program === 'env' && (next === '-S' || next === '--split-string')) {
+        split = words[i + 1] ?? ''
+        i += 2
+      } else if (program === 'env' && (/^-S./.test(next) || next.startsWith('--split-string='))) {
+        split = next.startsWith('-S') ? next.slice(2) : next.slice('--split-string='.length)
+        i++
+      } else if (valued.has(next) || (last !== null && valued.has(last))) i += 2
       else if (next.startsWith('-') && next !== '-' && next !== '--') i++
       else if (next === '--') {
         i++
@@ -761,7 +784,7 @@ export function withoutWrappers(words: readonly string[]): { start: number; env:
       else break
     }
   }
-  return { start: i, env }
+  return split === undefined ? { start: i, env } : { start: i, env, split }
 }
 
 /** The options of docker and podman that take a value, before their subcommand. */

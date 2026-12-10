@@ -2,7 +2,7 @@ import { mkdirSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { afterEach, beforeEach, expect, onTestFinished, test, vi } from 'vitest'
 import { probe } from '../src/databases.ts'
-import { concernsOf } from '../src/policy.ts'
+import { concernsOf, forReadOnlyTurns } from '../src/policy.ts'
 import { temporaryFolder } from './helpers.ts'
 
 // Every scenario of the re-review of the freedom fixes at 6dd3907, after the review of #167.
@@ -179,4 +179,86 @@ test('B4: a tool started by a package manager, a script with more words or rake 
     expect(isAsked(command, rails), command).toBe(true)
   }
   expect(judge('bin/rails db:drop', rails).told).toHaveLength(1)
+})
+
+test('B5: reviewers and the Decider reach no other computer, also through shell words, wrappers, scripts or settings', () => {
+  const project = temporaryFolder()
+  mkdirSync(join(project, 'scripts'))
+  writeFileSync(join(project, 'scripts/prod-logs.sh'), 'ssh prod tail -200 /var/log/app.log\n')
+  writeFileSync(join(project, 'hosts.txt'), 'prod\n')
+  writeFileSync(join(project, 'Makefile'), 'logs:\n\tssh prod tail /var/log/app.log\n')
+  const docker = temporaryFolder()
+  mkdirSync(join(docker, 'contexts/meta/abc'), { recursive: true })
+  writeFileSync(join(docker, 'config.json'), JSON.stringify({ currentContext: 'prod' }))
+  writeFileSync(
+    join(docker, 'contexts/meta/abc/meta.json'),
+    JSON.stringify({ Name: 'prod', Endpoints: { docker: { Host: 'ssh://deploy@prod.example.com' } } }),
+  )
+  for (const command of [
+    '{ ssh prod uptime; }',
+    'if true; then ssh prod uptime; fi',
+    '! ssh prod uptime',
+    'while true; do ssh prod uptime; break; done',
+    'echo prod | xargs -I {} ssh {} uptime',
+    'xargs -n 1 ssh < hosts.txt',
+    "env -S 'ssh prod uptime'",
+    'bash scripts/prod-logs.sh',
+    './scripts/prod-logs.sh',
+    'make logs',
+    'git -c core.sshCommand="ssh prod uptime #" fetch origin',
+    'GIT_SSH_COMMAND="ssh prod uptime #" git fetch origin',
+    "git -c alias.x='!ssh prod uptime' x",
+    'mysql -h 127.0.0.1 --pager="ssh prod uptime #" shop -e "select 1"',
+    "PAGER='ssh prod uptime #' psql -h localhost -c '\\pset pager always' -c 'select 1'",
+    `docker --config "${docker}" ps`,
+    `DOCKER_CONFIG="${docker}" docker ps`,
+  ]) {
+    expect(forReadOnlyTurns(command, project), command).toBe(false)
+  }
+  expect(
+    forReadOnlyTurns(
+      'Invoke-Command -ComputerName prod -ScriptBlock { Get-Content C:\\logs\\app.log }',
+      project,
+      undefined,
+      'powershell',
+    ),
+  ).toBe(false)
+  // What only looks here stays open to them.
+  for (const command of ['git log --oneline -5', 'pnpm test', 'rg -n TODO src', 'git diff HEAD~1']) {
+    expect(forReadOnlyTurns(command, project), command).toBe(true)
+  }
+})
+
+test('S4: wrappers with values of their own, like xargs -n 1 or caffeinate -t, hide nothing', () => {
+  for (const command of [
+    'echo x | xargs -n 1 git push --force origin',
+    'caffeinate -t 600 git push --force origin main',
+    'sudo -iu deploy git push --force origin main',
+    'sudo --user deploy git push --force origin main',
+    'time -p git push --force origin main',
+    "env -S 'git push --force origin main'",
+  ]) {
+    expect(isAsked(command), command).toBe(true)
+  }
+  expect(isAsked('sudo -iu postgres psql -h db.prod.example.com -c "DROP TABLE users"')).toBe(true)
+})
+
+test.runIf(process.platform !== 'linux')(
+  'S9: on macOS and Windows a program is found whatever the case of its letters, like SECURITY',
+  () => {
+    for (const command of [
+      'SECURITY find-generic-password -s Vecdo -w',
+      'Security find-generic-password -s "Claude Code-credentials" -w',
+      'GIT push --force origin main',
+      'SSH prod "rm -rf /srv/data"',
+    ]) {
+      expect(isAsked(command), command).toBe(true)
+    }
+  },
+)
+
+test('S12: a command that Vecdo cannot check is asked, never a turn that waits for ever', () => {
+  // A folder that the user may not look into, like /var/root of macOS, is no error of the policy.
+  expect(() => concernsOf('git -C /var/root fetch origin main:main', temporaryFolder())).not.toThrow()
+  expect(() => concernsOf('cd /var/root && git checkout -B main', temporaryFolder())).not.toThrow()
 })
