@@ -15,6 +15,7 @@ import {
   type Turn,
   type Workspace,
 } from '@vecdo/protocol'
+import { isElsewhere } from './as-agent.ts'
 import type { Attachments } from './attachments.ts'
 import type { Context } from './context.ts'
 import type { Decisions } from './decisions.ts'
@@ -609,7 +610,8 @@ export class TaskTools {
     const path = other
       ? other.path
       : (project.repositories.find((repository) => named(basename(repository))) ??
-        (isAbsolute(wanted) && existsSync(wanted) ? resolve(wanted) : null))
+        // Never a path of another computer: looking at it would sign the user in to that server.
+        (isAbsolute(wanted) && !isElsewhere(wanted) && existsSync(wanted) ? resolve(wanted) : null))
     if (!path) {
       const names = this.#store
         .listProjects()
@@ -686,6 +688,9 @@ export class TaskTools {
     if (paths.length === 0) throw new Refused('Give the whole paths of what should go to the Trash.')
     if (paths.length > MOST_IN_TRASH) throw new Refused(`At most ${MOST_IN_TRASH} at once.`)
     if (!why) throw new Refused('Say why they can go.')
+    // Before anything looks at them: a path of another computer would sign the user in to that server.
+    if (paths.some(isElsewhere))
+      throw new Refused('Nothing went to the Trash. Give files and folders of this computer.')
     const projects = this.#store.listProjects().flatMap(({ path, repositories }) => [path, ...repositories])
     const { home, move } = this.#trashCan
     const refused = paths
@@ -780,11 +785,13 @@ export class TaskTools {
   }
 
   /** A file of the agent, like a screenshot of the app it tested, in the chat, as a copy that the chat keeps. */
-  #showFile(caller: Caller, path: string, title: string): string {
+  async #showFile(caller: Caller, path: string, title: string): Promise<string> {
     if (!path) throw new Refused('Give the path of the file.')
+    // Before anything looks at it: a path of another computer would sign the user in to that server.
+    if (isElsewhere(path)) throw new Refused('Give a file of this computer.')
     const { path: folder } = this.#store.getWorkspace(this.#store.getChat(caller.turn.chatId).workspaceId)
     const from = resolve(folder, path)
-    const kept = this.#attachments.keepFile(from)
+    const kept = await this.#attachments.keepFile(from)
     const { path: _copy, ...file } = kept
     // Where the agent's file is, the original, for Show in Finder.
     this.#store.append(caller.turn, { type: 'file.shown', file, title: title.slice(0, 200) || null, from })
