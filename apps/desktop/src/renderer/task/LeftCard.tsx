@@ -6,9 +6,6 @@ import styles from './LeftCard.module.css'
 import { Linked } from './Markdown.tsx'
 import { DecideMark } from './StatusCard.tsx'
 
-/** A space that keeps a badge on the line of the word before it, so that it never starts a line alone. */
-const KEEP = '\u00a0'
-
 /** Words that begin a sentence of their own, like why after a label: with a capital, when their script has one. */
 const sentence = (text: string) => text.charAt(0).toLocaleUpperCase() + text.slice(1)
 
@@ -100,12 +97,7 @@ function Item({
             <dt className={styles.label}>It would answer</dt>
             <dd className={styles.value}>
               <span className={styles.answer}>{leaningText({ leaning: item.leaning, sure: null })}</span>
-              {item.sure !== null && (
-                <>
-                  {KEEP}
-                  <span className={styles.sure}>{item.sure}% sure</span>
-                </>
-              )}
+              {item.sure !== null && <span className={styles.sure}>{item.sure}% sure</span>}
               {item.reason && (
                 <span className={styles.reason}>
                   <Linked text={item.reason} />
@@ -121,14 +113,10 @@ function Item({
               <ul className={styles.options}>
                 {item.options.map((option) => (
                   <li key={option.label} className={styles.option}>
+                    {/* Its answer beside the short label, where it never starts a line alone, then what it means. */}
                     <span className={styles.optionLabel}>{option.label}</span>
+                    {option.leaning && <span className={styles.badge}>Its answer</span>}
                     {option.means && <span className={styles.means}>{option.means}</span>}
-                    {option.leaning && (
-                      <>
-                        {KEEP}
-                        <span className={styles.badge}>Its answer</span>
-                      </>
-                    )}
                   </li>
                 ))}
               </ul>
