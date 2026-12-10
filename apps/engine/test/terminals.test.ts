@@ -179,3 +179,26 @@ notOnWindowsYet('a shell that ignores the hangup is killed, when it is closed an
   await engine.close()
   expect(alive(lastPid)).toBe(false) // gone before the engine has stopped
 })
+
+notOnWindowsYet('a terminal says what runs in front of its shell, so that closing it with other tabs can say so', async () => {
+  const { first, task } = await setup()
+  const { id } = await open(first.client, (await task()).id)
+  const running = async () => (await first.client.request('terminal.running', { id })).command
+  await first.run(id, 'echo ready', /^(ready)\r?$/m)
+  expect(await running()).toBeNull() // the shell waits for a command
+  await first.client.request('terminal.write', { id, data: 'sleep 30\n' })
+  await until(async () => expect(await running()).toBe('sleep'))
+  // Ctrl+C ends it, and the shell waits again.
+  await first.client.request('terminal.write', { id, data: '\x03' })
+  await until(async () => expect(await running()).toBeNull())
+  // A job in the background does not count, since shells keep helpers there, like those of a prompt.
+  await first.client.request('terminal.write', { id, data: 'sleep 30 &\n' })
+  await first.run(id, 'echo after', /^(after)\r?$/m)
+  expect(await running()).toBeNull()
+  // Nor does a terminal that is not open, or one that is closing.
+  expect((await first.client.request('terminal.running', { id: randomUUID() })).command).toBeNull()
+  await first.client.request('terminal.write', { id, data: 'sleep 30\n' })
+  await until(async () => expect(await running()).toBe('sleep'))
+  await first.client.request('terminal.close', { id })
+  expect(await running()).toBeNull()
+})

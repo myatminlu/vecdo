@@ -267,6 +267,7 @@ class Connection implements Viewer {
         terminals.close(id)
         return {}
       },
+      'terminal.running': async ({ id }) => ({ command: await terminals.running(id) }),
       'browser.host': () => {
         browser.host(this)
         return {}

@@ -1,6 +1,8 @@
+import { execFile } from 'node:child_process'
 import { existsSync } from 'node:fs'
 import { homedir, userInfo } from 'node:os'
 import { basename } from 'node:path'
+import { promisify } from 'node:util'
 import { type Params, RequestError } from '@vecdo/protocol'
 import { type IPty, spawn } from 'node-pty'
 import { cleanEnv } from './agent-process.ts'
@@ -106,6 +108,20 @@ export class Terminals {
     terminal.pty.kill()
   }
 
+  /**
+   * What runs in a terminal now, like `node` for `pnpm dev` or `vim`: the program in front of its shell, when that is not
+   * the shell itself, which then waits for a command. Jobs in the background end with the shell too, but shells keep
+   * helpers there, like those of a prompt, so only the one in front counts. `null` on Windows, whose terminals do not say.
+   */
+  async running(id: string): Promise<string | null> {
+    const terminal = this.#open.get(id)
+    if (!terminal || terminal.closing || isWindows) return null
+    const shell = terminal.pty.pid
+    const front = Number(await processField(shell, 'tpgid'))
+    if (!Number.isInteger(front) || front <= 0 || front === shell) return null
+    return basename(await processField(front, 'comm')).replace(/^-/, '') || null
+  }
+
   /** Ends the shells of a task, before its folder goes. Waits until they have ended. */
   async closeTask(workspaceId: string): Promise<void> {
     const ofTask = [...this.#open].filter(([, terminal]) => terminal.workspaceId === workspaceId)
@@ -186,6 +202,21 @@ export class Terminals {
       terminal.waiting = null
       terminal.pty.resume()
     }, CATCH_UP_MS)
+  }
+}
+
+const execFileAsync = promisify(execFile)
+
+/**
+ * A field of one process from `ps` of macOS and Linux: `tpgid`, the group of processes in front of its terminal, or
+ * `comm`, its program. Empty when the process has gone meanwhile.
+ */
+async function processField(pid: number, field: 'tpgid' | 'comm'): Promise<string> {
+  try {
+    const { stdout } = await execFileAsync('ps', ['-o', `${field}=`, '-p', String(pid)], { timeout: 2_000 })
+    return stdout.trim()
+  } catch {
+    return ''
   }
 }
 
