@@ -516,7 +516,12 @@ test('claude: no task signs in itself inside the data guard, which keeps the key
   await client.request('mcp.add', { id: randomUUID(), name: 'figma', url: 'https://mcp.figma.com/mcp' })
   // Claude's own sign-in tools of the server are left out of the turn, and refused if one comes anyway: sign_in of the
   // hub signs in outside the guard.
-  expect((await say(id, 'disallowed')).text).toBe('mcp__figma__authenticate,mcp__figma__complete_authentication')
+  // On Windows, Git Bash is left out of a guarded turn as well.
+  expect((await say(id, 'disallowed')).text.split(',')).toEqual([
+    ...(process.platform === 'win32' ? ['Bash'] : []),
+    'mcp__figma__authenticate',
+    'mcp__figma__complete_authentication',
+  ])
   expect((await say(id, 'mcptool mcp__figma__authenticate')).text).toBe(
     'Sign in to figma with sign_in of vecdo instead: Vecdo runs the sign-in outside the data guard.',
   )
