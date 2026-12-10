@@ -8,6 +8,7 @@ import type {
   DeciderItem,
   DeciderMerge,
   DeciderTrace,
+  Decision,
   DecisionOption,
   FailureReason,
   FoundChat,
@@ -302,6 +303,8 @@ export const decisions = sqliteTable(
     deciding: integer({ mode: 'boolean' }).notNull().default(false),
     /** A move to the Trash: what would go, with the sizes Vecdo measured. */
     trash: text({ mode: 'json' }).$type<TrashItem[]>(),
+    /** What else the same command line does, which the answer allows too, the most severe first. */
+    also: text({ mode: 'json' }).$type<Decision['also']>().notNull().default([]),
   },
   (t) => [index('decision_status').on(t.status), index('decision_chat').on(t.chatId)],
 )
