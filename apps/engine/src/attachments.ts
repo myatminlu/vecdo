@@ -67,7 +67,7 @@ export class Attachments {
       // In the same step as its folder, and only as a new file: while the file is copied, nothing can put a link in
       // its place, through which the engine would write into another file.
       writeFileSync(join(folder, TYPE_FILE), mediaType, { flag: 'wx', mode: 0o600 })
-      const how = await copyAsAgent(this.#guard, 'file', path, copy, folder, SHOWN_BYTES)
+      const how = await copyAsAgent(this.#guard, 'file', path, copy, folder, { bytes: SHOWN_BYTES })
       if (how !== 'copied') throw new RequestError(how === 'missing' ? 'not_found' : 'invalid', NOT_KEPT[how](path))
       // What was copied counts, and only a file itself: the file of the agent may have become another one meanwhile.
       const kept = lstatSync(copy, { throwIfNoEntry: false })

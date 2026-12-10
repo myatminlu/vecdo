@@ -241,22 +241,29 @@ export const macGuard: Guard = (command, writable, more = []) => {
  */
 function gitSettings(folder: string): string[] {
   const dotGit = join(folder, '.git')
-  const kind = statSync(dotGit, { throwIfNoEntry: false })
+  let kind: ReturnType<typeof statSync> | undefined
+  let unread: string[] = []
+  try {
+    kind = statSync(dotGit, { throwIfNoEntry: false })
+  } catch {
+    // What cannot even be looked at, like a link that leads to itself, which an agent can make in the git folder of its
+    // project: it stays closed as it is, the guard is made, and the folder itself is still looked at below.
+    unread = [dotGit]
+  }
   if (kind?.isFile()) return [dotGit]
   // A repository, or a git folder itself, like the one with the commits of a worktree.
   const isGit = (path: string) => existsSync(join(path, 'HEAD')) && existsSync(join(path, 'objects'))
   const root = kind?.isDirectory() ? dotGit : isGit(folder) ? folder : null
-  if (!root) return []
+  if (!root) return unread
   const modules = join(root, 'modules')
   // Those of the submodules that are there. An agent may still get one that is missing. A file of that name, or a folder
   // that cannot be read, both of which an agent could make, must not keep the guard from being made: then the whole
   // folder stays closed.
   let submodules: string[] = []
-  let unread: string[] = []
   try {
     if (statSync(modules, { throwIfNoEntry: false })?.isDirectory()) submodules = readdirSync(modules)
   } catch {
-    unread = [modules]
+    unread.push(modules)
   }
   return [
     join(root, 'config'),
