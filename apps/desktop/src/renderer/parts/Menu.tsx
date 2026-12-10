@@ -426,6 +426,7 @@ function Panel({
             key={row.key}
             type="button"
             role="menuitem"
+            aria-current={row.selected || undefined}
             title={row.title}
             className={className}
             data-row={index}

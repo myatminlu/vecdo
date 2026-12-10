@@ -52,7 +52,8 @@ export function useTabStrip(strip: RefObject<HTMLElement | null>, shown: string 
     const box = strip.current
     if (box) setOverflows(box.scrollWidth > box.clientWidth + 1)
   }
-  useLayoutEffect(measure)
+  // biome-ignore lint/correctness/useExhaustiveDependencies: tabs that come or go are what change it
+  useLayoutEffect(measure, [count])
   // biome-ignore lint/correctness/useExhaustiveDependencies: `measure` and `place` read the row itself
   useEffect(() => {
     const box = strip.current
@@ -65,7 +66,13 @@ export function useTabStrip(strip: RefObject<HTMLElement | null>, shown: string 
       place(false)
     })
     watching.observe(box)
-    return () => watching.disconnect()
+    // A title that changes changes how wide its tab is.
+    const words = new MutationObserver(measure)
+    words.observe(box, { childList: true, subtree: true, characterData: true })
+    return () => {
+      watching.disconnect()
+      words.disconnect()
+    }
   }, [strip])
   return overflows
 }
