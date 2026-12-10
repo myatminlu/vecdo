@@ -27,6 +27,7 @@ import type { Browser } from './browser.ts'
 import type { Context } from './context.ts'
 import type { Decider } from './decider.ts'
 import type { Decisions } from './decisions.ts'
+import type { DiagnosticsAsk } from './diagnostics.ts'
 import type { FileFinder } from './find-files.ts'
 import type { GitHub } from './github.ts'
 import type { Importer } from './importer.ts'
@@ -82,7 +83,9 @@ interface Parts {
   /** Ends the engine, after the answer has gone out. */
   quit(): void
   /** What helps to find out why something does not work, as one text without secrets (diagnostics.ts). */
-  diagnostics(client?: string): Promise<{ name: string; text: string }>
+  diagnostics(ask: DiagnosticsAsk): Promise<{ name: string; text: string }>
+  /** The task that the diagnostics would hold. */
+  diagnosticsTask(): { turnId: string; title: string } | null
 }
 
 export interface Server {
@@ -192,7 +195,8 @@ class Connection implements Viewer {
         setImmediate(() => engine.quit())
         return {}
       },
-      'diagnostics.collect': ({ client }) => engine.diagnostics(client),
+      'diagnostics.task': () => engine.diagnosticsTask(),
+      'diagnostics.collect': (ask) => engine.diagnostics(ask),
       'settings.get': () => store.getSettings(),
       'settings.set': (params) => store.changeSettings(params),
       'account.add': async (params) => {
