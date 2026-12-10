@@ -39,6 +39,11 @@ const stage = join(tmpdir(), `vecdo-win-${process.pid}`)
 const nodeHome = join(tmpdir(), `vecdo-node-${process.pid}`)
 /** What goes beside them in resources, and the settings of electron-builder. */
 const resources = join(tmpdir(), `vecdo-resources-${process.pid}`)
+/**
+ * electron-builder, in a short folder: makensis cannot open files whose path is longer than 260 characters, like those
+ * of the cache of `pnpm dlx`.
+ */
+const builder = join(tmpdir(), `vecdo-eb-${process.pid}`)
 const arch = process.env.VECDO_ARCH || 'x64'
 const appName = 'Vecdo'
 const appId = 'org.vecdo.desktop'
@@ -269,7 +274,7 @@ try {
   console.log(`Made ${built}`)
 
   // electron-builder makes only the installer of what packager made. It is not a package of the repository, because
-  // nothing else needs its size: pnpm gets this version of it for this step.
+  // nothing else needs its size: pnpm gets this version of it for this step, without links.
   const config = {
     appId,
     productName: appName,
@@ -292,13 +297,17 @@ try {
   }
   const configFile = join(resources, 'electron-builder.json')
   writeFileSync(configFile, JSON.stringify(config))
-  pnpm([
-    ...['dlx', 'electron-builder@26.18.0'],
-    ...['--prepackaged', built, '--win', 'nsis', `--${arch}`, '--publish', 'never', '--config', configFile],
+  mkdirSync(builder, { recursive: true })
+  writeFileSync(join(builder, 'package.json'), '{ "private": true }\n')
+  // Without the build script of electron-winstaller, which is for Squirrel.Windows, not for NSIS.
+  pnpm(['add', 'electron-builder@26.18.0', '--config.node-linker=hoisted', '--config.strict-dep-builds=false'], builder)
+  run(process.execPath, [
+    ...[join(builder, 'node_modules/electron-builder/cli.js'), '--prepackaged', built, '--win', 'nsis', `--${arch}`],
+    ...['--publish', 'never', '--config', configFile],
   ])
   const setup = join(dist, `Vecdo-Setup-${version}.exe`)
   console.log(`Made ${setup}\nand ${join(dist, 'latest.yml')}`)
   console.log(`In ${relative(root, dist)}: ${readdirSync(dist).join(', ')}`)
 } finally {
-  for (const folder of [stage, nodeHome, resources]) rmSync(folder, { recursive: true, force: true })
+  for (const folder of [stage, nodeHome, resources, builder]) rmSync(folder, { recursive: true, force: true })
 }
