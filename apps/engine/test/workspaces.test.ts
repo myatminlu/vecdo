@@ -606,6 +606,52 @@ test('the Changes say what came to main: along main, a merged pull request by it
   ])
 })
 
+test('what came to main leaves out the merge of the work of the task itself, and names commits without a message', async () => {
+  const { repository, create, client } = await setup()
+  const origin = join(temporaryFolder(), 'origin.git')
+  execFileSync('git', ['clone', '--quiet', '--bare', repository, origin])
+  git(repository, 'remote', 'add', 'origin', origin)
+  git(repository, 'fetch', '--quiet', 'origin')
+  git(repository, 'remote', 'set-head', 'origin', 'main')
+  const other = join(temporaryFolder(), 'other')
+  execFileSync('git', ['clone', '--quiet', origin, other])
+  const as = ['-c', 'user.name=T', '-c', 'user.email=t@example.com']
+  const task = await create('Fix the login')
+  // The task's own pull request, merged on GitHub with a merge commit; the task goes on from its branch.
+  writeFileSync(join(task.path, 'login.ts'), 'export const login = true\n')
+  git(task.path, 'add', '-A')
+  git(task.path, ...as, 'commit', '--quiet', '-m', 'Fix the login')
+  git(task.path, 'push', '--quiet', 'origin', `HEAD:refs/heads/${task.branch}`)
+  git(other, 'fetch', '--quiet', 'origin')
+  git(
+    other,
+    ...as,
+    'merge',
+    '--quiet',
+    '--no-ff',
+    `origin/${task.branch}`,
+    '-m',
+    `Merge pull request #42 from me/${task.branch}`,
+    '-m',
+    'Fix the login',
+  )
+  git(other, 'push', '--quiet', 'origin', 'main')
+  git(repository, 'fetch', '--quiet', 'origin')
+  const behind = async () => (await client.request('workspace.changes', { id: task.id })).behind
+  // Git counts the merge, but it brings nothing into the task.
+  expect(await behind()).toEqual({ branch: 'main', commits: 1, titles: [], more: 0 })
+  // Then others: one without a message, and one whose message holds the byte that apart records before.
+  writeFileSync(join(other, 'log.txt'), 'a\n')
+  git(other, 'add', '-A')
+  git(other, ...as, 'commit', '--quiet', '--allow-empty-message', '-m', '')
+  writeFileSync(join(other, 'log.txt'), 'b\n', { flag: 'a' })
+  git(other, 'add', '-A')
+  git(other, ...as, 'commit', '--quiet', '-m', 'One\x1etwo')
+  git(other, 'push', '--quiet', 'origin', 'main')
+  git(repository, 'fetch', '--quiet', 'origin')
+  expect(await behind()).toEqual({ branch: 'main', commits: 3, titles: ['One\x1etwo', '(no message)'], more: 0 })
+})
+
 test('merged branches are marked, and the user deletes them at once without losing work', async () => {
   const { client, repository, project, create } = await setup()
   git(repository, 'branch', 'done')

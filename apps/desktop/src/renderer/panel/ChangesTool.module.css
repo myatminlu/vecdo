@@ -79,7 +79,6 @@
   border-radius: 12px;
   background: var(--bg-raised);
   filter: drop-shadow(0 16px 20px rgb(0 0 0 / calc(0.55 * var(--shadow))));
-  pointer-events: none;
 }
 
 .behindHeading {
@@ -95,6 +94,15 @@
   margin: 0;
   padding-left: 16px;
   overflow-wrap: anywhere;
+}
+
+/* A long title takes two lines at most; all of it shows when the pointer rests on it. */
+.behindTitle {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  line-clamp: 2;
+  overflow: hidden;
 }
 
 .behindMore {

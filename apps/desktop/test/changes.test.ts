@@ -1,7 +1,7 @@
 import type { FileChange } from '@vecdo/protocol'
 import { expect, test } from 'vitest'
 import { aboutLines, diffLines, nameAndFolder, totals } from '../src/renderer/panel/diff.ts'
-import { behindCard, behindLabel, clashText, updateWords } from '../src/renderer/panel/update.ts'
+import { behindCard, behindLabel, clashText, moreLine, updateWords } from '../src/renderer/panel/update.ts'
 import { lastChecks, transcript } from '../src/renderer/task/transcript.ts'
 
 const patch = [
@@ -85,14 +85,17 @@ test('the card of the line says what came to main, the newest first, and how man
   expect(behindCard(behind, false)).toEqual({
     heading: 'New on main, not in this task yet',
     titles: behind.titles,
-    more: null,
+    more: 0,
     note: 'Update from main merges them into this task.',
   })
   // While the agent works, the button waits.
   expect(behindCard(behind, true)?.note).toBe('Update from main can start when the agent is done.')
   // At most 10 come; the rest are counted.
   const many = { ...behind, commits: 16, titles: Array.from({ length: 10 }, (_, n) => `Step ${12 - n}`), more: 2 }
-  expect(behindCard(many, false)?.more).toBe('+2 more')
+  expect(behindCard(many, false)?.more).toBe(2)
+  // The card counts too the titles that do not fit in the window.
+  expect(moreLine(2)).toBe('+2 more')
+  expect(moreLine(0)).toBeNull()
   // An engine of before says no titles: the line has no card, and its button says what it does.
   expect(behindCard({ branch: 'main', commits: 2 }, false)).toBeNull()
   expect(behindCard({ branch: 'main', commits: 2, titles: [], more: 0 }, false)).toBeNull()
@@ -102,6 +105,8 @@ test('main that went on is named on the Changes, and what git cannot merge alone
   // In the words of git, about the task, so that nobody takes it for their own main.
   expect(behindLabel({ branch: 'main', commits: 1 })).toBe('This task is 1 commit behind main')
   expect(behindLabel({ branch: 'main', commits: 5 })).toBe('This task is 5 commits behind main')
+  // In a task with several repositories, each part says which.
+  expect(behindLabel({ branch: 'develop', commits: 3 }, 'api')).toBe("This task's api is 3 commits behind develop")
   const clash = { state: 'agent' as const, branch: 'main', commits: 2, files: ['checkout.ts', 'cart.ts'] }
   expect(clashText(clash)).toBe(
     'main changes checkout.ts and cart.ts, which this task has changed too, so git cannot merge it alone. The agent can merge it and fix what clashes, then the checks run.',

@@ -1,5 +1,5 @@
 import type { Behind, FileChange } from '@vecdo/protocol'
-import { type RefObject, useEffect, useId, useRef, useState } from 'react'
+import { type RefObject, useEffect, useId, useLayoutEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import iconCheck from '../assets/icon-check-16.svg'
 import iconCopy from '../assets/icon-copy.svg'
@@ -14,7 +14,7 @@ import type { CheckStep } from '../task/transcript.ts'
 import styles from './ChangesTool.module.css'
 import { nameAndFolder, totals } from './diff.ts'
 import { isSameFile, lastName, type TaskFile, type TaskFolder } from './files.ts'
-import { behindCard, behindLabel } from './update.ts'
+import { behindCard, behindLabel, moreLine } from './update.ts'
 
 /** Changed lines: added in green, removed in red. */
 export function ChangedLines({ added, removed }: { added: number | null; removed: number | null }) {
@@ -29,18 +29,23 @@ export function ChangedLines({ added, removed }: { added: number | null; removed
 
 /** How long the pointer rests on the line before its card shows, so that it does not flash when the pointer passes. */
 const CARD_AFTER_MS = 300
+/** How long the card stays after the pointer left the line, so that it can go over the gap onto the card. */
+const CARD_LEAVE_MS = 150
 
 /**
  * How far main has gone on without a folder of the task, in the words of git, with Update from main. Resting the pointer
- * on it, or coming to its button with the keys, shows a card with what came to main.
+ * on it, or coming to its button with the keys, shows a card with what came to main, which the pointer can go onto too.
  */
 function BehindBanner({
   behind,
+  repository,
   update,
   updating,
   onUpdate,
 }: {
   behind: Behind
+  /** The name of the repository, in a task with several. */
+  repository: string | null
   update: { busy: boolean; updating: string | null }
   /** This folder is being updated. */
   updating: boolean
@@ -60,13 +65,27 @@ function BehindBanner({
     window.clearTimeout(timer.current)
     setShown(false)
   }
+  const leave = () => {
+    window.clearTimeout(timer.current)
+    timer.current = window.setTimeout(() => setShown(false), CARD_LEAVE_MS)
+  }
   useEffect(() => () => window.clearTimeout(timer.current), [])
-  // Something that scrolls under it would leave it behind.
   useEffect(() => {
     if (!shown) return
-    const away = () => setShown(false)
-    window.addEventListener('scroll', away, true)
-    return () => window.removeEventListener('scroll', away, true)
+    // Only what moves the line itself leaves the card behind, like the Changes that scroll; not the chat that follows
+    // what the agent writes.
+    const scrolled = (event: Event) => {
+      const line = banner.current
+      if (line && event.target instanceof Node && event.target.contains(line)) setShown(false)
+    }
+    // Escape closes it also when the keys are elsewhere, like after the pointer opened it.
+    const onEscape = (event: KeyboardEvent) => event.key === 'Escape' && setShown(false)
+    window.addEventListener('scroll', scrolled, true)
+    document.addEventListener('keydown', onEscape)
+    return () => {
+      window.removeEventListener('scroll', scrolled, true)
+      document.removeEventListener('keydown', onEscape)
+    }
   }, [shown])
   return (
     // biome-ignore lint/a11y/noStaticElementInteractions: the card shows with the keys on its button too, and only says what the button brings
@@ -74,13 +93,12 @@ function BehindBanner({
       ref={banner}
       className={styles.behind}
       onMouseEnter={() => card && show(false)}
-      onMouseLeave={hide}
+      onMouseLeave={leave}
       // Only with the keys: a click on Update from main focuses it too.
       onFocus={(event) => card && event.target.matches(':focus-visible') && show(true)}
       onBlur={hide}
-      onKeyDown={(event) => event.key === 'Escape' && hide()}
     >
-      <span className={styles.behindText}>{behindLabel(behind)}</span>
+      <span className={styles.behindText}>{behindLabel(behind, repository)}</span>
       <button
         type="button"
         className={styles.update}
@@ -98,34 +116,71 @@ function BehindBanner({
       >
         {updating ? 'Updating…' : `Update from ${behind.branch}`}
       </button>
-      {shown && card && <BehindCard id={id} anchor={banner} card={card} />}
+      {shown && card && (
+        <BehindCard
+          key={card.titles.join('\n')}
+          id={id}
+          anchor={banner}
+          card={card}
+          onEnter={() => window.clearTimeout(timer.current)}
+          onLeave={leave}
+        />
+      )}
     </div>
   )
 }
 
-/** What came to main that the task does not have yet, under the line that says how far behind it is. */
+/**
+ * What came to main that the task does not have yet, under the line that says how far behind it is. Each title takes two
+ * lines at most, and only as many titles as fit in the window are listed; the others are counted with the rest.
+ */
 function BehindCard({
   id,
   anchor,
   card,
+  onEnter,
+  onLeave,
 }: {
   id: string
   anchor: RefObject<HTMLDivElement | null>
   card: NonNullable<ReturnType<typeof behindCard>>
+  onEnter: () => void
+  onLeave: () => void
 }) {
   const box = useRef<HTMLDivElement>(null)
-  const placement = usePlacement(anchor, box, { content: [...card.titles, card.more, card.note].join('\n') })
+  const [fit, setFit] = useState(card.titles.length)
+  const titles = card.titles.slice(0, fit)
+  const more = moreLine(card.more + card.titles.length - titles.length)
+  const placement = usePlacement(anchor, box, { content: [...titles, more, card.note].join('\n') })
+  const placed = placement['data-popup'] !== undefined
+  // One title less while it does not fit in the room it was placed in, before the window shows it.
+  useLayoutEffect(() => {
+    const element = box.current
+    if (placed && element && fit > 1 && element.scrollHeight > element.clientHeight + 1) setFit(fit - 1)
+  })
   return createPortal(
-    <div ref={box} id={id} role="tooltip" className={styles.behindCard} {...placement}>
+    <div
+      ref={box}
+      id={id}
+      role="tooltip"
+      className={styles.behindCard}
+      {...placement}
+      onMouseEnter={onEnter}
+      onMouseLeave={onLeave}
+    >
       <p className={styles.behindHeading}>{card.heading}</p>
       <ul className={styles.behindTitles}>
-        {card.titles.map((title, index) => (
+        {titles.map((title, index) => (
           // The same title can come twice, like two merges of one branch.
           // biome-ignore lint/suspicious/noArrayIndexKey: the list is drawn anew each time and never reordered
-          <li key={index}>{title}</li>
+          <li key={index}>
+            <span className={styles.behindTitle} title={title}>
+              {title}
+            </span>
+          </li>
         ))}
       </ul>
-      {card.more && <p className={styles.behindMore}>{card.more}</p>}
+      {more && <p className={styles.behindMore}>{more}</p>}
       <p className={styles.behindNote}>{card.note}</p>
     </div>,
     document.body,
@@ -260,6 +315,7 @@ function ChangedFiles({
       {update && behind && behind.commits > 0 && (
         <BehindBanner
           behind={behind}
+          repository={named ? group.name : null}
           update={update}
           updating={updating}
           onUpdate={() => update.onUpdate(repository)}

@@ -104,17 +104,37 @@ The user is asked automatically before a command pushes, publishes, deploys, del
 
 const WORK = `${WORK_IN_GIT}\n\n${WORK_ANYWHERE}`
 
+/** The branch that the Changes of a task compare it with, as the engine finds it: the default branch of the server first. */
+export interface MainBranch {
+  name: string
+  /** Like `refs/remotes/origin/main`, or `refs/heads/main` in a repository without a server. */
+  ref: string
+}
+
 /**
  * What "Update from main" is, and what the user means when they ask about main, as the owner asked on 2026-12-10: the
  * Changes of a task said that main had 5 new commits, and its agent, asked whether to update, compared the user's own
- * main with GitHub and said that nothing had to be updated. The agent understands from what the user means, like a person
- * would; no word list of Vecdo decides it.
+ * main with GitHub and said that nothing had to be updated. It names the branch that the Changes count against, which
+ * may be another than main, like `develop`. The agent understands from what the user means, like a person would; no word
+ * list of Vecdo decides it.
  */
-const BRANCH_AND_MAIN = `# Your branch and main
+function aboutBranchAndMain(main: MainBranch | null): string {
+  const name = main?.name ?? 'main'
+  const server = !main || main.ref.startsWith('refs/remotes/')
+  const which = !main
+    ? 'Its main branch is the default branch of the server, which `git symbolic-ref refs/remotes/origin/HEAD` names, like `origin/main`.'
+    : server
+      ? `The main branch here is \`${name}\`, \`origin/${name}\` on the server: the one the Changes compare your branch with.`
+      : `The main branch here is \`${name}\`, in a repository without a server: the one the Changes compare your branch with.`
+  const look = server
+    ? `\`git fetch origin\`, then \`git log --oneline HEAD..origin/${name}\`${main ? '' : ' with the name of that branch'}`
+    : `\`git log --oneline HEAD..${name}\``
+  return `# Your branch and main
 
-Your branch started from the main branch of the repository, or from another branch the user chose, and main goes on while you work. The Changes beside the chat show the user how many commits of main your branch does not have yet, with Update from main, which brings the newest of main from the server into your branch with a merge.
+Your branch started from the main branch of the repository, or from another branch the user chose, and the main branch goes on while you work. ${which} The Changes beside the chat show the user how many commits of ${name} your branch does not have yet, with Update from ${name}, which brings the newest of ${name}${server ? ' from the server' : ''} into your branch with a merge.
 
-So when the user asks about main or about updating, like whether main has changed or whether the task needs an update, they mean your branch, unless they say otherwise. Look in your folder at what main on the server has that your branch does not: \`git fetch origin\`, then \`git log --oneline HEAD..origin/main\`, with the name of the main branch of this repository (\`HEAD..main\` in a repository without a server), and answer with how many commits your branch is behind and what they bring, like the pull requests that came in. The same goes for your folders of other repositories. Whether the user's own folder of the project has the newest of main is another question, about that folder and not your branch: answer it when they ask about it.`
+So when the user asks about main or about updating, like whether main has changed or whether the task needs an update, they mean your branch, unless they say otherwise. Look in your folder at what ${name} has that your branch does not: ${look}, and answer with how many commits your branch is behind and what they bring, like the pull requests that came in. The same goes for your folders of other repositories, each with its own main branch. Whether the user's own folder of the project has the newest of main is another question, about that folder and not your branch: answer it when they ask about it.`
+}
 
 /**
  * Show first, like the owner asked on 2026-12-08: an agent that is asked to show first, or asks how something on a screen
@@ -250,7 +270,7 @@ export interface Repository {
 /**
  * Everything an agent is told before the conversation. Each adapter passes it on in the way of its CLI. `folder`: the
  * folder of the user, when it has no git and the agent works in a copy of it. `repositories`: the other repositories of
- * the same product.
+ * the same product. `main`: the branch that the Changes of the task compare it with, when it is known.
  */
 export function instructions(
   notes: Notes | null,
@@ -260,6 +280,7 @@ export function instructions(
   repositories: Repository[] = [],
   access: ProjectAccess = 'guarded',
   computer: ComputerPlace | null = null,
+  main: MainBranch | null = null,
 ) {
   if (computer) {
     const guard = access === 'full' ? COMPUTER_FULL_ACCESS : COMPUTER_GUARD
@@ -269,7 +290,7 @@ export function instructions(
   const parts = [
     ...[WORK, SHOW_FIRST, CHECK_IT, access === 'full' ? FULL_ACCESS_NOTE : GUARD_NOTE],
     // A copy of a folder without git has no branch and no main.
-    ...[folder ? aboutFolder(folder) : BRANCH_AND_MAIN, aboutRepositories(repositories)],
+    ...[folder ? aboutFolder(folder) : aboutBranchAndMain(main), aboutRepositories(repositories)],
     ...[aboutChecks(checks), notes && aboutNotes(notes), END, RULES],
   ]
   return [...parts, ...sections(rules)].filter(Boolean).join('\n\n')
