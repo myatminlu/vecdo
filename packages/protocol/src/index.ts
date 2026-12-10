@@ -2431,6 +2431,12 @@ export const methods = {
    */
   'terminal.close': { params: z.object({ id: Id }), result: z.object({}) },
   /**
+   * What runs in a terminal now, before the user closes it with other tabs: the name of the program in front of its
+   * shell, like `node` for `pnpm dev` or `vim`. `null` while the shell waits for a command, for a terminal that is not
+   * open, and on Windows, whose terminals do not say. Older engines do not know it.
+   */
+  'terminal.running': { params: z.object({ id: Id }), result: z.object({ command: z.string().nullable() }) },
+  /**
    * Puts what a task of a folder without git has changed into the folder: only the files it changed. A file that was
    * changed in the folder too is a conflict, and nothing is written while one is open: `keep` says for each which version
    * stays. The folder is kept in Vecdo's history before, and putting the same in again changes nothing.
