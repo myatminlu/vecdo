@@ -1512,6 +1512,9 @@ export class Runner {
       hung = true
       running.run?.stop()
     }, this.#silenceMs)
+    // What the chat says once a command has run well, like data of a database here that it deletes without a question:
+    // never before, as the review of #167 asked, so that a command that fails, or that the guard blocks, claims nothing.
+    const told = new Told((text) => this.#store.append(turn, { type: 'notice', text }))
     /** Commands take as long as they take, and so do answers of the user. */
     const wait = async <T>(work: Promise<T>): Promise<T> => {
       const id = randomUUID()
@@ -1530,7 +1533,12 @@ export class Runner {
           input.log(line)
         },
         ask: (question) => wait(input.ask(question)),
-        permit: (command, folder, about, shell) => wait<Permission>(input.permit(command, folder, about, shell)),
+        permit: async (command, folder, about, shell) => {
+          const permission = await wait<Permission>(input.permit(command, folder, about, shell))
+          if (!permission.allowed || !permission.told) return permission
+          told.after(command, permission.told)
+          return { allowed: true }
+        },
       })
       running.worker = running.run
       for await (const event of running.run.events) {
@@ -1553,6 +1561,7 @@ export class Runner {
         }
         if (event.type === 'tool.started' && (event.kind === 'command' || event.kind === 'other')) busy.add(event.id)
         if (event.type === 'tool.finished') busy.delete(event.id)
+        if (event.type === 'tool.started' && event.kind === 'command') told.started(event.id, event.title)
         // An agent that waits for its jobs in the background is quiet until one ends, which may take hours.
         if (event.type === 'jobs') {
           if (event.waiting && event.jobs.length > 0) busy.add(JOBS)
@@ -1561,6 +1570,7 @@ export class Runner {
         if (!['session.started', 'notice', 'cost', 'context.updated', 'message.read'].includes(event.type))
           worked = true
         this.#store.append(turn, event)
+        if (event.type === 'tool.finished') told.finished(event.id, event.ok)
         // Other tasks spend from the same budget, and this task only what the user has allowed.
         if (event.type === 'cost' && (this.#overBudget(id) || this.#taskLeft(turn.chatId, id) === 0))
           running.run?.stop()
@@ -1569,6 +1579,8 @@ export class Runner {
       end = { type: 'turn.failed', reason: 'crashed', message: error instanceof Error ? error.message : String(error) }
     }
     clearTimeout(timer)
+    // What the CLI never said the end of may have run: told rather than kept from the user.
+    told.rest()
     running.run = null
     running.worker = null
     // The next run gets what this one did not take in.
@@ -1628,5 +1640,50 @@ export class Runner {
     const from = this.#store.getAccount(account.id)
     const own = from.info ? from : ((await this.#join(account.id).catch(() => null)) ?? from)
     return nextAccount(this.#store.listAccounts(), own, model, tried)
+  }
+}
+
+/**
+ * The notices of commands that go without a question, like deleting data of a database on this computer, said once the
+ * command has run well. A command is found by its words among those that have started, else it is the next to start.
+ */
+export class Told {
+  readonly #say: (text: string) => void
+  readonly #open: { id: string; title: string }[] = []
+  readonly #waiting: { command: string; tool: string | null; texts: string[] }[] = []
+
+  constructor(say: (text: string) => void) {
+    this.#say = say
+  }
+
+  /** What to say once `command` has run well. */
+  after(command: string, texts: string[]): void {
+    const matches = ({ title }: { title: string }) =>
+      title === command || (title.length > 0 && command.includes(title)) || title.includes(command)
+    const taken = new Set(this.#waiting.map(({ tool }) => tool))
+    const free = this.#open.filter(({ id }) => !taken.has(id))
+    const tool = free.find(matches) ?? free.at(-1)
+    this.#waiting.push({ command, tool: tool?.id ?? null, texts })
+  }
+
+  started(id: string, title: string): void {
+    this.#open.push({ id, title })
+    // Allowed before the CLI said that it starts it.
+    const waiting = this.#waiting.find(({ tool }) => tool === null)
+    if (waiting) waiting.tool = id
+  }
+
+  finished(id: string, ok: boolean): void {
+    const at = this.#open.findIndex((tool) => tool.id === id)
+    if (at >= 0) this.#open.splice(at, 1)
+    for (const waiting of this.#waiting.filter(({ tool }) => tool === id)) {
+      this.#waiting.splice(this.#waiting.indexOf(waiting), 1)
+      if (ok) for (const text of waiting.texts) this.#say(text)
+    }
+  }
+
+  /** At the end of a run: what may have run, of which the CLI never said the end. */
+  rest(): void {
+    for (const { texts } of this.#waiting.splice(0)) for (const text of texts) this.#say(text)
   }
 }

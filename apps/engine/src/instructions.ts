@@ -166,7 +166,7 @@ Vecdo runs you in a data guard: you can read the files of this computer and make
 
 /** The same for This computer with Full access. */
 const COMPUTER_FULL_ACCESS = `# Full access
-The user gave This computer Full access: you run without Vecdo's data guard, as the user, like in their own terminal. Change only what the user asked for, and say what you changed. Vecdo still asks the user before you delete something, rewrite the history of git or spend money.`
+The user gave This computer Full access: you run without Vecdo's data guard, as the user, like in their own terminal. Change only what the user asked for, and say what you changed. Vecdo still asks the user before you delete something, rewrite the history of git, spend money or show a password, a key or a token.`
 
 /**
  * This computer, as the owner asked on 2026-12-10: a chat about no project, about anything and about this computer
@@ -186,7 +186,7 @@ What the next chat should know about this computer, like what takes space or wha
 
 /** The same for an agent of a project with Full access, which works without the guard. */
 const FULL_ACCESS_NOTE = `# Full access
-The user gave this project Full access: you run without Vecdo's data guard, as the user, like in their own terminal. Nothing stops you from changing files outside this task, so stay inside it unless the work needs more, and say what you changed outside it. Vecdo still asks the user before you delete data, rewrite the history of git or spend money.`
+The user gave this project Full access: you run without Vecdo's data guard, as the user, like in their own terminal. Nothing stops you from changing files outside this task, so stay inside it unless the work needs more, and say what you changed outside it. Vecdo still asks the user before you delete data, rewrite the history of git, spend money or show a password, a key or a token.`
 
 /**
  * How every final answer ends, so that the user always knows where the task stands: what is done, what still runs,

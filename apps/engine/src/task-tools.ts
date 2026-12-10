@@ -652,6 +652,8 @@ export class TaskTools {
     const workspaceId = this.#store.getChat(caller.turn.chatId).workspaceId
     const folders = this.#workspaces.folders(workspaceId).map(({ path }) => path)
     let given = ''
+    // What the chat says once it has run well, like data of a database here that went without a question.
+    let told: string[] = []
     if (project.access !== 'full') {
       // One question for the whole line, which also names what else in it is asked, like a forced push.
       const answer = await this.#decisions.outsideGuard(caller.turn, command, why, folders)
@@ -664,11 +666,13 @@ export class TaskTools {
       // Full access asks nothing else, but deleting data and rewriting the history of git are still asked, here too.
       const permission = await this.#decisions.permit(caller.turn, command, folders, undefined, why)
       if (!permission.allowed) throw new Refused(permission.message)
+      told = permission.told ?? []
     }
     const { path } = this.#store.getWorkspace(workspaceId)
     // It ends with the turn, so that Stop also stops what runs outside the guard.
     const ended = () => this.#store.findTurn(caller.turn.id)?.status !== 'running'
     const { output, code, stopped } = await runOutside(command, path, ended)
+    if (code === 0 && !stopped) for (const text of told) this.#store.append(caller.turn, { type: 'notice', text })
     const end =
       stopped === 'time'
         ? `It was stopped after ${OUTSIDE_MINUTES} minutes.`

@@ -4,7 +4,12 @@ import type { Dialect } from './shell.ts'
 import type { SkillFolders } from './skills.ts'
 
 export type Question = Pick<Decision, 'title' | 'detail' | 'options' | 'multiple'>
-export type Permission = { allowed: true } | { allowed: false; message: string }
+/**
+ * Whether a command may run. `told`: what the chat says once it has run well, like data of a database on this computer
+ * that it deletes without a question, as the review of #167 asked: never before, so that a command that fails, or that
+ * the data guard blocks, claims nothing.
+ */
+export type Permission = { allowed: true; told?: string[] } | { allowed: false; message: string }
 
 /** The notice for a conversation that the CLI no longer has. */
 export const CONVERSATION_LOST =

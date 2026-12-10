@@ -187,8 +187,7 @@ export class Decisions {
         const text = `The automation changes code on its own branch, so nobody was asked: ${detail}`
         this.#store.append(turn, { type: 'notice', text })
       }
-      line.ran()
-      return { allowed: true }
+      return allowedWith(line.ran())
     }
     // A refusal holds up the whole line, also the harmless parts that the agent still needs.
     const others =
@@ -198,8 +197,7 @@ export class Decisions {
     const asked = distinct([first, ...rest].map(({ category, title, rule = detail }) => ({ category, title, rule })))
     const decision = { category: first.category, title: first.title, detail, about: aboutOf(about), also: line.also }
     const permission = await this.#ask(turn, decision, asked, others)
-    if (permission.allowed) line.ran()
-    return permission
+    return permission.allowed ? allowedWith(line.ran()) : permission
   }
 
   /**
@@ -220,7 +218,7 @@ export class Decisions {
     also: Decision['also']
     own: boolean
     detail: string
-    ran: () => void
+    ran: () => string[]
   } {
     // In a chat of This computer, deleting outside the agent's own folder is asked too.
     const { computer } = this.#store.getProject(this.#store.projectOf(turn.chatId))
@@ -244,14 +242,17 @@ export class Decisions {
         .map(({ category, title }) => ({ category, title })),
     )
     // Data on this computer that the project makes again, like a database on localhost, goes without a question, as the
-    // owner decided on 2026-12-10, and the chat says what went and how to make it again, once the command may run.
+    // owner decided on 2026-12-10, and the chat says what went and how to make it again, once the command has run well.
     const told = concerns.flatMap(({ told }) => (told ? [told] : []))
     const ran = () => {
       // Beside a question about other parts, a part is named by itself, not by the whole line.
-      const texts = given.map(({ concern, given }) =>
-        noticeOf(given, open.length > 0 ? (concern.rule ?? concern.title.replace(/\?$/, '')) : detail),
+      const texts = new Set(
+        given.map(({ concern, given }) =>
+          noticeOf(given, open.length > 0 ? (concern.rule ?? concern.title.replace(/\?$/, '')) : detail),
+        ),
       )
-      for (const text of new Set([...texts, ...told])) if (text) this.#store.append(turn, { type: 'notice', text })
+      for (const text of texts) if (text) this.#store.append(turn, { type: 'notice', text })
+      return [...new Set(told)].filter((text) => !texts.has(text))
     }
     const own = run === 'code' && concerns.some((concern) => concern.own && this.#asks(concern))
     return { worst: concerns[0], open, also, own, detail, ran }
@@ -408,9 +409,12 @@ export class Decisions {
       return { by: 'task' }
     }
     const projectId = this.#store.projectOf(turn.chatId)
+    // Showing a password, a key or a token is never let through by Full access or a bypass of all permissions, as the
+    // review of #167 asked: only by an answer about it, for this task or always in this project.
+    const secret = category === 'secret'
     // A project with Full access works as in the user's own terminal: only what can lose data is still asked, and money
     // has its own question, as the owner decided on 2026-12-09.
-    if (this.#store.getProject(projectId).access === 'full') return { by: 'full' }
+    if (!secret && this.#store.getProject(projectId).access === 'full') return { by: 'full' }
     // The user bypassed all permissions in this task: only what can lose data is still asked, and money has its own
     // question. Also the answer of older versions, which said "Allow everything in this task". Only where it was offered:
     // the same words to another question, or in the user's own words where it was not offered, bypass nothing.
@@ -418,7 +422,7 @@ export class Decisions {
       earlier.answer !== null &&
       BYPASS_ANSWERS.has(earlier.answer) &&
       earlier.options.some(({ label }) => BYPASS_ANSWERS.has(label))
-    if (permissions.some(bypassed)) return { by: 'bypass' }
+    if (!secret && permissions.some(bypassed)) return { by: 'bypass' }
     // Before, "Always" allowed only exactly the same command. Those rules still count.
     const allowed =
       this.#store.findAllowed(projectId, { category, title, detail: rule }) ??
@@ -579,6 +583,9 @@ export function onlyLooking(cwd: string, message: string): TurnInput['permit'] {
   return async (command, folder, _about, shell = 'sh') =>
     forReadOnlyTurns(command, cwd, folder, shell) ? { allowed: true } : { allowed: false, message }
 }
+
+/** Allowed, with what the chat says once the command has run well (`Permission`). */
+const allowedWith = (told: string[]): Permission => (told.length > 0 ? { allowed: true, told } : { allowed: true })
 
 /** The words of an agent about its command, as one short line. `null` when it said nothing. */
 export function aboutOf(words: string | null | undefined): string | null {

@@ -390,7 +390,7 @@ function RiskGroups() {
       ))}
       <p className={page.note}>
         A project with Full access has no data guard: like in your own terminal, only deleting data, rewriting git
-        history and spending money are asked.
+        history, spending money and showing passwords, keys or tokens are asked.
       </p>
     </>
   )
