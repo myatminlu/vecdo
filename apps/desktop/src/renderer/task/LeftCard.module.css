@@ -1,17 +1,16 @@
 /*
  * What only the user can decide or do, open at once in the chat, never folded: a light card in the colour of what waits
- * for them, like "!" in the status of an answer, never Ember. Once the user wrote after it, it is quiet like the rest.
- * Its words are as large as the chat, so that Burmese reads as well as the messages.
+ * for them, like "!" in the status of an answer, never Ember. One thing at a time, answered in the card like a question
+ * of an agent; once the user dealt with it, one quiet line. Its words are as large as the chat, so that Burmese reads as
+ * well as the messages.
  */
 .card {
   --tone: var(--text-soft);
-  --rule: var(--line-soft);
-  container-type: inline-size;
   display: flex;
   flex-direction: column;
-  gap: 10px;
+  gap: 8px;
   margin: 10px 0 2px;
-  padding: 12px 16px 13px;
+  padding: 12px 14px;
   border: 1px solid var(--line-card);
   border-radius: 12px;
   background: var(--bg-raised);
@@ -20,15 +19,20 @@
 .open {
   composes: card;
   --tone: var(--status-decide);
-  --rule: color-mix(in srgb, var(--line-waiting) 55%, transparent);
   border-color: var(--line-waiting);
   background: color-mix(in srgb, var(--status-decide) 6%, var(--bg-raised));
+}
+
+.open:focus-visible {
+  outline: 2px solid var(--line-focus);
+  outline-offset: 2px;
 }
 
 .head {
   display: flex;
   align-items: center;
   gap: 8px;
+  min-height: 22px;
 }
 
 .mark {
@@ -55,151 +59,244 @@
   display: inline-flex;
   align-items: center;
   gap: 5px;
-  margin-left: auto;
   white-space: nowrap;
 }
 
-.items {
-  display: flex;
-  flex-direction: column;
-  margin: 0;
-  padding: 0;
-  list-style: none;
-}
-
-.item + .item {
-  margin-top: 12px;
-  padding-top: 12px;
-  border-top: 1px solid var(--rule);
-}
-
-/* What is left, with its number when there are several, and Reply where the agent named it in its status. */
-.what {
-  display: flex;
-  align-items: baseline;
-  gap: 8px;
-}
-
-.number {
-  composes: meta from "../type.module.css";
+/* "1 of 3" with ‹ and ›, like the pager of the questions of agents. */
+.pager {
   flex: none;
-  min-width: 18px;
-  padding: 0 5px;
-  border-radius: 999px;
-  background: var(--bg-control);
-  color: var(--text-soft);
-  font-weight: 600;
-  text-align: center;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  margin-left: auto;
 }
 
-.whatText {
-  flex: 1;
-  min-width: 0;
+.pagerButton {
+  display: grid;
+  place-items: center;
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  border: none;
+  border-radius: 6px;
+  background: transparent;
+  cursor: pointer;
+}
+
+.pagerButton:hover {
+  background: var(--bg-control);
+}
+
+.pagerButton:focus-visible {
+  outline: 2px solid var(--line-focus);
+  outline-offset: 1px;
+}
+
+.position {
+  composes: meta soft from "../type.module.css";
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+
+/* The thing, and why it is the user's in one quiet line under it. */
+.what {
+  margin: 0;
   font: 600 var(--chat-size) / var(--chat-line) var(--font-ui);
   color: var(--text-main);
   overflow-wrap: anywhere;
 }
 
-/* Reply, like in the status of an answer; grey when pointed at, as everywhere. */
-.reply {
-  composes: meta main from "../type.module.css";
-  flex: none;
-  align-self: center;
-  padding: 1px 10px;
-  border: 1px solid var(--line-card);
-  border-radius: 6px;
+.why {
+  composes: meta quiet from "../type.module.css";
+  margin: -4px 0 0;
+  overflow-wrap: anywhere;
+}
+
+/* The options as buttons, each with what it means; the Decider's own answer marked, nothing chosen. */
+.options {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.option {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  width: 100%;
+  padding: 6px 12px 7px;
+  border: none;
+  border-radius: 10px;
   background: var(--bg-control);
-  font-weight: 500;
+  color: var(--text-main);
+  text-align: left;
   cursor: pointer;
 }
 
-.reply:hover {
-  background: var(--line-card);
-}
-
-.reply:focus-visible {
+.option:focus-visible {
   outline: 2px solid var(--line-focus);
   outline-offset: 2px;
 }
 
-/* Why it is theirs, the Decider's answer and the options: a label beside each, on the line of its first words. */
-.facts {
-  display: grid;
-  grid-template-columns: 112px minmax(0, 1fr);
-  column-gap: 12px;
-  row-gap: 6px;
+.option:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
+.option:hover:enabled {
+  background: var(--line-card);
+}
+
+.optionTop {
+  display: flex;
   align-items: baseline;
-  margin: 6px 0 0;
+  gap: 10px;
 }
 
-.label {
-  composes: meta quiet from "../type.module.css";
-}
-
-.value {
+.optionLabel {
+  flex: 1;
   min-width: 0;
+  font: 500 calc(var(--chat-size) - 1px) / calc(var(--chat-line) - 2px) var(--font-ui);
+  overflow-wrap: anywhere;
+}
+
+.recommended {
+  composes: meta from "../type.module.css";
+  flex: none;
+  color: var(--tone);
+  font-weight: 500;
+  white-space: nowrap;
+}
+
+.means {
+  composes: meta soft from "../type.module.css";
+  overflow-wrap: anywhere;
+}
+
+/* Why the Decider recommends its answer, in one quiet line under the options. */
+.reason {
+  composes: meta soft from "../type.module.css";
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
   margin: 0;
+  overflow-wrap: anywhere;
+}
+
+.reason > :first-child {
+  flex: none;
+  transform: translateY(2px);
+}
+
+/* The user's own words, like in a question of an agent. */
+.own {
+  display: flex;
+  align-items: flex-end;
+  gap: 8px;
+  padding: 5px 5px 5px 12px;
+  border: 1px solid var(--line-card);
+  border-radius: 10px;
+  background: var(--bg-window);
+}
+
+.own:focus-within {
+  border-color: var(--line-focus);
+}
+
+.ownField {
+  flex: 1;
+  min-width: 0;
+  max-height: 120px;
+  padding: 3px 0;
+  border: none;
+  background: transparent;
   font: 400 var(--chat-size) / var(--chat-line) var(--font-ui);
+  color: var(--text-main);
+  resize: none;
+  field-sizing: content;
+  outline: none;
+}
+
+.ownField::placeholder {
+  color: var(--text-quiet);
+}
+
+.ownIdle,
+.ownSend {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 26px;
+  height: 26px;
+  padding: 0;
+  border: none;
+  border-radius: 13px;
+  background: var(--bg-control);
+  opacity: 0.6;
+}
+
+.ownSend {
+  background: var(--action-fill);
+  opacity: 1;
+}
+
+.ownIdle:focus-visible,
+.ownSend:focus-visible {
+  outline: 2px solid var(--line-focus);
+  outline-offset: 2px;
+}
+
+/* A thing that has its answer, which can still change until the answers go. */
+.answered {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 0;
+  padding: 7px 12px;
+  border-radius: 10px;
+  background: var(--bg-control);
+  color: var(--status-done);
+}
+
+.answeredText {
+  flex: 1;
+  min-width: 0;
+  font: 400 calc(var(--chat-size) - 1px) / calc(var(--chat-line) - 2px) var(--font-ui);
   color: var(--text-soft);
   overflow-wrap: anywhere;
 }
 
 .answer {
   color: var(--text-main);
-  font-weight: 600;
-}
-
-.sure,
-.badge {
-  composes: meta from "../type.module.css";
-  display: inline-block;
-  margin-left: 8px;
-  padding: 0 7px;
-  border-radius: 6px;
-  background: var(--bg-control);
-  color: var(--text-soft);
-  white-space: nowrap;
-}
-
-.reason {
-  display: block;
-}
-
-.options {
-  display: flex;
-  flex-direction: column;
-  gap: 3px;
-  margin: 0;
-  padding: 0;
-  list-style: none;
-}
-
-.optionLabel {
-  color: var(--text-main);
   font-weight: 500;
 }
 
-.means::before {
-  content: " — ";
-  color: var(--text-quiet);
+.change {
+  composes: meta soft from "../type.module.css";
+  flex: none;
+  padding: 0 4px;
+  border: none;
+  background: transparent;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+  cursor: pointer;
 }
 
-/* What happens next, under everything, for the whole card. */
-.next {
-  display: grid;
-  grid-template-columns: 112px minmax(0, 1fr);
-  column-gap: 12px;
-  align-items: baseline;
-  margin: 0;
-  padding-top: 10px;
-  border-top: 1px solid var(--rule);
-}
-
-.nextText {
-  min-width: 0;
-  font: 400 var(--chat-size) / var(--chat-line) var(--font-ui);
+.change:hover {
   color: var(--text-main);
+}
+
+/* What happens next, quietly, under everything. */
+.foot {
+  composes: meta quiet from "../type.module.css";
+  margin: 0;
   overflow-wrap: anywhere;
+}
+
+.problem {
+  composes: meta from "../type.module.css";
+  margin: 0;
+  color: var(--status-danger);
 }
 
 /* A note that asks the user to act: its words alone. */
@@ -211,15 +308,75 @@
   overflow-wrap: anywhere;
 }
 
-/* In a narrow chat, each label above its words. */
-@container (max-width: 480px) {
-  .facts,
-  .next {
-    grid-template-columns: minmax(0, 1fr);
-    row-gap: 0;
-  }
+/* Once the user dealt with it: one quiet line, which shows the things with their answers again. */
+.quiet {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin: 8px 0 2px;
+  padding: 7px 12px;
+  border: 1px solid var(--line-card);
+  border-radius: 10px;
+  background: var(--bg-raised);
+  color: var(--text-quiet);
+}
 
-  .value + .label {
-    margin-top: 6px;
-  }
+.quietLine {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+}
+
+.quietTitle {
+  composes: ui soft from "../type.module.css";
+  flex: none;
+  font-weight: 500;
+}
+
+.quietWords {
+  composes: ui quiet cut from "../type.module.css";
+  flex: 1;
+}
+
+.show {
+  composes: meta soft from "../type.module.css";
+  flex: none;
+  padding: 1px 8px;
+  border: none;
+  border-radius: 6px;
+  background: transparent;
+  cursor: pointer;
+}
+
+.show:hover {
+  background: var(--bg-control);
+  color: var(--text-main);
+}
+
+.list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin: 0;
+  padding: 0 0 2px 19px;
+  list-style: decimal;
+  color: var(--text-quiet);
+}
+
+.listItem {
+  composes: meta from "../type.module.css";
+}
+
+.listWhat {
+  display: block;
+  font: 500 calc(var(--chat-size) - 1px) / calc(var(--chat-line) - 2px) var(--font-ui);
+  color: var(--text-main);
+  overflow-wrap: anywhere;
+}
+
+.listAnswer {
+  display: block;
+  color: var(--text-soft);
+  overflow-wrap: anywhere;
 }

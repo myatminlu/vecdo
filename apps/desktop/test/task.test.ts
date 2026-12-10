@@ -562,5 +562,8 @@ test('what is left to the user shows open with all of it, and quiet once they wr
       { type: 'decision.answered', decisionId: question, answer: 'Vitest' },
     ),
   )
-  expect(lefts(answered).map(({ open }) => open)).toEqual([false])
+  // Its question's answer, for the quiet line, and an id that is the same in every app.
+  expect(lefts(answered).map(({ open, answered: answer, id }) => [open, answer, id])).toEqual([
+    [false, 'Vitest', `${chatId}:3`],
+  ])
 })

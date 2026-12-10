@@ -306,7 +306,7 @@ test('what it leaves to the user shows everything to decide at once, with Reply 
       '2. Something the status does not name',
       '   Why it is yours: it is yours.',
       '   The Decider would answer: yes, 90% sure. Because of Something the status does not name.',
-      'Next: The task waits for your reply in the chat, and the agent goes on with it.',
+      'Next: The task waits for your answers, and the agent goes on with them.',
     ].join('\n'),
   )
 })

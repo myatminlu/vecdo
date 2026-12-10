@@ -77,6 +77,8 @@ export function Conversation({
   beside = null,
   onOpenTask,
   onQuestion,
+  onAnswers,
+  onAnswerQuestion,
 }: {
   blocks: Block[]
   nameOf: NameOf
@@ -121,6 +123,10 @@ export function Conversation({
   onOpenTask?: (workspaceId: string) => void
   /** In a main chat: shows the question at this place among those that wait, above the composer. */
   onQuestion?: (order: number) => void
+  /** Sends the answers given in a card of what was left to the user, as one message with this id. */
+  onAnswers?: ((words: string, id: string) => Promise<void>) | undefined
+  /** Answers a question that waits, from the card of what the Decider left to the user. */
+  onAnswerQuestion?: ((decisionId: string, answer: string) => Promise<void>) | undefined
 }) {
   const [opened, setOpened] = useState<Set<string>>(new Set())
   const toggle = (key: string) => {
@@ -251,7 +257,16 @@ export function Conversation({
               return <SplitCard key={block.key} members={block.members} onOpen={onOpenTask} />
             case 'left':
               return (
-                <LeftCard key={block.key} left={block.left} text={block.text} open={block.open} onReply={onReply} />
+                <LeftCard
+                  key={block.key}
+                  id={block.id}
+                  left={block.left}
+                  text={block.text}
+                  open={block.open}
+                  answered={block.answered}
+                  onAnswers={onAnswers}
+                  onAnswerQuestion={onAnswerQuestion}
+                />
               )
             case 'worked':
               return (

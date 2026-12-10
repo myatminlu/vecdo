@@ -101,9 +101,18 @@ export type Block =
   /**
    * What only the user can decide or do, shown open with everything they need, never folded: `left`, what the Decider
    * leaves to them, or `null` for a note that asks them to act, whose `text` says it. `open` while nothing came from the
-   * user after it, and its question waits.
+   * user after it, and its question waits. `id`: the same in every app, for the answers given in it. `answered`: what
+   * the user answered to its question, `null` before or without one.
    */
-  | { type: 'left'; key: string; left: LeftToYou | null; text: string; open: boolean }
+  | {
+      type: 'left'
+      key: string
+      id: string
+      left: LeftToYou | null
+      text: string
+      open: boolean
+      answered: string | null
+    }
   /** Message / Note: a quiet line from Vecdo. */
   | {
       type: 'note'
@@ -155,7 +164,7 @@ export function transcript(events: ChatEvent[]): Block[] {
     waiting = []
   }
 
-  for (const { seq, at, event } of events) {
+  for (const { chatId, seq, at, event } of events) {
     const key = String(seq)
     switch (event.type) {
       case 'turn.started':
@@ -240,7 +249,8 @@ export function transcript(events: ChatEvent[]): Block[] {
         break
       case 'notice':
         if (forUser(event)) {
-          blocks.push({ type: 'left', key, left: event.left ?? null, text: event.text, open: true })
+          const id = `${chatId}:${seq}`
+          blocks.push({ type: 'left', key, id, left: event.left ?? null, text: event.text, open: true, answered: null })
         } else note(key, { kind: 'notice', text: event.text })
         break
       case 'artifact':
@@ -281,8 +291,11 @@ export function transcript(events: ChatEvent[]): Block[] {
     if (block.type === 'user') wrote = true
     if (block.type !== 'left') continue
     const decisionId = block.left?.decisionId
-    block.open =
-      !wrote && !(decisionId && blocks.some((other) => other.type === 'answer' && other.decisionId === decisionId))
+    const answer = decisionId
+      ? blocks.find((other) => other.type === 'answer' && other.decisionId === decisionId)
+      : null
+    block.answered = answer?.type === 'answer' ? answer.answer : null
+    block.open = !wrote && block.answered === null
   }
   return blocks
 }

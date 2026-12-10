@@ -275,7 +275,7 @@ test('turned on, it answers by its own judgment, and leaves to the user what the
       'Options:',
       "- Vitest (the Decider's answer): The new default",
       '- Jest',
-      'Next: The agent waits for your answer to its question below.',
+      'Next: The agent waits for your answer.',
     ].join('\n'),
   )
   expect(latest().find(({ id }) => id === second.id)).toMatchObject({ status: 'waiting', deciding: false })

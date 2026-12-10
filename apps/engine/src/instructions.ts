@@ -958,7 +958,7 @@ export const deciderAnswered = (answer: string, reason: string, recommended = fa
   `The Decider answered: ${answer}${recommended ? ', as the agent recommended' : ''}. ${reason}`.trim()
 
 /** What happens next when the Decider leaves a question to the user. */
-export const LEFT_QUESTION_NEXT = 'The agent waits for your answer to its question below.'
+export const LEFT_QUESTION_NEXT = 'The agent waits for your answer.'
 
 /**
  * For the user, when the Decider leaves a question to them: the question with why, the Decider's own answer and its
@@ -1178,8 +1178,8 @@ export const deciderNotYetAnswer = (why: string, work: string) =>
 /** What happens next when the Decider leaves things at the end of a turn: the agent goes on with the rest, or waits. */
 export const leftNext = (goesOn: boolean) =>
   goesOn
-    ? 'The agent goes on now with what the Decider answered. This waits for your reply in the chat.'
-    : 'The task waits for your reply in the chat, and the agent goes on with it.'
+    ? 'The agent goes on now with what the Decider answered, and takes your answers in when they come.'
+    : 'The task waits for your answers, and the agent goes on with them.'
 
 /**
  * For the user, when the Decider leaves some of what an agent asked at the end of its turn to them: each thing with why,

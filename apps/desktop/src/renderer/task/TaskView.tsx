@@ -357,6 +357,24 @@ export function TaskView({
     requestAnimationFrame(() => focusComposer())
   })
 
+  /**
+   * Sends the answers given in a card of what the Decider left to the user, as one message of theirs, with the account
+   * and model of the composer. The card gives the id, the same when it sends again, so that it goes once.
+   */
+  const answerLeft = useSteady(async (words: string, id: string) => {
+    if (!next) throw new Error('Sign in to an account first.')
+    await client.request('turn.start', {
+      ...{ id, chatId: chat.id, accountId: next.account.id },
+      ...{ model: next.model, effort: next.effort, text: words },
+    })
+    following.current = true
+  })
+
+  /** Answers a question that waits, from the card of what the Decider left to the user. */
+  const answerQuestion = useSteady(async (decisionId: string, answer: string) => {
+    await client.request('decision.answer', { id: decisionId, answer })
+  })
+
   /** Runs a command of an answer in the terminal of the task, which the panel shows. The user's own shell. */
   const runInTerminal = useSteady((command: string) => {
     const workspaceId = task.workspace.id
@@ -543,6 +561,8 @@ export function TaskView({
                   beside={panelOpen ? (pageBeside?.name ?? null) : null}
                   onOpenTask={onOpenTask}
                   onQuestion={(order) => setShown(order)}
+                  onAnswers={answerLeft}
+                  onAnswerQuestion={answerQuestion}
                 />
                 {readProblem && <p className={styles.problem}>{readProblem}</p>}
               </div>
@@ -835,7 +855,7 @@ function ArchivedBar({ at, onRestore }: { at: number; onRestore: () => Promise<v
  * A function that stays the same while it always does what the newest `act` does, so that the parts of the chat that
  * get it are not drawn again for every letter typed in the composer.
  */
-function useSteady<A extends unknown[]>(act: (...args: A) => void): (...args: A) => void {
+function useSteady<A extends unknown[], R = void>(act: (...args: A) => R): (...args: A) => R {
   const latest = useRef(act)
   latest.current = act
   return useCallback((...args: A) => latest.current(...args), [])
