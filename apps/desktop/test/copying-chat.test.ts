@@ -514,6 +514,47 @@ test('an address before the ။ of its sentence leads where it leads as written,
   }
 })
 
+test('an address with a code that is read and one that is not still ends before the ။ of its sentence', () => {
+  // The words and the address are the same address, written with %20 in both. Read back, the words have a space
+  // where the address as it is read has one too, and the code that was cut off stays in both.
+  for (const written of [
+    'https://example.com/a%20b/%E1%80',
+    'https://example.com/a%20b',
+    'https://example.com/a%20b/100%/x',
+    'https://example.com/q?x=%5Ba%5D&y=%E1%80',
+  ]) {
+    for (const end of ['။', '၊']) {
+      const said = drawn(`ဒီမှာ ဖတ်ပါ ${written}${end} နောက်စာ`)
+      const link = said.querySelector('a') as HTMLAnchorElement
+      // The link is the address, as it was written, and leads there; the ။ is the sentence's.
+      expect(link.textContent).toBe(written)
+      expect(link.getAttribute('href')).toBe(written.replace('100%/', '100%25/'))
+      expect(link.title).toBe(written)
+      expect(all(said).plain).toBe(`ဒီမှာ ဖတ်ပါ ${written}${end} နောက်စာ`)
+    }
+  }
+  // Words that are another address than where the link leads are no address written in a sentence: as before.
+  const other = drawn('[https://example.com/a%20b။](https://example.com/a%2520c)')
+  expect(other.querySelector('a')?.textContent).toBe('https://example.com/a%20b။')
+  expect(other.querySelector('a')?.getAttribute('href')).toBe('https://example.com/a%2520c')
+})
+
+test('the tip of a link says where it leads in letters, and keeps the codes of what does not show', () => {
+  const tip = (markdown: string) => drawn(markdown).querySelector('a')?.title
+  // An address that the chat does not end itself, like before a full stop or a space: its letters, not their codes.
+  expect(tip('ဖတ်ပါ https://my.wikipedia.org/wiki/မြန်မာ. နောက်စာ')).toBe('https://my.wikipedia.org/wiki/မြန်မာ')
+  expect(tip('ဖတ်ပါ https://my.wikipedia.org/wiki/မြန်မာ နောက်စာ')).toBe('https://my.wikipedia.org/wiki/မြန်မာ')
+  expect(tip('[ဝီကီ](https://my.wikipedia.org/wiki/မြန်မာ)')).toBe('https://my.wikipedia.org/wiki/မြန်မာ')
+  // It still leads to the coded address.
+  expect(drawn('[ဝီကီ](https://my.wikipedia.org/wiki/မြန်မာ)').querySelector('a')?.getAttribute('href')).toBe(ENCODED)
+  // Codes that mean something in an address stay, and so do letters that do not show or turn the words around.
+  expect(tip('[the file](https://example.com/a%20b?x=1%2F2)')).toBe('https://example.com/a%20b?x=1%2F2')
+  expect(tip('[invoice](https://files.example/%E2%80%AEfdp.exe)')).toBe('https://files.example/%E2%80%AEfdp.exe')
+  expect(tip('[report](https://example.com/my%C2%A0report.pdf)')).toBe('https://example.com/my%C2%A0report.pdf')
+  // A code that was cut off stays as it is.
+  expect(tip('[x](https://example.com/%E1%80/a)')).toBe('https://example.com/%E1%80/a')
+})
+
 test('the address after the words of a link keeps the codes of letters that do not show or turn the words around', () => {
   expect(all(drawn('[invoice](https://files.example/%E2%80%AEfdp.exe)')).plain).toBe(
     'invoice (https://files.example/%E2%80%AEfdp.exe)',

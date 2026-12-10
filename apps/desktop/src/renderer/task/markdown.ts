@@ -61,17 +61,42 @@ function lettersOf(codes: string): string | null {
 }
 
 /**
+ * An address with its letters, like Burmese, instead of the %-codes of UTF-8 that Markdown puts in for them. Other
+ * %-codes, like `%20` or `%2F`, mean something in an address and stay, and so do letters that do not show or that turn
+ * the words around, like U+202E, which could make `fdp.exe` look like `exe.pdf`. For where a link leads, in a copy and in
+ * its tip: the same address, in letters that can be read.
+ */
+export function readableUrl(href: string): string {
+  return href.replace(/(?:%[89a-f][0-9a-f])+/gi, (codes) => {
+    try {
+      const letters = decodeURIComponent(codes)
+      return /[\p{C}\p{Z}]/u.test(letters) ? codes : letters
+    } catch {
+      return codes
+    }
+  })
+}
+
+/** What a sentence ends with after an address, and what it has between its parts. */
+const STOPS = '.,;:!?\'"။၊'
+
+/**
  * An address written in a sentence, without what follows it in the sentence: a full stop, a comma, a closing bracket that
- * was not opened in it, or the Burmese ။ and ၊.
+ * was not opened in it, or the Burmese ။ and ၊. The brackets are counted once, and one less for each that goes, so that
+ * an address of very many of them is read once and not once for each of them; and what is only a full stop is nothing.
  */
 export function bareUrl(written: string): string {
-  let url = written
-  for (;;) {
-    const last = url.at(-1) ?? ''
-    const opened = (open: string, close: string) => url.split(open).length - 1 >= url.split(close).length - 1
-    if ('.,;:!?\'"။၊'.includes(last)) url = url.slice(0, -1)
-    else if (last === ')' && !opened('(', ')')) url = url.slice(0, -1)
-    else if (last === ']' && !opened('[', ']')) url = url.slice(0, -1)
-    else return url
+  const count = (mark: string) => written.split(mark).length - 1
+  // How many more brackets close in it than open: those belong to the sentence around it.
+  let round = count(')') - count('(')
+  let square = count(']') - count('[')
+  let end = written.length
+  for (; end > 0; end--) {
+    const last = written[end - 1] as string
+    if (STOPS.includes(last)) continue
+    if (last === ')' && round > 0) round--
+    else if (last === ']' && square > 0) square--
+    else break
   }
+  return written.slice(0, end)
 }
