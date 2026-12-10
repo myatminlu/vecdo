@@ -679,7 +679,7 @@ export class Runner {
         ...{ account, model: now.model, effort: low ? 'low' : null, key: null, session: null },
         ...{ writable: [], readOnly: true, hub: null, log: () => {} },
         ...{ instructions: TITLE_INSTRUCTIONS, withoutConversation: '' },
-        text: titleRequest(this.#asked(now), answer),
+        text: titleRequest(this.#asked(now), answer, this.#context.style()),
         attachments: [],
         ask: async () => NO_QUESTIONS,
         permit: async () => ({ allowed: false, message: 'Only answer with the title.' }),

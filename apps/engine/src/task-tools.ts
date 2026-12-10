@@ -216,7 +216,7 @@ const DEFINED: (Omit<Tool, 'description'> & { name: keyof typeof TASK_TOOLS })[]
           description: 'The whole paths of the files and folders, like ~/Library/Developer/Xcode/DerivedData',
         },
         why: words(
-          'Why they can go, in a sentence for the user, like what they are and whether they come back by themselves',
+          'Why they can go, in a sentence for the user in the language and the way they want to be talked to, like what they are and whether they come back by themselves',
         ),
       },
       required: ['paths', 'why'],
@@ -233,7 +233,9 @@ const DEFINED: (Omit<Tool, 'description'> & { name: keyof typeof TASK_TOOLS })[]
             ? 'The PowerShell command, like "pnpm check"'
             : 'The shell command, like "xcrun simctl boot \'iPhone 17\'" or "pnpm check"',
         ),
-        why: words('Why it has to run outside the data guard, in a sentence for the user'),
+        why: words(
+          'Why it has to run outside the data guard, in a sentence for the user in the language and the way they want to be talked to',
+        ),
       },
       required: ['command', 'why'],
     },
@@ -275,7 +277,7 @@ const DEFINED: (Omit<Tool, 'description'> & { name: keyof typeof TASK_TOOLS })[]
     annotations: CHANGES,
   },
 ]
-const TOOLS: Tool[] = DEFINED.map((tool) => ({ ...tool, description: TASK_TOOLS[tool.name] }))
+export const TOOLS: Tool[] = DEFINED.map((tool) => ({ ...tool, description: TASK_TOOLS[tool.name] }))
 
 /** What an agent asks of a new task, as the tool gave it. */
 interface Asked {

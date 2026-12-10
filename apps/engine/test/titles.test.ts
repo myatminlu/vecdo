@@ -136,6 +136,18 @@ test('a title of the user stays, keys write none, and when the first try did not
   await until(async () => expect(await failing.title()).toBe('အကောင့်ဝင်တာ ပြင်ခြင်း'))
 })
 
+test('a title is written in the language and the way that the user wants to be talked to', async () => {
+  const { client, asked, chat } = await setup()
+  await client.request('context.write', { name: 'style.md', text: 'Always reply me in Burmese.' })
+  const { say, title } = await chat()
+  await say('the login does not work any more')
+  await until(async () => expect(await title()).toBe('Fix the login page'))
+  expect(asked[0]?.text).toContain(
+    'in the language and the way that the user wants to be talked to:\nAlways reply me in Burmese.',
+  )
+  expect(asked[0]?.text).not.toContain('in the language the user wrote in')
+})
+
 test('a title is the first line of the answer, without marks around it, and short', () => {
   expect(readTitle('Title: **Upgrade Next.js**\nMore words')).toBe('Upgrade Next.js')
   expect(readTitle('\n\n  `Fix the build`.  ')).toBe('Fix the build')

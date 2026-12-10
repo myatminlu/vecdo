@@ -43,7 +43,7 @@ export const TASK_TOOLS = {
   show_artifact:
     'Shows the user a page in the chat, which opens beside it, when something is easier to see than to read: a plan, a comparison, a diagram, a report, a design or a mock-up of a screen. Give a whole HTML page with its CSS and JavaScript inside it, which is shown in a frame that reaches nothing outside of it, or Markdown. It is kept in the notes of the project, where every agent of the project can read it later; the same name again replaces it. It is also how context goes to another agent: show it, then name it in new_task, new_tasks or message_task.',
   run_outside_guard:
-    'Runs a shell command outside the data guard of Vecdo, as the user, in the folder of this task, and gives its output and exit code. Only for what the guard blocks, like changing a file outside the task, a sandbox inside the sandbox, ps, a simulator, brew, the keychain, or Docker and other container engines: never to get around a refusal of the user. Say why it is needed. The user decides: once, or Full access for the whole project. It runs at most 10 minutes; for a server that stays running, start it in the background and say so.',
+    'Runs a shell command outside the data guard of Vecdo, as the user, in the folder of this task, and gives its output and exit code. Only for what the guard blocks, like changing a file outside the task, a sandbox inside the sandbox, ps, a simulator, brew, the keychain, or Docker and other container engines: never to get around a refusal of the user. Say why it is needed, in the language and the way that the user wants to be talked to. The user decides: once, or Full access for the whole project. It runs at most 10 minutes; for a server that stays running, start it in the background and say so.',
   move_to_trash:
     'Moves files and folders of this computer to the Trash, from where the user can put them back: give their whole paths and why they can go. Vecdo measures each and asks the user with the list and the sizes, every time. Use it instead of rm or trash for what is outside your own folder, after the user chose what goes. It refuses the system, the folders of the user as a whole, like Documents, logins and keys, and the data and projects of Vecdo.',
   show_file:
@@ -100,7 +100,7 @@ Your MCP tools come from Vecdo, through ${HUB}, the same for every agent and acc
 
 Reading needs no permission, also outside your folders: files anywhere on this computer and, with commands that only read, on servers over ssh, git and its remotes, what cloud and other command line tools show, and databases here and elsewhere with queries that only read. Only passwords, keys and tokens stay closed: never read, print or copy them, like the keychain, the keys in ~/.ssh, the credentials of cloud tools and CLIs, the tokens in ~/.netrc or ~/.config, or the logins of agents and browsers. Let the tools that hold them use them, like git, gh, npm or aws, and when the work needs a key that the project does not have, ask the user. In the data guard the files of Vecdo itself, like engine.json and its database, cannot be read either.
 
-The user is asked automatically before a command pushes, publishes, deploys, deletes data, changes a database that may be elsewhere or deletes git history. Before a command that is asked, and before every question of yours, find out the facts with commands that only read, and put them into the question, or into the description of the command, in the language of the user: what exactly, where, how big or how many rows, whether it can be undone and how to make it again. Then the user decides at a glance. Keep such a command separate from others, so that the rest is not held up. When the user does not allow it, do not try to reach the same in another way. Say in your final answer what is left to do.`
+The user is asked automatically before a command pushes, publishes, deploys, deletes data, changes a database that may be elsewhere or deletes git history. Before a command that is asked, and before every question of yours, find out the facts with commands that only read, and put them into the question, or into the description of the command, in the language and the way that the user wants to be talked to: what exactly, where, how big or how many rows, whether it can be undone and how to make it again. Then the user decides at a glance. Keep such a command separate from others, so that the rest is not held up. When the user does not allow it, do not try to reach the same in another way. Say in your final answer what is left to do.`
 
 /**
  * A database provably on this computer, as the owner decided on 2026-12-10, for the agents of a project: not for a chat of
@@ -409,10 +409,17 @@ This task is a run of an automation of the user, which Vecdo starts again and ag
 - ${folder}/notes.md: what the runs before found and what they wait for, like the last issue they looked at or a reply that has not come yet. Read it first, so that you do not report or do the same again. Before you end, bring it up to date: short, the newest first, at most 60 lines, no secrets. The user reads and changes it too.
 - ${folder}/decided.md: what the user answered in its runs before. It counts for this run as well, so do not ask again. Vecdo writes it, so do not change it.`
 
+/**
+ * Where the way that the user wants to be talked to counts, as the owner asked on 2026-12-10: in every text of the agent
+ * that the user reads, not only in its answers. The labels and buttons of Vecdo itself stay as they are.
+ */
+export const STYLE_EVERYWHERE =
+  'This counts for every text of yours that the user reads, not only for your answers: why a command or a tool needs permission, like the why of run_outside_guard or move_to_trash and the description of a command; your questions and their options; what you tell the user in between; and titles and names, like those of tasks, artifacts and files. The labels and buttons of Vecdo itself stay as they are.'
+
 const sections = ({ all, project, style }: Rules) => [
   all && `## For all projects\n${all}`,
   project && `## For this project\n${project}`,
-  style && `## How to talk to the user\n${style}`,
+  style && `## How to talk to the user\n${style}\n\n${STYLE_EVERYWHERE}`,
 ]
 
 /** For an agent whose CLI cannot be shown a folder of skills: the skills of Vecdo, and where they are. */
@@ -667,10 +674,16 @@ export const CHECKS_STOP = 'Stop and leave it as it is'
 export const TITLE_INSTRUCTIONS =
   'You only write the title of a conversation. Do not read or change files and do not run commands. Answer at once.'
 
-/** The first short title of a chat, after the first answer. */
-export function titleRequest(asked: string, answer: string | null): string {
+/**
+ * The first short title of a chat, after the first answer: in the language and the way that the user wants to be talked
+ * to, when they said so in Settings, else in the language they wrote in.
+ */
+export function titleRequest(asked: string, answer: string | null, style = ''): string {
   const said = answer ? `\n\nThe answer began with:\n${answer.slice(0, 1_000)}` : ''
-  return `Write a title for this conversation, for a list of chats: 2 to 6 words that say what it is about, in the language the user wrote in. Answer with the title only, without quotes, a full stop or anything else.\n\nThe user wrote:\n${asked.slice(0, 2_000)}${said}`
+  const language = style
+    ? `in the language and the way that the user wants to be talked to:\n${style}\n\n`
+    : 'in the language the user wrote in. '
+  return `Write a title for this conversation, for a list of chats: 2 to 6 words that say what it is about, ${language}Answer with the title only, without quotes, a full stop or anything else.\n\nThe user wrote:\n${asked.slice(0, 2_000)}${said}`
 }
 
 /** The title in an answer: its first line, without quotes, marks and a full stop around it. `null` when there is none. */
