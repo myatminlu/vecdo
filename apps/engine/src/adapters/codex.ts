@@ -811,7 +811,7 @@ function skillsRead(item: Json, folders: string[], cwd: string): { skills: strin
     action?.type === 'read' && typeof action.path === 'string' ? skillOfFile(action.path, folders, where) : null
   const skills = [...new Set(actions.map(of).filter((name): name is string => name !== null))]
   const outside = actions.every(
-    (action) => typeof action?.path !== 'string' || !isInside(cwd, resolve(where, action.path)),
+    (action) => typeof action?.path !== 'string' || !isInside(resolve(cwd), resolve(where, action.path)),
   )
   return { skills, only: skills.length > 0 && outside && actions.every((action) => of(action) !== null) }
 }
