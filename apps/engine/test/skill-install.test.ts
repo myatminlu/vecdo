@@ -410,7 +410,7 @@ test('add_skill adds what the user said yes to, whatever the agent puts in the p
 function installer(guard: Guard | null) {
   const folder = temporaryFolder()
   const [user, staging] = [join(folder, 'agents', 'skills'), join(folder, 'data', 'skill-staging')]
-  const store = { skillOrigins: () => ({}), noteSkillOrigin: () => {} } as unknown as Store
+  const store = { skillOrigins: () => ({}), noteSkillOrigin: () => {}, listProjects: () => [] } as unknown as Store
   return { folder, user, staging, skills: new SkillInstaller({ user, staging, store, guard }) }
 }
 
@@ -695,6 +695,73 @@ notOnWindows(
     }
     planter.kill('SIGKILL')
     untouched()
+  },
+  60_000,
+)
+
+// On Windows a link needs a right that agents and most users do not have. A junction, the link to a folder, needs none.
+test.runIf(process.platform === 'win32')(
+  'on Windows a skill is never added through a junction: not in the place of the folder of skills, of the one above it, or of the skill',
+  async () => {
+    const mine = join(temporaryFolder(), 'mine')
+    skill(mine, 'mine')
+    writeFileSync(join(mine, 'how.md'), 'How it is done')
+    // What is closed to agents, like the folder from which PowerShell loads the profile of the user.
+    const closed = join(temporaryFolder(), 'closed-to-agents')
+    mkdirSync(closed)
+    writeFileSync(join(closed, 'profile.ps1'), '# of the user\n')
+    const untouched = () => {
+      expect(readdirSync(closed)).toEqual(['profile.ps1'])
+      expect(readFileSync(join(closed, 'profile.ps1'), 'utf8')).toBe('# of the user\n')
+    }
+    const adding = async ({ skills }: ReturnType<typeof installer>) => {
+      const id = randomUUID()
+      await skills.look(id, { folder: mine })
+      return skills.add(id, ['mine'], undefined, true)
+    }
+
+    // Where no folder of skills was yet, something made it a junction to the closed folder.
+    const linked = installer(null)
+    mkdirSync(join(linked.user, '..'), { recursive: true })
+    symlinkSync(closed, linked.user, 'junction')
+    await expect(adding(linked)).rejects.toThrow('skills is a link. Vecdo adds skills only into a folder itself')
+    expect(() => linked.skills.write('notes', 'When the user asks for notes', 'Write them.')).toThrow('is a link')
+    untouched()
+    // The same for the folder above it.
+    const above = installer(null)
+    const elsewhere = join(temporaryFolder(), 'elsewhere')
+    mkdirSync(join(elsewhere, 'skills'), { recursive: true })
+    symlinkSync(elsewhere, join(above.folder, 'agents'), 'junction')
+    await expect(adding(above)).rejects.toThrow('agents is a link')
+    expect(readdirSync(join(elsewhere, 'skills'))).toEqual([])
+    // A junction in the place of the skill itself.
+    const taken = installer(null)
+    mkdirSync(taken.user, { recursive: true })
+    symlinkSync(closed, join(taken.user, 'mine'), 'junction')
+    await expect(adding(taken)).rejects.toThrow('There is a skill "mine" already')
+    untouched()
+    // Taken away, it goes itself, and the skill is added as folders and files of its own.
+    await taken.skills.remove(join(taken.user, 'mine'))
+    untouched()
+    expect(await adding(taken)).toEqual([join(taken.user, 'mine')])
+    expect(readdirSync(taken.user)).toEqual(['mine'])
+    expect(lstatSync(join(taken.user, 'mine')).isDirectory()).toBe(true)
+    expect(readFileSync(join(taken.user, 'mine', 'how.md'), 'utf8')).toBe('How it is done')
+    expect(readdirSync(taken.staging)).toEqual([])
+
+    // The folder of the engine's copies as a junction to a folder of the agent is not used, and goes at the start.
+    const planted = join(temporaryFolder(), 'in-the-workspace')
+    mkdirSync(planted)
+    writeFileSync(join(planted, 'kept.txt'), 'of the agent')
+    const staged = installer(null)
+    mkdirSync(join(staged.staging, '..'), { recursive: true })
+    symlinkSync(planted, staged.staging, 'junction')
+    await expect(staged.skills.stage(randomUUID(), mine)).rejects.toThrow('could not be copied')
+    expect(readdirSync(planted)).toEqual(['kept.txt'])
+    await staged.skills.forgetStaged()
+    expect(lstatSync(staged.staging).isDirectory()).toBe(true)
+    expect(readdirSync(staged.staging)).toEqual([])
+    expect(readdirSync(planted)).toEqual(['kept.txt'])
   },
   60_000,
 )
