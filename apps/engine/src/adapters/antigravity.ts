@@ -10,6 +10,7 @@ import {
   type CliServer,
   CONVERSATION_LOST,
   contextUpdated,
+  dockerEnv,
   guardFor,
   type SkillSource,
   type TurnInput,
@@ -95,7 +96,7 @@ export class AntigravityAdapter implements AgentAdapter {
       writeOrRemove(join(folder, 'config', 'skills.json'), skills)
       const command = [...this.#cli(), '--settings', JSON.stringify(SETTINGS), 'acp', '--gemini-dir', folder]
       const writable = [...(input.readOnly ? [] : [input.cwd]), ...input.writable, folder]
-      server = connect(guardFor(this.#options.guard, input)(command, writable), input.cwd)
+      server = connect(guardFor(this.#options.guard, input)(command, writable), input.cwd, dockerEnv(input))
       return server
     }
     return {
@@ -179,8 +180,8 @@ function writeOrRemove(file: string, json: object | null): void {
   else rmSync(file, { force: true })
 }
 
-const connect = (command: string[], cwd: string) =>
-  new RpcProcess(command, { cwd, env: env(), header: { jsonrpc: '2.0' } })
+const connect = (command: string[], cwd: string, more: Record<string, string> = {}) =>
+  new RpcProcess(command, { cwd, env: { ...env(), ...more }, header: { jsonrpc: '2.0' } })
 
 const initialize = (server: RpcProcess) =>
   server.call('initialize', {

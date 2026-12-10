@@ -20,10 +20,11 @@ import { codeOf } from './code.ts'
 import { Context } from './context.ts'
 import { Decider } from './decider.ts'
 import { Decisions } from './decisions.ts'
+import { DockerFilter } from './docker-filter.ts'
 import { FileFinder } from './find-files.ts'
 import { GitHub } from './github.ts'
 import { type Awake, GoingOn, systemAwake } from './going-on.ts'
-import { type Guard, hostGuard, keepUnreadable } from './guard.ts'
+import { type Guard, hostGuard, keepDockerSockets, keepUnreadable } from './guard.ts'
 import { Hub } from './hub.ts'
 import { Importer } from './importer.ts'
 import { McpServers } from './mcp-servers.ts'
@@ -57,6 +58,11 @@ interface Options {
   openBrowser?: (url: string) => Promise<void>
   /** The data guard for the checks of projects. The adapters have it as well. */
   guard?: Guard
+  /**
+   * Docker for the agents in the guard, through a socket of Vecdo for each task (`docker-filter.ts`). On macOS by
+   * default, where the guard closes Docker otherwise; `null` for none.
+   */
+  docker?: DockerFilter | null
   /** Also look for chats in the CLIs' own folders, for logins that are not accounts yet. Not in tests. */
   defaultLogins?: boolean
   /** The shell of the terminals of the tool panel, and how long one stays without a client. The user's own by default. */
@@ -115,12 +121,15 @@ export async function startEngine(
     openBrowser = openInBrowser,
     guard = hostGuard(),
     defaultLogins = false,
+    docker = process.platform === 'darwin' ? new DockerFilter({ folder: join(dataDir, 'docker') }) : null,
     ...options
   }: Options = {},
 ): Promise<Engine> {
   // The address and the key of the engine are for the user's apps: nothing in the guard may read them.
   const file = join(dataDir, 'engine.json')
   keepUnreadable(file, `${file}.new`)
+  // The sockets of the filter of Docker: in the guard each task reaches only its own.
+  if (docker) keepDockerSockets(join(dataDir, 'docker'))
   const logDir = join(dataDir, 'logs')
   mkdirSync(logDir, { recursive: true, mode: 0o700 })
   const store = new Store(join(dataDir, 'data.db'))
@@ -182,6 +191,7 @@ export async function startEngine(
     skills,
     hub,
     guard,
+    docker,
     logDir,
     dataDir,
     ...options,
@@ -392,6 +402,7 @@ export async function startEngine(
       automations.close()
       await decider.close()
       await runner.close()
+      docker?.closeAll()
       goingOn.close()
       await server.close()
       await mcp.close()

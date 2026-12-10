@@ -22,7 +22,14 @@ import {
   type Turn,
   type TurnEvent,
 } from '@vecdo/protocol'
-import type { AgentAdapter, AgentRun, Permission, Question, TurnInput } from './adapter.ts'
+import {
+  type AgentAdapter,
+  type AgentRun,
+  dockerEnv,
+  type Permission,
+  type Question,
+  type TurnInput,
+} from './adapter.ts'
 import { type Attachments, type Kept, textChips } from './attachments.ts'
 import {
   type CheckResult,
@@ -37,7 +44,8 @@ import {
 import type { Context } from './context.ts'
 import type { Decider } from './decider.ts'
 import type { Decisions } from './decisions.ts'
-import type { Guard } from './guard.ts'
+import type { DockerFilter } from './docker-filter.ts'
+import { type Guard, openDocker } from './guard.ts'
 import { type Hub, toolDetail } from './hub.ts'
 import {
   andList,
@@ -198,6 +206,7 @@ export class Runner {
   readonly #skills: Skills
   readonly #hub: Hub
   readonly #guard: Guard
+  readonly #docker: DockerFilter | null
   readonly #attachments: Attachments
   readonly #logDir: string
   readonly #dataDir: string
@@ -229,6 +238,8 @@ export class Runner {
     hub: Hub
     /** For the checks, because an agent may have changed what they run. */
     guard: Guard
+    /** Docker for the agents and checks in the guard, through a socket of Vecdo for each task. */
+    docker?: DockerFilter | null | undefined
     attachments: Attachments
     logDir: string
     /** The data of Vecdo, which a folder added to a message must not hold. */
@@ -246,11 +257,28 @@ export class Runner {
     this.#skills = parts.skills
     this.#hub = parts.hub
     this.#guard = parts.guard
+    this.#docker = parts.docker ?? null
     this.#attachments = parts.attachments
     this.#logDir = parts.logDir
     this.#dataDir = parts.dataDir
     this.#silenceMs = parts.silenceMs ?? SILENCE_MS
     this.#titles = parts.titles ?? false
+  }
+
+  /**
+   * The socket of the filter of Docker for a task in the guard, which says in this turn what it refused. `null` without
+   * the filter, or when it cannot open, in which case Docker stays closed in the guard as before.
+   */
+  #dockerFor(turn: Turn, workspaceId: string, projectId: string, folders: string[]): string | null {
+    if (!this.#docker) return null
+    try {
+      const socket = this.#docker.open({ workspaceId, projectId, folders }, (text) => this.#notice(turn, text))
+      for (const folder of folders) openDocker(folder, socket)
+      return socket
+    } catch (error) {
+      console.error('The filter of Docker did not open', error)
+      return null
+    }
   }
 
   /**
@@ -394,8 +422,9 @@ export class Runner {
     const token = this.#hub.open(turn, run ? { id: run.id, onlyReads: readOnly } : null)
     // Full access, which the user gave the project: its agent works without the data guard, as in their own terminal.
     const unguarded = this.#store.getProject(task.projectId).access === 'full'
+    const docker = readOnly || unguarded ? null : this.#dockerFor(turn, task.id, task.projectId, paths)
     const input = {
-      ...{ model: params.model, effort: params.effort ?? null, cwd, writable, readOnly, unguarded, key: null },
+      ...{ model: params.model, effort: params.effort ?? null, cwd, writable, readOnly, unguarded, key: null, docker },
       ...{ instructions: '', withoutConversation: '', skills: this.#skills.folders(cwd) },
       hub: { url: `${this.#hub.url}/mcp`, token },
       // Like Figma, which lets only certain apps sign in: the CLIs on its list connect themselves.
@@ -1380,10 +1409,22 @@ export class Runner {
         let result: CheckResult
         try {
           // With Full access the checks run as the agents do, without the guard, like the tests of Vecdo itself need.
-          const { projectId } = this.#store.getWorkspace(this.#store.getChat(turn.chatId).workspaceId)
-          const guard =
-            this.#store.getProject(projectId).access === 'full' ? (command: string[]) => command : this.#guard
-          result = await runCheck(check.command, path, guard, [path, gitCommonDir(path)], running.check.signal)
+          const { workspaceId } = this.#store.getChat(turn.chatId)
+          const { projectId } = this.#store.getWorkspace(workspaceId)
+          const full = this.#store.getProject(projectId).access === 'full'
+          const guard = full ? (command: string[]) => command : this.#guard
+          // Docker through the filter of the task, like tests that start a database in a container.
+          const docker = full
+            ? null
+            : this.#dockerFor(
+                turn,
+                workspaceId,
+                projectId,
+                folders.map(({ path }) => path),
+              )
+          const env = dockerEnv({ docker, readOnly: false, unguarded: full })
+          const writable = [path, gitCommonDir(path)]
+          result = await runCheck(check.command, path, guard, writable, running.check.signal, undefined, env)
         } catch (error) {
           // Like on a computer without the data guard.
           const output = (error as Error).message
