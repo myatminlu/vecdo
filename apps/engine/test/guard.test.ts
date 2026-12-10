@@ -16,7 +16,7 @@ import { fileURLToPath } from 'node:url'
 import { expect, onTestFinished, test } from 'vitest'
 import { echoAdapter } from '../src/adapters/echo.ts'
 import { startEngine } from '../src/engine.ts'
-import { hostGuard, macGuard } from '../src/guard.ts'
+import { hostGuard, keepLogins, macGuard, sshAgent } from '../src/guard.ts'
 import { memorySecrets } from './helpers.ts'
 
 // Temporary folders are always writable, so the files to protect have to be somewhere else.
@@ -307,6 +307,79 @@ test.runIf(process.platform === 'darwin')(
     mkdirSync(dirname(note), { recursive: true })
     writeFileSync(note, 'notes')
     expect(run(['/bin/cat', note]).stdout).toBe('notes')
+  },
+)
+
+test.runIf(process.platform === 'darwin')(
+  'the default login of a CLI outside the data of Vecdo is read only by the agents of that login',
+  () => {
+    const home = realpathSync(mkdtempSync(join(tmpdir(), 'vh-')))
+    onTestFinished(() => rmSync(home, { recursive: true, force: true }))
+    // Like the first logins of Codex and Claude Code, which their adapters name.
+    const codex = join(home, '.codex', 'auth.json')
+    const claude = join(home, '.claude.json*')
+    keepLogins(codex, claude)
+    const files = {
+      codex,
+      claude: join(home, '.claude.json'),
+      copy: join(home, '.claude.json.backup'),
+      settings: join(home, '.codex', 'config.toml'),
+    }
+    for (const [name, path] of Object.entries(files)) {
+      mkdirSync(dirname(path), { recursive: true })
+      writeFileSync(path, name)
+    }
+    const reads = (path: string, own: string[]) => {
+      const [file = '', ...args] = macGuard(['/bin/cat', path], [], [], own)
+      return spawnSync(file, args, { encoding: 'utf8' }).status === 0
+    }
+    // An agent of the first login of Codex reads its own login, and not that of Claude Code.
+    expect(reads(files.codex, [codex])).toBe(true)
+    expect(reads(files.claude, [codex])).toBe(false)
+    expect(reads(files.copy, [codex])).toBe(false)
+    // An agent of the first login of Claude Code the other way round.
+    expect(reads(files.claude, [claude])).toBe(true)
+    expect(reads(files.copy, [claude])).toBe(true)
+    expect(reads(files.codex, [claude])).toBe(false)
+    // An agent of another account, or a check of a project, reads none of them, but the rest of the folders of the CLIs.
+    expect(reads(files.codex, [])).toBe(false)
+    expect(reads(files.claude, [])).toBe(false)
+    expect(reads(files.settings, [])).toBe(true)
+  },
+)
+
+test.runIf(process.platform === 'darwin')(
+  'only the keys of ssh that ssh-agent holds are closed in the guard, so that git over ssh works with the others',
+  () => {
+    const home = realpathSync(mkdtempSync(join(tmpdir(), 'vh-')))
+    const before = process.env.HOME
+    const keys = sshAgent.keys
+    process.env.HOME = home
+    sshAgent.keys = () => ['ssh-ed25519 AAAAheld']
+    onTestFinished(() => {
+      process.env.HOME = before
+      sshAgent.keys = keys
+      rmSync(home, { recursive: true, force: true })
+    })
+    const ssh = join(home, '.ssh')
+    mkdirSync(ssh)
+    writeFileSync(join(ssh, 'id_ed25519'), 'held')
+    writeFileSync(join(ssh, 'id_ed25519.pub'), 'ssh-ed25519 AAAAheld me@mac\n')
+    // A key for GitHub of ~/.ssh/config that the agent does not hold, and one without its public half.
+    writeFileSync(join(ssh, 'github'), 'github')
+    writeFileSync(join(ssh, 'github.pub'), 'ssh-ed25519 AAAAother me@mac\n')
+    writeFileSync(join(ssh, 'deploy'), 'deploy')
+    writeFileSync(join(ssh, 'config'), 'Host github.com\n  IdentityFile ~/.ssh/github\n')
+    const reads = (name: string) => {
+      const [file = '', ...args] = macGuard(['/bin/cat', join(ssh, name)], [])
+      return spawnSync(file, args, { encoding: 'utf8' }).status === 0
+    }
+    expect(reads('id_ed25519')).toBe(false)
+    for (const name of ['id_ed25519.pub', 'github', 'github.pub', 'deploy', 'config'])
+      expect(reads(name), name).toBe(true)
+    // Without keys in the agent, git and ssh read the files of the keys themselves.
+    sshAgent.keys = () => []
+    expect(reads('id_ed25519')).toBe(true)
   },
 )
 

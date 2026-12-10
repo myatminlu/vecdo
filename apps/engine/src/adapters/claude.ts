@@ -110,6 +110,10 @@ export class ClaudeAdapter implements AgentAdapter {
     this.#options = options
   }
 
+  loginFiles(): string[] {
+    return defaultLogins()
+  }
+
   run(input: TurnInput): AgentRun {
     let process: AgentProcess | undefined
     const inbox = new Inbox()
@@ -164,7 +168,13 @@ export class ClaudeAdapter implements AgentAdapter {
       if (!input.account.home) writable.push(join(homedir(), '.claude.json*'))
       const hub = input.hub ? { [TOKEN_VARIABLE]: input.hub.token, MCP_TOOL_TIMEOUT: String(TOOL_TIMEOUT_MS) } : {}
       process = new AgentProcess(
-        guardFor(this.#options.guard, input)(command, writable, claudeSettings(input.account)),
+        guardFor(this.#options.guard, input)(
+          command,
+          writable,
+          claudeSettings(input.account),
+          // Another account has its login in its own folder of Vecdo.
+          input.account.home ? [] : defaultLogins(),
+        ),
         {
           cwd: input.cwd,
           env: { ...env(input.account), ...hub },
@@ -1159,6 +1169,20 @@ function describeTool(name: string, input: Record<string, unknown>, cwd: string)
 
 function claudeHome(account: Account): string {
   return account.home ?? join(homedir(), '.claude')
+}
+
+/**
+ * The files of the first login of Claude Code: its token on Linux and Windows (macOS keeps it in the keychain), and its
+ * settings with their copies, which hold the keys of the user's MCP servers too.
+ */
+function defaultLogins(): string[] {
+  const home = homedir()
+  return [
+    join(home, '.claude', '.credentials.json'),
+    join(home, '.claude.json*'),
+    join(home, '.claude', '.claude.json*'),
+    join(home, '.claude', 'backups'),
+  ]
 }
 
 /** The folder without links, or as it is when it is not there. */

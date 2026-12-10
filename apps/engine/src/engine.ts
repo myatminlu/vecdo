@@ -24,7 +24,7 @@ import { collectDiagnostics } from './diagnostics.ts'
 import { FileFinder } from './find-files.ts'
 import { GitHub } from './github.ts'
 import { type Awake, GoingOn, systemAwake } from './going-on.ts'
-import { type Guard, hostGuard, keepPrivate, keepUnreadable } from './guard.ts'
+import { type Guard, hostGuard, keepLogins, keepPrivate, keepUnreadable } from './guard.ts'
 import { Hub } from './hub.ts'
 import { Importer } from './importer.ts'
 import { McpServers } from './mcp-servers.ts'
@@ -126,6 +126,8 @@ export async function startEngine(
   // Nor Vecdo's own database, with the chats and decisions of every project.
   keepUnreadable(...['data.db', 'data.db-wal', 'data.db-shm'].map((name) => join(dataDir, name)))
   keepPrivate(join(dataDir, 'accounts'))
+  // Nor the default logins of the CLIs outside the data, like ~/.codex/auth.json: only the agents of that login.
+  keepLogins(...Object.values(adapters).flatMap((adapter) => adapter.loginFiles?.() ?? []))
   const logDir = join(dataDir, 'logs')
   mkdirSync(logDir, { recursive: true, mode: 0o700 })
   const store = new Store(join(dataDir, 'data.db'))

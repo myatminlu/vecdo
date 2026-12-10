@@ -44,7 +44,7 @@ const OWN_TOOLS = [
 /** An engine with stand-ins for the CLIs, and a skill of the user. */
 async function setup() {
   const folder = temporaryFolder()
-  const guard = vi.fn((command: string[], _writable: string[], _closed?: string[]) => command)
+  const guard = vi.fn((command: string[], _writable: string[], _closed?: string[], _logins?: string[]) => command)
   const userSkills = join(folder, 'skills')
   mkdirSync(join(userSkills, 'review'), { recursive: true })
   writeFileSync(join(userSkills, 'review/SKILL.md'), '---\nname: review\ndescription: Reviews.\n---\n')
@@ -756,6 +756,39 @@ test.each(['claude', 'codex'] as const)(
     expect((await client.request('account.separate', { id })).home).toBe(separated.home) // asked again
   },
 )
+
+test.each([
+  ['claude', ['.claude/.credentials.json', '.claude.json*', '.claude/.claude.json*', '.claude/backups']],
+  ['codex', ['.codex/auth.json', '.codex/.credentials.json']],
+] as const)(
+  '%s: only an agent of the first login may read its login outside the data of Vecdo',
+  async (family, names) => {
+    // The first login of the CLI is in the home folder, here one of the test.
+    const home = temporaryFolder()
+    vi.stubEnv('HOME', home)
+    vi.stubEnv('USERPROFILE', home)
+    onTestFinished(() => void vi.unstubAllEnvs())
+    const { client, guard, account, say } = await setup()
+    const first = randomUUID()
+    await client.request('account.add', { id: first, family, label: 'First', home: null })
+    await say(first, 'a')
+    expect(guard.mock.lastCall?.[3]).toEqual(names.map((name) => join(home, name)))
+    // Another account has its login in its own folder of Vecdo, and may not read that of the first.
+    await say(await account(family, 'other'), 'b')
+    expect(guard.mock.lastCall?.[3]).toEqual([])
+  },
+)
+
+test('every agent of Antigravity may read its one login, which is the same for the whole computer', async () => {
+  const { folder, guard, account, say } = await setup()
+  await say(await account('antigravity', 'one'), 'a')
+  const gemini = join(folder, 'gemini') // that of the setup, not the one of this computer
+  expect(guard.mock.lastCall?.[3]).toEqual([
+    join(gemini, 'antigravity-cli', 'antigravity-oauth-token'),
+    join(gemini, 'oauth_creds.json'),
+    join(gemini, 'mcp-oauth-tokens.json'),
+  ])
+})
 
 test('only a login that shares the folder of the CLI can get one of its own', async () => {
   const { client } = await setup()

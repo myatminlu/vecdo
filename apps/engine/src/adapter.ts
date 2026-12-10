@@ -132,6 +132,12 @@ export interface CliServer {
 
 /** Everything specific to one CLI stays behind this interface. */
 export interface AgentAdapter {
+  /**
+   * The files of the CLI's default login outside the data of Vecdo, like ~/.codex/auth.json of the first login of Codex:
+   * nothing in the data guard reads them but the agents of that login, so that agents of other accounts and families
+   * cannot. A path may have `*` as in `Guard`.
+   */
+  loginFiles?(): string[]
   /** Where the CLI is installed, and its version. `null` when it is not installed. */
   detect?(): Promise<{ path: string; version: string | null } | null>
   /**
