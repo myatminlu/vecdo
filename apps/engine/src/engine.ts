@@ -32,7 +32,7 @@ import { McpServers, secretsOfServer } from './mcp-servers.ts'
 import { Merging } from './merging.ts'
 import { createOwn, makeOwnFolder } from './own-files.ts'
 import { type Adapters, Runner } from './runner.ts'
-import { type HostSecrets, hostSecrets, ownSealKey, sealKeyFile } from './secrets.ts'
+import { fingerprintOf, type HostSecrets, hostSecrets, ownSealKey, sealKeyFile } from './secrets.ts'
 import { startServer } from './server.ts'
 import type { Service } from './service.ts'
 import { SkillInstaller } from './skill-install.ts'
@@ -138,23 +138,26 @@ export async function startEngine(
   keepClosed(turnKeys)
   // Nothing in the guard writes in the data folder but its own folders there, nor moves it (guard.ts).
   keepData(dataDir)
-  // What an engine before left there, which no turn uses now. Made again only as a new folder: anything else there, like
-  // a link to another folder, is an error and never followed.
-  mkdirSync(dataDir, { recursive: true, mode: 0o700 })
-  rmSync(turnKeys, { recursive: true, force: true })
-  mkdirSync(turnKeys, { mode: 0o700 })
   const logDir = join(dataDir, 'logs')
   mkdirSync(logDir, { recursive: true, mode: 0o700 })
   const store = new Store(join(dataDir, 'data.db'))
-  // The key that seals the secrets: one that this engine made, known in the database, which nothing in the guard
-  // changes. Made before anything runs in the guard, which may not make it either.
+  // From here on only the engine that holds the database, never a second one that starts at the same moment, which would
+  // take away the keys of the turns that run. What an engine before left there, which no turn uses now, goes: also a link
+  // in its place, which is removed and never followed.
+  rmSync(turnKeys, { recursive: true, force: true })
+  if (!makeOwnFolder(turnKeys, dataDir, { heal: true })) throw new Error(`${turnKeys} could not be made`)
+  // The key that seals the secrets: one that this engine made, known in the database, in a file that nothing in the
+  // guard changes or reads, and from then on in its memory. Made before anything runs in the guard.
   let { sealedAll } = store.sealState()
+  let sealKey: Buffer | null = null
   try {
-    store.setSealState({ fingerprint: ownSealKey(sealFile, store.sealState().fingerprint), sealedAll })
+    sealKey = ownSealKey(sealFile, secretParts, store.sealState().fingerprint)
   } catch (error) {
     console.error('The key that seals the secrets could not be made', error)
   }
-  const secrets: HostSecrets = givenSecrets ?? hostSecrets(sealFile, () => !sealedAll)
+  if (sealKey) store.setSealState({ fingerprint: fingerprintOf(sealKey), sealedAll })
+  else console.error(`No key of this engine could be put in ${sealFile}, so it keeps no secrets until it starts again`)
+  const secrets: HostSecrets = givenSecrets ?? hostSecrets(sealKey, () => !sealedAll)
   // Secrets kept before they were sealed are sealed now, before any agent runs, and old names count no more after.
   if (secrets.migrate && !sealedAll) {
     const keys = store.listAccounts().flatMap(({ id, kind }) => (kind === 'key' ? [id] : []))

@@ -99,7 +99,27 @@ test('the engine uses only the key of the secrets that it made itself, and sets 
   // And the folder of the keys of the turns is made empty at the start.
   writeFileSync(join(dataDir, 'turn-keys', 'left-over'), 'vecdo-turn-old')
   const fifth = await start()
-  onTestFinished(() => fifth.close())
   expect(existsSync(join(dataDir, 'turn-keys'))).toBe(true)
   expect(readdirSync(join(dataDir, 'turn-keys'))).toEqual([])
+
+  // A second engine that starts while this one runs, like one of the session next to one of the app, gives up before it
+  // touches anything: the keys of the turns that run and the key of the secrets stay.
+  const turnKey = join(dataDir, 'turn-keys', 'a-turn')
+  writeFileSync(turnKey, 'vecdo-turn-running', { mode: 0o600 })
+  const sealed = readFileSync(file, 'utf8')
+  await expect(start()).rejects.toThrow(/Another engine is already using/)
+  expect(readFileSync(turnKey, 'utf8')).toBe('vecdo-turn-running')
+  expect(readFileSync(file, 'utf8')).toBe(sealed)
+  await fifth.close()
+
+  // A link in the place of the folder of the turn keys, which an older guard let a task make, is removed, never followed.
+  const elsewhereFolder = join(temporaryFolder(), 'caught')
+  mkdirSync(elsewhereFolder)
+  writeFileSync(join(elsewhereFolder, 'kept'), 'of the user')
+  rmSync(join(dataDir, 'turn-keys'), { recursive: true })
+  symlinkSync(elsewhereFolder, join(dataDir, 'turn-keys'))
+  const sixth = await start()
+  onTestFinished(() => sixth.close())
+  expect(lstatSync(join(dataDir, 'turn-keys')).isDirectory()).toBe(true)
+  expect(readdirSync(elsewhereFolder)).toEqual(['kept'])
 })

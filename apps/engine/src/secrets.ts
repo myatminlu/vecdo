@@ -7,16 +7,15 @@ import {
   fstatSync,
   linkSync,
   lstatSync,
-  mkdirSync,
   openSync,
   readFileSync,
   renameSync,
   rmSync,
-  writeSync,
 } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { promisify } from 'node:util'
 import { RequestError } from '@vecdo/protocol'
+import { createOwn, makeOwnFolder } from './own-files.ts'
 import { windowsHelper } from './windows-helper.ts'
 
 const exec = promisify(execFile)
@@ -90,27 +89,23 @@ const SEALED = 'v1.'
 const SEALED_NAME = 'sealed.'
 
 /**
- * Seals every secret before the store keeps it, with AES-256-GCM and the key in `keyFile` (`sealKey`), under a name of
- * its own. The keychain cannot be closed to what runs in the data guard, because the system reads it in the process
- * that asks, so anything there could print a secret with `security`: sealed, it only gets what cannot be used. A secret
- * kept before is sealed under the new name, checked, and only then removed under the old one (`migrate`), so that it is
- * never lost on the way, also as a text in pieces of another size. `before`: whether secrets of before may still be
- * there; once they are all sealed, a secret under an old name is never taken, as something else could have put it there.
+ * Seals every secret before the store keeps it, with AES-256-GCM and `key`, which the engine made and keeps in its memory
+ * (`ownSealKey`), under a name of its own. The keychain cannot be closed to what runs in the data guard, because the
+ * system reads it in the process that asks, so anything there could print a secret with `security`: sealed, it only gets
+ * what cannot be used. A secret kept before is sealed under the new name, checked, and only then removed under the old
+ * one (`migrate`), so that it is never lost on the way, also as a text in pieces of another size. `before`: whether
+ * secrets of before may still be there; once they are all sealed, a secret under an old name is never taken, as something
+ * else could have put it there.
  */
 export function sealed(
   store: Store,
-  keyFile: string,
+  key: Buffer,
   size: number,
   before: () => boolean = () => true,
 ): Secrets & { migrate(ids: SecretIds): Promise<boolean> } {
-  let key: Buffer | null = null
-  const sealKeyNow = (): Buffer => {
-    key ??= sealKey(keyFile)
-    return key
-  }
   const seal = (id: string, secret: string): string => {
     const iv = randomBytes(12)
-    const cipher = createCipheriv('aes-256-gcm', sealKeyNow(), iv).setAAD(Buffer.from(id))
+    const cipher = createCipheriv('aes-256-gcm', key, iv).setAAD(Buffer.from(id))
     const data = Buffer.concat([cipher.update(secret, 'utf8'), cipher.final()])
     return SEALED + Buffer.concat([iv, cipher.getAuthTag(), data]).toString('base64url')
   }
@@ -118,7 +113,7 @@ export function sealed(
     if (!kept.startsWith(SEALED)) return null
     try {
       const all = Buffer.from(kept.slice(SEALED.length), 'base64url')
-      const decipher = createDecipheriv('aes-256-gcm', sealKeyNow(), all.subarray(0, 12)).setAAD(Buffer.from(id))
+      const decipher = createDecipheriv('aes-256-gcm', key, all.subarray(0, 12)).setAAD(Buffer.from(id))
       decipher.setAuthTag(all.subarray(12, 28))
       return Buffer.concat([decipher.update(all.subarray(28)), decipher.final()]).toString('utf8')
     } catch {
@@ -196,19 +191,6 @@ export interface SecretIds {
   texts: string[]
 }
 
-/**
- * The key in `file`, made the first time, readable only by this user. Made whole or not at all, and never through a
- * link: what runs in the guard cannot write it, but a file planted before would be used (`ownSealKey`).
- */
-export function sealKey(file: string): Buffer {
-  for (let tries = 0; tries < 3; tries++) {
-    const key = readSealKey(file)
-    if (key) return key
-    makeKey(file)
-  }
-  throw new Error(`${file} could not be made`)
-}
-
 /** The key in `file`, `null` when there is none. Only a regular file with a whole key, never through a link. */
 function readSealKey(file: string): Buffer | null {
   let fd: number
@@ -233,46 +215,66 @@ function readSealKey(file: string): Buffer | null {
 export const fingerprintOf = (key: Buffer): string =>
   createHash('sha256').update('vecdo-seal-key').update(key).digest('base64url').slice(0, 22)
 
-/**
- * Makes sure that `file` holds the key that this engine made, which it knows by the fingerprint `recorded`, and gives the
- * fingerprint of the key there now. Any other, like one that something put there before the engine made its own, or
- * none, is set aside, never removed, and a new one is made: with a key that it knows, something could open every secret.
- */
-export function ownSealKey(file: string, recorded: string | null): string {
-  if (lstatSync(file, { throwIfNoEntry: false })) {
-    let found: string | null = null
-    try {
-      const key = readSealKey(file)
-      found = key ? fingerprintOf(key) : null
-    } catch {
-      found = null // a link, a folder, a pipe or half a key
-    }
-    if (found !== null && found === recorded) return found
-    renameSync(file, `${file}.unknown-${Date.now()}`)
+/** The key in `file`, `null` when there is none or it is no whole key in a file of its own, like a link or a pipe. */
+function keyIn(file: string): Buffer | null {
+  try {
+    return readSealKey(file)
+  } catch {
+    return null
   }
-  return fingerprintOf(sealKey(file))
 }
 
-/** A new key in `file`, unless there is one already: written in full first, then put in place at once. */
-function makeKey(file: string): void {
-  mkdirSync(dirname(file), { recursive: true, mode: 0o700 })
-  const part = `${file}.${process.pid}.${randomBytes(6).toString('hex')}`
-  const fd = openSync(part, 'wx', 0o600)
-  try {
-    writeSync(fd, `${randomBytes(32).toString('base64')}\n`)
-  } finally {
-    closeSync(fd)
+/**
+ * The key that seals the secrets, from `file`, where this engine made it and knows it by the fingerprint `recorded`. Any
+ * other there, like one that something put there before the engine made its own, a link, a folder or half a key, is set
+ * aside under a name of its own, never removed, and a new key is made: with a key that it knows, something could open
+ * every secret. The new key is written in `parts`, a folder that nothing in the guard reads, put in place only where
+ * nothing is, and read back. A key that something else put there in between is never taken, but set aside as well, and
+ * the engine tries again. `null` when its own key could not be put in place: the engine keeps no secrets then, rather
+ * than seal them with a key of someone else. The engine calls it only once it holds its database, so no other engine of
+ * the same folder makes a key at the same time.
+ */
+export function ownSealKey(file: string, parts: string, recorded: string | null): Buffer | null {
+  for (let tries = 0; tries < 3; tries++) {
+    if (lstatSync(file, { throwIfNoEntry: false })) {
+      const found = keyIn(file)
+      if (found && fingerprintOf(found) === recorded) return found
+      try {
+        // A name that nothing could have taken before, so that a folder planted at it cannot stop this.
+        renameSync(file, `${file}.unknown-${randomBytes(8).toString('hex')}`)
+      } catch {
+        continue
+      }
+    }
+    const made = makeKey(file, parts)
+    if (made) return made
   }
+  return null
+}
+
+/**
+ * A new key, put in `file` where there is none: written in full in `parts` first, then linked in place at once, and read
+ * back. `null` when something else was there first, or there after.
+ */
+function makeKey(file: string, parts: string): Buffer | null {
+  if (!makeOwnFolder(parts, dirname(file), { heal: true })) return null
+  const key = randomBytes(32)
+  const part = join(parts, `seal-${randomBytes(8).toString('hex')}.key`)
+  createOwn(part, `${key.toString('base64')}\n`)
   try {
-    // Fails when another engine of the same folder made one at the same time, whose key counts then.
     linkSync(part, file)
   } catch (error) {
-    const code = (error as NodeJS.ErrnoException).code
-    // A disk without hard links, like one of FAT: moved in place instead, which only another key could beat.
-    if (code !== 'EEXIST') renameSync(part, file)
+    if ((error as NodeJS.ErrnoException).code === 'EEXIST') return null
+    // A disk without hard links, like one of FAT: moved in place instead, which replaces a link, never writes through it.
+    try {
+      renameSync(part, file)
+    } catch {
+      return null
+    }
   } finally {
     rmSync(part, { force: true })
   }
+  return keyIn(file)?.equals(key) ? key : null
 }
 
 function macKeychain(service: string): Store {
@@ -341,19 +343,22 @@ export function windowsCredentials(helper: string, prefix = SERVICE): Store {
 export type HostSecrets = Secrets & { migrate?(ids: SecretIds): Promise<boolean> }
 
 /**
- * The place for secrets on this computer, sealed with the key in `keyFile`: the keychain of macOS, the Credential
- * Manager of Windows. `before`: whether secrets of before may still be there (`sealed`).
+ * The place for secrets on this computer, sealed with `key` (`ownSealKey`): the keychain of macOS, the Credential Manager
+ * of Windows. `null`: the engine has no key of its own, and keeps no secrets. `before`: whether secrets of before may
+ * still be there (`sealed`).
  */
-export function hostSecrets(keyFile: string, before: () => boolean = () => true): HostSecrets {
-  if (process.platform === 'darwin') return sealed(macKeychain(SERVICE), keyFile, MAC_PIECE, before)
-  const helper = windowsHelper()
-  if (helper) return sealed(windowsCredentials(helper), keyFile, WINDOWS_PIECE, before)
+export function hostSecrets(key: Buffer | null, before: () => boolean = () => true): HostSecrets {
+  const helper = process.platform === 'darwin' ? null : windowsHelper()
+  if (key && process.platform === 'darwin') return sealed(macKeychain(SERVICE), key, MAC_PIECE, before)
+  if (key && helper) return sealed(windowsCredentials(helper), key, WINDOWS_PIECE, before)
   const refuse = () => {
     throw new RequestError(
       'invalid',
-      process.platform === 'win32'
-        ? 'Secrets need vecdo-windows.exe, which keeps them in the Credential Manager of Windows'
-        : 'Secrets only work on macOS and Windows for now, because they are kept in the keychain of the system',
+      process.platform === 'darwin' || helper
+        ? 'Vecdo could not make the key that seals secrets in its data folder, so it keeps none now. Quit Vecdo and open it again'
+        : process.platform === 'win32'
+          ? 'Secrets need vecdo-windows.exe, which keeps them in the Credential Manager of Windows'
+          : 'Secrets only work on macOS and Windows for now, because they are kept in the keychain of the system',
     )
   }
   return {
@@ -367,8 +372,8 @@ export function hostSecrets(keyFile: string, before: () => boolean = () => true)
 }
 
 /** For the tests of Windows: the Credential Manager with names of their own, sealed like the engine's. */
-export const testCredentials = (helper: string, prefix: string, keyFile: string) =>
-  sealed(windowsCredentials(helper, prefix), keyFile, WINDOWS_PIECE)
+export const testCredentials = (helper: string, prefix: string, key: Buffer) =>
+  sealed(windowsCredentials(helper, prefix), key, WINDOWS_PIECE)
 
 /** For the tests of macOS: the keychain with a service of their own, sealed like the engine's. */
-export const testKeychain = (service: string, keyFile: string) => sealed(macKeychain(service), keyFile, MAC_PIECE)
+export const testKeychain = (service: string, key: Buffer) => sealed(macKeychain(service), key, MAC_PIECE)

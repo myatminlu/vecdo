@@ -1,10 +1,20 @@
-import { execFile, spawnSync } from 'node:child_process'
-import { randomUUID } from 'node:crypto'
-import { existsSync, mkdirSync, readFileSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
+import { execFile, spawn, spawnSync } from 'node:child_process'
+import { randomBytes, randomUUID } from 'node:crypto'
+import {
+  existsSync,
+  lstatSync,
+  mkdirSync,
+  readdirSync,
+  readFileSync,
+  statSync,
+  symlinkSync,
+  writeFileSync,
+} from 'node:fs'
 import { join } from 'node:path'
+import { setTimeout as sleep } from 'node:timers/promises'
 import { expect, onTestFinished, test } from 'vitest'
 import { keepUnreadable, macGuard } from '../src/guard.ts'
-import { sealed, sealKey, sealKeyFile, testKeychain } from '../src/secrets.ts'
+import { fingerprintOf, ownSealKey, sealed, sealKeyFile, testKeychain } from '../src/secrets.ts'
 import { temporaryFolder } from './helpers.ts'
 
 /** A store like the keychain, in memory, which shows what it keeps. `broken`: it takes nothing new. */
@@ -26,10 +36,10 @@ function memoryStore() {
 const KEY = 'sk-ant-api03-a_real-looking-key-000'
 const PIECE = 2_400
 
-test('a secret is sealed in the keychain, and only the key in the folder of the engine opens it', async () => {
-  const folder = temporaryFolder()
+test('a secret is sealed in the keychain, and only the key of the engine opens it', async () => {
   const store = memoryStore()
-  const secrets = sealed(store, sealKeyFile(folder), PIECE)
+  const key = randomBytes(32)
+  const secrets = sealed(store, key, PIECE)
   await secrets.save('account-1', KEY)
   // Under a name of its own, which no secret had before.
   expect([...store.kept.keys()]).toEqual(['sealed.account-1'])
@@ -42,15 +52,11 @@ test('a secret is sealed in the keychain, and only the key in the folder of the 
   await secrets.save('account-1', KEY)
   expect(store.kept.get('sealed.account-1')).not.toBe(kept)
 
-  // Readable only by this user, and made only once.
-  const file = sealKeyFile(folder)
-  if (process.platform !== 'win32') expect(statSync(file).mode & 0o777).toBe(0o600)
-  expect(Buffer.from(readFileSync(file, 'utf8').trim(), 'base64')).toHaveLength(32)
-  const again = sealed(store, file, PIECE)
+  const again = sealed(store, Buffer.from(key), PIECE)
   expect(await again.read('account-1')).toBe(KEY)
 
   // With another key, like that of another data folder, it cannot be opened.
-  const other = sealed(store, sealKeyFile(temporaryFolder()), PIECE)
+  const other = sealed(store, randomBytes(32), PIECE)
   expect(await other.read('account-1')).toBeNull()
   // Nor under another name: a sealed key cannot stand in for another.
   store.kept.set('sealed.account-2', store.kept.get('sealed.account-1') ?? '')
@@ -69,7 +75,7 @@ test('secrets kept before are sealed under their new names, checked, and only th
   const pieces = old.match(/.{1,3000}/g) ?? []
   for (const [n, piece] of pieces.entries()) store.kept.set(`mcp.s1.login.${n + 1}`, piece)
   store.kept.set('mcp.s1.login', `pieces-${pieces.length}`)
-  const secrets = sealed(store, sealKeyFile(temporaryFolder()), PIECE)
+  const secrets = sealed(store, randomBytes(32), PIECE)
 
   // When the keychain takes nothing new, nothing is lost, and it says so.
   store.broken = true
@@ -96,7 +102,7 @@ test('a secret kept before is also sealed when it is read first, and a new one l
   store.kept.set('account-1', KEY)
   store.kept.set('mcp.s1.headers', 'pieces-1')
   store.kept.set('mcp.s1.headers.1', Buffer.from('{"Authorization":"Bearer x"}').toString('base64url'))
-  const secrets = sealed(store, sealKeyFile(temporaryFolder()), PIECE)
+  const secrets = sealed(store, randomBytes(32), PIECE)
   expect(await secrets.read('account-1')).toBe(KEY)
   expect(store.kept.has('account-1')).toBe(false)
   expect(await secrets.readText('mcp.s1.headers')).toBe('{"Authorization":"Bearer x"}')
@@ -110,7 +116,7 @@ test('a secret kept before is also sealed when it is read first, and a new one l
 test('once every secret of before is sealed, a secret under an old name counts no more', async () => {
   const store = memoryStore()
   let before = true
-  const secrets = sealed(store, sealKeyFile(temporaryFolder()), PIECE, () => before)
+  const secrets = sealed(store, randomBytes(32), PIECE, () => before)
   store.kept.set('account-1', KEY)
   expect(await secrets.migrate({ keys: ['account-1'], texts: [] })).toBe(true)
   before = false
@@ -123,31 +129,93 @@ test('once every secret of before is sealed, a secret under an old name counts n
   expect(await secrets.read('account-1')).toBe(KEY)
 })
 
-test('two engines of the same folder that start together make one key', async () => {
-  const file = sealKeyFile(temporaryFolder())
-  const store = memoryStore()
-  const [one, two] = [sealed(store, file, PIECE), sealed(store, file, PIECE)]
-  await Promise.all([one.save('a', 'first'), two.save('b', 'second')])
-  expect(await two.read('a')).toBe('first')
-  expect(await one.read('b')).toBe('second')
+/** A data folder for `ownSealKey`, with its key file and the folder its parts are made in. */
+function dataFolder() {
+  const folder = temporaryFolder()
+  return { folder, file: sealKeyFile(folder), parts: join(folder, 'private') }
+}
+
+const keyInFile = (file: string) => Buffer.from(readFileSync(file, 'utf8').trim(), 'base64')
+const setAside = (folder: string) => readdirSync(folder).filter((name) => name.startsWith('seal.key.unknown-'))
+
+test('the engine makes the key of the secrets once, readable only by this user, and knows it again', () => {
+  const { folder, file, parts } = dataFolder()
+  const key = ownSealKey(file, parts, null)
+  expect(key).toHaveLength(32)
+  expect(keyInFile(file).equals(key as Buffer)).toBe(true)
+  if (process.platform !== 'win32') expect(statSync(file).mode & 0o777).toBe(0o600)
+  // Made in the folder that nothing in the guard reads, which keeps nothing of it.
+  expect(readdirSync(parts)).toEqual([])
+  const again = ownSealKey(file, parts, fingerprintOf(key as Buffer))
+  expect(again?.equals(key as Buffer)).toBe(true)
+  expect(setAside(folder)).toEqual([])
 })
 
-test.runIf(process.platform !== 'win32')('the key of the secrets is never one that something else put there', () => {
-  // A link, a folder or a pipe at its place: refused, and never waited for.
-  const folder = temporaryFolder()
-  writeFileSync(join(folder, 'chosen'), `${Buffer.alloc(32, 7).toString('base64')}\n`)
-  symlinkSync(join(folder, 'chosen'), sealKeyFile(folder))
-  expect(() => sealKey(sealKeyFile(folder))).toThrow(/cannot be read/)
-  const other = temporaryFolder()
-  mkdirSync(sealKeyFile(other))
-  expect(() => sealKey(sealKeyFile(other))).toThrow(/not a file/)
-  const piped = temporaryFolder()
-  if (spawnSync('mkfifo', [sealKeyFile(piped)]).status === 0) expect(() => sealKey(sealKeyFile(piped))).toThrow()
-  // Half a key, like after a full disk, is no key.
-  const half = temporaryFolder()
-  writeFileSync(sealKeyFile(half), 'abc\n')
-  expect(() => sealKey(sealKeyFile(half))).toThrow(/does not hold a key/)
+test('a key of the secrets that something else put there is set aside, never taken and never removed', () => {
+  const { folder, file, parts } = dataFolder()
+  const planted = Buffer.alloc(32, 7)
+  writeFileSync(file, `${planted.toString('base64')}\n`, { mode: 0o600 })
+  // Before the engine knew a key of its own, and after.
+  const first = ownSealKey(file, parts, null) as Buffer
+  expect(first.equals(planted)).toBe(false)
+  expect(keyInFile(file).equals(first)).toBe(true)
+  writeFileSync(file, `${planted.toString('base64')}\n`)
+  const second = ownSealKey(file, parts, fingerprintOf(first)) as Buffer
+  expect(second.equals(planted)).toBe(false)
+  expect(setAside(folder)).toHaveLength(2)
+  for (const name of setAside(folder)) expect(keyInFile(join(folder, name)).equals(planted)).toBe(true)
+  // A folder at a name that setting aside used before stops nothing: each name is new.
+  for (let n = 0; n < 5; n++) mkdirSync(join(folder, `seal.key.unknown-${Date.now() + n}`))
+  writeFileSync(file, `${planted.toString('base64')}\n`)
+  expect(ownSealKey(file, parts, fingerprintOf(second))?.equals(planted)).toBe(false)
 })
+
+test.runIf(process.platform !== 'win32')(
+  'a link, a folder, a pipe or half a key in the place of the key of the secrets is set aside, never followed',
+  () => {
+    const { folder, file, parts } = dataFolder()
+    const chosen = join(folder, 'chosen')
+    const planted = `${Buffer.alloc(32, 7).toString('base64')}\n`
+    writeFileSync(chosen, planted)
+    symlinkSync(chosen, file)
+    const key = ownSealKey(file, parts, fingerprintOf(Buffer.alloc(32, 7))) as Buffer
+    expect(lstatSync(file).isSymbolicLink()).toBe(false)
+    expect(keyInFile(file).equals(key)).toBe(true)
+    expect(readFileSync(chosen, 'utf8')).toBe(planted) // never written through
+    for (const make of [
+      (path: string) => mkdirSync(path),
+      (path: string) => spawnSync('mkfifo', [path]),
+      (path: string) => writeFileSync(path, 'abc\n'),
+    ]) {
+      const other = dataFolder()
+      make(other.file)
+      const made = ownSealKey(other.file, other.parts, null) as Buffer
+      expect(keyInFile(other.file).equals(made)).toBe(true)
+      expect(setAside(other.folder)).toHaveLength(1)
+    }
+  },
+)
+
+test.runIf(process.platform !== 'win32')(
+  'a key that something puts in place while the engine makes its own is never taken',
+  async () => {
+    const planted = Buffer.alloc(32, 7)
+    const plantedFile = join(temporaryFolder(), 'planted.key')
+    writeFileSync(plantedFile, `${planted.toString('base64')}\n`)
+    for (let start = 0; start < 10; start++) {
+      const { file, parts } = dataFolder()
+      // Like a process of a task under an older guard, which may make new files but not change or remove one: it links
+      // its key in place again and again, whenever there is none.
+      const planter = spawn('/bin/sh', ['-c', `while true; do ln '${plantedFile}' '${file}' 2>/dev/null; done`])
+      await sleep(20)
+      const key = ownSealKey(file, parts, null)
+      planter.kill()
+      // Either the engine's own, which is in the file, or none, never the planted one.
+      if (key) expect(key.equals(planted)).toBe(false)
+      if (key) expect(keyInFile(file).equals(key)).toBe(true)
+    }
+  },
+)
 
 /** Runs a command in the data guard, with what it printed and whether it worked. */
 const inGuard = (command: string[]): Promise<{ ok: boolean; out: string }> => {
@@ -186,7 +254,7 @@ test.runIf(keychainHere)(
     const file = sealKeyFile(folder)
     keepUnreadable(file) // as the engine does when it starts
     const service = `VecdoTest-${randomUUID().slice(0, 8)}`
-    const secrets = testKeychain(service, file)
+    const secrets = testKeychain(service, ownSealKey(file, join(folder, 'private'), null) as Buffer)
     onTestFinished(async () => {
       await secrets.remove('key')
       await secrets.saveText('login', null)

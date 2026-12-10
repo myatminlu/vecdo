@@ -7,7 +7,7 @@ import { expect, onTestFinished, test } from 'vitest'
 import { echoAdapter } from '../src/adapters/echo.ts'
 import { startEngine } from '../src/engine.ts'
 import { windowsGuard, windowsHasGuard } from '../src/guard.ts'
-import { sealKeyFile, testCredentials } from '../src/secrets.ts'
+import { ownSealKey, sealKeyFile, testCredentials } from '../src/secrets.ts'
 import { windowsHelper } from '../src/windows-helper.ts'
 import { memorySecrets, temporaryFolder } from './helpers.ts'
 
@@ -17,8 +17,12 @@ const helper = windowsHelper()
 test.runIf(helper !== null)('keys and long texts are kept sealed in the Credential Manager, and removed', async () => {
   // Names of their own, never those of Vecdo on this computer.
   const prefix = `VecdoTest-${randomUUID().slice(0, 8)}`
-  const keyFile = sealKeyFile(temporaryFolder())
-  const secrets = testCredentials(helper as string, prefix, keyFile)
+  const folder = temporaryFolder()
+  const secrets = testCredentials(
+    helper as string,
+    prefix,
+    ownSealKey(sealKeyFile(folder), join(folder, 'private'), null) as Buffer,
+  )
   onTestFinished(async () => {
     await secrets.remove('key')
     await secrets.saveText('login', null)
