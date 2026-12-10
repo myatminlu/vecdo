@@ -133,9 +133,11 @@ export async function startEngine(
   keepUnreadable(file, `${file}.new`, sealFile)
   keepPrivate(join(dataDir, 'accounts'), turnKeys)
   keepClosed(turnKeys)
-  // What an engine before left there, which no turn uses now.
+  // What an engine before left there, which no turn uses now. Made again only as a new folder: anything else there, like
+  // a link to another folder, is an error and never followed.
+  mkdirSync(dataDir, { recursive: true, mode: 0o700 })
   rmSync(turnKeys, { recursive: true, force: true })
-  mkdirSync(turnKeys, { recursive: true, mode: 0o700 })
+  mkdirSync(turnKeys, { mode: 0o700 })
   const logDir = join(dataDir, 'logs')
   mkdirSync(logDir, { recursive: true, mode: 0o700 })
   const store = new Store(join(dataDir, 'data.db'))
