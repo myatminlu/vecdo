@@ -152,7 +152,13 @@ test('questions are answered with the arrows, a number or own words', async () =
   await send('run git push origin main — Push the price fix to main')
   await sees(/Push to the server\?\s+Push the price fix to main\s+git push origin main\s+❯ 1 {2}Allow/)
   await send('after lunch')
-  await sees('They said: after lunch')
+  await sees(/They said: after lunch[\s\S]+Done in \d+s/)
+
+  // A line that does several things is asked once, about the most severe, and names the others.
+  await send('run git push origin main && npm publish && vercel deploy --prod')
+  await sees(/Deploy\?\s+Also in this command: Publish a package\? · Push to the server\?\s+git push origin main/)
+  await send('1')
+  await sees('I would run it now: git push origin main && npm publish && vercel deploy --prod')
 })
 
 test('the clock of a turn stands still while it waits for an answer, and the question says how long it waited', async () => {

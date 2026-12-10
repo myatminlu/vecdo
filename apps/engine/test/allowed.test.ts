@@ -257,3 +257,124 @@ test('data of a database on this computer goes without a question, and the chat 
     'Deletes Docker volumes on this computer with their data, without asking: docker volume rm shop_db. To make it again: pnpm db:migrate, then pnpm db:seed.',
   ])
 })
+
+// Found in a review on 2026-12-10: only the first concern of a line was asked, so what was allowed before it let the rest
+// of the line pass. Every part counts now, and one question is about the most severe, naming the others.
+
+test('a push that is always allowed does not let a drop of a database after it pass', async () => {
+  const { task } = await setup()
+  const shop = await task()
+  await shop.say('run git push origin main', PERMISSION.always)
+  const line = 'git push origin main && psql -h db.prod.example.com -c "DROP TABLE users"'
+  const refused = await shop.say(`run ${line}`, PERMISSION.no)
+  expect(refused.asked).toMatchObject({ category: 'data', title: 'Delete database data?', detail: line, also: [] })
+  expect(labels(refused.asked)).toEqual(['Allow', 'Allow for this task', "Don't allow"])
+  expect(refused.text).toContain('The user did not allow this.')
+  expect(refused.text).toContain('Nothing of this command has run.')
+  expect(refused.notices).toEqual([]) // nothing ran, so nothing went without a question
+  // Allowed once, the chat says which part went without a question.
+  const allowed = await shop.say(`run ${line}`, PERMISSION.once)
+  expect(allowed.asked).toMatchObject({ category: 'data', title: 'Delete database data?' })
+  expect(allowed.notices).toEqual(['It is always allowed in this project, so nobody was asked: git push to main'])
+  // A bypass of all permissions does not let it pass either.
+  await shop.say('run gh pr comment 1 --body "Done"', PERMISSION.everything)
+  const bypassed = await shop.say(`run gh pr comment 2 --body "Done" && ${line}`, PERMISSION.no)
+  expect(bypassed.asked).toMatchObject({ category: 'data', title: 'Delete database data?', also: [] })
+})
+
+test('with Full access, a push does not let dropdb after it pass, and dropdb alone is asked too', async () => {
+  const { client, task } = await setup()
+  const shop = await task()
+  await client.request('project.access', { id: shop.project.id, access: 'full' })
+  const line = 'git push origin feature && dropdb -h db.prod.example.com shop'
+  const refused = await shop.say(`run ${line}`, PERMISSION.no)
+  expect(refused.asked).toMatchObject({ category: 'data', title: 'Delete database data?', also: [] })
+  expect(refused.text).toContain('The user did not allow this.')
+  const alone = await shop.say('run dropdb -h db.prod.example.com shop', PERMISSION.no)
+  expect(alone.asked).toMatchObject({ category: 'data', title: 'Delete database data?' })
+  const allowed = await shop.say(`run ${line}`, PERMISSION.once)
+  expect(allowed.notices).toEqual(['Full access, so nobody was asked: git push to feature'])
+  // A push alone is not asked, as in the user's own terminal.
+  const push = await shop.say('run git push origin feature')
+  expect(push.asked).toBeNull()
+  expect(push.notices).toEqual(['Full access, so nobody was asked: git push origin feature'])
+})
+
+test('a line that does three things is asked once, about the most severe, and the answer counts for all three', async () => {
+  const { client, task } = await setup()
+  const shop = await task()
+  const line = 'git push origin main && npm publish && vercel deploy --prod'
+  const first = await shop.say(`run ${line}`, PERMISSION.always)
+  expect(first.asked).toMatchObject({
+    ...{ category: 'deploy', title: 'Deploy?', detail: line },
+    also: [
+      { category: 'publish', title: 'Publish a package?' },
+      { category: 'push', title: 'Push to the server?' },
+    ],
+  })
+  expect(first.asked?.options[2]?.description).toBe(
+    'Also later in this project: vercel deploy --prod, npm publish and git push to main',
+  )
+  expect(first.text).toBe(`I would run it now: ${line}`)
+  // Each is allowed for good on its own.
+  const rules = await client.request('allowed.list', { projectId: shop.project.id })
+  expect(rules.map(({ category, detail }) => [category, detail])).toEqual([
+    ['deploy', 'vercel deploy --prod'],
+    ['publish', 'npm publish'],
+    ['push', 'git push to main'],
+  ])
+  const again = await shop.say(`run ${line}`)
+  expect(again.asked).toBeNull()
+  expect(again.notices).toEqual([
+    'It is always allowed in this project, so nobody was asked: vercel deploy --prod',
+    'It is always allowed in this project, so nobody was asked: npm publish',
+    'It is always allowed in this project, so nobody was asked: git push to main',
+  ])
+  expect((await shop.say('run npm publish')).asked).toBeNull()
+
+  // With a deletion in it, the deletion is the question, and nothing can be allowed for good.
+  const other = await task()
+  const severe = 'git push origin main && npm publish && psql -h db.example.com -c "DROP TABLE users"'
+  const asked = await other.say(`run ${severe}`, PERMISSION.forTask)
+  expect(asked.asked).toMatchObject({
+    ...{ category: 'data', title: 'Delete database data?' },
+    also: [
+      { category: 'publish', title: 'Publish a package?' },
+      { category: 'push', title: 'Push to the server?' },
+    ],
+  })
+  expect(labels(asked.asked)).toEqual(['Allow', 'Allow for this task', "Don't allow"])
+  // What was answered for this task is not asked twice, also what the question named beside the deletion.
+  expect((await other.say('run npm publish')).asked).toBeNull()
+  expect((await other.say('run git push origin main')).asked).toBeNull()
+  expect((await other.say('run psql -h db.example.com -c "DROP TABLE orders"')).asked).toBeNull()
+  // Only one question for a line, and none about what is answered already.
+  const decisions = await client.request('decision.list', {})
+  expect(decisions.filter(({ chatId }) => chatId === asked.asked?.chatId)).toHaveLength(1)
+})
+
+test('what is allowed for this task is not asked again, beside what is still asked in the same line', async () => {
+  const { task } = await setup()
+  const shop = await task()
+  await shop.say('run git push origin main', PERMISSION.forTask)
+  const line = 'git push origin main && npm publish'
+  const both = await shop.say(`run ${line}`, PERMISSION.once)
+  expect(both.asked).toMatchObject({ category: 'publish', title: 'Publish a package?', also: [] })
+  expect(both.notices).toEqual([])
+  // The same command twice in one line is named once.
+  const twice = await shop.say('run npm publish && npm publish --tag next && git push origin dev', PERMISSION.no)
+  expect(twice.asked).toMatchObject({ category: 'publish', title: 'Publish a package?', also: [] })
+})
+
+test('a merge that is always allowed does not let a forced push after it pass', async () => {
+  const { client, task } = await setup()
+  const shop = await task()
+  await shop.say('run gh pr merge 1 --squash', PERMISSION.always)
+  const line = 'gh pr merge 3 --squash && git push --force origin main'
+  const forced = await shop.say(`run ${line}`, PERMISSION.always)
+  expect(forced.asked).toMatchObject({ category: 'data', title: 'Push and overwrite what is on the server?', also: [] })
+  // "Always" is not offered for what can lose data, so the words only refuse.
+  expect(labels(forced.asked)).toEqual(['Allow', 'Allow for this task', "Don't allow"])
+  expect(forced.text).toContain(`The user did not allow this. They said: ${PERMISSION.always}`)
+  expect((await client.request('allowed.list', {})).map(({ detail }) => detail)).toEqual(['gh pr merge'])
+})
