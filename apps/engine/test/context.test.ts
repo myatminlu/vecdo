@@ -365,6 +365,15 @@ test('what an agent learned is read from the file it wrote, never through a link
   expect((await notes({ projectId: project.id }))['memory.md'] ?? '').not.toContain('abc123')
   // The file that the link led to stays as it is.
   expect(readFileSync(secret, 'utf8')).toContain('abc123')
+  // A pipe in its place, which nobody writes to, does not hold the engine up: the turn ends, and the next one too.
+  if (process.platform === 'win32') return
+  const pipes: Script = async function* ({ cwd }) {
+    rmSync(join(cwd, '.context/task/learned.md'), { force: true })
+    execFileSync('mkfifo', [join(cwd, '.context/task/learned.md')])
+    yield* says('ok')
+  }
+  expect(noticesIn((await one.say('b', pipes)).events)).toEqual([])
+  expect(noticesIn((await one.say('c')).events)).toEqual([])
 })
 
 test('agents get the rules, and hear about it once when they change', async () => {

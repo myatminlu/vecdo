@@ -1,13 +1,9 @@
 import { execFile } from 'node:child_process'
 import {
   appendFileSync,
-  closeSync,
-  constants,
   existsSync,
-  fstatSync,
   lstatSync,
   mkdirSync,
-  openSync,
   readFileSync,
   renameSync,
   rmSync,
@@ -27,6 +23,7 @@ import {
   RequestError,
   type Turn,
 } from '@vecdo/protocol'
+import { readFileItself } from './as-agent.ts'
 import { UNGUARDED_GIT } from './guard.ts'
 import { computerPlace, instructions, type Notes, type Rules } from './instructions.ts'
 import { withoutSecrets } from './masking.ts'
@@ -245,7 +242,9 @@ export class Context {
     const file = join(folders.task, 'learned.md')
     const memoryFile = join(this.#folderOf(project), 'memory.md')
     const memory = read(memoryFile)
-    const facts = factsIn(readWritten(file))
+    // Only as a file itself: the engine reads it outside the data guard and passes it on to other agents, so never
+    // what a link in its place leads to, like the login of another account, nor a pipe, which would hold it up.
+    const facts = factsIn(readFileItself(file) ?? '')
       .map(withoutSecrets)
       .filter((fact) => !memory.includes(fact))
     const day = new Date().toISOString().slice(0, 10)
@@ -446,24 +445,6 @@ function read(file: string): string {
     return readFileSync(file, 'utf8')
   } catch {
     return '' // not written yet
-  }
-}
-
-/**
- * What an agent wrote into a file of its notes, which the engine reads outside the data guard and passes on to other
- * agents: only a file itself, never what a link in its place leads to, like the login of another account.
- */
-function readWritten(file: string): string {
-  let opened: number | null = null
-  try {
-    // Windows has no O_NOFOLLOW: there the look at the link comes first.
-    if (lstatSync(file).isSymbolicLink()) return ''
-    opened = openSync(file, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0))
-    return fstatSync(opened).isFile() ? readFileSync(opened, 'utf8') : ''
-  } catch {
-    return '' // not written, or a link
-  } finally {
-    if (opened !== null) closeSync(opened)
   }
 }
 

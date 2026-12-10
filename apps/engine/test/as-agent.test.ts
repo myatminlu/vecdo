@@ -1,8 +1,9 @@
-import { existsSync, mkdirSync, readdirSync, readFileSync, symlinkSync, writeFileSync } from 'node:fs'
+import { execFileSync } from 'node:child_process'
+import { existsSync, mkdirSync, readdirSync, readFileSync, symlinkSync, truncateSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { expect, test } from 'vitest'
-import { copyAsAgent } from '../src/as-agent.ts'
-import { type Guard, keepPrivate, keepUnreadable, macGuard } from '../src/guard.ts'
+import { copyAsAgent, isElsewhere, readFileItself } from '../src/as-agent.ts'
+import { type Guard, hostGuard, keepPrivate, keepUnreadable, macGuard, NoGuard } from '../src/guard.ts'
 import { temporaryFolder } from './helpers.ts'
 
 // The engine runs outside the data guard. What an agent names, it copies as the agent could read it itself: in the
@@ -26,30 +27,39 @@ function places() {
   return { data, work, into, key, login }
 }
 
-test.runIf(process.platform === 'darwin')(
+const onMac = test.runIf(process.platform === 'darwin')
+
+onMac(
   'a file that an agent names is copied in the data guard, which refuses what is closed to agents, also behind a link',
-  () => {
+  async () => {
     const { data, work, into, key, login } = places()
     keepUnreadable(key)
     keepPrivate(join(data, 'accounts'))
-    const copy = (from: string, name: string) => copyAsAgent(macGuard, 'file', from, join(into, name), into)
-    expect(copy(join(work, 'report.txt'), 'report.txt')).toBe(true)
+    const copy = (from: string, name: string, most?: number) =>
+      copyAsAgent(macGuard, 'file', from, join(into, name), into, most)
+    expect(await copy(join(work, 'report.txt'), 'report.txt')).toBe('copied')
     expect(readFileSync(join(into, 'report.txt'), 'utf8')).toBe('made by the agent')
-    expect(copy(key, 'key.json')).toBe(false)
-    expect(copy(login, 'login.json')).toBe(false)
+    expect(await copy(key, 'key.json')).toBe('closed')
+    expect(await copy(login, 'login.json')).toBe('closed')
     symlinkSync(key, join(work, 'notes.json'))
     symlinkSync(join(data, 'accounts'), join(work, 'others'))
-    expect(copy(join(work, 'notes.json'), 'notes.json')).toBe(false)
-    expect(copy(join(work, 'others', 'another', 'auth.json'), 'auth.json')).toBe(false)
-    expect(copy(join(work, 'gone.txt'), 'gone.txt')).toBe(false)
-    // Nothing of them is where agents read.
-    expect(readdirSync(into)).toEqual(['report.txt'])
+    expect(await copy(join(work, 'notes.json'), 'notes.json')).toBe('closed')
+    expect(await copy(join(work, 'others', 'another', 'auth.json'), 'auth.json')).toBe('closed')
+    // What is not there, what is no file, and what is larger than it may be: said by the copy in the guard itself, so
+    // that the engine does not look at what an agent named.
+    expect(await copy(join(work, 'gone.txt'), 'gone.txt')).toBe('missing')
+    expect(await copy(join(work, 'skill'), 'skill.txt')).toBe('missing')
+    truncateSync(join(work, 'report.txt'), 2_000)
+    expect(await copy(join(work, 'report.txt'), 'large.txt', 1_999)).toBe('large')
+    expect(await copy(join(work, 'report.txt'), 'fits.txt', 2_000)).toBe('copied')
+    // Nothing of the others is where agents read.
+    expect(readdirSync(into).toSorted()).toEqual(['fits.txt', 'report.txt'])
   },
 )
 
-test.runIf(process.platform === 'darwin')(
+onMac(
   'a folder that an agent names is copied in the data guard, without its links, and not from the folder of another account',
-  () => {
+  async () => {
     const { data, work, into, key } = places()
     keepUnreadable(key)
     keepPrivate(join(data, 'accounts'))
@@ -57,36 +67,107 @@ test.runIf(process.platform === 'darwin')(
     symlinkSync(join(data, 'accounts', 'another'), join(work, 'skill', 'another'))
     mkdirSync(join(work, 'skill', '.git'))
     writeFileSync(join(work, 'skill', '.git', 'config'), 'x')
-    expect(copyAsAgent(macGuard, 'folder', join(work, 'skill'), join(into, 'skill'), into)).toBe(true)
+    expect(await copyAsAgent(macGuard, 'folder', join(work, 'skill'), join(into, 'skill'), into)).toBe('copied')
     expect(readdirSync(join(into, 'skill')).toSorted()).toEqual(['SKILL.md', 'more'])
     expect(readFileSync(join(into, 'skill', 'more', 'notes.md'), 'utf8')).toBe('More of it')
     // The skill of another account, by its whole path and through a link to its folder.
     const theirs = join(data, 'accounts', 'another', 'skill')
-    expect(copyAsAgent(macGuard, 'folder', theirs, join(into, 'theirs'), into)).toBe(false)
+    expect(await copyAsAgent(macGuard, 'folder', theirs, join(into, 'theirs'), into)).toBe('closed')
     symlinkSync(join(data, 'accounts'), join(work, 'others'))
     const linked = join(work, 'others', 'another', 'skill')
-    expect(copyAsAgent(macGuard, 'folder', linked, join(into, 'linked'), into)).toBe(false)
+    expect(await copyAsAgent(macGuard, 'folder', linked, join(into, 'linked'), into)).toBe('closed')
     for (const name of ['theirs', 'linked'])
       expect(existsSync(join(into, name, 'SKILL.md')), `${name} was copied`).toBe(false)
+    // A file is no folder, and a pipe in a folder is not waited for.
+    expect(await copyAsAgent(macGuard, 'folder', join(work, 'report.txt'), join(into, 'file'), into)).toBe('missing')
+    execFileSync('mkfifo', [join(work, 'skill', 'pipe')])
+    expect(await copyAsAgent(macGuard, 'folder', join(work, 'skill'), join(into, 'piped'), into)).toBe('failed')
   },
 )
 
-test('a computer without a guard copies itself, since its agents run as the user', () => {
+// An agent can make the guard fail, like with a file where it expects a folder. That must never mean "no guard".
+onMac('a guard that an agent broke still keeps closed what it keeps closed', async () => {
+  const { data, into, login } = places()
+  keepPrivate(join(data, 'accounts'))
+  // What made the guard of macOS throw, in the folder that the copy goes into.
+  mkdirSync(join(into, '.git'))
+  writeFileSync(join(into, '.git', 'modules'), '')
+  expect(() => macGuard(['/usr/bin/true'], [into])).not.toThrow()
+  expect(await copyAsAgent(macGuard, 'file', login, join(into, 'auth.json'), into)).toBe('closed')
+  expect(existsSync(join(into, 'auth.json'))).toBe(false)
+})
+
+test('only a computer without a guard copies without one: a guard that fails for another reason copies nothing', async () => {
   const { work, into } = places()
+  const report = join(work, 'report.txt')
+  const broken: Guard = () => {
+    throw new Error("ENOTDIR: not a directory, scandir '.git/modules'")
+  }
+  expect(await copyAsAgent(broken, 'file', report, join(into, 'a.txt'), into)).toBe('failed')
+  expect(await copyAsAgent(broken, 'folder', join(work, 'skill'), join(into, 'a'), into)).toBe('failed')
+  expect(readdirSync(into)).toEqual([])
+
+  // The guard of a computer without one says so itself, and no guard at all is the same.
   const none: Guard = () => {
-    throw new Error('This computer has no data guard')
+    throw new NoGuard('This computer has no data guard')
   }
   for (const [guard, name] of [
-    [null, 'a'],
-    [none, 'b'],
+    [null, 'b'],
+    [none, 'c'],
   ] as const) {
-    expect(copyAsAgent(guard, 'file', join(work, 'report.txt'), join(into, `${name}.txt`), into)).toBe(true)
-    expect(copyAsAgent(guard, 'folder', join(work, 'skill'), join(into, name), into)).toBe(true)
+    expect(await copyAsAgent(guard, 'file', report, join(into, `${name}.txt`), into)).toBe('copied')
+    expect(await copyAsAgent(guard, 'folder', join(work, 'skill'), join(into, name), into)).toBe('copied')
     expect(readFileSync(join(into, name, 'more', 'notes.md'), 'utf8')).toBe('More of it')
-    expect(copyAsAgent(guard, 'file', join(work, 'gone.txt'), join(into, `${name}-gone.txt`), into)).toBe(false)
+    expect(await copyAsAgent(guard, 'file', join(work, 'gone.txt'), join(into, `${name}-gone.txt`), into)).toBe(
+      'missing',
+    )
+    expect(await copyAsAgent(guard, 'file', report, join(into, `${name}-large.txt`), into, 3)).toBe('large')
   }
-  // A guard that leaves the command as it is, like in tests and in a project with Full access, runs it.
+  if (process.platform !== 'darwin') {
+    // Where this computer has no guard, its guard throws exactly that.
+    expect(() => hostGuard()(['true'], [])).toThrow(NoGuard)
+  }
+  // A guard that leaves the command as it is, like in tests, runs it: Node gets the paths after "--".
   const same: Guard = (command) => command
-  expect(copyAsAgent(same, 'file', join(work, 'report.txt'), join(into, 'c.txt'), into)).toBe(true)
-  expect(readFileSync(join(into, 'c.txt'), 'utf8')).toBe('made by the agent')
+  expect(await copyAsAgent(same, 'file', report, join(into, 'd.txt'), into)).toBe('copied')
+  expect(readFileSync(join(into, 'd.txt'), 'utf8')).toBe('made by the agent')
+  expect(await copyAsAgent(same, 'file', join(work, 'gone.txt'), join(into, 'e.txt'), into)).toBe('missing')
+  expect(await copyAsAgent(same, 'file', report, join(into, 'f.txt'), into, 3)).toBe('large')
+  expect(await copyAsAgent(same, 'folder', join(work, 'skill'), join(into, 'g'), into)).toBe('copied')
+})
+
+test('a path of another computer is not even looked at', async () => {
+  for (const path of ['\\\\server\\share\\report.txt', '//server/share/report.txt', '  \\\\?\\UNC\\server\\x'])
+    expect(isElsewhere(path), path).toBe(true)
+  for (const path of ['/Users/me/report.txt', 'C:\\Users\\me\\report.txt', 'docs/report.txt', '~/report.txt'])
+    expect(isElsewhere(path), path).toBe(false)
+  let asked = false
+  const guard: Guard = (command) => {
+    asked = true
+    return command
+  }
+  const into = temporaryFolder()
+  expect(await copyAsAgent(guard, 'file', '//server/share/report.txt', join(into, 'x'), into)).toBe('missing')
+  expect(asked).toBe(false)
+})
+
+test('what an agent wrote is read as a file itself: never through a link, and never from a pipe', () => {
+  const { work } = places()
+  const report = join(work, 'report.txt')
+  expect(readFileItself(report)).toBe('made by the agent')
+  expect(readFileItself(join(work, 'gone.txt'))).toBeNull()
+  expect(readFileItself(join(work, 'skill'))).toBeNull()
+  if (process.platform === 'win32') return
+  symlinkSync(report, join(work, 'link.txt'))
+  expect(readFileItself(join(work, 'link.txt'))).toBeNull()
+  // In a folder of the user's own, where files are often links, what a link leads to counts.
+  expect(readFileItself(join(work, 'link.txt'), { links: true })).toBe('made by the agent')
+  // A pipe that nobody writes to would hold the engine up for good.
+  execFileSync('mkfifo', [join(work, 'pipe.md')])
+  symlinkSync(join(work, 'pipe.md'), join(work, 'link-to-pipe.md'))
+  const started = Date.now()
+  expect(readFileItself(join(work, 'pipe.md'))).toBeNull()
+  expect(readFileItself(join(work, 'pipe.md'), { links: true })).toBeNull()
+  expect(readFileItself(join(work, 'link-to-pipe.md'), { links: true })).toBeNull()
+  expect(Date.now() - started).toBeLessThan(2_000)
 })
