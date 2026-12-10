@@ -1,6 +1,16 @@
 import { execFileSync } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
-import { cpSync, existsSync, mkdirSync, readdirSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import {
+  cpSync,
+  existsSync,
+  mkdirSync,
+  readdirSync,
+  readFileSync,
+  renameSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from 'node:fs'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import type { Change } from '@vecdo/protocol'
@@ -44,6 +54,37 @@ const git = (cwd: string, ...args: string[]) =>
   execFileSync('git', ['-C', cwd, ...args], { stdio: 'pipe' })
     .toString()
     .trim()
+
+/**
+ * Commits on main without a change of files, all in one process of git. A `pull` is a pull request merged like GitHub
+ * does: a commit on a branch of its own, and its merge with the title on the line after GitHub's own.
+ */
+function onMain(cwd: string, commits: ({ message: string } | { pull: number; title: string })[]): void {
+  let at = 1_800_000_000
+  let first = true
+  const commit = (ref: string, message: string, ...then: string[]) =>
+    [
+      `commit ${ref}`,
+      `committer T <t@example.com> ${at++} +0000`,
+      `data ${Buffer.byteLength(message)}`,
+      message,
+      ...then,
+      '',
+    ].join('\n')
+  // Main goes on from where it is: git wants that said once, the first time.
+  const main = (message: string, ...then: string[]) => {
+    const from = first ? ['from refs/heads/main^0'] : []
+    first = false
+    return commit('refs/heads/main', message, ...from, ...then)
+  }
+  const stream = commits.map((each) => {
+    if ('message' in each) return main(each.message)
+    const branch = `refs/heads/pull-${each.pull}`
+    const work = commit(branch, `Work ${each.pull}`, first ? 'from refs/heads/main^0' : 'from refs/heads/main')
+    return `${work}\n${main(`Merge pull request #${each.pull} from me/pull-${each.pull}\n\n${each.title}`, `merge ${branch}`)}`
+  })
+  execFileSync('git', ['-C', cwd, 'fast-import', '--quiet'], { input: `${stream.join('\n')}\n`, stdio: 'pipe' })
+}
 
 test('every workspace has its own folder and branch, also when many are made at once', async () => {
   const { dataDir, client, repository, project, create } = await setup()
@@ -650,6 +691,115 @@ test('what came to main leaves out the merge of the work of the task itself, and
   git(other, 'push', '--quiet', 'origin', 'main')
   git(repository, 'fetch', '--quiet', 'origin')
   expect(await behind()).toEqual({ branch: 'main', commits: 3, titles: ['One\x1etwo', '(no message)'], more: 0 })
+  // Ten more: the merge of the task's own work is older than the 10 that are listed, and is not counted with the rest.
+  onMain(
+    other,
+    [1, 2, 3, 4, 5, 6, 7, 8, 9].map((n) => ({ message: `Step ${n}` })),
+  )
+  git(other, 'push', '--quiet', 'origin', 'main')
+  git(repository, 'fetch', '--quiet', 'origin')
+  const steps = [9, 8, 7, 6, 5, 4, 3, 2, 1].map((n) => `Step ${n}`)
+  expect(await behind()).toEqual({ branch: 'main', commits: 12, titles: [...steps, 'One\x1etwo'], more: 1 })
+})
+
+test('a merge request of GitLab and a pull request of Bitbucket are named by their titles too', async () => {
+  const { repository, create, client } = await setup()
+  const origin = join(temporaryFolder(), 'origin.git')
+  execFileSync('git', ['clone', '--quiet', '--bare', repository, origin])
+  git(repository, 'remote', 'add', 'origin', origin)
+  git(repository, 'fetch', '--quiet', 'origin')
+  git(repository, 'remote', 'set-head', 'origin', 'main')
+  const other = join(temporaryFolder(), 'other')
+  execFileSync('git', ['clone', '--quiet', origin, other])
+  const as = ['-c', 'user.name=T', '-c', 'user.email=t@example.com']
+  const task = await create('Checkout')
+  const merge = (branch: string, ...message: string[]) => {
+    git(other, 'switch', '--quiet', '-c', branch, 'main')
+    writeFileSync(join(other, `${branch}.txt`), `${branch}\n`)
+    git(other, 'add', '-A')
+    git(other, ...as, 'commit', '--quiet', '-m', `Work on ${branch}`)
+    git(other, 'switch', '--quiet', 'main')
+    git(other, ...as, 'merge', '--quiet', '--no-ff', branch, ...message.flatMap((part) => ['-m', part]))
+  }
+  // GitLab's own message: the title, what it closes, and the merge request on the last line.
+  merge('prices', "Merge branch 'prices' into 'main'", 'ဈေးနှုန်း စာမျက်နှာ', 'Closes #7', 'See merge request me/shop!18')
+  // Bitbucket's own.
+  merge('redirect', 'Merged in redirect (pull request #19)', 'Close the open redirect', 'Approved-by: Thiri')
+  // A merge by hand that only looks like them says what its subject says.
+  merge('hand', "Merge branch 'hand' into 'main'", 'Some notes about it.')
+  merge('bare', 'Merged in bare (pull request #21)')
+  git(other, 'push', '--quiet', 'origin', 'main')
+  git(repository, 'fetch', '--quiet', 'origin')
+  expect((await client.request('workspace.changes', { id: task.id })).behind).toEqual({
+    ...{ branch: 'main', commits: 8, more: 0 },
+    titles: [
+      'Merged in bare (pull request #21)',
+      "Merge branch 'hand' into 'main'",
+      'Close the open redirect (#19)',
+      'ဈေးနှုန်း စာမျက်နှာ (!18)',
+    ],
+  })
+})
+
+test('what came to main is read again only when the task or main has moved', async () => {
+  const { repository, create, client } = await setup()
+  const origin = join(temporaryFolder(), 'origin.git')
+  execFileSync('git', ['clone', '--quiet', '--bare', repository, origin])
+  git(repository, 'remote', 'add', 'origin', origin)
+  git(repository, 'fetch', '--quiet', 'origin')
+  git(repository, 'remote', 'set-head', 'origin', 'main')
+  const other = join(temporaryFolder(), 'other')
+  execFileSync('git', ['clone', '--quiet', origin, other])
+  const as = ['-c', 'user.name=T', '-c', 'user.email=t@example.com']
+  const task = await create('Checkout')
+  // The first look also fetches in the background, which the next ones within two minutes do not.
+  expect((await client.request('workspace.changes', { id: task.id })).behind).toEqual({ branch: 'main', commits: 0 })
+  // Twelve pull requests merged on GitHub meanwhile.
+  const pulls = (...numbers: number[]) =>
+    onMain(
+      other,
+      numbers.map((pull) => ({ pull, title: `Pull ${pull}` })),
+    )
+  pulls(1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12)
+  git(other, 'push', '--quiet', 'origin', 'main')
+  git(repository, 'fetch', '--quiet', 'origin')
+  // What git is started for, as git itself says it: a line for each of its processes.
+  const trace = join(temporaryFolder(), 'git-trace.txt')
+  const read = async () => {
+    writeFileSync(trace, '')
+    vi.stubEnv('GIT_TRACE', trace)
+    const { behind } = await client.request('workspace.changes', { id: task.id }).finally(() => vi.unstubAllEnvs())
+    const started = readFileSync(trace, 'utf8')
+      .split('\n')
+      .flatMap((line) => /trace: built-in: git (.*)$/.exec(line)?.[1] ?? [])
+    // The ones that walk the commits of main, read them, or ask whether the task has one of them.
+    const walks = started.filter((command) =>
+      /^(rev-list|log|show)\b|^merge-base --is-ancestor \S+ HEAD$/.test(command),
+    )
+    return { behind, walks }
+  }
+  const titles = [12, 11, 10, 9, 8, 7, 6, 5, 4, 3].map((n) => `Pull ${n} (#${n})`)
+  const first = await read()
+  expect(first.behind).toEqual({ branch: 'main', commits: 24, titles, more: 2 })
+  // Three, however many pull requests came: all that main has, those along main, and their titles.
+  expect(first.walks).toHaveLength(3)
+  // Nothing has moved: the same answer, and no commit of main is read again.
+  const again = await read()
+  expect(again.behind).toEqual(first.behind)
+  expect(again.walks).toEqual([])
+  // Main moves: read again.
+  pulls(13)
+  git(other, 'push', '--quiet', 'origin', 'main')
+  git(repository, 'fetch', '--quiet', 'origin')
+  const moved = await read()
+  expect(moved.behind).toMatchObject({ commits: 26, titles: ['Pull 13 (#13)', ...titles.slice(0, 9)], more: 3 })
+  expect(moved.walks).toHaveLength(3)
+  // The task moves, to a commit that has one of them: read again.
+  git(task.path, ...as, 'merge', '--quiet', '--no-edit', git(other, 'rev-parse', 'main~12'))
+  const merged = await read()
+  expect(merged.behind).toMatchObject({ commits: 24, more: 2 })
+  expect(merged.behind?.titles?.at(-1)).toBe('Pull 4 (#4)')
+  expect((await read()).walks).toEqual([])
 })
 
 test('merged branches are marked, and the user deletes them at once without losing work', async () => {
