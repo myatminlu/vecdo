@@ -55,6 +55,7 @@ import { Conversation, type NameOf } from './Conversation.tsx'
 import { DecisionCard } from './DecisionCard.tsx'
 import { familyLines, plansOf, splitsOf, withFamily } from './family.ts'
 import { foldsNow, isFolded, setFolds, settled, useFolds, withFold } from './fold.ts'
+import { signInProblem } from './left.ts'
 import { Locator } from './paths.ts'
 import { TaskPlaces } from './places.tsx'
 import type { TaskPlace } from './steps.ts'
@@ -402,6 +403,44 @@ export function TaskView({
     requestAnimationFrame(() => focusComposer())
   })
 
+  /**
+   * Sends the answers given in a card of what the Decider left to the user, as one message of theirs, with the account
+   * and model of the composer. The card gives the id, the same when it sends again, so that it goes once.
+   */
+  const answerLeft = useSteady(async (words: string, id: string) => {
+    if (!next) throw new Error('Sign in to an account first.')
+    // At 0% they do not go, like a message of the composer, so that no turn starts only to stop at the limit. The card
+    // keeps them for Try again, with the account chosen in the composer then. Not the Limits menu of the composer: what
+    // it sends with another account is the composer's own words. While a turn runs, also when it waits for a question,
+    // they go to it, and no turn starts.
+    if (chat.lastTurn?.status !== 'running' && left !== null && left <= 0)
+      throw new Error(`Nothing is left on ${next.account.label} now. Choose another account below, then Try again.`)
+    await client.request('turn.start', {
+      ...{ id, chatId: chat.id, accountId: next.account.id },
+      ...{ model: next.model, effort: next.effort, text: words },
+    })
+    following.current = true
+  })
+
+  /** Answers a question that waits, from the card of what the Decider left to the user. */
+  const answerQuestion = useSteady(async (decisionId: string, answer: string) => {
+    await client.request('decision.answer', { id: decisionId, answer })
+  })
+
+  /**
+   * Signs the login of the task in to an MCP server, by the name an agent gave it in its status, like Settings › MCP and
+   * skills does: the sign-in page opens in the browser, and this answers when the user is done.
+   */
+  const signIn = useSteady(async (name: string) => {
+    const server = data.servers.find((one) => one.name.toLowerCase() === name.toLowerCase())
+    if (!server) throw new Error(`${name} is not among the MCP servers of Settings › MCP and skills.`)
+    const accountId = chat.lastTurn?.accountId ?? next?.account.id
+    const after = await client.request('mcp.login', { id: server.id, ...(accountId ? { accountId } : {}) })
+    // Done in the browser is not yet signed in: only what the engine says now counts, like when an account is added.
+    const problem = signInProblem(after, accountId ?? null)
+    if (problem) throw new Error(problem)
+  })
+
   /** Runs a command of an answer in the terminal of the task, which the panel shows. The user's own shell. */
   const runInTerminal = useSteady((command: string) => {
     const workspaceId = task.workspace.id
@@ -622,6 +661,9 @@ export function TaskView({
                     setShown(order)
                     fold(false)
                   }}
+                  onAnswers={answerLeft}
+                  onAnswerQuestion={answerQuestion}
+                  onSignIn={signIn}
                   skills={data.skills ?? []}
                   onOpenSkill={onOpenSkill}
                 />
@@ -927,7 +969,7 @@ function ArchivedBar({ at, onRestore }: { at: number; onRestore: () => Promise<v
  * A function that stays the same while it always does what the newest `act` does, so that the parts of the chat that
  * get it are not drawn again for every letter typed in the composer.
  */
-function useSteady<A extends unknown[]>(act: (...args: A) => void): (...args: A) => void {
+function useSteady<A extends unknown[], R = void>(act: (...args: A) => R): (...args: A) => R {
   const latest = useRef(act)
   latest.current = act
   return useCallback((...args: A) => latest.current(...args), [])

@@ -51,8 +51,18 @@ import type { Member } from '../shell/lead.ts'
 import { keysOf } from '../shell/shortcuts.ts'
 import { ChipWords, named } from './ChipWords.tsx'
 import styles from './Conversation.module.css'
-import { blocksOfElement, type ChipPlaces, copiedOfBlocks, copySelection, markdownOf } from './copying.ts'
+import {
+  blocksOfElement,
+  type ChipPlaces,
+  copiedOfBlocks,
+  copySelection,
+  markdownOf,
+  statusBlocks,
+  statusIn,
+} from './copying.ts'
 import type { FamilyLine } from './family.ts'
+import { LeftCard } from './LeftCard.tsx'
+import { type Kept, keptOf, useKept } from './left-answers.ts'
 import { Linked, Markdown, WebLink } from './Markdown.tsx'
 import { PagePreview } from './PagePreview.tsx'
 import type { Locator } from './paths.ts'
@@ -103,6 +113,9 @@ export function Conversation({
   beside = null,
   onOpenTask,
   onQuestion,
+  onAnswers,
+  onAnswerQuestion,
+  onSignIn,
   skills = [],
   onOpenSkill,
 }: {
@@ -149,6 +162,12 @@ export function Conversation({
   onOpenTask?: (workspaceId: string) => void
   /** In a main chat: shows the question at this place among those that wait, above the composer. */
   onQuestion?: (order: number) => void
+  /** Sends the answers given in a card of what was left to the user, as one message with this id. */
+  onAnswers?: ((words: string, id: string) => Promise<void>) | undefined
+  /** Answers a question that waits, from the card of what the Decider left to the user. */
+  onAnswerQuestion?: ((decisionId: string, answer: string) => Promise<void>) | undefined
+  /** Signs the login of the task in to an MCP server, by its name, for a point that asks only that. */
+  onSignIn?: ((server: string) => Promise<void>) | undefined
   /** The skills of the user, whose description shows on the line of a skill that the agent used. */
   skills?: { name: string; description: string }[]
   /** Opens a skill that the agent used in Settings › MCP and skills. */
@@ -219,7 +238,19 @@ export function Conversation({
             case 'text':
               return (
                 <div key={block.key} data-said={block.key}>
-                  <Markdown text={block.text} onRun={onRun} onReply={onReply} links={links} />
+                  {block.card ? (
+                    <Report
+                      text={block.text}
+                      card={block.card.id}
+                      apart={block.card.apart}
+                      replyId={block.card.replyId ?? null}
+                      onRun={onRun}
+                      onReply={onReply}
+                      links={links}
+                    />
+                  ) : (
+                    <Markdown text={block.text} onRun={onRun} onReply={onReply} links={links} />
+                  )}
                 </div>
               )
             case 'activity': {
@@ -329,6 +360,27 @@ export function Conversation({
               return <MemberLine key={block.key} line={block.line} onArtifact={onArtifact} onQuestion={onQuestion} />
             case 'split':
               return <SplitCard key={block.key} members={block.members} onOpen={onOpenTask} />
+            case 'left':
+              // The agent's points give way to what the Decider leaves to the user, which it took from them.
+              if (block.superseded) return null
+              return (
+                <LeftCard
+                  key={block.id}
+                  id={block.id}
+                  left={block.left}
+                  text={block.text}
+                  open={block.open}
+                  answered={block.answered}
+                  source={block.source}
+                  again={block.again ?? false}
+                  carry={block.carry}
+                  replyId={block.replyId ?? null}
+                  dropped={block.dropped ?? false}
+                  onAnswers={onAnswers}
+                  onAnswerQuestion={onAnswerQuestion}
+                  onSignIn={onSignIn}
+                />
+              )
             case 'worked':
               return (
                 <div key={block.key} className={styles.ended} data-copy="skip">
@@ -542,15 +594,21 @@ const CHIP_PLACES: ChipPlaces = {
   },
 }
 
-/** What the agent said in a turn: the keys and Markdown of its text blocks. */
-type Said = { key: string; text: string }[]
+/**
+ * What the agent said in a turn: the keys and Markdown of its text blocks, with the card of an answer whose status
+ * leaves things to the user.
+ */
+type Said = { key: string; text: string; card: TextCard | null }[]
+
+/** The card of an answer that leaves things to the user, see `Report`. */
+type TextCard = NonNullable<Extract<Block, { type: 'text' }>['card']>
 
 /** What the agent said in each turn, by the key of the line that ends the turn: Done, or how it stopped. */
 function saidByEnd(blocks: Block[]): Map<string, Said> {
   const ends = new Map<string, Said>()
   let said: Said = []
   for (const block of blocks) {
-    if (block.type === 'text') said.push({ key: block.key, text: block.text })
+    if (block.type === 'text') said.push({ key: block.key, text: block.text, card: block.card ?? null })
     else if (block.type === 'user' && !block.added) said = []
     else if (block.type === 'worked' || (block.type === 'note' && /^(failed|stopped)$/.test(block.note.kind))) {
       ends.set(block.key, said)
@@ -582,9 +640,13 @@ function CopySaid({ said, root }: { said: Said | undefined; root: RefObject<HTML
       void navigator.clipboard.writeText(said.map(({ text }) => markdownOf(text)).join('\n\n')).then(done)
       return
     }
-    const blocks = said.flatMap(({ key }) => {
+    const blocks = said.flatMap(({ key, text, card }) => {
       const element = root.current?.querySelector(`[data-said="${CSS.escape(key)}"]`)
-      return element ? blocksOfElement(element) : []
+      const drawn = element ? blocksOfElement(element) : []
+      if (!card || !decidesApart(card.apart, card.replyId ?? null, keptOf(card.id))) return drawn
+      // What the user decides shows in the card under the answer, not in it, and is still what the agent said, like
+      // with ⌥: its points come after the answer, where the card is.
+      return [...drawn, ...statusBlocks(statusIn(text).filter(({ kind }) => kind === 'decide'))]
     })
     const { plain, html } = copiedOfBlocks(blocks, CHIP_PLACES)
     const item = new ClipboardItem({
@@ -819,6 +881,48 @@ function AnswersCard({ answers }: { answers: AnswerBlock[] }) {
       })}
     </section>
   )
+}
+
+/**
+ * An answer whose status leaves things to the user: its points show in the card under it while that card is open, the
+ * Decider took them on, or they were answered in it; else, like in older chats, they stay in the report, with Reply.
+ */
+function Report({
+  text,
+  card,
+  apart,
+  replyId,
+  onRun,
+  onReply,
+  links,
+}: {
+  text: string
+  card: string
+  apart: boolean
+  /** The message that closed its card, which is the card's own when its answers went. */
+  replyId: string | null
+  onRun?: ((command: string) => void) | undefined
+  onReply?: ((point: string) => void) | undefined
+  links: ChatLinks | null
+}) {
+  const kept = useKept(card)
+  return (
+    <Markdown
+      text={text}
+      onRun={onRun}
+      onReply={onReply}
+      links={links}
+      decideApart={decidesApart(apart, replyId, kept)}
+    />
+  )
+}
+
+/**
+ * Whether what the user decides in an answer shows apart from it, in its card: while the card shows it, and, like the
+ * card, once the answers went, also when the app did not hear back but their message came.
+ */
+function decidesApart(apart: boolean, replyId: string | null, kept: Kept | null): boolean {
+  return apart || kept?.sent === true || (replyId !== null && kept?.message === replyId)
 }
 
 /**
