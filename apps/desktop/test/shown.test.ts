@@ -4,8 +4,8 @@ import { renderToStaticMarkup } from 'react-dom/server'
 import { beforeEach, expect, test } from 'vitest'
 import type { Member } from '../src/renderer/shell/lead.ts'
 import { DecisionCard } from '../src/renderer/task/DecisionCard.tsx'
-import { familyLines } from '../src/renderer/task/family.ts'
-import { ShownFiles } from '../src/renderer/task/ShownFiles.tsx'
+import { familyLines, withFamily } from '../src/renderer/task/family.ts'
+import { keptLetters, pictureOf, ShownFiles } from '../src/renderer/task/ShownFiles.tsx'
 import { alsoShown, choicePictures, pickedPicture, type Shown, shownBefore } from '../src/renderer/task/shown.ts'
 
 // What agents showed comes where the user decides, as the owner chose on 2026-12-10 (1a 2a 3a 4a): in the main chat with
@@ -57,6 +57,7 @@ const tab = shown('tab.png', '3 ငွေ tab ထဲမှာ တန်း — �
 const flows = shown('flows.pdf', 'The flows')
 
 test('a question shows what its turn showed before it asked, in order, not of other turns or later', () => {
+  const asked = decision({ id: 'd' })
   const events = [
     event(1, 100, 't0', fileShown(shown('old.png', 'Before'))),
     event(2, 200, 't1', { type: 'turn.started', text: 'Draw the payment form three ways' }),
@@ -65,14 +66,14 @@ test('a question shows what its turn showed before it asked, in order, not of ot
     event(5, 500, 't1', fileShown(page)),
     event(6, 900, 't1', fileShown(flows)),
     event(7, 1_000, 't1', { type: 'decision.asked', decisionId: 'd', title: 'Which form?' }),
-    event(8, 1_100, 't1', fileShown(tab)),
+    // In the same millisecond as the question, but after it.
+    event(8, 1_000, 't1', fileShown(tab)),
   ]
-  expect(shownBefore(events, decision({})).map(({ file: one }) => one.name)).toEqual([
-    'sheet.png',
-    'page.png',
-    'flows.pdf',
-  ])
-  expect(shownBefore([], decision({}))).toEqual([])
+  const names = (shownFiles: Shown[]) => shownFiles.map(({ file: one }) => one.name)
+  expect(names(shownBefore(events, asked))).toEqual(['sheet.png', 'page.png', 'flows.pdf'])
+  // Before the event that asked it has come, by time.
+  expect(names(shownBefore(events.slice(0, 6), asked))).toEqual(['sheet.png', 'page.png', 'flows.pdf'])
+  expect(shownBefore([], asked)).toEqual([])
 })
 
 test('in the main chat, what a task showed in a turn is one line, with its workspace for Show in Finder', () => {
@@ -98,6 +99,49 @@ test('in the main chat, what a task showed in a turn is one line, with its works
   const [first] = lines
   expect(first).toMatchObject({ member: 6, title: 'Order form screens', workspaceId: 'w6' })
   expect(first?.kind === 'files' && first.files[0]).toEqual(sheet)
+})
+
+test('a line of a task keeps its key while other tasks add lines, so its open viewer stays open', () => {
+  const other: Member = {
+    number: 5,
+    task: { workspace: { id: 'w5', name: 'Product photos' }, chat: { id: 'c5', title: 'Product photos' } },
+  } as unknown as Member
+  const six = [
+    event(1, 100, 't1', { type: 'turn.started', text: 'Draw the payment form' }),
+    event(2, 200, 't1', fileShown(sheet)),
+  ]
+  const keysOf = (five: ChatEvent[]) => {
+    const lines = [...familyLines(other, five, new Map()), ...familyLines(member, six, new Map())]
+    return withFamily([], [], lines, []).flatMap((block) => (block.type === 'member' ? [block.key] : []))
+  }
+  const before = keysOf([event(1, 50, 'u1', { type: 'turn.started', text: 'Take the photos' })])
+  const after = keysOf([
+    event(1, 50, 'u1', { type: 'turn.started', text: 'Take the photos' }),
+    event(2, 300, 'u1', { type: 'text.delta', text: 'The photos are done.' }),
+    event(3, 310, 'u1', { type: 'turn.finished' }),
+  ])
+  expect(before).toEqual(['member:6:2'])
+  expect(after).toEqual(['member:6:2', 'member:5:3'])
+})
+
+test('a picture shown long after the others of its turn starts a line of its own at the end', () => {
+  const fixed = shown('fixed.png', 'After the fix')
+  const events = [
+    event(1, 100, 't1', { type: 'turn.started', text: 'Fix the form' }),
+    event(2, 200, 't1', fileShown(sheet)),
+    event(3, 20_000, 't1', { type: 'tool.started', id: 'x', kind: 'edit', title: 'Edit form.tsx' }),
+    // Within a minute of the one before: the same line.
+    event(4, 50_000, 't1', fileShown(page)),
+    // Ten minutes later, after the fix: a line of its own, at its own time.
+    event(5, 650_000, 't1', fileShown(fixed)),
+  ]
+  const lines = familyLines(member, events, new Map())
+  expect(
+    lines.map((line) => [line.at, line.kind === 'files' ? line.files.map(({ file: one }) => one.name) : []]),
+  ).toEqual([
+    [200, ['sheet.png', 'page.png']],
+    [650_000, ['fixed.png']],
+  ])
 })
 
 /** Choices of ask_user: a picture on the first two. */
@@ -194,4 +238,24 @@ test('pictures and files of a task show as a row and as cards, each opening the 
   expect(html).toContain('receipt.html')
   expect(html).toContain('other.zip')
   expect(renderToStaticMarkup(createElement(ShownFiles, { files: [] }))).toBe('')
+})
+
+test('pictures are kept up to a size, not a number, and the one used least recently goes first', async () => {
+  const reads: string[] = []
+  const read = async (id: string) => {
+    reads.push(id)
+    return { mediaType: 'image/png', data: 'x'.repeat(40) }
+  }
+  // 62 letters each with "data:image/png;base64,", so two fit in 150.
+  const [a, b, c] = ['a', 'b', 'c'].map((name) => `${name}-${crypto.randomUUID()}`) as [string, string, string]
+  await pictureOf(a, read, 150)
+  await pictureOf(b, read, 150)
+  expect(keptLetters()).toBe(124)
+  await pictureOf(a, read, 150) // used again: b is now the one used least recently
+  await pictureOf(c, read, 150)
+  expect(keptLetters()).toBe(124)
+  expect(reads).toEqual([a, b, c])
+  await pictureOf(a, read, 150)
+  await pictureOf(b, read, 150) // gone, so read again
+  expect(reads).toEqual([a, b, c, b])
 })

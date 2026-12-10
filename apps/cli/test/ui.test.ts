@@ -192,6 +192,25 @@ test('what waits in another task can be found and answered', async () => {
   await other.sees('You said: Friday')
 })
 
+test('a question with pictures says where the picture of each choice is', async () => {
+  const { open, folder } = await setup()
+  const sheet = join(folder, 'sheet.png')
+  writeFileSync(
+    sheet,
+    Buffer.from(
+      'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=',
+      'base64',
+    ),
+  )
+  const { sees, send } = await open({ columns: 200 })
+  const options = [{ label: '1 Sheet (Recommended)', picture: sheet }, { label: '2 Page' }]
+  await send(`tool ask_user ${JSON.stringify({ question: 'Which form?', options })}`)
+  await sees('❯ 1  1 Sheet (Recommended)')
+  await sees(`Picture: ${sheet}`)
+  await send('2')
+  await sees('The user answered: 2 Page')
+})
+
 test('what is written while the agent works goes to it without stopping it, or with the next message', async () => {
   const { open } = await setup({ delayMs: 80 })
   const { terminal, sees, send } = await open()

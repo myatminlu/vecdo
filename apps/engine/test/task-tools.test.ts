@@ -70,6 +70,12 @@ async function setup() {
 }
 
 const tool = (name: string, args: object = {}) => `tool ${name} ${JSON.stringify(args)}`
+
+/** A tiny PNG, like a screenshot of a design. */
+const PNG = Buffer.from(
+  'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=',
+  'base64',
+)
 const isType = (type: string) => (record: ChatEvent) => record.event.type === type
 
 test('an agent reads the projects, tasks and accounts without asking', async () => {
@@ -236,8 +242,10 @@ test('an agent shows a file it made in the chat, like a screenshot of the app it
 test('ask_user refuses what it cannot show, keeps nothing then, and the user may answer in their own words', async () => {
   const { task, dataDir } = await setup()
   const here = await task('Payment form')
-  writeFileSync(join(here.workspace.path, 'sheet.png'), 'a sheet')
+  writeFileSync(join(here.workspace.path, 'sheet.png'), PNG)
   writeFileSync(join(here.workspace.path, 'notes.pdf'), 'a pdf')
+  // Named like a picture, but none: what it is counts, not its name.
+  writeFileSync(join(here.workspace.path, 'fake.png'), 'not a picture')
   const kept = () => (existsSync(join(dataDir, 'attachments')) ? readdirSync(join(dataDir, 'attachments')).length : 0)
   const ask = (options: object[]) => tool('ask_user', { question: 'Which form?', options })
   expect(await here.say(ask([{ label: 'Sheet', picture: 'sheet.png' }]))).toContain('at least two options')
@@ -250,7 +258,15 @@ test('ask_user refuses what it cannot show, keeps nothing then, and the user may
         { label: 'Notes', picture: 'notes.pdf' },
       ]),
     ),
-  ).toContain('notes.pdf of "Notes" is no picture')
+  ).toContain('notes.pdf of "Notes" is no picture that Vecdo shows')
+  expect(
+    await here.say(
+      ask([
+        { label: 'Sheet', picture: 'sheet.png' },
+        { label: 'Fake', picture: 'fake.png' },
+      ]),
+    ),
+  ).toContain('fake.png of "Fake" is no picture that Vecdo shows')
   // The copy of the picture before it went with the refusal.
   expect(kept()).toBe(before)
   expect(await here.say(ask([{ label: 'Sheet', picture: 'gone.png' }, { label: 'Page' }]))).toContain('No file')
@@ -258,6 +274,20 @@ test('ask_user refuses what it cannot show, keeps nothing then, and the user may
   expect(await here.say(ask([{ label: 'Sheet', picture: 'sheet.png' }, { label: 'Page' }]), 'Neither, a dialog')).toBe(
     'The user answered: Neither, a dialog',
   )
+})
+
+test('a deleted task takes the pictures of its questions along, like the files it showed', async () => {
+  const { client, task, dataDir } = await setup()
+  const here = await task('Payment form')
+  writeFileSync(join(here.workspace.path, 'sheet.png'), PNG)
+  writeFileSync(join(here.workspace.path, 'shot.png'), 'a shot')
+  await here.say(tool('show_file', { path: 'shot.png' }))
+  const options = [{ label: 'Sheet', picture: 'sheet.png' }, { label: 'Page' }]
+  await here.say(tool('ask_user', { question: 'Which form?', options }), 'Sheet')
+  const kept = () => readdirSync(join(dataDir, 'attachments'))
+  expect(kept()).toHaveLength(2)
+  await client.request('workspace.delete', { id: here.workspace.id })
+  expect(kept()).toEqual([])
 })
 
 test('agents hand context over as artifacts, and a fresh chat goes on where this task is', async () => {

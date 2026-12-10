@@ -82,11 +82,10 @@ export class Decisions {
    * Waits until somebody answers. When the user wants it, a question that waits too long is answered with the option
    * the agent recommends, so that the work goes on.
    */
-  ask(turn: Turn, question: Question): Promise<string> {
+  ask(turn: Turn, question: Question, id: string = randomUUID()): Promise<string> {
     const options = question.options.map((option) =>
       RECOMMENDED.test(option.label) ? { ...option, recommended: true } : option,
     )
-    const id = randomUUID()
     const answered = this.#wait(turn, { category: 'question', ...question, options }, id)
     this.#decider?.consider(turn, this.#store.getDecision(id))
     const recommended = options.filter((option) => option.recommended).map(({ label }) => label)

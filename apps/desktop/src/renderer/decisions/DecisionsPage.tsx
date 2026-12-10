@@ -1,5 +1,5 @@
 import type { Allowed, Decision } from '@vecdo/protocol'
-import { useEffect, useState } from 'react'
+import { useCallback, useEffect, useState } from 'react'
 import iconRepository from '../assets/icon-repository.svg'
 import { Icon, projectIcon, Tile } from '../parts/parts.tsx'
 import type { EngineData, EngineState } from '../state/engine-state.ts'
@@ -28,7 +28,8 @@ export function DecisionsPage({
   onOpen: (workspaceId: string) => void
 }) {
   const { client } = state
-  const read = (id: string) => client.request('attachment.read', { id })
+  // The same while the page shows, so that a picture that could not be read is not read again with every change.
+  const read = useCallback((id: string) => client.request('attachment.read', { id }), [client])
   const [tab, setTab] = useState<'decided' | 'decider' | 'allowed'>('decided')
   const [decided, setDecided] = useState<Decision[] | null>(null)
   const [allowed, setAllowed] = useState<Allowed[] | null>(null)

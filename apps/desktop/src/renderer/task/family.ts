@@ -26,8 +26,11 @@ export type FamilyEvent =
   /** A turn that did not end well. */
   | { kind: 'ended'; how: 'failed' | 'stopped'; text: string }
 
-/** A line of a task in its main chat: when, which task by its number and title, and what. */
-export type FamilyLine = { at: number; member: number; title: string } & FamilyEvent
+/**
+ * A line of a task in its main chat: when, which task by its number and title, and what. `seq`: the event of the task's
+ * chat that it starts with, which keeps the line the same while other tasks add theirs.
+ */
+export type FamilyLine = { at: number; seq: number; member: number; title: string } & FamilyEvent
 
 /**
  * The lines of one task from its events. Its first message is the job the main chat gave it, which the card of the split
@@ -42,15 +45,18 @@ export function familyLines(member: Member, events: ChatEvent[], order: Readonly
   let words = ''
   /** The turn of the last line, when that line has files that the next file of the same turn joins. */
   let filesOf: string | null = null
-  for (const { at, event, turnId } of events) {
+  /** When the last of those files was shown. */
+  let filesAt = 0
+  for (const { at, seq, event, turnId } of events) {
     const before = lines.length
+    const here = { ...base, at, seq }
     switch (event.type) {
       case 'turn.started':
-        if (started++ > 0) lines.push({ ...base, at, kind: 'to', text: event.text })
+        if (started++ > 0) lines.push({ ...here, kind: 'to', text: event.text })
         words = ''
         break
       case 'message.added':
-        lines.push({ ...base, at, kind: 'to', text: event.text })
+        lines.push({ ...here, kind: 'to', text: event.text })
         break
       case 'text.delta':
         words += event.text
@@ -62,36 +68,39 @@ export function familyLines(member: Member, events: ChatEvent[], order: Readonly
         words = ''
         break
       case 'turn.finished':
-        if (words.trim()) lines.push({ ...base, at, kind: 'said', text: words.trim() })
+        if (words.trim()) lines.push({ ...here, kind: 'said', text: words.trim() })
         words = ''
         break
       case 'turn.failed':
-        lines.push({ ...base, at, kind: 'ended', how: 'failed', text: event.message })
+        lines.push({ ...here, kind: 'ended', how: 'failed', text: event.message })
         break
       case 'turn.stopped':
-        lines.push({ ...base, at, kind: 'ended', how: 'stopped', text: '' })
+        lines.push({ ...here, kind: 'ended', how: 'stopped', text: '' })
         break
       case 'decision.asked': {
         questions.set(event.decisionId, event.title)
         const place = order.get(event.decisionId)
-        if (place !== undefined) lines.push({ ...base, at, kind: 'asked', question: event.title, order: place })
+        if (place !== undefined) lines.push({ ...here, kind: 'asked', question: event.title, order: place })
         break
       }
       case 'decision.answered':
         lines.push({
-          ...{ ...base, at, kind: 'answered' },
+          ...{ ...here, kind: 'answered' },
           ...{ question: questions.get(event.decisionId) ?? '', answer: event.answer },
         })
         break
       case 'artifact':
-        lines.push({ ...base, at, kind: 'artifact', name: event.name, artifact: event.title, artifactKind: event.kind })
+        lines.push({ ...here, kind: 'artifact', name: event.name, artifact: event.title, artifactKind: event.kind })
         break
       case 'file.shown': {
         const shown = { file: event.file, title: event.title, from: event.from ?? null }
         const last = lines.at(-1)
-        if (last?.kind === 'files' && filesOf === turnId) last.files.push(shown)
-        else lines.push({ ...base, at, kind: 'files', files: [shown], workspaceId: member.task.workspace.id })
+        // Shown together: in the same turn, each within a minute of the one before. A later one, like the screenshot
+        // after a fix, is a new line at the end, where the user sees it.
+        if (last?.kind === 'files' && filesOf === turnId && at - filesAt <= ONE_SPLIT_MS) last.files.push(shown)
+        else lines.push({ ...here, kind: 'files', files: [shown], workspaceId: member.task.workspace.id })
         filesOf = turnId
+        filesAt = at
         continue
       }
     }
@@ -134,7 +143,10 @@ export function withFamily(
       at: split.at,
       block: { type: 'split', key: `split:${n}`, members: split.members },
     })),
-    ...lines.map((line, n) => ({ at: line.at, block: { type: 'member', key: `member:${line.member}:${n}`, line } })),
+    ...lines.map((line) => ({
+      at: line.at,
+      block: { type: 'member', key: `member:${line.member}:${line.seq}`, line },
+    })),
   ]
     .map((each) => each as { at: number; block: Block })
     .toSorted((a, b) => a.at - b.at)

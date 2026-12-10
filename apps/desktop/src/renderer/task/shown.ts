@@ -15,10 +15,18 @@ export interface Shown {
 /** A picture shows in a row of pictures; any other file, like a PDF or a page, as a card with its name. */
 export const isPicture = ({ file }: Pick<Shown, 'file'>) => kindOfFile(file.mediaType, file.name) === 'picture'
 
-/** What the turn of a question showed before it was asked, in order. */
-export function shownBefore(events: readonly ChatEvent[], decision: Pick<Decision, 'turnId' | 'createdAt'>): Shown[] {
-  return events.flatMap(({ turnId, at, event }) =>
-    event.type === 'file.shown' && turnId === decision.turnId && at <= decision.createdAt
+/**
+ * What the turn of a question showed before it was asked, in order: before the event that asked it, by its place in the
+ * chat, else, before that event is there, by time.
+ */
+export function shownBefore(
+  events: readonly ChatEvent[],
+  decision: Pick<Decision, 'id' | 'turnId' | 'createdAt'>,
+): Shown[] {
+  const asked = events.find(({ event }) => event.type === 'decision.asked' && event.decisionId === decision.id)?.seq
+  const before = (seq: number, at: number) => (asked === undefined ? at <= decision.createdAt : seq < asked)
+  return events.flatMap(({ turnId, at, seq, event }) =>
+    event.type === 'file.shown' && turnId === decision.turnId && before(seq, at)
       ? [{ file: event.file, title: event.title, from: event.from ?? null }]
       : [],
   )

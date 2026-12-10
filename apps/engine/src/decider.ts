@@ -124,14 +124,22 @@ export class Decider {
   #closed = false
   /** The day it last told the user about its limit, once a day is enough. */
   #toldLimit = ''
+  readonly #pictureAt: ((picture: { id: string; name: string }) => string) | null
 
-  /** `style`: how the user wants to be talked to, which its words follow, like in Burmese. */
+  /**
+   * `style`: how the user wants to be talked to, which its words follow, like in Burmese. `pictureAt`: where the kept
+   * copy of a picture of a choice is, which the Decider looks at.
+   */
   constructor(
     store: Store,
     adapters: Record<Family, AgentAdapter>,
-    { style = () => '' }: { style?: () => string } = {},
+    {
+      style = () => '',
+      pictureAt = null,
+    }: { style?: () => string; pictureAt?: ((picture: { id: string; name: string }) => string) | null } = {},
   ) {
     this.#store = store
+    this.#pictureAt = pictureAt
     this.#runAgent = (input, job) =>
       run(adapters[input.account.family], input, job, (used) =>
         store.recordUsage({
@@ -374,12 +382,18 @@ export class Decider {
   }
 
   /** The input of a run in a clean session that may only look. */
-  #input(turn: Turn, by: DeciderAgent, instructions: string, text: string): TurnInput {
+  #input(
+    turn: Turn,
+    by: DeciderAgent,
+    instructions: string,
+    text: string,
+    attachments: TurnInput['attachments'] = [],
+  ): TurnInput {
     const { workspaceId } = this.#store.getChat(turn.chatId)
     const cwd = this.#store.getWorkspace(workspaceId).path
     return {
       ...{ account: this.#store.getAccount(by.accountId), model: by.model, effort: null, key: null, session: null },
-      ...{ instructions, withoutConversation: '', attachments: [], text },
+      ...{ instructions, withoutConversation: '', attachments, text },
       ...{
         cwd,
         writable: [],
@@ -413,6 +427,7 @@ export class Decider {
   ): Promise<void> {
     const { depth, sure } = this.#store.getSettings().decider
     const before = withoutSecrets(workSoFar(this.#store.readTurn(turn.id)))
+    const pictureAt = this.#pictureAt
     const text = deciderRequest(
       decision,
       decision.multiple,
@@ -421,8 +436,17 @@ export class Decider {
       this.#lessons(turn.chatId),
       this.#style(),
       this.#mayMerge(),
+      pictureAt ?? undefined,
     )
-    const input = this.#input(turn, by, DECIDER_INSTRUCTIONS, text)
+    // The pictures of the choices, as the user sees them, so that the model sees them too.
+    const pictures = pictureAt
+      ? decision.options.flatMap(({ picture }) =>
+          picture
+            ? [{ name: picture.name, mediaType: picture.mediaType, size: picture.size, path: pictureAt(picture) }]
+            : [],
+        )
+      : []
+    const input = this.#input(turn, by, DECIDER_INSTRUCTIONS, text, pictures)
     const words = await this.#runAgent(input, job)
     const read = words === null ? null : readDecider(words)
     let now = this.#store.getDecision(decision.id)

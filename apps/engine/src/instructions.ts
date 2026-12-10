@@ -49,7 +49,7 @@ export const TASK_TOOLS = {
   show_file:
     'Shows the user a file that you made in the chat, where they can look at it, play it or open it: a screenshot of the app you tested, a short video of it, a PDF, audio or a document. Give its path, absolute or in the folder of this task, and what it is. Vecdo keeps a copy with the chat, at most 50 MB.',
   ask_user:
-    'Asks the user a question whose choices you show as pictures, like screenshots or mock-ups of screens or designs that you made as files: give each option its picture, which the user sees on its choice, also in the main chat of this task. Use it instead of your question tool when the options are pictures. Give 2 to 4 options and put "(Recommended)" after the label of the one you recommend. The user may also answer in their own words. It waits for the answer and gives it.',
+    'Asks the user a question whose choices you show as pictures, like screenshots or mock-ups of screens or designs that you made as files: give each option its picture, which the user sees on its choice, also in the main chat of this task. Use it instead of your question tool when the options are pictures. Give 2 to 4 options, at most 10, and put "(Recommended)" after the label of the one you recommend. The user may also answer in their own words. It waits for the answer and gives it.',
   list_artifacts:
     'Lists the artifacts of a project, the pages that its agents showed, newest first: their names, titles, which task showed them and when. Look here for context that other agents left, like a plan or a handoff. Without a project, the one of this task.',
   read_artifact:
@@ -859,7 +859,7 @@ export function deciderRequest(
   question: {
     title: string
     detail: string | null
-    options: { label: string; description: string | null; picture?: { name: string; from?: string } }[]
+    options: { label: string; description: string | null; picture?: { id: string; name: string } }[]
   },
   multiple: boolean,
   asked: string,
@@ -867,10 +867,12 @@ export function deciderRequest(
   lessons: string[] = [],
   style = '',
   merges = false,
+  /** Where the copy of a picture is that the user sees, which comes with the request too. */
+  pictureAt: (picture: { id: string; name: string }) => string = ({ name }) => name,
 ): string {
   const options = question.options.map(
     ({ label, description, picture }, n) =>
-      `${n + 1}. ${label}${description ? ` — ${description}` : ''}${picture ? ` (its picture: ${picture.from ?? picture.name})` : ''}`,
+      `${n + 1}. ${label}${description ? ` — ${description}` : ''}${picture ? ` (its picture: ${pictureAt(picture)})` : ''}`,
   )
   const pictures = question.options.some(({ picture }) => picture)
   return [
@@ -879,7 +881,7 @@ export function deciderRequest(
       ? `Its options${multiple ? ', of which several can be chosen' : ''}:\n${options.join('\n')}`
       : 'It gave no options.',
     pictures &&
-      'The user sees each option with its picture. Look at the pictures with your tools when what they show matters for the answer.',
+      'The user sees each option with its picture, which come with this request: the copies that the user sees, which the agent can no longer change. Look at them when what they show matters for the answer.',
     `What the user asked for in this turn:\n${asked}`,
     before && `What the agent did in this turn before it asked:\n${before}`,
     taught(lessons),

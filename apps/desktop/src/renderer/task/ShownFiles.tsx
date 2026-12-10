@@ -154,26 +154,49 @@ export function LazyPicture({
   )
 }
 
-/** The pictures read last, so that the same one is not read again for every place that shows it. */
-const pictures = new Map<string, { promise: Promise<string>; ready: string | null }>()
-const MOST_PICTURES = 120
+/**
+ * The pictures read last, so that the same one is not read again for every place that shows it: the most recently used
+ * first to stay, up to about 48 MB of pictures in all (64 million letters of base64), however many that are. The
+ * newest one stays even when it is larger than that.
+ */
+const pictures = new Map<string, { promise: Promise<string>; ready: string | null; letters: number }>()
+const MOST_LETTERS = 64 * 1024 * 1024
+let cachedLetters = 0
 
-function pictureOf(id: string, read: Read): Promise<string> {
+/** How much the pictures that are kept take, in letters of base64: for tests. */
+export const keptLetters = () => cachedLetters
+
+/** Reads a picture once, or gives the one that was read already. `most`: how much may be kept, for tests. */
+export function pictureOf(id: string, read: Read, most = MOST_LETTERS): Promise<string> {
   const known = pictures.get(id)
-  if (known) return known.promise
-  const entry: { promise: Promise<string>; ready: string | null } = {
+  if (known) {
+    // Used again: the last to go.
+    pictures.delete(id)
+    pictures.set(id, known)
+    return known.promise
+  }
+  const entry: { promise: Promise<string>; ready: string | null; letters: number } = {
     promise: read(id).then(({ mediaType, data }) => {
       entry.ready = `data:${mediaType};base64,${data}`
+      // Only while it is still kept: a picture that went in the meantime counts no more.
+      if (pictures.get(id) === entry) {
+        entry.letters = entry.ready.length
+        cachedLetters += entry.letters
+        for (const [oldest, kept] of pictures) {
+          if (cachedLetters <= most || oldest === id) break
+          pictures.delete(oldest)
+          cachedLetters -= kept.letters
+        }
+      }
       return entry.ready
     }),
     ready: null,
+    letters: 0,
   }
-  entry.promise.catch(() => pictures.delete(id))
+  entry.promise.catch(() => {
+    if (pictures.get(id) === entry) pictures.delete(id)
+  })
   pictures.set(id, entry)
-  for (const oldest of pictures.keys()) {
-    if (pictures.size <= MOST_PICTURES) break
-    pictures.delete(oldest)
-  }
   return entry.promise
 }
 

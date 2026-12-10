@@ -1209,8 +1209,12 @@ test.each(['claude', 'codex', 'antigravity'] as const)(
     const { account, client, say, workspace } = await setup()
     const one = await account(family, 'one')
     // Screenshots of designs that the agent made in its folder.
-    writeFileSync(join(workspace.path, 'sheet.png'), 'a sheet')
-    writeFileSync(join(workspace.path, 'page.png'), 'a page')
+    const png = Buffer.from(
+      'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=',
+      'base64',
+    )
+    writeFileSync(join(workspace.path, 'sheet.png'), png)
+    writeFileSync(join(workspace.path, 'page.png'), png)
     const question = {
       question: 'Which form should take the payments?',
       options: [
@@ -1231,7 +1235,7 @@ test.each(['claude', 'codex', 'antigravity'] as const)(
     expect(asked).toMatchObject({ category: 'question', title: question.question, multiple: false })
     const [sheet, page, tab] = asked.options
     expect(sheet).toMatchObject({ label: '1 Sheet (Recommended)', recommended: true, description: null })
-    expect(sheet?.picture).toMatchObject({ name: 'sheet.png', mediaType: 'image/png', size: 7 })
+    expect(sheet?.picture).toMatchObject({ name: 'sheet.png', mediaType: 'image/png', size: png.length })
     expect(sheet?.picture?.from).toBe(join(workspace.path, 'sheet.png'))
     expect(page).toMatchObject({ label: '2 Page', description: 'Two columns on a desktop' })
     expect(page?.picture?.name).toBe('page.png')
@@ -1239,7 +1243,7 @@ test.each(['claude', 'codex', 'antigravity'] as const)(
     // A copy that the chat keeps, also when the agent's file is gone.
     rmSync(join(workspace.path, 'page.png'))
     const kept = await client.request('attachment.read', { id: page?.picture?.id ?? '' })
-    expect(Buffer.from(kept.data, 'base64').toString()).toBe('a page')
+    expect(kept.data).toBe(png.toString('base64'))
     await client.request('decision.answer', { id: asked.id, answer: '2 Page' })
     expect((await said).text).toBe('The user answered: 2 Page')
   },

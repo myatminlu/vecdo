@@ -1,6 +1,6 @@
 import { spawn } from 'node:child_process'
 import { createHash, randomUUID } from 'node:crypto'
-import { existsSync } from 'node:fs'
+import { closeSync, existsSync, openSync, readSync } from 'node:fs'
 import { basename, dirname, isAbsolute, join, resolve } from 'node:path'
 import type { CallToolResult, Tool } from '@modelcontextprotocol/server'
 import {
@@ -859,10 +859,13 @@ export class TaskTools {
       if (!picture) return { label, description }
       try {
         const from = resolve(folder, picture)
-        const { path: _copy, ...file } = this.#attachments.keepFile(from)
+        const { path: copy, ...file } = this.#attachments.keepFile(from)
         kept.push(file.id)
-        if (!file.mediaType.startsWith('image/')) {
-          throw new Refused(`${file.name} of "${label}" is no picture. Show other files with show_file.`)
+        // By what the copy is, not by its name.
+        if (!isShownPicture(copy, file.mediaType)) {
+          throw new Refused(
+            `${file.name} of "${label}" is no picture that Vecdo shows: PNG, JPEG, GIF, WebP or SVG. Show other files with show_file.`,
+          )
         }
         return { label, description, picture: { ...file, from } }
       } catch (error) {
@@ -870,12 +873,16 @@ export class TaskTools {
         throw error
       }
     })
-    const answer = await this.#decisions.ask(caller.turn, {
-      title: question.slice(0, 500),
-      detail: null,
-      options,
-      multiple,
-    })
+    const id = randomUUID()
+    const answer = await this.#decisions.ask(
+      caller.turn,
+      { title: question.slice(0, 500), detail: null, options, multiple },
+      id,
+    )
+    // Who answered, so that the agent does not tell the user that they chose what Vecdo or the Decider chose.
+    const { byVecdo, byDecider } = this.#store.getDecision(id)
+    if (byVecdo) return `Nobody answered in time, so Vecdo went on with the option you recommended: ${answer}`
+    if (byDecider) return `The Decider answered for the user, who turned it on: ${answer}`
     return `The user answered: ${answer}`
   }
 
@@ -1013,4 +1020,31 @@ function runOutside(
     child.on('exit', (code) => setTimeout(() => finish(code), 300))
     child.on('close', (code) => finish(code))
   })
+}
+
+/** The pictures that the app shows on a choice, by the media type of their name. */
+const SHOWN_PICTURES = new Set(['image/png', 'image/jpeg', 'image/gif', 'image/webp', 'image/svg+xml'])
+
+/**
+ * Whether a kept file is a picture that the app shows: by its name, and by its first bytes, which a name cannot fake,
+ * like a text file named shot.png. A picture of another of these kinds than its name says is still one.
+ */
+export function isShownPicture(path: string, mediaType: string): boolean {
+  if (!SHOWN_PICTURES.has(mediaType)) return false
+  const head = Buffer.alloc(256)
+  const fd = openSync(path, 'r')
+  let length = 0
+  try {
+    length = readSync(fd, head, 0, head.length, 0)
+  } finally {
+    closeSync(fd)
+  }
+  const bytes = head.subarray(0, length)
+  const starts = (at: number, text: string) => bytes.subarray(at, at + text.length).toString('latin1') === text
+  const png = starts(0, '\x89PNG\r\n\x1a\n')
+  const jpeg = bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff
+  const gif = starts(0, 'GIF87a') || starts(0, 'GIF89a')
+  const webp = starts(0, 'RIFF') && starts(8, 'WEBP')
+  const svg = /^(\uFEFF)?\s*</.test(bytes.toString('utf8'))
+  return png || jpeg || gif || webp || (mediaType === 'image/svg+xml' && svg)
 }
