@@ -53,6 +53,7 @@ import {
   doingLine,
   elapsed,
   JUST_NOW_MS,
+  problemsIn,
   sentAt,
   skillLine,
   type ToolStep,
@@ -300,20 +301,7 @@ export function Conversation({
             case 'split':
               return <SplitCard key={block.key} members={block.members} onOpen={onOpenTask} />
             case 'worked':
-              return (
-                <div key={block.key} className={styles.ended}>
-                  <span className={styles.endedLead}>
-                    <span className={styles.endedIcon}>
-                      <Icon src={iconDone} size={12} />
-                    </span>
-                    <span className={styles.endedText}>
-                      <span className={styles.endedHow}>Done</span> · {workedFor(block.ms)}
-                      {block.review === 'fixed' && " · the review's problems are fixed"}
-                      {block.review === 'open' && <span className={styles.amber}> · the review found problems</span>}
-                    </span>
-                  </span>
-                </div>
-              )
+              return <EndOfTurn key={block.key} block={block} />
             case 'answer': {
               const run = decider ? runOfDecision(decider.runs, block.decisionId) : null
               if (run?.status === 'decided' && decider)
@@ -744,6 +732,43 @@ function Note({ account = null, children }: { account?: Account | null; children
 }
 
 /**
+ * The line at the end of a finished turn: how long it worked, and what became of the problems that a review found, as
+ * the owner decided on 2026-12-10 (A): fixed, which a review of the fixes found, or how many are left to the user, which
+ * a click shows.
+ */
+function EndOfTurn({ block }: { block: Extract<Block, { type: 'worked' }> }) {
+  const [open, setOpen] = useState(false)
+  const left = block.review === 'open' ? problemsIn(block.left ?? '') : 0
+  return (
+    <div className={styles.workedBlock}>
+      <div className={styles.ended}>
+        <span className={styles.endedLead}>
+          <span className={styles.endedIcon}>
+            <Icon src={iconDone} size={12} />
+          </span>
+          <span className={styles.endedText}>
+            <span className={styles.endedHow}>Done</span> · {workedFor(block.ms)}
+            {block.review === 'fixed' && <span className={styles.fixed}> · review problems fixed</span>}
+            {block.review === 'open' && (
+              <>
+                {' · '}
+                <button type="button" className={styles.left} aria-expanded={open} onClick={() => setOpen(!open)}>
+                  {left} left
+                  <span className={open ? styles.chevronOpen : styles.chevron}>
+                    <Icon src={iconChevronRight} size={12} />
+                  </span>
+                </button>
+              </>
+            )}
+          </span>
+        </span>
+      </div>
+      {open && block.left && <pre className={styles.leftList}>{block.left}</pre>}
+    </div>
+  )
+}
+
+/**
  * How a turn ended when it did not finish by itself: stopped by the user, cut off, or stopped by a problem, with how long
  * it worked, and Continue when it can go on.
  */
@@ -923,9 +948,21 @@ function Steps({
           <div className={styles.checkRow}>
             <span className={markOf(block.review.ok)} />
             <span className={styles.stepVerb}>Review</span>
-            <span className={styles.stepText}>{`${nameOf(block.review.accountId).name}, in a clean session`}</span>
+            <span className={styles.stepText}>
+              {block.review.fixes
+                ? `${nameOf(block.review.accountId).name} checks the fixes`
+                : `${nameOf(block.review.accountId).name}, in a clean session`}
+            </span>
             <span className={block.review.ok === false ? styles.statusFailed : styles.status}>
-              {block.review.ok === null ? 'running' : block.review.ok ? 'no problems' : 'problems'}
+              {block.review.ok === null
+                ? 'running'
+                : block.review.ok
+                  ? block.review.fixes
+                    ? 'fixed'
+                    : 'no problems'
+                  : block.review.fixes
+                    ? 'problems left'
+                    : 'problems'}
             </span>
           </div>
           {block.review.ok === false && block.review.findings && (

@@ -16,6 +16,8 @@ import { addAccount, collect, connect, memorySecrets, temporaryFolder, temporary
 
 const GH = join(import.meta.dirname, 'fakes', 'gh.mjs')
 const MERGE_ASK = 'PR #12 is open, and the checks pass.\n1. Merge PR #12 into main?'
+/** What a reviewer found in the login. */
+const CHANGED = 'VERDICT: CHANGES\n- login.ts:1 lets everyone in'
 const BILLING =
   'The job was not started because recent account payments have failed or your spending limit needs to be increased.'
 
@@ -49,12 +51,15 @@ async function setup({
   merge = true,
   review = 'VERDICT: OK',
   waitMs = 3_000,
+  committed = true,
 }: {
   plan?: Partial<Plan>
   ci?: { name: string; command: string; container: boolean; image?: string | null }[] | null
   merge?: boolean
   review?: string
   waitMs?: number
+  /** The work of the task is committed before its first turn. Else the worker does it in its turns, with `work`. */
+  committed?: boolean
 } = {}) {
   const told: TurnInput[] = []
   const answers = {
@@ -65,6 +70,10 @@ async function setup({
     say: (turn: number) => (turn === 0 ? MERGE_ASK : 'Done.'),
     /** A question the worker asks in its first turn, instead of asking at the end. */
     ask: null as Parameters<TurnInput['ask']>[0] | null,
+    /** The answers of the reviews, one after the other; then `review`. */
+    reviews: [] as string[],
+    /** What the worker does in its folder in each of its turns, by number. */
+    work: null as ((cwd: string, turn: number) => void) | null,
   }
   let turns = 0
   const adapter: AgentAdapter = {
@@ -76,9 +85,11 @@ async function setup({
         if (input.instructions === DECIDER_NEXT_INSTRUCTIONS) yield { type: 'text.delta', text: block(answers.next) }
         else if (input.instructions === DECIDER_INSTRUCTIONS)
           yield { type: 'text.delta', text: block(answers.question) }
-        else if (input.instructions === REVIEW_INSTRUCTIONS) yield { type: 'text.delta', text: answers.review }
+        else if (input.instructions === REVIEW_INSTRUCTIONS)
+          yield { type: 'text.delta', text: answers.reviews.shift() ?? answers.review }
         else {
           const turn = turns++
+          answers.work?.(input.cwd, turn)
           if (turn === 0 && answers.ask) {
             const answer = await input.ask(answers.ask)
             yield { type: 'text.delta', text: `Going on with: ${answer}` }
@@ -118,9 +129,11 @@ async function setup({
   })
   const chat = await client.request('chat.create', { id: randomUUID(), workspaceId: workspace.id, title: 'Login API' })
   // The work of the task, committed: its pull request has exactly this commit.
-  writeFileSync(join(workspace.path, 'login.ts'), 'export const login = () => true\n')
-  git(workspace.path, 'add', '-A')
-  git(workspace.path, 'commit', '--quiet', '-m', 'Login')
+  if (committed) {
+    writeFileSync(join(workspace.path, 'login.ts'), 'export const login = () => true\n')
+    git(workspace.path, 'add', '-A')
+    git(workspace.path, 'commit', '--quiet', '-m', 'Login')
+  }
   const sha = git(workspace.path, 'rev-parse', 'HEAD')
   const plan: Plan = {
     login: 'me',
@@ -228,6 +241,33 @@ test('when everything is green, the engine merges exactly the verified commit wi
   // A merge needs the whole certainty that the user asked for.
   expect((await runs())[0]?.items?.[0]).toMatchObject({ topic: 'merge', leftToUser: null })
 })
+
+// As the owner decided on 2026-12-10 (A): what the reviews of a turn covered counts for a merge only when a review of the
+// fixes found all that the first review found fixed. Else the merge reviews the whole pull request again.
+for (const [name, reviews, again] of [
+  ['the problems of the review were fixed', [CHANGED, 'VERDICT: OK'], false],
+  ['problems were left after the fixes', [CHANGED, CHANGED, CHANGED], true],
+] as const) {
+  test(`a merge reviews the whole pull request again only when ${name}`, async () => {
+    const { answers, changePlan, say, thought, events } = await setup({ committed: false })
+    answers.reviews.push(...reviews)
+    answers.say = () => MERGE_ASK
+    // The worker writes the login, then fixes it, and commits each time, which the pull request has.
+    answers.work = (cwd, turn) => {
+      writeFileSync(join(cwd, 'login.ts'), `export const login = () => ${turn === 0 ? 'true' : `check(${turn})`}\n`)
+      git(cwd, 'add', '-A')
+      git(cwd, 'commit', '--quiet', '-m', `Login ${turn}`)
+      changePlan({ pr: { headRefOid: git(cwd, 'rev-parse', 'HEAD') } })
+    }
+    await say('Build the login API')
+    const run = await thought()
+    expect(run.merge?.state).toBe('merged')
+    expect(stepOf(run.merge, 'review')).toEqual({ kind: 'review', state: 'ok', text: 'found nothing' })
+    const started = events.filter(({ event }) => event.type === 'review.started')
+    // The turn: the first review and one or two of the fixes. The merge: none, or one of the whole.
+    expect(started).toHaveLength(reviews.length + (again ? 1 : 0))
+  })
+}
 
 test('without the switch the Decider is not told it may merge, and the engine merges nothing', async () => {
   const { say, thought, merges, told, events } = await setup({ merge: false })

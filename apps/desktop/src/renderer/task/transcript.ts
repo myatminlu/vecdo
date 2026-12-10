@@ -37,6 +37,8 @@ export interface ReviewStep {
   accountId: string
   ok: boolean | null
   findings: string
+  /** A review of only what the agent changed for the problems that the review before found. */
+  fixes?: boolean
 }
 
 /** A message that the user wrote while the agent worked. `unread`: the turn ended before the agent took it in. */
@@ -84,9 +86,9 @@ export type Block =
   /**
    * How long a turn worked, without the time it waited for the user, after it finished. `review`: what became of what a
    * review of the turn found, `fixed` when a later review found nothing more, `open` when the last review still found
-   * problems.
+   * problems, which are `left` to the user.
    */
-  | { type: 'worked'; key: string; ms: number; review?: 'fixed' | 'open' }
+  | { type: 'worked'; key: string; ms: number; review?: 'fixed' | 'open'; left?: string }
   /** A page that the agent showed, which opens beside the chat. */
   | { type: 'artifact'; key: string; name: string; title: string; kind: ArtifactKind }
   /**
@@ -147,6 +149,8 @@ export function transcript(events: ChatEvent[]): Block[] {
   const work = new WorkClock()
   /** Whether each review of the running turn found nothing. */
   let reviews: boolean[] = []
+  /** What the last review of the running turn found. */
+  let found = ''
   const worked = () => {
     const ms = work.worked?.ms
     return ms === undefined ? {} : { ms }
@@ -168,6 +172,7 @@ export function transcript(events: ChatEvent[]): Block[] {
     switch (event.type) {
       case 'turn.started':
         reviews = []
+        found = ''
         skills = new Map()
         blocks.push({
           ...{ type: 'user', key, text: event.text, about: event.about ?? null, at },
@@ -195,7 +200,8 @@ export function transcript(events: ChatEvent[]): Block[] {
         const review =
           reviews.length === 0 ? null : reviews.at(-1) ? (reviews.includes(false) ? 'fixed' : null) : 'open'
         const ms = work.worked?.ms
-        if (ms !== undefined) blocks.push({ type: 'worked', key, ms, ...(review ? { review } : {}) })
+        const left = review === 'open' ? { left: found } : {}
+        if (ms !== undefined) blocks.push({ type: 'worked', key, ms, ...(review ? { review } : {}), ...left })
         break
       }
       case 'text.delta': {
@@ -240,12 +246,19 @@ export function transcript(events: ChatEvent[]): Block[] {
         break
       }
       case 'review.started':
-        activity(key).review = { accountId: event.accountId, ok: null, findings: '' }
+        activity(key).review = {
+          ...{ accountId: event.accountId, ok: null, findings: '' },
+          ...(event.fixes ? { fixes: true } : {}),
+        }
         break
       case 'review.finished': {
         reviews.push(event.ok)
+        found = event.findings
         const block = activity(key)
-        block.review = { accountId: block.review?.accountId ?? '', ok: event.ok, findings: event.findings }
+        block.review = {
+          ...{ accountId: block.review?.accountId ?? '', ok: event.ok, findings: event.findings },
+          ...(block.review?.fixes ? { fixes: true } : {}),
+        }
         break
       }
       case 'decision.asked':
@@ -396,7 +409,16 @@ export function activityLine(
           : `${names} ${checks.length === 1 ? 'passes' : 'pass'}`,
     )
   }
-  if (review) {
+  if (review?.fixes) {
+    const who = name(review.accountId)
+    sentences.push(
+      review.ok === null
+        ? `${who} checks the fixes`
+        : review.ok
+          ? `${who} checked the fixes, all fixed`
+          : `${who} checked the fixes and found ${plural(problemsIn(review.findings), 'problem')} left`,
+    )
+  } else if (review) {
     const who = name(review.accountId)
     sentences.push(
       review.ok === null

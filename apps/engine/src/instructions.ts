@@ -774,13 +774,59 @@ Look at it in the whole repository, not only at these lines. ${FIND_PROBLEMS}${w
 ${REVIEW_ANSWER}`
 }
 
-/** For the agent that did the work, when the review found problems. */
-export const reviewFound = (findings: string) =>
-  `A reviewer in a clean session has looked at your change and found these problems:
+/** For the agent that did the work, when the review found problems, or a review of its fixes found some still there. */
+export const reviewFound = (findings: string, again = false) =>
+  `${again ? 'A reviewer in a clean session has looked at your fixes, and these problems are still there or new' : 'A reviewer in a clean session has looked at your change and found these problems'}:
 
 ${findings}
 
 Fix the real ones. When you think one is not a problem, say why in your answer. Run the checks again before you end.`
+
+/**
+ * The request for a review of only what an agent changed for the problems that a review found, as the owner decided on
+ * 2026-12-10 (A): whether they are fixed now, and whether the fix brought a new problem. Small, so that it uses little
+ * of the limit. `answer` is what the agent said about them, like why one is not a problem.
+ */
+export function fixesReviewRequest(
+  findings: string,
+  changes: ReviewedChange[],
+  answer: string,
+  checking: string[] = [],
+) {
+  const diff = ({ patch }: ReviewedChange) => `\`\`\`diff\n${patch}\n\`\`\``
+  const shown =
+    changes.length === 0
+      ? 'It changed no files for them.'
+      : `This is what it changed for them.${changes
+          .map((change) => {
+            const whole = change.isCut
+              ? ` It is cut here, the whole: git${change.repository === null ? '' : ` -C ${change.path}`} diff ${change.from} ${change.to}`
+              : ''
+            return `\n\n${change.repository === null ? '' : `## ${change.name}, in ${change.path}\n`}${diff(change)}${whole}`
+          })
+          .join('')}`
+  const said = answer.trim() ? `\n\nWhat the agent said about them:\n${answer.trim()}` : ''
+  return `A reviewer found these problems in a change that another agent made in this git worktree:
+
+${findings}
+
+The agent has worked on them. ${shown}${said}
+
+Check only two things: whether each of these problems is fixed in the code now, and whether what the agent changed for them brought a new real problem. A problem that the agent showed is none counts as done. Do not review the rest of the change again.${weakerChecks(checking)}
+
+Answer in exactly this form. The first line is "VERDICT: OK" when every problem is done and nothing new is wrong, else "VERDICT: CHANGES". After CHANGES, one problem per line that is still there or new, each starting with "- ", the most important first, each with its file and line.`
+}
+
+/**
+ * For the agent that did the work, when a review of its second fix still finds problems: they are left to the user, in
+ * the status at the end of its answer, sorted by the model itself, as the owner decided on 2026-12-10 (A).
+ */
+export const reviewLeft = (findings: string) =>
+  `A reviewer in a clean session has looked at your fixes once more, and these problems are still there:
+
+${findings}
+
+Do not change anything any more: they are left to the user now. Answer briefly, and end with your status, where each of them is under what is left, with what it needs, or under what the user decides when it needs their call. In the user's language.`
 
 /** The verdict and the problems in the answer of a reviewer. Without a verdict, problems are what it lists. */
 export function readReview(answer: string): { ok: boolean; findings: string } {

@@ -52,6 +52,7 @@ import {
   computerPlace,
   continuedHere,
   cutOff,
+  fixesReviewRequest,
   goOn,
   instructions,
   mentionsIn,
@@ -63,6 +64,7 @@ import {
   readReview,
   readTitle,
   reviewFound,
+  reviewLeft,
   reviewRequest,
   rulesChanged,
   secretsNotice,
@@ -172,8 +174,21 @@ const DOCUMENTATION = /(^|\/)(docs?\/.*|[^/]+\.(md|mdx|markdown|rst|adoc)|(LICEN
 /** How much of the diff a reviewer is shown. It can run git diff for the rest. */
 const REVIEW_PATCH = 60_000
 const REVIEW_MS = 20 * 60_000
+/** A review of fixes looks at little, so it gets less time, and uses little of the limit. */
+const FIXES_REVIEW_MS = 10 * 60_000
+/** How often the agent fixes what a review found before what is left goes to the user, as the owner decided (A). */
+const REVIEW_FIXES = 2
 /** How long a command of the CI of a project on this computer may run, like one in a slow container. */
 const LOCAL_CI_MS = 60 * 60_000
+/** What the agent said in a turn after its first `from` events, for the reviewer of its fixes: its end, at most 4,000 letters. */
+function answerSince(events: readonly TurnEvent[], from: number): string {
+  const text = events
+    .slice(from)
+    .flatMap((event) => (event.type === 'text.delta' ? [event.text] : []))
+    .join('')
+  return text.length > 4000 ? `…${text.slice(-4000)}` : text
+}
+
 /** What a reviewer hears when it would change something: it may only look. */
 const REVIEWER_LOOKS = { allowed: false, message: 'A reviewer may only look.' } as const
 const NO_QUESTIONS = 'Do not ask. Decide yourself and say in your answer what you assumed.'
@@ -953,62 +968,178 @@ export class Runner {
       this.#notice(turn, 'No review, because only documentation was changed.')
       return finished
     }
-    // At a limit, another account of the same agent may have taken over.
-    const worker = this.#store.getAccount(this.#store.findTurn(turn.id)?.accountId ?? input.account.id)
-    const account = reviewer ? this.#store.getAccount(reviewer.accountId) : worker
+    const account = reviewer ? this.#store.getAccount(reviewer.accountId) : this.#worker(turn, input)
     const model = reviewer?.model ?? input.model
-    this.#store.append(turn, { type: 'review.started', accountId: account.id, model })
-    const shown: ReviewedChange[] = []
-    const checking: string[] = []
-    for (const { folder, from, to, files, merged } of changes) {
-      const length = Math.floor(REVIEW_PATCH / changes.length)
-      const change = await this.#workspaces.patchBetween(workspaceId, from, to, length, folder.repository)
-      shown.push({ ...folder, ...change, from, to, merged })
-      const found = await this.#checkingFiles(workspaceId, from, to, files, folder.repository)
-      checking.push(...found.map((file) => fileIn(folder, file)))
+    const request = async () => {
+      const shown: ReviewedChange[] = []
+      const checking: string[] = []
+      for (const { folder, from, to, files, merged } of changes) {
+        const length = Math.floor(REVIEW_PATCH / changes.length)
+        const change = await this.#workspaces.patchBetween(workspaceId, from, to, length, folder.repository)
+        shown.push({ ...folder, ...change, from, to, merged })
+        const found = await this.#checkingFiles(workspaceId, from, to, files, folder.repository)
+        checking.push(...found.map((file) => fileIn(folder, file)))
+      }
+      return reviewRequest(this.#asked(turn), shown, checking)
     }
+    const first = await this.#reviewOnce(turn, running, input, place, { account, model, fixes: false, request })
+    if (running.stoppedBy) return running.stoppedBy
+    if (first === null) return finished
+    // What the reviews covered of the task's own folder, for a merge of the Decider.
+    const own = changes.find(({ folder }) => folder.repository === null)
+    const green = own ? this.#greenOf(workspaceId) : null
+    if (first.ok) {
+      if (green && own) green.reviewed = { from: own.from, to: own.to }
+      return finished
+    }
+    if (green) delete green.reviewed
+    // As the owner decided on 2026-12-10 (A): the agent fixes what the review found, at most twice, and each time a
+    // reviewer looks at only what the fix changed, with what it was to fix. What is still there is left to the user.
+    let left = first.findings
+    const gated = place.folders.some(({ checks }) => checks.length > 0)
+    for (let round = 1; round <= REVIEW_FIXES; round++) {
+      this.#notice(
+        turn,
+        round === 1
+          ? 'The agent works on what the review found.'
+          : 'The agent works once more on what the review of its fixes found.',
+      )
+      const before = await this.#treesOf(workspaceId, place.folders)
+      const said = this.#store.readTurn(turn.id).length
+      const fixer = this.#worker(turn, input)
+      const session = this.#store.findSession(turn.chatId, fixer.family) ?? null
+      const fix = { account: fixer, session, text: reviewFound(left, round > 1), attachments: [] }
+      let end = await this.#agents(turn, running, { ...input, ...fix })
+      // Stopped while it fixed, also when the agent still ended its answer: nothing more is checked or reviewed.
+      if (running.stoppedBy) return running.stoppedBy
+      if (typeof end === 'string' || end.type !== 'turn.finished') return end
+      if (gated) {
+        end = await this.#gate(turn, running, input, place)
+        if (running.stoppedBy) return running.stoppedBy
+        if (typeof end === 'string' || end.type !== 'turn.finished') return end
+      }
+      const answer = answerSince(this.#store.readTurn(turn.id), said)
+      const findings = left
+      const request = async () => {
+        const fixed = await this.#fixedChanges(workspaceId, place.folders, before)
+        return fixesReviewRequest(findings, fixed.shown, answer, fixed.checking)
+      }
+      const review = await this.#reviewOnce(turn, running, input, place, {
+        ...{ account, model, fixes: true, request },
+        ms: FIXES_REVIEW_MS,
+      })
+      if (running.stoppedBy) return running.stoppedBy
+      if (review === null) return finished
+      if (review.ok) {
+        // The first review, and all that the agent changed since, which this one has looked at and found fixed.
+        const to = own && (await this.#workspaces.tree(workspaceId, null).catch(() => null))
+        if (green && own && to) green.reviewed = { from: own.from, to }
+        return finished
+      }
+      left = review.findings
+    }
+    // Still there after two fixes: the agent puts them in its report for the user, and changes nothing more.
+    const teller = this.#worker(turn, input)
+    const session = this.#store.findSession(turn.chatId, teller.family) ?? null
+    const tell = { account: teller, session, text: reviewLeft(left), attachments: [], readOnly: true, writable: [] }
+    return this.#agents(turn, running, { ...input, ...tell })
+  }
+
+  /** The account that works on the turn now: at a limit, another one of the same agent may have taken over. */
+  #worker(turn: Turn, input: TurnInput): Account {
+    return this.#store.getAccount(this.#store.findTurn(turn.id)?.accountId ?? input.account.id)
+  }
+
+  /**
+   * One review in a clean session that may only look, with `request`: of the change of the turn, or of only what the
+   * agent changed for what a review found (`fixes`). The chat shows that it started before its request is made. `null`
+   * when it was stopped or could not run.
+   */
+  async #reviewOnce(
+    turn: Turn,
+    running: Running,
+    input: TurnInput,
+    place: Place,
+    {
+      account,
+      model,
+      fixes,
+      request,
+      ms = REVIEW_MS,
+    }: { account: Account; model: string; fixes: boolean; request: () => Promise<string>; ms?: number },
+  ): Promise<{ ok: boolean; findings: string } | null> {
+    const { workspaceId } = place
+    this.#store.append(turn, { type: 'review.started', accountId: account.id, model, ...(fixes ? { fixes } : {}) })
+    const text = await request()
     const before = new Map<string | null, Set<string>>()
     for (const { repository } of place.folders) {
       before.set(repository, new Set(await this.#workspaces.untracked(workspaceId, repository).catch(() => [])))
     }
     // It may run the tests and builds, which write what git ignores. The code stays closed.
     const writable = await this.#workspaces.scratch(workspaceId).catch(() => [])
-    const result = await this.#review(turn, running, {
-      ...input,
-      // A reviewer only looks, also in a project with Full access: the guard keeps the code closed.
-      ...{ account, model, effort: null, session: null, writable, readOnly: true, unguarded: false },
-      ...{ instructions: REVIEW_INSTRUCTIONS, withoutConversation: '' },
-      text: reviewRequest(this.#asked(turn), shown, checking),
-      attachments: [],
-      // A clean session: none of the task's tools, servers or permissions, so that nothing it runs is allowed by what the
-      // user allowed the task, and nobody is asked for it.
-      ...{ hub: null, direct: [] },
-      ask: async () => NO_QUESTIONS,
-      useTool: async () => REVIEWER_LOOKS,
-      permit: onlyLooking(input.cwd, REVIEWER_LOOKS.message),
-    })
+    const result = await this.#review(
+      turn,
+      running,
+      {
+        ...input,
+        // A reviewer only looks, also in a project with Full access: the guard keeps the code closed.
+        ...{ account, model, effort: null, session: null, writable, readOnly: true, unguarded: false },
+        ...{ instructions: REVIEW_INSTRUCTIONS, withoutConversation: '' },
+        text,
+        attachments: [],
+        // A clean session: none of the task's tools, servers or permissions, so that nothing it runs is allowed by what
+        // the user allowed the task, and nobody is asked for it.
+        ...{ hub: null, direct: [] },
+        ask: async () => NO_QUESTIONS,
+        useTool: async () => REVIEWER_LOOKS,
+        permit: onlyLooking(input.cwd, REVIEWER_LOOKS.message),
+      },
+      ms,
+    )
     await this.#removeNew(turn, workspaceId, place.folders, before)
-    if (running.stoppedBy) return running.stoppedBy
+    if (running.stoppedBy) return null
     if (result.failed !== null) {
-      this.#notice(turn, `The review was skipped: ${result.failed}`)
-      return finished
+      this.#notice(turn, `The review${fixes ? ' of the fixes' : ''} was skipped: ${result.failed}`)
+      return null
     }
     const { ok, findings } = readReview(result.text)
     this.#store.append(turn, { type: 'review.finished', ok, findings })
-    // What the review covered of the task's own folder, for a merge of the Decider.
-    const own = changes.find(({ folder }) => folder.repository === null)
-    if (own) {
-      const green = this.#greenOf(workspaceId)
-      if (ok) green.reviewed = { from: own.from, to: own.to }
-      else delete green.reviewed
+    return { ok, findings }
+  }
+
+  /** The trees of the folders of a task now, before the agent fixes what a review found. */
+  async #treesOf(workspaceId: string, folders: TaskFolder[]): Promise<Map<string | null, string>> {
+    const trees = new Map<string | null, string>()
+    for (const { repository } of folders) {
+      const tree = await this.#workspaces.tree(workspaceId, repository).catch(() => null)
+      if (tree) trees.set(repository, tree)
     }
-    if (ok) return finished
-    this.#notice(turn, 'The agent works on what the review found.')
-    const session = this.#store.findSession(turn.chatId, worker.family) ?? null
-    const fix = { account: worker, session, text: reviewFound(findings), attachments: [] }
-    const end = await this.#agents(turn, running, { ...input, ...fix })
-    if (typeof end === 'string' || end.type !== 'turn.finished') return end
-    return place.folders.some(({ checks }) => checks.length > 0) ? this.#gate(turn, running, input, place) : finished
+    return trees
+  }
+
+  /** What the agent changed in each folder since `before`, for a review of its fixes. */
+  async #fixedChanges(
+    workspaceId: string,
+    folders: TaskFolder[],
+    before: Map<string | null, string>,
+  ): Promise<{ shown: ReviewedChange[]; checking: string[] }> {
+    const changed: { folder: TaskFolder; from: string; to: string }[] = []
+    for (const folder of folders) {
+      const from = before.get(folder.repository)
+      const to = from && (await this.#workspaces.tree(workspaceId, folder.repository).catch(() => null))
+      if (from && to && to !== from) changed.push({ folder, from, to })
+    }
+    const shown: ReviewedChange[] = []
+    const checking: string[] = []
+    for (const { folder, from, to } of changed) {
+      const length = Math.floor(REVIEW_PATCH / changed.length)
+      const change = await this.#workspaces.patchBetween(workspaceId, from, to, length, folder.repository)
+      shown.push({ ...folder, ...change, from, to })
+      const files = await this.#workspaces.changedBetween(workspaceId, from, to, folder.repository).catch(() => [])
+      const found = await this.#checkingFiles(workspaceId, from, to, files, folder.repository)
+      checking.push(...found.map((file) => fileIn(folder, file)))
+    }
+    return { shown, checking }
   }
 
   /**
@@ -1306,14 +1437,19 @@ export class Runner {
   }
 
   /** Runs a reviewer until it has answered. Its events are not part of the chat, only its answer is. */
-  async #review(turn: Turn, running: Running, input: TurnInput): Promise<{ text: string; failed: string | null }> {
+  async #review(
+    turn: Turn,
+    running: Running,
+    input: TurnInput,
+    ms = REVIEW_MS,
+  ): Promise<{ text: string; failed: string | null }> {
     const { id, kind, budget, spent } = input.account
     const over = this.#overBudget(id)
     if (over) return { text: '', failed: over.message }
     const key = kind === 'key' ? { command: this.#secrets.command(id), left: (budget ?? 0) - spent } : null
     let text = ''
     let failed: string | null = 'The reviewer ended without a result'
-    const timer = setTimeout(() => running.run?.stop(), REVIEW_MS)
+    const timer = setTimeout(() => running.run?.stop(), ms)
     try {
       running.run = this.#adapters[input.account.family].run({ ...input, key })
       for await (const event of running.run.events) {

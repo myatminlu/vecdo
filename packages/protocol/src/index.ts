@@ -297,7 +297,16 @@ export const TurnEvent = z.discriminatedUnion('type', [
   z.object({ type: z.literal('decision.asked'), decisionId: Id, title: z.string() }),
   z.object({ type: z.literal('decision.answered'), decisionId: Id, answer: z.string() }),
   // An agent in a clean session reviews what the turn has changed.
-  z.object({ type: z.literal('review.started'), accountId: Id, model: z.string() }),
+  z.object({
+    type: z.literal('review.started'),
+    accountId: Id,
+    model: z.string(),
+    /**
+     * A review of only what the agent changed for the problems that the review before found: whether they are fixed,
+     * and whether the fix brought a new one. Older engines do not say it.
+     */
+    fixes: z.boolean().optional(),
+  }),
   z.object({
     type: z.literal('review.finished'),
     ok: z.boolean(),

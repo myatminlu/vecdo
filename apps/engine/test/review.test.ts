@@ -57,6 +57,10 @@ function agent(plan: (input: TurnInput) => Plan) {
 }
 
 const isFix = (input: TurnInput) => input.text.startsWith('A reviewer in a clean session')
+/** A review of only what the agent changed for the problems that a review found. */
+const isFixesReview = (input: TurnInput) => input.text.startsWith('A reviewer found these problems')
+/** What the agent is told when problems are still there after its fixes, to put them in its report. */
+const isLeft = (input: TurnInput) => input.text.includes('they are left to the user now')
 
 async function setup(
   worker: ReturnType<typeof agent>,
@@ -97,9 +101,11 @@ test('another agent reviews in a clean session, finds a problem, and the fix pas
       ? { files: { 'code.txt': 'version 2' }, say: 'Fixed.' }
       : { files: { 'code.txt': 'version 1' }, say: 'Done.' },
   )
-  const reviewer = agent(() => ({
-    say: 'VERDICT: CHANGES\n- code.txt:1 says version 1, but version 2 was asked for',
-  }))
+  const reviewer = agent((input) =>
+    isFixesReview(input)
+      ? { say: 'VERDICT: OK' }
+      : { say: 'VERDICT: CHANGES\n- code.txt:1 says version 1, but version 2 was asked for' },
+  )
   const { client, events, say, reviewerId, workspace } = await setup(worker, reviewer, {
     checks: [{ name: 'test', command: 'test -s code.txt' }],
   })
@@ -110,9 +116,20 @@ test('another agent reviews in a clean session, finds a problem, and the fix pas
     'review.started',
     'problems',
     'notice',
-    'check passed', // the fix is checked again, but not reviewed again
+    'check passed', // the fix is checked again
+    'review.started', // and what it changed is reviewed, as the owner decided on 2026-12-10 (A)
+    'no problems',
     'turn.finished',
   ])
+  // The review of the fixes: the same reviewer, which gets the problems, what the agent said and what it changed.
+  const reviews = events.flatMap(({ event }) => (event.type === 'review.started' ? [event] : []))
+  expect(reviews.at(-1)).toEqual({ type: 'review.started', accountId: reviewerId, model: 'r1', fixes: true })
+  const fixes = reviewer.told[1]
+  expect(fixes).toMatchObject({ readOnly: true, model: 'r1', session: null, instructions: REVIEW_INSTRUCTIONS })
+  expect(fixes?.text).toContain('- code.txt:1 says version 1, but version 2 was asked for')
+  expect(fixes?.text).toContain('What the agent said about them:\nFixed.')
+  expect(fixes?.text).toMatch(/-version 1\n[\s\S]*\+version 2/)
+  expect(fixes?.text).not.toContain('The user asked for this')
   expect(events.find(({ event }) => event.type === 'review.started')?.event).toEqual({
     type: 'review.started',
     accountId: reviewerId,
@@ -342,4 +359,136 @@ test("a sync with main that was a fast-forward is not taken for the agent's work
   const review = worker.told.find((input) => input.readOnly)?.text ?? ''
   expect(review).toContain('+export const mine = 1')
   expect(review).not.toContain('app.test.ts')
+})
+
+// As the owner decided on 2026-12-10 (A): after a fix, a reviewer looks at only what the fix changed. At most two fixes;
+// what is still there after them is left to the user, in the agent's report.
+
+/** A worker that writes version 1, then with each fix the next version; and a reviewer that answers each review. */
+function fixing(answers: { first: string; fixes: { say: string; fail?: boolean }[] }) {
+  let fixed = 0
+  const worker = agent((input) => {
+    if (isLeft(input)) return { say: 'Left to you: the README.' }
+    if (!isFix(input)) return { files: { 'code.txt': 'version 1' }, say: 'Done.' }
+    fixed++
+    return { files: { 'code.txt': `version ${fixed + 1}` }, say: `Fixed, version ${fixed + 1}.` }
+  })
+  let reviewed = 0
+  const reviewer = agent((input) =>
+    isFixesReview(input) ? (answers.fixes[reviewed++] ?? { say: 'VERDICT: OK' }) : { say: answers.first },
+  )
+  return { worker, reviewer }
+}
+
+/** An engine with the worker and the reviewer of `fixing`, the reviewer chosen in Settings. */
+async function fixingSetup(answers: Parameters<typeof fixing>[0], checks = [] as { name: string; command: string }[]) {
+  const { worker, reviewer } = fixing(answers)
+  const engine = await setup(worker, reviewer, { checks })
+  await engine.client.request('settings.set', { reviewer: { accountId: engine.reviewerId, model: 'r1' } })
+  return { ...engine, worker, reviewer }
+}
+
+const CHANGES = 'VERDICT: CHANGES\n- code.txt:1 is not version 3\n- README.md says nothing about it'
+const STILL = 'VERDICT: CHANGES\n- code.txt:1 is not version 3'
+const notices = (events: ChatEvent[]) => events.flatMap(({ event }) => (event.type === 'notice' ? [event.text] : []))
+
+test('problems that a review of the fixes still finds are fixed once more, and then they are done', async () => {
+  const checks = [{ name: 'test', command: 'test -s code.txt' }]
+  const { events, say, worker, reviewer } = await fixingSetup(
+    { first: CHANGES, fixes: [{ say: STILL }, { say: 'VERDICT: OK' }] },
+    checks,
+  )
+  await say('Write version 3 into code.txt')
+  expect(kinds(events)).toEqual([
+    ...['check passed', 'review.started', 'problems', 'notice'],
+    ...['check passed', 'review.started', 'problems', 'notice'],
+    ...['check passed', 'review.started', 'no problems', 'turn.finished'],
+  ])
+  expect(notices(events)).toEqual([
+    'The agent works on what the review found.',
+    'The agent works once more on what the review of its fixes found.',
+  ])
+  // The second fix gets what the review of the first one still found.
+  expect(worker.told[2]?.text).toContain('looked at your fixes, and these problems are still there or new')
+  expect(worker.told[2]?.text).toContain('- code.txt:1 is not version 3')
+  expect(worker.told[2]?.text).not.toContain('README.md')
+  // Each review of fixes looks at only what that fix changed.
+  expect(reviewer.told[2]?.text).toMatch(/-version 2\n[\s\S]*\+version 3/)
+  expect(reviewer.told[2]?.text).not.toContain('version 1')
+})
+
+test('what is still there after two fixes is left to the user, in the report of the agent, which changes nothing more', async () => {
+  const { events, say, worker, workspace } = await fixingSetup({
+    first: CHANGES,
+    fixes: [{ say: CHANGES }, { say: CHANGES }],
+  })
+  await say('Write version 3 into code.txt')
+  expect(kinds(events)).toEqual([
+    ...['review.started', 'problems', 'notice'],
+    ...['review.started', 'problems', 'notice'],
+    ...['review.started', 'problems', 'turn.finished'],
+  ])
+  const last = worker.told.at(-1)
+  expect(last?.text).toContain('- code.txt:1 is not version 3\n- README.md says nothing about it')
+  expect(last?.text).toContain('Do not change anything any more: they are left to the user now.')
+  expect(last?.text).toContain('end with your status')
+  // It may not change files any more: the guard keeps the worktree closed.
+  expect(last).toMatchObject({ readOnly: true })
+  expect(last?.writable).not.toContain(workspace.path)
+  expect(worker.told.filter(isFix)).toHaveLength(3) // two fixes, and the report
+  const findings = events.flatMap(({ event }) => (event.type === 'review.finished' ? [event.findings] : []))
+  expect(findings.at(-1)).toBe('- code.txt:1 is not version 3\n- README.md says nothing about it')
+})
+
+test('a review of fixes that cannot run, like at the limit of the reviewer, is skipped, and the turn ends', async () => {
+  const { events, say } = await fixingSetup({ first: CHANGES, fixes: [{ say: '', fail: true }] })
+  await say('Write version 3 into code.txt')
+  expect(kinds(events)).toEqual([
+    ...['review.started', 'problems', 'notice'],
+    ...['review.started', 'notice', 'turn.finished'],
+  ])
+  expect(notices(events).at(-1)).toBe('The review of the fixes was skipped: You have hit your limit')
+})
+
+test('a fix that is stopped is not reviewed, and nothing is left running', async () => {
+  let release: () => void = () => {}
+  const told: TurnInput[] = []
+  const adapter: AgentAdapter = {
+    ...echoAdapter(),
+    keyPattern: /^sk-ant-[\w-]+$/,
+    run(input) {
+      told.push(input)
+      return {
+        stop: () => release(),
+        events: (async function* (): AsyncGenerator<AgentEvent> {
+          yield { type: 'session.started', nativeSessionId: randomUUID() }
+          if (input.readOnly) yield { type: 'text.delta', text: CHANGES }
+          else if (isFix(input)) await new Promise<void>((resolve) => (release = resolve))
+          else writeFileSync(join(input.cwd, 'code.txt'), 'version 1')
+          yield { type: 'turn.finished' }
+        })(),
+      }
+    },
+  }
+  const { client, events, say } = await setup({ adapter, told })
+  const ended = say('Write version 3 into code.txt')
+  await vi.waitFor(() => expect(notices(events)).toContain('The agent works on what the review found.'), {
+    timeout: 20_000,
+    interval: 20,
+  })
+  await vi.waitFor(
+    () =>
+      expect(
+        told.filter(isFix).length,
+        told.map(({ text, readOnly }) => `${readOnly}: ${text.slice(0, 70)}`).join('\n'),
+      ).toBe(1),
+    {
+      timeout: 20_000,
+      interval: 20,
+    },
+  )
+  await client.request('turn.stop', { id: events[0]?.turnId ?? '' })
+  await ended
+  expect(events.at(-1)?.event).toEqual({ type: 'turn.stopped', by: 'user' })
+  expect(events.filter(({ event }) => event.type === 'review.started')).toHaveLength(1)
 })

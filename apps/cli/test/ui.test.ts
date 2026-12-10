@@ -761,7 +761,11 @@ test('a review in a clean session is shown, and /review turns it off', async () 
     ...echoAdapter(),
     run({ text, cwd, readOnly }) {
       if (!readOnly) writeFileSync(join(cwd, 'code.ts'), text.startsWith('A reviewer') ? 'fixed' : 'first')
-      const say = readOnly ? 'VERDICT: CHANGES\n- code.ts:1 is not finished' : 'Written.'
+      // The review of the fixes finds them fixed.
+      const verdict = text.startsWith('A reviewer found')
+        ? 'VERDICT: OK'
+        : 'VERDICT: CHANGES\n- code.ts:1 is not finished'
+      const say = readOnly ? verdict : 'Written.'
       return {
         stop() {},
         events: (async function* () {
@@ -776,7 +780,9 @@ test('a review in a clean session is shown, and /review turns it off', async () 
   const { sees, send } = await open()
   await send('Write the code')
   await sees(/◆ Review by Claude Writer, echo, in a clean session\s+└ problems\s+- code\.ts:1 is not finished/)
-  await sees(/The agent works on what the review found\.\s+Written\.\s+Done in/)
+  await sees(
+    /The agent works on what the review found\.\s+Written\.\s+◆ Claude Writer checks the fixes, echo, in a clean session\s+└ fixed\s+Done in \d+s · review problems fixed/,
+  )
   await send('/review off')
   await sees('Changes are not reviewed. Turn it on with: vecdo review on')
   await send('/review on')

@@ -158,6 +158,39 @@ test('the end of a turn says how it ended, with what became of the review, and h
   expect(problemsIn('The tests fail.')).toBe(1)
 })
 
+test('reviews of fixes say whether the problems are fixed, and the end of the turn says how many are left', () => {
+  const start: TurnEvent = { type: 'turn.started', accountId: work, model: 'opus', text: 'Go' }
+  const found = '- check_keys.py exits with 0\n- the README says otherwise'
+  const review = (ok: boolean, fixes = false, findings = found): TurnEvent[] => [
+    { type: 'review.started', accountId: reviewer, model: 'opus', ...(fixes ? { fixes: true } : {}) },
+    { type: 'review.finished', ok, findings: ok ? '' : findings },
+  ]
+  const end = (list: TurnEvent[]) => transcript(events(...list, { type: 'turn.finished' })).at(-1)
+  // Fixed, once or after the second fix.
+  expect(end([start, ...review(false), ...review(true, true)])).toEqual({
+    ...{ type: 'worked', key: '6', ms: 5_000 },
+    review: 'fixed',
+  })
+  expect(end([start, ...review(false), ...review(false, true), ...review(true, true)])).toMatchObject({
+    review: 'fixed',
+  })
+  // Left after two fixes: what the last review found.
+  const still = '- the README says otherwise'
+  expect(end([start, ...review(false), ...review(false, true), ...review(false, true, still)])).toMatchObject({
+    review: 'open',
+    left: still,
+  })
+  // A review of fixes in words.
+  const lineOf = (list: TurnEvent[]) => {
+    const activity = transcript(events(...list)).findLast((block) => block.type === 'activity')
+    return activity && activityLine(activity as Extract<Block, { type: 'activity' }>, () => 'Saya')
+  }
+  expect(lineOf([start, ...review(false), ...review(true, true)])).toBe('Saya checked the fixes, all fixed')
+  expect(lineOf([start, ...review(false), ...review(false, true, still)])).toBe(
+    'Saya checked the fixes and found 1 problem left',
+  )
+})
+
 test('how long a turn worked leaves out the time it waited for the user, and the time the engine was not running', () => {
   const decisionId = crypto.randomUUID()
   const minutes = (list: [number, TurnEvent][]): ChatEvent[] =>
