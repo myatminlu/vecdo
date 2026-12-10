@@ -264,6 +264,13 @@ export function signInText({ state, checkedAt }: McpLogin, server: string, now =
 export const hasSignIn = ({ url, status }: McpServer) =>
   url !== null && (status === 'login' || !/^https?:\/\/(127\.0\.0\.1|localhost|\[::1\])(:\d+)?(\/|$)/.test(url))
 
+/**
+ * What the CLI of a login said when its sign-in to a server like Figma failed, like "Couldn't complete authentication",
+ * while it is not signed in. `null` when there is nothing to say.
+ */
+export const signInProblem = (login: McpLogin, cli: string): string | null =>
+  login.error && login.state !== 'signedIn' && login.state !== 'signingIn' ? `${cli} said: ${login.error}` : null
+
 /** The logins of a server like Figma that are not signed in yet, which "Sign in the missing" signs in. */
 export const missingLogins = (logins: McpLogin[]) =>
   logins.filter(({ state }) => state === 'signedOut' || state === 'unknown')
