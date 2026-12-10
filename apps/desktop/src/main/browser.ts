@@ -142,6 +142,8 @@ export class Browsers {
   readonly #driven = new Set<string>()
   /** The pages that the panel hid a moment ago, until they get the size of a laptop again. */
   readonly #settling = new Map<string, ReturnType<typeof setTimeout>>()
+  /** The page under a menu or a dialog of the window: hidden under its picture, while the user still looks at it. */
+  readonly #covered = new Set<string>()
   /**
    * The pages that are drawn at a size that Vecdo asked for through the DevTools protocol, not at their own. What was
    * asked counts, also before Chromium answers: a page that is busy takes it late, but in the order it was asked.
@@ -213,9 +215,11 @@ export class Browsers {
   }
 
   /**
-   * Shows the page of a task at `bounds`, and hides the others. `null` hides them all. A page that an agent uses takes the
-   * size of the panel while shown, also of each frame of a panel that slides in, and that of a laptop again a moment after
-   * it was hidden, or at once when the agent acts in it.
+   * Shows the page of a task at `bounds`, and hides the others. `null` hides them all; a tab without bounds is covered by
+   * a menu or a dialog of the window, which shows its picture in its place: hidden, while the user still looks at it, so
+   * that it keeps the size of the panel. A page that an agent uses takes the size of the panel while shown, also of each
+   * frame of a panel that slides in, and that of a laptop again a moment after it was hidden, or at once when the agent
+   * acts in it.
    */
   place(tab: string | null, bounds: Bounds | null): void {
     for (const [name, view] of this.#pages) {
@@ -223,7 +227,14 @@ export class Browsers {
       const was = view.getVisible()
       if (shown) view.setBounds(this.#pixels(bounds))
       view.setVisible(shown)
-      if (shown === was) continue
+      if (name === tab && bounds === null) {
+        this.#covered.add(name)
+        clearTimeout(this.#settling.get(name))
+        this.#settling.delete(name)
+        continue
+      }
+      const uncovered = this.#covered.delete(name)
+      if (shown === was && !uncovered) continue
       clearTimeout(this.#settling.get(name))
       this.#settling.delete(name)
       if (shown) void this.#fit(name)
@@ -312,7 +323,7 @@ export class Browsers {
     // first page calls this again.
     if (contents.getURL() === '') return
     if (this.#settling.has(tab)) return
-    const size = hiddenSize({ driven: this.#driven.has(tab), visible: view.getVisible() })
+    const size = hiddenSize({ driven: this.#driven.has(tab), visible: this.#looked(tab, view) })
     if ((size !== null) === this.#emulated.has(tab) && !this.#unsure.has(tab)) return
     const tools = await devtools(contents, this.#devtoolsMs)
     // Closed meanwhile: what is kept for the task belongs to its next page, which is not this one.
@@ -352,9 +363,9 @@ export class Browsers {
       if (!view || view.webContents.isDestroyed() || view.webContents.getURL() === '') return
       const tools = await devtools(view.webContents, this.#devtoolsMs)
       if (!tools || this.#pages.get(tab) !== view) return
-      // Shown, at the size of the panel; hidden, at that of a laptop, which the next fit keeps.
+      // Looked at, at the size of the panel; hidden, at that of a laptop, which the next fit keeps.
       const own = view.getBounds()
-      const { width, height } = view.getVisible() && own.width > 0 && own.height > 0 ? own : UNSHOWN_SIZE
+      const { width, height } = this.#looked(tab, view) && own.width > 0 && own.height > 0 ? own : UNSHOWN_SIZE
       this.#emulated.add(tab)
       await this.#answered(
         tab,
@@ -362,6 +373,11 @@ export class Browsers {
         tools.sendCommand('Emulation.setDeviceMetricsOverride', metrics({ width, height })),
       )
     })
+  }
+
+  /** Whether the user looks at the page of a task: shown in the panel, or only covered by a menu or a dialog. */
+  #looked(tab: string, view: WebContentsView): boolean {
+    return view.getVisible() || this.#covered.has(tab)
   }
 
   /** What the page of a task shows, `null` before it has one. */
@@ -399,7 +415,7 @@ export class Browsers {
     this.#pages.delete(tab)
     this.#problems.delete(tab)
     this.#logs.delete(tab)
-    for (const pages of [this.#driven, this.#emulated, this.#unsure, this.#blankFirst]) pages.delete(tab)
+    for (const pages of [this.#driven, this.#emulated, this.#unsure, this.#blankFirst, this.#covered]) pages.delete(tab)
     this.#fitting.delete(tab)
     clearTimeout(this.#settling.get(tab))
     this.#settling.delete(tab)

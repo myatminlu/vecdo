@@ -470,6 +470,11 @@ test('every agent understands by itself when the user wants to see it first, and
     'Do not run open, xdg-open, start, explorer, Invoke-Item or Start-Process to show the user something',
   )
   expect(input.instructions).toContain('a server of yours that does not run are no such failure')
+  // The size of the page as it is: a laptop's while the user does not look, the panel's while they do.
+  const { BROWSER_TOOLS } = await import('../src/instructions.ts')
+  expect(BROWSER_TOOLS.browser_open).toContain(
+    'While they do not look at it there, the page is as big as the screen of a laptop, 1280 by 800; while they do, as big as the panel.',
+  )
   expect(input.instructions).toContain('This counts also when earlier answers in this chat did it another way')
   expect(input.instructions).toContain(
     'In your answers and in what you show the user, never write a password, a code or a key',

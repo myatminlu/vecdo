@@ -66,7 +66,7 @@ export const TASK_TOOLS = {
 /** The descriptions of the hub's tools for the browser of the task, which the user sees in the panel of the app. */
 export const BROWSER_TOOLS = {
   browser_open:
-    'Opens an address in the browser of this task, like the app you run on localhost or a page of the web, and gives the text of the page with its buttons, links and fields, each named like e12. Use it for every check that you do by hand in a browser, instead of chrome-devtools, Playwright or Puppeteer. The user sees this browser in the panel of Vecdo, with their sign-ins. Until they look at it there, the page is as big as the screen of a laptop, 1280 by 800; after that, as big as the panel. Pages on this computer need no permission; the user is asked once for every other site.',
+    'Opens an address in the browser of this task, like the app you run on localhost or a page of the web, and gives the text of the page with its buttons, links and fields, each named like e12. Use it for every check that you do by hand in a browser, instead of chrome-devtools, Playwright or Puppeteer. The user sees this browser in the panel of Vecdo, with their sign-ins. While they do not look at it there, the page is as big as the screen of a laptop, 1280 by 800; while they do, as big as the panel. Pages on this computer need no permission; the user is asked once for every other site.',
   browser_look:
     'Gives the text of the page that the browser of this task shows now, with its buttons, links and fields, each named like e12 for browser_click and browser_type. Look again after the page has changed.',
   browser_click: 'Clicks an element of the page, named like e12 by browser_look, and gives the page after it.',

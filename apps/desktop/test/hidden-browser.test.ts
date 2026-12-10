@@ -1,7 +1,8 @@
 import type { BrowserCommand } from '@vecdo/protocol'
 import { expect, test, vi } from 'vitest'
 import { Browsed } from '../src/renderer/panel/browsed.ts'
-import { browserOnClose, toolKey } from '../src/renderer/panel/tabs.ts'
+import { NO_PAGES } from '../src/renderer/panel/pages.ts'
+import { browserOnClose, closePanelTabs, toolKey } from '../src/renderer/panel/tabs.ts'
 import { PANEL_START, shownToolOf, watchedBrowserOf, withBrowsed } from '../src/renderer/panel/tools.ts'
 import { hiddenSize, pictureWithTries, UNSHOWN_SIZE, withinTime } from '../src/shared/browser.ts'
 
@@ -180,4 +181,25 @@ test('closing tabs together takes the dot of the browser away, also when its pag
   expect(browserOnClose([browser, toolKey('changes')], false)).toEqual({ page: true, dot: true })
   expect(browserOnClose([browser], true)).toEqual({ page: false, dot: true })
   expect(browserOnClose([toolKey('terminal'), 'page:plan'], false)).toEqual({ page: false, dot: false })
+})
+
+test('closing the other tabs from the menu of a Browser tab that has only its dot makes it a tab of its own', () => {
+  // An agent used the browser while the user looked at Changes: the strip shows Changes and Browser with its dot.
+  const panel = { open: true, tools: ['changes' as const], shown: 'changes' as const }
+  const shown = withBrowsed(panel.tools, true)
+  const others = closePanelTabs(panel, NO_PAGES, shown, 'changes', [toolKey('changes')], toolKey('browser'))
+  expect(others.panel).toEqual({ open: true, tools: ['browser'], shown: 'browser' })
+  // Its dot goes once the user sees it, and the tab stays.
+  expect(withBrowsed(others.panel.tools, false)).toEqual(['browser'])
+  // The same with Close tabs to the left, while the Terminal is shown.
+  const terminal = { open: true, tools: ['terminal' as const], shown: 'terminal' as const }
+  const left = closePanelTabs(
+    terminal,
+    NO_PAGES,
+    withBrowsed(terminal.tools, true),
+    'terminal',
+    [toolKey('terminal')],
+    toolKey('browser'),
+  )
+  expect(left.panel).toEqual({ open: true, tools: ['browser'], shown: 'browser' })
 })

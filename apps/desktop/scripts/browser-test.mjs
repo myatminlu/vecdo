@@ -9,7 +9,7 @@
 //
 // It needs no data of Vecdo and keeps its storage in a temporary folder, which it removes. It ends with 1 and says what
 // failed when something does.
-import { mkdtempSync, rmSync } from 'node:fs'
+import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { createServer } from 'node:http'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -18,7 +18,22 @@ import { app, BrowserWindow, nativeImage, screen } from 'electron'
 const hidden = process.argv.includes('--hidden')
 // No keychain of this computer: Chromium would ask it for the key of its cookies, and macOS could show a dialog.
 app.commandLine.appendSwitch('use-mock-keychain')
+// What earlier runs left: Chromium writes into its folder until the app has ended, so each run removes the folders of
+// runs whose process is gone.
+const running = (folder) => {
+  try {
+    process.kill(Number(readFileSync(join(folder, 'pid'), 'utf8')), 0)
+    return true
+  } catch (error) {
+    return error?.code === 'EPERM'
+  }
+}
+for (const name of readdirSync(tmpdir())) {
+  const old = join(tmpdir(), name)
+  if (name.startsWith('vecdo-browser-test-') && !running(old)) rmSync(old, { recursive: true, force: true })
+}
 const data = mkdtempSync(join(tmpdir(), 'vecdo-browser-test-'))
+writeFileSync(join(data, 'pid'), String(process.pid))
 app.setPath('userData', data)
 
 const PAGE = (colour, name) => `<!doctype html><html><head><title>${name}</title><style>
@@ -221,6 +236,9 @@ app.whenReady().then(async () => {
   server.close()
   const failed = results.filter(({ ok }) => !ok)
   console.log(failed.length === 0 ? `All ${results.length} checks passed.` : `${failed.length} checks failed.`)
+  try {
+    rmSync(data, { recursive: true, force: true, maxRetries: 3 })
+  } catch {} // Chromium may still write into it; the next run removes it
   app.exit(failed.length === 0 ? 0 : 1)
 })
 

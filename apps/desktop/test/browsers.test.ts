@@ -351,3 +351,82 @@ test('a page closed while the agent opens it does not come back, and a later pag
   await pause(SETTLE * 4)
   expect(pageOf('gone').contents.debugger.attached).toBe(false)
 })
+
+test('a page under a menu or a dialog of the window keeps the size of the panel, however long they stay', async () => {
+  await browsers.open('cover', 'http://localhost:3000/')
+  const { sizes } = pageOf('cover')
+  browsers.place('cover', PANEL)
+  await browsers.drive('cover')
+  expect(sizes()).toEqual([LAPTOP, 'own size'])
+  // The window covers it with its picture, longer than the settling, while the agent acts in it.
+  browsers.place('cover', null)
+  await pause(SETTLE * 4)
+  await browsers.drive('cover')
+  browsers.place('cover', PANEL)
+  await pause(SETTLE)
+  expect(sizes()).toEqual([LAPTOP, 'own size'])
+  // Covered, then hidden for good, like another task chosen in the menu: the size of a laptop again.
+  browsers.place('cover', null)
+  browsers.place(null, null)
+  await pause(SETTLE * 4)
+  expect(sizes()).toEqual([LAPTOP, 'own size', LAPTOP])
+})
+
+test('a page hidden for a moment that loads another page by itself is not resized meanwhile', async () => {
+  await browsers.open('nav', 'http://localhost:3000/')
+  const { contents, sizes } = pageOf('nav')
+  browsers.place('nav', PANEL)
+  await browsers.drive('nav')
+  browsers.place(null, null)
+  await contents.loadURL('http://localhost:3000/next')
+  await pause(SETTLE / 4)
+  browsers.place('nav', PANEL)
+  await pause(SETTLE * 2)
+  expect(sizes()).toEqual([LAPTOP, 'own size'])
+})
+
+test('an answer that comes after the page closed does not mark the next page of the task', async () => {
+  browsers.page('late')
+  const { contents } = pageOf('late')
+  let refuse: (error: Error) => void = () => {}
+  contents.debugger.answer = (method) =>
+    method === 'Emulation.setDeviceMetricsOverride'
+      ? new Promise((_, no) => {
+          refuse = no
+        })
+      : Promise.resolve({})
+  const opening = browsers.open('late', 'http://localhost:3000/')
+  await pause(5)
+  browsers.close('late')
+  browsers.go('late', 'http://localhost:3000/')
+  refuse(new Error('Target closed'))
+  await opening
+  browsers.place('late', PANEL)
+  browsers.place(null, null)
+  await pause(SETTLE * 4)
+  expect(pageOf('late').contents.debugger.attached).toBe(false)
+})
+
+test('a key of the app held down in a page acts once', () => {
+  browsers.go('keys', 'http://localhost:3000/')
+  const { contents } = pageOf('keys')
+  const sent = vi.fn()
+  const before = window.webContents.send
+  window.webContents.send = sent
+  try {
+    const mac = process.platform === 'darwin'
+    const press = (isAutoRepeat: boolean) => {
+      const event = { preventDefault: vi.fn() }
+      const keys = { key: 'b', code: 'KeyB', meta: mac, control: !mac, shift: true, alt: false }
+      contents.emit('before-input-event', event, { type: 'keyDown', isAutoRepeat, ...keys })
+      return event
+    }
+    press(false)
+    const repeated = press(true)
+    press(true)
+    expect(sent.mock.calls.filter(([channel]) => channel === 'vecdo:browser-key')).toHaveLength(1)
+    expect(repeated.preventDefault).toHaveBeenCalled()
+  } finally {
+    window.webContents.send = before
+  }
+})

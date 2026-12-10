@@ -47,6 +47,9 @@ export function closePanelTabs(
       ? shown
       : (visible[0] ?? 'new')
   const arriving = list.some(({ name }) => name === pages.arriving) ? pages.arriving : null
+  // A tab that was there only for its dot, like Browser after an agent used it, becomes a tab of its own when it shows,
+  // like after a click on it; otherwise the panel would show it without a tab once the dot goes.
+  if (tool !== 'new' && !rest.includes(tool)) rest = [...rest, tool]
   return { panel: { ...panel, tools: rest, shown: tool }, pages: { list, shown: page, arriving } }
 }
 

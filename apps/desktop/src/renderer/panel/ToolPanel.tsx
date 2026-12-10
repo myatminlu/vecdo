@@ -224,9 +224,13 @@ export function ToolPanel({
   const endOf = (tool: Tool) => {
     if (tool === 'terminal') state.closeTerminal(workspaceId)
     if (tool === 'browser') {
-      bridge?.browser.close(workspaceId)
-      forgetAddress(workspaceId)
-      state.browsed.forget(workspaceId)
+      // Like closing it with others: while the agent works its page and address stay, unseen; its dot goes either way.
+      const browser = browserOnClose([toolKey('browser')], busy)
+      if (browser.page) {
+        bridge?.browser.close(workspaceId)
+        forgetAddress(workspaceId)
+      }
+      if (browser.dot) state.browsed.forget(workspaceId)
     }
   }
   // Another tool or task only hides them.

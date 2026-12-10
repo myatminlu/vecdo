@@ -75,6 +75,7 @@ async function picture(browsers: Browsers, tab: string): Promise<{ mediaType: st
 const failure = (error: string): BrowserReply => ({ ok: false, error })
 
 const GONE = 'There is no such element on the page now. Look at the page again with browser_look.'
+const CLOSED = 'The user closed the browser of this task. Open the page again with browser_open when you need it.'
 
 /** Does what an agent asked in the page of `tab`, and answers with the page after it. */
 export async function runForAgent(browsers: Browsers, tab: string, command: BrowserCommand): Promise<BrowserReply> {
@@ -91,8 +92,11 @@ export async function runForAgent(browsers: Browsers, tab: string, command: Brow
     if (!opensInBrowser(command.url)) return failure('Only pages of the web open: an address with http or https.')
     const contents = browsers.page(tab)
     await browsers.open(tab, command.url)
+    // The user closed the browser of the task meanwhile, like its tab.
+    if (browsers.existing(tab) !== contents) return failure(CLOSED)
     await wait(100)
     await loaded(contents)
+    if (browsers.existing(tab) !== contents) return failure(CLOSED)
     const problem = browsers.problem(tab)
     if (problem) return failure(problem)
     await browsers.drive(tab)
