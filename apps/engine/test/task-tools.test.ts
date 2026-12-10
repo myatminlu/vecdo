@@ -365,6 +365,7 @@ notOnWindowsYet(
       about: 'The simulator is outside the guard',
     })
     expect(asked.options.map(({ label }) => label)).toEqual([PERMISSION.once, FULL_ACCESS, PERMISSION.no])
+    expect(asked.also).toEqual([])
     expect(once).toContain('It ended with exit code 3.')
     expect(once).toContain(realpathSync(here.workspace.path))
     expect(once).toContain('booted')
@@ -387,6 +388,19 @@ notOnWindowsYet(
     expect(guardQuestions).toHaveLength(3)
   },
 )
+
+notOnWindowsYet('a line that runs outside the data guard names in its one question what else it does', async () => {
+  const { task, answerIn } = await setup()
+  const here = await task('Simulator')
+  const command = 'echo booted && git push --force origin main'
+  const refusing = here.say(tool('run_outside_guard', { command, why: 'The simulator is outside the guard' }))
+  const asked = await answerIn(here.chat.id, PERMISSION.no)
+  expect(asked).toMatchObject({
+    ...{ category: 'guard', title: 'Run outside the data guard', detail: command },
+    also: [{ category: 'data', title: 'Push and overwrite what is on the server?' }],
+  })
+  expect(await refusing).toContain('The user did not let this run outside the data guard.')
+})
 
 notOnWindowsYet('Stop also stops a command that runs outside the data guard', async () => {
   const { client, project, task } = await setup()

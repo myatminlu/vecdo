@@ -1,6 +1,7 @@
 import { type Account, FAMILY_NAMES, type Settings } from '@vecdo/protocol'
 import { useEffect, useRef, useState } from 'react'
 import iconAgents from '../assets/icon-agents.svg'
+import { base64Of } from '../composer/attachments.ts'
 import { MODEL_LOGOS } from '../composer/ModelMenu.tsx'
 import { bridge } from '../engine.ts'
 import { Menu, type MenuSection } from '../parts/Menu.tsx'
@@ -219,8 +220,50 @@ export function GeneralPage({
         )}
         {problem && <p className={page.problem}>{problem}</p>}
         <UpdatesSection goOnAfterRestart={settings.goOnAfterRestart} />
+        <HelpSection state={state} />
       </div>
     </div>
+  )
+}
+
+/**
+ * Help: one file for whoever helps the user, like the friend who tries Vecdo on Windows and sends it to the owner. What
+ * is in it is in diagnostics.ts of the engine. Only in the app, which saves it where the user chooses.
+ */
+function HelpSection({ state }: { state: EngineState }) {
+  const [said, setSaid] = useState<string | null>(null)
+  if (!bridge) return null
+  const save = async () => {
+    setSaid(null)
+    try {
+      const status = await bridge?.updates.status()
+      const electron = /Electron\/([\d.]+)/.exec(navigator.userAgent)?.[1]
+      const client = `Vecdo ${status?.version ?? 'unknown'}${electron ? `, Electron ${electron}` : ''}`
+      const { name, text } = await state.client.request('diagnostics.collect', { client })
+      if (await bridge?.saveFile(name, base64Of(new TextEncoder().encode(text)))) {
+        setSaid('Saved. Send this file to whoever helps you.')
+      }
+    } catch (error) {
+      setSaid(messageOf(error))
+    }
+  }
+  return (
+    <>
+      <SettingsHeading title="Help" />
+      <SettingsList>
+        <SettingsRow
+          name="Save diagnostics"
+          wrap
+          detail="One file for whoever helps you: the versions, the data guard, the agents found and your last task with its logs. No keys, logins, names of accounts or other chats."
+          control={
+            <Button look="secondary" onClick={() => void save()}>
+              Save…
+            </Button>
+          }
+        />
+      </SettingsList>
+      {said && <p className={page.problem}>{said}</p>}
+    </>
   )
 }
 

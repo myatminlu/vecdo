@@ -24,6 +24,7 @@ import {
   type TurnEvent,
 } from '@vecdo/protocol'
 import type { AgentAdapter, AgentRun, TurnInput } from './adapter.ts'
+import { onlyLooking } from './decisions.ts'
 import {
   askedAbout,
   DECIDER_CHALLENGE_INSTRUCTIONS,
@@ -61,7 +62,6 @@ import {
 } from './instructions.ts'
 import { withoutSecrets } from './masking.ts'
 import type { Merged, Merging } from './merging.ts'
-import { concernsOf } from './policy.ts'
 import { addedIn } from './reports.ts'
 import type { Store } from './store.ts'
 
@@ -394,10 +394,7 @@ export class Decider {
       direct: [],
       useTool: async () => ({ allowed: false, message: 'The Decider may only look.' }),
       ask: async () => 'Do not ask. Decide yourself and say in your answer what you assumed.',
-      permit: async (command: string) =>
-        concernsOf(command, cwd).length === 0
-          ? { allowed: true }
-          : { allowed: false, message: 'The Decider may only look.' },
+      permit: onlyLooking(cwd, 'The Decider may only look.'),
       log: () => {},
     }
   }
@@ -602,7 +599,8 @@ export class Decider {
       return
     }
     const left = items.filter(({ leftToUser }) => leftToUser !== null)
-    if (left.length > 0) this.#tellLeft(ended.id, deciderLeaves(left, goesOn))
+    // Not when the user wrote while it thought: they answered it themselves, and a card under their reply would ask again.
+    if (left.length > 0 && run.userAnswer === null) this.#tellLeft(ended.id, deciderLeaves(left, goesOn))
     if (goesOn) this.#goOn(ended, message)
   }
 

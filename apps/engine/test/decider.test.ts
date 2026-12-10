@@ -211,6 +211,13 @@ test('while it learns, it answers only for itself, and tells after the user has 
   expect(decider?.text).toContain('tester@example.com, [hidden password]')
   expect(decider?.text).not.toContain('Pa55word!')
   expect(decider?.text).toContain('It ran:\n- pnpm test')
+  // It may only look: a line that looks first and deletes after that is refused as a whole, with nobody to ask.
+  const looks = { allowed: false, message: 'The Decider may only look.' }
+  expect(await decider?.permit('git log -3 && psql -h db.prod.example.com -c "DROP TABLE users"')).toEqual(looks)
+  expect(await decider?.permit('cat README.md; git push origin main && dropdb -h db.prod.example.com shop')).toEqual(
+    looks,
+  )
+  expect(await decider?.permit('cat README.md && git log -3')).toEqual({ allowed: true })
 
   await answer(question.id, 'Vitest (Recommended)')
   await end()

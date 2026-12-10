@@ -12,6 +12,8 @@ export interface Kept {
   words?: string | null
   /** The message has gone. */
   sent: boolean
+  /** Sending it failed, as the app heard: it goes again only with a click, never by itself. */
+  failed?: boolean
   /** What the user started to write for each thing, by its place, kept like a draft. */
   drafts?: string[]
   at: number

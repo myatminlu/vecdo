@@ -83,6 +83,8 @@ interface Parts {
   separateAccount(params: Params<'account.separate'>): Promise<Account>
   /** Ends the engine, after the answer has gone out. */
   quit(): void
+  /** What helps to find out why something does not work, as one text without secrets (diagnostics.ts). */
+  diagnostics(client?: string): Promise<{ name: string; text: string }>
 }
 
 export interface Server {
@@ -193,6 +195,7 @@ class Connection implements Viewer {
         setImmediate(() => engine.quit())
         return {}
       },
+      'diagnostics.collect': ({ client }) => engine.diagnostics(client),
       'settings.get': () => store.getSettings(),
       'settings.set': (params) => store.changeSettings(params),
       'account.add': async (params) => {

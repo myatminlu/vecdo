@@ -1,5 +1,5 @@
 import { LEFT_TITLE, OLD_LEFT } from '@vecdo/protocol'
-import { type KeyboardEvent, memo, type ReactNode, useEffect, useRef, useState } from 'react'
+import { type KeyboardEvent, memo, type ReactNode, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import iconArrowUp from '../assets/icon-arrow-up.svg'
 import iconDecider from '../assets/icon-decider.svg'
 import iconDone from '../assets/icon-done-12.svg'
@@ -16,7 +16,9 @@ import {
   type CardItem,
   type CardLeft,
   type CardSource,
+  type Carried,
   cardState,
+  carriedAnswers,
   choicesOf,
   dotsOf,
   footOf,
@@ -27,6 +29,7 @@ import {
   quietWords,
   SKIPPED,
   skippedCount,
+  withActions,
 } from './left.ts'
 import { keep, keptOf, sent, startSending, useKept } from './left-answers.ts'
 import { Linked } from './Markdown.tsx'
@@ -36,6 +39,21 @@ const messageOf = (error: unknown) => (error instanceof Error ? error.message : 
 
 /** Words that begin a sentence of their own, like why after a label: with a capital, when their script has one. */
 const sentence = (text: string) => text.charAt(0).toLocaleUpperCase() + text.slice(1)
+
+/**
+ * Whether nothing has the focus, as when what had it went with the thing before, or `inside` has it, where it may move
+ * on: never when the user has gone on elsewhere, like to the composer.
+ */
+const lostFocus = (inside: HTMLElement | null) => {
+  const now = document.activeElement
+  return now === null || now === document.body || (inside?.contains(now) ?? false)
+}
+
+/** Gives the focus to the first element of `card` that `selector` finds, once it is drawn. */
+const focusIn = (card: HTMLElement | null, selector: string) =>
+  requestAnimationFrame(() =>
+    requestAnimationFrame(() => card?.querySelector<HTMLElement>(selector)?.focus({ preventScroll: true })),
+  )
 
 /** What an answer says in the card: the answer, or that the thing was skipped. */
 const answerWords = (answer: string) => (answer === SKIPPED ? 'Skipped' : `Answered: ${answer}`)
@@ -53,7 +71,9 @@ export const LeftCard = memo(function LeftCard({
   open,
   answered,
   source = 'decider',
-  byDecider = false,
+  again = false,
+  carry = NONE,
+  replyId = null,
   dropped = false,
   onAnswers,
   onAnswerQuestion,
@@ -68,8 +88,12 @@ export const LeftCard = memo(function LeftCard({
   answered: string | null
   /** Who left the things: the Decider, or the agent in its status, whose points are optional. */
   source?: CardSource
-  /** The Decider answered the agent's points in the place of the user. */
-  byDecider?: boolean
+  /** The Decider left its things again at the end of a later turn, in a card below, which asks them now. */
+  again?: boolean
+  /** The cards whose things this one took on, with the answers given in them. */
+  carry?: Carried[]
+  /** The message after it that closed it: its own, when its answers went, also when the app did not hear back. */
+  replyId?: string | null
   /** Its question is no longer asked, since its turn ended without an answer. */
   dropped?: boolean
   /** Sends the answers of the card to the agent, as one message with this id. */
@@ -87,7 +111,9 @@ export const LeftCard = memo(function LeftCard({
       open={open}
       answered={answered}
       source={source}
-      byDecider={byDecider}
+      again={again}
+      carry={carry}
+      replyId={replyId}
       dropped={dropped}
       onAnswers={onAnswers}
       onAnswerQuestion={onAnswerQuestion}
@@ -95,6 +121,9 @@ export const LeftCard = memo(function LeftCard({
     />
   )
 })
+
+/** No cards to take answers from, the same each time, so that the memo of the card holds. */
+const NONE: Carried[] = []
 
 /** A note that asks the user to act, and what an older engine left to them: its words. */
 function Words({ text, open }: { text: string; open: boolean }) {
@@ -141,7 +170,9 @@ function Things({
   open,
   answered,
   source,
-  byDecider,
+  again,
+  carry,
+  replyId,
   dropped,
   onAnswers,
   onAnswerQuestion,
@@ -152,67 +183,104 @@ function Things({
   open: boolean
   answered: string | null
   source: CardSource
-  byDecider: boolean
+  again: boolean
+  carry: Carried[]
+  replyId: string | null
   dropped: boolean
   onAnswers?: ((words: string, id: string) => Promise<void>) | undefined
   onAnswerQuestion?: ((decisionId: string, answer: string) => Promise<void>) | undefined
   onSignIn?: ((server: string) => Promise<void>) | undefined
 }) {
-  const kept = useKept(id)
-  const { items, decisionId } = left
+  const { decisionId } = left
+  // A point of the agent that the Decider left to the user keeps its link and its sign-in.
+  const items = useMemo(() => withActions(left.items, carry), [left.items, carry])
+  // Answers given in the cards that this one took on, like the agent's points or what the Decider left before, worked
+  // out before it is first drawn, so that the words begun there are in their field at once.
+  const [carried] = useState(() =>
+    !decisionId && open && keptOf(id) === null && carry.length > 0 ? carriedAnswers(left, carry, keptOf) : null,
+  )
+  const stored = useKept(id)
+  const kept = stored ?? (carried ? { ...carried, message: null, sent: false, at: 0 } : null)
   const count = items.length
   const optional = source === 'agent'
   const answers: Answers = decisionId ? [answered] : (kept?.answers ?? [])
+  // The message with its answers came after it, also when the app did not hear back that it went.
+  const wentOut = kept?.sent === true || (replyId !== null && kept?.message === replyId)
   const [at, setAt] = useState(() => nextOpen(answers, count, -1) ?? 0)
   const [changing, setChanging] = useState<number | null>(null)
   const [shown, setShown] = useState(false)
   const [problem, setProblem] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
+  /** The things whose sign-in is open in the browser now, and why one did not work, by their places. */
+  const [signing, setSigning] = useState<number[]>([])
+  const [signProblems, setSignProblems] = useState<Record<number, string>>({})
   const card = useRef<HTMLElement>(null)
+  /** What a sign-in that ends later needs to know then: that the card is there, still asks, and which thing it shows. */
+  const alive = useRef(true)
+  useEffect(
+    () => () => {
+      alive.current = false
+    },
+    [],
+  )
+  const asking = useRef(false)
+  const shownNow = useRef(0)
   /** The card had the focus when it went quiet, which then goes to its Show. */
   const hadFocus = useRef(false)
 
   /** Sends the answers, once: one message at a time for the card, with the same id for the same words. */
   const send = async (all: Answers) => {
     // Everything skipped: nothing to send.
-    if (!onAnswers || answeredCount(all, count) === 0) return keep(id, { answers: all, sent: true })
-    if (!startSending(id)) return
+    if (answeredCount(all, count) === 0) return keep(id, { answers: all, sent: true })
+    if (!onAnswers || !startSending(id)) return
     const words = answersMessage(left, all)
     const message = messageIdOf(keptOf(id), words, () => crypto.randomUUID())
-    keep(id, { answers: all, message, words })
+    keep(id, { answers: all, message, words, failed: false })
     setBusy(true)
     try {
       await onAnswers(words, message)
       keep(id, { sent: true })
       setProblem(null)
     } catch (error) {
+      // It waits for a click now, also after a reload: it never goes again by itself after a problem.
+      keep(id, { failed: true })
       setProblem(messageOf(error))
+      if (lostFocus(card.current)) focusIn(card.current, '[data-retry]')
     } finally {
       sent(id)
       setBusy(false)
     }
   }
-  // Every thing has its answer, but they did not go, like when the app was closed while they went: they go now.
+  // What it took on is kept as its own, once, before the card is first seen.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: once, before the card is first seen
+  useLayoutEffect(() => {
+    if (carried && keptOf(id) === null) keep(id, carried)
+  }, [])
+  // Every thing has its answer and they were on their way, but the app was closed before it heard back: they go again
+  // now, with the same id, which the engine keeps once. Never after a problem it heard of: then a click sends them.
   // biome-ignore lint/correctness/useExhaustiveDependencies: once, when the card shows
   useEffect(() => {
     const now = keptOf(id)
-    if (open && !decisionId && now && cardState(now.answers, count, now.sent) === 'ready') void send(now.answers)
+    if (!open || decisionId || !now?.message || now.failed || wentOut) return
+    if (cardState(now.answers, count, now.sent) === 'ready') void send(now.answers)
   }, [])
 
   const item = items[at] ?? items[0]
+  asking.current = open && !wentOut
+  shownNow.current = at
   if (!item) return null
   // The agent's points that were not answered here stay in its report, like in older chats: no card for them.
-  if (optional && !open && !kept?.sent) return null
-  if (!open || kept?.sent) {
+  if (optional && !open && !wentOut) return null
+  if (!open || wentOut) {
     // Only what went to the agent counts as answered; what was only chosen here did not go.
-    const given: Answers = decisionId ? answers : kept?.sent ? answers : []
+    const given: Answers = decisionId ? answers : wentOut ? answers : []
     const skipped = skippedCount(given, count)
     const answer = decisionId ? answered : null
     return (
       <Quiet
         left={left}
         answers={given}
-        words={quietWords(count, answeredCount(given, count), answer, { skipped, byDecider, dropped })}
+        words={quietWords(count, answeredCount(given, count), answer, { skipped, dropped, again: again && !wentOut })}
         shown={shown}
         focus={hadFocus.current}
         onShow={() => setShown(!shown)}
@@ -228,7 +296,8 @@ function Things({
       const element = card.current
       if (element && !element.contains(document.activeElement)) element.focus({ preventScroll: true })
     })
-  const choose = (answer: string) => {
+  /** Answers a thing by its place: the one shown, or one whose sign-in ended while another was shown. */
+  const answerAt = (place: number, answer: string) => {
     setProblem(null)
     hadFocus.current = card.current?.contains(document.activeElement) ?? false
     if (decisionId) {
@@ -240,17 +309,42 @@ function Things({
     }
     // From the store, which a second click in the same moment already sees.
     const before = keptOf(id)
-    const all = Array.from({ length: count }, (_, n) => (n === at ? answer : (before?.answers[n] ?? null)))
+    const all = Array.from({ length: count }, (_, n) => (n === place ? answer : (before?.answers[n] ?? null)))
     const drafts = [...(before?.drafts ?? [])]
-    drafts[at] = ''
+    drafts[place] = ''
     keep(id, { answers: all, drafts })
+    if (place !== shownNow.current) return void (nextOpen(all, count, place) === null && send(all))
     setChanging(null)
-    const next = nextOpen(all, count, at)
+    const next = nextOpen(all, count, place)
     if (next === null) void send(all)
     else {
       setAt(next)
       if (hadFocus.current) keepFocus()
     }
+  }
+  const choose = (answer: string) => answerAt(at, answer)
+  /**
+   * Signs the login of the task in to a server that a thing asks for. It is the card's, not its buttons': going to
+   * another thing meanwhile keeps it, and when it ends the thing it was for is answered, only while the card still asks
+   * and nobody answered it otherwise.
+   */
+  const signInFor = (place: number, server: string) => {
+    if (!onSignIn || signing.includes(place)) return
+    setSigning((now) => [...now, place])
+    setSignProblems(({ [place]: _, ...rest }) => rest)
+    const done = () => setSigning((now) => now.filter((other) => other !== place))
+    onSignIn(server).then(
+      () => {
+        if (!alive.current) return
+        done()
+        if (asking.current && isOpen(keptOf(id)?.answers ?? [], place)) answerAt(place, `Signed in to ${server}`)
+      },
+      (error: unknown) => {
+        if (!alive.current) return
+        done()
+        setSignProblems((now) => ({ ...now, [place]: messageOf(error) }))
+      },
+    )
   }
   const draft = (words: string) => {
     const drafts = [...(keptOf(id)?.drafts ?? [])]
@@ -319,14 +413,28 @@ function Things({
           </span>
           {!decisionId && (
             // Not while the answers go: a change then would not go with them.
-            <button type="button" className={styles.change} disabled={busy} onClick={() => setChanging(at)}>
+            <button
+              type="button"
+              className={styles.change}
+              disabled={busy}
+              onClick={() => {
+                setChanging(at)
+                // The button is gone with the answer: the first choice of the thing takes the focus.
+                focusIn(card.current, '[data-choice], textarea')
+              }}
+            >
               Change
             </button>
           )}
         </p>
       ) : (
         <>
-          <Actions key={`actions-${at}`} item={item} onSignIn={onSignIn} onSignedIn={choose} />
+          <Actions
+            item={item}
+            signing={signing.includes(at)}
+            problem={signProblems[at] ?? null}
+            onSignIn={onSignIn ? (server) => signInFor(at, server) : null}
+          />
           <Choices
             key={at}
             item={item}
@@ -347,8 +455,8 @@ function Things({
         // Every thing has its answer, but they have not gone, like after a problem: they go with this.
         <div className={styles.ready}>
           <span className={styles.readyWords}>All answered.</span>
-          <button type="button" className={styles.action} onClick={() => void send(answers)}>
-            {problem ? 'Try again' : 'Send the answers'}
+          <button type="button" className={styles.action} data-retry onClick={() => void send(answers)}>
+            {problem || kept?.failed ? 'Try again' : 'Send the answers'}
           </button>
         </div>
       )}
@@ -391,29 +499,19 @@ function Elsewhere({ item }: { item: CardItem }) {
  */
 function Actions({
   item,
+  signing,
+  problem,
   onSignIn,
-  onSignedIn,
 }: {
   item: CardItem
-  onSignIn?: ((server: string) => Promise<void>) | undefined
-  onSignedIn: (answer: string) => void
+  /** Its sign-in is open in the browser now. */
+  signing: boolean
+  /** Why its sign-in did not work. */
+  problem: string | null
+  onSignIn: ((server: string) => void) | null
 }) {
-  const [signing, setSigning] = useState(false)
-  const [problem, setProblem] = useState<string | null>(null)
   const { url, signIn } = item
   if (!url && !(signIn && onSignIn)) return null
-  const signInNow = (server: string) => {
-    if (!onSignIn) return
-    setSigning(true)
-    setProblem(null)
-    onSignIn(server).then(
-      () => onSignedIn(`Signed in to ${server}`),
-      (error: unknown) => {
-        setSigning(false)
-        setProblem(messageOf(error))
-      },
-    )
-  }
   return (
     <div className={styles.actions}>
       {url && (
@@ -427,7 +525,7 @@ function Actions({
         </button>
       )}
       {signIn && onSignIn && (
-        <button type="button" className={styles.action} disabled={signing} onClick={() => signInNow(signIn)}>
+        <button type="button" className={styles.action} disabled={signing} onClick={() => onSignIn(signIn)}>
           {signing ? `Signing in to ${signIn}…` : `Sign in to ${signIn}`}
         </button>
       )}
@@ -526,6 +624,7 @@ function Choices({
               key={option.label}
               type="button"
               className={styles.option}
+              data-choice
               disabled={disabled}
               onClick={() => onChoose(option.label)}
             >
@@ -614,9 +713,10 @@ function Quiet({
   onShow: () => void
 }) {
   const show = useRef<HTMLButtonElement>(null)
+  // Only when the focus was lost with the card: not when the user went on to write meanwhile, like in the composer.
   // biome-ignore lint/correctness/useExhaustiveDependencies: once, when the card goes quiet
   useEffect(() => {
-    if (focus) show.current?.focus({ preventScroll: true })
+    if (focus && lostFocus(null)) show.current?.focus({ preventScroll: true })
   }, [])
   return (
     <section className={styles.quiet} aria-label={LEFT_TITLE}>

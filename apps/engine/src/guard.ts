@@ -360,9 +360,16 @@ function expanded(path: string): string[] {
 const literally = (part: string) => part.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
 
 /** Whether this Windows has the guard, which vecdo-windows.exe tries with a program in a container. */
-export function windowsHasGuard(helper: string): Promise<boolean> {
+export async function windowsHasGuard(helper: string): Promise<boolean> {
+  return (await windowsGuardState(helper)).ok
+}
+
+/** The same with what vecdo-windows.exe said, like why this Windows has no guard. */
+export function windowsGuardState(helper: string): Promise<{ ok: boolean; said: string }> {
   return new Promise((resolve) =>
-    execFile(helper, ['guard-check'], { timeout: 60_000, windowsHide: true }, (error) => resolve(error === null)),
+    execFile(helper, ['guard-check'], { timeout: 60_000, windowsHide: true }, (error, stdout, stderr) =>
+      resolve({ ok: error === null, said: `${stdout}${stderr}`.trim() }),
+    ),
   )
 }
 

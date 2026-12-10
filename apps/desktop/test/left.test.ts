@@ -1,22 +1,27 @@
-import type { LeftToYou } from '@vecdo/protocol'
+import type { LeftToYou, McpServer } from '@vecdo/protocol'
 import { expect, test } from 'vitest'
 import {
   AGENT_NEXT,
   agentLeft,
   answeredCount,
   answersMessage,
+  asksAll,
   cardState,
+  carriedAnswers,
   choicesOf,
   dotsOf,
   footOf,
   linkLabel,
   MOST_DOTS,
+  matchThings,
   messageIdOf,
   nextOpen,
   quietWords,
   SKIPPED,
+  signInProblem,
   skippedCount,
   urlIn,
+  withActions,
   withoutUrl,
 } from '../src/renderer/task/left.ts'
 
@@ -135,6 +140,11 @@ test("the agent's points become things of the card, with a button for a link and
   expect(linkLabel('https://github.com/someone/shop/pull/1')).toBe('Open PR #1')
   expect(linkLabel('https://github.com/someone/shop/issues/7')).toBe('Open issue #7')
   expect(linkLabel('https://example.com/report')).toBe('Open link')
+  // Only a link of GitHub itself is named as its pull request or issue.
+  expect(linkLabel('https://example.com/github.com/someone/shop/pull/1')).toBe('Open link')
+  expect(linkLabel('https://github.com.example.com/someone/shop/pull/1')).toBe('Open link')
+  expect(linkLabel('https://www.github.com/someone/shop/pull/12/files')).toBe('Open PR #12')
+  expect(linkLabel('not a link')).toBe('Open link')
   expect(urlIn('See https://example.com/a), then decide.')).toBe('https://example.com/a')
   expect(withoutUrl('Deploy it?', null)).toBe('Deploy it?')
 })
@@ -145,7 +155,6 @@ test('a skipped point counts as dealt with, is not sent, and the quiet line says
   expect([answeredCount([SKIPPED, 'a', null], 3), skippedCount([SKIPPED, 'a', null], 3)]).toEqual([1, 1])
   expect(quietWords(3, 2, null, { skipped: 1 })).toBe('2 of 3 answered, 1 skipped')
   expect(quietWords(3, 0, null, { skipped: 3 })).toBe('All 3 skipped')
-  expect(quietWords(3, 0, null, { byDecider: true })).toBe('The Decider answered')
   expect(footOf(agentLeft({ kind: 'decide', title: 'x', items: ['a', 'b'] }))).toBe(
     `${AGENT_NEXT} Your answers go together, once all 2 are answered or skipped.`,
   )
@@ -179,4 +188,126 @@ test('the same words go with the same id, so that the engine keeps them once; ot
   // Changed after a send that failed: if the first one did arrive, the change must not hide behind its id.
   expect(messageIdOf({ message: 'first-id', words: 'A — yes' }, 'A — no', fresh)).toBe('new-id')
   expect(messageIdOf({ message: 'first-id' }, 'A — yes', fresh)).toBe('new-id')
+})
+
+test("what the Decider asks again, or after the agent's points, takes on the answers given there, the newest first", () => {
+  const older = { id: 'older', left: { ...left, items: [left.items[0], left.items[2]] } as LeftToYou }
+  const agent = { id: 'agent', left: agentLeft({ kind: 'decide', title: 'x', items: ['GitHub Pro ဝယ်မလား', 'Other'] }) }
+  const kept: Record<string, { answers: (string | null)[]; drafts?: string[]; sent: boolean; at: number }> = {
+    older: { answers: ['ခဏစောင့်ပါ', 'ဝယ်ပါ'], sent: false, at: 1 },
+    agent: { answers: ['မဝယ်ပါနဲ့', SKIPPED], drafts: ['', 'half'], sent: false, at: 2 },
+  }
+  const keptOf = (id: string) => kept[id] ?? null
+  // By the point of the agent's status, or by the same words; the newer answer wins, a skipped one never comes along.
+  expect(carriedAnswers(left, [older, agent], keptOf)).toEqual({
+    answers: ['ခဏစောင့်ပါ', null, 'မဝယ်ပါနဲ့'],
+    drafts: ['', '', ''],
+  })
+  // What went to the agent already does not come along, nor anything when nothing was given.
+  expect(carriedAnswers(left, [{ ...older, id: 'none' }], keptOf)).toBeNull()
+  const went = { answers: ['ခဏစောင့်ပါ', 'ဝယ်ပါ'], sent: true, at: 1 }
+  expect(carriedAnswers(left, [older], (id) => (id === 'older' ? went : null))).toBeNull()
+  // Words that were started come along too.
+  const started = { id: 'started', left: { ...left, items: [left.items[1]] } as LeftToYou }
+  expect(carriedAnswers(left, [started], () => ({ answers: [null], drafts: ['အပြာ'], sent: false, at: 3 }))).toEqual({
+    answers: [null, null, null],
+    drafts: ['', 'အပြာ', ''],
+  })
+  expect(quietWords(2, 0, null, { again: true })).toBe('2 things · asked again below')
+  expect(quietWords(1, 0, null, { again: true })).toBe('Asked again below')
+})
+
+test('a sign-in counts only when the login of the task is signed in now, else it says why', () => {
+  const account = crypto.randomUUID()
+  const server = (more: Partial<McpServer>): McpServer => ({
+    ...{
+      id: crypto.randomUUID(),
+      name: 'figma',
+      command: null,
+      url: 'https://mcp.figma.com/mcp',
+      headers: [],
+      env: [],
+    },
+    ...{ trusted: false, folders: [], status: 'direct', error: null, tools: [], logins: [], createdAt: 0 },
+    ...more,
+  })
+  const login = (state: 'signedIn' | 'signedOut', error: string | null = null) => ({
+    ...{ accountId: account, state, checkedAt: 1, error },
+  })
+  expect(signInProblem(server({ logins: [login('signedIn')] }), account)).toBeNull()
+  expect(signInProblem(server({ logins: [login('signedOut', 'The sign-in was cancelled')] }), account)).toBe(
+    'Figma: The sign-in was cancelled',
+  )
+  expect(signInProblem(server({ logins: [login('signedIn')] }), crypto.randomUUID())).toMatch(
+    /^The login of this task did not sign in to Figma\. /,
+  )
+  expect(signInProblem(server({ status: 'connected' }), account)).toBeNull()
+  expect(signInProblem(server({ status: 'login' }), account)).toMatch(/^Vecdo is not signed in to Figma\. /)
+  expect(signInProblem(server({ status: 'failed', error: 'It did not answer' }), account)).toBe(
+    'Figma: It did not answer',
+  )
+})
+
+test('things are the same only by a point that each card has once, or by words that each has once, one to one', () => {
+  const at = (what: string, point: string | null) => thing(what, point)
+  // Two things of one point are told apart by nothing: neither takes an answer.
+  expect(
+    matchThings([at('Use A', 'Pick one'), at('Use B', 'Pick one')], [at('Use A', 'Pick one'), at('Use B', 'Pick one')]),
+  ).toEqual([null, null])
+  // Different points with the same words are different things, like the merge of PR #12 and of PR #13.
+  expect(matchThings([at('Merge the PR into dev', 'PR #13?')], [at('Merge the PR into dev', 'PR #12?')])).toEqual([
+    null,
+  ])
+  // The same point, once in each card, is the same thing, whatever its words; without points, the same words.
+  expect(
+    matchThings([at('Merge it', 'PR #12?'), at('Colour', null)], [at('Colour', null), at('Merge PR #12', 'PR #12?')]),
+  ).toEqual([1, 0])
+  // Never two of one card onto one of the other.
+  expect(matchThings([at('Colour', null), at('Colour', null)], [at('Colour', null)])).toEqual([null, null])
+  expect(asksAll({ ...left, items: [left.items[2]] } as LeftToYou, left)).toBe(true)
+  expect(asksAll(left, { ...left, items: [left.items[0]] } as LeftToYou)).toBe(false)
+})
+
+test('the newest card that has a thing says what comes along, also when it was skipped or only begun there', () => {
+  const older = { id: 'older', left: { ...left, items: [left.items[2]] } as LeftToYou }
+  const newer = { id: 'newer', left: agentLeft({ kind: 'decide', title: 'x', items: ['GitHub Pro ဝယ်မလား'] }) }
+  const answeredYes = { answers: ['ဝယ်ပါ'], sent: false }
+  // Skipped in the newer card: the older answer does not come back.
+  expect(
+    carriedAnswers(left, [older, newer], (id) => (id === 'older' ? answeredYes : { answers: [SKIPPED], sent: false })),
+  ).toBeNull()
+  // Begun in the newer card: those words come along, not the older answer.
+  expect(
+    carriedAnswers(left, [older, newer], (id) =>
+      id === 'older' ? answeredYes : { answers: [null], drafts: ['နောက်မှ'], sent: false },
+    ),
+  ).toEqual({ answers: [null, null, null], drafts: ['', '', 'နောက်မှ'] })
+  // A newer card that nobody looked at has nothing to say: the older answer comes along.
+  expect(carriedAnswers(left, [older, newer], (id) => (id === 'older' ? answeredYes : null))).toEqual({
+    answers: [null, null, 'ဝယ်ပါ'],
+    drafts: ['', '', ''],
+  })
+  // Two things of one point both answered: neither answer comes along, so the agent never gets one for the other.
+  const twice = { ...left, items: [thing('Use A', 'Pick one'), thing('Use B', 'Pick one')] } as LeftToYou
+  expect(
+    carriedAnswers(twice, [{ id: 'twice', left: twice }], () => ({ answers: ['No', 'Yes'], sent: false })),
+  ).toBeNull()
+})
+
+test('a point of the agent that the Decider left to the user keeps its link and its sign-in', () => {
+  const agent = agentLeft({
+    kind: 'decide',
+    title: 'x',
+    items: ['PR #1 ကို merge လုပ်မလား: https://github.com/someone/shop/pull/1', 'Figma'],
+    points: [null, { options: [], recommended: null, signIn: 'Figma' }],
+  })
+  const decider = [thing('PR #1', agent.items[0]?.point ?? null), thing('Figma', 'Figma'), thing('Other', null)]
+  const items = withActions(decider, [{ id: 'agent', left: agent }])
+  expect(items.map(({ url, signIn }) => [url ?? null, signIn ?? null])).toEqual([
+    ['https://github.com/someone/shop/pull/1', null],
+    [null, 'Figma'],
+    [null, null],
+  ])
+  // Nothing to add: the same things, so that the memo of the card holds.
+  expect(withActions(decider, [])).toBe(decider)
 })

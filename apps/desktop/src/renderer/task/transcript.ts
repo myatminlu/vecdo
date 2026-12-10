@@ -17,7 +17,7 @@ import {
 } from '@vecdo/protocol'
 import type { Member } from '../shell/lead.ts'
 import type { FamilyLine } from './family.ts'
-import { agentLeft, type CardLeft, type CardSource } from './left.ts'
+import { agentLeft, asksAll, type CardLeft, type CardSource, type Carried } from './left.ts'
 
 // What the chat of a task shows, from its stored events. No React here, so that tests can check it.
 
@@ -71,15 +71,16 @@ export type Block =
       byVecdo?: boolean
       /** The words of an automation of the user, which Vecdo sent at one of its times. */
       byAutomation?: boolean
+      /** The id of the message: of its turn, or of the message added to a turn, like the answers of a card. */
+      id?: string
       /** What happened that started this run of an automation, from outside. */
       news?: News[]
     }
-  /** What the agent said. It grows while the agent writes. */
   /**
    * What the agent said. It grows while the agent writes. `card`: the card under the answer that shows what its status
    * leaves to the user, with whether that card is `open` or the Decider took them on, when the points go there.
    */
-  | { type: 'text'; key: string; text: string; card?: { id: string; apart: boolean } }
+  | { type: 'text'; key: string; text: string; card?: { id: string; apart: boolean; replyId?: string } }
   /** Message / Activity: what the agent did between two things it said, with the checks and the review. */
   | { type: 'activity'; key: string; tools: ToolStep[]; checks: CheckStep[]; review: ReviewStep | null }
   /** A question or a permission that is answered, with the answer of the user or of the Decider. */
@@ -113,8 +114,11 @@ export type Block =
    * leaves to them or what the agent left to them in its status (`source`), or `null` for a note that asks them to act,
    * whose `text` says it. `open` while nothing came from the user after it, and its question waits. `id`: the same in
    * every app, for the answers given in it. `answered`: what the user answered to its question, `null` before or without
-   * one. `superseded`: the agent's points, which the Decider took on after them. `byDecider`: the Decider answered them.
-   * `dropped`: its question is no longer asked, since its turn ended without an answer. `turnId`: the turn it came in.
+   * one. `superseded`: the agent's points, which the Decider took on after them. `again`: what the Decider left at the end
+   * of a turn and left again at the end of a later one, before the user wrote. `carry`: the cards whose things this one
+   * took on, so that answers given in them are not lost. `dropped`: its question is no longer asked, since its turn ended
+   * without an answer. `turnId`: the turn it came in. `replyId`: the id of the message after it that closed it, which is
+   * the card's own when its answers went.
    */
   | {
       type: 'left'
@@ -127,8 +131,10 @@ export type Block =
       answered: string | null
       source: CardSource
       superseded?: boolean
-      byDecider?: boolean
+      again?: boolean
+      carry?: { id: string; left: CardLeft }[]
       dropped?: boolean
+      replyId?: string
     }
   /** Message / Note: a quiet line from Vecdo. */
   | {
@@ -199,7 +205,7 @@ export function transcript(events: ChatEvent[]): Block[] {
         reviews = []
         said = null
         blocks.push({
-          ...{ type: 'user', key, text: event.text, about: event.about ?? null, at },
+          ...{ type: 'user', key, id: turnId, text: event.text, about: event.about ?? null, at },
           ...(event.byDecider ? { byDecider: true } : {}),
           ...(event.byVecdo ? { byVecdo: true } : {}),
           ...(event.automationId ? { byAutomation: true } : {}),
@@ -210,7 +216,10 @@ export function transcript(events: ChatEvent[]): Block[] {
       case 'message.added': {
         const added: Added = { id: event.id, state: 'waiting' }
         waiting.push(added)
-        blocks.push({ type: 'user', key, text: event.text, about: event.about ?? null, at, added, ...filesOf(event) })
+        blocks.push({
+          ...{ type: 'user', key, id: event.id, text: event.text, about: event.about ?? null, at, added },
+          ...filesOf(event),
+        })
         break
       }
       case 'message.read': {
@@ -337,9 +346,16 @@ export function transcript(events: ChatEvent[]): Block[] {
   }
   // What was left to the user is theirs no more once they wrote after it, or answered its question, or its question is
   // no longer asked. Only the user's own words count: the Decider, Vecdo or an automation going on in their place leave
-  // what is left to them open, like the things the Decider left while it went on with the rest. The agent's points are
-  // optional: any turn after them, also one of the Decider, closes them, and what the Decider leaves to the user after
-  // them takes their place, since it took them on.
+  // what is left to them open, like the things the Decider left while it went on with the rest. A question waits until
+  // it is answered or no longer asked, also when the user wrote something else meanwhile. The agent's points are
+  // optional: any turn after them, also one of the Decider, closes them. What the Decider leaves at the end of a turn
+  // takes the place of the agent's points before it, and of what it left at the end of an earlier turn that the user has
+  // not answered yet, with the answers given in them, so that one card asks, and never an old one.
+  const endOfTurn = (other: Block): other is Extract<Block, { type: 'left' }> =>
+    other.type === 'left' &&
+    other.source === 'decider' &&
+    !other.left?.decisionId &&
+    (other.left !== null || other.text.startsWith(OLD_LEFT))
   for (const [n, block] of blocks.entries()) {
     if (block.type !== 'left') continue
     const after = blocks.slice(n + 1)
@@ -347,31 +363,69 @@ export function transcript(events: ChatEvent[]): Block[] {
       (other) => other.type === 'user' && !other.byDecider && !other.byVecdo && !other.byAutomation,
     )
     const reply = block.source === 'agent' ? after.find((other) => other.type === 'user') : own
+    if (reply?.type === 'user' && reply.id) block.replyId = reply.id
     const decisionId = block.left?.decisionId
-    const answer = decisionId
-      ? blocks.find((other) => other.type === 'answer' && other.decisionId === decisionId)
-      : null
-    block.answered = answer?.type === 'answer' ? answer.answer : null
-    const ended = endedAt.get(block.turnId)
-    if (decisionId && block.answered === null && ended !== undefined && ended > Number.parseInt(block.key, 10))
-      block.dropped = true
-    block.open = reply === undefined && block.answered === null && !block.dropped
-    if (block.source !== 'agent') continue
+    if (decisionId) {
+      const answer = blocks.find((other) => other.type === 'answer' && other.decisionId === decisionId)
+      block.answered = answer?.type === 'answer' ? answer.answer : null
+      const ended = endedAt.get(block.turnId)
+      block.dropped = block.answered === null && ended !== undefined && ended > Number.parseInt(block.key, 10)
+      block.open = block.answered === null && !block.dropped
+      continue
+    }
+    block.open = reply === undefined
     const until = reply === undefined ? after : after.slice(0, after.indexOf(reply))
-    const decider = until.some(
-      (other) =>
-        other.type === 'left' &&
-        other.source === 'decider' &&
-        !other.left?.decisionId &&
-        (other.left !== null || other.text.startsWith(OLD_LEFT)),
-    )
-    if (decider) block.superseded = true
-    if (reply?.type === 'user' && reply.byDecider) block.byDecider = true
+    const later = until.find(endOfTurn)
+    // The agent's points go to the Decider's card after them. A card of the Decider gives way only to one that asks
+    // every thing of it again; a note that asks the user to act never does.
+    const again =
+      later !== undefined &&
+      endOfTurn(block) &&
+      block.left !== null &&
+      later.left !== null &&
+      asksAll(block.left, later.left)
+    if (later && (block.source === 'agent' || again)) {
+      later.carry = [
+        ...(later.carry ?? []),
+        ...(block.carry ?? []),
+        ...(block.left ? [{ id: block.id, left: block.left }] : []),
+      ]
+      if (block.source === 'agent') block.superseded = true
+      else {
+        block.again = true
+        block.open = false
+      }
+    }
+    if (block.source !== 'agent') continue
     // Its points stay out of the report while its card shows them, or the Decider's card took them on.
     const report = blocks.slice(0, n).findLast((other) => other.type === 'text' && other.card?.id === block.id)
-    if (report?.type === 'text' && report.card) report.card = { id: block.id, apart: block.open || decider }
+    if (report?.type === 'text' && report.card) {
+      report.card = {
+        ...{ id: block.id, apart: block.open || later !== undefined },
+        ...(block.replyId ? { replyId: block.replyId } : {}),
+      }
+    }
   }
+  // The same list of cards each time, so that the memo of a card holds while the chat is drawn again and again.
+  for (const block of blocks) if (block.type === 'left' && block.carry) block.carry = steadyCarry(block.id, block.carry)
   return blocks
+}
+
+/** The cards that each card took on, by its id, as they were drawn last. */
+const carried = new Map<string, Carried[]>()
+
+/** The list of cards that a card took on, the one from before while it is the same. */
+function steadyCarry(id: string, list: Carried[]): Carried[] {
+  const before = carried.get(id)
+  if (
+    before?.length === list.length &&
+    before.every((card, n) => card.id === list[n]?.id && card.left === list[n]?.left)
+  )
+    return before
+  // The newest few hundred are enough for the chats that are open.
+  if (!before && carried.size >= 500) carried.delete(carried.keys().next().value ?? '')
+  carried.set(id, list)
+  return list
 }
 
 /** The agent's points of each finished answer, once: the same object while the chat is drawn again and again. */

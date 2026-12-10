@@ -209,6 +209,7 @@ export function Conversation({
                     text={block.text}
                     card={block.card.id}
                     apart={block.card.apart}
+                    replyId={block.card.replyId ?? null}
                     onRun={onRun}
                     onReply={onReply}
                     links={links}
@@ -301,7 +302,9 @@ export function Conversation({
                   open={block.open}
                   answered={block.answered}
                   source={block.source}
-                  byDecider={block.byDecider ?? false}
+                  again={block.again ?? false}
+                  carry={block.carry}
+                  replyId={block.replyId ?? null}
                   dropped={block.dropped ?? false}
                   onAnswers={onAnswers}
                   onAnswerQuestion={onAnswerQuestion}
@@ -706,11 +709,6 @@ function AnswersCard({ answers }: { answers: AnswerBlock[] }) {
 }
 
 /**
- * Message / Note: a quiet line from Vecdo with its mark in grey, or about an account with the tile of the account. A note
- * of several lines, like what was remembered or what the Decider left to the user, shows its first line, and the rest
- * when it is opened.
- */
-/**
  * An answer whose status leaves things to the user: its points show in the card under it while that card is open, the
  * Decider took them on, or they were answered in it; else, like in older chats, they stay in the report, with Reply.
  */
@@ -718,6 +716,7 @@ function Report({
   text,
   card,
   apart,
+  replyId,
   onRun,
   onReply,
   links,
@@ -725,16 +724,23 @@ function Report({
   text: string
   card: string
   apart: boolean
+  /** The message that closed its card, which is the card's own when its answers went. */
+  replyId: string | null
   onRun?: ((command: string) => void) | undefined
   onReply?: ((point: string) => void) | undefined
   links: ChatLinks | null
 }) {
   const kept = useKept(card)
-  return (
-    <Markdown text={text} onRun={onRun} onReply={onReply} links={links} decideApart={apart || kept?.sent === true} />
-  )
+  // Like its card: the answers went when they were sent, also when the app did not hear back but their message came.
+  const went = kept?.sent === true || (replyId !== null && kept?.message === replyId)
+  return <Markdown text={text} onRun={onRun} onReply={onReply} links={links} decideApart={apart || went} />
 }
 
+/**
+ * Message / Note: a quiet line from Vecdo with its mark in grey, or about an account with the tile of the account. A note
+ * of several lines, like what was remembered or what the Decider left to the user, shows its first line, and the rest
+ * when it is opened.
+ */
 function Note({ account = null, children }: { account?: Account | null; children: string }) {
   const [open, setOpen] = useState(false)
   const [first = '', ...rest] = children.split('\n')

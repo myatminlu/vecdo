@@ -130,6 +130,16 @@ test('another agent reviews in a clean session, finds a problem, and the fix pas
   expect(review?.text).toContain('The user asked for this:\nWrite version 2 into code.txt')
   expect(review?.text).toContain('+version 1')
   expect(await review?.ask({ title: 'Which?', detail: null, options: [], multiple: false })).toMatch(/^Do not ask\./)
+  // It may only look: a line that looks first and deletes after that is refused as a whole, with nobody to ask.
+  const looks = { allowed: false, message: 'A reviewer may only look.' }
+  expect(await review?.permit('git status && psql -h db.prod.example.com -c "DROP TABLE users"')).toEqual(looks)
+  expect(
+    await review?.permit('git diff --stat; git push origin feature && dropdb -h db.prod.example.com shop'),
+  ).toEqual(looks)
+  expect(await review?.permit('git diff --stat && pnpm test')).toEqual({ allowed: true })
+  // None of the task's tools and servers either, whatever the user allowed the task.
+  expect(review).toMatchObject({ hub: null, direct: [] })
+  expect(await review?.useTool('notes', 'delete_notes', {})).toEqual(looks)
   expect(worker.told[1]?.text).toContain('- code.txt:1 says version 1, but version 2 was asked for')
   expect(worker.told[1]?.session).not.toBeNull() // its own conversation
   // Only the answer of a reviewer is part of the chat, not its conversation.

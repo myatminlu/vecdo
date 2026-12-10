@@ -431,6 +431,12 @@ export const Decision = z.object({
    * `trashOnly` some. Older engines do not say it.
    */
   trash: z.array(TrashItem).nullable().default(null),
+  /**
+   * A permission for a command line that does several things: the others, which its answer allows too, the most severe
+   * first. The question is about the most severe of all (`category`, `title`), so that one line is asked once and
+   * nothing hides behind what was allowed before it. Older engines do not say it.
+   */
+  also: z.array(z.object({ category: DecisionCategory, title: z.string() })).default([]),
 })
 export type Decision = z.infer<typeof Decision>
 
@@ -2124,6 +2130,16 @@ export const methods = {
    * has no such signal: there ending a process from outside gives it no time to stop its agents.
    */
   'engine.quit': { params: z.object({}), result: z.object({}) },
+  /**
+   * One text that helps whoever helps the user find out why something does not work: the versions of Vecdo and the
+   * system, the data guard, the agents found, the accounts without their names, and the last task with the ends of the
+   * logs. No keys, logins, names of accounts or other chats; the home folder is ~. `client` is the app that asks, like
+   * "Vecdo 0.2.0, Electron 45.6.1". `name` is the name for its file.
+   */
+  'diagnostics.collect': {
+    params: z.object({ client: z.string().max(200).optional() }),
+    result: z.object({ name: z.string(), text: z.string() }),
+  },
   'settings.get': { params: z.object({}), result: Settings },
   /** Whether the engine starts when the user logs in, and again after a crash, which this system may not offer. */
   'service.get': { params: z.object({}), result: z.object({ supported: z.boolean(), on: z.boolean() }) },
