@@ -7,6 +7,7 @@ on:
   pull_request:
     paths:
       - apps/desktop/scripts/win.mjs
+      - apps/desktop/scripts/win-try.mjs
       - docs/brand/app-icon/windows/**
       - .github/workflows/windows-setup.yml
   workflow_dispatch:
@@ -27,6 +28,8 @@ jobs:
           cache: pnpm
       - run: pnpm install --frozen-lockfile
       - run: pnpm win
+      # Like a user gets it: installed without questions, its engine started as the app starts it, and removed again.
+      - run: node apps/desktop/scripts/win-try.mjs
       - uses: actions/upload-artifact@v7
         with:
           name: Vecdo-Setup-windows-x64
