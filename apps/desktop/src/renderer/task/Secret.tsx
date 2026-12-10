@@ -43,7 +43,13 @@ export function useSecret(name: string, actions: SecretActions | null) {
     for (const timer of timers.current) clearInterval(timer)
     timers.current = []
   }
-  useEffect(() => stop, [])
+  // The timers end with the card, so that a value never shows again after it is gone.
+  useEffect(
+    () => () => {
+      for (const timer of timers.current) clearInterval(timer)
+    },
+    [],
+  )
   const hide = () => {
     stop()
     setValue(null)
