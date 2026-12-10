@@ -37,9 +37,11 @@
   --kind: var(--status-other);
 }
 
+/* The head of a section: its title may wrap, see `.head > .icon`. It has the line of its title, for `1lh`. */
 .head {
+  composes: uiStrong from "../type.module.css";
   display: flex;
-  align-items: center;
+  align-items: baseline;
   gap: 8px;
   margin: 0 0 3px;
 }
@@ -75,6 +77,12 @@
   height: 16px;
 }
 
+/* In the head: the words share their baseline, and the icon is in the middle of the first line. */
+.head > .icon {
+  align-self: flex-start;
+  height: 1lh;
+}
+
 .section[data-kind="running"] .icon svg {
   animation: vecdo-turn 2.4s linear infinite;
 }
@@ -97,15 +105,18 @@
   list-style: none;
 }
 
+/* An item: its icon in the middle of its first line at every size of the chat, Reply on the baseline of its words. */
 .item {
   display: flex;
-  align-items: flex-start;
+  align-items: baseline;
   gap: 9px;
   padding: 3px 0 3px 2px;
 }
 
-.item .icon {
-  margin-top: 2px;
+.item > .icon {
+  align-self: flex-start;
+  height: 1lh;
+  line-height: var(--chat-line);
 }
 
 .text {
