@@ -72,7 +72,7 @@ test('a chat shows the message, what the agent said and did, the notes of Vecdo 
     ...['user', 'activity', 'text', 'note', 'answer', 'activity'],
     'worked', // after turn.finished, 18 events later
   ])
-  expect(blocks.at(-1)).toMatchObject({ ms: 18_000 })
+  expect(blocks.at(-1)).toMatchObject({ ms: 17_000 }) // without the second that the question waited
   const [user, tools, text, note, answer, checks] = blocks
   expect(user).toMatchObject({ text: 'Upgrade Next.js', about: null, at: 1_000 })
   expect(text).toMatchObject({ text: 'The build passes again.' })
@@ -155,6 +155,32 @@ test('the end of a turn says how it ended, with what became of the review, and h
     'Saya reviewed the changes and found 2 problems',
   )
   expect(problemsIn('The tests fail.')).toBe(1)
+})
+
+test('how long a turn worked leaves out the time it waited for the user, and the time the engine was not running', () => {
+  const decisionId = crypto.randomUUID()
+  const minutes = (list: [number, TurnEvent][]): ChatEvent[] =>
+    list.map(([at, event], index) => ({ chatId, seq: index + 1, turnId, at: at * 60_000, event }))
+  const start: TurnEvent = { type: 'turn.started', accountId: work, model: 'opus', text: 'Clean up the database' }
+  // Asked after 11 minutes, answered the next morning, done 4 minutes later.
+  const waited = transcript(
+    minutes([
+      [0, start],
+      [11, { type: 'decision.asked', decisionId, title: 'Delete database data?' }],
+      [8 * 60, { type: 'decision.answered', decisionId, answer: PERMISSION.once }],
+      [8 * 60 + 4, { type: 'turn.finished' }],
+    ]),
+  )
+  expect(waited.at(-1)).toEqual({ type: 'worked', key: '4', ms: 15 * 60_000 })
+  // The engine says that it cut a turn off only when it starts again.
+  const cut = transcript(
+    minutes([
+      [0, start],
+      [7, { type: 'tool.started', id: 't1', kind: 'command', title: 'pnpm test' }],
+      [9 * 60, { type: 'turn.stopped', by: 'engine' }],
+    ]),
+  )
+  expect(cut.at(-1)).toMatchObject({ note: { kind: 'stopped', by: 'engine', ms: 7 * 60_000 } })
 })
 
 test('the chat knows what the agent runs in the background while the turn runs, and whether it waits for it', () => {

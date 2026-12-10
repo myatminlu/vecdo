@@ -8,7 +8,9 @@ import {
   goesOnAt,
   shownSoFar,
   type TurnEvent,
+  WorkClock,
   waitingFor,
+  workedUntil,
 } from '@vecdo/protocol'
 import { describeAbout, dollars, forUserWords, lastLines, VERBS } from '../print.ts'
 import { STATUS_COLOURS, statusText } from '../status.ts'
@@ -30,7 +32,8 @@ export class Transcript extends Container {
   readonly #merges = new Map<string, Set<string>>()
   #lastTool = ''
   #who = ''
-  #startedAt = 0
+  /** How long the turn has really worked, without the time it waited for the user. */
+  readonly #work = new WorkClock()
   #cost = 0
 
   constructor(accountName: (id: string) => string) {
@@ -68,14 +71,20 @@ export class Transcript extends Container {
     this.#add(new Markdown(text, 2, 0, markdownTheme))
   }
 
+  /** How long the last turn has really worked until `now`. */
+  workedUntil(now: number): number {
+    const worked = this.#work.worked
+    return worked ? workedUntil(worked, now) : 0
+  }
+
   show({ event, at }: Pick<ChatEvent, 'event' | 'at'>): void {
+    this.#work.add({ at, event })
     if (event.type !== 'text.delta' && this.#text) {
       this.#showText(true)
       this.#text = null
     }
     switch (event.type) {
       case 'turn.started': {
-        this.#startedAt = at
         this.#cost = 0
         // Above the message, like in the composer of the app.
         if (event.about) this.#add(new Text(quiet(describeAbout(event.about)), 3, 0))
@@ -179,7 +188,7 @@ export class Transcript extends Container {
       case 'turn.finished':
       case 'turn.failed':
       case 'turn.stopped':
-        this.#end(event, at)
+        this.#end(event)
     }
   }
 
@@ -230,8 +239,8 @@ export class Transcript extends Container {
     this.#who = who
   }
 
-  #end(event: Extract<TurnEvent, { type: 'turn.finished' | 'turn.failed' | 'turn.stopped' }>, at: number): void {
-    const took = duration(at - this.#startedAt) + (this.#cost ? ` · ${dollars(this.#cost)}` : '')
+  #end(event: Extract<TurnEvent, { type: 'turn.finished' | 'turn.failed' | 'turn.stopped' }>): void {
+    const took = duration(this.#work.worked?.ms ?? 0) + (this.#cost ? ` · ${dollars(this.#cost)}` : '')
     if (event.type === 'turn.finished') this.say(`Done in ${took}`)
     else if (event.type === 'turn.failed') {
       this.say(`Failed: ${event.message}`, red)
