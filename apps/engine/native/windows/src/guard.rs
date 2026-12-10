@@ -28,6 +28,10 @@ pub struct Policy {
     pub writable: Vec<String>,
     /// Places inside them that may only be read, like the settings and hooks of git.
     pub closed: Vec<String>,
+    /// Files and folders that may not even be read, like the key of the engine and the folders of the other accounts.
+    /// A writable folder inside one of them stays open, as the more specific path wins in MXC.
+    #[serde(default)]
+    pub unreadable: Vec<String>,
 }
 
 /// The roots of the drives of this computer that are not removable or of the network, which the program may read.
@@ -53,6 +57,7 @@ fn request(command: String, policy: &Policy) -> ContainerRequest {
     request.filesystem = Some(FilesystemPolicy {
         readwrite_paths: policy.writable.clone(),
         readonly_paths: readonly,
+        denied_paths: policy.unreadable.clone(),
         ..Default::default()
     });
     request.network = Some(NetworkPolicy {
@@ -98,8 +103,17 @@ pub fn check() -> Result<(), String> {
     if !facts.probes.base_container_api_present {
         return Err("This Windows has no Microsoft Execution Containers".into());
     }
+    // Without it a container could read the key of the engine: then this Windows has no guard.
+    if !facts.probes.base_container_supports_deny_paths {
+        return Err("The containers of this Windows cannot keep a file from being read".into());
+    }
     let system = std::env::var("SystemRoot").unwrap_or_else(|_| "C:\\Windows".into());
-    let policy = Policy { writable: Vec::new(), closed: Vec::new() };
+    let denied = std::env::temp_dir().join("vecdo-guard-check-denied");
+    let policy = Policy {
+        writable: Vec::new(),
+        closed: Vec::new(),
+        unreadable: vec![denied.to_string_lossy().into_owned()],
+    };
     match run(format!("\"{system}\\System32\\cmd.exe\" /d /c exit 0"), &policy)? {
         0 => Ok(()),
         code => Err(format!("A program in the container ended with {code}")),
