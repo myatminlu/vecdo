@@ -17,7 +17,7 @@ import { Icon } from '../parts/parts.tsx'
 import { AllTabs, TabMenu } from '../parts/TabMenus.tsx'
 import { useTabStrip } from '../parts/tabStrip.ts'
 import { ViewTab } from '../parts/ViewTab.tsx'
-import type { EngineState } from '../state/engine-state.ts'
+import { type EngineState, useBrowsed } from '../state/engine-state.ts'
 import { ArtifactView } from '../task/ArtifactView.tsx'
 import type { CheckStep } from '../task/transcript.ts'
 import { BrowserTool } from './BrowserTool.tsx'
@@ -29,8 +29,8 @@ import { NewTabTool } from './NewTabTool.tsx'
 import { closePage, showPage, type TaskPages } from './pages.ts'
 import { TerminalTool } from './TerminalTool.tsx'
 import styles from './ToolPanel.module.css'
-import { closePanelTabs, pageKey, panelKeys, toolKey } from './tabs.ts'
-import { closeTool, type PanelState, shortcutLabel, showTool, type Tool } from './tools.ts'
+import { browserOnClose, closePanelTabs, pageKey, panelKeys, toolKey } from './tabs.ts'
+import { closeTool, type PanelState, shortcutLabel, shownToolOf, showTool, type Tool, withBrowsed } from './tools.ts'
 import { clashText, updateWords } from './update.ts'
 
 /** How often the changes of a task are read again while the panel shows them. */
@@ -200,9 +200,14 @@ export function ToolPanel({
     if (tool === 'tasks') return `Tasks ${tasks?.count ?? ''}`.trim()
     return { files: 'Files', terminal: 'Terminal', browser: 'Browser', new: 'New tab' }[tool]
   }
+  /** Whether an agent used the browser of this task while the user did not see it: its tab has a quiet dot. */
+  const browsed = useBrowsed(state, workspaceId)
   // Tasks only in a main chat; in another task the panel shows the tool before it instead.
-  const tools = panel.tools.filter((tool) => tool !== 'tasks' || tasks)
-  const shownTool = panel.shown === 'tasks' && !tasks ? (tools[0] ?? 'new') : panel.shown
+  const shownTool = shownToolOf(panel, tasks !== undefined)
+  const tools = withBrowsed(
+    panel.tools.filter((tool) => tool !== 'tasks' || tasks),
+    browsed,
+  )
   /** A page shown instead of the tool. */
   const page = pages.list.find(({ name }) => name === pages.shown) ?? null
 
@@ -212,12 +217,20 @@ export function ToolPanel({
     onPanel(showTool(panel, tool))
   }
 
-  /** What goes with a tool: the shell of the task ends with its tab, and so does the page of its browser. */
+  /**
+   * What goes with a tool: the shell of the task ends with its tab, and so does the page of its browser, with the dot of
+   * what the agent did in it.
+   */
   const endOf = (tool: Tool) => {
     if (tool === 'terminal') state.closeTerminal(workspaceId)
     if (tool === 'browser') {
-      bridge?.browser.close(workspaceId)
-      forgetAddress(workspaceId)
+      // Like closing it with others: while the agent works its page and address stay, unseen; its dot goes either way.
+      const browser = browserOnClose([toolKey('browser')], busy)
+      if (browser.page) {
+        bridge?.browser.close(workspaceId)
+        forgetAddress(workspaceId)
+      }
+      if (browser.dot) state.browsed.forget(workspaceId)
     }
   }
   // Another tool or task only hides them.
@@ -313,7 +326,9 @@ export function ToolPanel({
     if (keys.length === 0) return
     const { panel: before, pages: open, tools: shown, shownTool: tool, busy: working } = now.current
     if (keys.includes(toolKey('terminal'))) state.closeTerminal(workspaceId)
-    if (keys.includes(toolKey('browser')) && !working) bridge?.browser.close(workspaceId)
+    const browser = browserOnClose(keys, working)
+    if (browser.page) bridge?.browser.close(workspaceId)
+    if (browser.dot) state.browsed.forget(workspaceId)
     const after = closePanelTabs(before, open, shown, tool, keys, at)
     onPanel(after.panel)
     onPages(() => after.pages)
@@ -359,6 +374,7 @@ export function ToolPanel({
               icon={ICONS[tool]}
               name={nameOf(tool)}
               selected={!page && tool === shownTool}
+              dot={tool === 'browser' && browsed ? 'The agent used the browser' : undefined}
               shortcut={tool === 'new' || tool === 'tasks' ? undefined : shortcutLabel(tool, true)}
               scrolls
               lit={menu === toolKey(tool)}
