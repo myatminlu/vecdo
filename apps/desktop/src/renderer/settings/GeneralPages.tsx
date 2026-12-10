@@ -11,6 +11,7 @@ import type { EngineState } from '../state/engine-state.ts'
 import page from './page.module.css'
 import { ANSWER_AFTER, answerAfterLabel, reviewerChoices, reviewerLabel } from './plan.ts'
 import { Choice, FixedValue, SettingsHeading, SettingsList, SettingsRow } from './rows.tsx'
+import risk from './WhenToAsk.module.css'
 
 const messageOf = (error: unknown) => (error instanceof Error ? error.message : String(error))
 
@@ -280,6 +281,78 @@ function UpdatesSection({ goOnAfterRestart }: { goOnAfterRestart: boolean }) {
   )
 }
 
+/**
+ * What agents do without asking, what they ask and what Vecdo never lets them do, as the owner decided on 2026-12-10:
+ * freedom, with the risk said in clear words, and only the truly critical asked.
+ */
+const RISK: { look: 'done' | 'asked' | 'never'; title: string; items: string[] }[] = [
+  {
+    look: 'done',
+    title: 'Done, then told',
+    items: [
+      'Read anything, also outside the task: files, git and its remotes, cloud tools and databases with queries that only read. Not passwords and keys.',
+      'Change, add and delete the files of the task. Undo brings back what a message changed.',
+      'Install packages and run tests, builds and servers. Settings › Storage shows what they leave and cleans it.',
+      'Change and reset a database on this computer, on localhost, in Docker or in a SQLite file. The chat says what went and how to make it again.',
+      "Push the task's own branch and open its pull request, unless you turn that on below.",
+      "Move a branch forward to the server's commits, like git pull --ff-only, and open pages of this computer in a browser.",
+    ],
+  },
+  {
+    look: 'asked',
+    title: 'Asked first',
+    items: [
+      'Deploying, publishing and releasing: what leaves this computer for good.',
+      'Deleting or changing a database elsewhere, like staging or production.',
+      'Pushing to main or other shared branches, and merging, as the switches below say.',
+      'Force pushing, rewriting git history and deleting branches on the server.',
+      'Changing or deleting your files outside the task, which runs outside the data guard.',
+      'Showing a password, a key or a token, like gh auth token or a file in ~/.ssh.',
+      'Spending money, like with an API key or AI credits, and sites in the browser where you are signed in.',
+    ],
+  },
+  {
+    look: 'never',
+    title: 'Never',
+    items: [
+      'Reading the files of Vecdo itself, like engine.json, with which a task could act as you, give itself Full access or answer its own questions.',
+      'Changing the settings and hooks of git or what starts programs, like LaunchAgents and the files of your shell.',
+      'Typing a password, a code or the number of a card in the browser of the task.',
+      'The Decider deciding about production, deleting, money, keys, passwords or accounts.',
+    ],
+  },
+]
+
+function RiskGroups() {
+  return (
+    <>
+      {RISK.map(({ look, title, items }) => (
+        <div key={look} className={page.gapBelow}>
+          <SettingsList label={title}>
+            <div className={risk.group}>
+              <span className={risk.groupTitle}>
+                <span className={`${risk.dot} ${risk[look]}`} />
+                {title}
+              </span>
+              <ul className={risk.items}>
+                {items.map((item) => (
+                  <li key={item} className={risk.item}>
+                    {item}
+                  </li>
+                ))}
+              </ul>
+            </div>
+          </SettingsList>
+        </div>
+      ))}
+      <p className={page.note}>
+        A project with Full access has no data guard: like in your own terminal, only deleting data, rewriting git
+        history and spending money are asked.
+      </p>
+    </>
+  )
+}
+
 /** When to ask: what agents stop for. Losing data and spending money are always asked. */
 export function WhenToAskPage({ state, settings }: { state: EngineState; settings: Settings }) {
   const { problem, change } = useChange(state)
@@ -304,8 +377,11 @@ export function WhenToAskPage({ state, settings }: { state: EngineState; setting
       <div className={page.content}>
         <h1 className={page.title}>When to ask</h1>
         <p className={page.intro}>
-          Agents work without asking. They stop only when something could lose data, go public or cost money.
+          Agents get room to work, so that you are asked seldom. They stop only for what is critical and cannot be
+          undone.
         </p>
+        <SettingsHeading title="What agents may do" />
+        <RiskGroups />
         <SettingsHeading title="Ask before" />
         <SettingsList>
           <SettingsRow
@@ -343,7 +419,8 @@ export function WhenToAskPage({ state, settings }: { state: EngineState; setting
           />
           <SettingsRow
             name="Deleting files, data or git history"
-            detail="It cannot be undone, so it is always asked."
+            detail="It cannot be undone, so it is always asked. Not a database on this computer: Vecdo tells you what went and how to make it again."
+            wrap
             control={<FixedValue>Always on</FixedValue>}
           />
           <SettingsRow
