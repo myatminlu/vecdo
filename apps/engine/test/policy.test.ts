@@ -28,7 +28,7 @@ test.each([
   ['push', 'gh pr merge 3 --merge'],
   ['push', 'gh pr comment 3 --body "hi"'],
   ['push', 'gh api repos/a/b/issues -f title=x'],
-  ['push', 'gh api -X DELETE repos/a/b'],
+  ['data', 'gh api -X DELETE repos/a/b'],
   ['publish', 'npm publish --access public'],
   ['publish', 'cd packages/x && pnpm publish'],
   ['publish', 'cargo publish'],

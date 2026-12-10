@@ -1,9 +1,10 @@
+import { execFileSync } from 'node:child_process'
 import { mkdirSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { afterEach, beforeEach, expect, onTestFinished, test, vi } from 'vitest'
 import { probe } from '../src/databases.ts'
 import { concernsOf, forReadOnlyTurns } from '../src/policy.ts'
-import { temporaryFolder } from './helpers.ts'
+import { temporaryFolder, temporaryRepository } from './helpers.ts'
 
 // Every scenario of the re-review of the freedom fixes at 6dd3907, after the review of #167.
 
@@ -303,4 +304,88 @@ test('O2: Prisma 7 with prisma.config.ts that loads .env, and a schema in severa
   )
   writeFileSync(join(project, '.env'), 'DATABASE_URL="postgresql://app@localhost:5432/shop"\n')
   expect(isAsked('npx prisma migrate reset --force', project)).toBe(true)
+})
+
+/** A project of compose with a database, in a folder named shop. */
+function shop(extra: Record<string, string> = {}): string {
+  const folder = join(temporaryFolder(), 'shop')
+  mkdirSync(folder)
+  writeFileSync(
+    join(folder, 'compose.yaml'),
+    'services:\n  db:\n    image: postgres:17\n    volumes:\n      - pgdata:/var/lib/postgresql/data\nvolumes:\n  pgdata:\n',
+  )
+  for (const [name, text] of Object.entries(extra)) writeFileSync(join(folder, name), text)
+  return folder
+}
+
+test('S1: volumes are told only for exactly one plain file of compose, and rm -v and --volumes=true count', () => {
+  const minio =
+    'services:\n  files:\n    image: minio/minio\n    volumes:\n      - uploads:/data\nvolumes:\n  uploads:\n'
+  expect(judge('docker compose down -v', shop()).told).toHaveLength(1)
+  for (const [command, folder] of [
+    ['docker compose down -v', shop({ 'compose.override.yaml': minio })],
+    ['docker compose -f compose.yaml -f other.yaml down -v', shop({ 'other.yaml': minio })],
+    ['docker compose down -v', shop({ '.env': 'COMPOSE_FILE=../other/compose.yaml\n' })],
+    ['COMPOSE_FILE=../other/compose.yaml docker compose down -v', shop()],
+    ['docker compose --project-directory ../other down -v', shop()],
+    ['docker compose down --volumes=true', shop({ 'compose.override.yaml': minio })],
+    ['docker compose rm -sfv db', shop()],
+    ['docker rm -fv shop-db-1', shop()],
+  ] as const) {
+    expect(isAsked(command, folder), command).toBe(true)
+  }
+  expect(judge('docker compose down --volumes=true', shop()).told).toHaveLength(1)
+  const included = shop()
+  writeFileSync(
+    join(included, 'compose.yaml'),
+    `include:\n  - files.yaml\n${'services:\n  db:\n    image: postgres:17\n'}`,
+  )
+  expect(isAsked('docker compose down -v', included)).toBe(true)
+})
+
+test('S3: settings for one command and options stuck to their names do not move main unasked', () => {
+  const checkout = temporaryRepository()
+  execFileSync('git', ['-C', checkout, 'remote', 'add', 'origin', 'https://github.com/me/shop.git'])
+  execFileSync('git', ['-C', checkout, 'worktree', 'add', '-q', '-b', 'task', join(checkout, '.wt')])
+  const task = join(checkout, '.wt')
+  const branch = execFileSync('git', ['-C', checkout, 'branch', '--show-current'], { encoding: 'utf8' }).trim()
+  for (const command of [
+    `git checkout -B${branch}`,
+    `git switch --force-create=${branch}`,
+    `cd "${checkout}" && git -c branch.${branch}.remote=. -c branch.${branch}.merge=refs/heads/task pull --ff-only`,
+    "git -c 'remote.origin.fetch=+refs/heads/*:refs/heads/*' fetch origin",
+  ]) {
+    expect(concernsOf(command, task).length, command).toBeGreaterThan(0)
+  }
+})
+
+test('S10: the notice hides passwords of addresses and of sqlcmd, and hides each once', () => {
+  // A server of a database on every port here, like SQL Server on 1433.
+  probe.listener = () => ['sqlservr']
+  const folder = temporaryFolder()
+  for (const command of [
+    'redis-cli -u redis://:s3cret@localhost:6379 FLUSHALL',
+    'sqlcmd -S localhost -U sa -P s3cret -Q "DROP TABLE x"',
+    'psql "host=localhost password=s3cret dbname=shop" -c "DROP TABLE x"',
+  ]) {
+    const [told] = judge(command, folder).told
+    expect(told?.told, command).toBeDefined()
+    expect(told?.told, command).not.toContain('s3cret')
+    expect(told?.told, command).not.toContain('[hidden] password]')
+  }
+})
+
+test('S14: a push that deletes or moves the branches of others is asked as data, and so is deleting on GitHub', () => {
+  for (const command of [
+    'git -c remote.origin.mirror=true push origin',
+    "git -c remote.origin.push='+refs/heads/*:refs/heads/*' push origin",
+    'git push --prune origin',
+    'git push --mirror origin',
+    'gh api -X DELETE /repos/me/shop',
+  ]) {
+    expect(
+      concernsOf(command, temporaryFolder()).map(({ category }) => category),
+      command,
+    ).toContain('data')
+  }
 })

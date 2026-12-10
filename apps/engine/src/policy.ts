@@ -1,4 +1,4 @@
-import { readFileSync, statSync } from 'node:fs'
+import { existsSync, readFileSync, statSync } from 'node:fs'
 import { homedir, tmpdir } from 'node:os'
 import { basename, join, resolve, sep } from 'node:path'
 import type { DecisionCategory } from '@vecdo/protocol'
@@ -611,13 +611,18 @@ const CHANGES_CHECKOUT = new Set(
 const git: Rule = (all, start) => {
   let args = all
   let at = start
+  // Settings for this command, like -c remote.origin.mirror=true, which can change what pull, fetch or push do.
+  const settings: string[] = []
   while (args[0]?.startsWith('-')) {
     if (args[0] === '-C' || args[0] === '--work-tree') at = inFolder(at, args[1] ?? '')
-    args = args.slice(['-C', '-c', '--git-dir', '--work-tree'].includes(args[0]) ? 2 : 1)
+    if (args[0] === '-c' || args[0] === '--config-env') settings.push((args[1] ?? '').split('=')[0] ?? '')
+    else if (/^-c./.test(args[0])) settings.push(args[0].slice(2).split('=')[0] ?? '')
+    args = args.slice(['-C', '-c', '--git-dir', '--work-tree', '--config-env'].includes(args[0]) ? 2 : 1)
   }
+  const configured = settings.length > 0 || Object.keys(start.env ?? {}).some((name) => /^GIT_CONFIG(_|$)/.test(name))
   const [command = '', ...rest] = args
   const has = (...options: string[]) => rest.some((arg) => options.includes(arg))
-  if (CHANGES_CHECKOUT.has(command) && isOfUser(at) && !forwardToServer(command, rest, at)) {
+  if (CHANGES_CHECKOUT.has(command) && isOfUser(at) && (configured || !forwardToServer(command, rest, at))) {
     return history('Change your own checkout of the project?')
   }
   switch (command) {
@@ -633,6 +638,8 @@ const git: Rule = (all, start) => {
       // #167 asked. Not from a path, like git fetch ./ HEAD:main, not another branch of the server onto main, and not
       // with +, --force or --update-head-ok, which put the work of the task on main.
       const [remote, ...specs] = rest.filter((arg) => !arg.startsWith('-'))
+      // A refspec of the settings, like -c remote.origin.fetch=+refs/heads/*:refs/heads/*, can move every branch.
+      if (settings.some((key) => /^remote\..*\.fetch$/i.test(key))) return history('Change the main branch?')
       const intoMain = specs.filter((spec) => /:(refs\/heads\/)?(main|master)$/.test(spec))
       if (intoMain.length === 0) return null
       const forced = has('--force', '-f', '--update-head-ok', '-u') || intoMain.some((spec) => spec.startsWith('+'))
@@ -642,11 +649,19 @@ const git: Rule = (all, start) => {
         return branch(source) === branch(target)
       })
       const fromRemote = remote !== undefined && remotesOf(at.folder).includes(remote)
-      return fromRemote && sameName && !forced ? null : history('Change the main branch?')
+      return fromRemote && sameName && !forced && !configured ? null : history('Change the main branch?')
     }
     case 'push': {
       if (has('--dry-run', '-n')) return null
       if (has('--delete', '-d') || rest.some((arg) => /^:./.test(arg))) return data('Delete a branch on the server?')
+      // A mirror, --prune or a push refspec of the settings deletes or moves the branches of others, as the re-review of
+      // the freedom fixes found.
+      if (
+        has('--prune', '--mirror') ||
+        settings.some((key) => /^remote\..*\.(mirror|push)$|^push\.default$/i.test(key))
+      ) {
+        return data('Delete or overwrite branches on the server?')
+      }
       const forced = rest.some((arg) => /^(-f|--force.*|--mirror|\+.+)$/.test(arg))
       // Not the same category, so that a standing permission to push does not cover it.
       if (forced) return data('Push and overwrite what is on the server?')
@@ -659,8 +674,11 @@ const git: Rule = (all, start) => {
     case 'switch':
     case 'checkout': {
       // -B and -C put a branch that is there where the task is, like git branch -f: also main.
-      const forced = rest.findIndex((arg) => ['-B', '-C', '--force-create'].includes(arg))
-      const name = forced >= 0 ? rest[forced + 1] : undefined
+      const name = rest.flatMap((arg, at) => {
+        if (['-B', '-C', '--force-create'].includes(arg)) return [rest[at + 1] ?? '']
+        if (/^-[BC]./.test(arg)) return [arg.slice(2)]
+        return arg.startsWith('--force-create=') ? [arg.slice('--force-create='.length)] : []
+      })[0]
       if (name && name !== ownBranch(at) && branchExists(at.folder, name)) return history('Delete or move a branch?')
       return has('main', 'master') && !has('--', '-b', '-B', '-c', '-C')
         ? history('Work directly on the main branch?')
@@ -692,6 +710,7 @@ const gh: Rule = (args, at) => {
   if (group === 'api') {
     const writes = args.some((arg) => /^(-f|-F|--field|--raw-field|--input)/.test(arg))
     const method = /(?:-X|--method)[ =]?(\w+)/.exec(args.join(' '))?.[1]?.toUpperCase()
+    if (method === 'DELETE') return data('Delete something on GitHub?')
     return (method ?? (writes ? 'POST' : 'GET')) === 'GET' ? null : push('Change something on GitHub?')
   }
   // Its own pull request can be closed again, like its branch can be deleted.
@@ -866,12 +885,17 @@ const containersOf =
     }
     const prunes = /^(volume prune|system prune)\b/.test(line)
     const compose = rest[0] === 'compose' ? composeStart(rest, 1) : null
-    const downWithVolumes =
-      compose?.sub === 'down' && rest.slice(compose.next).some((arg) => arg === '--volumes' || /^-[a-z]*v/.test(arg))
+    const withVolumes = (words: readonly string[]) =>
+      words.some((arg) => /^--volumes(=(true|1))?$/.test(arg) || /^-[a-z]*v/.test(arg))
+    const downWithVolumes = compose?.sub === 'down' && withVolumes(rest.slice(compose.next))
     const removesVolumes = /^volume (rm|remove)\b/.test(line)
-    if (!prunes && !downWithVolumes && !removesVolumes) return null
+    // A container with its anonymous volumes, often the data folder of a database.
+    const removesWithVolumes =
+      (compose?.sub === 'rm' && withVolumes(rest.slice(compose.next))) ||
+      (/^(container )?(rm|remove)\b/.test(line) && withVolumes(rest.slice(1)))
+    if (!prunes && !downWithVolumes && !removesVolumes && !removesWithVolumes) return null
     const asked = data('Delete Docker data?')
-    if (prunes || at.computer || at.doubtful || engine !== 'here') return asked
+    if (prunes || removesWithVolumes || at.computer || at.doubtful || engine !== 'here') return asked
     const project = composeProject(compose?.options ?? [], at)
     if (!project || project.volumes.length === 0) return asked
     if (removesVolumes) {
@@ -887,6 +911,12 @@ const containersOf =
     }
   }
 
+/** A variable of a .env file, like COMPOSE_FILE, which compose reads itself. */
+function fromDotEnv(name: string, file: string): string | undefined {
+  const line = new RegExp(`^\\s*(?:export\\s+)?${name}\\s*=\\s*["']?([^"'\\n]*)`, 'm').exec(readSmall(file) ?? '')
+  return line?.[1]
+}
+
 /** The images of databases, whose volumes the project makes again with its migrations and seed. */
 const DATABASE_IMAGES =
   /(^|\/)(postgres|postgis|pgvector|timescaledb|mysql|mariadb|mongo|redis|valkey|clickhouse|cockroach|supabase\/postgres|mssql|azure-sql-edge)(:|@|$)/i
@@ -900,16 +930,31 @@ function composeProject(
   at: Place,
 ): { name: string; volumes: { name: string; database: boolean }[] } | null {
   const given = options.flatMap((option, n) => (option === '-f' || option === '--file' ? [options[n + 1] ?? ''] : []))
+  // Only one plain file of compose, as the re-review of the freedom fixes asked: compose also merges an override file,
+  // several -f, include:, COMPOSE_FILE of the variables or of .env, and another --project-directory, whose services
+  // Vecdo would not see.
+  if (given.length > 1 || options.some((option) => /^--project-directory(=|$)/.test(option))) return null
+  const dotEnv = join(at.folder, '.env')
+  const variable = (name: string) => at.env?.[name] ?? process.env[name] ?? fromDotEnv(name, dotEnv)
+  if (variable('COMPOSE_FILE') !== undefined || variable('COMPOSE_PATH_SEPARATOR') !== undefined) return null
+  const overrides = [
+    'compose.override.yaml',
+    'compose.override.yml',
+    'docker-compose.override.yaml',
+    'docker-compose.override.yml',
+  ]
+  if (given.length === 0 && overrides.some((name) => existsSync(resolve(at.folder, name)))) return null
   const files = given.length > 0 ? given : ['compose.yaml', 'compose.yml', 'docker-compose.yaml', 'docker-compose.yml']
   const file = files.map((name) => resolve(at.folder, name)).find((path) => readSmall(path) !== null)
   if (!file) return null
-  const parsed = composeFile(readSmall(file) ?? '')
+  const text = readSmall(file) ?? ''
+  if (/^include\s*:/m.test(text) || /^\s+extends\s*:/m.test(text)) return null
+  const parsed = composeFile(text)
   if (!parsed) return null
   const explicit = options.flatMap((option, n) =>
     option === '-p' || option === '--project-name' ? [options[n + 1] ?? ''] : [],
   )[0]
-  const raw =
-    explicit ?? at.env?.COMPOSE_PROJECT_NAME ?? process.env.COMPOSE_PROJECT_NAME ?? parsed.name ?? basename(at.folder)
+  const raw = explicit ?? variable('COMPOSE_PROJECT_NAME') ?? parsed.name ?? basename(at.folder)
   const name = raw.toLowerCase().replace(/[^a-z0-9_-]/g, '')
   const volumes = Object.entries(parsed.volumes)
     .filter(([, volume]) => !volume.external)
