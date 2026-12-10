@@ -1363,7 +1363,14 @@ function FolderCard({ folder }: { folder: SharedFolder }) {
           </span>
         </span>
         {folder.entries.length > 0 && (
-          <button type="button" className={styles.folderFiles} aria-expanded={open} onClick={() => setOpen(!open)}>
+          // No words of the card: a drag that only reaches it copies no path.
+          <button
+            type="button"
+            className={styles.folderFiles}
+            aria-expanded={open}
+            data-copy="skip"
+            onClick={() => setOpen(!open)}
+          >
             {open ? 'Hide' : 'Files'}
           </button>
         )}

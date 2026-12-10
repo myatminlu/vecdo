@@ -495,7 +495,17 @@ test('agents hear what Update from main is, and that a question about main is ab
   // Not known, like when the notes could not be written: how to find it, with a server and without one.
   const unknown = instructions(null, none, [], null, [], 'guarded', null, null)
   expect(unknown).toContain('Vecdo could not tell which branch that is here.')
-  expect(unknown).toContain('With one, it is the default branch of the server, which `git symbolic-ref')
+  expect(unknown).toContain('With one, it is the default branch of the server: `git symbolic-ref')
+  // What only reads the repository comes before what asks the server, which may ask for a login.
+  const reads = [
+    '`git symbolic-ref refs/remotes/origin/HEAD` names it',
+    '`git branch -r` lists the branches of the server',
+  ].map((words) => unknown.indexOf(words))
+  expect(Math.min(...reads)).toBeGreaterThan(-1)
+  expect(unknown.indexOf('`git remote show origin` asks the server itself')).toBeGreaterThan(Math.max(...reads))
+  expect(unknown).toContain(
+    'use it only when those two do not tell, and when it asks for a login, leave it and ask the user which branch it is',
+  )
   expect(unknown).toContain('Without one, it is a branch of the repository itself, which `git branch` lists.')
   expect(unknown).toContain(
     'with a server `git fetch origin`, then `git log --oneline HEAD..origin/main` with the name',
