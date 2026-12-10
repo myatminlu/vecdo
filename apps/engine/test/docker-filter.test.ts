@@ -135,6 +135,15 @@ test('a volume that is a folder of this computer is refused, also one made befor
     nothing,
   )
   expect(bound).toEqual({ refuse: 'a volume that is /etc, a folder outside this task' })
+  // A driver of a plugin, like local-persist, could put a volume anywhere.
+  const plugin = await decide(
+    'POST',
+    '/volumes/create',
+    Buffer.from(JSON.stringify({ Name: 'x', Driver: 'local-persist', DriverOpts: { mountpoint: '/Users' } })),
+    task(folder),
+    nothing,
+  )
+  expect(plugin).toEqual({ refuse: 'a volume of the driver local-persist, whose folders Vecdo cannot check' })
   const network = sent(
     await decide('POST', '/networks/create', Buffer.from('{"Name":"shop_default"}'), task(folder), nothing),
   )
@@ -201,6 +210,8 @@ test('reaching into a container is refused only when it sees a folder outside th
       HostConfig: {},
       Mounts: [
         { Type: 'bind', Source: join(folder, 'data'), RW: true },
+        // As Docker Desktop names it in its own machine.
+        { Type: 'bind', Source: `/host_mnt${folder}`, RW: true },
         { Type: 'bind', Source: join(folder, '.git'), RW: false },
       ],
     },

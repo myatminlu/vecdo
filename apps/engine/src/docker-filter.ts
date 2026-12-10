@@ -58,6 +58,7 @@ interface HostConfig {
   CapAdd?: string[] | null
   SecurityOpt?: string[] | null
   VolumesFrom?: string[] | null
+  VolumeDriver?: string
 }
 
 interface MountSpec {
@@ -157,7 +158,11 @@ export async function decide(
   if (method === 'POST' && route === '/volumes/create') {
     const config = json()
     if (!config) return { refuse: 'Docker could not read what the volume should be' }
-    const why = volumeRefusal({ Options: (config.DriverOpts as Record<string, string> | undefined) ?? null }, task)
+    const driver = typeof config.Driver === 'string' ? config.Driver : 'local'
+    const why = volumeRefusal(
+      { Driver: driver, Options: (config.DriverOpts as Record<string, string> | undefined) ?? null },
+      task,
+    )
     if (why) return { refuse: why }
     return send({ json: { ...config, Labels: { ...((config.Labels as Record<string, string>) ?? {}), ...labels } } })
   }
@@ -210,6 +215,9 @@ export async function decide(
 /** Why a container may not be made or looked into, by what it shares with this computer. `null`: it may. */
 async function containerRefusal(host: HostConfig, task: DockerTask, look: DockerLook): Promise<string | null> {
   if (host.Privileged) return 'a privileged container, which reaches everything of this computer'
+  if (host.VolumeDriver && host.VolumeDriver !== 'local') {
+    return `a container with volumes of the driver ${host.VolumeDriver}, whose folders Vecdo cannot check`
+  }
   for (const [mode, what] of SHARED_MODES) {
     if (host[mode] === 'host') return `a container with ${what}`
   }
@@ -245,8 +253,10 @@ async function isOurs(id: string, task: DockerTask, look: DockerLook): Promise<b
 function mountsRefusal(info: ContainerInfo, task: DockerTask): string | null {
   for (const mount of info.Mounts ?? []) {
     if (mount.Type !== 'bind' || !mount.Source) continue
-    const place = inTask(mount.Source, task, mount.RW === false)
-    if (typeof place !== 'string') return `a container that sees ${mount.Source}, a folder outside this task`
+    // Docker Desktop names a folder of this computer also as it is in its own machine, under /host_mnt.
+    const source = mount.Source.replace(/^\/host_mnt(?=\/)/, '')
+    const place = inTask(source, task, mount.RW === false)
+    if (typeof place !== 'string') return `a container that sees ${source}, a folder outside this task`
   }
   return null
 }
@@ -285,6 +295,9 @@ async function withRealFolders(
       mounts.push({ ...mount, Source: place })
       protect.push(...gitOf(place, mount.Target ?? '', task))
     } else if (type === 'volume') {
+      const driver = mount.VolumeOptions?.DriverConfig?.Name
+      if (driver && driver !== 'local')
+        return { refuse: `a volume of the driver ${driver}, whose folders Vecdo cannot check` }
       const options = mount.VolumeOptions?.DriverConfig?.Options ?? null
       const why = options
         ? volumeRefusal({ Options: options }, task)
@@ -308,8 +321,14 @@ async function withRealFolders(
   }
 }
 
-/** Why a volume may not be used: it is a folder of this computer outside the task, or on another computer. */
+/**
+ * Why a volume may not be used: it is a folder of this computer outside the task, on another computer, or of a driver
+ * other than that of Docker itself, whose options Vecdo cannot check.
+ */
 function volumeRefusal(volume: VolumeInfo | null, task: DockerTask): string | null {
+  if (volume?.Driver && volume.Driver !== 'local') {
+    return `a volume of the driver ${volume.Driver}, whose folders Vecdo cannot check`
+  }
   const options = volume?.Options ?? {}
   const device = options.device
   const type = options.type ?? ''
