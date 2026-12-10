@@ -410,7 +410,9 @@ test('a copy of a skill that is a link, or has one in it, is not read and not ad
   skill(mine, 'mine')
   // A guard whose copy leaves a link where the folder should be, like the copy of a folder that was swapped for one.
   const linking: Guard = (command) => {
-    const to = command.at(-2) ?? ''
+    // The command is Node with the script, "--", the folder, the place of its copy, and how much it may hold.
+    const to = command[5] ?? ''
+    expect(to).toContain('skill-staging')
     return [process.execPath, '-e', "require('node:fs').symlinkSync(process.argv[1], process.argv[2])", theirs, to]
   }
   const linked = installer(linking)
