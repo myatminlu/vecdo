@@ -300,6 +300,33 @@ describe('words that stream in', () => {
     expect(masker.push('\nNext')).toBe('password: 🔑 password (hidden) for now\n')
   })
 
+  test('a long word streams on, but for its end, and costs no more for each piece', () => {
+    const masker = new ChatMasker(store().keep)
+    const piece = 'x'.repeat(4_096)
+    let shown = ''
+    const started = performance.now()
+    for (let n = 0; n < 2_000; n++) shown += masker.push(piece)
+    expect(performance.now() - started).toBeLessThan(2_000)
+    expect(shown.length).toBe(piece.length * 2_000 - 64)
+    expect(shown + masker.flush()).toBe(piece.repeat(2_000))
+  })
+
+  test('a key at the end of a long word is hidden too', () => {
+    const { kept, keep } = store()
+    const masker = new ChatMasker(keep)
+    let shown = ''
+    for (const piece of [
+      `${'x'.repeat(500)}-${GITHUB.slice(0, 3)}`,
+      GITHUB.slice(3, 10),
+      GITHUB.slice(10),
+      ' and on\n',
+    ]) {
+      shown += masker.push(piece)
+    }
+    expect(shown).toBe(`${'x'.repeat(500)}-🔑 github-token (hidden) and on\n`)
+    expect(kept[0]?.value).toBe(GITHUB)
+  })
+
   test('what waits goes before anything else of the agent, hidden', () => {
     const masker = new ChatMasker(store().keep)
     expect(masker.push('token: abc-12345')).toBe('')

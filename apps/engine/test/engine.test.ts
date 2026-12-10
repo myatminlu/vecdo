@@ -97,7 +97,13 @@ test('events that are added while the history is being sent arrive once and in o
   const late = await collect(await connect())
   expect(late.filter(isEnd)).toHaveLength(0) // still running, so events were added during the history
   await ended(late, 1, 60_000)
-  expect(late.map((e) => e.seq)).toEqual(countUpTo(total + 2))
+  // Without gaps, and all the words in their order. Vecdo may hold the end of a line back while it might still become a
+  // password (chat-secrets.ts), so the words can come in one more piece.
+  expect(late.map((e) => e.seq)).toEqual(countUpTo(late.length))
+  expect(late.length).toBeGreaterThanOrEqual(total + 2)
+  const words = late.flatMap(({ event }) => (event.type === 'text.delta' ? [event.text] : [])).join('')
+  expect(words.length).toBe(text.length * total)
+  expect(/^x+$/.test(words)).toBe(true)
 }, 90_000) // a lot to write for a slow computer
 
 test('repeating a request does not do the work twice', async () => {

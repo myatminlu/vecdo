@@ -46,8 +46,11 @@ export function isSignIn(value: string): boolean {
 const SECRET_WORD =
   '(?:pass(?:word|wd|code|phrase)|secret[_-]?key|secret|token|api[_-]?key|access[_-]?key|private[_-]?key)'
 
-/** A name that ends in one of them, not after a dot like config.token, or "စကားဝှက်". */
-const NAME = String.raw`(?<![\p{L}\p{N}_.$-])([\p{L}\p{N}_-]*?${SECRET_WORD}|စကားဝှက်)(?![\p{L}\p{N}_-])`
+/**
+ * A name that ends in one of them, not after a dot like config.token, or "စကားဝှက်". At most 60 characters, so that
+ * words that stream in need to wait for so many at most (`HOLD`).
+ */
+const NAME = String.raw`(?<![\p{L}\p{N}_.$-])([\p{L}\p{N}_-]{0,48}?${SECRET_WORD}|စကားဝှက်)(?![\p{L}\p{N}_-])`
 
 /**
  * A name, what comes between it and its value, and the value: `password: x`, `**Password:** x`, `"token": "x"`,
@@ -56,7 +59,7 @@ const NAME = String.raw`(?<![\p{L}\p{N}_.$-])([\p{L}\p{N}_-]*?${SECRET_WORD}|စ
 const NAMED = new RegExp(
   NAME +
     String.raw`((?:\*{1,2}|_{1,2})?["']?[ \t]*(?::=|=>|:(?!:)|=(?!=))(?:\*{1,2}|_{1,2})?[ \t]*)` +
-    String.raw`("[^"\n]*"|'[^'\n]*'|\x60[^\x60\n]*\x60|[^\s"'\x60,;|<>(){}\[\]]+)`,
+    String.raw`("[^"\n]{0,2048}"|'[^'\n]{0,2048}'|\x60[^\x60\n]{0,2048}\x60|[^\s"'\x60,;|<>(){}\[\]]{1,2048})`,
   'giu',
 )
 
@@ -68,7 +71,7 @@ const NOT_SECRET_TOKEN =
 const PLAIN_NAME = /^(?:token|secret|key|api-key|apikey|access-token|auth-token|password)$/
 
 /** A password in a link, like postgres://app:password@localhost. */
-const LINK_LOGIN = /(?<![a-z0-9+.-])([a-z][a-z0-9+.-]*):\/\/([^\s:/@]+):([^\s@/]+)@/gi
+const LINK_LOGIN = /(?<![a-z0-9+.-])([a-z][a-z0-9+.-]{0,30}):\/\/([^\s:/@]{1,128}):([^\s@/]{1,256})@/gi
 
 /** Values that are no secret, whatever names them. */
 const NOT_SECRET: RegExp[] = [
@@ -121,7 +124,7 @@ const LITERAL_LANGUAGES = new Set([
 ])
 
 /** A line like `export API_TOKEN=…` or `DB_PASSWORD=…`, of a .env file or a shell. */
-const ENV_LINE = /^\s*(?:export\s+)?[A-Z][A-Z0-9_]*=/
+const ENV_LINE = /^\s{0,16}(?:export\s{1,4})?[A-Z][A-Z0-9_]{0,80}=/
 
 /** Where words are: in a fence of code, and of which language. */
 export interface Place {
@@ -182,18 +185,45 @@ function codeSpans(text: string): Span[] {
 
 /** The parts of a line that are links: the targets of [words](target), and <https://…>. */
 function linkSpans(text: string): Span[] {
-  return [...text.matchAll(/\]\([^()\s]*|<[a-z][a-z0-9+.-]*:[^\s<>]*>/gi)].map((match) => [
+  return [...text.matchAll(/\]\([^()\s]{0,4096}|<[a-z][a-z0-9+.-]{0,30}:[^\s<>]{0,4096}>/gi)].map((match) => [
     match.index,
     match.index + match[0].length,
   ])
 }
 
-/** Runs of base64, like an image or a hash of a lockfile, in which a key that seems to be there is only chance. */
+/**
+ * Runs of base64, like an image or a hash of a lockfile, in which a key that seems to be there is only chance: an image
+ * from "data:" on, and every run of 60 or more of its characters. A loop, since a pattern would keep a step for each
+ * character of a run of megabytes.
+ */
 function base64Spans(text: string): Span[] {
-  return [...text.matchAll(/data:[\w/+.-]+;base64,[A-Za-z0-9+/=]+|[A-Za-z0-9+/]{60,}={0,2}/g)].map((match) => [
-    match.index,
-    match.index + match[0].length,
-  ])
+  const spans: Span[] = []
+  const isBase64 = (code: number) =>
+    (code >= 65 && code <= 90) ||
+    (code >= 97 && code <= 122) ||
+    (code >= 48 && code <= 57) ||
+    code === 43 ||
+    code === 47
+  for (let i = 0; i < text.length; ) {
+    if (!isBase64(text.charCodeAt(i))) {
+      i++
+      continue
+    }
+    let end = i
+    while (end < text.length && isBase64(text.charCodeAt(end))) end++
+    let to = end
+    while (to < text.length && to - end < 2 && text[to] === '=') to++
+    if (end - i >= 60) spans.push([i, to])
+    i = Math.max(to, i + 1)
+  }
+  for (let at = text.indexOf('data:'); at !== -1; at = text.indexOf('data:', at + 5)) {
+    const comma = text.indexOf(';base64,', at)
+    if (comma === -1 || comma - at > 100 || /\s/.test(text.slice(at, comma))) continue
+    let end = comma + 8
+    while (end < text.length && (isBase64(text.charCodeAt(end)) || text[end] === '=')) end++
+    spans.push([at, end])
+  }
+  return spans
 }
 
 const inside = (spans: Span[], start: number, end: number) => spans.some(([from, to]) => from <= start && end <= to)
@@ -296,14 +326,15 @@ export function hideInChat(text: string, place: Place, keep: Keep, from = 0): st
   let hidden = ''
   let at = from
   for (const secret of found) {
-    if (secret.start < from) continue // nothing secret begins in what was shown, see ChatMasker
+    // Nothing secret begins in what was shown, see ChatMasker; if it did, the rest of it is hidden all the same.
+    if (secret.end <= from) continue
     const value = text.slice(secret.start, secret.end)
     let mark = SIGN_IN_MARK
     if (!isSignIn(value)) {
       const name = keep(value, secret.name, noteOf(text, secret, found))
       mark = secret.inLink ? IN_LINK_MARK : name === null ? NOT_KEPT_MARK : secretMark(name)
     }
-    hidden += text.slice(at, secret.start) + mark
+    hidden += text.slice(at, Math.max(secret.start, from)) + mark
     at = secret.end
   }
   return hidden + text.slice(at)
@@ -311,7 +342,7 @@ export function hideInChat(text: string, place: Place, keep: Keep, from = 0): st
 
 /** The fence of code that a line opens or closes, like ```ts. */
 function fenceOf(line: string): { mark: string; language: string } | null {
-  const match = /^ {0,3}(`{3,}|~{3,})[ \t]*([^\s`]*)/.exec(line)
+  const match = /^ {0,3}(`{3,64}|~{3,64})[ \t]{0,16}([^\s`]{0,64})/.exec(line)
   return match ? { mark: match[1] ?? '', language: (match[2] ?? '').toLowerCase() } : null
 }
 
@@ -332,7 +363,7 @@ const MAY_BEGIN = new RegExp(
     String.raw`\bya29\.`,
     String.raw`(?<![\w/])1\/\/0`,
     '-----BEGIN',
-    String.raw`(?<![a-z0-9+.-])[a-z][a-z0-9+.-]*:\/\/[^\s:/@]+:`,
+    String.raw`(?<![a-z0-9+.-])[a-z][a-z0-9+.-]{0,30}:\/\/[^\s:/@]{1,128}:`,
   ].join('|'),
   'giu',
 )
@@ -350,9 +381,13 @@ const MOST_KEY = 64 * 1024
 export class ChatMasker {
   readonly #keep: Keep
   readonly #place: Place = { fence: null }
-  /** The line that is still coming, from its start, of which `#sent` characters were given out. */
-  #line = ''
-  #sent = 0
+  /** What was given out of the line that is still coming, in its pieces, so that a long line is not copied each time. */
+  #given: string[] = []
+  #givenLength = 0
+  /** The end of what was given out, which a secret that begins in it would need. */
+  #tail = ''
+  /** The rest of the line, which waits. */
+  #rest = ''
   /** A private key that has begun, with its lines so far, which waits for its end. */
   #key: string | null = null
 
@@ -363,40 +398,66 @@ export class ChatMasker {
   /** Takes words of the agent, and gives what can be shown now, hidden where it is secret. */
   push(text: string): string {
     let shown = ''
-    this.#line += text
-    for (let end = this.#line.indexOf('\n'); end !== -1; end = this.#line.indexOf('\n')) {
-      const line = this.#line.slice(0, end + 1)
-      const sent = this.#sent
-      this.#line = this.#line.slice(end + 1)
-      this.#sent = 0
+    this.#rest += text
+    for (let end = this.#rest.indexOf('\n'); end !== -1; end = this.#rest.indexOf('\n')) {
+      const line = this.#given.join('') + this.#rest.slice(0, end + 1)
+      const sent = this.#givenLength
+      this.#rest = this.#rest.slice(end + 1)
+      this.#given = []
+      this.#givenLength = 0
+      this.#tail = ''
       shown += this.#whole(line, sent)
     }
-    if (this.#key !== null || this.#line.includes('-----BEGIN', this.#sent)) return shown
-    // Up to where a secret may begin, and never the last word, which is still growing.
-    let until = Math.max(this.#sent, wordStart(this.#line, this.#line.length))
+    if (this.#key !== null || this.#rest.includes('-----BEGIN')) return shown
+    // Up to where a secret may begin, and never the end, which is still growing. Only the end of what was given out
+    // and what waits are looked at: a long line costs no more for each piece.
+    const words = this.#tail + this.#rest
+    const from = this.#tail.length
+    let until = Math.max(from, endStart(words))
     const begins = new RegExp(MAY_BEGIN)
-    begins.lastIndex = this.#sent
-    for (let match = begins.exec(this.#line); match; match = begins.exec(this.#line)) {
-      if (match.index + match[0].length <= this.#sent) continue
-      until = Math.min(until, Math.max(this.#sent, wordStart(this.#line, match.index)))
+    for (let match = begins.exec(words); match; match = begins.exec(words)) {
+      if (match.index + match[0].length <= from) continue
+      until = Math.min(until, Math.max(from, match.index))
       break
     }
-    if (until > this.#sent) {
-      shown += this.#line.slice(this.#sent, until)
-      this.#sent = until
-    }
+    // A line that waits that long has its secret whole by now: what it has goes, hidden, and the rest goes on.
+    if (until === from && this.#rest.length > MOST_WAIT) return shown + this.#hideSoFar()
+    if (until > from) shown += this.#give(words.slice(from, until))
     return shown
   }
 
   /** Gives all that waits, hidden, like at the end of the answer or before a tool. */
   flush(): string {
     let shown = ''
-    if (this.#key !== null) shown = this.#keyThatGoesOn(this.#key + this.#line)
-    else if (this.#line.length > this.#sent) shown = hideInChat(this.#line, this.#place, this.#keep, this.#sent)
+    if (this.#key !== null) shown = this.#keyThatGoesOn(this.#key + this.#given.join('') + this.#rest)
+    else if (this.#rest)
+      shown = hideInChat(this.#given.join('') + this.#rest, this.#place, this.#keep, this.#givenLength)
     this.#key = null
-    this.#line = ''
-    this.#sent = 0
+    this.#given = []
+    this.#givenLength = 0
+    this.#tail = ''
+    this.#rest = ''
     return shown
+  }
+
+  /** Gives out words of the line that hold no secret. */
+  #give(words: string): string {
+    this.#given.push(words)
+    this.#givenLength += words.length
+    this.#tail = (this.#tail + words).slice(-HOLD)
+    this.#rest = this.#rest.slice(words.length)
+    return words
+  }
+
+  /** Hides what waits of a line so far and gives it out, as if the line ended there. */
+  #hideSoFar(): string {
+    const line = this.#given.join('') + this.#rest
+    const hidden = hideInChat(line, this.#place, this.#keep, this.#givenLength)
+    this.#given = [line]
+    this.#givenLength = line.length
+    this.#tail = line.slice(-HOLD)
+    this.#rest = ''
+    return hidden
   }
 
   /** A whole line, of which `sent` characters were given out already. */
@@ -441,11 +502,20 @@ export class ChatMasker {
     const mark = name === null ? NOT_KEPT_MARK : secretMark(name)
     return `${key.slice(0, start)}${mark}${key.slice(start + value.length)}`
   }
-
 }
 
-/** Where the word that ends at `at` begins: after the space before it. Looks back over that word alone. */
-function wordStart(words: string, at: number): number {
-  for (let i = at - 1; i >= 0; i--) if (/\s/.test(words[i] ?? '')) return i + 1
-  return 0
+/** The most that a line which may hold a secret waits for its end: its secret is whole long before. */
+const MOST_WAIT = 64 * 1024
+
+/** The most that the end of words waits for while it grows, which is more than a name or the start of a key has. */
+const HOLD = 64
+
+/**
+ * Where the end of the words that may still grow into a secret begins: their last word, or of a long one, like a run of
+ * base64, its last `HOLD` characters. Looks back over those alone, so that a long line costs no more for each piece.
+ */
+function endStart(words: string): number {
+  const from = Math.max(0, words.length - HOLD)
+  for (let i = words.length - 1; i >= from; i--) if (/\s/.test(words[i] ?? '')) return i + 1
+  return from
 }
