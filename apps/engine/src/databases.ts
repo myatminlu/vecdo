@@ -94,9 +94,16 @@ const SOCKET_FOLDERS = [
 ]
 
 /** Whether what listens on a port or a socket of this computer is a server here, or may lead elsewhere. */
+/** What listened, for a few seconds, so that a line of several clients asks lsof once. */
+const listened = new Map<string, { at: number; names: string[] | null; from: typeof probe.listener }>()
+
 function listenerWhere(target: { port: number } | { socket: string }): Where {
   if ('socket' in target && !existsSync(target.socket)) return 'here' // nothing to connect to
-  const listening = probe.listener(target)
+  const key = JSON.stringify(target)
+  const before = listened.get(key)
+  const fresh = before && before.from === probe.listener && Date.now() - before.at < 5_000
+  const listening = fresh ? before.names : probe.listener(target)
+  if (!fresh) listened.set(key, { at: Date.now(), names: listening, from: probe.listener })
   if (listening === null) return 'unknown'
   if (listening.length === 0) {
     // Something of another user, which lsof cannot see, may still answer.

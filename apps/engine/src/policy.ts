@@ -246,12 +246,20 @@ function databaseConcerns(command: string, placed: { call: Call; at: Place }[], 
     // What its statements do besides SQL: a shell of the client, like \! of psql or .shell of sqlite3, counts like a
     // command of its own, also COPY … TO PROGRAM of a server here; connecting elsewhere, like \c, makes it unknown.
     const escapes = clientEscapes(client, calls, index, at.folder)
-    const where: Where = at.doubtful || escapes.switches ? 'unknown' : clientWhere(client, place)
+    const effect = clientEffect(client, calls, index, at.folder)
+    // Where a client that only reads goes does not matter, so it is not looked for, as the re-review of the freedom
+    // fixes asked: finding out what listens on a port takes a moment.
+    const where: Where =
+      at.doubtful || escapes.switches
+        ? 'unknown'
+        : effect === 'read' && escapes.server.length === 0
+          ? 'here'
+          : clientWhere(client, place)
     for (const inner of [...escapes.commands, ...(where === 'here' ? escapes.server : [])]) {
       concerns.push(...concernsOf(inner, at.workspace, at.folder, depth + 1, at.computer, 'sh', at.doubtful))
     }
     if (escapes.unreadable) concerns.push(data('Run a command through the database client?'))
-    return [{ client, at, where, effect: clientEffect(client, calls, index, at.folder) }]
+    return [{ client, at, where, effect }]
   })
   const away = ({ where, at }: { where: Where; at: Place }) => where !== 'here' || at.computer
   const deleting = judged.filter(({ effect }) => effect === 'delete')
