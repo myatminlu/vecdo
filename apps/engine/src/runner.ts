@@ -1567,8 +1567,12 @@ export class Runner {
         running.declined = true
         return { text: '', failed: `the task does not spend more with "${label}", as you chose` }
       }
-      // It goes on where it was stopped, in its own clean session, so that what it has done is not paid for twice.
-      if (session) run = { ...input, session: { id: session, account: input.account }, text: REVIEW_GO_ON }
+      // It goes on where it was stopped, in its own clean session, so that what it has done is not paid for twice. Should
+      // the CLI no longer have that session, the reviewer gets the whole request again first, never only the words to go on.
+      if (session) {
+        const again = { session: { id: session, account: input.account }, text: REVIEW_GO_ON }
+        run = { ...input, ...again, withoutConversation: `${input.text}\n\n` }
+      }
     }
   }
 

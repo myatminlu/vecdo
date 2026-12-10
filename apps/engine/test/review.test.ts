@@ -920,6 +920,9 @@ test('a reviewer with a key stopped at the cap of the task goes on in its own se
   // The same clean session of the reviewer, never the agent's, which is told why it goes on.
   expect(reviewers[1]?.session).toEqual({ id: 'review-1', account: expect.objectContaining({ id: key.id }) })
   expect(reviewers[1]?.text).toBe(REVIEW_GO_ON)
+  // Should the CLI no longer have that session, it reads the whole request again first, not only the words to go on.
+  expect(reviewers[1]?.withoutConversation).toBe(`${reviewers[0]?.text}\n\n`)
+  expect(reviewers[0]?.text).toContain('VERDICT')
   expect(reviewers[1]).toMatchObject({ readOnly: true, instructions: REVIEW_INSTRUCTIONS, hub: null })
   expect(spent()).toBe(6.5)
   expect(kinds(events)).toEqual(['review.started', 'no problems', 'turn.finished'])
