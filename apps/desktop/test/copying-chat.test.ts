@@ -492,6 +492,28 @@ test('an address with a %-code that is no letter is copied once too, as written'
   )
 })
 
+test('an address before the ။ of its sentence leads where it leads as written, also with a % that is no code', () => {
+  // Markdown codes a % by itself as %25. Read back for the link without the ။, it was another address: /100%/.
+  for (const [written, leads] of [
+    ['https://example.com/100%/x', 'https://example.com/100%25/x'],
+    ['https://example.com/100%/%E1%80', 'https://example.com/100%25/%E1%80'],
+    ['https://example.com/a', 'https://example.com/a'],
+    ['https://my.wikipedia.org/wiki/မြန်မာ', ENCODED],
+  ] as const) {
+    for (const end of ['။', '၊', '.', '?!']) {
+      const said = drawn(`ဒီမှာ ဖတ်ပါ ${written}${end}`)
+      const link = said.querySelector('a') as HTMLAnchorElement
+      expect(link.getAttribute('href')).toBe(leads)
+      // As it was written, on the screen and in a copy, once.
+      expect(link.textContent).toBe(written)
+      expect(all(said).plain).toBe(`ဒီမှာ ဖတ်ပါ ${written}${end}`)
+      expect(all(said).html).toContain(`<a href="${leads}">${written}</a>${end}`)
+    }
+    // Where the chat ends the address itself, before ။ and ၊, its tip is still the address as it was written.
+    for (const end of ['။', '၊']) expect(drawn(`${written}${end}`).querySelector('a')?.title).toBe(written)
+  }
+})
+
 test('the address after the words of a link keeps the codes of letters that do not show or turn the words around', () => {
   expect(all(drawn('[invoice](https://files.example/%E2%80%AEfdp.exe)')).plain).toBe(
     'invoice (https://files.example/%E2%80%AEfdp.exe)',
