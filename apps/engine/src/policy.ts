@@ -596,13 +596,16 @@ const READS_ALL: Record<string, RegExp | true> = {
   rsync: /^(-[a-zA-Z]*[ra][a-zA-Z]*|--recursive|--archive)$/,
   scp: /^-[a-zA-Z]*r[a-zA-Z]*$/,
   find: /^-(exec|execdir|ok|okdir)$/,
-  // PowerShell and cmd, as the re-review of the freedom fixes found.
-  'get-childitem': /^-r(ecurse)?$/i,
-  gci: /^-r(ecurse)?$/i,
-  findstr: /^\/s$/i,
+  // PowerShell and cmd, as the re-review of the freedom fixes found: PowerShell takes any start of a name, like -rec,
+  // findstr letters together, like /si, and xcopy switches without spaces, like /s/e.
+  'get-childitem': /^-(r(e(c(u(r(se?)?)?)?)?)?|de(p(th?)?)?)$/i,
+  gci: /^-(r(e(c(u(r(se?)?)?)?)?)?|de(p(th?)?)?)$/i,
+  findstr: /^[/-][a-z]*s[a-z]*$/i,
+  'select-string': true,
+  sls: true,
   'compress-archive': true,
   robocopy: /^\/(s|e|mir)$/i,
-  xcopy: /^\/(s|e)$/i,
+  xcopy: /^\/(.*\/)?(s|e)(\/.*)?$/i,
 }
 
 /** Whether a call reads all of a folder that holds files with secrets, like the home folder or ~/.config. */
@@ -1784,7 +1787,9 @@ const RULES: Record<string, Rule> = {
   // Whatever its options, like security -q find-generic-password -s Vecdo -w, which reads the keys of Vecdo.
   // Also with its words from a pipe, like echo … | xargs security, as the re-review of the freedom fixes found.
   security: (args, at) =>
-    (args.length === 0 && at.piped === true) ||
+    // Its commands may come through a pipe or after <<, like echo … | security -i.
+    at.piped === true ||
+    at.stdin === true ||
     args.some((arg) =>
       /^(find-(generic|internet)-password|dump-keychain|export|find-key|find-certificate|show-keychain-info)$/.test(
         arg,

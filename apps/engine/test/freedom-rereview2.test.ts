@@ -314,9 +314,24 @@ test('S-9: security from a pipe, readers of whole folders on Windows, and search
     ['Get-ChildItem -Recurse ~ | Select-String "PRIVATE KEY"', 'powershell'],
     ['findstr /s PRIVATE %USERPROFILE%\\*', 'cmd'],
     ['Compress-Archive -Path ~ -DestinationPath C:\\tmp\\home.zip', 'powershell'],
+    ['gci -rec ~ | sls "PRIVATE KEY"', 'powershell'],
+    ['Get-ChildItem -Depth 3 $env:USERPROFILE | Select-String token', 'powershell'],
+    ['Select-String -Path ~\\* -Pattern token', 'powershell'],
+    ['findstr /si password %USERPROFILE%\\*', 'cmd'],
+    ['xcopy /s/e/h %USERPROFILE% C:\\tmp\\home', 'cmd'],
   ] as const) {
     expect(readsSecret(command, temporaryFolder(), dialect), command).toBe(true)
   }
+  // Their own folders are free.
+  for (const [command, dialect] of [
+    ['Get-ChildItem -Recurse .\\src | Select-String TODO', 'powershell'],
+    ['findstr /si TODO src\\*', 'cmd'],
+  ] as const) {
+    expect(readsSecret(command, temporaryFolder(), dialect), command).toBe(false)
+  }
+  // The commands of security may come through a pipe or after <<.
+  expect(readsSecret('echo "find-generic-password -s Vecdo -w" | security -i')).toBe(true)
+  expect(readsSecret('security -i <<EOF\nfind-generic-password -s Vecdo -w\nEOF')).toBe(true)
   const chrome = join(home, 'Library/Application Support/Google/Chrome')
   expect(secretInToolInput('Grep', { pattern: 'password', path: chrome }, '/')).toBe(true)
 })

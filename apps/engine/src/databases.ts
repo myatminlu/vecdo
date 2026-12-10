@@ -72,7 +72,9 @@ export const probe = {
     if (kept && Date.now() - kept.at < 5_000) return kept.answers
     let answers: boolean
     try {
-      execFileSync('nc', ['-z', '-G', '1', '127.0.0.1', String(port)], { stdio: 'ignore', timeout: 3_000 })
+      // -G is the time to connect of the nc of macOS; that of Linux has -w.
+      const wait = process.platform === 'darwin' ? '-G' : '-w'
+      execFileSync('nc', ['-z', wait, '1', '127.0.0.1', String(port)], { stdio: 'ignore', timeout: 3_000 })
       answers = true
     } catch (error) {
       // Without nc, like on Windows, nothing tells: it may answer, as the re-review of the freedom fixes asked.
