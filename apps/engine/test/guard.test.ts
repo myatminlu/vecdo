@@ -13,7 +13,10 @@ import { type AddressInfo, createServer } from 'node:net'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { expect, onTestFinished, test } from 'vitest'
+import { echoAdapter } from '../src/adapters/echo.ts'
+import { startEngine } from '../src/engine.ts'
 import { hostGuard, macGuard } from '../src/guard.ts'
+import { memorySecrets } from './helpers.ts'
 
 // Temporary folders are always writable, so the files to protect have to be somewhere else.
 const base = fileURLToPath(new URL('../node_modules', import.meta.url))
@@ -231,3 +234,38 @@ test.runIf(dockerHere)('Docker answers outside the guard, and not in it', () => 
   expect(inside.status).not.toBe(0)
   expect(inside.stderr).toMatch(/permission denied|operation not permitted|cannot connect/i)
 })
+
+test.runIf(process.platform === 'darwin')(
+  'the key of the engine cannot be read in the guard, so a task cannot talk to the engine as the user',
+  async () => {
+    const data = realpathSync(mkdtempSync(join(base, '.guard-engine-')))
+    onTestFinished(() => rmSync(data, { recursive: true, force: true }))
+    const engine = await startEngine(
+      join(data, 'vecdo'),
+      { echo: echoAdapter(), claude: echoAdapter(), codex: echoAdapter(), antigravity: echoAdapter() },
+      {
+        guard: (command) => command,
+        secrets: memorySecrets(),
+      },
+    )
+    onTestFinished(() => engine.close())
+    const file = join(data, 'vecdo', 'engine.json')
+    const read = (path: string, guarded: boolean) => {
+      const command = ['/bin/cat', path]
+      const [program = '', ...args] = guarded ? macGuard(command, []) : command
+      return spawnSync(program, args, { encoding: 'utf8' })
+    }
+    expect(read(file, false).stdout).toContain(engine.token)
+    const inside = read(file, true)
+    expect(inside.status).not.toBe(0)
+    expect(inside.stdout).not.toContain(engine.token)
+    // Also not by another name, and the rest of the data stays readable, like the notes of the tasks.
+    const link = join(data, 'engine-link.json')
+    symlinkSync(file, link)
+    expect(read(link, true).stdout).not.toContain(engine.token)
+    const note = join(data, 'vecdo', 'context', 'note.md')
+    mkdirSync(dirname(note), { recursive: true })
+    writeFileSync(note, 'notes')
+    expect(read(note, true).stdout).toBe('notes')
+  },
+)
