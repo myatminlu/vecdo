@@ -238,3 +238,34 @@ test('a picture that never comes ends by its time', async () => {
   expect(await browsers.picture('never', Date.now() + 400)).toBeNull()
   expect(Date.now() - started).toBeLessThan(2_000)
 })
+
+test('a page that stopped keeps the size it was asked for: the panel takes it away when it shows the page again', async () => {
+  await browsers.open('crash', 'http://localhost:3000/')
+  const { contents, sizes } = pageOf('crash')
+  expect(sizes()).toEqual([LAPTOP])
+  // The renderer crashes; the user opens Browser and clicks Try again, and the page shows while it starts loading.
+  contents.emit('render-process-gone', {}, { reason: 'crashed', exitCode: 1 })
+  browsers.place('crash', PANEL)
+  await browsers.drive('crash')
+  expect(sizes().at(-1)).toBe('own size')
+})
+
+test('a page that has one already but never had a size gets the size of a laptop before the address of the agent', async () => {
+  // The last address of the user, which did not load, so the panel never showed it.
+  browsers.go('restored', 'http://localhost:3000/')
+  const { contents, sizes } = pageOf('restored')
+  const timeline: string[] = []
+  const load = contents.loadURL.bind(contents)
+  contents.loadURL = async (url: string) => {
+    timeline.push(`load ${url}`)
+    return load(url)
+  }
+  const send = contents.debugger.answer
+  contents.debugger.answer = (method) => {
+    if (method === 'Emulation.setDeviceMetricsOverride') timeline.push('size')
+    return send(method)
+  }
+  await browsers.open('restored', 'http://localhost:3000/orders')
+  expect(timeline).toEqual(['size', 'load http://localhost:3000/orders'])
+  expect(sizes()).toEqual([LAPTOP])
+})

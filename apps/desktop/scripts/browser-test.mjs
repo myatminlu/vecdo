@@ -140,6 +140,31 @@ async function run() {
     await width('busy'),
   )
 
+  // A hidden page of an agent stops; the user opens Browser and clicks Try again, and the page shows while it loads.
+  await agent('crash', { action: 'open', url: `${base}/red` })
+  browsers.existing('crash').forcefullyCrashRenderer()
+  await wait(500)
+  browsers.act('crash', 'reload')
+  browsers.place('crash', PANEL)
+  await wait(1200)
+  check(
+    'a page that stopped and loads again in the panel has its size',
+    (await width('crash')) === '500x400',
+    await width('crash'),
+  )
+  browsers.place(null, null)
+
+  // The last address of the user did not load, so the panel never showed that page; then the agent opens its app.
+  browsers.go('restored', 'http://127.0.0.1:1/')
+  await wait(800)
+  await agent('restored', { action: 'open', url: `${base}/red` })
+  const restored = await agent('restored', { action: 'run', script: 'window.first' })
+  check(
+    'on a page that never had a size, the first script of the agent sees room',
+    restored.ok && restored.text === '"1280x800"',
+    restored.ok ? restored.text : restored.error,
+  )
+
   // The window closed, like with its close button, while the panel shows the page.
   if (!hidden) {
     browsers.place('blog', PANEL)

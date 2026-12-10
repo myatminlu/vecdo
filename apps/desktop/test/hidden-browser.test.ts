@@ -69,6 +69,18 @@ test('when no try gives a picture, there is none, and a nudge that fails changes
   expect(nudge).toHaveBeenCalledTimes(1)
 })
 
+test('a nudge that never ends is cut off by the time of the picture', async () => {
+  const take = vi.fn(async () => {
+    throw new Error('Current display surface not available for capture')
+  })
+  const started = Date.now()
+  const nudge = () => new Promise<void>(() => {})
+  expect(
+    await pictureWithTries(take, { tries: 8, pause: 1, wait: 40, nudgeAfter: 1, nudge, until: started + 150 }),
+  ).toBe(null)
+  expect(Date.now() - started).toBeLessThan(600)
+})
+
 test('no try starts after the time of a picture, also not the nudge', async () => {
   const nudge = vi.fn(async () => {})
   const take = vi.fn(() => new Promise<ReturnType<typeof image>>(() => {}))

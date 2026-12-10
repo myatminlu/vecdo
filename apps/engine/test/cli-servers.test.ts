@@ -1,4 +1,4 @@
-import { mkdirSync, symlinkSync, writeFileSync } from 'node:fs'
+import { chmodSync, mkdirSync, symlinkSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import type { Account } from '@vecdo/protocol'
 import { expect, test } from 'vitest'
@@ -158,6 +158,15 @@ test('chrome-devtools-mcp of the hub gets a profile of its own, so that it never
   }
   const installed = ['node', '/x/node_modules/chrome-devtools-mcp/out/Default/gen/src/bin/chrome-devtools-mcp.js']
   expect(withOwnBrowserProfile(installed)).toEqual([...installed, '--isolated'])
+  // Its bin file alone, and the shims of npm on Windows.
+  for (const program of [
+    ['node', '/opt/bin/chrome-devtools-mcp.js'],
+    ['C:\\Users\\me\\AppData\\Roaming\\npm\\chrome-devtools-mcp.cmd'],
+    ['chrome-devtools-mcp.exe'],
+  ]) {
+    expect(withoutBrowserSandbox(program)).toEqual([...program, '--chromeArg=--no-sandbox'])
+    expect(withOwnBrowserProfile(program)).toEqual([...program, '--isolated'])
+  }
   // Its file of settings chose already.
   expect(withOwnBrowserProfile(['npx', 'chrome-devtools-mcp'], true)).toEqual(['npx', 'chrome-devtools-mcp'])
   expect(withOwnBrowserProfile(['npx', '@playwright/mcp', '--user-data-dir', 'x'])).toEqual([
@@ -206,4 +215,15 @@ test('the file of settings that chrome-devtools-mcp finds by itself decides too,
   expect(chromeChosenInSettings({ LOCALAPPDATA: local }, 'win32', join(home, 'nobody'))).toBe(true)
   // Without discovery it reads no file.
   expect(unix({ PLUGIN_DATA: plugin, CHROME_DEVTOOLS_MCP_NO_CONFIG_DISCOVERY: '1' })).toBe(false)
+  // A folder that cannot be looked into: chrome-devtools-mcp finds no file there either.
+  if (process.platform !== 'win32' && process.getuid?.() !== 0) {
+    const closed = join(home, 'closed')
+    config(join(closed, 'cd4a'), '{"userDataDir": "/Users/me/chrome"}')
+    chmodSync(closed, 0o000)
+    try {
+      expect(unix({ XDG_CONFIG_HOME: closed })).toBe(false)
+    } finally {
+      chmodSync(closed, 0o700)
+    }
+  }
 })

@@ -242,8 +242,9 @@ export class Browsers {
     if (contents.getURL() === '' && unsized) {
       this.#blankFirst.add(tab)
       await withinTime(contents.loadURL('about:blank'), this.#devtoolsMs).catch(() => {})
-      await this.#fit(tab)
     }
+    // Also a page that has one already but never had a size, like the last address of the user that did not load.
+    await this.#fit(tab)
     this.go(tab, url)
   }
 
@@ -453,9 +454,9 @@ export class Browsers {
     })
     contents.on('render-process-gone', () => {
       this.#problems.set(tab, 'The page stopped. Reload it to start it again.')
-      // The renderer that comes next gets its size again.
-      this.#emulated.delete(tab)
-      this.#unsure.delete(tab)
+      // Chromium keeps the size it was asked for through the crash; the next fit asks again, for the renderer that
+      // comes next.
+      this.#unsure.add(tab)
       tell()
     })
     // The keys of Vecdo, like ⌘K, belong to the window also while the page has the keys.

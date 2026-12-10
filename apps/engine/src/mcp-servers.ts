@@ -1007,8 +1007,12 @@ function short(error: unknown, said = ''): string {
  */
 const BROWSER_ENV = { PLAYWRIGHT_MCP_SANDBOX: 'false' }
 
-/** The program of chrome-devtools-mcp, like `chrome-devtools-mcp@latest` or a path into its package, not a wrapper. */
-const isChromeDevtools = (part: string) => /(^|[/\\])chrome-devtools-mcp(@[^/\\]*)?([/\\]|$)/.test(part)
+/**
+ * The program of chrome-devtools-mcp: `chrome-devtools-mcp@latest`, a path into its package, its bin file or the shim of
+ * npm on Windows (`chrome-devtools-mcp.cmd`), never a wrapper with a similar name.
+ */
+const isChromeDevtools = (part: string) =>
+  /(^|[/\\])chrome-devtools-mcp(@[^/\\]*)?(\.(cmd|exe|ps1|js|mjs|cjs))?([/\\]|$)/i.test(part)
 
 /** chrome-devtools-mcp takes it as a flag for Chrome. */
 export function withoutBrowserSandbox(command: string[]): string[] {
@@ -1048,7 +1052,13 @@ export function chromeChosenInSettings(
         ? join(env.XDG_CONFIG_HOME, 'cd4a', 'config.json')
         : join(home, '.config', 'cd4a', 'config.json')
   const places = [...(env.PLUGIN_DATA ? [join(env.PLUGIN_DATA, 'cd4a.config.json')] : []), global]
-  const file = places.find((place) => statSync(place, { throwIfNoEntry: false })?.isFile())
+  let file: string | undefined
+  try {
+    file = places.find((place) => statSync(place, { throwIfNoEntry: false })?.isFile())
+  } catch {
+    // A folder that cannot be looked into, like a ~/.config of sudo: chrome-devtools-mcp finds no file there either.
+    return false
+  }
   if (!file) return false
   try {
     const settings: unknown = JSON.parse(readFileSync(file, 'utf8').replace(/^\uFEFF/, ''))

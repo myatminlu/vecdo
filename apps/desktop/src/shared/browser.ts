@@ -200,7 +200,9 @@ export async function pictureWithTries<T extends { isEmpty(): boolean }>(
       const picture = await withinTime(take(), Math.min(options.wait, left()))
       if (!picture.isEmpty()) return picture
     } catch {}
-    if (attempt === options.nudgeAfter && left() > 0) await options.nudge?.().catch(() => {})
+    if (attempt === options.nudgeAfter && options.nudge && left() > 0) {
+      await withinTime(options.nudge(), left()).catch(() => {})
+    }
     if (attempt < options.tries) await new Promise((resolve) => setTimeout(resolve, options.pause))
   }
   return null
