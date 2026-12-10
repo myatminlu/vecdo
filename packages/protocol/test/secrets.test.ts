@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'vitest'
-import { ChatMasker, hideInChat, isSignIn, type Keep, type WordsPlace as Place } from '../src/secrets.ts'
+import { ChatMasker, hideInChat, isSignIn, type Keep, secretsIn, type WordsPlace as Place } from '../src/secrets.ts'
 
 // Made of parts, so that no key of a known format is in the repository as it is.
 const GITHUB = `ghp_${'A1b2C3d4'.repeat(5)}`
@@ -344,4 +344,11 @@ describe('words that stream in', () => {
     expect(masker.flush()).toBe('🔑 private-key (hidden)\n')
     expect(kept[0]?.value).toBe(PEM.slice(0, 3).join('\n'))
   })
+})
+
+test('what the user pastes is offered as a secret by the same rules, never a sign-in', () => {
+  expect(secretsIn('Staging login: admin / password: Pa55-w0rd!2026')).toEqual([{ value: 'Pa55-w0rd!2026', name: 'password' }])
+  expect(secretsIn(`Here is the key ${GITHUB}`)).toEqual([{ value: GITHUB, name: 'github-token' }])
+  expect(secretsIn('Merged in 05d5780, see https://github.com/someone/shop/pull/1')).toEqual([])
+  expect(secretsIn(`token: ${CLAUDE_SIGN_IN}`)).toEqual([])
 })

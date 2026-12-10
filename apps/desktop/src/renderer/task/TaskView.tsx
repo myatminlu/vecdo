@@ -56,6 +56,7 @@ import { DecisionCard } from './DecisionCard.tsx'
 import { familyLines, plansOf, splitsOf, withFamily } from './family.ts'
 import { Locator } from './paths.ts'
 import { TaskPlaces } from './places.tsx'
+import type { SecretActions } from './Secret.tsx'
 import type { TaskPlace } from './steps.ts'
 import { TasksTool } from './TasksTool.tsx'
 import styles from './TaskView.module.css'
@@ -323,6 +324,29 @@ export function TaskView({
 
   const readAttachment = useCallback((id: string) => client.request('attachment.read', { id }), [client])
   /** What the composer needs for the files and folders of its chips: the engine looks at folders and keeps sent files. */
+  // The passwords and keys of the task, as the owner decided on 2026-12-10: the chat shows or copies one for a moment,
+  // and the composer gives the task one as a chip. The values stay with the engine.
+  const secrets = useMemo<SecretActions>(
+    () => ({
+      chatId: chat.id,
+      reveal: (name) => client.request('secret.reveal', { chatId: chat.id, name }).then(({ value }) => value),
+      where: (name) =>
+        client
+          .request('secret.list', { chatId: chat.id })
+          .then((all) => all.find((secret) => secret.name === name)?.path ?? null),
+    }),
+    [client, chat.id],
+  )
+  const giveSecret = useMemo(
+    () => ({
+      chatId: chat.id,
+      add: (name: string, value: string) =>
+        client
+          .request('secret.add', { chatId: chat.id, name, value })
+          .then((kept) => ({ name: kept.name, path: kept.path })),
+    }),
+    [client, chat.id],
+  )
   const chips = useMemo(
     () => ({
       describe: (path: string) => client.request('folder.describe', { path }),
@@ -582,6 +606,7 @@ export function TaskView({
                   onAnswers={answerLeft}
                   onAnswerQuestion={answerQuestion}
                   onSignIn={signIn}
+                  secrets={secrets}
                 />
                 {readProblem && <p className={styles.problem}>{readProblem}</p>}
               </div>
@@ -661,6 +686,7 @@ export function TaskView({
                         : undefined
                     }
                     chips={chips}
+                    secrets={giveSecret}
                     reference={
                       about
                         ? {

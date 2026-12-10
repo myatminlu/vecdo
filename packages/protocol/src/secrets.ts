@@ -327,6 +327,16 @@ function findIn(text: string, place: WordsPlace): Found[] {
   return found.sort((a, b) => a.start - b.start)
 }
 
+/**
+ * What clearly looks like a password or a key in some words, like what the user pasted, by the same rules as the chat,
+ * with a name for each: never a sign-in of Claude, ChatGPT or Google, which Vecdo does not keep.
+ */
+export function secretsIn(text: string, place: WordsPlace = { fence: null }): { value: string; name: string }[] {
+  return findIn(text, place)
+    .map(({ start, end, name }) => ({ value: text.slice(start, end), name }))
+    .filter(({ value }) => !isSignIn(value))
+}
+
 /** The words before a secret on its line, to remember what it is, without the other secrets. */
 function noteOf(text: string, at: Found, all: Found[]): string {
   let before = ''

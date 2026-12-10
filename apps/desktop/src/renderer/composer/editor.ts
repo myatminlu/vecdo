@@ -9,6 +9,7 @@ export interface ChipLook {
   chip: string
   file: string
   folder: string
+  secret: string
   icon: string
   picture: string
   name: string
@@ -25,6 +26,7 @@ export interface ChipShown {
 
 /** What a chip is said to be, for its title and for screen readers. */
 function titleOf(chip: Chip, detail: string | null): string {
+  if (chip.k === 'secret') return `${chip.name}\nA secret of this task: only its agent reads it, never the chat.`
   const what = chip.k === 'file' ? chip.name : chip.path
   return detail ? `${what}\n${detail}` : what
 }

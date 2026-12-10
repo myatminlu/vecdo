@@ -5,6 +5,7 @@ import {
   MESSAGE_ATTACHMENT_BYTES,
   type Settings,
   type SharedFolder,
+  secretsIn,
 } from '@vecdo/protocol'
 import { type KeyboardEvent, useEffect, useRef, useState } from 'react'
 import iconArrowUp from '../assets/icon-arrow-up.svg'
@@ -14,6 +15,7 @@ import iconCopy from '../assets/icon-copy.svg'
 import iconFile from '../assets/icon-file-14.svg'
 import iconFolder from '../assets/icon-folder-14.svg'
 import iconFolderOpen from '../assets/icon-folder-open.svg'
+import iconKey from '../assets/icon-key-18.svg'
 import iconPlus from '../assets/icon-plus-14.svg'
 import iconSkill from '../assets/icon-skills.svg'
 import iconCommand from '../assets/icon-terminal-14.svg'
@@ -46,6 +48,7 @@ import { LimitsMenu } from './LimitsMenu.tsx'
 import { type Added, composing, type EditorHandle, MessageEditor, type Range } from './MessageEditor.tsx'
 import { ModelMenu } from './ModelMenu.tsx'
 import { inserted, type Suggestion, typedAt } from './mentions.ts'
+import { SecretDialog } from './SecretDialog.tsx'
 import type { Mentions } from './useMentions.ts'
 
 /** The classes of a chip in the words. */
@@ -53,6 +56,7 @@ export const CHIP_LOOK: ChipLook = {
   chip: chipStyles.chip ?? '',
   file: chipStyles.chipFile ?? '',
   folder: chipStyles.chipFolder ?? '',
+  secret: chipStyles.chipSecret ?? '',
   icon: chipStyles.chipIcon ?? '',
   picture: chipStyles.chipPicture ?? '',
   name: chipStyles.chipName ?? '',
@@ -62,6 +66,7 @@ export const CHIP_LOOK: ChipLook = {
 
 /** What a chip says besides its name: the size of a file, what is in a folder. */
 function detailOf(chip: Chip): string | null {
+  if (chip.k === 'secret') return 'A secret: only the agent of this task reads it'
   if (chip.k === 'file') {
     const kept = keptFile(chip.id)
     return kept ? sizeOf(kept.size) : null
@@ -190,6 +195,16 @@ export interface ComposerProps {
     /** What went wrong, like a file larger than 10 MB, `null` once all went well. */
     onProblem: (problem: string | null) => void
   }
+  /**
+   * The passwords and keys of the task, as the owner decided on 2026-12-10: "Add a secret…" in + and ⌥⌘V add one as a
+   * chip, and a paste that clearly looks like one is offered to be kept as one. Without it, like for a task that has no
+   * chat yet, there are none.
+   */
+  secrets?: {
+    chatId: string
+    /** Keeps a value for the task, and gives its name and where its agent reads it. */
+    add: (name: string, value: string) => Promise<{ name: string; path: string }>
+  }
   /** What "/" and "@" offer. Without it they are only letters. */
   mentions?: Mentions
   /** In a main chat: to whom the message goes, the main chat or one of its tasks, chosen from a menu. */
@@ -220,6 +235,7 @@ export function Composer({
   limits,
   reference,
   chips,
+  secrets,
   mentions,
   to,
 }: ComposerProps) {
@@ -232,6 +248,13 @@ export function Composer({
   const addButton = useRef<HTMLButtonElement>(null)
   const [adding, setAdding] = useState(false)
   const [dropping, setDropping] = useState(false)
+  /** The dialog that keeps a secret: its name and value at first, where its chip goes, and the words it replaces. */
+  const [keeping, setKeeping] = useState<{ name: string; value: string; range: Range | null; pasted: boolean } | null>(
+    null,
+  )
+  /** A paste that clearly looks like a password or a key, which is offered once to be kept as a secret (4a). */
+  const [offer, setOffer] = useState<{ name: string; value: string } | null>(null)
+  const offered = useRef(new Set<string>())
   const low = lowProp ?? (left !== null && left <= LOW_LEFT)
   const accountButton = useRef<HTMLButtonElement>(null)
   const usageButton = useRef<HTMLButtonElement>(null)
@@ -391,6 +414,9 @@ export function Composer({
         if (folder) keepFolder(folder)
         if (folder) folders++
         out.push(folder ? { k: 'folder', path: folder.path } : part.path)
+      } else if (part.k === 'secret') {
+        // Only into the composer of its own task, whose agent can read it; elsewhere it is its name.
+        out.push(part.chatId === secrets?.chatId ? part : part.name)
       } else {
         // A file of a sent message comes from the engine, which keeps it.
         const kept = count < MOST_FILES ? (keptFile(part.id) ?? (await sentFile(part.id))) : null
@@ -409,6 +435,41 @@ export function Composer({
     }
     place(out, range)
   }
+
+  /**
+   * Keeps a secret for the task and puts its chip where it was asked for, or in the place of the words it was pasted as,
+   * so that the message never has the value.
+   */
+  const keepSecret = async (name: string, value: string) => {
+    if (!secrets || !keeping) return
+    const kept = await secrets.add(name, value)
+    const chip: Part = { k: 'secret', chatId: secrets.chatId, name: kept.name, path: kept.path }
+    if (keeping.pasted) {
+      const parts = partsOf(words.current)
+      const at = parts.findIndex((part) => typeof part === 'string' && part.includes(value))
+      const part = parts[at]
+      if (typeof part === 'string') {
+        const index = part.indexOf(value)
+        parts.splice(at, 1, part.slice(0, index), chip, part.slice(index + value.length))
+        onText(textOf(parts))
+      } else place([chip], keeping.range)
+    } else place([chip], keeping.range)
+    setKeeping(null)
+    setOffer(null)
+    editor.current?.focus()
+  }
+  /** Offers to keep what was pasted as a secret, when it clearly looks like one: once for each value, never in the way. */
+  const pastedWords = (pasted: string) => {
+    if (!secrets) return
+    const [found] = secretsIn(pasted)
+    if (!found || offered.current.has(found.value)) return
+    offered.current.add(found.value)
+    setOffer(found)
+  }
+  // The offer goes once its words are no longer there, like after Send.
+  useEffect(() => {
+    if (offer && !text.includes(offer.value)) setOffer(null)
+  }, [offer, text])
 
   /** What the menu of a chip offers: open a file, show it or a folder in Finder, copy it, take it out. */
   const chipRows = (chip: Chip, element: HTMLElement): MenuRow[] => {
@@ -448,6 +509,19 @@ export function Composer({
 
   // While the agent works, a message goes to it, and it takes it in at its next step.
   const keys = (event: KeyboardEvent<HTMLDivElement>) => {
+    // ⌥⌘V: what was copied becomes a secret of the task, as the owner chose on 2026-12-10 (2a).
+    if (secrets && event.altKey && event.metaKey && event.code === 'KeyV') {
+      event.preventDefault()
+      const range = editor.current?.selection() ?? null
+      void (bridge?.clipboardText() ?? navigator.clipboard.readText()).then(
+        (copied) => {
+          const [found] = secretsIn(copied)
+          setKeeping({ name: found?.name ?? '', value: found?.value ?? copied.trim(), range, pasted: false })
+        },
+        () => setKeeping({ name: '', value: '', range, pasted: false }),
+      )
+      return
+    }
     if (showing && !composing(event)) {
       if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
         event.preventDefault()
@@ -570,8 +644,39 @@ export function Composer({
             chipAnchor.current = element
             setChipMenu({ chip, element })
           }}
+          onWords={pastedWords}
         />
       </div>
+      {offer && (
+        <div className={styles.offer} role="status">
+          <Icon src={iconKey} size={14} />
+          <span className={styles.offerWords}>
+            <span className={styles.offerStrong}>This looks like a password.</span> Keep it as a secret, out of the
+            chat?
+          </span>
+          <button
+            type="button"
+            className={styles.offerButton}
+            onClick={() => setKeeping({ ...offer, range: null, pasted: true })}
+          >
+            Make it a secret
+          </button>
+          <button type="button" className={styles.offerClose} aria-label="Not now" onClick={() => setOffer(null)}>
+            <Icon src={iconRemove} size={12} />
+          </button>
+        </div>
+      )}
+      {keeping && (
+        <SecretDialog
+          name={keeping.name}
+          value={keeping.value}
+          onAdd={keepSecret}
+          onClose={() => {
+            setKeeping(null)
+            editor.current?.focus()
+          }}
+        />
+      )}
       {chipMenu && (
         <Menu
           anchor={chipAnchor}
@@ -664,6 +769,21 @@ export function Composer({
                       })
                     },
                   },
+                  ...(secrets
+                    ? [
+                        {
+                          key: 'secret',
+                          icon: iconKey,
+                          name: 'Add a secret…',
+                          detail: '⌥⌘V',
+                          onPick: () => {
+                            setAdding(false)
+                            const range = editor.current?.selection() ?? null
+                            setKeeping({ name: '', value: '', range, pasted: false })
+                          },
+                        },
+                      ]
+                    : []),
                 ],
               },
             ]}

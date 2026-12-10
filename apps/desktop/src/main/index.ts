@@ -11,6 +11,7 @@ import {
   app,
   autoUpdater,
   BrowserWindow,
+  clipboard,
   dialog,
   ipcMain,
   Menu,
@@ -25,6 +26,7 @@ import { appName, extensionOf, fileNameOf, OPENER_SCRIPT, opensSafely, shownPath
 import type { Note } from '../shared/notes.ts'
 import { PAGE_POLICY, PAGE_SCHEME, PAGES_KEPT, SHOWN_TYPES } from '../shared/page.ts'
 import { lidAwakeScript, sleepDisabledIn } from '../shared/power.ts'
+import { SECRET_ON_CLIPBOARD_MS } from '../shared/secrets.ts'
 import type { RestartWhen } from '../shared/updates.ts'
 import { runForAgent } from './agent-browser.ts'
 import { Browsers, clearBrowsingData, keepBrowsingData, setUpBrowserSession, withPages } from './browser.ts'
@@ -397,6 +399,21 @@ ipcMain.handle('vecdo:reveal', (_, path: unknown) => {
   const shown = shownPath(normalize(path), existsSync)
   if (shown) shell.showItemInFolder(shown)
 })
+
+/**
+ * A secret of a task on the clipboard, as the owner decided on 2026-12-10 (3a): after 60 seconds it is cleared, but only
+ * when the clipboard still holds exactly that secret. The value is in this process for that minute alone.
+ */
+ipcMain.handle('vecdo:copy-secret', (_, value: unknown) => {
+  if (typeof value !== 'string' || value === '') return
+  clipboard.writeText(value)
+  setTimeout(async () => {
+    if ((await clipboard.readText()) === value) clipboard.clear()
+  }, SECRET_ON_CLIPBOARD_MS)
+})
+
+/** The words on the clipboard, for ⌥⌘V, which keeps them as a secret of the task. */
+ipcMain.handle('vecdo:clipboard-text', () => clipboard.readText())
 
 /** A copy of a file of a message, where the user chooses. */
 ipcMain.handle('vecdo:save-file', async (event, name: unknown, data: unknown) => {

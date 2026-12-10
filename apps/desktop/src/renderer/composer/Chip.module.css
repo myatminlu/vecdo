@@ -61,6 +61,12 @@
   mask-image: url("../assets/icon-folder-14.svg");
 }
 
+/* A secret of the task: its name with a key, never its value. */
+.chipSecret .chipIcon {
+  -webkit-mask-image: url("../assets/icon-key-18.svg");
+  mask-image: url("../assets/icon-key-18.svg");
+}
+
 /* A picture shows itself in the place of the icon. */
 .chipPicture {
   display: inline-block;

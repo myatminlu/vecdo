@@ -92,6 +92,8 @@ export type Block =
   | { type: 'worked'; key: string; ms: number; review?: 'fixed' | 'open' }
   /** A page that the agent showed, which opens beside the chat. */
   | { type: 'artifact'; key: string; name: string; title: string; kind: ArtifactKind }
+  /** A password, a key or a token that the agent kept for the task: its name and note, never its value. */
+  | { type: 'secret'; key: string; name: string; note: string; by: 'agent' | 'user' }
   /**
    * A merge that the Decider decided, where it began, with how it is now: the engine verifies it, and merges only when
    * everything is green.
@@ -300,6 +302,9 @@ export function transcript(events: ChatEvent[]): Block[] {
         break
       case 'artifact':
         blocks.push({ type: 'artifact', key, name: event.name, title: event.title, kind: event.kind })
+        break
+      case 'secret.saved':
+        blocks.push({ type: 'secret', key, name: event.name, note: event.note, by: event.by })
         break
       case 'merge': {
         // One card for each merge, where it began, which shows how it is now.
