@@ -21,6 +21,7 @@ import {
   type TurnEvent,
 } from '@vecdo/protocol'
 import type { AgentAdapter, AgentRun, TurnInput } from './adapter.ts'
+import { onlyLooking } from './decisions.ts'
 import {
   askedAbout,
   DECIDER_CHALLENGE_INSTRUCTIONS,
@@ -58,7 +59,6 @@ import {
 } from './instructions.ts'
 import { withoutSecrets } from './masking.ts'
 import type { Merged, Merging } from './merging.ts'
-import { concernsOf } from './policy.ts'
 import { addedIn } from './reports.ts'
 import type { Store } from './store.ts'
 
@@ -391,10 +391,7 @@ export class Decider {
       direct: [],
       useTool: async () => ({ allowed: false, message: 'The Decider may only look.' }),
       ask: async () => 'Do not ask. Decide yourself and say in your answer what you assumed.',
-      permit: async (command: string) =>
-        concernsOf(command, cwd).length === 0
-          ? { allowed: true }
-          : { allowed: false, message: 'The Decider may only look.' },
+      permit: onlyLooking(cwd, 'The Decider may only look.'),
       log: () => {},
     }
   }
