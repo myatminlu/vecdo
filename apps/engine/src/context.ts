@@ -4,6 +4,7 @@ import { basename, dirname, join, resolve } from 'node:path'
 import { promisify } from 'node:util'
 import {
   type ArtifactKind,
+  ArtifactName,
   type Automation,
   type Check,
   type ContextFile,
@@ -311,8 +312,12 @@ export class Context {
     return { kind: file.endsWith('.md') ? 'markdown' : 'html', text: read(file, this.#root) }
   }
 
-  /** The whole path of the file of an artifact, which every agent can read. */
+  /**
+   * The whole path of the file of an artifact, which every agent can read. By its name and nothing else: the engine
+   * reads it outside the data guard, where a path in the place of a name would lead to any file of the computer.
+   */
   artifactFile(projectId: string, name: string): string {
+    if (!ArtifactName.safeParse(name).success) throw new RequestError('not_found', `There is no artifact ${name}`)
     const folder = this.#artifacts(projectId)
     for (const extension of Object.values(ARTIFACT_FILES)) {
       const file = join(folder, `${name}.${extension}`)
