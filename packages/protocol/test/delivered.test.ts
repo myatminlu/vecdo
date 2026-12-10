@@ -1,5 +1,5 @@
 import { expect, test } from 'vitest'
-import { Delivered, MOST_DELIVERED, namedIn, readNamed, readStatus, TurnEvent } from '../src/index.ts'
+import { Delivered, lastStatusJson, MOST_DELIVERED, namedIn, readNamed, readStatus, TurnEvent } from '../src/index.ts'
 
 // What an agent hands over at the end of an answer: it names the files, addresses and pages itself in its status.
 
@@ -36,11 +36,16 @@ test('a list alone and words alone are fine too: an address is a link, anything 
   })
 })
 
-test('what is no file, address or page is left out, and so is more than a list holds', () => {
-  const items = [{ link: 'javascript:alert(1)' }, { title: 'Nothing named' }, null, [], { link: 'mailto:a@b.c' }]
+test('what names nothing is left out, and so is more than a list holds', () => {
+  const items = [{ title: 'Nothing named' }, null, [], { link: '  ' }, 7]
   expect(readNamed(JSON.stringify({ deliver: { items } }))).toEqual({ title: null, items: [] })
   const many = Array.from({ length: MOST_DELIVERED + 5 }, (_, n) => `file-${n}.txt`)
   expect(readNamed(JSON.stringify({ deliver: many }))?.items).toHaveLength(MOST_DELIVERED)
+  // What the agent calls a link is one as it wrote it: the engine says whether it is an address of the web.
+  expect(readNamed(JSON.stringify({ deliver: [{ link: 'localhost:3000' }, { url: 'mailto:a@b.c' }] }))?.items).toEqual([
+    { kind: 'link', url: 'localhost:3000', title: null },
+    { kind: 'link', url: 'mailto:a@b.c', title: null },
+  ])
 })
 
 test('a status without the part names nothing, and one that cannot be read neither', () => {
@@ -50,19 +55,24 @@ test('a status without the part names nothing, and one that cannot be read neith
   expect(readNamed('[1]')).toBeNull()
 })
 
-test('the last whole status of an answer counts, like after a fix', () => {
+test('the last whole status of an answer counts, with or without the part', () => {
   const first = fence({ done: ['a'], deliver: ['old.pdf'] })
   const second = fence({ done: ['b'], deliver: [{ file: 'new.pdf', title: 'The report' }] })
   expect(namedIn(`Done.\n\n${first}\n`)?.items).toEqual([{ kind: 'path', path: 'old.pdf', title: null }])
   expect(namedIn(`Done.\n\n${first}\nFixed.\n\n${second}\n`)?.items).toEqual([
     { kind: 'path', path: 'new.pdf', title: 'The report' },
   ])
-  // A status that is still being written does not count yet, and one without the part leaves the one before.
+  // A status that is still being written does not count yet.
   expect(namedIn(`${first}\nFixed.\n\n${second.slice(0, 40)}`)?.items).toEqual([
     { kind: 'path', path: 'old.pdf', title: null },
   ])
-  expect(namedIn(`${first}\nFixed.\n\n${fence({ done: ['b'] })}`)?.items).toHaveLength(1)
+  // The last one has no such part: the one before does not speak for it.
+  expect(namedIn(`${first}\nFixed.\n\n${fence({ done: ['b'] })}`)).toBeNull()
   expect(namedIn('No status at all.')).toBeNull()
+  expect(lastStatusJson(`${first}\nFixed.\n\n${second}\n`)).toBe(
+    `${JSON.stringify({ done: ['b'], deliver: [{ file: 'new.pdf', title: 'The report' }] })}\n`,
+  )
+  expect(lastStatusJson('No status at all.')).toBeNull()
 })
 
 test('a status that only names what is handed over is a status, with no points', () => {

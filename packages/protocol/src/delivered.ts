@@ -34,7 +34,10 @@ const words = (value: unknown, most = 2000): string | null =>
 /** Whether words are an address of the web. */
 const isAddress = (text: string) => /^https?:\/\//i.test(text)
 
-/** One thing as the agent wrote it: an object with `file`, `link` or `page`, or words alone, an address or a path. */
+/**
+ * One thing as the agent wrote it: an object with `file`, `link` or `page`, or words alone, an address or a path. What
+ * it calls a link is one, also without https:// in front: the engine says whether it is an address.
+ */
 function namedOf(item: unknown): Named | null {
   if (typeof item === 'string') {
     const text = words(item)
@@ -45,7 +48,7 @@ function namedOf(item: unknown): Named | null {
   const { file, folder, path, link, url, page, artifact, title } = item as Record<string, unknown>
   const what = words(title, 200)
   const address = words(link) ?? words(url)
-  if (address) return isAddress(address) ? { kind: 'link', url: address, title: what } : null
+  if (address) return { kind: 'link', url: address, title: what }
   const where = words(file) ?? words(folder) ?? words(path)
   if (where) return { kind: 'path', path: where, title: what }
   const name = words(page, 80) ?? words(artifact, 80)
@@ -72,16 +75,27 @@ export function readNamed(json: string): NamedGroup | null {
   return { title: words(title, 80), items: named.slice(0, MOST_DELIVERED) }
 }
 
-/** What the last status block of an answer names as handed over, `null` when the answer has none that is whole. */
-export function namedIn(text: string): NamedGroup | null {
+/**
+ * The JSON of the last status block of an answer that is whole, `null` when the answer has none. An answer has one
+ * status, at its end; when an agent wrote more, the last one counts.
+ */
+export function lastStatusJson(text: string): string | null {
   let rest = text
-  let last: NamedGroup | null = null
+  let last: string | null = null
   for (;;) {
     const found = findStatus(rest)
     if (!found || found.end === null) return last
     const block = rest.slice(found.start, found.end)
-    const body = block.slice(block.indexOf('\n') + 1, block.lastIndexOf('```'))
-    last = readNamed(body) ?? last
+    last = block.slice(block.indexOf('\n') + 1, block.lastIndexOf('```'))
     rest = rest.slice(found.end)
   }
+}
+
+/**
+ * What the status of an answer names as handed over: its last whole one. `null` when the answer has no status, or its
+ * status has no such part, like in a chat from before agents were told about it.
+ */
+export function namedIn(text: string): NamedGroup | null {
+  const json = lastStatusJson(text)
+  return json === null ? null : readNamed(json)
 }

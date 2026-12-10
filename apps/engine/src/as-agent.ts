@@ -1,5 +1,6 @@
-import { execFileSync } from 'node:child_process'
-import { copyFileSync, cpSync, lstatSync, readFileSync } from 'node:fs'
+import { execFile, execFileSync } from 'node:child_process'
+import { copyFileSync, cpSync, lstatSync } from 'node:fs'
+import { copyFile, readFile } from 'node:fs/promises'
 import { basename } from 'node:path'
 import type { Guard } from './guard.ts'
 
@@ -67,22 +68,42 @@ export function copyAsAgent(
   }
 }
 
+/** The command that runs a script of Node with these paths in the guard, `null` on a computer without one. */
+function inGuard(guard: Guard | null, script: string, paths: string[], writable: string[]): string[] | null {
+  try {
+    return guard?.([process.execPath, '-e', script, ...paths], writable) ?? null
+  } catch {
+    return null // this computer has no guard
+  }
+}
+
+/** Runs a command without holding the engine up, and says whether it ended well. */
+const endsWell = ([program = '', ...args]: string[]): Promise<boolean> =>
+  new Promise((done) => execFile(program, args, { timeout: COPY_MS }, (error) => done(!error)))
+
+/**
+ * Like `copyAsAgent` for a file, without holding the engine up while it is copied: for several files after each other,
+ * like those that an agent hands over at the end of an answer.
+ */
+export function copyFileAsAgent(guard: Guard | null, from: string, to: string, into: string): Promise<boolean> {
+  const guarded = inGuard(guard, COPY_FILE, [from, to], [into])
+  if (guarded) return endsWell(guarded)
+  return copyFile(from, to).then(
+    () => true,
+    () => false,
+  )
+}
+
 /**
  * Whether two files have the same bytes, of which an agent named at least one: read as the agent could read them itself,
  * in the data guard, so that the engine does not even compare what is closed to agents. `false` also when one of them
  * cannot be read there.
  */
-export function sameAsAgent(guard: Guard | null, one: string, other: string): boolean {
-  let guarded: string[] | null = null
-  try {
-    guarded = guard?.([process.execPath, '-e', SAME, one, other], []) ?? null
-  } catch {} // this computer has no guard
-  try {
-    if (!guarded) return readFileSync(one).equals(readFileSync(other))
-    const [program = '', ...args] = guarded
-    execFileSync(program, args, { stdio: 'ignore', timeout: COPY_MS })
-    return true
-  } catch {
-    return false
-  }
+export function sameAsAgent(guard: Guard | null, one: string, other: string): Promise<boolean> {
+  const guarded = inGuard(guard, SAME, [one, other], [])
+  if (guarded) return endsWell(guarded)
+  return Promise.all([readFile(one), readFile(other)]).then(
+    ([first, second]) => first.equals(second),
+    () => false,
+  )
 }

@@ -1511,6 +1511,8 @@ export class Runner {
     const monthLeft = (budget ?? 0) - spent
     const key = kind === 'key' ? { command: this.#secrets.command(id), left: Math.min(monthLeft, taskLeft) } : null
     const busy = new Set<string>()
+    /** How many events of the turn the answers before this one account for: each answer hands over its own. */
+    let handedUntil = this.#store.readTurn(turn.id).length
     const timer = setTimeout(() => {
       if (busy.size > 0) return void timer.refresh()
       hung = true
@@ -1565,6 +1567,9 @@ export class Runner {
         if (!['session.started', 'notice', 'cost', 'context.updated', 'message.read'].includes(event.type))
           worked = true
         this.#store.append(turn, event)
+        // An answer that ended while its jobs still run hands over now, not when they end, which may be hours later.
+        if (event.type === 'jobs' && event.waiting && event.jobs.length > 0)
+          handedUntil = await this.#delivery.note(turn, handedUntil)
         // Other tasks spend from the same budget, and this task only what the user has allowed.
         if (event.type === 'cost' && (this.#overBudget(id) || this.#taskLeft(turn.chatId, id) === 0))
           running.run?.stop()
@@ -1578,7 +1583,7 @@ export class Runner {
     // The next run gets what this one did not take in.
     for (const message of running.messages) message.given &&= message.read
     // What the answer hands over shows with it, before the checks and the review, which may take long.
-    if (end.type === 'turn.finished' && !running.stoppedBy) await this.#delivery.note(turn)
+    if (end.type === 'turn.finished' && !running.stoppedBy) await this.#delivery.note(turn, handedUntil)
     if (end.type === 'turn.failed') end = this.#overBudget(id) ?? end
     // At the cap of the task the CLI stops itself, because it was its budget, or the engine has stopped it.
     const cliCap = taskLeft < monthLeft && end.type === 'turn.failed' && end.reason === 'limit'

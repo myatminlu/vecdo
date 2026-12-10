@@ -1,7 +1,8 @@
 import { randomUUID } from 'node:crypto'
-import { mkdirSync, statSync, writeFileSync } from 'node:fs'
+import { mkdirSync, readdirSync, statSync, truncateSync, writeFileSync } from 'node:fs'
 import { basename, isAbsolute, join, resolve } from 'node:path'
 import {
+  type AgentEvent,
   type ChatEvent,
   type Delivered,
   type Located,
@@ -10,10 +11,11 @@ import {
   type Turn,
   type TurnEvent,
 } from '@vecdo/protocol'
-import { expect, onTestFinished, test } from 'vitest'
+import { expect, onTestFinished, test, vi } from 'vitest'
+import type { AgentAdapter, TurnInput } from '../src/adapter.ts'
 import { echoAdapter } from '../src/adapters/echo.ts'
-import { Attachments } from '../src/attachments.ts'
-import { Delivery } from '../src/delivered.ts'
+import { Attachments, SHOWN_BYTES } from '../src/attachments.ts'
+import { Delivery, HANDED_BYTES } from '../src/delivered.ts'
 import { startEngine } from '../src/engine.ts'
 import type { Store } from '../src/store.ts'
 import { addAccount, collect, connect, ended, memorySecrets, temporaryFolder, temporaryRepository } from './helpers.ts'
@@ -27,16 +29,33 @@ const tool = (name: string, args: object) => `tool ${name} ${JSON.stringify(args
 const delivered = (events: ChatEvent[]) =>
   events.flatMap(({ event }) => (event.type === 'delivered' ? [event] : [])).at(-1) ?? null
 
-/** An engine with the echo agent, which repeats what it is told, and uses a tool of the hub with "tool <name> <arguments>". */
+/** What an agent does in a run, when a test says it itself. `stopped` ends when the run is stopped. */
+type Script = (input: TurnInput, stopped: Promise<void>) => AsyncGenerator<AgentEvent>
+
+/**
+ * An engine with the echo agent, which repeats what it is told, and uses a tool of the hub with "tool <name>
+ * <arguments>". With `agent.script`, the agent does what the test says instead, once for each of its runs.
+ */
 async function setup() {
   const echo = echoAdapter({ delayMs: 0 })
+  const agent: { script: Script | null } = { script: null }
+  const adapter: AgentAdapter = {
+    ...echo,
+    run(input) {
+      if (!agent.script) return echo.run(input)
+      let stop = () => {}
+      const stopped = new Promise<void>((done) => (stop = done))
+      return { events: agent.script(input, stopped), stop }
+    },
+  }
   const engine = await startEngine(
     join(temporaryFolder(), 'data'),
-    { echo, claude: echo, codex: echo, antigravity: echo },
+    { echo: adapter, claude: adapter, codex: adapter, antigravity: adapter },
     { secrets: memorySecrets(), guard: (command: string[]) => command },
   )
   onTestFinished(() => engine.close())
   const client = await connect(engine)
+  await client.request('settings.set', { review: false })
   const accountId = await addAccount(client, 'echo', 'Echo Work')
   await client.request('account.check', { id: accountId })
   const project = await client.request('project.add', { id: randomUUID(), path: temporaryRepository() })
@@ -44,14 +63,20 @@ async function setup() {
   const chat = await client.request('chat.create', { id: randomUUID(), workspaceId: workspace.id, title: 'Guide' })
   const events = await collect(client, chat.id)
   let turns = 0
+  /** Starts a turn, and gives its id. */
+  const start = async (text: string) => {
+    const id = randomUUID()
+    await client.request('turn.start', { id, chatId: chat.id, accountId, model: 'echo', text })
+    return id
+  }
   /** Says something and waits for the end of the turn. Gives what came in it. */
   const say = async (text: string) => {
     const from = events.length
-    await client.request('turn.start', { id: randomUUID(), chatId: chat.id, accountId, model: 'echo', text })
+    await start(text)
     await ended(events, ++turns)
     return events.slice(from)
   }
-  return { client, workspace, say }
+  return { client, project, workspace, events, agent, start, say }
 }
 
 test('what the agent names in its status is looked at and stored with its answer: a file, an address, a page, a folder', async () => {
@@ -119,6 +144,97 @@ test('when the agent names nothing, the list is what the turn showed, and withou
   expect(delivered(await say('Still only words.'))).toBeNull()
 })
 
+const types = (events: ChatEvent[]) => events.map(({ event }) => event.type)
+const handedOver = (events: ChatEvent[]) =>
+  events.flatMap(({ event }) => (event.type === 'delivered' ? [event.items.map((item) => nameIn(item))] : []))
+const nameIn = (item: Delivered) =>
+  item.kind === 'file'
+    ? item.file.name
+    : item.kind === 'link'
+      ? item.url
+      : item.kind === 'missing'
+        ? item.named
+        : item.kind
+
+test('each answer of a turn hands over its own: the one before a check that fails, and the one after the fix', async () => {
+  const { client, project, workspace, agent, say } = await setup()
+  // The check passes once the agent has fixed it.
+  await client.request('checks.set', {
+    projectId: project.id,
+    checks: [{ name: 'test', command: 'test -f fixed.txt' }],
+  })
+  let runs = 0
+  const answers = [status(['report.txt']), 'That check passes now, and nothing else changed.', status(['fixed.txt'])]
+  agent.script = async function* () {
+    const run = runs++
+    writeFileSync(join(workspace.path, run === 0 ? 'report.txt' : 'fixed.txt'), 'made')
+    yield { type: 'tool.started', id: `write-${run}`, kind: 'edit', title: 'a file' }
+    yield { type: 'tool.finished', id: `write-${run}`, ok: true }
+    yield { type: 'text.delta', text: answers[run] ?? '' }
+    yield { type: 'turn.finished' }
+  }
+  const turn = await say('Write the report')
+  // The first answer hands over its file before the check runs. The second, in words alone, hands over nothing: not the
+  // list of the first again, and not nothing because the two answers ran together.
+  expect(handedOver(turn)).toEqual([['report.txt']])
+  const kinds = types(turn)
+  expect(kinds.indexOf('delivered')).toBeLessThan(kinds.indexOf('check.started'))
+  expect(turn.at(-1)?.event.type).toBe('turn.finished')
+
+  // A turn whose second answer has a status of its own: each list is its own.
+  runs = 2
+  answers.splice(0, 3, ...[status(['report.txt']), status(['fixed.txt', 'https://example.com/pull/7'])])
+  await client.request('checks.set', {
+    projectId: project.id,
+    checks: [{ name: 'test', command: 'test -f again.txt' }],
+  })
+  agent.script = async function* () {
+    const run = runs++ - 2
+    writeFileSync(join(workspace.path, run === 0 ? 'more.txt' : 'again.txt'), 'made')
+    yield { type: 'tool.started', id: `more-${run}`, kind: 'edit', title: 'a file' }
+    yield { type: 'tool.finished', id: `more-${run}`, ok: true }
+    yield { type: 'text.delta', text: answers[run] ?? '' }
+    yield { type: 'turn.finished' }
+  }
+  expect(handedOver(await say('Go on'))).toEqual([['report.txt'], ['fixed.txt', 'https://example.com/pull/7']])
+})
+
+test('an answer that ends while its jobs still run hands over at once, also when the turn is stopped while it waits', async () => {
+  const { client, workspace, events, agent, start } = await setup()
+  writeFileSync(join(workspace.path, 'report.txt'), 'made')
+  const jobs = [{ id: 'ci', title: 'Watching the checks of the pull request', since: Date.now() }]
+  let ended = false
+  agent.script = async function* (_input, stopped) {
+    yield { type: 'text.delta', text: status(['report.txt', { link: 'https://example.com/pull/31' }]) }
+    yield { type: 'jobs', jobs, waiting: true }
+    // The job runs until the test ends it, or the turn is stopped, which ends the agent like a CLI that is ended.
+    const over = vi.waitFor(() => expect(ended).toBe(true), { timeout: 20_000, interval: 20 })
+    if ((await Promise.race([stopped.then(() => 'stopped'), over.then(() => 'over')])) === 'stopped') return
+    yield { type: 'jobs', jobs: [], waiting: false }
+    yield { type: 'text.delta', text: '\n\nThe checks are green.' }
+    yield { type: 'turn.finished' }
+  }
+  await start('Open the pull request and watch it')
+  // While the job runs, the list is there already.
+  await vi.waitFor(() => expect(handedOver(events)).toEqual([['report.txt', 'https://example.com/pull/31']]), {
+    timeout: 20_000,
+  })
+  expect(types(events)).not.toContain('turn.finished')
+  ended = true
+  await vi.waitFor(() => expect(types(events)).toContain('turn.finished'), { timeout: 20_000 })
+  // What it said after the job hands over nothing new, and not the same list again.
+  expect(handedOver(events)).toHaveLength(1)
+
+  // Stopped while it waits: what the answer handed over stays.
+  ended = false
+  const from = events.length
+  const id = await start('Watch it again')
+  await vi.waitFor(() => expect(handedOver(events.slice(from))).toHaveLength(1), { timeout: 20_000 })
+  await client.request('turn.stop', { id })
+  await vi.waitFor(() => expect(types(events.slice(from))).toContain('turn.stopped'), { timeout: 20_000 })
+  expect(handedOver(events.slice(from))).toEqual([['report.txt', 'https://example.com/pull/31']])
+})
+
 test('a file that is handed over again in a later turn is kept once, until it changes', async () => {
   const { workspace, say } = await setup()
   const report = join(workspace.path, 'report.pdf')
@@ -154,7 +270,8 @@ function alone(
   earlier: TurnEvent[] = [],
 ) {
   const folder = temporaryFolder()
-  const attachments = new Attachments(join(temporaryFolder(), 'attachments'))
+  const root = join(temporaryFolder(), 'attachments')
+  const attachments = new Attachments(root)
   const stored: TurnEvent[] = []
   const turn = { id: 't1', chatId: 'c1' } as Turn
   const store = {
@@ -181,7 +298,7 @@ function alone(
     const last = stored.at(-1)
     return last?.type === 'delivered' ? last.items : []
   }
-  return { folder, attachments, delivery, turn, stored, items }
+  return { folder, root, attachments, delivery, turn, stored, items }
 }
 const says = (text: string): TurnEvent => ({ type: 'text.delta', text })
 
@@ -222,17 +339,63 @@ test('a file that an earlier turn of the chat kept and that has not changed sinc
 
 test('a file larger than a chat keeps only shows in Finder, and one that may not be kept is not handed over', async () => {
   const { folder, attachments, items } = alone([says(status(['demo.mov', 'key.json', 'small.txt']))])
-  for (const name of ['demo.mov', 'key.json', 'small.txt']) writeFileSync(join(folder, name), name)
-  const keepFile = attachments.keepFile.bind(attachments)
-  attachments.keepFile = (path: string) => {
-    if (basename(path) === 'demo.mov') throw new RequestError('invalid', 'demo.mov is larger than 50 MB')
+  for (const name of ['key.json', 'small.txt']) writeFileSync(join(folder, name), name)
+  // A file of 50 MB and one byte, with nothing in it.
+  writeFileSync(join(folder, 'demo.mov'), '')
+  truncateSync(join(folder, 'demo.mov'), SHOWN_BYTES + 1)
+  const keep = attachments.keepFileLater.bind(attachments)
+  attachments.keepFileLater = async (path: string) => {
     if (basename(path) === 'key.json') throw new RequestError('invalid', 'Vecdo does not show key.json')
-    return keepFile(path)
+    return keep(path)
   }
   expect(await items()).toMatchObject([
-    { kind: 'large', name: 'demo.mov', size: 8, from: join(folder, 'demo.mov'), title: null },
+    { kind: 'large', name: 'demo.mov', size: SHOWN_BYTES + 1, from: join(folder, 'demo.mov'), title: null },
+    // As the agent wrote it.
     { kind: 'missing', named: 'key.json' },
     { kind: 'file', file: { name: 'small.txt' } },
+  ])
+})
+
+test('one answer brings at most 100 MB of copies into the chat: what comes after only shows in Finder', async () => {
+  const names = ['one.bin', 'two.bin', 'three.bin', 'small.txt']
+  const { folder, items } = alone([says(status(names))])
+  const each = 40 * 1024 * 1024
+  for (const name of names.slice(0, 3)) {
+    writeFileSync(join(folder, name), '')
+    truncateSync(join(folder, name), each)
+  }
+  writeFileSync(join(folder, 'small.txt'), 'small')
+  expect(each * 3).toBeGreaterThan(HANDED_BYTES)
+  expect((await items()).map((item) => item.kind)).toEqual(['file', 'file', 'large', 'file'])
+})
+
+test('one file named by several paths is one thing, and kept once', async () => {
+  const { folder, root, items } = alone([
+    says(status(['report.pdf', './report.pdf', 'sub/../report.pdf', { file: 'report.pdf', title: 'Again' }])),
+  ])
+  mkdirSync(join(folder, 'sub'))
+  writeFileSync(join(folder, 'report.pdf'), 'the report')
+  expect(await items()).toMatchObject([
+    { kind: 'file', file: { name: 'report.pdf' }, from: join(folder, 'report.pdf') },
+  ])
+  // No copy is left that no event names, which nothing would ever remove.
+  expect(readdirSync(root)).toHaveLength(1)
+})
+
+test('an address is kept as a browser opens it, also one without http in front, and nothing else is a link', async () => {
+  const named = [
+    { link: 'localhost:3000/orders', title: 'The app' },
+    { link: 'HTTPS://Example.com/My Report.pdf' },
+    { link: 'example.com/docs' },
+    { link: 'mailto:someone@example.com' },
+    { link: 'file:///etc/hosts' },
+  ]
+  expect(await alone([says(status(named))]).items()).toEqual([
+    { kind: 'link', url: 'http://localhost:3000/orders', title: 'The app' },
+    { kind: 'link', url: 'https://example.com/My%20Report.pdf', title: null },
+    { kind: 'link', url: 'https://example.com/docs', title: null },
+    { kind: 'missing', named: 'mailto:someone@example.com', title: null },
+    { kind: 'missing', named: 'file:///etc/hosts', title: null },
   ])
 })
 
@@ -327,8 +490,9 @@ test('a turn never fails because what it hands over cannot be looked at', async 
     workspaces: { locate: async () => [] },
     context: { listArtifacts: () => [] },
   })
-  await expect(broken.note(turn)).resolves.toBeUndefined()
-  await expect(delivery.note(turn)).resolves.toBeUndefined()
+  // It gives how many events the answers so far account for, and the same again when it could not look.
+  await expect(broken.note(turn, 3)).resolves.toBe(3)
+  await expect(delivery.note(turn)).resolves.toBe(1)
   expect(stored).toEqual([
     { type: 'delivered', title: null, items: [{ kind: 'missing', named: 'a.txt', title: null }] },
   ])

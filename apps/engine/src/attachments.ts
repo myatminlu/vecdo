@@ -9,7 +9,7 @@ import {
   RequestError,
   type TextChip,
 } from '@vecdo/protocol'
-import { copyAsAgent, sameAsAgent } from './as-agent.ts'
+import { copyAsAgent, copyFileAsAgent, sameAsAgent } from './as-agent.ts'
 import type { Guard } from './guard.ts'
 
 /** A file of a message as the engine keeps it: where an agent reads it. */
@@ -57,21 +57,41 @@ export class Attachments {
    * account, is not kept. `path` is a whole path.
    */
   keepFile(path: string): Kept {
+    const place = this.#placeFor(path)
+    return this.#kept(path, place, copyAsAgent(this.#guard, 'file', path, place.copy, place.folder))
+  }
+
+  /**
+   * The same without holding the engine up while the file is copied: for several files after each other, like those
+   * that an agent hands over at the end of an answer.
+   */
+  async keepFileLater(path: string): Promise<Kept> {
+    const place = this.#placeFor(path)
+    return this.#kept(path, place, await copyFileAsAgent(this.#guard, path, place.copy, place.folder))
+  }
+
+  /** A new folder for the copy of a file that is there and not too large. */
+  #placeFor(path: string): { id: string; name: string; folder: string; copy: string } {
     const kind = statSync(path, { throwIfNoEntry: false })
     if (!kind?.isFile()) throw new RequestError('not_found', `No file ${path}`)
     if (kind.size > SHOWN_BYTES) throw new RequestError('invalid', `${basename(path)} is larger than 50 MB`)
     const id = randomUUID()
     const name = safeName(basename(path))
-    const mediaType = mediaTypeOf(name)
     const folder = join(this.#root, id)
     mkdirSync(folder, { recursive: true, mode: 0o700 })
-    const copy = join(folder, name)
+    return { id, name, folder, copy: join(folder, name) }
+  }
+
+  /** The kept file once it is copied, or why it is not kept: then nothing of it is left. */
+  #kept(path: string, place: { id: string; name: string; folder: string; copy: string }, copied: boolean): Kept {
+    const { id, name, folder, copy } = place
     try {
-      if (!copyAsAgent(this.#guard, 'file', path, copy, folder))
+      if (!copied)
         throw new RequestError('invalid', isReadable(path) ? closedToAgents(basename(path)) : `No file ${path}`)
       // What was copied counts: the file may have become another one since it was looked at.
       const { size } = statSync(copy)
       if (size > SHOWN_BYTES) throw new RequestError('invalid', `${basename(path)} is larger than 50 MB`)
+      const mediaType = mediaTypeOf(name)
       writeFileSync(join(folder, TYPE_FILE), mediaType, { mode: 0o600 })
       return { id, name, mediaType, size, path: copy }
     } catch (error) {
@@ -84,10 +104,10 @@ export class Attachments {
    * Whether a kept file still has the bytes of the file at `path`, so that the same file is not kept twice when an
    * agent shows it and hands it over at the end. The file of the agent is read as the agent could read it itself.
    */
-  isSame(file: Pick<Attachment, 'id' | 'name'>, path: string): boolean {
+  async isSame(file: Pick<Attachment, 'id' | 'name'>, path: string): Promise<boolean> {
     try {
       const kept = this.pathOf(file)
-      return statSync(kept).size === statSync(path).size && sameAsAgent(this.#guard, kept, path)
+      return statSync(kept).size === statSync(path).size && (await sameAsAgent(this.#guard, kept, path))
     } catch {
       return false // one of them is not there
     }
@@ -120,7 +140,7 @@ export class Attachments {
 }
 
 /** At most this big is a file that an agent shows, like a short video of the app. */
-const SHOWN_BYTES = 50 * 1024 * 1024
+export const SHOWN_BYTES = 50 * 1024 * 1024
 
 /** Why a file that the engine can read is not kept: the guard refused it to the copy. */
 const closedToAgents = (name: string) =>

@@ -1,7 +1,7 @@
 import { existsSync, mkdirSync, readdirSync, readFileSync, symlinkSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { expect, test } from 'vitest'
-import { copyAsAgent, sameAsAgent } from '../src/as-agent.ts'
+import { copyAsAgent, copyFileAsAgent, sameAsAgent } from '../src/as-agent.ts'
 import { type Guard, keepPrivate, keepUnreadable, macGuard } from '../src/guard.ts'
 import { temporaryFolder } from './helpers.ts'
 
@@ -73,21 +73,27 @@ test.runIf(process.platform === 'darwin')(
 
 test.runIf(process.platform === 'darwin')(
   'two files are compared in the data guard, so that the engine does not even compare what is closed to agents',
-  () => {
+  async () => {
     const { data, work, into, key } = places()
     keepUnreadable(key)
     keepPrivate(join(data, 'accounts'))
     writeFileSync(join(into, 'report.txt'), 'made by the agent')
     writeFileSync(join(into, 'key.json'), '{"token":"of the engine"}')
-    expect(sameAsAgent(macGuard, join(into, 'report.txt'), join(work, 'report.txt'))).toBe(true)
+    expect(await sameAsAgent(macGuard, join(into, 'report.txt'), join(work, 'report.txt'))).toBe(true)
     writeFileSync(join(work, 'report.txt'), 'made by the agent, and changed')
-    expect(sameAsAgent(macGuard, join(into, 'report.txt'), join(work, 'report.txt'))).toBe(false)
+    expect(await sameAsAgent(macGuard, join(into, 'report.txt'), join(work, 'report.txt'))).toBe(false)
     // The same bytes as the key say nothing: it is not read.
-    expect(sameAsAgent(macGuard, join(into, 'key.json'), key)).toBe(false)
+    expect(await sameAsAgent(macGuard, join(into, 'key.json'), key)).toBe(false)
     symlinkSync(key, join(work, 'notes.json'))
-    expect(sameAsAgent(macGuard, join(into, 'key.json'), join(work, 'notes.json'))).toBe(false)
-    expect(sameAsAgent(null, join(into, 'key.json'), key)).toBe(true)
-    expect(sameAsAgent(null, join(into, 'key.json'), join(work, 'gone.json'))).toBe(false)
+    expect(await sameAsAgent(macGuard, join(into, 'key.json'), join(work, 'notes.json'))).toBe(false)
+    expect(await sameAsAgent(null, join(into, 'key.json'), key)).toBe(true)
+    expect(await sameAsAgent(null, join(into, 'key.json'), join(work, 'gone.json'))).toBe(false)
+    // A file is copied the same way without holding the engine up.
+    expect(await copyFileAsAgent(macGuard, join(work, 'report.txt'), join(into, 'later.txt'), into)).toBe(true)
+    expect(readFileSync(join(into, 'later.txt'), 'utf8')).toBe('made by the agent, and changed')
+    expect(await copyFileAsAgent(macGuard, key, join(into, 'later.json'), into)).toBe(false)
+    expect(await copyFileAsAgent(null, join(work, 'gone.txt'), join(into, 'gone.txt'), into)).toBe(false)
+    expect(existsSync(join(into, 'later.json'))).toBe(false)
   },
 )
 
