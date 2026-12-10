@@ -57,6 +57,16 @@ export class Attachments {
    * may read, like the key of the engine or the login of another account, is not kept. `path` is a whole path.
    */
   async keepFile(path: string): Promise<Kept> {
+    const kept = await this.tryKeepFile(path)
+    if (typeof kept !== 'string') return kept
+    throw new RequestError(kept === 'missing' ? 'not_found' : 'invalid', notKept(kept, path))
+  }
+
+  /**
+   * Like `keepFile`, for a caller that goes another way when a file is not kept, like a command that then runs as the
+   * agent wrote it: it says why instead of failing.
+   */
+  async tryKeepFile(path: string): Promise<Kept | NotKept> {
     const id = randomUUID()
     const name = safeName(basename(path))
     const mediaType = mediaTypeOf(name)
@@ -68,12 +78,13 @@ export class Attachments {
       // its place, through which the engine would write into another file.
       writeFileSync(join(folder, TYPE_FILE), mediaType, { flag: 'wx', mode: 0o600 })
       const how = await copyAsAgent(this.#guard, 'file', path, copy, folder, { bytes: SHOWN_BYTES })
-      if (how !== 'copied') throw new RequestError(how === 'missing' ? 'not_found' : 'invalid', NOT_KEPT[how](path))
       // What was copied counts, and only a file itself: the file of the agent may have become another one meanwhile.
-      const kept = lstatSync(copy, { throwIfNoEntry: false })
-      if (!kept?.isFile()) throw new RequestError('invalid', NOT_KEPT.failed(path))
-      if (kept.size > SHOWN_BYTES) throw new RequestError('invalid', NOT_KEPT.large(path))
-      return { id, name, mediaType, size: kept.size, path: copy }
+      const kept = how === 'copied' ? lstatSync(copy, { throwIfNoEntry: false }) : undefined
+      const why: NotKept | null =
+        how !== 'copied' ? how : !kept?.isFile() ? 'failed' : kept.size > SHOWN_BYTES ? 'large' : null
+      if (why === null && kept) return { id, name, mediaType, size: kept.size, path: copy }
+      rmSync(folder, { recursive: true, force: true })
+      return why ?? 'failed'
     } catch (error) {
       rmSync(folder, { recursive: true, force: true })
       throw error
@@ -109,8 +120,13 @@ export class Attachments {
 /** At most this big is a file that an agent shows, like a short video of the app. */
 const SHOWN_BYTES = 50 * 1024 * 1024
 
-/** Why a file is not kept, for the agent that named it. */
-const NOT_KEPT: Record<Exclude<Copied, 'copied'>, (path: string) => string> = {
+/** Why a file that an agent named is not kept. */
+export type NotKept = Exclude<Copied, 'copied'>
+
+/** Why a file is not kept, in words for the agent that named it. */
+export const notKept = (why: NotKept, path: string) => NOT_KEPT[why](path)
+
+const NOT_KEPT: Record<NotKept, (path: string) => string> = {
   missing: (path) => `No file ${path}`,
   large: (path) => `${basename(path)} is larger than 50 MB`,
   closed: (path) =>

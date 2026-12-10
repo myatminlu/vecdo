@@ -28,6 +28,38 @@ export const NOTHING_NEW =
 export const onlyReports = (what: string) =>
   `This run of an automation only reads and reports, as the user set it up, so it cannot ${what}. Nothing of it has run. Say in your answer what you would do, and the user decides.`
 
+/** A list in words, like "a.png, b.png and c.pdf". */
+const listed = (names: string[]) =>
+  names.length < 2 ? names.join('') : `${names.slice(0, -1).join(', ')} and ${names.at(-1)}`
+
+/**
+ * What an agent hears in place of its command when Vecdo showed what the command would have opened in another app, as
+ * the owner chose on 2026-12-11 (6a). See open-here.ts. `pages`: what the browser of the task says of each page it
+ * opened. `failed`: why a page did not open, after which nothing more was tried.
+ */
+export function shownInstead(program: string, files: string[], pages: string[], failed: string | null): string {
+  const html = files.filter((name) => /\.html?$/i.test(name))
+  return [
+    `Vecdo did not run ${program}, which opens things in another app, outside Vecdo.`,
+    (files.length > 0 || pages.length > 0) && 'It showed them to the user itself instead, so do not show them again.',
+    files.length > 0 && `The user sees ${listed(files)} in the chat now, like with show_file of ${HUB}.`,
+    html.length > 0 &&
+      `Of a page of HTML, like ${html[0]}, the chat shows the text: when the user should see the page itself, show it with show_artifact of ${HUB}.`,
+    pages.length > 0 &&
+      `The browser of this task, which the user sees in the panel, has it open now. Go on there with the browser tools of ${HUB}, like browser_look and browser_screenshot.\n\n${pages.join('\n\n')}`,
+    failed,
+  ]
+    .filter(Boolean)
+    .join(' ')
+}
+
+/**
+ * What an agent hears when a command opens a file or a page in another app among other things, or names it with words
+ * that only the shell can fill in: Vecdo cannot show it then, and it must not open outside Vecdo either.
+ */
+export const openAlone = (program: string) =>
+  `Nothing of this command has run: its ${program} would open a file or a page in another app, outside Vecdo. Run it again without that part. Show the user a file with show_file of ${HUB}, and a page with browser_open, in the browser of this task. A command that is only ${program} with the file or the address itself, written out, is shown in Vecdo too. When the user asked for another app by name, start that app itself, like open -a Preview on macOS.`
+
 /**
  * What an agent hears that still calls a tool of a server with a browser of its own, like chrome-devtools, while the app
  * of Vecdo is open: its CLI listed the tools while the app was closed. See `Hub`.
@@ -178,10 +210,11 @@ The browser of the task keeps the sign-ins of the user. When a page wants a sign
 
 /**
  * What an agent made is shown in Vecdo, as the owner asked on 2026-12-10: a PDF that an agent opened with `open` went to
- * the user's own browser, also in a long chat that had done so before.
+ * the user's own browser, also in a long chat that had done so before. Since 2026-12-11 (6a) the engine shows what such
+ * a command names itself, see open-here.ts.
  */
 const SHOW_HERE = `# Show it in Vecdo
-Show the user what you made in Vecdo, not in another app: a file, like a PDF, a picture, a video or a document, with show_file of ${HUB}, which opens it in the chat and its viewer; a page of HTML that you wrote, like a report, with show_artifact; and a page of a server, like the app on localhost, in the browser of this task. Do not run open, xdg-open, start, explorer, Invoke-Item or Start-Process to show the user something, unless they ask for another app by name: it opens outside Vecdo, like a PDF in their own browser. This counts also when earlier answers in this chat did it another way.`
+Show the user what you made in Vecdo, not in another app: a file, like a PDF, a picture, a video or a document, with show_file of ${HUB}, which opens it in the chat and its viewer; a page of HTML that you wrote, like a report, with show_artifact; and a page of a server, like the app on localhost, in the browser of this task. Do not run open, xdg-open, start, explorer, Invoke-Item or Start-Process to show the user something, unless they ask for another app by name: it opens outside Vecdo, like a PDF in their own browser. While the app of Vecdo is open, Vecdo does not run such a command and shows what it names itself, the file in the chat or the page in the browser of this task. This counts also when earlier answers in this chat did it another way.`
 
 /**
  * Why Docker fails in the data guard, and what to do: a container could change every file of the computer, so the guard
