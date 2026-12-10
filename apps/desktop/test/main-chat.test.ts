@@ -172,6 +172,73 @@ test('what the tasks did comes into the main chat in the order it happened, with
   ])
 })
 
+test('a main chat shows what a task said also after the checks and the review of Vecdo, which come after its answer', () => {
+  const { main, tasks } = family()
+  const [member] = membersOf(
+    main.workspace.id,
+    tasks,
+    tasks.map(({ chat }) => chat),
+  )
+  if (!member) throw new Error('No task')
+  const said = (events: ChatEvent[]) =>
+    familyLines(member, events, new Map()).flatMap((line) => (line.kind === 'said' ? [line.text] : []))
+  const check = (seq: number, ok: boolean) => [
+    at(seq, seq * 10, { type: 'check.started', name: 'test', command: 'pnpm test' }),
+    at(seq + 1, seq * 10 + 5, { type: 'check.finished', name: 'test', ok, seconds: 1, output: ok ? '' : 'x' }),
+  ]
+  const review = (seq: number, ok: boolean) => [
+    at(seq, seq * 10, { type: 'review.started', accountId: crypto.randomUUID(), model: 'echo' }),
+    at(seq + 1, seq * 10 + 5, { type: 'review.finished', ok, findings: ok ? '' : '- A problem' }),
+  ]
+  // The checks pass and the review finds nothing: the answer before them is what the task said.
+  expect(
+    said([
+      at(1, 10, { type: 'turn.started', text: 'Plan it' }),
+      at(2, 20, { type: 'tool.started', id: 'a', kind: 'edit', title: 'plan.md' }),
+      at(3, 30, { type: 'text.delta', text: 'The plan is written.' }),
+      ...check(4, true),
+      ...review(6, true),
+      at(8, 80, { type: 'turn.finished' }),
+    ]),
+  ).toEqual(['The plan is written.'])
+  // A check fails and the agent answers again, with or without a tool between: its last answer, never both run together.
+  expect(
+    said([
+      at(1, 10, { type: 'turn.started', text: 'Plan it' }),
+      at(2, 20, { type: 'text.delta', text: 'The plan is written.' }),
+      ...check(3, false),
+      at(5, 50, { type: 'notice', text: 'A check failed (test), so the agent fixes it.' }),
+      at(6, 60, { type: 'text.delta', text: 'That check passes now.' }),
+      ...check(7, true),
+      at(9, 90, { type: 'turn.finished' }),
+    ]),
+  ).toEqual(['That check passes now.'])
+  // The review finds a problem, and the agent fixes it without a word: what it said before still stands.
+  expect(
+    said([
+      at(1, 10, { type: 'turn.started', text: 'Plan it' }),
+      at(2, 20, { type: 'text.delta', text: 'The plan is written.' }),
+      ...review(3, false),
+      at(5, 50, { type: 'tool.started', id: 'fix', kind: 'edit', title: 'plan.md' }),
+      ...review(6, true),
+      at(8, 80, { type: 'turn.finished' }),
+    ]),
+  ).toEqual(['The plan is written.'])
+  // What it wrote before it did something is no answer, and each turn has its own.
+  expect(
+    said([
+      at(1, 10, { type: 'turn.started', text: 'Plan it' }),
+      at(2, 20, { type: 'text.delta', text: 'The plan is written.' }),
+      at(3, 30, { type: 'turn.finished' }),
+      at(4, 40, { type: 'turn.started', text: 'Check it once more' }),
+      at(5, 50, { type: 'text.delta', text: 'Let me look.' }),
+      at(6, 60, { type: 'tool.started', id: 'b', kind: 'read', title: 'plan.md' }),
+      ...check(7, true),
+      at(9, 90, { type: 'turn.finished' }),
+    ]),
+  ).toEqual(['The plan is written.'])
+})
+
 test('the tasks a main chat split off at about one time are one card, those of later another one', () => {
   const { main, tasks } = family()
   const members = membersOf(
