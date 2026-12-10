@@ -600,6 +600,70 @@ export function waitingFor(jobs: Job[]): string {
   return `Waiting for ${jobs.length} jobs it started: ${jobs.map(({ title }) => title).join(', ')}. It goes on when one ends.`
 }
 
+/** How long a turn has really worked: `ms` until `since`, and from `since` on while it works now. */
+export interface Worked {
+  ms: number
+  /** Since when it works without a break. `null` while it waits for the user, and once it has ended. */
+  since: number | null
+}
+
+/** How long a turn has worked until `now`. */
+export const workedUntil = ({ ms, since }: Worked, now: number): number =>
+  ms + (since === null ? 0 : Math.max(0, now - since))
+
+/**
+ * How long a turn has really worked, as the owner decided on 2026-12-10, from the events of its chat in the order of
+ * `seq`, so that every client shows the same, also after a reload: from its start, without the time it waited for the
+ * user, from a question, a permission or a sign-in (`decision.asked`) until it was answered, or until the turn ended
+ * unanswered. What the agent runs in the background while the turn waits for it (`jobs`) is work. A limit waits between
+ * two turns, so in neither. A turn that the engine cut off when it stopped worked until its last event before that.
+ */
+export class WorkClock {
+  #worked: Worked | null = null
+  /** The decisions of the turn that wait for an answer. */
+  readonly #asked = new Set<string>()
+  /** When the last event of the turn came. */
+  #last = 0
+
+  add({ at, event }: Pick<ChatEvent, 'at' | 'event'>): void {
+    const last = this.#last
+    this.#last = at
+    if (event.type === 'turn.started') {
+      this.#worked = { ms: 0, since: at }
+      this.#asked.clear()
+    } else if (event.type === 'decision.asked') {
+      this.#stop(at)
+      this.#asked.add(event.decisionId)
+    } else if (event.type === 'decision.answered') {
+      if (this.#worked && this.#asked.delete(event.decisionId) && this.#asked.size === 0) this.#worked.since = at
+    } else if (event.type === 'turn.finished' || event.type === 'turn.failed' || event.type === 'turn.stopped') {
+      // The engine says that it was cut off only when it starts again, which can be hours later.
+      this.#stop(event.type === 'turn.stopped' && event.by === 'engine' ? last : at)
+      this.#asked.clear()
+    }
+  }
+
+  /** Where the last turn is now. `null` before a turn has started. */
+  get worked(): Worked | null {
+    return this.#worked && { ...this.#worked }
+  }
+
+  #stop(at: number): void {
+    const worked = this.#worked
+    if (worked?.since == null) return
+    worked.ms += Math.max(0, at - worked.since)
+    worked.since = null
+  }
+}
+
+/** How long the last turn of a chat has worked, from its events. `null` when it has none. */
+export function workOf(events: readonly Pick<ChatEvent, 'at' | 'event'>[]): Worked | null {
+  const clock = new WorkClock()
+  const start = events.findLastIndex(({ event }) => event.type === 'turn.started')
+  for (const record of start < 0 ? [] : events.slice(start)) clock.add(record)
+  return clock.worked
+}
+
 /** What is left for a model, from 0 to 100. The fullest period decides. */
 export function percentLeft(limits: LimitWindow[], model: string | null, now = Date.now()): number {
   const used = limits

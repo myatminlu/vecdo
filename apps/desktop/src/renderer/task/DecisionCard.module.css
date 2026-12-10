@@ -56,6 +56,14 @@
   white-space: nowrap;
 }
 
+/* How long it has waited for the user, which the clock of the working line does not count. */
+.waited {
+  composes: meta quiet from "../type.module.css";
+  flex: none;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+
 /* What kind of decision it is, the question of Vecdo, above what the agent says it wants to do. */
 .kind {
   composes: uiMedium from "../type.module.css";

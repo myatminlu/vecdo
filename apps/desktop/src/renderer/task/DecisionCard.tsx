@@ -1,5 +1,5 @@
 import { type DeciderRun, type Decision, FULL_ACCESS, PERMISSION, type TrashItem, trashOnly } from '@vecdo/protocol'
-import { useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import iconArrowUp from '../assets/icon-arrow-up.svg'
 import iconChevronDown from '../assets/icon-chevron-down.svg'
 import iconChevronRight from '../assets/icon-chevron-right-12.svg'
@@ -24,6 +24,7 @@ import {
   scopeNote,
   startingScope,
 } from './decisions.ts'
+import { elapsed } from './transcript.ts'
 
 /**
  * Decision of the design, as the owner chose on 2026-12-08: one request from one agent, in place of the composer. It
@@ -107,6 +108,7 @@ export function DecisionCard({
         <Icon src={iconShield} size={14} colour="var(--status-waiting)" />
         <span className={styles.who}>{account} asks you</span>
         <span className={styles.task}>{task}</span>
+        <Waited since={decision.createdAt} />
         {count > 1 && (
           <span className={styles.pager}>
             <button
@@ -290,6 +292,7 @@ function TrashCard({
         <Icon src={iconShield} size={14} colour="var(--status-waiting)" />
         <span className={styles.who}>{account} asks you</span>
         <span className={styles.task}>{task}</span>
+        <Waited since={decision.createdAt} />
         {pager && (
           <span className={styles.pager}>
             <button
@@ -350,6 +353,25 @@ function TrashCard({
       </div>
       <OwnAnswer hint="Or answer in your own words" onAnswer={onAnswer} />
     </section>
+  )
+}
+
+/**
+ * How long the decision has waited for the user, as the owner decided on 2026-12-10: only here, never on the clock of
+ * the working line, which stands still meanwhile. It counts on every frame without drawing the card again.
+ */
+function Waited({ since }: { since: number }) {
+  const clock = useRef<HTMLSpanElement>(null)
+  useEffect(() => {
+    const timer = setInterval(() => {
+      if (clock.current) clock.current.textContent = elapsed(Date.now() - since)
+    }, 100)
+    return () => clearInterval(timer)
+  }, [since])
+  return (
+    <span className={styles.waited}>
+      Waiting for your answer · <span ref={clock}>{elapsed(Date.now() - since)}</span>
+    </span>
   )
 }
 
