@@ -3,6 +3,7 @@ import { dirname, join } from 'node:path'
 import { EngineClient } from '@vecdo/client'
 import { readInfo, stopEngine } from '@vecdo/engine/launch'
 import { app, autoUpdater, net } from 'electron'
+import electronUpdater from 'electron-updater'
 import {
   CHECK_EVERY_MS,
   feedUrl,
@@ -12,12 +13,17 @@ import {
   type UpdateState,
   type UpdateStatus,
   versionInName,
+  WINDOWS_FEED,
 } from '../shared/updates.ts'
 
 // Vecdo updates itself with Squirrel.Mac of Electron. It looks at the feed of the newest release on GitHub when it starts
 // and every four hours, downloads the delta from this version or else the whole app in the background, and checks its
 // digest and that Apple's signature is of the same developer. The update is installed when the app restarts: with
 // Restart, or when the user quits it. Nothing else is sent anywhere.
+//
+// On Windows electron-updater does the same with the installer of the release (latest.yml), of which it downloads only
+// the parts that changed. Without a signature of Vecdo, as the owner decided for now, it checks the digest that the
+// release gives, which it reads from GitHub over HTTPS.
 
 /** How often a restart that waits for the tasks asks the engine whether they are done. */
 const WAIT_EVERY_MS = 5_000
@@ -57,8 +63,56 @@ function save(saved: Saved): void {
 /** The feed: of the newest release on GitHub, or the one a build for the test of updates was made with. */
 function feed(): string | null {
   if (__VECDO_TEST_FEED__) return __VECDO_TEST_FEED__
+  if (process.platform === 'win32') return WINDOWS_FEED
   return isMacArch(process.arch) ? feedUrl(process.arch) : null
 }
+
+/** What finds, downloads and installs a new version: Squirrel.Mac of Electron, or electron-updater on Windows. */
+interface Updater {
+  check(): void
+  install(): void
+  on(event: 'available' | 'none', listener: () => void): void
+  on(event: 'downloaded', listener: (version: string) => void): void
+  on(event: 'error', listener: (error: Error) => void): void
+}
+
+function squirrelMac(url: string): Updater {
+  autoUpdater.setFeedURL({ url, serverType: 'json' })
+  return {
+    check: () => autoUpdater.checkForUpdates(),
+    install: () => autoUpdater.quitAndInstall(),
+    on: (event: 'available' | 'none' | 'downloaded' | 'error', listener: (value: never) => void) => {
+      if (event === 'available') autoUpdater.on('update-available', () => listener(undefined as never))
+      if (event === 'none') autoUpdater.on('update-not-available', () => listener(undefined as never))
+      if (event === 'downloaded') {
+        autoUpdater.on('update-downloaded', (_event, _notes, name) => listener((versionInName(name) ?? '') as never))
+      }
+      if (event === 'error') autoUpdater.on('error', (error) => listener(error as never))
+    },
+  }
+}
+
+/** electron-updater, which reads where the releases are from app-update.yml beside the app (scripts/win.mjs). */
+function windowsUpdater(): Updater {
+  const updater = electronUpdater.autoUpdater
+  updater.autoDownload = true
+  // Not when the app quits: the engine, which goes on then, holds node.exe in the folder that the installer replaces.
+  // Restart stops the engine first (go).
+  updater.autoInstallOnAppQuit = false
+  return {
+    check: () => void updater.checkForUpdates().catch(() => {}), // the error event says it
+    // Without questions, and Vecdo starts again.
+    install: () => updater.quitAndInstall(true, true),
+    on: (event: 'available' | 'none' | 'downloaded' | 'error', listener: (value: never) => void) => {
+      if (event === 'available') updater.on('update-available', () => listener(undefined as never))
+      if (event === 'none') updater.on('update-not-available', () => listener(undefined as never))
+      if (event === 'downloaded') updater.on('update-downloaded', (info) => listener(info.version as never))
+      if (event === 'error') updater.on('error', (error) => listener(error as never))
+    },
+  }
+}
+
+let updater: Updater | null = null
 
 /**
  * Whether the app can replace itself where it is: not from the .dmg, and not from Downloads, where macOS runs it from a
@@ -66,6 +120,7 @@ function feed(): string | null {
  * fine: Squirrel.Mac asks for the password of an administrator then.
  */
 function canReplaceItself(): boolean {
+  if (process.platform === 'win32') return true // the installer put it in the folder of the user
   const bundle = dirname(dirname(dirname(app.getPath('exe')))) // Vecdo.app/Contents/MacOS/Vecdo
   return !bundle.includes('/AppTranslocation/') && !bundle.startsWith('/Volumes/')
 }
@@ -87,7 +142,7 @@ export function checkForUpdate(): void {
   if (kind !== 'idle' && kind !== 'failed') return
   change({ state: { kind: 'checking' } })
   try {
-    autoUpdater.checkForUpdates()
+    updater?.check()
   } catch (error) {
     settle({ kind: 'failed', message: messageOf(error) })
   }
@@ -111,7 +166,7 @@ export function startUpdates(): void {
   const url = feed()
   const state: UpdateState = !app.isPackaged
     ? { kind: 'unsupported', why: 'built-here' }
-    : process.platform !== 'darwin' || !url
+    : !['darwin', 'win32'].includes(process.platform) || !url
       ? { kind: 'unsupported', why: 'system' }
       : canReplaceItself()
         ? { kind: 'idle' }
@@ -120,21 +175,23 @@ export function startUpdates(): void {
   change({}) // for a window that asked before
   if (state.kind !== 'idle' || !url) return
 
+  let started: Updater
   try {
-    autoUpdater.setFeedURL({ url, serverType: 'json' })
+    started = process.platform === 'win32' ? windowsUpdater() : squirrelMac(url)
   } catch (error) {
     // Like an app without a signature, which Squirrel.Mac cannot compare an update with.
     settle({ kind: 'failed', message: messageOf(error) })
     return
   }
-  autoUpdater.on('update-available', () => change({ state: { kind: 'downloading' } }))
-  autoUpdater.on('update-not-available', () => settle({ kind: 'idle' }))
-  autoUpdater.on('update-downloaded', (_event, _notes, name) => {
+  updater = started
+  started.on('available', () => change({ state: { kind: 'downloading' } }))
+  started.on('none', () => settle({ kind: 'idle' }))
+  started.on('downloaded', (version) => {
     // There is nothing newer to look for until it is installed.
     lookByItself(false)
-    settle({ kind: 'ready', version: versionInName(name) ?? '' })
+    settle({ kind: 'ready', version })
   })
-  autoUpdater.on('error', (error) => {
+  started.on('error', (error) => {
     if (READ_ONLY.test(error.message)) {
       lookByItself(false)
       change({ state: { kind: 'elsewhere' } })
@@ -198,7 +255,7 @@ async function go(): Promise<void> {
   const kind = status?.state.kind
   if (kind !== 'ready' && kind !== 'elsewhere') return
   await stopEngine().catch(() => {}) // one that is gone already
-  if (kind === 'ready') autoUpdater.quitAndInstall()
+  if (kind === 'ready') updater?.install()
   else if (!app.moveToApplicationsFolder()) change({ waitingFor: null }) // the user kept it where it is
 }
 

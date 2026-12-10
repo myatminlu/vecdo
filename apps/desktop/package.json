@@ -8,6 +8,7 @@
   "scripts": {
     "dev": "node scripts/electron.mjs && electron-vite dev",
     "build": "electron-vite build",
+    "win": "electron-vite build && node scripts/win.mjs",
     "dmg": "electron-vite build && node scripts/dmg.mjs",
     "update-files": "node scripts/update-files.mjs"
   },
@@ -15,6 +16,7 @@
     "@fontsource/geist-mono": "5.3.0",
     "@fontsource/inter": "5.3.0",
     "@fontsource/noto-sans-myanmar": "5.3.1",
+    "electron-updater": "6.8.11",
     "@vecdo/client": "workspace:*",
     "@vecdo/engine": "workspace:*",
     "@vecdo/protocol": "workspace:*",
