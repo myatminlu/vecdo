@@ -222,13 +222,7 @@ export class Decisions {
   } {
     // In a chat of This computer, deleting outside the agent's own folder is asked too.
     const { computer } = this.#store.getProject(this.#store.projectOf(turn.chatId))
-    let concerns: Concern[]
-    try {
-      concerns = bySeverity(concernsOf(command, workspace, folder, 0, computer, shell))
-    } catch {
-      // What Vecdo cannot check, like a folder that it may not look into, is asked, so that the turn goes on.
-      concerns = [{ category: 'data', title: 'Run a command that Vecdo could not check?' }]
-    }
+    const concerns = bySeverity(concernsOf(command, workspace, folder, 0, computer, shell))
     const detail = withoutShell(command)
     const before = this.#store.listDecisions({ status: 'answered', chatId: turn.chatId })
     const given: { concern: Concern; given: Given }[] = []
