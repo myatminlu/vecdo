@@ -210,8 +210,11 @@ test('a main chat shows what a task said also after the checks and the review of
     at(seq, seq * 10, { type: 'check.started', name: 'test', command: 'pnpm test' }),
     at(seq + 1, seq * 10 + 5, { type: 'check.finished', name: 'test', ok, seconds: 1, output: ok ? '' : 'x' }),
   ]
-  const review = (seq: number, ok: boolean) => [
-    at(seq, seq * 10, { type: 'review.started', accountId: crypto.randomUUID(), model: 'echo' }),
+  const review = (seq: number, ok: boolean, fixes = false) => [
+    at(seq, seq * 10, {
+      ...{ type: 'review.started', accountId: crypto.randomUUID(), model: 'echo' },
+      ...(fixes ? { fixes } : {}),
+    }),
     at(seq + 1, seq * 10 + 5, { type: 'review.finished', ok, findings: ok ? '' : '- A problem' }),
   ]
   // The checks pass and the review finds nothing: the answer before them is what the task said.
@@ -248,6 +251,35 @@ test('a main chat shows what a task said also after the checks and the review of
       at(8, 80, { type: 'turn.finished' }),
     ]),
   ).toEqual(['The plan is written.'])
+  // The review of the second fix still finds a problem, so the agent says at the end what is left: that is its last
+  // answer, not what it said of a fix. A report that could not be written leaves what it said of its last fix.
+  const left = (report: string | null) =>
+    said([
+      at(1, 10, { type: 'turn.started', text: 'Plan it' }),
+      at(2, 20, { type: 'text.delta', text: 'The plan is written.' }),
+      ...review(3, false),
+      at(5, 50, { type: 'notice', text: 'The agent works on what the review found.' }),
+      at(6, 60, { type: 'tool.started', id: 'one', kind: 'edit', title: 'plan.md' }),
+      at(7, 70, { type: 'text.delta', text: 'The first step is fixed.' }),
+      ...review(8, false, true),
+      at(10, 100, { type: 'notice', text: 'The agent works once more on what the review of its fixes found.' }),
+      at(11, 110, { type: 'tool.started', id: 'two', kind: 'edit', title: 'plan.md' }),
+      at(12, 120, { type: 'text.delta', text: 'It is fixed again.' }),
+      ...check(13, true),
+      ...review(15, false, true),
+      ...(report === null
+        ? [at(17, 170, { type: 'notice', text: 'The agent could not say what is left: no account is free' })]
+        : [
+            at(17, 170, { type: 'text.delta', text: 'Let me read it once more.' }),
+            at(18, 180, { type: 'tool.started', id: 'look', kind: 'read', title: 'plan.md' }),
+            at(19, 190, { type: 'text.delta', text: report }),
+          ]),
+      at(20, 200, { type: 'turn.finished' }),
+    ])
+  expect(left('The plan is written, and one problem is left: the last step has no owner.')).toEqual([
+    'The plan is written, and one problem is left: the last step has no owner.',
+  ])
+  expect(left(null)).toEqual(['It is fixed again.'])
   // What it wrote before it did something is no answer, and each turn has its own.
   expect(
     said([
