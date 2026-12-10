@@ -25,6 +25,7 @@ import {
   connect,
   ended,
   isAlive,
+  isEnd,
   memorySecrets,
   newChat,
   STOPS_WITHIN_MS,
@@ -87,7 +88,9 @@ async function setup() {
     const id = randomUUID()
     await client.request('turn.start', { id, chatId: chat.id, accountId, model: 'any', text })
     await ended(events, ++turns)
-    return { id, events: events.slice(from), text: textOf(events.slice(from)), end: events.at(-1)?.event }
+    // What ended the turn, which is not always the last event: after a limit, how long to wait is said later.
+    const end = events.findLast(isEnd)?.event
+    return { id, events: events.slice(from), text: textOf(events.slice(from)), end }
   }
   return { folder, guard, client, account, chat, workspace, project, events, say, opened }
 }
