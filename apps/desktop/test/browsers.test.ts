@@ -236,7 +236,8 @@ test('a picture that never comes ends by its time', async () => {
   contents.capturePage = () => new Promise(() => {})
   const started = Date.now()
   expect(await browsers.picture('never', Date.now() + 400)).toBeNull()
-  expect(Date.now() - started).toBeLessThan(2_000)
+  // Without the time, 8 tries of 2 seconds each.
+  expect(Date.now() - started).toBeLessThan(6_000)
 })
 
 test('a page that stopped keeps the size it was asked for: the panel takes it away when it shows the page again', async () => {

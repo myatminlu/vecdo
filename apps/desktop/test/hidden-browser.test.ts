@@ -78,7 +78,8 @@ test('a nudge that never ends is cut off by the time of the picture', async () =
   expect(
     await pictureWithTries(take, { tries: 8, pause: 1, wait: 40, nudgeAfter: 1, nudge, until: started + 150 }),
   ).toBe(null)
-  expect(Date.now() - started).toBeLessThan(600)
+  // Without the time it would wait for ever; the bound leaves room for slow computers, like the runners of CI.
+  expect(Date.now() - started).toBeLessThan(5_000)
 })
 
 test('no try starts after the time of a picture, also not the nudge', async () => {
@@ -86,10 +87,11 @@ test('no try starts after the time of a picture, also not the nudge', async () =
   const take = vi.fn(() => new Promise<ReturnType<typeof image>>(() => {}))
   const started = Date.now()
   expect(
-    await pictureWithTries(take, { tries: 50, pause: 1, wait: 40, nudgeAfter: 3, nudge, until: started + 100 }),
+    await pictureWithTries(take, { tries: 200, pause: 1, wait: 40, nudgeAfter: 3, nudge, until: started + 100 }),
   ).toBe(null)
-  expect(Date.now() - started).toBeLessThan(400)
-  expect(take.mock.calls.length).toBeLessThan(50)
+  // Without the time, 200 tries of 40 ms each: more than 8 seconds.
+  expect(Date.now() - started).toBeLessThan(3_000)
+  expect(take.mock.calls.length).toBeLessThan(20)
 })
 
 test('a command that never answers ends with an error after its time', async () => {
