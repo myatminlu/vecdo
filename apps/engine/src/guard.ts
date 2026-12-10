@@ -157,15 +157,22 @@ function privateFolders(open: string[]): string {
 }
 
 /**
+ * The operations of writing, named: "file-write*" alone does not win against a rule that names one, like the one that
+ * opens the open folders, whatever comes later in the profile.
+ */
+const WRITES = 'file-write* file-write-data file-write-unlink file-write-create file-write-mode'
+
+/**
  * The rules of a profile that keep the files of `keepUnreadable` from being read, by their path and their real path, and
- * from being made or changed: a file planted there before the engine makes it, like a key of its own or a link, would be
- * used by the engine.
+ * from being made, changed or moved away: a file planted there before the engine makes it, like a key of its own or a
+ * link, would be used by the engine. The operations are named, also where the data folder is in an open folder, like
+ * /tmp (review round 4, F1).
  */
 function unreadable(): string {
   const paths = [...new Set([...UNREADABLE].flatMap((path) => [path, real(path)]))]
   if (paths.length === 0) return ''
   const literals = paths.map((path) => `(literal ${JSON.stringify(path)})`).join(' ')
-  return `(deny file-read* ${literals})\n(deny file-write* ${literals})`
+  return `(deny file-read* file-read-data ${literals})\n(deny ${WRITES} ${literals})`
 }
 
 /** The API of Docker over TCP on this computer, without and with TLS. */
@@ -262,11 +269,12 @@ export const macGuard: Guard = (command, writable, more = [], readable = []) => 
     `(deny file-write-data file-write-unlink file-write-create file-write-mode ${closed.map(real).map(filter).join(' ')})`,
     // Docker and the like: only the engine starts a container, for the CI of a project, with no folder of this computer.
     closedEngines(),
-    // The key of the engine, with which a task could do what only the user may.
-    unreadable(),
-    // The logins of the other accounts and the keys of other turns: last, so that the folder of the agent's own account
-    // and the key of its own turn stay open.
+    // The logins of the other accounts and the keys of other turns: after the rule that closes them, so that the folder
+    // of the agent's own account and the key of its own turn stay open.
     privateFolders([...open, ...readable.flatMap(fileAsFound)]),
+    // The key of the engine and the key that seals the secrets, with which a task could do what only the user may: last
+    // of all, so that no rule before opens them.
+    unreadable(),
   ].join('\n')
   return ['/usr/bin/sandbox-exec', '-p', profile, ...command]
 }
@@ -520,12 +528,11 @@ function closedData(opened: string[]): string {
   const inside = opened.filter((path) => data.some((folder) => isInside(folder, path)))
   const above = new Set<string>()
   for (const folder of data) for (let up = dirname(folder); up !== dirname(up); up = dirname(up)) above.add(up)
-  // The operations that the open folders allow have to be named: "file-write*" alone would not win against them, so in
-  // a data folder in /tmp a command could change engine.json or move it into its own folder, where it reads it.
-  const operations = 'file-write* file-write-data file-write-unlink file-write-create file-write-mode'
+  // The operations that the open folders allow have to be named (`WRITES`), so that in a data folder in /tmp no command
+  // can change engine.json or move it into its own folder, where it reads it.
   return [
-    `(deny ${operations} ${data.map((folder) => `(subpath ${JSON.stringify(folder)})`).join(' ')})`,
-    ...(inside.length > 0 ? [`(allow ${operations} ${inside.map(filter).join(' ')})`] : []),
+    `(deny ${WRITES} ${data.map((folder) => `(subpath ${JSON.stringify(folder)})`).join(' ')})`,
+    ...(inside.length > 0 ? [`(allow ${WRITES} ${inside.map(filter).join(' ')})`] : []),
     `(deny file-write-unlink ${[...data, ...above].map((folder) => `(literal ${JSON.stringify(folder)})`).join(' ')})`,
   ].join('\n')
 }

@@ -13,7 +13,7 @@ import { join } from 'node:path'
 import { expect, onTestFinished, test } from 'vitest'
 import { echoAdapter } from '../src/adapters/echo.ts'
 import { startEngine } from '../src/engine.ts'
-import { keepClosed, keepData, keepPrivate, macGuard } from '../src/guard.ts'
+import { keepClosed, keepData, keepPrivate, keepUnreadable, macGuard } from '../src/guard.ts'
 import { fingerprintOf, sealKeyFile } from '../src/secrets.ts'
 import { memorySecrets, temporaryFolder } from './helpers.ts'
 
@@ -53,6 +53,43 @@ test.runIf(process.platform === 'darwin')(
     }
     expect(readdirSync(folder).sort()).toEqual(['other', 'own'])
     expect(readFileSync(own, 'utf8')).toBe('vecdo-turn-own')
+  },
+)
+
+test.runIf(process.platform === 'darwin')(
+  'in the guard a file that nothing may read stays closed in an open folder too, and in the own folder of a private one',
+  async () => {
+    // The temporary folder is open in the guard, like a data folder in /tmp (review round 4, F1).
+    const open = join(temporaryFolder(), 'open')
+    const own = join(open, 'private', 'own')
+    mkdirSync(own, { recursive: true, mode: 0o700 })
+    keepPrivate(join(open, 'private'))
+    const key = join(open, 'seal.key')
+    const inOwn = join(own, 'engine.json')
+    writeFileSync(key, 'vecdo-seal', { mode: 0o600 })
+    writeFileSync(inOwn, 'vecdo-engine', { mode: 0o600 })
+    keepUnreadable(key, inOwn)
+    const run = (script: string) => {
+      const [file = '', ...args] = macGuard(['/bin/sh', '-c', script], [own])
+      return new Promise<boolean>((resolve) => execFile(file, args, { timeout: 20_000 }, (error) => resolve(!error)))
+    }
+    for (const script of [
+      `cat '${key}'`,
+      `cat '${inOwn}'`,
+      `echo x > '${key}'`,
+      `echo x > '${inOwn}'`,
+      `mv '${key}' '${join(own, 'moved')}'`,
+      `mv '${inOwn}' '${join(own, 'moved')}'`,
+      `rm -f '${key}'`,
+      `chmod 644 '${key}'`,
+    ]) {
+      expect(await run(script), script).toBe(false)
+    }
+    expect(readFileSync(key, 'utf8')).toBe('vecdo-seal')
+    expect(readFileSync(inOwn, 'utf8')).toBe('vecdo-engine')
+    expect(lstatSync(key).mode & 0o777).toBe(0o600)
+    // The rest of its own folder stays open.
+    expect(await run(`echo x > '${join(own, 'note')}' && cat '${join(own, 'note')}'`)).toBe(true)
   },
 )
 

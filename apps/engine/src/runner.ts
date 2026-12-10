@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto'
-import { createWriteStream, rmSync, writeFileSync } from 'node:fs'
-import { basename, join } from 'node:path'
+import { createWriteStream, rmSync } from 'node:fs'
+import { basename, dirname, join } from 'node:path'
 import {
   type Account,
   type Check,
@@ -77,6 +77,7 @@ import {
 } from './instructions.ts'
 import { type Grant, type KeyProxy, SOMEONE_ELSE } from './key-proxy.ts'
 import { hideSecrets, withoutSecrets } from './masking.ts'
+import { writeOwn } from './own-files.ts'
 import type { Secrets } from './secrets.ts'
 import { sharedFolder } from './shared-folders.ts'
 import type { Dialect } from './shell.ts'
@@ -1650,8 +1651,9 @@ export class Runner {
     let file: string | null = null
     try {
       if (process.platform !== 'win32') {
+        // A file of its own in the engine's folder of the turn keys, never through a link that something put on the way.
         file = join(this.#turnKeys, randomUUID())
-        writeFileSync(file, grant.token, { mode: 0o600, flag: 'wx' })
+        writeOwn(file, grant.token, { root: dirname(this.#turnKeys) })
       }
     } catch (error) {
       grant.revoke()

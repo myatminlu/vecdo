@@ -1,8 +1,8 @@
 import { randomUUID } from 'node:crypto'
-import { mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs'
+import { mkdirSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
 import { createServer, type IncomingHttpHeaders } from 'node:http'
 import type { AddressInfo } from 'node:net'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import type { ChatEvent, Decision } from '@vecdo/protocol'
 import { expect, onTestFinished, test, vi } from 'vitest'
@@ -104,6 +104,22 @@ async function setup() {
     (await client.request('account.list', {})).find((account) => account.id === id)?.spent
   return { dataDir, client, guard, kept, addKey, login, task, spent, spending, asked, api }
 }
+
+test.skipIf(process.platform === 'win32')(
+  'the key of a turn is never written through a link in the place of the folder of the turn keys',
+  async () => {
+    const { dataDir, addKey, task } = await setup()
+    const account = await addKey(20)
+    const { say } = await task()
+    // Something in an older guard put a link there, to a folder that it reads.
+    const elsewhere = join(dirname(dataDir), 'elsewhere')
+    mkdirSync(elsewhere)
+    rmSync(join(dataDir, 'turn-keys'), { recursive: true })
+    symlinkSync(elsewhere, join(dataDir, 'turn-keys'))
+    expect((await say(account.id, 'a')).end).toMatchObject({ type: 'turn.failed', reason: 'auth' })
+    expect(readdirSync(elsewhere)).toEqual([])
+  },
+)
 
 /** What the CLI was allowed to spend, from its last start. */
 const maxBudget = (guard: { mock: { lastCall?: [string[], ...unknown[]] | undefined } }) => {
