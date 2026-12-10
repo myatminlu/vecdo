@@ -180,32 +180,60 @@ export interface Carried {
   left: CardLeft
 }
 
-/** The words of a thing, to find it again: without case and spaces at their ends. */
-const wordsOf = (item: LeftItem) => item.what.trim().toLowerCase()
+/**
+ * Words to compare, as they read: without the signs that show nothing, like the zero width space that Burmese has
+ * often, without case, and with one space between words.
+ */
+const plain = (words: string) =>
+  words
+    .normalize('NFC')
+    .replace(/[\u200B-\u200D\u2060\uFEFF]/g, '')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .toLowerCase()
+const wordsOf = (item: LeftItem) => plain(item.what)
+const pointOf = (item: LeftItem) => (item.point === null ? null : plain(item.point))
 
 /**
- * Which thing of `older` each thing of `newer` is, by its place there, `null` for none. Things that both have a point
- * of the agent's status are the same only by it, and only when no other thing of either card has that point, like two
- * things of one point that are not the same; otherwise by their words, as long as those are only once in each card.
- * Never two things of one card are the same thing of the other.
+ * Which thing of `older` each thing of `newer` is, by its place there, `null` for none. First by the point of the
+ * agent's status that both have, when no other thing of either card has it. Then the rest by their words, as long as
+ * those are only once in each card, but not two things with other points, which are other things: only two of one
+ * point, like a point split in two things, or where one has no point. Never two things of one card are the same thing
+ * of the other.
  */
 export function matchThings(newer: LeftItem[], older: LeftItem[]): (number | null)[] {
-  const once = <T>(items: LeftItem[], key: (item: LeftItem) => T, value: T) =>
+  const once = (items: LeftItem[], key: (item: LeftItem) => string | null, value: string) =>
     items.filter((item) => key(item) === value).length === 1
-  const same = (a: LeftItem, b: LeftItem) => {
-    if (a.point !== null && b.point !== null) {
-      return a.point === b.point && once(newer, (x) => x.point, a.point) && once(older, (x) => x.point, b.point)
-    }
-    const words = wordsOf(a)
-    return words === wordsOf(b) && once(newer, wordsOf, words) && once(older, wordsOf, words)
-  }
+  const matched: (number | null)[] = newer.map(() => null)
   const used = new Set<number>()
-  return newer.map((item) => {
-    const at = older.findIndex((other, m) => !used.has(m) && same(item, other))
-    if (at === -1) return null
+  const take = (n: number, at: number) => {
+    if (at === -1) return
+    matched[n] = at
     used.add(at)
-    return at
-  })
+  }
+  for (const [n, item] of newer.entries()) {
+    const point = pointOf(item)
+    if (point === null || !once(newer, pointOf, point) || !once(older, pointOf, point)) continue
+    take(
+      n,
+      older.findIndex((other, m) => !used.has(m) && pointOf(other) === point),
+    )
+  }
+  for (const [n, item] of newer.entries()) {
+    if (matched[n] !== null) continue
+    const words = wordsOf(item)
+    if (!once(newer, wordsOf, words) || !once(older, wordsOf, words)) continue
+    take(
+      n,
+      older.findIndex(
+        (other, m) =>
+          !used.has(m) &&
+          (item.point === null || other.point === null || pointOf(item) === pointOf(other)) &&
+          wordsOf(other) === words,
+      ),
+    )
+  }
+  return matched
 }
 
 /**
@@ -234,9 +262,10 @@ export const asksAll = (earlier: CardLeft, later: CardLeft): boolean =>
 
 /**
  * The answers, and the words started for them, that a card takes on from the cards before it that asked the same
- * things, so that nothing given there is lost; `null` when none were given. For each thing the newest card that has it
- * and was looked at says what it is, also when it was skipped there or only begun. What went to the agent already does
- * not come along, and neither does a skip, since a thing of the Decider cannot be skipped.
+ * things, so that nothing given there is lost; `null` when none were given. For each thing the newest card that has
+ * something for it says what it is: an answer, words only begun, or a skip, which brings nothing, since a thing of the
+ * Decider cannot be skipped. A card that left it alone passes it on to the older ones. What went to the agent already
+ * does not come along.
  */
 export function carriedAnswers(
   left: CardLeft,
@@ -256,8 +285,10 @@ export function carriedAnswers(
       const m = matched[n]
       if (m === null || m === undefined) continue
       if (kept.sent) break
-      const answer = kept.answers[m]
+      const answer = kept.answers[m] ?? null
       const draft = kept.drafts?.[m] ?? ''
+      // Nothing given for it here, like a point of the agent's card that was left alone: the older cards may have it.
+      if (answer === null && !draft.trim()) continue
       if (answer) answers[n] = answer
       else if (answer !== SKIPPED && draft.trim()) drafts[n] = draft
       found ||= Boolean(answers[n] || drafts[n])

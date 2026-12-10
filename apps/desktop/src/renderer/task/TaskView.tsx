@@ -389,6 +389,11 @@ export function TaskView({
    */
   const answerLeft = useSteady(async (words: string, id: string) => {
     if (!next) throw new Error('Sign in to an account first.')
+    // At 0% they do not go, like a message of the composer, so that no turn starts only to stop at the limit. The card
+    // keeps them for Try again, with the account chosen in the composer then. Not the Limits menu of the composer: what
+    // it sends with another account is the composer's own words.
+    if (!running && left !== null && left <= 0)
+      throw new Error(`Nothing is left on ${next.account.label} now. Choose another account below, then Try again.`)
     await client.request('turn.start', {
       ...{ id, chatId: chat.id, accountId: next.account.id },
       ...{ model: next.model, effort: next.effort, text: words },

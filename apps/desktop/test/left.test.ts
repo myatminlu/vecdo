@@ -248,12 +248,19 @@ test('a sign-in counts only when the login of the task is signed in now, else it
   )
 })
 
-test('things are the same only by a point that each card has once, or by words that each has once, one to one', () => {
+test('things are the same by a point that each card has once, or by words that each has once, one to one', () => {
   const at = (what: string, point: string | null) => thing(what, point)
-  // Two things of one point are told apart by nothing: neither takes an answer.
+  // Two things of one point are told apart by their words, when each card has those once; otherwise by nothing.
   expect(
-    matchThings([at('Use A', 'Pick one'), at('Use B', 'Pick one')], [at('Use A', 'Pick one'), at('Use B', 'Pick one')]),
-  ).toEqual([null, null])
+    matchThings([at('Use B', 'Pick one'), at('Use A', 'Pick one')], [at('Use A', 'Pick one'), at('Use B', 'Pick one')]),
+  ).toEqual([1, 0])
+  expect(
+    matchThings([at('Use A', 'Pick one'), at('Use C', 'Pick one')], [at('Use A', 'Pick one'), at('Use B', 'Pick one')]),
+  ).toEqual([0, null])
+  expect(matchThings([at('Use A', 'Pick one'), at('Use A', 'Pick one')], [at('Use A', 'Pick one')])).toEqual([
+    null,
+    null,
+  ])
   // Different points with the same words are different things, like the merge of PR #12 and of PR #13.
   expect(matchThings([at('Merge the PR into dev', 'PR #13?')], [at('Merge the PR into dev', 'PR #12?')])).toEqual([
     null,
@@ -287,11 +294,15 @@ test('the newest card that has a thing says what comes along, also when it was s
     answers: [null, null, 'ဝယ်ပါ'],
     drafts: ['', '', ''],
   })
-  // Two things of one point both answered: neither answer comes along, so the agent never gets one for the other.
+  // Two things of one point both answered: each answer comes along to its own thing, by its words, never to the other.
   const twice = { ...left, items: [thing('Use A', 'Pick one'), thing('Use B', 'Pick one')] } as LeftToYou
+  const turned = { ...left, items: [thing('Use B', 'Pick one'), thing('Use A', 'Pick one')] } as LeftToYou
   expect(
-    carriedAnswers(twice, [{ id: 'twice', left: twice }], () => ({ answers: ['No', 'Yes'], sent: false })),
-  ).toBeNull()
+    carriedAnswers(turned, [{ id: 'twice', left: twice }], () => ({ answers: ['No', 'Yes'], sent: false })),
+  ).toEqual({ answers: ['Yes', 'No'], drafts: ['', ''] })
+  // With the same words as well, nothing tells them apart: neither answer comes along.
+  const same = { ...left, items: [thing('Use A', 'Pick one'), thing('Use A', 'Pick one')] } as LeftToYou
+  expect(carriedAnswers(same, [{ id: 'same', left: same }], () => ({ answers: ['No', 'Yes'], sent: false }))).toBeNull()
 })
 
 test('a point of the agent that the Decider left to the user keeps its link and its sign-in', () => {
