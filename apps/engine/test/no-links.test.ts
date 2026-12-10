@@ -16,6 +16,7 @@ import {
   realpathSync,
   renameSync,
   rmSync,
+  statSync,
   symlinkSync,
   writeFileSync,
 } from 'node:fs'
@@ -768,6 +769,30 @@ onMac(
     renameSync(join(gitFolder, 'HEAD.away'), join(gitFolder, 'HEAD'))
     expect(readFileSync(join(gitFolder, 'config'), 'utf8')).toBe(config)
     expect(readFileSync(join(workspace, '.git'), 'utf8')).toBe(dotGit)
+  },
+)
+
+onMac(
+  'a .git that cannot even be looked at never keeps the next guard from being made, and stays closed as it is',
+  async () => {
+    const { base, gitFolder, writable, env: named } = taskFolders()
+    const env = { ...named, O: join(base, 'out') }
+    // What an agent can do in one turn (the dry run of 0.1.1): a link named .git that leads to itself in the git folder
+    // of its project, and in a folder of its task a .git file that names one.
+    expect(await inGuard('ln -s .git "$G/.git"', writable, env)).toBe(true)
+    expect(await inGuard('ln -s loop "$T/loop" && echo "gitdir: $T/loop" > "$T/.git"', writable, env)).toBe(true)
+    expect(() => statSync(join(gitFolder, '.git'))).toThrow('ELOOP')
+    // The next guard is still made, keeps the settings of git closed, and the links where they are.
+    expect(() => macGuard(['/usr/bin/true'], writable)).not.toThrow()
+    expect(await inGuard(fsmonitorInto('$G/config'), writable, env)).toBe(false)
+    expect(await inGuard('rm "$G/.git"', writable, env)).toBe(false)
+    expect(await inGuard('mkdir "$O" && ln -sfn "$O" "$G/.git"', writable, env)).toBe(false)
+    expect(await inGuard('echo "gitdir: $O" > "$T/.git"', writable, env)).toBe(false)
+    expect(lstatSync(join(gitFolder, '.git')).isSymbolicLink()).toBe(true)
+    // And the task goes on working.
+    expect(
+      await inGuard('cd "$W" && echo more >> README.md && git add README.md && git status --short', writable, env),
+    ).toBe(true)
   },
 )
 
