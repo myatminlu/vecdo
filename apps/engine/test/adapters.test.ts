@@ -15,6 +15,7 @@ import {
 } from '@vecdo/protocol'
 import { expect, onTestFinished, test, vi } from 'vitest'
 import { AntigravityAdapter, AntigravityParser } from '../src/adapters/antigravity.ts'
+import type { TurnInput } from '../src/adapter.ts'
 import { ClaudeAdapter, claudeInfo, claudeParser, KEYCHAIN_CLOSED } from '../src/adapters/claude.ts'
 import { CodexAdapter, codexParser } from '../src/adapters/codex.ts'
 import { echoAdapter } from '../src/adapters/echo.ts'
@@ -1235,3 +1236,44 @@ test('numbers of a context window that are no numbers of tokens are left out', (
     { type: 'turn.finished' },
   ])
 })
+
+test('claude: when Vecdo cannot check a command, Claude hears a refusal with why, never nothing', async () => {
+  const folder = temporaryFolder()
+  // Like the policy throwing on a folder that it may not look into, before #176 made it ask.
+  class Failing extends ClaudeAdapter {
+    override run(input: TurnInput) {
+      return super.run({
+        ...input,
+        permit: async () => {
+          throw new Error('EACCES: permission denied, stat /var/root/.git')
+        },
+      })
+    }
+  }
+  const failing = new Failing({
+    guard: (command) => command,
+    command: fake('claude'),
+    historyDir: join(folder, 'history'),
+    linkDir: join(folder, 'links'),
+  })
+  const echo = echoAdapter({ delayMs: 0 })
+  const engine = await startEngine(
+    join(folder, 'data'),
+    { echo, claude: failing, codex: echo, antigravity: echo },
+    { secrets: memorySecrets(), guard: (command) => command },
+  )
+  onTestFinished(() => engine.close())
+  const client = await connect(engine)
+  const accountId = await addAccount(client, 'claude', 'One', temporaryFolder())
+  const { chat } = await newChat(client)
+  const events = await collect(client, chat.id)
+  await client.request('turn.start', {
+    id: randomUUID(),
+    chatId: chat.id,
+    accountId,
+    model: 'sonnet',
+    text: 'run git -C /var/root fetch',
+  })
+  await ended(events, 1)
+  expect(textOf(events)).toContain('Vecdo could not check this, so it did not run (EACCES')
+}, 30_000)
