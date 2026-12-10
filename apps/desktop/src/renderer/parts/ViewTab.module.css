@@ -19,6 +19,21 @@
   background: var(--bg-control);
 }
 
+/* In a row that scrolls sideways, like the tabs of the panel: each keeps its name, like the tabs of the chat. */
+.kept {
+  flex: none;
+  max-width: 220px;
+}
+
+/* Its menu is open: lit like under the pointer, in the grey of the controls. */
+.lit {
+  background: color-mix(in srgb, var(--bg-control) 60%, transparent);
+}
+
+.selected.lit {
+  background: var(--bg-control);
+}
+
 /* Just opened, like a page beside the chat: it comes in from the side. */
 .arriving {
   animation: view-tab-in var(--motion) var(--ease-out);

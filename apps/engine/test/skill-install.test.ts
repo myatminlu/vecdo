@@ -251,6 +251,14 @@ test('a skill of a repository is copied, noted in the list of npx skills, and up
   expect(pdf?.origin).toMatchObject({ kind: 'git', path: 'skills/pdf', by: 'vecdo' })
 
   const path = join(user, 'pdf')
+  // Like `npx skills` leaves them: the folders of the other agents have links to the skill in ~/.agents/skills, by
+  // its whole path and from where they are. They lead to the place of the skill, so an update must leave it there.
+  const [claude, codex] = [join(folder, 'claude', 'skills'), join(folder, 'codex', 'skills')]
+  for (const skills of [claude, codex]) mkdirSync(skills, { recursive: true })
+  symlinkSync(path, join(claude, 'pdf'), 'junction')
+  if (process.platform !== 'win32') symlinkSync(join('..', '..', 'agents', 'skills', 'pdf'), join(codex, 'pdf'))
+  const links = process.platform === 'win32' ? [join(claude, 'pdf')] : [join(claude, 'pdf'), join(codex, 'pdf')]
+  for (const link of links) expect(readFileSync(join(link, 'SKILL.md'), 'utf8')).toBe(skillText('pdf'))
   expect((await client.request('skill.update', { path })).updated).toBe(false)
   writeFileSync(join(repository, 'skills', 'pdf', 'SKILL.md'), skillText('pdf', 'Read and fill PDF files.'))
   git('commit', '--quiet', '-am', 'Better')
@@ -265,6 +273,12 @@ test('a skill of a repository is copied, noted in the list of npx skills, and up
   expect(readFileSync(join(user, 'pdf', 'forms.md'), 'utf8')).toBe('# Forms\n')
   expect(readdirSync(join(folder, 'data', 'skill-staging')).filter((name) => name !== id)).toEqual([])
   expect(readFileSync(victim, 'utf8')).toBe('of the user')
+  // The links of the other agents are still links, and give the new version.
+  for (const link of links) {
+    expect(lstatSync(link).isSymbolicLink()).toBe(true)
+    expect(readFileSync(join(link, 'SKILL.md'), 'utf8')).toBe(skillText('pdf', 'Read and fill PDF files.'))
+    expect(readFileSync(join(link, 'forms.md'), 'utf8')).toBe('# Forms\n')
+  }
   await client.request('skill.remove', { path })
   expect(JSON.parse(readFileSync(lock, 'utf8')).skills).toEqual({ other: { source: 'a/b', sourceType: 'github' } })
 })
