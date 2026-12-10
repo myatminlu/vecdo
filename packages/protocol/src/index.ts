@@ -1248,7 +1248,8 @@ export type BranchSyncResult = z.infer<typeof BranchSyncResult>
 /**
  * How far the main branch has gone on without a folder of a task: commits of it that the task does not have yet. `titles`:
  * what came to main meanwhile, the newest first and at most 10, one for each commit along main, a merge of a pull request
- * by the title of the pull request; `more` of them are not listed. Both are missing from engines of before.
+ * by the title of the pull request; `more` of them are not listed. A merge of what the task has already, like its own
+ * pull request, is in neither. Both are missing from engines of before.
  */
 export const Behind = z.object({
   branch: z.string(),
