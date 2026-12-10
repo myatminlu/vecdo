@@ -47,6 +47,9 @@ const ICONS: Record<StatusKind, React.ReactNode> = {
   ),
 }
 
+/** The mark of what only the user decides, "!" in the colour of what waits for them, also on what is left to them. */
+export const DecideMark = () => ICONS.decide
+
 /**
  * Where the task stands, at the end of an answer, as a checklist: a section for each kind that has points, in their
  * order, each point with the icon and the colour of its kind. What only the user decides has Reply, which starts an
@@ -67,7 +70,9 @@ export function StatusCard({
           <p className={styles.head}>
             <span className={styles.icon}>{ICONS[kind]}</span>
             <span className={styles.title}>{title}</span>
-            <span className={styles.count}>{items.length}</span>
+            <span className={styles.count} data-copy="skip">
+              {items.length}
+            </span>
           </p>
           <ul className={styles.items}>
             {items.map((item, index) => (
@@ -76,7 +81,7 @@ export function StatusCard({
                 <span className={styles.icon}>{ICONS[kind]}</span>
                 <span className={styles.text}>{item}</span>
                 {kind === 'decide' && onReply && (
-                  <button type="button" className={styles.reply} onClick={() => onReply(item)}>
+                  <button type="button" className={styles.reply} data-copy="skip" onClick={() => onReply(item)}>
                     Reply
                   </button>
                 )}

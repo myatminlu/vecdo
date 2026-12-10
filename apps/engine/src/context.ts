@@ -14,6 +14,7 @@ import { basename, dirname, join, resolve } from 'node:path'
 import { promisify } from 'node:util'
 import {
   type ArtifactKind,
+  ArtifactName,
   type Automation,
   type Check,
   type ContextFile,
@@ -22,6 +23,7 @@ import {
   RequestError,
   type Turn,
 } from '@vecdo/protocol'
+import { readFileItself } from './as-agent.ts'
 import { UNGUARDED_GIT } from './guard.ts'
 import { computerPlace, instructions, type Notes, type Rules } from './instructions.ts'
 import { withoutSecrets } from './masking.ts'
@@ -44,7 +46,7 @@ export interface ArtifactEntry {
   at: number
 }
 
-import { slug } from './workspaces.ts'
+import { mainOf, slug } from './workspaces.ts'
 
 const exec = promisify(execFile)
 
@@ -129,8 +131,11 @@ export class Context {
         task: there ? { path: task.path, branch: task.branch, checks: more.get(path) ?? [] } : null,
       }
     })
+    // The branch that the Changes compare the task with, which its agent compares with too.
+    const main = folder || computer ? null : await mainOf(workspace.path).catch(() => null)
+    const rules = this.#rules(project)
     return {
-      instructions: instructions(notes, this.#rules(project), checks, folder, repositories, project.access, computer),
+      instructions: instructions(notes, rules, checks, folder, repositories, project.access, computer, main),
       notes,
       writable: [folders.task, ...(kept ? [kept] : [])],
     }
@@ -240,7 +245,9 @@ export class Context {
     const file = join(folders.task, 'learned.md')
     const memoryFile = join(this.#folderOf(project), 'memory.md')
     const memory = read(memoryFile)
-    const facts = factsIn(read(file))
+    // Only as a file itself: the engine reads it outside the data guard and passes it on to other agents, so never
+    // what a link in its place leads to, like the login of another account, nor a pipe, which would hold it up.
+    const facts = factsIn(readFileItself(file) ?? '')
       .map(withoutSecrets)
       .filter((fact) => !memory.includes(fact))
     const day = new Date().toISOString().slice(0, 10)
@@ -306,8 +313,12 @@ export class Context {
     return { kind: file.endsWith('.md') ? 'markdown' : 'html', text: readFileSync(file, 'utf8') }
   }
 
-  /** The whole path of the file of an artifact, which every agent can read. */
+  /**
+   * The whole path of the file of an artifact, which every agent can read. By its name and nothing else: the engine
+   * reads it outside the data guard, where a path in the place of a name would lead to any file of the computer.
+   */
   artifactFile(projectId: string, name: string): string {
+    if (!ArtifactName.safeParse(name).success) throw new RequestError('not_found', `There is no artifact ${name}`)
     const folder = this.#artifacts(projectId)
     for (const extension of Object.values(ARTIFACT_FILES)) {
       const file = join(folder, `${name}.${extension}`)

@@ -176,7 +176,7 @@ function CodeBlock({ text, language, onRun }: { text: string; language: string; 
   return (
     <div className={styles.block}>
       <pre className={styles.code}>{text}</pre>
-      <div className={styles.blockActions}>
+      <div className={styles.blockActions} data-copy="skip">
         <button type="button" className={styles.blockAction} onClick={copy}>
           {copied ? 'Copied' : 'Copy'}
         </button>
@@ -213,7 +213,11 @@ function textOf(node: ReactNode): string {
 }
 
 /** How the parts of Markdown are drawn in the chat. */
-function componentsFor(onRun?: (command: string) => void, onReply?: (point: string) => void): Components {
+function componentsFor(
+  onRun?: (command: string) => void,
+  onReply?: (point: string) => void,
+  decideApart = false,
+): Components {
   return {
     // A block of code comes as <pre><code class="language-…">: drawn with Copy and Run.
     pre: ({ children }) => {
@@ -223,7 +227,8 @@ function componentsFor(onRun?: (command: string) => void, onReply?: (point: stri
       // Where the task stands, which the agent ends its answer with: a checklist. Half written, it is not shown yet;
       // whole but not a status, it is shown as it was written.
       if (language === STATUS_FENCE) {
-        const status = readStatus(text)
+        // What the user decides shows apart, in the card of what is left to them, when the chat has one for it.
+        const status = readStatus(text)?.filter(({ kind }) => !decideApart || kind !== 'decide')
         if (status) return status.length > 0 ? <StatusCard status={status} onReply={onReply} /> : null
         if (!text.trimEnd().endsWith('}')) return <StatusComing />
       }
@@ -278,12 +283,37 @@ function componentsFor(onRun?: (command: string) => void, onReply?: (point: stri
       type === 'checkbox' ? (
         <input className={styles.check} type="checkbox" checked={checked ?? false} readOnly />
       ) : null,
-    h1: ({ children }) => <h3 className={styles.h1}>{children}</h3>,
-    h2: ({ children }) => <h3 className={styles.h2}>{children}</h3>,
-    h3: ({ children }) => <h4 className={styles.heading}>{children}</h4>,
-    h4: ({ children }) => <h4 className={styles.heading}>{children}</h4>,
-    h5: ({ children }) => <h4 className={styles.heading}>{children}</h4>,
-    h6: ({ children }) => <h4 className={styles.heading}>{children}</h4>,
+    // Smaller than in a document, in a chat. `data-level` keeps the level of the Markdown for a copy.
+    h1: ({ children }) => (
+      <h3 className={styles.h1} data-level={1}>
+        {children}
+      </h3>
+    ),
+    h2: ({ children }) => (
+      <h3 className={styles.h2} data-level={2}>
+        {children}
+      </h3>
+    ),
+    h3: ({ children }) => (
+      <h4 className={styles.heading} data-level={3}>
+        {children}
+      </h4>
+    ),
+    h4: ({ children }) => (
+      <h4 className={styles.heading} data-level={4}>
+        {children}
+      </h4>
+    ),
+    h5: ({ children }) => (
+      <h4 className={styles.heading} data-level={5}>
+        {children}
+      </h4>
+    ),
+    h6: ({ children }) => (
+      <h4 className={styles.heading} data-level={6}>
+        {children}
+      </h4>
+    ),
   }
 }
 
@@ -299,12 +329,15 @@ export const Markdown = memo(function Markdown({
   onRun,
   onReply,
   links = null,
+  decideApart = false,
 }: {
   text: string
   onRun?: ((command: string) => void) | undefined
   onReply?: ((point: string) => void) | undefined
   /** The links of the chat of a task: its files and folders that the text names open a menu. */
   links?: ChatLinks | null
+  /** What the user decides in its status shows in the card of what is left to them instead. */
+  decideApart?: boolean | undefined
 }) {
   const paths = links !== null
   // When the task may have changed its files, the paths of the text look again, without the text being read again.
@@ -312,14 +345,14 @@ export const Markdown = memo(function Markdown({
     () => (
       <ReactMarkdown
         remarkPlugins={paths ? [remarkGfm, remarkPaths] : [remarkGfm]}
-        components={componentsFor(onRun, onReply)}
+        components={componentsFor(onRun, onReply, decideApart)}
         urlTransform={urlOf}
         skipHtml
       >
         {text}
       </ReactMarkdown>
     ),
-    [text, onRun, onReply, paths],
+    [text, onRun, onReply, paths, decideApart],
   )
   return (
     <div className={styles.text}>

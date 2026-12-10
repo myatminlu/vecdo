@@ -152,7 +152,9 @@ export function BrowserTool({ tab }: { tab: string }) {
       const page = area.current
       const slide = page?.closest('[data-side]')
       if (page && slide?.getAttribute('aria-hidden') !== 'true') {
-        const bounds = inside(roomOf(page), slide ? boxOf(slide) : boxOf(page))
+        // Over the whole window the slide keeps only its room in the row, and the page fills the panel instead.
+        const room = slide && !slide.hasAttribute('data-whole') ? boxOf(slide) : boxOf(page)
+        const bounds = inside(roomOf(page), room)
         const key = `${bounds.x},${bounds.y},${bounds.width},${bounds.height}`
         if (key !== last) {
           last = key

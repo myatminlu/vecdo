@@ -13,6 +13,7 @@ import { bridge } from '../engine.ts'
 import { Button, CheckBox, Icon } from '../parts/parts.tsx'
 import { shortPath } from '../settings/plan.ts'
 import { formatBytes } from '../settings/storage.ts'
+import { copySelection } from './copying.ts'
 import styles from './DecisionCard.module.css'
 import {
   CONSEQUENCES,
@@ -169,7 +170,7 @@ export function DecisionCard({
                 {whole || !command.cut ? command.text : command.start}
               </pre>
               {(command.cut || about) && (
-                <span className={styles.commandLinks}>
+                <span className={styles.commandLinks} data-copy="skip">
                   {command.cut && (
                     <button type="button" className={styles.more} onClick={() => setWhole(!whole)}>
                       {whole ? 'Show less' : `Show all ${command.lines} lines`}
@@ -192,7 +193,7 @@ export function DecisionCard({
           ))}
 
       {look === 'signIn' && (
-        <div className={styles.choices}>
+        <div className={styles.choices} data-copy="skip">
           {decision.options.map((option, index) => (
             <Button
               key={option.label}
@@ -206,7 +207,8 @@ export function DecisionCard({
       )}
 
       {look === 'question' && decision.options.length > 0 && (
-        <div className={styles.choices}>
+        // What the user can choose is part of the question: copied, its options are points.
+        <div className={styles.choices} data-copy="list">
           {decision.options.map((option) => (
             <Button
               key={option.label}
@@ -222,7 +224,7 @@ export function DecisionCard({
       )}
 
       {(permission || look === 'spend' || note || (look === 'question' && picked.length > 0)) && (
-        <div className={styles.footer}>
+        <div className={styles.footer} data-copy="skip">
           {look === 'scoped' && (
             <label className={styles.scope}>
               <span className={styles.scopeLabel}>{offered.find((choice) => choice.answer === scope)?.label}</span>
@@ -349,6 +351,9 @@ function Card({
     <section
       className={folded ? styles.cardFolded : styles.card}
       aria-label={decision.title}
+      // A copy area, read together with the chat above it when a selection runs from one into the other.
+      data-copy-area
+      onCopy={(event) => copySelection(event.nativeEvent, event.currentTarget)}
       onFocus={() => {
         focusInside.current = true
       }}
@@ -372,6 +377,8 @@ function Card({
         // biome-ignore lint/a11y/noStaticElementInteractions lint/a11y/useKeyWithClickEvents: a click anywhere on the line opens it, for the keys there is Show
         <div
           className={styles.line}
+          // Copied, the folded line is its question.
+          data-copy-text={title}
           onClick={(event) => {
             // Words of the question that the user selects in it, like to copy them, leave it folded.
             const selection = window.getSelection()
@@ -418,7 +425,7 @@ function Card({
           </button>
         </div>
       ) : (
-        <div className={styles.header}>
+        <div className={styles.header} data-copy="skip">
           <Icon src={iconShield} size={14} colour="var(--status-waiting)" />
           <span className={styles.who}>{account} asks you</span>
           <span className={styles.task}>{task}</span>
@@ -545,7 +552,7 @@ function TrashCard({
           </li>
         ))}
       </ul>
-      <div className={styles.footer}>
+      <div className={styles.footer} data-copy="skip">
         <p className={styles.note}>Vecdo measured the sizes itself.</p>
         <Button look="ghost" onClick={() => onAnswer(PERMISSION.no)}>
           Don’t allow
