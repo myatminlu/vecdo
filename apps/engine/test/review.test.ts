@@ -2,7 +2,7 @@ import { execFileSync } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
 import { existsSync, mkdirSync, writeFileSync } from 'node:fs'
 import { dirname, join, sep } from 'node:path'
-import { type AgentEvent, type ChatEvent, DECIDER_DEFAULTS, TurnReviews } from '@vecdo/protocol'
+import { type AgentEvent, type ChatEvent, DECIDER_DEFAULTS, type Turn, TurnReviews } from '@vecdo/protocol'
 import { expect, onTestFinished, test, vi } from 'vitest'
 import type { AgentAdapter, TurnInput } from '../src/adapter.ts'
 import { echoAdapter } from '../src/adapters/echo.ts'
@@ -17,6 +17,7 @@ import {
   reviewFound,
   reviewLeft,
 } from '../src/instructions.ts'
+import { conversation } from '../src/reports.ts'
 import { Workspaces } from '../src/workspaces.ts'
 import { addAccount, collect, connect, ended, memorySecrets, newChat, temporaryFolder } from './helpers.ts'
 
@@ -823,7 +824,10 @@ test('problems that were too many to pass on to the fix are left to the user, al
     'VERDICT: CHANGES',
     ...Array.from({ length: 150 }, (_, i) => `- code.txt:${i + 1} ${'is not version 3 '.repeat(5)}`),
   ].join('\n')
-  const { events, say, worker, reviewer } = await fixingSetup({ first: many, fixes: [{ say: 'VERDICT: OK' }] })
+  const { events, say, worker, reviewer, chat, workerId } = await fixingSetup({
+    first: many,
+    fixes: [{ say: 'VERDICT: OK' }],
+  })
   await say('Write version 3 into code.txt')
   const { unseen } = cutFindings(readReview(many)?.findings ?? '')
   expect(unseen.length).toBeGreaterThan(10)
@@ -843,6 +847,17 @@ test('problems that were too many to pass on to the fix are left to the user, al
   expect(report && isLeft(report)).toBe(true)
   expect(report?.text).toContain(`> ${unseen[0]}`)
   expect(outcome(events)).toEqual({ review: 'open', left: unseen.join('\n') })
+  // The notes for the next agent, conversation.md, say so too, not that the review found no problems.
+  const turn: Turn = {
+    ...{ id: randomUUID(), chatId: chat.id, accountId: workerId, model: 'w1', effort: null, text: 'Write version 3' },
+    ...{ about: null, status: 'finished', createdAt: 0, endedAt: 1, head: null, result: null, failure: null },
+    byDecider: false,
+  }
+  const notes = conversation([{ turn, who: 'claude w1', events: events.map(({ event }) => event), commits: [] }])
+  expect(notes).toContain(
+    `**Review in a clean session:** the problems it was shown are fixed. ${unseen.length} problems were not shown to it, and are left:\n${unseen.join('\n')}`,
+  )
+  expect(notes).not.toContain('**Review in a clean session:** no problems')
 })
 
 test('a key at the cap of the task asks before a review of the fixes, and without more money it is skipped', async () => {

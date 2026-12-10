@@ -29,6 +29,7 @@ import {
   type ProjectBranch,
   type ProjectChecks,
   percentLeft,
+  problemsIn,
   runsOutAt,
   type Settings,
   type Skill,
@@ -607,13 +608,23 @@ export class Transcript {
           ),
         )
         break
-      case 'review.finished':
-        if (event.ok) this.#line(dim(this.#fixes ? '  The problems are fixed.' : '  The review found no problems.'))
-        else {
+      case 'review.finished': {
+        // What the review of the fixes was not shown, which nobody looked at again, is left, as in the app.
+        const unseen = event.unseen ?? ''
+        const more = unseen ? problemsIn(unseen) : 0
+        const one = more === 1
+        const notShown = `${more} ${one ? 'problem was' : 'problems were'} not shown to it, and ${one ? 'is' : 'are'} left`
+        if (event.ok && more === 0) {
+          this.#line(dim(this.#fixes ? '  The problems are fixed.' : '  The review found no problems.'))
+        } else if (event.ok) {
+          this.#line(`${warn(`  The problems it was shown are fixed. ${notShown}:`)}\n${dim(lastLines(unseen, 20))}`)
+        } else {
           const found = this.#fixes ? '  These problems are left:' : '  The review found problems:'
           this.#line(`${warn(found)}\n${dim(lastLines(event.findings, 20))}`)
+          if (more > 0) this.#line(warn(`  ${notShown} too.`))
         }
         break
+      }
       case 'check.started':
         this.#line(dim(`  Check ${event.name}: ${event.command}`))
         break

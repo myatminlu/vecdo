@@ -82,7 +82,8 @@ test('the end of a turn says that the problems of the review are fixed, or how m
   ).toContain('Done in 0s · 2 left')
 })
 
-test('vecdo new says the same of a review of the fixes', () => {
+/** What `vecdo new` prints for these events. */
+function printed(events: TurnEvent[]): string {
   const written: string[] = []
   const write = vi.spyOn(process.stdout, 'write').mockImplementation((chunk) => {
     written.push(String(chunk))
@@ -93,16 +94,41 @@ test('vecdo new says the same of a review of the fixes', () => {
   })
   try {
     const printer = new Printer([])
-    const events = [...reviewed(false, false), ...reviewed(true, false), ...reviewed(true, true)]
     for (const [seq, event] of events.entries()) printer.show({ chatId: 'chat', seq, turnId: 'turn', at: 0, event })
   } finally {
     write.mockRestore()
     log.mockRestore()
   }
-  const out = written.join('').replace(ANSI, '')
+  return written.join('').replace(ANSI, '')
+}
+
+test('vecdo new says the same of a review of the fixes', () => {
+  const out = printed([...reviewed(false, false), ...reviewed(true, false), ...reviewed(true, true)])
   expect(out).toContain('Review by')
   expect(out).toMatch(/The review found problems:\n\s+- src\/form\.ts:42/)
   expect(out).toContain('An account checks the fixes, sonnet, in a clean session')
   expect(out).toMatch(/These problems are left:\n\s+- src\/form\.ts:42/)
   expect(out).toContain('The problems are fixed.')
+})
+
+test('vecdo new leaves the problems that were too many to show to the review of the fixes, like the app', () => {
+  const unseen = '- src/form.ts:99 logs the address'
+  const fixed = printed([
+    ...reviewed(false, false),
+    reviewed(true, true)[0] as TurnEvent,
+    { type: 'review.finished', ok: true, findings: '', unseen },
+  ])
+  expect(fixed).not.toContain('The problems are fixed.')
+  expect(fixed).toMatch(
+    /The problems it was shown are fixed\. 1 problem was not shown to it, and is left:\n\s+- src\/form\.ts:99 logs the address/,
+  )
+  // Beside problems that are still there.
+  const both = printed([
+    ...reviewed(false, false),
+    reviewed(true, false)[0] as TurnEvent,
+    { type: 'review.finished', ok: false, findings: FOUND, unseen: `${unseen}\n- src/form.ts:120 sends it twice` },
+  ])
+  expect(both).toMatch(
+    /These problems are left:\n\s+- src\/form\.ts:42[\s\S]*2 problems were not shown to it, and are left too\./,
+  )
 })
