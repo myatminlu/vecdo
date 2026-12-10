@@ -448,7 +448,8 @@ test('S8: mongosh runs its files of JavaScript, and CLIENT KILL or SLOWLOG RESET
 test('S11: eval and more ways of PowerShell to set a variable make the database of the line unknown', () => {
   expect(isAsked('eval "export PGHOST=db.prod.example.com"; psql -c "DROP TABLE users"')).toBe(true)
   for (const command of [
-    '${env:PGHOST} = "db.prod.example.com"; psql -c "DROP TABLE users"',
+    // The braces of PowerShell around a variable, written apart so that they are no placeholder of JavaScript.
+    ['$', '{env:PGHOST} = "db.prod.example.com"; psql -c "DROP TABLE users"'].join(''),
     'Set-Item -LiteralPath env:PGHOST -Value db.prod.example.com; psql -c "DROP TABLE users"',
   ]) {
     expect(
