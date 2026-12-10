@@ -1,4 +1,4 @@
-import { type About, type Account, CONTINUE, EFFORT_NAMES } from '@vecdo/protocol'
+import { type About, type Account, CONTINUE, EFFORT_NAMES, workOf } from '@vecdo/protocol'
 import {
   type CSSProperties,
   type ReactNode,
@@ -115,6 +115,8 @@ export function TaskView({
   const { events, problem: readProblem } = useChatEvents(state, chat.id)
   const blocks = useMemo(() => transcript(events), [events])
   const jobs = useMemo(() => jobsOf(events), [events])
+  /** How long the last turn has really worked, from its events, so that a reload shows the same. */
+  const worked = useMemo(() => workOf(events), [events])
   const version = useMemo(() => filesVersion(events), [events])
   // What is typed and not sent yet stays with the chat, also when another one is shown or its tab is closed.
   const [text, setText] = useDraft(`chat:${chat.id}`)
@@ -522,7 +524,12 @@ export function TaskView({
                   nameOf={nameOf}
                   turn={
                     chat.lastTurn?.status === 'running'
-                      ? { since: chat.lastTurn.createdAt, waiting: ownDecisions.length > 0, colour: workingColour }
+                      ? {
+                          // Until its events have come, since it started.
+                          worked: worked ?? { ms: 0, since: chat.lastTurn.createdAt },
+                          waiting: ownDecisions.length > 0,
+                          colour: workingColour,
+                        }
                       : null
                   }
                   jobs={chat.lastTurn?.status === 'running' ? jobs : null}

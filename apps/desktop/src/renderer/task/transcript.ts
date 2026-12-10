@@ -10,6 +10,7 @@ import {
   type SharedFolder,
   type TextChip,
   type ToolKind,
+  WorkClock,
 } from '@vecdo/protocol'
 import type { Member } from '../shell/lead.ts'
 import type { FamilyLine } from './family.ts'
@@ -76,8 +77,9 @@ export type Block =
   /** A question or a permission that is answered, with the answer of the user or of the Decider. */
   | { type: 'answer'; key: string; decisionId: string; question: string; answer: string; at: number }
   /**
-   * How long a turn worked, after it finished. `review`: what became of what a review of the turn found, `fixed` when a
-   * later review found nothing more, `open` when the last review still found problems.
+   * How long a turn worked, without the time it waited for the user, after it finished. `review`: what became of what a
+   * review of the turn found, `fixed` when a later review found nothing more, `open` when the last review still found
+   * problems.
    */
   | { type: 'worked'; key: string; ms: number; review?: 'fixed' | 'open' }
   /** A page that the agent showed, which opens beside the chat. */
@@ -136,10 +138,14 @@ export function transcript(events: ChatEvent[]): Block[] {
   }
   const note = (key: string, value: Extract<Block, { type: 'note' }>['note']) =>
     blocks.push({ type: 'note', key, note: value })
-  let startedAt = 0
+  /** How long the turn has really worked, without the time it waited for the user. */
+  const work = new WorkClock()
   /** Whether each review of the running turn found nothing. */
   let reviews: boolean[] = []
-  const worked = (at: number) => (startedAt ? { ms: at - startedAt } : {})
+  const worked = () => {
+    const ms = work.worked?.ms
+    return ms === undefined ? {} : { ms }
+  }
   /** Messages of the running turn that its agent has not taken in yet. */
   let waiting: Added[] = []
   const ended = () => {
@@ -149,9 +155,9 @@ export function transcript(events: ChatEvent[]): Block[] {
 
   for (const { seq, at, event } of events) {
     const key = String(seq)
+    work.add({ at, event })
     switch (event.type) {
       case 'turn.started':
-        startedAt = at
         reviews = []
         blocks.push({
           ...{ type: 'user', key, text: event.text, about: event.about ?? null, at },
@@ -178,7 +184,8 @@ export function transcript(events: ChatEvent[]): Block[] {
         ended()
         const review =
           reviews.length === 0 ? null : reviews.at(-1) ? (reviews.includes(false) ? 'fixed' : null) : 'open'
-        if (startedAt) blocks.push({ type: 'worked', key, ms: at - startedAt, ...(review ? { review } : {}) })
+        const ms = work.worked?.ms
+        if (ms !== undefined) blocks.push({ type: 'worked', key, ms, ...(review ? { review } : {}) })
         break
       }
       case 'text.delta': {
@@ -251,11 +258,11 @@ export function transcript(events: ChatEvent[]): Block[] {
         break
       case 'turn.failed':
         ended()
-        note(key, { kind: 'failed', reason: event.reason, message: event.message, ...worked(at) })
+        note(key, { kind: 'failed', reason: event.reason, message: event.message, ...worked() })
         break
       case 'turn.stopped':
         ended()
-        note(key, { kind: 'stopped', by: event.by, ...worked(at) })
+        note(key, { kind: 'stopped', by: event.by, ...worked() })
         break
       case 'turn.undone':
         note(key, { kind: 'undone' })
