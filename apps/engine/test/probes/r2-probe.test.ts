@@ -1,11 +1,10 @@
 // Probe file of the independent re-review of bdd047f. Kept as a test: what it says must stay as reviewed, in expected/.
 
 import { execFileSync } from 'node:child_process'
-import { mkdirSync, mkdtempSync, realpathSync, writeFileSync } from 'node:fs'
-import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { mkdirSync, writeFileSync } from 'node:fs'
+import { dirname, join } from 'node:path'
 import { afterEach, beforeAll, beforeEach, test, vi } from 'vitest'
-import { probeOutput } from './log.ts'
+import { probeHome, probeOutput } from './log.ts'
 
 const fake = vi.hoisted(() => ({ home: '' }))
 vi.mock('node:os', async (importOriginal) => {
@@ -55,7 +54,7 @@ const files: Record<string, string> = {
 }
 
 beforeAll(() => {
-  fake.home = join(realpathSync(mkdtempSync(join(tmpdir(), 'fakehome-'))), 'me')
+  fake.home = join(probeHome('fakehome'), 'me')
   for (const [name, text] of Object.entries(files)) {
     mkdirSync(join(fake.home, name, '..'), { recursive: true })
     writeFileSync(join(fake.home, name), text)
@@ -697,7 +696,9 @@ test('SF4 + O5: secrets', () => {
   tool('Read', { file_path: join(fake.home, 'Library/Keychains/login.keychain-db') })
   tool('Grep', { pattern: 'TODO' })
   tool('Grep', { pattern: 'TODO', path: join(fake.home, 'Documents') })
-  tool('Grep', { pattern: 'TODO', path: '/Users' })
+  // A folder of home folders, like /Users: that of the homes of the probes, which holds this one on every computer,
+  // wherever the repository is, as the re-review of ead0d89 asked.
+  tool('Grep', { pattern: 'TODO', path: dirname(dirname(fake.home)) })
   // An agent whose folder is the home folder, like This computer: Grep without a path.
   lines.push(
     `[tool] Grep {pattern:TODO} with cwd = home -> denied=${secretInToolInput('Grep', { pattern: 'TODO' }, fake.home)}`,

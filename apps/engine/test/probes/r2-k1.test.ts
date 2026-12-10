@@ -4,7 +4,7 @@ import { mkdirSync, mkdtempSync, realpathSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test, vi } from 'vitest'
-import { probeOutput } from './log.ts'
+import { probeHome, probeOutput } from './log.ts'
 
 const fake = vi.hoisted(() => ({ home: '' }))
 vi.mock('node:os', async (importOriginal) => {
@@ -16,7 +16,7 @@ vi.mock('node:os', async (importOriginal) => {
 import { macGuard, sshAgent } from '../../src/guard.ts'
 
 test('K1 profile', () => {
-  fake.home = join(realpathSync(mkdtempSync(join(tmpdir(), 'k1home-'))), 'me')
+  fake.home = join(probeHome('k1home'), 'me')
   for (const f of [
     'Library/Keychains/login.keychain-db',
     '.aws/credentials',
@@ -34,10 +34,12 @@ test('K1 profile', () => {
   probeSays('profile lines:', lines.length)
   probeSays(
     'mentions Keychains:',
-    lines.filter((l) => /Keychains/i.test(l)).map((l) => l.slice(0, 200)),
+    lines.filter((l) => /Keychains/i.test(l)).map((l) => l.replaceAll(fake.home, '~H').slice(0, 200)),
   )
   const secrets = lines.find((l) => l.includes('.aws/credentials')) ?? ''
-  probeSays('secret rule (first 600 chars):', secrets.slice(0, 600).replaceAll(fake.home, '~H'))
+  // The home first, then the cut, so that the length of the path of the home changes nothing, as the re-review of
+  // ead0d89 found.
+  probeSays('secret rule (first 600 chars):', secrets.replaceAll(fake.home, '~H').slice(0, 600))
   probeSays('.npmrc closed in guard:', profile.includes(join(fake.home, '.npmrc')))
   probeSays('ssh key closed (agent holds none):', profile.includes(join(fake.home, '.ssh/id_ed25519')))
 })

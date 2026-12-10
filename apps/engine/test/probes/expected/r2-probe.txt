@@ -634,7 +634,7 @@
 [tool] Read {"file_path":"~H/Library/Keychains/login.keychain-db"} -> denied=true
 [tool] Grep {"pattern":"TODO"} -> denied=false
 [tool] Grep {"pattern":"TODO","path":"~H/Documents"} -> denied=false
-[tool] Grep {"pattern":"TODO","path":"/Users"} -> denied=false
+[tool] Grep {"pattern":"TODO","path":"<homes>"} -> denied=true
 [tool] Grep {pattern:TODO} with cwd = home -> denied=true
 [tool] Glob {pattern:'**/*.md'} with cwd = home -> denied=true
 [path] holdsSecrets(~/.config/gh)=true holdsSecrets(~/.config/gcloud)=true isSecretPath(~/.SSH/ID_ED25519)=true

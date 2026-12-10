@@ -1,4 +1,4 @@
-import { chmodSync, existsSync, mkdtempSync, realpathSync, writeFileSync } from 'node:fs'
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { basename, delimiter, dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -9,9 +9,25 @@ import { probe } from '../../src/databases.ts'
 /** The folder of the repository, which some lines name. */
 const repository = join(dirname(fileURLToPath(import.meta.url)), '../../../..')
 
+/**
+ * Where the probes keep their home folders: in node_modules of the engine, outside the temporary folders, which the rules
+ * of deleting count as the task's own. In a temporary folder, rm -rf ~/Documents was free in every probe, so that they
+ * kept wrong answers, as the re-review of ead0d89 found.
+ */
+const homes = join(dirname(fileURLToPath(import.meta.url)), '../../node_modules/.probe-homes')
+mkdirSync(homes, { recursive: true })
+const made: string[] = []
+
+/** A new, empty folder for a probe outside the temporary folders, like a home folder or a project next to others. */
+export function probeHome(prefix = 'probe-home'): string {
+  const folder = realpathSync(mkdtempSync(join(homes, `${prefix}-`)))
+  made.push(folder)
+  return folder
+}
+
 // A home folder of its own for each probe, empty, so that the files of the computer that runs it change nothing. Set
 // when the probe imports this file, before any of its own code.
-const home = realpathSync(mkdtempSync(join(tmpdir(), 'probe-home-')))
+const home = probeHome()
 const before = { HOME: process.env.HOME, USERPROFILE: process.env.USERPROFILE, PATH: process.env.PATH }
 process.env.HOME = home
 process.env.USERPROFILE = home
@@ -50,6 +66,7 @@ export function probeOutput(url: string): (...parts: unknown[]) => void {
       if (value === undefined) delete process.env[key]
       else process.env[key] = value
     }
+    for (const folder of made) rmSync(folder, { recursive: true, force: true })
   })
   return (...parts) => {
     lines.push(format(...parts))
@@ -64,6 +81,9 @@ function normalized(text: string): string {
     text
       .split(home)
       .join('<home>')
+      .split(realpathSync(homes))
+      .join('<homes>')
+      .replace(/<homes>\/([\w.]+(?:-[a-z][\w.]*)*)-[A-Za-z0-9]{6}\b/g, '<homes>/$1-X')
       .split(join(repository, 'apps'))
       .join('<repository>/apps')
       .replace(

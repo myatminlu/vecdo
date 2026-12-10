@@ -1,11 +1,10 @@
 // Second probe file of the independent re-review of bdd047f. Kept as a test: what it says must stay as reviewed, in expected/.
 
-import { mkdirSync, mkdtempSync, realpathSync, writeFileSync } from 'node:fs'
+import { mkdirSync, writeFileSync } from 'node:fs'
 import { createServer } from 'node:net'
-import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeAll, beforeEach, test, vi } from 'vitest'
-import { probeOutput } from './log.ts'
+import { probeHome, probeOutput } from './log.ts'
 
 const fake = vi.hoisted(() => ({ home: '' }))
 vi.mock('node:os', async (importOriginal) => {
@@ -20,7 +19,7 @@ import { temporaryFolder, temporaryRepository } from '../helpers.ts'
 
 const probe: any = (databases as any).probe ?? {}
 beforeAll(() => {
-  fake.home = join(realpathSync(mkdtempSync(join(tmpdir(), 'fakehome2-'))), 'me')
+  fake.home = join(probeHome('fakehome2'), 'me')
   for (const [name, text] of Object.entries({ '.npmrc': 'x', '.ssh/id_ed25519': 'KEY', '.my.cnf': '[client]\n' })) {
     mkdirSync(join(fake.home, name, '..'), { recursive: true })
     writeFileSync(join(fake.home, name), text)

@@ -1,10 +1,9 @@
 // Probe of the independent re-review of cc88d938: holes and over-asking in the delta. Kept as a test: what it says must stay as reviewed, in expected/.
 
-import { mkdirSync, mkdtempSync, realpathSync, writeFileSync } from 'node:fs'
-import { tmpdir } from 'node:os'
+import { mkdirSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { afterEach, beforeAll, beforeEach, test, vi } from 'vitest'
-import { probeOutput } from './log.ts'
+import { probeHome, probeOutput } from './log.ts'
 
 const fake = vi.hoisted(() => ({ home: '' }))
 vi.mock('node:os', async (importOriginal) => {
@@ -21,7 +20,7 @@ const original = { ...probe }
 const variables = ['PGHOST', 'PGPORT', 'DOCKER_HOST', 'DOCKER_CONTEXT', 'DATABASE_URL', 'COMPOSE_FILE', 'PGSERVICE']
 const saved: Record<string, string | undefined> = {}
 beforeAll(() => {
-  fake.home = join(realpathSync(mkdtempSync(join(tmpdir(), 'fakehome-cc88-'))), 'me')
+  fake.home = join(probeHome('fakehome-cc88'), 'me')
   for (const [name, text] of Object.entries({
     '.npmrc': '//registry.npmjs.org/:_authToken=x\n',
     '.ssh/id_ed25519': 'KEY',

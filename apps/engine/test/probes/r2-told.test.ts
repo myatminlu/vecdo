@@ -10,7 +10,7 @@ import { probe } from '../../src/databases.ts'
 import { startEngine } from '../../src/engine.ts'
 import { Told } from '../../src/runner.ts'
 import { addAccount, collect, connect, ended, memorySecrets, newChat, temporaryFolder, textOf } from '../helpers.ts'
-import { probeOutput } from './log.ts'
+import { probeHome, probeOutput } from './log.ts'
 
 const original = { ...probe }
 beforeEach(() => {
@@ -49,7 +49,8 @@ test('Told: a notice waits for its own command', () => {
 
 /** An engine with the echo agent, like allowed.test.ts. */
 async function setup() {
-  const home = temporaryFolder()
+  // Outside the temporary folders, where deleting is free, as the re-review of ead0d89 found.
+  const home = probeHome('told-home')
   mkdirSync(join(home, '.aws'))
   writeFileSync(join(home, '.aws', 'credentials'), 'secret')
   writeFileSync(join(home, '.npmrc'), '//registry.npmjs.org/:_authToken=x\n')

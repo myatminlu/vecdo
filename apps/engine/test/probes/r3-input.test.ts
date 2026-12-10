@@ -1,10 +1,9 @@
 // Probe of the independent re-review of cc88d938: secrets read through < and $(<). Kept as a test: what it says must stay as reviewed, in expected/.
 
-import { mkdirSync, mkdtempSync, realpathSync, writeFileSync } from 'node:fs'
-import { tmpdir } from 'node:os'
+import { mkdirSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { test, vi } from 'vitest'
-import { probeOutput } from './log.ts'
+import { probeHome, probeOutput } from './log.ts'
 
 const fake = vi.hoisted(() => ({ home: '' }))
 vi.mock('node:os', async (importOriginal) => {
@@ -17,7 +16,7 @@ import { concernsOf, forReadOnlyTurns } from '../../src/policy.ts'
 import { temporaryFolder } from '../helpers.ts'
 
 test('secrets through input redirection', () => {
-  fake.home = join(realpathSync(mkdtempSync(join(tmpdir(), 'fakehome-in-'))), 'me')
+  fake.home = join(probeHome('fakehome-in'), 'me')
   mkdirSync(join(fake.home, '.ssh'), { recursive: true })
   writeFileSync(join(fake.home, '.ssh/id_ed25519'), 'KEY')
   writeFileSync(join(fake.home, '.npmrc'), 'x')
