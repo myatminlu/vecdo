@@ -616,6 +616,12 @@ export class Runner {
     this.#goOnAfter.set(turnId, text)
   }
 
+  /** A line in the chat of a turn, from Vecdo itself, like what a CLI said when a sign-in failed. */
+  notice(turnId: string, text: string): void {
+    const turn = this.#store.findTurn(turnId)
+    if (turn) this.#notice(turn, text)
+  }
+
   /**
    * The CLI of a turn that works now connects again to a server it connects to itself, like after its login signed in to
    * Figma from the chat. Whether its tools are there now.
@@ -1452,7 +1458,10 @@ export class Runner {
         const checked = await this.check(account.id).catch(() => null)
         if (running.stoppedBy) return running.stoppedBy
         if (checked?.info?.signedIn) {
-          this.#notice(turn, `The login of ${account.label} had to be renewed. The agent goes on.`)
+          this.#notice(
+            turn,
+            `The login of ${account.label} could not be renewed in the data guard, which keeps the keychain closed, so Vecdo renewed it outside. The agent goes on.`,
+          )
           input = this.#again(turn, { ...input, account: checked }, worked, 'the login had to be renewed')
           continue
         }

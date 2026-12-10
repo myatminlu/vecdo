@@ -84,6 +84,11 @@ export class AgentProcess {
     this.#child.stdin.write(`${JSON.stringify(message)}\n`)
   }
 
+  /** How the CLI ended: its exit code, `null` while it runs or when it was stopped. */
+  get exitCode(): number | null {
+    return this.#child.exitCode
+  }
+
   /** Tells the CLI that nothing more will come, and ends it if it does not finish by itself. */
   async finish(graceMs = 10_000): Promise<void> {
     this.#child.stdin.end()
@@ -103,6 +108,13 @@ export class AgentProcess {
   }
 }
 
+/** How a sign-in command of a CLI ended, and the last that it said, which says why when it failed. */
+export interface LoginEnd {
+  /** `null` when it was stopped, like after five minutes or when the user skipped it. */
+  code: number | null
+  said: string
+}
+
 /**
  * Runs the sign-in command of a CLI. It opens the browser and ends when the user is done there, or when `signal` stops
  * it, like when the user skips it.
@@ -111,19 +123,22 @@ export async function runLogin(
   command: string[],
   env: Record<string, string | undefined>,
   signal?: AbortSignal,
-): Promise<void> {
+): Promise<LoginEnd> {
   signal?.throwIfAborted()
   const login = new AgentProcess(command, { cwd: homedir(), env })
   const stop = () => login.kill()
   const timer = setTimeout(stop, LOGIN_TIMEOUT_MS)
   signal?.addEventListener('abort', stop, { once: true })
+  // The address of the page, in case the browser did not open, and why it failed.
+  const said: string[] = []
   try {
-    for await (const _ of login.lines); // the address of the page, in case the browser did not open
+    for await (const line of login.lines) if (line.trim()) said.push(line.trim())
     await login.finish()
   } finally {
     clearTimeout(timer)
     signal?.removeEventListener('abort', stop)
   }
+  return { code: login.exitCode, said: [...said.slice(-3), login.stderr.trim()].filter(Boolean).join('\n') }
 }
 
 /** The environment without variables that would change the account or the behavior of a CLI. */

@@ -2,6 +2,7 @@
 // what happens.
 import { execSync, spawn } from 'node:child_process'
 import { appendFileSync, existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { createServer } from 'node:http'
 import { join } from 'node:path'
 import { createInterface } from 'node:readline'
 import { callHub, hubTools, skillsIn } from './agent-tools.mjs'
@@ -20,6 +21,14 @@ if (args[0] === 'mcp' && args[1] === 'add') {
   process.exit(0)
 }
 if (args[0] === 'mcp' && args[1] === 'login') {
+  // Like the real one (2.1.340), which wants a terminal for it.
+  if (!process.stdout.isTTY) {
+    console.log(`Starting authentication for "${args[2]}"…`)
+    console.log(
+      `Couldn't complete authentication for "${args[2]}": this isn't an interactive terminal. Re-run in one — e.g. \`ssh -t\` — and paste the redirect URL when prompted.`,
+    )
+    process.exit(1)
+  }
   console.log('Opening browser to sign in…')
   if (!home.includes('changed-their-mind')) appendFileSync(join(home, 'mcp-signed-in'), `${args[2]}\n`)
   process.exit(0)
@@ -122,6 +131,35 @@ const text = (value) => {
   })
 }
 
+/**
+ * Like the real one (2.1.340): it registers itself with the server, listens for the browser on this computer, and gives
+ * the page to its app, which opens it. Here the page and the way back are one: opening it signs the login in, unless the
+ * user changes their mind. A server whose name says so refuses Claude Code.
+ */
+async function authenticate(name) {
+  if (name.includes('refuses')) {
+    return { subtype: 'error', error: `The authorization server of ${name} does not let Claude Code register` }
+  }
+  const callback = createServer((_request, response) => {
+    if (!home.includes('changed-their-mind')) appendFileSync(join(home, 'mcp-signed-in'), `${name}\n`)
+    response.end('Authentication successful. You can close this window.')
+    callback.close()
+  })
+  await new Promise((resolve) => callback.listen(0, '127.0.0.1', resolve))
+  const { port } = callback.address()
+  const authUrl = `http://127.0.0.1:${port}/authorize?server=${name}`
+  return {
+    subtype: 'success',
+    response: {
+      authUrl,
+      requiresUserAction: true,
+      callbackExpected: true,
+      redirectScheme: 'localhost',
+      callbackPort: port,
+    },
+  }
+}
+
 const asked = new Map()
 const askUs = (tool_name, input) =>
   new Promise((resolve) => {
@@ -211,6 +249,10 @@ for await (const line of createInterface({ input: process.stdin })) {
     if (subtype === 'interrupt') {
       end('interrupted', true)
       process.exit(0)
+    } else if (subtype === 'mcp_authenticate') {
+      void authenticate(message.request.serverName).then((answer) =>
+        say({ type: 'control_response', response: { request_id: message.request_id, ...answer } }),
+      )
     } else say({ type: 'control_response', response: { request_id: message.request_id, response: answers[subtype]() } })
     continue
   }
@@ -308,6 +350,16 @@ for await (const line of createInterface({ input: process.stdin })) {
       text(said)
       end('ok')
     })
+  } else if (request === 'keychain') {
+    // Like a CLI that tries to save a sign-in in the data guard, which keeps the keychain closed.
+    console.error('security: SecKeychainItemCreateFromContent (<default>): A default keychain could not be found.')
+    setTimeout(() => {
+      text('it could not save the sign-in')
+      end('ok')
+    }, 100)
+  } else if (request === 'disallowed') {
+    text(option('--disallowedTools') ?? 'none')
+    end('ok')
   } else if (request === 'instructions') {
     text(option('--append-system-prompt') ?? 'none')
     end('ok')

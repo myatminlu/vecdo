@@ -1,4 +1,3 @@
-import { execFile } from 'node:child_process'
 import { createHash, randomUUID } from 'node:crypto'
 import {
   closeSync,
@@ -87,6 +86,20 @@ const CHECK_TIMEOUT_MS = 20_000
 /** How long Claude may take to connect to the servers whose sign-in is asked about, and how often it is asked. */
 const SIGN_IN_CHECK_MS = 30_000
 const STATUS_EVERY_MS = 500
+/** How long the sign-in to a server may wait for the user in the browser, like the CLI's own sign-in. */
+const SIGN_IN_MS = 5 * 60_000
+/** How often a sign-in that waits for the browser asks whether the server is connected now. */
+const SIGN_IN_STATUS_EVERY_MS = 1_000
+/**
+ * The tools that Claude gives the agent for each server that needs a sign-in. They would sign in inside the data guard,
+ * which keeps the keychain closed, and macOS then shows "Keychain Not Found". `sign_in` of the hub signs in outside it.
+ */
+const SIGN_IN_TOOLS = ['authenticate', 'complete_authentication']
+/** What the CLI says on stderr when it could not use the keychain. */
+const KEYCHAIN = /keychain/i
+/** What the user is told then, in plain words, since macOS may show a dialog of its own. */
+export const KEYCHAIN_CLOSED =
+  'Claude Code tried to save a sign-in in the keychain from inside the data guard, which keeps the keychain closed. If macOS just showed "Keychain Not Found", that was all: nothing else touched your Mac, and nothing was saved. Sign-ins run outside the guard, from the card in this chat or in Settings › MCP and skills.'
 /** How often a running Claude is asked whether a server it connects to again is there, every `STATUS_EVERY_MS`. */
 const RECONNECT_TRIES = 40
 /** How long a question of ours to a running Claude may wait for its answer. */
@@ -147,8 +160,7 @@ export class ClaudeAdapter implements AgentAdapter {
         // Every account has to behave the same, so its own settings, skills and servers are left out. The hub and the
         // skills of Vecdo take their place.
         ...['--setting-sources', 'project', '--strict-mcp-config'],
-        // Git Bash does not run in the guard of Windows: there its commands go through the PowerShell tool.
-        ...(ON_WINDOWS && (!input.unguarded || input.readOnly) ? ['--disallowedTools', 'Bash'] : []),
+        ...disallowedTools(input),
         ...(input.hub || input.direct.length > 0 ? ['--mcp-config', JSON.stringify(mcpConfig(input))] : []),
         ...showSkills(this.#options.linkDir, input.skills).flatMap((folder) => ['--add-dir', folder]),
       ]
@@ -245,18 +257,55 @@ export class ClaudeAdapter implements AgentAdapter {
 
   /**
    * Claude's own sign-in to a server it connects to itself, like Figma, which keeps the token in Claude's keychain, where
-   * Vecdo never sees it. Claude signs in only to a server of its settings, so it is added there first when it is missing,
-   * which the first login of a computer often has already.
+   * Vecdo never sees it. `claude mcp login` wants a terminal ("this isn't an interactive terminal", 2.1.340), so a session
+   * of the login without one starts it (`mcp_authenticate`): Claude registers itself with the server, listens for the
+   * browser on this computer, and gives the address of the page, which Vecdo opens. It is done when the server is
+   * connected in that session. It runs outside the data guard, which keeps the keychain closed; the sessions of tasks only
+   * connect again afterwards.
    */
-  async mcpLogin(account: Account, { name, url }: DirectServer, signal?: AbortSignal): Promise<void> {
-    const [cli = '', ...first] = this.#command()
-    // In the folder of the checks, not in the one the engine happens to run in (H3, the review of 2026-12-11).
-    const options = { cwd: this.#checkFolder(), env: env(account), timeout: CHECK_TIMEOUT_MS }
-    const run = (args: string[]) =>
-      new Promise<boolean>((resolve) => execFile(cli, [...first, ...args], options, (error) => resolve(!error)))
-    if (!(await run(['mcp', 'get', name])))
-      await run(['mcp', 'add', '--scope', 'user', '--transport', 'http', name, url])
-    await runLogin([...this.#command(), 'mcp', 'login', name], env(account), signal)
+  async mcpLogin(
+    account: Account,
+    server: DirectServer,
+    signal?: AbortSignal,
+    open?: (url: string) => Promise<void>,
+  ): Promise<void> {
+    signal?.throwIfAborted()
+    const process = this.#serversSession(account, [server])
+    const inbox = new Inbox()
+    const reading = (async () => {
+      for await (const line of process.lines) inbox.answered(line)
+      inbox.ended(process.stderr.trim() || 'Claude ended')
+    })()
+    let late = false
+    const timer = setTimeout(() => {
+      late = true
+      process.kill()
+    }, SIGN_IN_MS)
+    const stop = () => process.kill()
+    signal?.addEventListener('abort', stop, { once: true })
+    const connected = async () => {
+      const row = serverRow((await inbox.request(process, { subtype: 'mcp_status' })).mcpServers, server.name)
+      if (row?.status === 'failed') throw new Error(typeof row.error === 'string' ? row.error : 'It did not connect')
+      return row?.status === 'connected'
+    }
+    try {
+      const started = await inbox
+        .request(process, { subtype: 'mcp_authenticate', serverName: server.name })
+        .catch(async (error: unknown) => {
+          if (await connected().catch(() => false)) return { requiresUserAction: false } // signed in already
+          throw error
+        })
+      if (typeof started.authUrl === 'string' && started.requiresUserAction !== false) await open?.(started.authUrl)
+      while (!(await connected())) await sleep(SIGN_IN_STATUS_EVERY_MS)
+    } catch (error) {
+      if (late) throw new Error('The sign-in was not finished within 5 minutes')
+      throw error
+    } finally {
+      clearTimeout(timer)
+      signal?.removeEventListener('abort', stop)
+      process.kill()
+      await reading.catch(() => {})
+    }
   }
 
   /**
@@ -264,15 +313,7 @@ export class ClaudeAdapter implements AgentAdapter {
    * with the settings of a turn. Nothing is sent to a model.
    */
   async mcpSignedIn(account: Account, servers: DirectServer[]): Promise<Record<string, boolean | null>> {
-    const config = mcpConfig({ hub: null, direct: servers })
-    const command = [
-      ...this.#command(),
-      '-p',
-      ...['--input-format', 'stream-json', '--output-format', 'stream-json', '--verbose'],
-      ...['--no-session-persistence', '--setting-sources', 'project', '--strict-mcp-config'],
-      ...['--settings', JSON.stringify({ ...SAFE, ...CHECKING }), '--mcp-config', JSON.stringify(config)],
-    ]
-    const process = new AgentProcess(command, { cwd: this.#checkFolder(), env: env(account) })
+    const process = this.#serversSession(account, servers)
     const timer = setTimeout(() => process.kill(), SIGN_IN_CHECK_MS)
     const ask = () =>
       process.send({ type: 'control_request', request_id: 'mcp_status', request: { subtype: 'mcp_status' } })
@@ -293,6 +334,22 @@ export class ClaudeAdapter implements AgentAdapter {
       process.kill()
     }
     return said
+  }
+
+  /**
+   * A session of the login with these servers and no others, as in a turn, outside the data guard. It only answers
+   * questions about them, and sends nothing to a model.
+   */
+  #serversSession(account: Account, servers: DirectServer[]): AgentProcess {
+    const config = mcpConfig({ hub: null, direct: servers })
+    const command = [
+      ...this.#command(),
+      '-p',
+      ...['--input-format', 'stream-json', '--output-format', 'stream-json', '--verbose'],
+      ...['--no-session-persistence', '--setting-sources', 'project', '--strict-mcp-config'],
+      ...['--settings', JSON.stringify({ ...SAFE, ...CHECKING }), '--mcp-config', JSON.stringify(config)],
+    ]
+    return new AgentProcess(command, { cwd: this.#checkFolder(), env: env(account) })
   }
 
   /**
@@ -542,16 +599,21 @@ export class Inbox {
   /** After the end, a message would come too late. */
   closed = false
   /** Our own questions to the CLI that wait for its answer, by their id. */
-  readonly #asked = new Map<string, (response: Json | null) => void>()
+  readonly #asked = new Map<string, (answer: { response: Json } | { error: string }) => void>()
 
-  /** Asks the running CLI something, like the status of its servers. `null` when it does not answer in time. */
+  /** Asks the running CLI something, like the status of its servers. `null` when it refuses or does not answer in time. */
   ask(process: AgentProcess, request: Json): Promise<Json | null> {
+    return this.request(process, request).catch(() => null)
+  }
+
+  /** Asks the running CLI something. Fails with its own words when it refuses, ends, or does not answer in time. */
+  request(process: AgentProcess, request: Json): Promise<Json> {
     const id = randomUUID()
-    return new Promise((resolve) => {
-      this.#asked.set(id, resolve)
+    return new Promise((resolve, reject) => {
+      this.#asked.set(id, (answer) => ('error' in answer ? reject(new Error(answer.error)) : resolve(answer.response)))
       process.send({ type: 'control_request', request_id: id, request })
       setTimeout(() => {
-        if (this.#asked.delete(id)) resolve(null)
+        if (this.#asked.delete(id)) reject(new Error('Claude did not answer'))
       }, ASK_TIMEOUT_MS).unref()
     })
   }
@@ -563,8 +625,20 @@ export class Inbox {
     const resolve = this.#asked.get(response?.request_id)
     if (!resolve) return false
     this.#asked.delete(response.request_id)
-    resolve(response.subtype === 'error' ? null : (response.response ?? {}))
+    resolve(
+      response.subtype === 'error'
+        ? { error: String(response.error ?? 'Claude refused it') }
+        : { response: response.response ?? {} },
+    )
     return true
+  }
+
+  /** The CLI has ended: what it was asked gets no answer any more. */
+  ended(why: string): void {
+    for (const [id, resolve] of this.#asked) {
+      this.#asked.delete(id)
+      resolve({ error: why })
+    }
   }
   /** Older versions of the CLI say nothing about the queue. */
   #reports = false
@@ -720,7 +794,16 @@ async function* follow(
   const usage = new UsageMeter(fresh)
   // A reviewer or the Decider only looks: what it left running ends with it.
   const background = new Background(!input.readOnly)
+  // When the CLI said on stderr that it could not use the keychain: right after macOS shows its own dialog about it, or
+  // before. A login that could not be renewed is renewed outside the guard, and the runner says so itself.
+  let keychain = false
+  const keychainNotice = (): AgentEvent[] => {
+    if (keychain || !KEYCHAIN.test(process.stderr)) return []
+    keychain = true
+    return [{ type: 'notice', text: KEYCHAIN_CLOSED }]
+  }
   for await (const line of process.lines) {
+    yield* keychainNotice()
     if (!line.includes('"type":"stream_event"')) input.log(line) // the full text follows in one piece
     if (line.startsWith('{"type":"system"')) heardSignIns(line, input)
     if (inbox.answered(line)) continue
@@ -762,6 +845,7 @@ async function* follow(
         yield* background.ended()
         // The conversation has to be completely on disk before another turn can continue it.
         await process.finish()
+        yield* keychainNotice()
         yield event
         return
       }
@@ -870,7 +954,14 @@ async function answerRequest({ request_id, request }: ControlRequest, { ask, per
   } else {
     // A tool of a server it connects to itself: those that only read run, the others ask, like the hub's.
     const [, server, tool] = /^mcp__(.+?)__(.+)$/.exec(tool_name) ?? []
-    if (server && tool && direct.some(({ name }) => name === server) && !onlyReads(tool)) {
+    const isDirect = server !== undefined && direct.some(({ name }) => name === server)
+    if (isDirect && tool && SIGN_IN_TOOLS.includes(tool)) {
+      // Left out of the turn already. Inside the data guard it could not save the sign-in.
+      response = {
+        behavior: 'deny',
+        message: `Sign in to ${server} with sign_in of ${HUB_NAME} instead: Vecdo runs the sign-in outside the data guard.`,
+      }
+    } else if (isDirect && tool && !onlyReads(tool)) {
       const permission = await useTool(server, tool, input)
       if (!permission.allowed) response = { behavior: 'deny', message: permission.message }
     }
@@ -994,6 +1085,23 @@ export function claudeParser(cwd: string): (line: string) => AgentEvent[] {
 }
 
 const LOGIN_PROBLEM = /Failed to refresh OAuth token|not logged in|please run \/login|claude auth login/i
+
+/**
+ * The tools a turn leaves out: Git Bash in the guard of Windows, whose commands go through the PowerShell tool there, and
+ * Claude's own sign-in tools of the servers it connects to itself (`SIGN_IN_TOOLS`).
+ */
+function disallowedTools(input: TurnInput): string[] {
+  const tools = [
+    ...(ON_WINDOWS && (!input.unguarded || input.readOnly) ? ['Bash'] : []),
+    ...input.direct.flatMap(({ name }) => SIGN_IN_TOOLS.map((tool) => `mcp__${name}__${tool}`)),
+  ]
+  return tools.length > 0 ? ['--disallowedTools', tools.join(',')] : []
+}
+
+/** What Claude says of one server in `mcp_status`. */
+function serverRow(rows: unknown, name: string): { status?: unknown; error?: unknown } | undefined {
+  return Array.isArray(rows) ? rows.find((row) => row && typeof row === 'object' && row.name === name) : undefined
+}
 
 /** What the context window holds after a request: what it sent, also from the cache, and got back. */
 // biome-ignore lint/suspicious/noExplicitAny: the format belongs to the CLI and changes between versions

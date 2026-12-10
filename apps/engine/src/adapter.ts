@@ -159,10 +159,17 @@ export interface AgentAdapter {
    */
   mcpServers?(account: Account, projects: string[]): Promise<CliServer[]>
   /**
-   * Runs the CLI's own sign-in to a server it connects to itself, in the browser. Ends when the user is done there, or
-   * when `signal` stops it. Not there: the CLI cannot connect to such servers.
+   * Runs the CLI's own sign-in to a server it connects to itself, in the browser, outside the data guard: the CLI keeps
+   * the sign-in in the keychain, which the guard keeps closed. Ends when the user is done there, or when `signal` stops it,
+   * and fails with the CLI's own words. `open` shows a page in the user's browser, for a CLI that leaves that to its app.
+   * Not there: the CLI cannot connect to such servers.
    */
-  mcpLogin?(account: Account, server: DirectServer, signal?: AbortSignal): Promise<void>
+  mcpLogin?(
+    account: Account,
+    server: DirectServer,
+    signal?: AbortSignal,
+    open?: (url: string) => Promise<void>,
+  ): Promise<void>
   /**
    * Asks the CLI whether the login is signed in to each of these servers that it connects to itself, by their names:
    * `null` when it cannot tell, like without the network. The CLI looks at its own sign-in; Vecdo never sees it.
