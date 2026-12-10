@@ -4,11 +4,12 @@ import {
   type Attachment,
   type ChatEvent,
   type DeciderMerge,
+  findStatus,
   forUser,
   goesOnAt,
   type Job,
-  type LeftToYou,
   type News,
+  OLD_LEFT,
   type SharedFolder,
   type TextChip,
   type ToolKind,
@@ -16,6 +17,7 @@ import {
 } from '@vecdo/protocol'
 import type { Member } from '../shell/lead.ts'
 import type { FamilyLine } from './family.ts'
+import { agentLeft, type CardLeft, type CardSource } from './left.ts'
 
 // What the chat of a task shows, from its stored events. No React here, so that tests can check it.
 
@@ -73,7 +75,11 @@ export type Block =
       news?: News[]
     }
   /** What the agent said. It grows while the agent writes. */
-  | { type: 'text'; key: string; text: string }
+  /**
+   * What the agent said. It grows while the agent writes. `decideApart`: its status leaves what the user decides to the
+   * card of what is left to them, which shows it under the answer.
+   */
+  | { type: 'text'; key: string; text: string; decideApart?: boolean }
   /** Message / Activity: what the agent did between two things it said, with the checks and the review. */
   | { type: 'activity'; key: string; tools: ToolStep[]; checks: CheckStep[]; review: ReviewStep | null }
   /** A question or a permission that is answered, with the answer of the user or of the Decider. */
@@ -102,18 +108,22 @@ export type Block =
   | { type: 'split'; key: string; members: Member[] }
   /**
    * What only the user can decide or do, shown open with everything they need, never folded: `left`, what the Decider
-   * leaves to them, or `null` for a note that asks them to act, whose `text` says it. `open` while nothing came from the
-   * user after it, and its question waits. `id`: the same in every app, for the answers given in it. `answered`: what
-   * the user answered to its question, `null` before or without one.
+   * leaves to them or what the agent left to them in its status (`source`), or `null` for a note that asks them to act,
+   * whose `text` says it. `open` while nothing came from the user after it, and its question waits. `id`: the same in
+   * every app, for the answers given in it. `answered`: what the user answered to its question, `null` before or without
+   * one. `superseded`: the agent's points, which the Decider took on after them. `byDecider`: the Decider answered them.
    */
   | {
       type: 'left'
       key: string
       id: string
-      left: LeftToYou | null
+      left: CardLeft | null
       text: string
       open: boolean
       answered: string | null
+      source: CardSource
+      superseded?: boolean
+      byDecider?: boolean
     }
   /** Message / Note: a quiet line from Vecdo. */
   | {
@@ -165,6 +175,8 @@ export function transcript(events: ChatEvent[]): Block[] {
   }
   /** Messages of the running turn that its agent has not taken in yet. */
   let waiting: Added[] = []
+  /** What the agent of the running turn said last, whose status ends its answer. */
+  let said: Extract<Block, { type: 'text' }> | null = null
   const ended = () => {
     for (const added of waiting) added.state = 'unread'
     waiting = []
@@ -176,6 +188,7 @@ export function transcript(events: ChatEvent[]): Block[] {
     switch (event.type) {
       case 'turn.started':
         reviews = []
+        said = null
         blocks.push({
           ...{ type: 'user', key, text: event.text, about: event.about ?? null, at },
           ...(event.byDecider ? { byDecider: true } : {}),
@@ -203,12 +216,26 @@ export function transcript(events: ChatEvent[]): Block[] {
           reviews.length === 0 ? null : reviews.at(-1) ? (reviews.includes(false) ? 'fixed' : null) : 'open'
         const ms = work.worked?.ms
         if (ms !== undefined) blocks.push({ type: 'worked', key, ms, ...(review ? { review } : {}) })
+        // What the agent left to the user in its status: a card of its own under the answer, mostly optional.
+        const decide = said ? findStatus(said.text)?.status?.find(({ kind }) => kind === 'decide') : undefined
+        if (said && decide) {
+          said.decideApart = true
+          blocks.push({
+            ...{ type: 'left', key: `${key}:agent`, id: `${chatId}:${seq}:agent`, left: agentLeft(decide), text: '' },
+            ...{ open: true, answered: null, source: 'agent' },
+          })
+        }
         break
       }
       case 'text.delta': {
         const block = last()
-        if (block?.type === 'text') block.text += event.text
-        else if (event.text.trim()) blocks.push({ type: 'text', key, text: event.text })
+        if (block?.type === 'text') {
+          block.text += event.text
+          said = block
+        } else if (event.text.trim()) {
+          said = { type: 'text', key, text: event.text }
+          blocks.push(said)
+        }
         break
       }
       case 'tool.started':
@@ -257,7 +284,10 @@ export function transcript(events: ChatEvent[]): Block[] {
       case 'notice':
         if (forUser(event)) {
           const id = `${chatId}:${seq}`
-          blocks.push({ type: 'left', key, id, left: event.left ?? null, text: event.text, open: true, answered: null })
+          blocks.push({
+            ...{ type: 'left', key, id, left: event.left ?? null, text: event.text },
+            ...{ open: true, answered: null, source: 'decider' },
+          })
         } else note(key, { kind: 'notice', text: event.text })
         break
       case 'artifact':
@@ -292,17 +322,29 @@ export function transcript(events: ChatEvent[]): Block[] {
         break
     }
   }
-  // What was left to the user is theirs no more once they wrote after it, or answered its question.
-  let wrote = false
-  for (const block of blocks.toReversed()) {
-    if (block.type === 'user') wrote = true
+  // What was left to the user is theirs no more once they wrote after it, or answered its question. The agent's points
+  // give way to what the Decider leaves to the user after them, which it took from them.
+  for (const [n, block] of blocks.entries()) {
     if (block.type !== 'left') continue
+    const after = blocks.slice(n + 1)
+    const reply = after.find((other) => other.type === 'user')
     const decisionId = block.left?.decisionId
     const answer = decisionId
       ? blocks.find((other) => other.type === 'answer' && other.decisionId === decisionId)
       : null
     block.answered = answer?.type === 'answer' ? answer.answer : null
-    block.open = !wrote && block.answered === null
+    block.open = reply === undefined && block.answered === null
+    if (block.source !== 'agent') continue
+    const until = reply === undefined ? after : after.slice(0, after.indexOf(reply))
+    const decider = until.some(
+      (other) =>
+        other.type === 'left' &&
+        other.source === 'decider' &&
+        !other.left?.decisionId &&
+        (other.left !== null || other.text.startsWith(OLD_LEFT)),
+    )
+    if (decider) block.superseded = true
+    if (reply?.type === 'user' && reply.byDecider) block.byDecider = true
   }
   return blocks
 }

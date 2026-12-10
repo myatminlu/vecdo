@@ -1,14 +1,21 @@
 import type { LeftToYou } from '@vecdo/protocol'
 import { expect, test } from 'vitest'
 import {
+  AGENT_NEXT,
+  agentLeft,
   answeredCount,
   answersMessage,
   choicesOf,
   dotsOf,
   footOf,
+  linkLabel,
   MOST_DOTS,
   nextOpen,
   quietWords,
+  SKIPPED,
+  skippedCount,
+  urlIn,
+  withoutUrl,
 } from '../src/renderer/task/left.ts'
 
 // What the card of what is left to the user does: one thing at a time, answered in it, and the answers go together.
@@ -88,4 +95,56 @@ test('a dot for each thing up to 12, past that the 12 around the one shown', () 
     expect(end - start).toBe(MOST_DOTS)
     expect(at >= start && at < end).toBe(true)
   }
+})
+
+test("the agent's points become things of the card, with a button for a link and a sign-in Vecdo can start", () => {
+  const section = {
+    kind: 'decide' as const,
+    title: 'ဆုံးဖြတ်ပေးရန်',
+    items: [
+      'PR #1 ကို ကြည့်ပြီး merge လုပ်ဖို့ ဆုံးဖြတ်ပေးပါ: https://github.com/someone/shop/pull/1',
+      'Figma ကို Vecdo ကနေ sign in လုပ်ပေးပါ',
+      'Unit price ပေါင်းနည်းကို client ဆီ မေးပေးပါ',
+    ],
+    points: [
+      null,
+      { options: [], recommended: null, signIn: 'Figma' },
+      { options: ['Unit price × qty', 'Total ပဲ'], recommended: 'Unit price × qty', signIn: null },
+    ],
+  }
+  const left = agentLeft(section)
+  expect(left).toMatchObject({ next: AGENT_NEXT, decisionId: null })
+  expect(left.items.map(({ what, url, signIn }) => [what, url, signIn])).toEqual([
+    ['PR #1 ကို ကြည့်ပြီး merge လုပ်ဖို့ ဆုံးဖြတ်ပေးပါ', 'https://github.com/someone/shop/pull/1', null],
+    ['Figma ကို Vecdo ကနေ sign in လုပ်ပေးပါ', null, 'Figma'],
+    ['Unit price ပေါင်းနည်းကို client ဆီ မေးပေးပါ', null, null],
+  ])
+  // The agent's recommended option is the one marked, and the answers name the point in the agent's own words.
+  expect(left.items[2]?.options).toEqual([
+    { label: 'Unit price × qty', means: '', leaning: true },
+    { label: 'Total ပဲ', means: '' },
+  ])
+  expect(answersMessage(left, ['merge လုပ်ပါ', SKIPPED, 'Unit price × qty'])).toBe(
+    [
+      'PR #1 ကို ကြည့်ပြီး merge လုပ်ဖို့ ဆုံးဖြတ်ပေးပါ: https://github.com/someone/shop/pull/1 — merge လုပ်ပါ',
+      'Unit price ပေါင်းနည်းကို client ဆီ မေးပေးပါ — Unit price × qty',
+    ].join('\n'),
+  )
+  expect(linkLabel('https://github.com/someone/shop/pull/1')).toBe('Open PR #1')
+  expect(linkLabel('https://github.com/someone/shop/issues/7')).toBe('Open issue #7')
+  expect(linkLabel('https://example.com/report')).toBe('Open link')
+  expect(urlIn('See https://example.com/a), then decide.')).toBe('https://example.com/a')
+  expect(withoutUrl('Deploy it?', null)).toBe('Deploy it?')
+})
+
+test('a skipped point counts as dealt with, is not sent, and the quiet line says so', () => {
+  expect(nextOpen([SKIPPED, null, 'b'], 3, 0)).toBe(1)
+  expect(nextOpen([SKIPPED, 'a', 'b'], 3, 0)).toBeNull()
+  expect([answeredCount([SKIPPED, 'a', null], 3), skippedCount([SKIPPED, 'a', null], 3)]).toEqual([1, 1])
+  expect(quietWords(3, 2, null, { skipped: 1 })).toBe('2 of 3 answered, 1 skipped')
+  expect(quietWords(3, 0, null, { skipped: 3 })).toBe('All 3 skipped')
+  expect(quietWords(3, 0, null, { byDecider: true })).toBe('The Decider answered')
+  expect(footOf(agentLeft({ kind: 'decide', title: 'x', items: ['a', 'b'] }))).toBe(
+    `${AGENT_NEXT} Your answers go together, once all 2 are answered or skipped.`,
+  )
 })

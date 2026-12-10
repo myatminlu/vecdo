@@ -22,7 +22,14 @@
   border-color: var(--line-waiting);
 }
 
-.open:focus-visible {
+/* What the agent left to the user in its status, mostly optional: the card of the app as it is, calm, never asking. */
+.optional {
+  composes: card;
+  --tone: var(--text-soft);
+}
+
+.open:focus-visible,
+.optional:focus-visible {
   outline: 2px solid var(--line-focus);
   outline-offset: 2px;
 }
@@ -138,6 +145,14 @@
   box-shadow: none;
 }
 
+/* Skipped: a short dash, neither a ring nor filled. */
+.dot[data-skipped] .dotMark {
+  height: 2px;
+  border-radius: 1px;
+  background: var(--text-quiet);
+  box-shadow: none;
+}
+
 .dot[data-at] .dotMark {
   width: 16px;
   box-shadow: inset 0 0 0 1.5px var(--tone);
@@ -146,6 +161,10 @@
 .dot[data-at][data-answered] .dotMark {
   background: var(--tone);
   box-shadow: none;
+}
+
+.dot[data-at][data-skipped] .dotMark {
+  background: var(--tone);
 }
 
 /* Its title, and whether it has an answer, under the dot that is pointed at or has the focus. */
@@ -290,6 +309,76 @@
 .reason > :first-child {
   flex: none;
   transform: translateY(2px);
+}
+
+/* What Vecdo does for a point right there: opens its link, or signs in to a server. Grey, like the other buttons. */
+.actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+.action {
+  composes: meta main from "../type.module.css";
+  padding: 3px 10px;
+  border: none;
+  border-radius: 8px;
+  background: var(--bg-control);
+  font-weight: 500;
+  cursor: pointer;
+}
+
+.action:focus-visible {
+  outline: 2px solid var(--line-focus);
+  outline-offset: 2px;
+}
+
+.action:disabled {
+  opacity: 0.6;
+  cursor: default;
+}
+
+.action:hover:enabled {
+  background: var(--line-card);
+}
+
+.actionProblem {
+  composes: meta from "../type.module.css";
+  color: var(--status-danger);
+}
+
+/* The user's own words, and Skip beside them for a point of the agent. */
+.ownRow {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.ownRow > form {
+  flex: 1;
+  min-width: 0;
+}
+
+.skip {
+  composes: meta soft from "../type.module.css";
+  flex: none;
+  padding: 4px 10px;
+  border: none;
+  border-radius: 8px;
+  background: transparent;
+  font-weight: 500;
+  cursor: pointer;
+}
+
+.skip:focus-visible {
+  outline: 2px solid var(--line-focus);
+  outline-offset: 2px;
+}
+
+.skip:hover:enabled {
+  background: var(--bg-control);
+  color: var(--text-main);
 }
 
 /* The user's own words, like in a question of an agent. */

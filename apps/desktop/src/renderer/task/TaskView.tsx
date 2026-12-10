@@ -377,6 +377,17 @@ export function TaskView({
     await client.request('decision.answer', { id: decisionId, answer })
   })
 
+  /**
+   * Signs the login of the task in to an MCP server, by the name an agent gave it in its status, like Settings › MCP and
+   * skills does: the sign-in page opens in the browser, and this answers when the user is done.
+   */
+  const signIn = useSteady(async (name: string) => {
+    const server = data.servers.find((one) => one.name.toLowerCase() === name.toLowerCase())
+    if (!server) throw new Error(`${name} is not among the MCP servers of Settings › MCP and skills.`)
+    const accountId = chat.lastTurn?.accountId ?? next?.account.id
+    await client.request('mcp.login', { id: server.id, ...(accountId ? { accountId } : {}) })
+  })
+
   /** Runs a command of an answer in the terminal of the task, which the panel shows. The user's own shell. */
   const runInTerminal = useSteady((command: string) => {
     const workspaceId = task.workspace.id
@@ -570,6 +581,7 @@ export function TaskView({
                   onQuestion={(order) => setShown(order)}
                   onAnswers={answerLeft}
                   onAnswerQuestion={answerQuestion}
+                  onSignIn={signIn}
                 />
                 {readProblem && <p className={styles.problem}>{readProblem}</p>}
               </div>

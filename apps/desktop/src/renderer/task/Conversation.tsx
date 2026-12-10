@@ -90,6 +90,7 @@ export function Conversation({
   onQuestion,
   onAnswers,
   onAnswerQuestion,
+  onSignIn,
 }: {
   blocks: Block[]
   nameOf: NameOf
@@ -138,6 +139,8 @@ export function Conversation({
   onAnswers?: ((words: string, id: string) => Promise<void>) | undefined
   /** Answers a question that waits, from the card of what the Decider left to the user. */
   onAnswerQuestion?: ((decisionId: string, answer: string) => Promise<void>) | undefined
+  /** Signs the login of the task in to an MCP server, by its name, for a point that asks only that. */
+  onSignIn?: ((server: string) => Promise<void>) | undefined
 }) {
   const [opened, setOpened] = useState<Set<string>>(new Set())
   const toggle = (key: string) => {
@@ -193,7 +196,16 @@ export function Conversation({
               )
             }
             case 'text':
-              return <Markdown key={block.key} text={block.text} onRun={onRun} onReply={onReply} links={links} />
+              return (
+                <Markdown
+                  key={block.key}
+                  text={block.text}
+                  onRun={onRun}
+                  onReply={onReply}
+                  links={links}
+                  decideApart={block.decideApart}
+                />
+              )
             case 'activity': {
               const line = activityLine(block, (id: string) => nameOf(id).name)
               const failed = block.tools.some((tool) => tool.ok === false) || block.checks.some((c) => c.ok === false)
@@ -267,6 +279,8 @@ export function Conversation({
             case 'split':
               return <SplitCard key={block.key} members={block.members} onOpen={onOpenTask} />
             case 'left':
+              // The agent's points give way to what the Decider leaves to the user, which it took from them.
+              if (block.superseded) return null
               return (
                 <LeftCard
                   key={block.key}
@@ -275,8 +289,11 @@ export function Conversation({
                   text={block.text}
                   open={block.open}
                   answered={block.answered}
+                  source={block.source}
+                  byDecider={block.byDecider ?? false}
                   onAnswers={onAnswers}
                   onAnswerQuestion={onAnswerQuestion}
+                  onSignIn={onSignIn}
                 />
               )
             case 'worked':

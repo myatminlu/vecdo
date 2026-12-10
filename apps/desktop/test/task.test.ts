@@ -593,3 +593,55 @@ test('what is left to the user shows open with all of it, and quiet once they wr
     [false, 'Vitest', `${chatId}:3`],
   ])
 })
+
+test("the agent's own decisions show as a card under its answer, and give way to the Decider's", () => {
+  const status = {
+    done: ['Login page'],
+    decide: { title: 'ဆုံးဖြတ်ပေးရန်', items: ['PR #1 ကို merge လုပ်မလား: https://github.com/someone/shop/pull/1'] },
+  }
+  const answer = `Done.\n\n\`\`\`vecdo-status\n${JSON.stringify(status)}\n\`\`\``
+  const turn = (...more: TurnEvent[]): TurnEvent[] => [
+    { type: 'turn.started', accountId: work, model: 'm1', text: 'Build it' },
+    { type: 'text.delta', text: answer },
+    { type: 'turn.finished' },
+    ...more,
+  ]
+  const cards = (blocks: Block[]) => blocks.flatMap((block) => (block.type === 'left' ? [block] : []))
+  const alone = transcript(events(...turn()))
+  // The answer keeps its report without the points, which the card shows, open and optional.
+  expect(alone.find((block) => block.type === 'text')).toMatchObject({ decideApart: true })
+  expect(
+    cards(alone).map(({ source, open, superseded, left }) => [source, open, superseded, left?.items[0]?.url]),
+  ).toEqual([['agent', true, undefined, 'https://github.com/someone/shop/pull/1']])
+  // A turn that ends without points in its status has no card.
+  const plain = transcript(
+    events(
+      { type: 'turn.started', accountId: work, model: 'm1', text: 'Build it' },
+      { type: 'text.delta', text: 'Done.' },
+      { type: 'turn.finished' },
+    ),
+  )
+  expect(cards(plain)).toEqual([])
+
+  // What the Decider leaves to the user after it takes the place of the agent's card: one card, not two.
+  const left: LeftToYou = {
+    items: [
+      {
+        ...{ what: 'PR #1', why: 'merging is yours.', leaning: 'yes', reason: '', sure: 80, options: [] },
+        point: 'PR #1 ကို merge လုပ်မလား: https://github.com/someone/shop/pull/1',
+      },
+    ],
+    next: 'The task waits for your answers, and the agent goes on with them.',
+    decisionId: null,
+  }
+  const decided = transcript(events(...turn({ type: 'notice', text: leftText(left), left })))
+  expect(cards(decided).map(({ source, superseded }) => [source, superseded])).toEqual([
+    ['agent', true],
+    ['decider', undefined],
+  ])
+  // When the Decider answered the points and went on, the card says so, quietly.
+  const went = transcript(
+    events(...turn({ type: 'turn.started', accountId: work, model: 'm1', text: 'PR #1 — yes', byDecider: true })),
+  )
+  expect(cards(went).map(({ open, byDecider }) => [open, byDecider])).toEqual([[false, true]])
+})
