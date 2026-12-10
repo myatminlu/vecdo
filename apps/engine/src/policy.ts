@@ -246,7 +246,7 @@ function reachesOtherComputers(command: string, cwd: string, depth = 0, dialect:
 function reachesIn(command: string, cwd: string, depth: number, dialect: Dialect): boolean {
   if (depth > MAX_DEPTH) return true
   const calls = callsOf(command, dialect)
-  const placed = placedIn(calls, { workspace: [cwd], folder: cwd, computer: false, dialect })
+  const placed = placedIn(calls, { workspace: [cwd], folder: cwd, computer: false, dialect, line: command })
   return withCalls(placed, (each) => calls.some((call, index) => each(call, () => reaches(call, index))))
 
   function reaches(call: Call, index: number): boolean {
@@ -285,9 +285,13 @@ function reachesIn(command: string, cwd: string, depth: number, dialect: Dialect
     }
     // A program whose name is in a variable or made by a command, like $S or $(echo ssh).
     if (/[$`]/.test(path)) return true
-    if (program === 'eval') return inner(rest.join(' '))
+    if (program === 'eval') return !printsSetup(rest.join(' ').trim(), command) && inner(rest.join(' '))
     // A file that the shell itself runs, and osascript, which no turn that only looks needs.
-    if (program === 'source' || (program === '.' && dialect === 'sh')) return inner(read(rest[0], cwd) ?? 'unread')
+    if (program === 'source' || (program === '.' && dialect === 'sh')) {
+      const place = placed[index]?.at
+      if (rest[0] === undefined || (place && setsUpShell(rest[0], place))) return false
+      return inner(read(rest[0], place?.folder ?? cwd) ?? 'unread')
+    }
     if (program === 'osascript') return true
     // What comes through a pipe cannot be read here, like '…' | Invoke-Expression or … | powershell -Command -.
     if (program === 'invoke-expression' || program === 'iex') {
@@ -465,7 +469,15 @@ function placedIn(calls: Call[], start: Place): Placed[] {
  * While a line is judged: its calls and those of the lines that it runs, which may write a script that it runs, like
  * echo '…' > x.sh before sh x.sh, as the re-review of ead0d89 found; and the calls that are being judged, which run it.
  */
-let judging: { calls: Placed[]; running: Call[]; deadline: number } | null = null
+let judging: {
+  calls: Placed[]
+  running: Call[]
+  deadline: number
+  /** The lines of the calls, each once. */
+  lines: Set<string>
+  /** One of them sets HOME, see `setsHome`. */
+  home: boolean
+} | null = null
 
 /**
  * Judges the calls of a line knowing all of them, for what they write: every call counts, also one after the script
@@ -473,9 +485,21 @@ let judging: { calls: Placed[]; running: Call[]; deadline: number } | null = nul
  */
 function withCalls<T>(placed: Placed[], judge: (each: <U>(call: Call, run: () => U) => U) => T): T {
   const outermost = judging === null
-  const context = judging ?? { calls: [], running: [], deadline: Date.now() + BUDGET_MS }
+  const context = judging ?? {
+    calls: [],
+    running: [],
+    deadline: Date.now() + BUDGET_MS,
+    lines: new Set<string>(),
+    home: false,
+  }
   judging = context
   context.calls.push(...placed)
+  for (const { at } of placed) {
+    const line = at.line ?? ''
+    if (context.lines.has(line)) continue
+    context.lines.add(line)
+    context.home ||= SETS_HOME.test(line)
+  }
   try {
     return judge((call, run) => {
       inTime()
@@ -774,18 +798,12 @@ function concernsOfCall(call: Call, at: Place, depth: number, dialect: Dialect):
   }
   // source and . run a file in the shell itself, like source <(curl …).
   if (program === 'source' || (program === '.' && dialect === 'sh')) {
-    return args[0] === undefined ? [] : script(scriptFile(args[0], at), 'sh', true)
+    if (args[0] === undefined || setsUpShell(args[0], at)) return []
+    return script(scriptFile(args[0], at), 'sh', true)
   }
   if (program === 'eval') {
-    // What tools print to set up a shell, like eval "$(pyenv init -)", only sets variables and functions. In double
-    // quotes, $(…) keeps its text; without, it is $() and its text is in the line.
     const text = args.join(' ').trim()
-    const printed =
-      text === '$()'
-        ? [...(at.line ?? '').matchAll(/\beval\s+\$\(([^()]*)\)/g)].map((match) => match[1]?.trim() ?? '')
-        : [/^\$\(([^()]*)\)$/.exec(text)?.[1]?.trim() ?? '']
-    if (printed.length > 0 && printed.every((setup) => SETS_UP_SHELL.test(setup))) return []
-    return script(text, 'sh')
+    return printsSetup(text, at.line ?? '') ? [] : script(text, 'sh')
   }
   // What osascript runs in a shell, like do shell script "…", besides what it does itself, as the re-review of cc88d93
   // asked.
@@ -1637,7 +1655,105 @@ function xargsOf(call: Call, path: string): { replaces: boolean; fromFile: boole
  * Their words only, never a ; or a $.
  */
 const SETS_UP_SHELL =
-  /^([\w./-]*\/)?(ssh-agent(\s+-[sc])?|brew\s+shellenv|(pyenv|rbenv|nodenv|jenv|goenv|plenv|phpenv)\s+(init|virtualenv-init)(\s+-{1,2}[\w-]*)*|fnm\s+env(\s+--[\w-]+(=[\w.-]+)?)*|direnv\s+(hook|export)\s+\w+|(mise|rtx)\s+(activate|env|hook-env)(\s+[\w.=-]+)*|conda\s+shell\.\w+\s+hook|opam\s+env(\s+--[\w-]+(=[\w.-]+)?)*|(zoxide|starship)\s+init\s+\w+|dircolors(\s+-[bc])?|luarocks\s+path)$/
+  /^([\w./-]*\/)?(ssh-agent(\s+-[sc])?|brew\s+shellenv(\s+\w+)?|(pyenv|rbenv|nodenv|jenv|goenv|plenv|phpenv|scalaenv|swiftenv|tfenv)\s+(init|virtualenv-init)(\s+(-{1,2}[\w-]*|zsh|bash|sh|fish|ksh))*|fnm\s+env(\s+[\w=.-]+)*|direnv\s+(hook|export)\s+\w+|(mise|rtx)\s+(activate|env|hook-env)(\s+[\w.=-]+)*|conda\s+shell\.\w+\s+hook|(micromamba|mamba)\s+shell\s+hook(\s+[\w=.-]+)*|opam\s+env(\s+--[\w-]+(=[\w.-]+)?)*|(zoxide|starship|atuin|mcfly|navi|broot)\s+init(\s+[\w.=-]+)*|thefuck\s+--alias(\s+\w+)?|fzf\s+--(zsh|bash|fish)|path_helper(\s+-[sc])?|dircolors(\s+-[bc])?|luarocks\s+path|(kubectl|helm|gh|docker|npm|pnpm|rustup|poetry|pip|pip3|deno|bun|kind|minikube|op|glab|uv|uvx|ruff)\s+completion(\s+-{0,2}[\w-]+)*)$/
+
+/**
+ * The files that set up a shell, which source runs, by their place after ~ and the variables of `SETUP_VARIABLES`:
+ * the usual files of the home folder and /etc, those of nvm, cargo, sdkman, rvm, asdf, conda, nix, the Google Cloud SDK
+ * and oh-my-zsh, and the bin/activate of a Python environment.
+ */
+const SETUP_FILES = [
+  /^~\/\.(zshrc|zshenv|zprofile|zlogin|bashrc|bash_profile|bash_login|bash_aliases|profile|kshrc|fzf\.(bash|zsh)|iterm2_shell_integration\.(zsh|bash))$/,
+  /^\/etc\/(profile|bashrc|bash\.bashrc|zshrc|zprofile|zshenv|zlogin|profile\.d\/[\w.-]+\.sh)$/,
+  /^(~\/\.nvm|\$NVM_DIR|\$\(brew --prefix nvm\)|\/(opt\/homebrew|usr\/local)\/opt\/nvm)\/(nvm\.sh|bash_completion|etc\/bash_completion\.d\/nvm)$/,
+  /^(~\/\.cargo|\$CARGO_HOME)\/env$/,
+  /^~\/\.(ghcup|deno|elan|wasmtime|local\/bin)\/env$/,
+  /^(~\/\.sdkman|\$SDKMAN_DIR)\/bin\/sdkman-init\.sh$/,
+  /^(~\/\.rvm|\/usr\/local\/rvm)\/scripts\/rvm$/,
+  /^(~\/\.asdf|\$ASDF_DIR|\$\(brew --prefix asdf\)\/libexec|\/(opt\/homebrew|usr\/local)\/opt\/asdf\/libexec)\/asdf\.sh$/,
+  /^(~|\/opt|\/opt\/homebrew|\/opt\/homebrew\/Caskroom\/miniconda)\/(miniconda3|anaconda3|miniforge3|mambaforge|conda|base)\/(etc\/profile\.d\/(conda|mamba)\.sh|bin\/activate)$/,
+  /^(\$CONDA_PREFIX|\$\(conda info --base\))\/etc\/profile\.d\/(conda|mamba)\.sh$/,
+  /^(~\/\.nix-profile|\/nix\/var\/nix\/profiles\/default)\/etc\/profile\.d\/nix(-daemon)?\.sh$/,
+  /^(~|\$\(brew --prefix\)\/share|\/opt\/homebrew\/share|\/usr\/local\/share)\/google-cloud-sdk\/(path|completion)\.(zsh|bash)\.inc$/,
+  /^(~\/\.oh-my-zsh|\$ZSH)\/oh-my-zsh\.sh$/,
+  /^\/opt\/ros\/\w+\/setup\.(bash|zsh|sh)$/,
+  /^(\$VIRTUAL_ENV|\$\(poetry env info --path\)|\$\(pipenv --venv\)|~\/\.(virtualenvs|pyenv\/versions|local\/share\/virtualenvs)\/[\w.-]+)\/bin\/activate$/,
+  /^activate$/,
+]
+
+/** The variables of the places of `SETUP_FILES`: one that the line sets counts by its value, see `setsUpShell`. */
+const SETUP_VARIABLES = ['NVM_DIR', 'CARGO_HOME', 'SDKMAN_DIR', 'ASDF_DIR', 'CONDA_PREFIX', 'ZSH', 'VIRTUAL_ENV']
+
+/** A line that sets HOME, like HOME=/tmp/x, export HOME=… or $env:HOME = …, after which ~ is another folder. */
+const SETS_HOME = /(?:^|[^\w$])HOME\s*\+?=/
+
+/**
+ * Whether the line of a call, or one that is judged with it, like the line that runs its script, sets HOME: then ~ and
+ * $HOME are not the home folder that Vecdo reads, so their scripts are not known, as setting HOME before source ~/.zshrc
+ * showed.
+ */
+function setsHome(at: Place): boolean {
+  return judging?.home ?? SETS_HOME.test(at.line ?? '')
+}
+
+/** The values that a line gives a variable, like NVM_DIR="$HOME/.nvm" or export ZSH=…, in their order. */
+function valuesOf(name: string, line: string): string[] {
+  const assignment = new RegExp(
+    `(?:^|[\\s;&|(])(?:(?:export|declare|typeset|local|readonly)(?:\\s+-\\w+)*\\s+)?${name}=("([^"]*)"|'([^']*)'|([^\\s;&|]*))`,
+    'g',
+  )
+  return [...line.matchAll(assignment)].map((match) => match[2] ?? match[3] ?? match[4] ?? '')
+}
+
+/**
+ * Whether source runs a file that sets up a shell, like ~/.zshrc, "$NVM_DIR/nvm.sh", ~/.cargo/env or the bin/activate of
+ * a Python environment: these set variables and functions, like the terminal of the user does with them, so they are
+ * not read like a script of the task, whose rm -rf of a cache asked before, as the owner asked after the re-review of
+ * ead0d89. Not one that the line writes, or one with a variable that the line sets, like NVM_DIR=/tmp/x before it. A
+ * bin/activate in the task is read like any script, unless it is not there yet, as the line makes the environment, like
+ * python -m venv .venv.
+ */
+function setsUpShell(file: string, at: Place): boolean {
+  const line = at.line ?? ''
+  if (setsHome(at)) return false
+  // $(…) that the reader gave without its text, like $(brew --prefix nvm) without quotes, by its text in the line.
+  const printed = file.startsWith('$()')
+    ? /\$\((brew --prefix(?: \w+)?|conda info --base|poetry env info --path|pipenv --venv)\)/.exec(line)?.[0]
+    : undefined
+  let word = (printed ? `${printed}${file.slice(3)}` : file).replace(/^\$\{(\w+)\}/, '$$$1')
+  const variable = /^\$(\w+)(?=\/)/.exec(word)?.[1]
+  if (variable && SETUP_VARIABLES.includes(variable)) {
+    // A variable that the line sets counts by its value, like NVM_DIR="$HOME/.nvm" before . "$NVM_DIR/nvm.sh"; one that
+    // a line around it sets, like NVM_DIR=/tmp/x before sh -c '. "$NVM_DIR/nvm.sh"', is not known.
+    const value = valuesOf(variable, line).at(-1)
+    if (value !== undefined) word = `${value.replace(/^\$\{(\w+)\}/, '$$$1')}${word.slice(variable.length + 1)}`
+    else if ([...(judging?.lines ?? [])].some((other) => other !== line && valuesOf(variable, other).length > 0))
+      return false
+  }
+  word = word.replace(/^(\$HOME|\$\{HOME\})(?=\/|$)/, '~')
+  const home = homedir()
+  if (word === home || word.startsWith(`${home}/`)) word = `~${word.slice(home.length)}`
+  if (SETUP_FILES.some((pattern) => pattern.test(word))) {
+    const path = /[$`]/.test(word) ? null : placeOf(word, at)
+    return path === null || writtenText(path) === undefined
+  }
+  // The environment of a Python project that the line makes, like python3 -m venv .venv && source .venv/bin/activate.
+  if (!/(^|\/)bin\/activate(\.(fish|csh))?$/.test(word) || /[$`]/.test(word)) return false
+  const path = placeOf(word, at)
+  return !existsSync(path) && writtenText(path) === undefined
+}
+
+/**
+ * Whether eval runs what a tool prints to set up a shell, like eval "$(pyenv init -)", which only sets variables and
+ * functions. In double quotes, $(…) keeps its text; without, it is $() and its text is in the line.
+ */
+function printsSetup(text: string, line: string): boolean {
+  const printed =
+    text === '$()'
+      ? [...line.matchAll(/\beval\s+\$\(([^()]*)\)/g)].map((match) => match[1]?.trim() ?? '')
+      : [/^\$\(([^()]*)\)$/.exec(text)?.[1]?.trim() ?? '']
+  return printed.length > 0 && printed.every((setup) => SETS_UP_SHELL.test(setup))
+}
 
 /** The question about a script that Vecdo cannot read before it runs, like curl … | sh or bash <(curl …). */
 const UNREADABLE = 'Run a script that Vecdo cannot read first?'
@@ -1693,7 +1809,8 @@ function shellRuns(args: string[]): { line: string } | { file: string } | 'input
  * in a way that Vecdo does not see, as the re-review of ead0d89 asked.
  */
 function scriptFile(file: string, at: Place): string | null {
-  if (/[$`]/.test(file.replace(/^(\$HOME|\$\{HOME\})(?=[\\/]|$)/, ''))) return null
+  const home = /^(~|\$HOME|\$\{HOME\})(?=[\\/]|$)/
+  if (/[$`]/.test(file.replace(home, '')) || (home.test(file) && setsHome(at))) return null
   if (file === '/dev/null') return ''
   const path = placeOf(file, at)
   if (/^\/dev\/(stdin|fd\/0)$|^\/proc\/self\/fd\/0$/.test(path)) return null
@@ -1724,6 +1841,7 @@ function diskText(path: string): string | null {
  */
 function ownScript(path: string, at: Place): string | null | undefined {
   if (at.dialect !== 'sh' || !path.includes('/') || /[$`]/.test(path)) return undefined
+  if (/^~(\/|$)/.test(path) && setsHome(at)) return null
   const whole = placeOf(path, at)
   const named = /\.(ba|z|k|da)?sh$/.test(path)
   // Of the task or a temporary folder, not /usr/bin/… of the system.
