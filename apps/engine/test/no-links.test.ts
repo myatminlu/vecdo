@@ -508,24 +508,36 @@ onMac(
   async () => {
     // As the review of 2026-12-11 did: so many files that removing them takes a while, and in the middle their folder is
     // moved away and a link to a folder of the user with the same names put in its place, by a process that outlived its
-    // turn. The removal goes on in the folder it opened, and the link is removed as a link.
+    // turn. The removal goes on in the folder it opened, and the link is removed as a link. Not the review's 20,000: as
+    // many again in the folder of the user made the slow Mac of the CI run out of time. The swap comes as soon as the
+    // removal has begun, so that a removal by the paths, file after file, would remove thousands of the user's files.
     const base = realpathSync(temporaryFolder())
     const workspace = join(base, 'vecdo', 'workspaces', 'shop', 't-1')
+    const sub = join(workspace, 'sub')
     const users = join(base, 'users-folder')
-    const count = 20_000
-    mkdirSync(join(workspace, 'sub'), { recursive: true })
+    const count = 5_000
+    mkdirSync(sub, { recursive: true })
     mkdirSync(users)
     for (let n = 0; n < count; n++) {
-      writeFileSync(join(workspace, 'sub', `doc-${n}.txt`), 'x')
+      writeFileSync(join(sub, `doc-${n}.txt`), 'x')
       writeFileSync(join(users, `doc-${n}.txt`), 'THE WORK OF A YEAR')
     }
+    // Names spread over the order in which a removal reads the folder: when one is gone, the removal has begun.
+    const markers = readdirSync(sub)
+      .filter((_, at) => at % 250 === 0)
+      .map((name) => join(sub, name))
     const helpers = new URL('../src/own-files.ts', import.meta.url).href
     const script = `import(${JSON.stringify(helpers)}).then(({ removeTree }) => removeTree(process.argv[1]))`
     const remover = spawn(process.execPath, ['-e', script, workspace], { stdio: 'ignore' })
     const exited = new Promise((resolve) => remover.on('exit', resolve))
-    while (readdirSync(join(workspace, 'sub')).length > count - 100) await new Promise((wait) => setTimeout(wait, 1))
-    renameSync(join(workspace, 'sub'), join(base, 'parked'))
-    symlinkSync(users, join(workspace, 'sub'))
+    const until = Date.now() + 30_000
+    while (markers.every((marker) => existsSync(marker)) && Date.now() < until) {
+      // Looks again at once, without waiting, so that the swap comes while thousands are still there.
+    }
+    renameSync(sub, join(base, 'parked'))
+    symlinkSync(users, sub)
+    // The swap came in the middle of the removal, else this test proves nothing.
+    expect(readdirSync(join(base, 'parked')).length).toBeGreaterThan(count / 2)
     const code = await exited
     expect(readdirSync(users)).toHaveLength(count)
     expect(code).toBe(0)
