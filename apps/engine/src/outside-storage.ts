@@ -334,6 +334,9 @@ async function findUnavailable(): Promise<void> {
   }
 }
 
+/** Caches smaller than this are not shown. */
+const MIN_CACHE = 1_000_000
+
 /** The caches that are on this computer, with their sizes, the biggest first. `size` measures a folder. */
 export async function measureCaches(size: (path: string) => Promise<number>): Promise<CacheStorage[]> {
   await findUnavailable()
@@ -344,8 +347,9 @@ export async function measureCaches(size: (path: string) => Promise<number>): Pr
       return { kind, bytes: sum(sizes, (bytes) => bytes), safe, there: there.length > 0 }
     }),
   )
+  // An empty folder of a cache still takes a block on Linux, and a cache this small is not worth a row.
   return measured
-    .filter(({ there, bytes }) => there && bytes > 0)
+    .filter(({ there, bytes }) => there && bytes >= MIN_CACHE)
     .map(({ kind, bytes, safe }) => ({ kind, bytes, safe }))
     .toSorted((a, b) => b.bytes - a.bytes)
 }

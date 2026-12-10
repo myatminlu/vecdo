@@ -186,9 +186,9 @@ test('the caches of tools are measured where they are, and cleaned the way that 
   const playwright = mac ? join(home, 'Library/Caches/ms-playwright') : join(home, '.cache/ms-playwright')
   const gradle = join(home, '.gradle/caches')
   for (const [folder, kilobytes] of [
-    [yarn, 400],
-    [playwright, 300],
-    [gradle, 200],
+    [yarn, 4_000],
+    [playwright, 3_000],
+    [gradle, 2_000],
   ] as const) {
     mkdirSync(join(folder, 'v1'), { recursive: true })
     writeFileSync(join(folder, 'v1', 'blob'), Buffer.alloc(kilobytes * 1024, 1))
@@ -202,7 +202,7 @@ test('the caches of tools are measured where they are, and cleaned the way that 
   // All that are safe: not the browsers of Playwright, which tests need to install again.
   const { freed, failed } = await cleanCaches(['yarn', 'gradle'], sizeOf)
   expect(failed).toEqual([])
-  expect(freed).toBeGreaterThanOrEqual(500 * 1024)
+  expect(freed).toBeGreaterThanOrEqual(5_000 * 1024)
   expect((await measureCaches(sizeOf)).map(({ kind }) => kind)).toEqual(['playwright'])
 })
 
