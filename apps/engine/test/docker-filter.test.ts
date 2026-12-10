@@ -3,7 +3,7 @@ import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSyn
 import { createServer, request } from 'node:http'
 import { connect } from 'node:net'
 import { join } from 'node:path'
-import { expect, onTestFinished, test } from 'vitest'
+import { test as anyTest, expect, onTestFinished } from 'vitest'
 import {
   DockerFilter,
   type DockerLook,
@@ -14,6 +14,9 @@ import {
 } from '../src/docker-filter.ts'
 import { keepDockerSockets, macGuard, openDocker } from '../src/guard.ts'
 import { temporaryFolder } from './helpers.ts'
+
+// The filter is for the data guard of macOS: its sockets, paths and links are those of macOS and Linux, not Windows.
+const test = anyTest.skipIf(process.platform === 'win32')
 
 /** A folder of a task, a worktree with the file of git that says where its commits are. */
 function taskFolder(): string {
@@ -331,33 +334,36 @@ test('the socket of a task sends on what may go, changed, and answers a refusal 
   expect(docker.got.at(-1)).toMatchObject({ method: 'POST', path: '/v1.47/exec/abc/start' })
 })
 
-test.runIf(process.platform === 'darwin')('in the guard a task reaches only its own socket of the filter', async () => {
-  const docker = await fakeDocker()
-  const folderOf = join(docker.dir, 'f')
-  const filter = new DockerFilter({ folder: folderOf, upstream: () => docker.socket })
-  onTestFinished(() => filter.closeAll())
-  const mine = taskFolder()
-  const other = taskFolder()
-  const own = filter.open({ workspaceId: 'mine-0000', projectId: 'p', folders: [mine] }, () => {})
-  const theirs = filter.open({ workspaceId: 'theirs-000', projectId: 'p', folders: [other] }, () => {})
-  await Promise.all([filter.ready('mine-0000'), filter.ready('theirs-000')])
-  keepDockerSockets(folderOf)
-  openDocker(mine, own)
-  openDocker(other, theirs)
-  const reach = (socket: string) => {
-    const script = `require('net').connect(process.argv[1]).on('connect',()=>{console.log('open');process.exit(0)}).on('error',(e)=>{console.log(e.code);process.exit(0)})`
-    const [file = '', ...args] = macGuard([process.execPath, '-e', script, socket], [mine])
-    return execFileSync(file, args, { encoding: 'utf8' }).trim()
-  }
-  expect(reach(own)).toBe('open')
-  expect(reach(theirs)).toMatch(/EPERM|EACCES/)
-  // And not Docker itself.
-  expect(reach(docker.socket)).toBe('open')
-})
+anyTest.runIf(process.platform === 'darwin')(
+  'in the guard a task reaches only its own socket of the filter',
+  async () => {
+    const docker = await fakeDocker()
+    const folderOf = join(docker.dir, 'f')
+    const filter = new DockerFilter({ folder: folderOf, upstream: () => docker.socket })
+    onTestFinished(() => filter.closeAll())
+    const mine = taskFolder()
+    const other = taskFolder()
+    const own = filter.open({ workspaceId: 'mine-0000', projectId: 'p', folders: [mine] }, () => {})
+    const theirs = filter.open({ workspaceId: 'theirs-000', projectId: 'p', folders: [other] }, () => {})
+    await Promise.all([filter.ready('mine-0000'), filter.ready('theirs-000')])
+    keepDockerSockets(folderOf)
+    openDocker(mine, own)
+    openDocker(other, theirs)
+    const reach = (socket: string) => {
+      const script = `require('net').connect(process.argv[1]).on('connect',()=>{console.log('open');process.exit(0)}).on('error',(e)=>{console.log(e.code);process.exit(0)})`
+      const [file = '', ...args] = macGuard([process.execPath, '-e', script, socket], [mine])
+      return execFileSync(file, args, { encoding: 'utf8' }).trim()
+    }
+    expect(reach(own)).toBe('open')
+    expect(reach(theirs)).toMatch(/EPERM|EACCES/)
+    // And not Docker itself.
+    expect(reach(docker.socket)).toBe('open')
+  },
+)
 
 const dockerHere = process.platform === 'darwin' && spawnSync('docker', ['info'], { timeout: 20_000 }).status === 0
 
-test.runIf(dockerHere)(
+anyTest.runIf(dockerHere)(
   'docker and its run work through the filter, and a folder outside the task does not',
   async () => {
     const dir = mkdtempSync('/tmp/vd-')
@@ -391,7 +397,7 @@ test.runIf(dockerHere)(
   },
 )
 
-test.runIf(dockerHere)(
+anyTest.runIf(dockerHere)(
   'docker compose works through the filter, and what it makes has the labels of the task',
   async () => {
     const dir = mkdtempSync('/tmp/vd-')
