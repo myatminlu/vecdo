@@ -231,11 +231,28 @@ test('what runs in a terminal: the last program in front, else a stopped job of 
   expect(runningIn(100, [{ ...waits, tpgid: 300 }, row(302, 100, 300, 300, 'S+', 'python3')])).toBe('python3')
   const pipe = [row(310, 100, 310, 310, 'S+', 'cat'), row(311, 100, 310, 310, 'S+', 'python3')]
   expect(runningIn(100, [{ ...waits, tpgid: 310 }, ...pipe])).toBe('python3')
+  // pnpm dev: what the shell started is told, not what that started in turn, like the esbuild of vite.
+  const dev = [
+    row(200, 100, 200, 200, 'S+', 'node'),
+    row(201, 200, 200, 200, 'S+', 'sh'),
+    row(202, 201, 200, 200, 'S+', 'node'),
+    row(203, 202, 200, 200, 'S+', 'esbuild'),
+  ]
+  expect(runningIn(100, [{ ...waits, tpgid: 200 }, ...dev])).toBe('node')
+  expect(
+    runningIn(100, [
+      { ...waits, tpgid: 210 },
+      row(211, 100, 210, 210, 'S+', 'make'),
+      row(212, 211, 210, 210, 'S+', 'cc'),
+    ]),
+  ).toBe('make')
   // A login shell's name starts with a dash.
   expect(runningIn(100, [{ ...waits, tpgid: 320 }, row(320, 100, 320, 320, 'S+', '-bash')])).toBe('bash')
   // A job of this shell stopped with Ctrl+Z, also one started by a program of it.
   expect(runningIn(100, [waits, row(400, 100, 400, 100, 'T', 'vim')])).toBe('vim')
   expect(runningIn(100, [waits, row(410, 100, 410, 100, 'S', 'make'), row(411, 410, 410, 100, 'T', 'cc')])).toBe('cc')
+  // Ctrl+Z stops the whole group: what the shell started is told.
+  expect(runningIn(100, [waits, row(420, 100, 420, 100, 'T', 'make'), row(421, 420, 420, 100, 'T', 'cc')])).toBe('make')
   // Not a stopped program of another terminal, nor a job or helper in the background.
   expect(runningIn(100, [waits, row(500, 50, 500, 50, 'T', 'vim')])).toBeNull()
   expect(runningIn(100, [waits, row(600, 100, 600, 100, 'S', 'gitstatusd')])).toBeNull()
