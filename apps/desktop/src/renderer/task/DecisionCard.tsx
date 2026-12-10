@@ -342,13 +342,14 @@ function PictureChoices({
   const [viewing, setViewing] = useState<number | null>(null)
   const originOf = useOrigins(viewing === null ? null : locator, pictures)
   return (
-    <div className={styles.pictureChoices}>
+    // Copied, its options are points with their words, like the options without pictures.
+    <div className={styles.pictureChoices} data-copy="list">
       {decision.options.map((option) => {
         const at = pictures.findIndex(({ title }) => title === option.label)
         const picture = pictures[at]
         const on = picked.includes(option.label)
         return (
-          <div key={option.label} className={styles.pictureChoice}>
+          <div key={option.label} className={styles.pictureChoice} data-copy-text={option.label}>
             <button
               type="button"
               className={on ? styles.pictureChosen : styles.pictureChoose}

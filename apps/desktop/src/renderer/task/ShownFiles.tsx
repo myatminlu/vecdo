@@ -39,7 +39,11 @@ export function ShownFiles({
   const others = files.filter((one) => !isPicture(one))
   return (
     <div className={styles.shown}>
-      {label && <p className={styles.label}>{label}</p>}
+      {label && (
+        <p className={styles.label} data-copy="skip">
+          {label}
+        </p>
+      )}
       {pictures.length > 0 && (
         <div className={styles.row}>
           {pictures.map((shown) => (
@@ -74,6 +78,7 @@ function Thumb({ shown, read, onView }: { shown: Shown; read?: Read | undefined;
     <button
       type="button"
       className={styles.thumb}
+      data-copy-text={caption}
       title={shown.file.name}
       aria-label={`View ${caption}`}
       disabled={!onView}
@@ -99,6 +104,7 @@ function FileCard({ shown, onView }: { shown: Shown; onView?: (() => void) | und
     <button
       type="button"
       className={styles.card}
+      data-copy-text={file.name}
       title={shown.title ? `${shown.title}\n${file.name}` : file.name}
       disabled={!onView}
       onClick={onView}
