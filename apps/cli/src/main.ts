@@ -158,7 +158,7 @@ ${bold('vecdo')}: run coding agents on all your accounts
   vecdo checks auto                       find them in the repository again
   vecdo checks off                        run none
   vecdo ci                                the CI on this computer, for a merge of the Decider when GitHub could not run its own
-  vecdo ci set "<command>" ...            like: vecdo ci set "pnpm check" --container "pnpm check:slow"
+  vecdo ci set "<command>" ...            like: vecdo ci set "pnpm check" --container "pnpm install && pnpm check" --image node:26
   vecdo ci auto                           the checks of this repository count as its CI here (the default)
 
   vecdo skills                            the skills every agent sees: Vecdo's, your other agents', ~/.agents/skills and the repository's
@@ -197,7 +197,8 @@ Options
                          With --undo: before or folder
       --undo             for "apply": take the changes of the task out of the folder again
       --anyway           for "git connect": also when tasks have changes that are not in the folder yet
-      --container <command>  for "ci set": a command that runs the CI in a container itself, like with Docker (more than once for several)
+      --container <command>  for "ci set": a command that Vecdo runs in a Linux container with a copy of the commit (more than once for several)
+      --image <image>    for "ci set --container": the image of that container, like node:26
 `
 
 const OPTIONS = {
@@ -221,6 +222,7 @@ const OPTIONS = {
   local: { type: 'boolean' },
   copy: { type: 'boolean' },
   container: { type: 'string', multiple: true },
+  image: { type: 'string' },
   help: { type: 'boolean', short: 'h' },
 } as const
 
@@ -593,11 +595,15 @@ const commands: Record<string, (client: EngineClient, args: string[]) => Promise
     const { id: projectId } = await projectAt(client, options.project ?? '.')
     const containers = options.container ?? []
     if (action === 'set' && commands.length + containers.length === 0)
-      throw new Error('Say what to run: vecdo ci set "pnpm check" --container "pnpm check:slow"')
+      throw new Error(
+        'Say what to run: vecdo ci set "pnpm check" --container "pnpm install && pnpm check" --image node:26',
+      )
+    if (containers.length > 0 && !options.image)
+      throw new Error('Say the image of the container, like: --image node:26')
     if (action && action !== 'set' && action !== 'auto') throw new Error(`Unknown: ci ${action}`)
     const set = [
-      ...commands.map((command) => ({ name: command, command, container: false })),
-      ...containers.map((command) => ({ name: command, command, container: true })),
+      ...commands.map((command) => ({ name: command, command, container: false, image: null })),
+      ...containers.map((command) => ({ name: command, command, container: true, image: options.image ?? null })),
     ]
     const result = action
       ? await client.request('ci.set', { projectId, commands: action === 'set' ? set : null })

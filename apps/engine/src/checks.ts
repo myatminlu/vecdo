@@ -1,9 +1,10 @@
 import { execFile, spawn } from 'node:child_process'
+import { randomUUID } from 'node:crypto'
 import { existsSync, readFileSync } from 'node:fs'
 import { basename, join } from 'node:path'
 import type { Check } from '@vecdo/protocol'
 import { cleanEnv } from './agent-process.ts'
-import type { Guard } from './guard.ts'
+import { type Guard, UNGUARDED_GIT } from './guard.ts'
 import { inShell, isWindows, killTree } from './platform.ts'
 import { shellStart } from './windows-helper.ts'
 
@@ -11,6 +12,8 @@ import { shellStart } from './windows-helper.ts'
 const OUTPUT_LENGTH = 6_000
 const TIMEOUT_MS = 20 * 60_000
 const KILL_AFTER_MS = 3_000
+/** How long Docker may take to remove a container of the CI that was stopped. */
+const STOP_CONTAINER_MS = 30_000
 /** How long the rest of the output may take after the check has ended. */
 const AFTER_EXIT_MS = 1_000
 
@@ -221,6 +224,93 @@ function read(file: string): string {
   } catch {
     return ''
   }
+}
+
+/**
+ * Runs a command of the CI of a project in a Linux container that the engine starts itself, outside the data guard,
+ * which closes Docker for everything else: the files of exactly the commit `sha` go into the container as a copy, and
+ * no folder of this computer is mounted in it, so nothing in it can change a file here. A stop or the time limit removes
+ * the container. Needs Docker, and an image with a shell, like node:26.
+ */
+export function runInContainer({
+  repository,
+  sha,
+  image,
+  command,
+  signal,
+  timeoutMs = TIMEOUT_MS,
+}: {
+  repository: string
+  sha: string
+  image: string
+  command: string
+  signal: AbortSignal
+  timeoutMs?: number
+}): Promise<CheckResult> {
+  const started = Date.now()
+  const name = `vecdo-ci-${randomUUID()}`
+  const env = cleanEnv({ NO_COLOR: '1' })
+  // The copy: only what the commit has, without .git and without what git ignores.
+  const archive = spawn('git', [...UNGUARDED_GIT, '-C', repository, 'archive', '--format=tar', sha], {
+    env,
+    stdio: ['ignore', 'pipe', 'pipe'],
+  })
+  const docker = spawn(
+    'docker',
+    [
+      ...['run', '--rm', '--interactive', '--init', '--name', name, '--security-opt', 'no-new-privileges'],
+      ...['--env', 'CI=1', '--env', 'NO_COLOR=1', image],
+      ...['sh', '-ec', 'mkdir -p /work && cd /work && tar -xf - && exec sh -c "$1"', 'vecdo-ci', command],
+    ],
+    { env, stdio: ['pipe', 'pipe', 'pipe'] },
+  )
+  let output = ''
+  const keep = (data: Buffer) => {
+    output = (output + data).slice(-OUTPUT_LENGTH)
+  }
+  docker.stdout.on('data', keep)
+  docker.stderr.on('data', keep)
+  archive.stderr.on('data', keep)
+  archive.stdout.pipe(docker.stdin)
+  // A container that the client left goes too.
+  docker.stdin.on('error', () => {})
+  const stop = () => {
+    archive.kill('SIGKILL')
+    docker.kill('SIGTERM')
+    execFile('docker', ['rm', '--force', name], { env, timeout: STOP_CONTAINER_MS }, () => {})
+  }
+  let why = ''
+  const timer = setTimeout(() => {
+    why = `\nStopped after ${timeoutMs / 60_000} minutes.`
+    stop()
+  }, timeoutMs)
+  const onAbort = () => {
+    why = '\nStopped.'
+    stop()
+  }
+  signal.addEventListener('abort', onAbort, { once: true })
+  if (signal.aborted) onAbort()
+  let copied: boolean | null = null
+  archive.on('exit', (code) => {
+    copied = code === 0
+  })
+  archive.on('error', (error) => {
+    copied = false
+    keep(Buffer.from(`\n${error.message}`))
+  })
+  return new Promise((resolve) => {
+    let ended = false
+    const end = (ok: boolean, more = '') => {
+      if (ended) return
+      ended = true
+      clearTimeout(timer)
+      signal.removeEventListener('abort', onAbort)
+      const seconds = Math.round((Date.now() - started) / 100) / 10
+      resolve({ ok, seconds, output: `${output}${more}${why}`.trim().slice(-OUTPUT_LENGTH) })
+    }
+    docker.on('error', (error) => end(false, `\n${error.message}`))
+    docker.on('close', (code) => end(code === 0 && copied !== false && !why))
+  })
 }
 
 /** Whether Docker runs on this computer, which a CI in a container needs. */
