@@ -5,6 +5,7 @@ import {
   MARGIN,
   MENU_INSET,
   placementOf,
+  RISE,
   sidePlacementOf,
 } from '../src/renderer/parts/placing.ts'
 
@@ -50,7 +51,7 @@ test('a menu beside another opens right of it with its first row level with the 
   expect(sidePlacementOf(menu, deep, { width: 200, height: 300 }, view).top).toBe(800 - MARGIN - 300)
 })
 
-test('a card beside its line opens left of it, level with it, and under it only without room there', () => {
+test('a card beside its line opens left of it, a little above it, and under it only without room there', () => {
   // The line of the Changes in a panel at the right of the window, with the files under it.
   const line = { top: 120, bottom: 160, left: 880, right: 1184 }
   const size = { width: 320, height: 300 }
@@ -58,10 +59,13 @@ test('a card beside its line opens left of it, level with it, and under it only 
   expect(beside).toEqual({
     above: false,
     beside: true,
-    top: 120,
+    // A little above the line, for a pointer that drifts up on its way onto it.
+    top: 120 - RISE,
     left: 880 - GAP - 320,
     maxHeight: 800 - 2 * MARGIN,
   })
+  // At the top of the window it stays in it.
+  expect(besidePlacementOf({ ...line, top: MARGIN + 2, bottom: 60 }, size, view)?.top).toBe(MARGIN)
   // All of it is left of the line: nothing under the line is covered, however tall it is.
   expect((beside?.left ?? 0) + size.width).toBeLessThanOrEqual(line.left - GAP)
   // Low in the window it moves up as far as it must, never out of the window.
@@ -74,9 +78,15 @@ test('a card beside its line opens left of it, level with it, and under it only 
   // No room left of the line, like in a panel as wide as the window: no place beside it.
   expect(besidePlacementOf({ ...tight, left: tight.left - 1 }, size, view)).toBeNull()
   expect(besidePlacementOf({ top: 120, bottom: 160, left: 16, right: 1184 }, size, view)).toBeNull()
-  // Left of what the line is in, like its panel, whose edge is 13 before the line: clear of all of it, level as before.
+  // Left of what the line is in, like its panel, whose edge is 13 before the line: clear of all of it, as high as before.
   const panel = 880 - 13
-  expect(besidePlacementOf(line, size, view, panel)).toMatchObject({ top: 120, left: panel - GAP - 320 })
+  expect(besidePlacementOf(line, size, view, panel)).toMatchObject({ top: 120 - RISE, left: panel - GAP - 320 })
   expect(besidePlacementOf(line, size, view, MARGIN + 320 + GAP)?.left).toBe(MARGIN)
   expect(besidePlacementOf(line, size, view, MARGIN + 320 + GAP - 1)).toBeNull()
+  // Only over what it may lie over, like the chat right of a sidebar that ends at 260: never over the sidebar.
+  expect(besidePlacementOf(line, size, view, panel, 260)?.left).toBe(panel - GAP - 320)
+  expect(besidePlacementOf(line, size, view, 260 + 320 + GAP, 260)?.left).toBe(260)
+  expect(besidePlacementOf(line, size, view, 260 + 320 + GAP - 1, 260)).toBeNull()
+  // Without a sidebar the margin of the window still counts.
+  expect(besidePlacementOf(line, size, view, MARGIN + 320 + GAP - 1, 0)).toBeNull()
 })

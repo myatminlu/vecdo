@@ -4,6 +4,23 @@ import { besidePlacementOf, type Placement, placementOf, sidePlacementOf } from 
 export { GAP, MARGIN, MENU_INSET } from './placing.ts'
 
 /**
+ * What a popup beside its anchor has to do with: `clear`, which it stays left of with all of it, like the panel the
+ * anchor is in, and `within`, which it never leaves on the left, like the part of the window beside the sidebar.
+ */
+export interface Beside {
+  clear: Element
+  within?: Element | null
+}
+
+const isSamePlace = (one: Placement, other: Placement) =>
+  one.above === other.above &&
+  one.beside === other.beside &&
+  one.top === other.top &&
+  one.bottom === other.bottom &&
+  one.left === other.left &&
+  one.maxHeight === other.maxHeight
+
+/**
  * Places a menu beside another by `sidePlacementOf`, measured once when it opens, so that a search in it keeps its place.
  * Until then it is there but not seen, like every popup, and then slides out of the other one.
  */
@@ -32,7 +49,8 @@ export function useSidePlacement(
  * when its rows have come. Until it is placed it is there but not seen, so that a search field in it gets the keys at
  * once: a field that is not visible cannot have the focus. `data-popup` makes it appear like every other popup.
  * `beside`: left of its anchor while it has room there, by `besidePlacementOf`, for a card that must not cover what is
- * under its line; or left of what it gives for the anchor, like the panel the anchor is in.
+ * under its line; or left of what it gives for the anchor, see `Beside`. Those are measured again when their size
+ * changes without the window, like a panel that gets wider when a page opens in it, or when the sidebar opens.
  */
 export function usePlacement(
   anchor: RefObject<HTMLElement | null>,
@@ -44,7 +62,7 @@ export function usePlacement(
   }: {
     align?: 'left' | 'right'
     content?: string | number
-    beside?: boolean | ((anchor: HTMLElement) => Element | null)
+    beside?: boolean | ((anchor: HTMLElement) => Beside | null)
   } = {},
 ): { style: CSSProperties; 'data-popup'?: 'above' | 'below' | 'left' } {
   const [place, setPlace] = useState<Placement | null>(null)
@@ -61,13 +79,28 @@ export function usePlacement(
       const size = { width: box.offsetWidth, height: box.offsetHeight }
       box.style.maxHeight = before
       const view = { width: window.innerWidth, height: window.innerHeight }
-      const clear = beside ? ((typeof beside === 'function' ? beside(opener) : null) ?? opener) : null
-      const left = clear && besidePlacementOf(button, size, view, clear.getBoundingClientRect().left)
-      setPlace(left || placementOf(button, size, view, align))
+      const around = typeof beside === 'function' ? beside(opener) : null
+      const left =
+        beside &&
+        besidePlacementOf(
+          button,
+          size,
+          view,
+          (around?.clear ?? opener).getBoundingClientRect().left,
+          around?.within?.getBoundingClientRect().left,
+        )
+      const next = left || placementOf(button, size, view, align)
+      setPlace((now) => (now && isSamePlace(now, next) ? now : next))
     }
     measure()
     window.addEventListener('resize', measure)
-    return () => window.removeEventListener('resize', measure)
+    const around = anchor.current && typeof beside === 'function' ? beside(anchor.current) : null
+    const sizes = around && typeof ResizeObserver !== 'undefined' ? new ResizeObserver(measure) : null
+    for (const part of [around?.clear, around?.within]) if (part) sizes?.observe(part)
+    return () => {
+      window.removeEventListener('resize', measure)
+      sizes?.disconnect()
+    }
   }, [anchor, popup, align, content, beside])
   if (!place) return { style: { opacity: 0, pointerEvents: 'none' } }
   return {

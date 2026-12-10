@@ -31,6 +31,11 @@ export function ChangedLines({ added, removed }: { added: number | null; removed
 const CARD_AFTER_MS = 300
 /** How long the card stays after the pointer left the line, so that it can go over the gap onto the card. */
 const CARD_LEAVE_MS = 150
+/**
+ * The same while the card is beside the panel: the way onto it is longer there, over the padding and the edge of the
+ * panel, and a pointer that goes slowly, or stops on its way, still comes onto it. It covers no file there meanwhile.
+ */
+const CARD_ACROSS_MS = 300
 
 /**
  * How far main has gone on without a folder of the task, in the words of git, with Update from main. Resting the pointer
@@ -54,6 +59,7 @@ function BehindBanner({
   onUpdate: () => void
 }) {
   const banner = useRef<HTMLDivElement>(null)
+  const box = useRef<HTMLDivElement>(null)
   const timer = useRef<number | undefined>(undefined)
   const [shown, setShown] = useState(false)
   const id = useId()
@@ -69,7 +75,8 @@ function BehindBanner({
   }
   const leave = () => {
     window.clearTimeout(timer.current)
-    timer.current = window.setTimeout(() => setShown(false), CARD_LEAVE_MS)
+    const across = box.current?.getAttribute('data-popup') === 'left'
+    timer.current = window.setTimeout(() => setShown(false), across ? CARD_ACROSS_MS : CARD_LEAVE_MS)
   }
   useEffect(() => () => window.clearTimeout(timer.current), [])
   useEffect(() => {
@@ -123,6 +130,7 @@ function BehindBanner({
           key={card.titles.join('\n')}
           id={id}
           anchor={banner}
+          box={box}
           card={card}
           onEnter={() => window.clearTimeout(timer.current)}
           onLeave={leave}
@@ -134,34 +142,40 @@ function BehindBanner({
 
 /**
  * The panel the line is in. The card stays clear of all of it, also of its edge, which the pointer drags to make the
- * panel wider, like to read the line on one line.
+ * panel wider, like to read the line on one line. And it stays in the part of the window that the panel is in, beside
+ * the sidebar: over the chat, never over the sidebar, also when the chat is narrower than the card.
  */
-const panelOf = (line: HTMLElement) => line.closest('aside')
+const besideOf = (line: HTMLElement) => {
+  const panel = line.closest('aside')
+  return panel && { clear: panel, within: line.closest('main') }
+}
 
 /**
  * What came to main that the task does not have yet, left of the panel, over the chat, level with the line that says how
  * far behind the task is, as the owner chose on 2026-12-11: there it covers none of the files under the line. Only
- * without room there, like beside a panel as wide as the window, it opens under the line. Each title takes two lines at
- * most, and only as many titles as fit in the window are listed; the others are counted with the rest.
+ * without room there, like beside a panel as wide as the window or a chat narrower than the card, it opens under the
+ * line. Each title takes two lines at most, and only as many titles as fit in the window are listed; the others are
+ * counted with the rest. `box`: the card itself, for the line to know where it is.
  */
 function BehindCard({
   id,
   anchor,
+  box,
   card,
   onEnter,
   onLeave,
 }: {
   id: string
   anchor: RefObject<HTMLDivElement | null>
+  box: RefObject<HTMLDivElement | null>
   card: NonNullable<ReturnType<typeof behindCard>>
   onEnter: () => void
   onLeave: () => void
 }) {
-  const box = useRef<HTMLDivElement>(null)
   const [fit, setFit] = useState(card.titles.length)
   const titles = card.titles.slice(0, fit)
   const more = moreLine(card.more + card.titles.length - titles.length)
-  const placement = usePlacement(anchor, box, { beside: panelOf, content: [...titles, more, card.note].join('\n') })
+  const placement = usePlacement(anchor, box, { beside: besideOf, content: [...titles, more, card.note].join('\n') })
   const placed = placement['data-popup'] !== undefined
   // One title less while it does not fit in the room it was placed in, before the window shows it.
   useLayoutEffect(() => {
