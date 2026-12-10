@@ -67,8 +67,11 @@ export function concernOf(
  * Whether a reviewer or the Decider, which may only look, may run a command: one without a concern that reaches no
  * other computer, as the review of #167 asked, so also not ssh or kubectl exec that only read.
  */
-export function forReadOnlyTurns(command: string, cwd: string): boolean {
-  return concernsOf(command, cwd).length === 0 && !reachesOtherComputers(command, cwd)
+export function forReadOnlyTurns(command: string, cwd: string, folder?: string, dialect: Dialect = 'sh'): boolean {
+  return (
+    concernsOf(command, cwd, folder, 0, false, dialect).length === 0 &&
+    !reachesOtherComputers(command, folder ?? cwd, 0, dialect)
+  )
 }
 
 /**

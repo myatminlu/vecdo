@@ -650,9 +650,11 @@ export class TaskTools {
     if (!why) throw new Refused('Say why it has to run outside the data guard.')
     const project = this.#store.getProject(caller.projectId)
     const workspaceId = this.#store.getChat(caller.turn.chatId).workspaceId
+    const folders = this.#workspaces.folders(workspaceId).map(({ path }) => path)
     let given = ''
     if (project.access !== 'full') {
-      const answer = await this.#decisions.outsideGuard(caller.turn, command, why)
+      // One question for the whole line, which also names what else in it is asked, like a forced push.
+      const answer = await this.#decisions.outsideGuard(caller.turn, command, why, folders)
       if (answer !== 'once' && answer !== 'full') throw new Refused(answer.refused)
       if (answer === 'full') {
         this.#store.setProjectAccess(project.id, 'full')
@@ -660,7 +662,6 @@ export class TaskTools {
       }
     } else {
       // Full access asks nothing else, but deleting data and rewriting the history of git are still asked, here too.
-      const folders = this.#workspaces.folders(workspaceId).map(({ path }) => path)
       const permission = await this.#decisions.permit(caller.turn, command, folders, undefined, why)
       if (!permission.allowed) throw new Refused(permission.message)
     }
