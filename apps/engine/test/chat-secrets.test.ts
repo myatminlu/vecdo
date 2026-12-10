@@ -1,0 +1,317 @@
+import { describe, expect, test } from 'vitest'
+import { ChatMasker, hideInChat, isSignIn, type Keep, type Place } from '../src/chat-secrets.ts'
+
+// Made of parts, so that no key of a known format is in the repository as it is.
+const GITHUB = `ghp_${'A1b2C3d4'.repeat(5)}`
+const OPENAI = `sk-proj-${'x9Y8'.repeat(8)}`
+const SLACK = `xoxb-${'1234567890'}-${'abcdefghij'}`
+const AWS = 'AKIAIOSFODNN7EXAMPLE'
+const GOOGLE = `AIza${'Sy0123456789abcdefghijklmnopqrstu_-'.slice(0, 35)}`
+const CLAUDE_SIGN_IN = `sk-ant-oat01-${'Zz9'.repeat(10)}`
+const PEM = ['-----BEGIN OPENSSH PRIVATE KEY-----', 'b3BlbnNzaC1rZXk', 'AAAA', '-----END OPENSSH PRIVATE KEY-----']
+
+/** A store of secrets for the tests: the same value gets the same name, and a name is not used twice. */
+function store() {
+  const kept: { value: string; name: string; note: string }[] = []
+  const keep: Keep = (value, name, note) => {
+    const same = kept.find((secret) => secret.value === value)
+    if (same) return same.name
+    let unique = name
+    for (let n = 2; kept.some((secret) => secret.name === unique); n++) unique = `${name}-${n}`
+    kept.push({ value, name: unique, note })
+    return unique
+  }
+  return { kept, keep }
+}
+
+const prose: Place = { fence: null }
+
+/** The words hidden as they stream in, in pieces of `size`, and every piece that was shown on the way. */
+function streamed(text: string, size: number) {
+  const { kept, keep } = store()
+  const masker = new ChatMasker(keep)
+  const pieces: string[] = []
+  for (let i = 0; i < text.length; i += size) pieces.push(masker.push(text.slice(i, i + size)))
+  pieces.push(masker.flush())
+  return { shown: pieces.join(''), pieces, kept }
+}
+
+describe('what is hidden and kept', () => {
+  test('a value after a word like password, with ":" or "=", in English and Burmese', () => {
+    const cases: [string, string, string][] = [
+      ['password: hunter22', 'password: 🔑 password (hidden)', 'password'],
+      ['**Password:** Xy7!pq9Z', '**Password:** 🔑 password (hidden)', 'password'],
+      ['- **Password**: `Xy7!pq9Z`', '- **Password**: 🔑 password (hidden)', 'password'],
+      ['DB_PASSWORD=s3cr3t-value', 'DB_PASSWORD=🔑 db-password (hidden)', 'db-password'],
+      ['client_secret = "q8Wv-2xLp"', 'client_secret = "🔑 client-secret (hidden)"', 'client-secret'],
+      ['"apiKey": "k-29fj2-a8"', '"apiKey": "🔑 api-key (hidden)"', 'api-key'],
+      ['စကားဝှက်: Ab12cd34', 'စကားဝှက်: 🔑 password (hidden)', 'password'],
+      ['The PIN is set. passcode: 482913', 'The PIN is set. passcode: 🔑 passcode (hidden)', 'passcode'],
+    ]
+    for (const [text, hidden, name] of cases) {
+      const { kept, keep } = store()
+      expect(hideInChat(text, prose, keep), text).toBe(hidden)
+      expect(kept.map((secret) => secret.name)).toEqual([name])
+    }
+  })
+
+  test('keys and tokens of a known format, named by what they are', () => {
+    const cases: [string, string][] = [
+      [`export GITHUB_TOKEN=${GITHUB}`, 'github-token'],
+      [`token: ${GITHUB}`, 'github-token'],
+      [`OPENAI_API_KEY=${OPENAI}`, 'openai-api-key'],
+      [`It is ${SLACK} now`, 'slack-token'],
+      [`AWS key ${AWS}.`, 'aws-access-key'],
+      [`"apiKey": "${GOOGLE}"`, 'google-api-key'],
+    ]
+    for (const [text, name] of cases) {
+      const { kept, keep } = store()
+      const hidden = hideInChat(text, prose, keep)
+      expect(hidden, text).toContain(`🔑 ${name} (hidden)`)
+      expect(kept[0]?.value).toMatch(/^(ghp_|sk-proj-|xoxb-|AKIA|AIza)/)
+    }
+  })
+
+  test('a full stop after a value is not part of it, but ! and _ may be', () => {
+    const { kept, keep } = store()
+    expect(hideInChat('password: Pa55word. Then sign in.', prose, keep)).toBe(
+      'password: 🔑 password (hidden). Then sign in.',
+    )
+    expect(hideInChat('password: Pa55word!', prose, keep)).toBe('password: 🔑 password-2 (hidden)')
+    expect(hideInChat('token: _abc123_def', prose, keep)).toBe('token: 🔑 token (hidden)')
+    expect(kept.map(({ value }) => value)).toEqual(['Pa55word', 'Pa55word!', '_abc123_def'])
+  })
+
+  test('the value is kept before it is hidden, with the words before it', () => {
+    const { kept, keep } = store()
+    hideInChat('Test login: admin@example.com / password: Xy7!pq9Z', prose, keep)
+    expect(kept).toEqual([{ value: 'Xy7!pq9Z', name: 'password', note: 'Test login: admin@example.com / password:' }])
+  })
+
+  test('the same value has one name, and another value a new one', () => {
+    const { kept, keep } = store()
+    const text = 'password: one-1111\npassword: two-2222\nagain password: one-1111'
+    expect(hideInChat(text, prose, keep)).toBe(
+      'password: 🔑 password (hidden)\npassword: 🔑 password-2 (hidden)\nagain password: 🔑 password (hidden)',
+    )
+    expect(kept.map(({ name }) => name)).toEqual(['password', 'password-2'])
+  })
+
+  test('a password in a link, and in the target of a link of Markdown, which a space would break', () => {
+    const { keep } = store()
+    expect(hideInChat('Use postgres://app:Xy7pq9zz@localhost:5432/db', prose, keep)).toBe(
+      'Use postgres://app:🔑 postgres-password (hidden)@localhost:5432/db',
+    )
+    expect(hideInChat('[the database](https://app:Xy7pq9zz@db.example.com/app)', prose, keep)).toBe(
+      '[the database](https://app:•••@db.example.com/app)',
+    )
+  })
+
+  test('a sign-in of Claude, ChatGPT or Google is hidden and never kept', () => {
+    const { kept, keep } = store()
+    const google = `ya29.${'a0Af'.repeat(8)}`
+    expect(hideInChat(`token: ${CLAUDE_SIGN_IN} and ${google}`, prose, keep)).toBe(
+      'token: [hidden sign-in] and [hidden sign-in]',
+    )
+    expect(kept).toEqual([])
+    const claims = Buffer.from(JSON.stringify({ iss: 'https://auth.openai.com' })).toString('base64url')
+    expect(isSignIn(`eyJhbGciOiJSUzI1NiJ9.${claims}.c2lnbmF0dXJlLXRoYXQtaXMtbG9uZw`)).toBe(true)
+    const other = Buffer.from(JSON.stringify({ iss: 'https://example.com' })).toString('base64url')
+    expect(isSignIn(`eyJhbGciOiJSUzI1NiJ9.${other}.c2lnbmF0dXJlLXRoYXQtaXMtbG9uZw`)).toBe(false)
+  })
+
+  test('in code, values in quotes, and values of a .env file or YAML', () => {
+    const { keep } = store()
+    expect(hideInChat('const password = "hunter22"', { fence: { mark: '```', language: 'ts' } }, keep)).toBe(
+      'const password = "🔑 password (hidden)"',
+    )
+    expect(hideInChat('password: hunter22', { fence: { mark: '```', language: 'yaml' } }, keep)).toBe(
+      'password: 🔑 password (hidden)',
+    )
+    expect(hideInChat('DB_PASSWORD=hunter22', { fence: { mark: '```', language: '' } }, keep)).toBe(
+      'DB_PASSWORD=🔑 password (hidden)',
+    )
+    expect(hideInChat('Set `DB_PASSWORD=hunter22` in .env', prose, keep)).toBe(
+      'Set `DB_PASSWORD=🔑 password (hidden)` in .env',
+    )
+  })
+})
+
+describe('what is never hidden', () => {
+  const untouched = (text: string, place: Place = prose) => {
+    const { kept, keep } = store()
+    expect(hideInChat(text, place, keep), text).toBe(text)
+    expect(kept, text).toEqual([])
+  }
+
+  test('commit SHAs, also after a word like token', () => {
+    untouched('Merged as 05d5780, then 3f9a1b2c4d5e6f708192a3b4c5d6e7f8091a2b3c.')
+    untouched('token: 05d5780abc')
+    untouched('secret = 3f9a1b2c4d5e6f708192a3b4c5d6e7f8091a2b3c')
+    untouched('`git checkout 05d5780`')
+  })
+
+  test('UUIDs, also after a word like token', () => {
+    untouched('id: 6f1a9c3e-2d84-4b7a-9e15-8c0b3d7f2a46')
+    untouched('token: 6f1a9c3e-2d84-4b7a-9e15-8c0b3d7f2a46')
+    untouched('"secret": "6F1A9C3E-2D84-4B7A-9E15-8C0B3D7F2A46"')
+  })
+
+  test('hashes of lockfiles, also when one seems to have a key in it', () => {
+    const hash = `${'q83vEjbHn5S2KQ9V'.repeat(3)}/${AWS}+${'kE8u3Lw0aZ'.repeat(3)}==`
+    untouched(`  resolution: {integrity: sha512-${hash}}`, { fence: { mark: '```', language: 'yaml' } })
+    untouched(`integrity sha512-${hash}`)
+    untouched('checksum = "8f4c2a9d6e1b3f5a7c9e0d2b4f6a8c1e3d5b7f9a0c2e4d6b8f0a1c3e5d7b9f1a"', {
+      fence: { mark: '```', language: 'toml' },
+    })
+    untouched(
+      '{file = "pkg-1.0.tar.gz", hash = "sha256:8f4c2a9d6e1b3f5a7c9e0d2b4f6a8c1e3d5b7f9a0c2e4d6b8f0a1c3e5d7b9f1a"}',
+    )
+    untouched('"@octokit/auth-token": "^5.1.1",', { fence: { mark: '```', language: 'json' } })
+    untouched("'@octokit/auth-token@5.1.1':", { fence: { mark: '```', language: 'yaml' } })
+    untouched('"js-tokens": "workspace:*"')
+  })
+
+  test('base64 of images, also when it seems to have a key in it', () => {
+    const image = `iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk${AWS}+AAAABJRU5ErkJggg==`
+    untouched(`![screenshot](data:image/png;base64,${image})`)
+    untouched(`<img src="data:image/png;base64,${image}">`)
+    // Only keys with letters and digits alone can be there by chance: base64 has no _ or -.
+    untouched(
+      `data:image/png;base64,${'iVBORw0K'.repeat(8)}/AIza${'Sy0123456789abcdefghijklmnopqrstuAB'}+${'Qm9va3M'.repeat(10)}`,
+    )
+  })
+
+  test('links without a password', () => {
+    untouched('See https://github.com/myatminlu/vecdo/pull/166 and http://localhost:3000/api/token')
+    untouched('Open https://example.com/reset-password?code=abc')
+    untouched('[the page](https://example.com/settings/tokens)')
+    untouched('postgres://postgres:postgres@localhost:5432/app')
+    untouched('postgres://user:pass@localhost/app and mysql://root:<password>@db/app')
+    untouched('token: https://example.com/oauth/token')
+  })
+
+  test('code that only names a variable, a type or a call', () => {
+    const ts = { fence: { mark: '```', language: 'ts' } }
+    for (const line of [
+      'const token = process.env.API_TOKEN',
+      'const password = getPassword()',
+      'const apiKey = config.apiKey',
+      // biome-ignore lint/suspicious/noTemplateCurlyInString: code that an agent writes, not a template
+      'headers: { Authorization: `Bearer ${token}` },',
+      'password: string',
+      'token?: string',
+      '{ token: myToken, secret }',
+      'if (token == expected) return',
+      'const API_KEY = apiKey',
+      'password: z.string().min(8),',
+    ]) {
+      untouched(line, ts)
+    }
+    const py = { fence: { mark: '```', language: 'python' } }
+    untouched('api_key = os.environ["API_KEY"]', py)
+    untouched('password = input("Password: ")', py)
+    untouched('token = request.headers.get("Authorization")', py)
+    const yaml = { fence: { mark: '```', language: 'yaml' } }
+    // biome-ignore lint/suspicious/noTemplateCurlyInString: YAML of GitHub Actions, not a template
+    untouched('password: ${{ secrets.DB_PASSWORD }}', yaml)
+    untouched('token: !vault |', yaml)
+    untouched('api_key: <your api key>', yaml)
+    untouched('Read `token: string` and `password = hashPassword(raw)` in the code.')
+    untouched('The field `secret: Secret` is set by `config.secret`.')
+  })
+
+  test('words that only name or count, and placeholders', () => {
+    for (const text of [
+      'max_tokens: 4096',
+      'token: string',
+      'The password is wrong.',
+      'token count: 1200',
+      'nextPageToken: CAoQAA',
+      'pad_token: "<pad>"',
+      'password: ********',
+      'api_key: YOUR_API_KEY',
+      'API_KEY=your_api_key_here',
+      'token: null',
+      'password: password',
+      'secret: ~/.ssh/id_ed25519',
+      'token_file: ./token.txt',
+      'password: 1234',
+      'version: 1.2.3',
+      'email: someone@example.com',
+    ]) {
+      untouched(text)
+    }
+  })
+})
+
+describe('words that stream in', () => {
+  const text = [
+    '# Test server',
+    '',
+    'Sign in with **admin@example.com** and password: Xy7!pq9Z, then open the page.',
+    '',
+    '```env',
+    `GITHUB_TOKEN=${GITHUB}`,
+    'PORT=3000',
+    '```',
+    '',
+    'The key of the server:',
+    ...PEM,
+    `Done. Commit 05d5780, request 6f1a9c3e-2d84-4b7a-9e15-8c0b3d7f2a46, and ${OPENAI} for OpenAI.`,
+  ].join('\n')
+
+  test('in pieces of any size, the same as all at once, and never a piece of a secret', () => {
+    const { keep } = store()
+    const lines = text.split('\n')
+    const whole = hideInChat(lines.slice(0, 4).join('\n'), prose, keep)
+    for (const size of [1, 2, 3, 7, 16, 64, text.length]) {
+      const { shown, pieces, kept } = streamed(text, size)
+      expect(shown.startsWith(whole), `size ${size}`).toBe(true)
+      for (const secret of ['Xy7!pq9Z', GITHUB, 'b3BlbnNzaC1rZXk', OPENAI]) {
+        expect(shown, `size ${size}`).not.toContain(secret)
+        // Not even in part: a piece never ends inside a secret that the next piece finishes.
+        expect(
+          pieces.some((piece) => secret.length > 6 && piece.includes(secret.slice(0, 6))),
+          `size ${size}`,
+        ).toBe(false)
+      }
+      expect(kept.map(({ name }) => name)).toEqual(['password', 'github-token', 'private-key', 'openai-key'])
+      // The rest is as it was, in its order, with the fence and the lines of Markdown whole.
+      expect(shown).toContain('```env\nGITHUB_TOKEN=🔑 github-token (hidden)\nPORT=3000\n```\n')
+      expect(shown).toContain('The key of the server:\n🔑 private-key (hidden)\nDone. Commit 05d5780, request 6f1a9c3e')
+    }
+  })
+
+  test('words without a secret show at once, but for their last word', () => {
+    const masker = new ChatMasker(store().keep)
+    expect(masker.push('Hello wor')).toBe('Hello ')
+    expect(masker.push('ld, all good')).toBe('world, all ')
+    expect(masker.push('\n')).toBe('good\n')
+  })
+
+  test('a line that may have a secret waits until it ends, and what came before it shows', () => {
+    const masker = new ChatMasker(store().keep)
+    expect(masker.push('Done. The password')).toBe('Done. The ')
+    expect(masker.push(' is reset')).toBe('password is ')
+    expect(masker.push(' and password: ')).toBe('reset and ')
+    expect(masker.push('hunter')).toBe('')
+    expect(masker.push('22 for now')).toBe('')
+    expect(masker.push('\nNext')).toBe('password: 🔑 password (hidden) for now\n')
+  })
+
+  test('what waits goes before anything else of the agent, hidden', () => {
+    const masker = new ChatMasker(store().keep)
+    expect(masker.push('token: abc-12345')).toBe('')
+    expect(masker.flush()).toBe('token: 🔑 token (hidden)')
+    expect(masker.flush()).toBe('')
+  })
+
+  test('a private key that never ends is hidden from its start, and kept', () => {
+    const { kept, keep } = store()
+    const masker = new ChatMasker(keep)
+    expect(masker.push(`Here:\n${PEM.slice(0, 3).join('\n')}\n`)).toBe('Here:\n')
+    expect(masker.flush()).toBe('🔑 private-key (hidden)\n')
+    expect(kept[0]?.value).toBe(PEM.slice(0, 3).join('\n'))
+  })
+})

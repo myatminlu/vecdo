@@ -9,20 +9,29 @@ export type SecretKind = 'password' | 'key'
 /** How a hidden secret begins, so that it is not hidden twice. */
 const HIDDEN = '[hidden'
 
-/** Hidden as a whole wherever they appear: keys and tokens with a known format. */
-const KEYS: RegExp[] = [
-  /-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z ]*PRIVATE KEY-----/g,
-  /\bsk-(?:ant-|proj-)?[A-Za-z0-9_-]{20,}/g,
-  /\bgh[pousr]_[A-Za-z0-9]{30,}\b/g,
-  /\bgithub_pat_[A-Za-z0-9_]{40,}\b/g,
-  /\bglpat-[A-Za-z0-9_-]{20,}/g,
-  /\bxox[abposr]-[A-Za-z0-9-]{10,}/g,
-  /\b(?:AKIA|ASIA)[0-9A-Z]{16}\b/g,
-  /\bAIza[0-9A-Za-z_-]{35}(?![0-9A-Za-z_-])/g,
-  /\b(?:sk|rk)_(?:live|test)_[0-9A-Za-z]{16,}\b/g,
-  /\bnpm_[A-Za-z0-9]{36}\b/g,
-  /\beyJ[A-Za-z0-9_-]{10,}\.eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}/g,
+/**
+ * Keys and tokens with a known format, hidden as a whole wherever they appear, each with a name for what it is. The chat
+ * uses them too (`chat-secrets.ts`).
+ */
+export const KEY_SHAPES: { find: RegExp; name: string }[] = [
+  { find: /-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z ]*PRIVATE KEY-----/g, name: 'private-key' },
+  { find: /\bsk-ant-[A-Za-z0-9_-]{20,}/g, name: 'anthropic-key' },
+  { find: /\bsk-(?:proj-)?[A-Za-z0-9_-]{20,}/g, name: 'openai-key' },
+  { find: /\bgh[pousr]_[A-Za-z0-9]{30,}\b/g, name: 'github-token' },
+  { find: /\bgithub_pat_[A-Za-z0-9_]{40,}\b/g, name: 'github-token' },
+  { find: /\bglpat-[A-Za-z0-9_-]{20,}/g, name: 'gitlab-token' },
+  { find: /\bxox[abposr]-[A-Za-z0-9-]{10,}/g, name: 'slack-token' },
+  { find: /\b(?:AKIA|ASIA)[0-9A-Z]{16}\b/g, name: 'aws-access-key' },
+  { find: /\bAIza[0-9A-Za-z_-]{35}(?![0-9A-Za-z_-])/g, name: 'google-api-key' },
+  { find: /\b(?:sk|rk)_(?:live|test)_[0-9A-Za-z]{16,}\b/g, name: 'stripe-key' },
+  { find: /\bnpm_[A-Za-z0-9]{36}\b/g, name: 'npm-token' },
+  { find: /\beyJ[A-Za-z0-9_-]{10,}\.eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}/g, name: 'token' },
+  // The sign-in of Google, which Vecdo never keeps: an access token and a refresh token.
+  { find: /\bya29\.[A-Za-z0-9_-]{20,}/g, name: 'google-sign-in' },
+  { find: /(?<![\w/])1\/\/0[A-Za-z0-9_-]{20,}/g, name: 'google-sign-in' },
 ]
+
+const KEYS = KEY_SHAPES.map(({ find }) => find)
 
 /** A value in quotes, or up to the next space or comma. */
 const VALUE = String.raw`("[^"\n]{4,}"|'[^'\n]{4,}'|[^\s"',;]{4,})`
