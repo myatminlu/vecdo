@@ -1,0 +1,87 @@
+import { DELIVER, findStatus } from './status.ts'
+
+// What an agent hands over at the end of an answer, as the owner asked on 2026-12-10: the files it made for the user,
+// the addresses they will open, like a pull request, and the pages it showed, in one place of the last message instead
+// of somewhere above in the chat. The agent names them itself in its status, under `deliver`, so nothing reads its
+// words to guess what is meant for the user. The engine looks at each and stores what it found as the event
+// `delivered`, which clients draw.
+
+/** What the group is called when the agent gave it no title, or when Vecdo listed it itself. */
+export const DELIVER_TITLE = 'Files and links'
+
+/** At most this many things are handed over at the end of one answer. */
+export const MOST_DELIVERED = 20
+
+/** One thing that an agent names as handed over, as it wrote it. */
+export type Named =
+  /** A file or a folder, by its path as the agent wrote it. */
+  | { kind: 'path'; path: string; title: string | null }
+  /** An address of the web, like a pull request. */
+  | { kind: 'link'; url: string; title: string | null }
+  /** A page that the agent showed, by the name of its artifact. */
+  | { kind: 'page'; name: string; title: string | null }
+
+/** What a status names as handed over. */
+export interface NamedGroup {
+  /** In the user's language, as the agent wrote it. */
+  title: string | null
+  items: Named[]
+}
+
+const words = (value: unknown, most = 2000): string | null =>
+  typeof value === 'string' && value.trim() ? value.trim().slice(0, most) : null
+
+/** Whether words are an address of the web. */
+const isAddress = (text: string) => /^https?:\/\//i.test(text)
+
+/** One thing as the agent wrote it: an object with `file`, `link` or `page`, or words alone, an address or a path. */
+function namedOf(item: unknown): Named | null {
+  if (typeof item === 'string') {
+    const text = words(item)
+    if (!text) return null
+    return isAddress(text) ? { kind: 'link', url: text, title: null } : { kind: 'path', path: text, title: null }
+  }
+  if (typeof item !== 'object' || item === null || Array.isArray(item)) return null
+  const { file, folder, path, link, url, page, artifact, title } = item as Record<string, unknown>
+  const what = words(title, 200)
+  const address = words(link) ?? words(url)
+  if (address) return isAddress(address) ? { kind: 'link', url: address, title: what } : null
+  const where = words(file) ?? words(folder) ?? words(path)
+  if (where) return { kind: 'path', path: where, title: what }
+  const name = words(page, 80) ?? words(artifact, 80)
+  return name ? { kind: 'page', name, title: what } : null
+}
+
+/**
+ * What the JSON of a status block names as handed over, `null` when it has no such part or the block cannot be read. A
+ * list alone is fine too, without a title.
+ */
+export function readNamed(json: string): NamedGroup | null {
+  let data: unknown
+  try {
+    data = JSON.parse(json)
+  } catch {
+    return null
+  }
+  if (typeof data !== 'object' || data === null || Array.isArray(data)) return null
+  const part = (data as Record<string, unknown>)[DELIVER]
+  const given = Array.isArray(part) ? { items: part } : part
+  if (typeof given !== 'object' || given === null) return null
+  const { title, items } = given as { title?: unknown; items?: unknown }
+  const named = (Array.isArray(items) ? items : []).map(namedOf).filter((item) => item !== null)
+  return { title: words(title, 80), items: named.slice(0, MOST_DELIVERED) }
+}
+
+/** What the last status block of an answer names as handed over, `null` when the answer has none that is whole. */
+export function namedIn(text: string): NamedGroup | null {
+  let rest = text
+  let last: NamedGroup | null = null
+  for (;;) {
+    const found = findStatus(rest)
+    if (!found || found.end === null) return last
+    const block = rest.slice(found.start, found.end)
+    const body = block.slice(block.indexOf('\n') + 1, block.lastIndexOf('```'))
+    last = readNamed(body) ?? last
+    rest = rest.slice(found.end)
+  }
+}

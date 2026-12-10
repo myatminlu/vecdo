@@ -1,0 +1,92 @@
+import { expect, test } from 'vitest'
+import { Delivered, MOST_DELIVERED, namedIn, readNamed, readStatus, TurnEvent } from '../src/index.ts'
+
+// What an agent hands over at the end of an answer: it names the files, addresses and pages itself in its status.
+
+const fence = (status: object) => `\`\`\`vecdo-status\n${JSON.stringify(status)}\n\`\`\``
+
+test('what the agent names as handed over is read as it wrote it: files, addresses and pages', () => {
+  const deliver = {
+    title: 'ဖိုင်နဲ့ link များ',
+    items: [
+      { file: 'docs/support-guide.pdf', title: 'လမ်းညွှန်၊ ၁၈ မျက်နှာ' },
+      { link: 'https://github.com/acme/shop-app/pull/31', title: 'Pull request #31' },
+      { page: 'guide-outline', title: 'Guide outline' },
+      { folder: ' docs/guide-screenshots ' },
+    ],
+  }
+  expect(readNamed(JSON.stringify({ done: ['The guide'], deliver }))).toEqual({
+    title: 'ဖိုင်နဲ့ link များ',
+    items: [
+      { kind: 'path', path: 'docs/support-guide.pdf', title: 'လမ်းညွှန်၊ ၁၈ မျက်နှာ' },
+      { kind: 'link', url: 'https://github.com/acme/shop-app/pull/31', title: 'Pull request #31' },
+      { kind: 'page', name: 'guide-outline', title: 'Guide outline' },
+      { kind: 'path', path: 'docs/guide-screenshots', title: null },
+    ],
+  })
+})
+
+test('a list alone and words alone are fine too: an address is a link, anything else a path', () => {
+  expect(readNamed(JSON.stringify({ deliver: ['report.pdf', 'https://example.com/run/7', '  ', 12] }))).toEqual({
+    title: null,
+    items: [
+      { kind: 'path', path: 'report.pdf', title: null },
+      { kind: 'link', url: 'https://example.com/run/7', title: null },
+    ],
+  })
+})
+
+test('what is no file, address or page is left out, and so is more than a list holds', () => {
+  const items = [{ link: 'javascript:alert(1)' }, { title: 'Nothing named' }, null, [], { link: 'mailto:a@b.c' }]
+  expect(readNamed(JSON.stringify({ deliver: { items } }))).toEqual({ title: null, items: [] })
+  const many = Array.from({ length: MOST_DELIVERED + 5 }, (_, n) => `file-${n}.txt`)
+  expect(readNamed(JSON.stringify({ deliver: many }))?.items).toHaveLength(MOST_DELIVERED)
+})
+
+test('a status without the part names nothing, and one that cannot be read neither', () => {
+  expect(readNamed(JSON.stringify({ done: ['x'] }))).toBeNull()
+  expect(readNamed(JSON.stringify({ deliver: 'report.pdf' }))).toBeNull()
+  expect(readNamed('{"deliver": [')).toBeNull()
+  expect(readNamed('[1]')).toBeNull()
+})
+
+test('the last whole status of an answer counts, like after a fix', () => {
+  const first = fence({ done: ['a'], deliver: ['old.pdf'] })
+  const second = fence({ done: ['b'], deliver: [{ file: 'new.pdf', title: 'The report' }] })
+  expect(namedIn(`Done.\n\n${first}\n`)?.items).toEqual([{ kind: 'path', path: 'old.pdf', title: null }])
+  expect(namedIn(`Done.\n\n${first}\nFixed.\n\n${second}\n`)?.items).toEqual([
+    { kind: 'path', path: 'new.pdf', title: 'The report' },
+  ])
+  // A status that is still being written does not count yet, and one without the part leaves the one before.
+  expect(namedIn(`${first}\nFixed.\n\n${second.slice(0, 40)}`)?.items).toEqual([
+    { kind: 'path', path: 'old.pdf', title: null },
+  ])
+  expect(namedIn(`${first}\nFixed.\n\n${fence({ done: ['b'] })}`)?.items).toHaveLength(1)
+  expect(namedIn('No status at all.')).toBeNull()
+})
+
+test('a status that only names what is handed over is a status, with no points', () => {
+  expect(readStatus(JSON.stringify({ deliver: ['report.pdf'] }))).toEqual([])
+})
+
+test('the event keeps what the engine found, and at least one thing', () => {
+  const file = {
+    id: '6f1c2a5e-3b7d-4c8a-9e0f-1a2b3c4d5e6f',
+    name: 'report.pdf',
+    mediaType: 'application/pdf',
+    size: 12,
+  }
+  const items: Delivered[] = [
+    { kind: 'file', file, from: '/work/report.pdf', title: 'The report' },
+    { kind: 'large', name: 'demo.mov', size: 80_000_000, from: '/work/demo.mov', title: null },
+    { kind: 'folder', from: '/work/out', title: null },
+    { kind: 'link', url: 'https://example.com', title: null },
+    { kind: 'page', name: 'plan', title: 'Plan', artifactKind: 'html' },
+    { kind: 'missing', named: 'gone.pdf', title: null },
+  ]
+  expect(TurnEvent.parse({ type: 'delivered', title: null, items })).toEqual({ type: 'delivered', title: null, items })
+  expect(TurnEvent.safeParse({ type: 'delivered', title: null, items: [] }).success).toBe(false)
+  expect(Delivered.safeParse({ kind: 'page', name: 'Not A Name', title: 'x', artifactKind: 'html' }).success).toBe(
+    false,
+  )
+})

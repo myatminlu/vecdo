@@ -110,6 +110,20 @@ export class Attachments {
     }
   }
 
+  /**
+   * Whether a kept file still has the bytes of the file at `path`, so that the same file is not kept twice when an
+   * agent shows it and hands it over at the end.
+   */
+  isSame(file: Pick<Attachment, 'id' | 'name'>, path: string): boolean {
+    try {
+      const kept = this.pathOf(file)
+      if (statSync(kept).size !== statSync(path).size) return false
+      return readFileSync(kept).equals(readFileSync(path))
+    } catch {
+      return false // one of them is not there, or cannot be read
+    }
+  }
+
   /** Where a kept file is, for a message whose agent did not get it before. */
   pathOf({ id, name }: Pick<Attachment, 'id' | 'name'>): string {
     return join(this.#root, basename(id), safeName(name))

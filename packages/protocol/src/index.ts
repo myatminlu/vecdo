@@ -1,4 +1,5 @@
 import { z } from 'zod'
+import { MOST_DELIVERED } from './delivered.ts'
 import { TIME_OF_DAY } from './schedule.ts'
 
 export const APP = { name: 'Vecdo', id: 'vecdo' } as const
@@ -240,6 +241,38 @@ export const DeciderMerge = z.object({
 export type DeciderMerge = z.infer<typeof DeciderMerge>
 
 /** Agent events plus the ones only the engine writes. */
+/**
+ * One thing that an agent handed over at the end of an answer, as the engine found it on this computer: nothing of it
+ * is taken from the words of the agent alone.
+ */
+export const Delivered = z.discriminatedUnion('kind', [
+  // A file, kept with the files of the chat like one that the agent showed, which clients read with attachment.read.
+  // `from`: the whole path of the agent's file, the original, which `workspace.locate` finds for Show in Finder; `null`
+  // for one that the engine made itself, like a picture of the browser.
+  z.object({
+    kind: z.literal('file'),
+    file: Attachment,
+    from: z.string().nullable(),
+    title: z.string().nullable(),
+  }),
+  // A file that is larger than a chat keeps: it only shows in Finder.
+  z.object({
+    kind: z.literal('large'),
+    name: z.string(),
+    size: z.int().min(0),
+    from: z.string(),
+    title: z.string().nullable(),
+  }),
+  z.object({ kind: z.literal('folder'), from: z.string(), title: z.string().nullable() }),
+  // An address of the web, like the pull request of the task.
+  z.object({ kind: z.literal('link'), url: z.string(), title: z.string().nullable() }),
+  // A page that an agent showed, an artifact of the project.
+  z.object({ kind: z.literal('page'), name: ArtifactName, title: z.string(), artifactKind: ArtifactKind }),
+  // What the agent named and the engine did not find, as the agent wrote it, so that the user sees that it is not there.
+  z.object({ kind: z.literal('missing'), named: z.string(), title: z.string().nullable() }),
+])
+export type Delivered = z.infer<typeof Delivered>
+
 export const TurnEvent = z.discriminatedUnion('type', [
   ...AgentEvent.options,
   z.object({
@@ -284,6 +317,15 @@ export const TurnEvent = z.discriminatedUnion('type', [
     file: Attachment,
     title: z.string().nullable(),
     from: z.string().optional(),
+  }),
+  // What the agent hands over at the end of an answer, as the owner asked on 2026-12-10: the files it made for the user,
+  // the addresses they will open and the pages it showed, so that they are in one place of the last message. The agent
+  // names them in its status (see delivered.ts) and the engine looks at each; when it named nothing that is there, they
+  // are what the turn showed. `title`: of the agent, in the user's language, `null` when Vecdo listed them itself.
+  z.object({
+    type: z.literal('delivered'),
+    title: z.string().nullable(),
+    items: z.array(Delivered).min(1).max(MOST_DELIVERED),
   }),
   // "engine" means the engine was shut down or crashed while the turn was running.
   z.object({ type: z.literal('turn.stopped'), by: z.enum(['user', 'engine']) }),
@@ -2776,5 +2818,6 @@ export class RequestError extends Error {
   }
 }
 
+export * from './delivered.ts'
 export * from './schedule.ts'
 export * from './status.ts'

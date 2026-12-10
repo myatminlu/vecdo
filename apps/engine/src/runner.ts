@@ -37,6 +37,7 @@ import {
 import type { Context } from './context.ts'
 import type { Decider } from './decider.ts'
 import { type Decisions, onlyLooking } from './decisions.ts'
+import { Delivery } from './delivered.ts'
 import type { Guard } from './guard.ts'
 import { type Hub, toolDetail } from './hub.ts'
 import {
@@ -200,6 +201,8 @@ export class Runner {
   readonly #hub: Hub
   readonly #guard: Guard
   readonly #attachments: Attachments
+  /** What agents hand over at the end of their answers. */
+  readonly #delivery: Delivery
   readonly #logDir: string
   readonly #dataDir: string
   readonly #silenceMs: number
@@ -248,6 +251,7 @@ export class Runner {
     this.#hub = parts.hub
     this.#guard = parts.guard
     this.#attachments = parts.attachments
+    this.#delivery = new Delivery(parts)
     this.#logDir = parts.logDir
     this.#dataDir = parts.dataDir
     this.#silenceMs = parts.silenceMs ?? SILENCE_MS
@@ -1573,6 +1577,8 @@ export class Runner {
     running.worker = null
     // The next run gets what this one did not take in.
     for (const message of running.messages) message.given &&= message.read
+    // What the answer hands over shows with it, before the checks and the review, which may take long.
+    if (end.type === 'turn.finished' && !running.stoppedBy) await this.#delivery.note(turn)
     if (end.type === 'turn.failed') end = this.#overBudget(id) ?? end
     // At the cap of the task the CLI stops itself, because it was its budget, or the engine has stopped it.
     const cliCap = taskLeft < monthLeft && end.type === 'turn.failed' && end.reason === 'limit'

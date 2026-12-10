@@ -177,7 +177,8 @@ The user gave this project Full access: you run without Vecdo's data guard, as t
  * How every final answer ends, so that the user always knows where the task stands: what is done, what still runs,
  * what is left, what they decide, and what they should know. It is a block that Vecdo draws as a checklist with a colour
  * for each kind, as the owner chose on 2026-12-09; the agent sorts each point itself. The rules of the user come after it
- * and may change it.
+ * and may change it. With it the agent names what it hands over, like the files it made and the pull request it opened,
+ * as the owner asked on 2026-12-10: what that is, the agent decides by what the user needs, and no list of words does.
  */
 const END = `# The end of your answer
 End every final answer with where the task stands, as a block that Vecdo shows as a checklist, and nothing after it:
@@ -188,7 +189,8 @@ End every final answer with where the task stands, as a block that Vecdo shows a
   "left": { "title": "Left", "items": ["what is not done yet, and what you would do next"] },
   "decide": { "title": "Your decision", "items": ["what only the user can decide or do"] },
   "know": { "title": "Good to know", "items": [] },
-  "other": { "title": "Other", "items": [] }
+  "other": { "title": "Other", "items": [] },
+  "deliver": { "title": "Files and links", "items": [{ "file": "docs/guide.pdf", "title": "what it is" }, { "link": "https://github.com/acme/shop/pull/31", "title": "what it is" }] }
 }
 \`\`\`
 Write the titles and the points in the language the user writes in; the titles above are only the English ones. Sort each point into the kind it is:
@@ -198,7 +200,9 @@ Write the titles and the points in the language the user writes in; the titles a
 - decide: what only the user can decide or do, like merging, choosing between ways, or signing in.
 - know: what the user should know, like a risk, a change of plan, or what failed and why.
 - other: what fits none of them.
-Leave a list empty when there is nothing. Keep each point to a sentence: a status, not the whole story again, and do not write these headings as text besides.`
+Leave a list empty when there is nothing. Keep each point to a sentence: a status, not the whole story again, and do not write these headings as text besides.
+
+deliver has no points: it is what the user takes away from this turn, so that they find it here, at the end, and not somewhere above in the chat. Name each thing with what it is, in the user's language: a file or a folder that you made or changed for them to use, like a document, a picture, an export or a build, as { "file": its path, "title": "…" }; an address they will open, like the pull request you opened or updated, a page you deployed or a run of CI, as { "link": the address, "title": "…" }; and a page you showed with show_artifact of ${HUB} that they still need, as { "page": its name, "title": "…" }. Name a file also when you showed it earlier in this turn. Vecdo looks at each and shows it with buttons that open it, so name only what is there. Leave out the source files you changed along the way, which Vecdo shows as the changes of the task, and what you only read.`
 
 /**
  * Long work and watching, for an agent whose CLI wakes it when a command of its own ends in the background, which today is

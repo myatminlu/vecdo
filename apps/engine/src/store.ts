@@ -834,10 +834,10 @@ export class Store {
       .where(and(isNull(workspaces.deletedAt), where))
   }
 
-  /** The ids of the files of a task's chats: those of messages and those that agents showed. */
+  /** The ids of the files of a task's chats: those of messages and those that agents showed or handed over. */
   attachmentsOf(workspaceId: string): string[] {
     const ofTask = this.#db.select({ id: chats.id }).from(chats).where(eq(chats.workspaceId, workspaceId))
-    const kinds = sql`json_extract(${events.event}, '$.type') in ('turn.started', 'message.added', 'file.shown')`
+    const kinds = sql`json_extract(${events.event}, '$.type') in ('turn.started', 'message.added', 'file.shown', 'delivered')`
     const rows = this.#db
       .select({ event: events.event })
       .from(events)
@@ -846,9 +846,11 @@ export class Store {
     return rows.flatMap(({ event }) =>
       event.type === 'file.shown'
         ? [event.file.id]
-        : event.type === 'turn.started' || event.type === 'message.added'
-          ? (event.attachments ?? []).map(({ id }) => id)
-          : [],
+        : event.type === 'delivered'
+          ? event.items.flatMap((item) => (item.kind === 'file' ? [item.file.id] : []))
+          : event.type === 'turn.started' || event.type === 'message.added'
+            ? (event.attachments ?? []).map(({ id }) => id)
+            : [],
     )
   }
 
@@ -1915,7 +1917,8 @@ function windowOf(tx: Pick<ReturnType<typeof drizzle>, 'select'>, model: string)
   return row?.size == null ? null : Number(row.size)
 }
 
-function lastWords(events: TurnEvent[]): string | null {
+/** What the agent said last in a turn: its words after the last thing it did. `null` when it said nothing. */
+export function lastWords(events: TurnEvent[]): string | null {
   const words: string[] = []
   for (const event of events.toReversed()) {
     if (event.type === 'text.delta') words.push(event.text)
