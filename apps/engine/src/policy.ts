@@ -511,10 +511,15 @@ const git: Rule = (all, start) => {
       return { ...push('Push to the server?'), ...(targets ? { rule: `git push to ${targets.join(' ')}` } : {}) }
     }
     case 'switch':
-    case 'checkout':
+    case 'checkout': {
+      // -B and -C put a branch that is there where the task is, like git branch -f: also main.
+      const forced = rest.findIndex((arg) => ['-B', '-C', '--force-create'].includes(arg))
+      const name = forced >= 0 ? rest[forced + 1] : undefined
+      if (name && name !== ownBranch(at) && branchExists(at.folder, name)) return history('Delete or move a branch?')
       return has('main', 'master') && !has('--', '-b', '-B', '-c', '-C')
         ? history('Work directly on the main branch?')
         : null
+    }
     case 'branch':
       return has('-D', '-M', '-f', '--force') ? history('Delete or move a branch?') : null
     case 'update-ref':
@@ -615,6 +620,14 @@ function remotesOf(folder: string): string[] {
   const found = gitFolders(folder)
   if (!found) return []
   return [...(read('config', found.common) ?? '').matchAll(/^\s*\[remote "([^"]+)"\]/gm)].map((match) => match[1] ?? '')
+}
+
+/** Whether a branch is there in the repository of a folder; true when Vecdo cannot tell. */
+function branchExists(folder: string, name: string): boolean {
+  const found = gitFolders(folder)
+  if (!found) return true
+  if (read(`refs/heads/${name}`, found.common) !== null) return true
+  return (read('packed-refs', found.common) ?? '').split('\n').some((line) => line.endsWith(` refs/heads/${name}`))
 }
 
 /** The branch that a checkout is on, or null when it is on no branch. */

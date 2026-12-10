@@ -348,6 +348,11 @@ test('SF2: only moving forward to the same branch of a real remote is free, neve
     expect(asked(command), command).toBe(true)
   }
   const branch = execFileSync('git', ['-C', checkout, 'branch', '--show-current'], { encoding: 'utf8' }).trim()
+  // Like git branch -f: -B and -C move a branch that is there to the work of the task.
+  expect(asked(`git checkout -B ${branch}`)).toBe(true)
+  expect(asked(`git switch -C ${branch}`)).toBe(true)
+  expect(asked('git checkout -B task')).toBe(false)
+  expect(asked('git checkout -B something-new')).toBe(false)
   for (const command of [
     `git fetch origin ${branch}:${branch}`,
     `cd "${checkout}" && git pull --ff-only`,
