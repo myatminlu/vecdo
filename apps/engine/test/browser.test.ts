@@ -10,6 +10,7 @@ import { echoAdapter } from '../src/adapters/echo.ts'
 import { Browser, BrowserTools, commandOf, webAddress } from '../src/browser.ts'
 import type { Decisions } from '../src/decisions.ts'
 import { startEngine } from '../src/engine.ts'
+import { bringsBrowser } from '../src/mcp-servers.ts'
 import type { Store } from '../src/store.ts'
 import {
   addAccount,
@@ -271,4 +272,29 @@ test('the tools turn what agents write into commands, with whole addresses', () 
   expect(commandOf('browser_wait', { seconds: 99 })).toEqual({ action: 'wait', text: null, seconds: 30 })
   expect(commandOf('browser_history', { to: 'sideways' })).toMatch(/Invalid option/)
   expect(commandOf('browser_fly', {})).toBe('There is no tool browser_fly')
+})
+
+test('a server brings a browser of its own when its command is chrome-devtools-mcp, also inside the line of a shell', () => {
+  for (const command of [
+    ['npx', '-y', 'chrome-devtools-mcp@latest'],
+    ['npx', 'chrome-devtools-mcp', '--isolated'],
+    ['node', '/usr/local/lib/node_modules/chrome-devtools-mcp/build/src/index.js'],
+    ['C:\\Program Files\\nodejs\\chrome-devtools-mcp.cmd'],
+    // What a shell is given to run, as one word.
+    ['sh', '-c', 'npx -y chrome-devtools-mcp@latest'],
+    ['/bin/zsh', '-lc', 'exec npx -y "chrome-devtools-mcp@latest" --isolated'],
+    ['cmd', '/c', 'npx -y chrome-devtools-mcp@latest'],
+  ]) {
+    expect(bringsBrowser(command), command.join(' ')).toBe(true)
+  }
+  for (const command of [
+    null,
+    [],
+    ['npx', '-y', '@modelcontextprotocol/server-filesystem'],
+    // A server of the user's own with a similar name, or one that only names it in a setting.
+    ['node', 'my-chrome-devtools-mcp-notes.mjs'],
+    ['npx', 'notes-mcp', '--like=chrome-devtools-mcp-style'],
+  ]) {
+    expect(bringsBrowser(command), command?.join(' ')).toBe(false)
+  }
 })

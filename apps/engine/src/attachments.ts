@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto'
 import { lstatSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
-import { basename, extname, join } from 'node:path'
+import { basename, dirname, extname, join } from 'node:path'
 import {
   ATTACHMENT_BYTES,
   type Attachment,
@@ -11,6 +11,7 @@ import {
 } from '@vecdo/protocol'
 import { type Copied, copyAsAgent } from './as-agent.ts'
 import type { Guard } from './guard.ts'
+import { concernsOf } from './policy.ts'
 
 /** A file of a message as the engine keeps it: where an agent reads it. */
 export type Kept = Attachment & { path: string }
@@ -54,7 +55,9 @@ export class Attachments {
    * Keeps a copy of a file that an agent shows the user, like a screenshot of the app it tested, so that the chat still
    * has it when the agent's file is gone. Agents read the kept files where they are, so the engine does not even look
    * at the file itself: it is looked at and copied in the data guard (see as-agent.ts), and what nothing in the guard
-   * may read, like the key of the engine or the login of another account, is not kept. `path` is a whole path.
+   * may read, like the key of the engine or the login of another account, is not kept. Neither is a file with passwords,
+   * keys or tokens, like a key of ssh or the login of a CLI, which agents never read and Vecdo never stores: the kept
+   * files are open to every agent. `path` is a whole path.
    */
   async keepFile(path: string): Promise<Kept> {
     const kept = await this.tryKeepFile(path)
@@ -67,6 +70,8 @@ export class Attachments {
    * agent wrote it: it says why instead of failing.
    */
   async tryKeepFile(path: string): Promise<Kept | NotKept> {
+    // By its path alone, before anything of it is looked at or copied.
+    if (holdsSecrets(path)) return 'secret'
     const id = randomUUID()
     const name = safeName(basename(path))
     const mediaType = mediaTypeOf(name)
@@ -120,8 +125,19 @@ export class Attachments {
 /** At most this big is a file that an agent shows, like a short video of the app. */
 const SHOWN_BYTES = 50 * 1024 * 1024
 
-/** Why a file that an agent named is not kept. */
-export type NotKept = Exclude<Copied, 'copied'>
+/** Why a file that an agent named is not kept. `secret`: it holds passwords, keys or tokens, see `holdsSecrets`. */
+export type NotKept = Exclude<Copied, 'copied'> | 'secret'
+
+/**
+ * Whether a file, by its whole path, holds passwords, keys or tokens, like `~/.ssh/id_ed25519` or the login of a CLI:
+ * what the user is asked about before an agent reads it with `cat`. Asked of the rules for the commands of agents
+ * (policy.ts), so that a file is never free to show that is asked to read. From the path alone: nothing is looked at.
+ */
+export function holdsSecrets(path: string): boolean {
+  // In single quotes of sh, in which only the quote itself has to be written another way.
+  const read = `cat -- '${path.replaceAll("'", "'\\''")}'`
+  return concernsOf(read, dirname(path)).some(({ category }) => category === 'secret')
+}
 
 /** Why a file is not kept, in words for the agent that named it. */
 export const notKept = (why: NotKept, path: string) => NOT_KEPT[why](path)
@@ -131,6 +147,8 @@ const NOT_KEPT: Record<NotKept, (path: string) => string> = {
   large: (path) => `${basename(path)} is larger than 50 MB`,
   closed: (path) =>
     `Vecdo does not show ${basename(path)}: agents may not read it, like the key of the engine or the login of another account`,
+  secret: (path) =>
+    `Vecdo does not show ${basename(path)}: it holds passwords, keys or logins, which agents never read and the chat never keeps`,
   failed: (path) => `${basename(path)} could not be copied for the chat`,
 }
 

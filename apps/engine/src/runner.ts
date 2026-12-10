@@ -338,12 +338,12 @@ export class Runner {
     return this.#store.saveAccountInfo(id, checked.info, true)
   }
 
-  /** The Decider answers the end of a turn the way the user would, when the user has turned it on. */
   /** What shows in Vecdo what a command of an agent would open in another app. */
   useOpenHere(openHere: OpenHere): void {
     this.#openHere = openHere
   }
 
+  /** The Decider answers the end of a turn the way the user would, when the user has turned it on. */
   useDecider(decider: Decider): void {
     this.#decider = decider
   }

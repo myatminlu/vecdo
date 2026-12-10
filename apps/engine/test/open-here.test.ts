@@ -1,6 +1,15 @@
 import { execFileSync } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
-import { mkdirSync, readdirSync, readFileSync, rmSync, symlinkSync, truncateSync, writeFileSync } from 'node:fs'
+import {
+  existsSync,
+  mkdirSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  symlinkSync,
+  truncateSync,
+  writeFileSync,
+} from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import type { BrowserMessage } from '@vecdo/client'
@@ -8,9 +17,10 @@ import type { BrowserCommand, BrowserReply, ChatEvent } from '@vecdo/protocol'
 import { PERMISSION } from '@vecdo/protocol'
 import { expect, onTestFinished, test, vi } from 'vitest'
 import { echoAdapter } from '../src/adapters/echo.ts'
+import { Attachments, holdsSecrets } from '../src/attachments.ts'
 import { startEngine } from '../src/engine.ts'
 import { type Guard, macGuard } from '../src/guard.ts'
-import { openAlone, shownInstead } from '../src/instructions.ts'
+import { notThere, openAlone, shownInstead } from '../src/instructions.ts'
 import { openedBy, plainWords, targetOf } from '../src/open-here.ts'
 import {
   addAccount,
@@ -92,9 +102,13 @@ async function setup({ app = true, guard = ((command: string[]) => command) as G
   /** What the echo agent says when its command may run: Vecdo left it as it was. */
   const asWritten = (command: string) => `I would run it now: ${command}`
   const shown = () => events.filter(isShown).map(({ event }) => event)
-  const kept = () => readdirSync(join(data, 'attachments'))
-  return { client, data, workspace, events, commands, say, openApp, asWritten, shown, kept }
+  /** The kept files, which agents read. Their folder is made with the first of them. */
+  const kept = () => (existsSync(join(data, 'attachments')) ? readdirSync(join(data, 'attachments')) : [])
+  return { client, data, accountId, project, workspace, events, commands, say, openApp, asWritten, shown, kept }
 }
+
+/** What the echo agent adds to say where its command runs, like the CLIs that do. */
+const inFolder = (folder: string) => ` — in: ${folder}`
 
 const tool = (name: string, args: object = {}) => `tool ${name} ${JSON.stringify(args)}`
 
@@ -103,7 +117,9 @@ test('a file that a command would open in another app is shown in the chat inste
   const pdf = Buffer.from('%PDF-1.7 the report')
   writeFileSync(join(workspace.path, 'report.pdf'), pdf)
   // The owner's case: an agent opened a PDF with `open`, which went to their own browser.
-  expect(await say(`run ${OPEN} report.pdf`)).toBe(shownInstead(OPEN, ['report.pdf'], [], null))
+  expect(await say(`run ${OPEN} report.pdf${inFolder(workspace.path)}`)).toBe(
+    shownInstead(OPEN, ['report.pdf'], [], null),
+  )
   expect(shownInstead('open', ['report.pdf'], [], null)).toBe(
     'Vecdo did not run open, which opens things in another app, outside Vecdo. It showed them to the user itself instead, so do not show them again. The user sees report.pdf in the chat now, like with show_file of vecdo.',
   )
@@ -198,7 +214,8 @@ test('a page that a command would open in the user’s own browser opens in the 
 })
 
 notOnWindows(
-  'what Vecdo does not show runs as the agent wrote it: another app by name, a folder, another kind of address',
+  'what Vecdo does not show runs as the agent wrote it: another app by name, a folder, a program, another kind of address',
+  { timeout: 60_000 },
   async () => {
     const { client, workspace, commands, say, asWritten, shown, kept } = await setup()
     writeFileSync(join(workspace.path, 'report.pdf'), 'a report')
@@ -214,6 +231,7 @@ notOnWindows(
       'open docs',
       'open .',
       'cd docs && open .',
+      'open report.pdf docs',
       // What belongs to another app, or starts something.
       'open mailto:someone@example.com',
       'open vscode://file/report.pdf',
@@ -221,14 +239,24 @@ notOnWindows(
       'open build/Shop.app',
       'open Shop.xcodeproj',
       'open installer.dmg',
-      // Nothing there, too large for the chat, or on another computer: `open` says so itself.
-      'open gone.pdf',
+      // What the system runs, unpacks or opens in an app of its own, which the viewer of the chat does not show: a
+      // program without an ending, which macOS runs in Terminal, an archive, a script, code, a document of Word.
+      'open build/server',
+      'open dist/app.zip',
+      'open app.jar',
+      'open run.command',
+      'open src/index.ts',
+      'open LICENSE',
+      'open report.docx',
+      // Too large for the chat, or on another computer: `open` says so itself.
       'open demo.mov',
       'open //server/share/report.pdf',
       // A program of the project with the same name.
       './open report.pdf',
     ]
     for (const command of written) expect(await say(`run ${command}`)).toBe(asWritten(command))
+    // Nothing there, where the CLI says that the command runs: `open` says so itself.
+    expect(await say(`run open gone.pdf${inFolder(workspace.path)}`)).toBe(asWritten('open gone.pdf'))
     expect(shown()).toEqual([])
     expect(kept()).toEqual([])
     expect(commands).toEqual([])
@@ -258,12 +286,19 @@ notOnWindows('a command that opens a file among other things does not run, and s
   // With another app by name, also among other things, it runs as written.
   const named = 'npm run build && open -a Preview dist/report.pdf'
   expect(await say(`run ${named}`)).toBe(asWritten(named))
-  // The way to the folder of the task in front is no other thing.
+  // The way to the folder of the task in front is no other thing, and neither is what keeps the command quiet.
   expect(await say(`run cd ${workspace.path} && open dist/report.pdf`)).toContain(
     'The user sees report.pdf in the chat now',
   )
-  expect(shown()).toHaveLength(1)
-  expect(kept()).toHaveLength(1)
+  for (const quiet of [
+    'open dist/report.pdf 2>/dev/null',
+    'open dist/report.pdf >/dev/null 2>&1 &',
+    "open 'dist/report.pdf';",
+  ]) {
+    expect(await say(`run ${quiet}`), quiet).toContain('The user sees report.pdf in the chat now')
+  }
+  expect(shown()).toHaveLength(4)
+  expect(kept()).toHaveLength(4)
   expect(commands).toEqual([])
   expect(await client.request('decision.list', {})).toEqual([])
 })
@@ -287,12 +322,120 @@ test('run_outside_guard shows it too, without asking to run it outside the guard
   const { client, workspace, say, shown } = await setup()
   writeFileSync(join(workspace.path, 'report.pdf'), 'a report')
   const outside = (command: string) => tool('run_outside_guard', { command, why: 'To show the report.' })
-  expect(await say(outside(`${OPEN} report.pdf`))).toBe(shownInstead(OPEN, ['report.pdf'], [], null))
+  // It runs in the folder of the task, in PowerShell on Windows, where `start` is Start-Process.
+  const program = process.platform === 'win32' ? 'Start-Process' : 'open'
+  expect(await say(outside(`${OPEN} report.pdf`))).toBe(shownInstead(program, ['report.pdf'], [], null))
   expect(shown()).toHaveLength(1)
-  if (process.platform !== 'win32') {
+  if (process.platform === 'win32') {
+    expect(await say(outside('Invoke-Item .\\report.pdf'))).toBe(shownInstead('Invoke-Item', ['report.pdf'], [], null))
+  } else {
     expect(await say(outside('npm run build && open report.pdf'))).toBe(`Failed: ${openAlone('open')}`)
   }
   expect(await client.request('decision.list', {})).toEqual([])
+})
+
+test('a name without its folder is looked for where the command runs, and the agent hears it when Vecdo cannot know where that is', async () => {
+  const { workspace, say, shown, kept } = await setup()
+  const web = join(workspace.path, 'apps', 'web')
+  mkdirSync(join(web, 'dist'), { recursive: true })
+  mkdirSync(join(workspace.path, 'dist'))
+  const whole = join(workspace.path, 'dist', 'report.pdf')
+  writeFileSync(whole, 'of the whole project')
+  writeFileSync(join(web, 'dist', 'report.pdf'), 'of the web app')
+  writeFileSync(join(web, 'only-here.pdf'), 'only in the web app')
+  // A CLI that says where its command runs, like Codex: the file of that folder.
+  expect(await say(`run ${OPEN} dist/report.pdf${inFolder(web)}`)).toBe(shownInstead(OPEN, ['report.pdf'], [], null))
+  expect(shown().at(-1)).toMatchObject({ file: { size: 14 }, from: join(web, 'dist', 'report.pdf') })
+  // After the way to the folder of the task in front, the file of that folder, wherever the command started.
+  expect(await say(`run cd ${workspace.path} && ${OPEN} dist/report.pdf${inFolder(web)}`)).toBe(
+    shownInstead(OPEN, ['report.pdf'], [], null),
+  )
+  expect(shown().at(-1)).toMatchObject({ file: { size: 20 }, from: whole })
+
+  // A CLI that does not say it, like Claude Code, may have gone to another folder with an earlier command. Vecdo takes
+  // the folder of the task, and says from where the file is, so that the agent sees when it was another one.
+  expect(await say(`run ${OPEN} dist/report.pdf`)).toBe(shownInstead(OPEN, ['report.pdf'], [], null, [whole]))
+  expect(shown().at(-1)).toMatchObject({ file: { size: 20 }, from: whole })
+  expect(shownInstead('open', ['report.pdf'], [], null, ['/work/shop/dist/report.pdf'])).toBe(
+    'Vecdo did not run open, which opens things in another app, outside Vecdo. It showed them to the user itself instead, so do not show them again. The user sees report.pdf in the chat now, like with show_file of vecdo. Vecdo took /work/shop/dist/report.pdf for it, from the folder of this task: when your command ran in another folder, show the right file with show_file of vecdo and its whole path.',
+  )
+  // A file that the folder of the task does not have may be where the command would run: it does not open outside
+  // Vecdo there, the agent names it by its whole path, and then it is shown.
+  expect(await say(`run ${OPEN} only-here.pdf`)).toBe(
+    notThere(OPEN, join(workspace.path, 'only-here.pdf'), workspace.path),
+  )
+  expect(notThere('open', '/work/shop/only-here.pdf', '/work/shop')).toBe(
+    'Vecdo found no file /work/shop/only-here.pdf, and open did not run. Vecdo shows what open names itself, in the chat, and looked for it in the folder of this task, /work/shop. When the file is in another folder, run the command again with the whole path of the file.',
+  )
+  expect(shown()).toHaveLength(3)
+  expect(await say(`run ${OPEN} '${join(web, 'only-here.pdf')}'`)).toBe(shownInstead(OPEN, ['only-here.pdf'], [], null))
+  expect(shown().at(-1)?.from).toBe(join(web, 'only-here.pdf'))
+  expect(kept()).toHaveLength(4)
+})
+
+test('a file with passwords, keys or tokens is never kept for the chat, by show_file or by a command', async () => {
+  const { client, data, say, asWritten, shown, kept, commands } = await setup()
+  // A home folder of the test's own, with the files that the tools keep their logins in.
+  const home = temporaryFolder()
+  vi.stubEnv('HOME', home)
+  vi.stubEnv('USERPROFILE', home)
+  onTestFinished(() => void vi.unstubAllEnvs())
+  const key = join(home, '.ssh', 'id_ed25519')
+  const login = join(home, '.codex', 'auth.json')
+  const hosts = join(home, '.config', 'gh', 'hosts.yml')
+  for (const file of [key, login, hosts]) {
+    mkdirSync(dirname(file), { recursive: true })
+    writeFileSync(file, 'a secret')
+  }
+  writeFileSync(join(home, '.ssh', 'id_ed25519.pub'), 'a public key')
+  expect([key, login, hosts].map(holdsSecrets)).toEqual([true, true, true])
+  expect(holdsSecrets(join(home, '.ssh', "it's a key"))).toBe(true)
+  expect(holdsSecrets(join(home, '.ssh', 'id_ed25519.pub'))).toBe(false)
+  expect(holdsSecrets(join(home, 'shop', 'auth.json'))).toBe(false)
+
+  // By the tool that shows a file: refused, with why. An agent reads the kept files without a question, so a key in
+  // them would be free to read, which `cat` of the key itself is not.
+  for (const file of [key, login, hosts]) {
+    const name = file === key ? 'id_ed25519' : file === login ? 'auth.json' : 'hosts.yml'
+    expect(await say(tool('show_file', { path: file }))).toBe(
+      `Failed: Vecdo does not show ${name}: it holds passwords, keys or logins, which agents never read and the chat never keeps`,
+    )
+  }
+  // By a command that would open it in another app: Vecdo does not show it, and the command goes its usual way.
+  for (const file of [login, hosts]) {
+    expect(await say(`run ${OPEN} '${file}'`)).toBe(asWritten(`${OPEN} '${file}'`))
+  }
+  expect(shown()).toEqual([])
+  expect(kept()).toEqual([])
+  expect(commands).toEqual([])
+  expect(await client.request('decision.list', {})).toEqual([])
+  // Not even its folder is made, and the file is not looked at: the name alone says it.
+  const root = join(temporaryFolder(), 'attachments')
+  expect(await new Attachments(root).tryKeepFile(join(home, '.ssh', 'no-such-key'))).toBe('secret')
+  expect(await new Attachments(root).tryKeepFile(key)).toBe('secret')
+  expect(() => readdirSync(root)).toThrow('ENOENT')
+  // What is no secret is shown as before, also from the home folder.
+  expect(await say(tool('show_file', { path: join(home, '.ssh', 'id_ed25519.pub') }))).toContain('id_ed25519.pub')
+  expect(kept()).toHaveLength(1)
+  expect(readdirSync(join(data, 'attachments'))).toHaveLength(1)
+})
+
+test('a run of an automation that only reads and reports shows nothing by itself: its command goes the way of such a run', async () => {
+  const { client, accountId, project, shown, kept, commands } = await setup()
+  const report = join(project.path, 'report.pdf')
+  writeFileSync(report, 'a report')
+  const command = `${OPEN} '${report}'`
+  const automation = await client.request('automation.save', {
+    ...{ id: randomUUID(), projectId: project.id, name: 'Morning brief', mode: 'report' },
+    ...{ schedule: { days: [1, 2, 3, 4, 5], times: ['09:00'] }, prompt: `run ${command}`, accountId, model: 'echo' },
+  })
+  const run = await client.request('automation.run', { id: automation.id, runId: randomUUID() })
+  await ended(await collect(client, run.chatId ?? ''))
+  const [chat] = await client.request('chat.list', { workspaceId: run.workspaceId ?? '' })
+  expect(chat?.lastTurn?.result).toBe(`I would run it now: ${command}`)
+  expect(shown()).toEqual([])
+  expect(kept()).toEqual([])
+  expect(commands).toEqual([])
 })
 
 // The engine runs outside the data guard. If it looked at or copied the file that the agent named with its own rights,
@@ -342,7 +485,7 @@ onMac(
     const link = [process.execPath, '-e', "require('node:fs').linkSync(process.argv[1], process.argv[2])", key, hard]
     const [program = '', ...args] = macGuard(link, [workspace.path])
     expect(() => execFileSync(program, args, { stdio: 'pipe' })).toThrow('EPERM')
-    expect(await say('run open hard.json')).toBe('I would run it now: open hard.json')
+    expect(await say(`run open hard.json${inFolder(workspace.path)}`)).toBe('I would run it now: open hard.json')
 
     expect(shown()).toEqual([])
     // Nothing of them is left where agents read the kept files.
@@ -369,6 +512,11 @@ test('the words of a command line that is one plain call, and nothing that a she
   expect(words('open "~/a.pdf" a~b.pdf')).toEqual(['open', '~/a.pdf', 'a~b.pdf'])
   expect(words('open http://localhost:3000/?item=1#top')).toEqual(['open', 'http://localhost:3000/?item=1#top'])
   expect(words('open ဖိုင်.pdf')).toEqual(['open', 'ဖိုင်.pdf'])
+  expect(words('open http://localhost:3000/#!/home')).toEqual(['open', 'http://localhost:3000/#!/home'])
+  // In double quotes a backslash stays, like in a path of Windows from Git Bash, but in front of what it takes away.
+  expect(words('start "" "C:\\Users\\me\\My Report.pdf"')).toEqual(['start', '', 'C:\\Users\\me\\My Report.pdf'])
+  expect(words('start "" "C:\\\\Users\\\\me\\\\a.pdf"')).toEqual(['start', '', 'C:\\Users\\me\\a.pdf'])
+  expect(words('open "My \\"best\\" report.pdf" "\\$5.pdf"')).toEqual(['open', 'My "best" report.pdf', '$5.pdf'])
   for (const filled of [
     'open $FILE',
     'open "$OUT/a.pdf"',
@@ -389,6 +537,9 @@ test('the words of a command line that is one plain call, and nothing that a she
     'open a.pdf # shows it',
     'open http://localhost:3000/?a=1&b=2',
     'open a\\',
+    'open "a\\',
+    'open "a!.pdf"',
+    'open a!.pdf',
   ]) {
     expect(words(filled), filled).toBeNull()
   }
@@ -414,7 +565,18 @@ test('the words of a command line that is one plain call, and nothing that a she
     { text: '', quoted: true },
     { text: 'C:\\My Files\\report.pdf', quoted: true },
   ])
-  for (const filled of ['start %FILE%', 'start "%TEMP%\\a.pdf"', 'start a.pdf & del x', 'start a.pdf > log']) {
+  expect(cmd('start http://localhost:3000/?item=1;b=2,c')).toEqual([
+    { text: 'start', quoted: false },
+    { text: 'http://localhost:3000/?item=1;b=2,c', quoted: false },
+  ])
+  for (const filled of [
+    'start %FILE%',
+    'start "%TEMP%\\a.pdf"',
+    'start a.pdf & del x',
+    'start a.pdf > log',
+    'start a=b.pdf',
+    'start http://localhost:3000/?a=1&b=2',
+  ]) {
     expect(cmd(filled), filled).toBeNull()
   }
 })
@@ -424,9 +586,39 @@ test('what a command would open in another app, on each system', () => {
   const mac = (text: string) => openedBy(text, 'sh', 'darwin', '/Users/me')
   expect(mac('open report.pdf')).toEqual({ how: 'alone', program: 'open', named: ['report.pdf'] })
   expect(mac('  /usr/bin/open -- -report.pdf ')).toEqual({ how: 'alone', program: 'open', named: ['-report.pdf'] })
-  expect(mac('open LICENSE docs')).toEqual({ how: 'alone', program: 'open', named: ['LICENSE', 'docs'] })
+  expect(mac('open report.pdf notes.md "shots/After login.png"')).toEqual({
+    how: 'alone',
+    program: 'open',
+    named: ['report.pdf', 'notes.md', 'shots/After login.png'],
+  })
+  // An address of the web is a page whatever it ends with, like .com and .app, which are programs as the ends of files.
+  for (const page of ['https://github.com', 'https://my-app.vercel.app', 'http://localhost:3000/#!/home']) {
+    expect(mac(`open ${page}`), page).toEqual({ how: 'alone', program: 'open', named: [page] })
+  }
+  // What only keeps the command quiet at its end, or lets it run beside the shell, opens the same.
+  for (const text of [
+    'open report.pdf 2>/dev/null',
+    'open report.pdf >/dev/null 2>&1',
+    'open report.pdf &>/dev/null &',
+    "open 'report.pdf';",
+    'open report.pdf &',
+  ]) {
+    expect(mac(text), text).toEqual({ how: 'alone', program: 'open', named: ['report.pdf'] })
+  }
   for (const text of [
     'open',
+    // Only what the viewer of the chat shows itself: not what the system runs, unpacks or opens in an app of its own.
+    'open LICENSE docs',
+    'open report.pdf docs',
+    'open build/server',
+    'open dist/app.zip',
+    'open app.jar',
+    'open run.command',
+    'open deploy.sh',
+    'open src/index.ts',
+    'open .env',
+    'open report.docx',
+    'open file:///Applications/Preview.app',
     'open -a Preview report.pdf',
     'open -g report.pdf',
     'open "-a" Preview report.pdf',
@@ -452,15 +644,21 @@ test('what a command would open in another app, on each system', () => {
     'sleep 2; open http://localhost:3000',
     'open file://$PWD/report.pdf',
     'test -f a.pdf && /usr/bin/open a.pdf',
+    'npm run build && open https://my-app.vercel.app',
+    'open report.pdf > open.log',
+    'open report.pdf 2>/dev/null && echo done',
+    'open a.pdf & open b.pdf',
   ]) {
     expect(mac(text), text).toEqual({ how: 'among', program: 'open' })
   }
+  expect(mac('make && open build/app.zip')).toEqual(usual)
 
   const linux = (text: string) => openedBy(text, 'sh', 'linux', '/home/me')
   expect(linux('xdg-open report.pdf')).toEqual({ how: 'alone', program: 'xdg-open', named: ['report.pdf'] })
   expect(linux('open ~/report.pdf')).toEqual({ how: 'alone', program: 'open', named: ['/home/me/report.pdf'] })
   expect(linux('make && xdg-open out/index.html')).toEqual({ how: 'among', program: 'xdg-open' })
   expect(linux('xdg-open --version')).toEqual(usual)
+  expect(linux('xdg-open run.sh')).toEqual(usual)
 
   // Windows, where the same words also start programs: only what says that it is a page or a document.
   const cmd = (text: string) => openedBy(text, 'cmd', 'win32')
@@ -476,9 +674,19 @@ test('what a command would open in another app, on each system', () => {
     named: ['http://localhost:3000'],
   })
   expect(cmd('explorer.exe out\\report.pdf')).toEqual({ how: 'alone', program: 'explorer', named: ['out\\report.pdf'] })
+  for (const page of ['https://example.com', 'http://localhost:3000/?item=1']) {
+    expect(cmd(`start ${page}`), page).toEqual({ how: 'alone', program: 'start', named: [page] })
+  }
+  expect(cmd('start report.pdf >nul 2>&1')).toEqual({ how: 'alone', program: 'start', named: ['report.pdf'] })
   for (const text of [
     'start',
     'start chrome',
+    // What Windows runs or opens in an app of its own.
+    'start app.py',
+    'start build.js',
+    'start MyApp.sln',
+    'start App.msixbundle',
+    'start out.zip',
     'start npm run dev',
     'start "" npm run dev',
     'start "report.pdf"',
@@ -523,6 +731,7 @@ test('what a command would open in another app, on each system', () => {
     'Start-Process -FilePath node -ArgumentList server.js',
     'Start-Process report.pdf -Verb Print',
     'Start-Process .\\setup.exe',
+    'Start-Process app.py',
     'Invoke-Item .',
     'Invoke-Item -Confirm report.pdf',
     'ii $file',
@@ -530,6 +739,9 @@ test('what a command would open in another app, on each system', () => {
     expect(powershell(text), text).toEqual(usual)
   }
   expect(powershell('npm run build; ii .\\out\\report.pdf')).toEqual({ how: 'among', program: 'Invoke-Item' })
+  for (const text of ['ii report.pdf | Out-Null', 'ii report.pdf 2>$null;', 'Invoke-Item report.pdf *> $null']) {
+    expect(powershell(text), text).toEqual({ how: 'alone', program: 'Invoke-Item', named: ['report.pdf'] })
+  }
 
   // Git Bash on Windows.
   const gitBash = (text: string) => openedBy(text, 'sh', 'win32', '/c/Users/me')
@@ -540,6 +752,18 @@ test('what a command would open in another app, on each system', () => {
     named: ['/c/Users/me/report.pdf'],
   })
   expect(gitBash('explorer.exe report.pdf')).toEqual({ how: 'alone', program: 'explorer', named: ['report.pdf'] })
+  // A path of Windows in double quotes, as agents write it there.
+  expect(gitBash('explorer.exe "C:\\Users\\me\\report.pdf"')).toEqual({
+    how: 'alone',
+    program: 'explorer',
+    named: ['C:\\Users\\me\\report.pdf'],
+  })
+  expect(gitBash('start "" "C:\\Users\\me\\My Report.pdf"')).toEqual({
+    how: 'alone',
+    program: 'start',
+    named: ['C:\\Users\\me\\My Report.pdf'],
+  })
+  expect(gitBash('start app.py')).toEqual(usual)
   expect(gitBash('start //b report.pdf')).toEqual(usual)
   expect(gitBash('start npm run dev')).toEqual(usual)
 })
@@ -548,11 +772,13 @@ test('what a word of such a command names: a page, a file by its whole path, or 
   const folder = resolve('/work/shop')
   expect(targetOf('http://localhost:3000/cart', folder)).toEqual({ page: 'http://localhost:3000/cart' })
   expect(targetOf('HTTPS://example.com', folder)).toEqual({ page: 'HTTPS://example.com' })
-  expect(targetOf('dist/report.pdf', folder)).toEqual({ file: resolve(folder, 'dist/report.pdf') })
-  expect(targetOf(resolve('/tmp/report.pdf'), folder)).toEqual({ file: resolve('/tmp/report.pdf') })
+  // A name without its folder is in `folder`, which the caller may only have taken for it.
+  expect(targetOf('dist/report.pdf', folder)).toEqual({ file: resolve(folder, 'dist/report.pdf'), relative: true })
+  expect(targetOf(resolve('/tmp/report.pdf'), folder)).toEqual({ file: resolve('/tmp/report.pdf'), relative: false })
   // The address of a file is its path, also with letters written as codes. Never a page.
   expect(targetOf(pathToFileURL(resolve('/tmp/My Report.pdf')).href, folder)).toEqual({
     file: resolve('/tmp/My Report.pdf'),
+    relative: false,
   })
   for (const named of [
     'mailto:someone@example.com',

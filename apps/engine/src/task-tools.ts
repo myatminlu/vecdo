@@ -659,7 +659,9 @@ export class TaskTools {
     const workspaceId = this.#store.getChat(caller.turn.chatId).workspaceId
     const { path } = this.#store.getWorkspace(workspaceId)
     // What it would open in another app, Vecdo shows itself, like for a command in the guard: nothing is asked for it.
-    const instead = await this.#openHere?.instead(caller.turn, command, path)
+    // Read in the language in which it would run here, see `runOutside`.
+    const shell = isWindows ? 'powershell' : 'sh'
+    const instead = await this.#openHere?.instead(caller.turn, command, path, path, shell)
     if (instead?.shown) return instead.message
     if (instead) throw new Refused(instead.message)
     const folders = this.#workspaces.folders(workspaceId).map(({ path }) => path)

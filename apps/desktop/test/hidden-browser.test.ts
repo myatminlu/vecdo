@@ -1,4 +1,6 @@
 import type { BrowserCommand } from '@vecdo/protocol'
+import { createElement } from 'react'
+import { renderToStaticMarkup } from 'react-dom/server'
 import { expect, test, vi } from 'vitest'
 import { Browsed } from '../src/renderer/panel/browsed.ts'
 import { NO_PAGES } from '../src/renderer/panel/pages.ts'
@@ -11,6 +13,7 @@ import {
   watchedBrowserOf,
   withBrowsed,
 } from '../src/renderer/panel/tools.ts'
+import { TitleBar } from '../src/renderer/shell/TitleBar.tsx'
 import { hiddenSize, pictureWithTries, UNSHOWN_SIZE, withinTime } from '../src/shared/browser.ts'
 
 // The browser of a task while the panel does not show it, as in the task of the owner on 2026-12-10: the agent opened the
@@ -224,4 +227,24 @@ test('closing the other tabs from the menu of a Browser tab that has only its do
     toolKey('browser'),
   )
   expect(left.panel).toEqual({ open: true, tools: ['browser'], shown: 'browser' })
+})
+
+test('the title bar draws the dot on its panel button, with its words for the tooltip and for screen readers', () => {
+  const bar = (dot?: string) =>
+    renderToStaticMarkup(
+      createElement(TitleBar, {
+        ...{ kind: 'task', projectIcon: 'S', project: 'Shop', title: 'Checkout', branch: 'shop/checkout' },
+        panel: { open: false, onToggle: () => {}, dot },
+      }),
+    )
+  const dotted = bar(BROWSED)
+  expect(dotted).toContain('title="Changes, files, terminal and browser. The agent used the browser"')
+  expect(dotted).toContain('aria-label="The agent used the browser"')
+  // Without something new, the button is as it was.
+  const plain = bar()
+  expect(plain).toContain('title="Changes, files, terminal and browser"')
+  expect(plain).not.toContain('The agent used the browser')
+  // What the shell gives it is what the panel says: only while the panel is closed.
+  expect(bar(panelDotOf({ ...PANEL_START, open: false }, true))).toBe(dotted)
+  expect(bar(panelDotOf({ ...PANEL_START, open: false }, false))).toBe(plain)
 })

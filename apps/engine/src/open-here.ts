@@ -1,19 +1,19 @@
 import { homedir } from 'node:os'
-import { resolve } from 'node:path'
+import { isAbsolute, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import type { Turn } from '@vecdo/protocol'
 import { isElsewhere } from './as-agent.ts'
 import { type Attachments, type Kept, notKept } from './attachments.ts'
 import type { BrowserTools } from './browser.ts'
-import { openAlone, shownInstead } from './instructions.ts'
+import { notOpened, notThere, openAlone, shownInstead } from './instructions.ts'
 import { callsIn, type Dialect, dialectOf, withoutShell, withoutWay } from './shell.ts'
 import type { Store } from './store.ts'
 
 // An agent that runs `open report.pdf` or `open http://localhost:3000` shows its work outside Vecdo: the PDF in the
 // user's own browser, the page in another window. As the owner chose on 2026-12-11 (6a), Vecdo shows what such a command
 // names itself, while its app is open: a file in the chat and its viewer, a page in the browser of the task. The command
-// does not run then. `open -a Preview report.pdf`, a folder, another kind of address and anything else run as the agent
-// wrote them.
+// does not run then. Only what the viewer of the chat shows itself: `open -a Preview report.pdf`, a folder, a program, an
+// archive, a script, another kind of address and anything else run as the agent wrote them.
 //
 // The engine runs outside the data guard, so it never looks at the file that the agent named: the file is copied in the
 // guard, like for show_file, which keeps what is closed to agents out of the chat, also behind a link, a hard link or a
@@ -78,10 +78,20 @@ function plainSh(text: string, home: string): Word[] | null {
       found.add(text.slice(i + 1, end), true)
       i = end
     } else if (c === '"') {
-      const end = text.indexOf('"', i + 1)
-      const inside = end < 0 ? null : text.slice(i + 1, end)
-      // What the shell fills in or reads its own way inside double quotes.
-      if (inside === null || /[$`\\!]/.test(inside)) return null
+      let inside = ''
+      let end = i + 1
+      for (; end < text.length && text[end] !== '"'; end++) {
+        const within = text[end] as string
+        // What the shell fills in inside double quotes.
+        if (within === '$' || within === '`' || within === '!') return null
+        const next = text[end + 1]
+        if (within !== '\\') inside += within
+        else if (next === undefined || next === '\n') return null
+        // Only in front of these a backslash is taken away. In front of everything else it stays, like in "C:\Users".
+        else if (next === '\\' || next === '"' || next === '$' || next === '`') inside += text[++end]
+        else inside += within
+      }
+      if (end >= text.length) return null
       found.add(inside, true)
       i = end
     } else if (c === '\\') {
@@ -93,7 +103,7 @@ function plainSh(text: string, home: string): Word[] | null {
       const next = text[i + 1]
       if (next !== undefined && next !== '/' && next !== ' ' && next !== '\t') return null
       found.add(home)
-    } else if ((c === '?' || c === '#') && found.now !== null && isWeb(found.now)) found.add(c)
+    } else if ((c === '?' || c === '#' || c === '!') && found.now !== null && isWeb(found.now)) found.add(c)
     else if (/[\s$`|&;<>(){}[\]*?!#]/.test(c)) return null
     else found.add(c)
   }
@@ -145,7 +155,8 @@ function plainCmd(text: string): Word[] | null {
       if (inside === null || /[%!]/.test(inside)) return null
       found.add(inside, true)
       i = end
-    } else if (/[\s%^&|<>()!,;=]/.test(c)) return null
+    } else if (/[,;=]/.test(c) && found.now !== null && isWeb(found.now)) found.add(c)
+    else if (/[\s%^&|<>()!,;=]/.test(c)) return null
     else found.add(c)
   }
   found.end()
@@ -175,19 +186,21 @@ function openerOf(word: string, dialect: Dialect, platform: NodeJS.Platform): st
 }
 
 /**
- * What the system starts, puts in place or opens in an app of its own instead of showing it, like a program, a disk
- * image or a project of Xcode: such a file runs as the agent wrote it.
+ * What the viewer of the chat shows itself: a picture, a recording, a PDF, or a text that no system runs. Everything
+ * else the system starts, unpacks or opens in an app of its own, like a program, an archive, a script, a project of an
+ * editor or a document of Word, also a file without an ending, which macOS runs in Terminal when it is a program: such a
+ * file runs as the agent wrote it. In step with `kindOfFile` of the app (apps/desktop/src/renderer/parts/viewer.ts),
+ * without the code that is a text there, which Windows runs, like `start app.py`.
  */
-const NOT_SHOWN =
-  /\.(exe|com|bat|cmd|ps1|msi|msix|lnk|vbs|wsf|scr|reg|app|dmg|pkg|iso|command|tool|workflow|action|terminal|webloc|inetloc|url|desktop|appimage|deb|rpm|xcodeproj|xcworkspace|playground)$/i
+const SHOWN =
+  /\.(png|jpe?g|gif|webp|svg|mp4|m4v|mov|webm|mp3|m4a|wav|ogg|aac|flac|pdf|txt|md|markdown|csv|tsv|json|jsonl|xml|ya?ml|toml|ini|log|html?|css|sql|diff|patch)$/i
 
-/** A word that says by itself that it is a page of the web or a document. */
-const looksShown = (text: string) =>
-  isWeb(text) || /^file:\/\//i.test(text) || (/\.[a-z0-9]{1,12}$/i.test(text) && !NOT_SHOWN.test(text))
+/** A word that says by itself that Vecdo shows it: a page of the web, or a file by its ending, also as `file://`. */
+const looksShown = (text: string) => isWeb(text) || SHOWN.test(text)
 
 /**
- * What a call of an opener names, or `null` when Vecdo does not show it: it has an option, like `open -a Preview`, which
- * runs as asked; it starts a program with its arguments, like `start npm run dev`; or it names nothing.
+ * What a call of an opener names, or `null` when it is none or runs as asked: it has an option, like `open -a Preview`,
+ * or it starts a program with its arguments, like `start npm run dev`.
  */
 function namedBy(
   words: Word[],
@@ -226,9 +239,6 @@ function namedBy(
     if (file.length !== 1) return null
     named = file.map(({ text }) => text)
   }
-  if (named.length === 0 || named.some((text) => NOT_SHOWN.test(text))) return null
-  // On Windows the same words start programs too, like `start chrome`: only what says that it is a page or a document.
-  if (platform === 'win32' && !named.every(looksShown)) return null
   return { program, named }
 }
 
@@ -239,27 +249,56 @@ export function openedBy(
   platform: NodeJS.Platform = process.platform,
   home = homedir(),
 ): Opened {
-  const plain = plainWords(text.trim(), dialect, home)
+  const plain = plainWords(withoutQuiet(text, dialect), dialect, home)
   if (plain) {
     const alone = namedBy(plain, dialect, platform)
-    return alone ? { how: 'alone', ...alone } : { how: 'usual' }
+    // Only when every word says by itself that Vecdo shows it. The same words open folders and start programs too, like
+    // `open .`, `open build/server` or `start chrome`.
+    return alone && alone.named.length > 0 && alone.named.every(looksShown)
+      ? { how: 'alone', ...alone }
+      : { how: 'usual' }
   }
   for (const call of callsIn(text, dialect)) {
     const words = call.words.map((word) => ({ text: word, quoted: false }))
     const among = namedBy(words, dialect, platform)
-    // Only what clearly is a page or a document: `cd docs && open .` shows a folder in Finder, as asked.
+    // `cd docs && open .` shows a folder in Finder, as asked.
     if (among?.named.some(looksShown)) return { how: 'among', program: among.program }
   }
   return { how: 'usual' }
 }
 
-/** What a word names: a page of the web, or a file by its whole path. `null` for what Vecdo does not show. */
-export function targetOf(named: string, folder: string): { page: string } | { file: string } | null {
+/** What keeps a command quiet at its end, in each language, and changes nothing of what it opens. */
+const QUIET: Record<Dialect, RegExp> = {
+  sh: /\s+(?:[12&]?>{1,2}\s*\/dev\/null|2>&1)$/,
+  powershell: /\s+(?:[1-6*]?>{1,2}\s*\$null|2>&1|\|\s*out-null)$/i,
+  cmd: /\s+(?:[12]?>{1,2}\s*nul|2>&1)$/i,
+}
+
+/**
+ * A command without what only stands at its end and opens nothing else: `2>/dev/null`, a last `;`, and the `&` of sh
+ * that lets it run beside the shell.
+ */
+function withoutQuiet(text: string, dialect: Dialect): string {
+  const end = dialect === 'sh' ? /\s*(?:;|(?<!&)&)$/ : dialect === 'powershell' ? /\s*;$/ : null
+  let rest = text.trim()
+  for (let before = ''; before !== rest; ) {
+    before = rest
+    rest = rest.replace(QUIET[dialect], '').trimEnd()
+    if (end) rest = rest.replace(end, '').trimEnd()
+  }
+  return rest
+}
+
+/**
+ * What a word names: a page of the web, or a file by its whole path, with whether the word left its folder to `folder`.
+ * `null` for what Vecdo does not show.
+ */
+export function targetOf(named: string, folder: string): { page: string } | { file: string; relative: boolean } | null {
   if (isWeb(named)) return { page: named }
   if (/^file:/i.test(named)) {
     // The path that it is, for the copy in the guard: the browser never loads a file.
     try {
-      return { file: fileURLToPath(named) }
+      return { file: fileURLToPath(named), relative: false }
     } catch {
       return null
     }
@@ -268,7 +307,7 @@ export function targetOf(named: string, folder: string): { page: string } | { fi
   if (/^[a-z][a-z0-9+.-]+:/i.test(named)) return null
   // A path of another computer is not even looked at.
   if (isElsewhere(named)) return null
-  return { file: resolve(folder, named) }
+  return { file: resolve(folder, named), relative: !isAbsolute(named) }
 }
 
 /** What the agent is told in place of running its command. `shown`: Vecdo showed what it named. */
@@ -302,31 +341,40 @@ export class OpenHere {
     shell: Dialect = 'sh',
   ): Promise<Instead | null> {
     if (!this.#browser.appOpen) return null
-    const opened = openedBy(withoutWay(withoutShell(command), workspace), dialectOf(command, shell))
+    const written = withoutShell(command)
+    const text = withoutWay(written, workspace)
+    const opened = openedBy(text, dialectOf(command, shell))
     if (opened.how === 'usual') return null
     const { program } = opened
     if (opened.how === 'among') return { shown: false, message: openAlone(program) }
-    const targets = opened.named.map((named) => targetOf(named, folder ?? workspace))
+    // Where a name without its folder is: where the CLI says that the command runs, and the folder of the task after a
+    // `cd` to it. A CLI that says nothing, like Claude Code, may have gone to another folder with an earlier command.
+    const at = text === written ? folder : workspace
+    const targets = opened.named.map((named) => targetOf(named, at ?? workspace))
     // One that Vecdo does not show, like `open report.pdf mailto:…`: the whole command runs as written.
     if (targets.some((target) => target === null)) return null
 
     // The files first, each copied in the data guard, before anything is shown.
-    const kept: { file: Kept; from: string }[] = []
+    const kept: { file: Kept; from: string; guessed: boolean }[] = []
     const forget = () => this.#attachments.forget(kept.map(({ file }) => file.id))
     for (const target of targets) {
       if (!target || !('file' in target)) continue
+      const guessed = target.relative && at === undefined
       // Whatever goes wrong with the copy, like a disk that is full, is no reason to hold up the command.
       const file = await this.#attachments.tryKeepFile(target.file).catch((error: unknown) => {
         console.error(`What ${program} names could not be kept for the chat`, error)
         return 'failed' as const
       })
-      if (typeof file !== 'string') kept.push({ file, from: target.file })
+      if (typeof file !== 'string') kept.push({ file, from: target.file, guessed })
       else {
         forget()
         // Closed to agents, like the key of the engine: not shown, and not opened in another app either.
-        if (file === 'closed')
-          return { shown: false, message: `${notKept(file, target.file)}. ${program} did not run.` }
-        // A folder, a file that is too large or one that is not there: as the agent wrote it.
+        if (file === 'closed') return { shown: false, message: notOpened(program, notKept(file, target.file)) }
+        // Not in the folder of the task, and nobody said that the command runs there: it may be in another folder, where
+        // the command would open it outside Vecdo. With its whole path Vecdo shows it.
+        if (file === 'missing' && guessed) return { shown: false, message: notThere(program, target.file, workspace) }
+        // A folder, a file that is too large, one with passwords or keys, or one that is not there: as the agent wrote
+        // it, with what is asked about such a command.
         return null
       }
     }
@@ -335,6 +383,8 @@ export class OpenHere {
       this.#store.append(turn, { type: 'file.shown', file: shown, title: null, from })
     }
     const files = kept.map(({ file }) => file.name)
+    // The agent hears where a file came from when Vecdo had to take the folder of the task for it.
+    const taken = kept.filter(({ guessed }) => guessed).map(({ from }) => from)
 
     // Then the pages, in the browser of the task, like browser_open: a site that is not on this computer is asked.
     const pages: string[] = []
@@ -344,10 +394,10 @@ export class OpenHere {
       const result = await this.#browser.call(caller, 'browser_open', { url: target.page })
       const said = result.content.flatMap((part) => (part.type === 'text' ? [part.text] : [])).join('\n')
       if (result.isError) {
-        return { shown: false, message: shownInstead(program, files, pages, `${target.page} did not open: ${said}`) }
+        return { shown: false, message: shownInstead(program, files, pages, { page: target.page, said }, taken) }
       }
       pages.push(said)
     }
-    return { shown: true, message: shownInstead(program, files, pages, null) }
+    return { shown: true, message: shownInstead(program, files, pages, null, taken) }
   }
 }

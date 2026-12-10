@@ -35,23 +35,42 @@ const listed = (names: string[]) =>
 /**
  * What an agent hears in place of its command when Vecdo showed what the command would have opened in another app, as
  * the owner chose on 2026-12-11 (6a). See open-here.ts. `pages`: what the browser of the task says of each page it
- * opened. `failed`: why a page did not open, after which nothing more was tried.
+ * opened. `failed`: the page that did not open and why, after which nothing more was tried. `taken`: the whole paths of
+ * the files that Vecdo took from the folder of the task, because their CLI does not say where its commands run.
  */
-export function shownInstead(program: string, files: string[], pages: string[], failed: string | null): string {
+export function shownInstead(
+  program: string,
+  files: string[],
+  pages: string[],
+  failed: { page: string; said: string } | null,
+  taken: string[] = [],
+): string {
   const html = files.filter((name) => /\.html?$/i.test(name))
   return [
     `Vecdo did not run ${program}, which opens things in another app, outside Vecdo.`,
     (files.length > 0 || pages.length > 0) && 'It showed them to the user itself instead, so do not show them again.',
     files.length > 0 && `The user sees ${listed(files)} in the chat now, like with show_file of ${HUB}.`,
+    taken.length > 0 &&
+      `Vecdo took ${listed(taken)} for it, from the folder of this task: when your command ran in another folder, show the right file with show_file of ${HUB} and its whole path.`,
     html.length > 0 &&
       `Of a page of HTML, like ${html[0]}, the chat shows the text: when the user should see the page itself, show it with show_artifact of ${HUB}.`,
     pages.length > 0 &&
       `The browser of this task, which the user sees in the panel, has it open now. Go on there with the browser tools of ${HUB}, like browser_look and browser_screenshot.\n\n${pages.join('\n\n')}`,
-    failed,
+    failed && `${failed.page} did not open: ${failed.said}`,
   ]
     .filter(Boolean)
     .join(' ')
 }
+
+/** What an agent hears when Vecdo neither shows what its command names nor lets it open in another app. */
+export const notOpened = (program: string, why: string) => `${why}. ${program} did not run.`
+
+/**
+ * What an agent hears when the folder of the task has no such file and its CLI does not say where its commands run: the
+ * file may be in another folder, where the command would open it outside Vecdo.
+ */
+export const notThere = (program: string, file: string, workspace: string) =>
+  `Vecdo found no file ${file}, and ${program} did not run. Vecdo shows what ${program} names itself, in the chat, and looked for it in the folder of this task, ${workspace}. When the file is in another folder, run the command again with the whole path of the file.`
 
 /**
  * What an agent hears when a command opens a file or a page in another app among other things, or names it with words
