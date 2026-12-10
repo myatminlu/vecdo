@@ -488,12 +488,47 @@ test('agents hear what Update from main is, and that a question about main is ab
   )
   expect(develop).toContain('`git fetch origin`, then `git log --oneline HEAD..origin/develop`')
   expect(develop).not.toContain('HEAD..origin/main')
-  // Not known, like when the notes could not be written: how to find it.
+  // Not known, like when the notes could not be written: how to find it, with a server and without one.
   const unknown = instructions(null, none, [], null, [], 'guarded', null, null)
-  expect(unknown).toContain('`git symbolic-ref refs/remotes/origin/HEAD` names')
-  expect(unknown).toContain('`git log --oneline HEAD..origin/main` with the name of that branch')
+  expect(unknown).toContain('Vecdo could not tell which branch that is here.')
+  expect(unknown).toContain('With one, it is the default branch of the server: `git symbolic-ref')
+  // What only reads the repository comes before what asks the server, which may ask for a login.
+  const reads = [
+    '`git symbolic-ref refs/remotes/origin/HEAD` names it',
+    '`git branch -r` lists the branches of the server',
+  ].map((words) => unknown.indexOf(words))
+  expect(Math.min(...reads)).toBeGreaterThan(-1)
+  expect(unknown.indexOf('`git remote show origin` asks the server itself')).toBeGreaterThan(Math.max(...reads))
+  expect(unknown).toContain(
+    'use it only when those two do not tell, and when it asks for a login, leave it and ask the user which branch it is',
+  )
+  expect(unknown).toContain('Without one, it is a branch of the repository itself, which `git branch` lists.')
+  expect(unknown).toContain(
+    'with a server `git fetch origin`, then `git log --oneline HEAD..origin/main` with the name',
+  )
+  expect(unknown).toContain('and without one `git log --oneline HEAD..main` with its name')
+  expect(unknown).toContain('When Vecdo knows the main branch, the Changes beside the chat show')
+  expect(unknown).not.toContain('Update from main')
   // A copy of a folder without git has no branch and no main.
   expect(instructions(null, none, [], '/Users/me/notes')).not.toContain('# Your branch and main')
+})
+
+test('in a repository without a server and without main or master, the agent is not told of a server', async () => {
+  // Its only branch is `trunk`: Vecdo finds no main branch, and the Changes show no line about one.
+  const repository = temporaryRepository()
+  git(repository, 'branch', '--move', 'main', 'trunk')
+  const { task, client } = await setup({ repository })
+  const { workspace, say } = await task('Login')
+  expect((await client.request('workspace.changes', { id: workspace.id })).behind).toBeNull()
+  const told = (await say('Is main ahead of this task?')).input.instructions
+  const about = told.slice(told.indexOf('# Your branch and main')).split('\n# ')[0] ?? ''
+  expect(about).toContain('Vecdo could not tell which branch that is here.')
+  expect(about).toContain('`git remote` says whether the repository has a server.')
+  // Nothing as a fact that only a repository with a server has, and no command that fails here without a condition.
+  expect(about).not.toContain('Its main branch is the default branch of the server')
+  expect(about).not.toContain('from the server into your branch')
+  expect(about).not.toContain('does not: `git fetch origin`')
+  expect(about).toContain('they mean your branch, unless they say otherwise')
 })
 
 test('every agent understands by itself when the user wants to see it first, and shows options on a page', async () => {
@@ -514,6 +549,35 @@ test('every agent understands by itself when the user wants to see it first, and
   expect(input.instructions).toContain('browser_screenshot and show_user')
   expect(input.instructions).toContain('--no-sandbox')
   expect(input.instructions).toContain('do not type them: ask the user to do it themselves')
+  // It is the browser for every check, also where a skill or a habit says another, as the owner decided on 2026-12-10:
+  // the screenshots go into the chat, and a password never does.
+  expect(input.instructions).toContain('The browser of this task is the browser for every check that you do yourself')
+  expect(input.instructions).toContain(
+    'also when a skill or your habit says chrome-devtools, Playwright or Puppeteer for it, do what it says with the browser tools of vecdo instead',
+  )
+  // The tests of the project are not a check by hand: they run as the project says.
+  expect(input.instructions).toContain(
+    'The automated tests of the project, like a suite of Playwright, run as the project says',
+  )
+  expect(input.instructions).toContain(
+    'Only when those tools say that the app of Vecdo is not open, or when one of them still fails',
+  )
+  expect(input.instructions).toContain('never as a gallery or a page that they have to open in another browser')
+  // What it made opens in Vecdo, not with open in another app, also in a chat that did so before.
+  expect(input.instructions).toContain('# Show it in Vecdo')
+  expect(input.instructions).toContain(
+    'Do not run open, xdg-open, start, explorer, Invoke-Item or Start-Process to show the user something',
+  )
+  expect(input.instructions).toContain('a server of yours that does not run are no such failure')
+  // The size of the page as it is: a laptop's while the user does not look, the panel's while they do.
+  const { BROWSER_TOOLS } = await import('../src/instructions.ts')
+  expect(BROWSER_TOOLS.browser_open).toContain(
+    'While they do not look at it there, the page is as big as the screen of a laptop, 1280 by 800; while they do, as big as the panel.',
+  )
+  expect(input.instructions).toContain('This counts also when earlier answers in this chat did it another way')
+  expect(input.instructions).toContain(
+    'In your answers and in what you show the user, never write a password, a code or a key',
+  )
 })
 
 test('after the engine was shut down, the agent hears what may be half done', async () => {

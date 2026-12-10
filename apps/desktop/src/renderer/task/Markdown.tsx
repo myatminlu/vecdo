@@ -10,7 +10,7 @@ import { bridge } from '../engine.ts'
 import type { MenuRow } from '../parts/Menu.tsx'
 import { useRowMenu } from '../parts/useRowMenu.tsx'
 import styles from './Markdown.module.css'
-import { bareUrl, commandIn } from './markdown.ts'
+import { bareUrl, commandIn, decodedUrl } from './markdown.ts'
 import { pathOfCode, pathOfHref, pathsIn, withoutLine } from './paths.ts'
 import { type ChatLinks, REVEAL_LABEL, useLocated } from './places.tsx'
 import { StatusCard, StatusComing } from './StatusCard.tsx'
@@ -19,13 +19,16 @@ import { StatusCard, StatusComing } from './StatusCard.tsx'
 // asked on 2026-12-08. It is drawn with React elements only, never as HTML, so nothing an agent writes can run in the
 // window, and pictures from the web are not loaded.
 
-/** A link to a page of the web, which opens in the browser: the window never leaves the app. */
-export function WebLink({ url, children }: { url: string; children: ReactNode }) {
+/**
+ * A link to a page of the web, which opens in the browser: the window never leaves the app. `title`: the address as it
+ * was written, when `url` is that with codes for its letters.
+ */
+export function WebLink({ url, title = url, children }: { url: string; title?: string; children: ReactNode }) {
   return (
     <a
       className={styles.link}
       href={url}
-      title={url}
+      title={title}
       onClick={(event) => {
         event.preventDefault()
         if (bridge) void bridge.open(url)
@@ -195,15 +198,6 @@ function CodeBlock({ text, language, onRun }: { text: string; language: string; 
   )
 }
 
-/** An address as it was written, without the %-codes that Markdown puts in for letters like ။. */
-function decoded(url: string): string {
-  try {
-    return decodeURI(url)
-  } catch {
-    return url
-  }
-}
-
 /** The words of a node, for a code block. */
 function textOf(node: ReactNode): string {
   if (typeof node === 'string' || typeof node === 'number') return String(node)
@@ -247,13 +241,20 @@ function componentsFor(
       }
       // An address written in a sentence ends before its full stop or ။, which GitHub's Markdown keeps.
       const written = textOf(children)
-      const plain = decoded(href)
+      const plain = decodedUrl(href)
       if (written === plain && bareUrl(plain) !== plain) {
         const address = bareUrl(plain)
+        const after = plain.slice(address.length)
+        // It leads where the address leads as it was written: `href` without what follows the address, as Markdown
+        // coded that. Read back from its letters, a % that is no code, which Markdown wrote as %25, was another address.
+        const coded = encodeURI(after)
+        const url = href.endsWith(coded) ? href.slice(0, -coded.length) : address
         return (
           <>
-            <WebLink url={address}>{address}</WebLink>
-            {plain.slice(address.length)}
+            <WebLink url={url} title={address}>
+              {address}
+            </WebLink>
+            {after}
           </>
         )
       }
