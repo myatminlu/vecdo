@@ -162,8 +162,10 @@ function aboutBranchAndMain(main: MainBranch | null): string {
   const server = main?.ref.startsWith('refs/remotes/') ?? false
   // Not known: no default branch of a server and no main or master, like a repository without a server whose only
   // branch is `trunk`, or the notes could not be written. Nothing is said then that only fits a repository with a server.
+  // What the repository itself knows comes first: `git remote show origin` asks the server, which needs the network
+  // and may ask for a login that the agent must not give.
   const which = !name
-    ? 'Vecdo could not tell which branch that is here. `git remote` says whether the repository has a server. With one, it is the default branch of the server, which `git symbolic-ref refs/remotes/origin/HEAD` names, like `origin/main`, or `git remote show origin` when that is not set. Without one, it is a branch of the repository itself, which `git branch` lists. When that does not tell, ask the user which branch it is.'
+    ? 'Vecdo could not tell which branch that is here. `git remote` says whether the repository has a server. With one, it is the default branch of the server: `git symbolic-ref refs/remotes/origin/HEAD` names it, like `origin/main`, and when that is not set, `git branch -r` lists the branches of the server that the repository knows. Both only read the repository. `git remote show origin` asks the server itself, which needs the network and may ask for a login: use it only when those two do not tell, and when it asks for a login, leave it and ask the user which branch it is. Without one, it is a branch of the repository itself, which `git branch` lists. When that does not tell, ask the user which branch it is.'
     : server
       ? `The main branch here is \`${name}\`, \`origin/${name}\` on the server: the one the Changes compare your branch with.`
       : `The main branch here is \`${name}\`, in a repository without a server: the one the Changes compare your branch with.`
