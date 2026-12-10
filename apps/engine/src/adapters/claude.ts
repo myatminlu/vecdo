@@ -780,7 +780,20 @@ async function* follow(
     if (request) {
       answerRequest(request, input).then(
         (response) => process.send({ type: 'control_response', response }),
-        () => {}, // the turn is being stopped, Claude hears that in another way
+        (error: unknown) => {
+          // Never no answer, or Claude waits for it for ever, as the re-review of the freedom fixes found: a refusal that
+          // says why. When the turn is being stopped, Claude hears that in another way, and this goes nowhere.
+          const why = error instanceof Error ? error.message : String(error)
+          const message = `Vecdo could not check this, so it did not run (${why}). Try it in another way, or ask the user.`
+          try {
+            process.send({
+              type: 'control_response',
+              response: { subtype: 'success', request_id: request.request_id, response: { behavior: 'deny', message } },
+            })
+          } catch {
+            // Claude has ended.
+          }
+        },
       )
       continue
     }

@@ -1,8 +1,8 @@
 import { execFileSync } from 'node:child_process'
 import { mkdirSync, symlinkSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
-import { join } from 'node:path'
-import { afterEach, beforeEach, expect, test } from 'vitest'
+import { dirname, join } from 'node:path'
+import { afterEach, beforeEach, expect, onTestFinished, test, vi } from 'vitest'
 import { probe } from '../src/databases.ts'
 import { computerPlace, instructions } from '../src/instructions.ts'
 import { type Concern, concernOf, concernsOf, forReadOnlyTurns } from '../src/policy.ts'
@@ -33,6 +33,9 @@ beforeEach(() => {
   // Nothing listens anywhere, unless a test says otherwise, and Docker is the one of this computer.
   probe.listener = () => []
   probe.answers = () => false
+  // Docker says that its containers here are of a database, unless a test says otherwise.
+  probe.containerImage = () => 'postgres:17'
+  probe.publishedImages = () => ['postgres:17']
   for (const name of [...variables, 'DOCKER_CONFIG']) saved[name] = process.env[name]
   for (const name of variables) delete process.env[name]
   process.env.DOCKER_CONFIG = temporaryFolder()
@@ -45,6 +48,22 @@ afterEach(() => {
     else process.env[name] = value
   }
 })
+
+/**
+ * A home folder of the test with these files, like the keys and tokens of a user: a word only counts as a file with
+ * secrets when that file is there.
+ */
+function homeWith(...paths: string[]): string {
+  const home = temporaryFolder()
+  vi.stubEnv('HOME', home)
+  vi.stubEnv('USERPROFILE', home)
+  onTestFinished(() => void vi.unstubAllEnvs())
+  for (const path of paths) {
+    mkdirSync(dirname(join(home, path)), { recursive: true })
+    writeFileSync(join(home, path), 'secret')
+  }
+  return home
+}
 
 /** The concerns about data of a command in a task folder: asked, or told. */
 function judge(command: string, folder = temporaryFolder(), dialect: 'sh' | 'powershell' = 'sh') {
@@ -325,7 +344,8 @@ test('SF1: a file of SQLite or DuckDB is here only in the folders of the task or
   const task = temporaryFolder()
   expect(judge('sqlite3 dev.db "DROP TABLE users"', task).told).toHaveLength(1)
   expect(isAsked('sqlite3 ~/Library/Messages/chat.db "DELETE FROM message"', task)).toBe(true)
-  expect(isAsked(`sqlite3 ${join(homedir(), 'vecdo/data.db')} "delete from chat"`, task)).toBe(true)
+  // Quoted, as in Git Bash on Windows, where a backslash would escape.
+  expect(isAsked(`sqlite3 "${join(homedir(), 'vecdo/data.db')}" "delete from chat"`, task)).toBe(true)
   expect(isAsked('duckdb /Users/someone/analytics.duckdb -c "DELETE FROM events"', task)).toBe(true)
 })
 
@@ -337,7 +357,7 @@ test('SF2: only moving forward to the same branch of a real remote is free, neve
   const asked = (command: string) => concernsOf(command, task).length > 0
   for (const command of [
     'git fetch ./ HEAD:main',
-    `git fetch ${task} HEAD:main`,
+    `git fetch "${task}" HEAD:main`,
     'git fetch origin task:main',
     'git fetch --update-head-ok origin main:main',
     'git fetch origin +main:main',
@@ -375,8 +395,16 @@ test('SF3: only the volumes of the databases of the project in this folder are t
 })
 
 test('SF4: passwords and keys are asked, whatever the program, its options, a link or the case of the letters', () => {
+  homeWith(
+    ...['.ssh/id_ed25519', '.ssh/id_ed25519.pub', '.ssh/id_rsa', '.aws/credentials', '.config/gh/hosts.yml'],
+    ...['.vault-token', '.netrc', 'Library/Application Support/Firefox/Profiles/abc.default/logins.json'],
+    ...['Library/Cookies/Cookies.binarycookies'],
+    'Library/Containers/com.apple.Safari/Data/Library/Cookies/Cookies.binarycookies',
+  )
   const key = join(temporaryFolder(), 'key')
   symlinkSync(join(homedir(), '.ssh', 'id_ed25519'), key)
+  // macOS and Windows do not tell capitals from small letters in names of files.
+  const anyCase = process.platform === 'linux' ? [] : ['cat ~/.SSH/id_ed25519']
   for (const command of [
     'security -q find-generic-password -s Vecdo -a 123 -w',
     '/usr/bin/security find-generic-password -s Vecdo -w',
@@ -389,8 +417,8 @@ test('SF4: passwords and keys are asked, whatever the program, its options, a li
     'grep -r token ~/.config/gh/hosts.yml',
     'rg . ~/.vault-token',
     'python3 -c "print(1)" ~/.ssh/id_rsa',
-    'cat ~/.SSH/id_ed25519',
-    `cat ${key}`,
+    ...anyCase,
+    `cat "${key}"`,
     'cat ~/Library/Application\\ Support/Firefox/Profiles/abc.default/logins.json',
     'cp ~/Library/Cookies/Cookies.binarycookies /tmp/c',
     'strings ~/Library/Containers/com.apple.Safari/Data/Library/Cookies/Cookies.binarycookies',
@@ -639,6 +667,14 @@ test('rebasing the checkout of the user is asked, unlike fast-forwarding it', ()
 })
 
 test('showing a password or a key is asked, reading the rest is not', () => {
+  homeWith(
+    '.ssh/id_ed25519',
+    '.ssh/id_ed25519.pub',
+    '.ssh/config',
+    '.aws/credentials',
+    '.config/gh/hosts.yml',
+    '.netrc',
+  )
   for (const command of [
     'cat ~/.ssh/id_ed25519',
     'cp -r ~/.aws ./backup',

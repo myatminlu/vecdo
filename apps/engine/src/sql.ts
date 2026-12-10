@@ -90,15 +90,33 @@ function callsOnlyReading(statement: string): boolean {
 
 /** Whether SQL visibly only reads: each of its statements, split at ;. */
 export function onlyReads(sql: string): boolean {
+  // Comments say nothing about what a statement does.
   const statements = sql
+    .replace(/--[^\n]*/g, ' ')
+    .replace(/\/\*[\s\S]*?\*\//g, ' ')
     .split(/;|\n(?=\s*\\)/)
     .map((statement) => statement.trim())
     .filter((statement) => statement !== '')
   if (statements.length === 0) return false
-  return statements.every(
-    (statement) => READS.test(statement) && !WRITES_IN_READS.test(statement) && callsOnlyReading(statement),
-  )
+  return statements.every((statement) => {
+    // (SELECT 1) UNION ALL (SELECT 2) reads like the SELECT in it.
+    const body = statement.replace(/^\(+\s*/, '')
+    // Settings of the session and transactions, as the re-review of the freedom fixes asked: not those of the server.
+    if (SESSION.test(body)) return true
+    const words = body.replace(/'(?:[^']|'')*'/g, "''")
+    // A WITH whose parts only read, unlike one with DELETE … RETURNING in it.
+    const reads = /^with\b/i.test(body) ? !CHANGES_IN_WITH.test(words) : READS.test(body)
+    return reads && !WRITES_IN_READS.test(body) && callsOnlyReading(body)
+  })
 }
+
+/** Statements of the session and of transactions, which change no data: not SET GLOBAL or PERSIST of MySQL. */
+const SESSION =
+  /^(set(?!\s+(global|persist|persist_only|@@global|@@persist)\b)|reset|begin|commit|rollback|end|abort|start\s+transaction|savepoint|release)\b/i
+
+/** What a part of a WITH can do that changes data. */
+const CHANGES_IN_WITH =
+  /\b(insert|update|delete|merge|truncate|drop|alter|create|grant|revoke|copy|call|do|lock|vacuum|refresh)\b/i
 
 /** The commands of redis that only read. */
 const REDIS_READS = new Set([
@@ -171,6 +189,15 @@ function redisEffect(args: readonly string[]): Effect | null {
   if (command === '') return null // interactive or from stdin
   if (REDIS_DELETES.test(command)) return 'delete'
   if (command === 'CONFIG') return (args[i + 1] ?? '').toUpperCase() === 'GET' ? 'read' : 'change'
+  // CLIENT KILL, SLOWLOG RESET or MEMORY PURGE change, unlike CLIENT LIST, as the re-review of the freedom fixes found.
+  const sub = (args[i + 1] ?? '').toUpperCase()
+  const reading: Record<string, RegExp> = {
+    CLIENT: /^(LIST|INFO|GETNAME|ID|GETREDIR|TRACKINGINFO|NO-EVICT|NO-TOUCH|HELP)?$/,
+    SLOWLOG: /^(GET|LEN|HELP)$/,
+    LATENCY: /^(LATEST|HISTORY|DOCTOR|GRAPH|HISTOGRAM|HELP)$/,
+    MEMORY: /^(USAGE|STATS|DOCTOR|MALLOC-STATS|HELP)$/,
+  }
+  if (reading[command]) return reading[command].test(sub) ? 'read' : 'change'
   return REDIS_READS.has(command) ? 'read' : 'change'
 }
 
@@ -200,15 +227,20 @@ function statementsOf(
   client: Client,
   calls: readonly Call[],
   index: number,
-  folder: string,
+  folder: string | null,
 ): { texts: string[]; unseen: boolean } {
   const { name, args, call } = client
   const texts: string[] = []
   let unseen = false
+  // `folder` null: the client runs on another computer, whose files are not those of this one.
   const file = (path: string) => {
-    const text = readSmall(resolve(folder, path))
+    const text = folder === null ? null : readSmall(resolve(folder, path))
     if (text === null) unseen = true
     else texts.push(text)
+  }
+  // mongosh also runs the files of JavaScript that it is given, after the address.
+  if (name === 'mongosh' || name === 'mongo') {
+    for (const path of args.filter((arg) => /\.(js|mjs|cjs)$/i.test(arg) && !arg.startsWith('-'))) file(path)
   }
   // Inline statements, by the options of each client: -e of psql only echoes.
   const sqlite = name === 'sqlite3' || name === 'litecli' || name === 'duckdb'
@@ -256,7 +288,7 @@ function statementsOf(
  * The effect of a client of a database in a line, by its statements: only reading when every statement visibly only
  * reads, deleting when one deletes, and changing in every other case.
  */
-export function clientEffect(client: Client, calls: readonly Call[], index: number, folder: string): Effect {
+export function clientEffect(client: Client, calls: readonly Call[], index: number, folder: string | null): Effect {
   const { name, args, call } = client
   if (name === 'dropdb') return 'delete'
   if (name === 'pg_restore') return args.some((arg) => /^(-c|--clean|--create)$/.test(arg)) ? 'delete' : 'change'
@@ -276,6 +308,8 @@ export function clientEffect(client: Client, calls: readonly Call[], index: numb
   const { texts } = statements
   unseen ||= statements.unseen
   const all = texts.join('\n')
+  // .restore of sqlite3 puts another database in place of this one.
+  if (/(^|\n)\s*\.restore\b/.test(all)) return 'delete'
   if (name === 'mongosh' || name === 'mongo') {
     if (DESTROYS_DATA.test(all)) return 'delete'
     return !unseen && all.trim() !== '' ? mongoEffect(all) : 'change'
